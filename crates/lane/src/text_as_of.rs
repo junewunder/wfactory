@@ -325,7 +325,7 @@ mod tests {
         let gh = Gh {
             program,
             words_from,
-            ..Gh::default()
+            ..Gh::on(crate::VirtualClock::new(TAKE.parse().unwrap()))
         };
         let issue = IssueRef {
             repo: String::from("o/r"),

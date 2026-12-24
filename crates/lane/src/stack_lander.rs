@@ -334,6 +334,7 @@ pub struct StackLander {
 
 impl StackLander {
     pub fn new(gh: Gh, repo: Repo, state_dir: &Path, gate_status: &str) -> StackLander {
+        let clock = gh.clock.clone();
         StackLander {
             gh,
             repo,
@@ -343,7 +344,7 @@ impl StackLander {
             most: DEFAULT_MOST_STACKED,
             most_ignored_bytes: DEFAULT_MOST_IGNORED_BYTES,
             read_disk: Box::new(Disk::read),
-            read_clock: Box::new(crate::github::now),
+            read_clock: Box::new(move || clock.now()),
             check: stack_check(state_dir),
             quick_check_first: false,
             branch_answered_this_round: None,

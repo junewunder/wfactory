@@ -141,7 +141,7 @@ impl Fixture {
         StackLander::new(
             lane::Gh {
                 program: gh,
-                ..lane::Gh::default()
+                ..lane::Gh::on(lane::VirtualClock::new(now()))
             },
             lane::Repo::new(self.dir.path()),
             self.dir.path(),
@@ -915,7 +915,7 @@ fn lander_of_finished(fixture: &Fixture, count: u64) -> StackLander {
     StackLander::new(
         lane::Gh {
             program: gh,
-            ..lane::Gh::default()
+            ..lane::Gh::on(lane::VirtualClock::new(now()))
         },
         lane::Repo::new(&repo),
         fixture.dir.path(),
@@ -1249,7 +1249,7 @@ fn beside_the_lander_a_thread_settles_the_next_conflict_and_stops_its_job_when_t
         },
         gh: lane::Gh {
             program: gh,
-            ..lane::Gh::default()
+            ..lane::Gh::on(lane::VirtualClock::new(now()))
         },
         repo: lane::Repo::new(&root),
         state_dir: fixture.dir.path().to_path_buf(),

@@ -13,6 +13,7 @@ use crate::base_commits::{BaseCommits, listed_under_each_file, of_the_merge_unde
 use crate::being_checked::is_in_hand;
 use crate::brings_back::lost_in;
 use crate::check::{Check, Checked, Findings, RedAtBase, Verdict};
+use crate::clock::{Clock, SharedClock};
 use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
@@ -48,21 +49,21 @@ pub struct Gh {
     pub backoff: Backoff,
     pub words_from: WordsFrom,
     pub about: Option<String>,
+    pub clock: SharedClock,
 }
 
-impl Default for Gh {
-    fn default() -> Gh {
+impl Gh {
+    pub fn on(clock: impl Clock + Send + Sync + 'static) -> Gh {
         Gh {
             program: PathBuf::from(DEFAULT_GH_PROGRAM),
             limit: DEFAULT_GH_LIMIT,
             backoff: Backoff::default(),
             words_from: WordsFrom::default(),
             about: None,
+            clock: SharedClock::new(clock),
         }
     }
-}
 
-impl Gh {
     pub fn impatient(&self) -> Gh {
         Gh {
             backoff: Backoff {
@@ -529,8 +530,7 @@ pub fn ask_github(
     let mut said = pr_said(&viewed, head, merges)?;
     let in_the_stack_landers_hand = said == Some(PrSaid::Conflicts)
         && merges == Merges::StackLander
-        && is_in_hand(&git, dir, repo, head, crate::github::now())
-            .map_err(|error| error.to_string())?;
+        && is_in_hand(&git, dir, repo, head, gh.clock.now()).map_err(|error| error.to_string())?;
     if in_the_stack_landers_hand {
         viewed.mergeable.clear();
         said = pr_said(&viewed, head, merges)?;
@@ -2148,7 +2148,7 @@ impl Cx<'_> {
             head,
         };
         self.step(IN_A_STACK_STEP, &input, |cx, _| {
-            let now = crate::github::now();
+            let now = cx.clock.now();
             let root = &cx.repo.root;
             Ok(is_in_hand(&cx.git(), root, cx.repo, head, now).map_err(Error::from)?)
         })

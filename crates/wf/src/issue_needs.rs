@@ -241,7 +241,7 @@ mod tests {
             state_dir: dir.path(),
             clock: &|| now,
             root: None,
-            gh: Gh::default(),
+            gh: Gh::on(lane::VirtualClock::new(now)),
             scopes: None,
             owner_checks: Vec::new(),
             out: crate::output::Output::of(false),
@@ -253,7 +253,7 @@ mod tests {
             prerequisites: None,
             holds: None,
         };
-        let issues = Issues::new(&Gh::default(), dir.path(), "o/r");
+        let issues = Issues::new(&Gh::on(lane::VirtualClock::new(now)), dir.path(), "o/r");
         let listing = |parents: &[u64]| lane::IssueListing {
             open: (1..=2)
                 .map(|n| {
@@ -349,7 +349,7 @@ mod tests {
         )?;
         let gh = Gh {
             program,
-            ..Gh::default()
+            ..Gh::on(lane::VirtualClock::new(now))
         };
         let issues = Issues::new(&gh, dir.path(), "o/r");
         let queue = IssueQueue {
@@ -367,7 +367,7 @@ mod tests {
             state_dir: dir.path(),
             clock: &|| now,
             root: None,
-            gh: Gh::default(),
+            gh: Gh::on(lane::VirtualClock::new(now)),
             scopes: None,
             owner_checks: Vec::new(),
             out: crate::output::Output::of(false),
@@ -452,7 +452,7 @@ mod tests {
             state_dir: dir.path(),
             clock: &|| now,
             root: None,
-            gh: Gh::default(),
+            gh: Gh::on(lane::VirtualClock::new(now)),
             scopes: None,
             owner_checks: Vec::new(),
             out: crate::output::Output::of(false),
@@ -487,7 +487,7 @@ mod tests {
             .map_err(|not| anyhow::anyhow!("{not:?}"))?;
         tracker.release(claimed, claim.attempt, "saved work", now)?;
         let saved_under = tracker::branch_of(hand.store.sql()?, claimed)?;
-        let issues = Issues::new(&Gh::default(), dir.path(), "o/r");
+        let issues = Issues::new(&Gh::on(lane::VirtualClock::new(now)), dir.path(), "o/r");
         let open = (1..=3)
             .map(|n| {
                 crate::parse_issue(

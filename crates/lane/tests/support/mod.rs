@@ -48,6 +48,10 @@ pub fn start() -> Timestamp {
     Timestamp::from_second(1_800_000_000).unwrap()
 }
 
+pub fn long_ago_and_far_ahead() -> [Timestamp; 2] {
+    ["2020-01-01T00:00:00Z", "2040-01-01T00:00:00Z"].map(|start| start.parse().unwrap())
+}
+
 pub fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .args([
@@ -256,6 +260,12 @@ impl Harness {
         Harness::with_repositories(dir, origin, root)
     }
 
+    pub fn at(now: Timestamp) -> Harness {
+        let harness = Harness::new();
+        harness.clock.suspend(now.duration_since(start()));
+        harness
+    }
+
     pub fn with_repositories(dir: tempfile::TempDir, origin: PathBuf, root: PathBuf) -> Harness {
         let state_dir = dir.path().join("state");
         std::fs::create_dir_all(&state_dir).unwrap();
@@ -322,6 +332,7 @@ impl Harness {
                     "lane",
                     vec![String::from("/opt/wf/bin/wf"), String::from("submit")],
                     first_build(),
+                    lane::Gh::on(self.clock.clone()),
                 )
             },
             passed_env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),

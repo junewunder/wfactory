@@ -81,7 +81,7 @@ const EXAMPLES: [(&str, Sets); 55] = [
     ("gh", |f| {
         f.gh(lane::Gh {
             words_from: lane::WordsFrom::Nobody,
-            ..lane::Gh::default()
+            ..lane::Gh::on(crate::SystemClock)
         })
     }),
     ("pull_requests_every", |f| Factory {
@@ -302,7 +302,7 @@ fn defaults_say_in_words_that_they_are_wfs() {
         .gh(lane::Gh {
             program: "other-gh".into(),
             words_from: lane::WordsFrom::Nobody,
-            ..lane::Gh::default()
+            ..lane::Gh::on(crate::SystemClock)
         })
         .queue_cap(10);
     for start in [
@@ -332,7 +332,7 @@ fn a_part_the_factory_left_alone_is_wfs_though_the_factory_gave_the_rest() {
         )
         .gh(lane::Gh {
             words_from: lane::WordsFrom::Nobody,
-            ..lane::Gh::default()
+            ..lane::Gh::on(crate::SystemClock)
         });
     let said = json_of(&factory);
     let workers: Vec<_> = said["workers"]

@@ -258,6 +258,7 @@ field FlakyTest::test: String
 field FlakyTest::times: u32
 field Gh::about: Option<String>
 field Gh::backoff: lane::github::Backoff
+field Gh::clock: lane::clock::SharedClock
 field Gh::limit: std::time::Duration
 field Gh::program: std::path::PathBuf
 field Gh::words_from: WordsFrom
@@ -1798,6 +1799,7 @@ fn Gh::asking_about(&self, &str, impl IntoIterator<Item = impl std::fmt::Display
 fn Gh::holds_sign_in(&self, &std::path::Path, &str, &std::collections::BTreeMap<String, String>) -> Result<bool, ToolError>, in impl Gh
 fn Gh::host_of(&self, &std::path::Path, &str) -> Result<String, ToolError>, in impl Gh
 fn Gh::impatient(&self) -> Gh, in impl Gh
+fn Gh::on(impl lane::clock::Clock + Send + Sync + 'static) -> Gh, in impl Gh
 fn Gh::ran(&self, &std::path::Path, &[&str]) -> Result<lane::git::Ran, ToolError>, in impl Gh
 fn Gh::rendered_issue(&self, &std::path::Path, &IssueRef) -> Result<String, lane::error::Error>, in impl Gh
 fn Gh::run(&self, &std::path::Path, &[&str]) -> Result<String, ToolError>, in impl Gh
@@ -2472,6 +2474,7 @@ impl Clone for jobs::wait::Lacks
 impl Clone for lane::Between
 impl Clone for lane::Repo
 impl Clone for lane::Settings
+impl Clone for lane::clock::SharedClock
 impl Clone for lane::effort::UnknownEffort
 impl Clone for lane::github::Backoff
 impl Clone for lane::issues::Assignee
@@ -2678,7 +2681,6 @@ impl Copy for wf::install::Found
 impl Copy for wf::install::Written
 impl Default for BaseMoved
 impl Default for Cause
-impl Default for Gh
 impl Default for LabelFilter
 impl Default for MergeMethod
 impl Default for NewUnit
@@ -2854,6 +2856,7 @@ impl Eq for jobs::wait::Lacks
 impl Eq for lane::Between
 impl Eq for lane::Repo
 impl Eq for lane::Settings
+impl Eq for lane::clock::SharedClock
 impl Eq for lane::effort::UnknownEffort
 impl Eq for lane::github::Backoff
 impl Eq for lane::issues::Assignee
@@ -3186,6 +3189,7 @@ impl PartialEq for jobs::wait::Lacks
 impl PartialEq for lane::Between
 impl PartialEq for lane::Repo
 impl PartialEq for lane::Settings
+impl PartialEq for lane::clock::SharedClock
 impl PartialEq for lane::effort::UnknownEffort
 impl PartialEq for lane::github::Backoff
 impl PartialEq for lane::issues::Assignee
@@ -3346,6 +3350,7 @@ impl Worker for Script
 impl clap::Args for wf::cli::report_command::DecisionsAsked
 impl clap::ValueEnum for hook::App
 impl lane::clock::Clock for SystemClock
+impl lane::clock::Clock for std::sync::Arc<C>
 impl machines::Machine for UnitState
 impl serde::Deserialize for Ask
 impl serde::Deserialize for BaseMoved
@@ -3751,6 +3756,7 @@ impl std::fmt::Debug for jobs::wait::Lacks
 impl std::fmt::Debug for lane::Between
 impl std::fmt::Debug for lane::Repo
 impl std::fmt::Debug for lane::Settings
+impl std::fmt::Debug for lane::clock::SharedClock
 impl std::fmt::Debug for lane::effort::UnknownEffort
 impl std::fmt::Debug for lane::error::Error
 impl std::fmt::Debug for lane::github::Backoff
@@ -3996,6 +4002,7 @@ impl std::hash::Hash for report::SessionKey
 impl std::hash::Hash for report::Step
 impl std::hash::Hash for tracker::branch_turns::TurnId
 impl std::hash::Hash for tracker::runs::RunId
+impl std::ops::Deref for lane::clock::SharedClock
 impl std::str::FromStr for Effort
 impl std::str::FromStr for On
 impl std::str::FromStr for QuestionOption
@@ -4130,6 +4137,7 @@ struct jobs::wait::Lacks, unnamed
 struct lane::Repo, unnamed
 struct lane::Settings, unnamed
 struct lane::Setup<'a>, unnamed
+struct lane::clock::SharedClock, unnamed
 struct lane::effort::UnknownEffort, unnamed
 struct lane::git::Ran, unnamed
 struct lane::github::Backoff, unnamed
@@ -4259,6 +4267,7 @@ type <On as std::str::FromStr>::Err = String
 type <QuestionOption as std::str::FromStr>::Err = String
 type <QuestionRef as std::str::FromStr>::Err = String
 type <UnitState as machines::Machine>::Event = UnitEvent
+type <lane::clock::SharedClock as std::ops::Deref>::Target = dyn lane::clock::Clock + Send + Sync
 type <tracker::types::LabelChange as std::str::FromStr>::Err = String
 type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>
 type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>

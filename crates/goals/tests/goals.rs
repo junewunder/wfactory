@@ -44,7 +44,7 @@ fn listed(
     let gh = Gh {
         program,
         words_from: from,
-        ..Gh::default()
+        ..Gh::on(lane::VirtualClock::new(at()))
     };
     Listing::ask(&gh, dir, REPO, limit, at())
 }

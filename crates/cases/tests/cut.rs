@@ -133,7 +133,7 @@ cat "$answer"
     fn gh(&self) -> Gh {
         Gh {
             program: self.root.with_file_name("gh"),
-            ..Gh::default()
+            ..Gh::on(lane::VirtualClock::new(now()))
         }
     }
 

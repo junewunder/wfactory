@@ -280,7 +280,7 @@ fn runs_new_tests() -> Run {
 fn github() -> Gh {
     Gh {
         words_from: WORDS_FROM,
-        ..Gh::default()
+        ..Gh::on(wf::SystemClock)
     }
 }
 

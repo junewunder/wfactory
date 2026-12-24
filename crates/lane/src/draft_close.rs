@@ -119,7 +119,7 @@ pub(crate) fn retry(store: &Store, site: &Site<'_>, key: Option<&str>) -> Result
     for unit in units {
         if site.gh.backoff.file().is_some_and(|path| {
             crate::read_github(path)
-                .backing_off(crate::github::now())
+                .backing_off(site.gh.clock.now())
                 .is_some()
         }) {
             return Ok(false);

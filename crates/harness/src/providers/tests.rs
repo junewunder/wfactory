@@ -128,7 +128,7 @@ impl Factory {
                 patience: Duration::from_secs(5),
                 spread: Duration::ZERO,
             },
-            ..Gh::default()
+            ..Gh::on(harness.clock.clone())
         };
         let issue = root.join("issue.json");
         std::fs::write(&issue, raw_answer(labels).to_string()).unwrap();

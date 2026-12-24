@@ -211,7 +211,7 @@ impl World {
             .env("PATH", "/no-worker-here")
             .gh(lane::Gh {
                 program,
-                ..lane::Gh::default()
+                ..lane::Gh::on(lane::VirtualClock::new(now()))
             })
     }
 

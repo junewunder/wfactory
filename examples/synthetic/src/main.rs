@@ -95,7 +95,7 @@ fn factory() -> Factory {
     let factory = Factory::new("synthetic-factory")
         .gh(Gh {
             program: PathBuf::from(gh.as_deref().unwrap_or("gh")),
-            ..Gh::default()
+            ..Gh::on(wf::SystemClock)
         })
         .pull_requests(LONG_ENOUGH_TO_ASK_GH_SEVERAL_TIMES)
         .looks_at_jobs_every(LOOK)
