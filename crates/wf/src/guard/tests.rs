@@ -1,4 +1,8 @@
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use super::*;
+
+const LONG_ENOUGH: Duration = Duration::from_mins(1);
 
 fn guard(name: &str, answer: Answer, stops: Pattern) -> Guard {
     Guard {
@@ -25,8 +29,12 @@ fn never_looks(_: LooksAgain, _: &Asked<'_>) -> anyhow::Result<Option<Advice>> {
     anyhow::bail!("no guard here looks again")
 }
 
+fn judged(guards: &[Guard], event: Event) -> Judged<'_> {
+    Judging::all_at_once(guards, &Arc::new(event), never_looks, LONG_ENOUGH).judged()
+}
+
 fn answer(guards: &[Guard], example: &Example) -> hook::Answer {
-    judge(guards, &example.event(), never_looks).answer()
+    judged(guards, example.event()).answer()
 }
 
 fn stops(pattern: &Pattern, example: &Example) -> bool {
@@ -71,7 +79,7 @@ fn a_glob_is_read_from_the_top_of_the_checkout_and_an_absolute_one_from_the_root
             Answer::Refuse,
             Pattern::Edits(vec![glob.into()]),
         )];
-        judge(&guards, &event, never_looks).answer() != hook::Answer::Nothing
+        judged(&guards, event).answer() != hook::Answer::Nothing
     };
     for (glob, file, stopped) in [
         ("deep/*.lock", "a.lock", true),
@@ -138,22 +146,23 @@ fn a_guard_that_panics_or_fails_lets_the_call_through_and_the_others_still_answe
     let warns = guard("warns", Answer::Warn, runs("fold", &[]));
     let guards = [panics, fails, warns];
     let event = Example::runs("fold --wet").event();
-    let judged = judge(&guards, &event, never_looks);
+    let judged = judged(&guards, event);
     assert_eq!(
         judged.answer(),
         hook::Answer::ForAgent(String::from("warns forbids it. Do as warns says."))
     );
-    let broken: Vec<String> = judged
+    let broken: Vec<(&str, &Failure)> = judged
         .broken
         .iter()
-        .map(|broken| format!("{}: {:#}", broken.guard.name, broken.error))
+        .map(|broken| (broken.guard.name.as_str(), &broken.failure))
         .collect();
-    assert_eq!(
-        broken,
-        [
-            "panics: it panicked: out of paper",
-            "fails: no guard here looks again"
-        ]
+    let no_look = Failure::Error(String::from("no guard here looks again"));
+    assert!(
+        matches!(
+            broken.as_slice(),
+            [("panics", Failure::Panicked { .. }), ("fails", failure)] if **failure == no_look
+        ),
+        "{broken:?}"
     );
 }
 
@@ -161,14 +170,17 @@ fn a_guard_that_panics_or_fails_lets_the_call_through_and_the_others_still_answe
 fn the_second_look_is_asked_only_about_a_call_the_pattern_matches_and_has_the_last_word() {
     let mut asks = guard("asks", Answer::Refuse, runs("fold", &["--wet"]));
     asks.looks_again = Some(|_, _| Ok(None));
-    let looked = std::cell::Cell::new(0);
+    let looked = Arc::new(AtomicU32::new(0));
     let judged_as = |command: &str, found: Option<Advice>| {
-        let event = Example::runs(command).event();
-        judge(std::slice::from_ref(&asks), &event, |_, _| {
-            looked.set(looked.get() + 1);
+        let event = Arc::new(Example::runs(command).event());
+        let counts = Arc::clone(&looked);
+        let look_again = move |_: LooksAgain, _: &Asked<'_>| {
+            counts.fetch_add(1, Ordering::Relaxed);
             Ok(found.clone())
-        })
-        .answer()
+        };
+        Judging::all_at_once(std::slice::from_ref(&asks), &event, look_again, LONG_ENOUGH)
+            .judged()
+            .answer()
     };
     let found = Advice {
         reason: String::from("The paper tears."),
@@ -178,13 +190,13 @@ fn the_second_look_is_asked_only_about_a_call_the_pattern_matches_and_has_the_la
         judged_as("fold --dry", Some(found.clone())),
         hook::Answer::Nothing
     );
-    assert_eq!(looked.get(), 0);
+    assert_eq!(looked.load(Ordering::Relaxed), 0);
     assert_eq!(judged_as("fold --wet", None), hook::Answer::Nothing);
     assert_eq!(
         judged_as("fold --wet", Some(found)),
         hook::Answer::Refusal(String::from("The paper tears. Dry it first."))
     );
-    assert_eq!(looked.get(), 2);
+    assert_eq!(looked.load(Ordering::Relaxed), 2);
 }
 
 #[test]

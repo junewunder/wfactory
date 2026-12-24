@@ -62,7 +62,7 @@ impl Debug for Hooks {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Script {
     calls: Vec<Call>,
     seen: BTreeMap<JobName, Observed>,
@@ -112,6 +112,9 @@ impl Default for Script {
     }
 }
 
+#[derive(Clone)]
+pub struct SavedScript(Script);
+
 #[derive(Debug, Default)]
 pub struct Scripted {
     script: Mutex<Script>,
@@ -125,6 +128,14 @@ impl Scripted {
 
     fn script(&self) -> MutexGuard<'_, Script> {
         self.script.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn saved(&self) -> SavedScript {
+        SavedScript(self.script().clone())
+    }
+
+    pub fn put_back(&self, saved: &SavedScript) {
+        *self.script() = saved.0.clone();
     }
 
     pub fn set(&self, name: &JobName, observed: Observed) {

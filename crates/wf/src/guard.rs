@@ -3,11 +3,14 @@ use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use globset::GlobBuilder;
 
 use crate::hand::Hand;
+use crate::hook::hearing::{Ask, Asking, Failure};
 use crate::hook::{self, App, Call, Event, Moment};
 use crate::report::shell::{Ran, Variables, everything_ran, pipelines};
 
@@ -242,39 +245,63 @@ struct Fired<'g> {
 
 struct Broken<'g> {
     guard: &'g Guard,
-    error: anyhow::Error,
+    failure: Failure,
 }
 
-#[derive(Default)]
 pub(crate) struct Judged<'g> {
     fired: Vec<Fired<'g>>,
     broken: Vec<Broken<'g>>,
+    limit: Duration,
 }
 
-pub(crate) fn judge<'g>(
+pub(crate) struct Judging<'g> {
     guards: &'g [Guard],
-    event: &Event,
-    look_again: impl Fn(LooksAgain, &Asked<'_>) -> anyhow::Result<Option<Advice>>,
-) -> Judged<'g> {
-    let mut judged = Judged::default();
-    let Some(asked) = Asked::of(event) else {
-        return judged;
-    };
-    for guard in guards {
-        let advice = unless_it_panics(|| {
-            Ok(match (guard.stops.matches(&asked)?, guard.looks_again) {
-                (false, _) => None,
-                (true, None) => Some(guard.advice.clone()),
-                (true, Some(looks)) => look_again(looks, &asked)?,
-            })
+    asking: Asking<Option<Advice>>,
+    limit: Duration,
+}
+
+impl<'g> Judging<'g> {
+    pub(crate) fn all_at_once<L>(
+        guards: &'g [Guard],
+        event: &Arc<Event>,
+        look_again: L,
+        limit: Duration,
+    ) -> Judging<'g>
+    where
+        L: Fn(LooksAgain, &Asked<'_>) -> anyhow::Result<Option<Advice>> + Clone + Send + 'static,
+    {
+        let guards = match event.moment {
+            Moment::BeforeTool(_) => guards,
+            _ => &[],
+        };
+        let asked = guards.iter().map(|guard| {
+            let name = guard.name.clone();
+            let (guard, event, look_again) = (guard.clone(), Arc::clone(event), look_again.clone());
+            let ask: Ask<Option<Advice>> = Box::new(move || guard.advises(&event, look_again));
+            (name, ask)
         });
-        match advice {
-            Ok(None) => {}
-            Ok(Some(advice)) => judged.fired.push(Fired { guard, advice }),
-            Err(error) => judged.broken.push(Broken { guard, error }),
+        Judging {
+            guards,
+            asking: Asking::all_at_once(asked, limit),
+            limit,
         }
     }
-    judged
+
+    pub(crate) fn judged(self) -> Judged<'g> {
+        let mut judged = Judged {
+            fired: Vec::new(),
+            broken: Vec::new(),
+            limit: self.limit,
+        };
+        for (guard, said) in self.guards.iter().zip(self.asking.said()) {
+            match said.answer {
+                Ok(None) => {}
+                Ok(Some(advice)) => judged.fired.push(Fired { guard, advice }),
+                Err(failure) => judged.broken.push(Broken { guard, failure }),
+            }
+        }
+        judged
+    }
 }
 
 impl Judged<'_> {
@@ -318,11 +345,16 @@ impl Judged<'_> {
                 "guard.fired"
             );
         }
-        for Broken { guard, error } in &self.broken {
+        for Broken { guard, failure } in &self.broken {
+            let error = match failure {
+                Failure::Error(error) => error.clone(),
+                Failure::Panicked { at } => format!("it panicked at {at}"),
+                Failure::OverTime => format!("it gave no answer within {:?}", self.limit),
+            };
             tracing::warn!(
                 name: "guard.failed",
                 guard = guard.name,
-                error = format!("{error:#}"),
+                error,
                 "guard.failed"
             );
         }
@@ -330,6 +362,21 @@ impl Judged<'_> {
 }
 
 impl Guard {
+    fn advises(
+        self,
+        event: &Event,
+        look_again: impl Fn(LooksAgain, &Asked<'_>) -> anyhow::Result<Option<Advice>>,
+    ) -> anyhow::Result<Option<Advice>> {
+        let Some(asked) = Asked::of(event) else {
+            return Ok(None);
+        };
+        Ok(match (self.stops.matches(&asked)?, self.looks_again) {
+            (false, _) => None,
+            (true, None) => Some(self.advice),
+            (true, Some(looks)) => look_again(looks, &asked)?,
+        })
+    }
+
     fn matches_example(&self, example: &Example) -> anyhow::Result<bool> {
         let event = example.event();
         unless_it_panics(|| Asked::of(&event).map_or(Ok(false), |asked| self.stops.matches(&asked)))

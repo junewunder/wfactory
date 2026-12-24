@@ -108,7 +108,23 @@ impl Hand<'_, ()> {
         self,
         run: impl FnOnce(&mut Hand<'_>) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
-        let mut store = crate::commands::open_store(self.state_dir, self.now())?;
+        let store = crate::commands::open_store(self.state_dir, self.now())?;
+        self.over(store, run)
+    }
+
+    pub(crate) fn with_a_store_whose_move_is_an_error<T>(
+        self,
+        run: impl FnOnce(&mut Hand<'_>) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let store = crate::commands::open_store(self.state_dir, self.now())?;
+        self.over(store.reporting_moves(), run)
+    }
+
+    fn over<T>(
+        self,
+        mut store: Store,
+        run: impl FnOnce(&mut Hand<'_>) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
         run(&mut Hand {
             store: &mut store,
             state_dir: self.state_dir,
