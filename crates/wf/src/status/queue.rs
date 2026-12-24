@@ -10,9 +10,11 @@ use store::Store;
 use tracker::{Exemption, LabelFilter, Tracker, UnitId};
 
 use super::clock_time;
+use super::held_back::{HeldIssue, in_short};
 use crate::logging::log_path;
 
 const NEXT_SHOWN: usize = 10;
+const HELD_BACK: &str = "listed on GitHub, held back with no unit";
 pub const HELD_SEEN_WITHIN: SignedDuration = SignedDuration::from_hours(1);
 pub const CLAIMS_COUNTED_OVER: SignedDuration = SignedDuration::from_hours(6);
 pub const RATE_SHOWN_AFTER: SignedDuration = SignedDuration::from_mins(30);
@@ -103,6 +105,8 @@ pub struct HeldBackLine {
     pub key: String,
     pub title: String,
     pub why: String,
+    #[serde(skip)]
+    pub(super) on: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,6 +192,23 @@ pub struct NextIssue {
     pub(super) labels: Vec<String>,
 }
 
+impl NextIssue {
+    fn line(&self) -> String {
+        let number = format!("#{}", self.number);
+        let title = self
+            .title
+            .strip_prefix(&format!("{number} "))
+            .unwrap_or(&self.title);
+        match (self.unit, self.priority) {
+            (None, _) => format!("{number} {title:?}"),
+            (Some(unit), 0) => format!("{number} {title:?} (unit {unit})"),
+            (Some(unit), priority) => {
+                format!("{number} {title:?} (unit {unit}, priority {priority})")
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct IssuesInOrder {
     pub repo: String,
@@ -196,28 +217,18 @@ pub struct IssuesInOrder {
 }
 
 impl IssuesInOrder {
-    fn line(&self) -> String {
-        let mut shown: Vec<String> = self
-            .issues
-            .iter()
-            .take(NEXT_SHOWN)
-            .map(|issue| match (issue.unit, issue.priority) {
-                (None, _) => format!("#{}", issue.number),
-                (Some(unit), 0) => format!("#{} (unit {unit})", issue.number),
-                (Some(unit), priority) => {
-                    format!("#{} (unit {unit}, priority {priority})", issue.number)
-                }
-            })
-            .collect();
-        if self.issues.len() > NEXT_SHOWN {
-            shown.push(format!("{} more", self.issues.len() - NEXT_SHOWN));
+    fn lines(&self) -> String {
+        let mut lines = format!(
+            "  lanes take {} issues labelled {} in this order:\n",
+            self.repo, self.label
+        );
+        for issue in self.issues.iter().take(NEXT_SHOWN) {
+            lines.push_str(&format!("    {}\n", issue.line()));
         }
-        format!(
-            "  lanes take {} issues labelled {} in this order: {}\n",
-            self.repo,
-            self.label,
-            shown.join(", ")
-        )
+        if self.issues.len() > NEXT_SHOWN {
+            lines.push_str(&format!("    {} more\n", self.issues.len() - NEXT_SHOWN));
+        }
+        lines
     }
 }
 
@@ -455,7 +466,7 @@ impl Queue {
             queued.stale
         ));
         for next in &self.next {
-            text.push_str(&next.line());
+            text.push_str(&next.lines());
         }
         for held in &self.held_elsewhere {
             let who = match &held.unit {
@@ -500,18 +511,24 @@ impl Queue {
                 ));
             }
         }
-        for new in &self.new {
+        if !self.new.is_empty() {
             text.push_str(&format!(
-                "  listed on GitHub with no unit yet: {} {:?}\n",
-                new.key, new.title
+                "  listed on GitHub with no unit yet: {}, each in queue.new of `status --json`\n",
+                counted(self.new.len(), "issue", "issues")
             ));
         }
-        for held in &self.held_back {
-            text.push_str(&format!(
-                "  listed on GitHub, held back with no unit: {} {:?} waits on {}\n",
-                held.key, held.title, held.why
-            ));
-        }
+        let held_back: Vec<HeldIssue<'_>> = self
+            .held_back
+            .iter()
+            .map(|held| HeldIssue {
+                line: format!(
+                    "{HELD_BACK}: {} {:?} waits on {}",
+                    held.key, held.title, held.why
+                ),
+                on: &held.on,
+            })
+            .collect();
+        text.push_str(&in_short(&held_back, HELD_BACK, "queue.held_back"));
         for unknown in &self.unknown {
             text.push_str(&format!(
                 "  cannot tell which queued units are stale: {unknown}\n"
@@ -521,8 +538,13 @@ impl Queue {
 }
 
 pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Result<Queue> {
-    let held_back =
-        crate::issue_needs::held_back(&crate::issue_needs::issue_waits(store.state_dir())?);
+    let issue_waits = crate::issue_needs::issue_waits(store.state_dir())?;
+    let held_back = crate::issue_needs::held_back(&issue_waits);
+    let waits_on: BTreeMap<String, Vec<String>> =
+        crate::issue_needs::with_what_each_waits_on(store.state_dir(), &issue_waits)?
+            .into_iter()
+            .filter_map(|wait| Some((wait.key()?, wait.on)))
+            .collect();
     let factory_holds = crate::issue_needs::factory_holds(store.state_dir())?;
     let held_by_factory = |key: &str, title: &str, labels: &[String]| {
         let (hold, why) = factory_holds
@@ -667,6 +689,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
                         .held_by_factory
                         .extend(held_by_factory(&key, &issue.title, labels));
                     shown.held_back.push(HeldBackLine {
+                        on: waits_on.get(&key).cloned().unwrap_or_default(),
                         key,
                         title: issue.title.clone(),
                         why: why.clone(),

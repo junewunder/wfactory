@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Hand, IssueQueue, Issues, NOT_THE_FACTORYS_WORDS, NewUnit, On, Timestamp, UnitId};
 
 pub(crate) const ISSUE_WAITS: &str = "issue-waits.json";
+const ISSUES_WAIT_ON: &str = "issues-wait-on.json";
 pub(crate) const FACTORY_HOLDS: &str = "factory-holds.json";
 const WAITS_ON: &str = " waits on ";
 
@@ -17,12 +18,15 @@ fn issue_wait_line(repo: &str, number: u64, reasons: &[String]) -> String {
 pub(crate) fn held_back(lines: &[String]) -> BTreeMap<String, String> {
     lines
         .iter()
-        .filter_map(|line| {
-            let (issue, why) = line.split_once(WAITS_ON)?;
-            let (repo, number) = issue.rsplit_once('#')?;
-            Some((crate::issue_key(repo, number.parse().ok()?), why.to_owned()))
-        })
+        .filter_map(|line| key_and_why(line))
+        .map(|(key, why)| (key, why.to_owned()))
         .collect()
+}
+
+fn key_and_why(line: &str) -> Option<(String, &str)> {
+    let (issue, why) = line.split_once(WAITS_ON)?;
+    let (repo, number) = issue.rsplit_once('#')?;
+    Some((crate::issue_key(repo, number.parse().ok()?), why))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +38,38 @@ pub(crate) struct FactoryHold {
 
 pub(crate) fn issue_waits(state_dir: &Path) -> anyhow::Result<Vec<String>> {
     kept(state_dir, ISSUE_WAITS)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct IssueWait {
+    pub(crate) line: String,
+    pub(crate) on: Vec<String>,
+}
+
+impl IssueWait {
+    pub(crate) fn key(&self) -> Option<String> {
+        Some(key_and_why(&self.line)?.0)
+    }
+}
+
+pub(crate) fn with_what_each_waits_on(
+    state_dir: &Path,
+    lines: &[String],
+) -> anyhow::Result<Vec<IssueWait>> {
+    let named: Vec<IssueWait> = kept(state_dir, ISSUES_WAIT_ON)?;
+    Ok(lines
+        .iter()
+        .map(|line| {
+            let known = named.iter().find(|wait| wait.line == *line);
+            known.cloned().unwrap_or_else(|| IssueWait {
+                line: line.clone(),
+                on: key_and_why(line)
+                    .map(|(_, why)| why.to_owned())
+                    .into_iter()
+                    .collect(),
+            })
+        })
+        .collect())
 }
 
 pub(crate) fn factory_holds(state_dir: &Path) -> anyhow::Result<Vec<FactoryHold>> {
@@ -284,6 +320,24 @@ impl Hand<'_> {
                 holds.entry(n).or_default().push(format!("#{p} (open)"));
             }
         }
+        let waits: Vec<IssueWait> = holds
+            .iter()
+            .map(|(n, reasons)| {
+                let hold = by_factory.get(n);
+                IssueWait {
+                    line: issue_wait_line(issues.repo(), *n, reasons),
+                    on: reasons
+                        .iter()
+                        .flat_map(|reason| match hold {
+                            Some(hold) if hold.why == *reason && !hold.waits_on.is_empty() => {
+                                hold.waits_on.clone()
+                            }
+                            _ => vec![reason.clone()],
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
         let mut held_by_factory_alone = BTreeMap::<String, BTreeMap<String, String>>::new();
         for (number, hold) in by_factory {
             if holds[&number].len() == 1 {
@@ -293,10 +347,8 @@ impl Hand<'_> {
                     .insert(crate::issue_key(issues.repo(), number), hold.why);
             }
         }
-        let messages: Vec<_> = holds
-            .into_iter()
-            .map(|(n, reasons)| issue_wait_line(issues.repo(), n, &reasons))
-            .collect();
+        let messages: Vec<&String> = waits.iter().map(|wait| &wait.line).collect();
+        keep(self.state_dir(), ISSUES_WAIT_ON, &waits)?;
         keep(self.state_dir(), ISSUE_WAITS, &messages)?;
         if holds_failed {
             return Ok(());
@@ -444,7 +496,16 @@ mod tests {
                 if why.as_ref().is_ok_and(|why| why == "broken") {
                     return Err(String::from("git gave no answer"));
                 }
-                Ok(why.into_iter().map(|why| (2, why.into())).collect())
+                Ok(why
+                    .into_iter()
+                    .map(|why| {
+                        let hold = lane::IssueHold {
+                            waits_on: vec!["unit 8".into(), "unit 9".into()],
+                            ..why.into()
+                        };
+                        (2, hold)
+                    })
+                    .collect())
             }),
         };
         let mut hand = Hand {
@@ -490,6 +551,16 @@ mod tests {
                 ("github:o/r#3".into(), "#2 (open)".into()),
             ]),
             "the factory's hold shows beside the blocker's"
+        );
+        let waits_on: Vec<Vec<String>> =
+            with_what_each_waits_on(dir.path(), &issue_waits(dir.path())?)?
+                .into_iter()
+                .map(|wait| wait.on)
+                .collect();
+        assert_eq!(
+            waits_on,
+            [vec!["unit 8", "unit 9"], vec!["#2 (open)"]],
+            "what a hold waits on is named apart from its reason"
         );
         assert_eq!(
             factory_holds(dir.path())?,

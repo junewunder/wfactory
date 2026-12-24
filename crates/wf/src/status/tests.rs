@@ -1857,7 +1857,7 @@ fn status_shows_issues_in_the_order_lanes_take_them() {
     let mut text = String::new();
     queue.human(&mut text);
     let order = format!(
-        "  lanes take o/r issues labelled wf in this order: #9 (unit {ninth}, priority 10), #2 (unit {second}), #3 (unit {third}), #4, #1 (unit {first}, priority -1)\n"
+        "  lanes take o/r issues labelled wf in this order:\n    #9 \"task\" (unit {ninth}, priority 10)\n    #2 \"task\" (unit {second})\n    #3 \"task\" (unit {third})\n    #4 \"task 4\"\n    #1 \"task\" (unit {first}, priority -1)\n"
     );
     assert!(text.contains(&order), "{text}");
 }
@@ -1944,6 +1944,7 @@ fn an_issue_held_back_by_its_blockers_is_not_called_takeable_and_leaves_a_lane_n
             key: lane::issue_key("o/r", 7),
             title: String::from("task 7"),
             why: String::from("other/x#2 (open)"),
+            on: vec![String::from("other/x#2 (open)")],
         }]
     );
     assert_eq!((queue.queued.takeable, queue.queued.waiting), (0, 1));
@@ -1958,6 +1959,95 @@ fn an_issue_held_back_by_its_blockers_is_not_called_takeable_and_leaves_a_lane_n
         text.contains(
             "  listed on GitHub, held back with no unit: github:o/r#7 \"task 7\" waits on other/x#2 (open)\n"
         ),
+        "{text}"
+    );
+}
+
+fn status_with_listed(store: &mut Store, numbers: &[u64]) -> super::Status {
+    let os = os::Scripted::new();
+    let mut shown = status(store, &os, at(9), None, &NO_SCOPES, None).unwrap();
+    let seen = super::QueueSeen {
+        listed: vec![listed_issues(numbers, 8)],
+        issue_kinds: vec![String::from("issue")],
+        ..super::QueueSeen::default()
+    };
+    shown.with_queue(super::queue(store, at(9), &seen).unwrap());
+    shown
+}
+
+#[test]
+fn a_longer_list_of_issues_with_no_unit_adds_no_line_and_json_still_lists_each() {
+    let shown_with = |count: u64| {
+        let db = Db::new();
+        status_with_listed(&mut db.store(), &(1..=count).collect::<Vec<_>>())
+    };
+    let (few, many) = (shown_with(20), shown_with(200));
+    let lines = |shown: &super::Status| crate::output::Render::human(shown).lines().count();
+    assert_eq!(lines(&many), lines(&few));
+    let text = crate::output::Render::human(&many);
+    assert!(
+        text.contains("  listed on GitHub with no unit yet: 200 issues"),
+        "{text}"
+    );
+    assert!(text.contains("    190 more\n"), "{text}");
+    let json = serde_json::to_value(&many).unwrap();
+    assert_eq!(json["queue"]["new"].as_array().unwrap().len(), 200);
+    assert_eq!(json["queue"]["new"][199]["title"], "task 200");
+}
+
+#[test]
+fn the_titles_shown_are_the_first_in_the_lanes_order_whatever_their_numbers() {
+    let db = Db::new();
+    let mut store = db.store();
+    let urgent = issue_unit(&mut store, 15, &[], 1);
+    Tracker::new(&mut store).prioritize(urgent, 10).unwrap();
+    let shown = status_with_listed(&mut store, &(1..=20).collect::<Vec<_>>());
+    let text = crate::output::Render::human(&shown);
+    let first = format!("in this order:\n    #15 \"task\" (unit {urgent}, priority 10)\n    #1 ");
+    assert!(text.contains(&first), "{text}");
+    assert!(text.contains("\"task 9\""), "{text}");
+    assert!(!text.contains("\"task 10\""), "{text}");
+}
+
+#[test]
+fn many_held_back_issues_are_counted_by_what_they_wait_on_and_json_still_lists_each() {
+    let db = Db::new();
+    let mut store = db.store();
+    let waits: Vec<String> = (1..=30)
+        .map(|n| {
+            let blocker = if n <= 20 { 101 } else { 102 };
+            format!("o/r#{n} waits on #{blocker} (open)")
+        })
+        .collect();
+    std::fs::write(
+        store.state_dir().join(crate::issue_needs::ISSUE_WAITS),
+        json!(waits).to_string(),
+    )
+    .unwrap();
+    let numbers: Vec<u64> = (1..=30).collect();
+    let shown = status_with_listed(&mut store, &numbers);
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains("  listed on GitHub, held back with no unit: github:o/r#3 \"task 3\" waits on #101 (open)\n  listed on GitHub, held back with no unit: 27 more, each in queue.held_back of `status --json`. Of all 30, 20 wait on #101 (open); 10 wait on #102 (open)\n"),
+        "{text}"
+    );
+    assert_eq!(
+        text.matches("waits on #10").count(),
+        3,
+        "no other part of status prints each of them again: {text}"
+    );
+    let json = serde_json::to_value(&shown).unwrap();
+    assert_eq!(json["queue"]["held_back"].as_array().unwrap().len(), 30);
+    assert_eq!(json["waits"]["issues"], json!(waits));
+
+    let unread = status_with_listed(&mut store, &[]);
+    let text = crate::output::Render::human(&unread);
+    assert!(
+        text.contains("waits:\n  o/r#1 waits on #101 (open)\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  issues that wait: 27 more, each in waits.issues of `status --json`. Of all 30, 20 wait on #101 (open); 10 wait on #102 (open)\n"),
         "{text}"
     );
 }

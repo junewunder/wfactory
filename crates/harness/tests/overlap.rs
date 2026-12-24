@@ -348,6 +348,15 @@ fn nothing_shared_is_said_in_words() {
     assert!(said.contains("No waiting issue names a file"), "{said}");
 }
 
+fn waits_of(status: &str, number: u64) -> Vec<&str> {
+    let issue = format!("github:o/r#{number} ");
+    status
+        .lines()
+        .filter(|line| line.contains(&issue))
+        .filter_map(|line| Some(line.split_once(" waits on ")?.1))
+        .collect()
+}
+
 #[test]
 fn status_says_which_unit_and_files_a_held_issue_waits_on_only_while_holding_is_on() {
     let world = World::new(&[
@@ -358,7 +367,7 @@ fn status_says_which_unit_and_files_a_held_issue_waits_on_only_while_holding_is_
     let tree = world.work_tree(&claim, "main");
     edit(&tree, "src/a.rs");
     let why = format!(
-        "o/r#1 waits on Already taken (unit {}), which is changing src/a.rs",
+        "Already taken (unit {}), which is changing src/a.rs",
         claim.unit.id
     );
     let status = || {
@@ -366,19 +375,19 @@ fn status_says_which_unit_and_files_a_held_issue_waits_on_only_while_holding_is_
         world.says(&["status"])
     };
     let off = status();
-    assert!(!off.contains("o/r#1 waits on"), "{off}");
+    assert!(waits_of(&off, 1).is_empty(), "{off}");
 
     let said = world.overlap(&["--hold", "on"]);
     assert!(said.contains("Holding is on"), "{said}");
     assert_eq!(world.report()["holding"], true);
     let on = status();
-    assert!(on.contains(&why), "{on}");
-    assert!(!on.contains("o/r#2 waits on"), "{on}");
+    assert_eq!(waits_of(&on, 1), [why], "{on}");
+    assert!(waits_of(&on, 2).is_empty(), "{on}");
 
     let said = world.overlap(&["--hold", "off"]);
     assert!(said.contains("Holding is off"), "{said}");
     let off = status();
-    assert!(!off.contains("o/r#1 waits on"), "{off}");
+    assert!(waits_of(&off, 1).is_empty(), "{off}");
 }
 
 #[test]
@@ -401,7 +410,7 @@ fn an_exemption_is_shown_with_who_and_why_and_a_unit_held_first_in_line_for_an_h
         world.says(&["status"])
     };
     let held = status();
-    assert!(held.contains("o/r#1 waits on"), "{held}");
+    assert_eq!(waits_of(&held, 1).len(), 1, "{held}");
     let why = "it ends the conflicts";
     let exempt = ["tracker", "exempt", "o/r#1", "--by", "overseer-1"];
     let said = world.says(&[&exempt[..], &["--note", why]].concat());
@@ -410,8 +419,8 @@ fn an_exemption_is_shown_with_who_and_why_and_a_unit_held_first_in_line_for_an_h
         "{said}"
     );
     let shown = status();
-    assert!(!shown.contains("o/r#1 waits on"), "{shown}");
-    assert!(shown.contains("o/r#3 waits on"), "{shown}");
+    assert!(waits_of(&shown, 1).is_empty(), "{shown}");
+    assert_eq!(waits_of(&shown, 3).len(), 1, "{shown}");
     assert!(
         shown.contains("exempt from the factory's hold:") && shown.contains(why),
         "{shown}"
@@ -432,7 +441,7 @@ fn an_exemption_is_shown_with_who_and_why_and_a_unit_held_first_in_line_for_an_h
     world.says(&["tracker", "unexempt", "o/r#4"]);
     world.says(&["tracker", "unexempt", "o/r#1"]);
     let back = status();
-    assert!(back.contains("o/r#1 waits on"), "{back}");
+    assert_eq!(waits_of(&back, 1).len(), 1, "{back}");
     assert!(!back.contains(why), "{back}");
 
     let urgent = {
@@ -525,11 +534,11 @@ fn another_machines_pull_request_is_named_with_its_files_and_an_unread_branch_as
     world.overlap(&["--hold", "on"]);
     world.says(&["schedule", "run", "issue-needs"]);
     let status = world.says(&["status"]);
-    assert!(
-        status.contains(
-            "o/r#1 waits on pull request #7 for Taken elsewhere (#5), which is changing src/a.rs"
-        ),
+    let why = "Taken elsewhere (#5), which is changing src/a.rs";
+    assert_eq!(
+        waits_of(&status, 1),
+        [format!("pull request #7 for {why}")],
         "{status}"
     );
-    assert!(!status.contains("o/r#2 waits on"), "{status}");
+    assert!(waits_of(&status, 2).is_empty(), "{status}");
 }
