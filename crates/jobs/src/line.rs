@@ -1,11 +1,11 @@
 use jiff::{SignedDuration, Timestamp};
 use machines::place_in_line::{Event, State};
 use machines::{Machine, memory_hold as hold, step};
-use os::{Admission, EarlierPeak, InLine, JobName, Ticket};
+use os::{Admission, EarlierPeak, InLine, JobName, SaidInLine, Ticket};
 use serde::Serialize;
 
 use crate::memory_hold::{self, HeldForACheck};
-use crate::types::{Expected, Promise, Room};
+use crate::types::{Expected, NoRoom, Promise, Room};
 use crate::{DEFAULT_ROOM_POLL, Request};
 
 pub const FIRST_IN_LINE_POLL: SignedDuration = SignedDuration::from_secs(5);
@@ -103,16 +103,14 @@ impl Asking {
         self,
         request: &'r Request,
         memory_earlier_peak: Option<EarlierPeak>,
-        room: &'r Room,
-        standing: &'r Standing,
+        no_room: &'r NoRoom,
         now: Timestamp,
     ) -> Refused<'r> {
         Refused {
             asking: self,
             request,
             memory_earlier_peak,
-            room,
-            standing,
+            no_room,
             now,
         }
     }
@@ -128,32 +126,34 @@ pub(crate) struct Refused<'r> {
     asking: Asking,
     request: &'r Request,
     memory_earlier_peak: Option<EarlierPeak>,
-    room: &'r Room,
-    standing: &'r Standing,
+    no_room: &'r NoRoom,
     now: Timestamp,
 }
 
 impl Refused<'_> {
     pub(crate) fn keeps_a_place(&self) -> bool {
-        !self.standing.places.is_empty()
+        !self.no_room.standing.places.is_empty()
             || (self.asking.merge_check && self.request.memory_needed.is_some())
     }
 
     pub(crate) fn is_next(&self) -> bool {
-        self.standing.is_next
+        self.no_room.standing.is_next
     }
 
     fn told_its_memory_hold(&self, expected: &Expected) -> Option<hold::Event> {
-        if self.room.unseen.is_some() || self.room.available.known().is_none() {
+        if self.no_room.room.unseen.is_some() || self.no_room.room.available.known().is_none() {
             return None;
         }
-        let waits_for_memory =
-            !self.room.has_memory_for(expected) || !self.standing.memory_held_for.is_empty();
-        let lacks_nothing_else = !self.room.disk.refuses()
-            && self.room.full_slots(&self.request.slots).is_empty()
-            && self.standing.goes_first.is_empty();
+        let waits_for_memory = !self.no_room.room.has_memory_for(expected)
+            || !self.no_room.standing.memory_held_for.is_empty();
+        let lacks_nothing_else = !self.no_room.room.disk.refuses()
+            && self.no_room.room.full_slots(&self.request.slots).is_empty()
+            && self.no_room.standing.goes_first.is_empty();
         Some(
-            if waits_for_memory && lacks_nothing_else && self.room.has_ever_memory_for(expected) {
+            if waits_for_memory
+                && lacks_nothing_else
+                && self.no_room.room.has_ever_memory_for(expected)
+            {
                 hold::Event::LacksOnlyMemory
             } else {
                 hold::Event::CouldNotUseIt
@@ -165,7 +165,7 @@ impl Refused<'_> {
         self.now
     }
 
-    fn ticket(&self, wait: JobName) -> Ticket {
+    fn ticket(&self, wait: JobName, since: Timestamp) -> Ticket {
         let ticket = Ticket {
             wait,
             asker: self.asking.asker.clone(),
@@ -176,14 +176,24 @@ impl Refused<'_> {
             slots: self.request.slots.clone(),
             memory_needed: self.request.memory_needed,
             memory_earlier_peak: self.memory_earlier_peak,
-            memory_reserve: self.room.reserve,
-            disk_refuses: self.room.disk.refuses(),
+            memory_reserve: self.no_room.room.reserve,
+            disk_refuses: self.no_room.room.disk.refuses(),
             memory_held: None,
+            said: Some(SaidInLine {
+                factory: self.asking.factory.clone(),
+                pid: std::process::id(),
+                argv: os::logged_argv(&self.request.command),
+                dir: self.request.dir.display().to_string(),
+                tag: self.request.tag.clone(),
+                since,
+                why: self.no_room.to_string(),
+            }),
         };
         let Some(expected) = expected_of(&ticket).filter(|_| ticket.merge_check) else {
             return ticket;
         };
         let before = self
+            .no_room
             .room
             .line
             .iter()
@@ -208,11 +218,19 @@ impl Refused<'_> {
         &self,
         place: Option<PlaceInLine>,
         wait: JobName,
+        since: Timestamp,
         admission: &Admission,
     ) -> Option<PlaceInLine> {
-        let ticket = self.ticket(wait);
+        let ticket = self.ticket(wait, since);
         match place {
-            Some(mut place) if self.room.line.iter().any(|seen| seen.wait == ticket.wait) => {
+            Some(mut place)
+                if self
+                    .no_room
+                    .room
+                    .line
+                    .iter()
+                    .any(|seen| seen.wait == ticket.wait) =>
+            {
                 place.asks_again(admission, ticket);
                 Some(place)
             }

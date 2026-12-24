@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use jiff::Timestamp;
-use os::{Admission, EarlierPeak, InLine, JobName, MemoryHeld, Os, Systemd, Ticket};
+use os::{Admission, EarlierPeak, InLine, JobName, MemoryHeld, Os, SaidInLine, Systemd, Ticket};
 
 struct Machine {
     dir: tempfile::TempDir,
@@ -55,6 +55,15 @@ fn heard_at(second: i64) -> Ticket {
             command: vec![String::from("cargo"), String::from("check")],
             dir: PathBuf::from("/work"),
         }),
+        said: Some(SaidInLine {
+            factory: String::from("wf-0a1b2c3d-"),
+            pid: 7,
+            argv: String::from(r#"["cargo", "check"]"#),
+            dir: String::from("/work"),
+            tag: Some(String::from("t1.a1.s2")),
+            since: Timestamp::from_second(1_800_000_000).unwrap(),
+            why: String::from("no room: the slot heavy is full"),
+        }),
     }
 }
 
@@ -103,4 +112,11 @@ fn a_place_this_wf_cannot_read_holds_nobody_back() {
     let _place = machine.admission().join_line(&heard_at(0)).unwrap();
     std::fs::write(machine.places().join("8-1-0"), "of a newer wf").unwrap();
     assert_eq!(machine.line(), waiting(heard_at(0)));
+}
+
+#[test]
+fn a_place_shows_what_its_command_said_to_its_own_factory_only() {
+    let own = heard_at(0).unnamed_unless_of("wf-0a1b2c3d-");
+    assert_eq!(own, heard_at(0));
+    assert_eq!(heard_at(0).unnamed_unless_of("wf-other-").said, None);
 }

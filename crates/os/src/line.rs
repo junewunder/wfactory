@@ -28,6 +28,18 @@ pub struct Ticket {
     pub memory_reserve: u64,
     pub disk_refuses: bool,
     pub memory_held: Option<MemoryHeld>,
+    pub said: Option<SaidInLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaidInLine {
+    pub factory: String,
+    pub pid: u32,
+    pub argv: String,
+    pub dir: String,
+    pub tag: Option<String>,
+    pub since: Timestamp,
+    pub why: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +62,7 @@ impl Ticket {
                 dir: PathBuf::from("another-factorys-folder"),
             };
         }
+        self.said = self.said.filter(|said| said.factory == own_prefix);
         self
     }
 }

@@ -1177,6 +1177,13 @@ field os::line::MemoryHeld::command: Vec<String>
 field os::line::MemoryHeld::dir: std::path::PathBuf
 field os::line::MemoryHeld::factory: String
 field os::line::MemoryHeld::since: jiff::Timestamp
+field os::line::SaidInLine::argv: String
+field os::line::SaidInLine::dir: String
+field os::line::SaidInLine::factory: String
+field os::line::SaidInLine::pid: u32
+field os::line::SaidInLine::since: jiff::Timestamp
+field os::line::SaidInLine::tag: Option<String>
+field os::line::SaidInLine::why: String
 field os::line::Ticket::asked_at: jiff::Timestamp
 field os::line::Ticket::asker: Option<String>
 field os::line::Ticket::disk_refuses: bool
@@ -1187,6 +1194,7 @@ field os::line::Ticket::memory_needed: Option<u64>
 field os::line::Ticket::memory_reserve: u64
 field os::line::Ticket::merge_check: bool
 field os::line::Ticket::resting: bool
+field os::line::Ticket::said: Option<os::line::SaidInLine>
 field os::line::Ticket::slots: Vec<String>
 field os::line::Ticket::wait: os::name::JobName
 field os::memory::Memory::Known::bytes: u64
@@ -2667,6 +2675,7 @@ impl Clone for os::held::InUse
 impl Clone for os::held::WithFiles
 impl Clone for os::line::InLine
 impl Clone for os::line::MemoryHeld
+impl Clone for os::line::SaidInLine
 impl Clone for os::line::Ticket
 impl Clone for os::memory::Memory
 impl Clone for os::name::BadName
@@ -3064,6 +3073,7 @@ impl Eq for os::held::InUse
 impl Eq for os::held::WithFiles
 impl Eq for os::line::InLine
 impl Eq for os::line::MemoryHeld
+impl Eq for os::line::SaidInLine
 impl Eq for os::line::Ticket
 impl Eq for os::memory::Memory
 impl Eq for os::name::BadName
@@ -3420,6 +3430,7 @@ impl PartialEq for os::held::InUse
 impl PartialEq for os::held::WithFiles
 impl PartialEq for os::line::InLine
 impl PartialEq for os::line::MemoryHeld
+impl PartialEq for os::line::SaidInLine
 impl PartialEq for os::line::Ticket
 impl PartialEq for os::memory::Memory
 impl PartialEq for os::name::BadName
@@ -3607,6 +3618,7 @@ impl serde::Deserialize for lane::usage::WindowName
 impl serde::Deserialize for os::Sandbox
 impl serde::Deserialize for os::held::EarlierPeak
 impl serde::Deserialize for os::line::MemoryHeld
+impl serde::Deserialize for os::line::SaidInLine
 impl serde::Deserialize for os::line::Ticket
 impl serde::Deserialize for os::name::JobName
 impl serde::Deserialize for tracker::grants::Grantable
@@ -3717,6 +3729,7 @@ impl serde::Serialize for os::held::EarlierPeak
 impl serde::Serialize for os::held::HeldPeak
 impl serde::Serialize for os::held::WithFiles
 impl serde::Serialize for os::line::MemoryHeld
+impl serde::Serialize for os::line::SaidInLine
 impl serde::Serialize for os::line::Ticket
 impl serde::Serialize for os::memory::Memory
 impl serde::Serialize for os::name::JobName
@@ -4024,6 +4037,7 @@ impl std::fmt::Debug for os::held::WithFiles
 impl std::fmt::Debug for os::line::InLine
 impl std::fmt::Debug for os::line::MemoryHeld
 impl std::fmt::Debug for os::line::Place
+impl std::fmt::Debug for os::line::SaidInLine
 impl std::fmt::Debug for os::line::Ticket
 impl std::fmt::Debug for os::memory::Memory
 impl std::fmt::Debug for os::name::BadName
@@ -4419,6 +4433,7 @@ struct os::held::WithFiles, unnamed
 struct os::line::InLine, unnamed
 struct os::line::MemoryHeld, unnamed
 struct os::line::Place, unnamed
+struct os::line::SaidInLine, unnamed
 struct os::line::Ticket, unnamed
 struct os::name::BadName, unnamed
 struct os::name::JobName, unnamed
