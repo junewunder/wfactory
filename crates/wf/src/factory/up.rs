@@ -33,6 +33,18 @@ impl Factory {
             out.show(&line)?;
             return Ok(ExitCode::SUCCESS);
         }
+        let os = crate::up::systemd();
+        let ignored = if args.keep_settings {
+            let before = std::env::var(crate::up::KEPT_SETTINGS_ENV).ok();
+            let before = crate::up::ignored_before_up_started_again(before)?;
+            let named = &args.change_setting;
+            if let Some(kept) = self.settings_kept(&os, state_dir, named, before.as_deref())? {
+                return Err(kept.start_up_again_with_them());
+            }
+            before.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let exe = os::executable()?;
         let exe = exe.canonicalize().unwrap_or(exe);
         let built_from = std::env::var_os(crate::install::BUILT_FROM_ENV)
@@ -47,8 +59,8 @@ impl Factory {
         if let Some(refused) = self.unrunnable_requirements() {
             anyhow::bail!(refused);
         }
-        let os = crate::up::systemd();
-        match self.up_on(&os, (&root, &exe), args, acting, state_dir, &SystemClock)? {
+        let upped = self.up_on(&os, (&root, &exe), args, acting, state_dir, &SystemClock)?;
+        match upped.having_ignored(ignored) {
             Upped::Opened(line) => out.show(&*line)?,
             Upped::Previewed(line) => out.show(&line)?,
             Upped::HeldUp(line) => {
@@ -60,6 +72,25 @@ impl Factory {
             }
         }
         Ok(ExitCode::SUCCESS)
+    }
+
+    pub(super) fn settings_kept(
+        &self,
+        os: &dyn Os,
+        state_dir: &Path,
+        named: &[String],
+        ignored_before: Option<&[crate::up::SettingChange]>,
+    ) -> anyhow::Result<Option<crate::up::KeptSettings>> {
+        let was = crate::up::settings_to_keep(os, state_dir)?;
+        Ok(crate::up::KeptSettings::to_start_again_with(
+            &crate::up::Passed {
+                by_the_run: &was,
+                by_this_up: &self.passed_env(),
+                in_this_shell: &crate::up::variables_of_this_shell(),
+            },
+            named,
+            ignored_before,
+        ))
     }
 
     pub(super) fn back_on(
@@ -134,7 +165,10 @@ impl Factory {
             stack_lander: args.stack_lander,
         };
         let build = os::Build::running()?;
-        let settings = self.settings_that_change(os, &state_dir, &args.change_setting)?;
+        if args.keep_settings {
+            crate::up::settings_to_keep(os, &state_dir)?;
+        }
+        let settings = self.settings_that_change(os, &state_dir, args)?;
         if let Some(refused) = settings.refused.as_ref().filter(|_| !args.dry_run) {
             anyhow::bail!(refused.clone());
         }
@@ -193,8 +227,7 @@ impl Factory {
                     if let Some(claims) = claims.borrow_mut().as_mut() {
                         claims.still_waits();
                     }
-                    let named = &args.change_setting;
-                    look(self.settings_that_change(os, &state_dir, named)?.changes)
+                    look(self.settings_that_change(os, &state_dir, args)?.changes)
                 };
                 let (mut in_flight, waited) =
                     crate::up::when_quiet((first, looked_at), &look_again, give_up_at, clock)
@@ -235,11 +268,10 @@ impl Factory {
         if let Some(run) = waited.and_then(|waited| waited.stopped(in_flight.run.as_ref(), now)) {
             return Err(tracker::Error::RunStoppedInTheWait(run).into());
         }
-        if waited.is_some() {
-            let named = &args.change_setting;
-            if let Some(refused) = self.settings_that_change(os, &state_dir, named)?.refused {
-                anyhow::bail!(refused);
-            }
+        if waited.is_some()
+            && let Some(refused) = self.settings_that_change(os, &state_dir, args)?.refused
+        {
+            anyhow::bail!(refused);
         }
         if waited.is_some() {
             refuse_ungranted(&in_flight, now)?;
@@ -330,6 +362,7 @@ impl Factory {
             unit_scopes: self.unit_scopes(),
             settings: in_flight.changes.settings,
             beside_settings: in_flight.changes.beside_settings,
+            ignored_settings: Vec::new(),
             in_flight: in_flight.units,
             sign_ins,
             way_back,
