@@ -38,6 +38,7 @@ fn left_over(made: &Arm, to: &Arm) -> Vec<String> {
         wording,
         guides,
         plan_first,
+        three_plans,
         checked_by,
     } = to;
     let inputs = [
@@ -62,6 +63,7 @@ fn left_over(made: &Arm, to: &Arm) -> Vec<String> {
         ("wording", *wording == made.wording),
         ("guides", *guides == made.guides),
         ("plan tool", *plan_first == made.plan_first),
+        ("planners", *three_plans == made.three_plans),
         ("way it is checked", *checked_by == made.checked_by),
     ]
     .into_iter()

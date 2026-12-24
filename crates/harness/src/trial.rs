@@ -1,7 +1,8 @@
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use cases::TRIAL_ARM;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use wf::{Cause, Cx, Factory, Gh, Outcome, RunCheck, Stop, Unit};
 
 use crate::arm::{self, Arm};
@@ -22,7 +23,7 @@ const OFF: &str = "off";
 pub const ISSUE: &str = "issue.json";
 const REFUSES: &str = "false";
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Trial {
     worker: Option<String>,
     arm: Option<String>,
@@ -38,7 +39,40 @@ struct Frozen {
 
 impl Trial {
     pub fn from_env() -> Result<Option<Trial>, String> {
+        if std::env::var_os(TRIAL).is_none()
+            && let Some(state_dir) = std::env::var_os(lane::WF_STATE_DIR)
+            && let Ok(unit) = std::env::var(lane::WF_UNIT)
+        {
+            return Trial::noted_at(&note_of(Path::new(&state_dir), &unit));
+        }
         Trial::read(|name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()))
+    }
+
+    fn noted_at(path: &Path) -> Result<Option<Trial>, String> {
+        let text = match std::fs::read(path) {
+            Ok(text) => text,
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+        };
+        serde_json::from_slice(&text).map(Some).map_err(|error| {
+            format!(
+                "{} does not say which trial its unit is: {error}",
+                path.display()
+            )
+        })
+    }
+
+    fn note_for_its_sessions(&self, path: &Path) -> Result<(), String> {
+        let unfinished = path.with_extension("new");
+        serde_json::to_vec(self)
+            .map_err(std::io::Error::other)
+            .and_then(|text| std::fs::write(&unfinished, text))
+            .and_then(|()| std::fs::rename(&unfinished, path))
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))
     }
 
     fn read(var: impl Fn(&str) -> Option<String>) -> Result<Option<Trial>, String> {
@@ -87,7 +121,6 @@ impl Trial {
         let Some(name) = &self.arm else {
             return factory;
         };
-        let factory = factory.env(TRIAL_ARM, name);
         match arm::named(Some(name.clone())) {
             Ok(Arm {
                 plan_first: Some(plan_first),
@@ -99,7 +132,6 @@ impl Trial {
 
     pub fn factory(self) -> Factory {
         let factory = Factory::new("wfactory-trial")
-            .env(TRIAL, ON)
             .gh(refusing())
             .max_sessions(MAX_SESSIONS)
             .ground_rules(rules::text())
@@ -107,9 +139,7 @@ impl Trial {
             .program(KIND, work);
         let factory = self.with_its_arms_tools(factory);
         offered_to_sessions(match self.worker {
-            Some(program) => {
-                worker::register_stand_in(factory.env(TRIAL_WORKER, &program), program)
-            }
+            Some(program) => worker::register_stand_in(factory, program),
             None => worker::register(factory.requires("claude")),
         })
     }
@@ -127,6 +157,10 @@ fn refusing() -> Gh {
         program: REFUSES.into(),
         ..github()
     }
+}
+
+fn note_of(state_dir: &Path, unit: &str) -> PathBuf {
+    state_dir.join(format!("trial-of-unit-{unit}.json"))
 }
 
 fn frozen(path: &Path, red_base: &RedBase) -> Result<String, String> {
@@ -170,6 +204,9 @@ fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         Ok(arm) => arm,
         Err(why) => return Ok(Outcome::Cant { why }),
     };
+    if let Err(why) = trial.note_for_its_sessions(&note_of(cx.state_dir(), &unit.id.to_string())) {
+        return Ok(Outcome::HandedBack { why });
+    }
     let workspace = cx.workspace()?;
     let issue = cx.gather(&workspace, ISSUE, |_| frozen(&assignment, &red_base))?;
     let at = gathered_in(&workspace, &issue)?

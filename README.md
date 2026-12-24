@@ -115,13 +115,15 @@ Then, once, from a checkout of the repo:
 
 ```bash
 cargo run --release --manifest-path harness/Cargo.toml -- install
-myfactory mcp --install   # writes .mcp.json and the launcher it starts; commit both
+myfactory mcp --install   # writes .mcp.json, .claude/settings.json and their launchers; commit all four
 ```
 
 `install` puts a shim at `~/.local/bin/myfactory` that builds and runs
 the factory from whichever checkout you stand in, main or a worktree, so
 it is never stale. `mcp --install` gives the sessions you start in the
 repo wf's tools, and `myfactory status` says when `.mcp.json` lacks them.
+It also sets the Claude Code hooks that call what the factory registers
+with `on_hook`.
 The toy below is the exception: it works a repo of its own seeding, so it
 is installed with `cargo install`.
 
@@ -152,7 +154,9 @@ cargo xtask check   # the gate: fmt, the repo's own lints, clippy and the tests
 cargo xtask lint    # only its steps that read files, in seconds
 ```
 
-The gate passes at every commit. It takes two to three minutes.
+The gate passes at every commit. It takes two to three minutes. Run again in the
+same checkout, it skips test programs that passed within the last six hours and
+can see no change since. `cargo xtask check --every-test` skips none.
 
 ## Try the toy factory
 

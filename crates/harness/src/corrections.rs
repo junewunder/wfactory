@@ -28,7 +28,7 @@ pub fn gather(
     Ok((corrections.bytes() > 0).then_some(corrections))
 }
 
-fn open_for(work_tree: &Path, issue: &Assignment) -> Result<String, String> {
+pub fn open_for(work_tree: &Path, issue: &Assignment) -> Result<String, String> {
     let state_dir = lane::state_dir_of(work_tree).ok_or_else(|| {
         format!(
             "{} is not where wf keeps a unit's work tree, so the state directory that holds the goals' corrections is unknown",

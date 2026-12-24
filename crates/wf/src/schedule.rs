@@ -703,7 +703,7 @@ mod tests {
             &[every("first", minute), every("second", minute)],
             &lane,
             &an_hour_on_each_look,
-            crate::output::Output { json: true },
+            crate::output::Output::of(true),
         )
         .unwrap();
         assert!(ran);

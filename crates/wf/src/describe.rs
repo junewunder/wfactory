@@ -228,6 +228,7 @@ pub struct Setup {
     pub env: Vec<Printable>,
     pub prepares_work_trees: bool,
     pub ground_rules: Vec<Printable>,
+    pub hook_handlers: Vec<Printable>,
     pub news_moved: Vec<NewsMoved>,
 }
 
@@ -754,6 +755,12 @@ impl Setup {
                 .iter()
                 .map(|rule| fact("ground rules", &**rule)),
         );
+        if !self.hook_handlers.is_empty() {
+            rows.push(fact(
+                "hook handlers",
+                format!("{}, heard in this order", listed(&self.hook_handlers)),
+            ));
+        }
         rows.extend(self.news_moved.iter().map(|moved| {
             let tier = match moved.to {
                 tracker::Tier::Wake => "wakes",

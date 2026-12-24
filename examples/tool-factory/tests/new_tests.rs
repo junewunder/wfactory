@@ -3,7 +3,7 @@
 mod newer_build;
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 use test_services::command_in_world;
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
+const LOOKS: usize = 300;
+const BETWEEN_LOOKS: Duration = Duration::from_millis(100);
 const OLD: &str = "fn answer() -> u8 { 1 }\n";
 const FIXED: &str = "fn answer() -> u8 { 2 }\n";
 const TIED: &str = "#[test]\nfn tied() { assert_eq!(answer(), 2); }\n";
@@ -134,8 +136,24 @@ result unrelated
             .unwrap_or_default()
     }
 
-    fn work_trees(&self) -> usize {
-        self.git(&["worktree", "list"]).lines().count()
+    fn linked_trees(&self) -> Vec<PathBuf> {
+        match std::fs::read_dir(self.root.join(".git/worktrees")) {
+            Ok(found) => found.map(|entry| entry.unwrap().path()).collect(),
+            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(error) => panic!("cannot read the linked work trees: {error}"),
+        }
+    }
+
+    fn waits_until_no_tree_is_linked(&self) {
+        let mut linked = Vec::new();
+        for _ in 0..LOOKS {
+            linked = self.linked_trees();
+            if linked.is_empty() {
+                return;
+            }
+            std::thread::sleep(BETWEEN_LOOKS);
+        }
+        panic!("the run did not remove its tree within 30s: {linked:?} is still linked");
     }
 
     fn factory(&self, args: &[&str]) -> std::process::Output {
@@ -277,11 +295,11 @@ fn at_once() -> Value {
 }
 
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    for _ in 0..300 {
+    for _ in 0..LOOKS {
         if done() {
             return;
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(BETWEEN_LOOKS);
     }
     panic!("{what} did not happen within 30s");
 }
@@ -301,7 +319,7 @@ fn an_uncommitted_fix_tells_the_test_tied_to_it_from_one_that_asserts_nothing_ab
     assert_eq!(checkout.runs(), 2);
     assert_eq!(checkout.state(), before);
     assert_eq!(checkout.copies(), Vec::<PathBuf>::new());
-    assert_eq!(checkout.work_trees(), 1);
+    assert_eq!(checkout.linked_trees(), Vec::<PathBuf>::new());
 }
 
 #[test]
@@ -329,7 +347,7 @@ fn a_server_killed_during_the_second_run_leaves_the_checkout_alone_and_the_next_
     assert_eq!(checkout.jobs().len(), 1);
     assert_eq!(checkout.state(), before);
     assert_eq!(checkout.copies(), Vec::<PathBuf>::new());
-    assert_eq!(checkout.work_trees(), 1);
+    assert_eq!(checkout.linked_trees(), Vec::<PathBuf>::new());
 }
 
 #[test]
@@ -354,7 +372,7 @@ fn a_newer_build_that_takes_the_session_over_during_the_second_run_answers_from_
         assert_eq!(checkout.jobs().len(), 1, "{session:?}");
         assert_eq!(checkout.state(), before);
         assert_eq!(checkout.copies(), Vec::<PathBuf>::new());
-        assert_eq!(checkout.work_trees(), 1);
+        assert_eq!(checkout.linked_trees(), Vec::<PathBuf>::new());
     }
 }
 
@@ -368,12 +386,12 @@ fn a_copy_nobody_asks_about_again_is_removed_by_its_run_and_the_next_server() {
     killed.kill_server();
     checkout.mcp(None).end_session();
     assert_eq!(
-        checkout.work_trees(),
-        2,
+        checkout.linked_trees().len(),
+        1,
         "a copy a run still works in is kept"
     );
     std::fs::remove_file(checkout.told("hold")).unwrap();
-    wait_for("the run removing its tree", || checkout.work_trees() == 1);
+    checkout.waits_until_no_tree_is_linked();
     wait_for("the next server removing the rest", || {
         checkout.mcp(None).end_session();
         checkout.copies().is_empty()
@@ -389,10 +407,29 @@ fn a_session_that_ends_during_the_second_run_ends_it_and_its_copy() {
     mcp.answer(at_once());
     wait_for("the second run", || exists(&checkout.told("second")));
     mcp.end_session();
-    wait_for("the stopped run removing its tree", || {
-        checkout.work_trees() == 1
-    });
+    checkout.waits_until_no_tree_is_linked();
     assert_eq!(checkout.state(), before);
+}
+
+#[test]
+fn the_linked_trees_can_be_read_while_the_last_one_is_removed() {
+    let checkout = Checkout::new();
+    let trees = checkout.root.join(".git/worktrees");
+    let copy = trees.join("copy");
+    std::thread::scope(|scope| {
+        let removing = scope.spawn(|| {
+            for _ in 0..5000 {
+                std::fs::create_dir_all(&copy).unwrap();
+                std::fs::write(copy.join("gitdir"), "/removed/copy/.git\n").unwrap();
+                std::fs::write(copy.join("commondir"), "../..\n").unwrap();
+                std::fs::remove_dir_all(&trees).unwrap();
+            }
+        });
+        while !removing.is_finished() {
+            checkout.linked_trees();
+        }
+    });
+    assert_eq!(checkout.linked_trees(), Vec::<PathBuf>::new());
 }
 
 #[test]
@@ -412,9 +449,7 @@ fn a_restart_gives_up_the_runs_under_way_and_reads_the_files_as_they_are_now() {
         "{said}"
     );
     assert_eq!(checkout.jobs().len(), 2);
-    wait_for("the stopped run removing its tree", || {
-        checkout.work_trees() == 1
-    });
+    checkout.waits_until_no_tree_is_linked();
 }
 
 #[test]
@@ -476,7 +511,7 @@ fn a_command_that_cannot_start_in_the_copy_could_not_tell() {
         "{said}"
     );
     assert_eq!(checkout.copies(), Vec::<PathBuf>::new());
-    assert_eq!(checkout.work_trees(), 1);
+    assert_eq!(checkout.linked_trees(), Vec::<PathBuf>::new());
 }
 
 #[test]

@@ -6,7 +6,6 @@ use super::{
     pipelines, placeholder, program_of,
 };
 
-const NAMES_A_PROGRAM_BY_ITS_PATH: [&str; 4] = ["/", "./", "../", "~"];
 const OUTSIDE: &str = "<outside>";
 const UNCLEAR_PATH: &str = "<path>";
 const UNKNOWN_PROGRAM: &str = "<program>";
@@ -736,6 +735,10 @@ fn is_plain(path: &str) -> bool {
         .all(|c| c.is_alphanumeric() || "_-./+@*?[]".contains(c))
 }
 
+fn names_a_program_by_its_path(text: &str) -> bool {
+    text.starts_with(['/', '~']) || text.starts_with("./") || text.starts_with("../")
+}
+
 fn names_a_place_by_itself(text: &str) -> bool {
     text.starts_with(['/', '~']) || text == ".." || text.starts_with("../")
 }
@@ -1066,10 +1069,7 @@ impl PublicShell {
             String::from(QUOTED)
         } else if known_program(text).is_some() || TAKES_NO_FILE_IT_CAN_TELL.contains(&text) {
             text.to_owned()
-        } else if NAMES_A_PROGRAM_BY_ITS_PATH
-            .iter()
-            .any(|start| text.starts_with(start))
-        {
+        } else if names_a_program_by_its_path(text) {
             match self.locate(text, place) {
                 Location::Inside(relative) if is_plain(&relative) => self.showing(relative),
                 Location::Inside(_) => String::from(UNKNOWN_PROGRAM),

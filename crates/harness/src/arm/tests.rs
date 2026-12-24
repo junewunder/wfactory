@@ -28,6 +28,7 @@ fn session(unit: i64, task: Task<'_>) -> Session<'_> {
         corrections: None,
         previous: Some(gathered(PREVIOUS, 23)),
         guides_called_for: &[],
+        plans: None,
     }
 }
 
@@ -104,6 +105,17 @@ fn current_asks_what_was_asked_before_arms() {
         ..session(1, Task::Fix)
     });
     assert_eq!(picked.worker, codex);
+}
+
+#[test]
+fn a_first_session_and_a_repair_are_told_they_may_use_every_tool() {
+    for task in [work(""), Task::Fix] {
+        let prompt = current().ask(session(1, task)).prompt;
+        assert!(
+            prompt.contains("You may use subagents, the web and any other tool you find, wherever that gets the work done better."),
+            "Keep the rule every-tool-may-be-used in LIST: sessions told nothing hardly ever start a subagent: {prompt}"
+        );
+    }
 }
 
 #[test]
@@ -228,7 +240,7 @@ fn the_fingerprint_changes_with_each_thing_the_arm_gives_and_not_with_its_name()
 #[test]
 fn each_thing_an_arm_gives_is_a_part_it_can_differ_in_and_its_name_is_not() {
     type Edit = fn(&mut Arm);
-    let edits: [(Edit, &[&str]); 12] = [
+    let edits: [(Edit, &[&str]); 13] = [
         (|arm| arm.name = "renamed".to_owned(), &[]),
         (|arm| drop(arm.jobs.remove(1)), &["job build"]),
         (
@@ -250,6 +262,10 @@ fn each_thing_an_arm_gives_is_a_part_it_can_differ_in_and_its_name_is_not() {
         (
             |arm| arm.plan_first = Some(PlanFirst::offered()),
             &["tool plan"],
+        ),
+        (
+            |arm| arm.three_plans = Some(ThreePlans::offered()),
+            &["planners"],
         ),
         (|arm| arm.first_inputs.work.clear(), &["first inputs"]),
         (

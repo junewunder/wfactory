@@ -5,6 +5,7 @@ use wf::anyhow::Result;
 use wf::{Gh, UnitId};
 
 use super::CheckedSplit;
+use crate::READY;
 use crate::intake::issues::{Filed, Issues};
 use crate::intake::voice::Named;
 
@@ -51,12 +52,42 @@ impl CheckedSplit {
                 }
             }
         }
+        self.approve_what_can_start(&issues, &filed)?;
         Ok(self
             .split
             .pieces
             .iter()
             .map(|piece| filed[&piece.key].shown())
             .collect())
+    }
+
+    fn approve_what_can_start(
+        &self,
+        issues: &Issues<'_>,
+        filed: &BTreeMap<String, Filed>,
+    ) -> Result<()> {
+        let mut never_approved = Vec::new();
+        for piece in &self.split.pieces {
+            let issue = &filed[&piece.key];
+            if piece.question.is_none() && !issues.ever_labelled(issue, READY)? {
+                never_approved.push(issue);
+            }
+        }
+        if never_approved.is_empty() || !is_approved_now(issues, self.split.issue.number)? {
+            return Ok(());
+        }
+        for issue in never_approved {
+            issues.label(issue, READY)?;
+        }
+        Ok(())
+    }
+}
+
+fn is_approved_now(issues: &Issues<'_>, number: u64) -> Result<bool> {
+    match wf::Issues::new(issues.gh, issues.root, issues.repo).view(number) {
+        Ok(issue) => Ok(crate::QUEUE.admits(&issue)),
+        Err(lane::Error::IssueByOthers { .. }) => Ok(false),
+        Err(error) => Err(error.into()),
     }
 }
 
