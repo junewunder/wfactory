@@ -1723,6 +1723,7 @@ fn Resolver::name(&self) -> &str, in impl Resolver
 fn Resolver::new(impl Into<String>, impl IntoIterator<Item = impl Into<String>>, ResolveFn) -> Result<Resolver, lane::error::Error>, in impl Resolver
 fn Resolver::resolve(&self, &std::path::Path, &[String]) -> Result<(), String>, in impl Resolver
 fn Resolver::settles(&self, &str) -> bool, in impl Resolver
+fn Resolver::writes_again(impl Into<String>, impl Into<String>, impl Into<String>, impl IntoIterator<Item = impl Into<String>>) -> Resolver, in impl Resolver
 fn Reviewed::name(&self) -> &'static str, in impl Reviewed
 fn RunCopy::holds(&self, &std::path::Path, &str) -> Holds, in impl RunCopy
 fn RunCopy::of_open_run(&mut store::Store, &std::path::Path) -> RunCopy, in impl RunCopy

@@ -3595,6 +3595,83 @@ fn a_conflict_the_resolvers_settle_alone_starts_no_review() {
     assert_eq!(effects(&harness, "review"), 0);
 }
 
+const LISTS_THE_PARTS: &str =
+    "if grep -q broken part-*.txt; then echo unreadable >&2; exit 3; fi; cat part-*.txt > list.txt";
+
+fn factory_writes_the_list_again(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                gate: vec![support::check(NO_BREAKS, NO_BREAKS)],
+                base_moved: lane::BaseMoved::Rechecks { times: 2 },
+                resolvers: vec![Resolver::writes_again(
+                    "list",
+                    LIST,
+                    "sh",
+                    ["-c", LISTS_THE_PARTS],
+                )],
+                ..pull_request(Merges::Factory)
+            },
+        ),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+fn lands_a_part_beside_a_moved_list(ours: &str, writes_the_list: bool) -> String {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane {
+        owner_program: factory_writes_the_list_again,
+        ..Lane::new(&harness, &gh)
+    };
+    let listed = Arc::new(std::sync::Mutex::new(String::new()));
+    let last_checked = listed.clone();
+    harness.check_does(NO_BREAKS, move |spec| {
+        *last_checked.lock().unwrap() =
+            std::fs::read_to_string(spec.dir.join(LIST)).unwrap_or_default();
+        std::fs::write(&spec.output, "ok\n").unwrap();
+        vec![support::exited(0)]
+    });
+    let id = add(&harness, "owner");
+    let mut plan = SessionPlan {
+        greeting: Some(String::from("hello, world")),
+        ..SessionPlan::writes("part-ours.txt", ours)
+    };
+    if writes_the_list {
+        plan.writes.push((LIST.to_owned(), ours.to_owned()));
+    }
+    harness.plan(plan);
+    lane.work(Mode::Once);
+    support::push_elsewhere(&harness.origin, "part-main.txt", "main\n");
+    support::push_elsewhere(&harness.origin, LIST, "main\n");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+    let landed = support::remote_file(&harness, LIST);
+    assert_eq!(listed.lock().unwrap().trim_end(), landed.trim_end());
+    landed
+}
+
+#[test]
+fn a_lane_writes_a_file_a_merge_left_stale_again_before_its_check_and_starts_no_session() {
+    for conflicts in [true, false] {
+        assert_eq!(
+            lands_a_part_beside_a_moved_list("ours\n", conflicts),
+            "main\nours",
+            "conflicts: {conflicts}"
+        );
+    }
+}
+
+#[test]
+fn a_merge_without_a_conflict_goes_to_the_check_as_it_is_when_its_file_cannot_be_written() {
+    assert_eq!(lands_a_part_beside_a_moved_list("broken\n", false), "main");
+}
+
 #[test]
 fn a_fix_pushed_before_fixes_were_reviewed_replays_and_lands_in_the_same_attempt() {
     let harness = Harness::new();

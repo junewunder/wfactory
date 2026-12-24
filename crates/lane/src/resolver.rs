@@ -1,11 +1,13 @@
 use std::path::Path;
+use std::time::Duration;
 
 use serde::Serialize;
 
 use crate::base_commits::of_the_merge_under_way;
 use crate::check::Globs;
-use crate::git::{AUTHOR, Git, ToolError};
-use crate::pull_request::{Synced, merging, unmerged};
+use crate::git::{AUTHOR, Git, ToolError, ran_with_limit};
+use crate::pull_request::{LOG_TAIL_CHARS, Synced, merging, tail, unmerged};
+use crate::session::shell_join;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 
@@ -16,15 +18,36 @@ pub type ResolveFn = fn(work_tree: &Path, conflicted: &[String]) -> Result<(), S
 #[derive(Debug, Clone)]
 pub struct Resolver {
     name: String,
-    settles: Globs,
-    resolve: ResolveFn,
+    how: How,
+}
+
+#[derive(Debug, Clone)]
+enum How {
+    Settles { files: Globs, resolve: ResolveFn },
+    WritesAgain(WrittenFile),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WrittenFile {
+    path: String,
+    program: String,
+    args: Vec<String>,
 }
 
 impl PartialEq for Resolver {
     fn eq(&self, other: &Resolver) -> bool {
         self.name == other.name
-            && self.settles == other.settles
-            && std::ptr::fn_addr_eq(self.resolve, other.resolve)
+            && match (&self.how, &other.how) {
+                (
+                    How::Settles { files, resolve },
+                    How::Settles {
+                        files: other_files,
+                        resolve: other_resolve,
+                    },
+                ) => files == other_files && std::ptr::fn_addr_eq(*resolve, *other_resolve),
+                (How::WritesAgain(file), How::WritesAgain(other)) => file == other,
+                _ => false,
+            }
     }
 }
 
@@ -38,14 +61,32 @@ impl Resolver {
     ) -> Result<Resolver, Error> {
         let name = name.into();
         Ok(Resolver {
-            settles: Globs::new(settles, |pattern, why| Error::BadResolverPattern {
-                resolver: name.clone(),
-                pattern,
-                why,
-            })?,
+            how: How::Settles {
+                files: Globs::new(settles, |pattern, why| Error::BadResolverPattern {
+                    resolver: name.clone(),
+                    pattern,
+                    why,
+                })?,
+                resolve,
+            },
             name,
-            resolve,
         })
+    }
+
+    pub fn writes_again(
+        name: impl Into<String>,
+        path: impl Into<String>,
+        program: impl Into<String>,
+        args: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Resolver {
+        Resolver {
+            name: name.into(),
+            how: How::WritesAgain(WrittenFile {
+                path: path.into(),
+                program: program.into(),
+                args: args.into_iter().map(Into::into).collect(),
+            }),
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -53,12 +94,108 @@ impl Resolver {
     }
 
     pub fn settles(&self, path: &str) -> bool {
-        self.settles.matches(path)
+        match &self.how {
+            How::Settles { files, .. } => files.matches(path),
+            How::WritesAgain(file) => file.path == path,
+        }
     }
 
     pub fn resolve(&self, work_tree: &Path, conflicted: &[String]) -> Result<(), String> {
-        (self.resolve)(work_tree, conflicted)
+        match &self.how {
+            How::Settles { resolve, .. } => resolve(work_tree, conflicted),
+            How::WritesAgain(file) if conflicted.contains(&file.path) => {
+                file.takes_the_base_side(work_tree)?;
+                file.write(work_tree)
+            }
+            How::WritesAgain(_) => Ok(()),
+        }
     }
+
+    fn written(&self) -> Option<&WrittenFile> {
+        match &self.how {
+            How::Settles { .. } => None,
+            How::WritesAgain(file) => Some(file),
+        }
+    }
+}
+
+impl WrittenFile {
+    fn takes_the_base_side(&self, work_tree: &Path) -> Result<(), String> {
+        let base_side = "--theirs";
+        self.git(work_tree, &["checkout", base_side])?;
+        self.git(work_tree, &["add"])
+    }
+
+    fn write(&self, work_tree: &Path) -> Result<(), String> {
+        let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        let mut words = vec![self.program.clone()];
+        words.extend_from_slice(&self.args);
+        let command = shell_join(&words);
+        let ran = ran_with_limit(Path::new(&self.program), work_tree, &args, WRITE_LIMIT, &[])
+            .map_err(|why| why.to_string())?;
+        if ran.code != Some(0) {
+            let how = ran
+                .code
+                .map_or_else(|| String::from("a signal"), |code| format!("exit {code}"));
+            let said = tail(ran.stderr.trim(), LOG_TAIL_CHARS);
+            return Err(format!(
+                "`{command}`, which writes {} again, ended with {how}: {said}",
+                self.path
+            ));
+        }
+        self.git(work_tree, &["add"])
+    }
+
+    fn is_tracked(&self, git: &Git<'_>, work_tree: &Path) -> Result<bool, ToolError> {
+        let listed = ["--literal-pathspecs", "ls-files", "--", &self.path];
+        Ok(!git.run(work_tree, &listed)?.is_empty())
+    }
+
+    fn git(&self, work_tree: &Path, verb: &[&str]) -> Result<(), String> {
+        let args = [&["--literal-pathspecs"], verb, &["--", &self.path]].concat();
+        Git::limited_to(crate::DEFAULT_GIT_LIMIT)
+            .run(work_tree, &args)
+            .map(|_| ())
+            .map_err(|why| why.to_string())
+    }
+}
+
+pub(crate) fn write_again_after_a_merge(
+    git: &Git<'_>,
+    path: &Path,
+    before: &str,
+    resolvers: &[Resolver],
+) -> Result<Option<String>, ToolError> {
+    if !resolvers.iter().any(|by| by.written().is_some()) {
+        return Ok(None);
+    }
+    let merged = git.head(path)?;
+    let second_parent = ["rev-parse", "--verify", "--quiet", "HEAD^2"];
+    if merged == before || git.ran(path, &second_parent)?.code != Some(0) {
+        return Ok(None);
+    }
+    for resolver in resolvers {
+        let Some(file) = resolver.written() else {
+            continue;
+        };
+        if !file.is_tracked(git, path)? {
+            continue;
+        }
+        if let Err(why) = file.write(path) {
+            git.restore(path, &merged)?;
+            return Ok(Some(why));
+        }
+    }
+    let staged = ["diff", "--cached", "--quiet"];
+    if git.ran(path, &staged)?.code != Some(0) {
+        let mut amend: Vec<&str> = AUTHOR.to_vec();
+        amend.extend(["commit", "-q", "--amend", "--no-edit"]);
+        git.run(path, &amend)?;
+        tracing::info!(name: "merge.wrote_again", merged, amended = git.head(path)?, "merge.wrote_again");
+    }
+    let written = git.head(path)?;
+    git.restore(path, &written)?;
+    Ok(None)
 }
 
 #[derive(Serialize)]
@@ -83,6 +220,11 @@ pub(crate) struct ResolverRan<'a> {
     pub(crate) left: String,
 }
 
+pub(crate) struct Settlement {
+    pub(crate) conflicted: Vec<String>,
+    pub(crate) not_written: Option<String>,
+}
+
 struct Settled {
     file: String,
     staged: Option<Staged>,
@@ -93,6 +235,7 @@ struct Staged {
     object: String,
 }
 
+const WRITE_LIMIT: Duration = Duration::from_secs(10 * 60);
 const NOT_MERGING: &str = "it left no merge in progress";
 const UNMERGED: &str = "it left the file unmerged: stage it with git add, or git rm to delete it";
 const MARKERS: &str = "it staged the file with conflict markers";
@@ -145,7 +288,7 @@ impl Cx<'_> {
         if let Some(head) = merge.committed()? {
             return Ok(merge.settled_as(head));
         }
-        let conflicted = merge.settle_with(resolvers, |ran| {
+        let Settlement { conflicted, .. } = merge.settle_with(resolvers, |ran| {
             tracing::info!(
                 name: "pull_request.resolver_ran",
                 unit = self.unit.id.0,
@@ -173,10 +316,10 @@ impl Merge<'_> {
         &self,
         resolvers: &[Resolver],
         told: impl Fn(&ResolverRan<'_>),
-    ) -> Result<Vec<String>, ToolError> {
+    ) -> Result<Settlement, ToolError> {
         let mut settled: Vec<Settled> = Vec::new();
         let mut conflicted = self.start_with(&settled)?;
-        for resolver in resolvers {
+        for resolver in resolvers.iter().filter(|by| by.written().is_none()) {
             let handed: Vec<String> = conflicted
                 .iter()
                 .filter(|file| resolver.settles(file))
@@ -212,7 +355,87 @@ impl Merge<'_> {
             });
             conflicted = self.start_with(&settled)?;
         }
-        Ok(conflicted)
+        let not_written = self.write_again(resolvers, &conflicted, &mut settled, &told)?;
+        if resolvers.iter().any(|by| by.written().is_some()) {
+            conflicted = self.start_with(&settled)?;
+        }
+        Ok(Settlement {
+            conflicted,
+            not_written,
+        })
+    }
+
+    fn write_again(
+        &self,
+        resolvers: &[Resolver],
+        conflicted: &[String],
+        settled: &mut Vec<Settled>,
+        told: &impl Fn(&ResolverRan<'_>),
+    ) -> Result<Option<String>, ToolError> {
+        let mut files: Vec<(&Resolver, &WrittenFile)> = Vec::new();
+        for resolver in resolvers {
+            if let Some(file) = resolver.written()
+                && file.is_tracked(&self.git, self.path)?
+            {
+                files.push((resolver, file));
+            }
+        }
+        let tell = |resolver: &Resolver, file: &WrittenFile, left: &str| {
+            told(&ResolverRan {
+                resolver: resolver.name(),
+                handed: file.path.clone(),
+                settled: usize::from(left.is_empty()),
+                left: left.to_owned(),
+            });
+        };
+        let unmerged: Vec<&str> = conflicted
+            .iter()
+            .filter(|path| !files.iter().any(|(_, file)| file.path == **path))
+            .map(String::as_str)
+            .collect();
+        if !unmerged.is_empty() {
+            let left = format!(
+                "it is written again only after these files are merged: {}",
+                unmerged.join(", ")
+            );
+            for (resolver, file) in &files {
+                if conflicted.contains(&file.path) {
+                    tell(resolver, file, &left);
+                }
+            }
+            return Ok(None);
+        }
+        for (resolver, file) in &files {
+            if conflicted.contains(&file.path)
+                && let Err(why) = file.takes_the_base_side(self.path)
+            {
+                tell(resolver, file, &why);
+                return Ok(Some(why));
+            }
+        }
+        for (resolver, file) in &files {
+            let written = match file.write(self.path) {
+                Err(why) => Err(why),
+                Ok(()) if !merging(&self.git, self.path)? => Err(String::from(NOT_MERGING)),
+                Ok(()) => self
+                    .left_by_resolver(&file.path)?
+                    .map_err(|why| format!("{}: {why}", file.path)),
+            };
+            match written {
+                Ok(staged) => {
+                    settled.push(Settled {
+                        file: file.path.clone(),
+                        staged,
+                    });
+                    tell(resolver, file, "");
+                }
+                Err(why) => {
+                    tell(resolver, file, &why);
+                    return Ok(Some(why));
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn settled_as(&self, head: String) -> Synced {

@@ -541,6 +541,119 @@ fn one_with_a_conflicted_file_no_resolver_names_is_left_out_and_the_rest_land() 
     stacks.assert_left(2);
 }
 
+const LISTING: &str = "listing.txt";
+const CANNOT_READ: &str = "cannot read a part";
+const LISTS_THE_PARTS: &str = "if grep -q broken part-*.txt; then echo 'cannot read a part' >&2; exit 3; fi; cat part-*.txt > listing.txt; echo stray > stray.txt";
+
+impl Stacks {
+    fn starts_a_listing(&self) {
+        support::push_elsewhere(&self.harness.origin, "part-m.txt", "m\n");
+        support::push_elsewhere(&self.harness.origin, LISTING, "m\n");
+        support::git(&self.writer, &["fetch", "-q", "origin"]);
+    }
+
+    fn finishes_files(&self, from: &str, name: &str, files: &[(&str, &str)]) -> u64 {
+        let branch = format!("wf/{name}");
+        let mut head = support::git(&self.writer, &["rev-parse", from]);
+        for (file, content) in files {
+            head = self.pushes(&branch, &head, file, content);
+        }
+        let number = self.gh.opened(&branch, name);
+        self.gh.has_status(&head, GATE, "success");
+        number
+    }
+
+    fn finishes_a_listed_part(&self, name: &str, content: &str) -> u64 {
+        let part = format!("part-{name}.txt");
+        let listing = format!("{name}\nm\n");
+        self.finishes_files(
+            "origin/main",
+            name,
+            &[(part.as_str(), content), (LISTING, listing.as_str())],
+        )
+    }
+
+    fn round_that_lists_the_parts(&self) -> StackRound {
+        let listing = Resolver::writes_again("listing", LISTING, "sh", ["-c", LISTS_THE_PARTS]);
+        self.round_of(&mut self.lander().resolve_with(vec![listing]))
+    }
+}
+
+#[test]
+fn two_whose_lines_are_neighbours_in_a_written_file_land_in_one_stack_with_both_lines() {
+    let stacks = Stacks::new();
+    stacks.starts_a_listing();
+    stacks.finishes_a_listed_part("a", "a\n");
+    stacks.finishes_a_listed_part("b", "b\n");
+    let round = stacks.round_that_lists_the_parts();
+    assert_eq!(landings(&round), [[1, 2]], "{round:?}");
+    assert_eq!(stacks.landed_file(LISTING), "a\nb\nm");
+    assert_eq!(stacks.gates(), 1);
+}
+
+#[test]
+fn a_merge_without_a_conflict_writes_the_stale_file_again_in_the_merge_commit_and_no_other_file() {
+    let stacks = Stacks::new();
+    let before_the_listing = support::git(&stacks.writer, &["rev-parse", "origin/main"]);
+    stacks.starts_a_listing();
+    let base = stacks.tip();
+    let number = stacks.finishes_files(&before_the_listing, "a", &[("part-a.txt", "a\n")]);
+    let head = stacks.gh.head_of(number);
+    let round = stacks.round_that_lists_the_parts();
+    assert_eq!(landings(&round), [[number]], "{round:?}");
+    assert_eq!(stacks.landed_file(LISTING), "a\nm");
+    stacks.assert_merged(number);
+    let git = |args: &[&str]| support::git(&stacks.harness.origin, args);
+    assert_eq!(
+        git(&["rev-parse", "main^1", "main^2"]),
+        format!("{base}\n{head}")
+    );
+    assert_eq!(
+        git(&["diff", "--name-only", "main^1", "main"]),
+        "listing.txt\npart-a.txt"
+    );
+}
+
+#[test]
+fn a_written_file_is_left_alone_while_a_file_it_is_written_from_is_unmerged() {
+    let stacks = Stacks::new();
+    stacks.starts_a_listing();
+    for (name, line) in [("one", "a\n"), ("two", "b\n")] {
+        let listing = format!("{line}m\n");
+        let files = [("part-a.txt", line), (LISTING, listing.as_str())];
+        stacks.finishes_files("origin/main", name, &files);
+    }
+    let round = stacks.round_that_lists_the_parts();
+    assert_eq!(landings(&round), [[1]], "{round:?}");
+    assert_eq!(round.conflicts[&2], [LISTING, "part-a.txt"]);
+    assert!(round.not_written_again.is_empty(), "{round:?}");
+    stacks.assert_left(2);
+}
+
+#[test]
+fn one_whose_file_cannot_be_written_again_is_left_out_with_the_reason_and_the_rest_land() {
+    for conflicts in [true, false] {
+        let stacks = Stacks::new();
+        stacks.starts_a_listing();
+        stacks.finishes_a_listed_part("a", "a\n");
+        if conflicts {
+            stacks.finishes_a_listed_part("b", "broken\n");
+        } else {
+            stacks.finishes_files("origin/main", "b", &[("part-b.txt", "broken\n")]);
+        }
+        stacks.finishes_files("origin/main", "c", &[("part-c.txt", "c\n")]);
+        let round = stacks.round_that_lists_the_parts();
+        assert_eq!(landings(&round), [[1, 3]], "{round:?}");
+        let why = &round.not_written_again[&2];
+        assert!(why.contains(CANNOT_READ) && why.contains("exit 3"), "{why}");
+        assert!(why.contains(LISTING), "{why}");
+        assert!(round.conflicts.is_empty(), "{round:?}");
+        assert_eq!(stacks.landed_file(LISTING), "a\nc\nm");
+        stacks.assert_left(2);
+        assert!(round.sent_back.is_empty(), "{round:?}");
+    }
+}
+
 #[test]
 fn one_settled_onto_what_an_earlier_stack_of_the_round_landed_lands_though_github_says_it_conflicts()
  {
