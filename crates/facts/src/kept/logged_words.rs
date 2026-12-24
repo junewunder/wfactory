@@ -18,7 +18,7 @@ pub const LOGGED_WORDS: Place = Place {
     remove,
 };
 
-pub const WORDS_IN_EVENTS: [(&str, &[&str]); 33] = [
+pub const WORDS_IN_EVENTS: [(&str, &[&str]); 34] = [
     (CONFLICT_MOVED, &["why"]),
     ("gather.failed", &["why"]),
     ("gh.rate_limited", &["args"]),
@@ -29,6 +29,7 @@ pub const WORDS_IN_EVENTS: [(&str, &[&str]); 33] = [
     ("git.stale_lock_removed", &["args"]),
     ("grade.ended", &["why"]),
     ("handover.chosen", &["targets", "why"]),
+    ("handover.failed_tests_have_no_target", &["why"]),
     ("job.found_room", &["argv"]),
     ("job.launched", &["argv"]),
     ("job.left_without_room", &["argv"]),

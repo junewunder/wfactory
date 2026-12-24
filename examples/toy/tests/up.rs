@@ -323,11 +323,15 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
         self.member(seat).is_some_and(|job| job != before)
     }
 
-    fn output_of(&self, job: &str) -> String {
-        let output: String = self.read(&format!(
-            "SELECT json_extract(spec, '$.output') FROM job WHERE name = '{job}'"
-        ));
-        std::fs::read_to_string(output).unwrap()
+    fn times_logged_by_lane(&self, lane: &str, event: &str) -> i64 {
+        let mut log = rusqlite::Connection::open(self.repo.join(".wf").join("log.db")).unwrap();
+        log.busy_handler(Some(os::retry_while_busy)).unwrap();
+        log.query_row(
+            "SELECT count(*) FROM event WHERE name = ?1 AND json_extract(fields, '$.holder') = ?2",
+            [event, lane],
+            |row| row.get(0),
+        )
+        .unwrap()
     }
 
     fn id_of(&self, function: &str) -> i64 {
@@ -1114,8 +1118,7 @@ fn up_hands_a_session_back_only_when_told_and_one_killed_while_it_holds_claims_l
         kept.status()["claims_held"]["until"].is_string()
     });
     kept.json(&["tracker", "unpark", "2"]);
-    let free = kept.running_member(2);
-    let looks_at_the_hold = || kept.output_of(&free).matches("lane.claims_held").count();
+    let looks_at_the_hold = || kept.times_logged_by_lane("lane-2", "lane.claims_held");
     let looked = looks_at_the_hold();
     until(
         &kept,
