@@ -58,7 +58,9 @@ impl Fingerprint {
     ) -> anyhow::Result<Fingerprint> {
         manifest.refuse_short_revisions()?;
         let assignment = match &manifest.origin {
-            Origin::Past(past) => journal::assignment(state_dir, past)?.assignment,
+            Origin::Past(past) => {
+                journal::assignment(state_dir, past, manifest.fingerprint.as_ref())?.assignment
+            }
             Origin::Synthetic(synthetic) => synthetic.assignment(root)?,
         };
         Fingerprint::of(root, manifest, &assignment)
@@ -76,12 +78,7 @@ impl Fingerprint {
             }
             Origin::Synthetic(synthetic) => synthetic.base_tree(root)?,
         };
-        let files: BTreeMap<&str, String> = assignment
-            .files
-            .iter()
-            .map(|(name, content)| (name.as_str(), digest(content.as_bytes())))
-            .collect();
-        let assignment_digest = digest_of(json!(files));
+        let assignment_digest = digest_of_files(&assignment.files);
         let given = digest_of(match manifest.synthetic().and_then(Synthetic::gate) {
             Some(gate) => json!({ "journaled": journaled(&assignment.given), "gate": gate }),
             None => journaled(&assignment.given),
@@ -95,6 +92,10 @@ impl Fingerprint {
             base_tree,
             sealed_check,
         })
+    }
+
+    pub(crate) fn of_its_files(&self) -> &str {
+        &self.assignment
     }
 
     pub(crate) fn parts_that_differ(&self, other: &Fingerprint) -> Vec<&'static str> {
@@ -190,6 +191,14 @@ fn sealed(root: &Path, manifest: &Manifest) -> anyhow::Result<Value> {
         revision: _,
     } = check;
     Ok(json!({ "command": command, "results": results, "files": files }))
+}
+
+pub(crate) fn digest_of_files(files: &BTreeMap<String, String>) -> String {
+    let digests: BTreeMap<&str, String> = files
+        .iter()
+        .map(|(name, content)| (name.as_str(), digest(content.as_bytes())))
+        .collect();
+    digest_of(json!(digests))
 }
 
 fn digest_of(mut value: Value) -> String {
