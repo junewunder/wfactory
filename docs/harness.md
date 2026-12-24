@@ -27,6 +27,9 @@ The person the factory works for is its **owner**.
   A **stack lander** lands such pull requests together: it merges the finished ones onto the branch, gates the stack once and pushes it.
   It leaves out one that conflicts, unless the resolvers named with `Factory::stack_lander_resolves_with` settle every conflicted file.
   A file a command writes from the others, such as a listing, is named with `Resolver::writes_again`: a lane or stack lander that merges writes it again in the merge commit, whether or not it conflicted.
+  A directory whose files are numbered, such as change notes or migrations, is named with `Resolver::numbers`: a merge keeps the numbers of the files on the base branch and gives the files the pull request adds the numbers after them, whether or not two names clash.
+  A conflict that goes to a session is handed over with those files numbered.
+  A session that merged the base branch itself has them numbered once it submits, for the directories named with `Factory::stack_lander_resolves_with`.
   A pull request whose command fails is left out of the stack with the reason.
   If it merges without a conflict and the command fails on the branch's tip too, the gate judges that merge alone, so a failure sends it back to its lane.
   A command that could not start, timed out or was killed says nothing about the work: the pull request is left out and tried again in the next round.

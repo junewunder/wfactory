@@ -47,6 +47,7 @@ mod look_outside;
 mod measure;
 mod missing_program;
 mod name_pattern;
+mod numbered;
 mod observe;
 mod old_spelling;
 mod on_no_branch;
@@ -380,6 +381,7 @@ pub struct Settings {
     pub download: Download,
     pub builds_kept_unused: SignedDuration,
     pub build: os::ThisBuild,
+    pub resolvers: Vec<Resolver>,
 }
 
 impl Settings {
@@ -416,6 +418,7 @@ impl Settings {
             download: Download::default(),
             builds_kept_unused: DEFAULT_BUILDS_KEPT_UNUSED,
             build: build.into(),
+            resolvers: Vec::new(),
         }
     }
 }

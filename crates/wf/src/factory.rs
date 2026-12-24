@@ -643,6 +643,7 @@ impl Factory {
             probes: self.probe_names(),
             gh: self.gh.clone(),
             builds_kept_unused: *self.builds_kept_unused,
+            resolvers: self.stack_lander_resolvers.clone(),
             ..Settings::new(holder, submit, os::ThisBuild::Running)
         }
     }

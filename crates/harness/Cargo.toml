@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 cases.workspace = true
+change-notes.workspace = true
 follow-ups.workspace = true
 goals.workspace = true
 jiff.workspace = true
