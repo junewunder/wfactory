@@ -45,7 +45,7 @@ impl FakeGh {
         os::write_program(
             &program,
             format!(
-                "#!/bin/sh\nFAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{}' \"$@\"\n",
+                "#!/usr/bin/env bash\nexport FAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}'\n. '{}'\n",
                 state.display(),
                 harness.origin.display(),
                 script.display()

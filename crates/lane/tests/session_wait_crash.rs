@@ -3,7 +3,6 @@
 mod support;
 
 use std::collections::BTreeMap;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use jiff::SignedDuration;
@@ -12,11 +11,11 @@ use lane::{
 };
 use os::Observed;
 use support::crash_points::{
-    at_every_point, every_one_resumed, interrupted, panic_at, points_of, unit_events,
+    at_every_chosen_point, every_one_resumed, interrupted, resumed, unit_events,
 };
 use support::{
     GREETING, Harness, SessionPlan, exited, greeting_checks, outcome_of, outcome_of_land,
-    prompt_of, quiet_crashes, starts_of,
+    prompt_of, starts_of,
 };
 use tracker::{NewUnit, QuestionId, QuestionRef, Tracker, Unit, UnitId};
 
@@ -281,36 +280,28 @@ impl Story {
         }
     }
 
-    fn crashed_at(&self, read: u32) -> (Harness, String) {
-        let harness = self.world();
-        let crashing = panic_at(&harness, Some(read));
-        let crashed = catch_unwind(AssertUnwindSafe(|| self.play(&harness, &crashing)));
-        assert!(crashed.is_err(), "clock read {read} did not crash");
-        let at = moment(&harness);
-        (harness, at)
-    }
-
-    fn crashed_and_resumed_at(&self, read: u32) -> (String, Result<(), String>) {
-        let (harness, at) = self.crashed_at(read);
-        let resumed = match self.play(&harness, &*harness.clock) {
-            Ok(()) => self.differences(&harness),
-            Err(error) => Err(format!("the resumed run failed: {error}")),
-        };
-        (at, resumed)
-    }
-
     fn sweep(&self) {
-        quiet_crashes();
-        let whole = self.world();
-        let counting = panic_at(&whole, None);
-        self.play(&whole, &counting).unwrap();
-        self.differences(&whole).unwrap();
-        let every = points_of(&counting);
-        let (kept, inside) = match self.crashes_only_in {
-            Some(own) => (every.only_in(own), INSIDE_THE_SESSIONS_AND_THE_WAIT),
-            None => (every, INSIDE),
+        let inside = match self.crashes_only_in {
+            Some(_) => INSIDE_THE_SESSIONS_AND_THE_WAIT,
+            None => INSIDE,
         };
-        let points = at_every_point(&kept, |read| self.crashed_and_resumed_at(read));
+        let points = at_every_chosen_point(
+            |every| match self.crashes_only_in {
+                Some(own) => every.only_in(own),
+                None => every,
+            },
+            || self.world(),
+            |harness, clock| self.play(harness, clock).unwrap(),
+            |harness, at| {
+                let moment = moment(harness);
+                let checked = resumed(
+                    at,
+                    || self.play(harness, &*harness.clock),
+                    || self.differences(harness),
+                );
+                (moment, checked)
+            },
+        );
         every_one_resumed(self.kind, &points, inside);
     }
 }
@@ -409,11 +400,13 @@ fn a_crash_at_every_clock_read_of_a_session_that_waits_on_its_job_starts_it_once
 #[test]
 #[should_panic(expected = "no crash between the submission and the wait: inside session")]
 fn a_sweep_that_crashes_only_before_the_session_submits_is_refused() {
-    quiet_crashes();
-    let points: Vec<_> = (0..)
-        .map(|read| (read, ASKS_THE_OWNER.crashed_at(read).1))
-        .take_while(|(_, at)| at.starts_with(BEFORE_THE_SUBMISSION))
-        .map(|(read, at)| (read, (at, Ok(()))))
-        .collect();
-    every_one_resumed(ASKS_THE_OWNER.kind, &points, INSIDE);
+    let story = ASKS_THE_OWNER;
+    let mut points = at_every_chosen_point(
+        |points| points,
+        || story.world(),
+        |harness, clock| story.play(harness, clock).unwrap(),
+        |harness, _| (moment(harness), Ok(())),
+    );
+    points.retain(|(_, (at, _))| at.starts_with(BEFORE_THE_SUBMISSION));
+    every_one_resumed(story.kind, &points, INSIDE);
 }

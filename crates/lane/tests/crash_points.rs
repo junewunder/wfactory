@@ -3,17 +3,18 @@
 mod support;
 
 use std::path::PathBuf;
-use std::sync::Mutex;
-use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 use jiff::SignedDuration;
-use lane::Clock;
-use os::JobName;
+use lane::{Clock, Mode, Programs};
+use os::{JobName, Os};
 use support::crash_points::{
-    NamesSteps, Points, Swept, at_every_point, at_no_point_and_then_every_point,
-    at_no_point_and_then_every_point_in, at_no_point_and_then_once_in_each, panic_at, points_of,
+    BothWays, NamesSteps, at_every_chosen_point, at_no_point_and_then_every_point,
+    at_no_point_and_then_every_point_in, at_no_point_and_then_once_in_each,
+    crashed_and_put_back_at_every_point, panic_at, points_of, remember_what_is_in,
 };
-use support::{Harness, exited, quiet_crashes};
+use support::left_behind::read_by_a_restart;
+use support::{Harness, exited};
 
 const NOTE: &str = "note.txt";
 
@@ -117,117 +118,190 @@ fn a_point_after_a_change_nothing_reads_on_a_restart_is_skipped() {
     assert_eq!(points_of(&clock).differing, [0]);
 }
 
-#[test]
-fn a_sweep_crashes_at_each_point_that_differs_from_the_one_before_it_and_at_no_other() {
-    quiet_crashes();
-    let crashed_at = Mutex::new(Vec::new());
-    let left = at_no_point_and_then_every_point(|at| {
-        let harness = Harness::new();
-        crashed_at.lock().unwrap().extend(at);
-        let clock = panic_at(&harness, at);
-        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            clock.now();
-            clock.now();
-            std::fs::write(note(&harness), "one").unwrap();
-            clock.now();
-            clock.now();
-            std::fs::remove_file(note(&harness)).unwrap();
-            clock.now();
-        }))
-        .is_err();
-        Swept {
-            crashed,
-            clock_reads: clock.calls.into_inner(),
-            found: note(&harness).exists(),
-        }
-    });
-    let mut crashed_at = crashed_at.into_inner().unwrap();
-    crashed_at.sort_unstable();
-    assert_eq!(crashed_at, [0, 2, 4]);
-    assert_eq!(left, [false, true, false]);
+fn writes_and_removes_its_note(harness: &Harness, clock: &dyn Clock) {
+    clock.now();
+    clock.now();
+    std::fs::write(note(harness), "one").unwrap();
+    clock.now();
+    clock.now();
+    std::fs::remove_file(note(harness)).unwrap();
+    clock.now();
 }
 
 #[test]
-fn what_is_found_at_a_point_carries_the_number_of_that_point() {
-    let points = Points {
-        passed: 9,
-        differing: vec![0, 7],
-        for_their_step: vec![4],
-        ..Points::default()
-    };
-    assert_eq!(
-        at_every_point(&points, |at| at * 2),
-        [(0, 0), (4, 8), (7, 14)]
+fn a_sweep_crashes_at_each_point_that_differs_from_the_one_before_it_and_at_no_other() {
+    let left = at_no_point_and_then_every_point(
+        Harness::new,
+        writes_and_removes_its_note,
+        |harness, at| (at, note(harness).exists()),
     );
+    assert_eq!(left, [(Some(0), false), (Some(2), true), (Some(4), false)]);
+}
+
+#[test]
+fn a_case_starts_from_its_own_point_whatever_the_case_before_it_did() {
+    const POINTS: u32 = 70;
+    let passes_many_points = || {
+        let harness = Harness::new();
+        let passed = Arc::new(Mutex::new(0));
+        remember_what_is_in(&passed);
+        (harness, passed)
+    };
+    let found = at_no_point_and_then_every_point(
+        passes_many_points,
+        |(harness, passed), clock| {
+            for point in 0..POINTS {
+                *passed.lock().unwrap() = point;
+                std::fs::write(note(harness), point.to_string()).unwrap();
+                clock.now();
+                clock.sleep(SignedDuration::from_secs(1));
+            }
+        },
+        |(harness, passed), at| {
+            let seen = (
+                at.unwrap_or(POINTS - 1),
+                std::fs::read_to_string(note(harness)).unwrap(),
+                *passed.lock().unwrap(),
+                harness.clock.now().duration_since(support::start()),
+                harness.os.observe(&job()),
+            );
+            *passed.lock().unwrap() = 0;
+            std::fs::write(harness.state_dir.join("left"), "by this case").unwrap();
+            std::fs::remove_dir_all(&harness.origin).unwrap();
+            harness.os.set(&job(), exited(1));
+            harness.clock.advance(SignedDuration::from_hours(1));
+            seen
+        },
+    );
+    let expected: Vec<_> = (0..POINTS)
+        .map(|point| {
+            (
+                point,
+                point.to_string(),
+                point,
+                SignedDuration::from_secs(point.into()),
+                os::Observed::Absent,
+            )
+        })
+        .collect();
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_case_started_from_a_saved_world_sees_what_a_case_crashed_at_that_point_saw() {
+    let lands_a_unit = || {
+        let harness = with_a_unit();
+        harness.plan(support::SessionPlan::done("hello, world"));
+        harness
+    };
+    let points = crashed_and_put_back_at_every_point(
+        lands_a_unit,
+        |harness, clock| {
+            let mut store = harness.store();
+            lane::work(
+                &mut harness.setup_on(&mut store, &harness.worker, clock),
+                &Programs::new().with("unit", support::fix_and_check),
+                Mode::UntilEmpty,
+            )
+            .unwrap();
+        },
+        read_by_a_restart,
+    );
+    assert!(points.len() > 20, "{}", points.len());
+    for BothWays {
+        place,
+        crashed,
+        put_back,
+    } in points
+    {
+        for what in crashed.keys().chain(put_back.keys()) {
+            assert_eq!(put_back.get(what), crashed.get(what), "{what} at {place}");
+        }
+    }
 }
 
 #[test]
 fn a_step_that_changes_nothing_is_crashed_in_once_if_the_sweep_names_it() {
-    let harness = Harness::new();
-    let clock = panic_at(&harness, None);
-    let steps = ["reads", "writes", "looks", "looks", "ends"];
-    let step = || steps[clock.calls.load(Ordering::SeqCst) as usize];
-    let naming = NamesSteps::on(&clock, &step);
-    naming.now();
-    std::fs::write(note(&harness), "one").unwrap();
-    for _ in &steps[1..] {
-        naming.now();
-    }
-    let points = naming.points_in_each(&["writes", "looks", "never reached"]);
-    assert_eq!(points.differing, [0, 1]);
-    assert_eq!(points.for_their_step, [2]);
+    let looks_twice = |harness: &Harness, clock: &dyn Clock| {
+        for step in ["reads", "writes", "looks", "looks", "ends"] {
+            let naming = NamesSteps {
+                clock,
+                step: &|| step,
+            };
+            naming.now();
+            if step == "reads" {
+                std::fs::write(note(harness), "one").unwrap();
+            }
+        }
+    };
+    let crashed = at_every_chosen_point(
+        |points| points.and_the_first_in_each(&["writes", "looks", "never reached"]),
+        Harness::new,
+        looks_twice,
+        |harness, _| note(harness).exists(),
+    );
+    assert_eq!(crashed, [(0, false), (1, true), (2, true)]);
 }
 
-fn in_a_run_of_two_reviews_around_a_push(at: Option<u32>) -> Swept<Option<u32>> {
+fn with_a_unit() -> Harness {
     let harness = Harness::new();
     tracker::Tracker::new(&mut harness.store())
         .add("a unit", "", "unit", harness.clock.now())
         .unwrap();
-    let clock = panic_at(&harness, at);
-    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    harness
+}
+
+fn reviews_twice_around_a_push(harness: &Harness, clock: &dyn Clock) {
+    clock.now();
+    for (seq, kind) in (0u32..).zip(["review", "push", "review"]) {
+        harness
+            .sql()
+            .execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+                 VALUES (1, 1, ?1, ?2, '{}', 0)",
+                rusqlite::params![seq, kind],
+            )
+            .unwrap();
         clock.now();
-        for (seq, kind) in (0u32..).zip(["review", "push", "review"]) {
-            harness
-                .sql()
-                .execute(
-                    "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
-                     VALUES (1, 1, ?1, ?2, '{}', 0)",
-                    rusqlite::params![seq, kind],
-                )
-                .unwrap();
-            clock.now();
-            std::fs::write(note(&harness), format!("{kind} {seq}")).unwrap();
-            clock.now();
-        }
-    }))
-    .is_err();
-    Swept {
-        crashed,
-        clock_reads: clock.calls.into_inner(),
-        found: at,
+        std::fs::write(note(harness), format!("{kind} {seq}")).unwrap();
+        clock.now();
     }
 }
 
 #[test]
 fn a_sweep_of_its_own_steps_crashes_at_every_differing_point_of_these_and_in_no_other_step() {
-    quiet_crashes();
     let own = ["push 1", "review 2"];
-    let crashed_at =
-        at_no_point_and_then_every_point_in(&own, in_a_run_of_two_reviews_around_a_push);
+    let crashed_at = at_no_point_and_then_every_point_in(
+        &own,
+        with_a_unit,
+        reviews_twice_around_a_push,
+        |_, at| at,
+    );
     assert_eq!(crashed_at, [3, 4, 5, 6].map(Some));
-    let once_in_each =
-        at_no_point_and_then_once_in_each(&own, in_a_run_of_two_reviews_around_a_push);
+    let once_in_each = at_no_point_and_then_once_in_each(
+        &own,
+        with_a_unit,
+        reviews_twice_around_a_push,
+        |_, at| at,
+    );
     assert_eq!(once_in_each, [3, 5].map(Some));
 }
 
 #[test]
 #[should_panic(expected = "no crash in review 3, which the sweep names as its own")]
 fn a_sweep_whose_run_never_reaches_one_of_its_own_steps_is_refused() {
-    quiet_crashes();
     at_no_point_and_then_every_point_in(
         &["review 2", "review 3"],
-        in_a_run_of_two_reviews_around_a_push,
+        with_a_unit,
+        reviews_twice_around_a_push,
+        |_, _| (),
     );
+}
+
+#[test]
+#[should_panic(expected = "the uninterrupted run passed no crash point")]
+fn a_sweep_whose_run_reads_no_clock_is_refused() {
+    at_no_point_and_then_every_point(Harness::new, |_, _| (), |_, _| ());
 }
 
 #[test]

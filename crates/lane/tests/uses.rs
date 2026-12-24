@@ -12,9 +12,9 @@ use jiff::{SignedDuration, Timestamp};
 use lane::{Build, Built, Check, Clock, Cx, Keeps, Keyed, RunCheck, Said, Verdict};
 use os::{JobSpec, Observed};
 use support::crash_points::{
-    Swept, at_no_point_and_then_every_point, at_no_point_and_then_every_point_in,
+    at_no_point_and_then_every_point, at_no_point_and_then_every_point_in,
 };
-use support::{Harness, PanicAt, SessionPlan, exited, quiet_crashes, starts_of};
+use support::{Harness, SessionPlan, exited, quiet_crashes, starts_of};
 use tracker::{Claim, Tracker};
 
 const MAKE: &str = "make-out";
@@ -488,7 +488,6 @@ const BEFORE_THE_CHECK_STEP: [&str; 2] = ["session 1", "build 1"];
 #[test]
 fn a_lane_killed_at_any_point_of_a_check_that_uses_a_build_runs_each_command_once_and_records_one_pass()
  {
-    quiet_crashes();
     let world = || {
         let harness = Harness::new();
         builds(
@@ -522,18 +521,8 @@ fn a_lane_killed_at_any_point_of_a_check_that_uses_a_build_runs_each_command_onc
         let claim = unit(&harness, "first");
         (harness, claim)
     };
-    let killed = |at: Option<u32>, others: bool| {
-        let (harness, claim) = world();
-        let clock = PanicAt {
-            inner: harness.clock.clone(),
-            calls: AtomicU32::new(0),
-            at,
-        };
-        let crashed = catch_unwind(AssertUnwindSafe(|| {
-            checked_on(&harness, &claim, &clock, &uses_out())
-        }))
-        .is_err();
-        let stopped = where_it_stopped(&harness, &claim);
+    let killed = |(harness, claim): &(Harness, Claim), at: Option<u32>, others: bool| {
+        let stopped = where_it_stopped(harness, claim);
         let no_builder = harness
             .sql()
             .query_row(
@@ -549,43 +538,45 @@ fn a_lane_killed_at_any_point_of_a_check_that_uses_a_build_runs_each_command_onc
         );
         let other_first = others && no_builder && !check_begun;
         if other_first {
-            let other = unit(&harness, "other");
-            let verdict = checked(&harness, &other);
+            let other = unit(harness, "other");
+            let verdict = checked(harness, &other);
             assert!(
                 matches!(verdict, Verdict::Pass(_)),
                 "killed at call {at:?} {stopped}, the other unit: {verdict:?}"
             );
         }
-        let verdict = checked(&harness, &claim);
+        let verdict = checked(harness, claim);
         assert!(
             matches!(verdict, Verdict::Pass(_)),
             "killed at call {at:?} {stopped}: {verdict:?}"
         );
         assert_eq!(
-            starts_of(&harness, MAKE).len(),
+            starts_of(harness, MAKE).len(),
             1,
             "killed at call {at:?} {stopped}"
         );
         assert_eq!(
-            starts_of(&harness, USE).len(),
+            starts_of(harness, USE).len(),
             1,
             "killed at call {at:?} {stopped}"
         );
         assert_eq!(
-            passing_checks(&harness),
+            passing_checks(harness),
             if other_first { 2 } else { 1 },
             "killed at call {at:?} {stopped}"
         );
-        Swept {
-            crashed,
-            clock_reads: clock.calls.into_inner(),
-            found: (stopped, other_first),
-        }
+        (stopped, other_first)
     };
-    let mut points = at_no_point_and_then_every_point(|at| killed(at, false));
+    let checks = |(harness, claim): &(Harness, Claim), clock: &dyn Clock| {
+        checked_on(harness, claim, clock, &uses_out());
+    };
+    let mut points =
+        at_no_point_and_then_every_point(world, checks, |world, at| killed(world, at, false));
     points.extend(at_no_point_and_then_every_point_in(
         &BEFORE_THE_CHECK_STEP,
-        |at| killed(at, true),
+        world,
+        checks,
+        |world, at| killed(world, at, true),
     ));
     let seen: BTreeSet<_> = points.iter().map(|(stopped, _)| *stopped).collect();
     let others_first: BTreeSet<_> = points
@@ -824,7 +815,6 @@ const ASKING_THE_TIP: [&str; 5] = ["build 1", "check 2", "at_base 1", "build 2",
 
 #[test]
 fn a_lander_killed_at_any_point_of_asking_the_tip_through_a_build_replays_to_the_same_decision() {
-    quiet_crashes();
     let world = || {
         let harness = Harness::new();
         other_builds_unless_broken(&harness);
@@ -832,38 +822,28 @@ fn a_lander_killed_at_any_point_of_asking_the_tip_through_a_build_replays_to_the
         let claim = landing_onto(&harness, "broken");
         (harness, claim)
     };
-    let crashes = at_no_point_and_then_every_point_in(&ASKING_THE_TIP, |at| {
-        let (harness, claim) = world();
-        let clock = PanicAt {
-            inner: harness.clock.clone(),
-            calls: AtomicU32::new(0),
-            at,
-        };
-        let crashed =
-            catch_unwind(AssertUnwindSafe(|| landed_on(&harness, &claim, &clock))).is_err();
-        if !crashed {
-            return Swept {
-                crashed,
-                clock_reads: clock.calls.into_inner(),
-                found: (),
-            };
-        }
-        let outcome = landed_on(&harness, &claim, &*harness.clock);
-        assert!(
-            handed_back_as(&outcome, "BranchBroken"),
-            "killed at call {at:?}: {outcome:?}"
-        );
-        assert_eq!(
-            starts_of(&harness, MAKE_OTHER).len(),
-            2,
-            "killed at call {at:?}"
-        );
-        Swept {
-            crashed,
-            clock_reads: clock.calls.into_inner(),
-            found: (),
-        }
-    });
+    let crashes = at_no_point_and_then_every_point_in(
+        &ASKING_THE_TIP,
+        world,
+        |(harness, claim), clock| {
+            landed_on(harness, claim, clock);
+        },
+        |(harness, claim), at| {
+            if at.is_none() {
+                return;
+            }
+            let outcome = landed_on(harness, claim, &*harness.clock);
+            assert!(
+                handed_back_as(&outcome, "BranchBroken"),
+                "killed at call {at:?}: {outcome:?}"
+            );
+            assert_eq!(
+                starts_of(harness, MAKE_OTHER).len(),
+                2,
+                "killed at call {at:?}"
+            );
+        },
+    );
     assert!(!crashes.is_empty());
 }
 

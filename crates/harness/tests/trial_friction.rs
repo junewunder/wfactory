@@ -174,7 +174,7 @@ fn a_trial_that_lost_a_running_sessions_calls_counts_its_friction_as_unknown() {
         .into_iter()
         .find(|path| path.is_dir())
         .unwrap();
-    std::fs::remove_file(world.join("world/bin/gh")).unwrap();
+    std::fs::remove_file(world.join("world/bin/ssh")).unwrap();
 
     let trial = case.runs_claude_under("current");
     case.lets_the_worker_go_on();
