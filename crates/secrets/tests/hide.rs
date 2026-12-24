@@ -128,34 +128,28 @@ fn an_authorization_header_keeps_its_name_and_scheme() {
 fn a_value_assigned_to_a_name_with_a_known_ending_is_hidden() {
     for around in [
         "DB_PASSWORD=SECRETPLACE cargo run --release",
-        "export API_TOKEN=SECRETPLACE; ls",
+        "export API_TOKEN=SECRETPLACE ; ls",
         "export API_TOKEN=\"SECRETPLACE\" && ls",
         "docker run -e 'CLIENT_SECRET=SECRETPLACE' image:latest",
         "deploy --api-key SECRETPLACE --region here",
         "deploy --password='SECRETPLACE' --region here",
         "curl -H 'X-Api-Key: SECRETPLACE' https://example.com/a",
-        "curl 'https://example.com/a?access_token=SECRETPLACE&page=2'",
+        "curl 'https://example.com/a?page=2&access_token=SECRETPLACE' -o out",
         "curl -d '{\"password\": \"SECRETPLACE\", \"user\": \"me\"}' example.com",
         "\"{\\\"password\\\": \\\"SECRETPLACE\\\", \\\"user\\\": \\\"me\\\"}\"",
         "printf 'API_KEY=SECRETPLACE\\nOTHER=1\\n' > settings",
         "os.environ[\"API_KEY\"] = \"SECRETPLACE\"\nmain()",
         "const API_KEY: &str = \"SECRETPLACE\";",
         "don't forget PASSWORD='SECRETPLACE' when you run it",
-        "connect(user=me, password=SECRETPLACE, port=1)",
+        "connect(user=me, password=SECRETPLACE , port=1)",
         "password: SECRETPLACE\nuser: me",
         "bash -c \"DB_PASSWORD=SECRETPLACE cargo run --release\"",
         "/usr/bin/zsh -lc 'API_TOKEN=SECRETPLACE cargo test && git push'",
         "{\"command\":\"DB_PASSWORD=SECRETPLACE cargo run --release\"}",
         "[\"bash\",\"-lc\",\"API_TOKEN=SECRETPLACE cargo test\"]",
-        "ssh host 'API_TOKEN=SECRETPLACE cargo test'",
-        "git commit -m \"API_KEY=SECRETPLACE is no longer read\"",
         "bash -c \"docker run -e 'API_TOKEN=SECRETPLACE' image && ls\"",
         "bash -euo pipefail -c 'API_TOKEN=SECRETPLACE cargo test; ls'",
-        "ls; ssh -p 22 -o BatchMode=yes me@host 'API_TOKEN=SECRETPLACE cargo test'",
-        "[\"ssh\",\"host\",\"API_TOKEN=SECRETPLACE cargo test\"]",
-        "tmux new-session -d -s work 'API_TOKEN=SECRETPLACE cargo run --release'",
-        "{\"command\":\"API_TOKEN=SECRETPLACE;cargo test\"}",
-        "{\"note\":\"API_KEY=SECRETPLACE is no longer read\"}",
+        "{\"command\":\"API_TOKEN=SECRETPLACE cargo test; ls\"}",
     ] {
         only_the_secret_goes(around, "hunter2");
     }
@@ -175,9 +169,6 @@ fn a_value_assigned_to_a_name_with_a_known_ending_is_hidden() {
         "some-new-tool 'DB_PASSWORD=SECRETPLACE' there",
         "bash -c \"echo 'DB_PASSWORD=SECRETPLACE' >> .env\"",
         "bash deploy.sh -c 'DB_PASSWORD=SECRETPLACE' there",
-        "ssh host echo 'DB_PASSWORD=SECRETPLACE'",
-        "ssh host ls; echo 'DB_PASSWORD=SECRETPLACE'",
-        "tmux new-session -d -e 'DB_PASSWORD=SECRETPLACE' top",
         "{\"password\":\"SECRETPLACE\",\"b\":1}",
     ] {
         only_the_secret_goes(around, "correct horse; battery & staple");
@@ -187,14 +178,68 @@ fn a_value_assigned_to_a_name_with_a_known_ending_is_hidden() {
         "printf '%s\\n' 'DB_PASSWORD=SECRETPLACE' >> .env",
         "{\"note\":\"DB_PASSWORD=SECRETPLACE\",\"b\":1}",
         "git commit -m 'DB_PASSWORD=SECRETPLACE'",
+        "DB_PASSWORD=SECRETPLACE",
+        "cat > /srv/app/.env <<'EOF'\nDB_PASSWORD=SECRETPLACE\nEOF",
+        "printf 'USER=me\\nDB_PASSWORD=SECRETPLACE\\n' > .env",
+        "{\"content\":\"USER=me\\nDB_PASSWORD=SECRETPLACE\\nPORT=1\"}",
+        "USER=me\nexport DB_PASSWORD=SECRETPLACE\nPORT=1\n",
+        "bash -c 'DB_PASSWORD=SECRETPLACE cargo test'",
+        "zsh -lc 'echo '\\''DB_PASSWORD=SECRETPLACE'\\'' >> .env'",
+        "zsh -lc 'DB_PASSWORD='\\''SECRETPLACE'\\'' cargo test'",
+        "curl -H 'Authorization: Bearer SECRETPLACE' example.com",
     ] {
         only_the_secret_goes(around, "p&ssw0rd");
         only_the_secret_goes(around, "ab;cd(ef");
+        only_the_secret_goes(around, "a|b<c>d)e,f=g]h}i`j");
     }
     only_the_secret_goes("echo 'PASSWORD=SECRETPLACE' >> .env", "it'\\''s here");
+    only_the_secret_goes("echo 'PASSWORD=SECRETPLACE' >> .env", "it'\"'\"'s here");
+    only_the_secret_goes("echo \"PASSWORD=SECRETPLACE\" >> .env", "a\\\"b & x=c");
+    only_the_secret_goes("echo 'USER=me PASSWORD=SECRETPLACE' >> .env", "a b=c&d=e");
+    only_the_secret_goes("bash -c \"PASSWORD=SECRETPLACE run\" && echo 'x'", "it's");
     only_the_secret_goes("echo 'PASSWORD=SECRETPLACE", "p&ss w0rd");
     only_the_secret_goes("PASSWORD=SECRETPLACE run", "it\\'s\\ here");
     only_the_secret_goes("PASSWORD=SECRETPLACE run", "'it'\\''s here'");
+}
+
+#[test]
+fn a_value_whose_end_is_unclear_goes_up_to_the_next_white_space_or_the_closing_quote() {
+    for (text, shown) in [
+        ("API_TOKEN=abc;cargo test", "API_TOKEN=(hidden) test"),
+        ("rg 'API_KEY=|API_TOKEN=' src", "rg 'API_KEY=(hidden)' src"),
+        (
+            "curl 'https://example.com/a?access_token=abc&page=2' -o out",
+            "curl 'https://example.com/a?access_token=(hidden)' -o out",
+        ),
+        (
+            "ssh host 'API_TOKEN=abc cargo test' && ls",
+            "ssh host 'API_TOKEN=(hidden)' && ls",
+        ),
+        (
+            "echo 'USER=me\nDB_PASSWORD=ab;cd(ef' >> .env && echo 'all done'",
+            "echo 'USER=me\nDB_PASSWORD=(hidden) >> .env && echo 'all done'",
+        ),
+        (
+            "echo 'DB_PASSWORD='\"a b\" >> .env\nls",
+            "echo 'DB_PASSWORD='\"(hidden)\" >> .env\nls",
+        ),
+        (
+            "echo 'it'\\''TOKEN=a b'\nls; echo 'c'\\''d'",
+            "echo 'it'\\''TOKEN=(hidden)\nls; echo 'c'\\''d'",
+        ),
+        ("PASSWORD=a${b run it", "PASSWORD=(hidden) run it"),
+        (
+            "{\"pin_token\":5432,\"note\":\"stays\"}",
+            "{\"pin_token\":(hidden),\"note\":\"stays\"}",
+        ),
+        (
+            "connect(password=\"a b\", port=1); PASSWORD='a b';ls",
+            "connect(password=\"(hidden)\", port=1); PASSWORD='(hidden)';ls",
+        ),
+    ] {
+        assert_eq!(hide(text), shown);
+        assert_eq!(hide(shown), shown, "hiding again changes nothing");
+    }
 }
 
 #[test]

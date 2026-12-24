@@ -21,7 +21,7 @@ static NAMED: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 static SCHEME: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\s*([A-Za-z][A-Za-z0-9-]*)[ \t]+"));
-static ONE_WORD: LazyLock<Regex> = LazyLock::new(|| pattern(r#"^[^\s"'`\\<>|&;,()]+"#));
+static ONE_WORD: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\S+"));
 static LINE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:[^\n\r\\]|\\[^nr])*"));
 static BARE_BEARER: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"(?i)\bbearer[ \t]+([A-Za-z0-9_.~+/=-]{16,})"));
