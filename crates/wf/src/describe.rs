@@ -230,6 +230,7 @@ pub struct Setup {
     pub ground_rules: Vec<Printable>,
     pub hook_handlers: Vec<Printable>,
     pub guards: Vec<Printable>,
+    pub start_lines: Vec<Printable>,
     pub news_moved: Vec<NewsMoved>,
 }
 
@@ -764,6 +765,15 @@ impl Setup {
         }
         if !self.guards.is_empty() {
             rows.push(fact("guards", listed(&self.guards)));
+        }
+        if !self.start_lines.is_empty() {
+            rows.push(fact(
+                "start lines",
+                format!(
+                    "{}, the lowest rank left out first",
+                    listed(&self.start_lines)
+                ),
+            ));
         }
         rows.extend(self.news_moved.iter().map(|moved| {
             let tier = match moved.to {

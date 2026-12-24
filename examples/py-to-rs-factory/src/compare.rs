@@ -3,11 +3,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use crate::port::Committed;
+use crate::committed::Committed;
 use crate::record;
 use py_to_rs_factory::{
-    AskedTwice, Bench, Case, Difference, Exchanged, Original, Recording, Verdict, read_input,
-    written_input,
+    AskedAgain, AskedTwice, Bench, Case, Difference, Exchanged, Original, Reanswered, Recording,
+    Verdict, read_input, written_input,
 };
 use wf::anyhow::{Context, bail};
 use wf::clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
@@ -17,6 +17,7 @@ pub const IF_WRITTEN: &str = "if-written";
 pub const FOUND: &str = "found";
 pub const SEED: &str = "seed";
 pub const LIBRARY_AT: &str = "library-at";
+pub const RECORDING_AT: &str = "recording-at";
 const DRAWN_WITH_SEED: &str = "drawn with the seed ";
 const DRAWN: usize = 300;
 const DIFFERENT: u8 = 1;
@@ -33,7 +34,7 @@ const COMPILER_SHOWN_CHARACTERS: usize = 3000;
 pub fn register(factory: Factory) -> Factory {
     factory.command_with_exit_code(
         Command::new("compare")
-            .about("Ask a Python function, or its recording, and its Rust port the same inputs: exits 0 if every answer is the same, 1 if one differs or the port does not compile, 75 if they could not be compared")
+            .about("Ask a Python function, or its recording, and its Rust port the same inputs: exits 0 if every answer is the same, 1 if one differs or the port does not compile, 75 if they could not be compared, as when the original no longer answers as recorded")
             .arg(
                 Arg::new("original")
                     .value_name("MODULE:FUNCTION")
@@ -53,16 +54,15 @@ pub fn register(factory: Factory) -> Factory {
                 Arg::new(LIBRARY_AT)
                     .long(LIBRARY_AT)
                     .value_name("COMMIT")
-                    .conflicts_with("recording")
                     .help("Import the module from --library as this commit holds it, with --library a path in the repo. Files that are edited, untracked or ignored by git then change no answer"),
             )
             .arg(
                 Arg::new("port")
                     .long("port")
                     .value_name("FILE")
-                    .required(true)
+                    .required_unless_present("recording")
                     .value_parser(value_parser!(PathBuf))
-                    .help("The Rust file, which may use no crate. It raises an exception by answering Err with the exception's type"),
+                    .help("The Rust file, which may use no crate. It raises an exception by answering Err with the exception's type. With a recording and no port, say only whether the original still answers as recorded"),
             )
             .arg(
                 Arg::new("inputs")
@@ -76,7 +76,14 @@ pub fn register(factory: Factory) -> Factory {
                     .long("recording")
                     .value_name("FILE")
                     .value_parser(value_parser!(PathBuf))
-                    .help("Take the inputs and the original's answers from a file that record wrote, and ask only the port"),
+                    .help("Take the inputs and the original's answers from a file that record wrote. The original is asked them again first, and when an answer is no longer the recorded one, or varies between runs, the port gets no verdict"),
+            )
+            .arg(
+                Arg::new(RECORDING_AT)
+                    .long(RECORDING_AT)
+                    .value_name("COMMIT")
+                    .requires("recording")
+                    .help("Read --recording as this commit holds it, with --recording a path in the repo, so that an edited recording changes nothing"),
             )
             .arg(
                 Arg::new(FOUND)
@@ -101,6 +108,7 @@ pub fn register(factory: Factory) -> Factory {
                 Arg::new(IF_WRITTEN)
                     .long(IF_WRITTEN)
                     .action(ArgAction::SetTrue)
+                    .requires("port")
                     .help("Exit 0 when there is no file at --port. A landing check needs this: wf runs one that failed again at the branch's tip, and a tip without the port would otherwise be blamed for the failure"),
             )
             .arg(
@@ -144,8 +152,11 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         .get_one::<(String, String)>("original")
         .context("compare needs MODULE:FUNCTION")?;
     let library = path("library")?;
-    let port = path("port")?;
-    if matches.get_flag(IF_WRITTEN) && !port.try_exists()? {
+    let port = matches.get_one::<PathBuf>("port");
+    if let Some(port) = port
+        && matches.get_flag(IF_WRITTEN)
+        && !port.try_exists()?
+    {
         hand.show(
             &format!("not compared: no port is written at {}", port.display()),
             &json!({"verdict": "not_written", "missing_port": port}),
@@ -173,17 +184,37 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         module,
         function,
     };
-    let (asked, verdict) = if let Some(path) = matches.get_one::<PathBuf>("recording") {
-        let recording = read_recording(path, &format!("{module}:{function}"), library)?;
+    let (asked, port, verdict) = if let Some(path) = matches.get_one::<PathBuf>("recording") {
+        let name = format!("{module}:{function}");
+        let recording_at = matches.get_one::<String>(RECORDING_AT);
+        let recording = read_recording(path, recording_at, &name, library)?;
         let asked = Asked {
             unstable: recording.unstable,
             lines_before: recording.lines_before_the_cases(),
             ..Asked::all(recording.cases.len(), "recording")
         };
+        let again = bench
+            .ask_again(&original, &recording.cases)
+            .map_err(|why| anyhow::anyhow!("could not compare: {why}"))?;
+        if let Some((human, json)) = no_longer_as_recorded(&again, &name, &asked) {
+            let record_again = record_again(&name, library, path);
+            hand.show(&format!("{human} {record_again}"), &json)?;
+            return Ok(ExitCode::from(COULD_NOT_RUN));
+        }
+        let Some(port) = port else {
+            hand.show(
+                &format!(
+                    "as recorded: {name} answers all {} recorded inputs as it did",
+                    asked.count
+                ),
+                &json!({"verdict": "as_recorded", "asked": asked.count}),
+            )?;
+            return Ok(ExitCode::SUCCESS);
+        };
         let verdict = bench.judge_as_recorded(function, port, recording.cases);
-        (asked, verdict)
-    } else if let Some(path) = matches.get_one::<PathBuf>(FOUND) {
-        let cases = match found_cases(&bench, &original, path)? {
+        (asked, port, verdict)
+    } else if let Some(found) = matches.get_one::<PathBuf>(FOUND) {
+        let cases = match found_cases(&bench, &original, found)? {
             Ok(cases) => cases,
             Err(why) => {
                 hand.show(
@@ -195,21 +226,24 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         };
         if cases.is_empty() {
             hand.show(
-                &format!("same: {} holds no case", path.display()),
+                &format!("same: {} holds no case", found.display()),
                 &json!({"verdict": "same", "asked": 0}),
             )?;
             return Ok(ExitCode::SUCCESS);
         }
         let asked = Asked::all(cases.len(), "found cases");
-        (asked, bench.judge_as_recorded(function, port, cases))
+        let port = path("port")?;
+        (asked, port, bench.judge_as_recorded(function, port, cases))
     } else if let Some(seed) = matches.get_one::<u64>(SEED) {
         let AskedTwice { cases, unstable } = ask_drawn(&bench, &original, *seed)?;
         let asked = Asked::drawn(cases.len(), unstable, *seed);
-        (asked, bench.judge_as_recorded(function, port, cases))
+        let port = path("port")?;
+        (asked, port, bench.judge_as_recorded(function, port, cases))
     } else {
         let inputs = read_inputs(path("inputs")?)?;
         let asked = Asked::all(inputs.len(), "inputs");
-        (asked, bench.judge(&original, port, &inputs))
+        let port = path("port")?;
+        (asked, port, bench.judge(&original, port, &inputs))
     };
     let (exit_code, human, mut json) = match verdict {
         Verdict::Same => (
@@ -376,10 +410,31 @@ fn found_cases(
     Ok(Ok(cases))
 }
 
-fn read_recording(path: &Path, original: &str, library: &Path) -> anyhow::Result<Recording> {
-    let written = std::fs::read_to_string(path).map_err(|error| error.to_string());
+fn read_recording(
+    path: &Path,
+    commit: Option<&String>,
+    original: &str,
+    library: &Path,
+) -> anyhow::Result<Recording> {
+    let written = match commit {
+        None => std::fs::read_to_string(path).map_err(|error| error.to_string()),
+        Some(commit) => Committed {
+            tree: Path::new("."),
+            commit,
+        }
+        .read(path.to_str().context("--recording is not UTF-8")?)
+        .map_err(|error| format!("{error:#}")),
+    };
     let written = written.as_deref().map_err(String::as_str);
     usable_recording(written, path, original, library)
+}
+
+fn record_again(original: &str, library: &Path, recording: &Path) -> String {
+    let recorded = recording.parent().unwrap_or(Path::new(""));
+    format!(
+        "record it again: {}",
+        record::command_line(original, library, recorded)
+    )
 }
 
 pub fn usable_recording(
@@ -389,13 +444,7 @@ pub fn usable_recording(
     library: &Path,
 ) -> anyhow::Result<Recording> {
     let shown = path.display();
-    let recorded = path.parent().unwrap_or(Path::new(""));
-    let again = || {
-        format!(
-            "record it again: {}",
-            record::command_line(original, library, recorded)
-        )
-    };
+    let again = || record_again(original, library, path);
     let recording = written
         .map_err(String::from)
         .and_then(Recording::read)
@@ -417,6 +466,93 @@ pub fn usable_recording(
         );
     }
     Ok(recording)
+}
+
+fn no_longer_as_recorded(
+    again: &AskedAgain,
+    original: &str,
+    asked: &Asked,
+) -> Option<(String, Value)> {
+    let (verdict, inputs, said) = match again {
+        AskedAgain::AsRecorded => return None,
+        AskedAgain::Changed(inputs) => (
+            "original_changed",
+            inputs,
+            format!(
+                "the original {original} changed after it was recorded. Every time it was asked, it gave the same new answers to the inputs above"
+            ),
+        ),
+        AskedAgain::Unstable(inputs) => (
+            "original_unstable",
+            inputs,
+            format!(
+                "the original {original} is unstable. From run to run, it gave different answers to the inputs above"
+            ),
+        ),
+    };
+    let listed: String = inputs
+        .iter()
+        .map(|input| format!("{}\n", shown_again(input, asked)))
+        .collect();
+    let human = format!(
+        "{listed}no verdict: {said}, {} of the {} recorded. This says nothing about a port;",
+        inputs.len(),
+        asked.count
+    );
+    let inputs: Vec<Value> = inputs
+        .iter()
+        .map(|again| {
+            json!({
+                "line": asked.lines_before + again.input_number,
+                "input": again.input,
+                "recorded": again.recorded,
+                "now": again.now,
+            })
+        })
+        .collect();
+    Some((
+        human,
+        json!({"verdict": verdict, "asked": asked.count, "inputs": inputs}),
+    ))
+}
+
+fn shown_again(again: &Reanswered, asked: &Asked) -> String {
+    let Reanswered {
+        input_number,
+        input,
+        recorded,
+        now,
+    } = again;
+    let from = now
+        .iter()
+        .filter(|now| *now != recorded)
+        .map(|now| shown_from(recorded, now))
+        .min()
+        .unwrap_or(0);
+    let now: String = now
+        .iter()
+        .map(|now| {
+            format!(
+                "\n  now:      {}",
+                excerpt(now, from, VALUE_SHOWN_CHARACTERS)
+            )
+        })
+        .collect();
+    format!(
+        "on line {} of the {}\n  input:    {}\n  recorded: {}{now}",
+        asked.lines_before + input_number,
+        asked.from,
+        excerpt(input, 0, VALUE_SHOWN_CHARACTERS),
+        excerpt(recorded, from, VALUE_SHOWN_CHARACTERS)
+    )
+}
+
+fn shown_from(one: &str, other: &str) -> usize {
+    one.chars()
+        .zip(other.chars())
+        .take_while(|(one, other)| one == other)
+        .count()
+        .saturating_sub(SHOWN_BEFORE_THE_DIFFERENCE)
 }
 
 fn read_inputs(path: &PathBuf) -> anyhow::Result<Vec<Vec<Exchanged>>> {
@@ -444,12 +580,7 @@ fn shown(difference: &Difference, asked: &Asked) -> String {
         original,
         port,
     } = difference;
-    let alike = original
-        .chars()
-        .zip(port.chars())
-        .take_while(|(original, port)| original == port)
-        .count();
-    let from = alike.saturating_sub(SHOWN_BEFORE_THE_DIFFERENCE);
+    let from = shown_from(original, port);
     format!(
         "on line {} of the {}\n  input:    {}\n  original: {}\n  port:     {}",
         asked.lines_before + input_number,

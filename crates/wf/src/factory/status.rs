@@ -81,6 +81,11 @@ impl Factory {
             .is_some_and(|run| self.lacks_a_stack_lander(run));
         shown.with_github(lane::github_file().as_deref());
         shown.with_sign_ins(self.plans(), lane::usage_file().as_deref());
+        shown.with_plans(
+            self.plans(),
+            lane::usage_file().as_deref(),
+            *self.pause_below,
+        );
         let sleep_is_masked = || {
             os.has_time_left()
                 && crate::status::within(crate::status::SERVICE_READS.first_try, || {
@@ -113,7 +118,6 @@ impl Factory {
         }
         let queue = part("queue", || crate::status::queue(&mut store, now, &seen))?;
         shown.with_queue(queue);
-        shown.waits.with_plans(self.plans());
         part("show", || -> anyhow::Result<()> {
             match &args.page {
                 Some(to) => {

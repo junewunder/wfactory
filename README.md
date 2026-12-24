@@ -123,7 +123,8 @@ the factory from whichever checkout you stand in, main or a worktree, so
 it is never stale. `mcp --install` gives the sessions you start in the
 repo wf's tools, and `myfactory status` says when `.mcp.json` lacks them.
 It also sets the Claude Code hooks that call what the factory registers
-with `on_hook` and `guard`.
+with `on_hook` and `guard`, and tell each session the lines it adds with
+`start_line`.
 The toy below is the exception: it works a repo of its own seeding, so it
 is installed with `cargo install`.
 
