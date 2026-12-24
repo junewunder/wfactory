@@ -324,7 +324,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    - a slow command whose result depends only on its inputs → the cache: the factory's code keeps its result with `wf::Cache` (`<factory> cache --help`, and `examples/cache-factory`);
    - a rule sessions keep rediscovering → a check, or a line of `Factory::ground_rules` when no check can hold it.
      Every session pays for ground rules, so keep them few.
-   - something to tell or refuse at a set moment in every session, a lane's or one someone opened → a handler given to `Factory::on_hook`, at a session's start, a prompt, a tool call before and after it, or a stop.
+   - something to tell or refuse at a set moment in every session, a lane's or one someone opened → a handler given to `Factory::on_hook`, at a session's start, a prompt, a tool call before and after it, a stop, or its end, where nothing can be told any more.
      `examples/hook-factory` shows each answer.
      All handlers run at once, and their answers are joined in the order registered.
      Together they get a time limit at each moment, which `describe` shows and `Factory::hook_limits` changes.
@@ -336,11 +336,17 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A handler that fails refuses nothing and logs `hook.failed`, `hook.panicked` or `hook.over_time`.
      After three failures in a row at one of those moments it is left out of all of them for the rest of the session, which logs `hook.left_out`.
      Each moment has a count of its own, so one that hangs before each tool call and has nothing to say after it is still left out.
+     While another process holds the database locked, each handler waits for it at most 0.3 seconds in all; after that one that needs the store fails.
+     A guard's `looks_again` waits as long as `hook_limits` lets it.
+     These hooks and the tool server keep one record per session someone opened, in the table `opened_session`; a lane's session has none.
+     A hook writes it while the handlers run and within the same limit, so a session's first handlers may run before it is there.
+     The log's `hook` and `mcp.owner_session_started` lines carry its id as `opened_session`, so key what you keep about such a session by that id: a server's own id changes when the server is replaced.
+     A session is `unknown` once it went silent and its process is gone, which is noticed when another session is recorded, so an `open` one with an old `seen_at` may be over.
    - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
      `crates/guards` holds ready-made ones.
      What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.
      In a function, read a command through `wf::guard::Asked::ran`, never by searching its text: a commit message or a heredoc can hold the same words.
-     When the answer hangs on the state, let the pattern pick the few calls it could be about and read the state in the guard's `looks_again`, so that every other call opens neither store nor log.
+     When the answer hangs on the state, let the pattern pick the few calls it could be about and read the state in the guard's `looks_again`, so that the guard opens neither store nor log for any other call.
      A lane's session reads the repository's hooks too, so give its worker no second hook for the same rule.
      All guards are asked at once, beside the handlers, under the same `hook_limits`.
      The half second they get by default is too short for a `looks_again` that starts a program or may wait for the state: give `before_tool` more time, and a call no guard matches is still answered at once.

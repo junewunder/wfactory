@@ -296,7 +296,7 @@ fn holds_a_claim(store: &mut Store, second: i64) {
 }
 
 const HOLDS_THE_STORES_SCHEMA: &str = "schema";
-const IN_PLACE_OF_ITS_NUMBER: &str = "store::SCHEMA_VERSION";
+const SAME_AFTER_EVERY_MIGRATION: i64 = 1;
 
 fn without_the_schema_number(value: &serde_json::Value, schema: i64) -> serde_json::Value {
     use serde_json::Value;
@@ -310,7 +310,7 @@ fn without_the_schema_number(value: &serde_json::Value, schema: i64) -> serde_js
                         *held, schema,
                         "{name} is not the schema version of the store"
                     );
-                    Value::from(IN_PLACE_OF_ITS_NUMBER)
+                    Value::from(SAME_AFTER_EVERY_MIGRATION)
                 } else {
                     without_the_schema_number(held, schema)
                 };
