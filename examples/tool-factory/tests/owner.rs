@@ -1,11 +1,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod newer_build;
+
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::time::Duration;
 
+use newer_build::MovedStore;
 use serde_json::{Value, json};
 use test_services::command_in_world;
 
@@ -122,6 +125,10 @@ fn mcp_started_as(name: &Path, dir: &Path, session: Option<&str>) -> Mcp {
         json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
     );
     assert_eq!(initialized["result"]["serverInfo"]["name"], "tool-factory");
+    assert_eq!(
+        initialized["result"]["capabilities"]["tools"]["listChanged"],
+        true
+    );
     mcp.instructions = initialized["result"]["instructions"]
         .as_str()
         .unwrap()
@@ -160,11 +167,39 @@ impl Mcp {
         self.next_id += 1;
         let id = self.next_id;
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
-        let mut line = String::new();
-        self.stdout.read_line(&mut line).unwrap();
-        let reply: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"));
+        let reply = self.hears();
         assert_eq!(reply["id"], id, "{reply}");
         reply
+    }
+
+    fn hears(&mut self) -> Value {
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"))
+    }
+
+    fn send_at_once(&mut self, calls: &[(&str, Value)]) -> Vec<i64> {
+        let mut lines = String::new();
+        let mut ids = Vec::new();
+        for (tool, arguments) in calls {
+            self.next_id += 1;
+            ids.push(self.next_id);
+            let call = json!({"jsonrpc": "2.0", "id": self.next_id, "method": "tools/call", "params": {"name": tool, "arguments": arguments}});
+            lines.push_str(&format!("{call}\n"));
+        }
+        self.stdin
+            .as_mut()
+            .unwrap()
+            .write_all(lines.as_bytes())
+            .unwrap();
+        ids
+    }
+
+    fn hears_the_tools_changed(&mut self) {
+        assert_eq!(
+            self.hears(),
+            json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+        );
     }
 
     fn call(&mut self, tool: &str, arguments: Value) -> (bool, String) {
@@ -608,6 +643,128 @@ fn an_owners_session_whose_store_moved_refuses_the_call_names_the_jobs_it_leaves
         left == "running" || left == "launching",
         "a server ended for a moved store does not stop its jobs, as a kill does not: {left}"
     );
+}
+
+fn text_of(reply: &Value) -> &str {
+    reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"))
+}
+
+#[test]
+fn calls_sent_at_once_after_the_store_moved_are_each_answered_once_by_the_newer_build_on_the_same_pipes()
+ {
+    for session in [None, Some("a-session")] {
+        let checkout = Checkout::new();
+        let mut mcp = mcp_of_session(&checkout.root, session);
+        let slow = mcp.started_job("count_slowly");
+        let store = MovedStore::of(&checkout.state_dir());
+        store.has_a_newer_build();
+        for _ in 0..2 {
+            store.moves();
+            let ids = mcp.send_at_once(&[
+                ("job", json!({"id": slow, "wait_seconds": 0})),
+                ("count_words", json!({"path": "notes.txt"})),
+                ("past_answers", json!({"words": "colour"})),
+            ]);
+            mcp.hears_the_tools_changed();
+            let replies = [mcp.hears(), mcp.hears(), mcp.hears()];
+            let answered: Vec<&Value> = replies.iter().map(|reply| &reply["id"]).collect();
+            assert_eq!(json!(answered), json!(ids), "{session:?}");
+            assert!(
+                text_of(&replies[0]).starts_with(&format!(
+                    "the job count_slowly (job {slow}) is still running"
+                )),
+                "{session:?}: {}",
+                replies[0]
+            );
+            assert!(
+                text_of(&replies[1]).starts_with("notes.txt has 6 words"),
+                "{}",
+                replies[1]
+            );
+            assert!(
+                text_of(&replies[2]).starts_with("no answered or withdrawn question"),
+                "{}",
+                replies[2]
+            );
+        }
+        assert_eq!(names(&mut mcp).len(), 11);
+        mcp.end_session();
+        assert_ne!(
+            checkout.job_state(slow),
+            "running",
+            "the job started before both moves ends with the session: {session:?}"
+        );
+        let handed_over = std::fs::read_dir(checkout.state_dir())
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                name.to_string_lossy().contains("handed-over")
+            })
+            .count();
+        assert_eq!(handed_over, 0, "what was handed over is removed once read");
+    }
+}
+
+#[test]
+fn a_call_the_store_moves_under_says_so_and_the_newer_build_answers_it_when_made_again() {
+    let checkout = Checkout::new();
+    let mut mcp = checkout.mcp();
+    let slow = mcp.started_job("count_slowly");
+    let store = MovedStore::of(&checkout.state_dir());
+    store.has_a_newer_build();
+    let waits = mcp.send_at_once(&[("job", json!({"id": slow, "wait_seconds": 25}))]);
+    std::thread::sleep(Duration::from_secs(1));
+    store.moves();
+    let reply = mcp.hears();
+    assert_eq!(reply["id"], waits[0], "{reply}");
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert!(
+        text_of(&reply).starts_with("This factory moved to a newer wf build while this call ran ("),
+        "{reply}"
+    );
+    let again = mcp.send_at_once(&[("job", json!({"id": slow, "wait_seconds": 0}))]);
+    mcp.hears_the_tools_changed();
+    let reply = mcp.hears();
+    assert_eq!(reply["id"], again[0], "{reply}");
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+}
+
+#[test]
+fn a_moved_store_no_build_takes_over_gets_the_refusal_once_and_exit_75() {
+    let starts_only_when_tried =
+        format!("case \"$*\" in *--start-only*) exit 0;; esac\nexec '{FACTORY}' \"$@\"");
+    let builds = [
+        ("no build", None),
+        ("a build that cannot open the store", Some("exit 1")),
+        (
+            "a build that fails to start",
+            Some(starts_only_when_tried.as_str()),
+        ),
+    ];
+    for (which, built) in builds {
+        let checkout = Checkout::new();
+        let mut mcp = checkout.mcp();
+        let store = MovedStore::of(&checkout.state_dir());
+        if let Some(does) = built {
+            store.has_a_build_that(does);
+        }
+        store.moves();
+        let ids = mcp.send_at_once(&[("count_words", json!({"path": "notes.txt"}))]);
+        let reply = mcp.hears();
+        assert_eq!(reply["id"], ids[0], "{which}: {reply}");
+        assert_eq!(reply["result"]["isError"], true, "{which}: {reply}");
+        assert!(
+            text_of(&reply).starts_with("Nothing was done: this factory moved to a newer wf build"),
+            "{which}: {reply}"
+        );
+        let status = mcp.child.wait().unwrap();
+        assert_eq!(status.code(), Some(75), "{which}: {status:?}");
+        let mut more = String::new();
+        mcp.stdout.read_line(&mut more).unwrap();
+        assert_eq!(more, "", "{which}");
+    }
 }
 
 #[test]

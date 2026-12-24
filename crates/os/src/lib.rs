@@ -66,7 +66,7 @@ pub use crate::promised::{
 };
 pub use crate::read::{READ_LIMITS, ReadLimits};
 pub use crate::reservation::{Reservation, Reserved};
-pub use crate::run::{call_began, version_of, version_on_path};
+pub use crate::run::{call_began, run, version_of, version_on_path};
 pub use crate::scripted::{
     Call, NOT_SCRIPTED, OnStart, OnStop, RefusesService, RefusesStart, Scripted,
 };
