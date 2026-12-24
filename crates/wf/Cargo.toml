@@ -19,6 +19,7 @@ jobs.workspace = true
 lane.workspace = true
 logdb.workspace = true
 os.workspace = true
+proof.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 signal-hook.workspace = true
@@ -40,4 +41,5 @@ change-notes.workspace = true
 public-api.workspace = true
 rusqlite.workspace = true
 store = { workspace = true, features = ["older-stores"] }
+syn.workspace = true
 test-services.workspace = true

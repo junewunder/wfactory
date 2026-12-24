@@ -8,6 +8,7 @@ use wf::{Gh, IssueRef, Trusted, UnitId, Value, json};
 use super::assignment::Reason;
 use super::voice::{Named, Voice, marked, marked_as, marked_by, named_in_mark};
 use super::{ASSOCIATION_QUERY, Assignment, ParentAnswer};
+use crate::chosen_tests::CheckedBy;
 use crate::red_base::RedBase;
 
 const GH_PRINTS_THE_ASKED_FIELDS: &str = r#"#!/bin/sh
@@ -234,7 +235,13 @@ impl FakeGh {
             repo: String::from("fork/repo"),
             number: 42,
         };
-        crate::assignment(&self.gh, self.dir.path(), &at, &RedBase::Strict)
+        crate::assignment(
+            &self.gh,
+            self.dir.path(),
+            &at,
+            &RedBase::Strict,
+            CheckedBy::WholeCheck,
+        )
     }
 
     fn calls(&self) -> usize {
@@ -358,7 +365,13 @@ fn gathered_when_gh_prints(answer: &str) -> Result<String, String> {
         repo: String::from("fork/repo"),
         number: 42,
     };
-    crate::assignment(&gh, dir.path(), &at, &RedBase::Strict)
+    crate::assignment(
+        &gh,
+        dir.path(),
+        &at,
+        &RedBase::Strict,
+        CheckedBy::WholeCheck,
+    )
 }
 
 fn with(changes: &[(&str, Value)]) -> String {

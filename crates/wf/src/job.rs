@@ -71,6 +71,7 @@ pub fn execute(
                 None => std::env::current_dir().context("cannot read the current directory")?,
             };
             let request = Request {
+                merge_check: false,
                 sandbox: None,
                 command: command.clone(),
                 dir,
@@ -423,6 +424,12 @@ impl Render for Shown {
             format!("output: {}", job.spec.output.display()),
             format!("launched: {}", job.launched_at),
         ];
+        if let Some(weight) = job.spec.cpu_weight {
+            lines.push(format!(
+                "processor weight: {weight}, where other jobs have {}",
+                jobs::USUAL_CPU_WEIGHT
+            ));
+        }
         if let Some(ended_at) = job.ended_at {
             lines.push(format!("ended: {ended_at}"));
         }
@@ -490,7 +497,8 @@ impl Render for Swept {
 mod tests {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
-    use super::{not_ignored, signals_ignored};
+    use super::{Shown, not_ignored, signals_ignored};
+    use crate::output::Render;
 
     const UNDER_NOHUP: &str = "Name:\twf\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000001\nSigCgt:\t0000000000004002\n";
 
@@ -500,6 +508,43 @@ mod tests {
         assert_eq!(signals_ignored("SigIgn:\t0000000000004003\n"), 0x4003);
         assert_eq!(signals_ignored("Name:\twf\n"), 0);
         assert_eq!(signals_ignored("SigIgn:\tnot hex\n"), 0);
+    }
+
+    #[test]
+    fn job_show_names_the_weight_only_of_a_job_that_has_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = os::Scripted::new();
+        let mut store =
+            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let mut jobs = jobs::Jobs::new(&mut store, &os);
+        let mut shown = |merge_check: bool| {
+            let request = jobs::Request {
+                sandbox: None,
+                command: vec![String::from("run-suite")],
+                dir: dir.path().to_path_buf(),
+                env: std::collections::BTreeMap::new(),
+                output_dir: dir.path().to_path_buf(),
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+                merge_check,
+                stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
+                time_limit: None,
+                tag: None,
+            };
+            let job = jobs
+                .launch(&request, "test", jiff::Timestamp::UNIX_EPOCH)
+                .unwrap();
+            let (job, transitions) = jobs.show(job.id).unwrap();
+            Shown { job, transitions }.human()
+        };
+        let merges = shown(true);
+        assert!(
+            merges.contains("\nprocessor weight: 400, where other jobs have 100\n"),
+            "{merges}"
+        );
+        let other = shown(false);
+        assert!(!other.contains("weight"), "{other}");
     }
 
     #[test]

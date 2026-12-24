@@ -30,6 +30,7 @@ pub struct Launch<'r> {
     pub memory_max: Option<u64>,
     pub memory_needed: Option<u64>,
     pub slots: Vec<String>,
+    pub merge_check: bool,
     pub sandbox: Option<os::Sandbox>,
 }
 
@@ -209,6 +210,10 @@ impl Cx<'_> {
         }
     }
 
+    pub(crate) fn lands_for_every_lane(&self) -> bool {
+        matches!(self.fence, crate::Fence::Candidate(_))
+    }
+
     pub(crate) fn launch(&mut self, seq: u32, launch: Launch<'_>) -> Result<Job, Stop> {
         self.launch_within(seq, launch, None, None, None)
     }
@@ -230,6 +235,7 @@ impl Cx<'_> {
         let mut env = self.passed_env.clone();
         env.extend(launch.env);
         let request = Request {
+            merge_check: launch.merge_check,
             sandbox: launch.sandbox,
             command: launch.command,
             dir: launch.dir.to_path_buf(),

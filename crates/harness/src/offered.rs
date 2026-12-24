@@ -7,7 +7,7 @@ use wf::anyhow::{self, Context};
 use wf::{Factory, Hand, JobTarget, clap};
 
 use crate::on_edit::{self, Edited};
-use crate::test_target;
+use crate::{check, chosen_tests, test_target};
 
 pub const COMMAND: &str = "refuse-offered";
 const CLAUDE_CODE_BLOCKS_ON: u8 = 2;
@@ -75,11 +75,23 @@ struct Instead {
     tool: &'static str,
     name: String,
     target: Option<String>,
+    runs: Runs,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Runs {
+    TheSame,
+    AllButTheTests,
 }
 
 impl Instead {
     fn in_words(&self) -> String {
-        let Instead { tool, name, target } = self;
+        let Instead {
+            tool,
+            name,
+            target,
+            runs,
+        } = self;
         let served = lane::served_name(tool);
         let field = if *tool == lane::RUN_CHECK_TOOL {
             "check"
@@ -90,9 +102,15 @@ impl Instead {
             .as_ref()
             .map(|target| format!(" and target {target}"))
             .unwrap_or_default();
-        format!(
-            "Not run in the shell, where it cannot wait for memory: call {tool} ({served}) with {field} {name}{target}, which runs this same command."
-        )
+        match runs {
+            Runs::TheSame => format!(
+                "Not run in the shell, where it cannot wait for memory: call {tool} ({served}) with {field} {name}{target}, which runs this same command."
+            ),
+            Runs::AllButTheTests => format!(
+                "Not run: this unit is handed over after the tests you choose, and the whole check runs only at the merge. For the lints and Clippy, call {tool} ({served}) with {field} {name}{target}. Run the tests your change can break with start_job, and name them with {}.",
+                chosen_tests::TOOL
+            ),
+        }
     }
 }
 
@@ -177,7 +195,20 @@ fn instead(
         tool,
         name: run.name.clone(),
         target: None,
+        runs: Runs::TheSame,
     };
+    let whole_check = lane::shell_join(&check().command);
+    if words(&whole_check) == typed
+        && let Some(but_tests) = offered
+            .may_run
+            .iter()
+            .find(|check| check.name == chosen_tests::BUT_TESTS)
+    {
+        return Some(Instead {
+            runs: Runs::AllButTheTests,
+            ..whole(lane::RUN_CHECK_TOOL, but_tests)
+        });
+    }
     if let Some(check) = offered.may_run.iter().find(|check| runs(check)) {
         return Some(whole(lane::RUN_CHECK_TOOL, check));
     }
@@ -203,7 +234,7 @@ mod tests {
     use wf::json;
 
     use super::*;
-    use crate::{cargo_jobs, check};
+    use crate::cargo_jobs;
 
     fn refused(offered: wf::Value, command: &str) -> Option<String> {
         let offered: Offered = serde_json::from_value(offered).unwrap();
@@ -225,8 +256,8 @@ mod tests {
                 "start_job (mcp__wf__start_job) with name build,",
             ),
             (
-                "cargo test  -p lane --test   pull_request",
-                "with name test and target -p lane --test pull_request,",
+                "cargo test  -p lane --test   pull_request_lands",
+                "with name test and target -p lane --test pull_request_lands,",
             ),
             (
                 "cargo test",
@@ -241,14 +272,26 @@ mod tests {
             "cargo",
             "cargo build",
             "cargo test -p lane",
-            "cargo test -p lane --test pull_request one_test",
-            "cargo test -p lane --test pull_request -- one_test",
-            "cargo test -p lane --test pull_request | tail",
-            "cargo test\n-p lane --test pull_request",
+            "cargo test -p lane --test pull_request_lands one_test",
+            "cargo test -p lane --test pull_request_lands -- one_test",
+            "cargo test -p lane --test pull_request_lands | tail",
+            "cargo test\n-p lane --test pull_request_lands",
             "cargo test -p nope --lib",
         ] {
             assert_eq!(refused(offered(), command), None, "{command:?}");
         }
+    }
+
+    #[test]
+    fn a_unit_checked_by_chosen_tests_is_not_let_run_the_whole_check_in_the_shell() {
+        let offered = json!({"may_run": [chosen_tests::but_tests()], "may_start": cargo_jobs()});
+        let said = refused(offered.clone(), "cargo xtask check").unwrap_or_default();
+        assert!(
+            said.contains("with check xtask_check_but_tests") && said.contains(chosen_tests::TOOL),
+            "{said:?}"
+        );
+        let same = refused(offered, "cargo xtask quick").unwrap_or_default();
+        assert!(same.contains("runs this same command"), "{same:?}");
     }
 
     #[test]

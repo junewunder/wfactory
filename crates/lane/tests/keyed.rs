@@ -651,6 +651,7 @@ fn a_keyed_check_makes_no_tree_while_a_job_that_ran_in_the_holders_tree_has_not_
     let left = jobs::Jobs::new(&mut harness.store(), &*harness.os)
         .launch(
             &jobs::Request {
+                merge_check: false,
                 sandbox: None,
                 command: vec![String::from("left-running")],
                 dir: tree.clone(),
@@ -724,6 +725,7 @@ fn a_keyed_check_gives_no_times_while_a_job_that_writes_the_holders_kept_folder_
     let left = jobs::Jobs::new(&mut harness.store(), &*harness.os)
         .launch(
             &jobs::Request {
+                merge_check: false,
                 sandbox: Some(os::Sandbox {
                     hidden: Vec::new(),
                     writable: vec![elsewhere.clone(), kept],

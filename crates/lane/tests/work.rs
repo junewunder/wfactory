@@ -160,6 +160,7 @@ fn after_a_crash_mid_session_the_next_lane_resumes_that_attempt_before_claiming_
 
 fn sleeper(harness: &Harness, store: &mut store::Store, tag: &str, dir: &std::path::Path) {
     let request = Request {
+        merge_check: false,
         sandbox: None,
         command: vec![String::from("sleeper")],
         dir: dir.to_path_buf(),

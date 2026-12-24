@@ -29,6 +29,8 @@ const OBSERVE: [&str; 4] = ["show", "--timestamp=us+utc", "-p", SHOWN_PROPERTIES
 
 const NOT_LOADED: &str = "not loaded";
 
+const LEFT_LOADED_PROPERTIES: &str = "LoadState,ActiveState";
+
 const UNLOAD_POLL: Duration = Duration::from_millis(50);
 
 const UNLOAD_LOOKS: u32 = 10;
@@ -238,21 +240,28 @@ impl Systemd {
     fn until_unloaded(&self, name: &JobName) -> Result<(), ForgetError> {
         let unit = name.systemd_unit();
         let mut looks_left = UNLOAD_LOOKS;
+        let mut failure_kept = true;
         loop {
-            let ran = self.systemctl_reads(&["show", "-p", "LoadState"], &unit)?;
+            let ran = self.systemctl_reads(&["show", "-p", LEFT_LOADED_PROPERTIES], &unit)?;
             if !ran.succeeded() {
                 return Err(ForgetError::Failed {
                     why: refusal(&format!("systemctl show {unit}"), &ran),
                 });
             }
-            if ran.stdout.trim() == "LoadState=not-found" {
+            let shows = |property: &str| ran.stdout.lines().any(|line| line == property);
+            if shows("LoadState=not-found") {
                 return Ok(());
+            }
+            if failure_kept && shows("ActiveState=failed") {
+                self.forget_call(&["reset-failed"], name, self.limit)?;
+                failure_kept = false;
+                continue;
             }
             if looks_left == 0 {
                 return Err(ForgetError::Failed {
                     why: format!(
                         "{unit} stopped but was still loaded after {UNLOAD_LOOKS} more looks {UNLOAD_POLL:?} apart: {}",
-                        ran.stdout.trim()
+                        ran.stdout.trim().replace('\n', " ")
                     ),
                 });
             }
@@ -319,6 +328,9 @@ pub fn start_args(spec: &JobSpec, host: &Host, admitted_in: Option<&str>) -> Vec
     property(prefixed("StandardError=append:", &spec.output));
     property(OsString::from("RemainAfterExit=yes"));
     property(OsString::from(OOM_SCORE_ADJUST));
+    if let Some(weight) = spec.cpu_weight {
+        property(OsString::from(format!("CPUWeight={weight}")));
+    }
     if let Some(bytes) = spec.memory_max {
         property(OsString::from(format!("MemoryMax={bytes}")));
         property(OsString::from("MemorySwapMax=0"));
@@ -420,7 +432,6 @@ impl Os for Systemd {
             None => self.stop_timeout_of(name)?,
         };
         self.forget_call(&["stop"], name, stop_timeout.saturating_add(self.limit))?;
-        self.forget_call(&["reset-failed"], name, self.limit)?;
         self.until_unloaded(name)
     }
 
@@ -629,6 +640,7 @@ mod tests {
     #[test]
     fn start_keeps_the_result_caps_memory_carries_its_promise_and_passes_dollars_through() {
         let spec = JobSpec {
+            cpu_weight: Some(400),
             name: JobName::new("wf-1").unwrap(),
             command: vec![
                 String::from("sh"),
@@ -696,6 +708,8 @@ mod tests {
                 "-p",
                 "OOMScoreAdjust=500",
                 "-p",
+                "CPUWeight=400",
+                "-p",
                 "MemoryMax=512",
                 "-p",
                 "MemorySwapMax=0",
@@ -717,6 +731,7 @@ mod tests {
 
     fn fenced_spec() -> JobSpec {
         JobSpec {
+            cpu_weight: None,
             name: JobName::new("wf-2").unwrap(),
             command: vec![String::from("make"), String::from("all")],
             dir: PathBuf::from("/state/keyed/lane/tree"),

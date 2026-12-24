@@ -2,6 +2,7 @@
 
 pub mod crash_points;
 pub mod fake_gh;
+mod left_behind;
 mod seeded;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -275,6 +276,7 @@ impl Harness {
             store_made: Once::new(),
         };
         harness.behave();
+        crash_points::watch(&harness);
         harness
     }
 
@@ -937,6 +939,14 @@ pub fn commits_straight_to(
 }
 
 pub fn push_elsewhere(origin: &Path, file: &str, content: &str) {
+    push_change_elsewhere(origin, file, |path| std::fs::write(path, content).unwrap());
+}
+
+pub fn push_deletion_elsewhere(origin: &Path, file: &str) {
+    push_change_elsewhere(origin, file, |path| std::fs::remove_file(path).unwrap());
+}
+
+fn push_change_elsewhere(origin: &Path, file: &str, change: impl Fn(&Path)) {
     let other = origin.with_file_name("elsewhere");
     if other.exists() {
         git(&other, &["pull", "-q", "--rebase"]);
@@ -946,7 +956,7 @@ pub fn push_elsewhere(origin: &Path, file: &str, content: &str) {
             &["clone", "-q", origin.to_str().unwrap(), "elsewhere"],
         );
     }
-    std::fs::write(other.join(file), content).unwrap();
+    change(&other.join(file));
     git(&other, &["add", "-A"]);
     git(
         &other,
@@ -966,8 +976,10 @@ pub const CRASH: &str = "the lane was killed here";
 impl Clock for PanicAt {
     fn now(&self) -> Timestamp {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
-        if self.at == Some(call) {
-            std::panic::panic_any(CRASH);
+        match self.at {
+            Some(at) if at == call => crash_points::crash_at_a_clock_read(&self.inner),
+            Some(_) => {}
+            None => crash_points::pass_a_clock_read(&self.inner),
         }
         self.inner.now()
     }
@@ -1011,6 +1023,9 @@ impl<W: Worker> Worker for PanicsOnce<W> {
     }
     fn asked_permission_mode(&self, choice: &lane::WorkerChoice) -> Option<lane::PermissionMode> {
         self.inner.asked_permission_mode(choice)
+    }
+    fn leaves_permission_mode_to_wf(&self) -> bool {
+        self.inner.leaves_permission_mode_to_wf()
     }
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
         if self.armed.swap(false, Ordering::SeqCst) {

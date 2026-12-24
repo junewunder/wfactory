@@ -21,6 +21,7 @@ fn spent(state: &Path, args: &[&str]) -> Output {
         .env_remove("WFACTORY_CLAUDE_EFFORT")
         .env_remove("WFACTORY_CODEX_EFFORT")
         .env_remove("WFACTORY_RED_BASE")
+        .env_remove("WFACTORY_CHOSEN_TESTS")
         .output()
         .unwrap()
 }
@@ -143,6 +144,21 @@ fn the_factory_says_where_a_units_time_went_and_what_jobs_took() {
         assert!(!refused.status.success(), "{refused:?}");
         let why = String::from_utf8(refused.stderr).unwrap();
         assert!(why.contains(refusal), "{why}");
+    }
+    for (args, periods) in [
+        (&["trend"][..], ["LAST 3h", "THE 24h BEFORE"]),
+        (
+            &["trend", "--since", "90m", "--before", "2d"][..],
+            ["LAST 1h 30m", "THE 48h BEFORE"],
+        ),
+    ] {
+        let told = said(args);
+        let header = told.lines().next().unwrap();
+        assert!(
+            periods.iter().all(|period| header.contains(period)),
+            "{told}"
+        );
+        assert!(told.contains("none landed"), "{told}");
     }
     let two_ranks = spent(&["jobs", "--by", "time", "--by", "memory"]);
     assert!(!two_ranks.status.success());

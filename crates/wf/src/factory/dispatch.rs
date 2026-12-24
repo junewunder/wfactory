@@ -20,6 +20,10 @@ impl Factory {
             output::error(&anyhow::anyhow!(refused));
             return ExitCode::FAILURE;
         }
+        if let Err(refused) = self.checked_undoes_with() {
+            output::error(&anyhow::anyhow!(refused));
+            return ExitCode::FAILURE;
+        }
         lane::share_github_file(lane::github_file());
         let kinds: Vec<&str> = self.programs.kinds().collect();
         let about = format!(
@@ -101,7 +105,7 @@ impl Factory {
                         command,
                         state_dir,
                         clock,
-                        self.memory_reserve,
+                        *self.memory_reserve,
                         &crate::commands::FactoryKnows {
                             branch: Some(&tracked),
                             probes: Some(&self.probe_names()),
@@ -110,6 +114,7 @@ impl Factory {
                             lane_kinds: &self.lane_kinds(),
                             expects: Some(&self.expects),
                             kinds: Some(&self.program_kinds()),
+                            undoes_with: self.undoes_with.as_deref(),
                         },
                         &acting,
                         out,
@@ -128,6 +133,9 @@ impl Factory {
             FactoryCommand::Install => crate::run(&cli.global, "install", |_, _, out| {
                 self.install_on_path(out)
             }),
+            FactoryCommand::Describe { group } => Output::of(cli.global.json)
+                .show(&self.describe(*group))
+                .map(|()| ExitCode::SUCCESS),
             FactoryCommand::Schedule(command) => {
                 crate::run(&cli.global, "schedule", |state_dir, clock, out| {
                     self.schedule(command, state_dir, clock, out)
@@ -149,6 +157,11 @@ impl Factory {
             FactoryCommand::Resize { run, from, to, .. } => {
                 crate::run(&cli.global, "resize", |state_dir, clock, out| {
                     resize(*run, (*from, *to), &acting, state_dir, clock, out)
+                })
+            }
+            FactoryCommand::GoalLane(command) => {
+                crate::run(&cli.global, "goal-lane", |state_dir, clock, out| {
+                    self.goal_lane(command, &acting, state_dir, clock, out)
                 })
             }
             FactoryCommand::Grant(args) => {
@@ -179,6 +192,12 @@ impl Factory {
             FactoryCommand::Usage => {
                 crate::run(&cli.global, "usage", |_, clock, out| self.usage(clock, out))
             }
+            FactoryCommand::Hook(args) => return self.answer_hook(args, &cli.global),
+            FactoryCommand::NewTestsInACopy { base, command } => crate::run(
+                &cli.global,
+                crate::new_tests::IN_A_COPY,
+                |state_dir, _, _| crate::new_tests::prove_in_a_copy(state_dir, base, command),
+            ),
             FactoryCommand::Keep => crate::run(&cli.global, "keep", |state_dir, _, out| {
                 self.keep(state_dir, out)
             }),
@@ -206,7 +225,16 @@ impl Factory {
         let span = tracing::info_span!("factory_command", name = own.command.get_name());
         let _entered = span.enter();
         std::fs::create_dir_all(state_dir)?;
-        let hand = Hand {
+        own.run.call(matches, self.hand(state_dir, clock, out))
+    }
+
+    pub(super) fn hand<'a>(
+        &self,
+        state_dir: &'a Path,
+        clock: &'a dyn Fn() -> Timestamp,
+        out: Output,
+    ) -> Hand<'a, ()> {
+        Hand {
             store: (),
             state_dir,
             clock,
@@ -214,8 +242,7 @@ impl Factory {
             gh: self.gh.clone(),
             scopes: self.scoped.clone(),
             out,
-        };
-        own.run.call(matches, hand)
+        }
     }
 }
 
@@ -245,7 +272,7 @@ mod tests {
             &clap::ArgMatches::default(),
             state_dir.path(),
             &crate::now,
-            crate::output::Output { json: false },
+            crate::output::Output::of(false),
         );
         assert!(ran.is_ok(), "{ran:?}");
     }

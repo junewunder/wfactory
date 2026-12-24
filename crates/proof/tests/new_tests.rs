@@ -4,7 +4,7 @@ mod support;
 
 use std::ffi::OsString;
 
-use proof::{Added, NewTests, Reading, Why, new_tests, verdict};
+use proof::{Added, NewTests, Reading, TestsAdded, Why, new_tests, tests_added, verdict};
 use support::Fixture;
 
 const OLD: &str = "fn answer() -> u8 { 1 }\n";
@@ -151,6 +151,22 @@ fn tests_the_base_has_or_that_only_moved_are_not_added_and_nothing_is_run() {
     assert_eq!(readings(&found), []);
     assert_eq!(verdict(&found), 1);
     assert_eq!(runs(&fixture), 0);
+}
+
+#[test]
+fn the_tests_a_tree_adds_are_counted_from_git_alone() {
+    let candidate = format!("{FIXED}{}", in_a_module(&format!("{TIED}{UNRELATED}")));
+    let fixture = Fixture::new(&[("src/lib.rs", OLD)], &[("src/lib.rs", &candidate)]);
+    let tree = fixture.git(&["rev-parse", "HEAD^{tree}"]);
+    for (base, tests) in [("base", 2), ("HEAD", 0)] {
+        assert_eq!(
+            tests_added(&fixture.root(), base, &tree).unwrap(),
+            TestsAdded {
+                base: fixture.git(&["rev-parse", base]),
+                tests,
+            }
+        );
+    }
 }
 
 #[test]

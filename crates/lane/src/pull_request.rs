@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::SignedDuration;
@@ -15,9 +16,9 @@ use crate::check::{Check, Checked, Findings, RedAtBase, Verdict};
 use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
-use crate::resolver::Resolver;
+use crate::resolver::{Resolver, write_again_after_a_merge};
 use crate::review::{REVIEW_STEP, ReviewAsk, Reviewed};
-use crate::session::{Ask, Candidate, Said};
+use crate::session::{Ask, Candidate, Said, SessionRef};
 use crate::wait_on::Wait;
 use crate::words::WordsFrom;
 use crate::workspace::Workspace;
@@ -26,6 +27,7 @@ use crate::{Cx, Error, Landed, Outcome, Repo, Stop, unit_branch};
 pub const PR_PROBE: &str = "pr";
 pub const OWNER_PR_PROBE: &str = "owner-pr";
 pub const STACK_LANDER_PR_PROBE: &str = "stack-lander-pr";
+pub const DEFAULT_GH_PROGRAM: &str = "gh";
 pub const DEFAULT_GH_LIMIT: Duration = Duration::from_secs(60);
 pub const PUSH_ROUNDS: u32 = 3;
 pub const UNDECIDED_MERGE_TRIES: u32 = 3;
@@ -49,7 +51,7 @@ pub struct Gh {
 impl Default for Gh {
     fn default() -> Gh {
         Gh {
-            program: PathBuf::from("gh"),
+            program: PathBuf::from(DEFAULT_GH_PROGRAM),
             limit: DEFAULT_GH_LIMIT,
             backoff: Backoff::default(),
             words_from: WordsFrom::default(),
@@ -186,6 +188,21 @@ pub struct PullRequest {
     pub conflict_rounds: u32,
     pub resolvers: Vec<Resolver>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixGate {
+    pub checks: Vec<Check>,
+    pub told_to_the_reviewer: Option<String>,
+}
+
+pub type GateOrWhyNone = Result<FixGate, String>;
+
+#[derive(Clone)]
+pub(crate) struct GatesFixes(Arc<ChoosesGate>);
+
+type ChoosesGate = dyn Fn(&mut Cx<'_>, &Workspace, &Candidate, &SessionRef) -> Result<GateOrWhyNone, Stop>
+    + Send
+    + Sync;
 
 impl PullRequest {
     fn has_checks(&self) -> bool {
@@ -811,6 +828,32 @@ pub const PUSH_CONFLICT_FINDINGS: &str = "While the last fix was made, commits w
 pub const REFUSED_FIX_FINDINGS: &str = "A review refused an earlier fix, so the harness has not pushed it. The work tree holds that fix and every change made to it since: correct it there. The review's findings:";
 
 impl Cx<'_> {
+    pub fn gate_fixes_with(
+        &mut self,
+        choose: impl Fn(&mut Cx<'_>, &Workspace, &Candidate, &SessionRef) -> Result<GateOrWhyNone, Stop>
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        self.gates_fixes = Some(GatesFixes(Arc::new(choose)));
+    }
+
+    fn gate_of_the_fix(
+        &mut self,
+        workspace: &Workspace,
+        candidate: &Candidate,
+        session: &SessionRef,
+        before: &[Check],
+    ) -> Result<GateOrWhyNone, Stop> {
+        match self.gates_fixes.clone() {
+            Some(GatesFixes(choose)) => choose(self, workspace, candidate, session),
+            None => Ok(Ok(FixGate {
+                checks: before.to_vec(),
+                told_to_the_reviewer: None,
+            })),
+        }
+    }
+
     pub fn land_by_pull_request(
         &mut self,
         workspace: &Workspace,
@@ -859,6 +902,7 @@ impl Cx<'_> {
         let mut failed_gate: Option<String> = None;
         let mut more_than_the_gate_stands_against: Option<String> = None;
         let method = pull_request.method;
+        let mut gate = pull_request.gate.clone();
         let mut findings: Option<Fix> = opened.redo.as_deref().map(Fix::made_again);
         let mut ungated =
             (opened.redo.is_none() && opened.head != checked.commit()).then(|| opened.head.clone());
@@ -869,7 +913,7 @@ impl Cx<'_> {
                 if let Some(commit) = self.merged_already(&opened, &pushed)? {
                     return self.landed(&opened, &commit, gated.as_deref());
                 }
-                match self.gate_pushed(workspace, &pushed, pull_request)? {
+                match self.gate_pushed(workspace, &pushed, pull_request, &gate)? {
                     Ok(red_at_base) => {
                         if pull_request.has_checks() {
                             gated = Some(pushed.clone());
@@ -910,6 +954,7 @@ impl Cx<'_> {
                             Some(base_moved) => base_moved,
                             None => continue,
                         },
+                        &pull_request.resolvers,
                     )? {
                         BaseSeen::MergedAlready { commit } => {
                             return self.landed(&opened, &commit, gated.as_deref());
@@ -926,7 +971,13 @@ impl Cx<'_> {
                                 ));
                             }
                             rechecks += 1;
-                            head = self.push_fix(workspace, &opened, &merged, &mut findings)?;
+                            head = self.push_fix(
+                                workspace,
+                                &opened,
+                                &merged,
+                                &pull_request.resolvers,
+                                &mut findings,
+                            )?;
                             ungated = Some(head.clone());
                             merges = pull_request.merges;
                             continue;
@@ -1051,7 +1102,9 @@ impl Cx<'_> {
                             head: &head,
                             merge_base_branch,
                         },
-                        |cx, _| Ok(cx.sync(workspace, merge_base_branch)?),
+                        |cx, _| {
+                            Ok(cx.sync(workspace, merge_base_branch, &pull_request.resolvers)?)
+                        },
                     )?;
                     self.resolve_conflicts(
                         workspace,
@@ -1081,7 +1134,13 @@ impl Cx<'_> {
                             ),
                         });
                     }
-                    head = self.push_fix(workspace, &opened, &synced.head, &mut findings)?;
+                    head = self.push_fix(
+                        workspace,
+                        &opened,
+                        &synced.head,
+                        &pull_request.resolvers,
+                        &mut findings,
+                    )?;
                     ungated = Some(head.clone());
                     merges = pull_request.merges;
                     continue;
@@ -1114,8 +1173,10 @@ impl Cx<'_> {
                 ..pull_request.fix.clone()
             };
             let said = self.session_until_settled(workspace, &ask, pull_request.rounds)?;
-            let candidate = match said {
-                Said::Done { candidate, .. } => candidate,
+            let (candidate, session) = match said {
+                Said::Done {
+                    candidate, session, ..
+                } => (candidate, session),
                 Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
                 Said::Needs { question, .. } => return Ok(Outcome::Needs { question }),
                 Said::HandsBack { why, .. } => return Ok(Outcome::HandedBack { why }),
@@ -1128,7 +1189,17 @@ impl Cx<'_> {
             unpushed_fix = Some(candidate.commit().to_owned());
             let merged_the_base_in = (fails_on_the_base && synced.head != head)
                 || failed_fix_in_the_tree.is_some_and(|failed| failed.merged_the_base_in);
-            let checked = match self.gate_fix(workspace, &candidate, &pull_request.gate)? {
+            let chosen = self.gate_of_the_fix(workspace, &candidate, &session, &gate)?;
+            let nothing_was_chosen = chosen.is_err();
+            let (gated_fix, told_to_the_reviewer) = match chosen {
+                Ok(chosen) => {
+                    gate = chosen.checks;
+                    let gated = self.gate_fix(workspace, &candidate, &gate)?;
+                    (gated, chosen.told_to_the_reviewer)
+                }
+                Err(why) => (Err(Gated::Fails(why)), None),
+            };
+            let checked = match gated_fix {
                 Ok(checked) => checked,
                 Err(Gated::Fails(mut found)) => {
                     match &refused {
@@ -1141,16 +1212,23 @@ impl Cx<'_> {
                         }
                     }
                     findings = Some(Fix::Findings(found));
-                    failed_gate = Some(candidate.commit().to_owned());
+                    failed_gate = if nothing_was_chosen {
+                        gate_failed_on
+                    } else {
+                        Some(candidate.commit().to_owned())
+                    };
                     continue;
                 }
                 Err(Gated::HandsBack(outcome)) => return Ok(outcome),
             };
             let a_session_changed_it = checked.commit() != synced.head;
+            let a_session_chose_other_checks =
+                refused.as_ref().is_some_and(|refused| refused.gate != gate);
+            let a_session_corrected_it = a_session_changed_it || a_session_chose_other_checks;
             let only_the_gate_was_against_it = refused.is_none()
                 && gate_failed_on.is_some()
                 && more_than_the_gate_stands_against.as_deref() != Some(checked.commit());
-            if !a_session_changed_it && !merged_the_base_in && !only_the_gate_was_against_it {
+            if !a_session_corrected_it && !merged_the_base_in && !only_the_gate_was_against_it {
                 tracing::info!(
                     name: "pull_request.fix_changed_nothing",
                     unit = self.unit.id.0,
@@ -1186,14 +1264,19 @@ impl Cx<'_> {
                 );
             }
             if let Some(review) = &pull_request.review
-                && a_session_changed_it
+                && a_session_corrected_it
                 && !self.journal_goes_on_without_a_review()?
             {
-                match self.review(workspace, &candidate, review)? {
+                let mut review = review.clone();
+                if let Some(told) = told_to_the_reviewer {
+                    review.prompt = format!("{} {told}", review.prompt);
+                }
+                match self.review(workspace, &candidate, &review)? {
                     Reviewed::Pass { .. } => {}
                     Reviewed::Fix { findings: asked } => {
                         let fix = RefusedFix {
                             commit: candidate.commit().to_owned(),
+                            gate: gate.clone(),
                             asked,
                         };
                         findings = Some(Fix::Findings(fix.findings()));
@@ -1230,7 +1313,13 @@ impl Cx<'_> {
                 }
                 Err(Gated::HandsBack(outcome)) => return Ok(outcome),
             }
-            head = self.push_fix(workspace, &opened, checked.commit(), &mut findings)?;
+            head = self.push_fix(
+                workspace,
+                &opened,
+                checked.commit(),
+                &pull_request.resolvers,
+                &mut findings,
+            )?;
             unpushed_fix = None;
             if head == checked.commit() {
                 if findings.is_none() && pull_request.has_checks() {
@@ -1396,10 +1485,9 @@ impl Cx<'_> {
         workspace: &Workspace,
         pushed: &str,
         pull_request: &PullRequest,
+        gate: &[Check],
     ) -> Result<Result<Vec<RedAtBase>, Gated>, Stop> {
-        let PullRequest {
-            gate, after_review, ..
-        } = pull_request;
+        let after_review = &pull_request.after_review;
         if !pull_request.has_checks() {
             return Ok(Ok(Vec::new()));
         }
@@ -1550,6 +1638,7 @@ impl Cx<'_> {
         workspace: &Workspace,
         opened: &Opened,
         commit: &str,
+        resolvers: &[Resolver],
         findings: &mut Option<Fix>,
     ) -> Result<String, Stop> {
         let input = NumberedInput {
@@ -1557,7 +1646,7 @@ impl Cx<'_> {
             head: commit,
         };
         let pushed: Pushed = self.step(PULL_REQUEST_PUSH_STEP, &input, |cx, in_flight| {
-            Ok(cx.push_branch(workspace, in_flight.resuming, true)?)
+            Ok(cx.push_branch(workspace, in_flight.resuming, true, resolvers)?)
         })?;
         match pushed {
             Pushed::To { head } => Ok(head),
@@ -1587,7 +1676,12 @@ impl Cx<'_> {
             }
             .into());
         }
-        let (head, redo) = match self.push_branch(workspace, resuming, already.is_some())? {
+        let (head, redo) = match self.push_branch(
+            workspace,
+            resuming,
+            already.is_some(),
+            &pull_request.resolvers,
+        )? {
             Pushed::To { head } => (head, None),
             Pushed::Conflicts { ours } => (
                 self.git().head(&workspace.path).map_err(Error::from)?,
@@ -1650,6 +1744,7 @@ impl Cx<'_> {
         workspace: &Workspace,
         resuming: bool,
         shared: bool,
+        resolvers: &[Resolver],
     ) -> Result<Pushed, Error> {
         let git = self.git();
         let path = &workspace.path;
@@ -1680,6 +1775,7 @@ impl Cx<'_> {
                     git.run(path, &["reset", "-q", "--hard", theirs])?;
                     return Ok(Pushed::Conflicts { ours });
                 }
+                self.write_again_what_a_merge_left_stale(path, &ours, theirs, resolvers)?;
             }
             let head = git.head(path)?;
             git.run(path, &["fetch", "-q", remote])?;
@@ -1708,6 +1804,27 @@ impl Cx<'_> {
         })
     }
 
+    fn write_again_what_a_merge_left_stale(
+        &self,
+        path: &Path,
+        before: &str,
+        merged_in: &str,
+        resolvers: &[Resolver],
+    ) -> Result<(), Error> {
+        let not_written =
+            write_again_after_a_merge(&self.git(), path, before, merged_in, resolvers)?;
+        if let Some(not_written) = not_written {
+            tracing::warn!(
+                name: "pull_request.not_written_again",
+                unit = self.unit.id.0,
+                attempt = self.attempt,
+                why = not_written.why(),
+                "pull_request.not_written_again"
+            );
+        }
+        Ok(())
+    }
+
     fn refuse_if_the_pull_request_brings_back(
         &self,
         workspace: &Workspace,
@@ -1728,7 +1845,12 @@ impl Cx<'_> {
         self.refuse_to_bring_back_keeping(path, pushed, unpushed_fix)
     }
 
-    fn sync(&self, workspace: &Workspace, merge_base_branch: bool) -> Result<Synced, Error> {
+    fn sync(
+        &self,
+        workspace: &Workspace,
+        merge_base_branch: bool,
+        resolvers: &[Resolver],
+    ) -> Result<Synced, Error> {
         let git = self.git();
         let path = &workspace.path;
         let remote = self.repo.remote.as_str();
@@ -1756,6 +1878,7 @@ impl Cx<'_> {
         args.extend(["merge", "-q", "--no-edit", &upstream]);
         let ran = git.ran(path, &args)?;
         if ran.code == Some(0) {
+            self.write_again_what_a_merge_left_stale(path, &head, &upstream, resolvers)?;
             return Ok(Synced::at(git.head(path)?));
         }
         let conflicted = unmerged(&git, path)?;
@@ -1918,6 +2041,7 @@ impl Cx<'_> {
         opened: &Opened,
         head: &str,
         base_moved: BaseMoved,
+        resolvers: &[Resolver],
     ) -> Result<BaseSeen, Stop> {
         let BaseMoved::Rechecks { .. } = base_moved else {
             return Ok(BaseSeen::Contained);
@@ -1932,7 +2056,7 @@ impl Cx<'_> {
                 head,
                 merge_base_branch: true,
             },
-            |cx, _| Ok(cx.sync(workspace, true)?),
+            |cx, _| Ok(cx.sync(workspace, true, resolvers)?),
         )?;
         let seen = if !synced.conflicted.is_empty() {
             BaseSeen::Conflicts
@@ -2080,6 +2204,7 @@ struct FailedFix {
 
 struct RefusedFix {
     commit: String,
+    gate: Vec<Check>,
     asked: String,
 }
 

@@ -1,5 +1,9 @@
+mod chosen;
 mod clock;
+mod describe;
 mod dispatch;
+mod goal_lane;
+mod hook;
 mod in_flight;
 mod install;
 mod keeper;
@@ -27,6 +31,7 @@ use crate::schedule::{
     CommandFn, EveryFn, ExitCodeFn, Handler, OwnCommand, OwnRun, Runs, Scheduled,
 };
 
+pub use chosen::{Chosen, ChosenBy};
 pub use clock::SystemClock;
 
 pub const DEFAULT_MODEL: &str = "opus";
@@ -36,40 +41,41 @@ pub struct Factory {
     name: String,
     programs: Programs,
     named_workers: lane::NamedWorkers,
-    worker: std::sync::Arc<dyn Worker + Send + Sync>,
-    remote: String,
-    branch: String,
-    max_attempts: u32,
-    max_sessions: Option<u32>,
-    max_refusals: u32,
-    checks_run_again: u32,
-    queue_cap: u32,
-    lease: SignedDuration,
-    owner_lease: SignedDuration,
-    lander: Lander,
-    session_tools: bool,
+    worker: Chosen<std::sync::Arc<dyn Worker + Send + Sync>>,
+    remote: Chosen<String>,
+    branch: Chosen<String>,
+    max_attempts: Chosen<u32>,
+    max_sessions: Chosen<Option<u32>>,
+    max_refusals: Chosen<u32>,
+    checks_run_again: Chosen<u32>,
+    queue_cap: Chosen<u32>,
+    lease: Chosen<SignedDuration>,
+    owner_lease: Chosen<SignedDuration>,
+    lander: Chosen<Lander>,
+    session_tools: Chosen<bool>,
     tools: Vec<SessionTool>,
     ground_rules: Vec<String>,
     owner_jobs: Vec<lane::Run>,
     owner_checks: Vec<lane::RunCheck>,
+    proves_new_tests: bool,
     job_targets: Vec<JobTarget>,
     env: Vec<(String, String)>,
     prepare: Option<Prepare>,
-    memory_reserve: u64,
-    poll: SignedDuration,
-    idle: SignedDuration,
+    memory_reserve: Chosen<u64>,
+    poll: Chosen<SignedDuration>,
+    idle: Chosen<SignedDuration>,
     commands: Vec<OwnCommand>,
     scheduled: Vec<Scheduled>,
     probes: Vec<tracker::Probe>,
     expects: BTreeMap<String, SignedDuration>,
     on_down: Option<EveryFn>,
-    pause_below: u32,
-    holds_takes_while_paused: bool,
+    pause_below: Chosen<u32>,
+    holds_takes_while_paused: Chosen<bool>,
     kinds: Vec<lane::LaneKind>,
-    gh: lane::Gh,
+    gh: Chosen<lane::Gh>,
     pull_requests_every: Option<SignedDuration>,
     news_tiers: BTreeMap<tracker::NewsKind, tracker::Tier>,
-    builds_kept_unused: SignedDuration,
+    builds_kept_unused: Chosen<SignedDuration>,
     scopes: Vec<lane::Scope>,
     scope_of: Option<lane::ScopeOf>,
     scoped: Option<lane::Scopes>,
@@ -77,9 +83,12 @@ pub struct Factory {
     requires: Vec<String>,
     needs_github_sign_in: bool,
     stack_lander: Option<(lane::RunCheck, String)>,
+    stack_lander_quick_check: Option<lane::RunCheck>,
     stack_lander_same_check: Vec<lane::RunCheck>,
-    stack_lander_keeps: u64,
+    stack_lander_keeps: Chosen<u64>,
     stack_lander_resolvers: Vec<lane::Resolver>,
+    hooks: Vec<hook::Hooked>,
+    undoes_with: Option<String>,
 }
 
 impl Factory {
@@ -88,40 +97,41 @@ impl Factory {
             name: name.to_owned(),
             programs: Programs::new(),
             named_workers: BTreeMap::new(),
-            worker: std::sync::Arc::new(ClaudeCode::new(DEFAULT_MODEL)),
-            remote: String::from("origin"),
-            branch: String::from("main"),
-            max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
-            max_sessions: None,
-            max_refusals: tracker::DEFAULT_MAX_REFUSALS,
-            checks_run_again: lane::DEFAULT_CHECKS_RUN_AGAIN,
-            queue_cap: tracker::DEFAULT_QUEUE_CAP,
-            lease: DEFAULT_LEASE_TTL,
-            owner_lease: lane::DEFAULT_OWNER_LEASE,
-            lander: lane::serial,
-            session_tools: true,
+            worker: Chosen::by_wf(std::sync::Arc::new(ClaudeCode::new(DEFAULT_MODEL))),
+            remote: Chosen::by_wf(String::from("origin")),
+            branch: Chosen::by_wf(String::from("main")),
+            max_attempts: Chosen::by_wf(tracker::DEFAULT_MAX_ATTEMPTS),
+            max_sessions: Chosen::by_wf(None),
+            max_refusals: Chosen::by_wf(tracker::DEFAULT_MAX_REFUSALS),
+            checks_run_again: Chosen::by_wf(lane::DEFAULT_CHECKS_RUN_AGAIN),
+            queue_cap: Chosen::by_wf(tracker::DEFAULT_QUEUE_CAP),
+            lease: Chosen::by_wf(DEFAULT_LEASE_TTL),
+            owner_lease: Chosen::by_wf(lane::DEFAULT_OWNER_LEASE),
+            lander: Chosen::by_wf(lane::serial),
+            session_tools: Chosen::by_wf(true),
             tools: Vec::new(),
             ground_rules: Vec::new(),
             owner_jobs: Vec::new(),
             owner_checks: Vec::new(),
+            proves_new_tests: false,
             job_targets: Vec::new(),
             env: Vec::new(),
             prepare: None,
-            memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
-            poll: lane::DEFAULT_POLL,
-            idle: DEFAULT_IDLE,
+            memory_reserve: Chosen::by_wf(jobs::DEFAULT_MEMORY_RESERVE),
+            poll: Chosen::by_wf(lane::DEFAULT_POLL),
+            idle: Chosen::by_wf(DEFAULT_IDLE),
             commands: Vec::new(),
             scheduled: Vec::new(),
             probes: Vec::new(),
             expects: BTreeMap::new(),
             on_down: None,
-            pause_below: lane::DEFAULT_PAUSE_BELOW,
-            holds_takes_while_paused: false,
+            pause_below: Chosen::by_wf(lane::DEFAULT_PAUSE_BELOW),
+            holds_takes_while_paused: Chosen::by_wf(false),
             kinds: Vec::new(),
-            gh: lane::Gh::default(),
+            gh: Chosen::by_wf(lane::Gh::default()),
             pull_requests_every: None,
             news_tiers: BTreeMap::new(),
-            builds_kept_unused: lane::DEFAULT_BUILDS_KEPT_UNUSED,
+            builds_kept_unused: Chosen::by_wf(lane::DEFAULT_BUILDS_KEPT_UNUSED),
             scopes: Vec::new(),
             scope_of: None,
             scoped: None,
@@ -129,9 +139,12 @@ impl Factory {
             requires: Vec::new(),
             needs_github_sign_in: false,
             stack_lander: None,
+            stack_lander_quick_check: None,
             stack_lander_same_check: Vec::new(),
-            stack_lander_keeps: lane::DEFAULT_MOST_IGNORED_BYTES,
+            stack_lander_keeps: Chosen::by_wf(lane::DEFAULT_MOST_IGNORED_BYTES),
             stack_lander_resolvers: Vec::new(),
+            hooks: Vec::new(),
+            undoes_with: None,
         }
     }
 
@@ -165,12 +178,31 @@ impl Factory {
     }
 
     fn checked_queue_cap(&self) -> Result<(), String> {
-        match self.queue_cap {
+        match *self.queue_cap {
             0 => Err(String::from(
                 "the factory sets queue_cap(0), so no lane could ever claim a unit: set a cap of at least one, such as .queue_cap(1), or drop queue_cap for the default",
             )),
             _ => Ok(()),
         }
+    }
+
+    fn checked_undoes_with(&self) -> Result<(), String> {
+        let Some(kind) = &self.undoes_with else {
+            return Ok(());
+        };
+        if self.issue_kinds().contains(kind) {
+            return Err(format!(
+                "the factory sets undoes_with({kind:?}), whose units come from GitHub issues, so its program would read an issue and build the change again: name a kind whose program works from the unit's body"
+            ));
+        }
+        let kinds = self.program_kinds();
+        if !kinds.contains(kind) {
+            return Err(format!(
+                "the factory sets undoes_with({kind:?}), and no program works that kind: add .program({kind:?}, ...), or name one of {}",
+                kinds.join(", ")
+            ));
+        }
+        Ok(())
     }
 
     fn checked_scopes(&self) -> Result<Option<lane::Scopes>, String> {
@@ -219,18 +251,23 @@ impl Factory {
         self
     }
 
+    pub fn undoes_with(mut self, kind: &str) -> Factory {
+        self.undoes_with = Some(kind.to_owned());
+        self
+    }
+
     pub fn builds_kept_unused(mut self, unused_for: SignedDuration) -> Factory {
-        self.builds_kept_unused = unused_for;
+        self.builds_kept_unused = Chosen::by_factory(unused_for);
         self
     }
 
     pub fn pause_below(mut self, percent_left: u32) -> Factory {
-        self.pause_below = percent_left;
+        self.pause_below = Chosen::by_factory(percent_left);
         self
     }
 
     pub fn holds_takes_while_paused(mut self, holds: bool) -> Factory {
-        self.holds_takes_while_paused = holds;
+        self.holds_takes_while_paused = Chosen::by_factory(holds);
         self
     }
 
@@ -314,6 +351,11 @@ impl Factory {
         self
     }
 
+    pub fn stack_lander_quick_check(mut self, check: lane::RunCheck) -> Factory {
+        self.stack_lander_quick_check = Some(check);
+        self
+    }
+
     pub fn stack_lander_takes_passes_of(mut self, same_check: lane::RunCheck) -> Factory {
         self.stack_lander_same_check.push(same_check);
         self
@@ -324,7 +366,7 @@ impl Factory {
     }
 
     pub fn stack_lander_keeps_at_most(mut self, ignored_bytes: u64) -> Factory {
-        self.stack_lander_keeps = ignored_bytes;
+        self.stack_lander_keeps = Chosen::by_factory(ignored_bytes);
         self
     }
 
@@ -343,7 +385,7 @@ impl Factory {
     }
 
     pub fn gh(mut self, gh: lane::Gh) -> Factory {
-        self.gh = gh;
+        self.gh = Chosen::by_factory(gh);
         self
     }
 
@@ -367,7 +409,7 @@ impl Factory {
     }
 
     pub fn memory_reserve(mut self, bytes: u64) -> Factory {
-        self.memory_reserve = bytes;
+        self.memory_reserve = Chosen::by_factory(bytes);
         self
     }
 
@@ -377,7 +419,7 @@ impl Factory {
             "{poll:#} is less than {:#}, the least looks_at_jobs_every takes: every look reads each running job from systemd",
             crate::cli::MIN_ROOM_POLL
         );
-        self.poll = poll;
+        self.poll = Chosen::by_factory(poll);
         self
     }
 
@@ -387,12 +429,12 @@ impl Factory {
             "{idle:#} is less than {:#}, the least looks_for_work_every takes: every idle lane and lander reads the store at each look",
             crate::cli::MIN_ROOM_POLL
         );
-        self.idle = idle;
+        self.idle = Chosen::by_factory(idle);
         self
     }
 
     pub fn session_tools(mut self, served: bool) -> Factory {
-        self.session_tools = served;
+        self.session_tools = Chosen::by_factory(served);
         self
     }
 
@@ -416,7 +458,17 @@ impl Factory {
         self
     }
 
+    pub fn proves_new_tests(mut self) -> Factory {
+        self.proves_new_tests = true;
+        self
+    }
+
     fn refused_owner_checks(&self) -> Result<(), String> {
+        if self.proves_new_tests && self.owner_checks.is_empty() {
+            return Err(String::from(
+                "the factory sets proves_new_tests and names no check to run the tests with: add .owner_check(check) with the command that runs them, or drop proves_new_tests",
+            ));
+        }
         for (n, check) in self.owner_checks.iter().enumerate() {
             let name = &check.name;
             if check.keyed.is_some() {
@@ -484,53 +536,53 @@ impl Factory {
     }
 
     pub fn worker(mut self, worker: impl Worker + Send + Sync + 'static) -> Factory {
-        self.worker = std::sync::Arc::new(worker);
+        self.worker = Chosen::by_factory(std::sync::Arc::new(worker));
         self
     }
 
     pub fn remote(mut self, remote: &str, branch: &str) -> Factory {
-        self.remote = remote.to_owned();
-        self.branch = branch.to_owned();
+        self.remote = Chosen::by_factory(remote.to_owned());
+        self.branch = Chosen::by_factory(branch.to_owned());
         self
     }
 
     pub fn max_attempts(mut self, n: u32) -> Factory {
-        self.max_attempts = n;
+        self.max_attempts = Chosen::by_factory(n);
         self
     }
 
     pub fn max_sessions(mut self, n: u32) -> Factory {
-        self.max_sessions = Some(n);
+        self.max_sessions = Chosen::by_factory(Some(n));
         self
     }
 
     pub fn max_refusals(mut self, n: u32) -> Factory {
-        self.max_refusals = n;
+        self.max_refusals = Chosen::by_factory(n);
         self
     }
 
     pub fn checks_run_again(mut self, times: u32) -> Factory {
-        self.checks_run_again = times;
+        self.checks_run_again = Chosen::by_factory(times);
         self
     }
 
     pub fn queue_cap(mut self, n: u32) -> Factory {
-        self.queue_cap = n;
+        self.queue_cap = Chosen::by_factory(n);
         self
     }
 
     pub fn lander(mut self, lander: Lander) -> Factory {
-        self.lander = lander;
+        self.lander = Chosen::by_factory(lander);
         self
     }
 
     pub fn owner_lease(mut self, ttl: SignedDuration) -> Factory {
-        self.owner_lease = ttl;
+        self.owner_lease = Chosen::by_factory(ttl);
         self
     }
 
     pub fn lease(mut self, ttl: SignedDuration) -> Factory {
-        self.lease = ttl;
+        self.lease = Chosen::by_factory(ttl);
         self
     }
 
@@ -577,20 +629,20 @@ impl Factory {
     fn settings(&self, holder: &str, submit: Vec<String>) -> Settings {
         Settings {
             expects: self.expects.clone(),
-            lease_ttl: self.lease,
-            max_attempts: self.max_attempts,
-            max_sessions: self.max_sessions,
-            max_refusals: self.max_refusals,
-            checks_run_again: self.checks_run_again,
-            queue_cap: self.queue_cap,
-            memory_reserve: self.memory_reserve,
-            poll: self.poll,
+            lease_ttl: *self.lease,
+            max_attempts: *self.max_attempts,
+            max_sessions: *self.max_sessions,
+            max_refusals: *self.max_refusals,
+            checks_run_again: *self.checks_run_again,
+            queue_cap: *self.queue_cap,
+            memory_reserve: *self.memory_reserve,
+            poll: *self.poll,
             machine_file: Some(jobs::machine_file()),
             usage_file: lane::usage_file(),
-            pause_below: self.pause_below,
+            pause_below: *self.pause_below,
             probes: self.probe_names(),
             gh: self.gh.clone(),
-            builds_kept_unused: self.builds_kept_unused,
+            builds_kept_unused: *self.builds_kept_unused,
             ..Settings::new(holder, submit, os::ThisBuild::Running)
         }
     }
@@ -608,6 +660,9 @@ mod owner_act_tests;
 
 #[cfg(test)]
 mod spelling_tests;
+
+#[cfg(test)]
+mod undo_tests;
 
 #[cfg(test)]
 mod settings_tests;
@@ -657,6 +712,41 @@ mod tests {
         );
         assert_eq!(Factory::new("f").queue_cap(1).checked_queue_cap(), Ok(()));
         assert_eq!(Factory::new("f").checked_queue_cap(), Ok(()));
+    }
+
+    #[test]
+    fn a_kind_that_undoes_needs_a_program_that_works_from_the_units_body() {
+        fn nothing(_: &mut lane::Cx<'_>, _: &tracker::Unit) -> Result<lane::Outcome, lane::Stop> {
+            Ok(lane::Outcome::Finished {
+                note: String::new(),
+            })
+        }
+        const ISSUES: lane::IssueQueue = lane::IssueQueue {
+            repository: |_| Ok(String::from("o/r")),
+            label: "ready",
+            kind: "issue",
+            prerequisites: None,
+            holds: None,
+        };
+        let factory = || {
+            Factory::new("f")
+                .program("issue", nothing)
+                .program("undo", nothing)
+                .issue_lane("issues", ISSUES)
+        };
+        assert_eq!(factory().checked_undoes_with(), Ok(()));
+        assert_eq!(factory().undoes_with("undo").checked_undoes_with(), Ok(()));
+        for (kind, fix) in [
+            (
+                "issue",
+                "name a kind whose program works from the unit's body",
+            ),
+            ("udno", "or name one of issue, undo"),
+        ] {
+            let refused = factory().undoes_with(kind).checked_undoes_with();
+            let refused = refused.unwrap_err();
+            assert!(refused.contains(fix), "{refused}");
+        }
     }
 
     #[test]
@@ -799,6 +889,11 @@ mod tests {
                 .refused_owner_checks()
         };
         assert_eq!(refused(vec![plain.clone()]), Ok(()));
+        let proves = Factory::new("f").proves_new_tests();
+        let why = proves.refused_owner_checks().err().unwrap_or_default();
+        assert!(why.contains("add .owner_check(check)"), "{why}");
+        let proves = proves.owner_check(plain.clone());
+        assert_eq!(proves.refused_owner_checks(), Ok(()));
         for (checks, fix) in [
             (vec![keyed], "set keyed to None"),
             (vec![red_at_base], "set red_at_base to None"),

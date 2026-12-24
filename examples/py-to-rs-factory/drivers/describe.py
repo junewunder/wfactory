@@ -16,6 +16,7 @@ MAY_IMPORT_ANY_FILE = re.compile(
     r"\b(__import__|__lazy_import__|__path__|eval|exec|importlib|pkgutil|runpy|sys\.path)\b"
 )
 EVERY_SUBMODULE = ".*"
+DOES_NOT_PARSE = (SyntaxError, ValueError, RecursionError, MemoryError)
 
 
 def digest(held):
@@ -41,10 +42,16 @@ class File:
             name != "__init__" and (path.parent / name / "__init__.py").exists()
         )
         self.text = ""
+        self.tree = ast.Module([], [])
+        self.does_not_parse = None
         if self.is_python:
-            with tokenize.open(path) as file:
-                self.text = file.read()
-        self.tree = ast.parse(self.text, str(path))
+            try:
+                with tokenize.open(path) as file:
+                    text = file.read()
+                self.tree = ast.parse(text, self.path)
+                self.text = text
+            except DOES_NOT_PARSE as error:
+                self.does_not_parse = f"{type(error).__name__}: {error}"
         self.may_import_any_file = (
             not self.is_python or MAY_IMPORT_ANY_FILE.search(self.text) is not None
         )
@@ -142,9 +149,14 @@ class Library:
         }
 
 
+library = Library(Path(sys.argv[1]))
 described = {
     "python": platform.python_version(),
     "unicode": unicodedata.unidata_version,
-    "functions": list(Library(Path(sys.argv[1])).functions()),
+    "files": {file.path: file.digest for file in library.files},
+    "unparsed": {
+        file.path: file.does_not_parse for file in library.files if file.does_not_parse
+    },
+    "functions": list(library.functions()),
 }
 print(json.dumps(described))

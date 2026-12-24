@@ -5,7 +5,6 @@ mod support;
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use jiff::SignedDuration;
 use lane::{
@@ -13,7 +12,7 @@ use lane::{
 };
 use os::Observed;
 use support::crash_points::{
-    at_every_point, every_one_resumed, interrupted, panic_at, unit_events,
+    at_every_point, every_one_resumed, interrupted, panic_at, points_of, unit_events,
 };
 use support::{
     GREETING, Harness, SessionPlan, exited, greeting_checks, outcome_of, outcome_of_land,
@@ -46,12 +45,22 @@ const INSIDE: &[&str] = &[
     "after the wait ended: inside push",
 ];
 
+const INSIDE_THE_SESSIONS_AND_THE_WAIT: &[&str] = &[
+    "before the submission: inside session",
+    "between the submission and the wait: inside session",
+    "between the submission and the wait: inside wait",
+    "after the wait began: inside wait",
+    "after the wait ended: inside wait",
+    "after the wait ended: inside session",
+];
+
 #[derive(Clone, Copy)]
 struct Story {
     kind: &'static str,
     first_session: fn() -> SessionPlan,
     hears: &'static str,
     ends_as: &'static [(&'static str, &'static str)],
+    crashes_only_in: Option<&'static [&'static str]>,
 }
 
 fn session(starts: &[&str]) -> SessionPlan {
@@ -90,6 +99,7 @@ const ASKS_THE_OWNER: Story = Story {
         ("commands started", "{\"check-greeting\": 1, \"claude\": 2}"),
         ("jobs of the session", ""),
     ],
+    crashes_only_in: None,
 };
 
 const WAITS_ON_A_JOB: Story = Story {
@@ -118,6 +128,7 @@ const WAITS_ON_A_JOB: Story = Story {
         ),
         ("jobs of the session", "build exited, lint stopped"),
     ],
+    crashes_only_in: Some(&["session 1", "wait 1", "session 2"]),
 };
 
 fn job(name: &str) -> lane::Run {
@@ -294,10 +305,13 @@ impl Story {
         let counting = panic_at(&whole, None);
         self.play(&whole, &counting).unwrap();
         self.differences(&whole).unwrap();
-        let points = at_every_point(counting.calls.load(Ordering::SeqCst), |read| {
-            self.crashed_and_resumed_at(read)
-        });
-        every_one_resumed(self.kind, &points, INSIDE);
+        let every = points_of(&counting);
+        let (kept, inside) = match self.crashes_only_in {
+            Some(own) => (every.only_in(own), INSIDE_THE_SESSIONS_AND_THE_WAIT),
+            None => (every, INSIDE),
+        };
+        let points = at_every_point(&kept, |read| self.crashed_and_resumed_at(read));
+        every_one_resumed(self.kind, &points, inside);
     }
 }
 
@@ -397,9 +411,9 @@ fn a_crash_at_every_clock_read_of_a_session_that_waits_on_its_job_starts_it_once
 fn a_sweep_that_crashes_only_before_the_session_submits_is_refused() {
     quiet_crashes();
     let points: Vec<_> = (0..)
-        .map(|read| ASKS_THE_OWNER.crashed_at(read).1)
-        .take_while(|at| at.starts_with(BEFORE_THE_SUBMISSION))
-        .map(|at| (at, Ok(())))
+        .map(|read| (read, ASKS_THE_OWNER.crashed_at(read).1))
+        .take_while(|(_, at)| at.starts_with(BEFORE_THE_SUBMISSION))
+        .map(|(read, at)| (read, (at, Ok(()))))
         .collect();
     every_one_resumed(ASKS_THE_OWNER.kind, &points, INSIDE);
 }

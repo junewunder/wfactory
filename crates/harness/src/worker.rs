@@ -5,6 +5,8 @@ use wf::{ClaudeCode, Factory, Script, SessionEnv, Transcript, Worker, json};
 use crate::effort::Efforts;
 use crate::{CLAUDE_MODEL, offered, on_edit};
 
+const ALLOWED_AS_A_WHOLE: [&str; 4] = ["Bash", "WebFetch", "WebSearch", "Workflow"];
+
 const PUSHES: [&str; 3] = [
     "Bash(git push:*)",
     "Bash(git -* push)",
@@ -42,7 +44,7 @@ const WHOLE_SUITE_IN_THE_SHELL: [&str; 7] = [
     "Bash(cargo test *--all *)",
 ];
 
-const NEVER_HIDDEN: [&str; 2] = [lane::SUBMIT_TOOL, lane::TAKE_TOOL];
+const NEVER_HIDDEN: [&str; 3] = [lane::SUBMIT_TOOL, lane::TAKE_TOOL, lane::NEW_TESTS_TOOL];
 
 pub fn hideable_tools() -> impl Iterator<Item = &'static str> {
     lane::HARNESS_TOOLS
@@ -120,7 +122,7 @@ pub fn claude_with(efforts: Efforts) -> ClaudeCode {
         .chain(ISSUE_WRITES.map(|write| format!("Bash(gh issue {write}:*)")))
         .collect();
     let settings = json!({
-        "permissions": { "allow": ["Bash"], "deny": denied },
+        "permissions": { "allow": ALLOWED_AS_A_WHOLE, "deny": denied },
         "hooks": {
             "PreToolUse": [{
                 "matcher": "Bash",
@@ -201,12 +203,22 @@ mod tests {
     }
 
     #[test]
-    fn a_work_session_may_run_any_shell_command_it_is_not_denied() -> wf::anyhow::Result<()> {
-        assert_eq!(
-            rules("allow")?,
-            ["Bash"],
-            "Allow Bash as a whole: a list of prefixes refuses every edit script, and the gate then runs on files without the edit"
-        );
+    fn a_work_session_is_asked_about_no_tool_it_has() -> wf::anyhow::Result<()> {
+        let allowed = rules("allow")?;
+        for (tool, why) in [
+            (
+                "Bash",
+                "a list of prefixes refuses every edit script, and the gate then runs on files without the edit",
+            ),
+            ("WebFetch", "the session may run curl anyway"),
+            ("WebSearch", "the session may run curl anyway"),
+            ("Workflow", "the session may start subagents anyway"),
+        ] {
+            assert!(
+                allowed.iter().any(|rule| rule == tool),
+                "Allow {tool} as a whole in ALLOWED_AS_A_WHOLE: nobody is there to answer, so the question is a refusal, and {why}: {allowed:?}"
+            );
+        }
         Ok(())
     }
 
@@ -298,6 +310,45 @@ mod tests {
     fn a_reviewer_carries_no_settings() {
         let argv = command_line(WorkerChoice::default().read_only());
         assert!(!argv.iter().any(|arg| arg == "--settings"), "{argv:?}");
+    }
+
+    #[test]
+    fn a_reviewer_is_started_with_the_read_tools_and_wfs_alone() {
+        let served = json!({
+            "mcpServers": { "wf": { "type": "stdio", "command": "wf", "args": ["mcp"] } }
+        })
+        .to_string();
+        assert_eq!(
+            command_line(WorkerChoice::default().read_only()),
+            [
+                "claude",
+                "-p",
+                "--model",
+                CLAUDE_MODEL,
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--permission-mode",
+                "dontAsk",
+                "--effort",
+                PINNED_FOR_CLAUDE.name(),
+                "--session-id",
+                "s1",
+                "--tools",
+                "Read,Glob,Grep",
+                "--strict-mcp-config",
+                "--mcp-config",
+                served.as_str(),
+                "--allowedTools",
+                "Read",
+                "Glob",
+                "Grep",
+                "mcp__wf",
+                "--",
+                "Fix it.",
+            ],
+            "Keep what a work session is allowed out of the reviewer's command: it stays read-only"
+        );
     }
 
     #[test]

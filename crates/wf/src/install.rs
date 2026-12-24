@@ -1,11 +1,16 @@
+mod hooks;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
 use anyhow::Context;
+use machines::Machine;
+use machines::stand_in::{Event, State};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use crate::mcp::{METHOD_NOT_FOUND, PROTOCOL_VERSIONS};
 use crate::output::Render;
 
 pub const MCP_JSON: &str = ".mcp.json";
@@ -13,6 +18,10 @@ pub const MCP_SERVER: &str = "wf";
 pub const SHIM_MARK: &str = "# a wf factory's shim, written by its install command:";
 pub const LAUNCHER: &str = "mcp.sh";
 pub const LAUNCHER_MARK: &str = "# a wf factory's MCP launcher, written by its mcp --install:";
+pub const HOOK_LAUNCHER: &str = "hook.sh";
+pub const HOOK_LAUNCHER_MARK: &str =
+    "# a wf factory's hook launcher, written by its mcp --install:";
+const BUILD_AGAIN_TOOL: &str = "build_harness";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Install {
@@ -133,12 +142,8 @@ impl Install {
         Path::new(&self.manifest).with_file_name(LAUNCHER)
     }
 
-    pub fn launcher(&self) -> String {
-        let Install {
-            name,
-            manifest,
-            bin,
-        } = self;
+    fn releases(&self) -> Vec<String> {
+        let Install { manifest, bin, .. } = self;
         let mut releases = vec![format!("target/release/{bin}")];
         if let Some(crate_dir) = Path::new(manifest)
             .parent()
@@ -146,31 +151,107 @@ impl Install {
         {
             releases.push(format!("{}/target/release/{bin}", crate_dir.display()));
         }
-        let of_main = releases
+        releases
+    }
+
+    pub(crate) fn builds_in_the_launchers_order(
+        &self,
+        checkout: Option<&Path>,
+        main: Option<&Path>,
+        state_dir: &Path,
+    ) -> Vec<PathBuf> {
+        let releases_of = |checkout: Option<&Path>| {
+            newest_first(checkout.into_iter().flat_map(|checkout| {
+                self.releases()
+                    .into_iter()
+                    .map(|release| checkout.join(release))
+            }))
+        };
+        let runs_copies = std::fs::read_dir(state_dir.join("run"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|folder| folder.path().join(&self.bin));
+        let mut builds = releases_of(checkout);
+        for build in releases_of(main)
+            .into_iter()
+            .chain(newest_first(runs_copies))
+        {
+            if !builds.contains(&build) {
+                builds.push(build);
+            }
+        }
+        builds
+    }
+
+    fn releases_of_main(&self) -> String {
+        self.releases()
             .iter()
             .map(|release| format!("\"$main\"/{release}"))
             .collect::<Vec<_>>()
-            .join(" ");
-        let of_this = releases.join(" ");
+            .join(" ")
+    }
+
+    fn for_each_build(&self) -> String {
+        let bin = &self.bin;
+        let of_this = self.releases().join(" ");
+        let of_main = self.releases_of_main();
         format!(
-            "#!/bin/sh\n\
-             {LAUNCHER_MARK} {name}\n\
-             # Starts a build that is there, because a client gives up on its server sooner than cargo\n\
-             # builds one: this checkout's release build, else the main checkout's, else a run's copy,\n\
-             # passing over any that cannot open the state. With none, it builds: the build goes on\n\
-             # when the client gives up, so the next session finds it.\n\
-             main=$(cd \"$(git rev-parse --path-format=absolute --git-common-dir)/..\" && pwd)\n\
+            "main=$(cd \"$(git rev-parse --path-format=absolute --git-common-dir)/..\" && pwd)\n\
              IFS='\n'\n\
              for built in $(\n  \
              ls -t {of_this} 2>/dev/null\n  \
              ls -t {of_main} 2>/dev/null\n  \
              ls -t \"$main\"/.wf/run/*/{bin} 2>/dev/null\n\
-             ); do\n  \
-             \"$built\" job list </dev/null >/dev/null 2>&1 && exec \"$built\" mcp\n\
-             done\n\
-             cargo build -q --release --manifest-path {manifest} --bin {bin} </dev/null >&2\n\
-             exec {} mcp\n",
-            self.cargo_run()
+             ); do\n"
+        )
+    }
+
+    pub fn launcher(&self) -> String {
+        let Install { name, bin, .. } = self;
+        let transitions = State::TABLE
+            .iter()
+            .map(|(from, event, to)| format!("  '{from} {event}') state={to} ;;"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let versions = PROTOCOL_VERSIONS
+            .map(|version| format!("\\\"{version}\\\""))
+            .join(" ");
+        [
+            ("@MARK@", String::from(LAUNCHER_MARK)),
+            ("@OF_THIS@", self.releases().join(" ")),
+            ("@OF_MAIN@", self.releases_of_main()),
+            ("@CARGO_RUN@", self.cargo_run()),
+            ("@CARGO_BUILD@", self.cargo_build()),
+            ("@MACHINE@", String::from(State::NAME)),
+            ("@TRANSITIONS@", transitions),
+            ("@INITIAL@", State::INITIAL.to_string()),
+            ("@BUILDING@", State::Building.to_string()),
+            ("@READY@", State::Ready.to_string()),
+            ("@FAILED@", State::Failed.to_string()),
+            ("@BUILT@", Event::Built.to_string()),
+            ("@BUILD_FAILED@", Event::BuildFailed.to_string()),
+            ("@BUILD_ASKED_AGAIN@", Event::BuildAskedAgain.to_string()),
+            ("@SERVER_TAKES_OVER@", Event::ServerTakesOver.to_string()),
+            ("@CLIENT_CLOSED@", Event::ClientClosed.to_string()),
+            ("@BUILD_AGAIN@", String::from(BUILD_AGAIN_TOOL)),
+            ("@VERSIONS@", versions),
+            ("@VERSION@", String::from(PROTOCOL_VERSIONS[0])),
+            ("@METHOD_NOT_FOUND@", METHOD_NOT_FOUND.to_string()),
+            ("@NAME@", name.clone()),
+            ("@BIN@", bin.clone()),
+        ]
+        .into_iter()
+        .fold(
+            String::from(include_str!("install/launcher.sh")),
+            |script, (blank, filled)| script.replace(blank, &filled),
+        )
+    }
+
+    fn cargo_build(&self) -> String {
+        format!(
+            "cargo build --release --manifest-path {} --bin {}",
+            self.manifest, self.bin
         )
     }
 
@@ -185,28 +266,46 @@ impl Install {
         json!({ "command": "sh", "args": [self.launcher_path()] })
     }
 
-    fn write_launcher(&self, top: &Path) -> anyhow::Result<bool> {
-        let path = top.join(self.launcher_path());
-        let launcher = self.launcher();
-        match std::fs::read(&path) {
-            Ok(bytes) if bytes == launcher.as_bytes() => return Ok(false),
+    fn plan_launcher(&self, top: &Path, which: Which) -> anyhow::Result<Planned> {
+        let (launcher, text, mark, called) = match which {
+            Which::Mcp => (
+                self.launcher_path(),
+                self.launcher(),
+                LAUNCHER_MARK,
+                "launcher",
+            ),
+            Which::Hook => (
+                self.hook_launcher_path(),
+                self.hook_launcher(),
+                HOOK_LAUNCHER_MARK,
+                "hook launcher",
+            ),
+        };
+        let path = top.join(launcher);
+        let done = match std::fs::read(&path) {
+            Ok(bytes) if bytes == text.as_bytes() => Written::Unchanged,
             Ok(bytes) => {
-                let mark = format!("{LAUNCHER_MARK} {}", self.name);
+                let mark = format!("{mark} {}", self.name);
                 if String::from_utf8_lossy(&bytes).lines().nth(1) != Some(&mark) {
                     anyhow::bail!(
-                        "{} is there and is not {}'s launcher (its second line is not {mark:?}), so mcp --install leaves it: move it away, then run it again",
+                        "{} is there and is not {}'s {called} (its second line is not {mark:?}), so mcp --install leaves it: move it away, then run it again",
                         path.display(),
                         self.name
                     );
                 }
+                Written::Updated
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Written::Added,
             Err(error) => {
                 return Err(error).with_context(|| format!("cannot read {}", path.display()));
             }
-        }
-        replace(&path, &launcher, true)?;
-        Ok(true)
+        };
+        Ok(Planned {
+            path,
+            done,
+            text,
+            executable: true,
+        })
     }
 
     fn checks_repo(&self, top: &Path) -> anyhow::Result<()> {
@@ -223,62 +322,49 @@ impl Install {
 
     pub fn write_mcp_json(&self, top: &Path) -> anyhow::Result<McpInstalled> {
         self.checks_repo(top)?;
-        let path = top.join(MCP_JSON);
-        let entry = self.mcp_entry();
-        let (mut file, mut done) = match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                let file: Value = serde_json::from_str(&text).with_context(|| {
-                    format!(
-                        "{} is not JSON, so mcp --install leaves it: mend it or move it away, then run it again",
-                        path.display()
-                    )
-                })?;
-                let done = match file
-                    .get("mcpServers")
-                    .and_then(|servers| servers.get(MCP_SERVER))
-                {
-                    None => Written::Added,
-                    Some(found) if *found == entry => Written::Unchanged,
-                    Some(_) => Written::Updated,
-                };
-                (file, done)
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                (Value::Object(Map::new()), Written::Added)
-            }
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot read {}", path.display()));
-            }
-        };
-        if done != Written::Unchanged {
-            let Value::Object(top_level) = &mut file else {
-                anyhow::bail!(
-                    "{} holds no object at its top, so mcp --install leaves it: make it {{\"mcpServers\": {{}}}}",
-                    path.display()
-                );
-            };
-            let servers = top_level
-                .entry("mcpServers")
-                .or_insert_with(|| Value::Object(Map::new()));
-            let Value::Object(servers) = servers else {
-                anyhow::bail!(
-                    "{}'s mcpServers is not an object, so mcp --install leaves it: make it one",
-                    path.display()
-                );
-            };
-            servers.insert(String::from(MCP_SERVER), entry);
-            let mut text = serde_json::to_string_pretty(&file)?;
-            text.push('\n');
-            replace(&path.canonicalize().unwrap_or(path.clone()), &text, false)?;
-        }
-        if self.write_launcher(top)? && done == Written::Unchanged {
-            done = Written::Updated;
+        let server = [
+            self.plan_mcp_json(top)?,
+            self.plan_launcher(top, Which::Mcp)?,
+        ];
+        let hooks = [
+            self.plan_hook_settings(top)?,
+            self.plan_launcher(top, Which::Hook)?,
+        ];
+        for planned in server.iter().chain(&hooks) {
+            planned.write()?;
         }
         Ok(McpInstalled {
-            path,
-            done,
+            path: server[0].path.clone(),
+            done: done_with(&server),
             launcher: self.launcher_path(),
+            hooks: HooksInstalled {
+                path: hooks[0].path.clone(),
+                done: done_with(&hooks),
+                launcher: self.hook_launcher_path(),
+            },
         })
+    }
+
+    fn plan_mcp_json(&self, top: &Path) -> anyhow::Result<Planned> {
+        let path = top.join(MCP_JSON);
+        let entry = self.mcp_entry();
+        let mut file = read_json_object(&path, "{\"mcpServers\": {}}")?;
+        let servers = file
+            .entry("mcpServers")
+            .or_insert_with(|| Value::Object(Map::new()));
+        let Value::Object(servers) = servers else {
+            anyhow::bail!(
+                "{}'s mcpServers is not an object, so mcp --install leaves it: make it one",
+                path.display()
+            );
+        };
+        let done = match servers.get(MCP_SERVER) {
+            None => Written::Added,
+            Some(found) if *found == entry => Written::Unchanged,
+            Some(_) => Written::Updated,
+        };
+        servers.insert(String::from(MCP_SERVER), entry);
+        Planned::json(path, done, file)
     }
 
     pub fn mcp_json_drift(&self, top: &Path) -> Option<McpJsonDrift> {
@@ -312,6 +398,17 @@ impl Install {
     }
 }
 
+fn newest_first(builds: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut dated: Vec<(SystemTime, PathBuf)> = builds
+        .filter_map(|build| {
+            let file = build.metadata().ok().filter(std::fs::Metadata::is_file)?;
+            Some((file.modified().ok()?, build))
+        })
+        .collect();
+    dated.sort_by(|a, b| b.cmp(a));
+    dated.into_iter().map(|(_, build)| build).collect()
+}
+
 const BUILT_OF: [&str; 3] = ["*.rs", "*.toml", "Cargo.lock"];
 
 impl Install {
@@ -342,8 +439,8 @@ impl Install {
             }
         };
         Some(format!(
-            "{what}, so its tools and commands may lack what changed. A session started after `cargo build --release --manifest-path {} --bin {}` gets this checkout's, if that build can open the state.",
-            self.manifest, self.bin
+            "{what}, so its tools and commands may lack what changed. A session started after `{}` gets this checkout's, if that build can open the state.",
+            self.cargo_build()
         ))
     }
 }
@@ -418,6 +515,76 @@ fn same_dir(entry: &Path, dir: &Path) -> bool {
         )
 }
 
+#[derive(Clone, Copy)]
+enum Which {
+    Mcp,
+    Hook,
+}
+
+struct Planned {
+    path: PathBuf,
+    done: Written,
+    text: String,
+    executable: bool,
+}
+
+impl Planned {
+    fn json(path: PathBuf, done: Written, file: Map<String, Value>) -> anyhow::Result<Planned> {
+        Ok(Planned {
+            path,
+            done,
+            text: serde_json::to_string_pretty(&Value::Object(file))? + "\n",
+            executable: false,
+        })
+    }
+
+    fn write(&self) -> anyhow::Result<()> {
+        if self.done == Written::Unchanged {
+            return Ok(());
+        }
+        if let Some(folder) = self.path.parent() {
+            std::fs::create_dir_all(folder)
+                .with_context(|| format!("cannot make {}", folder.display()))?;
+        }
+        let through_a_link = self.path.canonicalize();
+        replace(
+            through_a_link.as_deref().unwrap_or(&self.path),
+            &self.text,
+            self.executable,
+        )
+    }
+}
+
+fn done_with([file, launcher]: &[Planned; 2]) -> Written {
+    match (file.done, launcher.done) {
+        (Written::Unchanged, Written::Added | Written::Updated) => Written::Updated,
+        (done, _) => done,
+    }
+}
+
+fn read_json_object(path: &Path, empty: &str) -> anyhow::Result<Map<String, Value>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot read {}", path.display()));
+        }
+    };
+    let file = serde_json::from_str(&text).with_context(|| {
+        format!(
+            "{} is not JSON, so mcp --install leaves it: mend it or move it away, then run it again",
+            path.display()
+        )
+    })?;
+    match file {
+        Value::Object(file) => Ok(file),
+        _ => anyhow::bail!(
+            "{} holds no object at its top, so mcp --install leaves it: make it {empty}",
+            path.display()
+        ),
+    }
+}
+
 fn replace(path: &Path, text: &str, executable: bool) -> anyhow::Result<()> {
     let name = path
         .file_name()
@@ -488,13 +655,38 @@ pub struct McpInstalled {
     pub path: PathBuf,
     pub done: Written,
     pub launcher: PathBuf,
+    pub hooks: HooksInstalled,
+}
+
+#[derive(Debug, Serialize)]
+pub struct HooksInstalled {
+    pub path: PathBuf,
+    pub done: Written,
+    pub launcher: PathBuf,
+}
+
+impl HooksInstalled {
+    fn line(&self) -> String {
+        let path = self.path.display();
+        let launcher = self.launcher.display();
+        let did = match self.done {
+            Written::Added => "added",
+            Written::Updated => "updated",
+            Written::Unchanged => {
+                return format!("{path} already has wf's hooks: nothing changed\n");
+            }
+        };
+        format!(
+            "{did} wf's hooks in {path}, answered by {launcher}: what the factory registers with on_hook reaches every Claude Code session started at the top of a checkout from now on; commit both files\n"
+        )
+    }
 }
 
 impl Render for McpInstalled {
     fn human(&self) -> String {
         let path = self.path.display();
         let launcher = self.launcher.display();
-        match self.done {
+        let server = match self.done {
             Written::Added => format!(
                 "added the {MCP_SERVER} server to {path}, started by {launcher}: a session started in the repo from now on gets wf's tools; commit both files\n"
             ),
@@ -504,7 +696,8 @@ impl Render for McpInstalled {
             Written::Unchanged => {
                 format!("{path} already has this {MCP_SERVER} server: nothing changed\n")
             }
-        }
+        };
+        server + &self.hooks.line()
     }
 }
 

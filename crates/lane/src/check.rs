@@ -762,6 +762,7 @@ impl Cx<'_> {
                         memory_max: check.memory_max,
                         memory_needed: check.memory_needed,
                         slots: check.slots.clone(),
+                        merge_check: self.lands_for_every_lane(),
                     },
                 )?
             }

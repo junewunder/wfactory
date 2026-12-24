@@ -8,6 +8,7 @@ use wf::{
 };
 
 use crate::arm::{self, Arm, Session, Task};
+use crate::chosen_tests::{self, CheckedBy, ChosenTests, Gate};
 use crate::intake::{
     ASSOCIATION_QUERY, Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS, marked,
     readiness,
@@ -47,12 +48,15 @@ gh api --silent -X POST "repos/$1/statuses/$head" -f state=success -f context=wf
 }
 
 pub fn maintain(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
-    match settings() {
-        Ok((share, red_base)) => {
-            maintain_with(cx, unit, &cx.gh().clone(), share.as_ref(), &red_base)
-        }
-        Err(why) => Ok(Outcome::HandedBack { why }),
-    }
+    let (share, red_base) = match settings() {
+        Ok(settings) => settings,
+        Err(why) => return Ok(Outcome::HandedBack { why }),
+    };
+    let by = match ChosenTests::from_env() {
+        Ok(chosen_tests) => chosen_tests.of(unit.id),
+        Err(why) => return Ok(Outcome::HandedBack { why }),
+    };
+    maintain_with(cx, unit, &cx.gh().clone(), share.as_ref(), &red_base, by)
 }
 
 pub fn maintain_with(
@@ -61,6 +65,7 @@ pub fn maintain_with(
     gh: &Gh,
     share: Option<&CodexShare>,
     red_base: &RedBase,
+    by: CheckedBy,
 ) -> Result<Outcome, Stop> {
     let arm = match arm::named_by(unit)? {
         Ok(arm) => arm,
@@ -75,7 +80,7 @@ pub fn maintain_with(
             why: trial::only_a_trial_takes_a_plan(&arm),
         });
     }
-    maintain_under(cx, unit, &arm, gh, share, red_base)
+    maintain_under(cx, unit, &arm, gh, share, red_base, by)
 }
 
 pub fn maintain_under(
@@ -85,13 +90,19 @@ pub fn maintain_under(
     gh: &Gh,
     share: Option<&CodexShare>,
     red_base: &RedBase,
+    by: CheckedBy,
 ) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let at: IssueRef = unit.payload()?;
     let issue = cx.gather(&workspace, ASSIGNMENT, |tree| {
-        assignment(gh, &tree.path, &at, red_base)
+        assignment(gh, &tree.path, &at, red_base, by)
     })?;
     let read = gathered_in(&workspace, &issue)?;
+    let arm = &arm.checked_by(read.checked_by);
+    chosen_tests::log_way(cx.unit(), cx.attempt(), read.checked_by);
+    if read.checked_by == CheckedBy::ChosenTests {
+        chosen_tests::gate_fixes_by_their_choice(cx, &read.red_base);
+    }
     if experiment::has_both_labels(|name| read.labels.iter().any(|label| label == name)) {
         return Ok(Outcome::Cant {
             why: approved_twice(&at),
@@ -159,11 +170,13 @@ pub fn assignment(
     root: &Path,
     at: &IssueRef,
     red_base: &RedBase,
+    checked_by: CheckedBy,
 ) -> Result<String, String> {
     read_issue(gh, root, at)
         .and_then(|read| {
             let gathered = Assignment {
                 red_base: red_base.clone(),
+                checked_by,
                 ..read
             };
             readiness::log(&gathered, READINESS);
@@ -225,8 +238,9 @@ pub struct Given {
 }
 
 impl Given {
-    fn gate(&self, red_base: &RedBase) -> RunCheck {
-        self.case_gate.clone().unwrap_or_else(|| gate(red_base))
+    fn gate(&self, red_base: &RedBase) -> Gate {
+        let check = self.case_gate.clone().unwrap_or_else(|| gate(red_base));
+        Gate::whole(check, red_base)
     }
 
     fn offers(&self, mut ask: Ask) -> Ask {
@@ -270,14 +284,10 @@ pub fn pull_request(
     reported: Reported,
     observed: &Observed,
     repo: &str,
-    red_base: &RedBase,
+    gate: &Gate,
     fix: Ask,
     review: ReviewAsk,
 ) -> Result<PullRequest, Stop> {
-    let description = match red_base {
-        RedBase::Strict => GATE_PASSED,
-        RedBase::Compare(_) => NO_NEW_FAILURES,
-    };
     let body = marked(&observed.below(&reported.report), reported.unit);
     Ok(PullRequest {
         title: reported.title,
@@ -286,8 +296,8 @@ pub fn pull_request(
         method: MergeMethod::Merge,
         fix,
         review: Some(review),
-        gate: vec![Check::Run(gate(red_base))],
-        after_review: vec![Check::Run(post_status(repo, description))],
+        gate: gate.checks.clone(),
+        after_review: vec![Check::Run(post_status(repo, gate.result_on_a_later_head()))],
         rounds: 3,
         base_moved: wf::BaseMoved::MergesAsChecked,
         conflict_rounds: wf::CONFLICT_ROUNDS,
@@ -296,7 +306,19 @@ pub fn pull_request(
 }
 
 pub fn resolvers() -> Result<Vec<Resolver>, Stop> {
-    Ok(vec![lists::resolver()?, lock::resolver()?])
+    Ok(vec![lists::resolver()?, lock::resolver()?, api_listing()])
+}
+
+const API_LISTING: &str = "crates/wf/api.txt";
+const WRITES_THE_API_LISTING: &str = "api-listing";
+
+fn api_listing() -> Resolver {
+    Resolver::writes_again(
+        "api listing",
+        API_LISTING,
+        "cargo",
+        ["xtask", WRITES_THE_API_LISTING],
+    )
 }
 
 pub fn gate(red_base: &RedBase) -> RunCheck {
@@ -314,6 +336,19 @@ mod tests {
     use crate::{GATE_STATUS, STACK_GATE_MEMORY, judge_changes, stack_gate, tell_owner};
 
     const MAIN: &str = include_str!("main.rs");
+
+    #[test]
+    fn the_api_listing_is_written_again_by_a_verb_xtask_has() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(root.join(API_LISTING).is_file(), "{API_LISTING} moved");
+        assert!(resolvers().is_ok_and(|all| all.iter().any(|by| by.settles(API_LISTING))));
+        let verb = format!("Verb::new(\"{WRITES_THE_API_LISTING}\", ");
+        let xtask = std::fs::read_to_string(root.join("xtask/src/main.rs")).unwrap_or_default();
+        assert!(
+            xtask.contains(&verb),
+            "xtask/src/main.rs has no {verb}...), which a merge runs"
+        );
+    }
 
     fn steps_run_in(source: &str) -> Vec<String> {
         let names_cx = source
@@ -462,7 +497,7 @@ mod tests {
                 guides_called_for: &[],
             })
         };
-        let observed = Observed::begin(&check(), Path::new("/made/up/tree"));
+        let observed = Observed::begin(check().command.join(" "), Path::new("/made/up/tree"));
         let opened = |red_base: &RedBase, usage| {
             pull_request(
                 Reported {
@@ -473,7 +508,7 @@ mod tests {
                 },
                 &observed,
                 &at.repo,
-                red_base,
+                &Gate::whole(gate(red_base), red_base),
                 asks(Task::Fix),
                 reviewer.clone(),
             )

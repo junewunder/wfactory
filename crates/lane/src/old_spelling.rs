@@ -8,7 +8,10 @@ use crate::{BASE_DIR, Error, LANDING_DIR, Setup, WORK_DIR};
 const OLD_WORD: &str = "task";
 const OLD_BRANCHES: &str = "refs/heads/wf/task-";
 
-pub(crate) fn refuse_work_under_the_old_spelling(setup: &Setup<'_>) -> Result<(), Error> {
+pub(crate) fn refuse_work_under_the_old_spelling(setup: &mut Setup<'_>) -> Result<(), Error> {
+    if setup.watched.no_old_spelling_at_start {
+        return Ok(());
+    }
     let git = Git::limited_to(setup.settings.git_limit);
     let mut commands = Vec::new();
     for dir in [WORK_DIR, LANDING_DIR, BASE_DIR] {
@@ -39,6 +42,7 @@ pub(crate) fn refuse_work_under_the_old_spelling(setup: &Setup<'_>) -> Result<()
         }
     }
     if commands.is_empty() {
+        setup.watched.no_old_spelling_at_start = true;
         return Ok(());
     }
     Err(Error::WorkUnderTheOldSpelling {

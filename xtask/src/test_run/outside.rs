@@ -444,6 +444,9 @@ mod tests {
             r#"fn a() { Command::new("git").args(["log"]).current_dir("tests"); }"#,
             r#"fn a() { Command::new("git").args(["-C", ".", "log"]); }"#,
             r#"fn a() { let keys = include_str!(concat!(env!("OUT_DIR"), "/keys.txt")); Command::new("git").args(["log"]).output(); }"#,
+            r#"fn a() { let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"); Command::new("cargo").args(["metadata", "--manifest-path"]).arg(&manifest).output(); }"#,
+            r#"fn cargo(manifest: &Path) { Command::new("cargo").arg("metadata").arg("--manifest-path").arg(manifest); } fn a() { cargo(&Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")); }"#,
+            r#"const MANIFEST: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"); fn cargo(manifest: &str) { Command::new("cargo").args(["metadata", "--manifest-path", manifest]); } fn a() { cargo(MANIFEST); }"#,
             r#"#[cfg(test)] mod tests { fn a() { read("../../README.md"); } }"#,
         ] {
             assert!(way_out_of(source).is_some(), "{source}");

@@ -107,7 +107,7 @@ fn keep_pictures(state_dir: &Path, files: &[PathBuf]) -> anyhow::Result<Vec<Stri
 }
 
 pub(super) struct Start {
-    checkout: PathBuf,
+    pub(super) checkout: PathBuf,
     pub(super) commit: String,
 }
 

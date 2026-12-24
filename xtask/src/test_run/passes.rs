@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 
 pub const FILE: &str = "xtask-test-passes.json";
-const COUNTS_FOR: SignedDuration = SignedDuration::from_hours(24);
+const COUNTS_FOR: SignedDuration = SignedDuration::from_hours(6);
 
 pub struct Passes {
     file: PathBuf,
@@ -69,7 +69,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pass_counts_for_less_than_a_day_and_never_before_it_was_made() {
+    fn a_pass_counts_for_less_than_six_hours_and_never_before_it_was_made() {
         let folder = tempfile::tempdir().unwrap();
         let mut passes = Passes::kept_in(folder.path());
         passes.add("t".into(), "key".into(), at(0));
@@ -79,8 +79,8 @@ mod tests {
                 .still_counts("t", "key", at(hour))
                 .is_some()
         };
-        assert_eq!([-1, 0, 23, 24].map(counts_at), [false, true, true, false]);
-        Passes::kept_in(folder.path()).write(at(24)).unwrap();
+        assert_eq!([-1, 0, 5, 6].map(counts_at), [false, true, true, false]);
+        Passes::kept_in(folder.path()).write(at(6)).unwrap();
         let left = std::fs::read_to_string(folder.path().join(FILE)).unwrap();
         assert_eq!(left, "{}", "a pass too old to count is not kept");
     }

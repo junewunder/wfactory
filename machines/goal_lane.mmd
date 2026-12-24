@@ -1,0 +1,11 @@
+stateDiagram-v2
+    [*] --> not_started
+    not_started --> working: start
+    working --> working: set_goal
+    working --> working: read
+    working --> ending: end
+    working --> ended: run_closed
+    ending --> ending: read
+    ending --> ended: lane_gone
+    ending --> ended: run_closed
+    ended --> [*]

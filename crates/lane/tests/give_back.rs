@@ -172,6 +172,7 @@ fn tidy_leaves_the_tree_of_a_waiting_unit_whose_job_still_runs() {
 
 fn request(harness: &Harness, tag: Option<&str>) -> Request {
     Request {
+        merge_check: false,
         sandbox: None,
         command: vec![String::from("sweep")],
         dir: harness.root.clone(),

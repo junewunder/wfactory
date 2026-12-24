@@ -24,6 +24,9 @@ const DOC_TESTS: [&str; 4] = ["test", "--workspace", "--doc", "--no-fail-fast"];
 const LISTED_WHOLE: &str = "failed test: ";
 const PASSED_BEFORE: &str = "     Passed before, at ";
 const RUNS_EVERY_TIME: &str = "     Runs every time: ";
+const PACKAGE: &str = "-p";
+const NAME_ONE_TARGET: &str =
+    "name one target, as -p PACKAGE --test NAME, -p PACKAGE --lib or -p PACKAGE --bin NAME";
 
 pub fn run_what_changed(root: &Path) -> anyhow::Result<()> {
     run(root, false)
@@ -53,6 +56,61 @@ struct Kept {
     now: Timestamp,
     every_test: bool,
     reaching_outside: BTreeMap<PathBuf, String>,
+}
+
+fn names_one_target(words: &[String]) -> bool {
+    matches!(words, [flag, _, which @ ..]
+        if flag == PACKAGE && !which.is_empty() && !which.iter().any(|word| word == PACKAGE))
+}
+
+pub fn run_target(root: &Path, target: &[String]) -> anyhow::Result<()> {
+    if !names_one_target(target) {
+        bail!(
+            "{:?} is not one target: {NAME_ONE_TARGET}",
+            target.join(" ")
+        );
+    }
+    let shape = Shape {
+        at_once: 1,
+        threads: std::thread::available_parallelism()?.get(),
+    };
+    let workspace = Workspace::of(root)?;
+    let root = &workspace.root;
+    let executables = build::executables(root, target)?;
+    let say = &mut |text: &str| print!("{}", set_apart_from_the_list(text));
+    let times = Times::of_the_last_run(root, &workspace.target_folder);
+    let no_docs = || Docs {
+        passed: true,
+        output: String::new(),
+    };
+    let (mut ran, docs) = pool::run_all(&executables, &no_docs, &shape, &times, say);
+    if let Err(error) = forget_what_failed(root, &workspace.target_folder, &ran, now()) {
+        say(&format!(
+            "the earlier passes of what failed could not be removed: {error}\n"
+        ));
+    }
+    rerun::forgive_what_passes_alone(&mut ran, docs.passed, say);
+    judge(root, &ran, &docs, say)
+}
+
+fn forget_what_failed(
+    root: &Path,
+    folder: &Path,
+    ran: &[Ran<'_>],
+    now: Timestamp,
+) -> std::io::Result<()> {
+    let mut failed = ran
+        .iter()
+        .filter(|ran| ran.ended != Ended::Passed)
+        .peekable();
+    if failed.peek().is_none() {
+        return Ok(());
+    }
+    let mut passes = Passes::kept_in(folder);
+    for ran in failed {
+        passes.remove_all_of(&in_the_workspace(root, ran.executable));
+    }
+    passes.write(now)
 }
 
 fn run_in(
@@ -423,6 +481,25 @@ mod tests {
     }
 
     #[test]
+    fn words_that_do_not_name_one_target_run_nothing_and_are_told_how_to() {
+        let words =
+            |line: &str| -> Vec<String> { line.split_whitespace().map(String::from).collect() };
+        for line in ["-p lane --test check_runs", "-p wfactory --lib"] {
+            assert!(names_one_target(&words(line)), "{line}");
+        }
+        for line in [
+            "",
+            "--workspace",
+            "lane --lib",
+            "-p lane",
+            "-p lane --lib -p os --lib",
+        ] {
+            let why = run_target(Path::new("/nowhere"), &words(line)).unwrap_err();
+            assert!(why.to_string().contains(NAME_ONE_TARGET), "{line:?}: {why}");
+        }
+    }
+
+    #[test]
     fn every_failing_executable_is_reported_by_one_run_with_its_output_last() {
         let programs = Programs::new()
             .with("passes", "echo 'test fine ... ok'\n")
@@ -453,30 +530,46 @@ mod tests {
         }
     }
 
-    const SAMPLE: &str = "src/test_run/two_failed.txt";
+    const SAMPLES: &str = "src/test_run";
 
-    #[test]
-    fn a_red_gate_still_prints_the_sample_the_harness_reads_failed_tests_from() {
-        let programs = Programs::new()
-            .with("flaky", &failing(&["passes_alone"], PASSES_ALONE))
-            .with("first", &failing(&["tests::first_made_up"], FAILS_ALONE))
-            .with("second", &failing(&["second_made_up"], FAILS_ALONE));
+    fn printed_by_a_gate(programs: &Programs, docs_passed: bool) -> String {
         let one_at_a_time = Shape {
             at_once: 1,
             threads: 1,
         };
-        let (judged, said) = programs.judged(&one_at_a_time);
+        let (judged, said) = programs.judged_beside_docs(&one_at_a_time, docs_passed);
         let tests = crate::Step::builds("tests", run_what_changed);
         let error = crate::reported_together(vec![(&tests, judged.unwrap_err())]).unwrap_err();
-        let written = format!("xtask check: tests\n{said}{}\n", crate::told(&error))
-            .replace(&programs.target.path().display().to_string(), "/w");
-        let sample =
-            std::fs::read_to_string(crate::workspace_root().unwrap().join("xtask").join(SAMPLE))
-                .unwrap_or_default();
-        assert!(
-            written == sample,
-            "a red gate no longer prints what xtask/{SAMPLE} holds, and WFACTORY_RED_BASE=compare finds failed tests by a pattern tried on that file: write this to it, then run cargo test -p wfactory red_base\n{written}"
-        );
+        format!("xtask check: tests\n{said}{}\n", crate::told(&error))
+            .replace(&programs.target.path().display().to_string(), "/w")
+    }
+
+    #[test]
+    fn a_red_gate_still_prints_the_samples_the_harness_reads_failed_tests_from() {
+        let two_failed = Programs::new()
+            .with("flaky", &failing(&["passes_alone"], PASSES_ALONE))
+            .with("first", &failing(&["tests::first_made_up"], FAILS_ALONE))
+            .with("second", &failing(&["second_made_up"], FAILS_ALONE));
+        let beside_a_crash = Programs::new()
+            .with("first", &failing(&["tests::first_made_up"], FAILS_ALONE))
+            .with("killed", "kill -KILL $$\n");
+        for (sample, written) in [
+            ("two_failed.txt", printed_by_a_gate(&two_failed, true)),
+            (
+                "beside_a_crash.txt",
+                printed_by_a_gate(&beside_a_crash, false),
+            ),
+        ] {
+            let kept = crate::workspace_root()
+                .unwrap()
+                .join("xtask")
+                .join(SAMPLES)
+                .join(sample);
+            assert!(
+                written == std::fs::read_to_string(kept).unwrap_or_default(),
+                "a red gate no longer prints what xtask/{SAMPLES}/{sample} holds, and the harness finds failed tests by patterns tried on that file, for WFACTORY_RED_BASE=compare and for wfactory handed-over: write this to it, then run cargo test -p wfactory red_base and cargo test -p wfactory handed_over\n{written}"
+            );
+        }
     }
 
     #[test]
@@ -808,8 +901,8 @@ mod tests {
         );
     }
 
-    fn a_day_after(earlier: Timestamp) -> Timestamp {
-        earlier + jiff::SignedDuration::from_hours(24)
+    fn six_hours_after(earlier: Timestamp) -> Timestamp {
+        earlier + jiff::SignedDuration::from_hours(6)
     }
 
     fn passed_before(said: &str) -> Vec<&str> {
@@ -835,7 +928,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pass_stands_for_a_day_until_a_file_of_the_package_changes_and_never_in_another_tree() {
+    fn a_pass_stands_for_six_hours_until_a_file_of_the_package_changes_and_never_in_another_tree() {
         let programs = Programs::new()
             .with("one", "echo started >> \"$0.starts\"\n")
             .with("other", "true\n");
@@ -874,7 +967,7 @@ mod tests {
         std::fs::write(copy.root.path().join("one/key.txt"), "new").unwrap();
         assert_eq!(copy.passed_before_at(NOON), ["tests/other.rs"]);
         assert_eq!(copy.passed_before_at(NOON), both);
-        assert!(copy.passed_before_at(a_day_after(NOON)).is_empty());
+        assert!(copy.passed_before_at(six_hours_after(NOON)).is_empty());
     }
 
     #[test]
@@ -895,6 +988,32 @@ mod tests {
             assert!(programs.passed_before_at(NOON).is_empty(), "{fails}");
             assert_eq!(programs.passed_before_at(NOON), ["tests/one.rs"]);
         }
+    }
+
+    #[test]
+    fn a_test_that_fails_when_only_its_target_is_run_loses_its_earlier_pass() {
+        let programs = Programs::new()
+            .with("one", "[ -e \"$0.fails\" ] && kill -KILL $$\nexit 0\n")
+            .with("other", "true\n");
+        let (root, folder) = (programs.root.path(), programs.target.path());
+        let broken = programs.executables[0].path.display().to_string() + ".fails";
+        assert!(programs.passed_before_at(NOON).is_empty());
+        std::fs::write(&broken, "").unwrap();
+        let docs = || Docs {
+            passed: true,
+            output: String::new(),
+        };
+        let times = Times::of_the_last_run(root, folder);
+        let (ran, _) = pool::run_all(
+            &programs.executables,
+            &docs,
+            &TWO_AT_ONCE,
+            &times,
+            &mut |_| {},
+        );
+        forget_what_failed(root, folder, &ran, NOON).unwrap();
+        std::fs::remove_file(&broken).unwrap();
+        assert_eq!(programs.passed_before_at(NOON), ["tests/other.rs"]);
     }
 
     #[test]

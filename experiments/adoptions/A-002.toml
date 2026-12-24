@@ -1,0 +1,19 @@
+id = "A-002"
+title = "A lane's session is told it may use every tool it has"
+replaces = "Nothing: no text said it, and sessions hardly ever started a subagent"
+evidence = []
+issue = "junewunder/wfactory#1729"
+reopen_when = "A comparison with the arm current+no-rule-every-tool-may-be-used finds the sentence changes nothing or makes the work worse"
+
+[[scope]]
+path = "crates/harness/src/rules.rs"
+text = "You may use subagents, the web and any other tool you find, wherever that gets the work done better."
+
+[[rewords]]
+text = "ground-rules"
+fingerprint_before = "e6f8a2d3dcf9a1f3"
+fingerprint_after = "6d85a6c8c656df25"
+
+[default_arm]
+fingerprint_before = "8166a7522acd0a51f361bb5738b9dc6fc11a1ecbb07cbb75be5f902234f929c6"
+fingerprint_after = "2f36dab3a1e020f0f782f7b8989e6503f0535465826e30140c4073e18b2fc760"

@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Jobs, Policy, Request};
 use lane::{
-    Gated, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, RunCheck, STACK_GATE_TAG,
-    StackLander, ToGate, stack_gate_tag,
+    Gated, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, RunCheck, STACK_GATE_TAG, StackGate,
+    StackLander, StackRound, ToGate, stack_gate_tag,
 };
 use machines::job::State;
 use os::{AnotherLooksFirst, End, How, Memory, Observed, Scripted};
@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use super::{GateJobs, KeptBy, NOT_SET_UP, hold, land};
 use crate::cli::StackLanderArgs;
-use crate::output::Output;
+use crate::output::{Output, Render};
 
 const TERM: i32 = 15;
 const COMMIT: &str = "a3f1c5";
@@ -33,6 +33,7 @@ struct Fixture {
     dir: tempfile::TempDir,
     os: Scripted,
     check: RunCheck,
+    quick_check: Option<RunCheck>,
     same_check: Vec<RunCheck>,
     signals: Sender<i32>,
     ended_by: Receiver<i32>,
@@ -82,6 +83,7 @@ impl Fixture {
                 keyed: None,
                 red_at_base: None,
             },
+            quick_check: None,
             same_check: Vec::new(),
             signals,
             ended_by,
@@ -103,6 +105,7 @@ impl Fixture {
             os: &self.os,
             policy: Policy::default(),
             check: &self.check,
+            quick_check: self.quick_check.as_ref(),
             same_check: &self.same_check,
             env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),
             output_dir: self.path("jobs"),
@@ -119,6 +122,7 @@ impl Fixture {
     fn gate(&self, clock: &dyn Fn() -> Timestamp) -> Gated {
         self.jobs(&mut self.store(), clock)
             .gate(&ToGate {
+                check: StackGate::Full,
                 tree: self.dir.path(),
                 commit: COMMIT,
                 files: FILES,
@@ -153,7 +157,7 @@ impl Fixture {
                 most: 16,
                 run: None,
             },
-            Output { json: false },
+            Output::of(false),
         )
     }
 }
@@ -195,10 +199,51 @@ fn a_gate_that_exits_red_fails_with_the_end_of_its_output() {
 }
 
 #[test]
+fn a_quick_check_runs_as_a_job_of_its_own_command_under_its_own_name() {
+    let mut fixture = Fixture::new();
+    fixture.quick_check = Some(RunCheck {
+        name: String::from("quick"),
+        command: vec![String::from("run-quick")],
+        ..fixture.check.clone()
+    });
+    fixture
+        .os
+        .on_start(|_| vec![ended(How::Exited { code: 101 })]);
+    let mut store = fixture.store();
+    let gated = fixture
+        .jobs(&mut store, &now)
+        .gate(&ToGate {
+            check: StackGate::Quick,
+            tree: fixture.dir.path(),
+            commit: COMMIT,
+            files: FILES,
+            pull_requests: &[3],
+            free_a_low_disk_before_the_start: &|| {},
+            say_it_is_still_checked: &|| {},
+        })
+        .unwrap();
+    assert!(matches!(&gated, Gated::Failed { why, .. } if why.starts_with("quick: ")));
+    assert_eq!(fixture.os.starts()[0].command, ["run-quick"]);
+    assert_eq!(fixture.os.starts()[0].cpu_weight, Some(400));
+    let tagged = Jobs::new(&mut store, &fixture.os).tagged_from(STACK_GATE_TAG);
+    assert_eq!(tagged.unwrap().len(), 1, "a later lander finds it to stop");
+}
+
+#[test]
 fn a_gate_killed_for_memory_gives_no_verdict() {
     let fixture = Fixture::new();
     fixture.os.on_start(|_| vec![ended(How::OutOfMemory)]);
     assert!(matches!(fixture.gate(&now), Gated::NoVerdict { .. }));
+}
+
+#[test]
+fn a_gate_gets_more_of_the_processor_than_other_jobs() {
+    let fixture = Fixture::new();
+    fixture
+        .os
+        .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+    assert_eq!(fixture.gate(&now), Gated::Passed);
+    assert_eq!(fixture.os.starts()[0].cpu_weight, Some(400));
 }
 
 #[test]
@@ -328,6 +373,7 @@ fn a_gate_that_waits_for_disk_space_has_it_freed_and_never_once_it_runs() {
     let gated = fixture
         .jobs(&mut fixture.store(), &now)
         .gate(&ToGate {
+            check: StackGate::Full,
             tree: fixture.dir.path(),
             commit: COMMIT,
             files: FILES,
@@ -367,6 +413,7 @@ fn a_gate_says_it_is_still_checked_while_it_waits_for_room_and_at_each_look_whil
     let gated = fixture
         .jobs(&mut fixture.store(), &now)
         .gate(&ToGate {
+            check: StackGate::Full,
             tree: fixture.dir.path(),
             commit: COMMIT,
             files: FILES,
@@ -391,6 +438,7 @@ fn a_signal_stops_the_gate_it_finds_running_and_starts_no_other() {
     let mut store = fixture.store();
     let mut jobs = fixture.jobs(&mut store, &now);
     let asked = ToGate {
+        check: StackGate::Full,
         tree: fixture.dir.path(),
         commit: COMMIT,
         files: FILES,
@@ -436,6 +484,7 @@ fn a_gate_another_process_saw_end_or_stopped_first_is_no_error_for_the_lander_st
             ..fixture.jobs(&mut store, &now)
         }
         .gate(&ToGate {
+            check: StackGate::Full,
             tree: fixture.dir.path(),
             commit: COMMIT,
             files: FILES,
@@ -494,6 +543,7 @@ fn a_gate_that_outlived_its_failed_round_is_stopped_before_the_next_round_touche
 
 fn gate_left_under(fixture: &Fixture, store: &mut Store, tag: &str) -> jobs::JobId {
     let request = Request {
+        merge_check: false,
         sandbox: None,
         command: fixture.check.command.clone(),
         dir: fixture.dir.path().to_path_buf(),
@@ -553,7 +603,7 @@ fn a_factory_that_names_no_stack_gate_is_told_what_to_add() {
             },
             Path::new(dir.path()),
             &now,
-            Output { json: false },
+            Output::of(false),
         )
         .unwrap_err();
     assert_eq!(refused.to_string(), NOT_SET_UP);
@@ -598,6 +648,7 @@ fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
         ..fixture.jobs(&mut store, &now)
     };
     let asked = ToGate {
+        check: StackGate::Full,
         tree: fixture.dir.path(),
         commit: COMMIT,
         files: FILES,
@@ -700,7 +751,7 @@ fn the_command_the_keeper_starts_asks_the_run_it_names() {
             },
             fixture.dir.path(),
             &now,
-            Output { json: false },
+            Output::of(false),
         );
     assert_eq!(
         ended.unwrap(),
@@ -803,7 +854,7 @@ fn a_check_that_never_gives_a_verdict_starts_a_handful_of_times_in_an_hour_and_s
             most: 16,
             run: None,
         },
-        Output { json: false },
+        Output::of(false),
     );
     assert_eq!(ended.unwrap(), ExitCode::from(143));
     let started = started.lock().unwrap().clone();
@@ -833,6 +884,7 @@ fn a_unit_passed(fixture: &Fixture, check: &RunCheck, files: &str) {
         dir: fixture.dir.path().to_path_buf(),
         env: BTreeMap::new(),
         output_dir: fixture.path("jobs"),
+        merge_check: false,
         memory_max: None,
         memory_needed: None,
         slots: Vec::new(),
@@ -872,22 +924,47 @@ fn a_lone_pull_request_starts_no_gate_when_a_check_the_factory_calls_the_same_pa
         ("run-suite-loosely", vec![suite("run-suite-loosely")], 0),
         ("run-suite-loosely", vec![], 1),
     ];
-    for (command, same_check, gates) in table {
+    let checks = [None, Some(suite("run-quick"))];
+    for ((command, same_check, gates), quick_check) in table
+        .iter()
+        .flat_map(|row| checks.iter().map(move |quick| (row, quick)))
+    {
         let mut fixture = Fixture::new();
-        fixture.same_check = same_check;
+        fixture.same_check = same_check.clone();
+        fixture.quick_check = quick_check.clone();
+        let checks_a_gate = 1 + usize::from(quick_check.is_some());
         fixture
             .os
             .on_start(|_| vec![ended(How::Exited { code: 0 })]);
-        let mut lander = lander_of_finished(&fixture, 1);
+        let mut lander = lander_of_finished(&fixture, 1).quick_check_first(quick_check.is_some());
         let repo = fixture.path("repo");
         let files = git(&repo, &["rev-parse", "wf/part-1^{tree}"]);
         a_unit_passed(&fixture, &suite(command), files.trim());
         let before = fixture.os.starts().len();
+        let seconds = Cell::new(0);
+        let a_second_later = || {
+            seconds.set(seconds.get() + 1);
+            Timestamp::from_second(seconds.get()).unwrap()
+        };
         let round = fixture
-            .jobs(&mut fixture.store(), &now)
+            .jobs(&mut fixture.store(), &a_second_later)
             .round(&mut lander)
             .unwrap();
         assert_eq!(round.landed.len(), 1, "{round:?}");
-        assert_eq!(fixture.os.starts().len() - before, gates, "{command}");
+        assert_eq!(
+            fixture.os.starts().len() - before,
+            gates * checks_a_gate,
+            "{command} {quick_check:?}"
+        );
     }
+}
+
+#[test]
+fn a_round_says_why_a_pull_request_whose_file_could_not_be_written_again_was_left_out() {
+    let round = StackRound {
+        not_written_again: [(7, String::from("`make list` ended with exit 2"))].into(),
+        ..StackRound::default()
+    };
+    assert!(!round.did_nothing());
+    assert_eq!(round.human(), "left out #7: `make list` ended with exit 2");
 }

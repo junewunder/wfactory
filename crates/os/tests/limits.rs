@@ -132,6 +132,26 @@ fn a_read_the_manager_refused_and_a_stop_with_no_answer_are_not_asked_again() {
     assert_eq!(stopped, 1);
 }
 
+#[test]
+fn forgetting_a_failed_job_says_there_was_no_answer_whichever_of_its_calls_got_none() {
+    for silent in ["stop", "show", "reset-failed"] {
+        let dir = tempfile::tempdir().unwrap();
+        let program = script(
+            dir.path(),
+            "systemctl",
+            &format!(
+                "[ \"$2\" != {silent} ] || exec sleep 60\n[ \"$2\" != show ] || printf 'LoadState=loaded\\nActiveState=failed\\n'"
+            ),
+        );
+        let os = Systemd::new().with_systemctl(&program).with_limit(LIMIT);
+        let forgot = os.forget(&name(), Some(Duration::ZERO));
+        assert!(
+            matches!(forgot, Err(ForgetError::NoAnswer { .. })),
+            "no answer to {silent}: {forgot:?}"
+        );
+    }
+}
+
 fn a_meminfo_that_never_answers_is_unknown_within_the_limit() {
     let dir = tempfile::tempdir().unwrap();
     let fifo = dir.path().join("meminfo");
@@ -154,6 +174,7 @@ fn a_hanging_systemd_run_is_an_unreachable_start() {
     let hang = script(dir.path(), "systemd-run", "exec sleep 60");
     let os = Systemd::new().with_systemd_run(&hang).with_limit(LIMIT);
     let spec = JobSpec {
+        cpu_weight: None,
         sandbox: None,
         name: name(),
         command: vec![String::from("true")],

@@ -42,6 +42,7 @@ const SAYS_WHERE: [&str; 4] = [
 ];
 const STARTS_WHAT_IT_IS_GIVEN: &str = "command_in_world";
 const RETURNS_A_PATH: [&str; 5] = ["OsString", "Path", "PathBuf", "String", "str"];
+const CARGO_LOOKS_UP_FROM: &str = "Cargo.toml";
 const IS_A_FILE: [&str; 8] = ["html", "json", "md", "py", "rs", "sh", "toml", "txt"];
 const COMES_BEFORE_A_FOLDER: [&str; 13] = [
     "&", "(", ")", ",", ".", ":", "[", "Path", "PathBuf", "arg", "args", "from", "new",
@@ -337,8 +338,11 @@ impl<'a> Code<'a> {
             last = self.words[at].text.trim_matches('"');
             at += 1;
         }
-        last.rsplit_once('.')
-            .is_some_and(|(_, extension)| IS_A_FILE.contains(&extension))
+        let file = last.rsplit('/').next().unwrap_or(last);
+        file != CARGO_LOOKS_UP_FROM
+            && file
+                .rsplit_once('.')
+                .is_some_and(|(_, extension)| IS_A_FILE.contains(&extension))
     }
 
     fn asks_where_it_is(&self, at: usize) -> bool {

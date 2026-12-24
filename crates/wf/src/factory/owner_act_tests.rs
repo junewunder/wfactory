@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use strum::IntoEnumIterator;
 use tracing_subscriber::layer::SubscriberExt;
 use tracker::{
-    Grantable, HandOff, LanderTakes, NewQuestion, OwnerAction, Runs, Tracker, UnitId, Up,
+    Acting, Grantable, HandOff, LanderTakes, NewGoalLane, NewQuestion, OwnerAction, Runs, Tracker,
+    UnitId, Up,
 };
 
 use super::Factory;
@@ -55,6 +56,20 @@ fn words(action: OwnerAction) -> &'static [&'static str] {
         OwnerAction::Up => &["up", "--lanes", "4", "--until", "2027-02-01T00:00:00Z"],
         OwnerAction::MoveBack => &["up", "--back"],
         OwnerAction::Down => &["down"],
+        OwnerAction::StartGoalLane => &[
+            "goal-lane",
+            "start",
+            "trim-tests",
+            "--label",
+            "slow",
+            "--goal",
+            "under 1475",
+            "--reading",
+            "1912",
+        ],
+        OwnerAction::SetLaneGoal => &["goal-lane", "goal", "trim-tests", "under 900"],
+        OwnerAction::ReadLaneGoal => &["goal-lane", "reading", "trim-tests", "1475"],
+        OwnerAction::EndGoalLane => &["goal-lane", "end", "trim-tests"],
     }
 }
 
@@ -65,6 +80,12 @@ fn stood(action: OwnerAction) -> Value {
         json!({
             "run": 1, "lanes_before": 2, "lanes_after": lanes_after,
             "until_before": "none", "until_after": until_after,
+        })
+    };
+    let goal_lane = |before: Option<&str>, after: &str, reading: Option<f64>| {
+        json!({
+            "run": 1, "goal_lane": "trim-tests",
+            "goal_before": before, "goal_after": after, "reading": reading,
         })
     };
     match action {
@@ -88,6 +109,10 @@ fn stood(action: OwnerAction) -> Value {
         OwnerAction::MoveBack => run(2, "none"),
         OwnerAction::Up => run(4, "2027-02-01T00:00:00Z"),
         OwnerAction::Down => run(2, &now().to_string()),
+        OwnerAction::StartGoalLane => goal_lane(None, "under 1475", Some(1912.0)),
+        OwnerAction::SetLaneGoal => goal_lane(Some("under 1475"), "under 900", None),
+        OwnerAction::ReadLaneGoal => goal_lane(Some("under 1475"), "under 1475", Some(1475.0)),
+        OwnerAction::EndGoalLane => goal_lane(Some("under 1475"), "under 1475", None),
     }
 }
 
@@ -101,6 +126,21 @@ fn prepare(state_dir: &Path, action: OwnerAction) {
     let run = runs.up(&up, now()).unwrap().run.id;
     if action == OwnerAction::Drop {
         runs.grant(run, Grantable::Drop, "clear the pile", now())
+            .unwrap();
+    }
+    if matches!(
+        action,
+        OwnerAction::SetLaneGoal | OwnerAction::ReadLaneGoal | OwnerAction::EndGoalLane
+    ) {
+        let first = NewGoalLane {
+            name: "trim-tests",
+            label: "slow",
+            kind: None,
+            goal: "under 1475",
+            reading: None,
+        };
+        runs.acting(&Acting::new("overseer-1", "a guess").unwrap())
+            .start_goal_lane(&first, now())
             .unwrap();
     }
     let mut tracker = Tracker::new(&mut store);
@@ -154,7 +194,7 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
     let cli = FactoryCli::try_parse_from(["f"].iter().chain(words))?;
     let acting = cli.acting()?;
     let state_dir = dir.join("state");
-    let out = Output { json: true };
+    let out = Output::of(true);
     let os = Scripted::new();
     let factory = Factory::new("f");
     let ended = match &cli.command {
@@ -170,6 +210,9 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
         FactoryCommand::Down(args) => factory.down(&os, args, &acting, &state_dir, &now, out)?,
         FactoryCommand::Resize { run, from, to, .. } => {
             resize(*run, (*from, *to), &acting, &state_dir, &now, out)?
+        }
+        FactoryCommand::GoalLane(command) => {
+            factory.goal_lane(command, &acting, &state_dir, &now, out)?
         }
         FactoryCommand::Grant(args) => grant(args, &acting, &state_dir, &now, out)?,
         FactoryCommand::Wf(command) => {
@@ -282,7 +325,13 @@ fn every_owner_command_by_another_name_without_a_reason_names_note_and_changes_n
 #[test]
 fn the_owner_still_needs_no_reason_where_none_was_asked_for() {
     for action in OwnerAction::iter() {
-        if matches!(action, OwnerAction::Answer | OwnerAction::Withdraw) {
+        if matches!(
+            action,
+            OwnerAction::Answer
+                | OwnerAction::Withdraw
+                | OwnerAction::StartGoalLane
+                | OwnerAction::SetLaneGoal
+        ) {
             continue;
         }
         let dir = prepared(action);

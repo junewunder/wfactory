@@ -66,7 +66,7 @@ pub use crate::promised::{
 };
 pub use crate::read::{READ_LIMITS, ReadLimits};
 pub use crate::reservation::{Reservation, Reserved};
-pub use crate::run::{call_began, version_of, version_on_path};
+pub use crate::run::{call_began, run, version_of, version_on_path};
 pub use crate::scripted::{
     Call, NOT_SCRIPTED, OnStart, OnStop, RefusesService, RefusesStart, Scripted,
 };
@@ -94,6 +94,7 @@ pub struct JobSpec {
     pub memory_needed: Option<u64>,
     pub memory_earlier_peak: Option<u64>,
     pub memory_earlier_curve: Option<Curve>,
+    pub cpu_weight: Option<u32>,
     pub launched_at: jiff::Timestamp,
     pub slots: Vec<String>,
     pub stop_timeout: Duration,

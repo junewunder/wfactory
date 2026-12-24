@@ -2,6 +2,7 @@ mod acceptance;
 mod active;
 mod arm;
 mod carried;
+mod chosen_tests;
 mod corrections;
 mod culprit;
 mod defect_reports;
@@ -13,6 +14,7 @@ mod full_check_slot;
 mod gate_time;
 mod goal_commands;
 mod guide;
+mod handed_over;
 mod intake;
 mod issue_work;
 mod judge_changes;
@@ -52,6 +54,7 @@ use std::process::{Command, ExitCode};
 
 use wf::{Factory, Gh, IssueQueue, ListedIssues, Run, RunCheck, SignedDuration, WordsFrom};
 
+use crate::chosen_tests::ChosenTests;
 use crate::defect_reports::DefectReports;
 use crate::effort::Efforts;
 #[cfg(test)]
@@ -107,6 +110,7 @@ fn main() -> ExitCode {
 fn factory_asked_for() -> Result<Factory, String> {
     let (share, red_base) = settings()?;
     let efforts = Efforts::from_env()?;
+    let chosen_tests = ChosenTests::from_env()?;
     let factory = match Trial::from_env()? {
         Some(trial) => trial.factory(),
         None => usual_factory()?,
@@ -117,7 +121,7 @@ fn factory_asked_for() -> Result<Factory, String> {
         None => factory,
     };
     Ok(offered::register(
-        red_base.register(efforts.register(factory)),
+        chosen_tests.register(red_base.register(efforts.register(factory))),
     ))
 }
 
@@ -155,6 +159,7 @@ fn usual_factory() -> Result<Factory, String> {
         .pull_requests(SignedDuration::from_mins(2))
         .stack_lander(stack_gate(), GATE_STATUS)
         .stack_lander_takes_passes_of(check())
+        .stack_lander_quick_check(stack_quick_check())
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
     Ok(DefectReports::in_force().register(Splitting::in_force().register(parts(factory))))
 }
@@ -182,6 +187,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = culprit::register(factory);
     factory = landings::register(factory);
     factory = gate_time::register(factory);
+    factory = handed_over::register(factory);
     factory
 }
 
@@ -293,6 +299,16 @@ fn stack_gate() -> RunCheck {
         memory_needed: Some(STACK_GATE_MEMORY),
         slots: Vec::new(),
         ..check()
+    }
+}
+
+fn stack_quick_check() -> RunCheck {
+    RunCheck {
+        name: String::from("xtask_quick"),
+        command: ["cargo", "--locked", "xtask", "quick"]
+            .map(String::from)
+            .into(),
+        ..stack_gate()
     }
 }
 

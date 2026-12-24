@@ -288,6 +288,16 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             .unwrap_or(Value::Null)
     }
 
+    fn goal_lane(&self) -> Value {
+        self.status()["goal_lanes"][0].clone()
+    }
+
+    fn id_of(&self, function: &str) -> i64 {
+        self.sql(&format!(
+            "SELECT id FROM unit WHERE key LIKE '%/{function}'"
+        ))
+    }
+
     fn unit(&self, id: i64) -> Value {
         self.json(&["tracker", "list"])
             .as_array()
@@ -1382,6 +1392,115 @@ fn killing_an_up_that_holds_claims_lets_the_old_lanes_claim_again_within_a_minut
     assert!(killed.elapsed() < Duration::from_secs(60));
     assert_eq!(kept.run_build(), first["build"]);
     assert!(kept.status()["claims_held"].is_null());
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
+}
+
+#[test]
+fn a_lane_for_one_goal_takes_only_its_label_outlives_a_kill_and_a_move_and_leaves_the_rest_to_others()
+ {
+    let kept = Kept::installed(&["slugify", "clamp", "chunks"]);
+    let (name, code) = SCOPED_RIGHT[0];
+    std::fs::write(kept.root.join("impls").join(format!("{name}.py")), code).unwrap();
+    let [other, unlabelled, labelled] = ["slugify", "clamp", "chunks"].map(|f| kept.id_of(f));
+    let label = |unit: i64| {
+        kept.json(&["tracker", "label", &unit.to_string(), "+slow"]);
+    };
+    kept.json(&["up", "--lanes", "1"]);
+    until(&kept, "lane-1 works a unit of its own", || {
+        kept.lane("lane-1")["unit"] == other && kept.started("slugify")
+    });
+    label(labelled);
+    let goal_lane = |words: &[&str], why: &str| {
+        let mut said = vec!["goal-lane"];
+        said.extend(words);
+        said.extend(["--by", "overseer-1", "--note", why]);
+        kept.json(&said)
+    };
+    goal_lane(
+        &[
+            "start",
+            "trim-tests",
+            "--label",
+            "slow",
+            "--goal",
+            "under 1475",
+        ],
+        "every landing waits on the tests",
+    );
+    until(&kept, "the goal lane works the labelled unit", || {
+        kept.goal_lane()["unit"] == labelled && kept.started("chunks")
+    });
+    assert_eq!(
+        kept.unit(unlabelled)["state"],
+        "queued",
+        "the unit without the label, first in the queue, is left"
+    );
+    label(unlabelled);
+    let first = kept.goal_lane();
+    kill(&kept, &job_of(&first));
+    let started_again = |before: &Value| {
+        let line = kept.goal_lane();
+        running(&line) && job_of(&line) != job_of(before)
+    };
+    until(&kept, "the killed goal lane is started again", || {
+        started_again(&first)
+    });
+    let second = kept.goal_lane();
+    kept.install(b"another build");
+    let moved = kept.json(&["up"]);
+    assert_eq!(moved["moves"], true, "{moved}");
+    until(
+        &kept,
+        "the goal lane is started again after the move",
+        || started_again(&second),
+    );
+    let build = moved["build"].as_str().unwrap();
+    let job = job_of(&kept.goal_lane());
+    assert_eq!(
+        kept.sql(&format!(
+            "SELECT count(*) FROM job WHERE name = '{job}' AND spec LIKE '%/run/{build}/%'"
+        )),
+        1,
+        "it runs the program the run moved to"
+    );
+    goal_lane(
+        &["goal", "trim-tests", "no test over 10 seconds"],
+        "three tests are half the time",
+    );
+    let held = kept.goal_lane();
+    assert_eq!(held["goal"]["text"], "no test over 10 seconds", "{held}");
+    goal_lane(&["end", "trim-tests"], "the goal is met");
+    kept.release_only("chunks");
+    until(&kept, "the goal lane is gone with its unit through", || {
+        kept.goal_lane().is_null() && kept.unit(labelled)["state"] == "done"
+    });
+    assert_eq!(kept.unit(labelled)["attempt"], 1);
+    assert_eq!(
+        kept.sql(&format!(
+            "SELECT count(*) FROM effect WHERE unit = {labelled} AND kind = 'session'"
+        )),
+        1,
+        "one session did the unit through the kill, the move and the new goal"
+    );
+    assert_eq!(kept.unit(unlabelled)["state"], "queued");
+    kept.release();
+    until(
+        &kept,
+        "another lane lands the unit left under the label",
+        || kept.unit(unlabelled)["state"] == "done",
+    );
+    assert_eq!(
+        kept.sql(&format!(
+            "SELECT count(*) FROM transition WHERE machine = 'unit' AND subject = {unlabelled} AND event = 'claim' AND actor = 'lane-1'"
+        )),
+        1
+    );
+    assert_eq!(
+        kept.sql("SELECT count(*) FROM transition WHERE machine = 'goal_lane' AND json_extract(detail, '$.goal') IN ('under 1475', 'no test over 10 seconds') AND note != ''"),
+        2,
+        "both goals are kept with their reasons"
+    );
     kept.json(&["down", "--now"]);
     until(&kept, "the run closes", || kept.closed());
 }

@@ -15,6 +15,12 @@ pub(crate) struct NamedResults {
     failed: NamePattern,
 }
 
+#[derive(Debug)]
+pub(crate) struct ReportedAtBase {
+    pub(crate) failed: Vec<String>,
+    pub(crate) never: Vec<String>,
+}
+
 impl NamedResults {
     pub(crate) fn none_named_yet(passed: NamePattern, failed: NamePattern) -> NamedResults {
         NamedResults {
@@ -37,9 +43,25 @@ impl NamedResults {
         &self.names
     }
 
-    pub(crate) fn not_passed_in(&self, output: &mut File) -> anyhow::Result<Vec<String>> {
+    pub(crate) fn failed(&self) -> &NamePattern {
+        &self.failed
+    }
+
+    pub(crate) fn keep_only_reported_in(
+        &mut self,
+        output: &mut File,
+    ) -> anyhow::Result<ReportedAtBase> {
         let passed = reported(&self.passed, output)?;
-        Ok(self.names.difference(&passed).cloned().collect())
+        let failed = reported(&self.failed, output)?;
+        let (kept, never): (BTreeSet<_>, BTreeSet<_>) = std::mem::take(&mut self.names)
+            .into_iter()
+            .partition(|name| passed.contains(name) || failed.contains(name));
+        let failed = kept.intersection(&failed).cloned().collect();
+        self.names = kept;
+        Ok(ReportedAtBase {
+            failed,
+            never: never.into_iter().collect(),
+        })
     }
 
     pub(crate) fn refuse_no_names(&self) -> anyhow::Result<()> {

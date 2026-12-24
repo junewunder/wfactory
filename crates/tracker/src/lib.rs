@@ -16,11 +16,13 @@ mod conflicts_again;
 mod error;
 mod fences;
 mod flaky_tests;
+mod goal_lanes;
 mod grants;
 mod incidents;
 mod labels;
 mod lander_takes;
 mod landing_watch;
+mod landings;
 mod lane_waits;
 mod left;
 mod left_running;
@@ -40,6 +42,7 @@ mod scope_seats;
 mod seats;
 mod take_unit;
 mod types;
+mod undoes;
 mod wait_input;
 mod waits;
 mod when;
@@ -72,8 +75,8 @@ pub use crate::branches::{
     branch_in_store, branch_of, branch_owners, branch_tag,
 };
 pub use crate::carried::{
-    CarriedUnit, Settles, becomes, bring_back_seats, carried_unit, live_job_tags, log_moved_back,
-    recorded_pull_requests, settle_carried, state_in_the_kept_store,
+    CarriedUnit, LANDING_PUSH_STEP, Settles, becomes, bring_back_seats, carried_unit,
+    live_job_tags, log_moved_back, recorded_pull_requests, settle_carried, state_in_the_kept_store,
 };
 pub use crate::checks::{
     CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, VerdictRun, verdict_at_commit,
@@ -84,10 +87,15 @@ pub use crate::children::{
 pub use crate::error::Error;
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
 pub use crate::flaky_tests::{FlakyTest, PassingOutput, TOLD_AGAIN_AFTER};
+pub use crate::goal_lanes::{
+    GOAL_SEATS_FROM, Goal, GoalLane, GoalSeat, NewGoal, NewGoalLane, Reading, goal_lanes_of,
+    is_goal_seat,
+};
 pub use crate::grants::{Grant, Grantable, NotGranted, grants_used};
 pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
 pub use crate::lander_takes::{LanderTakes, scopes_to_land};
 pub use crate::landing_watch::{LandingWatch, StalledLanding, stalled_landing};
+pub use crate::landings::{LandingStep, landings, unanswered_pushes};
 pub use crate::lane_waits::{
     BuildWait, LaneWait, LaneWaitId, LaneWaits, PROGRAM_MISSING_ENDED, RoomWait, WaitsOn,
     lane_waits_during, open_lane_waits, pauses_started, waits_of_every_lane_during,
@@ -135,6 +143,7 @@ pub use crate::types::{
     Resolution, Resolved, Settled, TIME_PREFIX, Taken, Transition, Unit, UnitId, Wait,
     is_commit_id, is_label_name, is_option_key, is_probe_name, is_question_name,
 };
+pub use crate::undoes::newest_undo_of_each;
 pub use crate::waits::{
     LastLanding, Resume, StalledIn, Standing, Stands, UNREAD_WAIT, WAIT_STEP, WaitInput, Waiting,
     WaitingSince, Woke, landed_commit, last_landing, refuse_wait_cycle, resolve_wait, wait_of,

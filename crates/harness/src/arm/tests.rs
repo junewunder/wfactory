@@ -107,6 +107,17 @@ fn current_asks_what_was_asked_before_arms() {
 }
 
 #[test]
+fn a_first_session_and_a_repair_are_told_they_may_use_every_tool() {
+    for task in [work(""), Task::Fix] {
+        let prompt = current().ask(session(1, task)).prompt;
+        assert!(
+            prompt.contains("You may use subagents, the web and any other tool you find, wherever that gets the work done better."),
+            "Keep the rule every-tool-may-be-used in LIST: sessions told nothing hardly ever start a subagent: {prompt}"
+        );
+    }
+}
+
+#[test]
 fn current_words_feedback_as_before_arms() {
     let wording = current().wording;
     assert_eq!(

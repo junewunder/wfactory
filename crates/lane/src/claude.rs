@@ -114,7 +114,7 @@ pub(crate) fn projects_dir(vars: impl Fn(&str) -> Option<PathBuf>) -> Option<Pat
 pub struct ClaudeCode {
     pub model: String,
     pub effort: Option<Effort>,
-    pub permission_mode: PermissionMode,
+    pub permission_mode: Option<PermissionMode>,
     pub settings: Option<String>,
     pub extra_args: Vec<String>,
     pub projects_dir: Option<PathBuf>,
@@ -125,7 +125,7 @@ impl ClaudeCode {
         ClaudeCode {
             model: model.to_owned(),
             effort: None,
-            permission_mode: PermissionMode::default(),
+            permission_mode: None,
             settings: None,
             extra_args: Vec::new(),
             projects_dir: default_projects_dir(),
@@ -138,7 +138,7 @@ impl ClaudeCode {
     }
 
     pub fn permission_mode(mut self, mode: PermissionMode) -> ClaudeCode {
-        self.permission_mode = mode;
+        self.permission_mode = Some(mode);
         self
     }
 
@@ -152,7 +152,10 @@ impl ClaudeCode {
     }
 
     fn mode_for(&self, choice: &WorkerChoice) -> PermissionMode {
-        choice.permission_mode.unwrap_or(self.permission_mode)
+        choice
+            .permission_mode
+            .or(self.permission_mode)
+            .unwrap_or_default()
     }
 
     pub fn transcript(&self, id: &str, workspace: &Path) -> Option<PathBuf> {
@@ -227,6 +230,18 @@ impl Worker for ClaudeCode {
     }
     fn asked_permission_mode(&self, choice: &WorkerChoice) -> Option<PermissionMode> {
         Some(self.mode_for(choice))
+    }
+    fn leaves_permission_mode_to_wf(&self) -> bool {
+        self.permission_mode.is_none()
+    }
+    fn sets_without_showing(&self) -> Vec<&'static str> {
+        [
+            (self.settings.is_some(), "settings"),
+            (!self.extra_args.is_empty(), "extra arguments"),
+        ]
+        .into_iter()
+        .filter_map(|(set, name)| set.then_some(name))
+        .collect()
     }
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
         let model = self.model_for(&env.choice);

@@ -365,14 +365,17 @@ fn time(table: &'static str, column: &'static str, ms: i64) -> Result<Timestamp,
     })
 }
 
-fn seat_name(seat: u32, scope: Option<&str>) -> String {
-    if seat == LANDER_SEAT || scope.is_some() {
+fn seat_name(conn: &Connection, seat: u32, scope: Option<&str>) -> Result<String, Error> {
+    let name = crate::goal_lanes::name_of_goal_seat(conn, seat)?;
+    Ok(if let Some(name) = name {
+        format!("{name} ({LANE_HOLDER_PREFIX}{seat})")
+    } else if seat == LANDER_SEAT || scope.is_some() {
         crate::lander_holder(scope)
     } else if seat == crate::STACK_LANDER_SEAT {
         String::from(crate::STACK_LANDER_ACTOR)
     } else {
         format!("{LANE_HOLDER_PREFIX}{seat}")
-    }
+    })
 }
 
 struct Moved {
@@ -787,7 +790,7 @@ fn lanes_brought_back(
         .map(|(run, seat, at, why, scope)| {
             Ok(NotAsOf::LaneLeftDown {
                 run: RunId(run),
-                lane: seat_name(seat, scope.as_deref()),
+                lane: seat_name(conn, seat, scope.as_deref())?,
                 at: time("transition", "at", at)?,
                 why,
             })
@@ -994,7 +997,7 @@ fn read(
         })?
         .collect::<Result<_, _>>()?;
     for (run, seat, why, at, scope) in left_down {
-        let lane = seat_name(seat, scope.as_deref());
+        let lane = seat_name(conn, seat, scope.as_deref())?;
         let mut item = NewsItem::new(
             NewsKind::LaneLeftDown,
             time("lane_left_down", "at", at)?,

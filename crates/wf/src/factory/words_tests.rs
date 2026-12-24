@@ -110,6 +110,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
             taking: None,
             started: Vec::new(),
             checks: lane::OwnerChecks::new(),
+            copies: lane::OwnerCopies::new(),
             session_lock: None,
         })),
         state_dir: dir.join("state"),
@@ -127,6 +128,8 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
         max_attempts: 1,
         unanswered: lane::Unanswered::new(),
         prepare: None,
+        instructions_unheard: false,
+        new_tests_command: Vec::new(),
     };
     let asked = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call});
     let mut answered = Vec::new();
@@ -170,7 +173,7 @@ fn the_tool_the_import_and_status_all_follow_the_factorys_one_setting() {
             root: Some(dir.path().to_path_buf()),
             gh: factory.gh.clone(),
             scopes: None,
-            out: crate::output::Output { json: false },
+            out: crate::output::Output::of(false),
         }
         .issue_needs(QUEUE)
         .unwrap();
