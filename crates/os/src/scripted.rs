@@ -477,6 +477,7 @@ mod tests {
 
     fn spec(name: &str) -> JobSpec {
         JobSpec {
+            cpu_weight: None,
             name: JobName::new(name).unwrap(),
             command: vec![String::from("true")],
             dir: PathBuf::from("/"),

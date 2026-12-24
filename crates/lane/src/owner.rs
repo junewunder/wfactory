@@ -299,6 +299,7 @@ impl OwnerScope {
             runner.state_dir.to_string_lossy().into_owned(),
         );
         let request = Request {
+            merge_check: false,
             sandbox: None,
             command: run.command.clone(),
             dir: self.checkout.clone(),

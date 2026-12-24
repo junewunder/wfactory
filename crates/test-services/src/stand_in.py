@@ -15,7 +15,7 @@ CLD_EXITED, CLD_KILLED, CLD_DUMPED = 1, 2, 3
 EXIT_CHDIR, EXIT_EXEC, EXIT_STDOUT = 200, 203, 209
 PR_SET_CHILD_SUBREAPER = 36
 
-TAKEN_BUT_NOT_KEPT = {"MemoryMax", "MemorySwapMax", "WatchdogSignal"}
+TAKEN_BUT_NOT_KEPT = {"CPUWeight", "MemoryMax", "MemorySwapMax", "WatchdogSignal"}
 
 
 class Refused(Exception):

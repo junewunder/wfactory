@@ -1192,6 +1192,13 @@ An arm's fingerprint leaves slots out, because they change nothing a session is 
 The harness's own tests read no machine file: inside a gate that holds the only place, their checks would wait for it to end.
 Given up: waiting checks start in no fixed order.
 
+### A lander's check outweighs other jobs, and a lane's never does
+
+A lane's check that takes longer delays one unit, while a lander's delays all finished work, and more pull requests come to conflict while it runs.
+Beside four other full checks the merge check took 13 to 16 minutes instead of 5, so its default weight is that of four jobs: about half the processor beside four.
+It is a weight and not a quota, so an idle machine loses nothing.
+A lane that lands its own work with `cx.land` gets none: several can land at once, and weights they all have favour nobody.
+
 ### A read of systemd is logged when it fails, is slow or changes, and following counts the rest
 
 In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,302 of them followers asking after one job; none failed or was slow.

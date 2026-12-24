@@ -89,6 +89,7 @@ pub struct JobSpec {
     pub memory_needed: Option<u64>,
     pub memory_earlier_peak: Option<u64>,
     pub memory_earlier_curve: Option<Curve>,
+    pub cpu_weight: Option<u32>,
     pub launched_at: jiff::Timestamp,
     pub slots: Vec<String>,
     pub stop_timeout: Duration,

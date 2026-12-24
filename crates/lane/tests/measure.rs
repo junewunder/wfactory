@@ -483,6 +483,7 @@ fn the_latest_of_a_commits_check_and_stack_gate_verdicts_decides_whether_it_pass
         harness.check_ends(command, vec![support::ended(how)]);
         let now = harness.clock.now();
         let request = Request {
+            merge_check: false,
             sandbox: None,
             command: run_check("suite", command).command,
             dir: harness.root.clone(),

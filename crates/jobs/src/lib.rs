@@ -26,8 +26,8 @@ pub use crate::disk::DiskSpace;
 pub use crate::error::Error;
 pub use crate::follow::{FOLLOWED_EVENT, FOLLOWING_LAPSES, Reads, SEEN_EVENT, memory_minute};
 pub use crate::machine::{
-    BadMachineFile, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE, is_slot_name, machine_file,
-    parse_size,
+    BadMachineFile, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE, USUAL_CPU_WEIGHT, is_slot_name,
+    machine_file, parse_size,
 };
 pub use crate::types::{
     Basis, DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, DEFAULT_MEMORY_SETTLE, EARLIER_RUNS,
@@ -66,6 +66,7 @@ struct Admitted {
     _admission: Option<Admission>,
     earlier: EarlierRuns,
     expected: Option<Expected>,
+    cpu_weight: Option<u32>,
 }
 
 struct Outcome {
@@ -132,10 +133,7 @@ impl<'a> Jobs<'a> {
                 promised.push(promise);
             }
         }
-        let machine = match &self.policy.machine_file {
-            Some(path) => MachineLimits::read(path)?,
-            None => MachineLimits::default(),
-        };
+        let machine = self.machine_limits()?;
         let mut capacities = self.policy.slots.clone();
         capacities.extend(machine.slots);
         let mut names: Vec<String> = capacities.keys().cloned().collect();
@@ -163,6 +161,13 @@ impl<'a> Jobs<'a> {
             unseen,
         }
         .holding_only_the_largest_returns())
+    }
+
+    fn machine_limits(&self) -> Result<MachineLimits, Error> {
+        Ok(match &self.policy.machine_file {
+            Some(path) => MachineLimits::read(path)?,
+            None => MachineLimits::default(),
+        })
     }
 
     pub fn launch(&mut self, request: &Request, actor: &str, now: Timestamp) -> Result<Job, Error> {
@@ -262,6 +267,11 @@ impl<'a> Jobs<'a> {
         if let Some(bad) = request.slots.iter().find(|slot| !is_slot_name(slot)) {
             return Err(Error::BadSlot(bad.clone()));
         }
+        let cpu_weight = if request.merge_check {
+            self.machine_limits()?.cpu_weight_of_a_merge_check()
+        } else {
+            None
+        };
         let earlier = match request.memory_needed {
             Some(_) => earlier_runs(self.store.sql()?, &request.command)?,
             None => EarlierRuns::default(),
@@ -298,6 +308,7 @@ impl<'a> Jobs<'a> {
                 _admission: None,
                 earlier,
                 expected,
+                cpu_weight,
             });
         }
         let admission = self.os.admission().map_err(|unreachable| {
@@ -314,6 +325,7 @@ impl<'a> Jobs<'a> {
             _admission: Some(admission),
             earlier,
             expected,
+            cpu_weight,
         })
     }
 
@@ -352,6 +364,7 @@ impl<'a> Jobs<'a> {
             memory_max: request.memory_max,
             memory_needed: request.memory_needed,
             slots: request.slots.clone(),
+            cpu_weight: admitted.cpu_weight,
             stop_timeout: SignedDuration::try_from(request.stop_timeout)
                 .unwrap_or(SignedDuration::MAX),
             time_limit: request.time_limit,
@@ -382,10 +395,12 @@ impl<'a> Jobs<'a> {
                 .as_ref()
                 .map(|expected| expected.basis.to_string()),
             slots = request.slots.join(","),
+            cpu_weight = admitted.cpu_weight,
             fenced = request.sandbox.is_some(),
             "job.launched"
         );
         let spec = JobSpec {
+            cpu_weight: admitted.cpu_weight,
             name,
             command: request.command.clone(),
             dir: request.dir.clone(),

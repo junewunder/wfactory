@@ -188,6 +188,7 @@ mod tests {
         };
         old_lane(&|jobs| {
             let request = jobs::Request {
+                merge_check: false,
                 sandbox: None,
                 command: vec![String::from("lane")],
                 dir: dir.path().to_path_buf(),

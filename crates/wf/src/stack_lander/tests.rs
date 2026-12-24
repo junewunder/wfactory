@@ -197,6 +197,16 @@ fn a_gate_killed_for_memory_gives_no_verdict() {
 }
 
 #[test]
+fn a_gate_gets_more_of_the_processor_than_other_jobs() {
+    let fixture = Fixture::new();
+    fixture
+        .os
+        .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+    assert_eq!(fixture.gate(&now), Gated::Passed);
+    assert_eq!(fixture.os.starts()[0].cpu_weight, Some(400));
+}
+
+#[test]
 fn a_gate_waits_until_the_machine_has_the_memory_its_check_names() {
     let mut fixture = Fixture::new();
     fixture.check.memory_needed = Some(8 << 30);
@@ -485,6 +495,7 @@ fn a_gate_that_outlived_its_failed_round_is_stopped_before_the_next_round_touche
 
 fn gate_left_under(fixture: &Fixture, store: &mut Store, tag: &str) -> jobs::JobId {
     let request = Request {
+        merge_check: false,
         sandbox: None,
         command: fixture.check.command.clone(),
         dir: fixture.dir.path().to_path_buf(),

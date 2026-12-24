@@ -78,6 +78,7 @@ impl Manager {
 
     fn spec(&self, what: &str, command: &[&str]) -> JobSpec {
         JobSpec {
+            cpu_weight: None,
             sandbox: None,
             name: self.name(what),
             command: command.iter().map(|word| (*word).to_owned()).collect(),

@@ -318,6 +318,9 @@ pub fn start_args(spec: &JobSpec, host: &Host) -> Vec<OsString> {
     property(prefixed("StandardError=append:", &spec.output));
     property(OsString::from("RemainAfterExit=yes"));
     property(OsString::from(OOM_SCORE_ADJUST));
+    if let Some(weight) = spec.cpu_weight {
+        property(OsString::from(format!("CPUWeight={weight}")));
+    }
     if let Some(bytes) = spec.memory_max {
         property(OsString::from(format!("MemoryMax={bytes}")));
         property(OsString::from("MemorySwapMax=0"));
@@ -622,6 +625,7 @@ mod tests {
     #[test]
     fn start_keeps_the_result_caps_memory_carries_its_promise_and_passes_dollars_through() {
         let spec = JobSpec {
+            cpu_weight: Some(400),
             name: JobName::new("wf-1").unwrap(),
             command: vec![
                 String::from("sh"),
@@ -686,6 +690,8 @@ mod tests {
                 "-p",
                 "OOMScoreAdjust=500",
                 "-p",
+                "CPUWeight=400",
+                "-p",
                 "MemoryMax=512",
                 "-p",
                 "MemorySwapMax=0",
@@ -707,6 +713,7 @@ mod tests {
 
     fn fenced_spec() -> JobSpec {
         JobSpec {
+            cpu_weight: None,
             name: JobName::new("wf-2").unwrap(),
             command: vec![String::from("make"), String::from("all")],
             dir: PathBuf::from("/state/keyed/lane/tree"),

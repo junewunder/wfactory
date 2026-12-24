@@ -1021,6 +1021,7 @@ impl<'a> Cx<'a> {
                         memory_max: ask.memory_max,
                         memory_needed: ask.memory_needed,
                         slots: ask.slots.to_vec(),
+                        merge_check: false,
                     },
                     None,
                     None,

@@ -79,6 +79,7 @@ impl Machine {
 
     fn sleeper(&self, needed: u64) -> Request {
         Request {
+            merge_check: false,
             sandbox: None,
             command: vec![String::from("sleep"), String::from("60")],
             dir: self.dir.path().to_path_buf(),

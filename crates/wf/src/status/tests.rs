@@ -1183,6 +1183,7 @@ fn a_summary_kind_does_not_end_a_wait_unless_the_factory_moves_it_to_wake() {
 
 fn job_request(command: &str, dir: &str, output: &Path) -> jobs::Request {
     jobs::Request {
+        merge_check: false,
         command: command.split(' ').map(String::from).collect(),
         dir: PathBuf::from(dir),
         env: BTreeMap::new(),
