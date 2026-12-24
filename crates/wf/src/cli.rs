@@ -22,6 +22,7 @@ use jiff::SignedDuration;
 use tracker::{Acting, OWNER_ACTOR, OwnerAction};
 
 use self::parsers::{parse_duration, parse_overseer};
+use crate::on_machine::{MACHINE, SENT_TO};
 
 pub use self::cache_command::*;
 pub use self::global::*;
@@ -81,12 +82,13 @@ pub struct FactoryCli {
     #[command(flatten)]
     pub global: Global,
     #[arg(
-        long,
+        id = SENT_TO,
+        long = MACHINE,
         global = true,
         value_name = "NAME",
         help = "Run the command on this machine of yours, by the factory's own program there over ssh, with its input, output and exit code as they are; hosts add names one"
     )]
-    pub on: Option<String>,
+    pub machine: Option<String>,
     #[command(subcommand)]
     pub command: FactoryCommand,
 }
@@ -263,8 +265,8 @@ pub enum FactoryCommand {
     },
     #[command(
         subcommand,
-        about = "Your other machines that run this factory, so that --on NAME sends any command to one",
-        after_help = "They are kept in hosts.toml, beside machine.toml in wf's config folder, for every factory of yours. --on NAME goes anywhere before a --, and every other argument reaches the program there as you gave it. That program reads them, so a file named in one is a file there, and an option it is too old for gets its own message. Only its own wf opens its state. The ssh sign-in must need no password, since none is asked for. If ssh itself fails, the command says that the machine did not answer and ends with 255. With this machine's own name the command runs here, without ssh."
+        about = "Your other machines that run this factory, so that --machine NAME sends any command to one",
+        after_help = "They are kept in hosts.toml, beside machine.toml in wf's config folder, for every factory of yours. --machine NAME goes anywhere before a --, and every other argument reaches the program there as you gave it. That program reads them, so a file named in one is a file there, and an option it is too old for gets its own message. Only its own wf opens its state. The ssh sign-in must need no password, since none is asked for. If ssh itself fails, the command says that the machine did not answer and ends with 255. With this machine's own name the command runs here, without ssh."
     )]
     Hosts(HostsCommand),
     #[command(hide = true)]

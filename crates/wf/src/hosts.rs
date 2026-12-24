@@ -211,7 +211,7 @@ pub fn answer(command: &HostsCommand, factory: &str, out: Output) -> anyhow::Res
         HostsCommand::Add(added) => {
             if is_this_machine(&added.name, &this_machine) {
                 bail!(
-                    "{} is this machine, where --on {} already runs the command without ssh: give the other machine another name",
+                    "{} is this machine, where --machine {} already runs the command without ssh: give the other machine another name",
                     added.name,
                     added.name
                 );

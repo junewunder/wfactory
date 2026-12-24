@@ -102,16 +102,16 @@ fn arguments_arrive_on_the_other_machine_as_they_were_given() {
         r#"it's "quoted" and '"both"'"#,
         "two\nlines\n",
         "-x",
-        "--note=--on",
+        "--note=--machine",
         "$HOME `id` $(id) \\ * ~ ! ; & |",
         "",
         "ünï",
         "--",
-        "--on",
+        "--machine",
         "attic",
     ];
     let mut args = given.to_vec();
-    args.splice(2..2, ["--on", "den"]);
+    args.splice(2..2, ["--machine", "den"]);
     let ran = world.toy(&args);
     assert!(ran.status.success(), "{ran:?}");
     let arrived = world.read("there/arguments");
@@ -134,7 +134,7 @@ fn input_output_and_exit_code_pass_through_as_they_are() {
         "#!/bin/sh\ncat\nprintf '{\"a\":  1}\\r\\n\\377\\000no newline'\nprintf 'why' >&2\nexit 3\n",
     );
     let mut child = world
-        .command(&["--on=den", "status", "--json"])
+        .command(&["--machine=den", "status", "--json"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -150,7 +150,7 @@ fn input_output_and_exit_code_pass_through_as_they_are() {
 #[test]
 fn a_machine_that_ssh_cannot_reach_is_said_not_to_answer() {
     let world = World::with_den_running(SSH_THAT_CANNOT_CONNECT, RECORDS);
-    let ran = world.toy(&["status", "--on", "den"]);
+    let ran = world.toy(&["status", "--machine", "den"]);
     assert_eq!(ran.status.code(), Some(255));
     let said = text(&ran.stderr);
     assert!(said.contains("No route to host"), "{said}");
@@ -161,7 +161,7 @@ fn a_machine_that_ssh_cannot_reach_is_said_not_to_answer() {
 fn the_name_of_this_machine_runs_the_command_here_without_ssh() {
     let world = World::new(SSH);
     let name = this_machine();
-    let here = world.toy(&["state-dir", "--on", &name]);
+    let here = world.toy(&["state-dir", "--machine", &name]);
     assert!(here.status.success(), "{here:?}");
     assert_eq!(here.stdout, world.toy(&["state-dir"]).stdout);
     assert!(!world.started_ssh());
@@ -185,7 +185,7 @@ fn the_name_of_this_machine_runs_the_command_here_without_ssh() {
 fn an_option_the_wf_there_does_not_know_gets_that_ones_own_message() {
     let program = format!("#!/bin/sh\nexec '{}' \"$@\"\n", env!("CARGO_BIN_EXE_toy"));
     let world = World::with_den_running(SSH, &program);
-    let there = world.toy(&["status", "--from-the-future", "--on", "den"]);
+    let there = world.toy(&["status", "--from-the-future", "--machine", "den"]);
     let own = world.toy(&["status", "--from-the-future"]);
     assert!(world.started_ssh());
     assert_eq!(there.status.code(), Some(2));
@@ -201,11 +201,11 @@ fn a_machine_named_twice_or_not_known_runs_nothing() {
     let world = World::with_den_running(SSH, RECORDS);
     for (args, why) in [
         (
-            &["--on", "den", "state-dir", "--on", "attic"][..],
-            "give --on once",
+            &["--machine", "den", "state-dir", "--machine", "attic"][..],
+            "give --machine once",
         ),
-        (&["state-dir", "--on", "attic"], "no machine is named"),
-        (&["state-dir", "--on"], "a value is required"),
+        (&["state-dir", "--machine", "attic"], "no machine is named"),
+        (&["state-dir", "--machine"], "a value is required"),
     ] {
         let refused = world.toy(args);
         assert!(!refused.status.success(), "{args:?}");

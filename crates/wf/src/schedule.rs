@@ -9,7 +9,7 @@ use tracker::{Every, OWNER_ACTOR, Schedule, ScheduleRow, TakenRun};
 use wait_timeout::ChildExt;
 
 use crate::hand::Hand;
-use crate::on_machine::ON;
+use crate::on_machine::MACHINE;
 use crate::output::{Output, Render};
 
 pub type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>;
@@ -162,9 +162,9 @@ pub fn check_own_names(
         .collect();
     let mut own_names: BTreeMap<&str, &str> = BTreeMap::new();
     for own in commands {
-        if let Some(path) = with_its_own_on(&own.command) {
+        if let Some(path) = with_its_own_machine(&own.command) {
             return Err(format!(
-                "the factory's command {path:?} has a flag --{ON}, which every command takes to name the machine it runs on: rename the flag"
+                "the factory's command {path:?} has a flag --{MACHINE}, which every command takes to name the machine it runs on: rename the flag"
             ));
         }
         for name in names_of(&own.command) {
@@ -249,13 +249,12 @@ pub fn declares_its_own_by(command: &clap::Command, asked: &clap::ArgMatches) ->
         })
 }
 
-fn with_its_own_on(command: &clap::Command) -> Option<String> {
+fn with_its_own_machine(command: &clap::Command) -> Option<String> {
     let own = command.get_arguments().any(|arg| {
-        arg.get_id() == ON
-            || arg.get_long() == Some(ON)
+        arg.get_long() == Some(MACHINE)
             || arg
                 .get_all_aliases()
-                .is_some_and(|aliases| aliases.contains(&ON))
+                .is_some_and(|aliases| aliases.contains(&MACHINE))
     });
     let name = command.get_name();
     if own {
@@ -263,7 +262,7 @@ fn with_its_own_on(command: &clap::Command) -> Option<String> {
     }
     command
         .get_subcommands()
-        .find_map(with_its_own_on)
+        .find_map(with_its_own_machine)
         .map(|below| format!("{name} {below}"))
 }
 
@@ -623,14 +622,20 @@ mod tests {
     }
 
     #[test]
-    fn a_command_with_a_flag_on_of_its_own_at_any_depth_is_refused() {
-        let on = clap::Arg::new("day").long("on");
-        let tally = Command::new("tally").subcommand(Command::new("day").arg(on));
+    fn a_command_with_a_flag_machine_of_its_own_at_any_depth_is_refused() {
+        let machine = clap::Arg::new("which").long("machine");
+        let tally = Command::new("tally").subcommand(Command::new("day").arg(machine));
         let refused = check_own_names(&builtin(), &[own(tally)], &[]).unwrap_err();
         assert!(
             refused.contains("\"tally day\"") && refused.contains("rename the flag"),
             "{refused}"
         );
+    }
+
+    #[test]
+    fn a_command_with_a_machine_of_its_own_that_is_no_flag_is_taken() {
+        let tally = Command::new("tally").arg(clap::Arg::new("machine"));
+        assert_eq!(check_own_names(&builtin(), &[own(tally)], &[]), Ok(()));
     }
 
     #[test]

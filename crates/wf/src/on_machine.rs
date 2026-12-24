@@ -8,9 +8,10 @@ use anyhow::Context;
 
 use crate::hosts::{Hosts, Reached, hosts_file, is_this_machine};
 
-pub const ON: &str = "on";
-const FLAG: &str = "--on";
-const FLAG_WITH_VALUE: &[u8] = b"--on=";
+pub const MACHINE: &str = "machine";
+pub const SENT_TO: &str = "sent-to-machine";
+const FLAG: &str = "--machine";
+const FLAG_WITH_VALUE: &[u8] = b"--machine=";
 const SSH: &str = "ssh";
 const SSH_FAILED: i32 = 255;
 const SSH_OPTIONS: [&str; 9] = [
@@ -41,7 +42,7 @@ pub fn run(
     {
         return Ok(Runs::Here(words));
     }
-    let (name, words) = without_on(words, &flags_taking_a_dash(&command()));
+    let (name, words) = without_machine(words, &flags_taking_a_dash(&command()));
     let Some(name) = name else {
         return Ok(Runs::Here(words));
     };
@@ -77,7 +78,12 @@ pub fn run(
 pub fn refuse_a_name_left_over(matches: &clap::ArgMatches) -> anyhow::Result<()> {
     let mut at = Some(matches);
     while let Some(matches) = at {
-        if matches.try_get_one::<String>(ON).ok().flatten().is_some() {
+        if matches
+            .try_get_one::<String>(SENT_TO)
+            .ok()
+            .flatten()
+            .is_some()
+        {
             anyhow::bail!("give {FLAG} once, with one machine's name: nothing ran");
         }
         at = matches.subcommand().map(|(_, below)| below);
@@ -95,7 +101,7 @@ fn flags_taking_a_dash(command: &clap::Command) -> BTreeSet<OsString> {
         .collect()
 }
 
-fn without_on(
+fn without_machine(
     words: Vec<OsString>,
     taking_a_dash: &BTreeSet<OsString>,
 ) -> (Option<OsString>, Vec<OsString>) {
@@ -162,13 +168,13 @@ mod tests {
 
     use clap::{Arg, Command};
 
-    use super::{flags_taking_a_dash, without_on};
+    use super::{flags_taking_a_dash, without_machine};
 
     fn read(words: &[&str]) -> (Option<String>, Vec<String>) {
         let command = Command::new("toy").subcommand(
             Command::new("sub").arg(Arg::new("text").long("text").allow_hyphen_values(true)),
         );
-        let (name, kept) = without_on(
+        let (name, kept) = without_machine(
             words.iter().map(OsString::from).collect(),
             &flags_taking_a_dash(&command),
         );
@@ -177,31 +183,40 @@ mod tests {
     }
 
     #[test]
-    fn on_is_taken_out_wherever_it_stands_before_a_double_dash() {
+    fn the_machine_is_taken_out_wherever_it_stands_before_a_double_dash() {
         for words in [
-            &["toy", "--on", "den", "sub", "--new"][..],
-            &["toy", "sub", "--on=den", "--new"],
-            &["toy", "sub", "--new", "--on", "den"],
+            &["toy", "--machine", "den", "sub", "--new"][..],
+            &["toy", "sub", "--machine=den", "--new"],
+            &["toy", "sub", "--new", "--machine", "den"],
         ] {
             let (name, kept) = read(words);
             assert_eq!(name.as_deref(), Some("den"), "{words:?}");
             assert_eq!(kept, ["toy", "sub", "--new"], "{words:?}");
         }
-        let (name, kept) = read(&["toy", "--on", "den", "run", "--", "make", "--on", "x"]);
+        let (name, kept) = read(&[
+            "toy",
+            "--machine",
+            "den",
+            "run",
+            "--",
+            "make",
+            "--machine",
+            "x",
+        ]);
         assert_eq!(name.as_deref(), Some("den"));
-        assert_eq!(kept, ["toy", "run", "--", "make", "--on", "x"]);
+        assert_eq!(kept, ["toy", "run", "--", "make", "--machine", "x"]);
     }
 
     #[test]
     fn what_is_not_one_machine_named_once_stays_for_the_command_line_to_refuse_or_read() {
         for words in [
             &["toy", "sub"][..],
-            &["toy", "sub", "--on"],
-            &["toy", "--on=", "sub"],
-            &["toy", "--on", "--json", "sub"],
-            &["toy", "--on", "den", "sub", "--on", "attic"],
-            &["toy", "sub", "--", "--on", "den"],
-            &["toy", "sub", "--text", "--on=den"],
+            &["toy", "sub", "--machine"],
+            &["toy", "--machine=", "sub"],
+            &["toy", "--machine", "--json", "sub"],
+            &["toy", "--machine", "den", "sub", "--machine", "attic"],
+            &["toy", "sub", "--", "--machine", "den"],
+            &["toy", "sub", "--text", "--machine=den"],
         ] {
             let (name, kept) = read(words);
             assert_eq!(name, None, "{words:?}");

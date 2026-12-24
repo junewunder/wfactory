@@ -21,7 +21,7 @@ pub enum HostsCommand {
 
 #[derive(Debug, Args)]
 pub struct HostsAdd {
-    #[arg(value_parser = parse_machine, help = "What to call the machine in --on NAME")]
+    #[arg(value_parser = parse_machine, help = "What to call the machine in --machine NAME")]
     pub name: String,
     #[arg(
         long,
