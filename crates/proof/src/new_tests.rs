@@ -129,15 +129,33 @@ pub fn run(matches: &ArgMatches) -> anyhow::Result<u8> {
             show: |output| std::io::stderr().write_all(output),
         },
     )?;
-    let mut said: String = added
+    table.print(&readings_table(&added))?;
+    Ok(verdict(&added))
+}
+
+pub fn readings_table(added: &[Added]) -> String {
+    if added.is_empty() {
+        return String::from("the candidate added no tests\n");
+    }
+    added
         .iter()
         .map(|test| format!("{}: {}: {}\n", test.file.display(), test.name, test.reading))
-        .collect();
-    if added.is_empty() {
-        said.push_str("the candidate added no tests\n");
-    }
-    table.print(&said)?;
-    Ok(verdict(&added))
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestsAdded {
+    pub base: String,
+    pub tests: usize,
+}
+
+pub fn tests_added(dir: &Path, base: &str, tree: &str) -> anyhow::Result<TestsAdded> {
+    let base = git::commit(dir, base)?;
+    let changes = Changes::of(dir, git::changes_between(dir, &base, tree)?)?;
+    Ok(TestsAdded {
+        base,
+        tests: changes.added.len(),
+    })
 }
 
 pub fn new_tests(dir: &Path, asked: &NewTests<'_>) -> anyhow::Result<Vec<Added>> {
@@ -147,7 +165,7 @@ pub fn new_tests(dir: &Path, asked: &NewTests<'_>) -> anyhow::Result<Vec<Added>>
     let candidate = tree.candidate().to_owned();
     let span = tracing::info_span!("proof.new_tests", base, candidate);
     let _entered = span.enter();
-    let changes = Changes::between(&top, &base)?;
+    let changes = Changes::of(&top, git::changes(&top, &base, &[])?)?;
     if changes.added.is_empty() {
         tracing::debug!(name: "proof.new_tests.end", added = 0, "proof.new_tests.end");
         return Ok(Vec::new());
@@ -210,14 +228,14 @@ struct Found {
 }
 
 impl Changes {
-    fn between(top: &Path, base: &str) -> anyhow::Result<Changes> {
+    fn of(top: &Path, changed: Vec<Change>) -> anyhow::Result<Changes> {
         let mut changes = Changes {
             added: Vec::new(),
             taken_back: Vec::new(),
             keeping_tests: Vec::new(),
         };
         let mut gone = Vec::new();
-        for change in git::changes(top, base, &[])? {
+        for change in changed {
             let (before, after) = sources(top, &change)
                 .with_context(|| format!("cannot read {}", change.path.display()))?;
             let mut old = test_functions(before.as_deref().unwrap_or_default());

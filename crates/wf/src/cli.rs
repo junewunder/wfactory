@@ -219,6 +219,13 @@ pub enum FactoryCommand {
     Usage,
     #[command(hide = true)]
     Keep,
+    #[command(hide = true, name = crate::new_tests::IN_A_COPY)]
+    NewTestsInACopy {
+        #[arg(long, help = "The commit the copy's changes are counted from")]
+        base: String,
+        #[arg(last = true, required = true, help = "The command that runs the tests")]
+        command: Vec<std::ffi::OsString>,
+    },
     #[command(flatten)]
     Wf(Command),
 }

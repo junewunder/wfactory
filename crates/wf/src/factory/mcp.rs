@@ -127,6 +127,7 @@ impl Factory {
             max_attempts: settings.max_attempts,
             unanswered: lane::Unanswered::new(),
             prepare: self.prepare,
+            new_tests_command: self.new_tests_command()?,
         };
         let Served::Owner(owner) = &server.session else {
             return Ok(
@@ -231,6 +232,7 @@ impl Factory {
                 .unwrap_or_default(),
         )?;
         server.stop_jobs_left_by_owner_sessions();
+        server.remove_copies_left();
         if handed.take().is_some() {
             send(&mut std::io::stdout(), &crate::mcp::tools_changed())?;
         }
@@ -269,6 +271,7 @@ impl Factory {
         }
         log_its_end(ended_at);
         let stopped = server.stop_owner_jobs();
+        server.remove_copies_left();
         if let Err(error) = served.and(stopped) {
             return match server.store.moved() {
                 Ok(Some(moved)) => Ok(ended_for_a_moved_store(moved)),
@@ -286,6 +289,17 @@ impl Factory {
                 );
                 ExitCode::from(u8::try_from(128 + signal).unwrap_or(u8::MAX))
             }
+        })
+    }
+
+    fn new_tests_command(&self) -> anyhow::Result<Vec<String>> {
+        Ok(match self.proves_new_tests {
+            true => vec![
+                Factory::exe()?,
+                String::from(crate::new_tests::IN_A_COPY),
+                String::from("--base"),
+            ],
+            false => Vec::new(),
         })
     }
 
@@ -516,6 +530,7 @@ impl Factory {
             taking,
             started: Vec::new(),
             checks: lane::OwnerChecks::new(),
+            copies: lane::OwnerCopies::new(),
             session_lock,
         })
     }
