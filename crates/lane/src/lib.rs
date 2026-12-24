@@ -73,6 +73,7 @@ mod reviewed_before;
 mod run;
 mod scope;
 mod script;
+mod sent_back;
 mod session;
 mod session_build;
 mod session_jobs;
@@ -202,6 +203,7 @@ pub use crate::lander::{
     nothing_to_land, serial,
 };
 pub use crate::lander_of::LanderOf;
+pub use crate::landing_watch::last_landing_of_any;
 pub use crate::look_outside::{FoundOutside, LookOutside};
 pub use crate::measure::Measured;
 pub use crate::missing_program::MISSING_PROGRAMS_FILE;
@@ -229,11 +231,11 @@ pub use crate::pull_request::{
     AFTER_REVIEW_PAUSE, AFTER_REVIEW_TRIES, BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS,
     CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, DEFAULT_GH_PROGRAM, FIX_HEADING, FailedCheck, FixGate,
     GateOrWhyNone, Gh, MergeMethod, MergedFiles, Merges, OWNER_PR_PROBE, Opened, PR_ARG_SHAPE,
-    PR_FIELDS, PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP, PULL_REQUEST_PUSH_STEP,
-    PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest, RED_AT_BASE_COMMENT, REFUSED_FIX_FINDINGS,
-    STACK_FINDINGS, STACK_LANDER_PR_PROBE, STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed,
-    ask_github, base_kept_moving, parse_pr_arg, pr_arg, pr_asker, pr_ref, pr_said,
-    pull_request_probes, still_reports_earlier_head,
+    PR_FIELDS, PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP, PULL_REQUEST_FINDINGS_STEP,
+    PULL_REQUEST_PUSH_STEP, PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest, RED_AT_BASE_COMMENT,
+    REFUSED_FIX_FINDINGS, STACK_FINDINGS, STACK_LANDER_PR_PROBE, STALE_HEAD_PAUSE,
+    UNDECIDED_MERGE_TRIES, Viewed, ask_github, base_kept_moving, parse_pr_arg, pr_arg, pr_asker,
+    pr_ref, pr_said, pull_request_probes, still_reports_earlier_head,
 };
 pub use crate::pull_request::{IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
 pub use crate::recorded::{NotSure, WhyNotSure};
@@ -249,6 +251,7 @@ pub use crate::run::{
 };
 pub use crate::scope::{SHARED_SCOPE, Scope, ScopeOf, Scopes, outside_its_scope};
 pub use crate::script::Script;
+pub use crate::sent_back::{SentBack, SentBackFor};
 pub use crate::session::{
     Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, ProviderLink, SESSION_STEP, Said,
     SessionEnded, SessionEnv, SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript,
@@ -292,7 +295,7 @@ pub use crate::tools::{
     session_scope,
 };
 pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};
-pub use crate::unlanded::{LANDING_LIMIT, Unlanded, unlanded};
+pub use crate::unlanded::{LANDING_LIMIT, NotOver, Unlanded, not_over, unlanded};
 pub use crate::usage::{
     DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LONGEST_OUTAGE_WAIT, LimitHit, Outage, PROVIDER_OUTAGE_ENDED,
     Pause, Plan, RateLimits, Reading, SIGN_IN_REFUSED_ENDED, SessionRan, SignInRefused, USAGE_FILE,

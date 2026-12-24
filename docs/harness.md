@@ -184,6 +184,7 @@ Everything it promises nothing about is the factory's own Rust.
   The next gate then builds from nothing, so a size below what one gate leaves costs a full build every time.
   Nothing in wf refuses a second machine the flag; `up` and `status` on a run without it say that nothing lands unless a stack lander runs somewhere.
   If finished pull requests then wait 45 minutes for one and none lands, that run's `status` says landing has stalled and its `news --wait` wakes once.
+  The stall lasts until one lands or no late one is left, so one that goes back to a lane and waits again does not wake it twice.
   So a machine that went to sleep with the stack lander shows on the others.
 - A keeper that fails is started again after five seconds, and after each further failure the wait grows, up to five minutes.
   Ten minutes of running bring the wait back to five seconds, and `up` starts a waiting keeper at once.
@@ -519,6 +520,7 @@ A unit it takes is worked in that unit's own work tree under the state directory
 The thread follows the guide and wakes by running `bridge.py wait` in the background: it blocks on `news --wait` across every machine of the run, reads their standing faults, wakes once for each new one, and prints what woke it and which faults cleared.
 A machine that does not answer at all is such a fault at once; one whose `status` took too long is shown as that, and wakes only when the next look, five minutes later, is slow too.
 A `status` that answered without reading everything names those parts in `not_read` and the faults it could not judge in `faults_not_judged`: the wait and the daily report show the parts, and no such fault counts as cleared.
+Nor does one named in `faults_not_over`, such as a late pull request a lane has taken back: it wakes nobody when it waits again.
 Both tools `attend` the run on every machine under a new name, which the wait and `overseer_stop` go by: once the local factory says another name attends, the wait ends as superseded and the stop is refused, whichever copy of the bridge the other thread used.
 The backstop is a ready call of T3 Code's `schedule_task` that wakes the same thread every hour.
 Its prompt runs `bridge.py waiting`, which says whether a wait of that overseer is running, and starts one if none is.
