@@ -6,7 +6,7 @@ use tracker::Run;
 
 use super::fates::in_flight_lines;
 use super::preview::InFlightLine;
-use super::settings::{SettingChange, beside_settings_line, setting_lines};
+use super::settings::{SettingChange, beside_settings_line, ignored_settings_lines, setting_lines};
 use super::sign_ins::{SignInLine, local_time, sign_in_lines};
 use crate::output::Render;
 
@@ -25,6 +25,8 @@ pub struct UpLine {
     pub settings: Vec<SettingChange>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub beside_settings: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignored_settings: Vec<SettingChange>,
     pub in_flight: Vec<Preview>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sign_ins: Vec<SignInLine>,
@@ -42,6 +44,20 @@ pub enum Upped {
     Opened(Box<UpLine>),
     Previewed(InFlightLine),
     HeldUp(InFlightLine),
+}
+
+impl Upped {
+    pub fn having_ignored(mut self, mut ignored: Vec<SettingChange>) -> Upped {
+        let (settings, ignored_settings) = match &mut self {
+            Upped::Opened(line) => (&line.settings, &mut line.ignored_settings),
+            Upped::Previewed(line) | Upped::HeldUp(line) => {
+                (&line.settings, &mut line.ignored_settings)
+            }
+        };
+        ignored.retain(|one| settings.iter().all(|changed| changed.name != one.name));
+        *ignored_settings = ignored;
+        self
+    }
 }
 
 impl Render for UpLine {
@@ -83,6 +99,7 @@ impl Render for UpLine {
                 setting_lines(&self.settings)
             ));
         }
+        text.extend(ignored_settings_lines(&self.ignored_settings));
         text.extend(beside_settings_line(&self.beside_settings));
         text.push_str(&in_flight_lines(&self.in_flight, self.now));
         if let Some(warning) = logout_warning(&self.lingering) {

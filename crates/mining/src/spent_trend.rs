@@ -13,7 +13,7 @@ use wf::{SignedDuration, Timestamp, UnitId};
 use crate::calls::StateLog;
 use crate::lanes_spent::lanes_spent;
 use crate::spent::in_words;
-use crate::spent_jobs::{Work, work_told_by};
+use crate::spent_jobs::{NAMED_TESTS, Work, work_told_by};
 
 pub const MIN_WHOLE_RUNS: usize = 3;
 const NOT_KNOWN: &str = "not known";
@@ -293,15 +293,18 @@ fn full_check(
     tag: &str,
     command: &str,
 ) -> anyhow::Result<Option<FullCheck>> {
-    if tag.starts_with(STACK_GATE_TAG) {
-        let command: Vec<String> = serde_json::from_str(command)
-            .with_context(|| format!("job {job} has a command that is no list of words"))?;
-        return Ok(Some(FullCheck::StackLander(shell_join(&command))));
-    }
     Ok(match work_told_by(conn, tag)? {
         Some(Work::GateCheck(name)) => Some(FullCheck::Gate(name)),
         Some(Work::SessionCheck(name)) if gate_checks.contains(&name) => {
             Some(FullCheck::Session(name))
+        }
+        Some(Work::StackLanderNamedTests) => {
+            Some(FullCheck::StackLander(String::from(NAMED_TESTS)))
+        }
+        None if tag.starts_with(STACK_GATE_TAG) => {
+            let command: Vec<String> = serde_json::from_str(command)
+                .with_context(|| format!("job {job} has a command that is no list of words"))?;
+            Some(FullCheck::StackLander(shell_join(&command)))
         }
         _ => None,
     })

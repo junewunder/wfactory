@@ -42,11 +42,13 @@ impl Mode {
     fn red_base(self) -> Result<RedBase, String> {
         match self {
             Mode::Strict => Ok(RedBase::Strict),
-            Mode::Compare => FailureNames::new(FAILED_TESTS)
-                .map(RedBase::Compare)
-                .map_err(|error| error.to_string()),
+            Mode::Compare => failed_tests().map(RedBase::Compare),
         }
     }
+}
+
+pub fn failed_tests() -> Result<FailureNames, String> {
+    FailureNames::new(FAILED_TESTS).map_err(|error| error.to_string())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

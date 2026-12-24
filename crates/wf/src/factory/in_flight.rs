@@ -5,21 +5,27 @@ use lane::{Settings, Setup};
 use os::{Os, Systemd};
 
 use super::{Factory, SystemClock};
+use crate::cli::UpArgs;
 
 impl Factory {
     pub(super) fn settings_that_change(
         &self,
         os: &dyn Os,
         state_dir: &Path,
-        named: &[String],
+        args: &UpArgs,
     ) -> anyhow::Result<SettingsThatChange> {
         let Some(keeper) = crate::up::open_runs_keeper(state_dir)? else {
             return Ok(SettingsThatChange::default());
         };
         let changes = crate::up::changes_to_the_keepers(os, &keeper, &self.passed_env())?;
-        let unnamed = crate::up::unnamed_changes(&changes.settings, named);
-        let how_to_settle =
-            (!unnamed.is_empty()).then(|| crate::up::how_to_settle(&self.name, &keeper, &unnamed));
+        let unnamed = crate::up::unnamed_changes(&changes.settings, &args.change_setting);
+        let how_to_settle = (!unnamed.is_empty()).then(|| {
+            if args.keep_settings {
+                crate::up::how_to_settle_what_was_not_kept(&unnamed)
+            } else {
+                crate::up::how_to_settle(&self.name, &keeper, &unnamed)
+            }
+        });
         Ok(SettingsThatChange {
             refused: how_to_settle
                 .as_ref()

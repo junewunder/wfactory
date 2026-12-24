@@ -14,6 +14,7 @@ mod needed_checks;
 mod news;
 mod run_changes;
 mod schedule;
+mod session_settings;
 mod sign_in;
 mod stack_landing;
 mod status;
@@ -88,6 +89,7 @@ pub struct Factory {
     needs_github_sign_in: bool,
     stack_lander: Option<(lane::RunCheck, String)>,
     stack_lander_quick_check: Option<lane::RunCheck>,
+    stack_lander_named_tests: Option<crate::stack_lander::NamedTests>,
     stack_lander_same_check: Vec<lane::RunCheck>,
     stack_lander_toolchain: Vec<String>,
     stack_lander_keeps: Chosen<u64>,
@@ -154,6 +156,7 @@ impl Factory {
             needs_github_sign_in: false,
             stack_lander: None,
             stack_lander_quick_check: None,
+            stack_lander_named_tests: None,
             stack_lander_same_check: Vec::new(),
             stack_lander_toolchain: Vec::new(),
             stack_lander_keeps: Chosen::by_wf(lane::DEFAULT_MOST_IGNORED_BYTES),
@@ -383,6 +386,18 @@ impl Factory {
 
     pub fn stack_lander_quick_check(mut self, check: lane::RunCheck) -> Factory {
         self.stack_lander_quick_check = Some(check);
+        self
+    }
+
+    pub fn stack_lander_sorts_by_tests(
+        mut self,
+        failed: lane::FailureNames,
+        run_them: lane::RunCheck,
+    ) -> Factory {
+        self.stack_lander_named_tests = Some(crate::stack_lander::NamedTests {
+            failed,
+            run: run_them,
+        });
         self
     }
 
@@ -728,6 +743,9 @@ mod spelling_tests;
 
 #[cfg(test)]
 mod undo_tests;
+
+#[cfg(test)]
+mod session_settings_tests;
 
 #[cfg(test)]
 mod settings_tests;

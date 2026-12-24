@@ -90,6 +90,7 @@ impl SettlesConflicts {
             policy: self.policy,
             check: &self.with,
             quick_check: None,
+            named_tests: None,
             reused_check: self.checks_reused_with.as_ref(),
             same_check: &[],
             env,

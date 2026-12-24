@@ -2,6 +2,7 @@ pub mod budgets;
 pub mod build;
 pub mod keys;
 mod managers;
+pub mod named;
 mod outside;
 pub mod passes;
 pub mod pool;
@@ -92,14 +93,12 @@ pub fn run_target(root: &Path, words: &[String]) -> anyhow::Result<()> {
     let Some((target, word)) = target_and_word(words) else {
         bail!("{:?} is not one target: {NAME_ONE_TARGET}", words.join(" "));
     };
-    let shape = Shape {
-        at_once: 1,
-        threads: std::thread::available_parallelism()?.get(),
-        limit: pool::LONGER_THAN_ANY_TEST_PROGRAM,
-    };
+    let cores = std::thread::available_parallelism()?.get();
+    let shape = Shape::of_one_target(cores);
     let workspace = Workspace::of(root)?;
     let root = &workspace.root;
     let one = OneTarget {
+        shape_of_the_check: Shape::of(cores),
         budgets: Budgets::of(root, RefusedIn::this_check(root)?)?,
         managers: Managers::here(),
         folder: workspace.target_folder.clone(),
@@ -112,6 +111,7 @@ pub fn run_target(root: &Path, words: &[String]) -> anyhow::Result<()> {
 }
 
 struct OneTarget {
+    shape_of_the_check: Shape,
     budgets: Budgets,
     managers: Managers,
     folder: PathBuf,
@@ -152,7 +152,7 @@ impl OneTarget {
             root,
             (ran, docs),
             args,
-            shape,
+            &self.shape_of_the_check,
             &self.managers,
             &self.budgets,
             say,
@@ -164,17 +164,17 @@ fn settle(
     root: &Path,
     (mut ran, docs): (Vec<Ran<'_>>, Docs),
     args: &[&str],
-    shape: &Shape,
+    shape_of_the_check: &Shape,
     managers: &Managers,
     budgets: &Budgets,
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
-    rerun::forgive_what_passes_alone(&mut ran, docs.passed, shape, managers, say);
+    rerun::forgive_what_passes_alone(&mut ran, docs.passed, shape_of_the_check, managers, say);
     let over_their_budget = budgets.refused(
         root,
         &ran,
         args.is_empty(),
-        |executable| pool::run(executable, &shape.of_the_check(), managers, args),
+        |executable| pool::run(executable, shape_of_the_check, managers, args),
         say,
     );
     say(&pool::told_of_the_processor_time(root, &ran));
@@ -195,6 +195,15 @@ fn forget_what_failed(
     if failed.peek().is_none() {
         return Ok(());
     }
+    forget_passes_of(root, folder, failed, now)
+}
+
+fn forget_passes_of<'r>(
+    root: &Path,
+    folder: &Path,
+    failed: impl IntoIterator<Item = &'r Ran<'r>>,
+    now: Timestamp,
+) -> std::io::Result<()> {
     let mut passes = Passes::kept_in(folder);
     for ran in failed {
         passes.remove_all_of(&in_the_workspace(root, ran.executable));
@@ -618,6 +627,7 @@ mod tests {
 
         fn judged_as_one_target(&self, shape: &Shape) -> anyhow::Result<()> {
             let one = OneTarget {
+                shape_of_the_check: Shape::of(24),
                 budgets: self.budgets(),
                 managers: self.managers(),
                 folder: self.target.path().to_path_buf(),
@@ -1375,12 +1385,9 @@ mod tests {
     }
 
     #[test]
-    fn a_target_that_costs_too_much_only_on_every_core_is_within_its_budget() {
-        let on_every_core = Shape {
-            at_once: 1,
-            threads: 24,
-            limit: TWO_AT_ONCE.limit,
-        };
+    fn a_target_that_costs_too_much_only_on_more_threads_than_the_check_gives_is_within_its_budget()
+    {
+        let by_itself = Shape::of_one_target(24);
         for (cheap_up_to, passes) in [(3, true), (2, false)] {
             let mut programs = Programs::new().with(
                 "crowds",
@@ -1388,7 +1395,7 @@ mod tests {
             );
             programs.with_no_line = FAR_LESS_THAN_THE_BURN;
             programs.changed_by_a_unit = Some([String::from("crowds/src/lib.rs")].into());
-            let judged = programs.judged_as_one_target(&on_every_core);
+            let judged = programs.judged_as_one_target(&by_itself);
             assert_eq!(judged.is_ok(), passes, "{judged:?}");
         }
     }
@@ -1623,6 +1630,35 @@ mod tests {
             (judged, ran, said)
         }
 
+        fn named_tests(&self, tests: &[&str]) -> (Result<(), String>, String) {
+            let tests: Vec<String> = tests.iter().copied().map(String::from).collect();
+            let mut said = String::new();
+            let judged = named::run_them(self.0.path(), &tests, &TWO_AT_ONCE, NOON, &mut |text| {
+                said.push_str(text);
+            });
+            (judged.map_err(|error| format!("{error:#}")), said)
+        }
+
+        fn only_the_named_tests_run(&self) {
+            let reads = "apart/tests/reads.rs: reads";
+            let starts = "high/tests/starts.rs: starts";
+            let not_here = ["gone/tests/gone.rs: a", "apart/tests/reads.rs: gone"];
+            let (judged, said) = self.named_tests(&[reads, starts, not_here[0], not_here[1]]);
+            assert_eq!(
+                judged.unwrap_err(),
+                format!("tests: 2 failed:\nfailed test: {reads}\nfailed test: {starts}"),
+                "{said}"
+            );
+            assert!(!said.contains("by_a_build_script"), "{said}");
+            let (judged, said) = self.named_tests(&not_here);
+            judged.unwrap();
+            assert!(said.contains("gone/tests/gone.rs"), "{said}");
+            let (unreadable, _) = self.named_tests(&["reads"]);
+            assert!(unreadable.unwrap_err().contains("FILE: NAME"));
+            self.write("README.md", "whole\n");
+            self.named_tests(&[reads]).0.unwrap();
+        }
+
         fn test_programs(&self, sources: &[&str]) -> Vec<Vec<u8>> {
             let built = build::built(self.0.path(), &[String::from("--workspace")]).unwrap();
             let program = |source: &&str| {
@@ -1692,5 +1728,6 @@ mod tests {
             ],
             "{said}"
         );
+        checkout.only_the_named_tests_run();
     }
 }

@@ -1104,8 +1104,8 @@ impl<W: Worker> Worker for PanicsOnce<W> {
     fn asked_model<'a>(&'a self, choice: &'a lane::WorkerChoice) -> Option<&'a str> {
         self.inner.asked_model(choice)
     }
-    fn asked_effort(&self) -> Option<lane::Effort> {
-        self.inner.asked_effort()
+    fn asked_effort(&self, choice: &lane::WorkerChoice) -> Option<lane::Effort> {
+        self.inner.asked_effort(choice)
     }
     fn asked_permission_mode(&self, choice: &lane::WorkerChoice) -> Option<lane::PermissionMode> {
         self.inner.asked_permission_mode(choice)

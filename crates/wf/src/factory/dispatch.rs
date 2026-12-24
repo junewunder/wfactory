@@ -187,6 +187,11 @@ impl Factory {
                     self.goal_lane(command, &acting, state_dir, clock, out)
                 })
             }
+            FactoryCommand::Settings(command) => {
+                crate::run(&cli.global, "settings", |state_dir, clock, out| {
+                    self.session_settings(command, &acting, state_dir, clock, out)
+                })
+            }
             FactoryCommand::At(args) => crate::run(&cli.global, "at", |state_dir, _, out| {
                 self.at(args, &acting, state_dir, out)
             }),

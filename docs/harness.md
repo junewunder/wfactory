@@ -46,6 +46,7 @@ A session reaches the harness in one of two ways, through the same server, `<fac
 - A **lane's session** runs a headless worker as one step of a unit's program.
   A factory can choose Claude Code, Codex CLI or its own worker for each step.
   A model alias such as `opus` lets the provider change the model between two sessions of one unit, so name a full model id when a change in quality or usage must have a commit behind it.
+  `settings set` changes the model or effort for the open run, a kind of unit or one unit, over what the program and the worker name; each session reads it as it starts, and one that runs or has ended keeps its own.
   Reviews always start fresh and read-only.
   With `ReviewAsk::asks_what_else`, a reviewer that asks for a fix is resumed once in its own session and asked what else in the same change it would refuse, within the time left of the review's limit.
   What it adds joins the findings; any other end of that turn leaves them as they were, and it can never pass the change.
@@ -140,6 +141,12 @@ Everything it promises nothing about is the factory's own Rust.
   When a stack of several fails it and the branch passes it, the quick check alone finds the changes that break the stack, and the full check then runs on all the others together.
   Before that full check starts, the quick check judges each one left out alone: one that fails twice there goes back to its unit at once.
   One that passes alone fails only together with another change: it waits until the others landed or went back, is tried again on what landed, and goes back only for failing twice alone there.
+  `Factory::stack_lander_sorts_by_tests` names the pattern that reads the failed tests from the full check's output, and a check whose command runs only the tests put after it.
+  When the full check then fails on a stack of several and names tests, wf runs those tests again on the whole stack, and after it on the branch.
+  If the stack fails them again and the branch passes, the quick check and those tests find the changes that break them, as the quick check does alone: no other full check runs before the one on all the others together.
+  If the stack passes them, they fail only sometimes: `stack_lander.tests_fail_only_sometimes` names them, nothing is left out, and the full check runs once more on the whole stack.
+  The stack is halved, with a full check for each part, when the full check names no test, when it hits its time limit, when the branch fails the tests too, when their run gives no verdict, or when a stack checked once more fails again on tests that then pass.
+  The command has to pass a test the tree does not have, since the change that adds it may be in the other part.
   Only a commit the full check passed is pushed, or a merge onto it that leaves every file as it was checked.
   A pull request that gets new commits during the check still lands as it was checked, with the stack.
   When merging its new head changes no file, that merge lands too and the pull request closes as merged; otherwise it stays open with what was pushed since, which lands as any change does.
@@ -148,7 +155,7 @@ Everything it promises nothing about is the factory's own Rust.
   The changes below it are then the next stack, and `stack_lander.started_over` names it and why.
   When the quick check passed on the same files earlier in that stack lander's life, the full check gets their git tree in `WF_QUICK_CHECK_PASSED_ON`, and may leave out what the quick one ran.
   With `Factory::stack_lander_toolchain` a quick pass is forgotten once the toolchain changes; without it wf cannot see that, and it never sees that the check itself changed: a check that leaves something out has to find that out.
-  This repo's quick check is `cargo xtask quick`.
+  This repo's quick check is `cargo xtask quick`, and `cargo xtask named-tests` runs its failed tests again.
   When the check fails with the disk below the floor for starting jobs, it runs again on the same commit once there is room, up to 3 more times, and only then gives no verdict.
   When the check gives no verdict on a stack of several, the stack stays whole and is checked again after `--idle`.
   When that gives no verdict either, the branch is checked by itself, and the stack is split only if the branch gets a verdict.
@@ -310,6 +317,9 @@ Everything it promises nothing about is the factory's own Rust.
   Any other step another build asks otherwise hands the attempt back.
   `up` replays each unit in flight on the new build without doing any step and lists what happens to it, and moves no lane while one would be handed back or diverge unless given `--hand-back`.
   It does the same on the run's own build when a setting changes, that is, a variable the factory passes to its lanes, and it refuses to change or drop one unless `--change-setting` names it.
+  With `--keep-settings` those variables come from the open run, not from the shell, except the ones `--change-setting` names, so `up --keep-settings --until 07:30` from any shell changes only the stop time.
+  It lists the shell's values it ignored, and refuses when the run's cannot be read.
+  A variable the run lacks and the factory's own code sets goes through, and is listed as changed.
   Once it goes ahead, the keeper starts each lane and lander again with the new value, and their sessions keep running.
   A changed `PATH` does the same without being named.
   It lists landings too, replayed through the factory's lander; one that would be put back stops the move only if its landing began a session or review, or if that put-back is counted and the last it may have, so it would go stuck.
@@ -711,12 +721,17 @@ A unit it takes is worked in that unit's own work tree under the state directory
 ## Overseeing a factory from a chat thread
 
 `tools/wf-t3/bridge.py` is an MCP server (`wf-overseer`) that makes a chat thread the overseer of a run.
-`overseer_start` opens a run with `up` when none is open, `overseer_take_over` attaches to an open one, and both return `docs/overseer.md` (the overseer's guide), the project's `docs/overseeing-a-run.md` if it has one, every machine's status, the wait command, the backstop and a `schedule_task` call for the daily report.
+`overseer_start` opens a run with `up` when none is open, on the machine it is given or else the local one.
+`overseer_take_over` starts nothing and needs an open run on any listed machine.
+Both return what is overseen and which machines have no open run, `docs/overseer.md` (the overseer's guide), the project's `docs/overseeing-a-run.md` if it has one, every machine's status, the wait command, the backstop and a `schedule_task` call for the daily report.
 The thread follows the guide and wakes by running `bridge.py wait` in the background: it blocks on `news --wait` across every machine of the run, reads their standing faults, wakes once for each new one, and prints what woke it and which faults cleared.
 A machine that does not answer at all is such a fault at once; one whose `status` took too long is shown as that, and wakes only when the next look, five minutes later, is slow too.
 A `status` that answered without reading everything names those parts in `not_read` and the faults it could not judge in `faults_not_judged`: the wait and the daily report show the parts, and no such fault counts as cleared.
 Nor does one named in `faults_not_over`, such as a late pull request a lane has taken back: it wakes nobody when it waits again.
-Both tools `attend` the run on every machine under a new name, which the wait and `overseer_stop` go by: once the local factory says another name attends, the wait ends as superseded and the stop is refused, whichever copy of the bridge the other thread used.
+Both tools `attend` every open run under a new name, which the wait, `overseer_act` and `overseer_stop` go by: once another overseer is current, the wait ends as superseded and the others are refused, whichever copy of the bridge the other thread used.
+An open local run that is attended says who is current.
+Without one, any machine whose open run names another overseer does, unless that one attended earlier, on a machine the take-over could not reach.
+The wait attends a run that opens later when it first sees it, within five minutes.
 The backstop is a ready call of T3 Code's `schedule_task` that wakes the same thread every hour.
 Its prompt runs `bridge.py waiting`, which says whether a wait of that overseer is running, and starts one if none is.
 The daily report comes from a new thread each day, which runs `bridge.py report`.
@@ -729,7 +744,7 @@ To set it up:
 3. To oversee other machines' factories too, list them under `roots` in `config.json` with `bridge.py remote HOST DIR PROGRAM` as their command.
 
 `overseer_act` runs a factory command on the selected machine (local by default) under the attached overseer's name.
-It checks that the local and selected factories still name this overseer and records the reason from `why` with the action.
+It checks that this overseer is still current and attends the selected machine's run, and records the reason from `why` with the action.
 
 Every wait leaves one line in a record of what the overseer was shown and when.
 `bridge.py wakes ROOT FACTORY` prints it, and `bridge.py --help` names its fields.
@@ -758,6 +773,7 @@ Setting it up is the owner's choice: an agent signs up for no service and sends 
    A ping says nothing about the run, but the service sees the machine's address and when it pinged.
 4. Save this script, with ROOT, FACTORY and BRIDGE as they stand in the wait command.
    It needs `jq` and `curl`.
+   It asks the local factory only, so while this machine has no run it pings even if a run elsewhere is overseen from here.
 
    ```sh
    #!/bin/sh

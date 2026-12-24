@@ -9,6 +9,7 @@ pub enum State {
     Ready,
     Failed,
     NoToolchain,
+    Withheld,
     HandedOver,
     Closed,
 }
@@ -20,6 +21,7 @@ pub enum Event {
     BuildFailed,
     BuildAskedAgain,
     ToolchainMissing,
+    CodeIsAStrangers,
     ServerTakesOver,
     ClientClosed,
 }
@@ -35,11 +37,15 @@ impl Machine for State {
         (S::Building, E::Built, S::Ready),
         (S::Building, E::BuildFailed, S::Failed),
         (S::Building, E::ToolchainMissing, S::NoToolchain),
+        (S::Building, E::CodeIsAStrangers, S::Withheld),
         (S::Building, E::ClientClosed, S::Closed),
         (S::Failed, E::BuildAskedAgain, S::Building),
+        (S::Failed, E::CodeIsAStrangers, S::Withheld),
         (S::Failed, E::ClientClosed, S::Closed),
         (S::NoToolchain, E::ClientClosed, S::Closed),
+        (S::Withheld, E::ClientClosed, S::Closed),
         (S::Ready, E::ServerTakesOver, S::HandedOver),
+        (S::Ready, E::CodeIsAStrangers, S::Withheld),
         (S::Ready, E::ClientClosed, S::Closed),
     ];
 }
@@ -87,6 +93,20 @@ mod tests {
         for event in Event::iter() {
             assert_eq!(
                 State::NoToolchain.on(event),
+                (event == Event::ClientClosed).then_some(State::Closed),
+                "{event}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_strangers_code_is_withheld_before_every_build_and_start_until_the_client_closes() {
+        for state in [State::Building, State::Failed, State::Ready] {
+            assert_eq!(state.on(Event::CodeIsAStrangers), Some(State::Withheld));
+        }
+        for event in Event::iter() {
+            assert_eq!(
+                State::Withheld.on(event),
                 (event == Event::ClientClosed).then_some(State::Closed),
                 "{event}"
             );

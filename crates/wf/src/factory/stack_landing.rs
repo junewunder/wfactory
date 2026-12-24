@@ -129,6 +129,7 @@ impl Factory {
         lane::StackLander::new(self.gh.clone(), self.repo(root), state_dir, gate_status)
             .most_ignored_bytes(*self.stack_lander_keeps)
             .quick_check_first(self.stack_lander_quick_check.is_some())
+            .sorts_by_named_tests(self.stack_lander_named_tests.is_some())
             .toolchain(&self.stack_lander_toolchain, self.passed_env())
             .resolve_with(self.stack_lander_resolvers.clone())
             .home(std::env::var_os("HOME").map(std::path::PathBuf::from))
@@ -149,6 +150,7 @@ impl Factory {
             policy: self.stack_lander_policy(),
             check,
             quick_check: self.stack_lander_quick_check.as_ref(),
+            named_tests: self.stack_lander_named_tests.as_ref(),
             reused_check: None,
             same_check: &self.stack_lander_same_check,
             env: self.passed_env(),
@@ -258,6 +260,21 @@ mod tests {
             let lander = factory.lander_of_stacks(dir.path().to_path_buf(), dir.path(), "gate");
             assert_eq!(lander.checks_quickly_first(), named.is_some());
         }
+    }
+
+    #[test]
+    fn the_stack_lander_sorts_by_tests_only_where_its_factory_says_how_to_run_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let sorts = |factory: Factory| {
+            factory
+                .lander_of_stacks(dir.path().to_path_buf(), dir.path(), "gate")
+                .is_sorting_by_named_tests()
+        };
+        assert!(!sorts(lands_stacks()));
+        let failed = lane::FailureNames::new("^failed: (.+)$").unwrap();
+        assert!(sorts(
+            lands_stacks().stack_lander_sorts_by_tests(failed, runs("tests"))
+        ));
     }
 
     #[test]

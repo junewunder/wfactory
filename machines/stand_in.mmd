@@ -3,11 +3,15 @@ stateDiagram-v2
     building --> ready: built
     building --> failed: build_failed
     building --> no_toolchain: toolchain_missing
+    building --> withheld: code_is_a_strangers
     building --> closed: client_closed
     failed --> building: build_asked_again
+    failed --> withheld: code_is_a_strangers
     failed --> closed: client_closed
     no_toolchain --> closed: client_closed
+    withheld --> closed: client_closed
     ready --> handed_over: server_takes_over
+    ready --> withheld: code_is_a_strangers
     ready --> closed: client_closed
     handed_over --> [*]
     closed --> [*]

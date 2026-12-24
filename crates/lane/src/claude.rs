@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::call_refused::CallRefused;
-use crate::effort::Effort;
 use crate::git::{Tool, ran_with_limit};
 use crate::lost_tools;
 use crate::session::{
@@ -15,6 +14,7 @@ use crate::session::{
 use crate::sign_in::WorkerSignIn;
 use crate::tools::{TOOLS_SERVER, all_served_tools};
 use crate::usage::{RateLimits, Window, WindowName, used_percent};
+use tracker::Effort;
 
 pub(crate) const SHELL_TOOL: &str = "Bash";
 pub const TOOL_INPUT_CHARS: usize = 300;
@@ -234,8 +234,8 @@ impl Worker for ClaudeCode {
     fn asked_model<'a>(&'a self, choice: &'a WorkerChoice) -> Option<&'a str> {
         Some(self.model_for(choice))
     }
-    fn asked_effort(&self) -> Option<Effort> {
-        self.effort
+    fn asked_effort(&self, choice: &WorkerChoice) -> Option<Effort> {
+        choice.effort.or(self.effort)
     }
     fn asked_permission_mode(&self, choice: &WorkerChoice) -> Option<PermissionMode> {
         Some(self.mode_for(choice))
@@ -270,7 +270,7 @@ impl Worker for ClaudeCode {
         .into_iter()
         .map(String::from)
         .collect();
-        if let Some(effort) = self.effort {
+        if let Some(effort) = self.asked_effort(&env.choice) {
             argv.extend(["--effort", effort.name()].map(String::from));
         }
         match &env.session {

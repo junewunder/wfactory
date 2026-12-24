@@ -22,7 +22,6 @@ mod codex;
 mod command;
 mod divergence;
 mod draft_close;
-mod effort;
 mod entries;
 mod env_files;
 mod error;
@@ -180,7 +179,6 @@ pub use crate::claude::{
 pub use crate::clock::{Clock, OnSleep, SavedClock, SharedClock, Stopwatch, VirtualClock};
 pub use crate::codex::Codex;
 pub use crate::command::{HowItRan, Ran, Run};
-pub use crate::effort::{Effort, UnknownEffort};
 pub use crate::entries::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, EntryRow,
     FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, SCRATCH_DIR, Taken, take_entry,
@@ -229,8 +227,9 @@ pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS, SessionsUsedUp};
 pub use crate::keeper::{
     CONFLICT_TAG, DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper,
     Kept, LANDER_SEAT, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, Launch, Member,
-    MemberTag, STACK_GATE_TAG, STOPPED_AT_STOP_TIME, lanes_left_from_before_the_move,
-    member_started_at, stack_gate_job_tag, stack_gate_tag, unit_scopes_to_land,
+    MemberTag, STACK_GATE_TAG, STOPPED_AT_STOP_TIME, is_stack_named_tests_job,
+    lanes_left_from_before_the_move, member_started_at, stack_gate_job_tag, stack_gate_tag,
+    stack_named_tests_job_tag, unit_scopes_to_land,
 };
 pub use crate::kept_texts::{KEPT_TEXTS_FILE, KeptText, KeptTexts};
 pub use crate::keyed::{
@@ -378,6 +377,7 @@ pub use crate::work::{
 };
 pub use crate::workspace::{PreviousRefusal, Rebase, TreesHeld, Workspace, hold_trees};
 pub use cache::{entry_of, state_of};
+pub use tracker::{Effort, UnknownEffort};
 pub use tracker::{Standing, Stands, Woke};
 
 pub const LANE_ACTOR: &str = "lane";

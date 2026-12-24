@@ -76,6 +76,8 @@ fn words(action: OwnerAction) -> &'static [&'static str] {
         OwnerAction::CancelPlannedCommand => &["at", "cancel", "1"],
         OwnerAction::SetMachineLimit => &["machine", "set", "memory_reserve", "4G"],
         OwnerAction::UnsetMachineLimit => &["machine", "unset", "slots.heavy"],
+        OwnerAction::SetSettings => &["settings", "set", "--model", "opus", "--effort", "low"],
+        OwnerAction::ClearSettings => &["settings", "clear", "--unit", "1"],
     }
 }
 
@@ -141,6 +143,13 @@ fn stood(action: OwnerAction) -> Value {
         OwnerAction::UnsetMachineLimit => {
             json!({"limit": "slots.heavy", "limit_before": "2", "limit_after": null})
         }
+        OwnerAction::SetSettings => json!({
+            "run": 1, "settings_of": "run 1",
+            "settings_after": "effort low, model of worker default opus",
+        }),
+        OwnerAction::ClearSettings => json!({
+            "unit": 1, "settings_of": "unit 1", "settings_before": "effort high",
+        }),
     }
 }
 
@@ -217,6 +226,16 @@ fn prepare(state_dir: &Path, action: OwnerAction) {
                 .plan(&words, PLANNED_FOR.parse().unwrap(), now())
                 .unwrap();
         }
+        OwnerAction::ClearSettings => {
+            let high = tracker::NewSetting {
+                worker: None,
+                value: tracker::SettingValue::Effort(tracker::Effort::High),
+            };
+            Runs::new(&mut store)
+                .acting(&Acting::new("overseer-1", "a hard one").unwrap())
+                .set(tracker::SetFor::Unit(id), &[high], now())
+                .unwrap();
+        }
         OwnerAction::MoveBack => {
             drop(store);
             super::move_back_tests::moves_to_this_build(state_dir);
@@ -254,6 +273,9 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
         }
         FactoryCommand::GoalLane(command) => {
             factory.goal_lane(command, &acting, &state_dir, &now, out)?
+        }
+        FactoryCommand::Settings(command) => {
+            factory.session_settings(command, &acting, &state_dir, &now, out)?
         }
         FactoryCommand::At(args) => {
             let ground = super::at::Ground {
@@ -306,9 +328,10 @@ fn logged(dir: &Path, words: &[&str]) -> (anyhow::Result<()>, Vec<Value>) {
 fn everything(dir: &Path) -> String {
     let mut store = open_store(&dir.join("state"), now()).unwrap();
     let run = Runs::new(&mut store).open_run().unwrap();
+    let settings = Runs::new(&mut store).settings().unwrap();
     let tracker = Tracker::new(&mut store);
     format!(
-        "{run:?} {:?} {:?} {}",
+        "{run:?} {settings:?} {:?} {:?} {}",
         tracker.show(UnitId(1)).unwrap(),
         tracker.questions().unwrap(),
         std::fs::read_to_string(machine_file(&dir.join("state"))).unwrap()
@@ -385,6 +408,8 @@ fn the_owner_still_needs_no_reason_where_none_was_asked_for() {
                 | OwnerAction::StartGoalLane
                 | OwnerAction::SetLaneGoal
                 | OwnerAction::Exempt
+                | OwnerAction::SetSettings
+                | OwnerAction::ClearSettings
         ) {
             continue;
         }

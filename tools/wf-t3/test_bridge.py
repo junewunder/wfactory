@@ -30,7 +30,8 @@ status) if test -f slow; then echo looked >> slow-looks; exec sleep 60; fi
   if test -f running; then run='{"id":7,"lanes":1}'; else run=null; fi
   if test -f faults; then faults=$(cat faults); else faults='[]'; fi
   if test -f silent-since; then silent='"'$(cat silent-since)'"'; else silent=null; fi
-  if test -f attended; then attended='{"by":"'$(cat attended)'","unattended_since":'"$silent"'}'; else attended=null; fi
+  if test -f attended-at; then since=',"attended_at":"'$(cat attended-at)'"'; else since=; fi
+  if test -f attended && test -f running; then attended='{"by":"'$(cat attended)'","unattended_since":'"$silent$since"'}'; else attended=null; fi
   if test -f needs; then needs=$(cat needs); else needs='{}'; fi
   if test -f goal-lanes; then goal_lanes=$(cat goal-lanes); else goal_lanes='[]'; fi
   if test -f waiting; then waiting=$(cat waiting); else waiting='[]'; fi
@@ -42,7 +43,8 @@ down) echo down >> downs; rm -f running;;
 attend) test -f running || { echo "no run is open" >&2; exit 1; }; echo "$2" > attended;;
 news) echo "$@" >> news-args
   name=; for word; do test "$last" = --attended-by && name=$word; last=$word; done
-  superseded() { test -n "$name" && test "$(cat attended)" != "$name"; }
+  superseded() { test -n "$name" && test -f attended && test "$(cat attended)" != "$name"; }
+  if test -n "$name" && test -f running && ! test -f attended; then echo "nobody attends run 7 yet" >&2; exit 1; fi
   if superseded; then echo '{"after":"x","cursor":"'$me'-superseded","woke":false,"items":[],"superseded_by":"'$(cat attended)'"}'; exit 0; fi
   case "$*" in *--wait*) ;; *) echo '{"after":null,"cursor":"'$me'-0","woke":false,"items":[]}'; exit 0;; esac
   case "$(cat mode)" in
@@ -235,6 +237,10 @@ CASES = (
     'tells_a_moved_factory',
     'hands_over_to_another_copy',
     'says_whether_a_wait_runs',
+    'oversees_runs_elsewhere_without_a_local_one',
+    'attends_a_run_that_opens_later',
+    'is_replaced_from_any_machine',
+    'starts_a_run_on_a_named_machine',
 )
 GUIDED = set()
 
@@ -391,9 +397,11 @@ def overseen(case):
         def starts_and_acts():
             assert 'not attached' in call('act', args=requeue, why=why, error=True)
             assert not take_actions(), 'attach before acting'
+            (root/'other'/'running').unlink()
             error = call('take_over', error=True)
             assert 'No run is open' in error and 'nothing was started' in error, error
             assert not (root/'starts').exists()
+            (root/'other'/'running').touch()
 
             started = begin(lanes=2, only=['ready', 'small'])
             assert take_actions() == ['up', '--lanes', '2', '--until', '8h', '--only', 'ready', '--only', 'small']
@@ -1003,13 +1011,116 @@ def overseen(case):
             assert (root/'downs').read_text().split() == ['down'] and stopped['run'] is None
             assert f'local ({socket.gethostname()}): no run is open\n' in report()
 
+        def with_a_third():
+            """A machine listed last, beside the local one and the other, that has no run yet."""
+            third = root/'third'
+            third.mkdir()
+            program(third/'factory', FACTORY)
+            (third/'mode').write_text('sleep')
+            settings['roots'][str(root)]['factories']['third'] = {'command': bridge + ['remote', 'thirdhost', 'third', './factory']}
+            (root/'config.json').write_text(json.dumps(settings))
+            return third
+
+        def oversees_runs_elsewhere_without_a_local_one():
+            third = with_a_third()
+            (root/'attended').write_text('overseer-earlier')
+            taken = call('take_over')
+            assert taken['overseen'] == ['other'] and taken['no_open_run'] == ['local', 'third'] and 'not_attended' not in taken, taken
+            assert taken['run']['id'] == 7 and not any((folder/'starts').exists() for folder in (root, root/'other', third)), 'a take-over starts nothing'
+            name = attends(root/'other')
+            assert name in taken['wait_command'] and attends() == 'overseer-earlier', 'a machine without a run is not attended'
+
+            out, took = wait('sleep', 'wake', '--attended-by', name)
+            assert took < 30 and out.endswith('woke: news\n') and 'Share a callback (unit 32)' in out, 'news from the other machine wakes: ' + out
+            assert 'superseded' not in out and 'overseer-earlier' not in out, 'the last run here names an earlier overseer, who replaces nobody: ' + out
+            assert wakes()[-1]['machines']['local']['state'] == 'stopped', wakes()[-1]
+            out, _ = wait('wake', 'sleep', '--attended-by', name)
+            assert out.endswith('woke: news\n') and cursors()['local'] == f'{root.name}-woke', 'news of a machine whose run ended is still read: ' + out
+            assert wait_check(name).startswith('not waiting:')
+
+            assert call('act', args=requeue, why=why, machine='other') == 'result from other'
+            take_actions(root/'other')
+            refused = call('act', args=requeue, why=why, error=True)
+            assert "No run is open on 'local'" in refused and 'overseer_start' in refused and not take_actions(), refused
+
+        def attends_a_run_that_opens_later():
+            third = with_a_third()
+            call('take_over')
+            name = attends(root/'other')
+            (third/'running').touch()
+            out, _ = wait('sleep', 'wake', '--attended-by', name)
+            assert attends(third) == name and 'third (thirdhost):\n  its run opened and this overseer attends it now\n' in out, 'a run opened between two waits is attended: ' + out
+            assert 'news_error' not in out and wakes()[-1]['machines']['third']['new_faults'] == [], out
+
+            for folder in (root, root/'other', third):
+                (folder/'mode').write_text('sleep')
+            out = before_guide(inside('import threading\n'
+                         'bridge.FAULTS_EVERY = .5\n'
+                         'threading.Timer(1, lambda: open("running", "w").close()).start()\n'
+                         'def wake():\n'
+                         '    import pathlib, time\n'
+                         '    while not pathlib.Path("attended").exists(): time.sleep(.05)\n'
+                         '    pathlib.Path("other/faults").write_text(\'[{"key":"low_disk","reason":"low"}]\')\n'
+                         'threading.Thread(target=wake, daemon=True).start()\n'
+                         f'bridge.wait(1, "{name}")'))
+            assert attends() == name and 'its run opened and this overseer attends it now' in out and out.endswith('woke: news\n'), 'a run opened during a wait is attended: ' + out
+
+            (third/'attended').unlink()
+            (root/'attended').unlink()
+            (root/'running').unlink()
+            (root/'other'/'slow').touch()
+            out = before_guide(inside(f'bridge.STATUS_LIMIT = 1; bridge.wait(1, "{name}")'))
+            assert not (third/'attended').exists() and 'a machine that may name a later overseer could not be read' in out, 'who is current must be known before attending: ' + out
+
+        def is_replaced_from_any_machine():
+            third = with_a_third()
+            (third/'running').touch()
+            taken = call('take_over')
+            name = attends(third)
+            assert taken['overseen'] == ['other', 'third'] and attends(root/'other') == name
+            before = cursors()
+            blocked = begin_wait(name)
+            (third/'attended').write_text('overseer-later')
+            out = blocked.communicate(timeout=30)[0]
+            assert out.startswith('superseded: another thread, overseer-later, has taken over'), 'a take-over of the machine listed last ends the wait: ' + out
+            assert cursors() == before and wait_check(name).startswith('superseded:')
+            for refused in (call('act', args=requeue, why=why, machine='other', error=True), call('stop', error=True)):
+                assert refused.startswith('superseded:') and 'overseer-later' in refused, refused
+            assert not take_actions(root/'other')
+
+            (root/'other'/'attended-at').write_text('2026-12-19T02:00:00Z')
+            (third/'attended-at').write_text('2026-12-19T01:00:00Z')
+            assert wait_check(name).startswith('not waiting:'), 'an overseer who attended earlier, on a machine the take-over missed, replaces nobody'
+            assert wait_check('overseer-later').startswith(f'superseded: another thread, {name},'), 'of the two only the earlier one is replaced'
+            (third/'attended-at').write_text('2026-12-19T03:00:00Z')
+            assert wait_check(name).startswith('superseded:')
+            (root/'slow').touch()
+            assert inside(f'bridge.STATUS_LIMIT = 1; print(bridge.superseded_now("{name}"))') == 'None\n', 'a slow local machine may have a run that names this overseer'
+
+        def starts_a_run_on_a_named_machine():
+            third = with_a_third()
+            (root/'other'/'running').unlink()
+            settings['roots'][str(root)]['factories']['far'] = {'command': bridge + ['remote', 'downhost', 'other', './factory']}
+            (root/'config.json').write_text(json.dumps(settings))
+            error = call('take_over', error=True)
+            assert all(asked in error for asked in (f'local ({socket.gethostname()}) has no run', 'other (fakehost) has no run', 'third (thirdhost) has no run',
+                                                    'far (downhost) could not be asked: ssh: connect to host downhost')), 'every machine asked is named: ' + error
+            assert 'local, other, third, far' in call('start', machine='unknown', error=True)
+
+            started = begin(machine='third', lanes=3, only=['ready'])
+            assert (third/'starts').read_text() == 'up --lanes 3 --until 8h --only ready\n'
+            assert not any((folder/name).exists() for folder in (root, root/'other') for name in ('starts', 'running')), 'the run opens there and none here'
+            assert started['overseen'] == ['third'] and started['no_open_run'] == ['local', 'other'] and set(started['not_attended']) == {'far'}, started
+            assert attends(third) in started['wait_command'] and started['run']['id'] == 7
+
         cases = {found.__name__: found for found in (
             starts_and_acts, waits_and_records, tells_trends_and_how_a_wait_ended,
             reports, tells_each_fault_once, tells_a_slow_machine_once, tells_a_slow_machine_that_is_lost,
             clears_no_fault_it_could_not_judge, tells_a_late_pull_request_once, tells_faults_during_a_wait,
             backs_off_and_tells_a_machine_that_is_down, prints_a_default_wait_before_it_is_killed,
             tells_what_a_stopped_wait_could_not_reach, tells_a_moved_factory, hands_over_to_another_copy,
-            says_whether_a_wait_runs)}
+            says_whether_a_wait_runs, oversees_runs_elsewhere_without_a_local_one, attends_a_run_that_opens_later,
+            is_replaced_from_any_machine, starts_a_run_on_a_named_machine)}
         assert cases.keys() == set(CASES), 'every case written here is named in CASES, or it would not run'
         try:
             cases[case]()

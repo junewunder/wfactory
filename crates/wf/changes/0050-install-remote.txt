@@ -1,0 +1,3 @@
+What changed: Install::remote is a new field: the remote whose branches are the project's own code, by name or by address. Install::new sets it to origin, and a factory fills it from Factory::remote. The shim and the launchers that install and mcp --install write neither build nor start the harness of a checkout whose branch follows another remote, or whose detached commit only another remote's branch holds, unless that remote has the same address.
+
+What to do: Run your factory's install and mcp --install again and commit the launchers the second one writes. A program that writes out an Install itself sets remote. To work on a branch pushed to a fork of your own, use a local branch that does not follow the fork, or run its harness with the command the refusal prints.

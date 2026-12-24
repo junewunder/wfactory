@@ -1,14 +1,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use jobs::{JobId, memory_minute};
-use lane::{CHECK_STEP, CheckRunTag, REVIEW_STEP, SESSION_STEP, SessionJobTag};
+use lane::{
+    CHECK_STEP, CheckRunTag, REVIEW_STEP, SESSION_STEP, SessionJobTag, stack_named_tests_job_tag,
+};
 use mining::{
     JobsSpent, RankedBy, UnitsSpent, Used, Work, WorkSpent, job_runs, jobs_spent, units_spent,
 };
 use rusqlite::params;
 use serde_json::{Value, json};
 use store::Store;
-use tracker::Tracker;
+use tracker::{RunId, Tracker};
 use wf::{SignedDuration, Timestamp, UnitId};
 
 const MINUTE_MS: i64 = 60_000;
@@ -366,6 +368,28 @@ fn a_period_counts_only_the_time_and_the_minutes_that_lie_in_it() {
     )
     .unwrap();
     assert_eq!(none.human(), format!("no job has run since {later}"));
+}
+
+#[test]
+fn the_stack_landers_runs_of_different_named_tests_are_one_kind_of_work() {
+    let mut machine = Machine::new();
+    for (run, test) in [(None, "a.rs: greets"), (Some(RunId(7)), "b.rs: waves")] {
+        let tag = stack_named_tests_job_tag(run, "abc", at(0));
+        machine.job(Some(&tag), &["named-tests", test], 0, Some(1), &[GIB]);
+    }
+    let spent = machine.by(None, RankedBy::Time);
+    assert_eq!(
+        spent.jobs,
+        vec![WorkSpent {
+            work: Work::StackLanderNamedTests,
+            used: used(2, 2, 2 * GIB),
+        }]
+    );
+    assert!(
+        spent.human().ends_with("2     named tests (stack lander)"),
+        "{}",
+        spent.human()
+    );
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::ops::AddAssign;
 use anyhow::Context;
 use lane::{
     CHECK_STEP, CheckRunTag, NEW_TESTS_TOOL, REVIEW_STEP, SESSION_STEP, SessionCopyTag,
-    SessionJobTag, StepTag, attempt_of_job, shell_join,
+    SessionJobTag, StepTag, attempt_of_job, is_stack_named_tests_job, shell_join,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -14,6 +14,7 @@ use wf::{JobId, Timestamp, UnitId};
 use crate::spent::in_words;
 
 const MEMORY_NOT_KEPT: &str = "memory not kept";
+pub(crate) const NAMED_TESTS: &str = "named tests";
 const BYTE_MINUTES_IN_A_GIB_HOUR: i128 = 60 << 30;
 
 const RUNS: &str = "
@@ -38,6 +39,7 @@ pub enum Work {
     GateCheck(String),
     SessionCheck(String),
     SessionJob(String),
+    StackLanderNamedTests,
     Command(String),
 }
 
@@ -49,6 +51,7 @@ impl Work {
             Work::GateCheck(name) => format!("{name} (gate check)"),
             Work::SessionCheck(name) => format!("{name} (a session's own check)"),
             Work::SessionJob(name) => format!("{name} (a session's job)"),
+            Work::StackLanderNamedTests => format!("{NAMED_TESTS} (stack lander)"),
             Work::Command(command) => command.split_whitespace().collect::<Vec<_>>().join(" "),
         }
     }
@@ -108,6 +111,9 @@ pub(crate) fn work_told_by(conn: &Connection, tag: &str) -> anyhow::Result<Optio
     }
     if SessionCopyTag::parse(tag).is_some() {
         return Ok(Some(Work::SessionJob(NEW_TESTS_TOOL.to_owned())));
+    }
+    if is_stack_named_tests_job(tag) {
+        return Ok(Some(Work::StackLanderNamedTests));
     }
     Ok(None)
 }

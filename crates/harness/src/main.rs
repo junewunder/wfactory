@@ -188,6 +188,7 @@ fn usual_factory() -> Result<Factory, String> {
         .stack_lander(stack_gate(), GATE_STATUS)
         .stack_lander_takes_passes_of(check())
         .stack_lander_quick_check(stack_quick_check())
+        .stack_lander_sorts_by_tests(red_base::failed_tests()?, stack_named_tests())
         .stack_lander_toolchain(&["rustc", "-vV"])
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
     Ok(parts(factory))
@@ -353,6 +354,16 @@ fn stack_quick_check() -> RunCheck {
     RunCheck {
         name: String::from("xtask_quick"),
         command: ["cargo", "--locked", "xtask", "quick"]
+            .map(String::from)
+            .into(),
+        ..stack_gate()
+    }
+}
+
+fn stack_named_tests() -> RunCheck {
+    RunCheck {
+        name: String::from("xtask_named_tests"),
+        command: ["cargo", "--locked", "xtask", "named-tests"]
             .map(String::from)
             .into(),
         ..stack_gate()

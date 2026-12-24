@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use lane::{CHECK_STEP, CheckRunTag, SESSION_STEP, stack_gate_job_tag};
+use lane::{CHECK_STEP, CheckRunTag, SESSION_STEP, stack_gate_job_tag, stack_named_tests_job_tag};
 use mining::{FullCheck, StateLog, Trend, trend};
 use rusqlite::{Connection, params};
 use serde_json::json;
@@ -23,6 +23,7 @@ enum By {
     Gate,
     Session,
     StackLander,
+    NamedTests(&'static str),
 }
 
 #[derive(Clone, Copy)]
@@ -117,6 +118,10 @@ impl Machine {
             By::StackLander => (
                 stack_gate_job_tag(None, &format!("commit{}", self.rows), at(run.ended)),
                 json!(["cargo", "--locked", "check"]),
+            ),
+            By::NamedTests(test) => (
+                stack_named_tests_job_tag(None, &format!("commit{}", self.rows), at(run.ended)),
+                json!(["cargo", "xtask", "named-tests", test]),
             ),
         };
         self.rows += 1;
@@ -444,6 +449,36 @@ fn each_who_ran_a_check_has_a_row_and_gate_and_sessions_repeat_the_same_work() {
             "xtask_check (gate and sessions), runs per landed change"
         ),
         ["not known", "6.00"]
+    );
+}
+
+#[test]
+fn runs_of_different_named_tests_count_as_one_check_that_names_no_test() {
+    let mut machine = Machine::since(0);
+    machine.lands_through_the_lander(HOUR, 2 * HOUR);
+    machine.lands_through_the_lander(SPLIT + 1, SPLIT + HOUR);
+    for ended in [HOUR, SPLIT + HOUR] {
+        machine.runs([passed(By::StackLander, ended, 600); 3]);
+        machine.runs(
+            ["a.rs: greets", "b.rs: waves"].map(|test| passed(By::NamedTests(test), ended, 60)),
+        );
+    }
+    let trend = machine.trend();
+    assert_eq!(
+        trend.checks.iter().map(|of| &of.check).collect::<Vec<_>>(),
+        [
+            &FullCheck::StackLander(String::from("cargo --locked check")),
+            &FullCheck::StackLander(String::from("named tests")),
+        ]
+    );
+    assert_eq!(
+        row(&trend, "named tests (stack lander), runs per landed change"),
+        ["2.00", "2.00"]
+    );
+    let said = trend.human();
+    assert!(
+        !said.contains("greets") && !said.contains("waves"),
+        "{said}"
     );
 }
 

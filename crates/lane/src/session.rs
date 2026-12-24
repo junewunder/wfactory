@@ -11,7 +11,6 @@ use crate::call_refused::CallRefused;
 use crate::check::RunCheck;
 use crate::claude::{BASH_COMMAND_CHARS, PermissionMode, SHELL_TOOL, TOOL_INPUT_CHARS};
 use crate::command::Run;
-use crate::effort::Effort;
 use crate::env_files::secrets_near;
 use crate::findings::Finding;
 use crate::gather::{Gathered, read_first_section};
@@ -27,12 +26,12 @@ use crate::usage::{
     RateLimits, SessionRan, Unserved, take_last_reading, take_limit_hit, take_outage, take_served,
     take_sign_in_refused,
 };
-use crate::wait::{Launch, Waited, Watch, ended_in_words};
+use crate::wait::{Launch, StartsSession, Waited, Watch, ended_in_words};
 use crate::work::SessionJobTag;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 use jobs::JobId;
-use tracker::{BeforeAttempt, Cause, EndedAttempt, QuestionId, Tried};
+use tracker::{BeforeAttempt, Cause, Effort, EndedAttempt, QuestionId, SessionSettings, Tried};
 
 const SESSION_NEVER_STARTED: &str = "the service manager did not start the job of its session in time, or gave no answer when asked to";
 
@@ -68,6 +67,8 @@ pub struct WorkerChoice {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
 }
 
 impl WorkerChoice {
@@ -82,6 +83,13 @@ impl WorkerChoice {
         WorkerChoice {
             model: Some(model.to_owned()),
             ..Self::default()
+        }
+    }
+
+    pub fn effort(self, effort: Effort) -> WorkerChoice {
+        WorkerChoice {
+            effort: Some(effort),
+            ..self
         }
     }
 
@@ -326,6 +334,17 @@ impl<T> Selected<T> {
             input,
             provider: (worker.provider() != "claude").then(|| worker.provider().to_owned()),
         }
+    }
+}
+
+fn as_set(choice: &WorkerChoice, settings: &SessionSettings) -> WorkerChoice {
+    WorkerChoice {
+        model: settings
+            .model()
+            .map(str::to_owned)
+            .or_else(|| choice.model.clone()),
+        effort: settings.effort().or(choice.effort),
+        ..choice.clone()
     }
 }
 
@@ -654,7 +673,7 @@ pub trait Worker {
     fn asked_model<'a>(&'a self, _choice: &'a WorkerChoice) -> Option<&'a str> {
         None
     }
-    fn asked_effort(&self) -> Option<Effort> {
+    fn asked_effort(&self, _choice: &WorkerChoice) -> Option<Effort> {
         None
     }
     fn asked_permission_mode(&self, _choice: &WorkerChoice) -> Option<PermissionMode> {
@@ -1075,8 +1094,14 @@ impl<'a> Cx<'a> {
                         Error::Worker("pin the session before launching a new worker".into())
                     })?,
                 };
-                worker.validate(&env).map_err(Error::Worker)?;
-                let command = worker.command(&prompt, &env);
+                let command = |cx: &mut Cx<'_>| -> Result<Vec<String>, Stop> {
+                    let env = SessionEnv {
+                        choice: cx.choice_as_set_now(&ask.choice, in_flight.effect)?,
+                        ..env.clone()
+                    };
+                    worker.validate(&env).map_err(Error::Worker)?;
+                    Ok(worker.command(&prompt, &env))
+                };
                 let prompt_file = self.write_prompt(in_flight.seq, &prompt)?;
                 let vars = BTreeMap::from([
                     (
@@ -1095,11 +1120,12 @@ impl<'a> Cx<'a> {
                         shell_join(&self.settings.submit_command),
                     ),
                 ]);
+                let command_now = command(self)?;
                 let job = self.launch_within(
                     in_flight.seq,
                     Launch {
                         sandbox: None,
-                        command,
+                        command: command_now,
                         dir,
                         env: vars,
                         memory_max: ask.memory_max,
@@ -1109,11 +1135,18 @@ impl<'a> Cx<'a> {
                     },
                     None,
                     None,
-                    Some(worker),
+                    Some(StartsSession {
+                        worker,
+                        command: &command,
+                    }),
                 )?;
                 (job, Some(prompt.len()))
             }
         };
+        let choice = as_set(
+            &ask.choice,
+            &tracker::started_with(self.store.sql()?, in_flight.effect).map_err(Error::from)?,
+        );
         tracing::info!(
             name: "worker.selected",
             unit = self.unit.id.0,
@@ -1122,10 +1155,10 @@ impl<'a> Cx<'a> {
             session = pinned.as_ref().map(SessionStart::id),
             worker = ask.choice.name.as_deref().unwrap_or("default"),
             provider = worker.provider(),
-            model = worker.asked_model(&ask.choice),
-            effort = worker.asked_effort().map(Effort::name),
+            model = worker.asked_model(&choice),
+            effort = worker.asked_effort(&choice).map(Effort::name),
             permission_mode = worker
-                .asked_permission_mode(&ask.choice)
+                .asked_permission_mode(&choice)
                 .map(PermissionMode::name),
             prompt_bytes,
             "worker.selected"
@@ -1212,6 +1245,28 @@ impl<'a> Cx<'a> {
             self.keep_in_usage_file(worker.plan(), |path| take_served(path, since, now));
         }
         Ok(worked)
+    }
+
+    fn choice_as_set_now(
+        &mut self,
+        choice: &WorkerChoice,
+        effect: i64,
+    ) -> Result<WorkerChoice, Stop> {
+        let worker = choice.name.as_deref().unwrap_or(tracker::DEFAULT_WORKER);
+        let settings = tracker::session_settings(self.store.sql()?, &self.unit, worker)
+            .map_err(Error::from)?;
+        if settings != tracker::started_with(self.store.sql()?, effect).map_err(Error::from)? {
+            let change = self.store.change().map_err(Error::from)?;
+            crate::journal::refuse_unless_live(
+                self.fence,
+                change.sql(),
+                self.unit.id,
+                self.attempt,
+            )?;
+            tracker::keep_started_with(change.sql(), effect, &settings).map_err(Error::from)?;
+            change.commit().map_err(Error::from)?;
+        }
+        Ok(as_set(choice, &settings))
     }
 
     fn program_started(&self, job: &jobs::Job, now: jiff::Timestamp) {

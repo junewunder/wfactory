@@ -194,6 +194,7 @@ pub struct Landing {
     pub scopes: Vec<ScopeShown>,
     pub stack_lander: Option<StackLanderShown>,
     pub stack_lander_quick_check: Option<Printable>,
+    pub stack_lander_sorts_by_tests: Option<Printable>,
     pub stack_lander_takes_passes_of: Vec<Printable>,
     pub stack_lander_toolchain: Option<Printable>,
     pub stack_lander_resolvers: Vec<ResolverShown>,
@@ -632,6 +633,14 @@ impl Landing {
             rows.push(fact(
                 "quick check",
                 format!("the stack lander's gate starts on a stack only once this passes: {check}"),
+            ));
+        }
+        if let Some(check) = &self.stack_lander_sorts_by_tests {
+            rows.push(fact(
+                "sorts by tests",
+                format!(
+                    "a stack whose gate names failed tests is sorted by running only those: {check}"
+                ),
             ));
         }
         if let Some(command) = &self.stack_lander_settles_conflicts_with {

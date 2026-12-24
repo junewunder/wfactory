@@ -110,7 +110,14 @@ impl Acted {
 
     fn subject(&self) -> String {
         let title = self.title.as_deref().unwrap_or_default();
-        if let Some(unit) = self.unit {
+        if let Some(of) = self.said("settings_of") {
+            let when = |field: &str| self.said(field).unwrap_or("nothing");
+            format!(
+                "settings of {of}: {} to {}",
+                when("settings_before"),
+                when("settings_after")
+            )
+        } else if let Some(unit) = self.unit {
             format!("{title:?} (unit {unit})")
         } else if let Some(question) = self.question {
             format!("{title:?} ({})", QuestionRef::Id(QuestionId(question)))
