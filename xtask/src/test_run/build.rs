@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -35,6 +35,7 @@ pub struct Part {
 pub struct Built {
     pub tests: Vec<Executable>,
     pub parts: Vec<Part>,
+    pub written_by_build_scripts: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -179,6 +180,8 @@ fn listed_in(messages: impl BufRead) -> anyhow::Result<Built> {
     let mut tests = Vec::new();
     let mut parts = Vec::new();
     let mut programs = Vec::new();
+    let mut manifests = BTreeMap::new();
+    let mut written = Vec::new();
     for line in messages.lines() {
         let line = line?;
         let message: Value = serde_json::from_str(&line)
@@ -189,6 +192,13 @@ fn listed_in(messages: impl BufRead) -> anyhow::Result<Built> {
                 .map(String::from)
                 .with_context(|| format!("cargo's message about what it built changed: {line}"))
         };
+        let package = message["package_id"].as_str().map(String::from);
+        if let (Some(package), Some(folder)) = (&package, message["out_dir"].as_str()) {
+            written.push((package.clone(), PathBuf::from(folder)));
+        }
+        if let (Some(package), Some(manifest)) = (package, message["manifest_path"].as_str()) {
+            manifests.insert(package, PathBuf::from(manifest));
+        }
         let target = &message["target"];
         let is_program = is_of_kind(target, "bin");
         if message["profile"]["test"] == false && (is_program || is_of_kind(target, "lib")) {
@@ -246,7 +256,18 @@ fn listed_in(messages: impl BufRead) -> anyhow::Result<Built> {
             test
         })
         .collect();
-    Ok(Built { tests, parts })
+    let mut written_by_build_scripts: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
+    for (package, folder) in written {
+        if let Some(manifest) = manifests.get(&package) {
+            let folders = written_by_build_scripts.entry(manifest.clone());
+            folders.or_default().insert(folder);
+        }
+    }
+    Ok(Built {
+        tests,
+        parts,
+        written_by_build_scripts,
+    })
 }
 
 fn is_of_kind(target: &Value, kind: &str) -> bool {
@@ -330,6 +351,38 @@ mod tests {
                 (Path::new("/w/a/src/lib.rs"), false),
                 (Path::new("/w/a/src/main.rs"), true)
             ]
+        );
+    }
+
+    #[test]
+    fn every_folder_a_build_script_writes_to_is_listed_for_its_package() {
+        let of = |package: &str, line: &str| {
+            let mut message: Value = serde_json::from_str(line).unwrap();
+            message["package_id"] = package.into();
+            message.to_string()
+        };
+        let ran = |package: &str, folder: &str| {
+            json!({"reason": "build-script-executed", "package_id": package, "out_dir": folder})
+                .to_string()
+        };
+        let written = built(&[
+            of(
+                "a",
+                &artifact("a", "custom-build", "build.rs", false, "/t/build".into()),
+            ),
+            ran("a", "/t/a-1/out"),
+            ran("a", "/t/a-2/out"),
+            of(
+                "b",
+                &artifact("b", "lib", "src/lib.rs", true, "/t/b-1".into()),
+            ),
+        ])
+        .unwrap()
+        .written_by_build_scripts;
+        let folders = ["/t/a-1/out", "/t/a-2/out"].map(PathBuf::from).into();
+        assert_eq!(
+            written,
+            [(PathBuf::from("/w/a/Cargo.toml"), folders)].into()
         );
     }
 

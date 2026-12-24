@@ -16,6 +16,7 @@ use jiff::tz::TimeZone;
 
 use build::{Executable, Workspace};
 use keys::Digests;
+use outside::Seen;
 use passes::Passes;
 use pool::{Docs, Ended, Ran, Shape};
 use times::Times;
@@ -55,7 +56,7 @@ struct Kept {
     folder: PathBuf,
     now: Timestamp,
     every_test: bool,
-    reaching_outside: BTreeMap<PathBuf, String>,
+    seen: Seen,
 }
 
 fn names_one_target(words: &[String]) -> bool {
@@ -136,7 +137,7 @@ fn run_in(
     };
     let files = keys::files_of_the_checkout(root).unwrap_or_default();
     let kept = Kept {
-        reaching_outside: outside::read_by_tests(&workspace, &built, &files),
+        seen: outside::seen_by_tests(&workspace, &built, &files),
         folder: workspace.target_folder.clone(),
         now,
         every_test,
@@ -219,13 +220,15 @@ impl Kept {
     ) -> BTreeMap<PathBuf, String> {
         let within = executables
             .iter()
-            .filter(|executable| !self.reaching_outside.contains_key(&executable.path));
-        keys::of(root, within, digests).unwrap_or_else(|error| {
-            say(&format!(
-                "every test runs, and no pass is kept for the next run: {error}\n"
-            ));
-            BTreeMap::new()
-        })
+            .filter(|executable| !self.seen.reaching_outside.contains_key(&executable.path));
+        keys::of(root, within, &self.seen.written_by_build_scripts, digests).unwrap_or_else(
+            |error| {
+                say(&format!(
+                    "every test runs, and no pass is kept for the next run: {error}\n"
+                ));
+                BTreeMap::new()
+            },
+        )
     }
 
     fn passed_before(
@@ -241,7 +244,7 @@ impl Kept {
         let passes = Passes::kept_in(&self.folder);
         executables.into_iter().partition(|executable| {
             let title = &executable.title;
-            if let Some(why) = self.reaching_outside.get(&executable.path) {
+            if let Some(why) = self.seen.reaching_outside.get(&executable.path) {
                 say(&format!("{RUNS_EVERY_TIME}{title}: {why}\n"));
             }
             let test = in_the_workspace(root, executable);
@@ -267,7 +270,8 @@ impl Kept {
     ) -> std::io::Result<()> {
         let has_a_key = |ran: &&Ran<'_>| keys.contains_key(&ran.executable.path);
         let keyed = ran.iter().filter(has_a_key).map(|ran| ran.executable);
-        let afterwards = keys::of(root, keyed, digests).unwrap_or_default();
+        let afterwards =
+            keys::of(root, keyed, &self.seen.written_by_build_scripts, digests).unwrap_or_default();
         let mut passes = Passes::kept_in(&self.folder);
         for ran in ran {
             let test = in_the_workspace(root, ran.executable);
@@ -458,7 +462,7 @@ mod tests {
                 folder: self.target.path().to_path_buf(),
                 now,
                 every_test,
-                reaching_outside: BTreeMap::new(),
+                seen: Seen::default(),
             };
             let mut said = String::new();
             let judged = run_them(
@@ -1238,7 +1242,13 @@ fn grepped() { assert_eq!(git(Path::new(env!("CARGO_MANIFEST_DIR")), &["grep", "
             ("made/key.txt", "one\n"),
             (
                 "made/src/lib.rs",
-                "pub fn key() -> String { std::fs::read_to_string(concat!(env!(\"OUT_DIR\"), \"/key.txt\")).unwrap() }\n",
+                "#[cfg(false)]\n#[path = \"../program/main.rs\"]\nmod compiled_by_the_build_script;\npub fn key() -> String { std::fs::read_to_string(concat!(env!(\"OUT_DIR\"), \"/key.txt\")).unwrap() }\npub fn number() -> u8 { 1 }\n",
+            ),
+            ("made/program/main.rs", "mod part;\nfn main() {}\n"),
+            ("made/program/part.rs", ""),
+            (
+                "apart/tests/beside_a_build_script.rs",
+                "#[test]\nfn beside() { assert_eq!(made::number(), 1) }\n",
             ),
             (
                 "apart/tests/by_a_build_script.rs",
@@ -1252,6 +1262,14 @@ fn grepped() { assert_eq!(git(Path::new(env!("CARGO_MANIFEST_DIR")), &["grep", "
             checkout.write(path, contents);
         }
         checkout.checked().0.unwrap();
+        let (judged, _, said) = checkout.checked();
+        judged.unwrap();
+        for passed in [
+            "tests/beside_a_build_script.rs",
+            "tests/by_a_build_script.rs",
+        ] {
+            assert!(passed_before(&said).contains(&passed), "{passed}: {said}");
+        }
         for (only, listed) in [
             ("README.md", "by_its_own_library.rs: climbs"),
             ("made/key.txt", "by_a_build_script.rs: made"),

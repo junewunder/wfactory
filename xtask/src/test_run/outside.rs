@@ -16,11 +16,13 @@ struct Read {
     source: Source,
 }
 
-pub fn read_by_tests(
-    workspace: &Workspace,
-    built: &Built,
-    files: &[PathBuf],
-) -> BTreeMap<PathBuf, String> {
+#[derive(Default)]
+pub struct Seen {
+    pub reaching_outside: BTreeMap<PathBuf, String>,
+    pub written_by_build_scripts: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
+}
+
+pub fn seen_by_tests(workspace: &Workspace, built: &Built, files: &[PathBuf]) -> Seen {
     let compiled: Vec<Result<Vec<PathBuf>, Unread>> = built
         .tests
         .iter()
@@ -36,6 +38,7 @@ pub fn read_by_tests(
     let reader = Reader {
         workspace,
         parts: &built.parts,
+        written: &built.written_by_build_scripts,
         scripts: files.iter().filter(|file| is_script(file)).collect(),
         own: in_parallel(own, |path| {
             let source = Source::of_a_test(&read(path)?, &libraries);
@@ -46,43 +49,78 @@ pub fn read_by_tests(
         }),
         linked: in_parallel(parts, |top| read_from(top, &libraries)),
     };
-    built
-        .tests
-        .iter()
-        .zip(compiled)
-        .filter_map(|(test, compiled)| {
-            let why = compiled
-                .and_then(|compiled| reader.way_out_of(test, &compiled))
-                .unwrap_or_else(|unread| Some(format!("cannot tell what it reads: {unread}")))?;
-            Some((test.path.clone(), why))
-        })
-        .collect()
+    let mut seen = Seen::default();
+    for (test, compiled) in built.tests.iter().zip(compiled) {
+        let path = test.path.clone();
+        match compiled.and_then(|compiled| reader.sees(test, &compiled)) {
+            Ok(Sees::Outside(why)) => {
+                seen.reaching_outside.insert(path, why);
+            }
+            Ok(Sees::Written(folders)) => {
+                seen.written_by_build_scripts.insert(path, folders);
+            }
+            Err(unread) => {
+                let why = format!("cannot tell what it reads: {unread}");
+                seen.reaching_outside.insert(path, why);
+            }
+        }
+    }
+    seen
+}
+
+enum Sees {
+    Outside(String),
+    Written(BTreeSet<PathBuf>),
 }
 
 struct Reader<'a> {
     workspace: &'a Workspace,
     parts: &'a [Part],
+    written: &'a BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     scripts: Vec<&'a PathBuf>,
     own: BTreeMap<PathBuf, Result<Read, Unread>>,
     linked: BTreeMap<PathBuf, Result<Vec<Read>, Unread>>,
 }
 
 impl Reader<'_> {
-    fn way_out_of(
-        &self,
-        test: &Executable,
-        compiled: &[PathBuf],
-    ) -> Result<Option<String>, Unread> {
+    fn sees(&self, test: &Executable, compiled: &[PathBuf]) -> Result<Sees, Unread> {
         let place = self.place(test.package());
         if let Some(why) = self.way_out_of_a_script(test.package(), &place)? {
-            return Ok(Some(why));
+            return Ok(Sees::Outside(why));
         }
         let mut own = Vec::new();
         for path in compiled {
             own.extend(self.own.get(path).map(Result::as_ref).transpose()?);
         }
-        let linked = self.linked_into(test, &own)?;
-        Ok(self.way_out(&own, &linked, &place))
+        let mut written = self.written_for(&test.manifest, own.iter().copied())?;
+        let mut linked = Vec::new();
+        for part in self.linked_into(test, &own)? {
+            let sources = self.sources_of(part)?;
+            written.extend(self.written_for(&part.manifest, sources)?);
+            let is_of_the_same_package = part.manifest == test.manifest;
+            linked.extend(sources.iter().map(|read| (read, is_of_the_same_package)));
+        }
+        let way_out = self.way_out(&own, &linked, &place);
+        Ok(way_out.map_or(Sees::Written(written), Sees::Outside))
+    }
+
+    fn written_for<'a>(
+        &self,
+        manifest: &Path,
+        sources: impl IntoIterator<Item = &'a Read>,
+    ) -> Result<BTreeSet<PathBuf>, Unread> {
+        let named = sources.into_iter().find_map(|read| {
+            let line = read.source.names_what_a_build_script_wrote_at?;
+            Some((read, line))
+        });
+        let Some((read, line)) = named else {
+            return Ok(BTreeSet::new());
+        };
+        self.written.get(manifest).cloned().ok_or_else(|| {
+            let how =
+                "names the folder a build script writes to, and cargo did not say where it is";
+            self.told(&read.path, line, how)
+        })
     }
 
     fn way_out(&self, own: &[&Read], linked: &[(&Read, bool)], place: &Place) -> Option<String> {
@@ -219,15 +257,15 @@ impl Reader<'_> {
         &'a self,
         test: &Executable,
         own: &[&'a Read],
-    ) -> Result<Vec<(&'a Read, bool)>, Unread> {
-        let mut linked = Vec::new();
-        let mut callers = own.to_vec();
-        for program in self.parts.iter().filter(|part| {
+    ) -> Result<Vec<&'a Part>, Unread> {
+        let is_handed_over = |part: &&Part| {
             part.is_program && part.manifest == test.manifest && !test.programs.is_empty()
-        }) {
+        };
+        let mut linked: Vec<&Part> = self.parts.iter().filter(is_handed_over).collect();
+        let mut callers = own.to_vec();
+        for program in &linked {
             callers.extend(self.sources_of(program)?);
         }
-        linked.extend(callers[own.len()..].iter().map(|read| (*read, true)));
         let mut seen = BTreeSet::new();
         let mut waiting = vec![(&test.manifest, callers)];
         while let Some((manifest, callers)) = waiting.pop() {
@@ -236,10 +274,9 @@ impl Reader<'_> {
                     .iter()
                     .any(|caller| caller.source.libraries.contains(&called));
                 if is_called && seen.insert(&library.source) {
-                    let sources: Vec<&Read> = self.sources_of(library)?.iter().collect();
-                    let is_of_the_same_package = library.manifest == test.manifest;
-                    linked.extend(sources.iter().map(|read| (*read, is_of_the_same_package)));
-                    waiting.push((&library.manifest, sources));
+                    linked.push(library);
+                    let sources = self.sources_of(library)?;
+                    waiting.push((&library.manifest, sources.iter().collect()));
                 }
             }
         }
@@ -320,10 +357,10 @@ fn compiled_into(root: &Path, program: &Path) -> Result<Vec<PathBuf>, Unread> {
 
 fn read_from(top: &Path, libraries: &BTreeSet<String>) -> Result<Vec<Read>, Unread> {
     let mut found = Vec::new();
-    let mut waiting = vec![top.to_path_buf()];
-    while let Some(path) = waiting.pop() {
+    let mut waiting = vec![(top.to_path_buf(), true)];
+    while let Some((path, is_placed_by_its_path)) = waiting.pop() {
         let beside = path.parent().unwrap_or(Path::new("."));
-        let names_its_folder = path == top || path.ends_with("mod.rs");
+        let names_its_folder = is_placed_by_its_path || path.ends_with("mod.rs");
         let below = if names_its_folder {
             beside.to_path_buf()
         } else {
@@ -340,13 +377,14 @@ fn read_from(top: &Path, libraries: &BTreeSet<String>) -> Result<Vec<Read>, Unre
                 ],
             };
             let file = candidates.into_iter().find(|file| file.is_file());
-            waiting.push(file.ok_or_else(|| {
+            let file = file.ok_or_else(|| {
                 format!(
                     "{} names the module {}, whose file is not where such a file belongs",
                     path.display(),
                     module.name
                 )
-            })?);
+            })?;
+            waiting.push((file, module.at.is_some()));
         }
         found.push(Read { path, source });
     }
@@ -369,6 +407,7 @@ mod tests {
         let reader = Reader {
             workspace: &workspace,
             parts: &[],
+            written: &BTreeMap::new(),
             scripts: Vec::new(),
             own: BTreeMap::new(),
             linked: BTreeMap::new(),
@@ -430,7 +469,9 @@ mod tests {
             r#"fn a() { let mut at = current_exe().unwrap(); at.set_file_name("other"); }"#,
             r#"fn a() { Path::new(env!("CARGO_TARGET_TMPDIR")).ancestors().nth(2); }"#,
             r#"fn a() { Command::new("git").current_dir(env!("CARGO_TARGET_TMPDIR")); }"#,
-            r#"fn a() { read(concat!(env!("OUT_DIR"), "/key.txt")); }"#,
+            r#"fn a() { read(concat!(env!("OUT_DIR"), "/../key.txt")); }"#,
+            r#"fn a() { Path::new(env!("OUT_DIR")).ancestors().nth(5); }"#,
+            r#"fn a() { Command::new("git").arg("log").current_dir(env!("OUT_DIR")); }"#,
             r#"fn a() { sh("cat \"$(git rev-parse --show-toplevel)/README.md\""); }"#,
             r#"fn a() { sh("cat $(git rev-parse --show-cdup)README.md") } fn b() { door.current_dir(at); }"#,
             r#"const HERE: &str = file!();"#,
@@ -468,6 +509,7 @@ mod tests {
             r#"fn a() { let gh = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gh.sh"); Command::new("bash").arg(gh).current_dir(folder); }"#,
             r#"fn a() { read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/key.txt")); Command::new("git").current_dir(folder); }"#,
             r#"include!(concat!(env!("OUT_DIR"), "/keys.rs"));"#,
+            r#"fn a() { read(concat!(env!("OUT_DIR"), "/key.txt")); }"#,
             r#"fn a() { tempdir_in(env!("CARGO_TARGET_TMPDIR")); Command::new(current_exe()); }"#,
             r#"fn a() { Command::new("sh").args(["-c", "git rev-parse --show-toplevel"]).current_dir(at); }"#,
             r#"fn a() { git(tree, &["rev-parse", "--show-toplevel"]); }"#,

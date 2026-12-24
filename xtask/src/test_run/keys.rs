@@ -85,6 +85,7 @@ pub fn files_of_the_checkout(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
 pub fn of<'a>(
     root: &Path,
     executables: impl IntoIterator<Item = &'a Executable>,
+    written_by_build_scripts: &BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     digests: &mut Digests,
 ) -> anyhow::Result<BTreeMap<PathBuf, String>> {
     let executables: Vec<&Executable> = executables.into_iter().collect();
@@ -98,6 +99,14 @@ pub fn of<'a>(
                 within.map(PathBuf::as_path).collect()
             });
     }
+    let written: BTreeMap<&Path, Vec<PathBuf>> = executables
+        .iter()
+        .filter_map(|executable| {
+            let folders = written_by_build_scripts.get(&executable.path);
+            let files = files_below(folders.into_iter().flatten()).ok()?;
+            Some((executable.path.as_path(), files))
+        })
+        .collect();
     let programs = executables.iter().flat_map(|executable| {
         let handed = executable.programs.iter().map(|(_, path)| path.as_path());
         handed.chain([executable.path.as_path()])
@@ -105,6 +114,7 @@ pub fn of<'a>(
     digests.read(
         programs
             .chain(in_package.values().flatten().copied())
+            .chain(written.values().flatten().map(PathBuf::as_path))
             .map(Path::to_path_buf)
             .collect(),
     );
@@ -112,13 +122,40 @@ pub fn of<'a>(
         .into_iter()
         .filter_map(|executable| {
             let files = in_package.get(executable.package())?;
-            let key = key(root, executable, files, digests)?;
+            let written = written.get(executable.path.as_path())?;
+            let key = key(root, executable, files, written, digests)?;
             Some((executable.path.clone(), key))
         })
         .collect())
 }
 
-fn key(root: &Path, executable: &Executable, files: &[&Path], digests: &Digests) -> Option<String> {
+fn files_below<'a>(
+    folders: impl IntoIterator<Item = &'a PathBuf>,
+) -> std::io::Result<Vec<PathBuf>> {
+    let mut waiting: Vec<PathBuf> = folders.into_iter().cloned().collect();
+    let mut files = Vec::new();
+    while let Some(folder) = waiting.pop() {
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            let of_its_kind = if entry.file_type()?.is_dir() {
+                &mut waiting
+            } else {
+                &mut files
+            };
+            of_its_kind.push(entry.path());
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn key(
+    root: &Path,
+    executable: &Executable,
+    files: &[&Path],
+    written: &[PathBuf],
+    digests: &Digests,
+) -> Option<String> {
     if files.is_empty() {
         return None;
     }
@@ -133,6 +170,9 @@ fn key(root: &Path, executable: &Executable, files: &[&Path], digests: &Digests)
     }
     for file in files {
         add("file", file, digests.of(file)?);
+    }
+    for file in written {
+        add("written", file, digests.of(file)?);
     }
     Some(format!("{:x}", sees.finalize()))
 }

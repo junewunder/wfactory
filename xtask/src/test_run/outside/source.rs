@@ -109,6 +109,7 @@ pub struct Source {
     climbing: Vec<Found>,
     names_its_own_package_at: Option<usize>,
     reaches: Vec<Found>,
+    pub names_what_a_build_script_wrote_at: Option<usize>,
     pub looks_around: Option<Found>,
     pub starts_a_program_here: bool,
     pub goes_up_at: Option<usize>,
@@ -310,10 +311,13 @@ impl<'a> Code<'a> {
         self.names_the_package(at)
             || self.is(at, NAMES_THE_BUILD_FOLDER)
             || self.is(at, NAMES_THE_RUNNING_PROGRAM)
+            || self.names_what_a_build_script_wrote(at)
     }
 
     fn names_a_folder_to_start_in(&self, at: usize) -> bool {
-        let names_a_folder = self.names_the_package(at) || self.is(at, NAMES_THE_BUILD_FOLDER);
+        let names_a_folder = self.names_the_package(at)
+            || self.is(at, NAMES_THE_BUILD_FOLDER)
+            || self.names_what_a_build_script_wrote(at);
         names_a_folder && !self.goes_down_to_a_file(at)
     }
 
@@ -470,9 +474,8 @@ impl<'a> Code<'a> {
                     .reaches
                     .push(self.found(at, "names a path from the checkout's root"));
             } else if self.names_what_a_build_script_wrote(at) {
-                found
-                    .reaches
-                    .push(self.found(at, "names the folder a build script writes to"));
+                let line = self.words[at].line_in(self.text);
+                found.names_what_a_build_script_wrote_at.get_or_insert(line);
             } else if self.names_the_package(at) {
                 let line = self.words[at].line_in(self.text);
                 found.names_its_own_package_at.get_or_insert(line);
@@ -734,7 +737,7 @@ at = os.path.join("..", "src")"#;"##,
         for reaches in [
             r#"fn a() { read("../../README.md"); }"#,
             r#"fn a() -> &'static Path { Path::new(env!("CARGO_MANIFEST_DIR")) }"#,
-            r#"const WRITTEN_IN: &str = env!("OUT_DIR");"#,
+            r#"fn a() -> &'static Path { Path::new(env!("OUT_DIR")).parent().unwrap() }"#,
             r#"fn a() -> PathBuf { std::env::current_exe().unwrap().with_file_name("other") }"#,
         ] {
             assert!(way_out(&of_a_linked_part(reaches)).is_some(), "{reaches}");
