@@ -8,7 +8,7 @@ use machines::job::State;
 use crate::command::Run;
 use crate::needed_checks::OwnerCheck;
 use crate::session::WF_STATE_DIR;
-use crate::session_jobs::{JobNow, JobStart, follow_job};
+use crate::session_jobs::{JobNow, JobStart, follow_job, why_never_started};
 use crate::tools::{Budget, CheckRunner, SESSION_ACTOR, Unanswered, past_its_limit};
 use crate::{Error, JOBS_DIR};
 
@@ -229,19 +229,8 @@ impl OwnerScope {
             });
         }
         let budget = Budget::start(runner.clock, wait_for_room);
-        Ok(
-            match self.begin(runner, offered, &run, earlier.last_run + 1, budget)? {
-                Ok(job) => JobStart::Started {
-                    name: run.name,
-                    job: job.id,
-                    already_running: false,
-                },
-                Err(no_room) => JobStart::WaitingForRoom {
-                    name: run.name,
-                    no_room,
-                },
-            },
-        )
+        let launched = self.begin(runner, offered, &run, earlier.last_run + 1, budget)?;
+        Ok(JobStart::of_launch(run.name, launched))
     }
 
     pub(crate) fn earlier_runs(
@@ -300,7 +289,9 @@ impl OwnerScope {
             limit_ms: i64::try_from(run.time_limit.as_millis()).unwrap_or(i64::MAX),
         };
         let launched = launch(runner, dir, run, tag.to_string(), budget)?;
-        if let Ok(job) = &launched {
+        if let Ok(job) = &launched
+            && why_never_started(job).is_none()
+        {
             tracing::info!(
                 name: "job.started_by_owner_session",
                 owner_session = self.server,
