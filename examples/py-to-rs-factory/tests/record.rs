@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use py_to_rs_factory::{
-    Bench, Described, Exchanged, FUNCTIONS, GENERATOR, Kind, Recording, draw, write_library,
-    written_input,
+    AskedTwice, Bench, Described, Exchanged, FUNCTIONS, GENERATOR, Kind, Original, Ports,
+    Recording, Verdict, draw, write_library, written_input,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -251,24 +251,39 @@ fn an_input_that_raises_records_the_type_of_the_exception() {
     }
 }
 
+fn ported() -> impl Iterator<Item = (&'static str, &'static Ports)> {
+    const { &FUNCTIONS }
+        .iter()
+        .filter_map(|function| Some((function.name, function.ports.as_ref()?)))
+}
+
 #[test]
 fn a_recording_of_an_unchanged_original_tells_every_right_port_from_every_wrong_one() {
     let desk = Desk::with_the_fixtures();
     desk.record(&[]).exits(0);
     let desk = &desk;
     std::thread::scope(|scope| {
-        for function in &FUNCTIONS {
-            let Some(ports) = &function.ports else {
-                continue;
-            };
-            let right = ports.right.iter().map(|port| (port, SAME));
-            let wrong = ports.wrong.iter().map(|wrong| (&wrong.port, DIFFERENT));
-            for (port, exit_code) in right.chain(wrong) {
+        for (name, ports) in ported() {
+            let original = format!("catalogue.{name}:{name}");
+            for right in ports.right {
+                let file = format!("{name} {}.rs", right.name);
+                desk.write(&file, right.code);
+                let recording = file_of(&original);
+                let args = [&original, "--port", &file, "--recording", &recording];
+                let command = desk.command("compare", &args);
+                scope.spawn(move || Said::by(command).exits(SAME));
+            }
+            for wrong in ports.wrong {
+                let file = format!("{name} {}.rs", wrong.port.name);
+                desk.write(&file, wrong.port.code);
+                let cases = desk.recording(&original).cases;
                 scope.spawn(move || {
-                    let original = format!("catalogue.{0}:{0}", function.name);
-                    let own = Desk::with_the_fixtures();
-                    own.write(&file_of(&original), &desk.written(&original));
-                    own.compare(&original, port.code).exits(exit_code);
+                    let verdict =
+                        Bench::default().judge_as_recorded(name, &desk.path(&file), cases);
+                    assert!(
+                        matches!(verdict, Verdict::Different { .. }),
+                        "{file}: {verdict:?}"
+                    );
                 });
             }
         }
@@ -287,12 +302,20 @@ impl Desk {
             .exits(COULD_NOT_RUN);
         serde_json::from_str(&said.words).unwrap()
     }
+
+    fn ask_with_no_port(&self) -> Said {
+        let args = ["asked:asked", "--recording", &file_of("asked:asked")];
+        Said::by(self.command("compare", &args))
+    }
 }
 
 #[test]
 fn an_original_edited_after_it_was_recorded_gives_no_port_a_verdict_and_lists_only_what_changed() {
     let desk = Desk::holding(ADDS_ONE);
     desk.record(&[]).exits(0);
+    desk.ask_with_no_port()
+        .exits(0)
+        .with("as recorded: asked:asked answers all ");
     desk.write("src/asked.py", ADDS_ONE_UP_TO_TEN);
     let recording = desk.recording("asked:asked");
     let above_ten: Vec<Value> = recording
@@ -316,21 +339,22 @@ fn an_original_edited_after_it_was_recorded_gives_no_port_a_verdict_and_lists_on
         })
         .collect();
     assert!((1..recording.cases.len()).contains(&above_ten.len()));
+    desk.ask_with_no_port()
+        .exits(COULD_NOT_RUN)
+        .with("the original asked:asked changed after it was recorded")
+        .with(&format!(
+            "{} of the {} recorded",
+            above_ten.len(),
+            recording.cases.len()
+        ))
+        .with(&records_again("asked:asked"));
     for port in [
         "pub fn asked(given: i128) -> i128 { given + 1 }",
         "pub fn asked(given: i128) -> i128 { if given <= 10 { given + 1 } else { given } }",
         "pub fn asked(_: i128) -> i128 { 0 }",
         "this does not compile",
     ] {
-        desk.compare("asked:asked", port)
-            .exits(COULD_NOT_RUN)
-            .with("the original asked:asked changed after it was recorded")
-            .with(&format!(
-                "{} of the {} recorded",
-                above_ten.len(),
-                recording.cases.len()
-            ))
-            .with(&records_again("asked:asked"));
+        desk.write("port.rs", port);
         let said = desk.no_verdict();
         assert_eq!(said["verdict"], "original_changed");
         assert_eq!(said["inputs"], Value::Array(above_ten.clone()), "{port}");
@@ -355,7 +379,6 @@ fn an_original_that_varies_from_run_to_run_is_called_unstable_and_never_changed(
         (ADDS_ONE, reads_the_clock),
         (ADDS_ONE, differs_only_later),
         (ADDS_ONE, hashes),
-        (ADDS_ONE, changed_for_some),
     ] {
         let desk = Desk::holding(before);
         desk.record(&["--cases", "40"]).exits(0);
@@ -372,7 +395,7 @@ fn an_original_that_varies_from_run_to_run_is_called_unstable_and_never_changed(
     let desk = Desk::holding(ADDS_ONE);
     desk.record(&["--cases", "40"]).exits(0);
     desk.write("src/asked.py", changed_for_some);
-    desk.write("port.rs", "");
+    desk.write("port.rs", "pub fn asked(given: i128) -> i128 { given + 1 }");
     let said = desk.no_verdict();
     assert_eq!(said["verdict"], "original_unstable");
     let inputs = said["inputs"].as_array().unwrap();
@@ -394,22 +417,6 @@ fn an_original_that_can_no_longer_be_asked_could_not_run() {
     )
     .exits(COULD_NOT_RUN)
     .with("the original asked:asked was not loaded");
-}
-
-#[test]
-fn with_no_port_only_the_original_is_asked() {
-    let desk = Desk::holding(ADDS_ONE);
-    desk.record(&["--cases", "5"]).exits(0);
-    let file = file_of("asked:asked");
-    let ask = || Said::by(desk.command("compare", &["asked:asked", "--recording", &file]));
-    ask().exits(0).with("as recorded: asked:asked answers all ");
-    desk.write(
-        "src/asked.py",
-        "def asked(given: int):\n    return 'other'\n",
-    );
-    ask()
-        .exits(COULD_NOT_RUN)
-        .with("changed after it was recorded");
 }
 
 #[test]
@@ -937,19 +944,28 @@ fn inputs_that_change_for_a_seed_have_a_new_generator_version() {
 #[test]
 fn every_right_port_of_a_stable_function_is_the_same_on_drawn_inputs_of_any_seed() {
     let desk = Desk::with_the_fixtures();
+    let functions = described_in(&desk);
+    let library = desk.path("src");
     std::thread::scope(|scope| {
-        for function in &FUNCTIONS {
-            let Some(ports) = &function.ports else {
-                continue;
-            };
-            let original = format!("catalogue.{0}:{0}", function.name);
-            let port = format!("{}.rs", function.name);
-            desk.write(&port, ports.right[0].code);
-            for seed in ["7", "18446744073709551615"] {
-                let args = [&original, "--port", &port, "--seed", seed];
-                let command = desk.command("compare", &args);
-                scope.spawn(move || Said::by(command).exits(SAME));
-            }
+        for (name, ports) in ported() {
+            let port = desk.path(&format!("{name}.rs"));
+            std::fs::write(&port, ports.right[0].code).unwrap();
+            let function = the_function(&functions, &format!("catalogue.{name}:{name}"));
+            let library = &library;
+            scope.spawn(move || {
+                let inputs = [7, u64::MAX].map(|seed| function.drawn_inputs(seed, 300).unwrap());
+                let original = Original {
+                    library,
+                    module: &function.module,
+                    function: name,
+                };
+                let bench = Bench::default();
+                let AskedTwice { cases, unstable } =
+                    bench.ask_twice(&original, &inputs.concat()).unwrap();
+                assert_eq!(unstable, 0, "{name}");
+                let verdict = bench.judge_as_recorded(name, &port, cases);
+                assert_eq!(verdict, Verdict::Same, "{name}");
+            });
         }
     });
 }
@@ -969,7 +985,7 @@ fn the_same_seed_shows_the_same_drawn_inputs_and_names_itself() {
             .words
     };
     assert_eq!(drawn("7"), drawn("7"));
-    assert_ne!(drawn("7"), drawn("8"));
+    assert_ne!(drawn("7"), drawn(&u64::MAX.to_string()));
 }
 
 #[test]
