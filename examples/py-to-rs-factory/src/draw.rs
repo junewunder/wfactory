@@ -60,10 +60,15 @@ const WHOLES: [i64; 6] = [i64::MIN, i64::MIN + 1, i64::MAX, i64::MAX - 1, 0, -1]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Plain {
     Text,
-    Whole,
+    Whole { first: i64, last: i64 },
     Real,
     Truth,
 }
+
+const EVERY_WHOLE: Plain = Plain::Whole {
+    first: i64::MIN,
+    last: i64::MAX,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Kind {
@@ -79,18 +84,43 @@ impl Kind {
             .find_map(|opens| written.strip_prefix(opens)?.strip_suffix(']'))
             .or_else(|| written.strip_suffix(" | None"))
             .or_else(|| written.strip_prefix("None | "));
-        let plain = match inside.unwrap_or(written) {
+        let written_plain = inside.unwrap_or(written);
+        let plain = match written_plain {
             "str" => Plain::Text,
-            "int" => Plain::Whole,
+            "int" => EVERY_WHOLE,
             "float" => Plain::Real,
             "bool" => Plain::Truth,
-            _ => return None,
+            _ => bounded(written_plain)?,
         };
         Some(Kind {
             plain,
             or_nothing: inside.is_some(),
         })
     }
+}
+
+fn bounded(written: &str) -> Option<Plain> {
+    let bounds = ["Annotated[int, ", "typing.Annotated[int, "]
+        .iter()
+        .find_map(|opens| written.strip_prefix(opens)?.strip_suffix(']'))?;
+    let (mut first, mut last) = (i64::MIN, i64::MAX);
+    for bound in bounds.split(", ") {
+        let (name, limit) = bound.strip_suffix(')')?.split_once('(')?;
+        let limit: i64 = limit.parse().ok()?;
+        match name.rsplit('.').next()? {
+            "Ge" => first = first.max(limit),
+            "Gt" => first = first.max(limit.checked_add(1)?),
+            "Le" => last = last.min(limit),
+            "Lt" => last = last.min(limit.checked_sub(1)?),
+            _ => return None,
+        }
+    }
+    (first <= last).then_some(Plain::Whole { first, last })
+}
+
+fn moved_within(whole: i64, first: i64, last: i64) -> i128 {
+    let (whole, first, last) = (i128::from(whole), i128::from(first), i128::from(last));
+    first + (whole - first).abs() % (last - first + 1)
 }
 
 pub fn draw(kinds: &[Kind], seed: u64, count: usize) -> Vec<Vec<Exchanged>> {
@@ -132,7 +162,9 @@ impl Chance {
         }
         match kind.plain {
             Plain::Text => Exchanged::Text(self.text()),
-            Plain::Whole => Exchanged::Whole(self.whole().to_string()),
+            Plain::Whole { first, last } => {
+                Exchanged::Whole(moved_within(self.whole(), first, last).to_string())
+            }
             Plain::Real => Exchanged::Real(self.real()),
             Plain::Truth => Exchanged::Truth(self.one_in(2)),
         }

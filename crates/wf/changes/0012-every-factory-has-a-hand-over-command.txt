@@ -1,0 +1,3 @@
+What changed: Every factory has a command `hand-over`, which gives an open pull request that no unit made to the stack lander. In a factory with `Factory::stack_lander`, a session outside any unit has the tool `hand_over`, which does the same, and is told to use it instead of merging.
+
+What to do: Rename a command of the factory's own that is named `hand-over` or has that alias, and a tool of its own named `hand_over`: the factory refuses to start with either. Move the run that keeps the stack lander to this wf build, since an older one passes over what is handed over. Tell people and sessions to stop merging by hand.

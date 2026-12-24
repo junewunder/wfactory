@@ -129,8 +129,10 @@ fn listed(
 ) -> anyhow::Result<Report> {
     let mut approved = approved(gh, root, repo)?;
     approved.retain(|issue| !with_a_unit.contains(&issue_key(repo, issue.number)));
-    let ids: Vec<&str> = approved.iter().map(|issue| issue.id.as_str()).collect();
-    let trusted = gh.trusted(root, &ids)?;
+    let texts = approved
+        .iter()
+        .map(|issue| (issue.number, issue.id.as_str()));
+    let trusted = gh.trusted_among(root, "issue", texts)?;
     let mut report = Report::default();
     for issue in &approved {
         if !trusted.text(&issue.id) {

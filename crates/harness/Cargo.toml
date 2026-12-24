@@ -12,6 +12,7 @@ cases.workspace = true
 change-notes.workspace = true
 follow-ups.workspace = true
 goals.workspace = true
+guards.workspace = true
 jiff.workspace = true
 jobs.workspace = true
 lane.workspace = true

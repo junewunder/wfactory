@@ -184,6 +184,7 @@ impl Factory {
             has_checks: !self.owner_checks.is_empty(),
             has_jobs: !self.owner_jobs.is_empty(),
             proves_new_tests: self.proves_new_tests,
+            hands_over: self.stack_lander.is_some(),
         })
         .into_iter()
         .map(|tool| ToolShown {
@@ -486,6 +487,11 @@ impl Factory {
                 .hooks
                 .iter()
                 .map(|hooked| unprinted.prose(&hooked.name))
+                .collect(),
+            guards: self
+                .guards
+                .iter()
+                .map(|guard| unprinted.prose(&format!("{} ({})", guard.name, guard.answer)))
                 .collect(),
             start_lines: self
                 .start_lines

@@ -624,6 +624,7 @@ fn kept_on(store: &mut Store, build: &os::Build) -> KeptBy {
     KeptBy {
         run: run.id,
         build: build.clone(),
+        started_at: Some(now()),
     }
 }
 
@@ -670,8 +671,15 @@ fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
 #[test]
 fn a_kept_stack_lander_ends_to_be_looked_at_again_once_its_run_moves_gives_it_up_or_closes() {
     let look_again = ExitCode::from(os::LOOK_AGAIN_EXIT);
-    let changes: [fn(&mut Store); 3] = [
+    let changes: [fn(&mut Store); 4] = [
         |store| move_to(store, &build('b')),
+        |store| {
+            let run = Runs::new(store).open_run().unwrap().unwrap();
+            let later = || now() + MOMENT;
+            Runs::new(store)
+                .pass_on(&run, &"b".repeat(64), later)
+                .unwrap();
+        },
         |store| {
             let up = Up {
                 stack_lander: Some(false),
@@ -758,6 +766,66 @@ fn the_command_the_keeper_starts_asks_the_run_it_names() {
         ExitCode::from(os::LOOK_AGAIN_EXIT),
         "the run is on another wf build than this one"
     );
+}
+
+fn says_it_runs(fixture: &Fixture) -> bool {
+    let refs = ["for-each-ref", lane::STACK_LANDER_RUNS_REFS];
+    !git(&fixture.path("origin"), &refs).trim().is_empty()
+}
+
+#[test]
+fn a_lander_that_stays_says_it_runs_until_it_ends_and_one_that_makes_one_round_does_not() {
+    for once in [false, true] {
+        let fixture = Fixture::new();
+        let mut lander = lander_of_finished(&fixture, 1);
+        let origin = fixture.path("origin");
+        let (seen, during_the_gate) = channel();
+        let signals = fixture.signals.clone();
+        fixture.os.on_start(move |_| {
+            let refs = ["for-each-ref", lane::STACK_LANDER_RUNS_REFS];
+            seen.send(!git(&origin, &refs).trim().is_empty()).unwrap();
+            signals.send(TERM).unwrap();
+            vec![running()]
+        });
+        let ended = land(
+            &mut lander,
+            &mut fixture.jobs(&mut fixture.store(), &now),
+            &StackLanderArgs {
+                once,
+                idle: MOMENT,
+                most: 16,
+                run: None,
+            },
+            Output::of(false),
+        );
+        assert_eq!(ended.unwrap(), ExitCode::from(143));
+        assert_eq!(during_the_gate.recv().unwrap(), !once);
+        assert!(!says_it_runs(&fixture));
+    }
+}
+
+#[test]
+fn whoever_hands_over_is_told_when_no_stack_lander_runs() {
+    let told = |stack_lander| {
+        lane::HandedOver {
+            pull_request: 7,
+            url: String::from("https://github.test/o/r/pull/7"),
+            head: String::from(COMMIT),
+            onto: String::from("main"),
+            stack_lander,
+        }
+        .human()
+    };
+    let missing = "No stack lander runs for main on any machine";
+    assert!(told(lane::StackLanderSeen::Nowhere).contains(missing));
+    let runs = told(lane::StackLanderSeen::Runs);
+    assert!(!runs.contains(missing) && runs.contains(COMMIT), "{runs}");
+}
+
+#[test]
+fn a_factory_without_a_stack_lander_hands_nothing_over() {
+    let refused = crate::Factory::new("toy").hand_over(7, now(), Output::of(false));
+    assert_eq!(refused.unwrap_err().to_string(), NOT_SET_UP);
 }
 
 const HOUR: i64 = 3600;

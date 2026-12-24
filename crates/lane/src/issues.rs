@@ -572,7 +572,8 @@ impl Issues {
             "issue", "view", &shown, "--repo", &self.repo, "--json", "id", "--jq", ".id",
         ];
         let id = self.gh.run(&self.dir, &args)?;
-        if self.gh.trusted(&self.dir, &[&id])?.text(&id) {
+        let gh = self.gh.asking_about("issue", [number]);
+        if gh.trusted(&self.dir, &[&id])?.text(&id) {
             return Ok(());
         }
         Err(Error::IssueByOthers {

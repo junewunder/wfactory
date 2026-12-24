@@ -450,6 +450,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "guards"
+version = "0.1.0"
+dependencies = [
+ "wf",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1624,6 +1631,7 @@ dependencies = [
  "change-notes",
  "checked-out",
  "clap",
+ "globset",
  "jiff",
  "jobs",
  "lane",
@@ -1660,6 +1668,7 @@ dependencies = [
  "experiments",
  "follow-ups",
  "goals",
+ "guards",
  "jiff",
  "jobs",
  "lane",
