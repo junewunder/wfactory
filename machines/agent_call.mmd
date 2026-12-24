@@ -2,8 +2,11 @@ stateDiagram-v2
     [*] --> running
     running --> overtaken: begin_another
     running --> answered: answer
+    running --> left_running: leave_running
     running --> given_up: give_up
     overtaken --> answered: answer
+    overtaken --> left_running: leave_running
     overtaken --> given_up: give_up
+    left_running --> given_up: give_up
     answered --> [*]
     given_up --> [*]

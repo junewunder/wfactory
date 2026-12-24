@@ -7,6 +7,7 @@ use crate::Machine;
 pub enum State {
     Running,
     Overtaken,
+    LeftRunning,
     Answered,
     GivenUp,
 }
@@ -16,6 +17,7 @@ pub enum State {
 pub enum Event {
     BeginAnother,
     Answer,
+    LeaveRunning,
     GiveUp,
 }
 
@@ -29,15 +31,22 @@ impl Machine for State {
     const TABLE: &'static [(Self, Event, Self)] = &[
         (S::Running, E::BeginAnother, S::Overtaken),
         (S::Running, E::Answer, S::Answered),
+        (S::Running, E::LeaveRunning, S::LeftRunning),
         (S::Running, E::GiveUp, S::GivenUp),
         (S::Overtaken, E::Answer, S::Answered),
+        (S::Overtaken, E::LeaveRunning, S::LeftRunning),
         (S::Overtaken, E::GiveUp, S::GivenUp),
+        (S::LeftRunning, E::GiveUp, S::GivenUp),
     ];
 }
 
 impl State {
     pub fn surely_ran(self) -> bool {
         matches!(self, S::Running | S::Answered)
+    }
+
+    pub fn awaits_its_answer(self) -> bool {
+        matches!(self, S::Running | S::Overtaken)
     }
 }
 
@@ -52,6 +61,17 @@ mod tests {
         assert!(!overtaken.surely_ran());
         assert!(overtaken.on(Event::Answer).unwrap().surely_ran());
         assert!(!overtaken.on(Event::GiveUp).unwrap().surely_ran());
+    }
+
+    #[test]
+    fn a_call_answered_while_its_command_runs_on_is_in_doubt_until_it_is_given_up() {
+        for unanswered in [State::Running, State::Overtaken] {
+            assert!(unanswered.awaits_its_answer());
+            let left = unanswered.on(Event::LeaveRunning).unwrap();
+            assert!(!left.awaits_its_answer() && !left.is_final() && !left.surely_ran());
+            assert!(left.on(Event::Answer).is_none());
+            assert_eq!(left.on(Event::GiveUp), Some(State::GivenUp));
+        }
     }
 
     #[test]
