@@ -969,6 +969,7 @@ field os::ForgetError::NoAnswer::why: String
 field os::How::Exited::code: i32
 field os::How::Signaled::signal: i32
 field os::JobSpec::command: Vec<String>
+field os::JobSpec::cpu_weight: Option<u32>
 field os::JobSpec::dir: std::path::PathBuf
 field os::JobSpec::env: std::collections::BTreeMap<String, String>
 field os::JobSpec::launched_at: jiff::Timestamp
