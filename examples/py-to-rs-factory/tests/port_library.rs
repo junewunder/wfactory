@@ -15,6 +15,8 @@ const COST_PER_PAGE: &str = "catalogue.cost_per_page:cost_per_page";
 const TEXT_KEY: &str = "catalogue.text_key:text_key";
 const PARENT: usize = 1;
 const A_LANE_HAS_LOOKED: Duration = Duration::from_secs(2);
+const LOOK: Duration = Duration::from_millis(50);
+const LOOKS_FOR_A_LANES_END: u32 = 6000;
 const FILLED: &str = "items + per_page - 1";
 
 const WORKER: &str = r#"#!/bin/bash
@@ -33,6 +35,18 @@ if [ -e '@ROOT@/hold python' ]; then touch '@ROOT@/python held'; fi
 until [ ! -e '@ROOT@/hold python' ] || [ ! -d '@ROOT@' ]; do sleep 0.05; done
 PATH='@PATH@' exec python3 "$@"
 "#;
+
+struct Lane {
+    name: String,
+    process: Child,
+}
+
+impl Drop for Lane {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
 
 struct World {
     _dir: tempfile::TempDir,
@@ -174,12 +188,34 @@ impl World {
         self.once(&["lander"]);
     }
 
-    fn start_a_lane(&self, name: &str) -> Child {
-        self.command(&["lane", "--name", name, "--once"])
+    fn start_a_lane(&self, name: &str) -> Lane {
+        let process = self
+            .command(&["lane", "--name", name, "--once"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .unwrap()
+            .unwrap();
+        Lane {
+            name: String::from(name),
+            process,
+        }
+    }
+
+    #[track_caller]
+    fn ends_once(&self, mut lane: Lane, what: &str) {
+        for _ in 0..LOOKS_FOR_A_LANES_END {
+            if let Some(ended) = lane.process.try_wait().unwrap() {
+                assert!(ended.success(), "lane {} ended with {ended}", lane.name);
+                return;
+            }
+            std::thread::sleep(LOOK);
+        }
+        panic!(
+            "lane {} waited in vain until {what}: asked {:?}, units {}",
+            lane.name,
+            self.asked(),
+            Value::from(self.units())
+        );
     }
 
     fn hold(&self, what: &str) {
@@ -196,7 +232,7 @@ impl World {
             if holds() {
                 return;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(LOOK);
         }
         panic!("{what} did not happen: asked {:?}", self.asked());
     }
@@ -304,25 +340,25 @@ fn unrelated_ports_run_side_by_side_and_their_caller_starts_only_once_both_lande
     std::thread::sleep(A_LANE_HAS_LOOKED);
     assert_eq!(world.asked(), both, "the caller waits for its callees");
     assert!(
-        spare.try_wait().unwrap().is_none(),
+        spare.process.try_wait().unwrap().is_none(),
         "nothing is free to take"
     );
     world.let_go(PAGE_COUNT);
     world.let_go(PRICE_EACH);
-    for mut lane in lanes {
-        assert!(lane.wait().unwrap().success());
+    for lane in lanes {
+        world.ends_once(lane, "its port is handed to the lander");
     }
     world.lander();
-    assert!(spare.wait().unwrap().success(), "it resumes the parent");
+    world.ends_once(spare, "one callee landed and it can resume the parent");
     let mut spare = world.start_a_lane("t");
     std::thread::sleep(A_LANE_HAS_LOOKED);
     assert_eq!(world.asked(), both, "one callee has not landed yet");
     assert!(
-        spare.try_wait().unwrap().is_none(),
+        spare.process.try_wait().unwrap().is_none(),
         "nothing is free to take"
     );
     world.lander();
-    assert!(spare.wait().unwrap().success());
+    world.ends_once(spare, "both callees landed and their caller can start");
 
     let finished = world.finish();
     assert_eq!(
@@ -369,8 +405,8 @@ fn killed_after_one_port_landed_and_again_at_its_last_look_it_files_and_ports_no
     world.hold(second);
     let mut lane = world.start_a_lane("t");
     world.until("the second session", || world.asked().len() == 2);
-    lane.kill().unwrap();
-    lane.wait().unwrap();
+    lane.process.kill().unwrap();
+    lane.process.wait().unwrap();
     world.let_go(second);
     world.lane();
     world.lander();
@@ -380,8 +416,8 @@ fn killed_after_one_port_landed_and_again_at_its_last_look_it_files_and_ports_no
     let held = world.root.join("python held");
     world.until("the parent's last look", || held.exists());
     assert_eq!(world.state(PARENT), "claimed");
-    lane.kill().unwrap();
-    lane.wait().unwrap();
+    lane.process.kill().unwrap();
+    lane.process.wait().unwrap();
     world.let_go("python");
 
     let finished = world.finish();

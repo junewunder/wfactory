@@ -25,7 +25,7 @@ use crate::start::stop_started_jobs_past_their_limit;
 use crate::take::{LaneKind, Take, TakeFailed, Took, queued_units};
 use crate::tools::{SESSION_ENDED, session_place_of};
 use crate::usage::{Pause, USAGE_RECHECK};
-use crate::workspace::{hold_trees, is_work_tree_root, remove_work_tree};
+use crate::workspace::{TreesHeld, hold_trees, is_work_tree_root, remove_work_tree};
 use crate::{
     BASE_DIR, Cx, DEFAULT_EXPECTED, Error, LANDING_DIR, LANE_ACTOR, Outcome, Program, Setup, Stop,
     WORK_DIR,
@@ -339,47 +339,15 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     let mut jobs = Jobs::new(setup.store, setup.os);
     jobs.observe_all(now)?;
     jobs.sweep()?;
-    let unfinished: BTreeSet<(UnitId, u32)> = jobs
-        .list(None)?
-        .into_iter()
-        .filter(|job| !job.state.is_final())
-        .filter_map(|job| attempt_of_job(job.tag.as_deref()?))
-        .collect();
-    let running_in_places: BTreeSet<String> = jobs
-        .list(None)?
-        .into_iter()
-        .filter(|job| !job.state.is_final())
-        .filter_map(|job| {
-            let tag = job.tag.as_deref()?;
-            CheckRunTag::parse(tag)
-                .map(|run| CheckRunTag::of_check(run.unit, run.attempt, run.effect, run.check))
-                .or_else(|| {
-                    SessionBuildTag::parse(tag).map(|built| {
-                        SessionBuildTag::of_session(built.unit, built.attempt, built.effect)
-                    })
-                })
-        })
-        .collect();
     drop(jobs);
-    for (run, path) in session_places(&setup.state_dir)? {
-        let prefix = match &run {
-            Place::Check(run) => {
-                CheckRunTag::of_check(run.unit, run.attempt, run.effect, run.check)
-            }
-            Place::Builds(unit, attempt, effect) => {
-                SessionBuildTag::of_session(*unit, *attempt, *effect)
-            }
-        };
-        let (unit, attempt, effect) = run.session();
-        let run = SessionOf {
-            unit,
-            attempt,
-            effect,
-        };
-        let open = live(&units, run.unit, run.attempt) && open_sessions.contains(&run.effect);
-        if open || running_in_places.contains(&prefix) {
-            continue;
-        }
+    let mut places = session_places(&setup.state_dir)?;
+    places.retain(|(place, _)| !place.is_open(&units, &open_sessions));
+    if !places.is_empty() {
+        let look = Look::now(setup)?;
+        places.retain(|(place, _)| !look.is_used(place));
+    }
+    for (place, path) in places {
+        let (unit, attempt, effect) = place.session();
         let _alone = crate::keyed::hold_tree(
             &path.join(crate::keyed::KEYED_TREE),
             crate::keyed::TreeLock::Exclusive,
@@ -391,9 +359,9 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         })?;
         tracing::info!(
             name: "tidy.removed",
-            unit = run.unit.0,
-            attempt = run.attempt,
-            effect = run.effect,
+            unit = unit.0,
+            attempt,
+            effect,
             path = %path.display(),
             "tidy.removed"
         );
@@ -402,22 +370,100 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     let git = Git::limited_to(setup.settings.git_limit);
     let last_look = setup.watched.refs.take();
     let trees = hold_trees(&setup.state_dir)?;
-    let mut stale = Vec::new();
+    if !left_trees(&setup.state_dir, &units)?.is_empty() {
+        tidied
+            .removed
+            .extend(remove_left_trees(setup, &git, &trees)?);
+    }
+    if !tidied.removed.is_empty() {
+        git.run(&setup.repo.root, &["worktree", "prune"])?;
+    }
+    let last_look = last_look.filter(|_| tidied.removed.is_empty());
+    tidied.deleted_refs =
+        crate::unit_refs::delete_of_finished(setup, &git, trees, &units, last_look)?;
+    tidied.builds = crate::entries::prune(
+        setup.store,
+        &setup.state_dir,
+        setup.settings.builds_kept_unused,
+        now,
+    )?;
+    crate::pictures::remove_unneeded(setup.store, &setup.state_dir, now)?;
+    tidied.gave_back = crate::give_back::give_back_builds(
+        &Jobs::new(setup.store, setup.os),
+        setup.settings.git_limit,
+    )?;
+    Ok(tidied)
+}
+
+struct Look {
+    units: Vec<Unit>,
+    open_sessions: BTreeSet<i64>,
+    unfinished: BTreeSet<(UnitId, u32)>,
+    running_in_places: BTreeSet<String>,
+}
+
+impl Look {
+    fn now(setup: &mut Setup<'_>) -> Result<Look, Error> {
+        let units = Tracker::new(setup.store).list(None)?;
+        let open_sessions = open_sessions(setup.store)?;
+        let tags: Vec<String> = Jobs::new(setup.store, setup.os)
+            .list(None)?
+            .into_iter()
+            .filter(|job| !job.state.is_final())
+            .filter_map(|job| job.tag)
+            .collect();
+        Ok(Look {
+            units,
+            open_sessions,
+            unfinished: tags.iter().filter_map(|tag| attempt_of_job(tag)).collect(),
+            running_in_places: tags.iter().filter_map(|tag| place_of_job(tag)).collect(),
+        })
+    }
+
+    fn is_used(&self, place: &Place) -> bool {
+        place.is_open(&self.units, &self.open_sessions)
+            || self.running_in_places.contains(&place.prefix())
+    }
+}
+
+fn place_of_job(tag: &str) -> Option<String> {
+    let place = CheckRunTag::parse(tag).map(Place::Check).or_else(|| {
+        SessionBuildTag::parse(tag)
+            .map(|built| Place::Builds(built.unit, built.attempt, built.effect))
+    })?;
+    Some(place.prefix())
+}
+
+fn left_trees(
+    state_dir: &Path,
+    units: &[Unit],
+) -> Result<Vec<(UnitId, u32, PathBuf, bool)>, Error> {
+    let mut left = Vec::new();
     for (dir, in_work_dir) in [(WORK_DIR, true), (LANDING_DIR, false), (BASE_DIR, false)] {
-        for (unit, attempt, path) in trees_in(&setup.state_dir.join(dir))? {
+        for (unit, attempt, path) in trees_in(&state_dir.join(dir))? {
             let alive = match dir {
-                WORK_DIR => live(&units, unit, attempt),
-                BASE_DIR => live(&units, unit, attempt) || being_landed(&units, unit, attempt),
-                _ => being_landed(&units, unit, attempt),
+                WORK_DIR => live(units, unit, attempt),
+                BASE_DIR => step_may_come_back(units, unit, attempt),
+                _ => being_landed(units, unit, attempt),
             };
             if !alive {
-                stale.push((unit, attempt, path, in_work_dir));
+                left.push((unit, attempt, path, in_work_dir));
             }
         }
     }
-    stale.sort();
-    for (unit, attempt, path, in_work_dir) in stale {
-        if unfinished.contains(&(unit, attempt)) {
+    left.sort();
+    Ok(left)
+}
+
+fn remove_left_trees(
+    setup: &mut Setup<'_>,
+    git: &Git<'_>,
+    trees: &TreesHeld,
+) -> Result<Vec<PathBuf>, Error> {
+    let look = Look::now(setup)?;
+    let mut removed = Vec::new();
+    for (unit, attempt, path, in_work_dir) in left_trees(&setup.state_dir, &look.units)? {
+        if look.unfinished.contains(&(unit, attempt)) {
             tracing::info!(
                 name: "tidy.left_for_later",
                 unit = unit.0,
@@ -428,7 +474,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
             continue;
         }
         let git = git.in_trees_of(setup.store, unit, attempt);
-        let found = units.iter().find(|found| found.id == unit);
+        let found = look.units.iter().find(|found| found.id == unit);
         let unfinished_unit =
             found.is_some_and(|found| !matches!(found.state, State::Done | State::Dropped));
         if in_work_dir
@@ -460,7 +506,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
                 "tidy.kept_left_work"
             );
         }
-        remove_work_tree(&trees, &git, &setup.repo.root, &path)?;
+        remove_work_tree(trees, &git, &setup.repo.root, &path)?;
         tracing::info!(
             name: "tidy.removed",
             unit = unit.0,
@@ -468,26 +514,9 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
             path = %path.display(),
             "tidy.removed"
         );
-        tidied.removed.push(path);
+        removed.push(path);
     }
-    if !tidied.removed.is_empty() {
-        git.run(&setup.repo.root, &["worktree", "prune"])?;
-    }
-    let last_look = last_look.filter(|_| tidied.removed.is_empty());
-    tidied.deleted_refs =
-        crate::unit_refs::delete_of_finished(setup, &git, trees, &units, last_look)?;
-    tidied.builds = crate::entries::prune(
-        setup.store,
-        &setup.state_dir,
-        setup.settings.builds_kept_unused,
-        now,
-    )?;
-    crate::pictures::remove_unneeded(setup.store, &setup.state_dir, now)?;
-    tidied.gave_back = crate::give_back::give_back_builds(
-        &Jobs::new(setup.store, setup.os),
-        setup.settings.git_limit,
-    )?;
-    Ok(tidied)
+    Ok(removed)
 }
 
 fn open_sessions(store: &Store) -> Result<BTreeSet<i64>, Error> {
@@ -510,12 +539,22 @@ impl Place {
             Place::Builds(unit, attempt, effect) => (*unit, *attempt, *effect),
         }
     }
-}
 
-struct SessionOf {
-    unit: UnitId,
-    attempt: u32,
-    effect: i64,
+    fn prefix(&self) -> String {
+        match self {
+            Place::Check(run) => {
+                CheckRunTag::of_check(run.unit, run.attempt, run.effect, run.check)
+            }
+            Place::Builds(unit, attempt, effect) => {
+                SessionBuildTag::of_session(*unit, *attempt, *effect)
+            }
+        }
+    }
+
+    fn is_open(&self, units: &[Unit], open_sessions: &BTreeSet<i64>) -> bool {
+        let (unit, attempt, effect) = self.session();
+        live(units, unit, attempt) && open_sessions.contains(&effect)
+    }
 }
 
 fn session_places(state_dir: &Path) -> Result<Vec<(Place, PathBuf)>, Error> {

@@ -1210,6 +1210,30 @@ pub fn after_each_command<T>(
     tracing::subscriber::with_default(subscriber, work)
 }
 
+pub fn tidy_with_a_job_to_stop_while(harness: &Harness, meanwhile: impl FnOnce()) -> lane::Tidied {
+    let (looked, has_looked) = std::sync::mpsc::channel();
+    let (go, may_go) = std::sync::mpsc::channel::<()>();
+    let may_go = Mutex::new(may_go);
+    harness.os.on_stop(move |_| {
+        looked.send(()).unwrap();
+        may_go.lock().unwrap().recv().unwrap();
+        Some(Observed::Absent)
+    });
+    std::thread::scope(|scope| {
+        let go = go;
+        let tidying = scope.spawn(|| {
+            let mut store = harness.store();
+            lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap()
+        });
+        has_looked
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("give tidy a job to stop: this runs what happens meanwhile at that stop, once tidy has read the units");
+        meanwhile();
+        go.send(()).unwrap();
+        tidying.join().unwrap()
+    })
+}
+
 pub fn landing_checks() -> Vec<Check> {
     let mut checks = greeting_checks();
     checks.push(check("suite", "suite"));

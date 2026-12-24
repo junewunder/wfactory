@@ -868,6 +868,48 @@ fn tidy_stops_a_run_whose_session_step_ended_and_keeps_one_whose_session_is_open
 }
 
 #[test]
+fn tidy_keeps_the_place_of_a_check_whose_session_opened_after_tidy_read_the_sessions() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.check_ends(
+        "sleeper",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
+    let ask = asked(Vec::new());
+    let make_place = |effect: i64| {
+        let run = CheckRunTag::of_check(claim.unit.id, claim.attempt, effect, 0);
+        let keyed = harness.state_dir.join(lane::KEYED_DIR);
+        let place = keyed.join(format!("session-{run}"));
+        std::fs::create_dir_all(&place).unwrap();
+        place
+    };
+    let ended = open_session(&harness, &claim, &ask);
+    harness
+        .sql()
+        .execute(
+            "UPDATE effect SET result = '{}', ended_at = 0 WHERE id = ?1",
+            [ended],
+        )
+        .unwrap();
+    let of_ended = make_place(ended);
+    let elsewhere = harness.state_dir.join("elsewhere");
+    sleeper(&harness, &format!("t1.a1.e{ended}.c0.r1"), &elsewhere);
+    let of_open = std::cell::OnceCell::new();
+    let tidied = support::tidy_with_a_job_to_stop_while(&harness, || {
+        let open = open_session(&harness, &claim, &ask);
+        of_open.set(make_place(open)).unwrap();
+    });
+    assert!(
+        of_open.get().unwrap().is_dir(),
+        "read the sessions again before removing a place: {tidied:?}"
+    );
+    assert_eq!(tidied.removed, [of_ended]);
+}
+
+#[test]
 fn tidy_stops_a_run_whose_claim_ended_and_leaves_its_dirty_tree_while_the_run_is_still_going() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
