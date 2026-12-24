@@ -13,7 +13,7 @@ pub const HELD_LONG: SignedDuration = SignedDuration::from_hours(1);
 
 fn long_held(unit: UnitId, since: Timestamp, why: &str) -> String {
     format!(
-        "has the highest priority on the queue and has been held back for more than {HELD_LONG:#}, since {since}: it waits on {why}. To let a lane take it while the rest stay held, run `tracker exempt {unit} --note WHY`"
+        "is first in line on the queue and has been held back for more than {HELD_LONG:#}, since {since}: it waits on {why}. To let a lane take it while the rest stay held, run `tracker exempt {unit} --note WHY`"
     )
 }
 

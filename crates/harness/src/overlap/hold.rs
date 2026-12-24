@@ -137,9 +137,22 @@ fn watch_held(hand: &mut Hand<'_>) -> anyhow::Result<()> {
         listing,
         ..
     } = Listed::under(&only_this_hold, hand)?;
-    let units = hand.tracker().list(None)?;
-    let (first, held) = held_units(&store, &repo, &listing, &units, now)?;
-    Ok(hand.tracker().watch_held(&held, first, now)?)
+    look(&mut hand.tracker(), &store, &repo, &listing, now)
+}
+
+fn look(
+    tracker: &mut Tracker<'_>,
+    store: &Store,
+    repo: &str,
+    listing: &IssueListing,
+    now: Timestamp,
+) -> anyhow::Result<()> {
+    if listing.holds_failed {
+        return Ok(());
+    }
+    let units = tracker.list(None)?;
+    let (first, held) = held_units(store, repo, listing, &units, now)?;
+    Ok(tracker.watch_held(&held, first, now)?)
 }
 
 fn held_units(
@@ -168,9 +181,6 @@ fn held_units(
         else {
             continue;
         };
-        if unit.priority <= 0 {
-            continue;
-        }
         in_line.push((lane::issue_order(unit.priority, number), unit.id));
         if let Some(why) = why {
             held.insert(unit.id, why.clone());

@@ -2,7 +2,7 @@
 
 use jiff::SignedDuration;
 use lane::{Clock, Issues, LaneKind, Mode, Programs};
-use tracker::{Claim, HandOff, LanderTakes, NewUnit, On, Outside, Unit, UnitId};
+use tracker::{Claim, Cursor, HandOff, LanderTakes, NewUnit, NewsKind, On, Outside, Unit, UnitId};
 use wf::{Cx, IssueQueue, Outcome, Stop};
 
 use super::*;
@@ -187,13 +187,16 @@ impl World {
         Some(lane::issue_of_key(&unit.key.unwrap()).unwrap().number)
     }
 
-    fn held(&self) -> BTreeMap<u64, String> {
+    fn listing(&self, queue: &IssueQueue) -> IssueListing {
         let gh = self.fake.gh();
         let issues = Issues::new(&gh, &self.harness.root, REPO);
-        QUEUE
+        queue
             .listing(&issues, &self.harness.store(), self.harness.clock.now())
             .unwrap()
-            .factory_holds
+    }
+
+    fn held(&self) -> BTreeMap<u64, String> {
+        self.listing(&QUEUE).factory_holds
     }
 }
 
@@ -242,13 +245,36 @@ impl World {
     }
 
     fn held_in_line(&self) -> (Option<UnitId>, Vec<UnitId>) {
-        let gh = self.fake.gh();
-        let issues = Issues::new(&gh, &self.harness.root, REPO);
         let (store, now) = (self.harness.store(), self.harness.clock.now());
-        let listing = QUEUE.listing(&issues, &store, now).unwrap();
         let units = self.tracked(|tracker| tracker.list(None)).unwrap();
-        let (first, held) = held_units(&store, REPO, &listing, &units, now).unwrap();
+        let (first, held) = held_units(&store, REPO, &self.listing(&QUEUE), &units, now).unwrap();
         (first, held.into_keys().collect())
+    }
+
+    fn looks_under(&self, queue: &IssueQueue) {
+        let (store, now) = (self.harness.store(), self.harness.clock.now());
+        let listing = self.listing(queue);
+        self.tracked(|tracker| look(tracker, &store, REPO, &listing, now))
+            .unwrap();
+    }
+
+    fn looks_after(&self, minutes: i64) -> Vec<(UnitId, String)> {
+        self.harness
+            .clock
+            .advance(SignedDuration::from_mins(minutes));
+        self.looks_under(&QUEUE);
+        self.told()
+    }
+
+    fn told(&self) -> Vec<(UnitId, String)> {
+        let (store, now) = (self.harness.store(), self.harness.clock.now());
+        tracker::news(store.sql().unwrap(), Cursor::START, now, "")
+            .unwrap()
+            .items
+            .into_iter()
+            .filter(|item| item.kind == NewsKind::HeldLong)
+            .map(|item| (item.unit.unwrap(), item.says))
+            .collect()
     }
 }
 
@@ -301,7 +327,7 @@ fn an_exemption_taken_back_holds_the_issue_again() {
 }
 
 #[test]
-fn the_watch_follows_held_units_with_a_priority_and_finds_the_first_that_could_go() {
+fn the_watch_follows_every_held_unit_and_finds_the_first_that_could_go() {
     let blocked = Listed {
         blocked: true,
         ..names(60, &["src/9.rs"])
@@ -321,14 +347,84 @@ fn the_watch_follows_held_units_with_a_priority_and_finds_the_first_that_could_g
     world.in_flight(50, &["src/0.rs"]);
     world.queued(60, &[crate::READY], 9);
     world.queued(66, &[crate::READY], 8);
-    world.queued(61, &[crate::READY], 0);
+    let usual = world.queued(61, &[crate::READY], 0);
+    assert_eq!(world.held_in_line(), (Some(usual), vec![usual]));
     let urgent = world.queued(62, &[crate::READY], 5);
     let less = world.queued(63, &[crate::READY], 2);
-    assert_eq!(world.held_in_line(), (Some(urgent), vec![urgent, less]));
+    assert_eq!(
+        world.held_in_line(),
+        (Some(urgent), vec![usual, urgent, less])
+    );
     let free = world.queued(64, &[crate::READY], 7);
-    assert_eq!(world.held_in_line(), (Some(free), vec![urgent, less]));
+    assert_eq!(
+        world.held_in_line(),
+        (Some(free), vec![usual, urgent, less])
+    );
     world.exempts(62);
-    assert_eq!(world.held_in_line(), (Some(free), vec![less]));
+    assert_eq!(world.held_in_line(), (Some(free), vec![usual, less]));
+}
+
+#[test]
+fn a_unit_held_before_it_was_prioritized_is_told_at_the_next_look_with_the_time_the_hold_began() {
+    let world = World::new(&[
+        names(61, &["src/0.rs"]),
+        names(62, &["src/0.rs"]),
+        names(63, &["src/1.rs"]),
+    ]);
+    world.in_flight(50, &["src/0.rs"]);
+    let ahead = world.queued(61, &[crate::READY], 0);
+    let unit = world.queued(62, &[crate::READY], 0);
+    let began = world.harness.clock.now();
+    assert!(world.looks_after(0).is_empty());
+    let first_told = world.looks_after(120);
+    assert!(
+        matches!(first_told.as_slice(), [(told, _)] if *told == ahead),
+        "{first_told:?}"
+    );
+
+    world.queued(62, &[crate::READY], 5);
+    let told = world.looks_after(5);
+    let [_, (now_first, says)] = told.as_slice() else {
+        panic!("{told:?}");
+    };
+    assert_eq!(*now_first, unit);
+    assert!(says.contains(&format!("since {began}")), "{says}");
+
+    world.queued(62, &[crate::READY], 0);
+    assert_eq!(world.looks_after(5), told, "its hold still stands");
+    world.queued(62, &[crate::READY], 5);
+    assert_eq!(world.looks_after(90), told, "one hold is told once");
+}
+
+#[test]
+fn the_only_held_unit_is_told_after_an_hour_also_at_the_default_priority() {
+    let world = World::new(&[names(61, &["src/0.rs"]), names(62, &["src/1.rs"])]);
+    world.in_flight(50, &["src/0.rs"]);
+    let unit = world.queued(61, &[crate::READY], 0);
+    assert!(world.looks_after(0).is_empty());
+    assert!(world.looks_after(60).is_empty());
+    let told = world.looks_after(5);
+    assert!(
+        matches!(told.as_slice(), [(only, says)] if *only == unit && says.contains("src/0.rs")),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn a_look_whose_hold_could_not_be_read_neither_lifts_a_hold_nor_starts_its_hour_again() {
+    let unreadable = IssueQueue {
+        holds: Some(|_| Err(String::from("cannot read the checkout"))),
+        ..QUEUE
+    };
+    let world = World::new(&[names(61, &["src/0.rs"]), names(62, &["src/1.rs"])]);
+    world.in_flight(50, &["src/0.rs"]);
+    world.queued(61, &[crate::READY], 0);
+    assert!(world.looks_after(0).is_empty());
+    world.looks_under(&unreadable);
+    let told = world.looks_after(65);
+    assert_eq!(told.len(), 1, "{told:?}");
+    world.looks_under(&unreadable);
+    assert_eq!(world.looks_after(65), told);
 }
 
 #[test]

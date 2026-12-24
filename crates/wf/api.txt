@@ -936,6 +936,7 @@ field lane::issue_queue::IssueListing::complete: bool
 field lane::issue_queue::IssueListing::factory_holds: std::collections::BTreeMap<u64, String>
 field lane::issue_queue::IssueListing::graph: std::collections::BTreeMap<u64, std::collections::BTreeSet<u64>>
 field lane::issue_queue::IssueListing::holds: std::collections::BTreeMap<u64, Vec<String>>
+field lane::issue_queue::IssueListing::holds_failed: bool
 field lane::issue_queue::IssueListing::open: Vec<Issue>
 field lane::issue_queue::IssueListing::pull_requests: Vec<OpenPullRequest>
 field lane::issues::Assignee::login: String

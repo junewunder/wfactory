@@ -55,6 +55,7 @@ impl Hand<'_> {
             graph,
             mut holds,
             factory_holds,
+            holds_failed: _,
             complete: _,
         } = listing;
         let now = self.now();
@@ -266,6 +267,7 @@ mod tests {
             graph: BTreeMap::from([(1, parents.iter().copied().collect()), (2, BTreeSet::new())]),
             holds: BTreeMap::new(),
             factory_holds: BTreeMap::new(),
+            holds_failed: false,
             complete: true,
         };
         hand.reconcile(queue, &issues, listing(&[3]))?;
@@ -505,6 +507,7 @@ mod tests {
                 ]),
                 holds: BTreeMap::new(),
                 factory_holds: BTreeMap::new(),
+                holds_failed: false,
                 complete: true,
             },
         )?;
