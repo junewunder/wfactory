@@ -1,15 +1,17 @@
 mod unprinted;
 
+use jiff::SignedDuration;
 use serde::Serialize;
 
 use crate::commands::table;
 use crate::factory::ChosenBy;
 use crate::output::Render;
 
-pub use unprinted::Unprinted;
+pub use unprinted::{Printable, Unprinted, names_a_secret};
 
 pub const PROGRAMS_CHOOSE: &str = "The program of a kind names more in its code as it works a unit: the checks and jobs it runs or gives a session, another model for one step, and whether the work lands through the lander or a pull request. Those are not listed here.";
 const WFS_DEFAULT: &str = "wf's default";
+const SAME_AS_WFS_DEFAULT: &str = "the same as wf's default";
 const NONE: &str = "none";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -34,9 +36,30 @@ pub enum Group {
     Setup,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct Time(SignedDuration);
+
+impl From<SignedDuration> for Time {
+    fn from(time: SignedDuration) -> Time {
+        Time(time)
+    }
+}
+
+impl std::fmt::Display for Time {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl Serialize for Time {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct Description {
-    pub factory: String,
+    pub factory: Printable,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub kinds: Option<Kinds>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -67,34 +90,34 @@ pub struct Kinds {
 
 #[derive(Debug, Serialize)]
 pub struct KindShown {
-    pub kind: String,
+    pub kind: Printable,
     pub has_program: bool,
-    pub lanes: Vec<String>,
-    pub lanes_that_may_take_it: Vec<String>,
-    pub expected_to_take: Option<String>,
+    pub lanes: Vec<Printable>,
+    pub lanes_that_may_take_it: Vec<Printable>,
+    pub expected_to_take: Option<Time>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct LaneShown {
-    pub lane: String,
-    pub takes: String,
+    pub lane: Printable,
+    pub takes: Printable,
     pub chosen_by: ChosenBy,
 }
 
 #[derive(Debug, Serialize)]
 pub struct CheckShown {
-    pub check: String,
-    pub command: String,
-    pub time_limit: String,
-    pub run_by: String,
+    pub check: Printable,
+    pub command: Printable,
+    pub time_limit: Time,
+    pub run_by: Printable,
 }
 
 #[derive(Debug, Serialize)]
 pub struct JobShown {
-    pub job: String,
-    pub command: Option<String>,
-    pub time_limit: Option<String>,
-    pub target: Option<String>,
+    pub job: Printable,
+    pub command: Option<Printable>,
+    pub time_limit: Option<Time>,
+    pub target: Option<Printable>,
 }
 
 #[derive(Debug, Serialize)]
@@ -106,8 +129,8 @@ pub struct Tools {
 
 #[derive(Debug, Serialize)]
 pub struct ToolShown {
-    pub tool: String,
-    pub says: String,
+    pub tool: Printable,
+    pub says: Printable,
     pub chosen_by: ChosenBy,
     pub lanes_sessions: bool,
     pub owners_sessions: bool,
@@ -122,18 +145,19 @@ pub struct Functions {
 
 #[derive(Debug, Serialize)]
 pub struct FunctionShown {
-    pub name: String,
-    pub every: String,
+    pub name: Printable,
+    pub every: Time,
     pub chosen_by: ChosenBy,
 }
 
 #[derive(Debug, Serialize)]
 pub struct WorkerShown {
-    pub worker: Option<String>,
-    pub provider: String,
-    pub model: Option<String>,
+    pub worker: Option<Printable>,
+    pub provider: Printable,
+    pub model: Option<Printable>,
     pub effort: Option<&'static str>,
     pub permission_mode: Option<&'static str>,
+    pub permission_mode_chosen_by: Option<ChosenBy>,
     pub sets_without_showing: Vec<&'static str>,
     pub chosen_by: ChosenBy,
 }
@@ -152,54 +176,61 @@ pub enum Amount {
     Count(u32),
     Percent(u32),
     Bytes(u64),
-    Time(String),
+    Time(Time),
     Whether(bool),
     NoLimit,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Landing {
-    pub remote: String,
-    pub branch: String,
+    pub remote: Printable,
+    pub branch: Printable,
     pub branch_chosen_by: ChosenBy,
     pub lander_chosen_by: ChosenBy,
     pub names_each_units_scope: bool,
     pub scopes: Vec<ScopeShown>,
     pub stack_lander: Option<StackLanderShown>,
-    pub stack_lander_resolvers: Vec<String>,
+    pub stack_lander_resolvers: Vec<ResolverShown>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ResolverShown {
+    pub resolver: Printable,
+    pub settles: Vec<Printable>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct ScopeShown {
-    pub scope: String,
-    pub may_change: Vec<String>,
-    pub checks: Vec<String>,
+    pub scope: Printable,
+    pub may_change: Vec<Printable>,
+    pub checks: Vec<Printable>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct StackLanderShown {
-    pub gate: String,
-    pub commit_status: String,
+    pub gate: Printable,
+    pub commit_status: Printable,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Setup {
     pub built_from: Option<BuiltFrom>,
-    pub requires: Vec<String>,
+    pub requires: Vec<Printable>,
     pub needs_github_sign_in: bool,
-    pub gh: String,
-    pub reads_github_words_from: String,
-    pub gh_chosen_by: ChosenBy,
-    pub env: Vec<String>,
+    pub gh: Printable,
+    pub gh_chosen_by: Option<ChosenBy>,
+    pub reads_github_words_from: Printable,
+    pub reads_github_words_from_chosen_by: Option<ChosenBy>,
+    pub env: Vec<Printable>,
     pub prepares_work_trees: bool,
-    pub ground_rules: Vec<String>,
+    pub ground_rules: Vec<Printable>,
     pub news_moved: Vec<NewsMoved>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct BuiltFrom {
-    pub manifest: String,
-    pub binary: String,
+    pub manifest: Printable,
+    pub binary: Printable,
 }
 
 #[derive(Debug, Serialize)]
@@ -308,6 +339,13 @@ fn and_default(chosen_by: ChosenBy) -> String {
     }
 }
 
+fn and_whose(chosen_by: Option<ChosenBy>) -> String {
+    match chosen_by {
+        Some(chosen_by) => and_default(chosen_by),
+        None => format!(" ({SAME_AS_WFS_DEFAULT})"),
+    }
+}
+
 fn listed<T: AsRef<str>>(names: &[T]) -> String {
     if names.is_empty() {
         return NONE.to_owned();
@@ -383,10 +421,10 @@ fn checks_human(checks: &[CheckShown]) -> String {
         .iter()
         .map(|check| {
             vec![
-                check.check.clone(),
+                check.check.to_string(),
                 format!("limit {}", check.time_limit),
-                check.run_by.clone(),
-                check.command.clone(),
+                check.run_by.to_string(),
+                check.command.to_string(),
             ]
         })
         .collect();
@@ -403,16 +441,16 @@ fn jobs_human(jobs: &[JobShown]) -> String {
                 .map(|limit| format!("limit {limit}"));
             let command = job
                 .command
-                .clone()
-                .unwrap_or_else(|| String::from("started only where a program names it"));
+                .as_deref()
+                .unwrap_or("started only where a program names it");
             let target = job
                 .target
                 .as_ref()
                 .map(|target| format!("; target: {target}"));
             vec![
-                job.job.clone(),
+                job.job.to_string(),
                 limit.unwrap_or_default(),
-                command + &target.unwrap_or_default(),
+                format!("{command}{}", target.unwrap_or_default()),
             ]
         })
         .collect();
@@ -438,9 +476,9 @@ impl Tools {
                 .filter(|tool| tool.chosen_by == by)
                 .map(|tool| {
                     vec![
-                        tool.tool.clone(),
+                        tool.tool.to_string(),
                         tool.given_to().to_owned(),
-                        tool.says.clone(),
+                        tool.says.to_string(),
                     ]
                 })
                 .collect()
@@ -501,14 +539,18 @@ fn workers_human(workers: &[WorkerShown]) -> String {
     let rows: Vec<_> = workers
         .iter()
         .map(|worker| {
+            let whose = and_default(worker.chosen_by);
             let model = match &worker.model {
-                Some(model) => format!("model {model}"),
+                Some(model) => format!("model {model}{whose}"),
                 None => String::from("names no model"),
             };
             let effort = worker.effort.map(|effort| format!(", effort {effort}"));
-            let mode = worker
-                .permission_mode
-                .map(|mode| format!(", permission mode {mode}"));
+            let mode = worker.permission_mode.map(|mode| {
+                format!(
+                    ", permission mode {mode}{}",
+                    and_whose(worker.permission_mode_chosen_by)
+                )
+            });
             let unshown = (!worker.sets_without_showing.is_empty()).then(|| {
                 format!(
                     ", also sets {} (not printed)",
@@ -518,19 +560,14 @@ fn workers_human(workers: &[WorkerShown]) -> String {
             vec![
                 worker
                     .worker
-                    .clone()
-                    .unwrap_or_else(|| String::from("unless a step names one")),
-                worker.provider.clone(),
-                [
-                    Some(model),
-                    effort,
-                    mode,
-                    unshown,
-                    Some(and_default(worker.chosen_by)),
-                ]
-                .into_iter()
-                .flatten()
-                .collect(),
+                    .as_deref()
+                    .unwrap_or("unless a step names one")
+                    .to_owned(),
+                worker.provider.to_string(),
+                [Some(model), effort, mode, unshown]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
             ]
         })
         .collect();
@@ -543,7 +580,7 @@ impl Amount {
             Amount::Count(count) => count.to_string(),
             Amount::Percent(percent) => format!("{percent}%"),
             Amount::Bytes(bytes) => jobs::bytes_in_words(*bytes),
-            Amount::Time(time) => time.clone(),
+            Amount::Time(time) => time.to_string(),
             Amount::Whether(true) => String::from("yes"),
             Amount::Whether(false) => String::from("no"),
             Amount::NoLimit => String::from("no limit"),
@@ -618,7 +655,17 @@ impl Landing {
                 "resolvers",
                 format!(
                     "settle conflicts for the stack lander: {}",
-                    listed(&self.stack_lander_resolvers)
+                    listed(
+                        &self
+                            .stack_lander_resolvers
+                            .iter()
+                            .map(|it| {
+                                let settles: Vec<&str> =
+                                    it.settles.iter().map(|one| &**one).collect();
+                                format!("{} for {}", it.resolver, settles.join(" "))
+                            })
+                            .collect::<Vec<_>>()
+                    )
                 ),
             ));
         }
@@ -639,15 +686,16 @@ impl Setup {
         rows.push(fact(
             "GitHub",
             format!(
-                "{}; runs {}, reads words from {}{}",
+                "{}; runs {}{}, reads words from {}{}",
                 if self.needs_github_sign_in {
                     "needs a sign-in"
                 } else {
                     "needs no sign-in"
                 },
                 self.gh,
+                and_whose(self.gh_chosen_by),
                 self.reads_github_words_from,
-                and_default(self.gh_chosen_by)
+                and_whose(self.reads_github_words_from_chosen_by)
             ),
         ));
         let values = if self.env.is_empty() {
@@ -668,7 +716,7 @@ impl Setup {
         rows.extend(
             self.ground_rules
                 .iter()
-                .map(|rule| fact("ground rules", rule)),
+                .map(|rule| fact("ground rules", &**rule)),
         );
         rows.extend(self.news_moved.iter().map(|moved| {
             let tier = match moved.to {

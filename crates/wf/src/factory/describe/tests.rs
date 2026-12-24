@@ -248,12 +248,16 @@ fn defaults_say_in_words_that_they_are_wfs() {
     };
     let plain = Factory::new("f");
     let set = Factory::new("f")
-        .worker(lane::ClaudeCode::new("opus"))
+        .worker(lane::ClaudeCode::new("opus").permission_mode(lane::PermissionMode::default()))
         .remote("origin", "main")
         .lander(lane::serial)
         .queued_lane("queue", &["fold"])
         .session_tools(true)
-        .gh(lane::Gh::default())
+        .gh(lane::Gh {
+            program: "other-gh".into(),
+            words_from: lane::WordsFrom::Nobody,
+            ..lane::Gh::default()
+        })
         .queue_cap(10);
     for start in [
         "unless a step names one",
@@ -269,6 +273,64 @@ fn defaults_say_in_words_that_they_are_wfs() {
         let own = line_with(&set, start);
         assert!(!own.contains("wf's default"), "{own}");
     }
+}
+
+#[test]
+fn a_part_the_factory_left_alone_is_wfs_though_the_factory_gave_the_rest() {
+    let factory = Factory::new("f")
+        .worker(lane::ClaudeCode::new("haiku"))
+        .named_worker("second", lane::Codex::new("m"))
+        .named_worker(
+            "third",
+            lane::ClaudeCode::new("m").permission_mode(lane::PermissionMode::default()),
+        )
+        .gh(lane::Gh {
+            words_from: lane::WordsFrom::Nobody,
+            ..lane::Gh::default()
+        });
+    let said = json_of(&factory);
+    let workers: Vec<_> = said["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|worker| {
+            assert_eq!(worker["permission_mode"], "accept_edits");
+            (
+                worker["chosen_by"].as_str().unwrap(),
+                worker["permission_mode_chosen_by"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        workers,
+        [("factory", "wf"), ("factory", "wf"), ("factory", "factory")]
+    );
+    let setup = &said["setup"];
+    assert_eq!(setup["gh_chosen_by"], Value::Null);
+    assert_eq!(setup["reads_github_words_from_chosen_by"], "factory");
+    let human = human_of(&factory);
+    for line in [
+        "model haiku, permission mode accept_edits (wf's default)",
+        "runs gh (the same as wf's default), reads words from nobody\n",
+    ] {
+        assert!(human.contains(line), "{line} not in {human}");
+    }
+    let plain = human_of(&Factory::new("f"));
+    let both = "model opus (wf's default), permission mode accept_edits (wf's default)";
+    assert!(plain.contains(both), "{plain}");
+}
+
+#[test]
+fn a_text_that_describe_shows_has_a_type_that_only_unprinted_makes() {
+    let raw: Vec<&str> = include_str!("../../describe.rs")
+        .lines()
+        .filter(|line| line.starts_with("    pub ") && !line.contains(" fn "))
+        .filter(|line| line.contains("String"))
+        .collect();
+    assert!(
+        raw.is_empty(),
+        "{raw:?} could print a value of the environment or the path of a secret file: make each a Printable, from a method of Unprinted"
+    );
 }
 
 #[test]
@@ -361,8 +423,23 @@ fn values_of_the_environment_and_paths_of_secret_files_are_named_and_never_print
         ..check(name)
     };
     let sentence = format!("Send as {value} with {folder}/api-token");
-    let factory = Factory::new("f")
+    let short = "rel-7";
+    let secret_file = "deploy/secrets/prod.env";
+    let factory = Factory::new(&format!("f {value}"))
         .env("SENDS_AS", value)
+        .env("RELEASE", short)
+        .program(&format!("kind {value}"), works_nothing)
+        .queued_lane(&format!("lane {value}"), &[&format!("queued {value}")])
+        .every(
+            &format!("every {value}"),
+            SignedDuration::from_mins(5),
+            |_| Ok(()),
+        )
+        .named_worker(&format!("worker {value}"), lane::Codex::new(value))
+        .named_worker("short", lane::Codex::new(short))
+        .stack_lander_resolves_with(vec![
+            lane::Resolver::new("list", [secret_file], |_, _| Ok(())).unwrap(),
+        ])
         .worker(lane::ClaudeCode::new("m").settings(&format!("{folder}/{value}.json")))
         .named_worker(
             "scripted",
@@ -370,12 +447,12 @@ fn values_of_the_environment_and_paths_of_secret_files_are_named_and_never_print
                 command: vec![format!("{folder}/{value}")],
             },
         )
-        .remote(&format!("https://me:{value}@example.com/r.git"), "main")
+        .remote(&format!("https://me:{value}@example.com/r.git"), short)
         .owner_check(holds("owners"))
         .owner_job(lane::Run::from(&holds("job")))
-        .stack_lander(holds("stack"), "gate")
+        .stack_lander(holds("stack"), &format!("gate {short}"))
         .scope(
-            lane::Scope::shared(["src/**"])
+            lane::Scope::shared([secret_file, &format!("out/{short}/**")])
                 .unwrap()
                 .check(holds("scope")),
         )
@@ -390,13 +467,17 @@ fn values_of_the_environment_and_paths_of_secret_files_are_named_and_never_print
     let json = json_of(&factory).to_string();
     let human = human_of(&factory);
     for said in [&json, &human] {
-        for hidden in [value, folder] {
+        for hidden in [value, folder, short, "deploy/secrets"] {
             assert!(!said.contains(hidden), "{hidden} in {said}");
         }
         for named in [
             "SENDS_AS",
             "--as=$SENDS_AS",
             "<path of owners.pem>",
+            "<path of prod.env>",
+            "out/$RELEASE/**",
+            "gate $RELEASE",
+            "kind $SENDS_AS",
             "settings",
         ] {
             assert!(said.contains(named), "{named} not in {said}");

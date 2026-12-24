@@ -335,6 +335,8 @@ A program cannot tell that a sentence filed as observed or inferred claims an ab
 `describe` says who chose each value.
 A factory that sets a limit to the value wf has today keeps it when wf's default moves, so comparing the two would tell its operator the wrong thing.
 So the setter records who chose.
+A factory hands over some settings whole, such as `Gh`, whose fields it fills itself.
+There nothing records who chose a part, so a part equal to wf's is called the same as wf's default and credited to nobody.
 
 ### `describe` opens neither the state nor the log
 

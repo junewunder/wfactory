@@ -274,6 +274,7 @@ impl Arm {
             extra_args,
             projects_dir: _,
         } = default_worker;
+        let permission_mode = permission_mode.unwrap_or_default();
         let default_worker =
             runs_the_default.then(|| json!([model, effort, permission_mode, settings, extra_args]));
         let mut given = self.clone();

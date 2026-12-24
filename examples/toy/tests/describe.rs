@@ -26,6 +26,7 @@ fn toy(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> String {
         .env_remove("WF_STATE_DIR")
         .env_remove(toy::SCOPES_ENV)
         .env_remove("TOY_WORKER")
+        .env_remove("TOY_CODEX_MODEL")
         .envs(env.iter().copied())
         .output()
         .unwrap();
@@ -105,6 +106,30 @@ fn describe_names_the_toys_environment_without_a_value_even_inside_a_command() {
         assert!(!said.contains(tests), "{said}");
         assert!(said.contains("$TOY_LANDING_TESTS clamp"), "{said}");
     }
+}
+
+#[test]
+fn describe_names_the_variable_a_workers_model_came_from() {
+    let dir = repository();
+    for model in ["made-up-model", "m-7"] {
+        let env = [("TOY_CODEX_MODEL", model)];
+        let human = toy(dir.path(), &["describe"], &env);
+        assert!(!human.contains(model), "{human}");
+        assert!(human.contains("model $TOY_CODEX_MODEL"), "{human}");
+        let said = json(dir.path(), &["describe", "--json"], &env);
+        assert_eq!(said["workers"][1]["model"], "$TOY_CODEX_MODEL");
+        assert!(!said.to_string().contains(model), "{said}");
+    }
+}
+
+#[test]
+fn describe_says_that_the_permission_mode_the_toy_never_sets_is_wfs() {
+    let dir = repository();
+    let said = json(dir.path(), &["describe", "workers", "--json"], &[]);
+    let worker = &said["workers"][0];
+    assert_eq!(worker["model"], "haiku");
+    assert_eq!(worker["chosen_by"], "factory");
+    assert_eq!(worker["permission_mode_chosen_by"], "wf");
 }
 
 #[test]

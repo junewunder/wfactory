@@ -6,8 +6,8 @@ use super::{Chosen, ChosenBy, Factory};
 use crate::describe::{
     Amount, BuiltFrom, CheckShown, Description, FunctionShown, Functions, Group, JobShown,
     KindShown, Kinds, Landing, LaneShown, LimitShown, NewsMoved, OwnersSession, PROGRAMS_CHOOSE,
-    ScopeShown, Setup, StackLanderShown, ToolShown, Tools, Unprinted, WorkerShown, first_sentence,
-    wf_tools,
+    Printable, ResolverShown, ScopeShown, Setup, StackLanderShown, Time, ToolShown, Tools,
+    Unprinted, WorkerShown, names_a_secret, wf_tools,
 };
 use crate::schedule::Runs;
 
@@ -18,13 +18,13 @@ impl Factory {
         let unprinted = Unprinted::new(self.env_not_to_print());
         let wants = |group: Group| only.is_none_or(|only| only == group);
         Description {
-            factory: self.name.clone(),
-            kinds: wants(Group::Kinds).then(|| self.kinds_shown()),
+            factory: unprinted.prose(&self.name),
+            kinds: wants(Group::Kinds).then(|| self.kinds_shown(&unprinted)),
             checks: wants(Group::Checks).then(|| self.checks_shown(&unprinted)),
             jobs: wants(Group::Jobs).then(|| self.jobs_shown(&unprinted)),
             tools: wants(Group::Tools).then(|| self.tools_shown(&unprinted)),
-            functions: wants(Group::Functions).then(|| self.functions_shown()),
-            workers: wants(Group::Workers).then(|| self.workers_shown()),
+            functions: wants(Group::Functions).then(|| self.functions_shown(&unprinted)),
+            workers: wants(Group::Workers).then(|| self.workers_shown(&unprinted)),
             limits: wants(Group::Limits).then(|| self.limits_shown()),
             landing: wants(Group::Landing).then(|| self.landing_shown(&unprinted)),
             setup: wants(Group::Setup).then(|| self.setup_shown(&unprinted)),
@@ -37,13 +37,13 @@ impl Factory {
     fn env_not_to_print(&self) -> BTreeMap<String, String> {
         let mut env: BTreeMap<String, String> = std::env::vars_os()
             .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-            .filter(|(name, _)| crate::up::is_secret(name))
+            .filter(|(name, _)| names_a_secret(name))
             .collect();
         env.extend(self.passed_env());
         env
     }
 
-    fn kinds_shown(&self) -> Kinds {
+    fn kinds_shown(&self, unprinted: &Unprinted) -> Kinds {
         let lanes = self.lane_kinds();
         let programs: BTreeSet<&str> = self.programs.kinds().collect();
         let named_by_lanes = lanes
@@ -57,18 +57,18 @@ impl Factory {
             .chain(named_by_lanes)
             .chain(self.expects.keys().map(String::as_str))
             .collect();
-        let lanes_where = |takes: &dyn Fn(&lane::LaneKind) -> bool| -> Vec<String> {
+        let lanes_where = |takes: &dyn Fn(&lane::LaneKind) -> bool| -> Vec<Printable> {
             lanes
                 .iter()
                 .filter(|lane| takes(lane))
-                .map(|lane| lane.name().to_owned())
+                .map(|lane| unprinted.prose(lane.name()))
                 .collect()
         };
         Kinds {
             kinds: kinds
                 .into_iter()
                 .map(|kind| KindShown {
-                    kind: kind.to_owned(),
+                    kind: unprinted.prose(kind),
                     has_program: programs.contains(kind),
                     lanes: lanes_where(&|lane| match lane.unit_kinds() {
                         Some(taken) => taken.iter().any(|taken| taken == kind),
@@ -77,14 +77,14 @@ impl Factory {
                     lanes_that_may_take_it: lanes_where(&|lane| {
                         lane.unit_kinds().is_none() && !lane.work_is_listed()
                     }),
-                    expected_to_take: self.expects.get(kind).map(in_words),
+                    expected_to_take: self.expects.get(kind).copied().map(Time::from),
                 })
                 .collect(),
             lanes: lanes
                 .iter()
                 .map(|lane| LaneShown {
-                    lane: lane.name().to_owned(),
-                    takes: what_it_takes(lane),
+                    lane: unprinted.prose(lane.name()),
+                    takes: unprinted.prose(&what_it_takes(lane)),
                     chosen_by: if self.kinds.is_empty() {
                         ChosenBy::Wf
                     } else {
@@ -96,26 +96,26 @@ impl Factory {
     }
 
     fn checks_shown(&self, unprinted: &Unprinted) -> Vec<CheckShown> {
-        let shown = |check: &lane::RunCheck, run_by: String| CheckShown {
-            check: check.name.clone(),
+        let shown = |check: &lane::RunCheck, run_by: &str| CheckShown {
+            check: unprinted.prose(&check.name),
             command: unprinted.command(&check.command),
-            time_limit: in_words(&check.time_limit),
-            run_by,
+            time_limit: Time::from(check.time_limit),
+            run_by: unprinted.prose(run_by),
         };
         let owners = self
             .owner_checks
             .iter()
-            .map(|check| shown(check, String::from("an owner's session")));
+            .map(|check| shown(check, "an owner's session"));
         let of_scopes = self.scopes.iter().flat_map(|scope| {
             scope
                 .checks()
                 .iter()
-                .map(|check| shown(check, format!("a landing in scope {}", scope.name())))
+                .map(|check| shown(check, &format!("a landing in scope {}", scope.name())))
         });
         let of_stacks = self
             .stack_lander
             .iter()
-            .map(|(gate, _)| shown(gate, String::from("the stack lander")));
+            .map(|(gate, _)| shown(gate, "the stack lander"));
         owners.chain(of_scopes).chain(of_stacks).collect()
     }
 
@@ -124,12 +124,12 @@ impl Factory {
             self.job_targets
                 .iter()
                 .find(|target| target.job == job)
-                .map(|target| first_sentence(&unprinted.text(&target.description)))
+                .map(|target| unprinted.first_sentence(&target.description))
         };
         let owners = self.owner_jobs.iter().map(|run| JobShown {
-            job: run.name.clone(),
+            job: unprinted.prose(&run.name),
             command: Some(unprinted.command(&run.command)),
-            time_limit: Some(in_words(&run.time_limit)),
+            time_limit: Some(Time::from(run.time_limit)),
             target: target_of(&run.name),
         });
         let only_in_programs = self
@@ -137,7 +137,7 @@ impl Factory {
             .iter()
             .filter(|target| !self.owner_jobs.iter().any(|run| run.name == target.job))
             .map(|target| JobShown {
-                job: target.job.clone(),
+                job: unprinted.prose(&target.job),
                 command: None,
                 time_limit: None,
                 target: target_of(&target.job),
@@ -149,8 +149,8 @@ impl Factory {
         let takes_units = self.programs.kinds().next().is_some();
         let served_to_lanes = *self.session_tools;
         let own = self.tools.iter().map(|tool| ToolShown {
-            tool: tool.name.clone(),
-            says: first_sentence(&unprinted.text(&tool.description)),
+            tool: unprinted.prose(&tool.name),
+            says: unprinted.first_sentence(&tool.description),
             chosen_by: ChosenBy::Factory,
             lanes_sessions: served_to_lanes,
             owners_sessions: takes_units || !tool.call.needs_a_unit(),
@@ -162,8 +162,8 @@ impl Factory {
         })
         .into_iter()
         .map(|tool| ToolShown {
-            tool: tool.name.to_owned(),
-            says: tool.says.to_owned(),
+            tool: Printable::of_wf(tool.name),
+            says: Printable::of_wf(tool.says),
             chosen_by: ChosenBy::Wf,
             lanes_sessions: served_to_lanes && tool.lanes_sessions,
             owners_sessions: tool.owners_sessions,
@@ -175,14 +175,14 @@ impl Factory {
         }
     }
 
-    fn functions_shown(&self) -> Functions {
+    fn functions_shown(&self, unprinted: &Unprinted) -> Functions {
         Functions {
             functions: self
                 .scheduled
                 .iter()
                 .map(|function| FunctionShown {
-                    name: function.name.clone(),
-                    every: in_words(&function.interval),
+                    name: unprinted.prose(&function.name),
+                    every: Time::from(function.interval),
                     chosen_by: match function.run {
                         Runs::Own(_) => ChosenBy::Factory,
                         Runs::Probes(_) => ChosenBy::Wf,
@@ -193,8 +193,8 @@ impl Factory {
                 .all_probes()
                 .iter()
                 .map(|probe| FunctionShown {
-                    name: probe.name.clone(),
-                    every: in_words(&probe.every),
+                    name: unprinted.prose(&probe.name),
+                    every: Time::from(probe.every),
                     chosen_by: ChosenBy::Factory,
                 })
                 .collect(),
@@ -202,16 +202,25 @@ impl Factory {
         }
     }
 
-    fn workers_shown(&self) -> Vec<WorkerShown> {
+    fn workers_shown(&self, unprinted: &Unprinted) -> Vec<WorkerShown> {
         let choice = lane::WorkerChoice::default();
         let shown = |name: Option<&String>, worker: &dyn lane::Worker, chosen_by| WorkerShown {
-            worker: name.cloned(),
-            provider: plain_provider(worker.provider()),
-            model: worker.asked_model(&choice).map(str::to_owned),
+            worker: name.map(|name| unprinted.prose(name)),
+            provider: unprinted.prose(&plain_provider(worker.provider())),
+            model: worker
+                .asked_model(&choice)
+                .map(|model| unprinted.setting(model)),
             effort: worker.asked_effort().map(lane::Effort::name),
             permission_mode: worker
                 .asked_permission_mode(&choice)
                 .map(lane::PermissionMode::name),
+            permission_mode_chosen_by: worker.asked_permission_mode(&choice).map(|_| {
+                if worker.leaves_permission_mode_to_wf() {
+                    ChosenBy::Wf
+                } else {
+                    chosen_by
+                }
+            }),
             sets_without_showing: worker.sets_without_showing(),
             chosen_by,
         };
@@ -224,7 +233,7 @@ impl Factory {
     }
 
     fn limits_shown(&self) -> Vec<LimitShown> {
-        let time = |time: &SignedDuration| Amount::Time(in_words(time));
+        let time = |time: &SignedDuration| Amount::Time(Time::from(*time));
         let count = |count: &u32| Amount::Count(*count);
         let bytes = |bytes: &u64| Amount::Bytes(*bytes);
         vec![
@@ -316,9 +325,12 @@ impl Factory {
     }
 
     fn landing_shown(&self, unprinted: &Unprinted) -> Landing {
+        let settings = |said: &[String]| -> Vec<Printable> {
+            said.iter().map(|one| unprinted.setting(one)).collect()
+        };
         Landing {
-            remote: unprinted.text(&self.remote),
-            branch: self.branch.clone(),
+            remote: unprinted.setting(&self.remote),
+            branch: unprinted.setting(&self.branch),
             branch_chosen_by: self.branch.by(),
             lander_chosen_by: self.lander.by(),
             names_each_units_scope: self.scope_of.is_some(),
@@ -326,12 +338,12 @@ impl Factory {
                 .scopes
                 .iter()
                 .map(|scope| ScopeShown {
-                    scope: scope.name().to_owned(),
-                    may_change: scope.may_change().patterns().to_vec(),
+                    scope: unprinted.prose(scope.name()),
+                    may_change: settings(scope.may_change().patterns()),
                     checks: scope
                         .checks()
                         .iter()
-                        .map(|check| check.name.clone())
+                        .map(|check| unprinted.prose(&check.name))
                         .collect(),
                 })
                 .collect(),
@@ -339,14 +351,15 @@ impl Factory {
                 .stack_lander
                 .as_ref()
                 .map(|(gate, status)| StackLanderShown {
-                    gate: gate.name.clone(),
-                    commit_status: status.clone(),
+                    gate: unprinted.prose(&gate.name),
+                    commit_status: unprinted.setting(status),
                 }),
             stack_lander_resolvers: self
                 .stack_lander_resolvers
                 .iter()
-                .map(|resolver| {
-                    format!("{} for {}", resolver.name(), resolver.patterns().join(" "))
+                .map(|resolver| ResolverShown {
+                    resolver: unprinted.prose(resolver.name()),
+                    settles: settings(resolver.patterns()),
                 })
                 .collect(),
         }
@@ -359,31 +372,43 @@ impl Factory {
                 .built_from
                 .as_ref()
                 .map(|(manifest, binary)| BuiltFrom {
-                    manifest: unprinted.text(manifest),
-                    binary: binary.clone(),
+                    manifest: unprinted.setting(manifest),
+                    binary: unprinted.setting(binary),
                 }),
             requires: self
                 .requires
                 .iter()
-                .map(|command| unprinted.text(command))
+                .map(|command| unprinted.setting(command))
                 .collect(),
             needs_github_sign_in: self.needs_github_sign_in,
-            gh: unprinted.text(&self.gh.program.to_string_lossy()),
+            gh: unprinted.setting(&self.gh.program.to_string_lossy()),
+            gh_chosen_by: part_chosen_by(
+                self.gh.by(),
+                self.gh.program.as_path(),
+                std::path::Path::new(lane::DEFAULT_GH_PROGRAM),
+            ),
             reads_github_words_from: match self.gh.words_from {
-                lane::WordsFrom::SignedInAccount => String::from("the signed-in account"),
+                lane::WordsFrom::SignedInAccount => Printable::of_wf("the signed-in account"),
                 lane::WordsFrom::SignedInAccountAnd(others) => {
-                    format!("the signed-in account and {}", others.join(", "))
+                    unprinted.prose(&format!("the signed-in account and {}", others.join(", ")))
                 }
-                lane::WordsFrom::Everyone => String::from("everyone"),
-                lane::WordsFrom::Nobody => String::from("nobody"),
+                lane::WordsFrom::Everyone => Printable::of_wf("everyone"),
+                lane::WordsFrom::Nobody => Printable::of_wf("nobody"),
             },
-            gh_chosen_by: self.gh.by(),
-            env: env.into_iter().cloned().collect(),
+            reads_github_words_from_chosen_by: part_chosen_by(
+                self.gh.by(),
+                &self.gh.words_from,
+                &lane::WordsFrom::default(),
+            ),
+            env: env
+                .into_iter()
+                .map(|name| Printable::name_of_a_variable(name))
+                .collect(),
             prepares_work_trees: self.prepare.is_some(),
             ground_rules: self
                 .ground_rules
                 .iter()
-                .map(|rules| first_sentence(&unprinted.text(rules)))
+                .map(|rules| unprinted.first_sentence(rules))
                 .collect(),
             news_moved: self
                 .news_tiers
@@ -411,8 +436,11 @@ fn limit<T>(
     }
 }
 
-fn in_words(time: &SignedDuration) -> String {
-    format!("{time:#}")
+fn part_chosen_by<T: PartialEq + ?Sized>(whole: ChosenBy, part: &T, wfs: &T) -> Option<ChosenBy> {
+    match whole {
+        ChosenBy::Factory if part == wfs => None,
+        whole => Some(whole),
+    }
 }
 
 fn what_it_takes(lane: &lane::LaneKind) -> String {

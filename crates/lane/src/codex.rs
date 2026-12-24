@@ -171,6 +171,9 @@ impl Worker for Codex {
     fn asked_permission_mode(&self, choice: &WorkerChoice) -> Option<PermissionMode> {
         Some(self.mode_for(choice))
     }
+    fn leaves_permission_mode_to_wf(&self) -> bool {
+        true
+    }
     fn plan(&self) -> Option<Plan> {
         Some(Plan::Codex)
     }
