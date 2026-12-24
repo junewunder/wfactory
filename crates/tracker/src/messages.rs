@@ -32,6 +32,13 @@ pub struct MessageOption {
 pub struct MessageId(pub i64);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandedOver {
+    pub id: MessageId,
+    pub tries: u32,
+    pub message: Message,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessagesNotTaken {
     pub messages: u32,
     pub first: String,
@@ -87,9 +94,14 @@ fn what_it_names(item: &NewsItem) -> Option<String> {
     }
     if let Some([first, others @ ..]) = item.units.as_deref() {
         let first = unit_in_words(first.unit, &first.title);
-        return Some(match others.len() {
-            0 => first,
-            others => format!("{first} and {others} more"),
+        let others: Vec<String> = others.iter().map(|other| other.unit.to_string()).collect();
+        return Some(match others.as_slice() {
+            [] => first,
+            [other] => format!("{first}, and for the same cause unit {other}"),
+            others => format!(
+                "{first}, and for the same cause units {}",
+                others.join(", ")
+            ),
         });
     }
     if let Some(lane) = &item.lane {
@@ -140,15 +152,6 @@ fn line_and_options(
         }
     };
     Ok((on_one_line(&line), options))
-}
-
-fn is_told_by_an_earlier_message(item: &NewsItem) -> bool {
-    item.held_before.is_some_and(|before| before > 0)
-        && item
-            .units
-            .iter()
-            .flatten()
-            .all(|unit| unit.stuck_again.is_none())
 }
 
 pub fn messages_not_taken(conn: &Connection) -> Result<Option<MessagesNotTaken>, Error> {
@@ -221,9 +224,6 @@ impl<'store> Messages<'store> {
         let change = self.store.change()?;
         let mut added = Vec::new();
         for item in items {
-            if is_told_by_an_earlier_message(item) {
-                continue;
-            }
             let (line, options) = line_and_options(change.sql(), item)?;
             change.sql().execute(
                 "INSERT INTO operator_message (kind, line, options, state, created_at, try_at)
@@ -243,8 +243,8 @@ impl<'store> Messages<'store> {
             params![CURSOR_KEY, cursor.to_string()],
         )?;
         change.commit()?;
-        for (message, kind) in added {
-            tracing::info!(name: "message.added", message, kind = %kind, "message.added");
+        for (id, kind) in added {
+            tracing::info!(name: "message.added", id, kind = %kind, "message.added");
         }
         Ok(())
     }
@@ -278,7 +278,7 @@ impl<'store> Messages<'store> {
         &mut self,
         factory: &str,
         now: Timestamp,
-    ) -> Result<Option<(MessageId, Message)>, Error> {
+    ) -> Result<Option<HandedOver>, Error> {
         type Found = (i64, String, String, String);
         let read = |row: &Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?));
         let found: Option<Found> = self
@@ -307,21 +307,22 @@ impl<'store> Messages<'store> {
         let id = MessageId(id);
         let mut change = self.store.change()?;
         let kept = Kept::read(change.sql(), id)?;
+        let tries = kept.tries + 1;
         let to = change.transition(
             kept.id,
             kept.state,
             Event::Send,
             KEEPER_ACTOR,
             "",
-            serde_json::json!({ "try": kept.tries + 1 }),
+            serde_json::json!({ "try": tries }),
             now,
         )?;
         change.sql().execute(
-            "UPDATE operator_message SET state = ?2, tries = tries + 1 WHERE id = ?1",
-            params![id.0, to.to_string()],
+            "UPDATE operator_message SET state = ?2, tries = ?3 WHERE id = ?1",
+            params![id.0, to.to_string(), tries],
         )?;
         change.commit()?;
-        Ok(Some((id, message)))
+        Ok(Some(HandedOver { id, tries, message }))
     }
 
     pub fn answered(

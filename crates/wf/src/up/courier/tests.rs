@@ -12,7 +12,7 @@ use tracker::{
     QuestionOption, Runs, StopTime, Tracker, UnitId, Up,
 };
 
-use super::{ANSWERS_WITHIN, Courier, LAST_ONES_WITHIN, Sender};
+use super::{ANSWERS_WITHIN, Courier, LAST_ONES_WITHIN, LOOKS_FOR_NEWS_EVERY, Sender};
 use crate::up::{KEEP_EVERY, keep};
 
 const LEASE: SignedDuration = SignedDuration::from_hours(12);
@@ -43,6 +43,12 @@ fn close_the_run(path: &Path, now: Timestamp) {
 
 impl Factory {
     fn with_a_run(until: StopTime) -> Factory {
+        let factory = Factory::at_rest();
+        factory.up(until);
+        factory
+    }
+
+    fn at_rest() -> Factory {
         let began = Timestamp::from_second(1_800_000_000).unwrap();
         let factory = Factory {
             dir: tempfile::tempdir().unwrap(),
@@ -57,13 +63,18 @@ impl Factory {
                 memory_in_use: None,
             }]
         });
+        factory
+    }
+
+    fn up(&self, until: StopTime) {
         let up = Up {
             lanes: Some(1),
             until,
             ..Up::default()
         };
-        Runs::new(&mut factory.store()).up(&up, began).unwrap();
-        factory
+        Runs::new(&mut self.store())
+            .up(&up, self.clock.now())
+            .unwrap();
     }
 
     fn path(&self) -> PathBuf {
@@ -86,7 +97,7 @@ impl Factory {
         (unit, claim.attempt)
     }
 
-    fn stick(&self, title: &str, cause: Cause) {
+    fn stick(&self, title: &str, cause: Cause) -> UnitId {
         let (unit, attempt) = self.unit_claimed_by(title, "lane-2");
         Tracker::new(&mut self.store())
             .escalate_with_cause(
@@ -97,6 +108,17 @@ impl Factory {
                 self.clock.now(),
             )
             .unwrap();
+        unit
+    }
+
+    fn carry_all(&self, courier: &mut Courier<'_>) {
+        self.clock.advance(LOOKS_FOR_NEWS_EVERY);
+        courier.carry();
+        courier.hear_the_one_on_its_way();
+    }
+
+    fn lines_sent(&self) -> Vec<String> {
+        self.sent().into_iter().map(|(_, sent)| sent.line).collect()
     }
 
     fn sender(&self, answer: impl Fn(usize) -> Answers + Send + Sync + 'static) -> Sender {
@@ -261,12 +283,7 @@ fn the_end_of_a_run_is_sent_before_the_keeper_that_closed_it_ends() {
     });
     let kept = factory.keep(factory.sender(|_| Ok(())));
     assert!(matches!(kept, Kept::Closed(_)), "{kept:?}");
-    let lines: Vec<String> = factory
-        .sent()
-        .into_iter()
-        .map(|(_, sent)| sent.line)
-        .collect();
-    assert_eq!(lines, ["run ended: run 1"]);
+    assert_eq!(factory.lines_sent(), ["run ended: run 1"]);
 }
 
 #[test]
@@ -420,7 +437,7 @@ fn a_sender_that_hangs_holds_up_neither_the_keeper_nor_another_message() {
 }
 
 #[test]
-fn one_cause_that_stops_many_units_is_one_message() {
+fn units_found_stuck_for_one_cause_at_one_look_are_one_message_that_names_each() {
     let factory = Factory::with_a_run(StopTime::Keep);
     factory.unit_claimed_by("Fold the maps", "lane-1");
     let tiers = BTreeMap::new();
@@ -428,14 +445,132 @@ fn one_cause_that_stops_many_units_is_one_message() {
     courier.carry();
     for title in ["Name the maps", "Colour the maps", "Sell the maps"] {
         factory.stick(title, Cause::Network);
-        factory.clock.advance(SignedDuration::from_secs(10));
-        courier.carry();
-        courier.hear_the_one_on_its_way();
     }
-    let lines: Vec<String> = factory
-        .sent()
-        .into_iter()
-        .map(|(_, sent)| sent.line)
-        .collect();
-    assert_eq!(lines, ["unit stuck: unit 2 \"Name the maps\""]);
+    factory.carry_all(&mut courier);
+    for title in ["Print the maps", "Hang the maps"] {
+        factory.stick(title, Cause::Network);
+    }
+    factory.carry_all(&mut courier);
+    factory.stick("Burn the maps", Cause::Network);
+    factory.carry_all(&mut courier);
+    assert_eq!(
+        factory.lines_sent(),
+        [
+            "unit stuck: unit 2 \"Name the maps\", and for the same cause units 3, 4",
+            "unit stuck: unit 5 \"Print the maps\", and for the same cause unit 6",
+            "unit stuck: unit 7 \"Burn the maps\"",
+        ]
+    );
+}
+
+#[test]
+fn a_unit_stuck_for_a_cause_whose_earlier_unit_was_requeued_is_sent() {
+    let factory = Factory::with_a_run(StopTime::Keep);
+    factory.unit_claimed_by("Fold the maps", "lane-1");
+    let tiers = BTreeMap::new();
+    let mut courier = factory.courier(&tiers, factory.sender(|_| Ok(())));
+    courier.carry();
+    let earlier = factory.stick("Name the maps", Cause::Network);
+    factory.carry_all(&mut courier);
+    let mut store = factory.store();
+    let mut tracker = Tracker::new(&mut store);
+    let now = factory.clock.now();
+    tracker
+        .requeue(earlier, "the network is back", now)
+        .unwrap();
+    let again = tracker.claim("lane-2", LEASE, now).unwrap().unwrap();
+    assert_eq!(again.unit.id, earlier);
+    tracker
+        .finish(earlier, again.attempt, "it worked", now)
+        .unwrap();
+    factory.clock.advance(SignedDuration::from_mins(24));
+    factory.stick("Colour the maps", Cause::Network);
+    factory.carry_all(&mut courier);
+    assert_eq!(
+        factory.lines_sent(),
+        [
+            "unit stuck: unit 2 \"Name the maps\"",
+            "unit stuck: unit 3 \"Colour the maps\"",
+        ]
+    );
+}
+
+#[test]
+fn a_unit_stuck_for_a_cause_that_stopped_another_before_the_first_up_with_a_sender_is_sent() {
+    let factory = Factory::at_rest();
+    factory.stick("Name the maps", Cause::Network);
+    factory.clock.advance(A_MINUTE);
+    factory.up(StopTime::Keep);
+    factory.unit_claimed_by("Fold the maps", "lane-1");
+    let tiers = BTreeMap::new();
+    let mut courier = factory.courier(&tiers, factory.sender(|_| Ok(())));
+    factory.carry_all(&mut courier);
+    assert_eq!(factory.sent(), [], "what came before the sender is not new");
+    factory.clock.advance(A_MINUTE);
+    factory.stick("Colour the maps", Cause::Network);
+    factory.carry_all(&mut courier);
+    assert_eq!(
+        factory.lines_sent(),
+        ["unit stuck: unit 3 \"Colour the maps\""]
+    );
+}
+
+#[test]
+fn what_the_sender_and_the_keeper_log_of_a_message_carries_its_id_its_kind_and_the_try() {
+    let factory = Factory::with_a_run(StopTime::Keep);
+    factory.unit_claimed_by("Fold the maps", "lane-1");
+    let log = factory.dir.path().join("log.db");
+    let (layer, guard) =
+        logdb::open(&log, String::from("test"), |error| panic!("{error}")).unwrap();
+    test_log::captured_by(layer, || {
+        let capture = test_log::this_threads_capture();
+        let path = factory.path();
+        let sender = factory.sender(move |tries| {
+            capture.takes(|| tracing::warn!(tries, "sender.refused"));
+            if tries == 1 {
+                return Err(String::from("no route"));
+            }
+            open(&path)
+                .sql()
+                .unwrap()
+                .execute("UPDATE operator_message SET state = 'taken'", [])
+                .unwrap();
+            Ok(())
+        });
+        let tiers = BTreeMap::new();
+        let mut courier = factory.courier(&tiers, sender);
+        courier.carry();
+        factory.stick("Name the maps", Cause::NeedsOwner);
+        factory.carry_all(&mut courier);
+        factory.clock.advance(LONGEST_MESSAGE_PAUSE);
+        factory.carry_all(&mut courier);
+    });
+    drop(guard);
+    let logged = |name: &str| {
+        logdb::Reader::open(&log, None)
+            .unwrap()
+            .query(&format!(
+                "SELECT DISTINCT span.name, span.fields ->> '$.id', span.fields ->> '$.kind',
+                   span.fields ->> '$.try'
+                 FROM event JOIN span ON span.id = event.span
+                 WHERE event.name = '{name}' ORDER BY span.id"
+            ))
+            .unwrap()
+            .rows
+    };
+    let around = |tries: u32| {
+        vec![
+            serde_json::json!("message"),
+            serde_json::json!(1),
+            serde_json::json!("unit_stuck"),
+            serde_json::json!(tries),
+        ]
+    };
+    assert_eq!(logged("sender.refused"), [around(1), around(2)]);
+    assert_eq!(logged("messages.failed"), [around(2)]);
+    let added = logdb::Reader::open(&log, None)
+        .unwrap()
+        .query("SELECT fields ->> '$.id' FROM event WHERE name = 'message.added'")
+        .unwrap();
+    assert_eq!(added.rows, [[serde_json::json!(1)]]);
 }

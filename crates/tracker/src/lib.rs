@@ -128,8 +128,8 @@ pub use crate::lane_waits::{
 pub use crate::left_running::LeftRunning;
 pub use crate::lengths::{LAST_FINISHED, LEAST_FINISHED};
 pub use crate::messages::{
-    FIRST_MESSAGE_PAUSE, LONGEST_MESSAGE_PAUSE, Message, MessageId, MessageOption, Messages,
-    MessagesNotTaken, messages_not_taken,
+    FIRST_MESSAGE_PAUSE, HandedOver, LONGEST_MESSAGE_PAUSE, Message, MessageId, MessageOption,
+    Messages, MessagesNotTaken, messages_not_taken,
 };
 pub use crate::news::{
     BrokenAt, Cursor, LANDER_SEAT, LONG_FOLDER_WAIT, LONG_WAIT, LandedUnit, News, NewsItem,

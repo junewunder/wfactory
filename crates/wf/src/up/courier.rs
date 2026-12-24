@@ -6,7 +6,7 @@ use std::time::Duration;
 use jiff::SignedDuration;
 use lane::{Clock, Stopwatch};
 use store::Store;
-use tracker::{Cursor, Message, MessageId, Messages, NewsKind, Tier};
+use tracker::{Cursor, HandedOver, Message, MessageId, Messages, NewsKind, Tier};
 
 pub type Sender = Arc<dyn Fn(&Message) -> Result<(), String> + Send + Sync>;
 
@@ -19,6 +19,7 @@ const SENDS_AT_ONCE: usize = 10;
 
 struct OnItsWay {
     message: MessageId,
+    span: tracing::Span,
     answers: Receiver<Result<(), String>>,
     since: Stopwatch,
     answer: Option<Result<(), String>>,
@@ -111,7 +112,7 @@ impl<'a> Courier<'a> {
     pub fn hear_the_one_on_its_way(&mut self) {
         let watch = Stopwatch::start(self.clock);
         while self.on_its_way.is_some() && watch.elapsed(self.clock) <= ANSWERS_WITHIN {
-            self.try_to(|courier| courier.hear().map(|_| ()));
+            self.hear();
             if self.on_its_way.is_some() {
                 self.clock.sleep(LOOKS_AT_THE_LAST_ONES_EVERY);
             }
@@ -120,7 +121,7 @@ impl<'a> Courier<'a> {
 
     fn try_to(&mut self, step: impl FnOnce(&mut Self) -> anyhow::Result<()>) {
         if let Err(why) = step(self) {
-            tracing::warn!(name: "messages.failed", why = %why, "messages.failed");
+            warn_of(&why);
         }
     }
 
@@ -155,29 +156,34 @@ impl<'a> Courier<'a> {
             self.took_over = true;
         }
         for _ in 0..SENDS_AT_ONCE {
-            if !self.hear()? {
+            if !self.hear() {
                 return Ok(());
             }
             let now = self.clock.now();
             let next = Messages::new(&mut self.store).send_next(self.factory, now)?;
-            let Some((id, message)) = next else {
+            let Some(next) = next else {
                 return Ok(());
             };
-            self.hand_over(id, message);
+            self.hand_over(next);
         }
-        self.hear().map(|_| ())
+        self.hear();
+        Ok(())
     }
 
-    fn hand_over(&mut self, id: MessageId, message: Message) {
+    fn hand_over(&mut self, HandedOver { id, tries, message }: HandedOver) {
+        let span = tracing::info_span!("message", id = id.0, kind = %message.kind, "try" = tries);
+        let around_the_sender = span.clone();
         let (answered, answers) = channel();
         let sender = Arc::clone(&self.sender);
         let started = std::thread::Builder::new()
             .name(String::from("sender"))
             .spawn(move || {
-                let _ = answered.send(sender(&message));
+                let answer = around_the_sender.in_scope(|| sender(&message));
+                let _ = answered.send(answer);
             });
         self.on_its_way = Some(OnItsWay {
             message: id,
+            span,
             answers,
             since: Stopwatch::start(self.clock),
             answer: started
@@ -186,19 +192,27 @@ impl<'a> Courier<'a> {
         });
     }
 
-    fn hear(&mut self) -> anyhow::Result<bool> {
+    fn hear(&mut self) -> bool {
         let Some(on_its_way) = &mut self.on_its_way else {
-            return Ok(true);
+            return true;
         };
-        let message = on_its_way.message;
+        let (message, span) = (on_its_way.message, on_its_way.span.clone());
         let Some(answer) = on_its_way.listen(self.clock) else {
-            return Ok(false);
+            return false;
         };
         let now = self.clock.now();
-        Messages::new(&mut self.store).answered(message, answer, now)?;
+        let _entered = span.enter();
+        if let Err(why) = Messages::new(&mut self.store).answered(message, answer, now) {
+            warn_of(&why.into());
+            return false;
+        }
         self.on_its_way = None;
-        Ok(true)
+        true
     }
+}
+
+fn warn_of(why: &anyhow::Error) {
+    tracing::warn!(name: "messages.failed", why = %why, "messages.failed");
 }
 
 #[cfg(test)]

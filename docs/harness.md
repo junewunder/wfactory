@@ -279,7 +279,8 @@ Everything it promises nothing about is the factory's own Rust.
   The run's keeper hands it each news that wakes, as `Factory::news_tier` sets it, also while every lane is in a long session, and the end of the run before the keeper ends.
   A `Message` holds the kind, the factory's name, one line and a question's options: the line names the unit by number and title, and a question by its title, never a body, a question's detail or a report.
   The first `up` with a sender starts with what happens from that `up` on.
-  Units stuck for one machine-wide cause are one message, unless one was requeued and is stuck for it again.
+  Units that the keeper finds stuck for one machine-wide cause at the same look are one message, which names the first by number and title and the others by number.
+  A unit that it finds stuck for that cause later is a message of its own.
   A sender that fails, panics or gives no answer within 30 seconds is tried again after 10 seconds, and then after pauses that double up to 15 minutes, while `status` shows the standing fault `messages_not_taken` with what it last said.
   A sender that answers later than that has its message sent again, so give it a shorter time limit of its own.
   A message can also come twice when the keeper was killed before it recorded the answer.
