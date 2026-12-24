@@ -1,0 +1,2 @@
+What changed: Every factory has the command tracker tell UNIT TEXT, which gives a text to the session running on a unit with the next answer of a wf tool, or to the unit's next session in its prompt. tracker::Error has the variants EmptyMessage, MessageTooLong, NoSessionToTell and CorruptToldMessage, and tracker::OwnerAction has Tell.
+What to do: Nothing, unless your code matches every variant of tracker::Error or tracker::OwnerAction: give it arms for the new ones.

@@ -1,0 +1,8 @@
+stateDiagram-v2
+    [*] --> untold
+    untold --> waiting: tell
+    waiting --> given: answer
+    waiting --> in_prompt: prompt
+    in_prompt --> given: read
+    in_prompt --> waiting: never_read
+    given --> [*]

@@ -1,7 +1,10 @@
 use serde::Serialize;
-use tracker::{Candidate, Child, Need, Parent, Transition, Unit, UnitId, Waiting as UnitWait};
+use tracker::{
+    Candidate, Child, Need, Parent, ToldMessage, Transition, Unit, UnitId, Waiting as UnitWait,
+};
 
 use super::needs::need_line;
+use super::tell::told_line;
 use super::units::{child_line, describe, labels_cell};
 use crate::commands::{Call, table};
 use crate::like::{made_from_line, made_like_line};
@@ -21,6 +24,7 @@ pub(super) fn show(id: UnitId, call: Call<'_>) -> anyhow::Result<()> {
             made_from: tracker.made_from(id)?,
             undoes: tracker.undoes(id)?,
             undone_by: tracker.undone_by(id)?,
+            told: tracker.told(id)?,
             transitions,
             candidates: tracker.candidates(id)?,
         })
@@ -46,6 +50,8 @@ struct Shown {
     undoes: Option<Unit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     undone_by: Option<Unit>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    told: Vec<ToldMessage>,
     transitions: Vec<Transition>,
     candidates: Vec<Candidate>,
 }
@@ -140,6 +146,7 @@ impl Render for Shown {
         if let Some(waiting) = &self.waiting {
             lines.extend(wait_lines(waiting));
         }
+        lines.extend(self.told.iter().map(told_line));
         if !self.children.is_empty() {
             lines.push(format!("children ({}):", self.children.len()));
             lines.extend(self.children.iter().map(child_line));

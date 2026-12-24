@@ -51,6 +51,7 @@ mod scope_seats;
 mod seats;
 mod session_settings;
 mod take_unit;
+mod told_messages;
 mod types;
 mod undoes;
 mod wait_input;
@@ -175,6 +176,9 @@ pub use crate::session_settings::{
     started_with,
 };
 pub use crate::take_unit::NotTaken;
+pub use crate::told_messages::{
+    GivenIn, GivenTo, LONGEST_MESSAGE_BYTES, ToSession, ToldMessage, ToldMessages, told_messages,
+};
 pub use crate::types::{
     Answer, AskedBy, Asking, Candidate, CandidateId, Cause, Claim, EVERY_LABEL, Ensured, HandOff,
     JOB_PREFIX, LABEL_NAME_RULE, LabelChange, LabelFilter, Need, Needed, NewQuestion, NewUnit,
@@ -1068,6 +1072,10 @@ impl<'store> Tracker<'store> {
         )?;
         change.commit()?;
         Ok(unit)
+    }
+
+    pub fn told(&self, id: UnitId) -> Result<Vec<ToldMessage>, Error> {
+        told_messages(self.store.sql()?, id)
     }
 
     pub fn candidates(&self, id: UnitId) -> Result<Vec<Candidate>, Error> {

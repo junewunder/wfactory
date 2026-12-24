@@ -73,6 +73,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A crash loses nothing",
     },
     Promise {
+        name: "a-message-to-a-session-is-given-once",
+        opening: "`tracker tell UNIT TEXT` reaches the session or review running on a unit",
+    },
+    Promise {
         name: "an-unlanded-attempt-keeps-its-cause",
         opening: "An attempt that ends without landing keeps a cause beside its note",
     },
