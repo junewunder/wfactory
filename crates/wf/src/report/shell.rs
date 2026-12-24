@@ -4,15 +4,18 @@ use std::path::Path;
 
 mod exit;
 pub mod git;
+mod places;
 mod public;
 
 pub use exit::{ToldByExit, told_by_exit};
+pub use places::{Placed, is_complete, placed, words_that_run};
 pub use public::{PublicCommand, PublicShell};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
     Word(Word),
     Separator(Joint),
+    Paren(Paren),
     Pipe,
     Redirect { op: String, takes_target: bool },
     Heredoc(usize),
@@ -25,6 +28,12 @@ enum Joint {
     Or,
     Background,
     Group,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Paren {
+    Opens,
+    Closes,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -106,6 +115,7 @@ pub struct Simple {
     heredoc: Option<String>,
     here_string: Option<String>,
     redirects: Vec<(String, Option<Word>)>,
+    subshells: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +145,7 @@ struct Lexer {
     pending: Vec<Pending>,
     data_since_paren: Option<usize>,
     in_a_test: bool,
+    is_cut_off: bool,
 }
 
 impl Lexer {
@@ -148,6 +159,7 @@ impl Lexer {
             pending: Vec::new(),
             data_since_paren: None,
             in_a_test: false,
+            is_cut_off: false,
         }
     }
 
@@ -196,10 +208,11 @@ impl Lexer {
         while let Some(c) = self.peek(0) {
             self.at += 1;
             if c == close {
-                break;
+                return text;
             }
             text.push(c);
         }
+        self.is_cut_off = true;
         text
     }
 
@@ -210,7 +223,7 @@ impl Lexer {
             match c {
                 '"' => {
                     self.at += 1;
-                    break;
+                    return;
                 }
                 '\\' => {
                     self.at += 1;
@@ -231,6 +244,7 @@ impl Lexer {
                 }
             }
         }
+        self.is_cut_off = true;
     }
 
     fn take_dollar_quoted(&mut self) {
@@ -239,7 +253,7 @@ impl Lexer {
         while let Some(c) = self.peek(0) {
             self.at += 1;
             match c {
-                '\'' => break,
+                '\'' => return,
                 '\\' => {
                     self.word().text.push('\\');
                     if let Some(escaped) = self.peek(0) {
@@ -250,6 +264,7 @@ impl Lexer {
                 c => self.word().text.push(c),
             }
         }
+        self.is_cut_off = true;
     }
 
     fn take_backticks(&mut self) {
@@ -301,6 +316,7 @@ impl Lexer {
         let closed = inside.scan_to_closing_paren();
         self.chars = inside.chars;
         self.at = inside.at;
+        self.is_cut_off |= inside.is_cut_off || !closed;
         let script_end = if closed { self.at - 1 } else { self.at };
         let script: String = self.chars[start..script_end].iter().collect();
         let word = self.word();
@@ -341,6 +357,7 @@ impl Lexer {
             let mut body = Vec::new();
             loop {
                 if self.at >= self.chars.len() {
+                    self.is_cut_off = true;
                     break;
                 }
                 let start = self.at;
@@ -424,13 +441,17 @@ impl Lexer {
         });
     }
 
-    fn run(mut self) -> (Vec<Token>, Vec<String>) {
+    fn scan_all(&mut self) {
         while self.scan_to_closing_paren() {
             self.end_word();
-            self.tokens.push(Token::Separator(Joint::Group));
+            self.tokens.push(Token::Paren(Paren::Closes));
         }
         self.end_word();
         self.read_bodies();
+    }
+
+    fn run(mut self) -> (Vec<Token>, Vec<String>) {
+        self.scan_all();
         (self.tokens, self.bodies)
     }
 
@@ -492,10 +513,11 @@ impl Lexer {
                         _ => self.end_word(),
                     }
                     self.at += 1;
-                    self.tokens.push(Token::Separator(match c {
-                        ';' => Joint::Sequence,
-                        _ => Joint::Group,
-                    }));
+                    self.tokens.push(match c {
+                        '(' => Token::Paren(Paren::Opens),
+                        ')' => Token::Paren(Paren::Closes),
+                        _ => Token::Separator(Joint::Sequence),
+                    });
                 }
                 '&' if self.peek(1) == Some('>') => {
                     self.end_word();
@@ -544,6 +566,7 @@ impl Lexer {
                 }
             }
         }
+        self.is_cut_off |= open > 0;
         false
     }
 }
@@ -598,6 +621,8 @@ fn parts(command: &str) -> Parts {
     let mut found = Parts::default();
     let mut commands = vec![Simple::default()];
     let mut text: Vec<String> = Vec::new();
+    let mut subshells: Vec<usize> = Vec::new();
+    let mut opened = 0;
     let mut tokens = tokens.into_iter().peekable();
     while let Some(token) = tokens.next() {
         let Some(simple) = commands.last_mut() else {
@@ -606,7 +631,20 @@ fn parts(command: &str) -> Parts {
         match token {
             Token::Word(word) => {
                 text.push(shown(&word));
+                simple.subshells.clone_from(&subshells);
                 simple.words.push(word);
+            }
+            Token::Paren(paren) => {
+                found.end_one(&mut commands, &mut text, Joint::Group);
+                match paren {
+                    Paren::Opens => {
+                        opened += 1;
+                        subshells.push(opened);
+                    }
+                    Paren::Closes => {
+                        subshells.pop();
+                    }
+                }
             }
             Token::Separator(then) => found.end_one(&mut commands, &mut text, then),
             Token::Pipe => {
@@ -1154,6 +1192,12 @@ const LEADING_KEYWORDS: [&str; 10] = [
 ];
 const DECLARES: [&str; 5] = ["export", "declare", "local", "readonly", "typeset"];
 const WRAPPERS: [&str; 6] = ["timeout", "nohup", "env", "command", "exec", "nice"];
+const WRAPPER_FLAGS_WITH_A_VALUE: [(&str, &[&str]); 4] = [
+    ("timeout", &["-s", "--signal", "-k", "--kill-after"]),
+    ("env", &["-u", "--unset", "-C", "--chdir"]),
+    ("exec", &["-a"]),
+    ("nice", &["-n", "--adjustment"]),
+];
 const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
 const TEST_OPENS: &str = "[[";
 const TEST_CLOSES: &str = "]]";
@@ -1227,11 +1271,7 @@ impl Simple {
                 };
                 return (Some(ran), assigned);
             }
-            let its_own = rest
-                .iter()
-                .take_while(|word| word.text.starts_with('-') || is_duration(&word.text))
-                .count();
-            words = &rest[its_own..];
+            words = after_what_the_wrapper_takes(&program, rest);
         }
         (None, assigned)
     }
@@ -1247,6 +1287,24 @@ impl Simple {
             None => self.heredoc.clone(),
         }
     }
+}
+
+fn after_what_the_wrapper_takes<'a>(wrapper: &str, mut words: &'a [Word]) -> &'a [Word] {
+    let takes_a_value = |word: &Word| {
+        WRAPPER_FLAGS_WITH_A_VALUE
+            .iter()
+            .any(|(name, flags)| *name == wrapper && flags.contains(&word.text.as_str()))
+    };
+    while let Some((first, rest)) = words.split_first()
+        && (first.text.starts_with('-') || is_duration(&first.text))
+    {
+        words = if takes_a_value(first) {
+            rest.get(1..).unwrap_or_default()
+        } else {
+            rest
+        };
+    }
+    words
 }
 
 fn is_duration(text: &str) -> bool {
@@ -1549,6 +1607,19 @@ mod tests {
             ["grep", "sleep", "done"]
         );
         assert_eq!(ran("timeout -k 5 10m nohup /bin/sleep 5"), ["sleep"]);
+        for wrapped in [
+            "timeout -s KILL 600 sleep 5",
+            "timeout --signal KILL --kill-after 5 10m sleep 5",
+            "timeout --signal=KILL 600 sleep 5",
+            "timeout -v -sKILL 600 sleep 5",
+            "env -i -u HOME A=1 sleep 5",
+            "env -C /tmp sleep 5",
+            "exec -a other sleep 5",
+            "nice -n 10 sleep 5",
+        ] {
+            assert_eq!(ran(wrapped), ["sleep"], "{wrapped}");
+        }
+        assert_eq!(ran("timeout -s"), [""; 0]);
         assert_eq!(
             ran("timeout 60 bash -lc 'sleep 5 && tail a.log'"),
             ["bash", "sleep", "tail"]
