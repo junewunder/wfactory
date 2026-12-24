@@ -278,7 +278,7 @@ fn neither_a_comment_nor_what_the_worker_tells_the_owner_supplies_acceptance() {
     github.world.workers_edit_by(&format!(
         r#"echo hello > {EDITED}
 wf=$(eval "set -- $WF_SUBMIT"; echo "$1")
-echo '{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"tell_owner","arguments":{{"try":"from-worker","shows":"It greets.","scope":"as_asked"}}}}}}' | "$wf" mcp"#
+echo '{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"tell_owner","arguments":{{"try":"from-worker","shows":"It greets.","scope":"as_asked","picked":[]}}}}}}' | "$wf" mcp"#
     ));
     github.works_the_issue();
     assert_eq!(

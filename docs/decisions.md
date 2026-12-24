@@ -330,6 +330,21 @@ Regular expressions are left out: a dialect git does not read, such as `\d`, fin
 The search runs at the record's commit, as quotes are read there: a record says what was true then, and whether it still is, is another question.
 A program cannot tell that a sentence filed as observed or inferred claims an absence, nor that an inference follows, so a reader still judges those.
 
+### A record cites another by claim, and says how that record holds it
+
+A parent that quotes its child's file would turn what the child inferred into something observed.
+So a record is no evidence for an observed claim, and a citation copies the claim's words and names it observed, absent or inferred, which the check compares.
+It names the commit the record landed at, since a later answer to the same question may differ.
+Searches leave records out: each holds the text it looked for, so one answer would make the next claim of absence fail.
+
+### Whether a record leaves out a smaller question is checked apart from whether it holds
+
+A record cannot show what its question was split into, nor that one part got stuck: no file landed for that part.
+The program knows both from its wait and hands them to a second check, so a valid record that hides a gap does not land.
+That two claims contradict each other no program can tell.
+The check makes the parent cite each child that found something, and the reviewer asks for the unknown between them.
+Whoever asks the question splits it, in the payload, so a replay files the same units.
+
 ## Storage and logging
 
 ### One SQLite file holds the state
@@ -1203,6 +1218,14 @@ A look with no answer ends the launch: a stall that long cannot be told from a m
 All of it ends before another process would call the job lost, as that clock starts after admission.
 Given up: a gone manager is reported after 19 seconds.
 
+### A launch reserves what its job needs, and lets the admission lock go before it asks the service manager
+
+The lock was held until the launch was answered, so one stall kept the machine's other jobs waiting.
+Now each need is a file beside the lock, counted with the running jobs and read first, or a job starting between the two reads would be in neither.
+The launcher keeps its file locked, so a file nobody holds was left by a dead one, and counts until a launch that old is called lost.
+After a stall a job can be loaded and still queued: its file is gone by then, so its unit counts as a running one.
+Given up: a killed launcher's memory stays held for up to 30 seconds, and an older wf counts no reservation.
+
 ### A read of the service manager is asked twice, the second time for longer
 
 A read changes nothing, so asking again is safe, and a short first try finds a call that was lost.
@@ -1311,6 +1334,17 @@ A copy of the running image survives both a rebuild during `up` and deletion of 
 A session that outlives its lane can still call that copy to submit or start its tools.
 The job names the wf build that launched it because the step may have begun on an earlier one while waiting for room.
 The keeper service still needs its copy after `down` for the next login.
+
+### A change note is asked for only when a factory that compiled may stop compiling
+
+A note for every difference would be written without thought, so additions need none.
+A new enum variant does, since a factory may match them all.
+A type wf hands out unexported counts too, but may move or gain members.
+Types are told apart by origin: several share a last name, and `?` needs a conversion from exactly one.
+The comparison is with the merge base, because a listing regenerated in the same change would hide a break.
+A note names each broken item, or it would excuse a second.
+No gate sees a rule changed behind the same signature: its author adds a note unasked.
+The number ends the version line: builds in use read what precedes it.
 
 ### Installing an older wf build does not take a migration back
 
@@ -2051,3 +2085,16 @@ The questions and stuck units also change as the owner acts on them.
 So the summary is a file written at the end, and never worked out later from the store.
 When the last run left none, showing the one before it would tell the owner about the wrong night, so the command names the run that has none.
 An `up` that takes the run back at the last moment leaves a file for a run that goes on: the command passes over it, and the run's real end writes it again.
+
+### The status page takes markup and text through two functions, and tells the browser to load nothing
+
+A title can come from an issue somebody else wrote, and the page opens in the owner's browser.
+Escaping at each place a title is shown fails at the one place that forgets.
+So the function for markup takes only `&'static str`, and everything read from the store has one way in, which escapes it.
+The page's content policy is a second guard: markup that got through all the same could still run or load nothing.
+
+### A page of titles leaves out a question's options and a stuck unit's cause
+
+`--titles-only` is for a page that goes where others can read it.
+An option says what would change, and a program names its causes, so both can tell what the title does not.
+The page keeps titles, ids, times, states and the names of lanes, steps, checks and faults.

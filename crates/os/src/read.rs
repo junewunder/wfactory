@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::launch::{LAUNCH_LIMITS, STALL_A_CALL_OUTLASTS};
+use crate::launch::STALL_A_CALL_OUTLASTS;
 use crate::promised::ADMISSION_WAIT;
 use crate::run::{Ran, RunError, run};
 
@@ -23,12 +23,8 @@ const _: () = assert!(
 );
 
 const _: () = assert!(
-    READ_LIMITS
-        .total()
-        .saturating_add(LAUNCH_LIMITS.total())
-        .as_millis()
-        < ADMISSION_WAIT.as_millis(),
-    "an admission is held while the running jobs are read and the job is launched: keep READ_LIMITS and LAUNCH_LIMITS together below ADMISSION_WAIT, or the next launch gives up behind one stall"
+    READ_LIMITS.total().as_millis() < ADMISSION_WAIT.as_millis(),
+    "an admission is held while the running jobs are read: keep READ_LIMITS below ADMISSION_WAIT, or the next launch gives up behind one stall"
 );
 
 impl ReadLimits {
