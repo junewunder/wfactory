@@ -4,10 +4,13 @@ use std::process::ExitCode;
 use anyhow::Context;
 use jiff::Timestamp;
 
-use super::Factory;
+use super::{Chosen, Factory};
 use crate::cli::{Global, HookArgs};
-use crate::hook::{Answer, Event, Handler, Step};
+use crate::hook::{Answer, Event, Handler, Moment, Step};
 use crate::output::{self, Output};
+use crate::start::{self, LINES_WAIT, LeftOut, Start, StartLine, StartText};
+
+const START_TEXT: &str = "start text";
 
 pub(super) struct Hooked {
     pub(super) name: String,
@@ -23,8 +26,18 @@ impl Factory {
         self
     }
 
+    pub fn start_line(mut self, line: StartLine) -> Factory {
+        self.start_lines.push(line);
+        self
+    }
+
+    pub fn start_text_bytes(mut self, most: usize) -> Factory {
+        self.start_text_bytes = Chosen::by_factory(most);
+        self
+    }
+
     pub(super) fn answer_hook(&self, args: &HookArgs, global: &Global) -> ExitCode {
-        if self.hooks.is_empty() {
+        if self.hooks.is_empty() && self.start_lines.is_empty() {
             return ExitCode::SUCCESS;
         }
         self.hear(args, global).unwrap_or_else(|error| {
@@ -40,6 +53,9 @@ impl Factory {
         let event = Event::read(args.app, &input, Step::of_this_process()).with_context(|| {
             format!("the hook's input is not JSON of a moment {} has", args.app)
         })?;
+        if self.hooks.is_empty() && !self.tells_the_start(&event.moment) {
+            return Ok(ExitCode::SUCCESS);
+        }
         let state_dir = crate::logging::state_dir(global.state_dir.as_deref())?;
         if let Err(error) = crate::logging::create_state_dir(&state_dir) {
             output::error(&error);
@@ -70,24 +86,54 @@ impl Factory {
             effect = event.step.map(|step| step.effect),
         );
         let _entered = span.enter();
-        self.hooks
-            .iter()
-            .map(|Hooked { name, handler }| {
-                let hand = self.hand(state_dir, clock, Output::ASIDE);
-                match handler.call(event, hand) {
-                    Ok(answer) => {
-                        if answer != Answer::Nothing {
-                            let answered: &str = (&answer).into();
-                            tracing::info!(name: "hook.answered", handler = name, answered, "hook.answered");
-                        }
-                        answer
+        let told_at_the_start = self.start_text(event, clock());
+        let handled = self.hooks.iter().map(|Hooked { name, handler }| {
+            let hand = self.hand(state_dir, clock, Output::ASIDE);
+            match handler.call(event, hand) {
+                Ok(answer) => {
+                    if answer != Answer::Nothing {
+                        let answered: &str = (&answer).into();
+                        tracing::info!(name: "hook.answered", handler = name, answered, "hook.answered");
                     }
-                    Err(error) => {
-                        tracing::warn!(name: "hook.failed", handler = name, error = format!("{error:#}"), "hook.failed");
-                        Answer::Nothing
-                    }
+                    answer
                 }
-            })
-            .collect()
+                Err(error) => {
+                    tracing::warn!(name: "hook.failed", handler = name, error = format!("{error:#}"), "hook.failed");
+                    Answer::Nothing
+                }
+            }
+        });
+        told_at_the_start.into_iter().chain(handled).collect()
+    }
+
+    fn tells_the_start(&self, moment: &Moment) -> bool {
+        !self.start_lines.is_empty() && matches!(moment, Moment::SessionStarts(_))
+    }
+
+    fn start_text(&self, event: &Event, now: Timestamp) -> Option<Answer> {
+        if !self.tells_the_start(&event.moment) {
+            return None;
+        }
+        let start = Start::new(
+            event.folder.clone(),
+            (&self.remote, &self.branch),
+            now,
+            LINES_WAIT,
+        );
+        let StartText { text, left_out } = start::text(
+            &self.start_lines,
+            &start,
+            *self.start_text_bytes,
+            LINES_WAIT,
+        );
+        for LeftOut { name, why, error } in left_out {
+            tracing::warn!(name: "hook.start_line_left_out", line = name, why = %why, error, "hook.start_line_left_out");
+        }
+        if text.is_empty() {
+            return None;
+        }
+        let bytes = text.len();
+        tracing::info!(name: "hook.answered", handler = START_TEXT, answered = "for_agent", bytes, "hook.answered");
+        Some(Answer::ForAgent(text))
     }
 }

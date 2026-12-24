@@ -320,6 +320,11 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A handler that fails refuses nothing and logs `hook.failed`.
      `mcp --install` sets the hooks for Claude Code; other apps get none yet.
      A session started in a folder below the checkout's top gets none either, since Claude Code reads no settings from above it; one that moves there later keeps them.
+   - facts about the checkout that sessions spend their first calls on → `Factory::start_line`, once for each line: `wf::start` has `BRANCH`, `UNCOMMITTED` and `DISTANCE`, and a factory can add a function of its own with a name and a rank.
+     A new, resumed or compacted session is told them through the same hook, before any handler's answer.
+     A line says facts about this checkout, never a question that is open, and never comes from `status`.
+     A text over `Factory::start_text_bytes` loses its lines of lowest rank first, and the start waits less than a second: a line left out for either reason, or since it failed, is named in the text.
+     A function of the factory's own runs git through what it is given, which reaches no remote and stops git when the time is over.
 
    Check the jobs and tools in a fresh session.
    When you try the first units in step 4, check that the session can start without reconstructing its assignment or deciding whether the machine has room for a job.

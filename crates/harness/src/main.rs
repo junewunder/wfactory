@@ -54,6 +54,7 @@ mod worker;
 use std::collections::BTreeMap;
 use std::process::{Command, ExitCode};
 
+use wf::start::{BRANCH, DISTANCE, StartLine, UNCOMMITTED};
 use wf::{Factory, Gh, IssueQueue, ListedIssues, Run, RunCheck, SignedDuration, WordsFrom};
 
 use crate::chosen_tests::ChosenTests;
@@ -93,6 +94,7 @@ const FULL_CHECK_SLOT: &str = "full-check";
 const STACK_GATE_MEMORY: u64 = 8 << 30;
 const MAX_SESSIONS: u32 = 40;
 const PROOF_NO_VERDICT: u8 = 75;
+const START_LINES: [StartLine; 3] = [BRANCH, UNCOMMITTED, DISTANCE];
 const CLAUDE_MODEL: &str = "claude-opus-5-6";
 
 fn settings() -> Result<(Option<CodexShare>, RedBase), String> {
@@ -168,6 +170,7 @@ fn usual_factory() -> Result<Factory, String> {
         .stack_lander_takes_passes_of(check())
         .stack_lander_quick_check(stack_quick_check())
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
+    let factory = START_LINES.into_iter().fold(factory, Factory::start_line);
     Ok(DefectReports::in_force().register(parts(factory).tool(splitting::tool())))
 }
 
