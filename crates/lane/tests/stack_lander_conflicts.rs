@@ -4,6 +4,8 @@ mod support;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use jiff::Timestamp;
 use jobs::JobId;
@@ -366,20 +368,114 @@ fn a_fork_from_a_branch_named_as_a_units_hides_nothing_the_lander_says() {
     assert!(queue.says_it_settles(), "{:?}", queue.said());
 }
 
+fn cannot_run(_: &ToSettle<'_>) -> Settling {
+    Settling::CouldNotRun {
+        why: String::from("exit code 127"),
+    }
+}
+
 #[test]
-fn without_room_every_conflict_goes_to_its_lane_until_one_is_settled_again() {
+fn a_conflict_waits_for_a_command_that_cannot_run_and_goes_to_its_lane_only_after_ten_minutes() {
     let queue = Queue::new();
     queue.adds("two");
     support::push_elsewhere(&queue.harness.origin, LIST, "first\none\n");
-    let (mut lander, mut settler) = (queue.lander(), queue.settler());
-    for _ in 0..2 {
-        turn(&mut settler, |_| Settling::NoRoom { why: String::new() });
-        queue.round(&mut lander, &mut || {});
-        assert_eq!(queue.said(), [""; 0]);
+    let minute = Arc::new(AtomicI64::new(0));
+    let read = Arc::clone(&minute);
+    let clock = move || Timestamp::from_second(60 * read.load(Ordering::SeqCst)).unwrap();
+    let mut lander = queue.lander().reads_clock_with(clock.clone());
+    let mut settler = ConflictSettler::new(
+        queue.plain_lander().reads_clock_with(clock),
+        queue.conflicts.clone(),
+    );
+    let mut tried_at = Vec::new();
+    for now in 0..=20 {
+        minute.store(now, Ordering::SeqCst);
+        let ended = settler.turn(&mut |asked| {
+            tried_at.push(now);
+            if now == 7 {
+                minute.store(10, Ordering::SeqCst);
+                queue.round(&mut lander, &mut || {});
+                assert!(!queue.says_it_settles(), "a slow try holds conflicts back");
+                minute.store(now, Ordering::SeqCst);
+            }
+            Ok::<_, Error>(cannot_run(asked))
+        });
+        assert!(matches!(ended, Ok(Turn::CouldNotRun { why }) if why == "exit code 127"));
+        if [0, 9, 10, 20].contains(&now) {
+            queue.round(&mut lander, &mut || {});
+            assert_eq!(queue.says_it_settles(), now < 10, "at minute {now}");
+        }
     }
-    turn(&mut settler, keeps_both);
-    turn(&mut settler, keeps_both);
+    assert_eq!(tried_at, [0, 1, 3, 7, 15]);
+    assert!(tried_at.len() > MOST_TRIES_AT_A_CONFLICT as usize);
+    minute.store(30, Ordering::SeqCst);
+    let settled = Turn::Settled { pull_request: 1 };
+    assert_eq!(turn(&mut settler, keeps_both), settled);
+    assert_eq!(turn(&mut settler, keeps_both), Turn::NothingToSettle);
     queue.round(&mut lander, &mut || assert!(queue.says_it_settles()));
+    assert_eq!(queue.landed(), [1]);
+}
+
+#[test]
+fn a_conflict_that_alone_stops_the_command_keeps_no_other_waiting_and_goes_to_its_lane() {
+    let queue = Queue::new();
+    queue.adds("one");
+    queue.adds("two");
+    support::push_elsewhere(&queue.harness.origin, LIST, "first\nzero\n");
+    let minute = Arc::new(AtomicI64::new(0));
+    let read = Arc::clone(&minute);
+    let clock = move || Timestamp::from_second(60 * read.load(Ordering::SeqCst)).unwrap();
+    let mut settler = ConflictSettler::new(
+        queue.plain_lander().reads_clock_with(clock),
+        queue.conflicts.clone(),
+    );
+    let dies_on_the_first = |asked: &ToSettle<'_>| match asked.pull_request {
+        1 => cannot_run(asked),
+        _ => keeps_both(asked),
+    };
+    assert!(matches!(
+        turn(&mut settler, dies_on_the_first),
+        Turn::CouldNotRun { .. }
+    ));
+    minute.store(1, Ordering::SeqCst);
+    assert_eq!(
+        turn(&mut settler, dies_on_the_first),
+        Turn::Settled { pull_request: 2 }
+    );
+    assert!(matches!(
+        turn(&mut settler, dies_on_the_first),
+        Turn::LeftToItsLane {
+            pull_request: 1,
+            ..
+        }
+    ));
+    assert_eq!(
+        lane::settle_command(&queue.harness.state_dir).cannot_run(),
+        None
+    );
+    assert_eq!(turn(&mut settler, dies_on_the_first), Turn::NothingToSettle);
+}
+
+#[test]
+fn a_lander_started_again_tries_a_command_that_could_not_run_at_once() {
+    let queue = Queue::new();
+    queue.adds("two");
+    support::push_elsewhere(&queue.harness.origin, LIST, "first\none\n");
+    let kept = || lane::settle_command(&queue.harness.state_dir);
+    let mut settler = queue.settler();
+    turn(&mut settler, cannot_run);
+    let last = kept().cannot_run().cloned().unwrap();
+    assert_eq!(last.why, "exit code 127");
+    assert!(matches!(
+        turn(&mut settler, keeps_both),
+        Turn::CouldNotRun { .. }
+    ));
+    drop(settler);
+    assert_eq!(kept().cannot_run(), None);
+    assert_eq!(
+        turn(&mut queue.settler(), keeps_both),
+        Turn::Settled { pull_request: 1 }
+    );
 }
 
 #[test]

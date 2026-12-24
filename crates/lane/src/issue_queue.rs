@@ -99,6 +99,7 @@ pub struct IssueListing {
     pub graph: BTreeMap<u64, BTreeSet<u64>>,
     pub holds: BTreeMap<u64, Vec<String>>,
     pub factory_holds: BTreeMap<u64, String>,
+    pub holds_failed: bool,
     pub complete: bool,
 }
 
@@ -116,6 +117,7 @@ impl IssueListing {
             graph,
             holds,
             factory_holds,
+            holds_failed: _,
             complete: _,
         } = more;
         self.open.extend(open);
@@ -267,8 +269,13 @@ impl IssueQueue {
         }
         listing.complete = pages.complete();
         let takeable = self.takeable(issues, store, &listing, &LabelFilter::default(), now)?;
-        for (number, why) in self.held_by_factory(issues, store, &listing, &takeable)? {
-            listing.factory_holds.entry(number).or_insert(why);
+        match self.held_by_factory(issues, store, &listing, &takeable)? {
+            Some(held) => {
+                for (number, why) in held {
+                    listing.factory_holds.entry(number).or_insert(why);
+                }
+            }
+            None => listing.holds_failed = true,
         }
         Ok(listing)
     }
@@ -354,10 +361,10 @@ impl IssueQueue {
         store: &Store,
         listing: &IssueListing,
         takeable: &BTreeSet<u64>,
-    ) -> Result<BTreeMap<u64, String>, TakeFailed> {
+    ) -> Result<Option<BTreeMap<u64, String>>, TakeFailed> {
         let open = &listing.open;
         let Some(holds) = self.holds else {
-            return Ok(BTreeMap::new());
+            return Ok(Some(BTreeMap::new()));
         };
         let read_only = store.read_only().map_err(tracker::Error::from)?;
         let listed = ListedIssues {
@@ -372,7 +379,7 @@ impl IssueQueue {
         match holds(&listed) {
             Ok(mut held) => {
                 held.retain(|number, _| open.iter().any(|issue| issue.number == *number));
-                Ok(held)
+                Ok(Some(held))
             }
             Err(why) => {
                 tracing::warn!(
@@ -382,7 +389,7 @@ impl IssueQueue {
                     why,
                     "issue.holds_failed"
                 );
-                Ok(BTreeMap::new())
+                Ok(None)
             }
         }
     }
@@ -550,7 +557,9 @@ impl IssueQueue {
                 issue_order(priority, issue.number)
             });
             loop {
-                let held = self.held_by_factory(&issues, take.store, &listing, &untried)?;
+                let held = self
+                    .held_by_factory(&issues, take.store, &listing, &untried)?
+                    .unwrap_or_default();
                 let candidates: Vec<Issue> = listing
                     .open
                     .iter()

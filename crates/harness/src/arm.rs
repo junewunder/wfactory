@@ -18,7 +18,7 @@ use crate::plan_first::PlanFirst;
 use crate::retired::{RETIRED, Retired};
 use crate::rules::Rules;
 use crate::three_plans::{Plans, ThreePlans};
-use crate::{PREVIOUS, cargo_jobs, check, corrections, worker};
+use crate::{PREVIOUS, cargo_jobs, check, corrections, runs_new_tests, worker};
 
 #[cfg(test)]
 pub use crate::arm::change::names_one_model;
@@ -41,6 +41,7 @@ pub struct Arm {
     pub rules: Rules,
     pub checks: Vec<RunCheck>,
     pub jobs: Vec<Run>,
+    pub proves: Vec<Run>,
     pub first_inputs: FirstInputs,
     pub wording: Wording,
     #[serde(skip_serializing_if = "Guides::offer_nothing")]
@@ -174,6 +175,7 @@ impl Catalog {
             rules: self.rules.clone(),
             checks: vec![check()],
             jobs: self.jobs.clone(),
+            proves: vec![runs_new_tests()],
             first_inputs: FirstInputs {
                 work: vec![Input::Issue, Input::Corrections, Input::PreviousAttempt],
                 fix: vec![Input::Issue, Input::Corrections],
@@ -320,7 +322,7 @@ impl Arm {
         for check in &mut given.checks {
             check.slots.clear();
         }
-        for job in &mut given.jobs {
+        for job in given.jobs.iter_mut().chain(&mut given.proves) {
             job.slots.clear();
         }
         sha256(&json!({ "arm": given, "default_worker": default_worker }).to_string())
@@ -371,9 +373,10 @@ impl Arm {
             .join("\n\n");
         let prompt = fill(self.wording.prompt, &[("rules", &rules), ("task", &words)]);
         let worker = self.worker.clone().or(picked_worker);
-        let (time_limit, may_run, may_start, worker) = match task {
+        let (time_limit, may_run, may_start, may_prove, worker) = match task {
             Task::Plan { three_plans, .. } => (
                 three_plans.time_limit,
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
                 Some(worker.unwrap_or_default().read_only()),
@@ -382,6 +385,7 @@ impl Arm {
                 self.time_limit,
                 self.checks.clone(),
                 self.jobs.clone(),
+                self.proves.clone(),
                 worker,
             ),
         };
@@ -393,6 +397,7 @@ impl Arm {
             slots: Vec::new(),
             may_run,
             may_start,
+            may_prove,
             read_first: wanted
                 .iter()
                 .flat_map(|input| match input {
@@ -450,6 +455,7 @@ impl Arm {
             hidden_tool = self.hidden_tool(),
             checks = names(ask.may_run.iter().map(|check| check.name.as_str())),
             jobs = names(ask.may_start.iter().map(|job| job.name.as_str())),
+            proves = names(ask.may_prove.iter().map(|run| run.name.as_str())),
             first_inputs = names(ask.read_first.iter().map(Gathered::name)),
             first_inputs_bytes = ask.read_first.iter().map(Gathered::bytes).sum::<usize>(),
             guides = names(guides.into_iter()),

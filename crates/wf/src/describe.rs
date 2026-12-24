@@ -325,7 +325,7 @@ pub fn wf_tools(owners: &OwnersSession) -> [WfTool; lane::HARNESS_TOOLS.len()] {
         (
             lane::NEW_TESTS_TOOL,
             "Show which tests you just wrote fail without the rest of your change, before anything is committed: a test that passes either way does not test the change.",
-            false,
+            true,
             owners.proves_new_tests,
         ),
         (

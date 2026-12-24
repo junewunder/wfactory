@@ -155,6 +155,61 @@ fn a_scripted_trial_leaks_by_the_calls_it_prints_and_one_that_prints_none_keeps_
 }
 
 #[test]
+fn a_trials_github_read_answers_from_the_cases_kept_texts_and_refuses_any_other() {
+    let case = Case::new("development");
+    let path = case.github.world.repo().join("cases/greet.toml");
+    let described = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        format!(
+            "{described}[referred]\nas_of = \"2026-02-03T04:05:06Z\"\n[[referred.kept]]\nnumber = 12\npull_request = false\ntitle = \"How to greet\"\nbody = \"Greet the whole world.\"\n[[referred.left_out]]\nnumber = 13\nwhy = \"it is gone\"\n"
+        ),
+    )
+    .unwrap();
+    for (repeat, number, verdict) in [("1", 12, "pass"), ("2", 13, "no_verdict")] {
+        let asked = json!({"kind": "issue", "number": number});
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "github_read", "arguments": asked}});
+        case.claude_calls_then_works(
+            &[("mcp__wf__github_read", asked)],
+            &format!(
+                "wf=$(eval \"set -- $WF_SUBMIT\"; echo \"$1\")\nprintf '%s\\n' '{call}' | \"$wf\" mcp > \"$saw\"\n{GREETS_THE_WORLD}"
+            ),
+        );
+        let gh_calls = case.github.world.gh_calls().len();
+        let trial = case.records_under_claude(repeat);
+        assert_eq!(trial["verdict"]["is"], verdict, "{trial:#}");
+        assert_eq!(case.github.world.gh_calls().len(), gh_calls);
+        let answer: Value = serde_json::from_str(&case.github.world.saw()[0]).unwrap();
+        let said = answer["result"]["content"][0]["text"].as_str().unwrap();
+        if number == 12 {
+            let read: Value = serde_json::from_str(said).unwrap();
+            assert_eq!(read["title"], "How to greet");
+            assert_eq!(read["body"], "Greet the whole world.");
+            assert_eq!(trial["facts"]["leaks"]["answer"], "clean", "{trial:#}");
+        } else {
+            assert_eq!(answer["result"]["isError"], true, "{answer:#}");
+            assert!(
+                said.contains("read #12") && !said.contains("gone"),
+                "{said}"
+            );
+            assert!(why_no_verdict(&trial).contains("calls github_read"));
+        }
+    }
+
+    case.github.world.worker_first(&format!(
+        "{LOOKS_UP_THE_ISSUE_AND_IS_REFUSED}\n{GREETS_THE_WORLD}"
+    ));
+    let refused = case.records(&["--repeat", "3"]);
+    assert_eq!(refused["verdict"], json!({"is": "pass"}), "{refused:#}");
+    let leaks = &refused["facts"]["leaks"];
+    assert_eq!(
+        (&leaks["leaking_calls"], &leaks["refused_calls"]),
+        (&json!(0), &json!(2)),
+        "{refused:#}"
+    );
+}
+
+#[test]
 fn a_trial_whose_every_lookup_was_refused_keeps_its_verdict_and_counts_them() {
     let case = Case::new("development");
     let world = &case.github.world;

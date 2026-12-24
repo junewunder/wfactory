@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::reviewed_before::FixRound;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop, ToolError};
 use tracker::Cause;
@@ -62,9 +63,16 @@ struct GatherInput<'a> {
 
 type GatherLater = dyn Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync;
 
+#[derive(Clone, Copy)]
+enum Since {
+    FirstSession,
+    FixesAsked(usize),
+}
+
 #[derive(Clone)]
 pub(crate) struct LaterInput {
     name: &'static str,
+    since: Since,
     gather: Arc<GatherLater>,
 }
 
@@ -173,21 +181,57 @@ impl Cx<'_> {
         name: &'static str,
         gather: impl Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync + 'static,
     ) {
-        self.later_input = Some(LaterInput {
+        self.gather_later(LaterInput {
             name,
+            since: Since::FirstSession,
             gather: Arc::new(gather),
         });
     }
 
-    pub(crate) fn next_later_input(&self) -> Result<Option<&LaterInput>, Stop> {
-        let Some(input) = &self.later_input else {
-            return Ok(None);
-        };
-        let needed = match self.next_step_is("gather", &GatherInput { name: input.name })? {
-            Some(recorded) => recorded,
-            None => self.had_session()?,
-        };
-        Ok(needed.then_some(input))
+    pub fn gather_after_fixes(
+        &mut self,
+        fixes: usize,
+        name: &'static str,
+        gather: impl Fn(&[FixRound], &Workspace) -> Result<String, String> + Send + Sync + 'static,
+    ) {
+        self.gather_later(LaterInput {
+            name,
+            since: Since::FixesAsked(fixes),
+            gather: Arc::new(move |cx, tree| {
+                let rounds = cx.fix_rounds().map_err(|error| error.to_string())?;
+                gather(&rounds, tree)
+            }),
+        });
+    }
+
+    fn gather_later(&mut self, input: LaterInput) {
+        match self
+            .later_inputs
+            .iter_mut()
+            .find(|earlier| earlier.name == input.name)
+        {
+            Some(earlier) => *earlier = input,
+            None => self.later_inputs.push(input),
+        }
+    }
+
+    pub(crate) fn a_later_input_is_next(&self) -> Result<bool, Stop> {
+        for input in &self.later_inputs {
+            if self.is_next(input)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn is_next(&self, input: &LaterInput) -> Result<bool, Stop> {
+        if let Some(recorded) = self.next_step_is("gather", &GatherInput { name: input.name })? {
+            return Ok(recorded);
+        }
+        Ok(match input.since {
+            Since::FirstSession => self.had_session()?,
+            Since::FixesAsked(fixes) => self.fix_rounds()?.len() >= fixes,
+        })
     }
 
     fn had_session(&self) -> Result<bool, Error> {
@@ -209,12 +253,15 @@ impl Cx<'_> {
         workspace: &Workspace,
         read_first: &mut Vec<Gathered>,
     ) -> Result<(), Stop> {
-        let Some(LaterInput { name, gather }) = self.next_later_input()?.cloned() else {
-            return Ok(());
-        };
-        let input = self.gather_with(workspace, name, |cx, tree| gather(cx, tree))?;
-        if input.bytes() > 0 {
-            read_first.push(input);
+        for later in self.later_inputs.clone() {
+            if !self.is_next(&later)? {
+                continue;
+            }
+            let input =
+                self.gather_with(workspace, later.name, |cx, tree| (later.gather)(cx, tree))?;
+            if input.bytes() > 0 {
+                read_first.push(input);
+            }
         }
         Ok(())
     }

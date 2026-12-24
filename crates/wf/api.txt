@@ -16,6 +16,7 @@ const Effort::ALL: [Effort; _], in impl Effort
 const FACTORY_ACTOR: &str
 const GITHUB_KEY_PREFIX: &str
 const KEPT_DIR: &str
+const MOVED_BASE_ROUNDS: u32
 const NOT_THE_FACTORYS_WORDS: &str
 const NewsKind::ALL: [NewsKind; _], in impl NewsKind
 const ONLY_MAY_RUN_DIFFERS: &str
@@ -43,6 +44,7 @@ const report::shell::SCRIPT_WRITES: [&str; _]
 const start::BRANCH: start::StartLine
 const start::DEFAULT_START_TEXT_BYTES: usize
 const start::DISTANCE: start::StartLine
+const start::START_TEXT: &str
 const start::UNCOMMITTED: start::StartLine
 enum BaseMoved, open
 enum Built, open
@@ -111,6 +113,7 @@ enum lane::error::Error, unnamed
 enum lane::session::ProviderLink, unnamed
 enum lane::submit::Submitted, unnamed
 enum lane::taken_by::Handing, unnamed
+enum lane::text_as_of::TextAsOf, unnamed
 enum lane::usage::WindowName, unnamed
 enum logdb::error::Error, unnamed
 enum os::ForgetError, unnamed
@@ -148,6 +151,7 @@ field Answer::question: QuestionId
 field Answer::reply: Reply
 field Answer::title: String
 field Ask::continues: Option<SessionRef>
+field Ask::may_prove: Vec<Run>
 field Ask::may_run: Vec<RunCheck>
 field Ask::may_start: Vec<Run>
 field Ask::memory_max: Option<u64>
@@ -238,6 +242,9 @@ field Findings::output_tail: String
 field Findings::why: String
 field FixGate::checks: Vec<Check>
 field FixGate::told_to_the_reviewer: Option<String>
+field FixRound::attempt: u32
+field FixRound::commit: String
+field FixRound::findings: String
 field FlakyTest::last_at: jiff::Timestamp
 field FlakyTest::last_job: JobId
 field FlakyTest::last_unit: Option<UnitId>
@@ -937,6 +944,7 @@ field lane::issue_queue::IssueListing::complete: bool
 field lane::issue_queue::IssueListing::factory_holds: std::collections::BTreeMap<u64, String>
 field lane::issue_queue::IssueListing::graph: std::collections::BTreeMap<u64, std::collections::BTreeSet<u64>>
 field lane::issue_queue::IssueListing::holds: std::collections::BTreeMap<u64, Vec<String>>
+field lane::issue_queue::IssueListing::holds_failed: bool
 field lane::issue_queue::IssueListing::open: Vec<Issue>
 field lane::issue_queue::IssueListing::pull_requests: Vec<OpenPullRequest>
 field lane::issues::Assignee::login: String
@@ -1010,6 +1018,15 @@ field lane::taken_by::TakenBy::checkout: std::path::PathBuf
 field lane::taken_by::TakenBy::handover: std::sync::Arc<lane::taken_by::Handover>
 field lane::taken_by::TakenBy::holder: String
 field lane::taken_by::TakenBy::ids: lane::taken_by::SessionIds
+field lane::text_as_of::PullRequestAsOf::branch: String
+field lane::text_as_of::PullRequestAsOf::closes: Vec<u64>
+field lane::text_as_of::PullRequestAsOf::merged_as: Option<String>
+field lane::text_as_of::PullRequestAsOf::was_open: bool
+field lane::text_as_of::Stood::body: String
+field lane::text_as_of::Stood::pull_request: Option<lane::text_as_of::PullRequestAsOf>
+field lane::text_as_of::Stood::title: String
+field lane::text_as_of::TextAsOf::CannotBeKnown::why: String
+field lane::text_as_of::TextAsOf::Stood::0: lane::text_as_of::Stood
 field lane::usage::RateLimits::five_hour: Option<lane::usage::Window>
 field lane::usage::RateLimits::seven_day: Option<lane::usage::Window>
 field lane::usage::Window::refused: bool
@@ -1184,6 +1201,9 @@ field report::shell::Ran::args: Vec<String>
 field report::shell::Ran::paths_named: Vec<String>
 field report::shell::Ran::program: String
 field report::shell::Ran::read_from: Vec<String>
+field report::shell::ToldByExit::other_means_it_failed: bool
+field report::shell::ToldByExit::ran: report::shell::Ran
+field report::shell::ToldByExit::zero_means_it_passed: bool
 field start::Says::InTheFirstLine::0: String
 field start::Says::OnItsOwnLine::0: String
 field start::StartLine::name: &'static str
@@ -1229,6 +1249,9 @@ field tracker::checks::VerdictRun::job: Option<i64>
 field tracker::checks::VerdictRun::unit: UnitId
 field tracker::checks::VerdictRun::verdict: CheckVerdict
 field tracker::error::Error::ActingWithoutReason::0: String
+field tracker::error::Error::AlreadyExempt::by: String
+field tracker::error::Error::AlreadyExempt::key: String
+field tracker::error::Error::AlreadyExempt::why: String
 field tracker::error::Error::AlreadyNeeds::id: UnitId
 field tracker::error::Error::AlreadyNeeds::on: On
 field tracker::error::Error::AlreadyResolved::first: String
@@ -1288,6 +1311,8 @@ field tracker::error::Error::DefaultNotOffered::offered: String
 field tracker::error::Error::DefaultWithoutOptions::0: String
 field tracker::error::Error::DropWithNoRunOpen::0: String
 field tracker::error::Error::EmptyResolutionNote::0: &'static str
+field tracker::error::Error::ExemptsNothing::id: UnitId
+field tracker::error::Error::ExemptsNothing::title: String
 field tracker::error::Error::GoalLaneAfterStopTime::0: tracker::runs::RunId
 field tracker::error::Error::GoalLaneExists::name: String
 field tracker::error::Error::GoalLaneExists::run: tracker::runs::RunId
@@ -1334,6 +1359,8 @@ field tracker::error::Error::NobodyAttends::name: String
 field tracker::error::Error::NobodyAttends::run: tracker::runs::RunId
 field tracker::error::Error::NotACommitId::0: String
 field tracker::error::Error::NotACursor::0: String
+field tracker::error::Error::NotExempt::has: String
+field tracker::error::Error::NotExempt::key: String
 field tracker::error::Error::NotGranted::0: tracker::grants::NotGranted
 field tracker::error::Error::NotLanding::candidate: CandidateId
 field tracker::error::Error::NotLanding::id: UnitId
@@ -1371,6 +1398,12 @@ field tracker::error::KeyMisfit::kind: String
 field tracker::error::KeyMisfit::parent: UnitId
 field tracker::error::KeyMisfit::payload: String
 field tracker::error::KeyMisfit::title: String
+field tracker::exemptions::Exemption::at: jiff::Timestamp
+field tracker::exemptions::Exemption::by: String
+field tracker::exemptions::Exemption::key: String
+field tracker::exemptions::Exemption::title: Option<String>
+field tracker::exemptions::Exemption::unit: Option<UnitId>
+field tracker::exemptions::Exemption::why: String
 field tracker::fences::FencePullRequest::number: u64
 field tracker::fences::FencePullRequest::url: String
 field tracker::fences::NewFence::claim: String
@@ -1601,11 +1634,13 @@ fn Cx::check_reviewed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Opt
 fn Cx::gate_fixes_with(&mut self, impl Fn(&mut Cx<'_>, &Workspace, &Candidate, &SessionRef) -> Result<GateOrWhyNone, Stop> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gather<E: std::fmt::Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Gathered, Stop>, in impl Cx<'_>
 fn Cx::gather_after_first_session(&mut self, &'static str, impl Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
+fn Cx::gather_after_fixes(&mut self, usize, &'static str, impl Fn(&[FixRound], &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gather_pictures<E: std::fmt::Display>(&mut self, &Workspace, &[&str], impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Vec<Gathered>, Stop>, in impl Cx<'_>
 fn Cx::gh(&self) -> &Gh, in impl<'a> Cx<'a>
 fn Cx::hand_off(&mut self, &Workspace, Checked, &[Check]) -> Result<HandedOff, Stop>, in impl Cx<'_>
 fn Cx::land(&mut self, &Workspace, Checked, &[Check]) -> Result<Result<Landed, Refusal>, Stop>, in impl Cx<'_>
 fn Cx::land_by_pull_request(&mut self, &Workspace, Checked, &PullRequest) -> Result<Outcome, Stop>, in impl Cx<'_>
+fn Cx::limit_moved_base_rounds(&mut self, u32), in impl Cx<'_>
 fn Cx::measure(&mut self, &Workspace, &[RunCheck]) -> Result<Vec<Measured>, Stop>, in impl Cx<'_>
 fn Cx::measure_at(&mut self, &Workspace, &str, &[RunCheck]) -> Result<Vec<Measured>, Stop>, in impl Cx<'_>
 fn Cx::name_cause(&mut self, impl Into<String>), in impl<'a> Cx<'a>
@@ -1711,13 +1746,16 @@ fn Gh::impatient(&self) -> Gh, in impl Gh
 fn Gh::ran(&self, &std::path::Path, &[&str]) -> Result<lane::git::Ran, ToolError>, in impl Gh
 fn Gh::rendered_issue(&self, &std::path::Path, &IssueRef) -> Result<String, lane::error::Error>, in impl Gh
 fn Gh::run(&self, &std::path::Path, &[&str]) -> Result<String, ToolError>, in impl Gh
+fn Gh::text_as_of(&self, &std::path::Path, &IssueRef, jiff::Timestamp) -> Result<lane::text_as_of::TextAsOf, lane::error::Error>, in impl Gh
 fn Gh::trusted(&self, &std::path::Path, &[&str]) -> Result<Trusted, lane::error::Error>, in impl Gh
 fn Gh::trusted_among<'t>(&self, &std::path::Path, &str, impl IntoIterator<Item = (u64, &'t str)>) -> Result<Trusted, lane::error::Error>, in impl Gh
 fn Gh::view(&self, &std::path::Path, u64) -> Result<lane::pull_request::Viewed, lane::error::Error>, in impl Gh
 fn Hand::checks_at(&mut self, &str) -> anyhow::Result<ChecksAt>, in impl Hand<'_>
 fn Hand::failed_at(&mut self, &str, &RunCheck) -> anyhow::Result<Option<FailedAt>>, in impl Hand<'_>
+fn Hand::gh(&self) -> &Gh, in impl<S> Hand<'_, S>
 fn Hand::issue_needs(&mut self, IssueQueue) -> Result<(), String>, in impl Hand<'_>
 fn Hand::now(&self) -> jiff::Timestamp, in impl<S> Hand<'_, S>
+fn Hand::owner_checks(&self) -> &[OwnerCheck], in impl<S> Hand<'_, S>
 fn Hand::root(&self) -> anyhow::Result<&std::path::Path>, in impl<S> Hand<'_, S>
 fn Hand::run_copy(&mut self) -> RunCopy, in impl Hand<'_>
 fn Hand::run_holds(&self, &RunCopy, &str) -> Holds, in impl<S> Hand<'_, S>
@@ -1912,6 +1950,8 @@ fn Tracker::ensure_outside(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Re
 fn Tracker::escalate(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::escalate_landing(&mut self, UnitId, CandidateId, &serde_json::Value, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::escalate_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::exempt(&mut self, &str, jiff::Timestamp) -> Result<tracker::exemptions::Exemption, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::exemptions(&self) -> Result<Vec<tracker::exemptions::Exemption>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::expire(&mut self, jiff::Timestamp, &dyn Fn(&str) -> bool) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::fence_opened(&mut self, UnitId, u32, &tracker::fences::FencePullRequest) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::fence_reclaimed(&mut self, UnitId, u32, &str) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
@@ -1971,6 +2011,7 @@ fn Tracker::take(&mut self, jiff::Timestamp, Option<&str>, &tracker::lander_take
 fn Tracker::take_unit(&mut self, UnitId, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<Result<tracker::types::Claim, tracker::take_unit::NotTaken>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::undoes(&self, UnitId) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::undone_by(&self, UnitId) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::unexempt(&mut self, &str, jiff::Timestamp) -> Result<tracker::exemptions::Exemption, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::unit_named(&self, &str) -> Result<Option<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::unneed(&mut self, UnitId, &On, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::unpark(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -1981,6 +2022,7 @@ fn Tracker::verdict_step_at(&self, &str, &[String], CommitTree<'_>, Option<UnitI
 fn Tracker::verdict_under(&self, &str) -> Result<Option<CheckVerdict>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::wait_of(&self, UnitId, jiff::Timestamp) -> Result<Option<tracker::waits::Waiting>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::waits(&self, jiff::Timestamp) -> Result<Vec<tracker::waits::Waiting>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::watch_held(&mut self, &std::collections::BTreeMap<UnitId, String>, Option<UnitId>, jiff::Timestamp) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::when(&self, &[UnitId], &tracker::when::ClaimRules, jiff::Timestamp) -> Result<tracker::when::When, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::with_fenced_keys(self, &str) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_labels(self, LabelFilter) -> Tracker<'store>, in impl<'store> Tracker<'store>
@@ -2168,6 +2210,7 @@ fn report::shell::SubmitCommand::runs(&self, &report::shell::Pipeline) -> bool, 
 fn report::shell::everything_ran(&[report::shell::Pipeline], report::shell::Variables) -> Vec<report::shell::Ran>
 fn report::shell::normalize_code(&str, &str) -> String
 fn report::shell::pipelines(&str) -> Vec<report::shell::Pipeline>
+fn report::shell::told_by_exit(&str) -> Vec<report::shell::ToldByExit>
 fn report::shell::writes_file(&str, Option<&std::path::Path>) -> bool
 fn report::tools_report(&report::Sources, Option<&str>, usize) -> report::ToolsReport
 fn sent_prompt_path(&std::path::Path, UnitId, u32, u32) -> std::path::PathBuf
@@ -2236,6 +2279,7 @@ impl Clone for FailedAt
 impl Clone for FailureNames
 impl Clone for Findings
 impl Clone for FixGate
+impl Clone for FixRound
 impl Clone for FlakyTest
 impl Clone for Gathered
 impl Clone for Gh
@@ -2388,6 +2432,9 @@ impl Clone for lane::taken_by::Handing
 impl Clone for lane::taken_by::Prompted
 impl Clone for lane::taken_by::SessionIds
 impl Clone for lane::taken_by::TakenBy
+impl Clone for lane::text_as_of::PullRequestAsOf
+impl Clone for lane::text_as_of::Stood
+impl Clone for lane::text_as_of::TextAsOf
 impl Clone for lane::usage::RateLimits
 impl Clone for lane::usage::Window
 impl Clone for lane::usage::WindowName
@@ -2440,6 +2487,7 @@ impl Clone for report::shell::PublicShell
 impl Clone for report::shell::Ran
 impl Clone for report::shell::Simple
 impl Clone for report::shell::SubmitCommand
+impl Clone for report::shell::ToldByExit
 impl Clone for start::Says
 impl Clone for start::Start
 impl Clone for start::StartLine
@@ -2448,6 +2496,7 @@ impl Clone for store::Transition
 impl Clone for tracker::acting::Acting
 impl Clone for tracker::branch_turns::TurnId
 impl Clone for tracker::checks::VerdictRun
+impl Clone for tracker::exemptions::Exemption
 impl Clone for tracker::fences::FencePullRequest
 impl Clone for tracker::fences::NewFence
 impl Clone for tracker::flaky_tests::PassingOutput
@@ -2609,6 +2658,7 @@ impl Eq for FailedAt
 impl Eq for FailureNames
 impl Eq for Findings
 impl Eq for FixGate
+impl Eq for FixRound
 impl Eq for FlakyTest
 impl Eq for Gathered
 impl Eq for Gh
@@ -2744,6 +2794,9 @@ impl Eq for lane::submit::Submitted
 impl Eq for lane::taken_by::Handing
 impl Eq for lane::taken_by::Prompted
 impl Eq for lane::taken_by::SessionIds
+impl Eq for lane::text_as_of::PullRequestAsOf
+impl Eq for lane::text_as_of::Stood
+impl Eq for lane::text_as_of::TextAsOf
 impl Eq for lane::usage::RateLimits
 impl Eq for lane::usage::Window
 impl Eq for lane::usage::WindowName
@@ -2783,11 +2836,13 @@ impl Eq for report::shell::PublicCommand
 impl Eq for report::shell::Ran
 impl Eq for report::shell::Simple
 impl Eq for report::shell::SubmitCommand
+impl Eq for report::shell::ToldByExit
 impl Eq for start::Says
 impl Eq for store::Moved
 impl Eq for tracker::acting::Acting
 impl Eq for tracker::branch_turns::TurnId
 impl Eq for tracker::checks::VerdictRun
+impl Eq for tracker::exemptions::Exemption
 impl Eq for tracker::fences::FencePullRequest
 impl Eq for tracker::fences::NewFence
 impl Eq for tracker::flaky_tests::PassingOutput
@@ -2915,6 +2970,7 @@ impl PartialEq for FailedAt
 impl PartialEq for FailureNames
 impl PartialEq for Findings
 impl PartialEq for FixGate
+impl PartialEq for FixRound
 impl PartialEq for FlakyTest
 impl PartialEq for Gathered
 impl PartialEq for Gh
@@ -3055,6 +3111,9 @@ impl PartialEq for lane::submit::Submitted
 impl PartialEq for lane::taken_by::Handing
 impl PartialEq for lane::taken_by::Prompted
 impl PartialEq for lane::taken_by::SessionIds
+impl PartialEq for lane::text_as_of::PullRequestAsOf
+impl PartialEq for lane::text_as_of::Stood
+impl PartialEq for lane::text_as_of::TextAsOf
 impl PartialEq for lane::usage::RateLimits
 impl PartialEq for lane::usage::Window
 impl PartialEq for lane::usage::WindowName
@@ -3104,12 +3163,14 @@ impl PartialEq for report::shell::PublicCommand
 impl PartialEq for report::shell::Ran
 impl PartialEq for report::shell::Simple
 impl PartialEq for report::shell::SubmitCommand
+impl PartialEq for report::shell::ToldByExit
 impl PartialEq for start::Says
 impl PartialEq for store::Moved
 impl PartialEq for store::Transition
 impl PartialEq for tracker::acting::Acting
 impl PartialEq for tracker::branch_turns::TurnId
 impl PartialEq for tracker::checks::VerdictRun
+impl PartialEq for tracker::exemptions::Exemption
 impl PartialEq for tracker::fences::FencePullRequest
 impl PartialEq for tracker::fences::NewFence
 impl PartialEq for tracker::flaky_tests::PassingOutput
@@ -3357,6 +3418,7 @@ impl serde::Serialize for report::checkout::WorktreeFolder
 impl serde::Serialize for report::decisions::Decisions
 impl serde::Serialize for store::Transition
 impl serde::Serialize for tracker::branch_turns::TurnId
+impl serde::Serialize for tracker::exemptions::Exemption
 impl serde::Serialize for tracker::grants::Grantable
 impl serde::Serialize for tracker::left_running::LeftRunning
 impl serde::Serialize for tracker::plan::PlannedNeed
@@ -3439,6 +3501,7 @@ impl std::fmt::Debug for FailedAt
 impl std::fmt::Debug for FailureNames
 impl std::fmt::Debug for Findings
 impl std::fmt::Debug for FixGate
+impl std::fmt::Debug for FixRound
 impl std::fmt::Debug for FlakyTest
 impl std::fmt::Debug for Gathered
 impl std::fmt::Debug for Gh
@@ -3598,6 +3661,9 @@ impl std::fmt::Debug for lane::taken_by::Handover
 impl std::fmt::Debug for lane::taken_by::Prompted
 impl std::fmt::Debug for lane::taken_by::SessionIds
 impl std::fmt::Debug for lane::taken_by::TakenBy
+impl std::fmt::Debug for lane::text_as_of::PullRequestAsOf
+impl std::fmt::Debug for lane::text_as_of::Stood
+impl std::fmt::Debug for lane::text_as_of::TextAsOf
 impl std::fmt::Debug for lane::usage::RateLimits
 impl std::fmt::Debug for lane::usage::Window
 impl std::fmt::Debug for lane::usage::WindowName
@@ -3654,6 +3720,7 @@ impl std::fmt::Debug for report::shell::PublicShell
 impl std::fmt::Debug for report::shell::Ran
 impl std::fmt::Debug for report::shell::Simple
 impl std::fmt::Debug for report::shell::SubmitCommand
+impl std::fmt::Debug for report::shell::ToldByExit
 impl std::fmt::Debug for start::Says
 impl std::fmt::Debug for start::Start
 impl std::fmt::Debug for start::StartLine
@@ -3665,6 +3732,7 @@ impl std::fmt::Debug for tracker::branch_turns::TurnId
 impl std::fmt::Debug for tracker::checks::VerdictRun
 impl std::fmt::Debug for tracker::error::Error
 impl std::fmt::Debug for tracker::error::KeyMisfit
+impl std::fmt::Debug for tracker::exemptions::Exemption
 impl std::fmt::Debug for tracker::fences::FencePullRequest
 impl std::fmt::Debug for tracker::fences::NewFence
 impl std::fmt::Debug for tracker::flaky_tests::PassingOutput
@@ -3836,6 +3904,7 @@ struct FailedAt, open
 struct FailureNames
 struct Findings, open
 struct FixGate, open
+struct FixRound, open
 struct FlakyTest, open
 struct Gathered
 struct Gh, open
@@ -3955,6 +4024,8 @@ struct lane::taken_by::Handover, unnamed
 struct lane::taken_by::Prompted, unnamed
 struct lane::taken_by::SessionIds, unnamed
 struct lane::taken_by::TakenBy, unnamed
+struct lane::text_as_of::PullRequestAsOf, unnamed
+struct lane::text_as_of::Stood, unnamed
 struct lane::usage::RateLimits, unnamed
 struct lane::usage::Window, unnamed
 struct lane::work::Watched, unnamed
@@ -3997,6 +4068,7 @@ struct report::shell::PublicShell
 struct report::shell::Ran, open
 struct report::shell::Simple
 struct report::shell::SubmitCommand
+struct report::shell::ToldByExit, open
 struct start::Start
 struct start::StartLine, open
 struct store::Change<'store>, unnamed
@@ -4007,6 +4079,7 @@ struct tracker::acting::Acting, unnamed
 struct tracker::branch_turns::TurnId, unnamed
 struct tracker::checks::VerdictRun, unnamed
 struct tracker::error::KeyMisfit, unnamed
+struct tracker::exemptions::Exemption, unnamed
 struct tracker::fences::FencePullRequest, unnamed
 struct tracker::fences::NewFence, unnamed
 struct tracker::flaky_tests::PassingOutput, unnamed
@@ -4104,6 +4177,7 @@ variant Cause::Disk, open
 variant Cause::FixRounds, open
 variant Cause::GithubRateLimit, open
 variant Cause::Harness, open
+variant Cause::MovedBaseRounds, open
 variant Cause::Named(), open
 variant Cause::NeedsOwner, open
 variant Cause::Network, open
@@ -4162,6 +4236,7 @@ variant NewsKind::ConflictsAgain, open
 variant NewsKind::Finished, open
 variant NewsKind::FlakyTest, open
 variant NewsKind::HandedBack, open
+variant NewsKind::HeldLong, open
 variant NewsKind::Landed, open
 variant NewsKind::LandingStalled, open
 variant NewsKind::LaneLeftDown, open
@@ -4464,6 +4539,8 @@ variant lane::taken_by::Handing::Ended {}
 variant lane::taken_by::Handing::Nothing
 variant lane::taken_by::Handing::Prompt()
 variant lane::taken_by::Handing::Running {}
+variant lane::text_as_of::TextAsOf::CannotBeKnown {}
+variant lane::text_as_of::TextAsOf::Stood()
 variant lane::usage::WindowName::FiveHour
 variant lane::usage::WindowName::SevenDay
 variant logdb::error::Error::PathNotUtf8()
@@ -4525,6 +4602,7 @@ variant store::error::Error::Sqlite()
 variant store::error::Error::StillRead
 variant store::error::Error::SwapOfAnOpenStore
 variant tracker::error::Error::ActingWithoutReason()
+variant tracker::error::Error::AlreadyExempt {}
 variant tracker::error::Error::AlreadyNeeds {}
 variant tracker::error::Error::AlreadyResolved {}
 variant tracker::error::Error::AnswerNeedsKey {}
@@ -4558,6 +4636,8 @@ variant tracker::error::Error::EmptyKind
 variant tracker::error::Error::EmptyQuestionTitle
 variant tracker::error::Error::EmptyResolutionNote()
 variant tracker::error::Error::EmptyTitle
+variant tracker::error::Error::ExemptionWithoutReason
+variant tracker::error::Error::ExemptsNothing {}
 variant tracker::error::Error::FirstUpNeedsLanes
 variant tracker::error::Error::GoalLaneAfterStopTime()
 variant tracker::error::Error::GoalLaneExists {}
@@ -4588,6 +4668,7 @@ variant tracker::error::Error::NoSuchUnit()
 variant tracker::error::Error::NobodyAttends {}
 variant tracker::error::Error::NotACommitId()
 variant tracker::error::Error::NotACursor()
+variant tracker::error::Error::NotExempt {}
 variant tracker::error::Error::NotGranted()
 variant tracker::error::Error::NotLanding {}
 variant tracker::error::Error::OneOption()

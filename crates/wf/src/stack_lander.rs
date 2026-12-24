@@ -5,11 +5,12 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
 use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Job, Jobs, Policy, Request};
+use jobs::{Ended, Job, Jobs, Policy, Request};
 use lane::{
-    CONFLICT_TAG, ConflictSettler, Gated, Judged, LEFT_BY_A_FAILED_ROUND,
-    LEFT_BY_AN_EARLIER_LANDER, NameGuard, RunCheck, STACK_GATE_TAG, Settling, StackChecks,
-    StackGate, StackLander, StackLanderSeen, StackRound, ToGate, ToSettle, Turn,
+    CONFLICT_TAG, CONFLICTS_WAIT_FOR_THE_COMMAND, ConflictSettler, Gated, Judged,
+    LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, NOT_SETTLED_EXIT, NameGuard, RunCheck,
+    STACK_GATE_TAG, Settling, StackChecks, StackGate, StackLander, StackLanderSeen, StackRound,
+    ToGate, ToSettle, Turn,
 };
 use machines::Machine;
 use os::Os;
@@ -25,8 +26,6 @@ mod settler;
 pub use settler::SettlesConflicts;
 
 pub const NOT_SET_UP: &str = "this factory lands no stacks: add .stack_lander(gate, status) with the check that gates a stack and the commit status that says a pull request's head passed it, and give its pull requests Merges::StackLander";
-
-pub const A_CONFLICT_WAITS_FOR_ROOM: SignedDuration = SignedDuration::from_mins(10);
 
 #[derive(Debug, Clone)]
 pub struct KeptBy {
@@ -222,7 +221,7 @@ impl GateJobs<'_> {
         let check = self.check;
         let ran = self.ran(&Started {
             check,
-            waits_for_room: A_CONFLICT_WAITS_FOR_ROOM,
+            waits_for_room: CONFLICTS_WAIT_FOR_THE_COMMAND,
             dir: asked.tree,
             tag: format!("{CONFLICT_TAG}{}:{began}", asked.head),
             before_the_merge: false,
@@ -235,20 +234,32 @@ impl GateJobs<'_> {
             Err(error) => match error.downcast_ref() {
                 Some(no_room @ jobs::Error::NoRoom(_)) => {
                     let why = format!(
-                        "the machine had no room for it for {A_CONFLICT_WAITS_FOR_ROOM:#}: {no_room}"
+                        "the machine had no room for it for {CONFLICTS_WAIT_FOR_THE_COMMAND:#}: {no_room}"
                     );
-                    return Ok(Settling::NoRoom { why });
+                    return Ok(Settling::CouldNotRun { why });
                 }
                 _ => return Err(error),
             },
         };
-        Ok(match self.judged(&job, check)? {
-            Gated::Passed { .. } | Gated::PassedBefore { .. } => Settling::BothSidesKept,
-            Gated::Failed { why, output } => Settling::NotSettled {
-                why: format!("{why}\n{output}"),
-            },
-            Gated::NoVerdict { why } => Settling::NotSettled { why },
-            Gated::Stopped { why } => Settling::Interrupted { why },
+        let Some(ending) = &job.ending else {
+            let why = format!("job {} ended with no ending recorded", job.id);
+            return Ok(Settling::CouldNotRun { why });
+        };
+        let timed_out = jobs::stopped_past_limit(self.store.sql()?, job.id)?.is_some();
+        let judged =
+            matches!(ending.ended, Ended::Exited { code } if code == i32::from(NOT_SETTLED_EXIT));
+        let why = || -> anyhow::Result<String> {
+            let output = lane::output_tail(&job.spec.output)?;
+            let ended = match timed_out {
+                true => format!("stopped at its limit of {:#}", check.time_limit),
+                false => ending.ended.to_string(),
+            };
+            Ok(format!("{}: {ended}\n{output}", check.name))
+        };
+        Ok(match ending.ended {
+            Ended::Exited { code: 0 } => Settling::BothSidesKept,
+            _ if judged || timed_out => Settling::NotSettled { why: why()? },
+            _ => Settling::CouldNotRun { why: why()? },
         })
     }
 
