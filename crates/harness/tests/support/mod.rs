@@ -424,6 +424,43 @@ pub fn answers(command: Command) -> Value {
     serde_json::from_slice(&succeeds(command).stdout).unwrap()
 }
 
+pub fn has_a_running_lane(state: &Path, launched_at: jiff::Timestamp) {
+    let mut store =
+        store::Store::open(&state.join(wf::DATABASE_FILE), uuid::Uuid::from_u128(1)).unwrap();
+    let up = tracker::Up {
+        lanes: Some(1),
+        ..tracker::Up::default()
+    };
+    let run = tracker::Runs::new(&mut store)
+        .up(&up, launched_at)
+        .unwrap()
+        .run;
+    let lane = jobs::Request {
+        merge_check: false,
+        command: vec!["toy".into(), "lane".into()],
+        dir: state.to_path_buf(),
+        env: std::collections::BTreeMap::new(),
+        output_dir: state.join("jobs"),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        stop_timeout: Duration::from_secs(10),
+        time_limit: None,
+        tag: Some(
+            lane::MemberTag {
+                run: run.id,
+                seat: 1,
+                start: 1,
+            }
+            .to_string(),
+        ),
+        sandbox: None,
+    };
+    jobs::Jobs::new(&mut store, &os::Scripted::new())
+        .launch(&lane, "keeper", launched_at)
+        .unwrap();
+}
+
 pub fn session_began(state: &Path, effect: i64, unit: i64, ask: &Value) {
     rusqlite::Connection::open(state.join(wf::DATABASE_FILE))
         .unwrap()

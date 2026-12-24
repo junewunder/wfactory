@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender};
 
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Map, Value};
@@ -35,6 +35,7 @@ pub enum Message {
         span: Option<u64>,
         fields: Map<String, Value>,
     },
+    Reached(Sender<()>),
     Flush,
 }
 
@@ -56,10 +57,18 @@ pub fn run(
         let flush = batch
             .iter()
             .any(|message| matches!(message, Message::Flush));
+        let told_when_written: Vec<Sender<()>> = batch
+            .iter()
+            .filter_map(|message| match message {
+                Message::Reached(waiting) => Some(waiting.clone()),
+                _ => None,
+            })
+            .collect();
         if let Err(error) = write(&mut conn, invocation, &mut spans, batch) {
             on_failure(error);
             return;
         }
+        drop(told_when_written);
         if flush {
             return;
         }
@@ -140,7 +149,7 @@ fn write(
                     Value::Object(fields).to_string()
                 ])?;
             }
-            Message::Flush => {}
+            Message::Reached(_) | Message::Flush => {}
         }
     }
     tx.commit()?;

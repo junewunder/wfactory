@@ -6,9 +6,9 @@ use jiff::Timestamp;
 
 use super::Factory;
 use crate::cli::{Global, StatusArgs};
-use crate::commands::open_store;
+use crate::commands::open_store_to_show;
 use crate::output::Output;
-use crate::status::{AsksBriefly, Look, OUTSIDE_LIMIT, part};
+use crate::status::{AsksBriefly, LOG_LIMIT, Look, NotWritten, OUTSIDE_LIMIT, part};
 
 impl Factory {
     pub(super) fn answers_status(
@@ -40,7 +40,7 @@ impl Factory {
         std::fs::create_dir_all(state_dir)?;
         let now = clock();
         let mut look = self.looks_outside(began, OUTSIDE_LIMIT);
-        let mut store = part("open_the_store", || open_store(state_dir, now))?;
+        let mut store = part("open_the_store", || open_store_to_show(state_dir, now))?;
         let systemd = crate::up::systemd().with_read_limits(crate::status::SERVICE_READS);
         let os = AsksBriefly::of(&systemd);
         let since = args
@@ -118,6 +118,10 @@ impl Factory {
         }
         let queue = part("queue", || crate::status::queue(&mut store, now, &seen))?;
         shown.with_queue(queue);
+        let not_logged = part("wait_for_the_log", || {
+            crate::logging::not_logged_so_far(LOG_LIMIT)
+        });
+        shown.with_not_written(NotWritten::so_far(&store, not_logged));
         part("show", || -> anyhow::Result<()> {
             match &args.page {
                 Some(to) => {

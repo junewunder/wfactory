@@ -103,6 +103,20 @@ struct Recorded {
     admission: Option<Admission>,
 }
 
+struct Followed {
+    job: Job,
+    is_recorded: bool,
+}
+
+impl Followed {
+    fn recorded(job: Job) -> Followed {
+        Followed {
+            job,
+            is_recorded: true,
+        }
+    }
+}
+
 struct Outcome {
     ending: Ending,
     ended_at: Timestamp,
@@ -621,8 +635,12 @@ impl<'a> Jobs<'a> {
         }
         let followed = self.follow_on(&job, &observed, now)?;
         if let Err(error) = follow::read(self.store.sql()?, &job, &observed, took, now) {
-            follow::unrecorded(job.id, &error);
+            self.unrecorded(job.id, &error);
         }
+        if !followed.is_recorded {
+            return Ok(followed.job);
+        }
+        let followed = followed.job;
         if matches!(observed, Observed::Running { .. }) && !followed.state.is_final() {
             self.follow_folder_wait(&followed, now);
         }
@@ -630,6 +648,13 @@ impl<'a> Jobs<'a> {
             self.stop_following(followed.id);
         }
         Ok(followed)
+    }
+
+    fn unrecorded(&mut self, id: JobId, error: &Error) {
+        if let Error::Sqlite(error) = error {
+            self.store.goes_on_after(error);
+        }
+        follow::unrecorded(id, error);
     }
 
     fn follow_folder_wait(&mut self, job: &Job, now: Timestamp) {
@@ -647,7 +672,7 @@ impl<'a> Jobs<'a> {
             }
         };
         if let Err(error) = folder_wait::hear(self.store, job.id, seen.as_ref(), now) {
-            follow::unrecorded(job.id, &error);
+            self.unrecorded(job.id, &error);
         }
     }
 
@@ -674,14 +699,19 @@ impl<'a> Jobs<'a> {
         }
     }
 
-    fn follow_on(&mut self, job: &Job, observed: &Observed, now: Timestamp) -> Result<Job, Error> {
+    fn follow_on(
+        &mut self,
+        job: &Job,
+        observed: &Observed,
+        now: Timestamp,
+    ) -> Result<Followed, Error> {
         let since_launch = now.duration_since(job.launched_at);
         match next_event(job.state, observed, since_launch, &self.policy) {
             None => {
                 if job.state == State::Stopping {
                     self.ask_to_stop(job);
                 }
-                Ok(job.clone())
+                Ok(Followed::recorded(job.clone()))
             }
             Some(Event::Unknown) => {
                 step(job.state, Event::Unknown)?;
@@ -693,7 +723,7 @@ impl<'a> Jobs<'a> {
                     why = decide::seen(observed),
                     "job.unknown"
                 );
-                Ok(job.clone())
+                Ok(Followed::recorded(job.clone()))
             }
             Some(event) => {
                 let event = match (event, job.spec.time_limit) {
@@ -720,7 +750,19 @@ impl<'a> Jobs<'a> {
                 {
                     outcome.ending.full_disk = Some(self.disk()).filter(DiskSpace::refuses);
                 }
-                self.apply(job, event, JOBS_ACTOR, &note, outcome, now)
+                let as_seen = Job {
+                    state: step(job.state, event)?,
+                    ended_at: outcome.as_ref().map(|outcome| outcome.ended_at),
+                    ending: outcome.as_ref().map(|outcome| outcome.ending.clone()),
+                    ..job.clone()
+                };
+                match self.apply(job, event, JOBS_ACTOR, &note, outcome, now) {
+                    Err(Error::Sqlite(error)) if self.store.goes_on_after(&error) => Ok(Followed {
+                        job: as_seen,
+                        is_recorded: false,
+                    }),
+                    applied => applied.map(Followed::recorded),
+                }
             }
         }
     }
