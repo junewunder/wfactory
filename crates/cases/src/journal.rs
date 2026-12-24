@@ -1,5 +1,7 @@
+mod gathers;
+
 use std::collections::BTreeMap;
-use std::path::{Component, Path};
+use std::path::Path;
 
 use anyhow::{Context, bail, ensure};
 use jiff::Timestamp;
@@ -11,9 +13,13 @@ use serde_json::Value;
 use tracker::{On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, QuestionRef};
 use wf::UnitId;
 
+use crate::fingerprint::{Fingerprint, digest_of_files};
 use crate::given::{Began, Given};
 use crate::manifest::Past;
 use crate::trial::ASSIGNMENT;
+
+use self::gathers::Gathers;
+pub use self::gathers::{Choice, Kept};
 
 pub(crate) const DATABASE: &str = "state.db";
 
@@ -37,12 +43,14 @@ pub(crate) struct Worked {
     pub(crate) took: Timestamp,
     pub(crate) own_branch: String,
     pub(crate) own_pull_requests: Vec<u64>,
+    pub(crate) choices: Vec<Choice>,
 }
 
 struct Received {
     base: String,
     head: String,
     files: BTreeMap<String, String>,
+    gathers: Gathers,
 }
 
 struct Attempt {
@@ -90,18 +98,6 @@ struct WorkspaceResult {
     head: String,
 }
 
-#[derive(Deserialize)]
-struct GatherInput {
-    name: String,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "gathered", rename_all = "snake_case")]
-enum GatherResult {
-    Content { content: String },
-    Failed { why: String },
-}
-
 impl Step {
     fn read<T: DeserializeOwned>(&self, column: &str, text: &str) -> anyhow::Result<T> {
         serde_json::from_str(text).with_context(|| {
@@ -146,24 +142,55 @@ pub(crate) fn holds_unit(state_dir: &Path, key: &str) -> anyhow::Result<bool> {
         })
 }
 
-pub(crate) fn assignment(state_dir: &Path, past: &Past) -> anyhow::Result<Journaled> {
+pub(crate) fn assignment(
+    state_dir: &Path,
+    past: &Past,
+    recorded: Option<&Fingerprint>,
+) -> anyhow::Result<Journaled> {
     let conn = open(&state_dir.join(DATABASE))?;
     let (key, attempt) = (&past.unit, past.attempt);
     let Attempt {
         unit,
         steps,
-        received: Received {
-            head, mut files, ..
-        },
+        received:
+            Received {
+                head,
+                files,
+                gathers,
+                ..
+            },
     } = the_attempt(&conn, key, attempt, Some(&past.base))?;
     let given = given(state_dir, UnitId(unit), attempt, &steps)?;
-    if let Some(also_told) = &past.also_told {
-        also_told.add_to(&mut files)?;
-    }
+    let files = match recorded_with_later_gathers(past, recorded, &gathers)? {
+        Some(recorded) => recorded,
+        None => also_told(past, files)?,
+    };
     Ok(Journaled {
         head,
         assignment: Assignment { files, given },
     })
+}
+
+fn recorded_with_later_gathers(
+    past: &Past,
+    recorded: Option<&Fingerprint>,
+    gathers: &Gathers,
+) -> anyhow::Result<Option<BTreeMap<String, String>>> {
+    let (Some(recorded), Some(files)) = (recorded, gathers.whole_attempt()) else {
+        return Ok(None);
+    };
+    let files = also_told(past, files)?;
+    Ok((digest_of_files(&files) == recorded.of_its_files()).then_some(files))
+}
+
+fn also_told(
+    past: &Past,
+    mut files: BTreeMap<String, String>,
+) -> anyhow::Result<BTreeMap<String, String>> {
+    if let Some(also_told) = &past.also_told {
+        also_told.add_to(&mut files)?;
+    }
+    Ok(files)
 }
 
 pub(crate) fn evidence(conn: &Connection, past: &Past) -> anyhow::Result<Evidence> {
@@ -175,7 +202,9 @@ pub(crate) fn evidence(conn: &Connection, past: &Past) -> anyhow::Result<Evidenc
             if let Some(workspace) = steps.iter().find(|step| step.kind == "workspace") {
                 started_at(workspace, Some(&past.base))?;
             }
-            let files = gathered_files(&steps).unwrap_or_default();
+            let files = Gathers::of(&steps)
+                .and_then(|gathers| gathers.given_to_the_first_session())
+                .unwrap_or_default();
             (steps, files)
         }
         _ => {
@@ -225,7 +254,13 @@ pub(crate) fn worked(
     let Attempt {
         unit,
         steps,
-        received: Received { base, files, .. },
+        received:
+            Received {
+                base,
+                files,
+                gathers,
+                ..
+            },
     } = the_attempt(&conn, key, attempt, base)?;
     Ok(Worked {
         unit_title: conn.query_row("SELECT title FROM unit WHERE id = ?1", [unit], |row| {
@@ -239,6 +274,7 @@ pub(crate) fn worked(
         own_branch: tracker::branch_of(&conn, UnitId(unit))?,
         own_pull_requests: own_pull_requests(&conn, UnitId(unit))
             .context("cannot read which pull requests are the unit's own")?,
+        choices: gathers.choices(),
     })
 }
 
@@ -428,12 +464,18 @@ fn as_its_worker_got_it(steps: &[Step], asked: Option<&str>) -> anyhow::Result<R
         steps.iter().all(|step| step.kind != lane::PICTURES_STEP),
         "the attempt's worker was given pictures, and a case holds text only: choose an attempt without them"
     );
-    let files = gathered_files(steps)?;
+    let gathers = Gathers::of(steps)?;
+    let files = gathers.given_to_the_first_session()?;
     ensure!(
         !files.is_empty(),
-        "the journal holds no finished gather of the attempt, and what its worker was given is read from nowhere else"
+        "the journal holds no finished gather from before the attempt's first session, and what its worker was given is read from nowhere else"
     );
-    Ok(Received { base, head, files })
+    Ok(Received {
+        base,
+        head,
+        files,
+        gathers,
+    })
 }
 
 fn started_at(workspace: &Step, asked: Option<&str>) -> anyhow::Result<WorkspaceResult> {
@@ -457,35 +499,4 @@ fn started_at(workspace: &Step, asked: Option<&str>) -> anyhow::Result<Workspace
         );
     }
     Ok(result)
-}
-
-fn gathered_files(steps: &[Step]) -> anyhow::Result<BTreeMap<String, String>> {
-    let mut files = BTreeMap::new();
-    for step in steps.iter().filter(|step| step.kind == "gather") {
-        let GatherInput { name } = step.input()?;
-        ensure!(
-            is_one_file_name(&name),
-            "the journal names a gathered file {name:?}, which is not one file name"
-        );
-        let content = match step.result()? {
-            Some(GatherResult::Content { content }) => content,
-            Some(GatherResult::Failed { why }) => {
-                bail!("the attempt could not gather {name}: {why}")
-            }
-            None => bail!("the attempt never finished gathering {name}"),
-        };
-        if files
-            .insert(name.clone(), content.clone())
-            .is_some_and(|earlier| earlier != content)
-        {
-            bail!("the attempt gathered {name} twice with different content");
-        }
-    }
-    Ok(files)
-}
-
-fn is_one_file_name(name: &str) -> bool {
-    let mut components = Path::new(name).components();
-    matches!(components.next(), Some(Component::Normal(only)) if only == name)
-        && components.next().is_none()
 }

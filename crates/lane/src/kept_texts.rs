@@ -8,6 +8,8 @@ use serde_json::json;
 use crate::words::{GithubRead, LEFT_OUT};
 
 pub const KEPT_TEXTS_FILE: &str = "kept-github-texts.json";
+pub(crate) const NOT_KEPT_FOR_A_TRIAL: &str =
+    "this session never reaches GitHub, and that is not among the texts kept for it";
 const NO_COMMENTS: &str = "not kept: only the title and body are given here, as they stood at asOf";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,7 +62,7 @@ impl KeptTexts {
                 .map(|text| format!("#{}", text.number))
                 .collect();
             return Err(format!(
-                "this session never reaches GitHub, and that is not among the texts kept for it: read {}, or work from the assignment you were given",
+                "{NOT_KEPT_FOR_A_TRIAL}: read {}, or work from the assignment you were given",
                 numbers.join(", ")
             ));
         };

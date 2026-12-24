@@ -33,6 +33,7 @@ fn session(unit: i64, attempt: u32, job: i64, calls: &[(&str, &str)]) {
         .map(|&(name, input)| ToolCall {
             name: name.into(),
             input: input.into(),
+            ..ToolCall::default()
         })
         .collect();
     lane::log_session_ended(&lane::SessionEnded {

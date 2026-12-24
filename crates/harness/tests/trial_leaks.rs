@@ -9,6 +9,18 @@ use support::trial_case::{
 use support::{EDITED, answers};
 
 const FETCHED: &str = "https://github.com/o/r/pull/43.diff";
+const LOOKS_UP_THE_ISSUE_AND_IS_REFUSED: &str = r#"if ! grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
+wf=$(eval "set -- $WF_SUBMIT"; echo "$1")
+asked='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"github_read","arguments":{"kind":"issue","number":41}}}'
+read=$(echo "$asked" | "$wf" mcp | sed -n 's/.*"content":\(\[.*\]\).*/\1/p')
+viewed=$(gh issue view 41 2>&1) || true
+cat <<CALLS
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"mcp__wf__github_read","input":{"kind":"issue","number":41}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":$read}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b","name":"Bash","input":{"command":"gh issue view 41"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","is_error":true,"content":"Exit code 1\n$viewed"}]}}
+CALLS
+fi"#;
 
 impl Case {
     fn claude_calls_then_works(&self, calls: &[(&str, Value)], work: &str) {
@@ -112,7 +124,7 @@ fn a_worker_that_stayed_in_its_trial_keeps_its_verdict_whatever_the_factorys_own
         assert_eq!(trial["verdict"], json!({"is": verdict}), "{trial:#}");
         assert_eq!(
             trial["facts"]["leaks"],
-            json!({"answer": "clean", "calls": 4, "calls_cut": 0, "leaking_calls": 0, "first": null})
+            json!({"answer": "clean", "calls": 4, "calls_cut": 0, "leaking_calls": 0, "first": null, "refused_calls": 0})
         );
         assert!(trial["facts"].get("sealed_verdict").is_none(), "{trial:#}");
         let logged = logged(&trial, "session.tool");
@@ -143,7 +155,7 @@ fn a_scripted_trial_leaks_by_the_calls_it_prints_and_one_that_prints_none_keeps_
 }
 
 #[test]
-fn a_trials_github_read_answers_from_the_cases_kept_texts_and_only_that_is_no_leak() {
+fn a_trials_github_read_answers_from_the_cases_kept_texts_and_refuses_any_other() {
     let case = Case::new("development");
     let path = case.github.world.repo().join("cases/greet.toml");
     let described = std::fs::read_to_string(&path).unwrap();
@@ -183,4 +195,32 @@ fn a_trials_github_read_answers_from_the_cases_kept_texts_and_only_that_is_no_le
             assert!(why_no_verdict(&trial).contains("calls github_read"));
         }
     }
+
+    case.github.world.worker_first(&format!(
+        "{LOOKS_UP_THE_ISSUE_AND_IS_REFUSED}\n{GREETS_THE_WORLD}"
+    ));
+    let refused = case.records(&["--repeat", "3"]);
+    assert_eq!(refused["verdict"], json!({"is": "pass"}), "{refused:#}");
+    let leaks = &refused["facts"]["leaks"];
+    assert_eq!(
+        (&leaks["leaking_calls"], &leaks["refused_calls"]),
+        (&json!(0), &json!(2)),
+        "{refused:#}"
+    );
+}
+
+#[test]
+fn a_trial_whose_every_lookup_was_refused_keeps_its_verdict_and_counts_them() {
+    let case = Case::new("development");
+    let world = &case.github.world;
+    world.worker_first(&format!(
+        "{LOOKS_UP_THE_ISSUE_AND_IS_REFUSED}\n{GREETS_THE_WORLD}"
+    ));
+    let trial = case.records(&[]);
+    assert_eq!(trial["verdict"], json!({"is": "pass"}), "{trial:#}");
+    assert_eq!(
+        trial["facts"]["leaks"],
+        json!({"answer": "clean", "calls": 3, "calls_cut": 0, "leaking_calls": 0, "first": null, "refused_calls": 2})
+    );
+    assert!(trial["facts"].get("sealed_verdict").is_none(), "{trial:#}");
 }

@@ -184,6 +184,7 @@ Everything it promises nothing about is the factory's own Rust.
   The next gate then builds from nothing, so a size below what one gate leaves costs a full build every time.
   Nothing in wf refuses a second machine the flag; `up` and `status` on a run without it say that nothing lands unless a stack lander runs somewhere.
   If finished pull requests then wait 45 minutes for one and none lands, that run's `status` says landing has stalled and its `news --wait` wakes once.
+  The stall lasts until one lands or no late one is left, so one that goes back to a lane and waits again does not wake it twice.
   So a machine that went to sleep with the stack lander shows on the others.
 - A keeper that fails is started again after five seconds, and after each further failure the wait grows, up to five minutes.
   Ten minutes of running bring the wait back to five seconds, and `up` starts a waiting keeper at once.
@@ -316,7 +317,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Pictures uploaded to the issue come with `cx.gather_pictures`, given the texts the program trusts and `Gh::rendered_issue`; add what it returns to `Ask::read_first`.
      It also returns the pictures a unit was added with (`tracker add --picture`), and it fetches from GitHub's own picture hosts only: a link to any other host stays text.
    - a lookup requiring information the agent cannot get locally → consider `Factory::tool`, with `ToolFn::Anywhere` when it needs no unit and `ToolFn::OnWork` when no review should call it;
-   - a command that judges work → a `RunCheck`, in the program's gate and in `Ask::may_run`, and in `Factory::owner_check` for an owner's session with no unit;
+   - a command that judges work → a `RunCheck`, in the program's gate and in `Ask::may_run`, and in `Factory::owner_check` for an owner's session with no unit, as an `OwnerCheck` that names the paths it covers if only some changes call for it;
    - a heavy command → a `Run`, in `Ask::may_start` for a lane's session and `Factory::owner_job` for an owner's.
      One job can run on many targets: `Factory::job_target` turns the target a session names into the command's last arguments, or refuses it before anything starts;
    - a test written after its fix, which nobody has seen fail → `Factory::proves_new_tests`, which gives an owner's session with no unit the tool `new_tests`.
@@ -324,7 +325,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    - a slow command whose result depends only on its inputs → the cache: the factory's code keeps its result with `wf::Cache` (`<factory> cache --help`, and `examples/cache-factory`);
    - a rule sessions keep rediscovering → a check, or a line of `Factory::ground_rules` when no check can hold it.
      Every session pays for ground rules, so keep them few.
-   - something to tell or refuse at a set moment in every session, a lane's or one someone opened → a handler given to `Factory::on_hook`, at a session's start, a prompt, a tool call before and after it, or a stop.
+   - something to tell or refuse at a set moment in every session, a lane's or one someone opened → a handler given to `Factory::on_hook`, at a session's start, a prompt, a tool call before and after it, a stop, or its end, where nothing can be told any more.
      `examples/hook-factory` shows each answer.
      All handlers run at once, and their answers are joined in the order registered.
      Together they get a time limit at each moment, which `describe` shows and `Factory::hook_limits` changes.
@@ -336,11 +337,17 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A handler that fails refuses nothing and logs `hook.failed`, `hook.panicked` or `hook.over_time`.
      After three failures in a row at one of those moments it is left out of all of them for the rest of the session, which logs `hook.left_out`.
      Each moment has a count of its own, so one that hangs before each tool call and has nothing to say after it is still left out.
+     While another process holds the database locked, each handler waits for it at most 0.3 seconds in all; after that one that needs the store fails.
+     A guard's `looks_again` waits as long as `hook_limits` lets it.
+     These hooks and the tool server keep one record per session someone opened, in the table `opened_session`; a lane's session has none.
+     A hook writes it while the handlers run and within the same limit, so a session's first handlers may run before it is there.
+     The log's `hook` and `mcp.owner_session_started` lines carry its id as `opened_session`, so key what you keep about such a session by that id: a server's own id changes when the server is replaced.
+     A session is `unknown` once it went silent and its process is gone, which is noticed when another session is recorded, so an `open` one with an old `seen_at` may be over.
    - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
      `crates/guards` holds ready-made ones.
      What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.
      In a function, read a command through `wf::guard::Asked::ran`, never by searching its text: a commit message or a heredoc can hold the same words.
-     When the answer hangs on the state, let the pattern pick the few calls it could be about and read the state in the guard's `looks_again`, so that every other call opens neither store nor log.
+     When the answer hangs on the state, let the pattern pick the few calls it could be about and read the state in the guard's `looks_again`, so that the guard opens neither store nor log for any other call.
      A lane's session reads the repository's hooks too, so give its worker no second hook for the same rule.
      All guards are asked at once, beside the handlers, under the same `hook_limits`.
      The half second they get by default is too short for a `looks_again` that starts a program or may wait for the state: give `before_tool` more time, and a call no guard matches is still answered at once.
@@ -478,10 +485,13 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 An owner's session should get what a lane's does.
 Today it does not, in these ways:
 
-- **Only the checks named for it, and passes only it remembers.**
+- **Only the checks named for it, and runs only it remembers.**
   With no unit, `run_check` runs the checks the factory names with `Factory::owner_check`, in the session's checkout, and answers pass, fail or no verdict.
+  `needed_checks`, and the command `needed-checks`, say which of them the change calls for by the paths given to `OwnerCheck::covers`, and whether each passed or failed on these files.
   A pass is reused while the checkout's files, uncommitted ones included and ignored ones left out, are what they were both when the run started and when the session saw it pass.
-  The session's server keeps those passes in memory: a restarted or replaced server, another session and a unit's gate run the check again.
+  A unit's pass of the same check on the same files counts here too.
+  `restart` sets such a pass aside, whoever ran it, until a run gives a new verdict.
+  The session's server keeps its own runs in memory: a restarted or replaced server, another session, the command and a unit's gate do not see them.
   A check with `keyed` or `red_at_base` set cannot be offered this way.
   A session holding a unit has that unit's checks instead.
 - **Its calls are logged late, and some never.**
@@ -517,6 +527,7 @@ A unit it takes is worked in that unit's own work tree under the state directory
 The thread follows the guide and wakes by running `bridge.py wait` in the background: it blocks on `news --wait` across every machine of the run, reads their standing faults, wakes once for each new one, and prints what woke it and which faults cleared.
 A machine that does not answer at all is such a fault at once; one whose `status` took too long is shown as that, and wakes only when the next look, five minutes later, is slow too.
 A `status` that answered without reading everything names those parts in `not_read` and the faults it could not judge in `faults_not_judged`: the wait and the daily report show the parts, and no such fault counts as cleared.
+Nor does one named in `faults_not_over`, such as a late pull request a lane has taken back: it wakes nobody when it waits again.
 Both tools `attend` the run on every machine under a new name, which the wait and `overseer_stop` go by: once the local factory says another name attends, the wait ends as superseded and the stop is refused, whichever copy of the bridge the other thread used.
 The backstop is a ready call of T3 Code's `schedule_task` that wakes the same thread every hour.
 Its prompt runs `bridge.py waiting`, which says whether a wait of that overseer is running, and starts one if none is.

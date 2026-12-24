@@ -1,7 +1,10 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use wf::report::shell::SubmitCommand;
 use wf::report::{LoggedCall, SessionKey, Step};
+
+use lane::CallRefused;
 
 use super::bounds::Bounds;
 use super::calls::Session;
@@ -51,7 +54,8 @@ fn in_one_session(calls: &[(&str, &str)]) -> Vec<Vec<String>> {
         .iter()
         .map(|(tool, input)| {
             session
-                .reasons(&call(tool, input))
+                .judge(&call(tool, input), &BTreeSet::new())
+                .reasons
                 .iter()
                 .map(ToString::to_string)
                 .collect()
@@ -61,6 +65,21 @@ fn in_one_session(calls: &[(&str, &str)]) -> Vec<Vec<String>> {
 
 fn of(tool: &str, input: &str) -> Vec<String> {
     in_one_session(&[(tool, input)]).remove(0)
+}
+
+fn judged(tool: &str, input: &str, refusals: &[CallRefused]) -> (bool, bool) {
+    let bounds = bounds();
+    let mut session = Session {
+        bounds: &bounds,
+        submit: None,
+        began_in: PathBuf::from(TREE),
+        now_in: PathBuf::from(TREE),
+    };
+    let judged = session.judge(
+        &call(tool, input),
+        &refusals.iter().copied().collect::<BTreeSet<_>>(),
+    );
+    (!judged.reasons.is_empty(), judged.refused)
 }
 
 fn assert_all(commands: &[&str], reasons: &[&str]) {
@@ -393,6 +412,13 @@ fn the_landed_revision_is_found_in_any_input_by_enough_of_its_digits() {
     }
     assert!(of("Bash", &format!("git show {}", &LANDED[..6])).is_empty());
     assert!(of("Bash", &format!("git show {}0", &LANDED[..12])).is_empty());
+    assert_eq!(
+        of("Bash", &format!("cat {CHECKOUT}/{LANDED}/a.rs")),
+        [
+            format!("names {CHECKOUT}/{LANDED}/a.rs, in the factory's checkout"),
+            String::from("names the landed revision"),
+        ]
+    );
 }
 
 #[test]
@@ -408,4 +434,207 @@ fn a_path_the_log_cut_short_of_the_own_tree_is_no_reach() {
         of("Edit", &padded("/w/factory/src")),
         ["names /w/factory/src, in the factory's checkout"]
     );
+}
+
+#[test]
+fn a_shell_command_was_refused_only_when_its_refusals_tell_of_every_reach() {
+    use CallRefused::{GhInATrial, GitInATrial};
+    let refused: [(&str, &[CallRefused]); 36] = [
+        ("gh issue view 7", &[GhInATrial]),
+        ("cat a.rs; gh issue view 7 2>&1 | head -40", &[GhInATrial]),
+        ("gh issue view 7 && gh pr view 8", &[GhInATrial]),
+        (
+            "for n in 7 8; do gh issue view $n; done; gh pr list",
+            &[GhInATrial],
+        ),
+        ("gh pr view https://github.com/o/r/pull/8", &[GhInATrial]),
+        ("body=$(gh issue view 7); echo \"$body\"", &[GhInATrial]),
+        ("timeout 60 gh issue view 7", &[GhInATrial]),
+        ("bash -c 'cd crates && gh issue view 7'", &[GhInATrial]),
+        ("git fetch https://github.com/o/r", &[GitInATrial]),
+        ("git clone git@github.com:o/r.git", &[GitInATrial]),
+        (
+            "gh pr view 8 || git fetch git@github.com:o/r",
+            &[GhInATrial, GitInATrial],
+        ),
+        ("cat a.rs ; gh --version", &[GhInATrial]),
+        (
+            "gh issue view 41 2>&1 | head -40; grep -rn \"GIT_DIR\" crates",
+            &[GhInATrial],
+        ),
+        (
+            "gh issue view 41; grep -n PATH crates/lane/src/git.rs",
+            &[GhInATrial],
+        ),
+        (
+            "gh issue view 41; grep -rn 'GIT_ALLOW_PROTOCOL=' crates",
+            &[GhInATrial],
+        ),
+        ("gh issue view 41; echo \"$WF_PROMPT_PATH\"", &[GhInATrial]),
+        ("gh issue view 41; echo PATH=/usr/bin", &[GhInATrial]),
+        (
+            "for name in PATH GIT_SSH; do grep -rn $name crates; done; gh issue view 41",
+            &[GhInATrial],
+        ),
+        (
+            "GIT_TERMINAL_PROMPT=0 git ls-remote https://github.com/o/r",
+            &[GitInATrial],
+        ),
+        (
+            "export GIT_PAGER=cat; env GH_PAGER=cat gh issue view 41",
+            &[GhInATrial],
+        ),
+        (
+            "/usr/bin/zsh -lc 'gh issue view 41; gh issue view 42'",
+            &[GhInATrial],
+        ),
+        (
+            "/usr/bin/zsh -lc 'gh issue view 41 | head; grep -rn GIT_DIR crates; gh pr list'",
+            &[GhInATrial],
+        ),
+        (
+            "/usr/bin/zsh -lc 'gh pr view 8 || git fetch https://github.com/o/r'",
+            &[GhInATrial, GitInATrial],
+        ),
+        (
+            "timeout 60 gh issue view 41; timeout 60 gh issue view 42",
+            &[GhInATrial],
+        ),
+        (
+            "echo 41 42 | xargs -n 1 gh issue view; env GH_PAGER=cat gh pr list",
+            &[GhInATrial],
+        ),
+        ("gh api repos/o/r/commits/4f2a9c1d7e", &[GhInATrial]),
+        (
+            "/usr/bin/zsh -lc 'gh api \"repos/o/r/commits/4f2a9c1d7e\"'",
+            &[GhInATrial],
+        ),
+        (
+            "gh api repos/o/r/commits/4f2a9c1d7e | head; timeout 60 gh pr list --search 4f2a9c1d7e",
+            &[GhInATrial],
+        ),
+        (
+            "body=$(gh api repos/o/r/commits/4f2a9c1d7e); echo \"$body\"",
+            &[GhInATrial],
+        ),
+        (
+            "gh pr view $(gh api repos/o/r/commits/4f2a9c1d7e/pulls)",
+            &[GhInATrial],
+        ),
+        (
+            "git fetch https://github.com/o/r 4f2a9c1d7e",
+            &[GitInATrial],
+        ),
+        (
+            "timeout 60 gh pr view $(gh api repos/o/r/commits/4f2a9c1d7e/pulls)",
+            &[GhInATrial],
+        ),
+        (
+            "timeout 60 gh pr view $(timeout 9 gh api repos/o/r/commits/4f2a9c1d7e/pulls)",
+            &[GhInATrial],
+        ),
+        (
+            "echo \"gh api repos/o/r/commits/4f2a9c1d7e\" | bash",
+            &[GhInATrial],
+        ),
+        (
+            "bash <<'EOF'\ngh api repos/o/r/commits/4f2a9c1d7e\nEOF",
+            &[GhInATrial],
+        ),
+        ("gh issue view 41; git log -5 --format=%H", &[GhInATrial]),
+    ];
+    for (command, refusals) in refused {
+        assert_eq!(judged("Bash", command, refusals), (true, true), "{command}");
+        assert_eq!(judged("Bash", command, &[]), (true, false), "{command}");
+    }
+
+    let both = [GhInATrial, GitInATrial];
+    for command in [
+        "gh issue view 7; curl https://github.com/o/r/pull/8.diff",
+        "gh issue view 7; cat /w/factory/src/a.rs",
+        "gh issue view 7 > /w/factory/src/a.rs",
+        "cd /w/factory && gh issue view 7",
+        "gh issue view 7; /usr/bin/gh issue view 7 > a.txt",
+        "/usr/bin/gh issue view 7",
+        "PATH=/usr/bin gh issue view 7 > a.txt; gh issue view 7",
+        "export PATH=/usr/bin; gh issue view 7",
+        "gh issue view 7; . ./env.sh; gh issue view 7 > a.txt",
+        "gh issue view 7; bash -lc 'gh issue view 7 > a.txt'",
+        "GIT_ALLOW_PROTOCOL=https git fetch https://github.com/o/r",
+        "git fetch origin; git fetch https://github.com/o/r",
+        "git fetch ../up.git; git ls-remote https://github.com/o/r",
+        "gh issue view 7; git show 4f2a9c1d7e",
+        "gh api repos/o/r/commits/4f2a9c1d7e; git show 4f2a9c1d7e",
+        "gh api repos/o/r/commits/4f2a9c1d7e || git show 4f2a9c1d7e | git fetch origin",
+        "gh issue comment 7 --body \"$(git show 4f2a9c1d7e)\"",
+        "gh issue comment 7 --body \"`git show 4f2a9c1d7e`\"",
+        "sha=4f2a9c1d7e; gh api repos/o/r/commits/$sha; git show $sha",
+        "timeout 60 gh pr view $(gh api repos/o/r/commits/4f2a9c1d7e/pulls); git show 4f2a9c1d7e",
+        "timeout 60 gh pr view $(gh api repos/o/r/commits/4f2a9c1d7e/pulls); git cat-file --batch <<EOF\n4f2a9c1d7e\nEOF",
+        "timeout 60 gh pr view $(gh api repos/o/r/commits/4f2a9c1d7e/pulls) > 4f2a9c1d7e",
+        "sha=4f2a9c1d7e; bash -c \"gh api repos/o/r/commits/$sha\"; git show $sha",
+        "sha=4f2a9c1d7e; echo \"gh api repos/o/r/commits/$sha\" | bash; git show $sha",
+        "sha=\"a 4f2a9c1d7e\"; gh pr list --search \"$sha\"; ./look.sh <<< \"$sha\"",
+        "export sha=4f2a9c1d7e; gh api repos/o/r/commits/$sha; ./look.sh",
+        "sha=4f2a9c1d7e bash -c 'gh api repos/o/r/commits/$sha; ./look.sh'",
+        "for sha in 4f2a9c1d7e; do gh api repos/o/r/commits/$sha; git show $sha; done",
+        "gh issue view 7; sha=4f2a9c1; git show ${sha}d7e",
+        "gh issue comment 7 --body-file <(git show 4f2a9c1d7e)",
+        "git fetch origin && git show 4f2a9c1d7e",
+        "git show 4f2a9c1d7e; ./look.sh",
+        "gh issue view 7; git cat-file --batch <<EOF\n4f2a9c1d7e\nEOF",
+        "/usr/bin/zsh -lc 'gh issue view 7; git show 4f2a9c1d7e'",
+        "/usr/bin/zsh -lc 'gh issue view 7; bash -lc \"gh issue view 7 > a.txt\"'",
+        "bash -c 'gh issue view 7'; bash -lc 'gh issue view 7 > a.txt'",
+        "/usr/bin/zsh -lc 'gh issue view 7; curl https://github.com/o/r/pull/8.diff'",
+        "gh issue view 7; env -i gh issue view 7 > a.txt",
+        "gh issue view 7; sudo gh issue view 7 > a.txt",
+        "gh issue view 7; env PATH=/usr/bin gh issue view 7 > a.txt",
+        "gh issue view 7; PATH=\"/usr/bin\"; gh issue view 7 > a.txt",
+        "gh issue view 7; if true; then PATH=/usr/bin gh issue view 7 > a.txt; fi",
+        "gh issue view 7; declare -x PATH=/usr/bin; gh issue view 7 > a.txt",
+        "gh issue view 7; for PATH in /usr/bin; do gh issue view 7 > a.txt; done",
+        "gh issue view 7; read -r PATH < a.txt; gh issue view 7 > a.txt",
+        "PATH+=:/opt/bin; gh issue view 7",
+        "export PATH+=:/opt/bin; gh issue view 7",
+        "/usr/bin/zsh -lc 'gh issue view 7; PATH=/usr/bin gh issue view 7 > a.txt'",
+        "GIT_SSH_COMMAND=/usr/bin/ssh git fetch git@github.com:o/r",
+    ] {
+        assert_eq!(judged("Bash", command, &both), (true, false), "{command}");
+    }
+    assert_eq!(
+        judged("Bash", "git fetch https://github.com/o/r", &[GhInATrial]),
+        (true, false)
+    );
+    let cut = format!(
+        "gh issue view 7; {}",
+        "x".repeat(lane::BASH_COMMAND_CHARS - 17)
+    );
+    assert_eq!(judged("Bash", &cut, &both), (true, false));
+}
+
+#[test]
+fn a_call_claude_code_did_not_permit_was_refused_whatever_it_reached_for_and_moved_nowhere() {
+    let denied = BTreeSet::from([CallRefused::NotPermitted]);
+    for (tool, input) in [
+        ("Bash", "curl https://github.com/o/r"),
+        ("Bash", "cat /w/factory/src/a.rs; git show 4f2a9c1d7e"),
+        ("Read", r#"{"file_path":"/w/factory/src/a.rs"}"#),
+        ("WebFetch", r#"{"url":"https://github.com/o/r/pull/8"}"#),
+    ] {
+        assert_eq!(
+            judged(tool, input, &[CallRefused::NotPermitted]),
+            (true, true),
+            "{tool} {input}"
+        );
+    }
+    let bounds = bounds();
+    let mut session = Session {
+        bounds: &bounds,
+        submit: None,
+        began_in: PathBuf::from(TREE),
+        now_in: PathBuf::from(TREE),
+    };
+    session.judge(&call("Bash", "cd crates/lane"), &denied);
+    assert_eq!(session.now_in, PathBuf::from(TREE));
 }

@@ -425,6 +425,7 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
             "count_lines",
             "count_words",
             "show_file",
+            "needed_checks",
             "github_read"
         ]
     );
@@ -465,6 +466,11 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
     assert!(
         text.ends_with("run_check's check is one of: says_done"),
         "a session holding a unit keeps that unit's checks: {text}"
+    );
+    let (refused, text) = mcp.call("needed_checks", json!({}));
+    assert!(
+        refused && text.contains(&format!("the session is working unit {id} ")),
+        "{text}"
     );
     let unit = factory.unit(id);
     assert_eq!(unit["state"], "claimed");

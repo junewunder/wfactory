@@ -6,7 +6,7 @@ use tracker::{Acting, OWNER_ACTOR, OwnerAction};
 
 use crate::logging::Verbosity;
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct Global {
     #[arg(
         long,

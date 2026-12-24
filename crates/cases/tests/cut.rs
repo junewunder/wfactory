@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -236,14 +237,30 @@ cat "$answer"
         let claim = self.claims(key);
         self.starts(&claim, &self.base);
         self.gathers(&claim, "assignment.json", &issue.to_string());
+        self.has_a_session(&claim, &json!({"prompt": "Greet the world."}));
+        claim
+    }
+
+    fn has_a_session(&self, claim: &Claim, input: &Value) {
         self.journals(
             claim.unit.id,
             claim.attempt,
             "session",
-            &json!({"prompt": "Greet the world."}),
+            input,
             &json!({"candidate": {"commit": self.candidate}}),
         );
-        claim
+    }
+
+    fn materializes(&self, id: &str) -> BTreeMap<String, String> {
+        let made = materialize(&self.root, &self.state_dir, id, Use::Evaluation).unwrap();
+        std::fs::read_dir(made.at.join(ASSIGNMENT_DIR))
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let content = std::fs::read_to_string(entry.path()).unwrap();
+                (entry.file_name().into_string().unwrap(), content)
+            })
+            .collect()
     }
 
     fn lands_by_pull_request(&self, claim: &Claim, result: &Value) {
@@ -664,6 +681,117 @@ fn a_cut_that_cannot_ask_github_writes_no_file() {
     let said = fixture.refused(&asks(KEY, ID));
     assert!(
         said.contains("github:o/r#3") && said.contains("no network"),
+        "{said}"
+    );
+}
+
+fn commented(comment: &str) -> Value {
+    let mut told = issue(None);
+    told["comments"] = json!([comment]);
+    told
+}
+
+fn in_words(made: &CutCase) -> Vec<String> {
+    made.choices
+        .iter()
+        .map(|choice| choice.in_words())
+        .collect()
+}
+
+#[test]
+fn a_file_gathered_again_after_the_first_session_began_is_held_as_that_session_was_given_it() {
+    let fixture = Fixture::new();
+    let given = issue(Some(3)).to_string();
+    let claim = fixture.works(KEY, &issue(Some(3)));
+    let mut changed = commented(LATER);
+    changed["title"] = json!("Greet twice");
+    fixture.gathers(&claim, "assignment.json", &changed.to_string());
+    fixture.gathers(&claim, "judge-changes.txt", "one file changed");
+    fixture.has_a_session(&claim, &json!({"prompt": "Greet it again."}));
+    fixture.gathers(&claim, "judge-changes.txt", "two files changed");
+    fixture.gathers(&claim, "updates.json", LATER);
+
+    let made = fixture.cuts(&asks(KEY, ID));
+    assert_eq!((made.title.as_str(), made.goal.as_str()), (TITLE, PARENT));
+    assert_eq!(
+        in_words(&made),
+        [
+            format!(
+                "assignment.json was gathered 2 times, and the case keeps gather 1 ({} bytes)",
+                given.len()
+            ),
+            String::from(
+                "judge-changes.txt was gathered 2 times, only after the first session began, so the case leaves it out"
+            ),
+            String::from(
+                "updates.json was gathered only after the first session began, so the case leaves it out"
+            ),
+        ]
+    );
+    assert_eq!(
+        fixture.materializes(ID),
+        BTreeMap::from([(String::from("assignment.json"), given)])
+    );
+}
+
+#[test]
+fn a_file_gathered_twice_before_the_first_session_is_held_as_the_last_gather_left_it() {
+    let fixture = Fixture::new();
+    let claim = fixture.claims(KEY);
+    fixture.starts(&claim, &fixture.base);
+    fixture.gathers(&claim, "assignment.json", &issue(None).to_string());
+    let last = commented("Greet loudly.").to_string();
+    fixture.gathers(&claim, "assignment.json", &last);
+    fixture.has_a_session(
+        &claim,
+        &json!({"prompt": "p", "read_first": [{"name": "assignment.json", "bytes": last.len()}]}),
+    );
+    let made = fixture.cuts(&asks(KEY, ID));
+    assert_eq!(
+        in_words(&made),
+        [format!(
+            "assignment.json was gathered 2 times, and the case keeps gather 2 ({} bytes)",
+            last.len()
+        )]
+    );
+    assert_eq!(fixture.materializes(ID)["assignment.json"], last);
+}
+
+#[test]
+fn an_attempt_whose_first_sessions_content_cannot_be_told_is_refused_with_the_reason() {
+    let fixture = Fixture::new();
+    let no_session = fixture.claims(KEY);
+    fixture.starts(&no_session, &fixture.base);
+    fixture.gathers(&no_session, "assignment.json", &issue(None).to_string());
+    fixture.gathers(
+        &no_session,
+        "assignment.json",
+        &commented("Greet loudly.").to_string(),
+    );
+    let said = fixture.refused(&asks(KEY, ID));
+    assert!(
+        said.contains("assignment.json more than once with different content")
+            && said.contains("no session step")
+            && said.contains("cannot be told"),
+        "{said}"
+    );
+
+    let told_another = fixture.claims(SIBLING);
+    fixture.starts(&told_another, &fixture.base);
+    fixture.gathers(&told_another, "assignment.json", "{}");
+    fixture.has_a_session(
+        &told_another,
+        &json!({"prompt": "p", "read_first": [
+            {"name": "assignment.json", "bytes": 2},
+            {"name": "notes.md", "bytes": 5},
+        ]}),
+    );
+    fixture.gathers(&told_another, "notes.md", "later");
+    let said = fixture.refused(&asks(SIBLING, ID));
+    assert!(
+        said.contains("told notes.md has 5 bytes")
+            && said.contains("no gather of it before that session")
+            && said.contains("cannot be told"),
         "{said}"
     );
 }

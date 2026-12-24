@@ -640,6 +640,7 @@ fn state_with_offers() -> tempfile::TempDir {
         let call = |tool: &str, input: Value| lane::ToolCall {
             name: lane::served_name(tool),
             input: input.to_string(),
+            ..lane::ToolCall::default()
         };
         for effect in 1..=12 {
             let unit = 1 + effect % 2;
