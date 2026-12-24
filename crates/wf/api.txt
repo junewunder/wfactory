@@ -1869,6 +1869,7 @@ fn Factory::scope(self, Scope) -> Factory, in impl Factory
 fn Factory::scope_of(self, ScopeOf) -> Factory, in impl Factory
 fn Factory::session_tools(self, bool) -> Factory, in impl Factory
 fn Factory::stack_lander(self, RunCheck, &str) -> Factory, in impl Factory
+fn Factory::stack_lander_checks_reused_conflicts_with(self, RunCheck) -> Factory, in impl Factory
 fn Factory::stack_lander_keeps_at_most(self, u64) -> Factory, in impl Factory
 fn Factory::stack_lander_quick_check(self, RunCheck) -> Factory, in impl Factory
 fn Factory::stack_lander_resolvers(&self) -> &[Resolver], in impl Factory

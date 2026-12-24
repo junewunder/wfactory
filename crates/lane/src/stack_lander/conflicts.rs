@@ -6,12 +6,13 @@ use jiff::Timestamp;
 use machines::conflict::{Event, State};
 use machines::{Machine, settle_command, step};
 
+use super::solved_before::{AsBegun, InTree, SolvedBefore};
 use super::{Finished, LISTED_AT_MOST, Merged, StackLander};
 use crate::Error;
 use crate::being_checked::Says;
 use crate::git::ToolError;
 use crate::pull_request::{is_ancestor, merging, unmerged};
-use crate::resolver::{CleanMerge, Merge, Resolver, Settlement, mend_a_clean_merge};
+use crate::resolver::{CleanMerge, Merge, Resolver, Settlement, mend_a_clean_merge, put};
 use crate::settle_command::{SettleCommand, settle_command};
 
 pub const STACK_LANDER_CONFLICTS_TREE: &str = "conflicts";
@@ -32,6 +33,7 @@ struct Conflict {
     of: Head,
     state: State,
     tries: u32,
+    reuses: u32,
     could_not_run: u32,
     ran_for_another_since: bool,
     made: Option<Made>,
@@ -47,7 +49,7 @@ impl Conflict {
                 if to != State::Settled {
                     self.made = None;
                 }
-                tracing::info!(name: "conflict.moved", machine = State::NAME, pull_request = number, head, from = %from, event = %event, to = %to, tries = self.tries, why, "conflict.moved");
+                tracing::info!(name: "conflict.moved", machine = State::NAME, pull_request = number, head, from = %from, event = %event, to = %to, tries = self.tries, reuses = self.reuses, why, "conflict.moved");
             }
             Err(illegal) => {
                 tracing::warn!(name: "conflict.illegal", pull_request = number, head, why = %illegal, "conflict.illegal");
@@ -86,6 +88,7 @@ impl Board {
                 of: head.clone(),
                 state: State::INITIAL,
                 tries: 0,
+                reuses: 0,
                 could_not_run: 0,
                 ran_for_another_since: false,
                 made: None,
@@ -277,6 +280,13 @@ impl Conflicts {
         }
     }
 
+    fn solved_before(&self, head: &Head) {
+        if let Some(conflict) = self.board().of(head) {
+            conflict.tries = conflict.tries.saturating_sub(1);
+            conflict.reuses += 1;
+        }
+    }
+
     fn command_ran_for(&self, head: &Head) {
         for one in &mut self.board().conflicts {
             one.could_not_run *= u32::from(one.of != *head);
@@ -344,6 +354,23 @@ pub struct ToSettle<'a> {
     pub head: &'a str,
     pub onto: &'a str,
     pub conflicted: &'a [String],
+    pub reused: &'a [String],
+}
+
+impl ToSettle<'_> {
+    pub fn was_all_solved_before(&self) -> bool {
+        self.conflicted.is_empty()
+    }
+}
+
+struct Begun {
+    written: Vec<String>,
+    handed: Vec<String>,
+}
+
+struct BothSides {
+    commit: String,
+    all_solved_before: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -369,6 +396,7 @@ pub struct ConflictSettler {
     merged_before: BTreeMap<(String, String), String>,
     failed_looks: u32,
     command: SettleCommand,
+    solved_before: Option<SolvedBefore>,
 }
 
 impl Drop for ConflictSettler {
@@ -392,9 +420,16 @@ impl ConflictSettler {
             merged_before: BTreeMap::new(),
             failed_looks: 0,
             command,
+            solved_before: None,
         };
         settler.command_ends();
         settler
+    }
+
+    pub fn reuses_solutions(mut self) -> ConflictSettler {
+        let branch = &self.plans.repo.branch;
+        self.solved_before = Some(SolvedBefore::of_branch(&self.plans.state_dir, branch));
+        self
     }
 
     fn command_moved(&mut self, event: settle_command::Event, why: &str, began: Timestamp) {
@@ -441,6 +476,10 @@ impl ConflictSettler {
         self.plans.keep_the_tree_within_its_bound();
         let (mut finished, not_finished) = self.plans.finished_and_not()?;
         let all_are_listed = finished.len() + not_finished.len() < LISTED_AT_MOST;
+        if all_are_listed && let Some(solved_before) = &self.solved_before {
+            let open = finished.iter().chain(&not_finished);
+            solved_before.keeps_only(&open.map(Finished::number).collect());
+        }
         let waits_in_a_lane = not_finished.iter().filter(|one| {
             !one.is_cross_repository && one.head_ref_name.starts_with(tracker::BRANCH_PREFIX)
         });
@@ -586,13 +625,17 @@ impl ConflictSettler {
                 }
             }
             Err(Settling::Interrupted { .. }) => {}
+            Ok(BothSides {
+                all_solved_before: true,
+                ..
+            }) => self.conflicts.solved_before(&head),
             Ok(_) | Err(_) => {
                 self.command_moved(settle_command::Event::Judged, "", began);
                 self.conflicts.command_ran_for(&head);
             }
         }
         Ok(match ended {
-            Ok(commit) => {
+            Ok(BothSides { commit, .. }) => {
                 let made = Made {
                     onto,
                     onto_holds,
@@ -624,37 +667,134 @@ impl ConflictSettler {
         one: &Finished,
         onto: &str,
         settle: &mut dyn FnMut(&ToSettle<'_>) -> Result<Settling, E>,
-    ) -> Result<Result<String, Settling>, E> {
+    ) -> Result<Result<BothSides, Settling>, E> {
         let merge = Merge {
             git: self.plans.git,
             path: tree,
             head: one.head(),
             base: onto,
         };
+        let begun = self.begins(&merge).map_err(Error::from)?;
+        let solved_before = self.solved_before.as_ref();
+        let Some(solved_before) = solved_before.filter(|_| !begun.handed.is_empty()) else {
+            let ended = self.ends(&merge, one, &begun, (&begun.handed, &[]), settle)?;
+            return Ok(ended.map(|commit| BothSides {
+                commit,
+                all_solved_before: false,
+            }));
+        };
+        let at = InTree {
+            git: &self.plans.git,
+            tree,
+        };
+        let as_begun = at.as_begun(&begun.handed).map_err(Error::from)?;
+        let ended = self.solved_again_or_settled(
+            &merge,
+            one,
+            (&begun, &as_begun),
+            (solved_before, at),
+            settle,
+        )?;
+        if ended.is_ok() {
+            let resolvers = &self.plans.resolvers;
+            let written = |file: &str| resolvers.iter().any(|by| by.writes(file));
+            solved_before
+                .keeps(one.number(), &as_begun, &begun.handed, written, at)
+                .map_err(Error::from)?;
+        }
+        Ok(ended)
+    }
+
+    fn solved_again_or_settled<E: From<Error>>(
+        &self,
+        merge: &Merge<'_>,
+        one: &Finished,
+        (begun, as_begun): (&Begun, &AsBegun),
+        (solved_before, at): (&SolvedBefore, InTree<'_>),
+        settle: &mut dyn FnMut(&ToSettle<'_>) -> Result<Settling, E>,
+    ) -> Result<Result<BothSides, Settling>, E> {
+        let number = one.number();
+        let solved = solved_before
+            .solves(number, as_begun, &begun.handed, at)
+            .map_err(Error::from)?;
+        if !solved.files.is_empty() {
+            put(&merge.git, merge.path, &solved.staged).map_err(Error::from)?;
+            let left: Vec<String> = begun
+                .handed
+                .iter()
+                .filter(|file| !solved.files.contains(file))
+                .cloned()
+                .collect();
+            let ended = self.ends(merge, one, begun, (&left, &solved.files), settle)?;
+            let why = match &ended {
+                Ok(_) | Err(Settling::BothSidesKept) => String::new(),
+                Err(
+                    Settling::NotSettled { why }
+                    | Settling::CouldNotRun { why }
+                    | Settling::Interrupted { why },
+                ) => self.plans.without_paths(why),
+            };
+            tracing::info!(name: "conflict.reused", pull_request = number, head = one.head(), reused = solved.files.join(", "), left = left.join(", "), compiled = ended.is_ok(), why, "conflict.reused");
+            if matches!(ended, Err(Settling::NotSettled { .. })) {
+                solved_before.offers_no_more(number, as_begun, &solved.files);
+            }
+            let goes_to_a_session = left.is_empty()
+                && matches!(
+                    ended,
+                    Err(Settling::NotSettled { .. } | Settling::CouldNotRun { .. })
+                );
+            if !goes_to_a_session {
+                return Ok(ended.map(|commit| BothSides {
+                    commit,
+                    all_solved_before: left.is_empty(),
+                }));
+            }
+            self.begins(merge).map_err(Error::from)?;
+        }
+        let ended = self.ends(merge, one, begun, (&begun.handed, &[]), settle)?;
+        Ok(ended.map(|commit| BothSides {
+            commit,
+            all_solved_before: false,
+        }))
+    }
+
+    fn begins(&self, merge: &Merge<'_>) -> Result<Begun, ToolError> {
         let resolvers = &self.plans.resolvers;
-        let Settlement { conflicted, .. } =
-            merge.settle_with(resolvers, |_| {}).map_err(Error::from)?;
-        let (written, handed): (Vec<String>, Vec<String>) = conflicted
+        let Settlement { conflicted, .. } = merge.settle_with(resolvers, |_| {})?;
+        let (written, handed) = conflicted
             .into_iter()
             .partition(|file| resolvers.iter().any(|by| by.writes(file)));
+        Ok(Begun { written, handed })
+    }
+
+    fn ends<E: From<Error>>(
+        &self,
+        merge: &Merge<'_>,
+        one: &Finished,
+        Begun { written, handed }: &Begun,
+        (conflicted, reused): (&[String], &[String]),
+        settle: &mut dyn FnMut(&ToSettle<'_>) -> Result<Settling, E>,
+    ) -> Result<Result<String, Settling>, E> {
+        let tree = merge.path;
         if !handed.is_empty() {
             let said = settle(&ToSettle {
                 tree,
                 pull_request: one.number(),
                 head: one.head(),
-                onto,
-                conflicted: &handed,
+                onto: merge.base,
+                conflicted,
+                reused,
             })?;
             if said != Settling::BothSidesKept {
                 return Ok(Err(said));
             }
         }
-        let faults = merge.left_undone(&handed, &written).map_err(Error::from)?;
+        let faults = merge.left_undone(handed, written).map_err(Error::from)?;
         if let Some(why) = faults {
             return Ok(Err(Settling::NotSettled { why }));
         }
         let not_written = merge
-            .write_the_files_again(resolvers, &written)
+            .write_the_files_again(&self.plans.resolvers, written)
             .map_err(Error::from)?;
         if let Some(why) = not_written {
             return Ok(Err(Settling::NotSettled { why }));
@@ -666,7 +806,7 @@ impl ConflictSettler {
             .map_err(Error::from)?;
         let commit = self
             .plans
-            .commit_merge(tree, one, onto, &files)
+            .commit_merge(tree, one, merge.base, &files)
             .map_err(Error::from)?;
         Ok(Ok(commit))
     }

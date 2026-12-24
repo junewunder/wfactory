@@ -9,6 +9,8 @@ use wf::{Effort, Factory, RunCheck, SignedDuration, clap};
 use crate::{CLAUDE_MODEL, check, worker};
 
 const COMMAND: &str = "settle-conflict";
+const SOLVED_BEFORE: &str = "solved-before";
+const SOLVED_BEFORE_FLAG: &str = "--solved-before";
 const EFFORT: Effort = Effort::Medium;
 const MOST_MENDS: u32 = 2;
 const TIME_LIMIT: SignedDuration = SignedDuration::from_mins(20);
@@ -23,10 +25,22 @@ pub fn register(factory: Factory) -> Factory {
     let factory = factory.command_with_exit_code(
         clap::Command::new(COMMAND)
             .about("Settle the merge under way in this directory with a session, the compiler and a review, and leave it staged: the stack lander runs this beside its check. Exits 0 if settled, 3 if it cannot keep both sides, 75 if it could not run")
+            .arg(
+                clap::Arg::new(SOLVED_BEFORE)
+                    .long(SOLVED_BEFORE)
+                    .action(clap::ArgAction::SetTrue)
+                    .help("Every file was settled as it was before: only compile and lint the merge, with no session. Exits 3 if that fails"),
+            )
             .hide(true),
         COULD_NOT_RUN,
-        |_, _| {
-            Ok(match settle(&std::env::current_dir()?)? {
+        |matches, _| {
+            let tree = std::env::current_dir()?;
+            let settled = if matches.get_flag(SOLVED_BEFORE) {
+                compiles_as_solved_before(&tree)?
+            } else {
+                settle(&tree)?
+            };
+            Ok(match settled {
                 Settled::BothSidesKept => ExitCode::SUCCESS,
                 Settled::Not { why } => {
                     eprintln!("{why}");
@@ -36,7 +50,9 @@ pub fn register(factory: Factory) -> Factory {
         },
     );
     match wf::executable() {
-        Ok(this) => factory.stack_lander_settles_conflicts_with(run(&this)),
+        Ok(this) => factory
+            .stack_lander_settles_conflicts_with(run(&this))
+            .stack_lander_checks_reused_conflicts_with(checks_reused(&this)),
         Err(why) => {
             tracing::warn!(name: "conflict.goes_to_its_lane", %why, "conflict.goes_to_its_lane");
             factory
@@ -55,9 +71,26 @@ fn run(this: &Path) -> RunCheck {
     }
 }
 
+fn checks_reused(this: &Path) -> RunCheck {
+    let mut check = run(this);
+    check.name = format!("{COMMAND} {SOLVED_BEFORE_FLAG}");
+    check.command.push(SOLVED_BEFORE_FLAG.to_owned());
+    check
+}
+
 enum Settled {
     BothSidesKept,
     Not { why: String },
+}
+
+fn compiles_as_solved_before(tree: &Path) -> anyhow::Result<Settled> {
+    let left = unmerged(tree)?;
+    ensure!(left.is_empty(), "still unmerged: {}", left.join(", "));
+    staged(tree)?;
+    Ok(match compiled(tree)? {
+        None => Settled::BothSidesKept,
+        Some(why) => Settled::Not { why },
+    })
 }
 
 fn settle(tree: &Path) -> anyhow::Result<Settled> {

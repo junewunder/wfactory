@@ -84,7 +84,11 @@ printf '{{"result":"%s","session_id":"the-session"}}\n' "$said""#,
     }
 
     fn ended(&self) -> (Option<i32>, String) {
-        let ran = self.world.usual(&["settle-conflict"]).output().unwrap();
+        self.ended_with(&["settle-conflict"])
+    }
+
+    fn ended_with(&self, args: &[&str]) -> (Option<i32>, String) {
+        let ran = self.world.usual(args).output().unwrap();
         let printed = String::from_utf8([ran.stdout, ran.stderr].concat()).unwrap();
         (ran.status.code(), printed)
     }
@@ -152,6 +156,27 @@ fn a_settled_conflict_is_left_staged_once_it_compiles_and_a_fresh_review_passes_
     let cargo = merging.lines("cargo-calls");
     assert!(cargo.iter().any(|call| call.starts_with("check ")));
     assert!(cargo.iter().any(|call| call == "xtask lint"), "{cargo:?}");
+}
+
+#[test]
+fn a_merge_solved_as_before_is_compiled_and_linted_with_no_session() {
+    let merging = Merging::begun();
+    let solved_before = || merging.ended_with(&["settle-conflict", "--solved-before"]);
+    let (code, printed) = solved_before();
+    assert_eq!(code, Some(75), "{printed}");
+    assert!(printed.contains("still unmerged: list.txt"), "{printed}");
+    std::fs::write(merging.world.repo().join(LIST), BOTH).unwrap();
+    git(&merging.world, &["add", LIST]);
+    let (code, printed) = solved_before();
+    assert_eq!(code, Some(0), "{printed}");
+    let cargo = merging.lines("cargo-calls");
+    assert!(cargo.iter().any(|call| call.starts_with("check ")));
+    assert!(cargo.iter().any(|call| call == "xtask lint"), "{cargo:?}");
+    merging.when_it("compiles", "echo 'missing field: two' >&2; exit 101");
+    let (code, printed) = solved_before();
+    assert_eq!(code, Some(lane::NOT_SETTLED_EXIT.into()), "{printed}");
+    assert!(printed.contains("missing field: two"), "{printed}");
+    assert_eq!(merging.sessions(), [""; 0]);
 }
 
 #[test]

@@ -31,12 +31,14 @@ use crate::{Error, Gh, Merges, Repo};
 
 mod conflicts;
 mod moved;
+mod solved_before;
 
 pub use conflicts::{
     ConflictSettler, Conflicts, FAILED_LOOKS_BORNE, MOST_TRIES_AT_A_CONFLICT,
     STACK_LANDER_CONFLICTS_TREE, Settling, ToSettle, Turn,
 };
 use moved::Lands;
+pub use solved_before::SOLVED_CONFLICTS_DIR;
 
 pub const STACK_LANDER_STATUS: &str = "wf/stack-lander";
 pub const QUICK_CHECK_PASSED_ON: &str = "WF_QUICK_CHECK_PASSED_ON";

@@ -316,9 +316,9 @@ pub use crate::stack_check::{
 pub use crate::stack_lander::{
     ConflictSettler, Conflicts, DEFAULT_MOST_IGNORED_BYTES, DEFAULT_MOST_STACKED, EarlierPasses,
     FAILED_LOOKS_BORNE, Gated, MOST_TRIES_AT_A_CONFLICT, QUICK_CHECK_PASSED_ON,
-    STACK_LANDER_CONFLICTS_TREE, STACK_LANDER_DIR, STACK_LANDER_STATUS, STACK_LANDER_TREE,
-    Settling, StackGate, StackLanded, StackLander, StackRound, ToGate, ToSettle, Turn,
-    fence_around,
+    SOLVED_CONFLICTS_DIR, STACK_LANDER_CONFLICTS_TREE, STACK_LANDER_DIR, STACK_LANDER_STATUS,
+    STACK_LANDER_TREE, Settling, StackGate, StackLanded, StackLander, StackRound, ToGate, ToSettle,
+    Turn, fence_around,
 };
 pub use crate::stack_toolchain::STACK_TOOLCHAIN_FILE;
 pub use crate::start::{

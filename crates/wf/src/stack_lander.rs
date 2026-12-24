@@ -86,6 +86,7 @@ pub struct GateJobs<'a> {
     pub policy: Policy,
     pub check: &'a RunCheck,
     pub quick_check: Option<&'a RunCheck>,
+    pub reused_check: Option<&'a RunCheck>,
     pub same_check: &'a [RunCheck],
     pub env: BTreeMap<String, String>,
     pub output_dir: PathBuf,
@@ -224,13 +225,18 @@ impl GateJobs<'_> {
             return Ok(interrupted(signal));
         }
         let began = (self.clock)().as_millisecond();
-        let check = self.check;
+        let (check, tag_ends_with) = if asked.was_all_solved_before() {
+            let check = self.reused_check.context("the stack lander asked for a check of a conflict it solved before, and its factory names none")?;
+            (check, ":solved-before")
+        } else {
+            (self.check, "")
+        };
         let ran = self.ran(&Started {
             check,
             waits_for_room: CONFLICTS_WAIT_FOR_THE_COMMAND,
             dir: asked.tree,
             env: self.env.clone(),
-            tag: format!("{CONFLICT_TAG}{}:{began}", asked.head),
+            tag: format!("{CONFLICT_TAG}{}:{began}{tag_ends_with}", asked.head),
             before_the_merge: false,
             before_each_try: &|| {},
             at_each_look: &|| {},
