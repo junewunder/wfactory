@@ -24,6 +24,8 @@ pub enum WhyNotSure {
     Merge,
     HandedOffOnAnOlderBase,
     NotBroughtByItsLanding,
+    DidNotLandWhole,
+    LostFromTheCheckout,
     OutOfLine,
     BelowPullRequest(u64),
 }
@@ -51,7 +53,15 @@ impl Display for WhyNotSure {
             ),
             WhyNotSure::NotBroughtByItsLanding => write!(
                 f,
-                "this unit recorded it, and something other than its own landing brought it to the branch"
+                "this unit recorded it, or a commit it copies, and something other than its own landing brought it to the branch"
+            ),
+            WhyNotSure::DidNotLandWhole => write!(
+                f,
+                "this unit's landing was made from it, but what landed is not its whole change, so something else may have brought the rest to the branch"
+            ),
+            WhyNotSure::LostFromTheCheckout => write!(
+                f,
+                "this unit recorded it, and this checkout no longer has it, so wf cannot tell whether something else brought its change to the branch"
             ),
             WhyNotSure::OutOfLine => write!(
                 f,
@@ -75,6 +85,7 @@ enum Recorded {
 pub(crate) struct Records {
     of: UnitId,
     own: HashMap<String, Vec<Recorded>>,
+    own_authorship: HashMap<String, String>,
     others: HashMap<String, BTreeSet<UnitId>>,
     others_by_authorship: HashMap<String, BTreeSet<UnitId>>,
 }
@@ -84,6 +95,7 @@ impl Records {
         let mut records = Records {
             of: unit,
             own: HashMap::new(),
+            own_authorship: HashMap::new(),
             others: HashMap::new(),
             others_by_authorship: HashMap::new(),
         };
@@ -94,13 +106,15 @@ impl Records {
                 records.others.entry(commit).or_default().insert(by);
             }
         }
-        let theirs: Vec<&str> = records.others.keys().map(String::as_str).collect();
-        for some in theirs.chunks(ASKED_AT_ONCE) {
-            for commit in landings.log(&[&["--no-walk", "--ignore-missing"], some].concat())? {
-                if let Some(by) = records.others.get(&commit.id) {
-                    let known = records.others_by_authorship.entry(commit.authored);
-                    known.or_default().extend(by);
-                }
+        for commit in known(landings, records.own.keys())? {
+            if records.own.contains_key(&commit.id) {
+                records.own_authorship.insert(commit.id, commit.authored);
+            }
+        }
+        for commit in known(landings, records.others.keys())? {
+            if let Some(by) = records.others.get(&commit.id) {
+                let known = records.others_by_authorship.entry(commit.authored);
+                known.or_default().extend(by);
             }
         }
         Ok(records)
@@ -110,8 +124,18 @@ impl Records {
         self.of
     }
 
-    pub(crate) fn own(&self) -> impl Iterator<Item = &String> {
-        self.own.keys()
+    pub(crate) fn own_known(&self) -> Vec<&str> {
+        self.own_authorship.keys().map(String::as_str).collect()
+    }
+
+    pub(crate) fn lost(&self) -> impl Iterator<Item = &str> {
+        let own = self.own.keys().map(String::as_str);
+        own.filter(|commit| !self.own_authorship.contains_key(*commit))
+    }
+
+    pub(crate) fn is_own(&self, commit: &Commit) -> bool {
+        let mut authorship = self.own_authorship.values();
+        self.own.contains_key(&commit.id) || authorship.any(|own| *own == commit.authored)
     }
 
     pub(crate) fn others(&self, commit: &Commit) -> Option<BTreeSet<UnitId>> {
@@ -137,6 +161,18 @@ impl Records {
         });
         (!its_own).then_some(WhyNotSure::HandedOffOnAnOlderBase)
     }
+}
+
+fn known<'a>(
+    landings: &Landings<'_>,
+    recorded: impl Iterator<Item = &'a String>,
+) -> Result<Vec<Commit>, NotUndone> {
+    let recorded: Vec<&str> = recorded.map(String::as_str).collect();
+    let mut known = Vec::new();
+    for some in recorded.chunks(ASKED_AT_ONCE) {
+        known.extend(landings.log(&[&["--no-walk", "--ignore-missing"], some].concat())?);
+    }
+    Ok(known)
 }
 
 fn recorded(conn: &Connection) -> Result<Vec<(UnitId, String, Recorded)>, NotUndone> {

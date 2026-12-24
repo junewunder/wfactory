@@ -401,19 +401,47 @@ fn a_unit_pushed_with_the_unlanded_candidate_it_started_from_gets_no_revert() {
         assert!(matches!(open, NotUndone::NotLanded { .. }), "{open}");
         let landed = lander_takes_one(&harness);
         assert_eq!(landed.outcome_name(), "landed", "{landed:?}");
-        if moved {
-            let refused = undo(&harness, lower).unwrap_err();
-            assert!(
-                matches!(refused, NotUndone::NoChangeOfItsOwn { .. }),
-                "{refused}"
-            );
-        } else {
-            assert_eq!(
-                whys(&withheld(&harness, lower)),
-                [WhyNotSure::NotBroughtByItsLanding]
-            );
-        }
+        assert_eq!(
+            whys(&withheld(&harness, lower)),
+            [WhyNotSure::NotBroughtByItsLanding],
+            "moved: {moved}"
+        );
     }
+}
+
+#[test]
+fn a_unit_that_lands_more_after_another_landed_a_copy_of_its_refused_candidate_gets_no_revert() {
+    let harness = world();
+    let (lower, candidate) = handed_off(&harness, "lower.txt");
+    support::push_elsewhere(&harness.origin, "before.txt", "landed before");
+    harness.check_fails_on_the_work_only("suite", 1);
+    let refused = lander_takes_one(&harness);
+    assert_eq!(refused.outcome_name(), "refused", "{refused:?}");
+    harness.check_ends("suite", vec![exited(0)]);
+    let tracker = |act: &dyn Fn(&mut Tracker<'_>)| act(&mut Tracker::new(&mut harness.store()));
+    let now = harness.clock.now();
+    tracker(&|tracker| {
+        tracker.park(lower, "the other goes first", now).unwrap();
+    });
+    add_from(&harness, "build on it", &candidate);
+    let plan = SessionPlan::writes("upper.txt", "upper");
+    runs(&harness, one_session, &[plan]);
+    tracker(&|tracker| {
+        tracker.unpark(lower, "its turn", now).unwrap();
+    });
+    let reworked = hands_off_what(&harness, SessionPlan::writes("more.txt", "more"));
+    assert_eq!(reworked.0, lower);
+    let landed = lander_takes_one(&harness);
+    assert_eq!(landed.outcome_name(), "landed", "{landed:?}");
+    let undone = withheld(&harness, lower);
+    assert_eq!(undone.commits.len(), 1, "{undone:?}");
+    assert_eq!(
+        whys(&undone),
+        [
+            WhyNotSure::DidNotLandWhole,
+            WhyNotSure::NotBroughtByItsLanding
+        ]
+    );
 }
 
 #[test]
@@ -740,6 +768,21 @@ impl Github {
         );
     }
 
+    fn factory_squashes(&self, id: UnitId, number: u64, head: &str, commit: &str) {
+        self.step(
+            id,
+            lane::PULL_REQUEST_MERGE_STEP,
+            &json!({"number": number, "head": head, "method": "squash"}),
+            &json!({"merge": "merged", "commit": commit}),
+        );
+        self.step(
+            id,
+            tracker::PULL_REQUEST_LANDED_STEP,
+            &json!({"number": number, "commit": commit}),
+            &json!({"commit": commit, "files": "unknown"}),
+        );
+    }
+
     fn left(&self, id: UnitId) -> Vec<String> {
         files_once_undone(&self.harness, id)
     }
@@ -804,6 +847,91 @@ fn a_squash_that_holds_more_than_the_recorded_head_or_whose_head_is_lost_gets_no
                 .contains(&WhyNotSure::BelowPullRequest(number))
         );
     }
+}
+
+#[test]
+fn a_unit_that_lands_after_anothers_squash_held_part_of_its_work_gets_no_revert() {
+    for by_pull_request in [true, false] {
+        let github = Github::new();
+        let base = github.head();
+        let lower = github.branch_with("one", "lower.txt");
+        github.on("two", "one");
+        let upper = github.commit("upper.txt", "upper");
+        let first = github.squash("two");
+        github.git(&["checkout", "-q", "one"]);
+        let head = github.commit("more.txt", "more");
+        let second = if by_pull_request {
+            github.squash("one")
+        } else {
+            github.git(&["checkout", "-q", "main"]);
+            github.git(&["cherry-pick", &head]);
+            github.head()
+        };
+        github.push();
+        github.merged(2, &upper, &first);
+        let id = github.done("land the rest of it");
+        if by_pull_request {
+            let opened = json!({"number": 1, "head": lower});
+            github.step(id, tracker::PULL_REQUEST_STEP, &json!({}), &opened);
+            github.factory_squashes(id, 1, &head, &second);
+        } else {
+            github.candidate(id, &base, &head);
+            github.pushed(id, &first, &second);
+        }
+        let undone = withheld(&github.harness, id);
+        assert_eq!(whys(&undone), [WhyNotSure::DidNotLandWhole]);
+        assert!(undone.not_sure[0].commit.ends_with("write more.txt"));
+        assert_eq!(undone.commits.len(), 1, "{undone:?}");
+    }
+}
+
+#[test]
+fn a_second_pull_request_that_landed_in_part_right_on_the_first_gets_no_revert() {
+    let github = Github::new();
+    github.branch_with("second", "lower.txt");
+    github.on("other", "second");
+    let other = github.commit("upper.txt", "upper");
+    let first = github.branch_with("first", "one.txt");
+    let others = github.squash("other");
+    let landed_first = github.squash("first");
+    github.git(&["checkout", "-q", "second"]);
+    let second = github.commit("more.txt", "more");
+    let landed_second = github.squash("second");
+    github.push();
+    github.merged(1, &other, &others);
+    let id = github.merged(2, &first, &landed_first);
+    github.lands(id, 3, &second, &landed_second);
+    assert_eq!(github.whys(id), [WhyNotSure::DidNotLandWhole]);
+}
+
+#[test]
+fn a_pull_request_the_factory_squashed_is_undone_whole_unless_its_head_is_lost() {
+    let github = Github::new();
+    github.branch_with("one", "one.txt");
+    let head = github.commit("two.txt", "2");
+    github.git(&["checkout", "-q", "main"]);
+    github.commit("before.txt", "before");
+    let landed = github.squash("one");
+    github.push();
+    let whole = github.done("squashed whole");
+    github.factory_squashes(whole, 1, &head, &landed);
+    assert_eq!(github.left(whole), ["before.txt"]);
+    let lost = github.done("squashed from a lost head");
+    github.factory_squashes(lost, 2, &"1".repeat(40), &landed);
+    assert!(github.whys(lost).contains(&WhyNotSure::LostFromTheCheckout));
+}
+
+#[test]
+fn a_recorded_commit_the_checkout_lost_withholds_the_revert() {
+    let github = Github::new();
+    let base = github.head();
+    let landed = github.commit("one.txt", "1");
+    github.push();
+    let id = github.done("land it");
+    github.pushed(id, &base, &landed);
+    assert_eq!(github.left(id), Vec::<String>::new());
+    github.candidate(id, &base, &"1".repeat(40));
+    assert_eq!(github.whys(id), [WhyNotSure::LostFromTheCheckout]);
 }
 
 #[test]

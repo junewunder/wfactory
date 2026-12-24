@@ -98,7 +98,8 @@ Everything it promises nothing about is the factory's own Rust.
   wf makes the revert only when every commit from where the unit's landed work begins to where it ends is recorded as that unit's own: by its landing, its push, or a hand-off whose base is directly below it.
   A squashed pull request is one such commit.
   Otherwise it makes none: a commit nobody recorded, one another unit recorded, a merge commit, or a unit started from another unit's unlanded work.
-  A copy of another unit's commit with the same author, time and message counts as that unit's, which can only withhold a revert.
+  A copy of a recorded commit with the same author, time and message counts as that commit, both another unit's and this unit's own, which can only withhold a revert.
+  So wf makes no revert when something else brought one of this unit's commits, or a copy, to the branch, when what landed is less than the whole change it was made from, or when git no longer has a commit the unit recorded.
   The body then names the commits wf is sure of and those it is not, each with why, and the new unit starts from the branch.
   A session's earlier commits are not recorded, so a unit of several sessions that lands without a squash gets no revert.
   Where the revert conflicts, none is made either, and the body names the files.

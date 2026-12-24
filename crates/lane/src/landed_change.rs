@@ -11,6 +11,7 @@ use crate::pull_request::{
     STACK_LANDER_PR_PROBE, is_ancestor, parse_pr_arg,
 };
 use crate::recorded::{NotSure, Records, WhyNotSure};
+use crate::session::SESSION_STEP;
 use crate::undo::NotUndone;
 
 const SQUASH: &str = "squash";
@@ -38,6 +39,14 @@ pub(crate) struct Range {
     pub(crate) after: String,
 }
 
+enum Brought {
+    ItsWholeChange,
+    ItsHeadAsItIs,
+    NotAllOf(String),
+    FromALostHead(String),
+    FromNoRecordedHead,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Landings<'a> {
     pub(crate) conn: &'a Connection,
@@ -53,14 +62,10 @@ impl Landings<'_> {
         tip: &str,
     ) -> Result<Option<Change>, NotUndone> {
         let mut befores = Vec::new();
-        let mut not_sure = Vec::new();
+        let mut brought = Vec::new();
         for step in landed {
             let before = self.before(step)?;
-            if let Some(number) = step.pull_request
-                && !self.landed_as_one_commit(step, number, &before)?
-            {
-                not_sure.push((before.clone(), WhyNotSure::BelowPullRequest(number)));
-            }
+            brought.push(self.brought(step, &before)?);
             befores.push(before);
         }
         let (range, commits) = if befores.is_empty() {
@@ -73,10 +78,28 @@ impl Landings<'_> {
             (Some(before), self.log(&asked)?)
         };
         let within: HashSet<&str> = commits.iter().map(|commit| commit.id.as_str()).collect();
-        not_sure.retain(|(commit, _)| !within.contains(commit.as_str()));
-        let mut below = Vec::new();
-        for (commit, why) in not_sure {
-            below.extend(self.one(&commit)?.map(|commit| NotSure {
+        let mut lost: BTreeSet<String> = records.lost().map(str::to_owned).collect();
+        let mut doubted = Vec::new();
+        for ((step, before), brought) in landed.iter().zip(befores).zip(brought) {
+            if let Some(number) = step.pull_request
+                && !matches!(brought, Brought::ItsWholeChange)
+                && !within.contains(before.as_str())
+                && !self.squashed(step)?
+            {
+                doubted.push((before, WhyNotSure::BelowPullRequest(number)));
+                continue;
+            }
+            match brought {
+                Brought::NotAllOf(head) => doubted.push((head, WhyNotSure::DidNotLandWhole)),
+                Brought::FromALostHead(head) => {
+                    lost.insert(head);
+                }
+                Brought::ItsWholeChange | Brought::ItsHeadAsItIs | Brought::FromNoRecordedHead => {}
+            }
+        }
+        let mut of_its_landings = Vec::new();
+        for (commit, why) in doubted {
+            of_its_landings.extend(self.one(&commit)?.map(|commit| NotSure {
                 commit: commit.told,
                 why,
             }));
@@ -96,39 +119,36 @@ impl Landings<'_> {
                 None => sure.push(commit.told.clone()),
             }
         }
-        not_sure.extend(below);
+        not_sure.extend(of_its_landings);
         let mut files = BTreeSet::new();
         if let (Some(before), Some(last)) = (&range, commits.first()) {
             not_sure.extend(self.built_on(landed, records, before, &within)?);
             files.extend(self.files(before, &last.id)?);
         }
-        let mut elsewhere = Vec::new();
-        for own in records.own() {
-            if !within.contains(own.as_str()) && self.has(own)? && self.holds(tip, own)? {
-                elsewhere.push(own.as_str());
+        let elsewhere = self.own_work_outside(&within, records, tip)?;
+        for commit in &elsewhere {
+            if let Some(parent) = commit.parents.first() {
+                files.extend(self.files(parent, &commit.id)?);
             }
+            let why = match records.others(commit) {
+                Some(others) => WhyNotSure::AnotherUnitRecordedIt(others),
+                None => WhyNotSure::NotBroughtByItsLanding,
+            };
+            not_sure.push(NotSure {
+                commit: commit.told.clone(),
+                why,
+            });
         }
-        if !elsewhere.is_empty() {
-            elsewhere.sort_unstable();
-            for commit in self.log(&[&["--no-walk"], elsewhere.as_slice()].concat())? {
-                if let Some(parent) = commit.parents.first() {
-                    files.extend(self.files(parent, &commit.id)?);
-                }
-                let why = match records.others(&commit) {
-                    Some(others) => WhyNotSure::AnotherUnitRecordedIt(others),
-                    None => WhyNotSure::NotBroughtByItsLanding,
-                };
-                not_sure.push(NotSure {
-                    commit: commit.told,
-                    why,
-                });
-            }
-        }
+        let elsewhere: Vec<&str> = elsewhere.iter().map(|commit| commit.id.as_str()).collect();
         let first = match (landed.first(), elsewhere.as_slice()) {
             (Some(step), _) => step.commit.clone(),
             (None, []) => return Ok(None),
             (None, commits) => self.where_they_all_part(commits)?,
         };
+        not_sure.extend(lost.into_iter().map(|commit| NotSure {
+            commit,
+            why: WhyNotSure::LostFromTheCheckout,
+        }));
         Ok(Some(Change {
             sure,
             not_sure,
@@ -139,6 +159,22 @@ impl Landings<'_> {
                 after: last.id.clone(),
             }),
         }))
+    }
+
+    fn own_work_outside(
+        &self,
+        within: &HashSet<&str>,
+        records: &Records,
+        tip: &str,
+    ) -> Result<Vec<Commit>, NotUndone> {
+        let known = records.own_known();
+        if known.is_empty() {
+            return Ok(Vec::new());
+        }
+        let below_all_of_it = format!("^{}^@", self.where_they_all_part(&known)?);
+        let mut outside = self.log(&["--topo-order", tip, &below_all_of_it])?;
+        outside.retain(|commit| !within.contains(commit.id.as_str()) && records.is_own(commit));
+        Ok(outside)
     }
 
     fn built_on(
@@ -158,8 +194,8 @@ impl Landings<'_> {
             .optional()?;
         let mut from: Vec<String> = start.flatten().into_iter().collect();
         for step in landed {
-            if let Some(number) = step.pull_request {
-                from.extend(self.recorded_head(step, number)?);
+            if step.pull_request.is_some() {
+                from.extend(self.recorded_head(step)?);
             }
         }
         let mut known = Vec::new();
@@ -194,46 +230,46 @@ impl Landings<'_> {
         }
     }
 
-    fn landed_as_one_commit(
-        &self,
-        step: &LandingStep,
-        number: u64,
-        before: &str,
-    ) -> Result<bool, NotUndone> {
-        if self.squashed(step)? {
-            return Ok(true);
-        }
+    fn brought(&self, step: &LandingStep, before: &str) -> Result<Brought, NotUndone> {
         let landed = self.one(&step.commit)?;
         if landed.is_some_and(|landed| landed.parents.len() > 1) {
-            return Ok(true);
+            return Ok(Brought::ItsWholeChange);
         }
-        let Some(head) = self.known_head(step, number)? else {
-            return Ok(false);
+        let Some(head) = self.recorded_head(step)? else {
+            return Ok(Brought::FromNoRecordedHead);
         };
-        if self.holds(&step.commit, &head)? {
-            return Ok(false);
-        }
-        let base = self.git.run(self.root, &["merge-base", &head, before])?;
-        let without_all_of_it = self.merged(&head, &step.commit, &base)?;
+        Ok(if !self.has(&head)? {
+            Brought::FromALostHead(head)
+        } else if self.holds(&step.commit, &head)? {
+            Brought::ItsHeadAsItIs
+        } else if self.is_the_whole_change(&head, step, before)? {
+            Brought::ItsWholeChange
+        } else {
+            Brought::NotAllOf(head)
+        })
+    }
+
+    fn is_the_whole_change(
+        &self,
+        head: &str,
+        step: &LandingStep,
+        before: &str,
+    ) -> Result<bool, NotUndone> {
+        let base = self.git.run(self.root, &["merge-base", head, before])?;
+        let without_all_of_it = self.merged(head, &step.commit, &base)?;
         Ok(without_all_of_it == Ok(self.tree_of(before)?))
     }
 
     pub(crate) fn files_of(&self, step: &LandingStep) -> Result<BTreeSet<String>, NotUndone> {
         let before = self.before(step)?;
-        if let Some(number) = step.pull_request
-            && let Some(head) = self.known_head(step, number)?
+        if step.pull_request.is_some()
+            && let Some(head) = self.recorded_head(step)?
+            && self.has(&head)?
         {
             let base = self.git.run(self.root, &["merge-base", &head, &before])?;
             return Ok(self.files(&base, &head)?);
         }
         Ok(self.files(&before, &step.commit)?)
-    }
-
-    fn known_head(&self, step: &LandingStep, number: u64) -> Result<Option<String>, NotUndone> {
-        match self.recorded_head(step, number)? {
-            Some(head) if self.has(&head)? => Ok(Some(head)),
-            _ => Ok(None),
-        }
     }
 
     fn where_they_all_part<C: AsRef<str>>(&self, commits: &[C]) -> Result<String, ToolError> {
@@ -370,11 +406,10 @@ impl Landings<'_> {
         )?)
     }
 
-    fn recorded_head(
-        &self,
-        landing: &LandingStep,
-        number: u64,
-    ) -> Result<Option<String>, NotUndone> {
+    fn recorded_head(&self, landing: &LandingStep) -> Result<Option<String>, NotUndone> {
+        let Some(number) = landing.pull_request else {
+            return self.landed_from(landing);
+        };
         let steps: Vec<(String, String, Option<String>)> = self
             .conn
             .prepare(
@@ -397,6 +432,24 @@ impl Landings<'_> {
         Ok(steps
             .iter()
             .find_map(|(kind, input, result)| head_in(kind, input, result.as_deref(), number)))
+    }
+
+    fn landed_from(&self, landing: &LandingStep) -> Result<Option<String>, NotUndone> {
+        Ok(self.conn.query_row(
+            "SELECT coalesce(
+               (SELECT commit_sha FROM candidate WHERE unit = ?1 AND attempt = ?2
+                ORDER BY id DESC LIMIT 1),
+               (SELECT json_extract(result, '$.commit') FROM effect
+                WHERE unit = ?1 AND attempt = ?2 AND id < ?3 AND kind = ?4
+                  AND json_extract(result, '$.said') = 'done' ORDER BY id DESC LIMIT 1))",
+            params![
+                landing.unit.0,
+                landing.attempt,
+                landing.effect,
+                SESSION_STEP
+            ],
+            |row| row.get(0),
+        )?)
     }
 }
 
