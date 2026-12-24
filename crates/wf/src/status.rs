@@ -22,6 +22,7 @@ use crate::output::Render;
 mod attended;
 mod faults;
 mod look;
+mod not_written;
 mod outside;
 mod page;
 mod queue;
@@ -29,6 +30,7 @@ mod queue;
 pub use attended::{AttendedLine, AttendsShown};
 pub use faults::Fault;
 pub use look::Look;
+pub use not_written::{LOG_LIMIT, NotWritten};
 pub use outside::{AsksBriefly, NotRead, OUTSIDE_LIMIT, SERVICE_READS, part, within};
 pub use page::{LANDED_ON_THE_PAGE, Page, Shows, write as write_page};
 
@@ -599,6 +601,8 @@ impl GithubLine {
 pub struct Status {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub not_read: Vec<NotRead>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_written: Vec<NotWritten>,
     pub mcp_json: Option<crate::install::McpJsonDrift>,
     pub on_another_build: Option<OnAnotherBuild>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -699,6 +703,29 @@ impl Status {
             .map(|last| last.first_at.unwrap_or(last.at));
         self.github_outage = outage.backing_off(now).map(GithubLine::of);
         self.judge_faults();
+    }
+
+    pub fn with_not_written(&mut self, not_written: Vec<NotWritten>) {
+        self.not_written = not_written;
+        if self
+            .not_written
+            .iter()
+            .any(|record| record.write_was_refused)
+        {
+            self.needs_the_owner.low_disk = true;
+            self.evidence.low_since.get_or_insert(self.evidence.now);
+        }
+        self.judge_faults();
+    }
+
+    fn disk_lines(&self, text: &mut String, indent: &str) {
+        text.push_str(&format!("{indent}{}\n", self.disk));
+        for record in &self.not_written {
+            text.push_str(&format!("{indent}{}", record.line()));
+        }
+        if let Some(usage) = &self.disk_usage {
+            text.push_str(&usage.human());
+        }
     }
 
     fn judge_faults(&mut self) {
@@ -947,6 +974,9 @@ impl Render for Status {
                 "waits on the owner:\n"
             },
         );
+        if owner.low_disk {
+            self.disk_lines(&mut text, "  ");
+        }
         if let Some(stranded) = &owner.stranded_run {
             text.push_str(&stranded.line());
         }
@@ -961,10 +991,8 @@ impl Render for Status {
             above_lines(&mut text, &asked.above, 2);
         }
         stuck_lines(&mut text, &owner.stuck);
-        let indent = if owner.low_disk { "  " } else { "" };
-        text.push_str(&format!("{indent}{}\n", self.disk));
-        if let Some(usage) = &self.disk_usage {
-            text.push_str(&usage.human());
+        if !owner.low_disk {
+            self.disk_lines(&mut text, "");
         }
         if !self.faults.is_empty() {
             text.push_str("faults:\n");
@@ -1570,6 +1598,7 @@ pub fn status(
     waits.folders = part("folders", || folder_waits(store, os, now))?;
     let mut shown = Status {
         not_read: Vec::new(),
+        not_written: Vec::new(),
         faults: Vec::new(),
         faults_not_judged: Vec::new(),
         faults_not_over: Vec::new(),

@@ -996,11 +996,33 @@ fn open_once(
 ) -> Result<(Connection, Uuid, bool), Error> {
     let mut conn = Connection::open(path)?;
     conn.busy_handler(Some(os::retry_while_busy))?;
+    set_up(&mut conn, id_if_new, open_run, before).map(|(id, migrated)| (conn, id, migrated))
+}
+
+pub fn open_with_no_shared_index(path: &Path) -> Result<(Connection, Uuid, bool), Error> {
+    let mut conn = Connection::open(path)?;
+    conn.busy_handler(Some(os::retry_while_busy))?;
+    conn.pragma_update_and_check(None, "locking_mode", "EXCLUSIVE", |_| Ok(()))?;
+    set_up(
+        &mut conn,
+        Uuid::nil(),
+        OpenRun::KeepsItsSchema,
+        &mut |_, _| Ok(()),
+    )
+    .map(|(id, migrated)| (conn, id, migrated))
+}
+
+fn set_up(
+    conn: &mut Connection,
+    id_if_new: Uuid,
+    open_run: OpenRun,
+    before: BeforeTheMove<'_>,
+) -> Result<(Uuid, bool), Error> {
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
     conn.pragma_update(None, "foreign_keys", true)?;
-    let (id, migrated) = migrate_after(&mut conn, id_if_new, MIGRATIONS, open_run, before)?;
+    let (id, migrated) = migrate_after(conn, id_if_new, MIGRATIONS, open_run, before)?;
     conn.execute_batch(RUNNING_BUILD)?;
-    Ok((conn, id, migrated))
+    Ok((id, migrated))
 }
 
 const VERSION_36: &str = "

@@ -5154,3 +5154,57 @@ fn a_waiting_process_that_is_killed_holds_nobody_back_from_the_next_ask_on() {
     assert_eq!(ended[0]["event"], "process_gone");
     assert_eq!(machine.line(), Ok(Vec::new()));
 }
+
+fn cannot_grow(store: &Store) {
+    let conn = store.sql().unwrap();
+    let pages: i64 = conn
+        .pragma_query_value(None, "page_count", |row| row.get(0))
+        .unwrap();
+    conn.pragma_update_and_check(None, "max_page_count", pages, |_| Ok(()))
+        .unwrap();
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER needs_more_room AFTER INSERT ON main.transition BEGIN
+           INSERT INTO meta (key, value) VALUES ('more', printf('%.*c', 1000000, 'x'));
+         END",
+    )
+    .unwrap();
+}
+
+#[test]
+fn only_a_store_opened_to_show_tells_an_end_it_has_no_room_to_record_and_it_stays_to_be_recorded() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let job = Jobs::new(&mut store, &fixture.os)
+        .launch(&fixture.request(), "owner", at(0))
+        .unwrap();
+    fixture.os.set(&job.name, ended(How::Exited { code: 0 }, 5));
+
+    cannot_grow(&store);
+    let refused = Jobs::new(&mut store, &fixture.os)
+        .observe(job.id, at(6))
+        .unwrap_err();
+    assert!(
+        matches!(&refused, Error::Sqlite(error) if store::is_a_refused_write(error)),
+        "{refused:?}"
+    );
+    assert_eq!(store.not_written(), None);
+    drop(store);
+
+    let mut store = Store::open_to_show(&fixture.path(), Uuid::from_u128(STORE_ID)).unwrap();
+    cannot_grow(&store);
+    let seen = Jobs::new(&mut store, &fixture.os)
+        .observe(job.id, at(6))
+        .unwrap();
+    assert_eq!(seen.state, State::Exited);
+    assert_eq!(store.not_written(), Some("database or disk is full"));
+    assert_eq!(fixture.transitions(), 0);
+    assert!(fixture.os.forgets().is_empty(), "its end can still be read");
+    drop(store);
+
+    let mut store = fixture.store();
+    let recorded = Jobs::new(&mut store, &fixture.os)
+        .observe(job.id, at(7))
+        .unwrap();
+    assert_eq!(recorded, seen);
+    assert_eq!(fixture.transitions(), 1);
+}

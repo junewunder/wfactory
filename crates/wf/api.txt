@@ -2400,9 +2400,11 @@ fn store::Change::sql(&self) -> &rusqlite::Connection, in impl store::Change<'_>
 fn store::Change::transition<M: machines::Machine>(&mut self, i64, M, M::Event, &str, &str, serde_json::Value, jiff::Timestamp) -> Result<M, store::error::Error>, in impl store::Change<'_>
 fn store::Moved::log_the_end(self), in impl store::Moved
 fn store::Store::change(&mut self) -> Result<store::Change<'_>, store::error::Error>, in impl store::Store
+fn store::Store::goes_on_after(&mut self, &rusqlite::Error) -> bool, in impl store::Store
 fn store::Store::id(&self) -> uuid::Uuid, in impl store::Store
 fn store::Store::migrated_on_open(&self) -> bool, in impl store::Store
 fn store::Store::moved(&self) -> Result<Option<store::Moved>, store::error::Error>, in impl store::Store
+fn store::Store::not_written(&self) -> Option<&str>, in impl store::Store
 fn store::Store::read_only(&self) -> Result<rusqlite::Connection, store::error::Error>, in impl store::Store
 fn store::Store::reporting_moves(self) -> store::Store, in impl store::Store
 fn store::Store::sql(&self) -> Result<&rusqlite::Connection, store::error::Error>, in impl store::Store
