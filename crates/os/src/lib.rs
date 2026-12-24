@@ -6,6 +6,7 @@ mod awake;
 mod build;
 mod busy;
 mod cores;
+mod descendants;
 mod disk;
 mod disk_use;
 mod executable;
@@ -40,6 +41,7 @@ pub use crate::build::{
 };
 pub use crate::busy::{SQLITE_BUSY_FOR, SQLITE_BUSY_RETRY, retry_while_busy};
 pub use crate::cores::{Cores, LOADAVG, ONLINE, parse_loadavg, parse_online, read_cores};
+pub use crate::descendants::{Descendants, adopt_orphans, start_nothing_more_and_end_descendants};
 pub use crate::disk::Disk;
 pub use crate::disk_use::{DiskUse, DiskWalk, STAT_BLOCK_BYTES};
 pub use crate::executable::{ExecutableUnknown, executable, read_executable_at_start};

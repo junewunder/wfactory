@@ -639,6 +639,11 @@ field hook::Event::step: Option<hook::Step>
 field hook::Event::subagent: Option<String>
 field hook::Handler::WithStore::0: fn(&hook::Event, &mut Hand<'_>) -> anyhow::Result<hook::Answer>
 field hook::Handler::WithoutStore::0: fn(&hook::Event, &Hand<'_, ()>) -> anyhow::Result<hook::Answer>
+field hook::Limits::after_tool: jiff::SignedDuration
+field hook::Limits::before_tool: jiff::SignedDuration
+field hook::Limits::prompt_sent: jiff::SignedDuration
+field hook::Limits::session_starts: jiff::SignedDuration
+field hook::Limits::stops: jiff::SignedDuration
 field hook::Moment::AfterTool::call: hook::Call
 field hook::Moment::AfterTool::ended: hook::Ended
 field hook::Moment::BeforeTool::0: hook::Call
@@ -1592,6 +1597,7 @@ fn Factory::expects(self, &str, jiff::SignedDuration) -> Factory, in impl Factor
 fn Factory::gh(self, Gh) -> Factory, in impl Factory
 fn Factory::ground_rules(self, &str) -> Factory, in impl Factory
 fn Factory::holds_takes_while_paused(self, bool) -> Factory, in impl Factory
+fn Factory::hook_limits(self, hook::Limits) -> Factory, in impl Factory
 fn Factory::issue_lane(self, &str, IssueQueue) -> Factory, in impl Factory
 fn Factory::job_target(self, JobTarget) -> Factory, in impl Factory
 fn Factory::lander(self, Lander) -> Factory, in impl Factory
@@ -2261,6 +2267,7 @@ impl Clone for hook::Call
 impl Clone for hook::Ended
 impl Clone for hook::Event
 impl Clone for hook::Handler
+impl Clone for hook::Limits
 impl Clone for hook::Moment
 impl Clone for hook::StartedBy
 impl Clone for hook::Step
@@ -2426,6 +2433,7 @@ impl Copy for UnitState
 impl Copy for WordsFrom
 impl Copy for hook::App
 impl Copy for hook::Handler
+impl Copy for hook::Limits
 impl Copy for hook::StartedBy
 impl Copy for hook::Step
 impl Copy for lane::journal::SessionsUsedUp
@@ -2464,6 +2472,7 @@ impl Default for Transcript
 impl Default for Wait
 impl Default for WordsFrom
 impl Default for WorkerChoice
+impl Default for hook::Limits
 impl Default for lane::github::Backoff
 impl Default for lane::issue_queue::IssueListing
 impl Default for lane::owner_calls::UnitsSpans
@@ -2602,6 +2611,7 @@ impl Eq for Workspace
 impl Eq for executable::ExecutableUnknown
 impl Eq for hook::Answer
 impl Eq for hook::App
+impl Eq for hook::Limits
 impl Eq for hook::StartedBy
 impl Eq for hook::Step
 impl Eq for jobs::disk::DiskSpace
@@ -2901,6 +2911,7 @@ impl PartialEq for hook::App
 impl PartialEq for hook::Call
 impl PartialEq for hook::Ended
 impl PartialEq for hook::Event
+impl PartialEq for hook::Limits
 impl PartialEq for hook::Moment
 impl PartialEq for hook::StartedBy
 impl PartialEq for hook::Step
@@ -3424,6 +3435,7 @@ impl std::fmt::Debug for hook::App
 impl std::fmt::Debug for hook::Call
 impl std::fmt::Debug for hook::Ended
 impl std::fmt::Debug for hook::Event
+impl std::fmt::Debug for hook::Limits
 impl std::fmt::Debug for hook::Moment
 impl std::fmt::Debug for hook::StartedBy
 impl std::fmt::Debug for hook::Step
@@ -3775,6 +3787,7 @@ struct cache::cache::Claim, unnamed
 struct executable::ExecutableUnknown, open
 struct hook::Call, open
 struct hook::Event, open
+struct hook::Limits, open
 struct hook::Step, open
 struct jobs::machine::BadMachineFile, unnamed
 struct jobs::types::Ending, unnamed

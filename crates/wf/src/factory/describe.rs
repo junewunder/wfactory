@@ -348,6 +348,36 @@ impl Factory {
                 &self.stack_lander_keeps,
                 bytes,
             ),
+            limit(
+                "hook_limits.session_starts",
+                "time all hook handlers get together when a session starts",
+                &self.hook_limits,
+                |limits| time(&limits.session_starts),
+            ),
+            limit(
+                "hook_limits.prompt_sent",
+                "time they get when a prompt is sent",
+                &self.hook_limits,
+                |limits| time(&limits.prompt_sent),
+            ),
+            limit(
+                "hook_limits.before_tool",
+                "time they get before a tool call",
+                &self.hook_limits,
+                |limits| time(&limits.before_tool),
+            ),
+            limit(
+                "hook_limits.after_tool",
+                "time they get after a tool call",
+                &self.hook_limits,
+                |limits| time(&limits.after_tool),
+            ),
+            limit(
+                "hook_limits.stops",
+                "time they get when a session stops",
+                &self.hook_limits,
+                |limits| time(&limits.stops),
+            ),
         ]
     }
 

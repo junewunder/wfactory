@@ -87,7 +87,8 @@ pub struct Factory {
     stack_lander_same_check: Vec<lane::RunCheck>,
     stack_lander_keeps: Chosen<u64>,
     stack_lander_resolvers: Vec<lane::Resolver>,
-    hooks: Vec<hook::Hooked>,
+    hooks: Vec<crate::hook::hearing::Hooked>,
+    hook_limits: Chosen<crate::hook::Limits>,
     undoes_with: Option<String>,
 }
 
@@ -144,6 +145,7 @@ impl Factory {
             stack_lander_keeps: Chosen::by_wf(lane::DEFAULT_MOST_IGNORED_BYTES),
             stack_lander_resolvers: Vec::new(),
             hooks: Vec::new(),
+            hook_limits: Chosen::by_wf(crate::hook::Limits::default()),
             undoes_with: None,
         }
     }
