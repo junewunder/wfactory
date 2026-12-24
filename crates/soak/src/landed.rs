@@ -12,8 +12,10 @@ use crate::plan::Number;
 use crate::rig::said_by;
 
 const MAY_CHANGE: &str = "may change";
-const STILL_AT_IT: [&str; 5] = [
+const STILL_AT_IT: &[&str] = &[
     "claimed",
+    "parking",
+    "dropping",
     "waiting",
     "ready_to_land",
     "landing",

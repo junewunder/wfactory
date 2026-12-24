@@ -92,7 +92,10 @@ fn instead_of_undoing(unit: &Unit) -> String {
             )
         }
         State::Claimed => format!(
-            "a lane is working it, so let that attempt end, then drop it with tracker drop {id} --note WHY, or undo it once it has landed"
+            "a lane is working it, so call that off with tracker drop {id} --note WHY, or undo it once it has landed"
+        ),
+        State::Parking | State::Dropping => format!(
+            "its attempt was called off and is being stopped, so look at it with tracker show {id} once that is over"
         ),
         State::Landing => format!(
             "it is landing now, so stop that with tracker recall {id} --note WHY, or undo it once it has landed"

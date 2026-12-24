@@ -2289,6 +2289,15 @@ impl Cx<'_> {
         self.step(PULL_REQUEST_MERGE_STEP, &input, |cx, _| {
             let gh = &cx.settings.gh;
             let number = opened.number.to_string();
+            if let Err(stop) = cx.unless_the_owner_stops_it() {
+                let viewed = gh.view(&root, opened.number)?;
+                return match viewed.merge_commit.map(|merged| merged.oid) {
+                    Some(commit) if viewed.state.eq_ignore_ascii_case("MERGED") => {
+                        Ok(MergeEnded::Merged { commit })
+                    }
+                    _ => Err(stop),
+                };
+            }
             cx.git()
                 .run(&root, &["fetch", "-q", &cx.repo.remote])
                 .map_err(Error::from)?;

@@ -148,7 +148,8 @@ impl Moves {
 }
 
 fn held_by_a_person(unit: &tracker::Unit) -> bool {
-    unit.state == UnitState::Claimed && unit.holder.as_deref().is_some_and(lane::held_by_a_session)
+    machines::unit::is_held(unit.state)
+        && unit.holder.as_deref().is_some_and(lane::held_by_a_session)
 }
 
 fn settles(stands: &tracker::CarriedUnit, found: FoundOutside) -> (Option<Settles>, bool, String) {

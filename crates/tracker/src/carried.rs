@@ -1,5 +1,5 @@
 use jiff::Timestamp;
-use machines::unit::{Event, State};
+use machines::unit::{Event, State, is_held};
 use rusqlite::{Connection, OptionalExtension, params};
 use store::Change;
 
@@ -100,14 +100,14 @@ fn way(from: State, to: &Settles) -> &'static [Event] {
     match (to, from) {
         (_, State::Done | State::Dropped) => &[],
         (Settles::Landed { .. }, State::Queued) => &[E::Claim, E::Finish],
-        (Settles::Landed { .. }, State::Claimed) => &[E::Finish],
+        (Settles::Landed { .. }, State::Claimed | State::Parking | State::Dropping) => &[E::Finish],
         (Settles::Landed { .. }, State::Waiting) => &[E::Resume, E::Finish],
         (Settles::Landed { .. }, State::ReadyToLand) => &[E::Take, E::Land],
         (Settles::Landed { .. }, State::Landing | State::Recalling) => &[E::Land],
         (Settles::Landed { .. }, State::Stuck) => &[E::Requeue, E::Claim, E::Finish],
         (Settles::Landed { .. }, State::Parked) => &[E::Unpark, E::Claim, E::Finish],
         (_, State::Parked | State::Stuck) => &[],
-        (_, State::Recalling) => &[E::Stop],
+        (_, State::Recalling | State::Parking | State::Dropping) => &[E::Stop],
         (Settles::Resumes, State::Queued) => &[],
         (Settles::Resumes, State::Claimed) => &[E::Release],
         (Settles::Resumes, State::Waiting) => &[E::Resume, E::Release],
@@ -141,7 +141,7 @@ pub fn settle_carried(
     let mut unit = load(change.sql(), id)?;
     let candidate = unit.candidate;
     let stood = unit.state;
-    if matches!(stood, State::Claimed | State::Waiting)
+    if (is_held(stood) || stood == State::Waiting)
         && matches!(to, Settles::Resumes | Settles::SetAside)
     {
         runs::mark_not_counted(change.sql(), id, unit.attempt, note, None, now)?;

@@ -46,7 +46,7 @@ pub fn its_pull_request(
     unit: &Unit,
     now: Timestamp,
 ) -> Result<Option<ItsPullRequest>, Error> {
-    if !matches!(unit.state, State::Claimed | State::Waiting) {
+    if !machines::unit::is_held(unit.state) && unit.state != State::Waiting {
         return Ok(None);
     }
     let conn = store.sql()?;

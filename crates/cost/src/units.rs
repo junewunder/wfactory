@@ -131,6 +131,8 @@ fn in_flight(state: UnitState) -> bool {
     match state {
         UnitState::Queued
         | UnitState::Claimed
+        | UnitState::Parking
+        | UnitState::Dropping
         | UnitState::Waiting
         | UnitState::ReadyToLand
         | UnitState::Landing

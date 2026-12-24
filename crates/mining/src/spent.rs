@@ -205,7 +205,12 @@ pub(crate) fn covers(from: i64, until: i64, at: i64) -> bool {
 fn runs_steps(state: UnitState) -> bool {
     matches!(
         state,
-        UnitState::Claimed | UnitState::Waiting | UnitState::Landing | UnitState::Recalling
+        UnitState::Claimed
+            | UnitState::Parking
+            | UnitState::Dropping
+            | UnitState::Waiting
+            | UnitState::Landing
+            | UnitState::Recalling
     )
 }
 
@@ -258,6 +263,9 @@ fn stretches(
             attempt = before.attempt + u32::from(event == UnitEvent::Claim);
         }
         let holder = match state {
+            UnitState::Parking | UnitState::Dropping => stretches
+                .last()
+                .map_or(moved.actor, |before| before.holder.clone()),
             UnitState::Landing | UnitState::Recalling => {
                 landers.get(&attempt).map_or(moved.actor, LanderOf::holder)
             }
@@ -344,7 +352,11 @@ fn part_at(at: i64, stretch: &Stretch, steps: &[&Step], waits: &[Wait<'_>]) -> P
         UnitState::Stuck | UnitState::Parked => Part::Owner,
         UnitState::ReadyToLand => Part::ToLand,
         UnitState::Waiting => of_step,
-        UnitState::Claimed | UnitState::Landing | UnitState::Recalling => waits
+        UnitState::Claimed
+        | UnitState::Parking
+        | UnitState::Dropping
+        | UnitState::Landing
+        | UnitState::Recalling => waits
             .iter()
             .rfind(|wait| covers(wait.from, wait.until, at) && wait.holds_up(stretch, step))
             .map_or(of_step, Wait::part),

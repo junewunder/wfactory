@@ -1451,6 +1451,11 @@ END;
 ",
         then: None,
     },
+    Migration {
+        name: "a_called_off_unit_keeps_its_holder",
+        sql: "",
+        then: Some(let_a_called_off_unit_keep_its_holder),
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -1498,11 +1503,27 @@ fn give_the_store_its_branch_tag(tx: &Transaction<'_>, _: Uuid) -> Result<(), Er
 }
 
 fn give_the_unit_kind_its_new_default(tx: &Transaction<'_>, _: Uuid) -> Result<(), Error> {
+    rewrite_the_unit_table(
+        tx,
+        "kind TEXT NOT NULL DEFAULT 'task'",
+        "kind TEXT NOT NULL DEFAULT 'unit'",
+    )
+}
+
+fn let_a_called_off_unit_keep_its_holder(tx: &Transaction<'_>, _: Uuid) -> Result<(), Error> {
+    rewrite_the_unit_table(
+        tx,
+        "(state = 'claimed')",
+        "(state IN ('claimed', 'parking', 'dropping'))",
+    )
+}
+
+fn rewrite_the_unit_table(tx: &Transaction<'_>, from: &str, to: &str) -> Result<(), Error> {
     let schema_version: i64 = tx.pragma_query_value(None, "schema_version", |row| row.get(0))?;
     tx.pragma_update(None, "writable_schema", true)?;
     tx.execute(
-        "UPDATE sqlite_schema SET sql = replace(sql, 'kind TEXT NOT NULL DEFAULT ''task''', 'kind TEXT NOT NULL DEFAULT ''unit''') WHERE type = 'table' AND name = 'unit'",
-        [],
+        "UPDATE sqlite_schema SET sql = replace(sql, ?1, ?2) WHERE type = 'table' AND name = 'unit'",
+        params![from, to],
     )?;
     tx.pragma_update(None, "schema_version", schema_version + 1)?;
     tx.pragma_update(None, "writable_schema", false)?;

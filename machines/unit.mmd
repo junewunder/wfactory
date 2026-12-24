@@ -11,6 +11,15 @@ stateDiagram-v2
     claimed --> stuck: escalate
     claimed --> ready_to_land: hand_off
     claimed --> waiting: suspend
+    claimed --> parking: park
+    claimed --> dropping: drop
+    parking --> parking: renew
+    parking --> dropping: drop
+    parking --> done: finish
+    parking --> parked: stop
+    dropping --> dropping: renew
+    dropping --> done: finish
+    dropping --> dropped: stop
     waiting --> claimed: resume
     waiting --> parked: park
     waiting --> dropped: drop

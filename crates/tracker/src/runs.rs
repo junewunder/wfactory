@@ -759,6 +759,22 @@ pub(crate) fn mark_not_counted(
     )? == 1)
 }
 
+pub(crate) fn count_after_all(conn: &Connection, unit: UnitId, attempt: u32) -> Result<(), Error> {
+    let not_counted = conn.execute(
+        "DELETE FROM attempt_not_counted WHERE unit = ?1 AND attempt = ?2",
+        params![unit.0, attempt],
+    )?;
+    if not_counted > 0 {
+        tracing::info!(
+            name: "unit.attempt_counted_after_all",
+            unit = unit.0,
+            attempt,
+            "unit.attempt_counted_after_all"
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn log_not_counted(unit: UnitId, attempt: u32, why: &str) {
     tracing::info!(
         name: "unit.attempt_not_counted",

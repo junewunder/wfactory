@@ -105,7 +105,10 @@ pub struct Summary {
 fn still_runs(session: &Session, unit: &Row, state: UnitState) -> bool {
     session.ended_at.is_none()
         && session.attempt == i64::from(unit.attempt)
-        && matches!(state, UnitState::Claimed | UnitState::Waiting)
+        && matches!(
+            state,
+            UnitState::Claimed | UnitState::Parking | UnitState::Dropping | UnitState::Waiting
+        )
 }
 
 pub fn summary(state_dir: &Path, since: Option<Timestamp>) -> anyhow::Result<Summary> {

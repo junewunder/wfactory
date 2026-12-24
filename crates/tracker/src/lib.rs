@@ -57,7 +57,9 @@ use std::str::FromStr;
 
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
-use machines::unit::{Event, State, after_handback, after_refusal, holds_a_candidate};
+use machines::unit::{
+    Event, State, after_handback, after_refusal, holds_a_candidate, is_called_off, is_held,
+};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use serde_json::{Value, json};
 use store::{Change, Store};
@@ -188,6 +190,8 @@ pub const TIMER_ACTOR: &str = "timer";
 pub const LEASE_EXPIRED: &str = "lease expired";
 pub const LANE_GONE: &str =
     "its lane was gone before the attempt ended, which says nothing about the work";
+pub const LAPSED_WHILE_CALLED_OFF: &str =
+    "its lane was gone before it had stopped the attempt that was called off";
 pub const MAX_LAPSED_IN_A_ROW: usize = 3;
 
 pub struct Tracker<'store> {
@@ -342,7 +346,7 @@ impl<'store> Tracker<'store> {
         let lapsed: Vec<(i64, i64, Option<String>)> = change
             .sql()
             .prepare(
-                "SELECT id, attempt, holder FROM unit WHERE state = 'claimed' AND lease_until <= ?1 ORDER BY id",
+                &format!("SELECT id, attempt, holder FROM unit WHERE {HELD} AND lease_until <= ?1 ORDER BY id"),
             )?
             .query_map(params![now.as_millisecond()], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -365,6 +369,17 @@ impl<'store> Tracker<'store> {
             }
             let id = UnitId(id);
             let attempt = count(id, "attempt", attempt)?;
+            let lapsed_unit = load(change.sql(), id)?;
+            if let Some(ended) = settle_called_off(
+                &mut change,
+                &lapsed_unit,
+                TRACKER_ACTOR,
+                LAPSED_WHILE_CALLED_OFF,
+                now,
+            )? {
+                expired.push(ended);
+                continue;
+            }
             if runs::mark_not_counted(change.sql(), id, attempt, LANE_GONE, None, now)? {
                 gone_attempts.push((id, attempt));
             }
@@ -613,6 +628,11 @@ impl<'store> Tracker<'store> {
         let mut change = self.begin()?;
         let (unit, holder) = fenced(change.sql(), id, attempt)?;
         let forgotten = crate::fences::forget_fence_pull_request(change.sql(), unit.id)?;
+        if let Some(ended) = settle_called_off(&mut change, &unit, &holder, note, now)? {
+            change.commit()?;
+            crate::fences::log_forgotten(unit.id, attempt, forgotten.as_ref());
+            return Ok(ended);
+        }
         apply(
             &mut change,
             unit.id,
@@ -648,6 +668,12 @@ impl<'store> Tracker<'store> {
         let mut change = self.begin()?;
         let (unit, holder) = fenced(change.sql(), id, attempt)?;
         let event = pick(change.sql(), &unit)?;
+        if event != Event::Finish
+            && let Some(ended) = settle_called_off(&mut change, &unit, &holder, note, now)?
+        {
+            change.commit()?;
+            return Ok(ended);
+        }
         let unit = apply(
             &mut change,
             unit.id,
@@ -669,7 +695,7 @@ impl<'store> Tracker<'store> {
         now: Timestamp,
     ) -> Result<(Unit, CandidateId), Error> {
         let mut change = self.begin()?;
-        let (unit, holder) = fenced(change.sql(), id, attempt)?;
+        let (unit, holder) = fenced_and_wanted(change.sql(), id, attempt)?;
         change.sql().execute(
             "INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks, scope)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -1134,6 +1160,14 @@ impl<'store> Tracker<'store> {
         now: Timestamp,
     ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
+        let state = load(change.sql(), id)?.state;
+        if is_held(state) {
+            return Err(Error::Illegal(machines::Illegal {
+                machine: State::NAME,
+                state: state.to_string(),
+                event: event.to_string(),
+            }));
+        }
         let unit = apply(&mut change, id, event, actor, note, now, Keeps::Nothing)?;
         change.commit()?;
         Ok(unit)
@@ -1180,13 +1214,25 @@ impl<'store> Tracker<'store> {
         rows.into_iter().map(UnitRow::into_unit).collect()
     }
 
+    pub fn held(&self) -> Result<Vec<Unit>, Error> {
+        let rows: Vec<UnitRow> = self
+            .store
+            .sql()?
+            .prepare(&format!(
+                "SELECT {UNIT_COLUMNS} FROM unit WHERE {HELD} ORDER BY {QUEUE_ORDER}"
+            ))?
+            .query_map([], UnitRow::read)?
+            .collect::<Result<_, _>>()?;
+        rows.into_iter().map(UnitRow::into_unit).collect()
+    }
+
     pub fn held_by(&self, holder: &str) -> Result<Vec<Claim>, Error> {
         let (only, not) = label_params(&self.labels);
         let rows: Vec<UnitRow> = self
             .store
             .sql()?
             .prepare(&format!(
-                "SELECT {UNIT_COLUMNS} FROM unit WHERE state = 'claimed' AND holder = :holder AND {TAKEN} ORDER BY id"
+                "SELECT {UNIT_COLUMNS} FROM unit WHERE {HELD} AND holder = :holder AND {TAKEN} ORDER BY id"
             ))?
             .query_map(
                 named_params! {":holder": holder, ":only": only, ":not": not},
@@ -1225,6 +1271,8 @@ const OF_UNITS: &str = "(:units IS NULL OR id IN (SELECT value FROM json_each(:u
 
 const FITS: &str = "kind NOT IN (SELECT value FROM json_each(:too_long))";
 
+pub(crate) const HELD: &str = "state IN ('claimed', 'parking', 'dropping')";
+
 const QUEUE_ORDER: &str = "priority DESC, id";
 
 const UNFENCED_UNDER: &str = "(key IS NOT NULL AND substr(key, 1, length(:fenced)) = :fenced AND id NOT IN (SELECT unit FROM fence))";
@@ -1243,8 +1291,8 @@ struct WaitingToLand {
 fn waiting_to_land(conn: &Connection) -> Result<WaitingToLand, Error> {
     let rows: Vec<(UnitId, bool)> = conn
         .prepare(&format!(
-            "SELECT id, state IN ('claimed', 'waiting') FROM unit WHERE (state IN ('ready_to_land', 'landing', 'recalling') AND NOT {WAITING_ON_BROKEN_BASE})
-               OR (state IN ('claimed', 'waiting') AND EXISTS (SELECT 1 FROM effect WHERE effect.unit = unit.id
+            "SELECT id, ({HELD} OR state = 'waiting') FROM unit WHERE (state IN ('ready_to_land', 'landing', 'recalling') AND NOT {WAITING_ON_BROKEN_BASE})
+               OR (({HELD} OR state = 'waiting') AND EXISTS (SELECT 1 FROM effect WHERE effect.unit = unit.id
                    AND effect.attempt = unit.attempt AND effect.kind = ?1 AND effect.result IS NOT NULL))
              ORDER BY id"
         ))?
@@ -1447,7 +1495,7 @@ pub fn was_stuck_for_since(
 fn fenced(tx: &Connection, id: UnitId, attempt: u32) -> Result<(Unit, String), Error> {
     let unit = load(tx, id)?;
     match (&unit.holder, unit.state) {
-        (Some(holder), State::Claimed) if unit.attempt == attempt => {
+        (Some(holder), state) if is_held(state) && unit.attempt == attempt => {
             let holder = holder.clone();
             Ok((unit, holder))
         }
@@ -1458,6 +1506,52 @@ fn fenced(tx: &Connection, id: UnitId, attempt: u32) -> Result<(Unit, String), E
             state: unit.state,
         }),
     }
+}
+
+pub(crate) fn fenced_and_wanted(
+    tx: &Connection,
+    id: UnitId,
+    attempt: u32,
+) -> Result<(Unit, String), Error> {
+    let held = fenced(tx, id, attempt)?;
+    match called_off(tx, id, attempt)? {
+        Some(why) => Err(Error::CalledOff { id, attempt, why }),
+        None => Ok(held),
+    }
+}
+
+pub fn called_off(conn: &Connection, id: UnitId, attempt: u32) -> Result<Option<String>, Error> {
+    let unit = load(conn, id)?;
+    if !is_called_off(unit.state) || unit.attempt != attempt || landed_in(conn, id, attempt)? {
+        return Ok(None);
+    }
+    let asked = transitions_of(conn, id)?
+        .into_iter()
+        .rfind(|moved| moved.to == unit.state && moved.from != moved.to);
+    Ok(Some(match asked {
+        Some(asked) if asked.note.is_empty() => {
+            format!("{} asked to {} it", asked.actor, asked.event)
+        }
+        Some(asked) => format!(
+            "{} asked to {} it: {}",
+            asked.actor, asked.event, asked.note
+        ),
+        None => format!("it is {}", unit.state),
+    }))
+}
+
+fn landed_in(conn: &Connection, id: UnitId, attempt: u32) -> Result<bool, Error> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM effect WHERE unit = ?1 AND attempt = ?2
+           AND (kind = ?3 OR (kind = ?4 AND json_extract(result, '$.push') = 'landed')))",
+        params![
+            id.0,
+            attempt,
+            PULL_REQUEST_LANDED_STEP,
+            carried::LANDING_PUSH_STEP
+        ],
+        |row| row.get(0),
+    )?)
 }
 
 pub fn holders_of_attempt(
@@ -1552,6 +1646,48 @@ fn event_after_attempt(
     ))
 }
 
+fn landed_before_called_off(ended: &str) -> String {
+    format!("its work landed before it could be called off; its attempt then ended: {ended}")
+}
+
+fn settle_called_off(
+    change: &mut Change<'_>,
+    unit: &Unit,
+    holder: &str,
+    note: &str,
+    now: Timestamp,
+) -> Result<Option<Unit>, Error> {
+    if !is_called_off(unit.state) {
+        return Ok(None);
+    }
+    if landed_in(change.sql(), unit.id, unit.attempt)? {
+        runs::count_after_all(change.sql(), unit.id, unit.attempt)?;
+        return apply(
+            change,
+            unit.id,
+            Event::Finish,
+            holder,
+            &landed_before_called_off(note),
+            now,
+            Keeps::Nothing,
+        )
+        .map(Some);
+    }
+    if runs::mark_not_counted(change.sql(), unit.id, unit.attempt, note, None, now)? {
+        runs::log_not_counted(unit.id, unit.attempt, note);
+    }
+    apply(
+        change,
+        unit.id,
+        Event::Stop,
+        holder,
+        note,
+        now,
+        Keeps::Nothing,
+    )
+    .map(Some)
+}
+
 fn stop_if_recalled(
     change: &mut Change<'_>,
     unit: &Unit,
@@ -1593,8 +1729,9 @@ fn apply(
         _ => Cause::Unclassified,
     };
     let (holder, lease_until, candidate) = match (to, keeps) {
-        (State::Claimed, Keeps::Lease(hold)) => (Some(hold.holder), Some(hold.until), None),
+        (to, Keeps::Lease(hold)) if is_held(to) => (Some(hold.holder), Some(hold.until), None),
         (State::Claimed, _) => return Err(Error::ClaimWithoutLease { id, event }),
+        (to, _) if is_called_off(to) => (before.holder.clone(), before.lease_until, None),
         (to, Keeps::Candidate(candidate)) if holds_a_candidate(to) => (None, None, Some(candidate)),
         (to, _) if holds_a_candidate(to) => match before.candidate {
             Some(candidate) => (None, None, Some(candidate)),
@@ -1609,12 +1746,11 @@ fn apply(
         _ => (None, None, None),
     };
     let mut detail = json!({ ATTEMPT: attempt });
-    let pending =
-        if before.state == State::Claimed && !matches!(to, State::Claimed | State::Waiting) {
-            runs::take_cause(change.sql(), id, attempt)?
-        } else {
-            None
-        };
+    let pending = if is_held(before.state) && !is_held(to) && to != State::Waiting {
+        runs::take_cause(change.sql(), id, attempt)?
+    } else {
+        None
+    };
     if matches!(
         event,
         Event::Release | Event::Escalate | Event::Expire | Event::Refuse | Event::PutBack

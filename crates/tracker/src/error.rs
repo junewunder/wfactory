@@ -106,6 +106,12 @@ pub enum Error {
         current: u32,
         state: State,
     },
+    #[error("unit {id}: attempt {attempt} was called off, so it goes no further: {why}")]
+    CalledOff {
+        id: UnitId,
+        attempt: u32,
+        why: String,
+    },
     #[error("unit {id}: column {column} holds {value:?}, which is not a valid value")]
     Corrupt {
         id: UnitId,

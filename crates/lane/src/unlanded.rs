@@ -105,7 +105,7 @@ const PASSED_AND_NOT_SENT_BACK: &str = "
            AND again.kind IN (:opened, :pushed) AND again.result IS NOT NULL)
     FROM unit CROSS JOIN effect AS opened
       ON opened.unit = unit.id AND opened.attempt = unit.attempt
-    WHERE unit.state IN ('claimed', 'waiting')
+    WHERE unit.state IN ('claimed', 'parking', 'dropping', 'waiting')
       AND opened.kind = :opened AND opened.result IS NOT NULL
       AND NOT EXISTS (
         SELECT 1 FROM effect AS later

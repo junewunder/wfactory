@@ -1,5 +1,5 @@
 use jiff::{SignedDuration, Timestamp};
-use machines::unit::Event;
+use machines::unit::{Event, State};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{Claim, Error, Keeps, Outside, Tracker, UnitId, Wait, apply, fenced};
@@ -201,6 +201,22 @@ impl Tracker<'_> {
     ) -> Result<crate::Unit, Error> {
         let mut change = self.begin()?;
         let (unit, holder) = fenced(change.sql(), id, attempt)?;
+        if unit.state == State::Parking && !crate::landed_in(change.sql(), unit.id, attempt)? {
+            apply(
+                &mut change,
+                unit.id,
+                Event::Drop,
+                &holder,
+                note,
+                now,
+                Keeps::Nothing,
+            )?;
+        }
+        let asked = crate::load(change.sql(), unit.id)?;
+        if let Some(ended) = crate::settle_called_off(&mut change, &asked, &holder, note, now)? {
+            change.commit()?;
+            return Ok(ended);
+        }
         apply(
             &mut change,
             unit.id,
