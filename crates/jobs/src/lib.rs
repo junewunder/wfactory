@@ -18,7 +18,10 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use machines::job::{Event, State};
 use machines::{Machine, step};
-use os::{Admission, Curve, End, ForgetError, JobName, JobSpec, Memory, NotAdmitted, Observed, Os};
+use os::{
+    Admission, Curve, EarlierPeak, End, ForgetError, JobName, JobSpec, Memory, NotAdmitted,
+    Observed, Os,
+};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 use store::{Store, Transition};
@@ -35,9 +38,10 @@ pub use crate::machine::{
 pub use crate::reservation::RESERVATION_ENDED_EVENT;
 use crate::reservation::{Counted, Reservation};
 pub use crate::types::{
-    Basis, DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, DEFAULT_MEMORY_SETTLE, EARLIER_RUNS,
-    Ended, Ending, Expected, Job, JobId, MARGIN_FLOOR, NoRoom, Policy, Promise, RETURNS_HELD,
-    Request, Room, Slot, StoredSpec, bytes_in_words, env_sha256, margin_for,
+    Basis, CountsFiles, DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, DEFAULT_MEMORY_SETTLE,
+    EARLIER_RUNS, Ended, Ending, Expected, Job, JobId, MARGIN_FLOOR, NoRoom, Policy, Promise,
+    READINGS_APART, RETURNS_HELD, Request, Room, Slot, StoredSpec, bytes_in_words, env_sha256,
+    margin_for,
 };
 pub use crate::wait::{
     CALLER_STOPPED_ASKING, DEFAULT_ROOM_POLL, ENDED_EVENT, FOUND_ROOM_EVENT, LAUNCHED_EVENT,
@@ -177,7 +181,7 @@ impl<'a> Jobs<'a> {
                 name,
             })
             .collect();
-        Ok(Room {
+        let mut room = Room {
             disk: DiskSpace::read(self.store, self.os),
             available: self.os.memory_available(),
             reserve: machine.memory_reserve.unwrap_or(self.policy.memory_reserve),
@@ -185,7 +189,11 @@ impl<'a> Jobs<'a> {
             slots,
             unseen,
         }
-        .holding_only_the_largest_returns())
+        .holding_only_the_largest_returns();
+        if !self.os.names_other_factories() {
+            room.unname_all_but(&self.prefix);
+        }
+        Ok(room)
     }
 
     fn machine_limits(&self) -> Result<MachineLimits, Error> {
@@ -259,6 +267,7 @@ impl<'a> Jobs<'a> {
                     ending: Ending {
                         ended: Ended::Lost { why },
                         memory_peak: None,
+                        memory_held_peak: None,
                         cpu_ns: None,
                     },
                     ended_at: launched_at,
@@ -459,7 +468,7 @@ impl<'a> Jobs<'a> {
             memory_basis = admitted
                 .expected
                 .as_ref()
-                .map(|expected| expected.basis.to_string()),
+                .map(|expected| expected.why()),
             slots = request.slots.join(","),
             cpu_weight = admitted.cpu_weight,
             fenced = request.sandbox.is_some(),
@@ -481,6 +490,9 @@ impl<'a> Jobs<'a> {
         let began = os::call_began();
         let observed = self.os.observe(&job.name);
         let took = began.elapsed();
+        if let Err(error) = follow::keep_held_peak(self.os, &job, &observed, now) {
+            follow::unrecorded(job.id, &error);
+        }
         let followed = self.follow_on(&job, &observed, now)?;
         if let Err(error) = follow::read(self.store.sql()?, &job, &observed, took, now) {
             follow::unrecorded(job.id, &error);
@@ -574,7 +586,9 @@ impl<'a> Jobs<'a> {
                     }
                     _ => decide::seen(observed),
                 };
-                let outcome = outcome(event, observed, now);
+                let held_peak =
+                    |ended_at| follow::held_peak_of_the_whole_run(self.os, job, ended_at);
+                let outcome = outcome(event, observed, now, held_peak);
                 self.apply(job, event, JOBS_ACTOR, &note, outcome, now)
             }
         }
@@ -863,6 +877,7 @@ impl<'a> Jobs<'a> {
                         why: format!("{event} gave no ending"),
                     },
                     memory_peak: None,
+                    memory_held_peak: None,
                     cpu_ns: None,
                 },
                 ended_at: now,
@@ -956,7 +971,7 @@ fn log_refused(request: &Request, no_room: &NoRoom) {
         memory_basis = no_room
             .expected
             .as_ref()
-            .map(|expected| expected.basis.to_string()),
+            .map(|expected| expected.why()),
         available = room.available.known(),
         reserve = room.reserve,
         held_back = room.held_for_others(),
@@ -976,7 +991,12 @@ fn reached(job: &Job, limit: SignedDuration, observed: &Observed, now: Timestamp
     ended_at.duration_since(job.launched_at) >= limit
 }
 
-fn outcome(event: Event, observed: &Observed, now: Timestamp) -> Option<Outcome> {
+fn outcome(
+    event: Event,
+    observed: &Observed,
+    now: Timestamp,
+    held_peak: impl FnOnce(Timestamp) -> Option<u64>,
+) -> Option<Outcome> {
     let end: Option<&End> = match observed {
         Observed::Ended(end) => Some(end),
         _ => None,
@@ -992,13 +1012,15 @@ fn outcome(event: Event, observed: &Observed, now: Timestamp) -> Option<Outcome>
         },
         _ => return None,
     };
+    let ended_at = end.and_then(|end| end.ended_at).unwrap_or(now);
     Some(Outcome {
         ending: Ending {
             ended,
             memory_peak: end.and_then(|end| end.memory_peak),
+            memory_held_peak: held_peak(ended_at),
             cpu_ns: end.and_then(|end| end.cpu_ns),
         },
-        ended_at: end.and_then(|end| end.ended_at).unwrap_or(now),
+        ended_at,
         program_missing: None,
     })
 }
@@ -1024,6 +1046,7 @@ fn log_ended(job: &Job, outcome: &Outcome) {
         signal,
         run_ms,
         memory_peak = outcome.ending.memory_peak,
+        memory_held_peak = outcome.ending.memory_held_peak,
         cpu_ns = outcome.ending.cpu_ns,
         "job.ended"
     );
@@ -1039,7 +1062,7 @@ fn holders(counted: &Counted, slot: &str) -> Vec<JobName> {
 
 #[derive(Default)]
 struct EarlierRuns {
-    peak: Option<u64>,
+    peak: Option<EarlierPeak>,
     curve: Option<Curve>,
 }
 
@@ -1048,7 +1071,7 @@ fn earlier_runs(conn: &Connection, command: &[String]) -> Result<EarlierRuns, Er
         return Ok(EarlierRuns::default());
     };
     let mut statement = conn.prepare(
-        "SELECT json_extract(spec, '$.command'), json_extract(ending, '$.memory_peak'), id, launched_at, ended_at FROM job
+        "SELECT json_extract(spec, '$.command'), json_extract(ending, '$.memory_peak'), json_extract(ending, '$.memory_held_peak'), id, launched_at, ended_at FROM job
          WHERE ending IS NOT NULL
            AND json_extract(ending, '$.memory_peak') IS NOT NULL
            AND json_extract(spec, '$.command[0]') = ?1
@@ -1060,36 +1083,56 @@ fn earlier_runs(conn: &Connection, command: &[String]) -> Result<EarlierRuns, Er
         |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                RunMinutes {
-                    job: JobId(row.get(2)?),
-                    launched_at: row.get(3)?,
-                    ended_at: row.get(4)?,
+                EarlierRun {
+                    peak_with_files: row.get(1)?,
+                    held_peak: row.get(2)?,
+                    minutes: RunMinutes {
+                        job: JobId(row.get(3)?),
+                        launched_at: row.get(4)?,
+                        ended_at: row.get(5)?,
+                    },
                 },
             ))
         },
     )?;
-    let mut peaks = Vec::new();
     let mut runs = Vec::new();
     for row in rows {
-        let (argv, peak, run) = row?;
+        let (argv, run) = row?;
         let same = serde_json::from_str::<Vec<String>>(&argv).is_ok_and(|argv| argv == command);
         if same {
-            peaks.push(u64::try_from(peak).unwrap_or(0));
             runs.push(run);
-            if peaks.len() == EARLIER_RUNS {
+            if runs.len() == EARLIER_RUNS {
                 break;
             }
         }
     }
+    let counts_files = runs.iter().all(|run| run.held_peak.is_none());
+    let mut peaks = Vec::new();
     let mut minutes = Vec::new();
     for run in &runs {
-        minutes.extend(run.minutes_kept(conn)?);
+        let peak = if counts_files {
+            Some(run.peak_with_files)
+        } else {
+            run.held_peak
+        };
+        if let Some(peak) = peak {
+            peaks.push(u64::try_from(peak).unwrap_or(0));
+            minutes.extend(run.minutes.kept(conn, counts_files)?);
+        }
     }
     Ok(EarlierRuns {
-        peak: peaks.into_iter().max(),
+        peak: peaks.into_iter().max().map(|bytes| EarlierPeak {
+            bytes,
+            counts_files,
+        }),
         curve: Curve::of(minutes),
     })
+}
+
+struct EarlierRun {
+    peak_with_files: i64,
+    held_peak: Option<i64>,
+    minutes: RunMinutes,
 }
 
 struct RunMinutes {
@@ -1099,7 +1142,7 @@ struct RunMinutes {
 }
 
 impl RunMinutes {
-    fn minutes_kept(&self, conn: &Connection) -> Result<Vec<(u32, u64)>, Error> {
+    fn kept(&self, conn: &Connection, counts_files: bool) -> Result<Vec<(u32, u64)>, Error> {
         let minute_of = |ms: i64| {
             Timestamp::from_millisecond(ms)
                 .map(memory_minute)
@@ -1107,10 +1150,12 @@ impl RunMinutes {
         };
         let launched = minute_of(self.launched_at);
         let ended = self.ended_at.map_or(i64::MAX, minute_of);
-        let mut statement =
-            conn.prepare("SELECT minute, most FROM job_memory WHERE job = ?1 ORDER BY minute")?;
+        let mut statement = conn.prepare(
+            "SELECT minute, iif(?2, most, held) AS bytes FROM job_memory
+             WHERE job = ?1 AND bytes IS NOT NULL ORDER BY minute",
+        )?;
         let kept = statement
-            .query_map(params![self.job.0], |row| {
+            .query_map(params![self.job.0, counts_files], |row| {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
             })?
             .collect::<Result<Vec<(i64, i64)>, _>>()?;

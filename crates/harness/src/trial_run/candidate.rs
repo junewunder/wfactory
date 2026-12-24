@@ -10,7 +10,8 @@ use sha2::{Digest, Sha256};
 use wf::anyhow::{Context, Result, bail, ensure};
 use wf::{Value, json};
 
-use crate::{BINARY, MANIFEST};
+use crate::chosen_tests::ChosenTests;
+use crate::{BINARY, MANIFEST, arm};
 
 const CANDIDATES_DIR: &str = "trial-candidates";
 const TREE_DIR: &str = "tree";
@@ -86,7 +87,7 @@ impl CandidateBranch {
         )
     }
 
-    pub fn arm(&self, name: &str) -> Result<Arm> {
+    pub fn arm(&self, name: &str, setting: ChosenTests) -> Result<Arm> {
         ensure!(
             !name.is_empty()
                 && name
@@ -94,10 +95,14 @@ impl CandidateBranch {
                     .all(|it| it.is_ascii_alphanumeric() || matches!(it, '-' | '_' | '+')),
             "no arm is called {name:?}: an arm's name holds only letters, digits, -, _ and +"
         );
-        let whole = json!({ "arm": name, "candidate": self.commit }).to_string();
+        let mut whole = json!({ "arm": name, "candidate": self.commit });
+        let set = setting.of_a_unit_of_no_half();
+        if !set.is_whole() && !arm::names_its_checks(name) {
+            whole["checked_by"] = json!(set);
+        }
         Ok(Arm {
             name: format!("{name}{AT}{}", self.shown_commit()),
-            fingerprint: Sha256::digest(whole)
+            fingerprint: Sha256::digest(whole.to_string())
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
                 .collect(),
@@ -438,7 +443,7 @@ mod tests {
             branch: String::from("made-up"),
             commit: commit.repeat(40),
         };
-        let arm = |commit, name| at(commit).arm(name).unwrap();
+        let arm = |commit, name| at(commit).arm(name, ChosenTests::Off).unwrap();
         assert_eq!(arm("a", "current").name, "current@aaaaaaaaaaaa");
         assert_eq!(
             arm_and_commit(&arm("a", "current").name),
@@ -450,8 +455,15 @@ mod tests {
             arm("a", "current").fingerprint,
             arm("b", "current").fingerprint
         );
+        let changes_with_the_setting = |name: &str| {
+            let under = |setting| at("a").arm(name, setting).unwrap();
+            under(ChosenTests::EveryUnit) != under(ChosenTests::Off)
+        };
+        assert!(changes_with_the_setting("current"));
+        assert!(!changes_with_the_setting("current+chosen-tests"));
+        assert!(!changes_with_the_setting("current+whole-check"));
         for name in ["", "../up", "current@a", "a b"] {
-            assert!(at("a").arm(name).is_err(), "{name:?}");
+            assert!(at("a").arm(name, ChosenTests::Off).is_err(), "{name:?}");
         }
     }
 }

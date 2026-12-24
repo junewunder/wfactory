@@ -5,8 +5,6 @@ use std::time::Duration;
 
 use wf::{Gh, Value, json};
 
-const FAKE_GH: &str = include_str!("../../../tests/support/pieces_gh.py");
-
 pub struct Fake {
     dir: tempfile::TempDir,
 }
@@ -16,7 +14,7 @@ impl Fake {
         let fake = Fake {
             dir: tempfile::tempdir().unwrap(),
         };
-        os::write_program(fake.at("gh"), FAKE_GH).unwrap();
+        test_github::install_issue_api(&fake.at("gh"), fake.root()).unwrap();
         fake
     }
 

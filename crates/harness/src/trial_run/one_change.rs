@@ -2,7 +2,8 @@ use experiments::{Arms, Record};
 use wf::anyhow::{Error, Result, bail};
 use wf::{Value, json};
 
-use crate::arm;
+use crate::chosen_tests::ChosenTests;
+use crate::trial;
 use crate::trial_run::candidate;
 
 pub const ARMS_DIFFER_IN: &str = "arms_differ_in";
@@ -51,7 +52,9 @@ pub fn hold_to_one_change(experiment: &Record) -> Result<Option<Value>> {
 fn parts_that_differ(arms: &Arms) -> Result<Vec<String>> {
     let (baseline, built_from) = candidate::arm_and_commit(&arms.baseline);
     let (changed, other_built_from) = candidate::arm_and_commit(&arms.changed);
-    let looked_up = |name: &str| arm::named(Some(name.to_owned())).map_err(Error::msg);
+    let chosen_tests = ChosenTests::from_env().map_err(Error::msg)?;
+    let looked_up =
+        |name: &str| trial::arm_as_set(Some(name.to_owned()), chosen_tests).map_err(Error::msg);
     let mut parts = looked_up(baseline)?.parts_that_differ(&looked_up(changed)?);
     if built_from != other_built_from {
         parts.push(FACTORY_BUILD.to_owned());

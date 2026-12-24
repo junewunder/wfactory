@@ -183,6 +183,7 @@ impl Checkout {
                 sessions: Vec::new(),
                 started: just_now,
                 ended: just_now,
+                waited_for_room_ms: None,
                 ending: Ending {
                     how: String::from("cant"),
                     why: None,

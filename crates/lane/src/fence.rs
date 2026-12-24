@@ -213,7 +213,12 @@ fn attach_point(
     root
 }
 
-fn merged_tree(git: &Git, dir: &Path, onto: &str, commit: &str) -> Result<Option<String>, Error> {
+pub(crate) fn merged_tree(
+    git: &Git,
+    dir: &Path,
+    onto: &str,
+    commit: &str,
+) -> Result<Option<String>, Error> {
     let args = ["merge-tree", "--write-tree", onto, commit];
     let merged = git.ran(dir, &args)?;
     match merged.code {

@@ -1,0 +1,149 @@
+use super::{Finished, Stack, StackLander};
+use crate::Error;
+use crate::brings_back::lost_in;
+use crate::fence::merged_tree;
+use crate::pull_request::{CheckState, Standing, changes_asked_for, is_ancestor};
+
+const CHECKS_OF_A_COMMIT: &str = "query=query ChecksOfACommit($owner:String!,$name:String!,$commit:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$name){object(oid:$commit){... on Commit{statusCheckRollup{contexts(first:100,after:$endCursor){nodes{... on CheckRun{name status conclusion} ... on StatusContext{context state}} pageInfo{hasNextPage endCursor}}}}}}}";
+const CHECKS_OF_A_PAGE: &str = "[.data.repository.object.statusCheckRollup.contexts.nodes[]?]";
+
+pub(super) enum Lands {
+    As(String),
+    NotOnAMovedBranch,
+    Without { at: usize, why: String },
+}
+
+impl StackLander {
+    pub(super) fn lands(&mut self, stack: &Stack) -> Result<Lands, Error> {
+        let open = self.open()?;
+        let root = &self.repo.root;
+        self.git.run(root, &["fetch", "-q", &self.repo.remote])?;
+        let tip = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);
+        if self.git.run(root, &["rev-parse", "--verify", &tip])? != stack.base {
+            return Ok(Lands::NotOnAMovedBranch);
+        }
+        let mut moved = Vec::new();
+        for (at, checked) in stack.on.iter().enumerate() {
+            let now = open.iter().find(|one| one.number() == checked.number());
+            let Some(now) = now else {
+                let why = format!(
+                    "it was closed, or merges into another branch than {} now",
+                    self.repo.branch
+                );
+                return Ok(Lands::Without { at, why });
+            };
+            if let Some(why) = self.why_withdrawn(checked, now)? {
+                return Ok(Lands::Without { at, why });
+            }
+            if now.head() != checked.head() {
+                moved.push((checked, now));
+            }
+        }
+        self.with_moves_that_change_no_file(stack, &moved)
+            .map(Lands::As)
+    }
+
+    fn why_withdrawn(&self, checked: &Finished, now: &Finished) -> Result<Option<String>, Error> {
+        if now.is_draft {
+            return Ok(Some(String::from("it was turned into a draft")));
+        }
+        let (was, is) = (checked.head(), now.head());
+        let checks = if was == is {
+            now.viewed.status_check_rollup.clone()
+        } else {
+            if !self.is_part_of(was, is)? {
+                return Ok(Some(format!(
+                    "its branch was rewritten: {is} does not hold {was}, which was checked"
+                )));
+            }
+            self.checks_of(was)?
+        };
+        if let Some(failed) = checks
+            .iter()
+            .find(|check| check.standing() == Standing::Failed)
+        {
+            return Ok(Some(format!("{} failed on {was}", failed.named())));
+        }
+        Ok((!changes_asked_for(&now.viewed, was).is_empty())
+            .then(|| format!("a review asks for changes to {was}")))
+    }
+
+    fn is_part_of(&self, was: &str, is: &str) -> Result<bool, Error> {
+        let root = &self.repo.root;
+        let commit = format!("{is}^{{commit}}");
+        let fetched = self.git.ran(root, &["cat-file", "-e", &commit])?;
+        Ok(fetched.code == Some(0) && is_ancestor(&self.git, root, was, is)?)
+    }
+
+    fn checks_of(&self, commit: &str) -> Result<Vec<CheckState>, Error> {
+        let args = [
+            "api",
+            "graphql",
+            "--paginate",
+            "-f",
+            CHECKS_OF_A_COMMIT,
+            "-F",
+            "owner={owner}",
+            "-F",
+            "name={repo}",
+            "-f",
+            &format!("commit={commit}"),
+            "--jq",
+            CHECKS_OF_A_PAGE,
+        ];
+        let shown = self.gh.run(&self.repo.root, &args)?;
+        serde_json::Deserializer::from_str(&shown)
+            .into_iter::<Vec<CheckState>>()
+            .collect::<Result<Vec<_>, _>>()
+            .map(|pages| pages.concat())
+            .map_err(|error| Error::GhAnswer {
+                asked: format!("the checks of {commit}"),
+                answer: self.gh.answer_in_an_error(&shown),
+                why: error.to_string(),
+            })
+    }
+
+    fn with_moves_that_change_no_file(
+        &mut self,
+        stack: &Stack,
+        moved: &[(&Finished, &Finished)],
+    ) -> Result<String, Error> {
+        let mut commit = stack.commit.clone();
+        if moved.is_empty() {
+            return Ok(commit);
+        }
+        let tree = self.tree();
+        let dropped = self.moved_back_from(&tree)?;
+        for (checked, now) in moved {
+            let head = now.head();
+            let held = is_ancestor(&self.git, &tree, head, &commit)?;
+            let changes_no_file = held
+                || merged_tree(&self.git, &tree, &commit, head)?.as_ref() == Some(&stack.files);
+            let brings_back = !held
+                && lost_in(
+                    &self.git,
+                    &tree,
+                    &self.repo,
+                    &now.head_ref_name,
+                    &[head],
+                    dropped.clone(),
+                )?
+                .is_some();
+            let lands_too = changes_no_file && !brings_back;
+            if lands_too && !held {
+                let message = format!(
+                    "Merge what was pushed to pull request #{} during its check, which changes no file",
+                    now.number()
+                );
+                commit = self.merge_commit(&tree, &stack.files, [&commit, head], &message)?;
+            }
+            tracing::info!(name: "stack_lander.moved_during_its_check", pull_request = now.number(), checked = checked.head(), head, changes_no_file, brings_back, lands_too, "stack_lander.moved_during_its_check");
+        }
+        for passed in [&mut self.passed, &mut self.passed_this_round] {
+            if let Some(by) = passed.get(&stack.commit).copied() {
+                super::raise(passed, &commit, by);
+            }
+        }
+        Ok(commit)
+    }
+}

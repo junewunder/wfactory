@@ -107,6 +107,7 @@ enum hook::StartedBy, open
 enum jobs::disk::DiskSpace, unnamed
 enum jobs::error::Error, unnamed
 enum jobs::types::Basis, unnamed
+enum jobs::types::CountsFiles, unnamed
 enum jobs::types::Ended, unnamed
 enum lane::Between, unnamed
 enum lane::error::Error, unnamed
@@ -129,6 +130,11 @@ enum os::service::Installed, unnamed
 enum os::service::Lingering, unnamed
 enum report::SessionKey, open
 enum report::Step, open
+enum report::shell::git::Act
+enum report::shell::git::Does
+enum report::shell::git::Force, open
+enum report::shell::git::RefChange
+enum report::shell::git::Stash
 enum start::Says, open
 enum store::error::Error, unnamed
 enum tracker::error::Error, unnamed
@@ -730,14 +736,18 @@ field jobs::types::Basis::Settling::until: jiff::Timestamp
 field jobs::types::Basis::Shown::peak: u64
 field jobs::types::Basis::ShownUnrecorded::peak: u64
 field jobs::types::Basis::Unread::why: String
+field jobs::types::CountsFiles::HeldUnread::why: String
 field jobs::types::Ended::Exited::code: i32
 field jobs::types::Ended::Lost::why: String
 field jobs::types::Ended::Signaled::signal: i32
 field jobs::types::Ending::cpu_ns: Option<u64>
 field jobs::types::Ending::ended: jobs::types::Ended
+field jobs::types::Ending::memory_held_peak: Option<u64>
 field jobs::types::Ending::memory_peak: Option<u64>
 field jobs::types::Expected::basis: jobs::types::Basis
+field jobs::types::Expected::counts_files: Option<jobs::types::CountsFiles>
 field jobs::types::Expected::margin: u64
+field jobs::types::Expected::own_peak_at_least: Option<u64>
 field jobs::types::Expected::size: u64
 field jobs::types::NoRoom::expected: Option<jobs::types::Expected>
 field jobs::types::NoRoom::lock_busy: Option<String>
@@ -754,6 +764,7 @@ field jobs::types::Promise::peak: Option<u64>
 field jobs::types::Promise::return_not_held: u64
 field jobs::types::Promise::settled: bool
 field jobs::types::Promise::tag: Option<String>
+field jobs::types::Promise::with_files: os::held::WithFiles
 field jobs::types::Room::available: os::memory::Memory
 field jobs::types::Room::disk: jobs::disk::DiskSpace
 field jobs::types::Room::promised: Vec<jobs::types::Promise>
@@ -1073,7 +1084,7 @@ field os::JobSpec::dir: std::path::PathBuf
 field os::JobSpec::env: std::collections::BTreeMap<String, String>
 field os::JobSpec::launched_at: jiff::Timestamp
 field os::JobSpec::memory_earlier_curve: Option<os::promised::Curve>
-field os::JobSpec::memory_earlier_peak: Option<u64>
+field os::JobSpec::memory_earlier_peak: Option<os::held::EarlierPeak>
 field os::JobSpec::memory_max: Option<u64>
 field os::JobSpec::memory_needed: Option<u64>
 field os::JobSpec::name: os::name::JobName
@@ -1083,7 +1094,7 @@ field os::JobSpec::slots: Vec<String>
 field os::JobSpec::stop_timeout: std::time::Duration
 field os::JobSpec::time_limit: Option<std::time::Duration>
 field os::Observed::Ended::0: os::End
-field os::Observed::Running::memory_in_use: Option<u64>
+field os::Observed::Running::memory_in_use: Option<os::held::InUse>
 field os::Observed::Running::pid: u32
 field os::Observed::Unknown::why: String
 field os::Sandbox::hidden: Vec<std::path::PathBuf>
@@ -1108,20 +1119,31 @@ field os::folder_lock::FolderHolder::job: Option<os::name::JobName>
 field os::folder_lock::FolderHolder::pid: u32
 field os::folder_lock::HeldFolder::folder: std::path::PathBuf
 field os::folder_lock::HeldFolder::holder: Option<os::folder_lock::FolderHolder>
+field os::held::EarlierPeak::bytes: u64
+field os::held::EarlierPeak::counts_files: bool
+field os::held::HeldPeak::bytes: u64
+field os::held::HeldPeak::had_gap: bool
+field os::held::HeldPeak::read_at: jiff::Timestamp
+field os::held::InUse::held: Option<u64>
+field os::held::InUse::with_files: u64
+field os::held::WithFiles::in_use: os::memory::Memory
+field os::held::WithFiles::peak: Option<u64>
 field os::memory::Memory::Known::bytes: u64
 field os::memory::Memory::Unknown::why: String
 field os::name::BadName::0: String
 field os::promised::NotAdmitted::LockBusy::why: String
 field os::promised::NotAdmitted::Unreachable::0: os::Unreachable
 field os::promised::Promised::earlier_curve: Option<os::promised::Curve>
-field os::promised::Promised::earlier_peak: Option<u64>
+field os::promised::Promised::earlier_peak: Option<os::held::EarlierPeak>
 field os::promised::Promised::held: os::memory::Memory
+field os::promised::Promised::held_unread: Option<String>
 field os::promised::Promised::launched_at: Option<jiff::Timestamp>
 field os::promised::Promised::memory_needed: Option<u64>
 field os::promised::Promised::name: os::name::JobName
-field os::promised::Promised::peak: Option<u64>
+field os::promised::Promised::peak: Option<os::held::HeldPeak>
 field os::promised::Promised::slots: Vec<String>
 field os::promised::Promised::started: bool
+field os::promised::Promised::with_files: os::held::WithFiles
 field os::reservation::Reserved::at: jiff::Timestamp
 field os::reservation::Reserved::launcher_gone: bool
 field os::reservation::Reserved::promised: os::promised::Promised
@@ -1202,12 +1224,43 @@ field report::shell::Pipeline::text: String
 field report::shell::PublicCommand::paths: std::collections::BTreeSet<String>
 field report::shell::PublicCommand::text: String
 field report::shell::Ran::args: Vec<String>
+field report::shell::Ran::args_as_sh_splits_them: Vec<String>
 field report::shell::Ran::paths_named: Vec<String>
 field report::shell::Ran::program: String
 field report::shell::Ran::read_from: Vec<String>
 field report::shell::ToldByExit::other_means_it_failed: bool
 field report::shell::ToldByExit::ran: report::shell::Ran
 field report::shell::ToldByExit::zero_means_it_passed: bool
+field report::shell::git::Act::Commits::files: Vec<std::path::PathBuf>
+field report::shell::git::Act::DeletesRefs::refs: Vec<String>
+field report::shell::git::Act::Discards::files: Vec<std::path::PathBuf>
+field report::shell::git::Act::MovesBranch::branch: Option<String>
+field report::shell::git::Act::MovesBranch::leaves: Vec<report::shell::git::KnownCommit>
+field report::shell::git::Act::Pushes::0: report::shell::git::Push
+field report::shell::git::Act::RemovesUntracked::files: Vec<std::path::PathBuf>
+field report::shell::git::Act::Rewrites::commits: Vec<report::shell::git::KnownCommit>
+field report::shell::git::Act::Stages::files: Vec<std::path::PathBuf>
+field report::shell::git::Act::Stashes::0: report::shell::git::Stash
+field report::shell::git::Act::Switches::to: String
+field report::shell::git::Act::Unstages::files: Vec<std::path::PathBuf>
+field report::shell::git::Checkout::git_dir: std::path::PathBuf
+field report::shell::git::Checkout::work_tree: Option<std::path::PathBuf>
+field report::shell::git::Does::Acts::0: Vec<report::shell::git::Act>
+field report::shell::git::GitCall::checkout: Option<report::shell::git::Checkout>
+field report::shell::git::GitCall::does: report::shell::git::Does
+field report::shell::git::KnownCommit::id: String
+field report::shell::git::KnownCommit::on_a_remote: bool
+field report::shell::git::Push::mirrors: bool
+field report::shell::git::Push::refs: Vec<report::shell::git::PushedRef>
+field report::shell::git::Push::remote: String
+field report::shell::git::PushedRef::change: report::shell::git::RefChange
+field report::shell::git::PushedRef::on_the_remote: String
+field report::shell::git::RefChange::Updates::force: report::shell::git::Force
+field report::shell::git::RefChange::Updates::from: String
+field report::shell::git::Stash::Applies::entry: Option<String>
+field report::shell::git::Stash::Drops::entry: Option<String>
+field report::shell::git::Stash::Pops::entry: Option<String>
+field report::shell::git::Stash::Puts::files: Vec<std::path::PathBuf>
 field start::Says::InTheFirstLine::0: String
 field start::Says::OnItsOwnLine::0: String
 field start::StartLine::name: &'static str
@@ -1658,6 +1711,7 @@ fn Cx::rebase_onto_tip(&mut self, &Workspace) -> Result<Rebase, Stop>, in impl C
 fn Cx::repo(&self) -> &lane::Repo, in impl<'a> Cx<'a>
 fn Cx::review(&mut self, &Workspace, &Candidate, &ReviewAsk) -> Result<Reviewed, Stop>, in impl Cx<'_>
 fn Cx::run(&mut self, &Workspace, Run) -> Result<Ran, Stop>, in impl Cx<'_>
+fn Cx::run_leaving_out(&mut self, &Workspace, Run, &dyn Fn(jiff::Timestamp, jiff::Timestamp) -> jiff::SignedDuration) -> Result<Ran, Stop>, in impl Cx<'_>
 fn Cx::scope_gate(&self) -> Result<Vec<Check>, Stop>, in impl<'a> Cx<'a>
 fn Cx::session(&mut self, &Workspace, &Ask) -> Result<Said, Stop>, in impl<'a> Cx<'a>
 fn Cx::session_until_settled(&mut self, &Workspace, &Ask, u32) -> Result<Said, Stop>, in impl Cx<'_>
@@ -1700,6 +1754,7 @@ fn Factory::max_refusals(self, u32) -> Factory, in impl Factory
 fn Factory::max_sessions(self, u32) -> Factory, in impl Factory
 fn Factory::memory_reserve(self, u64) -> Factory, in impl Factory
 fn Factory::named_worker(self, &str, impl Worker + Send + Sync + 'static) -> Factory, in impl Factory
+fn Factory::names_factories_within(self, fn(&std::path::Path) -> std::collections::BTreeMap<String, String>) -> Factory, in impl Factory
 fn Factory::needs_github_sign_in(self) -> Factory, in impl Factory
 fn Factory::new(&str) -> Factory, in impl Factory
 fn Factory::news_tier(self, NewsKind, Tier) -> Factory, in impl Factory
@@ -1732,6 +1787,7 @@ fn Factory::stack_lander_takes_passes_of(self, RunCheck) -> Factory, in impl Fac
 fn Factory::start_line(self, start::StartLine) -> Factory, in impl Factory
 fn Factory::start_text_bytes(self, usize) -> Factory, in impl Factory
 fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory
+fn Factory::tells_of_named_issues(self) -> Factory, in impl Factory
 fn Factory::tool(self, SessionTool) -> Factory, in impl Factory
 fn Factory::undoes_with(self, &str) -> Factory, in impl Factory
 fn Factory::worker(self, impl Worker + Send + Sync + 'static) -> Factory, in impl Factory
@@ -1956,6 +2012,7 @@ fn Tracker::escalate_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Times
 fn Tracker::exempt(&mut self, &str, jiff::Timestamp) -> Result<tracker::exemptions::Exemption, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::exemptions(&self) -> Result<Vec<tracker::exemptions::Exemption>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::expire(&mut self, jiff::Timestamp, &dyn Fn(&str) -> bool) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::failure_on_tree(&self, &str, &[String], &str) -> Result<Option<tracker::checks::VerdictRun>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::fence_opened(&mut self, UnitId, u32, &tracker::fences::FencePullRequest) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::fence_reclaimed(&mut self, UnitId, u32, &str) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::finish(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -2092,6 +2149,7 @@ fn jobs::disk::DiskSpace::needs_owner(&self) -> bool, in impl jobs::disk::DiskSp
 fn jobs::disk::DiskSpace::refuses(&self) -> bool, in impl jobs::disk::DiskSpace
 fn jobs::types::Ended::how(&self) -> &'static str, in impl jobs::types::Ended
 fn jobs::types::Ending::succeeded(&self) -> bool, in impl jobs::types::Ending
+fn jobs::types::Expected::why(&self) -> String, in impl jobs::types::Expected
 fn jobs::types::NoRoom::lacks(&self) -> jobs::wait::Lacks, in impl jobs::types::NoRoom
 fn jobs::types::Room::admits(&self, &jobs::types::Expected) -> bool, in impl jobs::types::Room
 fn jobs::types::Room::full_slots(&self, &[String]) -> Vec<jobs::types::Slot>, in impl jobs::types::Room
@@ -2145,12 +2203,15 @@ fn os::Os::cpu_used(&self, &os::name::JobName) -> Result<Option<std::time::Durat
 fn os::Os::disk(&self, &std::path::Path) -> Result<os::disk::Disk, String>
 fn os::Os::environment(&self) -> Result<std::collections::BTreeMap<String, String>, os::Unreachable>
 fn os::Os::forget(&self, &os::name::JobName, Option<std::time::Duration>) -> Result<(), os::ForgetError>
+fn os::Os::held_peak(&self, &os::name::JobName) -> Option<os::held::HeldPeak>
 fn os::Os::install_service(&self, &os::service::Service) -> Result<os::service::Installed, os::service::InstallError>
+fn os::Os::keep_held_peak(&self, &os::name::JobName, Option<os::held::HeldPeak>) -> Result<(), os::Unreachable>
 fn os::Os::lingering(&self) -> os::service::Lingering
 fn os::Os::manager_answers(&self) -> Result<(), os::Unreachable>
 fn os::Os::memory_available(&self) -> os::memory::Memory
 fn os::Os::memory_held(&self, &os::name::JobName) -> os::memory::Memory
 fn os::Os::names(&self, &str) -> Result<Vec<os::name::JobName>, os::Unreachable>
+fn os::Os::names_other_factories(&self) -> bool
 fn os::Os::observe(&self, &os::name::JobName) -> os::Observed
 fn os::Os::promised(&self) -> Result<Vec<os::promised::Promised>, os::Unreachable>
 fn os::Os::reserved(&self) -> Result<Vec<os::reservation::Reserved>, os::Unreachable>
@@ -2213,6 +2274,7 @@ fn report::shell::Simple::writes_file(&self, Option<&std::path::Path>) -> bool, 
 fn report::shell::SubmitCommand::as_logged(&str) -> Option<report::shell::SubmitCommand>, in impl report::shell::SubmitCommand
 fn report::shell::SubmitCommand::runs(&self, &report::shell::Pipeline) -> bool, in impl report::shell::SubmitCommand
 fn report::shell::everything_ran(&[report::shell::Pipeline], report::shell::Variables) -> Vec<report::shell::Ran>
+fn report::shell::git::what_git_would_do(&report::shell::Ran, &std::path::Path) -> anyhow::Result<Option<report::shell::git::GitCall>>
 fn report::shell::normalize_code(&str, &str) -> String
 fn report::shell::pipelines(&str) -> Vec<report::shell::Pipeline>
 fn report::shell::told_by_exit(&str) -> Vec<report::shell::ToldByExit>
@@ -2404,6 +2466,7 @@ impl Clone for hook::StartedBy
 impl Clone for hook::Step
 impl Clone for jobs::disk::DiskSpace
 impl Clone for jobs::types::Basis
+impl Clone for jobs::types::CountsFiles
 impl Clone for jobs::types::Ended
 impl Clone for jobs::types::Ending
 impl Clone for jobs::types::Expected
@@ -2462,6 +2525,10 @@ impl Clone for os::cores::Cores
 impl Clone for os::disk::Disk
 impl Clone for os::folder_lock::FolderHolder
 impl Clone for os::folder_lock::HeldFolder
+impl Clone for os::held::EarlierPeak
+impl Clone for os::held::HeldPeak
+impl Clone for os::held::InUse
+impl Clone for os::held::WithFiles
 impl Clone for os::memory::Memory
 impl Clone for os::name::BadName
 impl Clone for os::name::JobName
@@ -2495,6 +2562,16 @@ impl Clone for report::shell::Ran
 impl Clone for report::shell::Simple
 impl Clone for report::shell::SubmitCommand
 impl Clone for report::shell::ToldByExit
+impl Clone for report::shell::git::Act
+impl Clone for report::shell::git::Checkout
+impl Clone for report::shell::git::Does
+impl Clone for report::shell::git::Force
+impl Clone for report::shell::git::GitCall
+impl Clone for report::shell::git::KnownCommit
+impl Clone for report::shell::git::Push
+impl Clone for report::shell::git::PushedRef
+impl Clone for report::shell::git::RefChange
+impl Clone for report::shell::git::Stash
 impl Clone for start::Says
 impl Clone for start::Start
 impl Clone for start::StartLine
@@ -2588,11 +2665,15 @@ impl Copy for lane::usage::Window
 impl Copy for lane::usage::WindowName
 impl Copy for os::How
 impl Copy for os::disk::Disk
+impl Copy for os::held::EarlierPeak
+impl Copy for os::held::HeldPeak
+impl Copy for os::held::InUse
 impl Copy for os::service::Installed
 impl Copy for report::LoggedEnd
 impl Copy for report::SessionKey
 impl Copy for report::Spread
 impl Copy for report::Step
+impl Copy for report::shell::git::Force
 impl Copy for start::StartLine
 impl Copy for store::Moved
 impl Copy for tracker::branch_turns::TurnId
@@ -2769,6 +2850,7 @@ impl Eq for hook::StartedBy
 impl Eq for hook::Step
 impl Eq for jobs::disk::DiskSpace
 impl Eq for jobs::types::Basis
+impl Eq for jobs::types::CountsFiles
 impl Eq for jobs::types::Ended
 impl Eq for jobs::types::Ending
 impl Eq for jobs::types::Expected
@@ -2822,6 +2904,10 @@ impl Eq for os::build::ThisBuild
 impl Eq for os::disk::Disk
 impl Eq for os::folder_lock::FolderHolder
 impl Eq for os::folder_lock::HeldFolder
+impl Eq for os::held::EarlierPeak
+impl Eq for os::held::HeldPeak
+impl Eq for os::held::InUse
+impl Eq for os::held::WithFiles
 impl Eq for os::memory::Memory
 impl Eq for os::name::BadName
 impl Eq for os::name::JobName
@@ -2846,6 +2932,16 @@ impl Eq for report::shell::Ran
 impl Eq for report::shell::Simple
 impl Eq for report::shell::SubmitCommand
 impl Eq for report::shell::ToldByExit
+impl Eq for report::shell::git::Act
+impl Eq for report::shell::git::Checkout
+impl Eq for report::shell::git::Does
+impl Eq for report::shell::git::Force
+impl Eq for report::shell::git::GitCall
+impl Eq for report::shell::git::KnownCommit
+impl Eq for report::shell::git::Push
+impl Eq for report::shell::git::PushedRef
+impl Eq for report::shell::git::RefChange
+impl Eq for report::shell::git::Stash
 impl Eq for start::Says
 impl Eq for store::Moved
 impl Eq for tracker::acting::Acting
@@ -3088,6 +3184,7 @@ impl PartialEq for hook::StartedBy
 impl PartialEq for hook::Step
 impl PartialEq for jobs::disk::DiskSpace
 impl PartialEq for jobs::types::Basis
+impl PartialEq for jobs::types::CountsFiles
 impl PartialEq for jobs::types::Ended
 impl PartialEq for jobs::types::Ending
 impl PartialEq for jobs::types::Expected
@@ -3144,6 +3241,10 @@ impl PartialEq for os::cores::Cores
 impl PartialEq for os::disk::Disk
 impl PartialEq for os::folder_lock::FolderHolder
 impl PartialEq for os::folder_lock::HeldFolder
+impl PartialEq for os::held::EarlierPeak
+impl PartialEq for os::held::HeldPeak
+impl PartialEq for os::held::InUse
+impl PartialEq for os::held::WithFiles
 impl PartialEq for os::memory::Memory
 impl PartialEq for os::name::BadName
 impl PartialEq for os::name::JobName
@@ -3175,6 +3276,16 @@ impl PartialEq for report::shell::Ran
 impl PartialEq for report::shell::Simple
 impl PartialEq for report::shell::SubmitCommand
 impl PartialEq for report::shell::ToldByExit
+impl PartialEq for report::shell::git::Act
+impl PartialEq for report::shell::git::Checkout
+impl PartialEq for report::shell::git::Does
+impl PartialEq for report::shell::git::Force
+impl PartialEq for report::shell::git::GitCall
+impl PartialEq for report::shell::git::KnownCommit
+impl PartialEq for report::shell::git::Push
+impl PartialEq for report::shell::git::PushedRef
+impl PartialEq for report::shell::git::RefChange
+impl PartialEq for report::shell::git::Stash
 impl PartialEq for start::Says
 impl PartialEq for store::Moved
 impl PartialEq for store::Transition
@@ -3394,6 +3505,7 @@ impl serde::Serialize for WorkerChoice
 impl serde::Serialize for Workspace
 impl serde::Serialize for jobs::disk::DiskSpace
 impl serde::Serialize for jobs::types::Basis
+impl serde::Serialize for jobs::types::CountsFiles
 impl serde::Serialize for jobs::types::Ended
 impl serde::Serialize for jobs::types::Ending
 impl serde::Serialize for jobs::types::Expected
@@ -3411,6 +3523,9 @@ impl serde::Serialize for os::How
 impl serde::Serialize for os::Sandbox
 impl serde::Serialize for os::build::Build
 impl serde::Serialize for os::cores::Cores
+impl serde::Serialize for os::held::EarlierPeak
+impl serde::Serialize for os::held::HeldPeak
+impl serde::Serialize for os::held::WithFiles
 impl serde::Serialize for os::memory::Memory
 impl serde::Serialize for os::name::JobName
 impl serde::Serialize for os::promised::Curve
@@ -3636,6 +3751,7 @@ impl std::fmt::Debug for jobs::disk::DiskSpace
 impl std::fmt::Debug for jobs::error::Error
 impl std::fmt::Debug for jobs::machine::BadMachineFile
 impl std::fmt::Debug for jobs::types::Basis
+impl std::fmt::Debug for jobs::types::CountsFiles
 impl std::fmt::Debug for jobs::types::Ended
 impl std::fmt::Debug for jobs::types::Ending
 impl std::fmt::Debug for jobs::types::Expected
@@ -3699,6 +3815,10 @@ impl std::fmt::Debug for os::cores::Cores
 impl std::fmt::Debug for os::disk::Disk
 impl std::fmt::Debug for os::folder_lock::FolderHolder
 impl std::fmt::Debug for os::folder_lock::HeldFolder
+impl std::fmt::Debug for os::held::EarlierPeak
+impl std::fmt::Debug for os::held::HeldPeak
+impl std::fmt::Debug for os::held::InUse
+impl std::fmt::Debug for os::held::WithFiles
 impl std::fmt::Debug for os::memory::Memory
 impl std::fmt::Debug for os::name::BadName
 impl std::fmt::Debug for os::name::JobName
@@ -3734,6 +3854,16 @@ impl std::fmt::Debug for report::shell::Ran
 impl std::fmt::Debug for report::shell::Simple
 impl std::fmt::Debug for report::shell::SubmitCommand
 impl std::fmt::Debug for report::shell::ToldByExit
+impl std::fmt::Debug for report::shell::git::Act
+impl std::fmt::Debug for report::shell::git::Checkout
+impl std::fmt::Debug for report::shell::git::Does
+impl std::fmt::Debug for report::shell::git::Force
+impl std::fmt::Debug for report::shell::git::GitCall
+impl std::fmt::Debug for report::shell::git::KnownCommit
+impl std::fmt::Debug for report::shell::git::Push
+impl std::fmt::Debug for report::shell::git::PushedRef
+impl std::fmt::Debug for report::shell::git::RefChange
+impl std::fmt::Debug for report::shell::git::Stash
 impl std::fmt::Debug for start::Says
 impl std::fmt::Debug for start::Start
 impl std::fmt::Debug for start::StartLine
@@ -3822,6 +3952,7 @@ impl std::fmt::Display for jobs::disk::DiskSpace
 impl std::fmt::Display for jobs::error::Error
 impl std::fmt::Display for jobs::machine::BadMachineFile
 impl std::fmt::Display for jobs::types::Basis
+impl std::fmt::Display for jobs::types::CountsFiles
 impl std::fmt::Display for jobs::types::Ended
 impl std::fmt::Display for jobs::types::NoRoom
 impl std::fmt::Display for jobs::wait::Lacks
@@ -4056,6 +4187,10 @@ struct os::build::BuildUnread, unnamed
 struct os::disk::Disk, unnamed
 struct os::folder_lock::FolderHolder, unnamed
 struct os::folder_lock::HeldFolder, unnamed
+struct os::held::EarlierPeak, unnamed
+struct os::held::HeldPeak, unnamed
+struct os::held::InUse, unnamed
+struct os::held::WithFiles, unnamed
 struct os::name::BadName, unnamed
 struct os::name::JobName, unnamed
 struct os::promised::Admission, unnamed
@@ -4084,6 +4219,11 @@ struct report::shell::Ran, open
 struct report::shell::Simple
 struct report::shell::SubmitCommand
 struct report::shell::ToldByExit, open
+struct report::shell::git::Checkout
+struct report::shell::git::GitCall
+struct report::shell::git::KnownCommit
+struct report::shell::git::Push
+struct report::shell::git::PushedRef
 struct start::Start
 struct start::StartLine, open
 struct store::Change<'store>, unnamed
@@ -4459,6 +4599,9 @@ variant jobs::types::Basis::Settling {}
 variant jobs::types::Basis::Shown {}
 variant jobs::types::Basis::ShownUnrecorded {}
 variant jobs::types::Basis::Unread {}
+variant jobs::types::CountsFiles::EarlierRunsNotReadCloselyEnough
+variant jobs::types::CountsFiles::HeldUnread {}
+variant jobs::types::CountsFiles::NotReadCloselyEnough
 variant jobs::types::Ended::Exited {}
 variant jobs::types::Ended::Lost {}
 variant jobs::types::Ended::OutOfMemory
@@ -4601,6 +4744,30 @@ variant report::SessionKey::OfTranscript {}, open
 variant report::SessionKey::OfUnit {}, open
 variant report::Step::Review, open
 variant report::Step::Session, open
+variant report::shell::git::Act::Commits {}, open
+variant report::shell::git::Act::DeletesRefs {}, open
+variant report::shell::git::Act::Discards {}, open
+variant report::shell::git::Act::MovesBranch {}, open
+variant report::shell::git::Act::Pushes(), open
+variant report::shell::git::Act::RemovesUntracked {}, open
+variant report::shell::git::Act::Rewrites {}, open
+variant report::shell::git::Act::Stages {}, open
+variant report::shell::git::Act::Stashes(), open
+variant report::shell::git::Act::Switches {}, open
+variant report::shell::git::Act::Unstages {}, open
+variant report::shell::git::Does::Acts(), open
+variant report::shell::git::Does::OnlyReads, open
+variant report::shell::git::Does::Unknown, open
+variant report::shell::git::Force::No, open
+variant report::shell::git::Force::Outright, open
+variant report::shell::git::Force::WithALease, open
+variant report::shell::git::RefChange::Deletes, open
+variant report::shell::git::RefChange::Updates {}, open
+variant report::shell::git::Stash::Applies {}, open
+variant report::shell::git::Stash::Clears, open
+variant report::shell::git::Stash::Drops {}, open
+variant report::shell::git::Stash::Pops {}, open
+variant report::shell::git::Stash::Puts {}, open
 variant start::Says::InTheFirstLine(), open
 variant start::Says::Nothing, open
 variant start::Says::OnItsOwnLine(), open

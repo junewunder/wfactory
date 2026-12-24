@@ -5,9 +5,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::{
-    ADMISSION_WAIT, Admission, Cores, Disk, ForgetError, Gate, HeldFolder, InstallError, Installed,
-    JobName, JobSpec, Lingering, Memory, NotAdmitted, Observed, Os, Promised, Reserved, Service,
-    StartError, Unreachable, fence_refusal, systemd_unit_env, systemd_unit_text,
+    ADMISSION_WAIT, Admission, Cores, Disk, ForgetError, Gate, HeldFolder, HeldPeak, InstallError,
+    Installed, JobName, JobSpec, Lingering, Memory, NotAdmitted, Observed, Os, Promised, Reserved,
+    Service, StartError, Unreachable, WithFiles, fence_refusal, systemd_unit_env,
+    systemd_unit_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +79,9 @@ struct Script {
     held: BTreeMap<JobName, Memory>,
     cpu_used: BTreeMap<JobName, Duration>,
     held_folders: BTreeMap<JobName, Result<HeldFolder, String>>,
-    peaks: BTreeMap<JobName, u64>,
+    held_unread: BTreeMap<JobName, String>,
+    peaks: BTreeMap<JobName, HeldPeak>,
+    with_files: BTreeMap<JobName, WithFiles>,
     started: BTreeMap<JobName, JobSpec>,
     hooks: Hooks,
     installed: BTreeMap<JobName, String>,
@@ -101,7 +104,9 @@ impl Default for Script {
             held: BTreeMap::new(),
             cpu_used: BTreeMap::new(),
             held_folders: BTreeMap::new(),
+            held_unread: BTreeMap::new(),
             peaks: BTreeMap::new(),
+            with_files: BTreeMap::new(),
             installed: BTreeMap::new(),
             lingering: None,
             started: BTreeMap::new(),
@@ -219,7 +224,26 @@ impl Scripted {
     }
 
     pub fn set_peak(&self, name: &JobName, bytes: u64) {
-        self.script().peaks.insert(name.clone(), bytes);
+        let peak = HeldPeak {
+            bytes,
+            read_at: jiff::Timestamp::MAX,
+            had_gap: false,
+        };
+        self.script().peaks.insert(name.clone(), peak);
+    }
+
+    pub fn set_with_files(&self, name: &JobName, in_use: u64, peak: Option<u64>) {
+        let with_files = WithFiles {
+            in_use: Memory::Known { bytes: in_use },
+            peak,
+        };
+        self.script().with_files.insert(name.clone(), with_files);
+    }
+
+    pub fn set_held_unread(&self, name: &JobName, why: &str) {
+        self.script()
+            .held_unread
+            .insert(name.clone(), why.to_owned());
     }
 
     pub fn set_lingering(&self, lingering: Lingering) {
@@ -360,6 +384,7 @@ impl Os for Scripted {
             .map_err(|Unreachable { why }| ForgetError::NoAnswer { why })?;
         script.seen.remove(name);
         script.planned.remove(name);
+        script.peaks.remove(name);
         Ok(())
     }
 
@@ -494,24 +519,55 @@ impl Os for Scripted {
                 }
                 Observed::Absent | Observed::Ended(_) => None,
             })
-            .map(|(spec, started)| Promised {
-                name: spec.name.clone(),
-                started,
-                memory_needed: spec.memory_needed,
-                slots: spec.slots.clone(),
-                held: match script.held.get(&spec.name) {
+            .map(|(spec, started)| {
+                let held = match script.held.get(&spec.name) {
                     _ if !started => Memory::Known { bytes: 0 },
                     Some(held) => held.clone(),
                     None => Memory::Unknown {
                         why: format!("{NOT_SCRIPTED} what {} holds", spec.name),
                     },
-                },
-                peak: script.peaks.get(&spec.name).copied(),
-                earlier_peak: spec.memory_needed.and(spec.memory_earlier_peak),
-                earlier_curve: spec.memory_needed.and(spec.memory_earlier_curve.clone()),
-                launched_at: spec.memory_needed.map(|_| spec.launched_at),
+                };
+                let peak = script.peaks.get(&spec.name).copied();
+                let with_files = script
+                    .with_files
+                    .get(&spec.name)
+                    .cloned()
+                    .unwrap_or_else(|| WithFiles {
+                        in_use: held.clone(),
+                        peak: peak.map(|peak| peak.bytes),
+                    });
+                let held_unread = script.held_unread.get(&spec.name).cloned();
+                Promised {
+                    name: spec.name.clone(),
+                    started,
+                    memory_needed: spec.memory_needed,
+                    slots: spec.slots.clone(),
+                    held: match held_unread {
+                        Some(_) => with_files.in_use.clone(),
+                        None => held,
+                    },
+                    held_unread,
+                    peak,
+                    with_files,
+                    earlier_peak: spec.memory_needed.and(spec.memory_earlier_peak),
+                    earlier_curve: spec.memory_needed.and(spec.memory_earlier_curve.clone()),
+                    launched_at: spec.memory_needed.map(|_| spec.launched_at),
+                }
             })
             .collect())
+    }
+
+    fn held_peak(&self, name: &JobName) -> Option<HeldPeak> {
+        self.script().peaks.get(name).copied()
+    }
+
+    fn keep_held_peak(&self, name: &JobName, peak: Option<HeldPeak>) -> Result<(), Unreachable> {
+        let mut script = self.script();
+        match peak {
+            Some(peak) => script.peaks.insert(name.clone(), peak),
+            None => script.peaks.remove(name),
+        };
+        Ok(())
     }
 
     fn reserved(&self) -> Result<Vec<Reserved>, Unreachable> {

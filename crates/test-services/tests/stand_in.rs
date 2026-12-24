@@ -150,7 +150,9 @@ fn in_words(seen: &Observed) -> String {
     match seen {
         Observed::Running {
             pid: 1..,
-            memory_in_use: Some(1..),
+            memory_in_use: Some(os::InUse {
+                with_files: 1.., ..
+            }),
         } => String::from("running"),
         Observed::Absent => String::from("absent"),
         Observed::Ended(end) => {

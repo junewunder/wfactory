@@ -1,12 +1,16 @@
 use std::collections::BTreeMap;
 
-use crate::{End, How, Memory, Observed};
+use crate::held::{ReadStat, held_in, held_or_in_use};
+use crate::{End, How, InUse, Memory, Observed};
 
-pub const HELD_PROPERTY: &str = "MemoryCurrent";
+pub(crate) const IN_USE_PROPERTY: &str = "MemoryCurrent";
+pub(crate) const CONTROL_GROUP_PROPERTY: &str = "ControlGroup";
 
 pub const CPU_PROPERTY: &str = "CPUUsageNSec";
 
-pub const SHOWN_PROPERTIES: &str = "LoadState,ActiveState,SubState,Result,ExecMainStatus,ExecMainCode,MainPID,MemoryCurrent,MemoryPeak,CPUUsageNSec,ExecMainExitTimestamp";
+pub const IN_USE_PROPERTIES: &str = "MemoryCurrent,ControlGroup";
+
+pub const SHOWN_PROPERTIES: &str = "LoadState,ActiveState,SubState,Result,ExecMainStatus,ExecMainCode,MainPID,MemoryCurrent,ControlGroup,MemoryPeak,CPUUsageNSec,ExecMainExitTimestamp";
 
 pub const STOP_TIMEOUT_PROPERTY: &str = "TimeoutStopUSec";
 
@@ -47,6 +51,10 @@ impl<'text> Props<'text> {
             .filter(|value| *value != u64::MAX)
     }
 
+    fn held(&self, stat_of: ReadStat<'_>) -> Result<u64, String> {
+        held_in(self.0.get(CONTROL_GROUP_PROPERTY).copied(), stat_of)
+    }
+
     fn timestamp(&self, key: &str) -> Option<jiff::Timestamp> {
         let text = self.0.get(key)?;
         match text.strip_prefix('@') {
@@ -79,17 +87,18 @@ fn utc_timestamp(text: &str) -> Option<jiff::Timestamp> {
     }
 }
 
-pub fn parse_held(text: &str) -> Memory {
+pub fn parse_held(text: &str, stat_of: ReadStat<'_>) -> Memory {
     let props = Props::parse(text);
-    match props.quantity(HELD_PROPERTY) {
+    let in_use = match props.quantity(IN_USE_PROPERTY) {
         Some(bytes) => Memory::Known { bytes },
         None => Memory::Unknown {
             why: format!(
-                "systemctl show gave {HELD_PROPERTY}={}, which is not a number of bytes",
-                props.0.get(HELD_PROPERTY).copied().unwrap_or("nothing")
+                "systemctl show gave {IN_USE_PROPERTY}={}, which is not a number of bytes",
+                props.0.get(IN_USE_PROPERTY).copied().unwrap_or("nothing")
             ),
         },
-    }
+    };
+    held_or_in_use(props.held(stat_of), &in_use).0
 }
 
 pub fn parse_cpu_used(text: &str) -> Option<std::time::Duration> {
@@ -126,14 +135,14 @@ pub fn parse_stop_timeout(text: &str) -> Option<std::time::Duration> {
     any.then_some(total)
 }
 
-pub fn parse_show(text: &str) -> Observed {
-    match observed(&Props::parse(text)) {
+pub fn parse_show(text: &str, stat_of: ReadStat<'_>) -> Observed {
+    match observed(&Props::parse(text), stat_of) {
         Ok(observed) => observed,
         Err(why) => Observed::Unknown { why },
     }
 }
 
-fn observed(props: &Props<'_>) -> Result<Observed, String> {
+fn observed(props: &Props<'_>, stat_of: ReadStat<'_>) -> Result<Observed, String> {
     match props.text("LoadState")? {
         "not-found" => return Ok(Observed::Absent),
         "loaded" => {}
@@ -143,7 +152,10 @@ fn observed(props: &Props<'_>) -> Result<Observed, String> {
     let running = || match u32::try_from(pid) {
         Ok(pid) if pid > 0 => Some(Observed::Running {
             pid,
-            memory_in_use: props.quantity(HELD_PROPERTY),
+            memory_in_use: props.quantity(IN_USE_PROPERTY).map(|with_files| InUse {
+                with_files,
+                held: props.held(stat_of).ok(),
+            }),
         }),
         _ => None,
     };
@@ -192,8 +204,17 @@ fn ended(props: &Props<'_>) -> Result<Observed, String> {
 mod tests {
     use std::time::Duration;
 
-    use super::{parse_held, parse_show, parse_stop_timeout};
-    use crate::{End, How, Memory, Observed};
+    use super::{parse_held, parse_stop_timeout};
+    use crate::{End, How, InUse, Memory, Observed};
+
+    const HOLDS_9: &str = "anon 5\nfile 104\nkernel 3\nsock 1\nshmem 2\ninactive_file 90\nactive_file 12\nslab_reclaimable 2\n";
+
+    fn parse_show(text: &str) -> Observed {
+        super::parse_show(text, &|group| match group {
+            "/app.slice/wf-1.service" => Ok(String::from(HOLDS_9)),
+            other => Err(format!("asked for {other}")),
+        })
+    }
 
     const NOT_FOUND: &str = "LoadState=not-found
 ActiveState=inactive
@@ -240,6 +261,7 @@ ExecMainExitTimestamp=
 ExecMainCode=0
 ExecMainStatus=0
 MemoryCurrent=786432
+ControlGroup=/app.slice/wf-1.service
 MemoryPeak=1048576
 CPUUsageNSec=2800000
 ";
@@ -336,14 +358,19 @@ CPUUsageNSec=31046000
     }
 
     #[test]
-    fn running_has_its_pid_and_the_memory_it_uses_now() {
-        assert_eq!(
-            parse_show(RUNNING),
-            Observed::Running {
-                pid: 3_902_106,
-                memory_in_use: Some(786_432)
-            }
-        );
+    fn running_has_its_pid_the_memory_it_uses_now_and_what_of_that_it_holds() {
+        let running = |held: Option<u64>| Observed::Running {
+            pid: 3_902_106,
+            memory_in_use: Some(InUse {
+                with_files: 786_432,
+                held,
+            }),
+        };
+        assert_eq!(parse_show(RUNNING), running(Some(9)));
+        for unread in ["ControlGroup=", "ControlGroup=/gone", "X=1"] {
+            let shown = RUNNING.replace("ControlGroup=/app.slice/wf-1.service", unread);
+            assert_eq!(parse_show(&shown), running(None), "{unread}");
+        }
     }
 
     #[test]
@@ -457,9 +484,15 @@ CPUUsageNSec=31046000
     }
 
     #[test]
-    fn what_a_job_holds_is_its_memory_current_and_not_set_is_unknown() {
+    fn what_a_job_holds_is_read_from_its_control_group_or_else_is_all_it_uses_and_not_set_is_unknown()
+     {
+        let reads = |text: &str| parse_held(text, &|_| Ok(String::from(HOLDS_9)));
         assert_eq!(
-            parse_held("MemoryCurrent=8941568\n"),
+            reads("MemoryCurrent=8941568\nControlGroup=/a\n"),
+            Memory::Known { bytes: 9 }
+        );
+        assert_eq!(
+            reads("MemoryCurrent=8941568\n"),
             Memory::Known { bytes: 8_941_568 }
         );
         for text in [
@@ -468,10 +501,7 @@ CPUUsageNSec=31046000
             "",
             "x=1\n",
         ] {
-            assert!(
-                matches!(parse_held(text), Memory::Unknown { .. }),
-                "{text:?}"
-            );
+            assert!(matches!(reads(text), Memory::Unknown { .. }), "{text:?}");
         }
     }
 

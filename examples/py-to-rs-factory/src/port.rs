@@ -20,12 +20,14 @@ use crate::record::{RECORDED, file_name};
 use crate::rulings_said::{
     RULINGS, needs_confirmation, told as rulings_told, told_of, usable_rulings,
 };
+use crate::since_ported::SincePorted;
 use crate::starts_no_program::STARTS_NO_PROGRAM_COMMAND;
 use crate::{
     Bench, Case, Library, Recording, Ruling, Rulings, SOURCES, Wants, short_source, written_input,
 };
 
 pub const KIND: &str = "port";
+pub const PORTS: &str = "ports";
 pub const CHECK_LEFT_OUT_ENV: &str = "PY_TO_RS_FACTORY_CHECK_LEFT_OUT";
 pub const CHECKS: [&str; 10] = [
     RECORDING_IS_WHOLE,
@@ -61,6 +63,9 @@ const RULINGS_HELD: &str = "rulings held";
 const SOURCE_ASKED_ABOUT: &str = "the source the owner is asked about";
 const WAIVER_LANDED: &str = "the waiver that landed";
 const RULED: &str = "what the owner ruled";
+const LANDED_PORT: &str = "the port that landed";
+const ANSWERED_BEFORE: &str = "whether the owner had answered before this attempt";
+const SINCE_PORTED: &str = "what changed since the port landed";
 const GATHERED_RULINGS: &str = "rulings.txt";
 const GATHERED_ANSWERS: &str = "rulings_since.txt";
 const GATHERED_LAST_TRY: &str = "last_try.rs";
@@ -69,6 +74,8 @@ const GATHERED_LAST_TRY: &str = "last_try.rs";
 #[serde(deny_unknown_fields)]
 pub struct Payload {
     pub function: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_if_the_landed_port_fails: bool,
 }
 
 #[derive(Clone)]
@@ -434,10 +441,7 @@ for kept; do grep -qxF -e "$kept" -- "$0" || { printf '%s no longer holds this c
         let mut gate = vec![Check::may_change(may_change)?, Check::Run(rulings_held)];
         if !is_waived {
             gate.extend(may_run.into_iter().map(Check::Run));
-            gate.push(Check::Run(self.compare_asking_the_original(
-                DRAWN_COMPARISON,
-                &[&format!("--{SEED}"), &seed.to_string()],
-            )?));
+            gate.push(Check::Run(self.drawn_comparison(seed)?));
         }
         gate.retain(|check| self.is_checked(check.name()));
         Ok(gate)
@@ -550,6 +554,55 @@ for kept; do grep -qxF -e "$kept" -- "$0" || { printf '%s no longer holds this c
         )))
     }
 
+    fn landed_port_passes(&self, cx: &mut Cx<'_>, workspace: &Workspace) -> Result<bool, Stop> {
+        if workspace.head != workspace.base {
+            return Ok(false);
+        }
+        let found = cx.observe(workspace, LANDED_PORT, |workspace| {
+            let landed = Committed::landed(workspace);
+            let port = landed.read_if_there(&self.port()).map_err(shown)?;
+            let found = self.found_in(&[landed]).map_err(shown)?;
+            Ok::<_, String>(port.map(|_| found.unwrap_or_default()))
+        })?;
+        let Some(found) = found else {
+            return Ok(false);
+        };
+        let found = (!found.is_empty()).then_some(found);
+        let seed = cx.observe(workspace, DRAWN_SEED, |_| random_seed())?;
+        let mut checks = self.checks(found.as_deref())?;
+        checks.push(self.drawn_comparison(seed)?);
+        checks.retain(|check| self.is_checked(&check.name) && check.name != FOUND_HELD);
+        for check in checks {
+            if !cx
+                .run(workspace, run(&check.name, check.command))?
+                .succeeded()
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn since_ported(&self, landed: &Committed<'_>) -> anyhow::Result<String> {
+        let (_, recording) = self.read_recording(landed)?;
+        let (_, rulings) = self.landed_rulings(landed)?;
+        let since = SincePorted::at(landed, &self.original(), &recording, &rulings)?;
+        Ok(since.map_or_else(String::new, |since| {
+            format!(
+                "\n\nThe port in {} was written before the library changed. Change it to answer as the original does now. {}",
+                self.port(),
+                since.told().trim_end()
+            )
+        }))
+    }
+
+    fn drawn_comparison(&self, seed: u64) -> Result<RunCheck, Stop> {
+        self.compare_asking_the_original(
+            DRAWN_COMPARISON,
+            &[&format!("--{SEED}"), &seed.to_string()],
+        )
+    }
+
     fn prompt(&self, unit: &Unit, source: &str) -> String {
         let Wanted { function, .. } = self;
         let context = match unit.body.trim() {
@@ -567,7 +620,7 @@ for kept; do grep -qxF -e "$kept" -- "$0" || { printf '%s no longer holds this c
 }
 
 pub fn port_path(original: &str) -> String {
-    format!("ports/{}.rs", file_name(original))
+    format!("{PORTS}/{}.rs", file_name(original))
 }
 
 pub fn recording_path(original: &str) -> String {
@@ -638,7 +691,10 @@ fn port_checked(
     unit: &Unit,
     left_out: Option<&'static str>,
 ) -> Result<Outcome, Stop> {
-    let Payload { function: named } = unit.payload()?;
+    let Payload {
+        function: named,
+        only_if_the_landed_port_fails,
+    } = unit.payload()?;
     let wanted = match module_and_function(&named) {
         Ok((module, function)) => Wanted {
             module,
@@ -688,6 +744,25 @@ fn port_checked(
             .map_err(shown)
     })?;
     let answers = cx.answers()?;
+    let answered_before = cx.observe(&workspace, ANSWERED_BEFORE, |_| {
+        Ok::<_, String>(!answers.is_empty())
+    })?;
+    if only_if_the_landed_port_fails
+        && !answered_before
+        && wanted.landed_port_passes(cx, &workspace)?
+    {
+        return Ok(Outcome::Finished {
+            note: format!(
+                "no session was needed: {} on the branch already gives the wanted answers, also to newly drawn inputs",
+                wanted.port()
+            ),
+        });
+    }
+    let since_ported = cx.observe(&workspace, SINCE_PORTED, |workspace| {
+        wanted
+            .since_ported(&Committed::landed(workspace))
+            .map_err(shown)
+    })?;
     let rulings = cx.gather(&workspace, GATHERED_RULINGS, |workspace| {
         let handed_over = || {
             let Ruled { rulings, heard, .. } = wanted.write_rulings(workspace, &answers)?;
@@ -709,6 +784,7 @@ fn port_checked(
         Ok(ruled.heard)
     });
     let mut prompt = wanted.prompt(unit, &source);
+    prompt.push_str(&since_ported);
     if let Some(commit) = last_try {
         prompt.push_str("\n\nWhat the last try committed conflicts with what has landed since, so the work tree is at the branch's tip again, without it.");
         let wrote = cx.gather(&workspace, GATHERED_LAST_TRY, |workspace| {

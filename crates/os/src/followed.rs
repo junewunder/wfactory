@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::{JobName, Observed, Process};
+use crate::held::{ReadStat, held_in};
+use crate::{InUse, JobName, Observed, Process};
 
-const CGROUPS: &str = "/sys/fs/cgroup";
 const OF_THE_ONE_HIERARCHY: &str = "0::";
 const MEMORY_IN_USE: &str = "memory.current";
 
@@ -13,9 +14,14 @@ pub(crate) struct Followed {
 }
 
 impl Followed {
-    pub(crate) fn still_running(&self, name: &JobName) -> Option<Observed> {
+    pub(crate) fn still_running(
+        &self,
+        name: &JobName,
+        cgroups: &Path,
+        stat_of: ReadStat<'_>,
+    ) -> Option<Observed> {
         let process = self.all().get(name).copied()?;
-        let running = running_in(&name.systemd_unit(), process);
+        let running = running_in(&name.systemd_unit(), process, cgroups, stat_of);
         if running.is_none() {
             self.leave(name);
         }
@@ -41,14 +47,22 @@ impl Followed {
     }
 }
 
-fn running_in(unit: &str, process: Process) -> Option<Observed> {
-    let cgroups = std::fs::read_to_string(format!("/proc/{}/cgroup", process.pid)).ok()?;
-    let unit = cgroup_of_unit(&cgroups, unit)?;
-    let in_use = std::fs::read_to_string(format!("{CGROUPS}{unit}/{MEMORY_IN_USE}")).ok()?;
-    let memory_in_use = Some(in_use.trim().parse().ok()?);
+fn running_in(
+    unit: &str,
+    process: Process,
+    cgroups: &Path,
+    stat_of: ReadStat<'_>,
+) -> Option<Observed> {
+    let of_process = std::fs::read_to_string(format!("/proc/{}/cgroup", process.pid)).ok()?;
+    let group = cgroup_of_unit(&of_process, unit)?;
+    let in_use = cgroups
+        .join(group.trim_start_matches('/'))
+        .join(MEMORY_IN_USE);
+    let with_files = std::fs::read_to_string(in_use).ok()?.trim().parse().ok()?;
+    let held = held_in(Some(group), stat_of).ok();
     process.still_runs().then_some(Observed::Running {
         pid: process.pid,
-        memory_in_use,
+        memory_in_use: Some(InUse { with_files, held }),
     })
 }
 
@@ -69,8 +83,17 @@ fn cgroup_of_unit<'text>(cgroups: &'text str, unit: &str) -> Option<&'text str> 
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::{Followed, cgroup_of_unit, running_in};
-    use crate::{JobName, Observed, Process};
+    use crate::held::CGROUPS;
+    use crate::{InUse, JobName, Observed, Process};
+
+    const HOLDS_9: &str = "anon 5\nfile 104\nkernel 3\nsock 1\ninactive_file 90\nactive_file 12\nslab_reclaimable 2\n";
+
+    fn unread(_: &str) -> Result<String, String> {
+        Err(String::from("not read"))
+    }
 
     #[test]
     fn a_units_control_group_is_found_also_from_a_group_below_it() {
@@ -93,15 +116,46 @@ mod tests {
         let own = Process::running(std::process::id()).unwrap();
         let cgroups = std::fs::read_to_string("/proc/self/cgroup").unwrap();
         let unit = cgroups.trim().rsplit('/').next().unwrap();
+        let root = Path::new(CGROUPS);
         assert!(
-            matches!(running_in(unit, own), Some(Observed::Running { pid, .. }) if pid == own.pid),
+            matches!(running_in(unit, own, root, &unread), Some(Observed::Running { pid, .. }) if pid == own.pid),
             "{cgroups}"
         );
         let earlier = Process {
             started: own.started - 1,
             ..own
         };
-        assert_eq!(running_in(unit, earlier), None);
+        assert_eq!(running_in(unit, earlier, root, &unread), None);
+    }
+
+    #[test]
+    fn a_followed_job_is_told_with_what_it_holds_and_without_it_only_where_that_cannot_be_read() {
+        let own = Process::running(std::process::id()).unwrap();
+        let cgroups = std::fs::read_to_string("/proc/self/cgroup").unwrap();
+        let group = cgroups.trim().strip_prefix("0::").unwrap();
+        let unit = group.rsplit('/').next().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join(group.trim_start_matches('/'));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("memory.current"), "113\n").unwrap();
+        let running = |held| {
+            Some(Observed::Running {
+                pid: own.pid,
+                memory_in_use: Some(InUse {
+                    with_files: 113,
+                    held,
+                }),
+            })
+        };
+        let stat_of = |asked: &str| {
+            assert_eq!(asked, group);
+            Ok(String::from(HOLDS_9))
+        };
+        assert_eq!(
+            running_in(unit, own, root.path(), &stat_of),
+            running(Some(9))
+        );
+        assert_eq!(running_in(unit, own, root.path(), &unread), running(None));
     }
 
     #[test]
@@ -114,7 +168,10 @@ mod tests {
             memory_in_use: None,
         };
         followed.seen(&name, &seen);
-        assert_eq!(followed.still_running(&name), None);
+        assert_eq!(
+            followed.still_running(&name, Path::new(CGROUPS), &unread),
+            None
+        );
         assert!(followed.all().is_empty());
     }
 }
