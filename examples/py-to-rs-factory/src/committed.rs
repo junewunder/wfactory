@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use wf::Workspace;
@@ -17,23 +17,10 @@ impl Committed<'_> {
         }
     }
 
-    pub fn write_to(&self, folder: &Path) -> anyhow::Result<()> {
-        let index = folder.with_extension("index");
-        let into = format!("--prefix={}/", folder.display());
-        self.git_with_index(Some(&index), &["read-tree", self.commit])?;
-        self.git_with_index(Some(&index), &["checkout-index", "--all", &into])?;
-        Ok(())
-    }
-
     fn git(&self, args: &[&str]) -> anyhow::Result<String> {
-        self.git_with_index(None, args)
-    }
-
-    fn git_with_index(&self, index: Option<&Path>, args: &[&str]) -> anyhow::Result<String> {
         let output = Command::new("git")
             .args(args)
             .current_dir(self.tree)
-            .envs(index.map(|index| ("GIT_INDEX_FILE", index)))
             .output()
             .context("git")?;
         if !output.status.success() {
@@ -55,6 +42,38 @@ impl Committed<'_> {
         }
         self.git(&["cat-file", "blob", &format!("{}:{path}", self.commit)])
             .map(Some)
+    }
+
+    pub fn unpack(&self, folder: &str, into: &Path) -> anyhow::Result<PathBuf> {
+        let stays_inside = |part| matches!(part, Component::Normal(_) | Component::CurDir);
+        if !Path::new(folder).components().all(stays_inside) {
+            bail!("{folder} is not a path in the repo: write it from the repo's root, such as src");
+        }
+        let packed = into.join("committed.tar");
+        let output = format!("--output={}", packed.display());
+        self.git(&[
+            "archive",
+            "--format=tar",
+            &output,
+            self.commit,
+            "--",
+            folder,
+        ])?;
+        let unpacked = Command::new("tar")
+            .arg("-xf")
+            .arg(&packed)
+            .arg("-C")
+            .arg(into)
+            .output()
+            .context("tar")?;
+        if !unpacked.status.success() {
+            bail!(
+                "tar could not unpack {folder} of {}: {}",
+                self.commit,
+                String::from_utf8_lossy(&unpacked.stderr).trim()
+            );
+        }
+        Ok(into.join(folder))
     }
 
     pub fn read(&self, path: &str) -> anyhow::Result<String> {

@@ -109,6 +109,21 @@ impl Attempt<'_> {
         let result = json!({"reviewed": reviewed, said: "words"});
         self.step(REVIEW_STEP, &json!({"commit": commit}), &result, 0)
     }
+
+    fn is_asked_what_else(&mut self, commit: &str) -> &mut Self {
+        self.steps += 1;
+        let input = json!({"commit": commit, "continues": {"id": "reviewer"}});
+        self.journal
+            .store()
+            .sql()
+            .unwrap()
+            .execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+                rusqlite::params![self.unit.0, self.attempt, self.steps, REVIEW_STEP, input.to_string()],
+            )
+            .unwrap();
+        self
+    }
 }
 
 #[test]
@@ -127,6 +142,17 @@ fn a_pass_whose_review_gave_no_verdict_is_unknown_and_in_neither_count() {
     for said in ["1 of 3 ", "Three (unit 3)", "1 unknown: the review"] {
         assert!(human.contains(said), "{said:?}: {human}");
     }
+}
+
+#[test]
+fn a_pass_sent_back_stays_so_while_its_reviewer_is_asked_what_else() {
+    let journal = Journal::new();
+    journal
+        .unit("One")
+        .gate("a", "pass")
+        .review("a", "fix")
+        .is_asked_what_else("a");
+    assert_eq!(journal.counts(), (Some((1, 1)), 0));
 }
 
 #[test]

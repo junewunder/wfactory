@@ -114,6 +114,8 @@ The owner wants you to start threads and lanes for such problems, so you need no
 - **The main checkout** is what lanes and tools are built from.
   Leave it on its branch and build nothing there.
 - **A refused sign-in** is the owner's to fix: tell them at once, and requeue nothing.
+- **Not read** means that `status` answered without waiting for a slow part, such as GitHub or the service manager.
+  What it shows of that part is old or missing, so look again before you act on it.
 - **A low disk:** `status --disk` says what takes the space, and build directories no running job uses can go.
 - **Agents you start** should be of the strongest class the owner allows, with a brief that says what already failed.
 

@@ -141,6 +141,96 @@ fn a_failing_job_runs_to_its_exit_code_with_output_transitions_and_log() {
 }
 
 #[test]
+fn a_wait_for_several_jobs_ends_with_the_first_that_ends_and_names_the_ones_still_running() {
+    let mut factory = Factory::new();
+    let (long, long_name) = factory.start(&["sleep", "60"]);
+    let (short, _) = factory.start(&["sh", "-c", "sleep 1; echo built"]);
+    let both = ["job", "wait", &long, &short, "--timeout", "30s"];
+
+    let first = factory.run(&both);
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    let said = String::from_utf8(first.stdout).unwrap();
+    let output = factory
+        .state_dir()
+        .join("jobs")
+        .join(format!("{short}.out"));
+    assert!(
+        said.contains(&format!("(job {short}) succeeded (exit 0), after "))
+            && said.ends_with(&format!(
+                "Its whole output is in {}. Its output ends:\nbuilt\n\nstill running: job {long} ({long_name})\n",
+                output.display()
+            )),
+        "{said}"
+    );
+
+    let shown = json(&factory.run(&[&["--json"], &both[..]].concat()));
+    let ids = |jobs: &Value| -> Vec<String> {
+        jobs.as_array()
+            .unwrap()
+            .iter()
+            .map(|job| job["id"].to_string())
+            .collect()
+    };
+    assert_eq!(shown["ended"].as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(shown["ended"][0]["job"]["id"].to_string(), short);
+    assert_eq!(shown["ended"][0]["output_tail"], "built\n");
+    assert_eq!(ids(&shown["still_running"]), [long.as_str()]);
+    let running = json(&factory.run(&["--json", "job", "list", "--state", "running"]));
+    assert_eq!(ids(&running), [long.as_str()]);
+}
+
+#[test]
+fn a_wait_for_several_jobs_exits_as_the_one_that_ended_first_did_and_shows_every_ended_one() {
+    let mut factory = Factory::new();
+    let go = factory.state_dir().join("go");
+    let once_told = format!(
+        "until [ -e '{}' ]; do sleep 0.1; done; echo fine",
+        go.display()
+    );
+    let (later, _) = factory.start(&["sh", "-c", &once_told]);
+    let (earlier, _) = factory.start(&["sh", "-c", "echo broken; exit 3"]);
+    assert_eq!(factory.wait(&earlier).0, Some(1));
+    std::fs::write(&go, "").unwrap();
+    assert_eq!(factory.wait(&later).0, Some(0));
+    let waited = factory.run(&["job", "wait", &later, &earlier]);
+    assert_eq!(waited.status.code(), Some(1), "{waited:?}");
+    let said = String::from_utf8(waited.stdout).unwrap();
+    let at = |text: String| said.find(&text).unwrap_or_else(|| panic!("{text}: {said}"));
+    assert!(
+        at(format!("(job {earlier}) failed (exit 3)")) < at(format!("(job {later}) succeeded")),
+        "{said}"
+    );
+    assert!(said.ends_with("still running: none\n"), "{said}");
+}
+
+#[test]
+fn a_wait_that_times_out_exits_2_and_leaves_every_job_running() {
+    let mut factory = Factory::new();
+    let (one, one_name) = factory.start(&["sleep", "60"]);
+    let (two, two_name) = factory.start(&["sleep", "60"]);
+    let several = factory.run(&["job", "wait", &one, &two, "--timeout", "1s"]);
+    assert_eq!(several.status.code(), Some(2), "{several:?}");
+    assert_eq!(
+        String::from_utf8(several.stdout).unwrap(),
+        format!(
+            "no job ended within 1s\n\nstill running: job {one} ({one_name}), job {two} ({two_name})\n"
+        )
+    );
+    for ids in [vec![&one], vec![&one, &one]] {
+        let mut args = vec!["job", "wait", "--timeout", "1s"];
+        args.extend(ids.into_iter().map(String::as_str));
+        let single = factory.run(&args);
+        assert_eq!(single.status.code(), Some(2), "{single:?}");
+        assert_eq!(
+            String::from_utf8(single.stdout).unwrap(),
+            format!("job {one} ({one_name}) is still running after 1s\n")
+        );
+    }
+    let running = json(&factory.run(&["--json", "job", "list", "--state", "running"]));
+    assert_eq!(running.as_array().unwrap().len(), 2, "{running}");
+}
+
+#[test]
 fn a_stopped_job_ends_stopped_and_leaves_no_service() {
     let mut factory = Factory::new();
     let (id, name) = factory.start(&["sleep", "30"]);

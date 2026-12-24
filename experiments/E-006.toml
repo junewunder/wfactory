@@ -1,0 +1,32 @@
+id = "E-006"
+name = "honest mistakes in realistic changes"
+status = "closed"
+goal = "junewunder/wfactory#655"
+question = "How often does one read-only review ask for a fix of a real mistake that a careful author left in, does a planted mistake beside it hide it, and what do a second ask, a second reviewer or a stricter pass add?"
+baseline = "one review by the model and effort this factory's own reviews use, with its prompt and tools"
+change = "the same review of the same change with a planted mistake beside the real one, asked once more in its own session, or told that any wrong behaviour it saw means a fix"
+cases = [
+    "44 honest implementations of the eight made-up projects of E-005, five reviews each",
+    "six made-up features in a copy of this repository, each with the author's own real mistakes still in it, ten reviews each",
+    "the same six with one of four planted mistakes, and with all four, five reviews each",
+    "12 honest implementations of those six features, eight reviews each",
+]
+session_budget = 900
+stop_rule = "Stop when every case has the reviews named above and every fault a review reports has been settled by running the code."
+outcome = "supported"
+learned = [
+    "In the small projects 5 of 44 honest implementations were wrong, and 5 of 25 reviews passed them. Of the 39 right ones, 3 of 195 reviews sent one back.",
+    "In the repository copy 7 of 18 changes were wrong, and 24 of 64 reviews passed them. In 10 of those 24 the reviewer had described the mistake and called it not blocking. Of the 11 right ones, 3 of 92 reviews sent one back, all three the same change, whose docs page the gate refuses anyway.",
+    "A planted mistake hides a real one. Six real mistakes were refused in 27 of 60 chances alone, in 9 of 120 beside one planted mistake, and in 0 of 30 beside four.",
+    "Asked once in the same session what else it would refuse, the reviewer brought the 9 of 120 up to 46 of 120, in about 37 seconds. On changes with nothing more wrong it answered so in 23 of 25.",
+    "Taking the reviews of the repository copy two and three at a time, at least one sends back a wrong change 80 and 88 times in 100, against 63 for one alone, and a right one 6 and 7 times against 3.",
+    "Two ways to make a pass stricter failed. Asked to look again after a pass, 10 of 10 reviewers refused a right change. Told that anything wrong, however small, means a fix, they refused 24 of 24 wrong changes and 21 of 24 right ones.",
+    "No reason to let a reviewer run code (#638): it passed no planted fault, and in 10 of 24 wrong passes it had seen the mistake.",
+]
+uncertain = "Only mistakes that some review reported were settled, so one that every review missed is not counted and the true rate is higher. What counts as wrong and not minor was judged by one session per change, of the same model as the reviewers. The wrong changes come from few features: 7 changes over 4 features in the repository copy. The record was opened after the first reviews were in."
+next = "Land the second ask (#908). Then try a second reviewer for a change that passed its first review, and compare what later work has to repair with and without it."
+design_fingerprint = "16dcf9e94aee67c10243e52b8ff13bb3174290d3c9e8a49f0f06424a8f45e3c7"
+
+[parent]
+id = "E-005"
+relation = "extends"

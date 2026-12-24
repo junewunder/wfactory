@@ -22,6 +22,8 @@ fn spent(state: &Path, args: &[&str]) -> Output {
         .env_remove("WFACTORY_CODEX_EFFORT")
         .env_remove("WFACTORY_RED_BASE")
         .env_remove("WFACTORY_CHOSEN_TESTS")
+        .env_remove("WFACTORY_SECOND_ARM")
+        .env_remove("WFACTORY_SECOND_ARM_SHARE")
         .output()
         .unwrap()
 }

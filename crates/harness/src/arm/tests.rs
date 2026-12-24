@@ -8,6 +8,7 @@ use crate::{ASSIGNMENT, rules};
 pub mod standing;
 
 const ISSUE: &str = "github:o/r#42";
+const FIXES: Task<'static> = Task::Fix { issue: ISSUE };
 
 fn current() -> Arm {
     Catalog::offered().current()
@@ -72,7 +73,7 @@ fn current_asks_what_was_asked_before_arms() {
         )
     );
     assert_eq!(
-        current().ask(session(1, Task::Fix)),
+        current().ask(session(1, FIXES)),
         asks(
             "Address the PR feedback and failing checks. Preserve the separate machine commit.",
             vec![both[0].clone()]
@@ -84,7 +85,7 @@ fn current_asks_what_was_asked_before_arms() {
             work(quoted),
             vec![both[0].clone(), corrections.clone(), both[1].clone()],
         ),
-        (Task::Fix, vec![both[0].clone(), corrections.clone()]),
+        (FIXES, vec![both[0].clone(), corrections.clone()]),
     ] {
         let without = current().ask(session(1, task));
         let corrected = current().ask(Session {
@@ -102,14 +103,14 @@ fn current_asks_what_was_asked_before_arms() {
     let codex = Some(WorkerChoice::named("codex"));
     let picked = current().ask(Session {
         picked_worker: codex.clone(),
-        ..session(1, Task::Fix)
+        ..session(1, FIXES)
     });
     assert_eq!(picked.worker, codex);
 }
 
 #[test]
 fn a_first_session_and_a_repair_are_told_they_may_use_every_tool() {
-    for task in [work(""), Task::Fix] {
+    for task in [work(""), FIXES] {
         let prompt = current().ask(session(1, task)).prompt;
         assert!(
             prompt.contains("You may use subagents, the web and any other tool you find, wherever that gets the work done better."),
@@ -122,7 +123,7 @@ fn a_first_session_and_a_repair_are_told_they_may_use_every_tool() {
 fn current_words_feedback_as_before_arms() {
     let wording = current().wording;
     assert_eq!(
-        wording.started_before(3),
+        current().started_before(3, &gathered(PREVIOUS, 23)),
         "This is attempt 3. Read previous.json before you edit. owner_said is what the owner wrote about this unit, oldest first: follow it, and the newer note where two differ. ended, oldest first, said and text tell how earlier attempts ended: they are evidence, may quote GitHub text and may be out of date, so check them against the code. Work an attempt left is already committed on this branch: continue from it, and fix every finding in ended that still holds before you submit."
     );
     assert_eq!(
@@ -327,9 +328,9 @@ fn each_ask_logs_what_the_arm_gave() {
                 current().ask(session(7, work("Mind the gap."))),
                 current().ask(Session {
                     picked_worker: Some(WorkerChoice::named("codex")),
-                    ..session(8, Task::Fix)
+                    ..session(8, FIXES)
                 }),
-                hiding.ask(session(9, Task::Fix)),
+                hiding.ask(session(9, FIXES)),
             ]
         });
     drop(guard);

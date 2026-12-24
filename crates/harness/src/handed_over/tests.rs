@@ -230,3 +230,57 @@ fn each_side_has_its_own_landings_failures_and_hours_and_a_merge_check_is_shared
     );
     assert_eq!(report["merge_hours_on_neither_side"], 1.0);
 }
+
+fn picked(arm: &str) -> (&'static str, Value, Value) {
+    let pick = json!({"arm": arm, "second": "minimal", "share_set": 50, "share": 50});
+    (
+        OBSERVE_STEP,
+        json!({"name": crate::second_arm::OBSERVED}),
+        json!({"observed": "value", "value": pick}),
+    )
+}
+
+#[test]
+fn a_unit_whose_arm_was_picked_for_arm_compare_is_on_neither_side() {
+    let whole = json!({});
+    let choosing = json!({"checkedBy": "chosen_tests"});
+    let mut journal = Journal::new();
+    let mut lands = |number: i64, way: &Value, arm: Option<&str>| {
+        let steps: Vec<_> = arm
+            .map(picked)
+            .into_iter()
+            .chain([
+                gathered(way),
+                done(),
+                checked(),
+                opened(number),
+                sent_back_over("a/tests/any.rs"),
+                landed(number),
+            ])
+            .collect();
+        journal.unit(30, &steps);
+    };
+    lands(1, &whole, None);
+    lands(2, &choosing, None);
+    lands(3, &whole, Some("minimal"));
+    lands(4, &whole, Some(crate::arm::CURRENT));
+    lands(5, &choosing, Some("minimal"));
+    for unit in 1..=5 {
+        journal.job(unit, &format!("t{unit}.a1.s2"), 2);
+    }
+    journal.job(6, &format!("{STACK_GATE_TAG}all:0"), 10);
+    let merges = MergeChecks::from([(String::from("all"), vec![1, 2, 3, 4, 5])]);
+    let report = journal.report(&merges);
+    for side in report["sides"].as_array().unwrap() {
+        for (figure, wanted) in [
+            ("landed", json!(1)),
+            ("sent_back", json!(1)),
+            ("unit_hours_per_landed_change", json!(2.0)),
+            ("merge_hours_per_landed_change", json!(2.0)),
+        ] {
+            assert_eq!(side[figure], wanted, "{figure}: {report:#}");
+        }
+    }
+    assert_eq!(report["merge_hours_on_neither_side"], 6.0, "{report:#}");
+    assert_eq!(report["landed_for_arm_compare"], 3, "{report:#}");
+}
