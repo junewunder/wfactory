@@ -4,6 +4,7 @@ mod decide;
 mod disk;
 mod error;
 mod follow;
+mod line;
 mod machine;
 mod reservation;
 mod types;
@@ -26,6 +27,10 @@ pub use crate::decide::next_event;
 pub use crate::disk::DiskSpace;
 pub use crate::error::Error;
 pub use crate::follow::{FOLLOWED_EVENT, FOLLOWING_LAPSES, Reads, SEEN_EVENT, memory_minute};
+use crate::line::{Asking, still_in_line, took_up_its_rested_place};
+pub use crate::line::{
+    FIRST_IN_LINE_POLL, PLACE_IN_LINE_EVENT, PLACE_LASTS_UNHEARD, PlaceFor, Standing,
+};
 pub use crate::machine::{
     BadMachineFile, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE, USUAL_CPU_WEIGHT, is_slot_name,
     machine_file, parse_size,
@@ -76,6 +81,7 @@ struct Recorded {
     job: Job,
     spec: JobSpec,
     reservation: Option<Reservation>,
+    admission: Option<Admission>,
 }
 
 struct Outcome {
@@ -136,6 +142,10 @@ impl<'a> Jobs<'a> {
             Ok(read) => (read, None),
             Err(why) => (<(Vec<_>, Vec<_>)>::default(), Some(why)),
         };
+        let (line, unseen) = match self.os.line() {
+            Ok(line) => (still_in_line(line, admission, now), unseen),
+            Err(unreachable) => (Vec::new(), unseen.or(Some(unreachable.why))),
+        };
         let counted = Counted::of(
             running,
             reserved,
@@ -181,6 +191,7 @@ impl<'a> Jobs<'a> {
             reserve: machine.memory_reserve.unwrap_or(self.policy.memory_reserve),
             promised,
             slots,
+            line,
             unseen,
         }
         .holding_only_the_largest_returns())
@@ -217,7 +228,7 @@ impl<'a> Jobs<'a> {
     ) -> Result<Job, Error> {
         self.room_read.set(None);
         let asked = os::call_began();
-        let admitted = self.admit(request, now);
+        let admitted = self.admit(request, wait.as_deref_mut(), now);
         let launched_at = later_by_whole_seconds(now, asked.elapsed());
         if let Some(wait) = wait.as_deref_mut() {
             wait.read(self.room_read.take());
@@ -237,6 +248,7 @@ impl<'a> Jobs<'a> {
             job,
             spec,
             reservation,
+            admission,
         } = match recorded {
             Ok(recorded) => recorded,
             Err(error) => return Err(turned_away(request, wait, error, now)),
@@ -244,6 +256,7 @@ impl<'a> Jobs<'a> {
         if let Some(wait) = wait {
             wait.admitted(&job, now)?;
         }
+        drop(admission);
         match self.os.start(&spec) {
             Ok(()) => {
                 if let Some(reservation) = reservation {
@@ -298,7 +311,12 @@ impl<'a> Jobs<'a> {
         }
     }
 
-    fn admit(&self, request: &Request, now: Timestamp) -> Result<Admitted, Error> {
+    fn admit(
+        &self,
+        request: &Request,
+        wait: Option<&mut WaitForRoom<'_>>,
+        now: Timestamp,
+    ) -> Result<Admitted, Error> {
         if let Some(bad) = request.slots.iter().find(|slot| !is_slot_name(slot)) {
             return Err(Error::BadSlot(bad.clone()));
         }
@@ -314,12 +332,13 @@ impl<'a> Jobs<'a> {
         let expected = request
             .memory_needed
             .map(|needed| Expected::incoming(needed, earlier.peak));
-        let refused = |room: Room, lock_busy: Option<String>| {
+        let refused = |room: Room, standing: Standing, lock_busy: Option<String>| {
             Error::NoRoom(Box::new(NoRoom {
                 needed: request.memory_needed,
                 expected: expected.clone(),
                 slots: request.slots.clone(),
                 room,
+                standing,
                 lock_busy,
             }))
         };
@@ -333,12 +352,17 @@ impl<'a> Jobs<'a> {
             reserve: self.policy.memory_reserve,
             promised: Vec::new(),
             slots: Vec::new(),
+            line: Vec::new(),
             unseen,
         };
         if request.memory_needed.is_none() && request.slots.is_empty() {
             let disk = DiskSpace::read(self.store, self.os);
             if disk.refuses() {
-                return Err(refused(without_promises(disk, None), None));
+                return Err(refused(
+                    without_promises(disk, None),
+                    Standing::default(),
+                    None,
+                ));
             }
             return Ok(Admitted {
                 admission: None,
@@ -350,16 +374,34 @@ impl<'a> Jobs<'a> {
         let admission = self.os.admission().map_err(|not_admitted| {
             let disk = DiskSpace::read(self.store, self.os);
             match not_admitted {
-                NotAdmitted::LockBusy { why } => refused(without_promises(disk, None), Some(why)),
-                NotAdmitted::Unreachable(unreachable) => {
-                    refused(without_promises(disk, Some(unreachable.why)), None)
+                NotAdmitted::LockBusy { why } => {
+                    refused(without_promises(disk, None), Standing::default(), Some(why))
                 }
+                NotAdmitted::Unreachable(unreachable) => refused(
+                    without_promises(disk, Some(unreachable.why)),
+                    Standing::default(),
+                    None,
+                ),
             }
         })?;
         let room = self.room_under(Some(&admission), now)?;
-        if room.refuses(expected.as_ref(), &request.slots) {
-            return Err(refused(room, None));
+        let before = wait
+            .as_deref()
+            .map(WaitForRoom::asked_before)
+            .unwrap_or_default();
+        let asking = Asking::of(request, &self.prefix, before, &room.line, now);
+        let standing = room.standing(&asking, expected.as_ref(), &request.slots);
+        if room.refuses(expected.as_ref(), &request.slots) || !standing.goes_first.is_empty() {
+            if let Some(wait) = wait {
+                wait.stands_in_line(
+                    &admission,
+                    asking.refused(request, earlier.peak, &room, now),
+                    &standing,
+                );
+            }
+            return Err(refused(room, standing, None));
         }
+        took_up_its_rested_place(&admission, &room.line, &asking);
         Ok(Admitted {
             admission: Some(admission),
             earlier,
@@ -467,6 +509,7 @@ impl<'a> Jobs<'a> {
             job,
             spec,
             reservation,
+            admission: admitted.admission,
         })
     }
 

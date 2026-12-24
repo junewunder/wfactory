@@ -5,8 +5,10 @@ use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use machines::job::State;
-use os::{JobName, Memory, Promised, Sandbox};
+use os::{JobName, Memory, Promised, Sandbox, Ticket};
 use serde::{Deserialize, Serialize, Serializer};
+
+use crate::line::Standing;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -402,6 +404,21 @@ impl Promise {
         })
     }
 
+    pub(crate) fn to_one_in_line(ticket: &Ticket, expected: Expected) -> Promise {
+        Promise {
+            name: ticket.wait.clone(),
+            ours: None,
+            tag: None,
+            needed: ticket.memory_needed.unwrap_or(expected.size),
+            held: Memory::Known { bytes: 0 },
+            peak: None,
+            held_back: expected.size,
+            expected,
+            settled: false,
+            return_not_held: 0,
+        }
+    }
+
     fn holds_a_return_to_its_own_peak(&self) -> bool {
         self.settled
             && matches!(
@@ -432,6 +449,7 @@ pub struct Room {
     pub reserve: u64,
     pub promised: Vec<Promise>,
     pub slots: Vec<Slot>,
+    pub line: Vec<Ticket>,
     pub unseen: Option<String>,
 }
 
@@ -472,12 +490,16 @@ impl Room {
     }
 
     pub fn left_with(&self, incoming_margin: u64) -> Option<u64> {
+        self.left_keeping(self.reserve, incoming_margin)
+    }
+
+    pub(crate) fn left_keeping(&self, reserve: u64, incoming_margin: u64) -> Option<u64> {
         if self.unseen.is_some() {
             return None;
         }
         self.available.known().map(|available| {
             available
-                .saturating_sub(self.reserve)
+                .saturating_sub(reserve)
                 .saturating_sub(self.held_for_others())
                 .saturating_sub(self.margin().max(incoming_margin))
         })
@@ -526,6 +548,7 @@ pub struct NoRoom {
     pub expected: Option<Expected>,
     pub slots: Vec<String>,
     pub room: Room,
+    pub standing: Standing,
     pub lock_busy: Option<String>,
 }
 
@@ -534,6 +557,20 @@ impl NoRoom {
         self.expected
             .as_ref()
             .filter(|expected| self.lock_busy.is_none() && !self.room.has_memory_for(expected))
+    }
+
+    fn ahead_for(&self, slot: &str) -> String {
+        match self
+            .standing
+            .places
+            .iter()
+            .find(|place| place.slot == slot)
+            .map_or(0, |place| place.place.saturating_sub(1))
+        {
+            0 => String::new(),
+            1 => String::from(", and 1 command is ahead in line for it"),
+            ahead => format!(", and {ahead} commands are ahead in line for it"),
+        }
     }
 }
 
@@ -579,11 +616,26 @@ impl Display for NoRoom {
                 continue;
             }
             reasons.push(format!(
-                "the slot {} is full: {} of {} taken, by {}",
+                "the slot {} is full: {} of {} taken, by {}{}",
                 slot.name,
                 slot.held_by.len(),
                 slot.capacity.unwrap_or_default(),
-                holders.join(", ")
+                holders.join(", "),
+                self.ahead_for(&slot.name)
+            ));
+        }
+        if !self.standing.goes_first.is_empty() {
+            let slots: Vec<&str> = self.standing.slots().collect();
+            let first: Vec<&str> = self
+                .standing
+                .goes_first
+                .iter()
+                .map(JobName::as_str)
+                .collect();
+            reasons.push(format!(
+                "the slot {} has a place, which goes first to what is ahead in line for it: {}",
+                slots.join(", "),
+                first.join(", ")
             ));
         }
         let no_room = (!reasons.is_empty()).then(|| format!("no room: {}", reasons.join("; ")));

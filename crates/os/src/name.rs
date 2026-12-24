@@ -1,11 +1,11 @@
 use std::fmt::Display;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub const MAX_NAME_LEN: usize = 200;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct JobName(String);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -32,6 +32,20 @@ impl JobName {
 
     pub fn systemd_unit(&self) -> String {
         format!("{}.service", self.0)
+    }
+}
+
+impl TryFrom<String> for JobName {
+    type Error = BadName;
+
+    fn try_from(name: String) -> Result<JobName, BadName> {
+        JobName::new(name)
+    }
+}
+
+impl From<JobName> for String {
+    fn from(name: JobName) -> String {
+        name.0
     }
 }
 

@@ -12,7 +12,9 @@ mod disk_use;
 mod executable;
 mod fence;
 mod kept_digests;
+mod kept_file;
 mod launch;
+mod line;
 mod locks;
 mod memory;
 mod name;
@@ -50,6 +52,7 @@ pub use crate::fence::{
     hidden_by_every_fence,
 };
 pub use crate::launch::{LAUNCH_LIMITS, LaunchLimits, STALL_A_CALL_OUTLASTS};
+pub use crate::line::{InLine, Place, Ticket};
 pub use crate::locks::{
     FlockHolders, PROC_LOCKS, parse_flock_holders, parse_job_of_cgroup, read_flock_holders,
     read_job_of_process,
@@ -206,6 +209,7 @@ pub trait Os {
     fn memory_held(&self, name: &JobName) -> Memory;
     fn promised(&self) -> Result<Vec<Promised>, Unreachable>;
     fn reserved(&self) -> Result<Vec<Reserved>, Unreachable>;
+    fn line(&self) -> Result<Vec<InLine>, Unreachable>;
     fn admission(&self) -> Result<Admission, NotAdmitted>;
     fn manager_answers(&self) -> Result<(), Unreachable> {
         Err(Unreachable {
