@@ -3462,3 +3462,52 @@ fn a_merge_by_hand_during_a_check_is_logged_with_the_time_the_check_had_taken() 
     let (_, capture) = captured(|| stacks.round());
     assert!(capture.named("stack_lander.merged_by_hand").is_empty());
 }
+
+#[test]
+fn a_gate_that_fails_on_a_full_disk_runs_again_in_the_same_round_and_blames_nobody() {
+    for others in [0, 3] {
+        let stacks = Stacks::new();
+        stacks.finishes_parts(1 + others, None);
+        let mut lander = stacks.lander();
+        let round = lander
+            .round(&mut |asked: &ToGate<'_>| {
+                let gated = stacks.gate(asked);
+                std::fs::write(asked.tree.join("left-behind"), "half a build").unwrap();
+                Ok::<_, lane::Error>(match stacks.gates() {
+                    1 => Gated::DiskFull {
+                        why: String::from("the disk was full"),
+                    },
+                    _ => gated,
+                })
+            })
+            .unwrap();
+        assert_eq!(round.landed.len(), 1, "{round:?}");
+        assert_eq!(round.no_verdict, None);
+        assert!(round.without_a_verdict.is_empty(), "{round:?}");
+        assert_eq!(stacks.gates(), 2, "the branch is not checked by itself");
+        assert_eq!(stacks.failures_posted(), 0);
+    }
+}
+
+#[test]
+fn a_gate_that_fills_the_disk_every_time_is_given_up_without_blame() {
+    let stacks = Stacks::new();
+    stacks.finishes_parts(2, None);
+    let round = stacks
+        .lander()
+        .round(&mut |asked: &ToGate<'_>| {
+            stacks.gate(asked);
+            Ok::<_, lane::Error>(Gated::DiskFull {
+                why: String::from("the disk was full"),
+            })
+        })
+        .unwrap();
+    let why = round.no_verdict.unwrap();
+    assert!(
+        why.contains("no verdict in 4 tries") && why.ends_with("the disk was full"),
+        "{why}"
+    );
+    assert!(round.sent_back.is_empty());
+    assert_eq!(stacks.gates(), 4);
+    assert_eq!(stacks.failures_posted(), 0);
+}

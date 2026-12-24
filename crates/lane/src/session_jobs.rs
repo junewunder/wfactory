@@ -636,7 +636,7 @@ fn ended(store: &Store, run: &Run, job: &Job) -> Result<JobNow, Error> {
     let (ending, stopped_past_limit) = ended_job(job, store)?;
     let ran = Ran {
         name: run.name.clone(),
-        how: HowItRan::of(&ending, stopped_past_limit, run.time_limit),
+        how: HowItRan::of(&ending.ended, stopped_past_limit, run.time_limit),
         output: job.spec.output.clone(),
         ms: run_ms(job),
         job: job.id.0,

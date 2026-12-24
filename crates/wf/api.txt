@@ -764,6 +764,7 @@ field jobs::types::Ended::Lost::why: String
 field jobs::types::Ended::Signaled::signal: i32
 field jobs::types::Ending::cpu_ns: Option<u64>
 field jobs::types::Ending::ended: jobs::types::Ended
+field jobs::types::Ending::full_disk: Option<jobs::disk::DiskSpace>
 field jobs::types::Ending::memory_held_peak: Option<u64>
 field jobs::types::Ending::memory_peak: Option<u64>
 field jobs::types::Expected::basis: jobs::types::Basis
@@ -3137,6 +3138,7 @@ impl From<Transition> for Tried
 impl From<jobs::error::Error> for lane::error::Error
 impl From<jobs::error::Error> for tracker::error::Error
 impl From<jobs::machine::BadMachineFile> for jobs::error::Error
+impl From<jobs::types::Ended> for jobs::types::Ending
 impl From<lane::error::Error> for Stop
 impl From<lane::error::Error> for TakeFailed
 impl From<machines::Illegal> for jobs::error::Error
@@ -3564,6 +3566,7 @@ impl serde::Deserialize for WhenRedAtBase
 impl serde::Deserialize for Woke
 impl serde::Deserialize for WorkerChoice
 impl serde::Deserialize for Workspace
+impl serde::Deserialize for jobs::disk::DiskSpace
 impl serde::Deserialize for jobs::types::Ended
 impl serde::Deserialize for jobs::types::Ending
 impl serde::Deserialize for lane::issues::Assignee

@@ -1,6 +1,6 @@
 use cache::{Input, InputKind, Recorded};
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Ended, Job, Jobs};
+use jobs::{Job, Jobs};
 use machines::Machine;
 use machines::entry::State;
 use os::Os;
@@ -471,10 +471,10 @@ pub(crate) fn judged_job(
     job: &Job,
     time_limit: SignedDuration,
 ) -> Result<Judged, Error> {
-    let (ended, stopped_past_limit) = crate::tools::ended_job(job, store)?;
+    let (ending, stopped_past_limit) = crate::tools::ended_job(job, store)?;
     Ok(fenced_verdict(
-        &ended,
-        verdict_of(&ended, stopped_past_limit, time_limit),
+        &ending.ended,
+        verdict_of(&ending, stopped_past_limit, time_limit),
     ))
 }
 
@@ -831,15 +831,10 @@ impl Cx<'_> {
         effect: i64,
     ) -> Result<BuildRecord, Stop> {
         let waited = self.wait(job.id, build.time_limit, None)?;
-        let ended = waited.job.ending.as_ref().map_or_else(
-            || Ended::Lost {
-                why: String::from("no ending recorded"),
-            },
-            |ending| ending.ended.clone(),
-        );
+        let ending = crate::check::ending_of(&waited.job);
         let judged = fenced_verdict(
-            &ended,
-            verdict_of(&ended, waited.timed_out(), build.time_limit),
+            &ending.ended,
+            verdict_of(&ending, waited.timed_out(), build.time_limit),
         );
         let row = entry_of(self.store.sql()?, key)?;
         let ours = row
@@ -869,7 +864,7 @@ impl Cx<'_> {
                 }
             }
             (judged, Some(State::Building)) => {
-                self.fail_key(key, effect, &ended.to_string())?;
+                self.fail_key(key, effect, &ending.ended.to_string())?;
                 judged
             }
             (judged, _) => judged,

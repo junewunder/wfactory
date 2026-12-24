@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Ended, Job, JobId, Jobs, MAX_ROOM_POLL, NoRoom, Policy, Request, WaitForRoom};
+use jobs::{Ending, Job, JobId, Jobs, MAX_ROOM_POLL, NoRoom, Policy, Request, WaitForRoom};
 use machines::Machine;
 use machines::job::State;
 use os::Os;
@@ -13,7 +13,7 @@ use tracker::{Unit, UnitId};
 
 use crate::already_passed::{EarlierPass, already_passed};
 use crate::check::{
-    Judged, RunCheck, fenced_verdict, limit_ms, memory_cap, output_tail, verdict_of,
+    Judged, RunCheck, ending_of, fenced_verdict, limit_ms, memory_cap, output_tail, verdict_of,
 };
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
@@ -1042,7 +1042,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
     }
     let judged = verdict_of(&ending, stopped_past_limit, check.time_limit);
     let judged = match check.keyed {
-        Some(_) => fenced_verdict(&ending, judged),
+        Some(_) => fenced_verdict(&ending.ended, judged),
         None => judged,
     };
     Ok(CheckRun::Ended(FinishedCheck {
@@ -1095,15 +1095,9 @@ pub(crate) fn tree_as_it_stands(work_tree: &Path, run: &str) -> Result<String, E
     Ok(String::from_utf8_lossy(&tree?).trim().to_owned())
 }
 
-pub(crate) fn ended_job(job: &Job, store: &Store) -> Result<(Ended, bool), Error> {
+pub(crate) fn ended_job(job: &Job, store: &Store) -> Result<(Ending, bool), Error> {
     let stopped_past_limit = jobs::stopped_past_limit(store.sql()?, job.id)?.is_some();
-    let ending = job.ending.as_ref().map_or_else(
-        || Ended::Lost {
-            why: String::from("no ending recorded"),
-        },
-        |ending| ending.ended.clone(),
-    );
-    Ok((ending, stopped_past_limit))
+    Ok((ending_of(job), stopped_past_limit))
 }
 
 pub(crate) fn live_check_runs(

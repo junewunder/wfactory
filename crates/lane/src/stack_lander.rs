@@ -14,6 +14,7 @@ use crate::being_checked::{
     say_the_stack_lander_runs,
 };
 use crate::brings_back::{Lost, lost_in};
+use crate::check_again::{DEFAULT_CHECKS_RUN_AGAIN, no_verdict_in};
 use crate::git::{AUTHOR, Git, ToolError};
 use crate::hand_over::is_handed_over;
 use crate::ignored_files::IgnoredFiles;
@@ -54,6 +55,7 @@ pub enum Gated {
     PassedBefore { job: JobId, by: StackGate },
     Failed { why: String, output: String },
     NoVerdict { why: String },
+    DiskFull { why: String },
     Stopped { why: String },
 }
 
@@ -85,7 +87,10 @@ impl Gated {
         match *self {
             Gated::Passed { job } => Some(Pass { by: asked, job }),
             Gated::PassedBefore { job, by } => Some(Pass { by, job }),
-            Gated::Failed { .. } | Gated::NoVerdict { .. } | Gated::Stopped { .. } => None,
+            Gated::Failed { .. }
+            | Gated::NoVerdict { .. }
+            | Gated::DiskFull { .. }
+            | Gated::Stopped { .. } => None,
         }
     }
 }
@@ -305,7 +310,9 @@ impl Base {
         match gated {
             Gated::Passed { .. } | Gated::PassedBefore { .. } => Base::Passes,
             Gated::Failed { .. } => Base::Fails,
-            Gated::NoVerdict { why } | Gated::Stopped { why } => Base::NoVerdict { why },
+            Gated::NoVerdict { why } | Gated::DiskFull { why } | Gated::Stopped { why } => {
+                Base::NoVerdict { why }
+            }
         }
     }
 }
@@ -834,7 +841,7 @@ impl StackLander {
                         return Ok(None);
                     }
                 }
-                Gated::NoVerdict { .. } | Gated::Failed { .. } => {}
+                Gated::NoVerdict { .. } | Gated::DiskFull { .. } | Gated::Failed { .. } => {}
             }
             if added.len() > 1 {
                 to_add.extend(halves_last_first(added));
@@ -1486,6 +1493,34 @@ impl StackLander {
         earlier_passes: EarlierPasses,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Gated, E> {
+        let mut tries = 1;
+        loop {
+            let why = match self.gated_once(stack, check, earlier_passes, gate)? {
+                Gated::DiskFull { why } => why,
+                answered => return Ok(answered),
+            };
+            if tries > DEFAULT_CHECKS_RUN_AGAIN {
+                let why = no_verdict_in(tries, &why);
+                if stack.on.is_empty() {
+                    self.check_moved(Event::NoVerdictOnTheBranch, &why);
+                }
+                return Ok(Gated::NoVerdict { why });
+            }
+            tracing::warn!(name: "stack_lander.runs_again", pull_requests = ?numbers(&stack.on), commit = stack.commit, check = check.name(), tries, why, "stack_lander.runs_again");
+            self.git
+                .restore(&self.tree(), &stack.commit)
+                .map_err(Error::from)?;
+            tries += 1;
+        }
+    }
+
+    fn gated_once<E: From<Error>>(
+        &mut self,
+        stack: &Stack,
+        check: StackGate,
+        earlier_passes: EarlierPasses,
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<Gated, E> {
         let pull_requests = numbers(&stack.on);
         let span = tracing::info_span!("stack_lander.gate", pull_requests = ?pull_requests, commit = stack.commit, base = stack.base, check = check.name());
         let _entered = span.enter();
@@ -1525,7 +1560,7 @@ impl StackLander {
             Gated::Passed { .. } => ("passed", ""),
             Gated::PassedBefore { .. } => ("passed_before", ""),
             Gated::Failed { why, .. } => ("failed", why.as_str()),
-            Gated::NoVerdict { why } => ("no_verdict", why.as_str()),
+            Gated::NoVerdict { why } | Gated::DiskFull { why } => ("no_verdict", why.as_str()),
             Gated::Stopped { why } => ("stopped", why.as_str()),
         };
         tracing::info!(name: "stack_lander.gated", pull_requests = ?pull_requests, commit = stack.commit, files = stack.files, check = check.name(), verdict, relied_on_job, relied_on_check, why, "stack_lander.gated");

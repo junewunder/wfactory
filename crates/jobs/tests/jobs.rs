@@ -5154,3 +5154,33 @@ fn a_waiting_process_that_is_killed_holds_nobody_back_from_the_next_ask_on() {
     assert_eq!(ended[0]["event"], "process_gone");
     assert_eq!(machine.line(), Ok(Vec::new()));
 }
+
+#[test]
+fn a_job_that_ends_red_below_the_disk_floor_keeps_the_disk_it_ended_on() {
+    let floor = 10 * GIB;
+    for (free, code, kept) in [
+        (floor - 1, 1, true),
+        (floor, 1, false),
+        (floor - 1, 0, false),
+    ] {
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        fixture.os.set_available(gib(20));
+        let total = 900 * GIB;
+        let job = Jobs::new(&mut store, &fixture.os)
+            .launch(&fixture.needing(2), "lane", at(0))
+            .unwrap();
+        let disk = os::Disk { free, total };
+        fixture.os.set_disk(Ok(disk));
+        fixture.os.set(&job.name, ended(How::Exited { code }, 1));
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        jobs.observe(job.id, at(1)).unwrap();
+        let ending = jobs.show(job.id).unwrap().0.ending.unwrap();
+        assert_eq!(ending.ended, jobs::Ended::Exited { code });
+        assert_eq!(
+            ending.full_disk,
+            kept.then(|| jobs::DiskSpace::from(disk)),
+            "exit {code} with {free} free"
+        );
+    }
+}
