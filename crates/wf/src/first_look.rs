@@ -56,7 +56,7 @@ fn look_first(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
         let at = hand.now();
         let head = tree.head()?;
         let found = content::uncommitted_in(tree)?;
-        let may_miss_some = tree.index_is_written_since(looked_in.since())?;
+        let may_miss_some = tree.index_or_head_is_written_since(looked_in.since())?;
         looked_in.set_aside(&Looked {
             work_tree: tree.top.clone(),
             head,

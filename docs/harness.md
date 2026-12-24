@@ -345,7 +345,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    - which uncommitted changes were there before a session someone opened did anything → give `wf::first_look::HANDLER` to `Factory::on_hook`, and ask `wf::first_look::changed_before` with the session and a file's absolute path.
      It looks once in each work tree of the repository: at a new session's start, and before the first tool call that reaches another tree by its folder, the file it edits or a path in its command.
      A tree first seen only after a shell call, such as one a script went to or one the call itself made, is never recorded, clean or not: the call may have stashed or committed earlier edits, so the answer there stays `NotKnown`.
-     Where git wrote the tree's index between the session's start and the look, as a stash, a commit or a new work tree does, a path missing from the record is `NotKnown` for the same reason.
+     Where git wrote the tree's index or moved its `HEAD` between the session's start and the look, as a stash, a commit, a reset or a new work tree does, a path missing from the record is `NotKnown` for the same reason.
+     In a tree without a reflog, a commit at `HEAD` made in the second of the start or later counts as such a move, and a move to an older commit that leaves the index alone is not noticed.
      A look that fails is never made again, since the session's own edits would count as earlier ones: the answer for that tree stays `NotKnown`, as it does for a session whose start was not heard and for a lane's session.
      A look made while the database was locked is stored at the session's next tool call.
      The answer is worked out when you ask, from that record, the work tree and `HEAD`'s present history, so a commit that was undone does not count.

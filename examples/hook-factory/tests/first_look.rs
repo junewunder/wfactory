@@ -748,6 +748,46 @@ fn a_change_hidden_by_a_call_that_came_back_is_not_said_to_be_new() {
 }
 
 #[test]
+fn a_staged_change_hidden_by_moving_head_alone_is_not_said_to_be_new() {
+    let commit: &[&str] = &["commit", "-q", "-m", "wip"];
+    let hides: [(&str, &[&str]); 4] = [
+        ("true", commit),
+        ("false", commit),
+        ("true", &["reset", "-q", "--soft", "kept"]),
+        ("true", &["symbolic-ref", "HEAD", "refs/heads/kept"]),
+    ];
+    for (keeps_a_log, hide) in hides {
+        let world = World::new();
+        git(
+            &world.repo(),
+            &["config", "core.logAllRefUpdates", keeps_a_log],
+        );
+        let side = world.with_another_tree();
+        write(&side, "one", "theirs\n");
+        git(&side, &["commit", "-q", "-a", "-m", "draft"]);
+        git(&side, &["branch", "kept"]);
+        git(&side, &["reset", "-q", "--soft", "HEAD~"]);
+        world.starts("startup");
+        world.before_running(&world.repo(), "./tidy");
+        let index = world.repo().join(".git/worktrees/side/index");
+        let written = || index.metadata().unwrap().modified().unwrap();
+        let written_before = written();
+        git(&side, hide);
+        assert_eq!(written(), written_before, "{hide:?} left the index alone");
+        world.after_running(&world.repo(), "./tidy");
+        world.before_running(&side, "make");
+        assert_eq!(world.found_in(&side), []);
+        git(&side, &["reset", "-q", "HEAD~"]);
+        write(&side, "one", "theirs\nmine\n");
+        assert_eq!(
+            world.told(&side, ["one"]),
+            [NOT_KNOWN],
+            "{hide:?} with core.logAllRefUpdates={keeps_a_log}"
+        );
+    }
+}
+
+#[test]
 fn a_tree_of_another_repository_and_a_lanes_session_get_no_record() {
     let world = World::new();
     let other = World::new();

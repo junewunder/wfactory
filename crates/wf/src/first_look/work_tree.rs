@@ -16,6 +16,8 @@ const POINTS_TO: &str = "gitdir:";
 const SHARED_WITH: &str = "commondir";
 const LINKED: &str = "worktrees";
 const INDEX: &str = "index";
+const HEAD: &str = "HEAD";
+const LOG_OF_HEAD: &str = "logs/HEAD";
 const NOT_THERE: i32 = 1;
 const IGNORED: &[u8] = b"!!";
 const NEW_BLOB_FIELD: usize = 3;
@@ -89,6 +91,30 @@ fn repository_of(top: &Path) -> Option<PathBuf> {
     shared.canonicalize().ok()
 }
 
+fn written_at(file: &Path) -> anyhow::Result<Option<Timestamp>> {
+    let unread = || format!("cannot read when {} was written", file.display());
+    match file.metadata().and_then(|there| there.modified()) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        written => {
+            let written = written.with_context(unread)?;
+            Ok(Some(Timestamp::try_from(written).with_context(unread)?))
+        }
+    }
+}
+
+fn unread_line(line: &[u8]) -> String {
+    let line = String::from_utf8_lossy(line);
+    format!("cannot read git's line about a commit {line:?}")
+}
+
+fn second_in(line: &[u8]) -> anyhow::Result<i64> {
+    let unread = || unread_line(line);
+    std::str::from_utf8(line)
+        .with_context(unread)?
+        .parse()
+        .with_context(unread)
+}
+
 impl WorkTree {
     pub fn around(path: &Path) -> Option<WorkTree> {
         let real = path
@@ -105,18 +131,26 @@ impl WorkTree {
         Path::new(&self.top)
     }
 
-    pub fn index_is_written_since(&self, since: Timestamp) -> anyhow::Result<bool> {
-        let index = git_folder_of(self.folder())
-            .with_context(|| format!("cannot find the git folder of {}", self.top))?
-            .join(INDEX);
-        let unread = || format!("cannot read when {} was written", index.display());
-        match index.metadata().and_then(|there| there.modified()) {
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-            written => {
-                let written = written.with_context(unread)?;
-                Ok(Timestamp::try_from(written).with_context(unread)? >= since)
+    pub fn index_or_head_is_written_since(&self, since: Timestamp) -> anyhow::Result<bool> {
+        let git_folder = git_folder_of(self.folder())
+            .with_context(|| format!("cannot find the git folder of {}", self.top))?;
+        for name in [INDEX, HEAD] {
+            if written_at(&git_folder.join(name))?.is_some_and(|written| written >= since) {
+                return Ok(true);
             }
         }
+        match written_at(&git_folder.join(LOG_OF_HEAD))? {
+            Some(written) => Ok(written >= since),
+            None => self.head_is_committed_since(since),
+        }
+    }
+
+    fn head_is_committed_since(&self, since: Timestamp) -> anyhow::Result<bool> {
+        let Some(head) = self.head()? else {
+            return Ok(false);
+        };
+        let answer = self.git(&["log", "-1", "--format=%ct", &head], None, None)?;
+        Ok(second_in(answer.trim_ascii())? >= since.as_second())
     }
 
     pub fn git(
@@ -231,23 +265,15 @@ impl WorkTree {
             if line.is_empty() {
                 continue;
             }
-            let unread = || {
-                let line = String::from_utf8_lossy(line);
-                format!("cannot read git's line about a commit {line:?}")
-            };
             if !line.starts_with(b":") {
-                let second: i64 = std::str::from_utf8(line)
-                    .with_context(unread)?
-                    .parse()
-                    .with_context(unread)?;
-                is_made_since = second >= since.as_second();
+                is_made_since = second_in(line)? >= since.as_second();
                 continue;
             }
             let (blob, path) = line
                 .split(|byte| *byte == b' ')
                 .nth(NEW_BLOB_FIELD)
                 .zip(parts.next())
-                .with_context(unread)?;
+                .with_context(|| unread_line(line))?;
             if !is_made_since || path != place.as_os_str().as_bytes() {
                 continue;
             }
