@@ -119,6 +119,7 @@ pub struct ToGate<'a> {
     pub commit: &'a str,
     pub files: &'a str,
     pub pull_requests: &'a [u64],
+    pub still_to_land: &'a BTreeMap<u64, String>,
     pub earlier_passes: EarlierPasses,
     pub passed_quickly: bool,
     pub free_a_low_disk_before_the_start: &'a dyn Fn(),
@@ -350,6 +351,7 @@ pub struct StackLander {
     files_that_passed_quickly: BTreeMap<String, JobId>,
     failed: BTreeMap<(StackGate, String), Failures>,
     sent_back: BTreeSet<(u64, String)>,
+    still_to_land: Option<BTreeMap<u64, String>>,
     left_out_and_not_judged: BTreeSet<(u64, String)>,
     set_apart: BTreeMap<(u64, String), String>,
     told_of_lost: BTreeSet<(u64, String)>,
@@ -388,6 +390,7 @@ impl StackLander {
             files_that_passed_quickly: BTreeMap::new(),
             failed: BTreeMap::new(),
             sent_back: BTreeSet::new(),
+            still_to_land: None,
             left_out_and_not_judged: BTreeSet::new(),
             set_apart: BTreeMap::new(),
             told_of_lost: BTreeSet::new(),
@@ -455,6 +458,16 @@ impl StackLander {
 
     pub fn resolvers(&self) -> &[Resolver] {
         &self.resolvers
+    }
+
+    pub fn still_to_land(&self) -> Option<&BTreeMap<u64, String>> {
+        self.still_to_land.as_ref()
+    }
+
+    fn no_longer_waits(&mut self, pull_requests: &[u64]) {
+        if let Some(waiting) = &mut self.still_to_land {
+            waiting.retain(|number, _| !pull_requests.contains(number));
+        }
     }
 
     pub fn waits_until(&self) -> Option<Timestamp> {
@@ -773,6 +786,7 @@ impl StackLander {
             commit,
         };
         tracing::info!(name: "stack_lander.landed", pull_requests = ?landed.pull_requests, commit = landed.commit, checked = stack.commit, "stack_lander.landed");
+        self.no_longer_waits(&landed.pull_requests);
         round.landed.push(landed);
         if let Some(conflicts) = &self.conflicts {
             conflicts.landed(&stack.on);
@@ -1069,9 +1083,10 @@ impl StackLander {
         }
     }
 
-    fn next_to_try(&self) -> Result<Vec<Finished>, Error> {
-        let (apart, others): (Vec<_>, Vec<_>) = self
-            .finished()?
+    fn next_to_try(&mut self) -> Result<Vec<Finished>, Error> {
+        let finished = self.finished()?;
+        self.still_to_land = Some(finished.iter().map(Finished::key).collect());
+        let (apart, others): (Vec<_>, Vec<_>) = finished
             .into_iter()
             .partition(|one| self.set_apart.contains_key(&one.key()));
         if !others.is_empty() || apart.is_empty() {
@@ -1288,6 +1303,7 @@ impl StackLander {
         let says = format!("Holds commits {onto} dropped when it was moved back");
         self.comment_and_fail(one, &body, &says)?;
         self.told_of_lost.insert(one.key());
+        self.no_longer_waits(&[one.number()]);
         Ok(true)
     }
 
@@ -1616,6 +1632,7 @@ impl StackLander {
             commit: &stack.commit,
             files: &stack.files,
             pull_requests: &pull_requests,
+            still_to_land: self.still_to_land.as_ref().unwrap_or(&BTreeMap::new()),
             earlier_passes,
             passed_quickly: self.files_that_passed_quickly.contains_key(&stack.files),
             free_a_low_disk_before_the_start: &|| self.remove_ignored_files_if(false),
@@ -1731,6 +1748,7 @@ impl StackLander {
         let link = self.comment_and_fail(one, &body, &says)?;
         tracing::info!(name: "stack_lander.sent_back", pull_request = one.number(), head = one.head(), base, comment = link, "stack_lander.sent_back");
         self.sent_back.insert(one.key());
+        self.no_longer_waits(&[one.number()]);
         Ok(())
     }
 
@@ -1758,6 +1776,7 @@ impl StackLander {
         let link = self.comment_and_fail(one, &body, &format!("Conflicts with {onto}"))?;
         tracing::info!(name: "stack_lander.sent_back", pull_request = one.number(), head = one.head(), base, conflicts = ?refused.conflicted, comment = link, "stack_lander.sent_back");
         self.sent_back.insert(one.key());
+        self.no_longer_waits(&[one.number()]);
         Ok(())
     }
 

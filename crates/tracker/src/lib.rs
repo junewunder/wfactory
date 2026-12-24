@@ -15,6 +15,7 @@ mod children;
 mod conflicts_again;
 mod error;
 mod exemptions;
+mod failed_stacks;
 mod fences;
 mod first_looks;
 mod flaky_tests;
@@ -97,6 +98,7 @@ pub use crate::children::{
 };
 pub use crate::error::Error;
 pub use crate::exemptions::{Exemption, exemptions};
+pub use crate::failed_stacks::{FailedCheck, FailedStack, FailedStacks, last_failed_stack};
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
 pub use crate::first_looks::{
     Content, FirstLook, FirstLookId, FirstLooks, FoundChanged, Looked, first_look,

@@ -15,7 +15,7 @@ use lane::{
 use machines::Machine;
 use os::Os;
 use store::Store;
-use tracker::{RunEnvironment, RunId, Runs, STACK_LANDER_ACTOR};
+use tracker::{FailedCheck, FailedStacks, RunEnvironment, RunId, Runs, STACK_LANDER_ACTOR};
 
 use crate::cli::StackLanderArgs;
 use crate::job::{Asking, ended_by_signal, interrupted_by, start_when_room};
@@ -163,6 +163,73 @@ impl GateJobs<'_> {
     }
 
     pub fn gate(&mut self, asked: &ToGate<'_>) -> anyhow::Result<Gated> {
+        if !asked.pull_requests.is_empty() {
+            self.only_these_wait(asked.still_to_land)?;
+        }
+        let gated = self.gated(asked)?;
+        let passed = match &gated {
+            Gated::Passed { .. } => Some(asked.check),
+            Gated::PassedBefore { by, .. } => Some(*by),
+            _ => None,
+        };
+        if let Some(by) = passed {
+            let heads = heads_of(asked);
+            self.settles_failures(|open, now| open.passed(by == StackGate::Quick, &heads, now))?;
+        }
+        Ok(gated)
+    }
+
+    fn only_these_wait(&mut self, still_to_land: &BTreeMap<u64, String>) -> anyhow::Result<()> {
+        self.settles_failures(|open, now| open.only_these_wait(still_to_land, now))
+    }
+
+    fn settles_failures(
+        &mut self,
+        settle: impl FnOnce(&mut FailedStacks<'_>, Timestamp) -> Result<(), tracker::Error>,
+    ) -> anyhow::Result<()> {
+        if tracker::last_failed_stack(self.store.sql()?)?.is_some() {
+            let now = (self.clock)();
+            settle(&mut FailedStacks::new(self.store), now)?;
+        }
+        Ok(())
+    }
+
+    fn keeps_the_failure(
+        &mut self,
+        asked: &ToGate<'_>,
+        job: &Job,
+        check: &str,
+        why: &str,
+    ) -> anyhow::Result<()> {
+        if asked.pull_requests.is_empty() {
+            return Ok(());
+        }
+        let failed = FailedCheck {
+            check: check.to_owned(),
+            quick: asked.check == StackGate::Quick,
+            pull_requests: asked.pull_requests.to_vec(),
+            failures: lane::names_of_failures(&job.spec.output, why)?,
+            job: job.id,
+            output: job.spec.output.clone(),
+        };
+        let now = (self.clock)();
+        FailedStacks::new(self.store).failed(failed, heads_of(asked), now)?;
+        Ok(())
+    }
+
+    fn forgets_failures_unless_started_again(&mut self) -> anyhow::Result<()> {
+        if self.ended.is_none()
+            && let Some(kept_by) = &self.kept_by
+        {
+            let run = Runs::new(self.store).get(kept_by.run)?;
+            if run.ended_at.is_none() && run.stack_lander {
+                return Ok(());
+            }
+        }
+        self.settles_failures(|open, now| open.lander_ended(now))
+    }
+
+    fn gated(&mut self, asked: &ToGate<'_>) -> anyhow::Result<Gated> {
         let check = match asked.check {
             StackGate::Full => self.check,
             StackGate::Quick => self
@@ -210,7 +277,13 @@ impl GateJobs<'_> {
             at_each_look: asked.say_it_is_still_checked,
         })?;
         match ran {
-            Ok(job) => self.judged(&job, check),
+            Ok(job) => {
+                let gated = self.judged(&job, check)?;
+                if let Gated::Failed { why, .. } = &gated {
+                    self.keeps_the_failure(asked, &job, &check.name, why)?;
+                }
+                Ok(gated)
+            }
             Err(signal) => Ok(interrupted(signal)),
         }
     }
@@ -341,6 +414,9 @@ impl GateJobs<'_> {
         self.round_failed = true;
         let round = lander.round(&mut |asked: &ToGate<'_>| self.gate(asked))?;
         self.round_failed = false;
+        if let Some(still_to_land) = lander.still_to_land() {
+            self.only_these_wait(still_to_land)?;
+        }
         Ok(round)
     }
 
@@ -368,6 +444,12 @@ impl GateJobs<'_> {
     }
 }
 
+fn heads_of(asked: &ToGate<'_>) -> BTreeMap<u64, String> {
+    let mut heads = asked.still_to_land.clone();
+    heads.retain(|number, _| asked.pull_requests.contains(number));
+    heads
+}
+
 pub fn ended_between_gates(why: &str) -> ExitCode {
     tracing::info!(name: "stack_lander.let_go", why, "stack_lander.let_go");
     ExitCode::from(os::LOOK_AGAIN_EXIT)
@@ -382,6 +464,9 @@ pub fn land(
     let ended = land_until_told(lander, gate, args, out);
     if !args.once {
         lander.ends();
+        if let Err(error) = gate.forgets_failures_unless_started_again() {
+            tracing::warn!(name: "stack_lander.failures_not_forgotten", error = %format!("{error:#}"), "stack_lander.failures_not_forgotten");
+        }
     }
     ended
 }

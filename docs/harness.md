@@ -256,6 +256,9 @@ Everything it promises nothing about is the factory's own Rust.
   If finished pull requests then wait 45 minutes for one and none lands, that run's `status` says landing has stalled and its `news --wait` wakes once.
   The stall lasts until one lands or no late one is left, so one that goes back to a lane and waits again does not wake it twice.
   So a machine that went to sleep with the stack lander shows on the others.
+- A check of the stack lander that fails on a group or on one pull request wakes `news --wait` on the machine that runs it, with the pull requests, the tests that failed or the first error, and the path of the output.
+  The parts of a split group that fail on nothing new wake nobody.
+  `status` shows the last such failure in the same words until each pull request in it passed a check of that kind, went back, was withdrawn or got a new head.
 - A keeper that fails is started again after five seconds, and after each further failure the wait grows, up to five minutes.
   Ten minutes of running bring the wait back to five seconds, and `up` starts a waiting keeper at once.
   A systemd older than version 254 knows no growing wait and starts it every five seconds.
