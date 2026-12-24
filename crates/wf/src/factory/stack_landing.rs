@@ -99,6 +99,7 @@ impl Factory {
         Some(crate::stack_lander::SettlesConflicts {
             os: std::sync::Arc::new(Systemd::new()),
             with: self.stack_lander_settles_with.clone()?,
+            checks_reused_with: self.stack_lander_checks_reused_with.clone(),
             gh: self.gh.clone(),
             repo: self.repo(root.to_path_buf()),
             state_dir: state_dir.to_path_buf(),
@@ -148,6 +149,7 @@ impl Factory {
             policy: self.stack_lander_policy(),
             check,
             quick_check: self.stack_lander_quick_check.as_ref(),
+            reused_check: None,
             same_check: &self.stack_lander_same_check,
             env: self.passed_env(),
             output_dir: state_dir.join(lane::JOBS_DIR),

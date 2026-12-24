@@ -336,7 +336,7 @@ pub(crate) struct Settled {
     pub(crate) staged: Option<Staged>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Staged {
     pub(crate) mode: String,
     pub(crate) object: String,

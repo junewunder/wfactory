@@ -35,6 +35,7 @@ struct Fixture {
     os: Scripted,
     check: RunCheck,
     quick_check: Option<RunCheck>,
+    reused_check: Option<RunCheck>,
     same_check: Vec<RunCheck>,
     signals: Sender<i32>,
     ended_by: Receiver<i32>,
@@ -85,6 +86,7 @@ impl Fixture {
                 red_at_base: None,
             },
             quick_check: None,
+            reused_check: None,
             same_check: Vec::new(),
             signals,
             ended_by,
@@ -107,6 +109,7 @@ impl Fixture {
             policy: Policy::default(),
             check: &self.check,
             quick_check: self.quick_check.as_ref(),
+            reused_check: self.reused_check.as_ref(),
             same_check: &self.same_check,
             env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),
             output_dir: self.path("jobs"),
@@ -1195,6 +1198,7 @@ fn settles_by(fixture: &Fixture, clock: &dyn Fn() -> Timestamp) -> Settling {
             head: COMMIT,
             onto: FILES,
             conflicted: &[String::from("list.txt")],
+            reused: &[],
         })
         .unwrap()
 }
@@ -1214,6 +1218,35 @@ fn a_conflict_is_settled_by_a_job_in_its_tree_that_gets_no_more_of_the_processor
     let jobs = Jobs::new(&mut store, &fixture.os);
     assert_eq!(jobs.tagged_from(CONFLICT_TAG).unwrap().len(), 1);
     assert_eq!(jobs.tagged_from(STACK_GATE_TAG).unwrap().len(), 0);
+}
+
+#[test]
+fn a_conflict_that_was_all_solved_before_is_judged_by_its_own_check() {
+    let mut fixture = Fixture::new();
+    fixture.reused_check = Some(RunCheck {
+        command: vec![String::from("only-compile")],
+        ..fixture.check.clone()
+    });
+    fixture
+        .os
+        .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+    let solved = [String::from("list.txt")];
+    let mut store = fixture.store();
+    let mut jobs = fixture.jobs(&mut store, &now);
+    for (conflicted, reused) in [(&[][..], &solved[..]), (&solved, &[])] {
+        let settling = jobs.settle(&ToSettle {
+            tree: fixture.dir.path(),
+            pull_request: 3,
+            head: COMMIT,
+            onto: FILES,
+            conflicted,
+            reused,
+        });
+        assert_eq!(settling.unwrap(), Settling::BothSidesKept);
+    }
+    let starts = fixture.os.starts();
+    let commands = starts.iter().map(|start| start.command.join(" "));
+    assert_eq!(commands.collect::<Vec<_>>(), ["only-compile", "run-suite"]);
 }
 
 #[test]
@@ -1350,6 +1383,7 @@ fn beside_the_lander_a_thread_settles_the_next_conflict_and_stops_its_job_when_t
         repo: lane::Repo::new(&root),
         state_dir: fixture.dir.path().to_path_buf(),
         gate_status: String::from("gate"),
+        checks_reused_with: None,
         keeps_at_most: 1 << 30,
         resolvers: Vec::new(),
         policy: Policy::default(),

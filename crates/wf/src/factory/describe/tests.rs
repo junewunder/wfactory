@@ -128,6 +128,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("stack_lander_settles_with", |f| {
         f.stack_lander_settles_conflicts_with(check("settles"))
     }),
+    ("stack_lander_checks_reused_with", |f| {
+        f.stack_lander_checks_reused_conflicts_with(check("reused"))
+    }),
     ("undoes_with", |f| f.undoes_with("unfold")),
 ];
 
@@ -600,6 +603,7 @@ fn values_of_the_environment_and_paths_of_secret_files_are_named_and_never_print
         .stack_lander_quick_check(holds("quick"))
         .stack_lander_takes_passes_of(holds("same"))
         .stack_lander_settles_conflicts_with(holds("settles"))
+        .stack_lander_checks_reused_conflicts_with(holds("reused"))
         .scope(
             lane::Scope::shared([secret_file, &format!("out/{short}/**")])
                 .unwrap()

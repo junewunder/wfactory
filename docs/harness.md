@@ -166,6 +166,13 @@ Everything it promises nothing about is the factory's own Rust.
   A lane hears that within a minute and at its next look, by default 2 minutes later, and 15 minutes after the stack lander died it resumes for every conflict as before.
   A settled merge is only ever a commit on the stack: the stack lander pushes nothing to a pull request's branch, and what it settled counts only for the head it settled, so a lane that pushes its own merge before a stack with it is checked wins.
   It is used only on a stack that holds all it was settled onto, and settled anew otherwise.
+  With `Factory::stack_lander_checks_reused_conflicts_with` a conflict settled anew is first solved as that pull request's earlier ones were, also by a stack lander started again, and needs git 2.43.
+  A file is solved so only if each of its conflicting parts is the same as one solved before, and what was settled beside the conflicting files comes with it.
+  When that solves every file, those a `Resolver::writes_again` writes are written, and then the check named there judges the merge instead of the command, with the same exit codes, and it is no try.
+  When the check refuses it, those solutions are dropped and the command settles the whole conflict, as it also does when the check could not run.
+  Otherwise the command gets only the files left, with the others staged.
+  `conflict.reused` in the log says which files were solved so, which were left, and whether the merge compiled.
+  The solutions are forgotten once the pull request lands or closes.
   The full check judges a stack with settled merges as it does any other.
   This adds no call to GitHub's API: the stack lander pushes refs before a check, every 5 minutes during it and after it, and a lane lists them only when GitHub reports a conflict.
   Run one stack lander for all machines, once every lane is on a build that has it.

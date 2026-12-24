@@ -31,6 +31,7 @@ use crate::{Error, Gh, Merges, Repo};
 
 mod conflicts;
 mod moved;
+mod solved_before;
 mod to_try;
 
 pub use conflicts::{
@@ -38,6 +39,7 @@ pub use conflicts::{
     STACK_LANDER_CONFLICTS_TREE, Settling, ToSettle, Turn,
 };
 use moved::Lands;
+pub use solved_before::SOLVED_CONFLICTS_DIR;
 use to_try::ToTry;
 
 pub const STACK_LANDER_STATUS: &str = "wf/stack-lander";

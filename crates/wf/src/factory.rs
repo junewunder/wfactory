@@ -92,6 +92,7 @@ pub struct Factory {
     stack_lander_keeps: Chosen<u64>,
     stack_lander_resolvers: Vec<lane::Resolver>,
     stack_lander_settles_with: Option<lane::RunCheck>,
+    stack_lander_checks_reused_with: Option<lane::RunCheck>,
     guards: Vec<crate::guard::Guard>,
     names_within: Option<crate::room::NamesFactoriesWithin>,
     hooks: Vec<crate::hook::hearing::Hooked>,
@@ -156,6 +157,7 @@ impl Factory {
             stack_lander_keeps: Chosen::by_wf(lane::DEFAULT_MOST_IGNORED_BYTES),
             stack_lander_resolvers: Vec::new(),
             stack_lander_settles_with: None,
+            stack_lander_checks_reused_with: None,
             hooks: Vec::new(),
             guards: Vec::new(),
             names_within: None,
@@ -407,6 +409,11 @@ impl Factory {
 
     pub fn stack_lander_settles_conflicts_with(mut self, command: lane::RunCheck) -> Factory {
         self.stack_lander_settles_with = Some(command);
+        self
+    }
+
+    pub fn stack_lander_checks_reused_conflicts_with(mut self, check: lane::RunCheck) -> Factory {
+        self.stack_lander_checks_reused_with = Some(check);
         self
     }
 
