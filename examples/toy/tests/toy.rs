@@ -252,6 +252,11 @@ if grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
   fi
   exit 0
 fi
+if grep -q 'Take a landed change out again' "$WF_PROMPT_FILE"; then
+  cp "$WF_PROMPT_FILE" "{undoing}"
+  eval "$WF_SUBMIT --outcome done --report 'the revert was all it took'"
+  exit 0
+fi
 check=$(grep -o 'Add the check `[a-z_-]*`' "$WF_PROMPT_FILE" | head -1 | cut -d'`' -f2)
 if [ -n "$check" ]; then
   mkdir -p checks
@@ -278,6 +283,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
                 stray = root.join("stray").display(),
                 reviewed = root.join("reviewed").display(),
                 added = root.join("added").display(),
+                undoing = root.join("undoing").display(),
             ),
         )
         .unwrap();
@@ -507,6 +513,64 @@ fn a_lanes_scheduled_function_files_both_functions_and_the_lane_lands_them_on_th
         "",
         "landed branches are deleted"
     );
+}
+
+#[test]
+fn a_landed_unit_is_undone_by_a_unit_that_lands_through_the_same_check_and_only_once() {
+    let toy = Toy::new(&RIGHT);
+    let refused = toy
+        .toy(&["tracker", "undo", "1", "--note", "too early"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        !refused.status.success() && said.contains("tracker drop 1 --note WHY"),
+        "{said}"
+    );
+    toy.lane();
+    toy.lander();
+    let undo = ["tracker", "undo", "1", "--note", "it drops accents"];
+    let added = toy.json(&undo);
+    let id = added["id"].as_i64().unwrap();
+    assert_eq!(
+        (&added["added"], &added["kind"], &added["conflicts"]),
+        (
+            &Value::from(true),
+            &Value::from(toy::UNDOES),
+            &serde_json::json!([])
+        ),
+        "{added}"
+    );
+    let shown = toy.json(&["tracker", "show", &id.to_string()]);
+    assert_eq!(shown["unit"]["starts_from"], added["revert"], "{shown}");
+    assert_eq!(shown["undoes"]["id"], 1, "{shown}");
+    assert_eq!(toy.json(&["tracker", "show", "1"])["undone_by"]["id"], id);
+    toy.lane();
+    toy.lander();
+    let done = toy.json(&["tracker", "show", &id.to_string()]);
+    assert_eq!(done["unit"]["state"], "done", "{done}");
+    let at_tip = |name: &str| {
+        let file = format!("main:{}", toy::function_file(name));
+        git(&toy.origin, &["show", &file])
+    };
+    assert!(at_tip("slugify").contains(toy::NOT_WRITTEN));
+    assert_eq!(at_tip("clamp"), RIGHT[1].1.trim());
+    let prompt = std::fs::read_to_string(toy.root.join("undoing")).unwrap();
+    for told in [
+        "it drops accents",
+        "wrote slugify from first",
+        "say it is done",
+    ] {
+        assert!(prompt.contains(told), "{told} in {prompt}");
+    }
+    let units = toy.units().len();
+    let again = toy.json(&undo);
+    assert_eq!(
+        (&again["added"], &again["unit"]["id"]),
+        (&Value::from(false), &Value::from(id)),
+        "{again}"
+    );
+    assert_eq!(toy.units().len(), units);
 }
 
 #[test]
