@@ -1919,6 +1919,7 @@ fn Cx::since_pass(&mut self, &Workspace, &RunCheck, Option<&RunCheck>) -> Result
 fn Cx::start(&mut self, &Workspace, Run) -> Result<Started, Stop>, in impl Cx<'_>
 fn Cx::start_over(&mut self, &Workspace, &RefusedTry) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::state_dir(&self) -> &'a std::path::Path, in impl<'a> Cx<'a>
+fn Cx::store_to_read(&self) -> Result<rusqlite::Connection, store::error::Error>, in impl<'a> Cx<'a>
 fn Cx::tries(&self) -> Result<Vec<Try>, Stop>, in impl Cx<'_>
 fn Cx::unit(&self) -> UnitId, in impl<'a> Cx<'a>
 fn Cx::wait_for_all(&mut self, impl IntoIterator<Item = On>) -> Result<Vec<Standing>, Stop>, in impl Cx<'_>

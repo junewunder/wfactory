@@ -882,6 +882,10 @@ impl<'a> Cx<'a> {
         self.state_dir
     }
 
+    pub fn store_to_read(&self) -> Result<rusqlite::Connection, store::Error> {
+        self.store.read_only()
+    }
+
     fn git(&self) -> git::Git<'_> {
         git::Git::limited_to(self.settings.git_limit).in_trees_of(
             self.store,

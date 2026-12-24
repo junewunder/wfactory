@@ -299,6 +299,8 @@ Everything it promises nothing about is the factory's own Rust.
   A session or review that runs in a lane keeps its tools over such a move: at its next call, its tool server is replaced by one of the run's new build on the same connection.
   A call the store moves under is refused and answered when made again.
   `up --dry-run` names each unit whose session this will happen to.
+  `up` and `up --dry-run` replay each unit's program on a copy of the store, migrated if it has to be.
+  A program that reads the store itself outside a step does so with `Cx::store_to_read`, which reads that copy in such a replay: the database in `Cx::state_dir` is still the run's own, at the schema of the run's wf build.
   Never run a wf build from a branch that has not landed on a store you keep: its migration can take the number that another gets when it lands, and the landed build would then skip that one.
   Before `up` moves a run to another wf build, it keeps the one the run was on and a copy of the store as it stood, together in `way-back` in the state directory, and `status` names them.
   If the store's schema stays the same, the stack lander runs on until its gate ends, and what it writes after the copy is not in it.
