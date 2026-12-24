@@ -2,7 +2,7 @@ mod content;
 mod looked_in;
 mod reached;
 mod record;
-mod work_tree;
+pub(crate) mod work_tree;
 
 use std::path::{Path, PathBuf};
 
@@ -16,7 +16,7 @@ use crate::opened::Opened;
 
 use looked_in::LookedIn;
 use record::Record;
-use work_tree::WorkTree;
+pub use work_tree::{WorkTree, holding as work_tree_holding};
 
 pub const HANDLER: Handler = Handler::WithoutStore(look_first);
 

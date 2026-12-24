@@ -657,6 +657,8 @@ field Workspace::head: String
 field Workspace::held_by: Option<String>
 field Workspace::path: std::path::PathBuf
 field executable::ExecutableUnknown::why: String
+field first_look::WorkTree::repository: String
+field first_look::WorkTree::top: String
 field guard::Advice::instead: String
 field guard::Advice::reason: String
 field guard::CommandLine::arguments_in_order: Vec<String>
@@ -2202,9 +2204,14 @@ fn ensure_unit(&std::path::Path, &str, &NewUnit<'_>) -> anyhow::Result<Ensured>
 fn executable::executable() -> Result<std::path::PathBuf, executable::ExecutableUnknown>
 fn executable::read_executable_at_start()
 fn fence_around(&str) -> String
+fn first_look::WorkTree::around(&std::path::Path) -> Option<first_look::WorkTree>, in impl first_look::WorkTree
+fn first_look::WorkTree::folder(&self) -> &std::path::Path, in impl first_look::WorkTree
+fn first_look::WorkTree::git(&self, &[&str], Option<&std::path::Path>, Option<std::fs::File>) -> anyhow::Result<Vec<u8>>, in impl first_look::WorkTree
+fn first_look::WorkTree::git_folder(&self) -> anyhow::Result<std::path::PathBuf>, in impl first_look::WorkTree
 fn first_look::anything_was_changed_before<S>(&Hand<'_, S>, hook::App, &str) -> anyhow::Result<bool>
 fn first_look::changed_before<S>(&Hand<'_, S>, hook::App, &str, &std::path::Path) -> anyhow::Result<first_look::ChangedBefore>
 fn first_look::changed_before_each<S, P: AsRef<std::path::Path>>(&Hand<'_, S>, hook::App, &str, &[P]) -> anyhow::Result<Vec<first_look::ChangedBefore>>
+fn first_look::work_tree_holding(&std::path::Path) -> Option<(first_look::WorkTree, std::path::PathBuf)>
 fn guard::Asked::call(&self) -> &hook::Call, in impl<'a> guard::Asked<'a>
 fn guard::Asked::command(&self) -> Option<&str>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_file(&self) -> Option<&std::path::Path>, in impl<'a> guard::Asked<'a>
@@ -2217,6 +2224,11 @@ fn guard::CommandLine::new(&str, &[&str]) -> guard::CommandLine, in impl guard::
 fn guard::Example::edits(&str) -> guard::Example, in impl guard::Example
 fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
 fn guard::faults(&[guard::Guard]) -> Vec<String>
+fn hook::App::edited_file(self, &hook::Call) -> Option<&std::path::Path>, in impl hook::App
+fn hook::App::has_a_tool_that_changes_no_file(self, &hook::Call) -> bool, in impl hook::App
+fn hook::App::leaves_its_command_running(self, &hook::Call, &hook::Ended) -> bool, in impl hook::App
+fn hook::App::read_file(self, &hook::Call) -> Option<&std::path::Path>, in impl hook::App
+fn hook::App::shell_command(self, &hook::Call) -> Option<&str>, in impl hook::App
 fn issue_in_output(&str, &str) -> Result<Issue, lane::error::Error>
 fn issue_key(&str, u64) -> String
 fn jobs::disk::DiskSpace::needs_owner(&self) -> bool, in impl jobs::disk::DiskSpace
@@ -2361,6 +2373,7 @@ fn report::shell::SubmitCommand::as_logged(&str) -> Option<report::shell::Submit
 fn report::shell::SubmitCommand::runs(&self, &report::shell::Pipeline) -> bool, in impl report::shell::SubmitCommand
 fn report::shell::everything_ran(&[report::shell::Pipeline], report::shell::Variables) -> Vec<report::shell::Ran>
 fn report::shell::everything_ran_from(&str, &std::path::Path) -> Vec<report::shell::RanIn>
+fn report::shell::git::is_read_only(&[String]) -> bool
 fn report::shell::git::what_git_would_do(&report::shell::Ran, &std::path::Path) -> anyhow::Result<Option<report::shell::git::GitCall>>
 fn report::shell::is_complete(&str) -> bool
 fn report::shell::normalize_code(&str, &str) -> String
@@ -2539,6 +2552,7 @@ impl Clone for WorkerChoice
 impl Clone for Workspace
 impl Clone for executable::ExecutableUnknown
 impl Clone for first_look::ChangedBefore
+impl Clone for first_look::WorkTree
 impl Clone for guard::Advice
 impl Clone for guard::Answer
 impl Clone for guard::CommandLine
@@ -2944,6 +2958,7 @@ impl Eq for WorkerChoice
 impl Eq for Workspace
 impl Eq for executable::ExecutableUnknown
 impl Eq for first_look::ChangedBefore
+impl Eq for first_look::WorkTree
 impl Eq for guard::Advice
 impl Eq for guard::Answer
 impl Eq for guard::CommandLine
@@ -3287,6 +3302,7 @@ impl PartialEq for WorkerChoice
 impl PartialEq for Workspace
 impl PartialEq for executable::ExecutableUnknown
 impl PartialEq for first_look::ChangedBefore
+impl PartialEq for first_look::WorkTree
 impl PartialEq for guard::Advice
 impl PartialEq for guard::Answer
 impl PartialEq for guard::CommandLine
@@ -3873,6 +3889,7 @@ impl std::fmt::Debug for WorkerChoice
 impl std::fmt::Debug for Workspace
 impl std::fmt::Debug for executable::ExecutableUnknown
 impl std::fmt::Debug for first_look::ChangedBefore
+impl std::fmt::Debug for first_look::WorkTree
 impl std::fmt::Debug for guard::Advice
 impl std::fmt::Debug for guard::Answer
 impl std::fmt::Debug for guard::CommandLine
@@ -4283,6 +4300,7 @@ struct Workspace, open
 struct Writer<'c>
 struct cache::cache::Claim, unnamed
 struct executable::ExecutableUnknown, open
+struct first_look::WorkTree, open
 struct guard::Advice, open
 struct guard::Asked<'a>
 struct guard::CommandLine, open

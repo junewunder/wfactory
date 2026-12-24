@@ -3,6 +3,7 @@
 mod awake;
 mod cache_view;
 mod changes;
+mod checkout_files;
 mod checks;
 mod cli;
 mod commands;
