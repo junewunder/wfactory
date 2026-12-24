@@ -13,7 +13,7 @@ use lane::{
 use machines::Machine;
 use os::Os;
 use store::Store;
-use tracker::{RunId, Runs, STACK_LANDER_ACTOR};
+use tracker::{RunEnvironment, RunId, Runs, STACK_LANDER_ACTOR};
 
 use crate::cli::StackLanderArgs;
 use crate::job::{Asking, ended_by_signal, interrupted_by, start_when_room};
@@ -25,6 +25,7 @@ pub const NOT_SET_UP: &str = "this factory lands no stacks: add .stack_lander(ga
 pub struct KeptBy {
     pub run: RunId,
     pub build: os::Build,
+    pub started_at: Option<Timestamp>,
 }
 
 impl KeptBy {
@@ -36,9 +37,16 @@ impl KeptBy {
             Some("its run no longer keeps a stack lander")
         } else if !run.on_build(&self.build) {
             Some("its run moved to another wf build, which starts it again")
+        } else if self.started_before(run.environment.as_ref()) {
+            Some("its run passes on another environment, and starts it again with that")
         } else {
             None
         })
+    }
+
+    fn started_before(&self, environment: Option<&RunEnvironment>) -> bool {
+        let changed = environment.zip(self.started_at);
+        changed.is_some_and(|(environment, started_at)| started_at < environment.since)
     }
 }
 
