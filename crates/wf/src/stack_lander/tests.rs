@@ -12,8 +12,8 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::{Jobs, Policy, Request};
 use lane::{
     CONFLICT_TAG, EarlierPasses, Gated, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER,
-    RunCheck, STACK_GATE_TAG, Settling, StackGate, StackLander, StackRound, ToGate, ToSettle,
-    stack_gate_tag,
+    QUICK_CHECK_PASSED_ON, RunCheck, STACK_GATE_TAG, Settling, StackGate, StackLander, StackRound,
+    ToGate, ToSettle, stack_gate_tag,
 };
 use machines::job::State;
 use os::{AnotherLooksFirst, End, How, Memory, Observed, Scripted};
@@ -129,6 +129,7 @@ impl Fixture {
                 files: FILES,
                 pull_requests: &[3],
                 earlier_passes: EarlierPasses::Counted,
+                passed_quickly: false,
                 free_a_low_disk_before_the_start: &|| {},
                 say_it_is_still_checked: &|| {},
             })
@@ -221,6 +222,7 @@ fn a_quick_check_runs_as_a_job_of_its_own_command_under_its_own_name() {
             files: FILES,
             pull_requests: &[3],
             earlier_passes: EarlierPasses::Counted,
+            passed_quickly: false,
             free_a_low_disk_before_the_start: &|| {},
             say_it_is_still_checked: &|| {},
         })
@@ -230,6 +232,44 @@ fn a_quick_check_runs_as_a_job_of_its_own_command_under_its_own_name() {
     assert_eq!(fixture.os.starts()[0].cpu_weight, Some(400));
     let tagged = Jobs::new(&mut store, &fixture.os).tagged_from(STACK_GATE_TAG);
     assert_eq!(tagged.unwrap().len(), 1, "a later lander finds it to stop");
+}
+
+#[test]
+fn only_a_full_check_of_files_that_passed_quickly_is_told_which_they_are() {
+    let mut fixture = Fixture::new();
+    fixture.quick_check = Some(fixture.check.clone());
+    fixture
+        .os
+        .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+    let table = [
+        (StackGate::Full, true, Some(FILES)),
+        (StackGate::Full, false, None),
+        (StackGate::Quick, true, None),
+    ];
+    for (at, (check, passed_quickly, told)) in table.into_iter().enumerate() {
+        let clock = || Timestamp::from_second(i64::try_from(at).unwrap()).unwrap();
+        fixture
+            .jobs(&mut fixture.store(), &clock)
+            .gate(&ToGate {
+                check,
+                tree: fixture.dir.path(),
+                commit: COMMIT,
+                files: FILES,
+                pull_requests: &[3, 4],
+                earlier_passes: EarlierPasses::NotCounted,
+                passed_quickly,
+                free_a_low_disk_before_the_start: &|| {},
+                say_it_is_still_checked: &|| {},
+            })
+            .unwrap();
+        let starts = fixture.os.starts();
+        let env = &starts[at].env;
+        assert_eq!(
+            env.get(QUICK_CHECK_PASSED_ON).map(String::as_str),
+            told,
+            "{check:?} {passed_quickly}"
+        );
+    }
 }
 
 #[test]
@@ -382,6 +422,7 @@ fn a_gate_that_waits_for_disk_space_has_it_freed_and_never_once_it_runs() {
             files: FILES,
             pull_requests: &[3],
             earlier_passes: EarlierPasses::Counted,
+            passed_quickly: false,
             free_a_low_disk_before_the_start: &free,
             say_it_is_still_checked: &|| {},
         })
@@ -423,6 +464,7 @@ fn a_gate_says_it_is_still_checked_while_it_waits_for_room_and_at_each_look_whil
             files: FILES,
             pull_requests: &[3],
             earlier_passes: EarlierPasses::Counted,
+            passed_quickly: false,
             free_a_low_disk_before_the_start: &|| {},
             say_it_is_still_checked: &says,
         })
@@ -449,6 +491,7 @@ fn a_signal_stops_the_gate_it_finds_running_and_starts_no_other() {
         files: FILES,
         pull_requests: &[3],
         earlier_passes: EarlierPasses::Counted,
+        passed_quickly: false,
         free_a_low_disk_before_the_start: &|| {},
         say_it_is_still_checked: &|| {},
     };
@@ -496,6 +539,7 @@ fn a_gate_another_process_saw_end_or_stopped_first_is_no_error_for_the_lander_st
             files: FILES,
             pull_requests: &[3],
             earlier_passes: EarlierPasses::Counted,
+            passed_quickly: false,
             free_a_low_disk_before_the_start: &|| {},
             say_it_is_still_checked: &|| {},
         })
@@ -662,6 +706,7 @@ fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
         files: FILES,
         pull_requests: &[3],
         earlier_passes: EarlierPasses::Counted,
+        passed_quickly: false,
         free_a_low_disk_before_the_start: &|| {},
         say_it_is_still_checked: &|| {},
     };

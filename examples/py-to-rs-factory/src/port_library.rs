@@ -15,7 +15,7 @@ use crate::ledger::{self, LINES_OPEN};
 use crate::port::{self, port_path, recording_path, rulings_path, shown};
 use crate::rulings_said::{read_if_there, usable_rulings};
 use crate::{
-    Bench, Described, GENERATOR, Library, Listed, Listing, Reason, Recording, SOURCES,
+    Bench, Case, Described, GENERATOR, Library, Listed, Listing, Reason, Recording, SOURCES,
     Standing as RecordingStanding,
 };
 
@@ -43,12 +43,15 @@ struct Recorded {
 struct ToPort {
     function: String,
     calls: Vec<String>,
-    recording: String,
+    answers: String,
 }
 
 impl ToPort {
     fn key(&self) -> String {
-        format!("{} as recorded in {}", self.function, self.recording)
+        format!(
+            "{} with the recorded answers {}",
+            self.function, self.answers
+        )
     }
 }
 
@@ -154,6 +157,7 @@ fn file_port(
             needs: &needs,
             payload: Some(&json!(port::Payload {
                 function: wanted.function.clone(),
+                only_if_the_landed_port_fails: true,
             })),
             labels: &seen.labels,
             priority: seen.priority,
@@ -228,10 +232,13 @@ fn see(tree: &Path, unit: &Unit) -> anyhow::Result<Seen> {
             &function,
             Path::new(SOURCES),
         );
-        if recording.is_ok() && rulings_can_be_used(tree, &function) {
+        if let Ok(recording) = recording
+            && rulings_can_be_used(tree, &function)
+        {
+            let answers: Vec<String> = recording.cases.iter().map(Case::written).collect();
             to_port.push(ToPort {
                 calls: listed.calls.iter().map(|name| original(name)).collect(),
-                recording: digest(written.as_bytes()),
+                answers: digest(answers.join("\n").as_bytes()),
                 function,
             });
         }
@@ -302,6 +309,6 @@ pub fn original(listed: &str) -> String {
     }
 }
 
-fn digest(of: &[u8]) -> String {
+pub fn digest(of: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(of))
 }

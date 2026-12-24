@@ -25,7 +25,11 @@ impl Factory {
         let target = |name: &str| json!({"kind": ["test"], "name": name, "test": true, "src_path": format!("/w/tests/{name}.rs")});
         let metadata = json!({
             "workspace_root": "/w",
-            "packages": [{"name": "greets", "targets": [target("quiet"), target("loud"), target("new")]}],
+            "packages": [{
+                "name": "greets",
+                "manifest_path": "/w/Cargo.toml",
+                "targets": [target("quiet"), target("loud"), target("new")],
+            }],
         });
         std::fs::write(world.at("metadata"), metadata.to_string()).unwrap();
         world.gate_first(&format!(
