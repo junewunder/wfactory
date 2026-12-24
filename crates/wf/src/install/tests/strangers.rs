@@ -49,6 +49,16 @@ impl Launched {
         self.dir.path().join("tree")
     }
 
+    fn fetches_a_fork_as(&self, name: &str) {
+        let fork = self.dir.path().join(format!("{name}.git"));
+        let fork = fork.to_str().unwrap();
+        self.git(&["init", "-q", "--bare", fork]);
+        self.git(&["remote", "add", name, fork]);
+        self.git(&["fetch", "-q", "origin", "refs/pull/123/head"]);
+        self.git(&["push", "-q", name, "FETCH_HEAD:refs/heads/feature"]);
+        self.git(&["fetch", "-q", name]);
+    }
+
     fn path(&self) -> String {
         format!(
             "{}:{}",
@@ -234,6 +244,61 @@ fn a_detached_commit_is_the_projects_only_when_a_branch_of_the_project_holds_it(
     launched.git(&["push", "-q", "origin", "HEAD:refs/heads/deep/taken-up"]);
     launched.git(&["fetch", "-q", "origin"]);
     launched.works_as_the_projects_own(&main, "a remote branch holds it");
+}
+
+#[test]
+fn a_branch_of_a_fork_that_is_a_named_remote_is_a_strangers() {
+    let launched = Launched::of_a_project_with_a_pull_request("harness/Cargo.toml");
+    let main = launched.main();
+    launched.built(RELEASE, HAS_HOOKS, 0);
+    launched.fetches_a_fork_as("alice");
+    launched.git(&["checkout", "-q", "--track", "alice/feature"]);
+    launched.starts_nothing_in(
+        &main,
+        "holds the branch feature of the remote alice (the project's is origin)",
+    );
+
+    launched.git(&["checkout", "-q", "--detach", "alice/feature"]);
+    launched.starts_nothing_in(&main, "which no branch of the project holds");
+    launched.git(&["branch", "-q", "-D", "feature"]);
+    launched.starts_nothing_in(&main, "which no branch of the project holds");
+
+    launched.git(&["push", "-q", "origin", "HEAD:refs/heads/taken-up"]);
+    launched.git(&["fetch", "-q", "origin"]);
+    launched.works_as_the_projects_own(&main, "the project's remote holds it too");
+}
+
+#[test]
+fn a_second_name_for_the_projects_address_is_the_projects() {
+    let launched = Launched::of_a_project_with_a_pull_request("notes.md");
+    let main = launched.main();
+    let project = launched.dir.path().join("project.git");
+    launched.git(&["checkout", "-q", "-b", "ours"]);
+    std::fs::write(main.join("ours.md"), "ours\n").unwrap();
+    launched.git(&["add", "ours.md"]);
+    launched.git(&["commit", "-q", "-m", "ours"]);
+    launched.git(&["remote", "add", "again", project.to_str().unwrap()]);
+    launched.git(&["push", "-q", "-u", "again", "ours"]);
+    launched.works_as_the_projects_own(&main, "a branch on the second name");
+    launched.git(&["checkout", "-q", "--detach", "again/ours"]);
+    launched.git(&["branch", "-q", "-D", "ours"]);
+    launched.git(&["update-ref", "-d", "refs/remotes/origin/ours"]);
+    launched.works_as_the_projects_own(&main, "a detached commit on the second name");
+}
+
+#[test]
+fn a_factory_on_another_remote_counts_that_one_as_the_projects() {
+    let launched = Launched::of_a_project_with_a_pull_request("notes.md");
+    let main = launched.main();
+    launched.fetches_a_fork_as("upstream");
+    let mut on_upstream = gbaa();
+    on_upstream.remote = String::from("upstream");
+    launched.git(&["checkout", "-q", "--track", "upstream/feature"]);
+    assert_eq!(on_upstream.strangers(&main), None);
+    assert!(gbaa().strangers(&main).is_some());
+    launched.git(&["checkout", "-q", "main"]);
+    assert!(on_upstream.strangers(&main).is_some());
+    assert_eq!(gbaa().strangers(&main), None);
 }
 
 #[test]

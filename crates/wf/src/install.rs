@@ -31,6 +31,7 @@ pub struct Install {
     pub name: String,
     pub manifest: String,
     pub bin: String,
+    pub remote: String,
 }
 
 fn plain(word: &str) -> bool {
@@ -68,6 +69,7 @@ impl Install {
             name: name.to_owned(),
             manifest: manifest.to_owned(),
             bin: bin.to_owned(),
+            remote: String::from("origin"),
         })
     }
 
@@ -80,6 +82,7 @@ impl Install {
     fn filled(&self, script: &str) -> String {
         [
             ("@WHOSE@", include_str!("install/whose.sh")),
+            ("@REMOTE@", &self.remote_in_quotes()),
             ("@OF_THIS@", &self.releases_under("top")),
             ("@OF_MAIN@", &self.releases_under("main")),
             ("@ON_PURPOSE@", whose::ON_PURPOSE),

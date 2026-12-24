@@ -13,7 +13,9 @@ impl Factory {
                 "the factory does not say how it is built: add .built_from(manifest, env!(\"CARGO_BIN_NAME\")) with its Cargo.toml relative to the repo's top, such as .built_from(\"harness/Cargo.toml\", env!(\"CARGO_BIN_NAME\"))"
             );
         };
-        crate::install::Install::new(&self.name, manifest, bin)
+        let mut install = crate::install::Install::new(&self.name, manifest, bin)?;
+        install.remote.clone_from(&self.remote);
+        Ok(install)
     }
 
     pub(super) fn mcp_json_drift(
@@ -60,6 +62,28 @@ mod tests {
             .install()
             .unwrap();
         assert_eq!(install.bin, "x-factory");
+        assert_eq!(install.remote, "origin");
         assert!(Factory::new("x").mcp_json_drift(None).is_none());
+    }
+
+    #[test]
+    fn a_factorys_scripts_know_which_remote_is_the_projects_and_no_sign_in_to_it() {
+        let line_for = |remote: &str| {
+            let install = Factory::new("x")
+                .remote(remote, "main")
+                .built_from("f/Cargo.toml", "x-factory")
+                .install()
+                .unwrap();
+            for script in [install.shim(), install.launcher()] {
+                assert!(!script.contains("a-secret"), "{script}");
+            }
+            let shim = install.shim();
+            let line = shim.lines().find(|line| line.starts_with("project="));
+            line.unwrap().to_owned()
+        };
+        assert_eq!(line_for("upstream"), "project=upstream");
+        assert!(
+            line_for("https://me:a-secret@example.com/x.git").contains("https://example.com/x.git")
+        );
     }
 }

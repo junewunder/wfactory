@@ -122,7 +122,10 @@ myfactory mcp --install   # writes .mcp.json, .claude/settings.json and their la
 the factory from whichever checkout you stand in, main or a worktree, so
 it is never stale. On a stranger's branch, such as `gh pr checkout`
 leaves, it runs the main checkout's build and nothing of the branch, or
-stops and says how to run the branch on purpose. `mcp --install` gives the sessions you start in the
+stops and says how to run the branch on purpose. A branch that follows
+any remote but the factory's own, `origin` unless `Factory::remote` names
+another, counts as a stranger's, also when you added that remote yourself.
+`mcp --install` gives the sessions you start in the
 repo wf's tools, and `myfactory status` says when `.mcp.json` lacks them.
 It also sets the Claude Code hooks that call what the factory registers
 with `on_hook` and `guard`, tell each session the lines it adds with

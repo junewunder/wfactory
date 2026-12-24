@@ -16,6 +16,18 @@ pub(super) fn was_built_on_purpose(exe: &Path) -> bool {
 }
 
 impl Install {
+    pub(super) fn remote_in_quotes(&self) -> String {
+        let without_a_sign_in = match self.remote.split_once("://") {
+            Some((scheme, rest)) => {
+                let host_ends = rest.find('/').unwrap_or(rest.len());
+                let host_starts = rest[..host_ends].rfind('@').map_or(0, |at| at + 1);
+                format!("{scheme}://{}", &rest[host_starts..])
+            }
+            None => self.remote.clone(),
+        };
+        lane::shell_join(&[without_a_sign_in])
+    }
+
     fn asks_the_scripts(&self, question: &str, checkout: &Path) -> Option<String> {
         let functions = self.filled(include_str!("whose.sh"));
         let asked = Command::new("sh")

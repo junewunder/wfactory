@@ -1,7 +1,14 @@
 # Whose code a checkout holds: `whose FOLDER` says own, or what else it is. A branch is a
-# stranger's when its remote is an address and not the name of one, or when it follows a ref
-# that is no branch, as `gh pr checkout` leaves it. A detached commit is one when no branch
-# of the project holds it. Whatever git cannot answer is a stranger's too.
+# stranger's when it follows a remote other than the project's, by name or by address, or a
+# ref that is no branch, as `gh pr checkout` leaves it. A detached commit is one when no
+# branch of the project holds it. Whatever git cannot answer is a stranger's too.
+project=@REMOTE@
+
+is_the_projects() {
+  address=$(git ls-remote --get-url -- "$1") && [ -n "$address" ] &&
+    [ "$address" = "$(git ls-remote --get-url -- "$project")" ]
+}
+
 from_pull_request() {
   case $1 in
   *refs/pull/[0-9]*)
@@ -24,7 +31,11 @@ whose_branch() {
   case $remote in
   '' | .) echo own && return ;;
   esac
-  git config --get "remote.$remote.url" >/dev/null && echo own && return
+  is_the_projects "$remote" && echo own && return
+  if git config --get "remote.$remote.url" >/dev/null; then
+    echo "the branch ${merges#refs/heads/} of the remote $remote (the project's is $project)"
+    return
+  fi
   case $remote in
   *://*@*) remote=${remote%%://*}://${remote#*@} ;;
   esac
@@ -44,9 +55,13 @@ is_a_fetched_branch() {
     case $1 in
     ${spec#*:})
       case $spec in
-      refs/heads/*) is_one=0 ;;
+      refs/heads/*) ;;
       *) return 1 ;;
       esac
+      name=${line%% *}
+      name=${name#remote.}
+      is_the_projects "${name%.fetch}" || return 1
+      is_one=0
       ;;
     esac
   done
