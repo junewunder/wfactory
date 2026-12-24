@@ -7,6 +7,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use test_services::command_in_world;
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
 const GROUND_RULES: &str = "Count with the factory's tools rather than by hand.";
@@ -40,7 +41,7 @@ impl Checkout {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(FACTORY);
+        let mut command = command_in_world(FACTORY, &self.root);
         command
             .args(args)
             .current_dir(&self.root)
@@ -87,7 +88,7 @@ fn mcp_of_session(dir: &Path, session: Option<&str>) -> Mcp {
 }
 
 fn mcp_started_as(name: &Path, dir: &Path, session: Option<&str>) -> Mcp {
-    let mut command = Command::new(FACTORY);
+    let mut command = command_in_world(FACTORY, dir);
     command
         .arg0(name)
         .arg("mcp")
@@ -541,7 +542,7 @@ fn a_job_a_killed_owners_server_left_running_is_stopped_at_its_limit_without_it(
 fn a_state_dir_given_to_an_owners_session_is_the_one_it_names() {
     let checkout = Checkout::new();
     let elsewhere = checkout.root.join("elsewhere");
-    let output = Command::new(FACTORY)
+    let output = command_in_world(FACTORY, &checkout.root)
         .arg("mcp")
         .current_dir(&checkout.root)
         .env("WF_STATE_DIR", &elsewhere)

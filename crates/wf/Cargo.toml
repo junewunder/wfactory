@@ -39,3 +39,4 @@ change-notes.workspace = true
 public-api.workspace = true
 rusqlite.workspace = true
 store = { workspace = true, features = ["older-stores"] }
+test-services.workspace = true

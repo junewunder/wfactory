@@ -152,7 +152,7 @@ impl Case {
     }
 
     fn asks_for_no_use(&self, repo: &Path, candidate: &str) -> Command {
-        let mut command = wfactory();
+        let mut command = wfactory(self.dir.path());
         command
             .args(["--json", "case", "check", "greet", "--candidate", candidate])
             .arg("--repo")

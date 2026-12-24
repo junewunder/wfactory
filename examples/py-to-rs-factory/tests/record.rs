@@ -8,6 +8,7 @@ use py_to_rs_factory::{
     Bench, Described, FUNCTIONS, GENERATOR, Kind, Recording, draw, write_library, written_input,
 };
 use sha2::{Digest, Sha256};
+use test_services::command_in_world;
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_py-to-rs-factory");
 const SAME: i32 = 0;
@@ -48,7 +49,7 @@ impl Desk {
     }
 
     fn command(&self, name: &str, args: &[&str]) -> Command {
-        let mut command = Command::new(FACTORY);
+        let mut command = command_in_world(FACTORY, self.dir.path());
         command
             .arg(name)
             .args(args)

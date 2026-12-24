@@ -128,7 +128,7 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> std::process::Command {
-        let mut command = wfactory();
+        let mut command = wfactory(self.state.path());
         command
             .current_dir(self.state.path())
             .env("WF_STATE_DIR", self.state.path())

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
 use serde_json::{Value, json};
+use test_services::command_in_world;
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
 const SESSION: &str = "a-session";
@@ -71,7 +72,7 @@ impl Factory {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(FACTORY);
+        let mut command = command_in_world(FACTORY, &self.root);
         command
             .args(args)
             .current_dir(&self.root)
@@ -227,7 +228,7 @@ fn mcp_in(dir: &Path, session: Option<&str>) -> Mcp {
 }
 
 fn mcp_with(dir: &Path, vars: &[(&str, &str)]) -> Mcp {
-    let mut command = Command::new(FACTORY);
+    let mut command = command_in_world(FACTORY, dir);
     command
         .arg("mcp")
         .current_dir(dir)

@@ -1,0 +1,109 @@
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use crate::Unreachable;
+use crate::promised::{ADMISSION_LOCK, runtime_dir};
+
+pub const ADMISSION_DIR_ENV: &str = "WF_ADMISSION_DIR";
+const LOCK_IN_ITS_FOLDER: &str = "admission.lock";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Admits {
+    WithTheMachine,
+    ApartIn(String),
+    Nothing { why: String },
+}
+
+impl Admits {
+    pub fn asked(dir: Option<OsString>) -> Admits {
+        match dir {
+            None => Admits::WithTheMachine,
+            Some(dir) => world_at(PathBuf::from(dir))
+                .map_or_else(|why| Admits::Nothing { why }, Admits::ApartIn),
+        }
+    }
+
+    pub fn apart_in(&self) -> Option<&str> {
+        match self {
+            Admits::ApartIn(dir) => Some(dir),
+            Admits::WithTheMachine | Admits::Nothing { .. } => None,
+        }
+    }
+
+    pub(crate) fn lock(&self) -> Result<PathBuf, Unreachable> {
+        match self {
+            Admits::WithTheMachine => Ok(runtime_dir().join(ADMISSION_LOCK)),
+            Admits::ApartIn(dir) => Ok(PathBuf::from(dir).join(LOCK_IN_ITS_FOLDER)),
+            Admits::Nothing { why } => Err(Unreachable { why: why.clone() }),
+        }
+    }
+}
+
+fn world_at(dir: PathBuf) -> Result<String, String> {
+    let shown = dir.display().to_string();
+    let refused = |why: &str| {
+        format!(
+            "{ADMISSION_DIR_ENV} is {shown:?}, {why}: a test sets it to its own folder, and a real factory leaves it unset"
+        )
+    };
+    if !dir.is_absolute() {
+        return Err(refused("which is not an absolute path"));
+    }
+    let real = dir
+        .canonicalize()
+        .map_err(|error| refused(&format!("which cannot be found ({error})")))?;
+    if !real.is_dir() {
+        return Err(refused("which is no folder"));
+    }
+    real.into_os_string()
+        .into_string()
+        .ok()
+        .filter(|path| !path.chars().any(char::is_control))
+        .ok_or_else(|| refused("which holds characters a job cannot be marked with"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::{Admits, LOCK_IN_ITS_FOLDER};
+    use crate::{ADMISSION_LOCK, runtime_dir};
+
+    #[test]
+    fn a_factory_told_nothing_shares_the_machines_lock_and_one_told_a_folder_has_its_own() {
+        let machine = Admits::asked(None);
+        assert_eq!(machine.apart_in(), None);
+        assert_eq!(machine.lock().unwrap(), runtime_dir().join(ADMISSION_LOCK));
+
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap();
+        let link = real.join("link");
+        std::fs::create_dir(real.join("world")).unwrap();
+        std::os::unix::fs::symlink(real.join("world"), &link).unwrap();
+        let apart = Admits::asked(Some(link.into_os_string()));
+        assert_eq!(apart.apart_in(), real.join("world").to_str());
+        assert_eq!(
+            apart.lock().unwrap(),
+            real.join("world").join(LOCK_IN_ITS_FOLDER)
+        );
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_a_world_admits_nothing_instead_of_joining_the_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        for (asked, says) in [
+            (OsString::new(), "not an absolute path"),
+            (OsString::from("a/world"), "not an absolute path"),
+            (dir.path().join("gone").into_os_string(), "cannot be found"),
+            (file.into_os_string(), "is no folder"),
+        ] {
+            let admits = Admits::asked(Some(asked));
+            assert_eq!(admits.apart_in(), None);
+            let why = admits.lock().unwrap_err().why;
+            assert!(why.contains(says), "{why}");
+            assert!(why.contains("a real factory leaves it unset"), "{why}");
+        }
+    }
+}

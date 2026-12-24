@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{Value, json};
+use test_services::command_in_world;
 use tracing_subscriber::layer::SubscriberExt;
 
 struct Session {
@@ -207,7 +208,7 @@ fn fixture() -> tempfile::TempDir {
 }
 
 fn report(state_dir: &Path, args: &[&str]) -> Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
         .args(["--json", "report", "tools"])
         .args(args)
         .env("WF_STATE_DIR", state_dir)
@@ -505,7 +506,7 @@ fn the_json_names_every_section_and_the_text_reads_as_a_report() {
             "reads"
         ]
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), temp.path())
         .args(["report", "tools", "--top", "1"])
         .env("WF_STATE_DIR", temp.path())
         .output()
@@ -604,7 +605,7 @@ fn a_reviewers_calls_are_counted_apart_from_the_sessions_of_its_kind() {
         shapes(&reviews["reads"]),
         [(String::from("src/lib.rs"), 2, 2)]
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
         .args(["report", "tools"])
         .env("WF_STATE_DIR", state_dir)
         .output()
@@ -624,7 +625,7 @@ fn a_reviewers_calls_are_counted_apart_from_the_sessions_of_its_kind() {
 #[test]
 fn a_log_with_no_tool_calls_says_so() {
     let temp = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), temp.path())
         .args(["report", "tools"])
         .env("WF_STATE_DIR", temp.path())
         .output()
@@ -752,7 +753,7 @@ impl Transcripts {
     }
 
     fn run(&self, args: &[&str]) -> std::process::Output {
-        let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+        let output = command_in_world(env!("CARGO_BIN_EXE_wf"), self.temp.path())
             .args(args)
             .args(["report", "tools", "--transcripts", "../transcripts"])
             .current_dir(self.temp.path().join("repo"))
@@ -848,7 +849,7 @@ fn since_reads_the_time_on_a_transcripts_line() {
     };
     let transcripts =
         Transcripts::new().session("one.jsonl", &[line("/w/a", bash("git status")), recent]);
-    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), transcripts.temp.path())
         .args([
             "--json",
             "report",
@@ -946,7 +947,7 @@ impl Worktrees {
     }
 
     fn run(&self, args: &[&str]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_wf"))
+        command_in_world(env!("CARGO_BIN_EXE_wf"), &self.root)
             .args(["report", "tools"])
             .args(args)
             .current_dir(&self.root)

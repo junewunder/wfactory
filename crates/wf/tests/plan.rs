@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
+use test_services::command_in_world;
 
 struct Queue {
     dir: tempfile::TempDir,
@@ -23,7 +24,7 @@ impl Queue {
     }
 
     fn wf(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_wf"))
+        command_in_world(env!("CARGO_BIN_EXE_wf"), self.dir.path())
             .args(args)
             .current_dir(self.dir.path())
             .env("GIT_CEILING_DIRECTORIES", self.dir.path().parent().unwrap())

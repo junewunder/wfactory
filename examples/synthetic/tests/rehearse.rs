@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use synthetic::CHECK;
 use synthetic_factory::{Asked, Rehearsal, Workload};
+use test_services::command_in_world;
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_synthetic-factory");
 const PATIENCE: Duration = Duration::from_secs(120);
@@ -174,7 +175,7 @@ fn two_lanes_each_take_units_and_every_change_is_on_a_default_branch_that_passes
     for change in script.changes() {
         assert!(change.is_held_by(&tree).unwrap(), "{change:?}");
     }
-    let checked = Command::new(CHECK[0])
+    let checked = command_in_world(CHECK[0], around.path())
         .args(&CHECK[1..])
         .current_dir(&tree)
         .output()
@@ -191,7 +192,7 @@ fn the_command_lands_four_changes_without_gh_and_leaves_nothing() {
     let around = tempfile::tempdir().unwrap();
     let temporary = around.path().join("tmp");
     std::fs::create_dir(&temporary).unwrap();
-    let ran = Command::new(FACTORY)
+    let ran = command_in_world(FACTORY, around.path())
         .args([
             "rehearse",
             "--seed",
@@ -239,7 +240,7 @@ fn a_killed_rehearsal_is_cleaned_up_after() {
     let around = tempfile::tempdir().unwrap();
     let temporary = around.path().join("tmp");
     std::fs::create_dir(&temporary).unwrap();
-    let mut command = Command::new(FACTORY)
+    let mut command = command_in_world(FACTORY, around.path())
         .args(["rehearse", "--session-time", "1h", "--time-limit", "1h"])
         .current_dir(around.path())
         .env("TMPDIR", &temporary)
@@ -275,7 +276,7 @@ exec '{systemctl}' "$@"
         calls = calls.display(),
         systemctl = on_path("systemctl").display(),
     );
-    let mut command = Command::new(FACTORY)
+    let mut command = command_in_world(FACTORY, around.path())
         .args(["rehearse", "--session-time", "1h", "--time-limit", "1h"])
         .current_dir(around.path())
         .env("TMPDIR", &temporary)
@@ -319,7 +320,7 @@ until [ "$(merged "$3")" -ge 2 ]; do sleep 0.05; done
         git = on_path("git").display(),
         held = held.display(),
     );
-    let ran = Command::new(FACTORY)
+    let ran = command_in_world(FACTORY, around.path())
         .args(["rehearse", "--lanes", "1", "--changes", "2"])
         .args(["--time-limit", "1ms"])
         .current_dir(around.path())
