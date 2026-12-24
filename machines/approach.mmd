@@ -1,0 +1,8 @@
+stateDiagram-v2
+    [*] --> first
+    first --> first_refused: another_asked
+    first_refused --> second: tree_put_back
+    second --> second_refused: another_asked
+    second_refused --> third: tree_put_back
+    third --> none_left: another_asked
+    none_left --> none_left: another_asked
