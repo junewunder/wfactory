@@ -33,6 +33,7 @@ mod sleep_poll;
 mod spent;
 mod spent_command;
 mod spent_jobs;
+mod spent_trend;
 mod subcommands;
 mod telling;
 mod unit_work;
@@ -80,5 +81,9 @@ pub use crate::spent::{AttemptSpent, Part, Parts, StillRunning, UnitSpent, unit_
 pub use crate::spent_jobs::{
     JobRun, JobsSpent, RankedBy, UnitJobsSpent, UnitsSpent, Used, Work, WorkSpent, job_runs,
     jobs_spent, units_spent,
+};
+pub use crate::spent_trend::{
+    Both, CheckOfAChange, CheckRuns, CheckTrend, FullCheck, MIN_PASSING_RUNS, PeriodTrend,
+    RunsPerChange, Trend, trend,
 };
 pub use crate::unit_work::{Checkout, NamedUnit, Unread, is_in_flight};
