@@ -3,6 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use anyhow::Context;
 use jiff::SignedDuration;
 use lane::{
     ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, GITHUB_READ_TOOL, GithubRead, JOB_TOOL,
@@ -156,6 +157,7 @@ pub struct Server<'a> {
     pub max_attempts: u32,
     pub unanswered: Unanswered,
     pub prepare: Option<Prepare>,
+    pub instructions_unheard: bool,
     pub new_tests_command: Vec<String>,
 }
 
@@ -273,6 +275,23 @@ pub fn store_moved_answer(
         ));
     }
     answer
+}
+
+pub fn unheard(instructions: &str) -> String {
+    format!(
+        "This session began before its harness was built, so it has not heard what the harness tells a session at its start:\n{instructions}"
+    )
+}
+
+pub fn take_held_request(file: &Path) -> anyhow::Result<String> {
+    let held = std::fs::read_to_string(file).with_context(|| {
+        format!(
+            "cannot read {}, the request the launcher held for this server: start the session again",
+            file.display()
+        )
+    })?;
+    std::fs::remove_file(file).with_context(|| format!("cannot remove {}", file.display()))?;
+    Ok(held.trim_end_matches('\n').to_owned())
 }
 
 fn is_tool_call(message: &Value) -> bool {
@@ -404,7 +423,10 @@ impl Server<'_> {
         };
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         let result = match method {
-            "initialize" => Ok(self.initialize(&params)),
+            "initialize" => {
+                self.instructions_unheard = false;
+                Ok(self.initialize(&params))
+            }
             "ping" => Ok(json!({})),
             "tools/list" => Ok(self.offer_tools()),
             "tools/call" => self.call(&params),
@@ -879,10 +901,11 @@ impl Server<'_> {
                 "tool.called"
             ),
         }
-        Ok(json!({
-            "content": [{ "type": "text", "text": answer.text }],
-            "isError": answer.refused,
-        }))
+        let mut content = vec![json!({ "type": "text", "text": answer.text })];
+        if std::mem::take(&mut self.instructions_unheard) {
+            content.push(json!({ "type": "text", "text": unheard(&self.instructions()) }));
+        }
+        Ok(json!({ "content": content, "isError": answer.refused }))
     }
 
     fn submit(&mut self, arguments: Value) -> Answer {
@@ -1979,6 +2002,7 @@ mod tests {
                 max_attempts: 1,
                 unanswered: Unanswered::new(),
                 prepare: None,
+                instructions_unheard: false,
                 new_tests_command: vec![String::from("prove")],
             };
             let listed = server.tool_list();

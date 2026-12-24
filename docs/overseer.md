@@ -39,10 +39,11 @@ If it can't be undone, or the owner forbade the change outright, ask the same da
 ## Step back
 
 News says what happened, never what is getting slower.
+The `trend:` of each wake does: it puts each machine's last hours beside the day before, and leaves the judging to you.
 At least every four hours, and whenever landing slows, find what holds the whole run back:
 
 1. **Measure**, now against yesterday: changes landed per hour, time from finished to landed, what a full check costs in processor time, and work done twice.
-   `spent lanes`, `spent jobs`, `friction news` and `log --sql` have it.
+   `spent trend` prints these as the wake does; `spent lanes`, `spent jobs`, `friction news` and `log --sql` say where they come from.
 2. **Ask a fresh agent** what it would change if it could change anything.
    Give it the goal, the numbers and the log, but not your explanation: you have been defending the plan, and it hasn't.
 3. **Test the best answer** before building it: replay recorded days, or try it on one machine for an hour.

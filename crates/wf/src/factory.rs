@@ -79,6 +79,7 @@ pub struct Factory {
     requires: Vec<String>,
     needs_github_sign_in: bool,
     stack_lander: Option<(lane::RunCheck, String)>,
+    stack_lander_quick_check: Option<lane::RunCheck>,
     stack_lander_same_check: Vec<lane::RunCheck>,
     stack_lander_keeps: u64,
     stack_lander_resolvers: Vec<lane::Resolver>,
@@ -133,6 +134,7 @@ impl Factory {
             requires: Vec::new(),
             needs_github_sign_in: false,
             stack_lander: None,
+            stack_lander_quick_check: None,
             stack_lander_same_check: Vec::new(),
             stack_lander_keeps: lane::DEFAULT_MOST_IGNORED_BYTES,
             stack_lander_resolvers: Vec::new(),
@@ -340,6 +342,11 @@ impl Factory {
 
     pub fn stack_lander(mut self, gate: lane::RunCheck, gate_status: &str) -> Factory {
         self.stack_lander = Some((gate, gate_status.to_owned()));
+        self
+    }
+
+    pub fn stack_lander_quick_check(mut self, check: lane::RunCheck) -> Factory {
+        self.stack_lander_quick_check = Some(check);
         self
     }
 

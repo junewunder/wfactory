@@ -102,6 +102,7 @@ machines! {
     pub mod stack_check;
     pub mod claim_hold;
     pub mod goal_lane;
+    pub mod stand_in;
 }
 
 #[cfg(test)]

@@ -24,6 +24,8 @@ pub struct HandedOver {
     pub started: Vec<StartedBefore>,
     pub served_until: Timestamp,
     pub refusal_if_not_served: Value,
+    #[serde(default)]
+    pub instructions_unheard: bool,
     #[serde(skip)]
     pub input: Vec<u8>,
 }
@@ -133,6 +135,7 @@ mod tests {
             }],
             served_until: Timestamp::UNIX_EPOCH,
             refusal_if_not_served: json!({"id": "x\ny"}),
+            instructions_unheard: true,
             input: b"one\ntwo\n\xe2\x82".to_vec(),
         };
         let path = handed.write(state.path()).unwrap();
