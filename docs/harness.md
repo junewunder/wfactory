@@ -160,7 +160,7 @@ Everything it promises nothing about is the factory's own Rust.
   It is used only on a stack that holds all it was settled onto, and settled anew otherwise.
   With `Factory::stack_lander_checks_reused_conflicts_with` a conflict settled anew is first solved as that pull request's earlier ones were, also by a stack lander started again, and needs git 2.43.
   A file is solved so only if each of its conflicting parts is the same as one solved before, and what was settled beside the conflicting files comes with it.
-  When that solves every file, the check named there judges the merge instead of the command, with the same exit codes, and it is no try.
+  When that solves every file, those a `Resolver::writes_again` writes are written, and then the check named there judges the merge instead of the command, with the same exit codes, and it is no try.
   When the check refuses it, those solutions are dropped and the command settles the whole conflict, as it also does when the check could not run.
   Otherwise the command gets only the files left, with the others staged.
   `conflict.reused` in the log says which files were solved so, which were left, and whether the merge compiled.

@@ -776,6 +776,18 @@ impl ConflictSettler {
         settle: &mut dyn FnMut(&ToSettle<'_>) -> Result<Settling, E>,
     ) -> Result<Result<String, Settling>, E> {
         let tree = merge.path;
+        let writes_again = || {
+            merge
+                .write_the_files_again(&self.plans.resolvers, written)
+                .map_err(Error::from)
+        };
+        let nothing_is_left = conflicted.is_empty();
+        if nothing_is_left {
+            if let Some(why) = writes_again()? {
+                return Ok(Err(Settling::NotSettled { why }));
+            }
+            merge.leaves_only_what_is_staged().map_err(Error::from)?;
+        }
         if !handed.is_empty() {
             let said = settle(&ToSettle {
                 tree,
@@ -793,10 +805,7 @@ impl ConflictSettler {
         if let Some(why) = faults {
             return Ok(Err(Settling::NotSettled { why }));
         }
-        let not_written = merge
-            .write_the_files_again(&self.plans.resolvers, written)
-            .map_err(Error::from)?;
-        if let Some(why) = not_written {
+        if !nothing_is_left && let Some(why) = writes_again()? {
             return Ok(Err(Settling::NotSettled { why }));
         }
         let files = self
@@ -916,5 +925,12 @@ impl Merge<'_> {
         written: &[String],
     ) -> Result<Option<String>, ToolError> {
         self.write_again(resolvers, written, &mut Vec::new(), &|_| {})
+    }
+
+    fn leaves_only_what_is_staged(&self) -> Result<(), ToolError> {
+        self.git
+            .run(self.path, &["checkout-index", "-q", "-f", "-a"])?;
+        self.git.run(self.path, &["clean", "-q", "-f", "-d"])?;
+        Ok(())
     }
 }
