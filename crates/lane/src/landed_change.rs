@@ -90,7 +90,7 @@ impl Landings<'_> {
             if let Some(number) = step.pull_request
                 && !matches!(brought, Brought::ItsWholeChange)
                 && !within.contains(before.as_str())
-                && !self.squashed(step)?
+                && (matches!(brought, Brought::ItsHeadAsItIs) || !self.squashed(step)?)
             {
                 doubted.push((before, WhyNotSure::BelowPullRequest(number)));
                 continue;

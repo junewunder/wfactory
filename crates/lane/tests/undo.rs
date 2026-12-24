@@ -1270,6 +1270,19 @@ fn a_branch_pushed_straight_onto_main_gets_no_revert() {
 }
 
 #[test]
+fn a_branch_pushed_straight_onto_main_before_the_factory_could_squash_it_gets_no_revert() {
+    let github = Github::new();
+    github.commit("one.txt", "1");
+    let head = github.commit("two.txt", "2");
+    github.push();
+    let id = github.done("pushed while it waited for a lane");
+    github.factory_squashes(id, 1, &head, &head);
+    let undone = withheld(&github.harness, id);
+    assert_eq!(whys(&undone), [WhyNotSure::BelowPullRequest(1)]);
+    assert!(undone.not_sure[0].commit.ends_with("write one.txt"));
+}
+
+#[test]
 fn a_squash_that_holds_more_than_the_recorded_head_or_whose_head_is_lost_gets_no_revert() {
     let github = Github::new();
     let seen = github.branch_with("one", "one.txt");
