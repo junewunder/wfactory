@@ -813,6 +813,7 @@ fn a_reopen_moves_the_closing_behind_the_earlier_ones_and_changes_nothing_else()
         trial_counts: Vec::new(),
         sessions_used: None,
         usage: None,
+        too_easy: None,
     });
     expected.outcome = None;
     expected.learned.clear();

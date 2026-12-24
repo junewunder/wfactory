@@ -175,7 +175,7 @@ impl Case {
         std::fs::write(
             path,
             format!(
-                "{written}[arms]\nbaseline = \"{baseline}\"\nchanged = \"{changed}\"\nrepeats = 1\ncompare_whole_arms = {whole}\n"
+                "{written}[arms]\nbaseline = \"{baseline}\"\nchanged = \"{changed}\"\nrepeats = 1\ncompare_whole_arms = {whole}\ncompare_cost_and_time = true\n"
             ),
         )
         .unwrap();

@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use experiments::{Answer, Id, PlannedTrial, Record, Records, SessionCount, State, Trials};
+use experiments::{
+    Answer, Id, PlannedTrial, Reading, Record, Records, SessionCount, State, TooEasy, Trials,
+};
 use serde::{Deserialize, Serialize};
 use wf::anyhow::{Error, Result, ensure};
 use wf::{
@@ -39,12 +41,17 @@ struct SoFar {
     next: Option<usize>,
     sessions: SessionCount,
     flipped_to_fail: usize,
+    #[serde(default)]
+    set_aside: usize,
+    #[serde(default)]
+    too_easy: Option<TooEasy>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ends {
     AtTheLimit { flipped: usize, limit: u32 },
-    AllRecorded,
+    TooEasy(TooEasy),
+    AllRecorded { set_aside: usize },
     OutOfSessions { sessions: SessionCount },
 }
 
@@ -88,11 +95,17 @@ impl Planned {
         let trials = kept.of_experiment(self.record.id())?;
         let is_recorded =
             |planned: &PlannedTrial| trials.iter().any(|trial| planned.is_recorded_by(trial));
+        let comparison = self.record.compare(&trials)?;
         Ok(SoFar {
             recorded: self.trials.iter().filter(|it| is_recorded(it)).count(),
-            next: self.trials.iter().position(|it| !is_recorded(it)),
+            next: self
+                .trials
+                .iter()
+                .position(|it| !is_recorded(it) && !comparison.sets_aside(it.side, &it.case)),
             sessions: kept.session_count(&self.record)?,
-            flipped_to_fail: self.record.compare(&trials)?.count(Answer::FlippedToFail),
+            flipped_to_fail: comparison.count(Answer::FlippedToFail),
+            set_aside: comparison.read_as(Reading::SetAside).count(),
+            too_easy: comparison.too_easy(),
         })
     }
 
@@ -154,8 +167,13 @@ impl SoFar {
         if let Some(limit) = limit.filter(|limit| flipped > 0 && flipped >= *limit as usize) {
             return Then::End(Ends::AtTheLimit { flipped, limit });
         }
+        if let Some(too_easy) = self.too_easy {
+            return Then::End(Ends::TooEasy(too_easy));
+        }
         match self.next {
-            None => Then::End(Ends::AllRecorded),
+            None => Then::End(Ends::AllRecorded {
+                set_aside: self.set_aside,
+            }),
             Some(_) if self.sessions.sessions_left() == Some(0) => Then::End(Ends::OutOfSessions {
                 sessions: self.sessions,
             }),
@@ -183,7 +201,13 @@ impl std::fmt::Display for Ends {
                     cases(*flipped)
                 )
             }
-            Ends::AllRecorded => f.write_str("every trial in its plan has run"),
+            Ends::TooEasy(too_easy) => write!(f, "it stopped because its cases are {too_easy}"),
+            Ends::AllRecorded { set_aside: 0 } => f.write_str("every trial in its plan has run"),
+            Ends::AllRecorded { set_aside } => write!(
+                f,
+                "every trial in its plan has run but those under the changed arm on {set_aside} {} the baseline arm passed every time",
+                cases(*set_aside)
+            ),
             Ends::OutOfSessions { sessions } => write!(
                 f,
                 "it stopped because its session budget has none left, with {sessions} used"
@@ -348,6 +372,8 @@ mod tests {
                 budget: Some(3),
             },
             flipped_to_fail,
+            set_aside: 0,
+            too_easy: None,
         }
     }
 
@@ -361,7 +387,11 @@ mod tests {
             (so_far(Some(2), 2, 1), Some(2), Then::Run(2)),
             (so_far(Some(2), 2, 1), Some(1), at_the_limit(1, 1)),
             (so_far(None, 3, 2), Some(1), at_the_limit(2, 1)),
-            (so_far(None, 3, 0), Some(1), Then::End(Ends::AllRecorded)),
+            (
+                so_far(None, 3, 0),
+                Some(1),
+                Then::End(Ends::AllRecorded { set_aside: 0 }),
+            ),
         ] {
             assert_eq!(seen.then(limit), then, "{seen:?} {limit:?}");
         }

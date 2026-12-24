@@ -1,6 +1,7 @@
 use machines::experiment::Event;
 use serde::{Deserialize, Serialize};
 
+use crate::decisions::settles;
 use crate::records::Error;
 use crate::{ArmCounts, Id, Outcome, Record};
 
@@ -26,6 +27,8 @@ pub struct EarlierClosing {
     pub sessions_used: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<crate::UsageCount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub too_easy: Option<crate::TooEasy>,
 }
 
 impl EarlierClosing {
@@ -35,6 +38,7 @@ impl EarlierClosing {
             trial_counts: closed.trial_counts.clone(),
             sessions_used: closed.sessions_used,
             usage: closed.usage,
+            too_easy: closed.too_easy,
             learned: closed.learned.clone(),
             uncertain: closed.uncertain.clone()?,
             next: closed.next.clone()?,
@@ -53,6 +57,7 @@ pub(crate) fn set_aside(record: &mut Record, evidence: &str) {
     record.trial_counts.clear();
     record.sessions_used = None;
     record.usage = None;
+    record.too_easy = None;
 }
 
 pub(crate) fn refuse_forgetting(kept: &Record, record: &Record, event: Event) -> Result<(), Error> {
@@ -108,7 +113,15 @@ pub(crate) fn refuse_unclosing(record: &Record) -> Result<(), Error> {
         &record.learned,
         record.uncertain.as_deref(),
         record.next.as_deref(),
-    )
+    )?;
+    match (record.outcome, record.too_easy) {
+        (Some(outcome), Some(why)) if settles(outcome) => Err(Error::TooEasy {
+            title: record.title(),
+            outcome,
+            why,
+        }),
+        _ => Ok(()),
+    }
 }
 
 fn refuse_unsaid(
