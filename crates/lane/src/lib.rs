@@ -29,6 +29,7 @@ mod fence;
 mod files_copy;
 mod fixes_asked;
 mod gather;
+mod gh_log;
 mod git;
 mod github;
 mod give_back;
@@ -141,7 +142,7 @@ pub use crate::claude::{
     TRANSCRIPT_EXTENSION, default_projects_dir, limit_ended_by, mcp_config, parse_kept_transcript,
     parse_stream_json, project_dir_name, rate_limits_of, transcript_files,
 };
-pub use crate::clock::{Clock, OnSleep, Stopwatch, VirtualClock};
+pub use crate::clock::{Clock, OnSleep, SavedClock, Stopwatch, VirtualClock};
 pub use crate::codex::Codex;
 pub use crate::command::{HowItRan, Ran, Run};
 pub use crate::effort::{Effort, UnknownEffort};

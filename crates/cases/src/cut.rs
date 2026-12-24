@@ -187,6 +187,7 @@ fn write(root: &Path, state_dir: &Path, asked: &Cut<'_>) -> anyhow::Result<CutCa
         gate: None,
         owner_choice: None,
         test_paths: None,
+        also_told: None,
         fingerprint: None,
         sealed_check: None,
         recorded_answer: None,

@@ -6,6 +6,7 @@ mod awake;
 mod build;
 mod busy;
 mod cores;
+mod descendants;
 mod disk;
 mod disk_use;
 mod executable;
@@ -40,6 +41,7 @@ pub use crate::build::{
 };
 pub use crate::busy::{SQLITE_BUSY_FOR, SQLITE_BUSY_RETRY, retry_while_busy};
 pub use crate::cores::{Cores, LOADAVG, ONLINE, parse_loadavg, parse_online, read_cores};
+pub use crate::descendants::{Descendants, adopt_orphans, start_nothing_more_and_end_descendants};
 pub use crate::disk::Disk;
 pub use crate::disk_use::{DiskUse, DiskWalk, STAT_BLOCK_BYTES};
 pub use crate::executable::{ExecutableUnknown, executable, read_executable_at_start};
@@ -68,11 +70,12 @@ pub use crate::read::{READ_LIMITS, ReadLimits};
 pub use crate::reservation::{Reservation, Reserved};
 pub use crate::run::{call_began, run, version_of, version_on_path};
 pub use crate::scripted::{
-    Call, NOT_SCRIPTED, OnStart, OnStop, RefusesService, RefusesStart, Scripted,
+    Call, NOT_SCRIPTED, OnStart, OnStop, RefusesService, RefusesStart, SavedScript, Scripted,
 };
 pub use crate::service::{
-    InstallError, Installed, LOOK_AGAIN_EXIT, Lingering, RESTART_AFTER_SECS, Service,
-    WAIT_FOR_OWNER_EXIT, systemd_unit_env, systemd_unit_text,
+    InstallError, Installed, LOOK_AGAIN_EXIT, Lingering, RESTART_AFTER_SECS,
+    RESTART_AT_MOST_AFTER_SECS, RESTART_STEPS, Service, WAIT_FOR_OWNER_EXIT, systemd_unit_env,
+    systemd_unit_text,
 };
 pub use crate::show::{
     HELD_PROPERTY, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_held, parse_show,

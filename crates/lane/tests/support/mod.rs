@@ -2,8 +2,8 @@
 
 pub mod crash_points;
 pub mod fake_gh;
-mod left_behind;
-mod seeded;
+pub mod left_behind;
+pub mod seeded;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
@@ -994,7 +994,7 @@ impl Clock for PanicAt {
     fn now(&self) -> Timestamp {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
         match self.at {
-            Some(at) if at == call => crash_points::crash_at_a_clock_read(&self.inner),
+            Some(at) if at == call => std::panic::panic_any(CRASH),
             Some(_) => {}
             None => crash_points::pass_a_clock_read(&self.inner),
         }

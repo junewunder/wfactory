@@ -3,7 +3,7 @@ use std::path::Path;
 use wf::{ClaudeCode, Factory, Script, SessionEnv, Transcript, Worker, json};
 
 use crate::effort::Efforts;
-use crate::{CLAUDE_MODEL, offered, on_edit};
+use crate::{CLAUDE_MODEL, on_edit};
 
 const ALLOWED_AS_A_WHOLE: [&str; 4] = ["Bash", "WebFetch", "WebSearch", "Workflow"];
 
@@ -124,13 +124,9 @@ pub fn claude_with(efforts: Efforts) -> ClaudeCode {
     let settings = json!({
         "permissions": { "allow": ALLOWED_AS_A_WHOLE, "deny": denied },
         "hooks": {
-            "PreToolUse": [{
-                "matcher": "Bash",
-                "hooks": [{ "type": "command", "command": offered::hook() }],
-            }],
             "PostToolUse": [{
                 "matcher": on_edit::TOOLS.join("|"),
-                "hooks": [{ "type": "command", "command": offered::hook() }],
+                "hooks": [{ "type": "command", "command": on_edit::hook() }],
             }],
         },
     });
@@ -223,14 +219,16 @@ mod tests {
     }
 
     #[test]
-    fn shell_calls_and_edits_are_shown_to_the_factory_binary_wf_submit_names()
+    fn edits_are_shown_to_the_factory_binary_wf_submit_names_and_calls_are_left_to_the_guards()
     -> wf::anyhow::Result<()> {
         let hooks = &settings()?["hooks"];
-        let [before, after] = [&hooks["PreToolUse"][0], &hooks["PostToolUse"][0]];
-        assert_eq!(before["matcher"], "Bash");
+        assert!(
+            hooks["PreToolUse"].is_null(),
+            "Refuse a call with a guard (Factory::guard): the repository's .claude/settings.json asks the guards in a lane's session too, so a hook here refuses and logs a call twice"
+        );
+        let after = &hooks["PostToolUse"][0];
         assert_eq!(after["matcher"], "Edit|Write");
-        assert_eq!(before["hooks"], after["hooks"]);
-        let command = before["hooks"][0]["command"].as_str().unwrap_or_default();
+        let command = after["hooks"][0]["command"].as_str().unwrap_or_default();
         let dir = tempfile::tempdir()?;
         let factory = dir.path().join("the owner's build");
         os::write_program(&factory, "#!/bin/sh\necho \"$@\"\nexit 2\n")?;
@@ -242,7 +240,7 @@ mod tests {
         assert_eq!(ran.status.code(), Some(2), "{ran:?}");
         assert_eq!(
             String::from_utf8(ran.stdout)?.trim(),
-            format!("{} --quiet", offered::COMMAND)
+            format!("{} --quiet", on_edit::COMMAND)
         );
         Ok(())
     }

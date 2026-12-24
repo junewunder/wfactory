@@ -92,6 +92,9 @@ enum UnitState, open
 enum Verdict, open
 enum WhenRedAtBase, open
 enum WordsFrom, open
+enum guard::Answer, open
+enum guard::Example, open
+enum guard::Pattern, open
 enum hook::Answer, open
 enum hook::App
 enum hook::Ended, open
@@ -240,6 +243,7 @@ field FlakyTest::last_job: JobId
 field FlakyTest::last_unit: Option<UnitId>
 field FlakyTest::test: String
 field FlakyTest::times: u32
+field Gh::about: Option<String>
 field Gh::backoff: lane::github::Backoff
 field Gh::limit: std::time::Duration
 field Gh::program: std::path::PathBuf
@@ -557,6 +561,7 @@ field ToolError::TimedOut::limit: std::time::Duration
 field ToolError::TimedOut::program: String
 field ToolFn::Anywhere::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::OnUnit::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
+field ToolFn::OnWork::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
 field ToolScope::answers: &'a [Answer]
 field ToolScope::attempt: u32
 field ToolScope::session: &'a str
@@ -631,6 +636,23 @@ field Workspace::head: String
 field Workspace::held_by: Option<String>
 field Workspace::path: std::path::PathBuf
 field executable::ExecutableUnknown::why: String
+field guard::Advice::instead: String
+field guard::Advice::reason: String
+field guard::CommandLine::arguments_in_order: Vec<String>
+field guard::CommandLine::program: String
+field guard::Example::Edits::0: std::path::PathBuf
+field guard::Example::Runs::0: String
+field guard::Examples::let_through: Vec<guard::Example>
+field guard::Examples::stopped: Vec<guard::Example>
+field guard::Guard::advice: guard::Advice
+field guard::Guard::answer: guard::Answer
+field guard::Guard::examples: guard::Examples
+field guard::Guard::looks_again: Option<guard::LooksAgain>
+field guard::Guard::name: String
+field guard::Guard::stops: guard::Pattern
+field guard::Pattern::Edits::0: Vec<String>
+field guard::Pattern::Runs::0: Vec<guard::CommandLine>
+field guard::Pattern::Where::0: fn(&guard::Asked<'_>) -> bool
 field hook::Answer::ForAgent::0: String
 field hook::Answer::ForPerson::0: String
 field hook::Answer::Refusal::0: String
@@ -647,6 +669,11 @@ field hook::Event::step: Option<hook::Step>
 field hook::Event::subagent: Option<String>
 field hook::Handler::WithStore::0: fn(&hook::Event, &mut Hand<'_>) -> anyhow::Result<hook::Answer>
 field hook::Handler::WithoutStore::0: fn(&hook::Event, &Hand<'_, ()>) -> anyhow::Result<hook::Answer>
+field hook::Limits::after_tool: jiff::SignedDuration
+field hook::Limits::before_tool: jiff::SignedDuration
+field hook::Limits::prompt_sent: jiff::SignedDuration
+field hook::Limits::session_starts: jiff::SignedDuration
+field hook::Limits::stops: jiff::SignedDuration
 field hook::Moment::AfterTool::call: hook::Call
 field hook::Moment::AfterTool::ended: hook::Ended
 field hook::Moment::BeforeTool::0: hook::Call
@@ -1606,7 +1633,10 @@ fn Factory::every(self, &str, jiff::SignedDuration, EveryFn) -> Factory, in impl
 fn Factory::expects(self, &str, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::gh(self, Gh) -> Factory, in impl Factory
 fn Factory::ground_rules(self, &str) -> Factory, in impl Factory
+fn Factory::guard(self, guard::Guard) -> Factory, in impl Factory
+fn Factory::guards(&self) -> &[guard::Guard], in impl Factory
 fn Factory::holds_takes_while_paused(self, bool) -> Factory, in impl Factory
+fn Factory::hook_limits(self, hook::Limits) -> Factory, in impl Factory
 fn Factory::issue_lane(self, &str, IssueQueue) -> Factory, in impl Factory
 fn Factory::job_target(self, JobTarget) -> Factory, in impl Factory
 fn Factory::lander(self, Lander) -> Factory, in impl Factory
@@ -1661,6 +1691,7 @@ fn Gathered::bytes(&self) -> usize, in impl Gathered
 fn Gathered::is_picture(&self) -> bool, in impl Gathered
 fn Gathered::name(&self) -> &str, in impl Gathered
 fn Gathered::relative_path(&self) -> std::path::PathBuf, in impl Gathered
+fn Gh::asking_about(&self, &str, impl IntoIterator<Item = impl std::fmt::Display>) -> Gh, in impl Gh
 fn Gh::holds_sign_in(&self, &std::path::Path, &str, &std::collections::BTreeMap<String, String>) -> Result<bool, ToolError>, in impl Gh
 fn Gh::host_of(&self, &std::path::Path, &str) -> Result<String, ToolError>, in impl Gh
 fn Gh::impatient(&self) -> Gh, in impl Gh
@@ -1668,6 +1699,7 @@ fn Gh::ran(&self, &std::path::Path, &[&str]) -> Result<lane::git::Ran, ToolError
 fn Gh::rendered_issue(&self, &std::path::Path, &IssueRef) -> Result<String, lane::error::Error>, in impl Gh
 fn Gh::run(&self, &std::path::Path, &[&str]) -> Result<String, ToolError>, in impl Gh
 fn Gh::trusted(&self, &std::path::Path, &[&str]) -> Result<Trusted, lane::error::Error>, in impl Gh
+fn Gh::trusted_among<'t>(&self, &std::path::Path, &str, impl IntoIterator<Item = (u64, &'t str)>) -> Result<Trusted, lane::error::Error>, in impl Gh
 fn Gh::view(&self, &std::path::Path, u64) -> Result<lane::pull_request::Viewed, lane::error::Error>, in impl Gh
 fn Hand::checks_at(&mut self, &str) -> anyhow::Result<ChecksAt>, in impl Hand<'_>
 fn Hand::failed_at(&mut self, &str, &RunCheck) -> anyhow::Result<Option<FailedAt>>, in impl Hand<'_>
@@ -1984,6 +2016,16 @@ fn ensure_unit(&std::path::Path, &str, &NewUnit<'_>) -> anyhow::Result<Ensured>
 fn executable::executable() -> Result<std::path::PathBuf, executable::ExecutableUnknown>
 fn executable::read_executable_at_start()
 fn fence_around(&str) -> String
+fn guard::Asked::call(&self) -> &hook::Call, in impl<'a> guard::Asked<'a>
+fn guard::Asked::command(&self) -> Option<&str>, in impl<'a> guard::Asked<'a>
+fn guard::Asked::edited_file(&self) -> Option<&std::path::Path>, in impl<'a> guard::Asked<'a>
+fn guard::Asked::edited_path_in_checkout(&self) -> Option<&std::path::Path>, in impl<'a> guard::Asked<'a>
+fn guard::Asked::event(&self) -> &hook::Event, in impl<'a> guard::Asked<'a>
+fn guard::Asked::ran(&self) -> &[report::shell::Ran], in impl<'a> guard::Asked<'a>
+fn guard::CommandLine::new(&str, &[&str]) -> guard::CommandLine, in impl guard::CommandLine
+fn guard::Example::edits(&str) -> guard::Example, in impl guard::Example
+fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
+fn guard::faults(&[guard::Guard]) -> Vec<String>
 fn issue_in_output(&str, &str) -> Result<Issue, lane::error::Error>
 fn issue_key(&str, u64) -> String
 fn jobs::disk::DiskSpace::needs_owner(&self) -> bool, in impl jobs::disk::DiskSpace
@@ -2277,12 +2319,20 @@ impl Clone for WordsFrom
 impl Clone for WorkerChoice
 impl Clone for Workspace
 impl Clone for executable::ExecutableUnknown
+impl Clone for guard::Advice
+impl Clone for guard::Answer
+impl Clone for guard::CommandLine
+impl Clone for guard::Example
+impl Clone for guard::Examples
+impl Clone for guard::Guard
+impl Clone for guard::Pattern
 impl Clone for hook::Answer
 impl Clone for hook::App
 impl Clone for hook::Call
 impl Clone for hook::Ended
 impl Clone for hook::Event
 impl Clone for hook::Handler
+impl Clone for hook::Limits
 impl Clone for hook::Moment
 impl Clone for hook::StartedBy
 impl Clone for hook::Step
@@ -2449,8 +2499,10 @@ impl Copy for UnitEvent
 impl Copy for UnitId
 impl Copy for UnitState
 impl Copy for WordsFrom
+impl Copy for guard::Answer
 impl Copy for hook::App
 impl Copy for hook::Handler
+impl Copy for hook::Limits
 impl Copy for hook::StartedBy
 impl Copy for hook::Step
 impl Copy for lane::journal::SessionsUsedUp
@@ -2490,6 +2542,8 @@ impl Default for Transcript
 impl Default for Wait
 impl Default for WordsFrom
 impl Default for WorkerChoice
+impl Default for guard::Examples
+impl Default for hook::Limits
 impl Default for lane::github::Backoff
 impl Default for lane::issue_queue::IssueListing
 impl Default for lane::owner_calls::UnitsSpans
@@ -2626,8 +2680,14 @@ impl Eq for WordsFrom
 impl Eq for WorkerChoice
 impl Eq for Workspace
 impl Eq for executable::ExecutableUnknown
+impl Eq for guard::Advice
+impl Eq for guard::Answer
+impl Eq for guard::CommandLine
+impl Eq for guard::Example
+impl Eq for guard::Examples
 impl Eq for hook::Answer
 impl Eq for hook::App
+impl Eq for hook::Limits
 impl Eq for hook::StartedBy
 impl Eq for hook::Step
 impl Eq for jobs::disk::DiskSpace
@@ -2923,11 +2983,17 @@ impl PartialEq for WordsFrom
 impl PartialEq for WorkerChoice
 impl PartialEq for Workspace
 impl PartialEq for executable::ExecutableUnknown
+impl PartialEq for guard::Advice
+impl PartialEq for guard::Answer
+impl PartialEq for guard::CommandLine
+impl PartialEq for guard::Example
+impl PartialEq for guard::Examples
 impl PartialEq for hook::Answer
 impl PartialEq for hook::App
 impl PartialEq for hook::Call
 impl PartialEq for hook::Ended
 impl PartialEq for hook::Event
+impl PartialEq for hook::Limits
 impl PartialEq for hook::Moment
 impl PartialEq for hook::StartedBy
 impl PartialEq for hook::Step
@@ -3449,11 +3515,19 @@ impl std::fmt::Debug for WordsFrom
 impl std::fmt::Debug for WorkerChoice
 impl std::fmt::Debug for Workspace
 impl std::fmt::Debug for executable::ExecutableUnknown
+impl std::fmt::Debug for guard::Advice
+impl std::fmt::Debug for guard::Answer
+impl std::fmt::Debug for guard::CommandLine
+impl std::fmt::Debug for guard::Example
+impl std::fmt::Debug for guard::Examples
+impl std::fmt::Debug for guard::Guard
+impl std::fmt::Debug for guard::Pattern
 impl std::fmt::Debug for hook::Answer
 impl std::fmt::Debug for hook::App
 impl std::fmt::Debug for hook::Call
 impl std::fmt::Debug for hook::Ended
 impl std::fmt::Debug for hook::Event
+impl std::fmt::Debug for hook::Limits
 impl std::fmt::Debug for hook::Moment
 impl std::fmt::Debug for hook::StartedBy
 impl std::fmt::Debug for hook::Step
@@ -3634,6 +3708,7 @@ impl std::fmt::Display for UnitEvent
 impl std::fmt::Display for UnitId
 impl std::fmt::Display for UnitState
 impl std::fmt::Display for executable::ExecutableUnknown
+impl std::fmt::Display for guard::Answer
 impl std::fmt::Display for hook::App
 impl std::fmt::Display for jobs::disk::DiskSpace
 impl std::fmt::Display for jobs::error::Error
@@ -3709,6 +3784,7 @@ impl strum::EnumIter for UnitState
 impl strum::EnumIter for tracker::grants::Grantable
 impl strum::IntoStaticStr for UnitEvent
 impl strum::IntoStaticStr for UnitState
+impl strum::IntoStaticStr for guard::Answer
 impl strum::IntoStaticStr for hook::Answer
 impl strum::IntoStaticStr for hook::Moment
 struct Answer, open
@@ -3806,8 +3882,14 @@ struct Workspace, open
 struct Writer<'c>
 struct cache::cache::Claim, unnamed
 struct executable::ExecutableUnknown, open
+struct guard::Advice, open
+struct guard::Asked<'a>
+struct guard::CommandLine, open
+struct guard::Examples, open
+struct guard::Guard, open
 struct hook::Call, open
 struct hook::Event, open
+struct hook::Limits, open
 struct hook::Step, open
 struct jobs::machine::BadMachineFile, unnamed
 struct jobs::types::Ending, unnamed
@@ -3948,6 +4030,7 @@ type ProbeFn = fn(&str) -> Result<Option<String>, String>
 type Program = fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>
 type ResolveFn = fn(&std::path::Path, &[String]) -> Result<(), String>
 type ScopeOf = fn(&Unit) -> String
+type guard::LooksAgain = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Advice>>
 type lane::NamedWorkers = std::collections::BTreeMap<String, std::sync::Arc<dyn Worker + Send + Sync>>, unnamed
 type lane::lander::Landing = Result<Result<Landed, Refusal>, Stop>, unnamed
 type machines::Machine::Event: 'static + Copy + Eq + std::fmt::Debug + std::fmt::Display + strum::IntoEnumIterator
@@ -4158,6 +4241,7 @@ variant ToolError::Spawn {}, open
 variant ToolError::TimedOut {}, open
 variant ToolFn::Anywhere(), open
 variant ToolFn::OnUnit(), open
+variant ToolFn::OnWork(), open
 variant Trust::Fenced, open
 variant Trust::HashedByWf, open
 variant Trust::PartlyStated, open
@@ -4200,6 +4284,13 @@ variant WordsFrom::Everyone, open
 variant WordsFrom::Nobody, open
 variant WordsFrom::SignedInAccount, open
 variant WordsFrom::SignedInAccountAnd(), open
+variant guard::Answer::Refuse, open
+variant guard::Answer::Warn, open
+variant guard::Example::Edits(), open
+variant guard::Example::Runs(), open
+variant guard::Pattern::Edits(), open
+variant guard::Pattern::Runs(), open
+variant guard::Pattern::Where(), open
 variant hook::Answer::ForAgent(), open
 variant hook::Answer::ForPerson(), open
 variant hook::Answer::Nothing, open

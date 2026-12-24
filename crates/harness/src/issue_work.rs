@@ -234,18 +234,16 @@ pub fn read_issue(gh: &Gh, root: &Path, at: &IssueRef) -> Result<Assignment, Str
             ],
         )
         .map_err(|error| error.to_string())?;
+    let asking = gh.asking_about("issue", [at.number]);
     Assignment::from_raw(
         &answer,
         at.number,
         |parent| read_parent(gh, root, parent),
-        |ids| gh.trusted(root, ids).map_err(|error| error.to_string()),
+        |ids| asking.trusted(root, ids).map_err(|error| error.to_string()),
         |id| {
             let id = format!("id={id}");
-            gh.run(
-                root,
-                &["api", "graphql", "-f", ASSOCIATION_QUERY, "-f", &id],
-            )
-            .map_err(|error| error.to_string())
+            let args = ["api", "graphql", "-f", ASSOCIATION_QUERY, "-f", &id];
+            asking.run(root, &args).map_err(|error| error.to_string())
         },
     )
 }
