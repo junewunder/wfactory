@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
 
 use goals::{Listed, Listing, MistakeName, Parent, Remark};
-use wf::{Gh, Timestamp, Value, WordsFrom, json};
+use tracker::UnitId;
+use wf::{Gh, IssueRef, Timestamp, Value, WordsFrom, json};
 
 use super::support::Readings;
 use super::{Factory, GIVEN, raw_answer, wrote_repaired_and_fixed_reading};
@@ -105,6 +106,18 @@ fn handed(factory: &Factory) -> Option<Value> {
     Some(serde_json::from_str(first).unwrap())
 }
 
+fn open_for(factory: &Factory) -> Option<Value> {
+    let gh = GIVEN.with_borrow(|given| given.clone().unwrap().0);
+    let at = IssueRef {
+        repo: String::from("o/r"),
+        number: 42,
+    };
+    let issue = crate::read_issue(&gh, &factory.harness.root, &at).unwrap();
+    let work_tree = lane::work_tree(&factory.harness.state_dir, UnitId(1), 1);
+    let open = crate::corrections::open_for(&work_tree, &issue).unwrap();
+    (!open.is_empty()).then(|| serde_json::from_str(&open).unwrap())
+}
+
 fn correction(of: u64, extended_from: Option<u64>) -> Value {
     json!({
         "at": at(),
@@ -130,7 +143,7 @@ fn a_correction_reaches_every_session_of_its_goal_and_none_of_a_goal_whose_title
     );
     let factory = of_goal(OTHER);
     corrects(&factory, WORKED, &[]);
-    assert_eq!(handed(&factory), None);
+    assert_eq!(open_for(&factory), None);
 }
 
 #[test]
@@ -138,7 +151,7 @@ fn a_correction_extended_to_a_second_goal_reaches_its_sessions_marked_with_the_f
     let factory = of_goal(OTHER);
     corrects(&factory, WORKED, &[OTHER]);
     assert_eq!(
-        handed(&factory),
+        open_for(&factory),
         Some(json!({
             "goal": OTHER,
             "open_corrections_by_the_owner": [correction(WORKED, Some(WORKED))],
@@ -150,9 +163,10 @@ fn a_correction_extended_to_a_second_goal_reaches_its_sessions_marked_with_the_f
 fn a_correction_is_handed_to_no_one_once_its_goal_is_seen() {
     let factory = of_goal(WORKED);
     corrects(&factory, WORKED, &[]);
+    assert!(open_for(&factory).is_some());
     let state_dir = &factory.harness.state_dir;
     goals::see(state_dir, &listing(WORKED), &[WORKED].into(), at()).unwrap();
-    assert_eq!(handed(&factory), None);
+    assert_eq!(open_for(&factory), None);
 }
 
 #[test]
@@ -177,13 +191,13 @@ fn an_issue_without_a_parent_is_its_own_goal_and_a_parent_in_another_repo_is_no_
         at(),
     )
     .unwrap();
-    assert_eq!(handed(&alone).unwrap()["goal"], json!(42));
+    assert_eq!(open_for(&alone).unwrap()["goal"], json!(42));
 
     let elsewhere = with_parent(
         &json!({"id": "I_far", "number": WORKED, "state": "OPEN", "title": title(WORKED), "url": format!("https://github.test/o/far/issues/{WORKED}")}),
     );
     corrects(&elsewhere, WORKED, &[]);
-    assert_eq!(handed(&elsewhere), None);
+    assert_eq!(open_for(&elsewhere), None);
 }
 
 #[test]
@@ -210,7 +224,7 @@ fn a_goal_another_account_wrote_still_hands_over_the_owners_correction() {
     });
     corrects(&factory, WORKED, &[]);
     listing(WORKED).keep(&factory.harness.state_dir).unwrap();
-    let handed = handed(&factory).unwrap();
+    let handed = open_for(&factory).unwrap();
     assert_eq!(
         handed["open_corrections_by_the_owner"],
         json!([correction(WORKED, None)])
