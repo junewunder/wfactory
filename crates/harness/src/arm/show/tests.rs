@@ -44,6 +44,7 @@ fn the_prompt_shown_is_the_one_a_sessions_ask_is_sent_with() {
             corrections: None,
             previous: None,
             guides_called_for: &all_called_for(),
+            plans: None,
         });
         let shown = shown(name);
         assert_eq!(shown.sent_prompt, ask.prompt_as_sent(), "{name}");
@@ -132,6 +133,15 @@ fn what_a_candidate_is_given_is_named_where_it_differs() {
     assert!(model.contains("Worker default: claude-test-1"), "{model}");
     let planned = shown("current+plan-first").human();
     assert!(planned.contains("Tool plan, "), "{planned}");
+    let three_plans = shown("current+three-plans");
+    let human = three_plans.human();
+    for part in ["Planners: 3 read-only sessions", "Plan how to resolve"] {
+        assert!(human.contains(part), "{part}: {human}");
+    }
+    for planner in 1..=3 {
+        let file = format!("`.wf-gathered/plan-{planner}.md`");
+        assert!(three_plans.sent_prompt.contains(&file), "{file}: {human}");
+    }
 }
 
 #[test]

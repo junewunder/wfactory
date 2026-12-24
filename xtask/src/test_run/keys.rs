@@ -1,0 +1,198 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::fs::{File, Metadata};
+use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+use super::build::Executable;
+use super::in_parallel;
+
+const NOT_THERE: &str = "not there";
+
+#[derive(Default)]
+pub struct Digests(BTreeMap<PathBuf, Digested>);
+
+struct Digested {
+    of: Stamp,
+    digest: String,
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct Stamp {
+    inode: (u64, u64),
+    length: u64,
+    written: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    fn of(file: &Metadata) -> Stamp {
+        Stamp {
+            inode: (file.dev(), file.ino()),
+            length: file.len(),
+            written: (file.mtime(), file.mtime_nsec()),
+            changed: (file.ctime(), file.ctime_nsec()),
+        }
+    }
+}
+
+impl Digests {
+    fn read(&mut self, paths: BTreeSet<PathBuf>) {
+        let mut kept = std::mem::take(&mut self.0);
+        kept.retain(|path, digested| {
+            std::fs::metadata(path).is_ok_and(|now| Stamp::of(&now) == digested.of)
+        });
+        let unread = paths
+            .into_iter()
+            .filter(|path| !kept.contains_key(path))
+            .collect();
+        let read = in_parallel(unread, |path| digest(path));
+        kept.extend(
+            read.into_iter()
+                .filter_map(|(path, digested)| Some((path, digested.ok()?))),
+        );
+        self.0 = kept;
+    }
+
+    fn of(&self, path: &Path) -> Option<&str> {
+        Some(self.0.get(path)?.digest.as_str())
+    }
+}
+
+pub fn files_of_the_checkout(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let listed = crate::files::read_git(
+        root,
+        &[
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--deduplicate",
+            "-z",
+        ],
+    )?;
+    Ok(listed
+        .split(|byte| *byte == 0)
+        .filter(|relative| !relative.is_empty())
+        .map(|relative| root.join(OsStr::from_bytes(relative)))
+        .collect())
+}
+
+pub fn of<'a>(
+    root: &Path,
+    executables: impl IntoIterator<Item = &'a Executable>,
+    written_by_build_scripts: &BTreeMap<PathBuf, BTreeSet<PathBuf>>,
+    digests: &mut Digests,
+) -> anyhow::Result<BTreeMap<PathBuf, String>> {
+    let executables: Vec<&Executable> = executables.into_iter().collect();
+    let files = files_of_the_checkout(root)?;
+    let mut in_package: BTreeMap<&Path, Vec<&Path>> = BTreeMap::new();
+    for executable in &executables {
+        in_package
+            .entry(executable.package())
+            .or_insert_with_key(|package| {
+                let within = files.iter().filter(|file| file.starts_with(package));
+                within.map(PathBuf::as_path).collect()
+            });
+    }
+    let written: BTreeMap<&Path, Vec<PathBuf>> = executables
+        .iter()
+        .filter_map(|executable| {
+            let folders = written_by_build_scripts.get(&executable.path);
+            let files = files_below(folders.into_iter().flatten()).ok()?;
+            Some((executable.path.as_path(), files))
+        })
+        .collect();
+    let programs = executables.iter().flat_map(|executable| {
+        let handed = executable.programs.iter().map(|(_, path)| path.as_path());
+        handed.chain([executable.path.as_path()])
+    });
+    digests.read(
+        programs
+            .chain(in_package.values().flatten().copied())
+            .chain(written.values().flatten().map(PathBuf::as_path))
+            .map(Path::to_path_buf)
+            .collect(),
+    );
+    Ok(executables
+        .into_iter()
+        .filter_map(|executable| {
+            let files = in_package.get(executable.package())?;
+            let written = written.get(executable.path.as_path())?;
+            let key = key(root, executable, files, written, digests)?;
+            Some((executable.path.clone(), key))
+        })
+        .collect())
+}
+
+fn files_below<'a>(
+    folders: impl IntoIterator<Item = &'a PathBuf>,
+) -> std::io::Result<Vec<PathBuf>> {
+    let mut waiting: Vec<PathBuf> = folders.into_iter().cloned().collect();
+    let mut files = Vec::new();
+    while let Some(folder) = waiting.pop() {
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            let of_its_kind = if entry.file_type()?.is_dir() {
+                &mut waiting
+            } else {
+                &mut files
+            };
+            of_its_kind.push(entry.path());
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn key(
+    root: &Path,
+    executable: &Executable,
+    files: &[&Path],
+    written: &[PathBuf],
+    digests: &Digests,
+) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let mut sees = Sha256::new();
+    let mut add = |what: &str, name: &Path, digest: &str| {
+        sees.update(format!("{what} {name:?} {digest}\n"));
+    };
+    add("tree", root, "");
+    add("test", &executable.source, digests.of(&executable.path)?);
+    for (name, path) in &executable.programs {
+        add("program", Path::new(name), digests.of(path)?);
+    }
+    for file in files {
+        add("file", file, digests.of(file)?);
+    }
+    for file in written {
+        add("written", file, digests.of(file)?);
+    }
+    Some(format!("{:x}", sees.finalize()))
+}
+
+fn digest(path: &Path) -> std::io::Result<Digested> {
+    let mut file = match File::open(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Ok(Digested {
+                of: Stamp::default(),
+                digest: NOT_THERE.to_owned(),
+            });
+        }
+        opened => opened?,
+    };
+    let metadata = file.metadata()?;
+    let runs = metadata.permissions().mode() & 0o111 != 0;
+    let mut contents = Sha256::new();
+    std::io::copy(&mut file, &mut contents)?;
+    Ok(Digested {
+        of: Stamp::of(&metadata),
+        digest: format!("{:x} {runs}", contents.finalize()),
+    })
+}

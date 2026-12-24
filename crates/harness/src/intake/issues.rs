@@ -24,6 +24,17 @@ struct Linked {
     id: u64,
 }
 
+#[derive(Deserialize)]
+struct Event {
+    event: String,
+    label: Option<Label>,
+}
+
+#[derive(Deserialize)]
+struct Label {
+    name: String,
+}
+
 pub struct Issues<'a> {
     pub gh: &'a Gh,
     pub root: &'a Path,
@@ -153,6 +164,37 @@ impl Issues<'_> {
             links,
             number = issue.number,
             "issue.linked"
+        );
+        Ok(())
+    }
+
+    pub fn ever_labelled(&self, issue: &Filed, label: &str) -> Result<bool> {
+        let events: Vec<Event> =
+            self.listed(&format!("issues/{}/events?per_page=100", issue.number))?;
+        Ok(events
+            .into_iter()
+            .any(|it| it.event == "labeled" && it.label.is_some_and(|added| added.name == label)))
+    }
+
+    pub fn label(&self, issue: &Filed, label: &str) -> Result<()> {
+        self.gh.run(
+            self.root,
+            &[
+                "api",
+                "--silent",
+                "-X",
+                "POST",
+                &self.path(&format!("issues/{}/labels", issue.number)),
+                "-f",
+                &format!("labels[]={label}"),
+            ],
+        )?;
+        tracing::info!(
+            name: "issue.labelled",
+            repo = self.repo,
+            number = issue.number,
+            label,
+            "issue.labelled"
         );
         Ok(())
     }
