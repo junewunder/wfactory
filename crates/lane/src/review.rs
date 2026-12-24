@@ -3,13 +3,14 @@ use std::path::Path;
 use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
+use crate::env_files::secrets_near;
 use crate::findings::{KINDS_FOR_COMMANDS, KINDS_FOR_TOOLS};
 use crate::gather::{GATHERED_DIR, Gathered, read_first_section, write_gathered};
 use crate::lost_tools::REVIEWER_CHANGED_THE_TREE;
 use crate::reviewed_before::UnderReview;
 use crate::session::{
     Ask, Candidate, Conversation, DEFAULT_SILENT_AFTER, SessionRef, Transcript, Worked, WorkerAsk,
-    WorkerChoice, shell_join,
+    WorkerChoice, shell_join, tools_ran_in,
 };
 use crate::submit::Submitted;
 use crate::tools::{SUBMIT_TOOL, served_name};
@@ -476,7 +477,9 @@ pub fn log_review_ended(ended: &ReviewEnded<'_>) {
     let Some(reviewer) = reviewer else {
         return;
     };
-    for (n, tool) in reviewer.transcript.tools.iter().enumerate() {
+    let tools = &reviewer.transcript.tools;
+    let secrets = secrets_near(tools_ran_in(tools, reviewer.workspace));
+    for (n, tool) in tools.iter().enumerate() {
         tracing::debug!(
             name: "review.tool",
             unit = ended.unit.0,
@@ -484,7 +487,7 @@ pub fn log_review_ended(ended: &ReviewEnded<'_>) {
             job = reviewer.job.0,
             n,
             tool = tool.name,
-            input = tool.input,
+            input = tool.input_to_keep(&secrets),
             "review.tool"
         );
     }

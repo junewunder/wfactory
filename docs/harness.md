@@ -318,6 +318,9 @@ Everything it promises nothing about is the factory's own Rust.
   Not covered: a title changed by someone who may write to the repo, `Issues::view_step`, the titles and bodies `Issues::list` returns, and any `gh` a session runs in its shell.
 - Every state change is logged by the one function that makes it, and so is every tool call of a lane's session.
   An argument of more than 400 bytes, such as a prompt, is cut in the log to its start, its length and its SHA-256; the job's row in the store keeps the whole command.
+  A call's input is logged without the passwords and tokens wf knows, each replaced by `(hidden)` before the input is cut to its length: common token prefixes, private key blocks, passwords in a URL, authorization headers, values given to a name that ends in token, key, secret or password, and values from the checkout's ignored `.env` files.
+  Those files are read when the calls are logged, and short or ordinary values in them, such as `true` or `5432`, stay.
+  This does not make the log fit to share: a secret of any other form stays, unusual quoting can leave a part of a value readable, and so does what was logged before wf did this.
   Each list of tools a session's server answers with is logged too, with its size in bytes, for an owner's session as well as a lane's.
   A command that acts for the owner also logs `owner.acted`: who ran it (`--by`), why, what stood at the time, and the owner's `grant` it used, if any.
 - A cache entry is what one writer committed under a key wf hashed from the inputs the factory's code declared, and it never changes.
