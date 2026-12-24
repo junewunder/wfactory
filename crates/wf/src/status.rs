@@ -322,6 +322,8 @@ pub struct ProviderLine {
     pub provider: Option<lane::Plan>,
     pub until: Option<Timestamp>,
     pub why: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_try: Option<Timestamp>,
 }
 
 impl ProviderLine {
@@ -330,6 +332,7 @@ impl ProviderLine {
             provider: Some(plan),
             until: None,
             why: None,
+            next_try: None,
         }
     }
 
@@ -346,8 +349,16 @@ impl ProviderLine {
                 provider,
                 until: Some(lane.until),
                 why: Some(lane.why.clone()),
+                next_try: None,
             })
             .collect()
+    }
+
+    fn next_try_in(&self, text: &mut String, indent: &str) {
+        if let Some(next) = self.next_try {
+            let says = crate::usage::next_try(&clock_time(next));
+            text.push_str(&format!("{indent}{says}\n"));
+        }
     }
 
     fn human(&self, text: &mut String, paused: &[PausedLane]) {
@@ -362,6 +373,7 @@ impl ProviderLine {
             "  {name} is waited for until {}: {why}\n",
             clock_time(until)
         ));
+        self.next_try_in(text, "    ");
         for lane in paused.iter().filter(|lane| lane.provider == self.provider) {
             let ends = if lane.until == until {
                 String::from("then")
@@ -561,6 +573,17 @@ impl Status {
             })
             .collect();
         self.faults = faults::standing(self);
+    }
+
+    pub fn with_next_tries(&mut self, usage_file: Option<&std::path::Path>, pause_below: u32) {
+        let now = self.evidence.now;
+        for line in &mut self.waits.usage {
+            line.next_try = line
+                .provider
+                .zip(usage_file)
+                .map(|(plan, base)| lane::read_usage(&plan.file(base)))
+                .and_then(|usage| usage.pause(now, pause_below)?.next_try);
+        }
     }
 
     pub fn with_github(&mut self, file: Option<&std::path::Path>) {
@@ -1029,6 +1052,9 @@ impl Render for Status {
         }
         if one_provider {
             paused_on_one_provider(&mut text, &waits.paused);
+            for line in &waits.usage {
+                line.next_try_in(&mut text, "  ");
+            }
         } else {
             text.push_str("providers:\n");
             for line in &waits.usage {

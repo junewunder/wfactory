@@ -57,6 +57,7 @@ mod owner_check;
 mod owner_copy;
 mod picture_links;
 mod pictures;
+mod plan_try;
 mod preview;
 mod pull_request;
 mod recorded;
@@ -207,6 +208,7 @@ pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,
     PICTURES_STEP, keep_picture, picture_link,
 };
+pub use crate::plan_try::{PLAN_TRY_EVERY, PlanTry};
 pub use crate::preview::{
     Fate, LANDING_PREVIEW_PANICKED, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, PutBack,
     preview,

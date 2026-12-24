@@ -19,7 +19,7 @@ use crate::tools::{
     SUBMIT_TOOL, served_name,
 };
 use crate::usage::{
-    RateLimits, SessionRan, Unserved, take_limit_hit, take_outage, take_served,
+    RateLimits, SessionRan, Unserved, take_last_reading, take_limit_hit, take_outage, take_served,
     take_sign_in_refused,
 };
 use crate::wait::{Launch, Waited, Watch, ended_in_words};
@@ -1052,6 +1052,7 @@ impl<'a> Cx<'a> {
             prompt_bytes,
             "worker.selected"
         );
+        let is_a_try = self.session_is_a_try(worker.plan(), job.launched_at);
         let waited = self.wait(
             job.id,
             ask.time_limit,
@@ -1086,7 +1087,6 @@ impl<'a> Cx<'a> {
         let session = Self::conversation(dir, ask, &session, &transcript);
         let now = self.clock.now();
         let ended_at = waited.job.ended_at.unwrap_or(now).min(now);
-        self.take_reading(worker.plan(), &transcript.rate_limits, ended_at, now);
         let missing = jobs::program_missing(self.store.sql()?, &waited.job).map_err(Error::from)?;
         if missing.is_none() {
             self.program_started(&waited.job, now);
@@ -1102,15 +1102,25 @@ impl<'a> Cx<'a> {
             session,
             unserved,
         };
-        if let Some(unserved) = worked.unserved.take() {
-            let ran = SessionRan {
-                launched_at: worked.waited.job.launched_at,
-                ended_at,
-                was_served: worked.used_a_tool(),
-            };
+        let ran = SessionRan {
+            launched_at: worked.waited.job.launched_at,
+            ended_at,
+            was_served: worked.used_a_tool(),
+        };
+        if let Some(plan) = worker.plan() {
+            let limits = &worked.transcript.rate_limits;
+            self.keep_in_usage_file(Some(plan), |path| {
+                take_last_reading(plan, path, limits, ran, now)
+            });
+        }
+        if let Some(mut unserved) = worked.unserved.take() {
+            if is_a_try && !ran.was_served {
+                unserved = unserved.of_a_try();
+            }
             let worker = NamedWorker::of(ask.choice.name.as_deref(), worker);
             worked.unserved = Some(self.not_served(worker, unserved, ran, now)?);
         } else if let Some(since) = worked.served_since(ended_at) {
+            self.served_since(worker.plan(), ran.launched_at);
             self.keep_in_usage_file(worker.plan(), |path| take_served(path, since, now));
         }
         Ok(worked)

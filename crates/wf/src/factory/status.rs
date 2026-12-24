@@ -54,6 +54,7 @@ impl Factory {
             .is_some_and(|run| self.lacks_a_stack_lander(run));
         shown.with_github(lane::github_file().as_deref());
         shown.with_sign_ins(self.plans(), lane::usage_file().as_deref());
+        shown.with_next_tries(lane::usage_file().as_deref(), *self.pause_below);
         match crate::awake::may_sleep(state_dir, shown.members(), || {
             os::sleep_is_masked().unwrap_or(false)
         }) {

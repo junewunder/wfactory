@@ -2001,6 +2001,41 @@ fn status_names_the_provider_that_cannot_serve_why_and_when_its_lanes_claim_agai
 }
 
 #[test]
+fn status_says_when_the_next_try_of_a_plan_that_refuses_sessions_is() {
+    let db = Db::new();
+    let mut store = db.store();
+    let file = db._dir.path().join("usage.json");
+    let resets_at = at(96 * 3600);
+    let limits = lane::RateLimits {
+        five_hour: None,
+        seven_day: Some(lane::Window {
+            used_percent: 100,
+            resets_at,
+            refused: true,
+        }),
+    };
+    lane::take_reading(lane::Plan::Claude, &file, &limits, at(5), at(5)).unwrap();
+    let why = "claude: the plan refused sessions for the week";
+    LaneWaits::new(&mut store)
+        .paused_for_usage("lane-1", resets_at, why, || at(9))
+        .unwrap();
+    let next = at(5) + lane::PLAN_TRY_EVERY;
+    let says = crate::usage::next_try(&super::clock_time(next));
+    for plans in [
+        vec![lane::Plan::Claude],
+        vec![lane::Plan::Claude, lane::Plan::Codex],
+    ] {
+        let mut shown = running_lanes(&mut store, 10);
+        shown.with_next_tries(Some(&file), 8);
+        shown.waits.with_plans(plans);
+        let text = crate::output::Render::human(&shown);
+        assert_eq!(text.matches(&says).count(), 1, "{text}");
+        let shown = serde_json::to_value(&shown.waits).unwrap();
+        assert_eq!(shown["usage"][0]["next_try"], json!(next));
+    }
+}
+
+#[test]
 fn status_gives_each_provider_its_own_end_and_names_the_unit_a_paused_lane_holds() {
     let db = Db::new();
     let mut store = db.store();

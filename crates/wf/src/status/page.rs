@@ -409,6 +409,10 @@ impl<'a> Page<'a> {
         for pause in waits.paused.iter().filter(|pause| pause.lane == line.lane) {
             html.quiet(&format!("Paused until {}", self.at(pause.until)));
             self.said(html, &pause.why);
+            let on = waits.usage.iter().find(|on| on.provider == pause.provider);
+            if let Some(next) = on.and_then(|on| on.next_try) {
+                html.quiet(&crate::usage::next_try(&self.at(next)));
+            }
         }
         html.markup("</li>\n");
     }

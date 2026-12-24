@@ -338,6 +338,7 @@ field Outside::priority: i64
 field Outside::title: String
 field Parent::key: String
 field Parent::unit: Unit
+field Pause::next_try: Option<jiff::Timestamp>
 field Pause::until: jiff::Timestamp
 field Pause::why: String
 field PayloadMisfit::expected: &'static str

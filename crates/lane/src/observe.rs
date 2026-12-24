@@ -7,6 +7,7 @@ use serde_json::Value;
 use tracker::UnitId;
 
 use crate::missing_program::{NamedWorker, pause_of_worker};
+use crate::plan_try::{pause_unless_it_tries, tries_as};
 use crate::usage::Pause;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop, WorkerChoice};
@@ -104,16 +105,16 @@ impl Cx<'_> {
         let worker = NamedWorker::of(choice.name.as_deref(), self.resolve(choice)?);
         let missing = pause_of_worker(self.state_dir, worker, self.clock.now());
         let (settings, now) = (self.settings, self.clock.now());
+        let by = tries_as(self.store, settings);
         let name = format!("plan_pause:{}", choice.name.as_deref().unwrap_or("default"));
         self.observe(workspace, &name, |_| {
-            Ok::<_, Error>(
-                worker
-                    .plan
-                    .and_then(|plan| plan.pause(settings, now))
-                    .into_iter()
-                    .chain(missing)
-                    .max_by_key(|pause| pause.until),
-            )
+            Ok::<_, Error>(pause_unless_it_tries(
+                worker.plan,
+                missing,
+                settings,
+                &by,
+                now,
+            ))
         })
     }
 

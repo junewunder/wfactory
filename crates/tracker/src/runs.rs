@@ -750,8 +750,15 @@ pub fn sessions_since_requeue(conn: &Connection, unit: UnitId) -> Result<u32, Er
         "SELECT count(*) FROM effect WHERE unit = ?1 AND kind IN ('session', 'review') AND attempt > (
            SELECT coalesce(max(json_extract(detail, '$.attempt')), 0) FROM transition
            WHERE machine = 'unit' AND subject = ?1 AND event = 'requeue'
-         ) AND substr(coalesce(json_extract(result, '$.how'), json_extract(result, '$.why'), ''), 1, length(?2)) != ?2",
-        params![unit.0, crate::PROGRAM_MISSING_ENDED],
+         ) AND NOT EXISTS (
+           SELECT 1 FROM (SELECT ?2 AS ended UNION ALL SELECT ?3)
+           WHERE substr(coalesce(json_extract(result, '$.how'), json_extract(result, '$.why'), ''), 1, length(ended)) = ended
+         )",
+        params![
+            unit.0,
+            crate::PROGRAM_MISSING_ENDED,
+            format!("{}: {}", crate::USAGE_LIMIT_ENDED, crate::STILL_REFUSED)
+        ],
         |row| row.get(0),
     )?;
     Ok(u32::try_from(started).unwrap_or(u32::MAX))
