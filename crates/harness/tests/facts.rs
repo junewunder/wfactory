@@ -132,6 +132,7 @@ impl Checkout {
             let call = |name: &str, input: &str| lane::ToolCall {
                 name: name.to_owned(),
                 input: input.to_owned(),
+                ..lane::ToolCall::default()
             };
             lane::log_session_ended(&lane::SessionEnded {
                 unit: wf::UnitId(3),

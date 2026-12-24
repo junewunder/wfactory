@@ -120,7 +120,7 @@
     "build": {
       "build": "a7937b64b8caa58f03721bb6bacf5c78cb235febe0e70b1b84cd99541461a08e",
       "since": "2027-01-15T08:00:00Z",
-      "schema": 43
+      "schema": 1
     }
   },
   "attended": null,

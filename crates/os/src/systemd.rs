@@ -31,6 +31,8 @@ const NOT_LOADED: &str = "not loaded";
 
 const LEFT_LOADED_PROPERTIES: &str = "LoadState,ActiveState";
 
+const LOADED_AN_EARLIER_FILE: &str = "NeedDaemonReload";
+
 const UNLOAD_POLL: Duration = Duration::from_millis(50);
 
 const UNLOAD_LOOKS: u32 = 10;
@@ -239,6 +241,32 @@ impl Systemd {
                 why: refusal(&format!("systemctl {} {unit}", args.join(" ")), &ran),
             })
         }
+    }
+
+    fn reload(&self) -> Result<(), Unreachable> {
+        let ran = self.systemctl(&[], "daemon-reload")?;
+        if ran.succeeded() {
+            Ok(())
+        } else {
+            Err(Unreachable {
+                why: refusal("systemctl daemon-reload", &ran),
+            })
+        }
+    }
+
+    fn loaded_an_earlier_file(&self, name: &JobName) -> Result<bool, Unreachable> {
+        let unit = name.systemd_unit();
+        let ran = self.systemctl_reads(&["show", "-p", LOADED_AN_EARLIER_FILE], &unit)?;
+        if !ran.succeeded() {
+            return Err(Unreachable {
+                why: refusal(&format!("systemctl show {unit}"), &ran),
+            });
+        }
+        Ok(ran
+            .stdout
+            .trim()
+            .strip_prefix(LOADED_AN_EARLIER_FILE)
+            .is_some_and(|answer| answer == "=yes"))
     }
 
     fn until_unloaded(&self, name: &JobName) -> Result<(), ForgetError> {
@@ -527,22 +555,16 @@ impl Os for Systemd {
             std::fs::write(&partial, &text).map_err(file_error("write", &partial))?;
             std::fs::rename(&partial, &path).map_err(file_error("write", &path))?;
         }
-        if installed == Installed::Changed {
-            let reloaded = self.systemctl(&[], "daemon-reload").and_then(|ran| {
-                if ran.succeeded() {
-                    Ok(())
-                } else {
-                    Err(Unreachable {
-                        why: refusal("systemctl daemon-reload", &ran),
-                    })
-                }
-            });
-            if let Err(error) = reloaded {
-                if let Some(before) = before {
-                    std::fs::write(&path, before).map_err(file_error("restore", &path))?;
-                }
-                return Err(error.into());
+        let must_reload = match installed {
+            Installed::New => false,
+            Installed::Changed => true,
+            Installed::Unchanged => self.loaded_an_earlier_file(&service.name)?,
+        };
+        if must_reload && let Err(error) = self.reload() {
+            if let Some(before) = before {
+                std::fs::write(&path, before).map_err(file_error("restore", &path))?;
             }
+            return Err(error.into());
         }
         let mut enable = vec!["enable", "--no-reload", "--quiet"];
         if self.unit_dir.is_some() {

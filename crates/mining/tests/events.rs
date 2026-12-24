@@ -248,6 +248,7 @@ fn logged_by(writer: Writer) -> tempfile::TempDir {
             .map(|command| ToolCall {
                 name: String::from("Bash"),
                 input: serde_json::json!({"command": command}).to_string(),
+                ..ToolCall::default()
             })
             .into(),
         ..Transcript::default()

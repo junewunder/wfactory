@@ -1,7 +1,15 @@
+use std::collections::BTreeSet;
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
 
 const HEX_CHARS_THAT_NAME_A_COMMIT: usize = 7;
+const MARKS: RangeInclusive<char> = '\u{2801}'..='\u{28ff}';
+const _: () = assert!(
+    lane::BASH_COMMAND_CHARS / (HEX_CHARS_THAT_NAME_A_COMMIT + 1)
+        < *MARKS.end() as usize - *MARKS.start() as usize,
+    "a shell command the log holds whole can name the landed revision more often than there are marks: take MARKS from a larger block of printable characters"
+);
 const GITHUB_HOSTS: [&str; 2] = ["github.com", "githubusercontent.com"];
 const ENDS_A_PATH_IN_TEXT: [char; 20] = [
     '\'', '"', '`', ';', ',', ':', '(', ')', '[', ']', '{', '}', '<', '>', '|', '&', '*', '?', '$',
@@ -128,8 +136,9 @@ impl Bounds {
     }
 
     pub(super) fn with_home(&self, text: &str) -> String {
+        let text = without_marks(text);
         let Some(home) = self.home.as_deref().and_then(Path::to_str) else {
-            return text.to_owned();
+            return text;
         };
         let text = text.replace("${HOME}", home).replace("$HOME", home);
         let mut spelled = String::new();
@@ -149,12 +158,43 @@ impl Bounds {
     }
 
     pub(super) fn names_landed(&self, text: &str) -> bool {
-        self.landed.as_deref().is_some_and(|landed| {
-            text.split(|c: char| !c.is_ascii_alphanumeric())
-                .filter(|word| word.len() >= HEX_CHARS_THAT_NAME_A_COMMIT)
-                .any(|word| landed.starts_with(&word.to_ascii_lowercase()))
-        })
+        text.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| self.is_landed(word))
     }
+
+    pub(super) fn with_a_mark_after_each_landed(&self, text: &str) -> (String, BTreeSet<char>) {
+        let text = without_marks(text);
+        let mut unused = MARKS;
+        let mut marked = String::new();
+        let mut marks = BTreeSet::new();
+        for piece in text.split_inclusive(|c: char| !c.is_ascii_alphanumeric()) {
+            let word = piece.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+            marked.push_str(word);
+            if self.is_landed(word) {
+                let mark = unused.next();
+                marked.extend(mark);
+                marks.extend(mark);
+            }
+            marked.push_str(&piece[word.len()..]);
+        }
+        (marked, marks)
+    }
+
+    fn is_landed(&self, word: &str) -> bool {
+        word.len() >= HEX_CHARS_THAT_NAME_A_COMMIT
+            && self
+                .landed
+                .as_deref()
+                .is_some_and(|landed| landed.starts_with(&word.to_ascii_lowercase()))
+    }
+}
+
+pub(super) fn marks_in(text: &str) -> impl Iterator<Item = char> {
+    text.chars().filter(|c| MARKS.contains(c))
+}
+
+fn without_marks(text: &str) -> String {
+    text.chars().filter(|c| !MARKS.contains(c)).collect()
 }
 
 pub(super) fn names_github(text: &str) -> bool {

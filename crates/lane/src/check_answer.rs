@@ -53,7 +53,7 @@ mod tests {
 
     use super::CheckAnswer;
     use crate::check::Judged;
-    use crate::owner_check::{EarlierPass, OwnerCheckRun};
+    use crate::owner_check::{EarlierRun, OwnerCheckRun};
     use crate::session_build::WrittenBy;
     use crate::tools::CheckRun;
 
@@ -179,7 +179,7 @@ mod tests {
         runs.extend([
             OwnerCheckRun::AlreadyPassed {
                 check: check(),
-                earlier: EarlierPass {
+                earlier: EarlierRun {
                     job: JOB,
                     at: AT,
                     output: "/out".into(),

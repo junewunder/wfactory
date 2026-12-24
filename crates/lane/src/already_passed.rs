@@ -17,9 +17,9 @@ pub(crate) struct EarlierPass {
     pub(crate) at: Timestamp,
 }
 
-struct LatestVerdict {
-    passed: bool,
-    run: EarlierPass,
+pub(crate) struct LatestVerdict {
+    pub(crate) passed: bool,
+    pub(crate) run: EarlierPass,
 }
 
 fn latest_of(verdicts: impl IntoIterator<Item = LatestVerdict>) -> Option<LatestVerdict> {
@@ -77,7 +77,7 @@ fn may_hold(git: &Git<'_>, asked: &ToGate<'_>, commit: &str) -> Result<bool, Err
     Ok(known.code != Some(0) || known.stdout.trim_end() == asked.files)
 }
 
-fn latest_verdict(
+pub(crate) fn latest_verdict(
     store: &mut Store,
     check: &RunCheck,
     tree: &str,

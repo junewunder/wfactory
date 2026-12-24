@@ -250,6 +250,13 @@ fn an_unlanded_pull_request_keeps_its_first_pass_through_a_fix_and_ends_at_the_a
     lane.work(Mode::Once);
     waits_for_the_stack_lander(&harness, &gh, id);
     assert_eq!(unlanded()[0].passed_at, opened[0].passed_at);
+    assert!(unlanded()[0].waits_since > opened[0].waits_since);
+    assert_eq!(
+        unlanded()[0].sent_back,
+        lane::SentBack(vec![lane::SentBackFor::FailedChecks {
+            checks: vec![String::from(lane::STACK_LANDER_STATUS)]
+        }])
+    );
 
     passes_the_gate(&gh);
     stack_lander_round(&harness, &gh);

@@ -15,7 +15,7 @@ pub struct Hand<'a, S = &'a mut Store> {
     pub(crate) root: Option<PathBuf>,
     pub(crate) gh: lane::Gh,
     pub(crate) scopes: Option<lane::Scopes>,
-    pub(crate) owner_checks: Vec<lane::RunCheck>,
+    pub(crate) owner_checks: Vec<lane::OwnerCheck>,
     pub(crate) out: Output,
 }
 
@@ -40,7 +40,7 @@ impl<S> Hand<'_, S> {
         self.scopes.as_ref()
     }
 
-    pub fn owner_checks(&self) -> &[lane::RunCheck] {
+    pub fn owner_checks(&self) -> &[lane::OwnerCheck] {
         &self.owner_checks
     }
 

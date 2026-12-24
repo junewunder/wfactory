@@ -33,7 +33,7 @@ impl Sessions {
         let named = NamedChecks::new(
             hand.owner_checks()
                 .iter()
-                .map(|check| check.command.clone())
+                .map(|check| check.run.command.clone())
                 .chain(log.checks_offered.iter().cloned()),
         );
         let mut found = Sessions {
