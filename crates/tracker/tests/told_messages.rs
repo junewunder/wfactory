@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use jiff::{SignedDuration, Timestamp};
+use machines::job::Event;
 use machines::told_message::State;
 use rusqlite::params;
 use store::Store;
@@ -79,6 +80,28 @@ impl Factory {
                 params![tag],
             )
             .unwrap();
+    }
+
+    fn launch_ends(&mut self, tag: &str, event: Event) {
+        let job: i64 = self
+            .store
+            .sql()
+            .unwrap()
+            .query_row("SELECT id FROM job WHERE tag = ?1", [tag], |row| row.get(0))
+            .unwrap();
+        let mut change = self.store.change().unwrap();
+        change
+            .transition(
+                job,
+                machines::job::State::Launching,
+                event,
+                "jobs",
+                "",
+                serde_json::json!({}),
+                now(),
+            )
+            .unwrap();
+        change.commit().unwrap();
     }
 
     fn tell(&mut self, text: &str) -> Result<ToldMessage, Error> {
@@ -171,6 +194,28 @@ fn a_prompt_whose_session_never_started_gives_the_message_to_the_next_one() {
     assert_eq!(kept[0].state, State::Given);
     assert_eq!(given.effect, third.effect);
     assert_eq!(given.given_in, GivenIn::PromptOfJob(String::from("third")));
+}
+
+#[test]
+fn a_lane_that_died_after_a_launch_that_failed_leaves_the_message_to_the_next_prompt() {
+    for (event, given_again) in [
+        (Event::LaunchFailed, 1),
+        (Event::LaunchTimedOut, 1),
+        (Event::Started, 0),
+    ] {
+        let mut factory = Factory::new();
+        let attempt = factory.claim();
+        let first = factory.starts("session", attempt);
+        factory.tell(TEXT).unwrap();
+        factory.ends(first);
+        let second = factory.starts("session", attempt);
+        assert_eq!(factory.prompts(second, "second"), 1);
+        factory.launches("second");
+        factory.launch_ends("second", event);
+        factory.ends(second);
+        let third = factory.starts("session", attempt);
+        assert_eq!(factory.prompts(third, "third"), given_again, "{event}");
+    }
 }
 
 #[test]

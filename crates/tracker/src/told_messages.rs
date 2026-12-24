@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
+use jobs::JobId;
 use machines::Machine;
 use machines::told_message::{Event, State};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -194,15 +195,16 @@ fn put_back_what_never_started(
         if message.state != State::InPrompt {
             continue;
         }
-        let started: bool = change.sql().query_row(
-            "SELECT EXISTS(SELECT 1 FROM job WHERE tag = ?1)",
-            params![tag],
-            |row| row.get(0),
-        )?;
-        let event = match (started, given.effect == effect) {
-            (true, true) => continue,
-            (true, false) => Event::Read,
-            (false, _) => Event::NeverRead,
+        let job = change
+            .sql()
+            .query_row("SELECT id FROM job WHERE tag = ?1", params![tag], |row| {
+                row.get(0).map(JobId)
+            })
+            .optional()?;
+        let event = match job {
+            Some(_) if given.effect == effect => continue,
+            Some(job) if !jobs::never_started(change.sql(), job)? => Event::Read,
+            Some(_) | None => Event::NeverRead,
         };
         message.state = moved(change, message, event, json!({}), now)?;
     }

@@ -2,11 +2,11 @@
 
 mod support;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use lane::{Clock, Cx, Mode, Outcome, Programs, Said, Stop};
 use machines::told_message::State;
-use os::Observed;
+use os::{JobSpec, Observed, StartError};
 use support::{
     Harness, LIMIT_TEXT_ONLY, SessionPlan, ask, ended_by_the_limit, exited, prompt_of, starts_of,
 };
@@ -127,4 +127,32 @@ fn a_session_its_provider_never_served_leaves_the_message_in_the_prompt_after_it
     work(&harness);
     assert_eq!(prompts_with_the_text(&harness), [false, true, true]);
     assert_eq!(told(&harness, unit).given.unwrap().attempt, 2);
+}
+
+#[test]
+fn a_session_whose_start_is_refused_or_never_asked_for_leaves_the_message_in_the_prompt_after_it() {
+    let refused = |spec: &JobSpec| StartError::Refused {
+        name: spec.name.clone(),
+        message: String::from("no such slice"),
+    };
+    let not_asked = |spec: &JobSpec| StartError::NotAsked {
+        name: spec.name.clone(),
+        message: String::from("cannot run systemd-run"),
+    };
+    let errors: [fn(&JobSpec) -> StartError; 2] = [refused, not_asked];
+    for error in errors {
+        let harness = Harness::new();
+        let unit = add(&harness);
+        harness.plan(running_then(exited(0), SessionPlan::ends(Vec::new())));
+        harness.plan(SessionPlan::done("the last"));
+        told_at_the_first_sleep(&harness, unit);
+        let sessions = AtomicUsize::new(0);
+        harness.os.refuse_start(move |spec| {
+            let is_a_session = spec.command.first().is_some_and(|name| name == "claude");
+            (is_a_session && sessions.fetch_add(1, Ordering::SeqCst) == 1).then(|| error(spec))
+        });
+        work(&harness);
+        assert_eq!(prompts_with_the_text(&harness), [false, true, true]);
+        assert_eq!(told(&harness, unit).state, State::Given);
+    }
 }

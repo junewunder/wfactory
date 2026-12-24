@@ -1402,12 +1402,20 @@ pub fn program_missing(conn: &Connection, job: &Job) -> Result<Option<String>, E
 }
 
 pub fn launch_went_unanswered(conn: &Connection, id: JobId) -> Result<bool, Error> {
-    let timed_out = conn.query_row(
+    Ok(has_seen(conn, id, Event::LaunchTimedOut)?
+        || stop_detail(conn, id, MANAGER_UNREACHABLE)?.is_some())
+}
+
+pub fn never_started(conn: &Connection, id: JobId) -> Result<bool, Error> {
+    Ok(has_seen(conn, id, Event::LaunchTimedOut)? || has_seen(conn, id, Event::LaunchFailed)?)
+}
+
+fn has_seen(conn: &Connection, id: JobId, event: Event) -> Result<bool, Error> {
+    Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM transition WHERE machine = ?1 AND subject = ?2 AND event = ?3)",
-        params![State::NAME, id.0, Event::LaunchTimedOut.to_string()],
+        params![State::NAME, id.0, event.to_string()],
         |row| row.get(0),
-    )?;
-    Ok(timed_out || stop_detail(conn, id, MANAGER_UNREACHABLE)?.is_some())
+    )?)
 }
 
 pub fn stopped_unreachable(conn: &Connection, id: JobId) -> Result<Option<String>, Error> {

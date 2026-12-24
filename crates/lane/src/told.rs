@@ -36,7 +36,7 @@ impl Cx<'_> {
         now: Timestamp,
     ) -> Result<(), Error> {
         let never_started = worked.unserved.is_some()
-            || jobs::launch_went_unanswered(self.store.sql()?, worked.waited.job.id)?;
+            || jobs::never_started(self.store.sql()?, worked.waited.job.id)?;
         let read = worked.used_a_tool() || !never_started;
         let to = self.to_session(effect);
         Ok(ToldMessages::new(self.store).prompt_was_read(to, read, now)?)
