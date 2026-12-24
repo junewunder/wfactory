@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use wf::anyhow::{self, Context};
@@ -83,6 +85,29 @@ struct Wanted {
     module: String,
     function: String,
     left_out: Option<&'static str>,
+    libraries: Libraries,
+}
+
+#[derive(Clone, Default)]
+struct Libraries {
+    read: Arc<Mutex<BTreeMap<String, Arc<Library>>>>,
+}
+
+impl Libraries {
+    fn at(&self, landed: &Committed<'_>) -> anyhow::Result<Arc<Library>> {
+        let mut read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(library) = read.get(landed.commit) {
+            return Ok(Arc::clone(library));
+        }
+        let scratch = tempfile::tempdir()?;
+        let folder = landed.unpack(SOURCES, scratch.path())?;
+        let library = Bench::default()
+            .describe_what_parses(&folder)
+            .map_err(anyhow::Error::msg)?;
+        let library = Arc::new(library);
+        read.insert(landed.commit.to_owned(), Arc::clone(&library));
+        Ok(library)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -151,12 +176,13 @@ impl Wanted {
         Ok(Some(Waiver {
             question: waiver.question,
             words: waiver.words.clone(),
-            needs_confirmation: waiver.needs_confirmation(&self.original(), &library_at(landed)?),
+            needs_confirmation: waiver
+                .needs_confirmation(&self.original(), self.libraries.at(landed)?.as_ref()),
         }))
     }
 
     fn source_asked_about(&self, landed: &Committed<'_>) -> anyhow::Result<String> {
-        let library = library_at(landed)?;
+        let library = self.libraries.at(landed)?;
         let function = library
             .function(&self.module, &self.function)
             .map_err(anyhow::Error::msg)?;
@@ -253,7 +279,7 @@ impl Wanted {
         if known.is_empty() {
             return Ok(String::new());
         }
-        let library = library_at(landed)?;
+        let library = self.libraries.at(landed)?;
         let told: String = known
             .iter()
             .map(|rulings| rulings_told(rulings, &library))
@@ -644,14 +670,6 @@ pub fn this_factory() -> Result<String, Stop> {
         })
 }
 
-fn library_at(landed: &Committed<'_>) -> anyhow::Result<Library> {
-    let scratch = tempfile::tempdir()?;
-    let library = landed.unpack(SOURCES, scratch.path())?;
-    Bench::default()
-        .describe_what_parses(&library)
-        .map_err(anyhow::Error::msg)
-}
-
 fn file_of(module: &str, recording: &Recording) -> Option<String> {
     let module = module.replace('.', "/");
     [format!("{module}.py"), format!("{module}/__init__.py")]
@@ -700,6 +718,7 @@ fn port_checked(
             module,
             function,
             left_out,
+            libraries: Libraries::default(),
         },
         Err(why) => {
             return Ok(Outcome::Cant {

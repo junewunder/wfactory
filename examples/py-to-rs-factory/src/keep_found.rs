@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::{AskedTwice, Bench, Case, Original, Ruled, Rulings, Verdict, read_input};
+use crate::{AskedTwice, Bench, Case, Original, ReadOnce, Ruled, Rulings, Verdict, read_input};
 use wf::anyhow::{Context, bail};
 use wf::clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use wf::{Factory, Hand, anyhow, json};
@@ -133,7 +133,8 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
             None => Rulings::none(&name),
             Some(path) => usable_rulings(committed.read_if_there(path)?, path, &name)?,
         };
-        let AskedTwice { cases, unstable } = ask_drawn(&bench, &original, *seed)?;
+        let source = ReadOnce::new(&bench, original.library);
+        let AskedTwice { cases, unstable } = ask_drawn(&source, &original, *seed)?;
         let Ruled { cases, applied } = rulings.over(cases);
         let asked = Asked::drawn(cases.len(), unstable, *seed).ruled(cases.len(), applied);
         match bench.judge_as_recorded(function, &port, cases) {
@@ -143,7 +144,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
                 asked: answered,
             } => {
                 let smaller = Smaller::than(
-                    &bench, original, &port, &rulings, &first, &later, MOST_TRIES,
+                    &source, original, &port, &rulings, &first, &later, MOST_TRIES,
                 );
                 said = asked.describe(&first, &later, answered, &smaller);
                 match smaller {

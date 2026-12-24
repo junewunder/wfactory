@@ -7,8 +7,8 @@ use crate::committed::Committed;
 use crate::record;
 use crate::rulings_said::{RULINGS, read_rulings, said_of};
 use crate::{
-    Applied, AskedAgain, AskedTwice, Bench, Case, Difference, Exchanged, Original, Reanswered,
-    Recording, Ruled, Rulings, SearchEnd, Shrunk, Verdict, read_input, written_input,
+    Applied, AskedAgain, AskedTwice, Bench, Case, Difference, Exchanged, Original, ReadOnce,
+    Reanswered, Recording, Ruled, Rulings, SearchEnd, Shrunk, Verdict, read_input, written_input,
 };
 use wf::anyhow::{Context, bail};
 use wf::clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
@@ -206,17 +206,16 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         module,
         function,
     };
+    let source = ReadOnce::new(&bench, original.library);
     let name = format!("{module}:{function}");
     let rulings = read_rulings(matches.get_one::<PathBuf>(RULINGS), &name)?;
     let unconfirmed: Vec<i64> = match rulings.rulings.is_empty() {
         true => Vec::new(),
         false => {
-            let library = bench
-                .describe_what_parses(original.library)
-                .map_err(anyhow::Error::msg)?;
+            let library = source.what_parses().map_err(anyhow::Error::msg)?;
             let rulings = rulings.rulings.iter();
             rulings
-                .filter(|ruling| ruling.needs_confirmation(&name, &library))
+                .filter(|ruling| ruling.needs_confirmation(&name, library))
                 .map(|ruling| ruling.question)
                 .collect()
         }
@@ -289,7 +288,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         let port = path("port")?;
         (asked, port, bench.judge_as_recorded(function, port, cases))
     } else if let Some(seed) = matches.get_one::<u64>(SEED) {
-        let AskedTwice { cases, unstable } = ask_drawn(&bench, &original, *seed)?;
+        let AskedTwice { cases, unstable } = ask_drawn(&source, &original, *seed)?;
         let Ruled { cases, applied } = rulings.over(cases);
         let asked = Asked::drawn(cases.len(), unstable, *seed).ruled(cases.len(), applied);
         let port = path("port")?;
@@ -312,8 +311,9 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
             asked: answered,
         } => {
             let most_tries = *matches.get_one(TRIES).unwrap_or(&MOST_TRIES);
-            let smaller =
-                Smaller::than(&bench, original, port, &rulings, &first, &later, most_tries);
+            let smaller = Smaller::than(
+                &source, original, port, &rulings, &first, &later, most_tries,
+            );
             (
                 ExitCode::from(DIFFERENT),
                 asked.describe(&first, &later, answered, &smaller),
@@ -451,7 +451,7 @@ pub enum Smaller {
 
 impl Smaller {
     pub fn than(
-        bench: &Bench,
+        source: &ReadOnce<'_>,
         original: Original<'_>,
         port: &Path,
         rulings: &Rulings,
@@ -460,12 +460,12 @@ impl Smaller {
         most_tries: usize,
     ) -> Smaller {
         let shrunk = || {
-            let described = bench.describe_what_parses(original.library)?;
-            let mut takes = described
+            let mut takes = source
+                .what_parses()?
                 .function(original.module, original.function)?
                 .takes()?;
             takes.truncate(first.input.split('\t').count());
-            let mut shrinker = bench.shrinker(original, port, takes, rulings)?;
+            let mut shrinker = source.bench.shrinker(original, port, takes, rulings)?;
             Ok(std::iter::once(first)
                 .chain(later.last())
                 .map(|difference| shrinker.shrink(difference, most_tries))
@@ -535,15 +535,18 @@ pub fn seed_shown_in(described: &str) -> Option<u64> {
         .find_map(|line| line.strip_prefix(DRAWN_WITH_SEED)?.parse().ok())
 }
 
-pub fn ask_drawn(bench: &Bench, original: &Original<'_>, seed: u64) -> anyhow::Result<AskedTwice> {
-    let described = bench
-        .describe(original.library)
-        .map_err(anyhow::Error::msg)?;
-    let inputs = described
+pub fn ask_drawn(
+    source: &ReadOnce<'_>,
+    original: &Original<'_>,
+    seed: u64,
+) -> anyhow::Result<AskedTwice> {
+    let library = source.whole().map_err(anyhow::Error::msg)?;
+    let inputs = library
         .function(original.module, original.function)
         .and_then(|function| function.drawn_inputs(seed, DRAWN))
         .map_err(anyhow::Error::msg)?;
-    bench
+    source
+        .bench
         .ask_twice(original, &inputs)
         .map_err(anyhow::Error::msg)
 }

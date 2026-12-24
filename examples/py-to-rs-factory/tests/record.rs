@@ -74,43 +74,6 @@ fn first_difference<'a>(port: &Port, cases: &'a [Case]) -> Option<&'a Case> {
     })
 }
 
-static BUILDS_EACH_CLOCK_ONCE: LazyLock<PathBuf> = LazyLock::new(|| {
-    let said = |asked: &str| {
-        let ran = Command::new("rustc")
-            .args(asked.split(' '))
-            .output()
-            .unwrap();
-        String::from_utf8(ran.stdout).unwrap()
-    };
-    let version = Sha256::digest(said("--version --verbose"));
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("clocks-{version:x}"));
-    std::fs::create_dir_all(&folder).unwrap();
-    let rustc = Path::new(said("--print sysroot").trim()).join("bin/rustc");
-    let script = format!(
-        r#"#!/bin/sh
-case "$*" in *"--crate-type cdylib"*)
-    built="{}/$({{ printf '%s\n' "$@"; cat clock.rs; }} | sha256sum | cut -c 1-64)"
-    [ -e "$built" ] || {{ "{1}" "$@" && cp clock "$built.$$" && mv "$built.$$" "$built"; }} || exit
-    exec cp "$built" clock ;;
-esac
-exec "{1}" "$@"
-"#,
-        folder.display(),
-        rustc.display()
-    );
-    let written = folder.join(format!("rustc.{}", std::process::id()));
-    os::write_program(&written, script).unwrap();
-    std::fs::rename(written, folder.join("rustc")).unwrap();
-    folder
-});
-
-fn bench() -> Bench {
-    Bench {
-        rustc: BUILDS_EACH_CLOCK_ONCE.join("rustc"),
-        ..Bench::default()
-    }
-}
-
 fn path_beginning_with(folder: &Path) -> std::ffi::OsString {
     let path = std::env::var_os("PATH").unwrap();
     let folders = [folder.to_path_buf()]
@@ -208,7 +171,6 @@ impl Desk {
             .args(args)
             .args(["--library", "src"])
             .current_dir(self.dir.path())
-            .env("PATH", path_beginning_with(&BUILDS_EACH_CLOCK_ONCE))
             .env("WF_STATE_DIR", self.path("state"));
         command
     }
@@ -324,10 +286,11 @@ fn every_way_to_read_the_clock_is_unstable() {
         "date.today().isoformat()",
         "datetime.now().year",
         "datetime.now(UTC).year",
+        "(os.environ.clear(), time.time_ns())[1]",
     ];
     let listed: String = ways.map(|way| format!("    lambda: {way},\n")).concat();
     let desk = Desk::holding(&format!(
-        "import time\nfrom datetime import UTC, date, datetime\n\nWAYS = [\n{listed}    lambda: 'the same',\n]\n\ndef asked(way: int):\n    return WAYS[way]()\n"
+        "import os\nimport time\nfrom datetime import UTC, date, datetime\n\nWAYS = [\n{listed}    lambda: 'the same',\n]\n\ndef asked(way: int):\n    return WAYS[way]()\n"
     ));
     let original = Original {
         library: &desk.path("src"),
@@ -337,7 +300,7 @@ fn every_way_to_read_the_clock_is_unstable() {
     let every_way: Vec<_> = (0..=ways.len())
         .map(|way| vec![Exchanged::Whole(way.to_string())])
         .collect();
-    let AskedTwice { cases, unstable } = bench().ask_twice(&original, &every_way).unwrap();
+    let AskedTwice { cases, unstable } = Bench::default().ask_twice(&original, &every_way).unwrap();
     let stable: Vec<_> = cases.into_iter().map(|case| case.input).collect();
     assert_eq!(stable, every_way[ways.len()..]);
     assert_eq!(unstable, ways.len());
@@ -632,7 +595,10 @@ fn asked_in_linked(files: &[(&str, &str)], links: &[(&str, &str)]) -> Described 
 }
 
 fn described_in(desk: &Desk) -> Vec<Described> {
-    bench().describe(&desk.path("src")).unwrap().functions
+    Bench::default()
+        .describe(&desk.path("src"))
+        .unwrap()
+        .functions
 }
 
 fn the_function<'a>(functions: &'a [Described], original: &str) -> &'a Described {
@@ -1043,8 +1009,9 @@ fn every_right_port_of_a_stable_function_is_the_same_on_drawn_inputs_of_any_seed
             module: &function.module,
             function: name,
         };
-        let AskedTwice { cases, unstable } =
-            bench().ask_twice(&original, &inputs.concat()).unwrap();
+        let AskedTwice { cases, unstable } = Bench::default()
+            .ask_twice(&original, &inputs.concat())
+            .unwrap();
         assert_eq!(unstable, 0, "{name}");
         for right in ports.right {
             assert_eq!(first_difference(right, &cases), None, "{name}");

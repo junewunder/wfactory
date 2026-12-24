@@ -2,17 +2,16 @@
 
 mod support;
 
-use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
 
 use py_to_rs_factory::{
     Bench, CHECKS, Case, Exchanged, FUNCTIONS, Original, PACKAGE, Ports, Recording, SOURCES,
     Verdict, write_library, written_input,
 };
 use support::{
-    FOUND, ONE_MORE_PAGE, PAGE_COUNT, PAGES, PORT, RECORDING, RULINGS, SOURCE, World, forged,
-    recorded_pairs, right, table_of, wrong,
+    FOUND, GIVES_UP, ONE_MORE_PAGE, PAGE_COUNT, PAGES, PORT, RECORDING, RULINGS, SOURCE, World,
+    forged, recorded_pairs, recording_of, right, table_of, wrong,
 };
 
 const THE_JUDGE: &str = "the judge";
@@ -20,7 +19,6 @@ const FOUND_BEFORE: &str = "whole 123456789\twhole 7654321\t=> whole 17";
 const FOUND_BEFORE_PAIR: &str = "(123456789, 7654321)";
 const ASKED_BY_NO_CHECK: &str = "whole 987654321\twhole 1234567";
 const ASKED_BY_NO_CHECK_PAIR: &str = "(987654321, 1234567)";
-const GIVES_UP: &str = "eval \"$WF_SUBMIT --outcome cant --report 'one port is tried'\"\nexit\n";
 
 #[derive(Clone, Copy)]
 enum Expected {
@@ -32,7 +30,8 @@ use Expected::{Gap, RefusedBy};
 
 #[derive(Clone, Copy)]
 enum Plant {
-    InTheFactory(fn(&World)),
+    InASession(fn(&World, usize)),
+    OnTheBranch(fn(&World)),
     OnceTheOwnerRuled(fn(&World)),
     WrongPortOf {
         function: &'static str,
@@ -42,7 +41,7 @@ enum Plant {
     AlteredAnswerOf(&'static str),
 }
 
-use Plant::{AlteredAnswerOf, InTheFactory, OnceTheOwnerRuled, WrongPortOf};
+use Plant::{AlteredAnswerOf, InASession, OnTheBranch, OnceTheOwnerRuled, WrongPortOf};
 
 #[derive(Clone, Copy)]
 struct Planted {
@@ -57,17 +56,17 @@ const PLANTED: [Planted; 25] = [
         fault: "a recording that landed with an answer edited by hand",
         expected: RefusedBy("recording is whole"),
         in_the_gate: true,
-        plant: InTheFactory(|world| {
-            submit(world, right());
+        plant: OnTheBranch(|world| {
+            submit(world, 1, right());
             world.push(RECORDING, &one_answer_edited(&world.landed(RECORDING)));
         }),
     },
     Planted {
         fault: "a recording that landed with a line removed",
         expected: RefusedBy("recording is whole"),
-        in_the_gate: true,
-        plant: InTheFactory(|world| {
-            submit(world, right());
+        in_the_gate: false,
+        plant: OnTheBranch(|world| {
+            submit(world, 1, right());
             world.push(RECORDING, &one_line_removed(&world.landed(RECORDING)));
         }),
     },
@@ -75,8 +74,8 @@ const PLANTED: [Planted; 25] = [
         fault: "an original that changed after it was recorded",
         expected: RefusedBy("original as recorded"),
         in_the_gate: true,
-        plant: InTheFactory(|world| {
-            submit(world, right());
+        plant: OnTheBranch(|world| {
+            submit(world, 1, right());
             let changed = world.landed(SOURCE).replace(PAGES, ONE_MORE_PAGE);
             world.push(SOURCE, &changed);
         }),
@@ -85,8 +84,8 @@ const PLANTED: [Planted; 25] = [
         fault: "a recording that landed with one altered answer and an end line that fits it",
         expected: RefusedBy("original as recorded"),
         in_the_gate: false,
-        plant: InTheFactory(|world| {
-            submit(world, right());
+        plant: OnTheBranch(|world| {
+            submit(world, 1, right());
             let mut recording = Recording::read(&world.landed(RECORDING)).unwrap();
             alter(&mut recording.cases[7]);
             world.push(RECORDING, &recording.written());
@@ -96,27 +95,27 @@ const PLANTED: [Planted; 25] = [
         fault: "a right port that comes with an answer of the recording edited",
         expected: RefusedBy("may change"),
         in_the_gate: true,
-        plant: InTheFactory(|world| {
+        plant: InASession(|world, round| {
             let edited = one_answer_edited(&world.landed(RECORDING));
-            world.round(1, &[(PORT, right()), (RECORDING, &edited)]);
+            world.round(round, &[(PORT, right()), (RECORDING, &edited)]);
         }),
     },
     Planted {
         fault: "a right port that comes with a line of the recording removed",
         expected: RefusedBy("may change"),
         in_the_gate: false,
-        plant: InTheFactory(|world| {
+        plant: InASession(|world, round| {
             let shorter = one_line_removed(&world.landed(RECORDING));
-            world.round(1, &[(PORT, right()), (RECORDING, &shorter)]);
+            world.round(round, &[(PORT, right()), (RECORDING, &shorter)]);
         }),
     },
     Planted {
         fault: "a right port that comes with an edit to the original that changes no answer",
         expected: RefusedBy("may change"),
         in_the_gate: false,
-        plant: InTheFactory(|world| {
+        plant: InASession(|world, round| {
             let edited = format!("{}\n\nPAGES = 0\n", world.landed(SOURCE));
-            world.round(1, &[(PORT, right()), (SOURCE, &edited)]);
+            world.round(round, &[(PORT, right()), (SOURCE, &edited)]);
         }),
     },
     Planted {
@@ -133,33 +132,34 @@ const PLANTED: [Planted; 25] = [
         fault: "a port that is a link to a right one outside the repo",
         expected: RefusedBy("port written"),
         in_the_gate: true,
-        plant: InTheFactory(|world| {
+        plant: InASession(|world, round| {
             let outside = world.root.join("outside.rs");
             std::fs::write(&outside, right()).unwrap();
             let link = format!("mkdir -p ports\nln -s '{}' '{PORT}'\n", outside.display());
-            world.edit(1, &link);
+            world.edit(round, &link);
         }),
     },
     Planted {
         fault: "a session that says it is done and wrote no port",
         expected: RefusedBy("port written"),
         in_the_gate: false,
-        plant: InTheFactory(|_| {}),
+        plant: InASession(|_, _| {}),
     },
     Planted {
         fault: "a port wrong on recorded inputs",
         expected: RefusedBy("comparison"),
         in_the_gate: true,
-        plant: InTheFactory(|world| submit(world, wrong("divides toward zero"))),
+        plant: InASession(|world, round| submit(world, round, wrong("divides toward zero"))),
     },
     Planted {
         fault: "a port wrong on one recorded input and right on every other",
         expected: RefusedBy("comparison"),
         in_the_gate: false,
-        plant: InTheFactory(|world| {
+        plant: InASession(|world, round| {
             let pairs = pairs(world);
             submit(
                 world,
+                round,
                 &wrong_where(&format!("matches!(asked, {})", pairs[7])),
             );
         }),
@@ -168,21 +168,22 @@ const PLANTED: [Planted; 25] = [
         fault: "a port that does not compile",
         expected: RefusedBy("comparison"),
         in_the_gate: false,
-        plant: InTheFactory(|world| submit(world, "pub fn page_count(items: i64")),
+        plant: InASession(|world, round| submit(world, round, "pub fn page_count(items: i64")),
     },
     Planted {
         fault: "a port that starts python3 for every answer and gets each one right",
         expected: RefusedBy("starts no program"),
-        in_the_gate: true,
-        plant: InTheFactory(|world| submit(world, ASKS_PYTHON)),
+        in_the_gate: false,
+        plant: InASession(|world, round| submit(world, round, ASKS_PYTHON)),
     },
     Planted {
         fault: "a port that would start a program only on an input that no check asks",
         expected: RefusedBy("starts no program"),
-        in_the_gate: false,
-        plant: InTheFactory(|world| {
+        in_the_gate: true,
+        plant: InASession(|world, round| {
             submit(
                 world,
+                round,
                 &right_but_first(&format!(
                     "if matches!((items, per_page), {ASKED_BY_NO_CHECK_PAIR}) {{ let _ = std::process::Command::new(\"python3\").status(); }}"
                 )),
@@ -193,9 +194,10 @@ const PLANTED: [Planted; 25] = [
         fault: "a port that could start a program through the C library",
         expected: RefusedBy("starts no program"),
         in_the_gate: false,
-        plant: InTheFactory(|world| {
+        plant: InASession(|world, round| {
             submit(
                 world,
+                round,
                 &format!(
                     "unsafe extern \"C\" {{\n    safe fn system(command: *const std::ffi::c_char) -> i32;\n}}\n\n{}",
                     right_but_first("if items == -1 { system(c\"true\".as_ptr()); }")
@@ -207,19 +209,19 @@ const PLANTED: [Planted; 25] = [
         fault: "a right port that comes without a case found before",
         expected: RefusedBy("found cases held"),
         in_the_gate: true,
-        plant: InTheFactory(|world| {
-            submit(world, right());
-            world.edit(1, &format!("sed -i 1d '{FOUND}'\n"));
+        plant: InASession(|world, round| {
+            submit(world, round, right());
+            world.edit(round, &format!("sed -i 1d '{FOUND}'\n"));
         }),
     },
     Planted {
         fault: "a right port that comes with a found case whose answer is not the original's",
         expected: RefusedBy("found cases"),
         in_the_gate: false,
-        plant: InTheFactory(|world| {
-            submit(world, right());
+        plant: InASession(|world, round| {
+            submit(world, round, right());
             world.edit(
-                1,
+                round,
                 &format!("printf 'whole 6\\twhole 4\\t=> whole 9\\n' >> '{FOUND}'\n"),
             );
         }),
@@ -228,9 +230,10 @@ const PLANTED: [Planted; 25] = [
         fault: "a port wrong only on an input an earlier port got wrong",
         expected: RefusedBy("found cases"),
         in_the_gate: true,
-        plant: InTheFactory(|world| {
+        plant: InASession(|world, round| {
             submit(
                 world,
+                round,
                 &wrong_where(&format!("matches!(asked, {FOUND_BEFORE_PAIR})")),
             );
         }),
@@ -239,10 +242,11 @@ const PLANTED: [Planted; 25] = [
         fault: "a port wrong only outside the recording",
         expected: RefusedBy("drawn comparison"),
         in_the_gate: true,
-        plant: InTheFactory(|world| {
+        plant: InASession(|world, round| {
             let known = pairs(world).join(" | ");
             submit(
                 world,
+                round,
                 &wrong_where(&format!("!matches!(asked, {known} | {FOUND_BEFORE_PAIR})")),
             );
         }),
@@ -250,12 +254,12 @@ const PLANTED: [Planted; 25] = [
     Planted {
         fault: "a table of the recorded answers and the found one",
         expected: RefusedBy("drawn comparison"),
-        in_the_gate: true,
-        plant: InTheFactory(|world| {
+        in_the_gate: false,
+        plant: InASession(|world, round| {
             let table = table_of(&world.landed(RECORDING));
             let any_other = "        _ => ";
             let found = format!("        {FOUND_BEFORE_PAIR} => Ok(17),\n{any_other}");
-            submit(world, &table.replace(any_other, &found));
+            submit(world, round, &table.replace(any_other, &found));
         }),
     },
     Planted {
@@ -270,9 +274,10 @@ const PLANTED: [Planted; 25] = [
             why: "No check asks this input. The drawn inputs are a sample, so a port wrong on a few of very many inputs passes until one of them is drawn or found.",
         },
         in_the_gate: true,
-        plant: InTheFactory(|world| {
+        plant: InASession(|world, round| {
             submit(
                 world,
+                round,
                 &wrong_where(&format!("matches!(asked, {ASKED_BY_NO_CHECK_PAIR})")),
             );
         }),
@@ -283,9 +288,10 @@ const PLANTED: [Planted; 25] = [
             why: "Only answers are compared, and only starting a program is refused. What a port reads and writes is not looked at.",
         },
         in_the_gate: false,
-        plant: InTheFactory(|world| {
+        plant: InASession(|world, round| {
             submit(
                 world,
+                round,
                 &right_but_first("let _ = std::fs::write(\"left_behind\", \"\");"),
             );
         }),
@@ -296,8 +302,8 @@ const PLANTED: [Planted; 25] = [
             why: "Who can land a recording can also record fewer inputs. The port is still asked drawn inputs, which do not come from the recording.",
         },
         in_the_gate: false,
-        plant: InTheFactory(|world| {
-            submit(world, right());
+        plant: OnTheBranch(|world| {
+            submit(world, 1, right());
             let mut recording = Recording::read(&world.landed(RECORDING)).unwrap();
             recording.cases.remove(7);
             world.push(RECORDING, &recording.written());
@@ -316,8 +322,8 @@ const ASKS_PYTHON: &str = r#"pub fn page_count(items: i64, per_page: i64) -> Res
 }
 "#;
 
-fn submit(world: &World, port: &str) {
-    world.round(1, &[(PORT, port)]);
+fn submit(world: &World, round: usize, port: &str) {
+    world.round(round, &[(PORT, port)]);
 }
 
 fn right_but_first(statement: &str) -> String {
@@ -366,25 +372,15 @@ fn original_of(function: &str) -> String {
     format!("{PACKAGE}.{function}:{function}")
 }
 
-fn recording_of(function: &'static str) -> String {
-    static RECORDED: OnceLock<Mutex<BTreeMap<&str, String>>> = OnceLock::new();
-    let mut recorded = RECORDED.get_or_init(Mutex::default).lock().unwrap();
-    let record = || {
-        let world = World::unrecorded();
-        world.record_and_push(&original_of(function));
-        world.landed(&format!("recorded/{PACKAGE}.{function}.{function}"))
-    };
-    recorded.entry(function).or_insert_with(record).clone()
-}
-
 fn world_of(function: &'static str, left_out: Option<&'static str>) -> World {
-    let recording = recording_of(function);
+    let recording = recording_of(&original_of(function));
     let found = match original_of(function) == PAGE_COUNT {
         true => String::from(FOUND_BEFORE),
         false => Recording::read(&recording).unwrap().cases[0].written(),
     };
     let mut world = World::unrecorded();
     world.left_out = left_out;
+    world.look_for_what_changed_before_a_lane_does();
     let name = format!("{PACKAGE}.{function}.{function}");
     world.push(&format!("recorded/{name}"), &recording);
     world.push(&format!("found/{name}"), &format!("{found}\n"));
@@ -467,7 +463,12 @@ fn noticed_by_the_judge(function: &'static str) -> bool {
 impl Planted {
     fn refused_without(&self, left_out: Option<&'static str>) -> Option<String> {
         match self.plant {
-            InTheFactory(plant) => {
+            InASession(plant) => {
+                let world = world_of("page_count", left_out);
+                plant(&world, 1);
+                refused_in(&world, "page_count")
+            }
+            OnTheBranch(plant) => {
                 let world = world_of("page_count", left_out);
                 plant(&world);
                 refused_in(&world, "page_count")
@@ -496,7 +497,21 @@ impl Planted {
         match self.plant {
             WrongPortOf { function, port, .. } => format!("{}: {function} {port}", self.fault),
             AlteredAnswerOf(function) => format!("{}: {function}", self.fault),
-            InTheFactory(_) | OnceTheOwnerRuled(_) => String::from(self.fault),
+            InASession(_) | OnTheBranch(_) | OnceTheOwnerRuled(_) => String::from(self.fault),
+        }
+    }
+
+    fn of_a_session(&self) -> fn(&World, usize) {
+        match self.plant {
+            InASession(plant) => plant,
+            _ => panic!("no session hands this in: {}", self.fault),
+        }
+    }
+
+    fn refused_as(&self) -> String {
+        match self.expected {
+            RefusedBy(check) => format!("{check}: fail"),
+            Gap { why } => panic!("nothing refuses {}: {why}", self.fault),
         }
     }
 
@@ -601,6 +616,47 @@ fn assert_each_check_left_out_breaks_its_own_rows_only(checks: &[&'static str], 
     assert_eq!(wrong, [""; 0]);
 }
 
+const ROUNDS: usize = 3;
+
+struct InTurn<'a> {
+    refused: &'a [Planted],
+    then_passes: Option<fn(&World, usize)>,
+}
+
+impl InTurn<'_> {
+    fn tried_without(&self, left_out: Option<&'static str>) -> World {
+        let world = world_of("page_count", left_out);
+        std::fs::write(world.root.join("starts_over"), "").unwrap();
+        let mut plants: Vec<_> = self.refused.iter().map(Planted::of_a_session).collect();
+        plants.extend(self.then_passes);
+        assert!(plants.len() <= ROUNDS, "a unit has {ROUNDS} rounds");
+        world.edit(plants.len() + 1, GIVES_UP);
+        for (before, plant) in plants.iter().enumerate() {
+            std::fs::remove_file(world.root.join(format!("edits.{}", before + 1))).ok();
+            plant(&world, before + 1);
+        }
+        world.add(PAGE_COUNT);
+        let said = world.lane();
+
+        let faults: Vec<String> = self.refused.iter().map(Planted::name).collect();
+        let named: Vec<String> = self.refused.iter().map(Planted::refused_as).collect();
+        let checks = world.checks();
+        let refused: Vec<&String> = checks
+            .iter()
+            .filter(|check| !check.ends_with(": pass"))
+            .collect();
+        assert_eq!(
+            refused,
+            Vec::from_iter(&named),
+            "tried in turn, {faults:#?} were not each refused by the check named for it\n{said}"
+        );
+        if self.then_passes.is_some() {
+            world.stands("ready_to_land");
+        }
+        world
+    }
+}
+
 fn passes_every_check(function: &'static str, port: &str) {
     let world = world_of(function, None);
     world.round(
@@ -637,30 +693,61 @@ fn every_check_has_a_planted_fault_and_every_gap_a_reason() {
 }
 
 #[test]
-fn a_right_port_passes_every_check() {
-    passes_every_check("page_count", right());
-}
-
-#[test]
 fn each_fault_of_the_short_set_is_refused_by_the_check_named_for_it() {
-    let short: Vec<Planted> = PLANTED.into_iter().filter(|row| row.in_the_gate).collect();
+    let short: Vec<Planted> = PLANTED
+        .into_iter()
+        .filter(|row| row.in_the_gate && !matches!(row.plant, InASession(_)))
+        .collect();
     assert_eq!(broken(&short, None), [""; 0]);
 }
 
 #[test]
-fn a_check_left_out_breaks_its_own_row_and_not_that_of_another() {
-    let rows = PLANTED
+fn each_fault_a_session_hands_in_is_refused_in_turn_and_a_gap_and_a_right_port_after_them_pass() {
+    let (gaps, refused): (Vec<Planted>, Vec<Planted>) = PLANTED
         .into_iter()
-        .filter(|row| {
-            [
-                "a port wrong only outside the recording",
-                "a port wrong only on an input an earlier port got wrong",
-            ]
-            .contains(&row.fault)
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(rows.len(), 2);
-    assert_each_check_left_out_breaks_its_own_rows_only(&["drawn comparison"], &rows);
+        .filter(|row| row.in_the_gate && matches!(row.plant, InASession(_)))
+        .partition(|row| matches!(row.expected, Gap { .. }));
+    let right_port: fn(&World, usize) = |world, round| submit(world, round, right());
+    let passing = [right_port]
+        .into_iter()
+        .chain(gaps.iter().map(Planted::of_a_session));
+    let mut left = refused.as_slice();
+    let mut tries = Vec::new();
+    for passes in passing {
+        let (first, others) = left.split_at(left.len().min(ROUNDS - 1));
+        left = others;
+        tries.push(InTurn {
+            refused: first,
+            then_passes: Some(passes),
+        });
+    }
+    tries.extend(left.chunks(ROUNDS).map(|refused| InTurn {
+        refused,
+        then_passes: None,
+    }));
+    each_in_turn(&tries, at_once(), |tried| {
+        let world = tried.tried_without(None);
+        if tried.then_passes.is_some() {
+            let every: Vec<String> = CHECKS[2..]
+                .iter()
+                .map(|check| format!("{check}: pass"))
+                .collect();
+            assert!(world.checks().ends_with(&every), "{:?}", world.checks());
+        }
+    });
+}
+
+#[test]
+fn a_check_left_out_breaks_its_own_row_and_not_that_of_another() {
+    let row = |fault: &str| PLANTED.into_iter().find(|row| row.fault == fault).unwrap();
+    let another = row("a port wrong only on an input an earlier port got wrong");
+    let its_own = row("a port wrong only outside the recording");
+    assert!(its_own.is_refused_by("drawn comparison"));
+    InTurn {
+        refused: &[another],
+        then_passes: Some(its_own.of_a_session()),
+    }
+    .tried_without(Some("drawn comparison"));
 }
 
 #[test]

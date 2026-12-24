@@ -44,7 +44,7 @@ pub use rulings::{
 };
 pub use seed::{Seeded, seed};
 pub use shrink::{SearchEnd, Shrinker, Shrunk};
-pub use source::{Described, Library};
+pub use source::{Described, Library, ReadOnce};
 pub use standing::{Changed, Standing};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;

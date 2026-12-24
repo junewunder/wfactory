@@ -1,8 +1,11 @@
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use py_to_rs_factory::{
@@ -50,10 +53,14 @@ if [ -e '@PORT@' ]; then cp '@PORT@' "$root/seen/found.$round"; fi
 cp "$WF_PROMPT_FILE" "$root/seen/$round"
 if [ -e "$root/hold" ]; then "$root/hold" "session $round"; fi
 if [ -e "$root/searches" ]; then cp -r "$root/world/repo/.wf" "$root/seen/state.$round"; fi
+if [ -e "$root/starts_over" ]; then git checkout -q origin/main -- src recorded; rm -rf ports; fi
 if [ -e "$root/rounds/$round" ]; then cp -r "$root/rounds/$round/." .; fi
 if [ -e "$root/edits.$round" ]; then . "$root/edits.$round"; fi
 eval "$WF_SUBMIT --outcome done --report 'wrote the port'"
 "#;
+
+pub const GIVES_UP: &str =
+    "eval \"$WF_SUBMIT --outcome cant --report 'this try has shown enough'\"\nexit\n";
 
 pub const HOLD: &str = r#"#!/bin/bash
 echo "$1" >> '@ROOT@/reached'
@@ -66,10 +73,7 @@ case "$(tr '\0' ' ' < "/proc/$PPID/cmdline")" in
     *' --seed '*) check=drawn ;;
     *) check=comparison ;;
 esac
-case "$*" in
-    *cdylib*) ;;
-    *) if [ "${PWD##*/}" != shrinks ]; then "@ROOT@/hold" "$check $(ls '@ROOT@/seen' | grep -c gathered)"; fi ;;
-esac
+if [ "${PWD##*/}" != shrinks ]; then "@ROOT@/hold" "$check $(ls '@ROOT@/seen' | grep -c gathered)"; fi
 PATH='@PATH@' exec rustc "$@"
 "#;
 
@@ -159,6 +163,19 @@ pub fn table_of(recording: &str) -> String {
     )
 }
 
+pub fn recording_of(original: &str) -> String {
+    static RECORDED: OnceLock<Mutex<BTreeMap<String, String>>> = OnceLock::new();
+    let mut recorded = RECORDED.get_or_init(Mutex::default).lock().unwrap();
+    let record = || {
+        let world = World::unrecorded();
+        world.json(&["record", original, "--library", "src"]);
+        let file = format!("recorded/{}", original.replace(':', "."));
+        std::fs::read_to_string(world.repo.join(file)).unwrap()
+    };
+    let recording = recorded.entry(String::from(original));
+    recording.or_insert_with(record).clone()
+}
+
 pub fn forged(input: &str, answer: &str) -> String {
     let ruling = json!({
         "question": 1,
@@ -184,12 +201,23 @@ impl World {
             left_out: None,
         };
         world.write_script("worker.sh", &WORKER.replace("@PORT@", PORT));
+        for config in [world.origin.join("config"), world.repo.join(".git/config")] {
+            let config = std::fs::OpenOptions::new().append(true).open(config);
+            let mut config = config.unwrap();
+            writeln!(config, "[maintenance]\n\tauto = false").unwrap();
+        }
         world
     }
 
+    pub fn look_for_what_changed_before_a_lane_does(&self) {
+        World::worked(self.command(&["schedule", "run", "port-again"]));
+    }
+
     pub fn recorded() -> World {
+        let recording = recording_of(PAGE_COUNT);
         let world = World::unrecorded();
-        world.record_and_push(PAGE_COUNT);
+        world.look_for_what_changed_before_a_lane_does();
+        world.push(RECORDING, &recording);
         world
     }
 
@@ -343,8 +371,8 @@ impl World {
         std::fs::write(self.root.join(format!("edits.{round}")), script).unwrap();
     }
 
-    pub fn plants(&self, source: &str) -> String {
-        let planted = self.root.join("planted.py");
+    pub fn plants(&self, name: &str, source: &str) -> String {
+        let planted = self.root.join(format!("planted {name}.py"));
         std::fs::write(&planted, source).unwrap();
         format!(
             "python3 - '{}' '{SOURCE}' <<'PLANT'\n{PLANT}PLANT\n",
