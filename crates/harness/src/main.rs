@@ -36,7 +36,6 @@ mod readiness_command;
 mod readings;
 mod red_base;
 mod red_tip;
-mod rehearsal;
 mod request;
 mod retired;
 mod rules;
@@ -54,11 +53,11 @@ mod worker;
 use std::collections::BTreeMap;
 use std::process::{Command, ExitCode};
 
+use wf::hook::Limits;
 use wf::start::{BRANCH, DISTANCE, StartLine, UNCOMMITTED};
 use wf::{Factory, Gh, IssueQueue, ListedIssues, Run, RunCheck, SignedDuration, WordsFrom};
 
 use crate::chosen_tests::ChosenTests;
-use crate::defect_reports::DefectReports;
 use crate::effort::Efforts;
 #[cfg(test)]
 use crate::intake::RAW_FIELDS;
@@ -103,7 +102,7 @@ fn settings() -> Result<(Option<CodexShare>, RedBase), String> {
 
 fn main() -> ExitCode {
     match factory_asked_for() {
-        Ok(factory) => offered::exit_code(factory.main(wf::revision!())),
+        Ok(factory) => factory.main(wf::revision!()),
         Err(why) => {
             eprintln!("error: {why}");
             ExitCode::FAILURE
@@ -129,9 +128,18 @@ fn factory_asked_for() -> Result<Factory, String> {
         Some(second_arm) => second_arm.register(factory),
         None => factory,
     };
-    Ok(offered::register(
-        chosen_tests.register(red_base.register(efforts.register(factory))),
-    ))
+    let factory = chosen_tests.register(red_base.register(efforts.register(factory)));
+    Ok(guarded(on_edit::register(factory)))
+}
+
+fn guarded(factory: Factory) -> Factory {
+    let factory = factory.hook_limits(Limits {
+        before_tool: offered::LONGEST_LOOK,
+        ..Limits::default()
+    });
+    std::iter::once(offered::guard())
+        .chain(guards::all())
+        .fold(factory, Factory::guard)
 }
 
 fn usual_factory() -> Result<Factory, String> {
@@ -171,7 +179,9 @@ fn usual_factory() -> Result<Factory, String> {
         .stack_lander_quick_check(stack_quick_check())
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
     let factory = START_LINES.into_iter().fold(factory, Factory::start_line);
-    Ok(DefectReports::in_force().register(parts(factory).tool(splitting::tool())))
+    Ok(parts(factory)
+        .tool(defect_reports::tool())
+        .tool(splitting::tool()))
 }
 
 fn parts(mut factory: Factory) -> Factory {
@@ -338,6 +348,14 @@ fn check() -> RunCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_registered_guard_is_whole_and_right_about_its_own_examples() -> Result<(), String> {
+        let factory = factory_asked_for()?;
+        assert!(!factory.guards().is_empty());
+        assert_eq!(wf::guard::faults(factory.guards()), [""; 0]);
+        Ok(())
+    }
 
     #[test]
     fn claims_follow_the_checkout_even_in_a_fork() {

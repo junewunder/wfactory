@@ -5,7 +5,7 @@ mod tests;
 
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 
@@ -92,56 +92,74 @@ impl Start {
     }
 }
 
-pub(crate) fn text(
-    lines: &[StartLine],
-    start: &Start,
-    most_bytes: usize,
+pub(crate) struct Asked {
+    lines: Vec<StartLine>,
+    answers: mpsc::Receiver<(usize, anyhow::Result<Says>)>,
+    began: Instant,
     wait: Duration,
-) -> StartText {
-    let mut by_rank = lines.to_vec();
-    by_rank.sort_by_key(|line| std::cmp::Reverse(line.rank));
-    let (told, left_out) = ask(&by_rank, start, wait);
-    fit(told, left_out, most_bytes)
 }
 
-fn ask(lines: &[StartLine], start: &Start, wait: Duration) -> (Vec<Told>, Vec<LeftOut>) {
+pub(crate) fn ask(lines: &[StartLine], start: &Start, wait: Duration) -> Asked {
     let began = os::call_began();
-    let (sender, receiver) = mpsc::channel();
+    let mut lines = lines.to_vec();
+    lines.sort_by_key(|line| std::cmp::Reverse(line.rank));
+    let (sender, answers) = mpsc::channel();
     for (at, line) in lines.iter().enumerate() {
         let (says, start, sender) = (line.says, start.clone(), sender.clone());
         std::thread::spawn(move || {
             let _ = sender.send((at, says(&start)));
         });
     }
-    drop(sender);
-    let mut answers: Vec<Option<anyhow::Result<Says>>> = lines.iter().map(|_| None).collect();
-    let unanswered = loop {
-        match receiver.recv_timeout(wait.saturating_sub(began.elapsed())) {
-            Ok((at, answer)) => answers[at] = Some(answer),
-            Err(mpsc::RecvTimeoutError::Timeout) => break Why::Slow,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break Why::Failed,
-        }
-    };
-    let mut told = Vec::new();
-    let mut left_out = Vec::new();
-    for (StartLine { name, .. }, answer) in lines.iter().zip(answers) {
-        let (why, error) = match answer {
-            Some(Ok(Says::Nothing)) => continue,
-            Some(Ok(says)) => {
-                told.push(Told { name, says });
-                continue;
-            }
-            Some(Err(error)) if error.is::<OutOfTime>() => (Why::Slow, Some(error)),
-            Some(Err(error)) => (Why::Failed, Some(error)),
-            None => (unanswered, None),
-        };
-        left_out.push(LeftOut {
-            name,
-            why,
-            error: error.map(|error| format!("{error:#}")),
-        });
+    Asked {
+        lines,
+        answers,
+        began,
+        wait,
     }
-    (told, left_out)
+}
+
+impl Asked {
+    pub(crate) fn text(self, most_bytes: usize) -> StartText {
+        let (told, left_out) = self.answered();
+        fit(told, left_out, most_bytes)
+    }
+
+    fn answered(self) -> (Vec<Told>, Vec<LeftOut>) {
+        let Asked {
+            lines,
+            answers: receiver,
+            began,
+            wait,
+        } = self;
+        let mut answers: Vec<Option<anyhow::Result<Says>>> = lines.iter().map(|_| None).collect();
+        let unanswered = loop {
+            match receiver.recv_timeout(wait.saturating_sub(began.elapsed())) {
+                Ok((at, answer)) => answers[at] = Some(answer),
+                Err(mpsc::RecvTimeoutError::Timeout) => break Why::Slow,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break Why::Failed,
+            }
+        };
+        let mut told = Vec::new();
+        let mut left_out = Vec::new();
+        for (StartLine { name, .. }, answer) in lines.into_iter().zip(answers) {
+            let (why, error) = match answer {
+                Some(Ok(Says::Nothing)) => continue,
+                Some(Ok(says)) => {
+                    told.push(Told { name, says });
+                    continue;
+                }
+                Some(Err(error)) if error.is::<OutOfTime>() => (Why::Slow, Some(error)),
+                Some(Err(error)) => (Why::Failed, Some(error)),
+                None => (unanswered, None),
+            };
+            left_out.push(LeftOut {
+                name,
+                why,
+                error: error.map(|error| format!("{error:#}")),
+            });
+        }
+        (told, left_out)
+    }
 }
 
 fn fit(mut told: Vec<Told>, mut left_out: Vec<LeftOut>, most_bytes: usize) -> StartText {

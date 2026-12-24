@@ -1,0 +1,17 @@
+fault = "The keeper of a run fails at every start"
+promises = ["a-failing-keeper-is-started-less-and-less-often"]
+recovers = "alone"
+why = "systemd starts it at most 20 times in the first hour and then every five minutes, so it is back within five minutes of the cause going away. Once it has run for ten minutes its failed starts are forgotten, and a later failure waits five seconds again."
+not_shown = "A systemd older than version 254, which leaves out the growing wait and starts the keeper every five seconds."
+
+[[tests]]
+file = "crates/os/src/service.rs"
+function = "a_service_that_fails_at_every_start_is_started_at_most_20_times_in_its_first_hour"
+
+[[tests]]
+file = "crates/os/tests/systemd.rs"
+function = "a_service_that_runs_waits_as_long_as_its_failed_starts_made_it_until_they_are_forgotten"
+
+[[tests]]
+file = "crates/wf/src/up/keeper.rs"
+function = "a_keeper_has_its_failed_starts_forgotten_once_it_ran_for_ten_minutes_so_a_kill_after_an_hour_waits_five_seconds"

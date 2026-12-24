@@ -214,6 +214,7 @@ fn a_synthetic_case_that_also_names_past_work_is_refused() {
         ("base", format!("base = \"{revision}\"")),
         ("attempt", String::from("attempt = 1")),
         ("test_paths", String::from("test_paths = [\"tests/**\"]")),
+        ("also_told", String::from("also_told = \"Call it hail.\"")),
     ] {
         let checkout = Checkout::new();
         checkout.rewrites(|text| format!("{line}\n{text}"));

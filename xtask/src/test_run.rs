@@ -15,7 +15,7 @@ use anyhow::bail;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use budgets::Budgets;
+use budgets::{Budgets, RefusedIn};
 use build::{Executable, Workspace};
 use keys::Digests;
 use outside::Seen;
@@ -41,7 +41,8 @@ pub fn run_every_test(root: &Path) -> anyhow::Result<()> {
 
 fn run(root: &Path, every_test: bool) -> anyhow::Result<()> {
     let shape = Shape::of(std::thread::available_parallelism()?.get());
-    run_in(root, &shape, every_test, now(), &mut |text| {
+    let refused_in = RefusedIn::this_check(root)?;
+    run_in(root, &shape, every_test, refused_in, now(), &mut |text| {
         print!("{text}")
     })
 }
@@ -122,12 +123,13 @@ fn run_in(
     root: &Path,
     shape: &Shape,
     every_test: bool,
+    refused_in: RefusedIn,
     now: Timestamp,
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
     let workspace = Workspace::of(root)?;
     let root = &workspace.root;
-    let budgets = Budgets::of(root)?;
+    let budgets = Budgets::of(root, refused_in)?;
     let built = build::built(root, &[String::from("--workspace")])?;
     say(&format!(
         "{} test executables, {} at a time with {} thread(s) each\n",
@@ -176,14 +178,14 @@ fn run_them(
         ));
     }
     rerun::forgive_what_passes_alone(&mut ran, docs.passed, say);
-    let over_or_under = kept.budgets.refused(
+    let over_their_budget = kept.budgets.refused(
         root,
         &ran,
         |executable| pool::run(executable, shape.threads, &[]),
         say,
     );
     say(&pool::told_of_the_processor_time(root, &ran));
-    judge(root, &ran, &docs, over_or_under, say)
+    judge(root, &ran, &docs, over_their_budget, say)
 }
 
 fn in_parallel<T: Ord + Send + Sync, R: Send>(
@@ -289,7 +291,7 @@ impl Kept {
         for ran in ran {
             let test = in_the_workspace(root, ran.executable);
             let key = keys.get(&ran.executable.path);
-            if ran.ended != Ended::Passed || !self.budgets.holds(&test, ran.used) {
+            if ran.ended != Ended::Passed || !self.budgets.keep_a_pass_of(root, ran) {
                 passes.remove_all_of(&test);
             } else if let Some(key) = key
                 && afterwards.get(&ran.executable.path) == Some(key)
@@ -315,11 +317,11 @@ fn judge(
     root: &Path,
     ran: &[Ran<'_>],
     docs: &Docs,
-    outside_their_budget: Vec<String>,
+    over_their_budget: Vec<String>,
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
     let mut tests = Vec::new();
-    let mut without_a_test = outside_their_budget;
+    let mut without_a_test = over_their_budget;
     for ran in ran {
         let test = in_the_workspace(root, ran.executable);
         match &ran.ended {
@@ -407,6 +409,7 @@ mod tests {
         executables: Vec<Executable>,
         with_no_line: Duration,
         listed: BTreeMap<String, u32>,
+        changed_by_a_unit: Option<BTreeSet<String>>,
     }
 
     impl Programs {
@@ -419,6 +422,7 @@ mod tests {
                 executables: Vec::new(),
                 with_no_line: Duration::from_secs(3600),
                 listed: BTreeMap::new(),
+                changed_by_a_unit: None,
             }
         }
 
@@ -486,6 +490,10 @@ mod tests {
                 budgets: Budgets {
                     with_no_line: self.with_no_line,
                     listed: self.listed.clone(),
+                    refused_in: self
+                        .changed_by_a_unit
+                        .clone()
+                        .map_or(RefusedIn::NoPackage, RefusedIn::PackagesOf),
                 },
             };
             let mut said = String::new();
@@ -867,9 +875,16 @@ mod tests {
     fn the_tests_run_are_those_cargo_test_runs_and_a_real_one_that_fails_once_is_flaky() {
         let root = workspace();
         let mut said = String::new();
-        run_in(root.path(), &TWO_AT_ONCE, false, NOON, &mut |text| {
-            said.push_str(text);
-        })
+        run_in(
+            root.path(),
+            &TWO_AT_ONCE,
+            false,
+            RefusedIn::NoPackage,
+            NOON,
+            &mut |text| {
+                said.push_str(text);
+            },
+        )
         .unwrap();
         let flaky: Vec<&str> = said
             .lines()
@@ -916,9 +931,16 @@ mod tests {
         )
         .unwrap();
         let mut said = String::new();
-        let judged = run_in(root.path(), &TWO_AT_ONCE, false, NOON, &mut |text| {
-            said.push_str(text);
-        });
+        let judged = run_in(
+            root.path(),
+            &TWO_AT_ONCE,
+            false,
+            RefusedIn::NoPackage,
+            NOON,
+            &mut |text| {
+                said.push_str(text);
+            },
+        );
         assert_eq!(
             judged.unwrap_err().to_string(),
             "2 failed:\none/tests/outside.rs: fails_once\na doc test, shown above"
@@ -1063,8 +1085,7 @@ mod tests {
     const BURNS_IN_A_CHILD: &str = "sh -c 'i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done'";
     const FAR_LESS_THAN_THE_BURN: Duration = Duration::from_millis(50);
 
-    #[test]
-    fn a_file_over_its_budget_fails_the_check_again_until_it_costs_less() {
+    fn that_burn_until_trimmed() -> Programs {
         let mut programs = Programs::new()
             .with(
                 "burns",
@@ -1077,13 +1098,25 @@ mod tests {
                 &format!("[ -e \"$0.ran\" ] || {BURNS_IN_A_CHILD}\ntouch \"$0.ran\"\n"),
             );
         programs.with_no_line = FAR_LESS_THAN_THE_BURN;
-        let docs = || Docs {
-            passed: true,
-            output: String::new(),
-        };
+        programs
+    }
+
+    const NO_DOCS: fn() -> Docs = || Docs {
+        passed: true,
+        output: String::new(),
+    };
+
+    #[test]
+    fn a_unit_that_changes_a_package_is_refused_again_until_its_file_costs_less() {
+        let mut programs = that_burn_until_trimmed();
+        programs.changed_by_a_unit = Some(
+            ["burns/src/lib.rs", "once/tests/once.rs"]
+                .map(String::from)
+                .into(),
+        );
         let burns = programs.executables[0].path.display().to_string();
         for round in 1..=2 {
-            let (judged, said) = programs.judged_while(false, NOON, &TWO_AT_ONCE, &docs);
+            let (judged, said) = programs.judged_while(false, NOON, &TWO_AT_ONCE, &NO_DOCS);
             let why = judged.unwrap_err().to_string();
             assert!(
                 why.starts_with("1 failed:\nburns/tests/burns.rs: took "),
@@ -1093,7 +1126,7 @@ mod tests {
             assert_eq!(starts.lines().count(), 2 * round, "{said}");
         }
         std::fs::write(format!("{burns}.trimmed"), "").unwrap();
-        let (judged, _) = programs.judged_while(false, NOON, &TWO_AT_ONCE, &docs);
+        let (judged, _) = programs.judged_while(false, NOON, &TWO_AT_ONCE, &NO_DOCS);
         judged.unwrap();
         assert_eq!(
             programs.passed_before_at(NOON),
@@ -1102,29 +1135,52 @@ mod tests {
     }
 
     #[test]
-    fn a_listed_file_that_costs_less_than_half_fails_the_check_unless_it_did_not_run() {
+    fn a_file_over_its_budget_passes_the_merge_and_a_unit_of_another_package_and_runs_once() {
+        for changed in [None, Some([String::from("burns-more/src/lib.rs")].into())] {
+            let mut programs = that_burn_until_trimmed();
+            programs.changed_by_a_unit = changed;
+            let burns = programs.executables[0].path.display().to_string();
+            let (judged, said) = programs.judged_while(false, NOON, &TWO_AT_ONCE, &NO_DOCS);
+            judged.unwrap();
+            assert!(
+                said.contains("     Over its budget: burns/tests/burns.rs: took "),
+                "{said}"
+            );
+            assert_eq!(
+                programs.passed_before_at(NOON),
+                ["tests/burns.rs", "tests/once.rs"]
+            );
+            let starts = std::fs::read_to_string(format!("{burns}.starts")).unwrap();
+            assert_eq!(starts.lines().count(), 1, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_got_cheaper_fails_nothing_and_keeps_its_pass() {
         let mut programs = Programs::new().with("cheap", "true\n");
-        assert!(programs.passed_before_at(NOON).is_empty());
         programs
             .listed
             .insert(String::from("cheap/tests/cheap.rs"), 60);
+        programs.changed_by_a_unit = Some([String::from("cheap/tests/cheap.rs")].into());
+        let (judged, said) = programs.judged(&TWO_AT_ONCE);
+        judged.unwrap();
+        assert!(said.contains("less than half the 60s"), "{said}");
         assert_eq!(programs.passed_before_at(NOON), ["tests/cheap.rs"]);
-        let why = programs.judged(&TWO_AT_ONCE).0.unwrap_err().to_string();
-        assert!(why.contains("less than half the 60s"), "{why}");
-        assert!(programs.passed_before_at(NOON).is_empty());
     }
 
     #[test]
     fn beside_a_file_over_its_budget_no_failed_test_is_listed_as_if_that_were_all() {
         let mut programs = Programs::new()
-            .with("cheap", "true\n")
+            .with("burns", BURNS_IN_A_CHILD)
             .with("fails", &failing(&["a"], FAILS_ALONE));
         programs
             .listed
-            .insert(String::from("cheap/tests/cheap.rs"), 60);
+            .insert(String::from("fails/tests/fails.rs"), 60);
+        programs.with_no_line = FAR_LESS_THAN_THE_BURN;
+        programs.changed_by_a_unit = Some([String::from("burns/Cargo.toml")].into());
         let why = programs.judged(&TWO_AT_ONCE).0.unwrap_err().to_string();
         assert!(
-            why.starts_with("2 failed:\nfails/tests/fails.rs: a\ncheap/"),
+            why.starts_with("2 failed:\nfails/tests/fails.rs: a\nburns/"),
             "{why}"
         );
     }
@@ -1225,9 +1281,16 @@ mod tests {
 
         fn checked(&self) -> (anyhow::Result<()>, Vec<String>, String) {
             let mut said = String::new();
-            let judged = run_in(self.0.path(), &TWO_AT_ONCE, false, NOON, &mut |text| {
-                said.push_str(text);
-            });
+            let judged = run_in(
+                self.0.path(),
+                &TWO_AT_ONCE,
+                false,
+                RefusedIn::NoPackage,
+                NOON,
+                &mut |text| {
+                    said.push_str(text);
+                },
+            );
             let mut ran: Vec<String> = said
                 .lines()
                 .filter_map(|line| {

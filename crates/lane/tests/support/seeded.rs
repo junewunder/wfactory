@@ -63,20 +63,32 @@ impl Seeded {
 }
 
 pub fn repositories_in(dir: &Path) {
-    let seeded = &*REPOSITORIES;
-    for made in &seeded.dirs {
-        std::fs::create_dir_all(dir.join(made)).unwrap();
-    }
-    for (path, content) in &seeded.files {
-        std::fs::write(dir.join(path), content).unwrap();
-    }
-    let config = dir.join(FACTORY).join(".git").join("config");
+    copy_into(dir, ORIGIN, ORIGIN);
+    clone_in(dir, FACTORY);
+}
+
+pub fn clone_in(dir: &Path, name: &str) {
+    copy_into(dir, FACTORY, name);
+    let config = dir.join(name).join(".git").join("config");
     let named = std::fs::read_to_string(&config).unwrap();
     std::fs::write(
         &config,
-        named.replace(&seeded.built_in, dir.to_str().unwrap()),
+        named.replace(&REPOSITORIES.built_in, dir.to_str().unwrap()),
     )
     .unwrap();
+}
+
+fn copy_into(dir: &Path, repository: &str, name: &str) {
+    let to = dir.join(name);
+    let inside = |path: &Path| path.strip_prefix(repository).ok().map(|path| to.join(path));
+    for made in REPOSITORIES.dirs.iter().filter_map(|made| inside(made)) {
+        std::fs::create_dir_all(made).unwrap();
+    }
+    for (path, content) in &REPOSITORIES.files {
+        if let Some(path) = inside(path) {
+            std::fs::write(path, content).unwrap();
+        }
+    }
 }
 
 static STORE: LazyLock<Vec<u8>> = LazyLock::new(|| {

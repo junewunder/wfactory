@@ -7,6 +7,8 @@ use super::{EDITED, World, answers, git, issue, succeeds};
 
 const REPO: &str = "o/r";
 const READY: &str = "wf-ready";
+const ISSUE: u64 = 42;
+const ASKED_AT: &str = "2026-02-03T04:05:06Z";
 const OWNER: &str = r#"{"login":"keeper","__typename":"User"}"#;
 const GH: &str = include_str!("../../../lane/tests/support/gh.sh");
 const PIECES_GH: &str = include_str!("pieces_gh.py");
@@ -234,9 +236,11 @@ FAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{}' "$@""#,
         record["author"] = owner.clone();
         record["editor"] = Value::Null;
         record["lastEditedAt"] = Value::Null;
+        let mut listed = asked.clone();
+        listed["createdAt"] = json!(ASKED_AT);
         let graph = json!({"data": {"viewer": owner, "repository": {"i42": record}}}).to_string();
         for (file, text) in [
-            ("issues", &json!([asked]).to_string()),
+            ("issues", &json!([listed]).to_string()),
             ("issue_text", &asked.to_string()),
             ("listing", &graph),
             ("fresh", &graph),
@@ -313,30 +317,51 @@ FAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{}' "$@""#,
     }
 
     pub fn sessions_ask_their_server(&self, messages: &[Value], then: &str) {
+        let asks = self.asks_a_server(messages, "messages", "answers");
+        self.world.workers_edit_by(&format!("{asks}\n{then}"));
+    }
+
+    pub fn reviews_ask_their_server(&self, messages: &[Value]) {
+        let asks = self.asks_a_server(messages, "review-messages", "review-answers");
+        self.world.reviews_first(&asks);
+    }
+
+    fn asks_a_server(&self, messages: &[Value], asked: &str, answered: &str) -> String {
         let world = &self.world;
-        std::fs::write(
-            world.at("messages"),
-            messages
-                .iter()
-                .map(|message| format!("{message}\n"))
-                .collect::<String>(),
-        )
-        .unwrap();
-        world.workers_edit_by(&format!(
+        let lines: String = messages
+            .iter()
+            .map(|message| format!("{message}\n"))
+            .collect();
+        std::fs::write(world.at(asked), lines).unwrap();
+        format!(
             r#"wf=$(eval "set -- $WF_SUBMIT"; echo "$1")
-"$wf" mcp < '{}' > '{}'
-{then}"#,
-            world.at("messages").display(),
-            world.at("answers").display(),
-        ));
+"$wf" mcp < '{}' > '{}'"#,
+            world.at(asked).display(),
+            world.at(answered).display(),
+        )
     }
 
     pub fn answers_of_their_server(&self) -> Vec<Value> {
-        std::fs::read_to_string(self.world.at("answers"))
+        self.answers_in("answers")
+    }
+
+    pub fn answers_of_the_reviews_server(&self) -> Vec<Value> {
+        self.answers_in("review-answers")
+    }
+
+    fn answers_in(&self, name: &str) -> Vec<Value> {
+        std::fs::read_to_string(self.world.at(name))
             .unwrap()
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+
+    pub fn issues_filed_by_command(&self) -> Vec<Value> {
+        let held = std::fs::read(self.world.at("gh/issues")).unwrap();
+        let mut issues: Vec<Value> = serde_json::from_slice(&held).unwrap();
+        issues.retain(|issue| issue["number"] != ISSUE);
+        issues
     }
 
     pub fn writes_to_issues(&self) -> Vec<String> {
