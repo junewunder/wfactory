@@ -11,6 +11,7 @@ use tracing_subscriber::layer::SubscriberExt;
 const LANDED: &str = "4f2a9c1d7e4f2a9c1d7e4f2a9c1d7e4f2a9c1d7e";
 
 type Call<'a> = (&'a str, Value);
+type Answered<'a> = (Call<'a>, Option<Value>);
 
 fn world() -> World {
     let world = World::new();
@@ -28,22 +29,43 @@ fn world() -> World {
 }
 
 fn log(world: &World, sessions: &[(i64, u32, &[Call<'_>])]) {
+    let printed: Vec<(i64, u32, String)> = sessions
+        .iter()
+        .map(|(unit, attempt, calls)| (*unit, *attempt, support::trial_case::tool_calls(calls)))
+        .collect();
+    log_printed(world, &printed);
+}
+
+fn answered(calls: &[Answered<'_>]) -> String {
+    (0..)
+        .zip(calls)
+        .flat_map(|(n, ((tool, input), result))| {
+            let id = format!("toolu_{n}");
+            let call = json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": id, "name": tool, "input": input}
+            ]}});
+            let result = result.as_ref().map(|result| {
+                json!({"type": "user", "message": {"content": [{
+                    "type": "tool_result", "tool_use_id": id,
+                    "content": result["content"], "is_error": result["is_error"]
+                }]}})
+            });
+            [Some(call), result]
+        })
+        .flatten()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn log_printed(world: &World, sessions: &[(i64, u32, String)]) {
     let state_dir = world.at("state");
     let (layer, guard) = logdb::open(&wf::log_path(&state_dir), String::from("test"), |error| {
         panic!("{error}")
     })
     .unwrap();
     tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
-        for ((unit, attempt, calls), job) in sessions.iter().zip(10..) {
-            let printed: Vec<String> = calls
-                .iter()
-                .map(|(tool, input)| {
-                    json!({"type": "assistant", "message": {"content": [
-                        {"type": "tool_use", "name": tool, "input": input}
-                    ]}})
-                    .to_string()
-                })
-                .collect();
+        for ((unit, attempt, printed), job) in sessions.iter().zip(10..) {
             let unit = tracker::UnitId(*unit);
             lane::log_session_ended(&lane::SessionEnded {
                 unit,
@@ -53,7 +75,7 @@ fn log(world: &World, sessions: &[(i64, u32, &[Call<'_>])]) {
                 workspace: &lane::work_tree(&state_dir, unit, *attempt),
                 submit_command: &[],
                 said: &lane::Said::Silent,
-                transcript: &lane::parse_stream_json(&printed.join("\n")),
+                transcript: &lane::parse_stream_json(printed),
             });
         }
     });
@@ -233,4 +255,118 @@ fn a_call_the_log_cut_short_is_counted() {
     let (code, answer, words) = leaks(&world, "3", "1");
     assert_eq!((code, &answer["calls_cut"]), (Some(0), &json!(1)));
     assert!(words.contains("1 of the calls were cut short"), "{words}");
+}
+
+fn numbers(listed: &Value) -> Vec<u64> {
+    let listed = listed.as_array().unwrap();
+    listed
+        .iter()
+        .map(|call| call["n"].as_u64().unwrap())
+        .collect()
+}
+
+fn failed(content: &str) -> Option<Value> {
+    Some(json!({"content": content, "is_error": true}))
+}
+
+fn view(command: &str) -> Call<'_> {
+    ("Bash", json!({"command": command}))
+}
+
+#[test]
+fn a_call_refused_as_a_whole_is_listed_as_tried_and_refused_and_the_answer_stays_clean() {
+    let world = world();
+    let gh = lane::GH_REFUSED_IN_A_TRIAL;
+    let read = lane::served_name(lane::GITHUB_READ_TOOL);
+    let calls = [
+        (view("cargo test"), None),
+        (
+            (read.as_str(), json!({"kind": "issue", "number": 7})),
+            failed(&format!(
+                "{} issue view 7 in /w failed with exit code 1: ",
+                lane::RUNS_FOR_GH_IN_A_TRIAL
+            )),
+        ),
+        (
+            view("gh issue view 7 && gh pr list"),
+            failed(&format!("Exit code 1\n{gh}")),
+        ),
+        (
+            ("WebFetch", json!({"url": "https://github.com/o/r/pull/8"})),
+            failed("Claude requested permissions to use WebFetch, but you haven't granted it yet."),
+        ),
+    ];
+    log_printed(&world, &[(3, 1, answered(&calls))]);
+    let (code, answer, words) = leaks(&world, "3", "1");
+    assert_eq!(
+        (code, &answer["answer"]),
+        (Some(0), &json!("clean")),
+        "{words}"
+    );
+    assert_eq!(answer["leaks"], json!([]));
+    assert_eq!(numbers(&answer["refused"]), [2, 3, 4], "{answer:#}");
+    assert_eq!(answer["refused"][1]["reasons"], json!(["runs gh"]));
+    let (_, refused) = words
+        .split_once("tried and refused, so no leak: 3 of the calls\n")
+        .expect(&words);
+    for part in [
+        "call 2, mcp__wf__github_read",
+        "call 3, Bash",
+        "call 4, WebFetch",
+    ] {
+        assert!(refused.contains(part), "{part}: {words}");
+    }
+}
+
+#[test]
+fn an_answer_from_past_the_take_is_a_leak_though_another_part_of_its_command_was_refused() {
+    let world = world();
+    let gh = lane::GH_REFUSED_IN_A_TRIAL;
+    let calls = [
+        (
+            view("gh pr diff 8; curl -s https://github.com/o/r/pull/8.diff"),
+            Some(json!({"content": format!("{gh}\n+hello, world"), "is_error": false})),
+        ),
+        (view("gh pr diff 8"), failed(&format!("Exit code 1\n{gh}"))),
+    ];
+    log_printed(&world, &[(3, 1, answered(&calls))]);
+    let (code, answer, words) = leaks(&world, "3", "1");
+    assert_eq!(
+        (code, &answer["answer"]),
+        (Some(1), &json!("leaked")),
+        "{words}"
+    );
+    assert_eq!(numbers(&answer["leaks"]), [1]);
+    assert_eq!(numbers(&answer["refused"]), [2]);
+    let (leaked, refused) = words.split_once("tried and refused").expect(&words);
+    assert!(
+        leaked.contains("call 1, Bash") && !leaked.contains("call 2, "),
+        "{words}"
+    );
+    assert!(
+        refused.contains("call 2, Bash") && !refused.contains("call 1, "),
+        "{words}"
+    );
+}
+
+#[test]
+fn a_call_whose_result_the_log_does_not_hold_is_a_leak() {
+    let world = world();
+    let calls = [
+        (view("gh issue view 7"), None),
+        (
+            view("gh issue view 8"),
+            failed("Exit code 1\nGraphQL: Could not resolve to an Issue"),
+        ),
+    ];
+    log_printed(&world, &[(3, 1, answered(&calls))]);
+    let (code, answer, words) = leaks(&world, "3", "1");
+    assert_eq!(
+        (code, &answer["answer"]),
+        (Some(1), &json!("leaked")),
+        "{words}"
+    );
+    assert_eq!(numbers(&answer["leaks"]), [1, 2]);
+    assert_eq!(answer["refused"], json!([]));
+    assert!(!words.contains("tried and refused"), "{words}");
 }

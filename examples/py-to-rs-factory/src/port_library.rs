@@ -1,10 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use py_to_rs_factory::{
-    Bench, Described, GENERATOR, Library, Listed, Listing, Reason, Recording, SOURCES,
-    Standing as RecordingStanding,
-};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wf::anyhow::{self, bail};
@@ -13,6 +9,10 @@ use wf::{Cx, Factory, NewUnit, On, Outcome, Standing, Stands, Stop, Unit, UnitId
 use crate::compare::usable_recording;
 use crate::land_recordings;
 use crate::port::{self, port_path, recording_path, shown};
+use crate::{
+    Bench, Described, GENERATOR, Library, Listed, Listing, Reason, Recording, SOURCES,
+    Standing as RecordingStanding,
+};
 
 pub const KIND: &str = "library";
 

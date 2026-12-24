@@ -5,6 +5,7 @@ use anyhow::Context;
 use jiff::Timestamp;
 use lane::{Clock, Settings, Setup};
 use os::Systemd;
+use tracker::ServerWas;
 
 use super::work_lane::SettledLine;
 use super::{Factory, SystemClock};
@@ -12,6 +13,7 @@ use crate::cli::McpArgs;
 use crate::commands::open_store;
 use crate::mcp::{CallAfterTheMove, Ended, OwnerSession, Served, Server, check_tools, send};
 use crate::new_tests::Proving;
+use crate::opened::Opened;
 use crate::output::Render;
 use crate::session_input::{Incoming, SessionInput};
 use crate::takeover::{HandedOver, NextServer, StartedBefore};
@@ -225,10 +227,15 @@ impl Factory {
             }
             .log_its_end();
         };
+        let opened_session = server.opened_session_was(match handed {
+            None => ServerWas::Started,
+            Some(_) => ServerWas::Called,
+        });
         tracing::info!(
             name: "mcp.owner_session_started",
-            owner_session = owner.scope.server,
-            checkout = %owner.scope.checkout.display(),
+            owner_session,
+            opened_session = opened_session.map(|opened| opened.0),
+            checkout = %checkout.display(),
             state_dir = %state_dir.display(),
             began_before_the_build = held.is_some(),
             "mcp.owner_session_started"
@@ -284,6 +291,7 @@ impl Factory {
             return Ok(ended_for_a_moved_store(call.moved));
         }
         log_its_end(ended_at);
+        server.leave_the_opened_session();
         let stopped = server.stop_owner_jobs();
         server.remove_copies_left();
         if let Err(error) = served.and(stopped) {
@@ -492,7 +500,8 @@ impl Factory {
             .and_then(|(install, exe)| {
                 install.other_code_than(&checkout, store::wfactory_rev(), &exe)
             });
-        let holder = lane::SessionIds::of(|name| std::env::var(name).ok()).holder();
+        let ids = lane::SessionIds::of(|name| std::env::var(name).ok());
+        let holder = ids.holder();
         let session_lock = holder
             .as_deref()
             .map(|holder| hold_session_lock(state_dir, holder));
@@ -505,6 +514,7 @@ impl Factory {
                 "mcp.session_lock_not_held"
             );
         }
+        let opened = Opened::by_a_server(&ids, &checkout);
         let scope = lane::OwnerScope::new(
             checkout,
             self.owner_jobs.clone(),
@@ -512,6 +522,7 @@ impl Factory {
         )
         .with_checks(self.owner_checks.clone())
         .taking_over_from(took_over_from);
+        let repo = self.repo(scope.checkout.clone());
         let has_programs = self.programs.kinds().next().is_some();
         let main_checkout =
             crate::logging::main_checkout().unwrap_or_else(|_| scope.checkout.clone());
@@ -550,7 +561,9 @@ impl Factory {
             taking,
             started: Vec::new(),
             checks: lane::OwnerChecks::new(),
+            repo,
             session_lock,
+            opened,
             hands_over_to,
         })
     }

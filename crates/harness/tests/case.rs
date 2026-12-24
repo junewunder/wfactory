@@ -198,7 +198,10 @@ fn case_cut_names_the_case_and_says_when_its_unit_has_not_landed() {
         .execute_batch(&format!(
             r#"INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES
                  (1, 1, 0, 'workspace', '{{}}', 0),
-                 (1, 1, 1, 'gather', '{{"name":"assignment.json"}}', 0);
+                 (1, 1, 1, 'gather', '{{"name":"assignment.json"}}', 0),
+                 (1, 1, 2, 'session', '{{"prompt":"Greet."}}', 0),
+                 (1, 1, 3, 'gather', '{{"name":"updates.json"}}', 0);
+               UPDATE effect SET result = '{{"gathered":"content","content":"later"}}', ended_at = 1 WHERE seq = 3;
                UPDATE effect SET result = '{{"base":"{base}","head":"{base}"}}', ended_at = 1 WHERE seq = 0;
                UPDATE effect SET result = '{{"gathered":"content","content":"{{\"title\":\"Greet the world\",\"parent\":null}}"}}', ended_at = 1 WHERE seq = 1;"#
         ))
@@ -223,7 +226,9 @@ fn case_cut_names_the_case_and_says_when_its_unit_has_not_landed() {
     assert!(ran.status.success(), "{ran:?}");
     let said = String::from_utf8(ran.stdout).unwrap();
     assert!(
-        said.starts_with("Greet the world (greet) ") && said.contains("has not landed"),
+        said.starts_with("Greet the world (greet) ")
+            && said.contains("has not landed")
+            && said.contains("\nupdates.json was gathered only after the first session began"),
         "{said}"
     );
     assert_eq!(

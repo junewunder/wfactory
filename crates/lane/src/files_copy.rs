@@ -250,7 +250,11 @@ impl CopiedFor {
 
     pub fn may_prove(&self) -> Vec<Run> {
         match self {
-            CopiedFor::Owner(owner) => owner.may_run.iter().map(Run::from).collect(),
+            CopiedFor::Owner(owner) => owner
+                .may_run
+                .iter()
+                .map(|check| Run::from(&check.run))
+                .collect(),
             CopiedFor::Unit(session) => session.ask.may_prove.clone(),
         }
     }
@@ -305,7 +309,7 @@ impl CopiedFor {
     fn started(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<Job>, Error> {
         match (self, self.session()) {
             (CopiedFor::Owner(owner), _) => Ok(owner
-                .started(runner)?
+                .started(&runner.jobs())?
                 .into_iter()
                 .map(|(_, job)| job)
                 .collect()),
@@ -327,7 +331,7 @@ impl CopiedFor {
             CopiedFor::Owner(owner) => {
                 let offered = owner.offer_of_copies();
                 let last = owner
-                    .started(runner)?
+                    .started(&runner.jobs())?
                     .iter()
                     .filter(|(tag, _)| tag.server == owner.server && tag.offered == offered)
                     .map(|(tag, _)| tag.run)

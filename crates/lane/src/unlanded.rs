@@ -1,4 +1,8 @@
+use std::collections::BTreeMap;
+
 use jiff::{SignedDuration, Timestamp};
+use machines::Machine;
+use machines::unit::State;
 use rusqlite::{Connection, OptionalExtension, named_params, params};
 use store::Store;
 use tracker::{
@@ -7,6 +11,7 @@ use tracker::{
 
 use crate::Error;
 use crate::pull_request::{PR_PROBE, PULL_REQUEST_PUSH_STEP, PrSaid, STACK_LANDER_PR_PROBE};
+use crate::sent_back::{SentBack, sent_back};
 
 pub const LANDING_LIMIT: SignedDuration = SignedDuration::from_mins(45);
 
@@ -16,14 +21,26 @@ pub struct Unlanded {
     pub title: String,
     pub pull_request: u32,
     pub passed_at: Timestamp,
+    pub waits_since: Timestamp,
     pub seen_unlanded_at: Timestamp,
+    pub sent_back: SentBack,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotOver {
+    pub unit: UnitId,
+    pub pull_request: u32,
+    pub passed_at: Timestamp,
 }
 
 const PASSED_AND_NOT_SENT_BACK: &str = "
     SELECT unit.id, unit.title, opened.id, json_extract(opened.result, '$.number'),
         (SELECT min(earlier.ended_at) FROM effect AS earlier
          WHERE earlier.unit = unit.id AND earlier.kind = :opened AND earlier.result IS NOT NULL
-           AND json_extract(earlier.result, '$.number') = json_extract(opened.result, '$.number'))
+           AND json_extract(earlier.result, '$.number') = json_extract(opened.result, '$.number')),
+        (SELECT max(again.ended_at) FROM effect AS again
+         WHERE again.unit = unit.id AND again.attempt = unit.attempt
+           AND again.kind IN (:opened, :pushed) AND again.result IS NOT NULL)
     FROM unit CROSS JOIN effect AS opened
       ON opened.unit = unit.id AND opened.attempt = unit.attempt
     WHERE unit.state IN ('claimed', 'waiting')
@@ -39,7 +56,7 @@ const PASSED_AND_NOT_SENT_BACK: &str = "
 
 pub fn unlanded(store: &Store, now: Timestamp) -> Result<Vec<Unlanded>, Error> {
     let conn = store.sql()?;
-    let passed: Vec<(i64, String, i64, u32, i64)> = conn
+    let passed: Vec<(i64, String, i64, u32, i64, i64)> = conn
         .prepare(PASSED_AND_NOT_SENT_BACK)?
         .query_map(
             named_params! {
@@ -55,12 +72,13 @@ pub fn unlanded(store: &Store, now: Timestamp) -> Result<Vec<Unlanded>, Error> {
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             },
         )?
         .collect::<Result<_, _>>()?;
     let mut unlanded = Vec::new();
-    for (unit, title, effect, pull_request, passed_at) in passed {
+    for (unit, title, effect, pull_request, passed_at, waits_since) in passed {
         let unit = UnitId(unit);
         if let Some(seen_unlanded_at) = seen_unlanded_at(conn, unit, now)? {
             unlanded.push(Unlanded {
@@ -68,12 +86,55 @@ pub fn unlanded(store: &Store, now: Timestamp) -> Result<Vec<Unlanded>, Error> {
                 title,
                 pull_request,
                 passed_at: time(effect, "ended_at", passed_at)?,
+                waits_since: time(effect, "ended_at", waits_since)?,
                 seen_unlanded_at,
+                sent_back: sent_back(conn, unit, pull_request)?,
             });
         }
     }
     unlanded.sort_by_key(|unit| (unit.passed_at, unit.unit));
     Ok(unlanded)
+}
+
+const PASSED: &str = "
+    SELECT unit.id, unit.state, opened.id, json_extract(opened.result, '$.number'), opened.ended_at
+    FROM effect AS opened JOIN unit ON unit.id = opened.unit
+    WHERE opened.kind = ?1 AND opened.result IS NOT NULL ORDER BY opened.id";
+
+pub fn not_over(store: &Store) -> Result<Vec<NotOver>, Error> {
+    let passes: Vec<(i64, String, i64, u32, i64)> = store
+        .sql()?
+        .prepare(PASSED)?
+        .query_map(params![PULL_REQUEST_STEP], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut newest: BTreeMap<i64, (u32, BTreeMap<u32, Timestamp>)> = BTreeMap::new();
+    for (unit, state, effect, pull_request, passed_at) in passes {
+        if state.parse::<State>().is_ok_and(|state| state.is_final()) {
+            continue;
+        }
+        let passed_at = time(effect, "ended_at", passed_at)?;
+        let (last, first_passes) = newest.entry(unit).or_default();
+        *last = pull_request;
+        first_passes.entry(pull_request).or_insert(passed_at);
+    }
+    Ok(newest
+        .into_iter()
+        .filter_map(|(unit, (pull_request, first_passes))| {
+            Some(NotOver {
+                unit: UnitId(unit),
+                pull_request,
+                passed_at: *first_passes.get(&pull_request)?,
+            })
+        })
+        .collect())
 }
 
 fn seen_unlanded_at(

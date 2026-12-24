@@ -4,10 +4,10 @@ use wf::{
     Unit, Verdict, WorkerChoice,
 };
 
+use crate::SOURCES;
 use crate::committed::Committed;
 use crate::port::{shown, start_again_at, this_factory};
 use crate::record::{NOT_ALL_RECORDED, RECORDED};
-use py_to_rs_factory::SOURCES;
 
 pub const KIND: &str = "recordings";
 

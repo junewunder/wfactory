@@ -7,18 +7,19 @@ use anyhow::Context;
 use jiff::SignedDuration;
 use lane::{
     ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, FilesCopies, GITHUB_READ_TOOL,
-    GithubRead, HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEW_TESTS_TOOL, OwnerChecks,
-    OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL, RUN_CHECK_TOOL,
-    RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter, TAKE_TOOL,
-    TOOLS_SERVER, Unanswered,
+    GithubRead, HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL,
+    OwnerChecks, OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL,
+    RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter,
+    TAKE_TOOL, TOOLS_SERVER, Unanswered,
 };
 use os::Os;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use store::Store;
-use tracker::{Question, QuestionOption, Resolution, Tracker, Unit, UnitId};
+use tracker::{Question, QuestionOption, Resolution, ServerWas, Tracker, Unit, UnitId};
 
 use crate::new_tests::Proving;
+use crate::opened::Opened;
 use crate::output::Render;
 use crate::owner_take::{Taking, owners_submit_tool, take_tool};
 use crate::tool_answer::Answer;
@@ -85,7 +86,9 @@ pub struct OwnerSession {
     pub taking: Option<Taking>,
     pub started: Vec<StartedHere>,
     pub checks: OwnerChecks,
+    pub repo: lane::Repo,
     pub session_lock: Option<Result<lane::NameGuard, String>>,
+    pub opened: Option<Opened>,
     pub hands_over_to: Option<lane::Repo>,
 }
 
@@ -419,6 +422,28 @@ impl Server<'_> {
         }
     }
 
+    pub fn opened_session_was(&mut self, was: ServerWas) -> Option<tracker::OpenedSessionId> {
+        let now = self.clock.now();
+        let Served::Owner(owner) = &mut self.session else {
+            return None;
+        };
+        let opened = owner.opened.as_mut()?;
+        if was == ServerWas::Called
+            && let Some(mark) = opened.fresh_mark(&self.state_dir, now)
+        {
+            return Some(mark.id);
+        }
+        opened.server_was(was, &mut self.store, &self.state_dir, now)
+    }
+
+    pub fn leave_the_opened_session(&mut self) {
+        if let Served::Owner(owner) = &self.session
+            && let Some(opened) = &owner.opened
+        {
+            opened.server_left(&mut self.store, &self.state_dir, self.clock.now());
+        }
+    }
+
     pub fn stop_owner_jobs(&mut self) -> anyhow::Result<()> {
         if let Served::Owner(owner) = &self.session {
             let scope = owner.scope.clone();
@@ -536,6 +561,9 @@ impl Server<'_> {
         tools.extend(self.factory_tools().map(factory_tool_json));
         if let Some(copied_for) = self.proves_new_tests_for() {
             tools.push(crate::new_tests::tool(&copied_for, self.job_targets));
+        }
+        if self.offers(NEEDED_CHECKS_TOOL) {
+            tools.push(crate::needed_checks::tool());
         }
         if self.offers(HAND_OVER_TOOL) {
             tools.push(json!({
@@ -826,6 +854,9 @@ impl Server<'_> {
         if name == NEW_TESTS_TOOL {
             return self.proves_new_tests_for().is_some();
         }
+        if name == NEEDED_CHECKS_TOOL {
+            return matches!(&self.session, Served::Owner(owner) if !owner.scope.may_run.is_empty());
+        }
         if name == HAND_OVER_TOOL {
             return matches!(&self.session, Served::Owner(owner) if owner.hands_over_to.is_some());
         }
@@ -892,6 +923,7 @@ impl Server<'_> {
             }
         };
         let _entered = span.enter();
+        self.opened_session_was(ServerWas::Called);
         let owners = matches!(self.session, Served::Owner(_));
         let answer = match name.as_str() {
             GITHUB_READ_TOOL => self.github_read(arguments),
@@ -906,6 +938,7 @@ impl Server<'_> {
             START_JOB_TOOL => self.start_job(arguments),
             JOB_TOOL => self.job(arguments),
             NEW_TESTS_TOOL => self.new_tests(arguments),
+            NEEDED_CHECKS_TOOL => self.needed_checks(),
             _ => self.factory_tool(&name, &arguments),
         }
         .within_limit();
@@ -1563,7 +1596,7 @@ pub struct OwnerRules<'a> {
     pub state_dir: &'a Path,
     pub command: &'a str,
     pub jobs: &'a [lane::Run],
-    pub checks: &'a [lane::RunCheck],
+    pub checks: &'a [lane::OwnerCheck],
     pub ground_rules: &'a [String],
     pub takes: Takes,
     pub other_code: Option<String>,
@@ -1626,11 +1659,11 @@ pub fn owner_instructions(rules: &OwnerRules<'_>) -> String {
     }
     if !rules.checks.is_empty() {
         lines.push(format!(
-            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Its checks: {}.",
+            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Call needed_checks to see which the change calls for. The checks: {}.",
             rules
                 .checks
                 .iter()
-                .map(|check| check.name.as_str())
+                .map(|check| check.run.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
@@ -1757,9 +1790,13 @@ fn unit_checks_words(checks: &str) -> String {
 }
 
 fn owner_checks_words(scope: &OwnerScope) -> String {
-    let runs: Vec<lane::Run> = scope.may_run.iter().map(lane::Run::from).collect();
+    let runs: Vec<lane::Run> = scope
+        .may_run
+        .iter()
+        .map(|check| lane::Run::from(&check.run))
+        .collect();
     format!(
-        "Checks: {}. Each runs as a job of its own under its time limit, is stopped when this session ends, and answers passed, failed or no verdict. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check passed in this session on the files as they stand, uncommitted ones included and ignored ones left out: then nothing starts and the answer names that run. Never poll with sleep in Bash.",
+        "Checks: {}. Each runs as a job of its own under its time limit, is stopped when this session ends, and answers passed, failed or no verdict. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, in this session or for a unit, uncommitted ones included and ignored ones left out: then nothing starts and the answer names that run. Never poll with sleep in Bash.",
         listed_runs(&runs)
     )
 }
@@ -2041,7 +2078,9 @@ mod tests {
             }),
             started: Vec::new(),
             checks: lane::OwnerChecks::new(),
+            repo: Repo::new("/repo"),
             session_lock: None,
+            opened: None,
             hands_over_to: takes.then(|| Repo::new("/repo")),
         }))
     }

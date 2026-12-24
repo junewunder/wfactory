@@ -4,7 +4,7 @@ mod support;
 
 use std::io::Write;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 use support::git;
@@ -12,7 +12,11 @@ use support::git;
 const TRIES_ON_A_BUSY_MACHINE: usize = 20;
 
 fn answer(world: &Path, input: &Value) -> String {
-    let mut child = support::wfactory(world)
+    answer_of(support::wfactory(world), world, input)
+}
+
+fn answer_of(mut wfactory: Command, world: &Path, input: &Value) -> String {
+    let mut child = wfactory
         .args(["hook", "claude-code"])
         .current_dir(world.join("repo"))
         .env("WF_STATE_DIR", world.join("state"))
@@ -59,11 +63,14 @@ fn a_new_a_resumed_and_a_compacted_session_are_each_told_where_the_checkout_stan
         "tool_name": "Bash",
         "tool_input": {"command": "true"},
     });
-    assert_eq!(answer(world, &before_a_call), "");
+    let mut in_a_lane = support::wfactory(world);
+    in_a_lane.envs([("WF_UNIT", "7"), ("WF_ATTEMPT", "1"), ("WF_EFFECT", "9")]);
+    assert_eq!(answer_of(in_a_lane, world, &before_a_call), "");
     assert!(
         !world.join("state").exists(),
-        "a moment nothing answers opens no state"
+        "in a lane's session a moment nothing answers opens no state"
     );
+    assert_eq!(answer(world, &before_a_call), "");
 
     for (source, file) in [("startup", "one"), ("resume", "two"), ("compact", "three")] {
         std::fs::write(repo.join(file), "").unwrap();

@@ -21,7 +21,6 @@ pub const KIND: &str = "trial";
 const ON: &str = "on";
 const OFF: &str = "off";
 pub const ISSUE: &str = "issue.json";
-const REFUSES: &str = "false";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Trial {
@@ -154,7 +153,7 @@ pub fn only_a_trial_takes_a_plan(arm: &Arm) -> String {
 
 fn refusing() -> Gh {
     Gh {
-        program: REFUSES.into(),
+        program: lane::RUNS_FOR_GH_IN_A_TRIAL.into(),
         ..github()
     }
 }

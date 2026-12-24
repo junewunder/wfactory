@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::{Answer, Event, Handler};
 use crate::hand::Hand;
+use crate::opened::WAITS_FOR_THE_STORE;
 use crate::output::Output;
 
 #[derive(Clone)]
@@ -90,7 +91,11 @@ pub fn hear(
         let handler = hooked.handler;
         let event = Arc::clone(event);
         let surroundings = surroundings.clone();
-        let ask: Ask<Answer> = Box::new(move || handler.call(&event, surroundings.hand()));
+        let ask: Ask<Answer> = Box::new(move || {
+            os::busy_for_at_most(WAITS_FOR_THE_STORE, || {
+                handler.call(&event, surroundings.hand())
+            })
+        });
         (hooked.name.clone(), ask)
     });
     let asking = Asking::all_at_once(asked, limit);
