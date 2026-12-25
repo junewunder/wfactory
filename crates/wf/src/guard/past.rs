@@ -85,7 +85,10 @@ impl<'a> Asked<'a> {
             let from_there = |edited: &Edited| {
                 let file = &edited.file;
                 if checkouts.others_possible(file).any(|other| other == top) {
-                    Edited::inside(top, file.clone())
+                    Edited {
+                        is_only_removed: edited.is_only_removed,
+                        ..Edited::inside(top, file.clone())
+                    }
                 } else {
                     edited.clone()
                 }
@@ -108,6 +111,7 @@ impl Edited {
             in_checkout: file.strip_prefix(top).ok().map(Path::to_path_buf),
             named: file.clone(),
             file,
+            is_only_removed: false,
         }
     }
 

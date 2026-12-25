@@ -232,6 +232,7 @@ const SHOWS_INSTEAD_OF_APPLYING: [&str; 4] = ["check", "stat", "numstat", "summa
 #[non_exhaustive]
 pub struct FilesWritten {
     pub named: Vec<PathBuf>,
+    pub only_removed: Vec<PathBuf>,
     pub something_not_named: bool,
 }
 
@@ -414,7 +415,13 @@ impl<'a> Writes<'a> {
         };
         match program.as_str() {
             "tee" => self.each_operand(TEE, &args, at),
-            "rm" => self.each_operand(RM, &args, at),
+            "rm" => {
+                if let Some(words) = self.read(RM, &args) {
+                    for operand in words.operands() {
+                        self.remove(operand, at);
+                    }
+                }
+            }
             "touch" => self.each_operand(TOUCH, &args, at),
             "mkdir" => {
                 for arg in &args {
@@ -462,12 +469,23 @@ impl<'a> Writes<'a> {
     }
 
     fn put(&mut self, named: Named, at: &At) {
+        self.leaves(named, After::Written, at);
+    }
+
+    fn leaves(&mut self, named: Named, after: After, at: &At) {
         match named {
             Named::NoFile => return,
             Named::Unknown => self.cannot_name(),
             Named::File { path, is_sure } => {
                 self.files.something_not_named |= !is_sure;
                 self.texts.remove(&path);
+                match after {
+                    After::Written => self.files.only_removed.retain(|gone| *gone != path),
+                    After::Gone if !self.files.named.contains(&path) => {
+                        self.files.only_removed.push(path.clone());
+                    }
+                    After::Gone => {}
+                }
                 if !self.files.named.contains(&path) {
                     self.files.named.push(path);
                 }
@@ -477,8 +495,16 @@ impl<'a> Writes<'a> {
     }
 
     fn write(&mut self, word: &str, at: &At) {
+        self.changes(word, After::Written, at);
+    }
+
+    fn remove(&mut self, word: &str, at: &At) {
+        self.changes(word, After::Gone, at);
+    }
+
+    fn changes(&mut self, word: &str, after: After, at: &At) {
         let named = self.name(word, at);
-        self.put(named, at);
+        self.leaves(named, after, at);
         self.files.something_not_named |= word.contains('[');
     }
 
@@ -610,7 +636,7 @@ impl<'a> Writes<'a> {
         }
         for source in from {
             if sources == Sources::Go {
-                self.write(source, at);
+                self.remove(source, at);
             }
             let is_all_inside_a_folder = matches!(source.rsplit('/').next(), Some("." | ".."));
             if !is_a_folder && !is_all_inside_a_folder {
@@ -695,13 +721,16 @@ impl<'a> Writes<'a> {
     }
 
     fn envelope(&mut self, patch: Option<&String>, at: &At) {
-        let files = patch.map_or_else(Vec::new, |patch| codex::files_in_a_patch(patch));
+        let codex::Named {
+            edited: files,
+            removed,
+        } = patch.map_or_else(codex::Named::default, |patch| codex::named_in(patch));
         if files.is_empty() {
             self.cannot_name();
         }
         for file in files {
             let named = self.literally(&file.to_string_lossy(), at);
-            self.put(named, at);
+            self.leaves(named, After::gone_if(removed.contains(&file)), at);
         }
     }
 
@@ -753,7 +782,7 @@ impl<'a> Writes<'a> {
         for file in read.files {
             let at = if file.is_from_git { at_for_git } else { at };
             let named = self.literally(&file.path, at);
-            self.put(named, at);
+            self.leaves(named, After::gone_if(file.is_removed), at);
         }
     }
 
@@ -812,7 +841,7 @@ impl<'a> Writes<'a> {
             if operand.starts_with(':') {
                 self.cannot_name();
             } else {
-                self.write(operand, at);
+                self.remove(operand, at);
             }
         }
     }
@@ -884,16 +913,21 @@ impl<'a> Writes<'a> {
         let at = &at;
         for target in written.targets {
             match target {
-                Target::File(path) => self.write_from_a_script(&path, at),
+                Target::File(path) => self.write_from_a_script(&path, After::Written, at),
+                Target::Removed(path) => self.write_from_a_script(&path, After::Gone, at),
                 Target::Copy { from, to } => {
                     let is_a_folder =
                         to.ends_with('/') || self.holds_files(&self.literally(&to, at));
                     match from {
-                        _ if !is_a_folder => self.write_from_a_script(&to, at),
+                        _ if !is_a_folder => self.write_from_a_script(&to, After::Written, at),
                         Some(from) => match Path::new(&from).file_name() {
                             Some(name) => {
                                 let file = Path::new(&to).join(name);
-                                self.write_from_a_script(&file.to_string_lossy(), at);
+                                self.write_from_a_script(
+                                    &file.to_string_lossy(),
+                                    After::Written,
+                                    at,
+                                );
                             }
                             None => self.cannot_name(),
                         },
@@ -904,7 +938,7 @@ impl<'a> Writes<'a> {
         }
     }
 
-    fn write_from_a_script(&mut self, path: &str, at: &At) {
+    fn write_from_a_script(&mut self, path: &str, after: After, at: &At) {
         let the_shell_may_have_changed_it = the_shell_changes(&path.replace('{', ""));
         let named = if path.is_empty() {
             Named::NoFile
@@ -913,7 +947,23 @@ impl<'a> Writes<'a> {
         } else {
             self.literally(path, at)
         };
-        self.put(named, at);
+        self.leaves(named, after, at);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum After {
+    Written,
+    Gone,
+}
+
+impl After {
+    fn gone_if(is_removed: bool) -> After {
+        if is_removed {
+            After::Gone
+        } else {
+            After::Written
+        }
     }
 }
 

@@ -9,6 +9,7 @@ fn told(command: &str) -> (Vec<String>, bool) {
     let FilesWritten {
         named,
         something_not_named,
+        ..
     } = files_written(command, Path::new(FOLDER));
     let named = named
         .iter()
@@ -154,6 +155,44 @@ fn a_copy_names_the_files_it_makes_and_a_move_also_those_that_go() {
     std::fs::create_dir(there.path().join("dir")).unwrap();
     let found = files_written("cp a dir", there.path());
     assert_eq!(found.named, [there.path().join("dir/a")]);
+}
+
+#[test]
+fn a_file_that_is_only_taken_away_is_told_from_one_that_is_written() {
+    let deletes = "--- a/gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-k";
+    let deletes_an_empty_one = "diff --git a/gone b/gone\ndeleted file mode 100644\nindex e69de29..0000000\ndiff --git a/d b/d\nnew file mode 100644";
+    let renames = "diff --git a/gone b/new\nrename from gone\nrename to new";
+    let replaces = "*** Begin Patch\n*** Delete File: a\n*** Add File: a\n+x\n*** End Patch";
+    let envelope =
+        "*** Begin Patch\n*** Delete File: gone\n*** Update File: b\n@@\n-x\n+y\n*** End Patch";
+    for (command, only_removed) in [
+        (String::from("rm gone other"), vec!["gone", "other"]),
+        (String::from("git rm gone"), vec!["gone"]),
+        (String::from("mv gone new"), vec!["gone"]),
+        (String::from("rm a && echo x > a"), vec![]),
+        (String::from("echo x > a && rm a"), vec![]),
+        (String::from("mv a b && mv c a"), vec!["c"]),
+        (String::from("sed -i s/a/b/ a"), vec![]),
+        (python("os.remove('gone')\nopen('a', 'w')"), vec!["gone"]),
+        (format!("git apply <<'EOF'\n{deletes}\nEOF"), vec!["gone"]),
+        (
+            format!("git apply <<'EOF'\n{deletes_an_empty_one}\nEOF"),
+            vec!["gone"],
+        ),
+        (format!("git apply <<'EOF'\n{renames}\nEOF"), vec!["gone"]),
+        (format!("apply_patch <<'EOF'\n{replaces}\nEOF"), vec![]),
+        (
+            format!("apply_patch <<'EOF'\n{envelope}\nEOF"),
+            vec!["gone"],
+        ),
+    ] {
+        let found = files_written(&command, Path::new(FOLDER));
+        let wanted: Vec<_> = only_removed
+            .iter()
+            .map(|file| Path::new(FOLDER).join(file))
+            .collect();
+        assert_eq!(found.only_removed, wanted, "{command}");
+    }
 }
 
 #[test]

@@ -132,6 +132,13 @@ struct Edited {
     named: PathBuf,
     file: PathBuf,
     in_checkout: Option<PathBuf>,
+    is_only_removed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChangedFile<'a> {
+    pub file: &'a Path,
+    pub in_checkout: Option<&'a Path>,
 }
 
 impl Edited {
@@ -146,6 +153,7 @@ impl Edited {
             in_checkout: file.strip_prefix(top).ok().map(Path::to_path_buf),
             file,
             named,
+            is_only_removed: false,
         }
     }
 }
@@ -279,6 +287,17 @@ impl<'a> Asked<'a> {
             .collect()
     }
 
+    pub fn changed_files(&self) -> Vec<ChangedFile<'_>> {
+        self.written()
+            .iter()
+            .filter(|written| !written.is_only_removed)
+            .map(|written| ChangedFile {
+                file: &written.file,
+                in_checkout: written.in_checkout.as_deref(),
+            })
+            .collect()
+    }
+
     pub fn written_files_as_named(&self) -> Vec<&Path> {
         self.written()
             .iter()
@@ -303,14 +322,20 @@ impl<'a> Asked<'a> {
 
     fn written(&self) -> &[Edited] {
         self.written.get_or_init(|| {
-            let by_the_shell = self.command().map_or_else(Vec::new, |command| {
-                files_written(command, &self.event.folder).named
-            });
+            let by_the_shell = self
+                .command()
+                .map(|command| files_written(command, &self.event.folder))
+                .unwrap_or_default();
             let edited = self.event.app.edited_files(self.call);
+            let mut removed = self.event.app.removed_files(self.call);
+            removed.extend(by_the_shell.only_removed.iter().map(PathBuf::as_path));
             edited
                 .into_iter()
-                .chain(by_the_shell.iter().map(PathBuf::as_path))
-                .map(|file| self.edited(file))
+                .chain(by_the_shell.named.iter().map(PathBuf::as_path))
+                .map(|file| Edited {
+                    is_only_removed: removed.contains(&file),
+                    ..self.edited(file)
+                })
                 .collect()
         })
     }

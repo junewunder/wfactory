@@ -1,7 +1,9 @@
 use super::NO_FILE;
 
 const BEGINS_A_GIT_DIFF: &str = "diff --git ";
-const RENAMES: [&str; 3] = ["rename from ", "rename to ", "copy to "];
+const RENAMED_FROM: &str = "rename from ";
+const RENAMES: [&str; 3] = [RENAMED_FROM, "rename to ", "copy to "];
+const DELETES: &str = "deleted file mode ";
 const ENDS_A_CONTEXT_RANGE: &str = " ----";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +16,7 @@ pub(super) enum Strip {
 pub(super) struct Changed {
     pub(super) path: String,
     pub(super) is_from_git: bool,
+    pub(super) is_removed: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -66,6 +69,7 @@ struct Reader {
     strip: Strip,
     is_from_git: bool,
     only_in_the_header: Option<String>,
+    header_deletes: bool,
     before: Option<String>,
     read: Read,
 }
@@ -75,6 +79,7 @@ pub(super) fn read(text: &str, strip: Strip) -> Read {
         strip,
         is_from_git: false,
         only_in_the_header: None,
+        header_deletes: false,
         before: None,
         read: Read::default(),
     };
@@ -98,14 +103,17 @@ impl Reader {
         if let Some(names) = line.strip_prefix(BEGINS_A_GIT_DIFF) {
             self.ends_a_file();
             self.is_from_git = true;
+            self.header_deletes = false;
             self.only_in_the_header = Some(name_said_twice(names).unwrap_or_default());
+        } else if line.starts_with(DELETES) {
+            self.header_deletes = true;
         } else if let Some(name) = RENAMES.iter().find_map(|start| line.strip_prefix(start)) {
             self.only_in_the_header = None;
             let stripped = match self.strip {
                 Strip::Leading(count) => Strip::Leading(count.saturating_sub(1)),
                 Strip::AllFolders => Strip::AllFolders,
             };
-            self.put(name, stripped);
+            self.put(name, stripped, line.starts_with(RENAMED_FROM));
         } else if let Some(name) = line.strip_prefix("--- ") {
             if name.ends_with(ENDS_A_CONTEXT_RANGE) {
                 return;
@@ -117,8 +125,8 @@ impl Reader {
             self.only_in_the_header = None;
             let is_removed = name_in(after) == NO_FILE;
             match before {
-                Some(before) if is_removed => self.put(&before, self.strip),
-                _ => self.put(after, self.strip),
+                Some(before) if is_removed => self.put(&before, self.strip, true),
+                _ => self.put(after, self.strip, false),
             }
         }
     }
@@ -126,19 +134,19 @@ impl Reader {
     fn ends_the_names(&mut self) {
         if let Some(before) = self.before.take() {
             self.only_in_the_header = None;
-            self.put(&before, self.strip);
+            self.put(&before, self.strip, false);
         }
     }
 
     fn ends_a_file(&mut self) {
         self.ends_the_names();
         if let Some(name) = self.only_in_the_header.take() {
-            self.put(&name, self.strip);
+            self.put(&name, self.strip, self.header_deletes);
         }
         self.is_from_git = false;
     }
 
-    fn put(&mut self, name: &str, strip: Strip) {
+    fn put(&mut self, name: &str, strip: Strip, is_removed: bool) {
         let name = name_in(name);
         if name == NO_FILE {
             return;
@@ -158,6 +166,7 @@ impl Reader {
         let changed = Changed {
             path: path.to_owned(),
             is_from_git: self.is_from_git,
+            is_removed,
         };
         if !self.read.files.contains(&changed) {
             self.read.files.push(changed);

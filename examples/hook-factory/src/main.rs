@@ -1,6 +1,7 @@
 use std::io::Write;
 use std::process::ExitCode;
 
+use ::guards::generated::{Generated, GeneratedFiles, Made};
 use guides::{EveryGuide, ForUnits, Given, WithInstructions};
 use together::{Notes, Session};
 use wf::clap::{Arg, ArgMatches, Command};
@@ -144,6 +145,11 @@ fn main() -> ExitCode {
         Ok(path) => factory.guard(::guards::switch_off::harness_source(&[&path])),
         Err(_) => factory,
     };
+    let factory = if std::env::var_os("HOOK_GENERATED_FILES").is_some() {
+        factory.guard(::guards::generated::guard_for::<WrittenHere>())
+    } else {
+        factory
+    };
     let factory = match std::env::var("HOOK_PACKS") {
         Ok(packs) => with_packs(factory, &packs),
         Err(_) => factory,
@@ -196,6 +202,31 @@ fn with_packs(factory: Factory, packs: &str) -> Factory {
                 .collect(),
         })
     })
+}
+
+struct WrittenHere;
+
+impl Generated for WrittenHere {
+    const FILES: &'static [GeneratedFiles] = &[
+        GeneratedFiles {
+            glob: "schema/**/*.graphql.ts",
+            made: Made::By {
+                command: "npm run codegen",
+            },
+        },
+        GeneratedFiles {
+            glob: "out.generated.ts",
+            made: Made::By {
+                command: "cp gen.ts out.generated.ts",
+            },
+        },
+        GeneratedFiles {
+            glob: "docs/api/**",
+            made: Made::From {
+                source: "docs/api.toml",
+            },
+        },
+    ];
 }
 
 struct Handbook;

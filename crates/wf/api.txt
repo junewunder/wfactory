@@ -805,6 +805,8 @@ field first_look::WorkTree::repository: String
 field first_look::WorkTree::top: String
 field guard::Advice::instead: String
 field guard::Advice::reason: String
+field guard::ChangedFile::file: &'a std::path::Path
+field guard::ChangedFile::in_checkout: Option<&'a std::path::Path>
 field guard::CommandLine::arguments_in_order: Vec<String>
 field guard::CommandLine::program: String
 field guard::Example::Edits::0: std::path::PathBuf
@@ -1562,6 +1564,7 @@ field report::shell::Asks::is_negated: bool
 field report::shell::Called::ran: Option<report::shell::Ran>
 field report::shell::Called::substituted: Vec<Vec<report::shell::Asks>>
 field report::shell::FilesWritten::named: Vec<std::path::PathBuf>
+field report::shell::FilesWritten::only_removed: Vec<std::path::PathBuf>
 field report::shell::FilesWritten::something_not_named: bool
 field report::shell::InlineScript::code: String
 field report::shell::InlineScript::interpreter: String
@@ -2897,6 +2900,7 @@ fn first_look::changed_before_each<S, P: AsRef<std::path::Path>>(&Hand<'_, S>, h
 fn first_look::work_tree_holding(&std::path::Path) -> Option<(first_look::WorkTree, std::path::PathBuf)>
 fn github_repository::github_repository(&std::path::Path) -> Result<String, String>
 fn guard::Asked::call(&self) -> &hook::Call, in impl<'a> guard::Asked<'a>
+fn guard::Asked::changed_files(&self) -> Vec<guard::ChangedFile<'_>>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::command(&self) -> Option<&str>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_files(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_paths_in_checkout(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
@@ -3391,6 +3395,7 @@ impl Clone for first_look::ChangedBefore
 impl Clone for first_look::WorkTree
 impl Clone for guard::Advice
 impl Clone for guard::Answer
+impl Clone for guard::ChangedFile
 impl Clone for guard::CheckoutsThen
 impl Clone for guard::CommandLine
 impl Clone for guard::Example
@@ -3713,6 +3718,7 @@ impl Copy for UnitState
 impl Copy for WordsFrom
 impl Copy for first_look::ChangedBefore
 impl Copy for guard::Answer
+impl Copy for guard::ChangedFile
 impl Copy for guard::Followed
 impl Copy for guard::InThePast
 impl Copy for hook::App
@@ -3969,6 +3975,7 @@ impl Eq for first_look::ChangedBefore
 impl Eq for first_look::WorkTree
 impl Eq for guard::Advice
 impl Eq for guard::Answer
+impl Eq for guard::ChangedFile
 impl Eq for guard::CommandLine
 impl Eq for guard::Example
 impl Eq for guard::Examples
@@ -4436,6 +4443,7 @@ impl PartialEq for first_look::ChangedBefore
 impl PartialEq for first_look::WorkTree
 impl PartialEq for guard::Advice
 impl PartialEq for guard::Answer
+impl PartialEq for guard::ChangedFile
 impl PartialEq for guard::CommandLine
 impl PartialEq for guard::Example
 impl PartialEq for guard::Examples
@@ -5214,6 +5222,7 @@ impl std::fmt::Debug for first_look::ChangedBefore
 impl std::fmt::Debug for first_look::WorkTree
 impl std::fmt::Debug for guard::Advice
 impl std::fmt::Debug for guard::Answer
+impl std::fmt::Debug for guard::ChangedFile
 impl std::fmt::Debug for guard::CheckoutsThen
 impl std::fmt::Debug for guard::CommandLine
 impl std::fmt::Debug for guard::Example
@@ -5804,6 +5813,7 @@ struct executable::ExecutableUnknown, open
 struct first_look::WorkTree, open
 struct guard::Advice, open
 struct guard::Asked<'a>
+struct guard::ChangedFile<'a>, open
 struct guard::CheckoutsThen
 struct guard::CommandLine, open
 struct guard::Examples, open
