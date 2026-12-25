@@ -58,6 +58,11 @@ impl Factory {
         if let Some(refused) = crate::up::no_manager(&os) {
             anyhow::bail!(refused);
         }
+        if let Some(refused) =
+            crate::up::needs_systemd(&*jobs::job_runner()?, crate::up::Starting::Run)
+        {
+            anyhow::bail!(refused);
+        }
         let ignored = if args.keep_settings || args.like_last {
             let before = crate::up::ignored_before_up_started_again(kept_before)?;
             let named = &args.change_setting;

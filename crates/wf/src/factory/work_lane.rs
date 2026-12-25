@@ -22,7 +22,7 @@ impl Factory {
         state_dir: &Path,
         out: Output,
     ) -> anyhow::Result<ExitCode> {
-        let os = os::job_runner();
+        let os = jobs::job_runner()?;
         let started_by_hand = args.run.is_none();
         if let Some(refused) = started_by_hand
             .then(|| crate::up::no_manager_for_the_jobs_of(&*os, crate::up::Starting::Lane))

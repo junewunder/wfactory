@@ -942,6 +942,7 @@ fn follow(
         if job.state.is_final() {
             return ended(runner, check, &job);
         }
+        runner.jobs().refuse_one_under_another_runner(&job)?;
         let clock = runner.clock;
         let ran = unanswered
             .ran

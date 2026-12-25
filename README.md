@@ -154,7 +154,9 @@ is installed with `cargo install`.
 
 ## Status
 
-Early, and Linux only: it needs a systemd user session. Lanes, landers,
+Early, and Linux only: it needs a systemd user session, though a session's
+tools, checks and jobs do without one where the machine file picks wf's own
+job supervisor (the help of `job room` says how). Lanes, landers,
 scopes (parts of the repo that each land under their own checks), review
 sessions, questions to the owner, jobs and child units a unit waits on,
 landing through pull requests, GitHub issues as a tracker, usage pauses and

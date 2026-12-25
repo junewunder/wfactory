@@ -111,7 +111,7 @@ impl Factory {
         check_tools(&self.tools).map_err(anyhow::Error::msg)?;
         let clock = SystemClock;
         let mut store = open_store(state_dir, clock.now())?.reporting_moves();
-        let os = os::job_runner();
+        let os = jobs::job_runner()?;
         let session = match (args.unit, args.attempt, args.effect) {
             (Some(unit), Some(attempt), Some(effect)) => Served::Lane(Box::new(
                 lane::session_scope(&store, state_dir, tracker::UnitId(unit), attempt, effect)?,
@@ -371,7 +371,7 @@ impl Factory {
                 return Err(error);
             }
         };
-        let os = os::job_runner();
+        let os = jobs::job_runner()?;
         let settings = self.settings(crate::session_end::COPY_CALLS, Vec::new());
         let passed_env = self.passed_env();
         let mut runner = lane::CheckRunner {
@@ -704,9 +704,12 @@ impl Factory {
             .spawn(move || {
                 let _entered = span.enter();
                 let clock = SystemClock;
-                let os = os::job_runner();
-                let mut store = match open_store(&state_dir, clock.now()) {
-                    Ok(store) => store.reporting_moves(),
+                let opened = || {
+                    let store = open_store(&state_dir, clock.now())?.reporting_moves();
+                    anyhow::Ok((store, jobs::job_runner()?))
+                };
+                let (mut store, os) = match opened() {
+                    Ok(opened) => opened,
                     Err(error) => {
                         tracing::error!(
                             name: "mcp.program_not_started",

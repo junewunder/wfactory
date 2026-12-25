@@ -39,7 +39,7 @@ impl Factory {
             "update makes a work tree from the factory's branch, so run it inside the factory's git checkout",
         )?;
         let mut store = crate::commands::open_store(state_dir, clock())?;
-        let os = os::job_runner();
+        let os = jobs::job_runner()?;
         let mut jobs = jobs::Jobs::new(&mut store, &*os).with_policy(jobs::Policy {
             memory_reserve: *self.memory_reserve,
             machine_file: Some(jobs::machine_file()),

@@ -220,7 +220,7 @@ fn shown(
             .filter_map(|limit| limit.parse().ok())
             .filter(|limit: &Limit| limit.value_in(&limits.in_effect).is_none()),
     );
-    let os = os::job_runner();
+    let os = jobs::job_runner()?;
     let policy = Policy {
         memory_reserve,
         machine_file: Some(file.to_path_buf()),

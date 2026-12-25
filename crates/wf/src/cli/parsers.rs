@@ -151,7 +151,7 @@ pub fn parse_room_poll(text: &str) -> Result<SignedDuration, String> {
     }
     if poll < MIN_ROOM_POLL {
         return Err(format!(
-            "{text:?} is less than {MIN_ROOM_POLL:#}: every ask reads each running job from systemd"
+            "{text:?} is less than {MIN_ROOM_POLL:#}: every ask reads each running job from the job runner"
         ));
     }
     Ok(poll)

@@ -56,7 +56,7 @@ impl Keeps {
         let turn = open_lock(&self.state_dir, TURN)?;
         turn.lock()?;
         let clock = SystemClock;
-        let os = os::job_runner();
+        let os = jobs::job_runner()?;
         let mut store =
             crate::commands::open_store(&self.state_dir, clock.now())?.reporting_moves();
         let tag = format!("build-itself.{}", crate::uuid_v7(clock.now()).simple());

@@ -568,7 +568,7 @@ pub enum Command {
         tables: Option<Option<String>>,
     },
     #[command(
-        about = "Run commands detached under systemd and follow them to their end",
+        about = format!("Run commands detached under {} and follow them to their end", crate::job::runner_in_use()),
         after_help = "One heavy command: job run -- COMMAND waits for room and for the end, and exits with its code.\n\nStarting many jobs:\n- Run one before many: one run gives its peak, its time and whether it ends at all (wf job show).\n- Name the need from a peak you measured (wf job earlier -- COMMAND finds those of earlier runs), or guess and say so. Never copy the cap or another command's number. wf replaces it with what the job shows after the settle time.\n- wf fills memory, not cores. After a fan-out has run past its settle time, read wf job room: idle cores with nothing waiting mean wider or more jobs are yours to start.\n- Let wf wait: job start --wait 8h starts each job as soon as it has room. Never write a loop around start, or a default need for one.\n- A job refused or waiting while memory is available is a fault to fix then, not a status to report.\n- Work every job repeats is one job of its own, whose result the others read, and a result that depends only on its inputs is kept in the cache, so the next run copies it rather than running again (cache --help).\n- wf counts one machine.",
         subcommand
     )]

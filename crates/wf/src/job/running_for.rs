@@ -257,6 +257,7 @@ mod tests {
             let shown = Shown {
                 job,
                 running,
+                under_another_runner: None,
                 transitions,
             };
             (

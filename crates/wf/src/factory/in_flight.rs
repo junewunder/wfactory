@@ -61,7 +61,7 @@ impl Factory {
                 ..crate::up::InFlight::default()
             });
         }
-        let os = os::job_runner();
+        let os = jobs::job_runner()?;
         let clock = SystemClock;
         let mut setup = Setup {
             store: &mut store,

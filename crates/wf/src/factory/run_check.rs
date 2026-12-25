@@ -75,7 +75,7 @@ impl Factory {
             heard: Cell::new(None),
         };
         let mut store = open_store(state_dir, clock.now())?;
-        let os = os::job_runner();
+        let os = jobs::job_runner()?;
         let settings = self.settings("run-check", Vec::new());
         let passed_env = self.passed_env();
         let mut runner = CheckRunner {

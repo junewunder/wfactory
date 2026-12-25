@@ -244,7 +244,7 @@ impl Clean<'_> {
     }
 
     fn has_ended(&self, job: &jobs::Job, now: Timestamp) -> bool {
-        let observed = self.os.observe(&job.name);
+        let observed = job.observed_by(self.os);
         let since_launch = now
             .duration_since(job.launched_at)
             .max(SignedDuration::ZERO);

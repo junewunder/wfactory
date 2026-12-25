@@ -44,6 +44,8 @@ pub struct Request {
 pub struct StoredSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launched_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
     pub command: Vec<String>,
     pub dir: PathBuf,
     pub output: PathBuf,

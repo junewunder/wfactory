@@ -82,7 +82,7 @@ impl Factory {
         let merges = self.takes_over_merging(
             &Here {
                 services: &crate::up::systemd(),
-                jobs: &*os::job_runner(),
+                jobs: &*jobs::job_runner()?,
                 clock: &SystemClock,
                 root: &root,
                 state_dir: &std::path::absolute(state_dir)?,

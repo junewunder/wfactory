@@ -131,16 +131,16 @@ impl SessionEnd {
     fn close(
         mut self,
         store: anyhow::Result<&mut Store>,
-        os: &dyn Os,
+        os: anyhow::Result<&dyn Os>,
         closed: Closed,
     ) -> anyhow::Result<()> {
         let ended_at = SystemClock.now();
         let (stopped, store) = match store {
             Ok(store) => (
-                self.ends_as
-                    .scope
-                    .stop_started_in(store, os, &SystemClock)
-                    .map_err(anyhow::Error::from),
+                os.and_then(|os| {
+                    let scope = &self.ends_as.scope;
+                    Ok(scope.stop_started_in(store, os, &SystemClock)?)
+                }),
                 Some(store),
             ),
             Err(error) => (Err(error), None),
@@ -226,7 +226,7 @@ impl EndsOnce {
 
     pub fn close(&self, store: &mut Store, os: &dyn Os, closed: Closed) -> anyhow::Result<()> {
         let end = self.hold().take();
-        end.map_or(Ok(()), |end| end.close(Ok(store), os, closed))
+        end.map_or(Ok(()), |end| end.close(Ok(store), Ok(os), closed))
     }
 
     pub fn copy_calls_until(&self, to: Timestamp) {
@@ -256,7 +256,12 @@ impl EndsOnce {
                 let mut store =
                     open_store(&end.state_dir, SystemClock.now()).map(Store::reporting_moves);
                 let store = store.as_mut().map_err(|error| anyhow::anyhow!("{error:#}"));
-                let _ = end.close(store, &*os::job_runner(), closed);
+                let os = jobs::job_runner();
+                let os = match &os {
+                    Ok(os) => Ok(&**os as &dyn Os),
+                    Err(error) => Err(anyhow::anyhow!("{error}")),
+                };
+                let _ = end.close(store, os, closed);
             });
             crate::logging::flush_the_log();
             std::process::exit(i32::from(closed.code()));

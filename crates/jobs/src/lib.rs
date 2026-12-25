@@ -13,6 +13,7 @@ mod machine_change;
 mod memory_hold;
 mod old_outputs;
 mod reservation;
+mod runner;
 mod types;
 mod wait;
 
@@ -60,6 +61,7 @@ pub use crate::old_outputs::{
 };
 pub use crate::reservation::RESERVATION_ENDED_EVENT;
 use crate::reservation::{Counted, Reservation};
+pub use crate::runner::{UnderAnotherRunner, job_runner, job_runner_read_within};
 pub use crate::types::{
     Basis, CountsFiles, DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, DEFAULT_MEMORY_SETTLE,
     EARLIER_RUNS, Ended, Ending, Expected, Job, JobId, MARGIN_FLOOR, NoRoom, Policy, Promise,
@@ -422,6 +424,20 @@ impl<'a> Jobs<'a> {
         Ok(job)
     }
 
+    pub fn under_another_runner(&self, job: &Job) -> Option<UnderAnotherRunner> {
+        if job.state.is_final() {
+            return None;
+        }
+        job.under_another_runner_than(self.os)
+    }
+
+    pub fn refuse_one_under_another_runner(&self, job: &Job) -> Result<(), Error> {
+        match self.under_another_runner(job) {
+            Some(under) => Err(Error::UnderAnotherRunner { id: job.id, under }),
+            None => Ok(()),
+        }
+    }
+
     fn forget(&self, job: &Job) {
         let stop_timeout = std::time::Duration::try_from(job.spec.stop_timeout).ok();
         if let Err(error) = self.os.forget(&job.name, stop_timeout) {
@@ -583,6 +599,7 @@ impl<'a> Jobs<'a> {
         let output: PathBuf = output_in(&request.output_dir, id);
         let stored = StoredSpec {
             launched_by: store::told_build(change.sql())?,
+            runner: Some(os::runner_in_a_word(self.os).to_owned()),
             command: request.command.clone(),
             dir: request.dir.clone(),
             output: output.clone(),
@@ -665,7 +682,7 @@ impl<'a> Jobs<'a> {
             return Ok(job);
         }
         let began = os::call_began();
-        let observed = self.os.observe(&job.name);
+        let observed = job.observed_by(self.os);
         let took = began.elapsed();
         if let Err(error) = follow::keep_held_peak(self.os, &job, &observed, now) {
             follow::unrecorded(job.id, &error);
@@ -824,7 +841,7 @@ impl<'a> Jobs<'a> {
 
     pub fn stop_if_it_started_late(&self, id: JobId) -> Result<bool, Error> {
         let job = load_job(self.store.sql()?, id)?;
-        match self.os.observe(&job.name) {
+        match job.observed_by(self.os) {
             Observed::Absent | Observed::Unknown { .. } => return Ok(false),
             Observed::NotStarted
             | Observed::Starting
@@ -846,6 +863,7 @@ impl<'a> Jobs<'a> {
         note: &str,
         now: Timestamp,
     ) -> Result<Job, Error> {
+        self.refuse_one_under_another_runner(&load_job(self.store.sql()?, id)?)?;
         let AfterStop { job, asked } = self.stop(id, actor, note, now)?;
         match job.ending {
             _ if asked => Ok(job),
@@ -1094,13 +1112,17 @@ impl<'a> Jobs<'a> {
     }
 
     fn ask_to_stop(&self, job: &Job) {
-        if let Err(error) = self.os.stop(&job.name) {
+        let asked = match job.under_another_runner_than(self.os) {
+            Some(under) => Err(under.to_string()),
+            None => self.os.stop(&job.name).map_err(|error| error.why),
+        };
+        if let Err(why) = asked {
             tracing::warn!(
                 name: "job.stop_failed",
                 machine = State::NAME,
                 id = job.id.0,
                 name = job.name.as_str(),
-                why = error.why,
+                why,
                 "job.stop_failed"
             );
         }

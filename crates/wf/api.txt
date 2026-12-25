@@ -875,6 +875,8 @@ field jobs::error::Error::Sqlite::0: rusqlite::Error
 field jobs::error::Error::Store::0: store::error::Error
 field jobs::error::Error::TagTaken::job: JobId
 field jobs::error::Error::TagTaken::tag: String
+field jobs::error::Error::UnderAnotherRunner::id: JobId
+field jobs::error::Error::UnderAnotherRunner::under: jobs::runner::UnderAnotherRunner
 field jobs::error::Error::Unreachable::0: os::Unreachable
 field jobs::error::Error::Withdrawn::0: String
 field jobs::limit_for_a_while::EndsByItself::limit: jobs::machine_change::Limit
@@ -901,6 +903,8 @@ field jobs::memory_hold::HeldForACheck::size: u64
 field jobs::memory_hold::HeldForACheck::wait: os::name::JobName
 field jobs::old_outputs::OutputsKept::at_most: u64
 field jobs::old_outputs::OutputsKept::whole_for: jiff::SignedDuration
+field jobs::runner::UnderAnotherRunner::in_use: &'static str
+field jobs::runner::UnderAnotherRunner::started_under: String
 field jobs::types::Basis::EarlierRuns::peak: u64
 field jobs::types::Basis::EarlierRunsFrom::minute: u32
 field jobs::types::Basis::EarlierRunsFrom::most: u64
@@ -3339,6 +3343,7 @@ impl Clone for jobs::machine::MachineLimits
 impl Clone for jobs::machine_change::Limit
 impl Clone for jobs::memory_hold::HeldForACheck
 impl Clone for jobs::old_outputs::OutputsKept
+impl Clone for jobs::runner::UnderAnotherRunner
 impl Clone for jobs::types::Basis
 impl Clone for jobs::types::CountsFiles
 impl Clone for jobs::types::Ended
@@ -3889,6 +3894,7 @@ impl Eq for jobs::machine::MachineLimits
 impl Eq for jobs::machine_change::Limit
 impl Eq for jobs::memory_hold::HeldForACheck
 impl Eq for jobs::old_outputs::OutputsKept
+impl Eq for jobs::runner::UnderAnotherRunner
 impl Eq for jobs::types::Basis
 impl Eq for jobs::types::CountsFiles
 impl Eq for jobs::types::Ended
@@ -4348,6 +4354,7 @@ impl PartialEq for jobs::machine::MachineLimits
 impl PartialEq for jobs::machine_change::Limit
 impl PartialEq for jobs::memory_hold::HeldForACheck
 impl PartialEq for jobs::old_outputs::OutputsKept
+impl PartialEq for jobs::runner::UnderAnotherRunner
 impl PartialEq for jobs::types::Basis
 impl PartialEq for jobs::types::CountsFiles
 impl PartialEq for jobs::types::Ended
@@ -4797,6 +4804,7 @@ impl serde::Serialize for jobs::line::PlaceFor
 impl serde::Serialize for jobs::line::Standing
 impl serde::Serialize for jobs::machine_change::Limit
 impl serde::Serialize for jobs::memory_hold::HeldForACheck
+impl serde::Serialize for jobs::runner::UnderAnotherRunner
 impl serde::Serialize for jobs::types::Basis
 impl serde::Serialize for jobs::types::CountsFiles
 impl serde::Serialize for jobs::types::Ended
@@ -5116,6 +5124,7 @@ impl std::fmt::Debug for jobs::machine::MachineLimits
 impl std::fmt::Debug for jobs::machine_change::Limit
 impl std::fmt::Debug for jobs::memory_hold::HeldForACheck
 impl std::fmt::Debug for jobs::old_outputs::OutputsKept
+impl std::fmt::Debug for jobs::runner::UnderAnotherRunner
 impl std::fmt::Debug for jobs::types::Basis
 impl std::fmt::Debug for jobs::types::CountsFiles
 impl std::fmt::Debug for jobs::types::Ended
@@ -5418,6 +5427,7 @@ impl std::fmt::Display for jobs::error::Error
 impl std::fmt::Display for jobs::machine::BadMachineFile
 impl std::fmt::Display for jobs::machine_change::Limit
 impl std::fmt::Display for jobs::memory_hold::HeldForACheck
+impl std::fmt::Display for jobs::runner::UnderAnotherRunner
 impl std::fmt::Display for jobs::types::Basis
 impl std::fmt::Display for jobs::types::CountsFiles
 impl std::fmt::Display for jobs::types::Ended
@@ -5682,6 +5692,7 @@ struct jobs::machine::BadMachineFile, unnamed
 struct jobs::machine::MachineLimits, unnamed
 struct jobs::memory_hold::HeldForACheck, unnamed
 struct jobs::old_outputs::OutputsKept, unnamed
+struct jobs::runner::UnderAnotherRunner, unnamed
 struct jobs::types::Ending, unnamed
 struct jobs::types::Expected, unnamed
 struct jobs::types::NoRoom, unnamed
@@ -6256,6 +6267,7 @@ variant jobs::error::Error::NotReserved()
 variant jobs::error::Error::Sqlite()
 variant jobs::error::Error::Store()
 variant jobs::error::Error::TagTaken {}
+variant jobs::error::Error::UnderAnotherRunner {}
 variant jobs::error::Error::Unreachable()
 variant jobs::error::Error::Withdrawn()
 variant jobs::machine_change::Limit::MemoryReserve
