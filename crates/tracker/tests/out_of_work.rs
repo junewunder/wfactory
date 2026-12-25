@@ -204,14 +204,11 @@ fn a_look_from_before_a_draft_was_closed_or_a_left_job_ended_does_not_count_for_
     }
 }
 
-#[test]
-fn a_wait_on_an_owner_probe_holds_the_run_until_it_says_only_the_owner_is_missing() {
-    let (_dir, mut store) = store();
-    let run = open(&mut store, &until_empty());
-    let id = add(&mut store, "waits for its merge", &[], &[], 1);
-    let attempt = claim(&mut store, 1).attempt;
+fn waits_on_a_probe(store: &mut Store, name: &str) -> UnitId {
+    let id = add(store, "waits for its merge", &[], &[], 1);
+    let attempt = claim(store, 1).attempt;
     let input = WaitInput {
-        on: vec![probe("owner-merges")],
+        on: vec![probe(name)],
         wake_on_stalled: false,
         give_up_after: None,
     };
@@ -225,22 +222,70 @@ fn a_wait_on_an_owner_probe_holds_the_run_until_it_says_only_the_owner_is_missin
         )
         .unwrap();
     change.commit().unwrap();
-    Tracker::new(&mut store)
+    Tracker::new(store)
         .suspend(id, attempt, "waits", at(2))
         .unwrap();
+    id
+}
+
+#[test]
+fn a_wait_on_a_probe_holds_the_run_until_it_says_only_a_person_is_missing() {
+    let why = || String::from("somebody has to look");
+    let not_told = || Err(String::from("no answer"));
+    holds_the_run_after_each(
+        "merges",
+        &[
+            (None, true),
+            (Some(Ok(Probing::NotYet { why: why() })), true),
+            (Some(Ok(Probing::NeedsAPerson { why: why() })), false),
+            (Some(not_told()), false),
+            (Some(Ok(Probing::NotYet { why: why() })), true),
+            (Some(not_told()), true),
+        ],
+    );
+}
+
+#[test]
+fn a_queued_unit_that_needs_a_probe_only_a_person_can_move_does_not_hold_the_run() {
+    let why = || String::from("somebody has to look");
+    for (said, holds) in [
+        (Probing::NotYet { why: why() }, true),
+        (Probing::NeedsAPerson { why: why() }, false),
+    ] {
+        let (_dir, mut store) = store();
+        let run = open(&mut store, &until_empty());
+        add(&mut store, "needs it", &[], &[probe("released")], 1);
+        asked(&mut store, "released", Ok(said), 2);
+        looks(&mut store, &run, 1, 30);
+        assert_eq!(ends(&mut store, &run, 30).is_none(), holds);
+    }
+}
+
+#[test]
+fn a_wait_on_an_owner_probe_holds_the_run_until_it_says_only_the_owner_is_missing() {
     let why = || String::from("a check runs");
     let not_told = || Err(String::from("no answer"));
-    let steps = [
-        (None, true),
-        (Some(not_told()), true),
-        (Some(Ok(Probing::GoesOn { why: why() })), true),
-        (Some(not_told()), true),
-        (Some(Ok(Probing::NotYet { why: why() })), false),
-        (Some(not_told()), false),
-    ];
+    holds_the_run_after_each(
+        "owner-merges",
+        &[
+            (None, true),
+            (Some(not_told()), true),
+            (Some(Ok(Probing::GoesOn { why: why() })), true),
+            (Some(not_told()), true),
+            (Some(Ok(Probing::NotYet { why: why() })), false),
+            (Some(not_told()), false),
+        ],
+    );
+}
+
+fn holds_the_run_after_each(name: &str, steps: &[(Option<Result<Probing, String>>, bool)]) {
+    let (_dir, mut store) = store();
+    let run = open(&mut store, &until_empty());
+    let id = waits_on_a_probe(&mut store, name);
     for (minute, (said, holds)) in (30..).step_by(5).zip(steps) {
+        let holds = *holds;
         if let Some(said) = said.clone() {
-            asked(&mut store, "owner-merges", said, minute);
+            asked(&mut store, name, said, minute);
         }
         let waiting = Tracker::new(&mut store).wait_of(id, at(minute)).unwrap();
         let shown_as_the_owners = waiting.unwrap().only_the_owner_moves().is_some();

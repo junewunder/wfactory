@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::end_value::{HandedValue, handed_value};
 use crate::landings::LANDED;
 use crate::needs::{IN_FLIGHT, NEEDS_MET, TAKES_ITS_DEFAULT, WAITING_ON_BROKEN_BASE};
-use crate::probes::{ONLY_THE_OWNER_MEETS, goes_on_without_the_owner};
+use crate::probes::{MovedBy, ONLY_THE_OWNER_MEETS, moved_by};
 use crate::questions::load_question;
 use crate::run_move::held_for_a_move;
 use crate::wait_input::{WaitRow, open_waits, read_wait_input};
@@ -93,6 +93,9 @@ pub enum Stands {
     GoesOnWithoutTheOwner {
         now: String,
     },
+    NeedsAPerson {
+        now: String,
+    },
     TakesDefaultLater {
         when: String,
     },
@@ -105,6 +108,7 @@ impl Stands {
             Stands::Stalled { .. }
                 | Stands::Going { .. }
                 | Stands::GoesOnWithoutTheOwner { .. }
+                | Stands::NeedsAPerson { .. }
                 | Stands::TakesDefaultLater { .. }
         )
     }
@@ -174,7 +178,9 @@ impl Display for Stands {
             Stands::ProbeMet { detail } => write!(f, "met{}", said(detail)),
             Stands::TimeCame => write!(f, "its time came"),
             Stands::Stalled { state, note } => write!(f, "{state}{}", said(note)),
-            Stands::Going { now } | Stands::GoesOnWithoutTheOwner { now } => {
+            Stands::Going { now }
+            | Stands::GoesOnWithoutTheOwner { now }
+            | Stands::NeedsAPerson { now } => {
                 write!(f, "still going ({now})")
             }
             Stands::TakesDefaultLater { when } => write!(f, "open, {when}"),
@@ -191,6 +197,14 @@ pub struct Standing {
 }
 
 impl Standing {
+    pub fn waits_on_the_owner(&self) -> bool {
+        match self.stands {
+            Stands::NeedsAPerson { .. } => true,
+            Stands::Going { .. } => self.on.waits_on_the_owner(),
+            _ => false,
+        }
+    }
+
     pub fn for_the_owner(&self) -> String {
         match &self.stands {
             Stands::Stalled { state, note } if note.is_empty() => {
@@ -209,6 +223,9 @@ impl Standing {
             ),
             Stands::Going { now } if self.on.waits_on_the_owner() => {
                 format!("{} waits on the owner ({now})", self.on)
+            }
+            Stands::NeedsAPerson { now } => {
+                format!("{} waits until a person acts ({now})", self.on)
             }
             _ => self.to_string(),
         }
@@ -277,11 +294,7 @@ impl Waiting {
             .filter(|thing| !thing.stands.ended())
             .collect();
         left.iter()
-            .all(|thing| {
-                thing.stands.stalled()
-                    || (thing.on.waits_on_the_owner()
-                        && matches!(thing.stands, Stands::Going { .. }))
-            })
+            .all(|thing| thing.stands.stalled() || thing.waits_on_the_owner())
             .then_some(left)
     }
 }
@@ -512,14 +525,16 @@ pub(crate) fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Sta
         On::Probe { name, arg } => {
             let stands = match crate::probes::probed(conn, name, arg)? {
                 Probed::Met { detail, .. } => Stands::ProbeMet { detail },
-                going if on.waits_on_the_owner() && goes_on_without_the_owner(conn, name, arg)? => {
-                    Stands::GoesOnWithoutTheOwner {
-                        now: going.to_string(),
+                going => {
+                    let now = going.to_string();
+                    match moved_by(conn, name, arg)? {
+                        MovedBy::APerson => Stands::NeedsAPerson { now },
+                        MovedBy::Itself if on.waits_on_the_owner() => {
+                            Stands::GoesOnWithoutTheOwner { now }
+                        }
+                        MovedBy::Itself | MovedBy::NotSaid => Stands::Going { now },
                     }
                 }
-                going => Stands::Going {
-                    now: going.to_string(),
-                },
             };
             Ok(Standing {
                 on: on.clone(),
@@ -748,7 +763,7 @@ pub(crate) fn moving_leaving_out(
                     .things
                     .iter()
                     .any(|thing| match (&thing.on, &thing.stands) {
-                        (thing_on, Stands::Going { .. }) if thing_on.waits_on_the_owner() => false,
+                        _ if thing.waits_on_the_owner() => false,
                         (On::Job(_) | On::Probe { .. } | On::Time(_), Stands::Going { .. }) => true,
                         (On::Unit(id), Stands::Going { .. }) => moving.contains(id),
                         (

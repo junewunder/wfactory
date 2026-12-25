@@ -371,7 +371,7 @@ const STATE: &[Line] = &[
     Line {
         name: "probe",
         row: "one outside condition that units wait for, with its last answer",
-        columns: "id name arg checked_at:ms error met_at:ms detail why goes_on",
+        columns: "id name arg checked_at:ms error met_at:ms detail why goes_on needs_a_person",
     },
     Line {
         name: "probe_answer",

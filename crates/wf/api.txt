@@ -489,6 +489,7 @@ field PreviousRefusal::refusal: Refusal
 field PreviousRefusal::refusals: u32
 field Probing::GoesOn::why: String
 field Probing::Met::detail: String
+field Probing::NeedsAPerson::why: String
 field Probing::NotYet::why: String
 field Probing::NothingReported::why: String
 field PullRequest::after_review: Vec<Check>
@@ -630,6 +631,7 @@ field Stands::JobEnded::ending: jobs::types::Ending
 field Stands::JobEnded::ms: i64
 field Stands::JobEnded::output: std::path::PathBuf
 field Stands::JobEnded::past_its_limit: Option<jiff::SignedDuration>
+field Stands::NeedsAPerson::now: String
 field Stands::ProbeMet::detail: String
 field Stands::Stalled::note: String
 field Stands::Stalled::state: tracker::waits::StalledIn
@@ -2683,6 +2685,7 @@ fn Scopes::unit_scope_names(&self) -> Vec<String>, in impl Scopes
 fn SessionRef::id(&self) -> &str, in impl SessionRef
 fn SessionStart::id(&self) -> &str, in impl SessionStart
 fn Standing::for_the_owner(&self) -> String, in impl Standing
+fn Standing::waits_on_the_owner(&self) -> bool, in impl Standing
 fn Stands::ended(&self) -> bool, in impl Stands
 fn Stands::stalled(&self) -> bool, in impl Stands
 fn Started::has_ended(&self, &Woke) -> bool, in impl Started
@@ -6266,6 +6269,7 @@ variant Plan::Claude, open
 variant Plan::Codex, open
 variant Probing::GoesOn {}, open
 variant Probing::Met {}, open
+variant Probing::NeedsAPerson {}, open
 variant Probing::NotYet {}, open
 variant Probing::NothingReported {}, open
 variant QuestionRef::Id(), open
@@ -6308,6 +6312,7 @@ variant Stands::Dropped {}, open
 variant Stands::GoesOnWithoutTheOwner {}, open
 variant Stands::Going {}, open
 variant Stands::JobEnded {}, open
+variant Stands::NeedsAPerson {}, open
 variant Stands::ProbeMet {}, open
 variant Stands::Stalled {}, open
 variant Stands::TakesDefaultLater {}, open
