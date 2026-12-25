@@ -24,6 +24,7 @@ mod machine_name;
 mod memory;
 mod name;
 mod process;
+mod processes;
 mod program;
 mod promised;
 mod read;
@@ -79,6 +80,10 @@ pub use crate::machine_name::machine_name;
 pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
 pub use crate::name::{BadName, JobName};
 pub use crate::process::Process;
+pub use crate::processes::{
+    ListedProcess, Processes, ProcessesUnread, Ps, START_READ_LATE_BY_AT_MOST, StartedProcess,
+    parse_ps,
+};
 pub use crate::program::{
     FoundProgram, NO_EXECUTABLE_FOUND, NOT_EXECUTED_EXIT, find_program, find_program_from,
     missing_program, write_program, write_program_with_mode,

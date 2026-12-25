@@ -7,7 +7,7 @@ use jobs::{
     PlaceFor, Promise, REFUSED_EVENT, RETURNS_HELD, Room, Slot, WAIT_HEARD_WITHIN,
     WAITS_FOR_ROOM_EVENT, bytes_in_words,
 };
-use os::{ADMISSION_DIR_ENV, Admits, Cores, JobName, Memory};
+use os::{ADMISSION_DIR_ENV, Admits, Cores, JobName, Memory, Processes, ProcessesUnread};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -47,15 +47,26 @@ pub struct Refused {
 pub struct Queue {
     pub waiting: Vec<Waiting>,
     pub refused: Vec<Refused>,
+    pub may_have_ended: Option<ProcessesUnread>,
 }
 
-pub fn process_runs(pid: u32) -> bool {
-    Path::new("/proc").join(pid.to_string()).exists()
+impl Queue {
+    pub fn of(logged: Vec<Waiting>, refused: Vec<Refused>, processes: &dyn Processes) -> Queue {
+        let (waiting, may_have_ended) = match still_running(&logged, processes) {
+            Ok(running) => (running, None),
+            Err(unread) => (logged, Some(unread)),
+        };
+        Queue {
+            waiting,
+            refused,
+            may_have_ended,
+        }
+    }
 }
 
 pub fn queue_in_log(
     state_dir: &Path,
-    process_runs: &dyn Fn(u32) -> bool,
+    processes: &dyn Processes,
     now: Timestamp,
 ) -> Result<Queue, String> {
     let log = log_path(state_dir);
@@ -76,16 +87,16 @@ pub fn queue_in_log(
     };
     let mut over = named_within(FOUND_ROOM_EVENT, WAIT_HEARD_WITHIN).map_err(unread)?;
     over.extend(named_within(LEFT_WITHOUT_ROOM_EVENT, WAIT_HEARD_WITHIN).map_err(unread)?);
-    let waiting = waiting_among(
+    let logged = waiting_among(
         &named_within(WAITS_FOR_ROOM_EVENT, WAIT_HEARD_WITHIN).map_err(unread)?,
         &over,
-        process_runs,
     );
+
     let refused = refused_among(
         &named_within(REFUSED_EVENT, REFUSED_WITHIN).map_err(unread)?,
         &named_within(LAUNCHED_EVENT, REFUSED_WITHIN).map_err(unread)?,
     );
-    Ok(Queue { waiting, refused })
+    Ok(Queue::of(logged, refused, processes))
 }
 
 fn text<'e>(event: &'e logdb::EventRow, field: &str) -> &'e str {
@@ -116,11 +127,25 @@ fn tag(event: &logdb::EventRow) -> Option<String> {
         .map(str::to_owned)
 }
 
-pub fn waiting_among(
-    beats: &[logdb::EventRow],
-    over: &[logdb::EventRow],
-    process_runs: &dyn Fn(u32) -> bool,
-) -> Vec<Waiting> {
+pub fn still_running(
+    logged: &[Waiting],
+    processes: &dyn Processes,
+) -> Result<Vec<Waiting>, ProcessesUnread> {
+    if logged.iter().all(|waiting| waiting.pid.is_none()) {
+        return Ok(logged.to_vec());
+    }
+    let listed = processes.list()?;
+    let runs = |waiting: &&Waiting| {
+        waiting.pid.is_none_or(|pid| {
+            listed
+                .iter()
+                .any(|listed| listed.process.pid == pid && listed.has_run_since(waiting.last_heard))
+        })
+    };
+    Ok(logged.iter().filter(runs).cloned().collect())
+}
+
+pub fn waiting_among(beats: &[logdb::EventRow], over: &[logdb::EventRow]) -> Vec<Waiting> {
     let mut waiting: BTreeMap<&str, Waiting> = BTreeMap::new();
     for beat in beats {
         let wait = text(beat, "wait");
@@ -159,10 +184,7 @@ pub fn waiting_among(
     for ended in over {
         waiting.remove(text(ended, "wait"));
     }
-    let mut waiting: Vec<Waiting> = waiting
-        .into_values()
-        .filter(|waiting| waiting.pid.is_none_or(process_runs))
-        .collect();
+    let mut waiting: Vec<Waiting> = waiting.into_values().collect();
     waiting.sort_by(|a, b| (a.since, &a.wait).cmp(&(b.since, &b.wait)));
     waiting
 }
@@ -300,6 +322,8 @@ pub struct RoomShown {
     refused: Vec<Refused>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting_unread: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting_may_have_ended: Option<String>,
     #[serde(skip)]
     margin_line: String,
     #[serde(skip)]
@@ -354,6 +378,7 @@ impl RoomShown {
             waiting: queue.waiting,
             refused: queue.refused,
             waiting_unread,
+            waiting_may_have_ended: queue.may_have_ended.map(|unread| unread.why),
             now,
         }
     }
@@ -552,6 +577,11 @@ impl Render for RoomShown {
         let or_dash = |tag: &Option<String>| tag.clone().unwrap_or_else(|| String::from("-"));
         if !self.waiting.is_empty() {
             lines.push(String::from(WAITING_HEADING));
+            if let Some(why) = &self.waiting_may_have_ended {
+                lines.push(format!(
+                    "whether each of these commands still runs is unknown, so one that ended may be among them: {why}"
+                ));
+            }
             let mut rows = vec![[
                 String::from("COMMAND"),
                 String::from("DIR"),
@@ -649,14 +679,16 @@ mod tests {
     use jiff::{SignedDuration, Timestamp};
     use jobs::{DEFAULT_MEMORY_SETTLE, JobId, Promise, Room, Slot};
     use os::{
-        Admits, Cores, EarlierPeak, HeldPeak, JobName, Memory, MemoryHeld, Promised, SaidInLine,
-        Ticket, WithFiles,
+        Admits, Cores, EarlierPeak, HeldPeak, JobName, ListedProcess, Memory, MemoryHeld, Promised,
+        SaidInLine, Ticket, WithFiles,
     };
 
     use serde_json::json;
+    use test_services::FakeProcesses;
 
     use super::{
-        Queue, Refused, RoomShown, Waiting, named_elsewhere, refused_among, waiting_among,
+        Queue, Refused, RoomShown, Waiting, named_elsewhere, refused_among, still_running,
+        waiting_among,
     };
     use crate::output::Render;
 
@@ -861,6 +893,7 @@ mod tests {
                 refusals: 15,
                 why: String::from("it needs 4.0 GiB free, and 2.5 GiB is left to admit into"),
             }],
+            may_have_ended: None,
         };
         assert_eq!(
             RoomShown::new(
@@ -1125,8 +1158,8 @@ gpu    unset, admits all  -         0"#
                 why: String::from("made up"),
             };
             let queue = Queue {
-                waiting: waiting_among(logged, &[], &|_| true),
-                refused: Vec::new(),
+                waiting: waiting_among(logged, &[]),
+                ..Queue::default()
             };
             let admits = Admits::WithTheMachine;
             let shown = RoomShown::new(room, cores, &admits, Ok(queue), "wf-1-", now);
@@ -1175,7 +1208,7 @@ gpu    unset, admits all  -         0"#
             beat(2, 30, "b", "/work/b", 0),
             beat(3, 600, "a", "/work/a", 600_000),
         ];
-        let waiting = waiting_among(&beats, &[], &|_| true);
+        let waiting = waiting_among(&beats, &[]);
         assert_eq!(waits(&waiting), ["a", "b"]);
         assert_eq!(
             waiting[0].since,
@@ -1206,7 +1239,7 @@ gpu    unset, admits all  -         0"#
             ),
             logged(5, 21, jobs::LEFT_WITHOUT_ROOM_EVENT, json!({ "wait": "c" })),
         ];
-        assert_eq!(waits(&waiting_among(&beats, &over, &|_| true)), ["b"]);
+        assert_eq!(waits(&waiting_among(&beats, &over)), ["b"]);
     }
 
     #[test]
@@ -1217,14 +1250,75 @@ gpu    unset, admits all  -         0"#
             jobs::WAITS_FOR_ROOM_EVENT,
             json!({ "unit": 4, "needed": 1, "waited_ms": "0", "why": "no room: full" }),
         );
-        assert!(waiting_among(&[unnamed], &[], &|_| true).is_empty());
+        assert!(waiting_among(&[unnamed], &[]).is_empty());
     }
 
     #[test]
-    fn a_wait_whose_process_is_gone_no_longer_waits() {
-        let beats = [beat(1, 0, "a", "/work", 0)];
-        assert_eq!(waits(&waiting_among(&beats, &[], &|pid| pid == 7)), ["a"]);
-        assert!(waiting_among(&beats, &[], &|_| false).is_empty());
+    fn a_wait_whose_process_ended_or_whose_pid_a_later_process_took_no_longer_waits() {
+        let last_heard = Timestamp::from_second(1_800_000_600).unwrap();
+        let beats = [
+            beat(1, 0, "a", "/work", 0),
+            beat(2, 600, "a", "/work", 600_000),
+        ];
+        let logged = waiting_among(&beats, &[]);
+        let hour = SignedDuration::from_hours(1);
+        let its_own = FakeProcesses::one(7, last_heard - hour);
+        let still = |listed: Vec<ListedProcess>| {
+            let running = still_running(&logged, &FakeProcesses::listing(listed)).unwrap();
+            waits(&running).join(" ")
+        };
+        assert_eq!(still(vec![its_own.clone()]), "a");
+        assert_eq!(still(vec![FakeProcesses::one(8, last_heard - hour)]), "");
+        let a_later_one = FakeProcesses::one(7, last_heard + SignedDuration::from_mins(1));
+        assert_eq!(still(vec![a_later_one]), "");
+        let not_reaped = ListedProcess {
+            ended: true,
+            ..its_own
+        };
+        assert_eq!(still(vec![not_reaped]), "");
+    }
+
+    #[test]
+    fn a_wait_stays_with_the_reason_while_the_processes_cannot_be_listed() {
+        let logged = waiting_among(&[beat(1, 0, "a", "/work", 0)], &[]);
+        let unread = FakeProcesses::unread("ps exited with 1: no access");
+        let queue = Queue::of(logged, Vec::new(), &unread);
+        let room = Room {
+            disk: os::Disk {
+                free: 90 * GIB,
+                total: 900 * GIB,
+            }
+            .into(),
+            available: Memory::Known { bytes: 16 * GIB },
+            reserve: 0,
+            promised: Vec::new(),
+            in_use_by_jobs: 0,
+            slots: Vec::new(),
+            line: Vec::new(),
+            unseen: None,
+        };
+        let cores = Cores::Unknown {
+            why: String::from("made up"),
+        };
+        let now = Timestamp::from_second(1_800_000_060).unwrap();
+        let shown = RoomShown::new(
+            room,
+            cores,
+            &Admits::WithTheMachine,
+            Ok(queue),
+            "wf-1-",
+            now,
+        );
+        assert_eq!(waits(&shown.waiting), ["a"]);
+        let why = "ps exited with 1: no access";
+        assert_eq!(json!(shown)["waiting_may_have_ended"], why);
+        let human = shown.human();
+        assert!(
+            human.contains(&format!(
+                "still runs is unknown, so one that ended may be among them: {why}"
+            )),
+            "{human}"
+        );
     }
 
     fn refusal(id: i64, second: i64, dir: &str, tag: Option<&str>) -> logdb::EventRow {
@@ -1284,7 +1378,7 @@ gpu    unset, admits all  -         0"#
             let beats = ["one", "two"].map(|ending| event(5, jobs::WAITS_FOR_ROOM_EVENT, ending));
             let over = [event(6, jobs::FOUND_ROOM_EVENT, "one")];
             let mut refused = refused_among(&refusals, &launches);
-            let mut waiting = waiting_among(&beats, &over, &|_| true);
+            let mut waiting = waiting_among(&beats, &over);
             assert_eq!((refused.len(), waiting.len()), (1, 1));
             for shown in [&mut refused[0].argv, &mut waiting[0].argv] {
                 assert_eq!(*shown, argv(&command("two")));
