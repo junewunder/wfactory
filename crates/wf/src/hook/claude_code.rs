@@ -166,13 +166,24 @@ pub fn only_reads(call: &Call) -> bool {
     ONLY_READ.contains(&call.tool.as_str())
 }
 
+fn names_the_edited_file(tool: &str) -> Option<&'static str> {
+    match tool {
+        "Edit" | "MultiEdit" | WRITE => Some("file_path"),
+        "NotebookEdit" => Some("notebook_path"),
+        _ => None,
+    }
+}
+
 pub fn edited_file(call: &Call) -> Option<&Path> {
-    let file = match call.tool.as_str() {
-        "Edit" | "MultiEdit" | WRITE => &call.input["file_path"],
-        "NotebookEdit" => &call.input["notebook_path"],
-        _ => return None,
-    };
-    file.as_str().map(Path::new)
+    let field = names_the_edited_file(&call.tool)?;
+    call.input[field].as_str().map(Path::new)
+}
+
+pub fn says_what_it_does_in(tool: &str) -> Option<&'static str> {
+    match tool {
+        SHELL => Some("command"),
+        tool => names_the_edited_file(tool),
+    }
 }
 
 pub fn read_file(call: &Call) -> Option<&Path> {

@@ -14,6 +14,7 @@ use crate::commands::DATABASE_FILE;
 use crate::describe::wf_tools;
 use crate::first_look::work_tree::WorkTree;
 use crate::guard::refusals::Settled;
+use crate::guard::standing::{self, Standings as GuardStandings, Tried};
 use crate::guard::{self, Asked as AskedOf, Guard, Judging, LooksAgain};
 use crate::hook::branch_news::{self, BRANCH_NEWS, Work};
 use crate::hook::checked_line;
@@ -23,6 +24,7 @@ use crate::hook::missing_tools;
 use crate::hook::reply::Reply;
 use crate::hook::standing::Standings;
 use crate::hook::still_held;
+use crate::hook::unread::why_unread;
 use crate::hook::untold;
 use crate::hook::{Answer, App, Concerns, Event, Handler, Limits, Moment, StateDir, Step};
 use crate::last_look::AskedBy;
@@ -200,21 +202,34 @@ impl Factory {
         let mut input = Vec::new();
         std::io::Read::read_to_end(&mut std::io::stdin(), &mut input)
             .context("cannot read the hook's input")?;
-        let event = Event::read(args.app, &input, Step::of_this_process()).with_context(|| {
-            format!("the hook's input is not JSON of a moment {} has", args.app)
-        })?;
-        if self.is_heard_through_a_file_of_its_own(args.app, event.app) {
+        let sent_by = args.app.that_sent(&input);
+        if self.is_heard_through_a_file_of_its_own(args.app, sent_by) {
             return Ok(());
         }
+        let Some(event) = Event::read(args.app, &input, Step::of_this_process()) else {
+            return self.counts_unread(sent_by, &input, global, reply);
+        };
         let limit = self.hook_limits.at(&event.moment).unsigned_abs();
         end_after(limit.saturating_add(AROUND_THE_HANDLERS), Arc::clone(reply))?;
         let adopted = os::adopt_orphans();
         let event = Arc::new(event);
         let named = self.issues_to_tell_of(&event);
-        let guards = self.guards_and_the_one_on_allowing();
+        let to_look_in = StateDir::given_as(global.state_dir.as_deref());
+        let input_of = event.input_before_a_tool();
+        let guard_standings = match &input_of {
+            Some(_) => to_look_in
+                .find()
+                .map(|state_dir| GuardStandings::read(&state_dir))
+                .unwrap_or_default(),
+            None => GuardStandings::default(),
+        };
+        let mut guards = self.guards_and_the_one_on_allowing();
+        guards.retain(|guard| !guard_standings.leaves_out(&guard.name, crate::now()));
         let judging = self.judge(&guards, &event, global, limit);
         let judged = LazyCell::new(move || judging.judged());
-        let to_look_in = StateDir::given_as(global.state_dir.as_deref());
+        let tried = LazyCell::new(|| judged.tried(input_of));
+        let standings_stay = || guard_standings.has_nothing_to_learn_from(&tried, crate::now());
+        let judged_nothing = || judged.has_nothing_to_log() && standings_stay();
         let concerned: Vec<&Hooked> = self
             .hooks
             .iter()
@@ -227,7 +242,7 @@ impl Factory {
             && !self.tells_the_start(&event.moment);
         let opened = Opened::by_a_hook(&event);
         let somebody_may_be_there = opened.is_some();
-        if asks_no_other && opened.is_none() && judged.has_nothing_to_log() {
+        if asks_no_other && opened.is_none() && judged_nothing() {
             return Ok(());
         }
         let state_dir = to_look_in.find()?;
@@ -235,7 +250,7 @@ impl Factory {
             .as_ref()
             .filter(|_| !matches!(event.moment, Moment::SessionStarts(_) | Moment::SessionEnds))
             .and_then(|opened| opened.fresh_mark(&state_dir, crate::now()));
-        if asks_no_other && mark.is_some() && judged.has_nothing_to_log() {
+        if asks_no_other && mark.is_some() && judged_nothing() {
             return Ok(());
         }
         if let Err(error) = crate::logging::create_state_dir(&state_dir) {
@@ -299,10 +314,52 @@ impl Factory {
                 log_start_text(start_text);
             }
             judged.log(&event, &settled, state_dir);
+            if let Some((app, Err(why))) = &tried.input_of {
+                log_unread(*app, why);
+            }
+            if !standings_stay() {
+                standing::note(&tried, state_dir, clock());
+            }
             log(&hearing, limit);
             standings.note(&hearing.said, clock());
             Ok(ExitCode::SUCCESS)
         })
+        .map(|_: ExitCode| ())
+    }
+
+    fn counts_unread(
+        &self,
+        sent_by: App,
+        input: &[u8],
+        global: &Global,
+        reply: &Arc<Reply>,
+    ) -> anyhow::Result<()> {
+        let limit = self.hook_limits.before_tool.unsigned_abs();
+        end_after(limit.saturating_add(AROUND_THE_HANDLERS), Arc::clone(reply))?;
+        reply.give_once(&[]);
+        let why = why_unread(input);
+        let error =
+            anyhow::anyhow!("the hook's input is no moment that wf knows of {sent_by}: {why}");
+        let state_dir = StateDir::given_as(global.state_dir.as_deref()).find()?;
+        crate::logging::create_state_dir(&state_dir)?;
+        let told_in_the_log = Global {
+            quiet: true,
+            ..global.clone()
+        };
+        crate::run_in(
+            &state_dir,
+            &told_in_the_log,
+            "hook",
+            |state_dir, clock, _| {
+                log_unread(sent_by, &why);
+                let tried = Tried {
+                    guards: Vec::new(),
+                    input_of: Some((sent_by, Err(why))),
+                };
+                standing::note(&tried, state_dir, clock());
+                Err(error)
+            },
+        )
         .map(|_: ExitCode| ())
     }
 
@@ -514,6 +571,10 @@ fn log(hearing: &Hearing, limit: Duration) {
             tracing::info!(name: "hook.took", handler, took_ms = millis(*took), "hook.took");
         }
     }
+}
+
+fn log_unread(app: App, why: &str) {
+    tracing::warn!(name: "hook.input_unread", app = %app, why, "hook.input_unread");
 }
 
 fn millis(time: Duration) -> u64 {
