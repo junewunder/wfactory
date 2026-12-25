@@ -1,18 +1,16 @@
 use std::ops::Range;
 
 use super::Language;
-use super::words::{Word, joined, text, words};
+use super::words::{Word, after_group, joined, text, words};
+use crate::marks::{Mark, Stops};
 use crate::tests_seen::{INSIDE_A_MODULE, ReadTest};
 
 const BEGINS_A_TEST: &str = "test";
-const MARKS: [&str; 6] = [
-    "skip",
-    "skipif",
-    "xfail",
-    "skipIf",
-    "skipUnless",
-    "expectedFailure",
-];
+const SKIP: &str = "skip";
+const SKIPS_IF: [&str; 2] = ["skipif", "skipIf"];
+const SKIPS_UNLESS: &str = "skipUnless";
+const XFAIL: &str = "xfail";
+const EXPECTED_FAILURE: &str = "expectedFailure";
 const SKIPS_FROM_INSIDE: [[&str; 3]; 4] = [
     ["pytest", ".", "skip"],
     ["pytest", ".", "xfail"],
@@ -29,7 +27,7 @@ struct Statement {
 struct Class<'a> {
     indent: usize,
     name: &'a str,
-    mark: Option<String>,
+    marks: Vec<Mark>,
 }
 
 pub fn tests_in(source: &str) -> Vec<ReadTest> {
@@ -37,8 +35,8 @@ pub fn tests_in(source: &str) -> Vec<ReadTest> {
     let statements = statements(&words);
     let mut found: Vec<ReadTest> = Vec::new();
     let mut inside: Vec<Class<'_>> = Vec::new();
-    let mut mark: Option<String> = None;
-    let mut of_the_file: Option<String> = None;
+    let mut marks: Vec<Mark> = Vec::new();
+    let mut of_the_file: Vec<Mark> = Vec::new();
     let mut nth = 0;
     while let Some(statement) = statements.get(nth) {
         let here = &words[statement.words.clone()];
@@ -47,13 +45,16 @@ pub fn tests_in(source: &str) -> Vec<ReadTest> {
         let begins = usize::from(text(here, 0) == "async");
         match text(here, begins) {
             "@" => {
-                mark = mark.or_else(|| mark_named(&here[1..]).map(|name| format!("@{name}")));
+                marks.extend(mark_named(&here[1..]).map(|mark| Mark {
+                    name: format!("@{}", mark.name),
+                    ..mark
+                }));
                 continue;
             }
             "class" => inside.push(Class {
                 indent: statement.indent,
                 name: text(here, 1),
-                mark: mark.take(),
+                marks: std::mem::take(&mut marks),
             }),
             "def" => {
                 let below = statements[nth..]
@@ -62,7 +63,7 @@ pub fn tests_in(source: &str) -> Vec<ReadTest> {
                     .count();
                 let body = &statements[nth..nth + below];
                 nth += below;
-                let own_mark = mark.take();
+                let own_marks = std::mem::take(&mut marks);
                 let name = text(here, begins + 1);
                 if !name.starts_with(BEGINS_A_TEST) {
                     continue;
@@ -83,30 +84,32 @@ pub fn tests_in(source: &str) -> Vec<ReadTest> {
                         .chain([name])
                         .collect::<Vec<_>>()
                         .join(INSIDE_A_MODULE),
-                    switched_off_by: own_mark
-                        .or_else(|| inside.iter().find_map(|class| class.mark.clone()))
-                        .or_else(|| skipped_from_inside(after_the_name)),
+                    marks: own_marks
+                        .into_iter()
+                        .chain(inside.iter().flat_map(|class| class.marks.iter().cloned()))
+                        .chain(skips_on_the_same_line(here))
+                        .chain(skips_from_inside(&words, body))
+                        .collect(),
                     code: joined(all),
                     body: (!is_empty).then(|| joined(after_the_name)),
                 });
             }
             MARKS_ALL_BELOW => {
-                let named = (2..here.len())
-                    .find_map(|at| mark_named(&here[at..]))
-                    .map(|name| format!("{MARKS_ALL_BELOW} = {name}"));
-                match inside.last_mut() {
-                    Some(class) => class.mark = named,
-                    None => of_the_file = named,
-                }
+                let below = match inside.last_mut() {
+                    Some(class) => &mut class.marks,
+                    None => &mut of_the_file,
+                };
+                below.extend(marks_listed(&here[1..]).into_iter().map(|mark| Mark {
+                    name: format!("{MARKS_ALL_BELOW} = {}", mark.name),
+                    ..mark
+                }));
             }
             _ => {}
         }
-        mark = None;
+        marks.clear();
     }
     for test in &mut found {
-        if test.switched_off_by.is_none() {
-            test.switched_off_by.clone_from(&of_the_file);
-        }
+        test.marks.extend(of_the_file.iter().cloned());
     }
     found
 }
@@ -132,24 +135,98 @@ fn statements(words: &[Word<'_>]) -> Vec<Statement> {
     found
 }
 
-fn mark_named(words: &[Word<'_>]) -> Option<String> {
-    let path: Vec<&str> = words
+fn path_in(words: &[Word<'_>]) -> usize {
+    words
         .iter()
         .take_while(|word| word.is_a_name() || word.text == ".")
-        .map(|word| word.text)
-        .collect();
-    path.last()
-        .is_some_and(|last| MARKS.contains(last))
-        .then(|| path.concat())
+        .count()
 }
 
-fn skipped_from_inside(words: &[Word<'_>]) -> Option<String> {
-    words.windows(3).find_map(|three| {
-        SKIPS_FROM_INSIDE
-            .iter()
-            .find(|skips| three.iter().map(|word| word.text).eq(skips.iter().copied()))
-            .map(|skips| skips.concat())
+fn mark_named(words: &[Word<'_>]) -> Option<Mark> {
+    let path = path_in(words);
+    let name = text(words, path.checked_sub(1)?);
+    let given = match text(words, path) {
+        "(" => &words[path + 1..after_group(words, path)],
+        _ => &[],
+    };
+    let is_given = |name: &str, value: &str| {
+        given
+            .windows(3)
+            .any(|three| three.iter().map(|word| word.text).eq([name, "=", value]))
+    };
+    let first = |value: &str| {
+        text(given, 0) == value && [",", ")"].contains(&text(given, 1))
+            || is_given("condition", value)
+    };
+    let stops = match name {
+        SKIP => Stops::Always,
+        SKIPS_UNLESS => Stops::always_if(first("False")),
+        _ if SKIPS_IF.contains(&name) => Stops::always_if(first("True")),
+        XFAIL if is_given("run", "False") => Stops::Always,
+        XFAIL => {
+            let has_a_condition =
+                text(given, 0) == "condition" || given.len() > 1 && text(given, 1) != "=";
+            if has_a_condition && !first("True") {
+                Stops::Sometimes
+            } else {
+                Stops::OnlyItsFailure
+            }
+        }
+        EXPECTED_FAILURE => Stops::OnlyItsFailure,
+        _ => return None,
+    };
+    let named: Vec<&str> = words[..path].iter().map(|word| word.text).collect();
+    Some(Mark::new(named.concat(), stops))
+}
+
+fn marks_listed(words: &[Word<'_>]) -> Vec<Mark> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < words.len() {
+        let path = path_in(&words[at..]);
+        if path == 0 {
+            at += 1;
+            continue;
+        }
+        found.extend(mark_named(&words[at..]));
+        at += path;
+        if text(words, at) == "(" {
+            at = after_group(words, at);
+        }
+    }
+    found
+}
+
+fn skips_in(words: &[Word<'_>], is_always: impl Fn(usize) -> bool) -> Vec<Mark> {
+    words
+        .windows(3)
+        .enumerate()
+        .filter_map(|(at, three)| {
+            let skips = SKIPS_FROM_INSIDE
+                .iter()
+                .find(|skips| three.iter().map(|word| word.text).eq(skips.iter().copied()))?;
+            Some(Mark::new(skips.concat(), Stops::always_if(is_always(at))))
+        })
+        .collect()
+}
+
+fn skips_on_the_same_line(signature: &[Word<'_>]) -> Vec<Mark> {
+    skips_in(signature, |at| {
+        at > 0 && [":", "raise", "return"].contains(&text(signature, at - 1))
     })
+}
+
+fn skips_from_inside(words: &[Word<'_>], body: &[Statement]) -> Vec<Mark> {
+    let outermost = body.first().map(|first| first.indent);
+    body.iter()
+        .flat_map(|statement| {
+            let line = &words[statement.words.clone()];
+            skips_in(line, |at| {
+                let is_first = at == 0 || at == 1 && ["raise", "return"].contains(&text(line, 0));
+                is_first && Some(statement.indent) == outermost
+            })
+        })
+        .collect()
 }
 
 fn says_nothing(statement: &[Word<'_>]) -> bool {
@@ -170,18 +247,29 @@ mod tests {
 
     #[test]
     fn tests_are_named_by_their_classes_and_take_the_marks_above_them() {
-        let source = "import pytest\n\nclass TestCart(\n    Base,\n):\n    pytestmark = pytest.mark.skip\n    def helper(self):\n        def test_inner(): pass\n    async def test_adds(self):\n        go('''\nclass No:\n''')\n\n@unittest.skipIf(True, 'x')\nclass TestOld:\n    def test_b(self): go()\n\n@pytest.mark.parametrize('a', [\n    1,\n])\n@patch('b')\ndef test_top(a):\n    if a:\n        pytest.skip('x')\n\ndef test_runs():\n    go() # pytest.skip('x')\n";
-        let read: Vec<(String, Option<String>)> = tests_in(source)
-            .into_iter()
-            .map(|test| (test.name, test.switched_off_by))
+        let source = "import pytest\n\nclass TestCart(\n    Base,\n):\n    pytestmark = pytest.mark.skip\n    def helper(self):\n        def test_inner(): pass\n    async def test_adds(self):\n        go('''\nclass No:\n''')\n\n@unittest.skipIf(True, 'x')\nclass TestOld:\n    def test_b(self): go()\n\n@unittest.skipIf(old, 'x')\n@pytest.mark.xfail\ndef test_two():\n    pytest.skip('x')\n\n@pytest.mark.parametrize('a', [\n    1,\n])\n@patch('b')\ndef test_top(a):\n    if a:\n        pytest.skip('x')\n\ndef test_runs():\n    go() # pytest.skip('x')\n";
+        let read = tests_in(source);
+        let read: Vec<_> = read
+            .iter()
+            .map(|test| (test.name.as_str(), test.marked()))
             .collect();
         let wanted = [
-            ("TestCart::test_adds", Some("pytestmark = pytest.mark.skip")),
-            ("TestOld::test_b", Some("@unittest.skipIf")),
-            ("test_top", Some("pytest.skip")),
-            ("test_runs", None),
-        ]
-        .map(|(name, by)| (name.to_owned(), by.map(str::to_owned)));
+            (
+                "TestCart::test_adds",
+                vec![("pytestmark = pytest.mark.skip", Stops::Always)],
+            ),
+            ("TestOld::test_b", vec![("@unittest.skipIf", Stops::Always)]),
+            (
+                "test_two",
+                vec![
+                    ("@unittest.skipIf", Stops::Sometimes),
+                    ("@pytest.mark.xfail", Stops::OnlyItsFailure),
+                    ("pytest.skip", Stops::Always),
+                ],
+            ),
+            ("test_top", vec![("pytest.skip", Stops::Sometimes)]),
+            ("test_runs", vec![]),
+        ];
         assert_eq!(read, wanted);
     }
 
@@ -190,8 +278,8 @@ mod tests {
         let source = "pytestmark = [pytest.mark.slow, pytest.mark.xfail(strict=True)]\ndef test_a():\n    go()\n";
         let read = tests_in(source);
         assert_eq!(
-            read[0].switched_off_by.as_deref(),
-            Some("pytestmark = pytest.mark.xfail")
+            read[0].marked(),
+            [("pytestmark = pytest.mark.xfail", Stops::OnlyItsFailure)]
         );
     }
 }

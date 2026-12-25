@@ -87,10 +87,10 @@ impl Kept {
         let Some(at) = kept.running.iter().position(|running| running.call == call) else {
             return Ok(None);
         };
-        let changed = kept.running.remove(at).before.compared_with_now()?;
-        let lost = kept.lost_in(&changed);
+        let changed = kept.running.remove(at).before.compared_with_now();
+        let lost = changed.map(|changed| kept.lost_in(&changed));
         file.write(&kept, hand.now())?;
-        Ok(Some(lost))
+        lost.map(Some)
     }
 
     pub fn lost_in(&mut self, Changed { before, now }: &Changed) -> Vec<Lost> {

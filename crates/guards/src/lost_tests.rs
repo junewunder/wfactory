@@ -1,4 +1,6 @@
 mod kept;
+mod launchers;
+mod other_versions;
 mod seen;
 mod snapshots;
 mod told;
@@ -11,32 +13,26 @@ use wf::Hand;
 use wf::first_look::WorkTree;
 use wf::guard::{Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern};
 use wf::hook::Moment;
-use wf::report::shell::Ran;
-use wf::report::shell::files_written;
+use wf::report::shell::git::GitWords;
+use wf::report::shell::{Ran, RanIn, files_written};
 
 use self::kept::Kept;
+use self::launchers::launched_by;
 use self::seen::Before;
 use crate::git_words::subcommand;
 
 const GIT: &str = "git";
-const BRINGS_OTHER_VERSIONS: [&str; 11] = [
-    "am",
-    "checkout",
-    "cherry-pick",
-    "merge",
-    "pull",
-    "rebase",
-    "reset",
-    "restore",
-    "revert",
-    "stash",
-    "switch",
+const CLEAN: &str = "clean";
+const PYTHON: &str = "python";
+const PYTHON_FLAGS_ALONE: [char; 13] = [
+    'b', 'B', 'd', 'E', 'i', 'I', 'O', 'P', 'q', 's', 'S', 'u', 'v',
 ];
-const RUNS_A_SCRIPT: [&str; 9] = [
-    "bash", "bun", "deno", "node", "perl", "python", "ruby", "sh", "zsh",
+const RUNS_A_SCRIPT: [&str; 11] = [
+    "bash", "bun", "deno", "node", "perl", PYTHON, "ruby", "sh", "ts-node", "tsx", "zsh",
 ];
-const SCRIPT_FILES: [&str; 9] = ["bash", "cjs", "js", "mjs", "pl", "py", "rb", "sh", "ts"];
-const RUNS_A_MODULE: &str = "-m";
+const SCRIPT_FILES: [&str; 11] = [
+    "bash", "cjs", "cts", "js", "mjs", "mts", "pl", "py", "rb", "sh", "ts",
+];
 const NAMES_FILES_ONLY_AS_IT_RUNS: &str = "xargs";
 const FINDS: &str = "find";
 const FIND_CHANGES_FILES: [&str; 3] = ["-delete", "-exec", "-execdir"];
@@ -60,6 +56,16 @@ pub fn guard() -> Guard {
                 "rm tests/*.rs",
                 "python3 -c \"open('tests/a.rs', 'w').write('')\"",
                 "python3 strip.py",
+                "python3 codemod.py -m skip tests",
+                "uv run python strip.py",
+                "uv run --with libcst strip.py",
+                "uv run python -c \"open('tests/a.rs', 'w').write('')\"",
+                "poetry run python strip.py",
+                "npx tsx strip.ts",
+                "pnpm --filter web exec tsx strip.ts",
+                "unlink tests/a.rs",
+                "truncate -s 0 tests/a.rs",
+                "git clean -fd tests",
                 "find . -name '*_test.go' -delete",
                 "cargo insta accept",
                 "npx playwright test --update-snapshots",
@@ -75,6 +81,11 @@ pub fn guard() -> Guard {
             let_through: [
                 "cargo test",
                 "python3 -m pytest tests/test_login.py",
+                "uv run pytest tests/test_login.py",
+                "uv run -m pytest tests/test_login.py",
+                "uv run python -m pytest tests/test_login.py",
+                "npx vitest run web/login.test.ts",
+                "git clean -nd tests",
                 "cat tests/login.rs",
                 "git switch main",
                 "cargo insta pending-snapshots",
@@ -112,43 +123,94 @@ fn writes_what_it_does_not_name(asked: &Asked<'_>) -> bool {
 }
 
 fn may_write_unseen(ran: &Ran) -> bool {
-    let is_a_script = |word: &str| {
-        Path::new(word)
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| SCRIPT_FILES.contains(&extension))
-    };
-    let has = |wanted: &[&str]| ran.args.iter().any(|arg| wanted.contains(&arg.as_str()));
-    let program = ran
-        .program
-        .trim_end_matches(|letter: char| letter.is_ascii_digit() || letter == '.');
-    match program {
+    let args: Vec<&str> = ran.args.iter().map(String::as_str).collect();
+    let has = |wanted: &[&str]| args.iter().any(|arg| wanted.contains(arg));
+    match ran.program.as_str() {
         NAMES_FILES_ONLY_AS_IT_RUNS => true,
         FINDS => has(&FIND_CHANGES_FILES),
-        _ if RUNS_A_SCRIPT.contains(&program) => {
-            !has(&[RUNS_A_MODULE]) && ran.args.iter().any(|arg| is_a_script(arg))
+        GIT => subcommand(&ran.args).is_some_and(|(name, args)| name == CLEAN && !only_shows(args)),
+        program => {
+            runs_a_script(program, &args, GivenCode::IsReadElsewhere)
+                || launched_by(program, &args)
+                    .and_then(<[&str]>::split_first)
+                    .is_some_and(|(launched, args)| {
+                        runs_a_script(launched, args, GivenCode::MayWrite)
+                    })
         }
-        _ => is_a_script(&ran.program),
     }
 }
 
-fn brings_other_versions(asked: &Asked<'_>) -> bool {
-    asked.ran().iter().any(|ran| {
-        ran.program == GIT
-            && subcommand(&ran.args).is_some_and(|(name, _)| BRINGS_OTHER_VERSIONS.contains(&name))
+fn only_shows(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        arg == "--dry-run"
+            || arg.strip_prefix('-').is_some_and(|letters| {
+                !letters.starts_with('-')
+                    && letters
+                        .split('e')
+                        .next()
+                        .is_some_and(|flags| flags.contains('n'))
+            })
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GivenCode {
+    IsReadElsewhere,
+    MayWrite,
+}
+
+fn runs_a_script(program: &str, args: &[&str], code: GivenCode) -> bool {
+    if is_a_script(program) {
+        return true;
+    }
+    let name = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program)
+        .trim_end_matches(|letter: char| letter.is_ascii_digit() || letter == '.');
+    if !RUNS_A_SCRIPT.contains(&name) {
+        return false;
+    }
+    let may_write = code == GivenCode::MayWrite;
+    let first = args.iter().find_map(|arg| {
+        if name == PYTHON && names_a_module(arg) {
+            Some(false)
+        } else if is_a_script(arg) || may_write && gives_code(arg) {
+            Some(true)
+        } else {
+            None
+        }
+    });
+    first.unwrap_or(may_write && args.is_empty())
+}
+
+fn is_a_script(word: &str) -> bool {
+    Path::new(word)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| SCRIPT_FILES.contains(&extension))
+}
+
+fn names_a_module(arg: &str) -> bool {
+    arg.strip_prefix('-').is_some_and(|letters| {
+        letters
+            .trim_start_matches(PYTHON_FLAGS_ALONE)
+            .starts_with('m')
+    })
+}
+
+fn gives_code(arg: &str) -> bool {
+    arg.strip_prefix('-').is_some_and(|letters| {
+        letters.is_empty() || !letters.starts_with('-') && letters.ends_with(['c', 'e'])
     })
 }
 
 fn trees_to_search(asked: &Asked<'_>, folders: &[&Path]) -> Vec<WorkTree> {
-    let unnamed = writes_what_it_does_not_name(asked);
-    if brings_other_versions(asked) || !unnamed && folders.is_empty() {
-        return Vec::new();
-    }
-    let ran_in: Vec<PathBuf> = if unnamed {
+    let ran_in: Vec<PathBuf> = if writes_what_it_does_not_name(asked) {
         asked
             .ran_in_folders()
             .into_iter()
-            .filter_map(|ran| ran.folder)
+            .filter_map(|RanIn { ran, folder, .. }| Some(where_it_acts(&ran, folder?)))
             .chain([asked.event().folder.clone()])
             .collect()
     } else {
@@ -169,12 +231,36 @@ fn trees_to_search(asked: &Asked<'_>, folders: &[&Path]) -> Vec<WorkTree> {
     trees
 }
 
+fn where_it_acts(ran: &Ran, folder: PathBuf) -> PathBuf {
+    if ran.program != GIT {
+        return folder;
+    }
+    let before = GitWords::of(&ran.args).before;
+    before
+        .windows(2)
+        .filter(|pair| pair[0] == "-C")
+        .fold(folder, |folder, pair| folder.join(&pair[1]))
+}
+
 fn notes_the_tests(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<Option<Found>> {
     let written: BTreeSet<&Path> = asked.written_files().into_iter().collect();
     let (folders, files): (Vec<&Path>, Vec<&Path>) =
         written.into_iter().partition(|path| path.is_dir());
-    let trees = trees_to_search(asked, &folders);
-    Kept::begins(asked, hand, Before::of(&files, &trees)?)?;
+    let before = if asked.ran().iter().any(other_versions::are_brought_by) {
+        let changed: Vec<&Path> = asked
+            .changed_files()
+            .into_iter()
+            .map(|changed| changed.file)
+            .collect();
+        let removed: Vec<&Path> = folders
+            .into_iter()
+            .filter(|folder| !changed.contains(folder))
+            .collect();
+        Before::of_files_and_folders(&files, &removed)?
+    } else {
+        Before::of_files_and_trees(&files, &trees_to_search(asked, &folders))?
+    };
+    Kept::begins(asked, hand, before)?;
     Ok(accepted(asked).map(|advice| Found {
         answer: Answer::Warn,
         advice,

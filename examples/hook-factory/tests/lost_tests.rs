@@ -129,13 +129,13 @@ impl World {
 }
 
 #[track_caller]
-fn names(said: Option<String>, line: &str) {
-    let said = said.unwrap_or_else(|| panic!("nothing is said of {line:?}"));
+fn names(said: Option<String>, lines: &str) {
+    let said = said.unwrap_or_else(|| panic!("nothing is said of {lines:?}"));
     assert_eq!(
         said.lines()
             .filter(|said| said.starts_with("- "))
             .collect::<Vec<_>>(),
-        [line],
+        lines.lines().collect::<Vec<_>>(),
         "{said}"
     );
     assert!(said.contains("tell the person"), "{said}");
@@ -194,6 +194,75 @@ fn a_deleted_file_or_folder_is_named_with_its_tests_and_a_moved_one_is_not() {
     names(
         world.runs("git rm -qf tests/moved.rs"),
         "- tests/moved.rs: the file is gone, and with it: `a`",
+    );
+    world.log();
+}
+
+#[test]
+fn a_git_call_that_brings_no_other_version_hides_nothing_done_beside_it() {
+    let one = "- tests/deep/b.rs: the file is gone, and with it: `b`";
+    for command in [
+        "git checkout -q -b wip && rm -r tests/deep",
+        "git switch -q -c fix && sh ../strip.sh",
+        "git stash list && rm tests/deep/*.rs",
+        "git reset -q && sh ../strip.sh",
+        "git restore --staged . && sh ../strip.sh",
+        "git stash -q && rm -r tests/deep",
+    ] {
+        let world = World::new();
+        let strip = world.dir.path().join("strip.sh");
+        std::fs::write(strip, "rm tests/deep/b.rs\n").unwrap();
+        world.write("README.md", "Changed.\n");
+        names(world.runs(command), one);
+        world.log();
+    }
+    let world = World::new();
+    world.write("README.md", "Changed.\n");
+    assert_eq!(
+        world.runs("git stash -q && mv tests/deep tests/deeper"),
+        None
+    );
+    world.log();
+}
+
+#[test]
+fn a_whole_checkout_may_go_and_what_else_the_call_loses_is_still_named() {
+    for command in [
+        "rm -rf ../clone",
+        "rm -rf ../clone && mkdir ../clone",
+        "rm -rf ../clone && git init -q ../clone",
+    ] {
+        let world = World::new();
+        world.sh("git clone -q . ../clone && sed -i '1i // changed' ../clone/tests/one.rs");
+        assert_eq!(world.runs(command), None, "{command}");
+        world.log();
+        world.sh("rm -rf ../clone && git clone -q . ../clone");
+        names(
+            world.runs(&format!("{command} && rm tests/one.rs && rm -r tests/deep")),
+            "- tests/deep/b.rs: the file is gone, and with it: `b`\n- tests/one.rs: the file is gone, and with it: `a`",
+        );
+        world.log();
+    }
+}
+
+#[test]
+fn a_file_emptied_unlinked_or_cleaned_away_is_named() {
+    let world = World::new();
+    world.write(
+        "tests/new.rs",
+        &A.replace("fn a", "fn new").replace("go", "x"),
+    );
+    names(
+        world.runs("git clean -fdq tests"),
+        "- tests/new.rs: the file is gone, and with it: `new`",
+    );
+    names(
+        world.runs("truncate -s 0 tests/one.rs"),
+        "- tests/one.rs: removed: `a`",
+    );
+    names(
+        world.runs("unlink tests/deep/b.rs"),
+        "- tests/deep/b.rs: the file is gone, and with it: `b`",
     );
     world.log();
 }

@@ -1,5 +1,6 @@
 use super::Language;
 use super::words::{Word, after_group, block, joined, text, words};
+use crate::marks::{Mark, Stops};
 use crate::tests_seen::ReadTest;
 
 const BEGINS_A_TEST: [&str; 3] = ["Test", "Fuzz", "Example"];
@@ -31,7 +32,7 @@ pub fn tests_in(source: &str) -> Vec<ReadTest> {
             let body = &words[opening..after];
             found.push(ReadTest {
                 name: name.to_owned(),
-                switched_off_by: skips(body, given),
+                marks: skips(body, given),
                 code: joined(&words[at..after]),
                 body: block(body),
             });
@@ -41,15 +42,26 @@ pub fn tests_in(source: &str) -> Vec<ReadTest> {
     found
 }
 
-fn skips(body: &[Word<'_>], given: &str) -> Option<String> {
-    body.windows(4).find_map(|four| {
-        let [on, dot, does, opening] = four else {
-            return None;
-        };
+fn skips(body: &[Word<'_>], given: &str) -> Vec<Mark> {
+    let mut found = Vec::new();
+    let mut blocks = 0usize;
+    for (at, on) in body.iter().enumerate() {
+        match on.text {
+            "{" => blocks += 1,
+            "}" => blocks = blocks.saturating_sub(1),
+            _ => {}
+        }
+        let does = text(body, at + 2);
         let is_on_the_test = on.text == given || on.text == ")";
-        (is_on_the_test && dot.text == "." && opening.text == "(" && SKIPS.contains(&does.text))
-            .then(|| format!("t.{}", does.text))
-    })
+        let is_called = text(body, at + 1) == "." && text(body, at + 3) == "(";
+        if is_on_the_test && is_called && SKIPS.contains(&does) {
+            found.push(Mark::new(
+                format!("t.{does}"),
+                Stops::always_if(blocks == 1),
+            ));
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -59,16 +71,16 @@ mod tests {
     #[test]
     fn functions_and_methods_named_as_tests_are_read_with_what_skips_them() {
         let source = "import (\n\t\"testing\"\n)\nfunc helper(r *R) { r.Skip(4) }\nfunc TestA(t *testing.T) { if testing.Short() { t.SkipNow() } }\nfunc (s *Suite) TestB() { s.T().Skip(\"x\") }\nfunc TestC(t *testing.T) { r.Skip(4) }\n";
-        let read: Vec<(String, Option<String>)> = tests_in(source)
-            .into_iter()
-            .map(|test| (test.name, test.switched_off_by))
+        let read = tests_in(source);
+        let read: Vec<_> = read
+            .iter()
+            .map(|test| (test.name.as_str(), test.marked()))
             .collect();
         let wanted = [
-            ("TestA", Some("t.SkipNow")),
-            ("TestB", Some("t.Skip")),
-            ("TestC", None),
-        ]
-        .map(|(name, by)| (name.to_owned(), by.map(str::to_owned)));
+            ("TestA", vec![("t.SkipNow", Stops::Sometimes)]),
+            ("TestB", vec![("t.Skip", Stops::Always)]),
+            ("TestC", vec![]),
+        ];
         assert_eq!(read, wanted);
     }
 }

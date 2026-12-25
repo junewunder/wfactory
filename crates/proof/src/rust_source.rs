@@ -3,6 +3,7 @@ use std::ops::Range;
 
 use ra_ap_rustc_lexer::{DocStyle, FrontmatterAllowed, TokenKind, strip_shebang, tokenize};
 
+use crate::marks::Stops;
 use crate::rust_tests::build_only_in_tests;
 
 const LOGS: [&str; 12] = [
@@ -34,7 +35,7 @@ pub struct TestFunction {
     pub name: String,
     pub code: String,
     pub body: Option<String>,
-    pub ignored: bool,
+    pub ignored: Vec<Stops>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +54,7 @@ struct Block<'a> {
 #[derive(Default)]
 struct Marks {
     test: bool,
-    ignored: bool,
+    ignored: Vec<Stops>,
 }
 
 fn words(source: &str) -> Vec<Word<'_>> {
@@ -142,13 +143,14 @@ fn marks_a_test(attribute: &[Word<'_>]) -> bool {
         == Some("test")
 }
 
-fn marks_as_ignored(attribute: &[Word<'_>]) -> bool {
+fn marks_as_ignored(attribute: &[Word<'_>]) -> Option<Stops> {
     match text(attribute, 2) {
-        "ignore" => true,
+        "ignore" => Some(Stops::Always),
         "cfg_attr" => attribute
             .windows(2)
-            .any(|pair| pair[0].text == "," && pair[1].text == "ignore"),
-        _ => false,
+            .any(|pair| pair[0].text == "," && pair[1].text == "ignore")
+            .then_some(Stops::Sometimes),
+        _ => None,
     }
 }
 
@@ -342,7 +344,7 @@ pub fn test_functions(source: &str) -> Vec<TestFunction> {
             ("#", "[") => {
                 let after = after_group(&words, at + 1);
                 marks.test |= marks_a_test(&words[at..after]);
-                marks.ignored |= marks_as_ignored(&words[at..after]);
+                marks.ignored.extend(marks_as_ignored(&words[at..after]));
                 at = after;
                 continue;
             }
@@ -399,6 +401,8 @@ pub fn tests_outside_test_modules(source: &str) -> Vec<TestFunction> {
 
 #[cfg(test)]
 mod tests {
+    use crate::marks::Stops;
+
     use super::{
         TakenBack, builds_only_for_tests, differ_only_in_tests, logs_something_new, taken_back,
         test_functions,
@@ -417,18 +421,18 @@ mod tests {
     #[test]
     fn a_test_is_ignored_by_its_own_attribute_in_any_order_and_not_by_a_neighbours() {
         let source = "#[ignore]\n#[test]\nfn before() {}\n#[test]\n#[ignore = \"slow\"]\nfn after() {}\n#[test]\n#[cfg_attr(unix, ignore = \"slow\")]\nfn on_unix() {}\n#[ignore]\nfn helper() {}\n#[test]\n#[should_panic(expected = \"ignore\")]\nfn runs() {}\n#[test]\n#[cfg_attr(ignore, should_panic)]\nfn runs_too() {}\n";
-        let ignored: Vec<(String, bool)> = test_functions(source)
+        let ignored: Vec<(String, Vec<Stops>)> = test_functions(source)
             .into_iter()
             .map(|test| (test.name, test.ignored))
             .collect();
         assert_eq!(
             ignored,
             [
-                ("before", true),
-                ("after", true),
-                ("on_unix", true),
-                ("runs", false),
-                ("runs_too", false),
+                ("before", vec![Stops::Always]),
+                ("after", vec![Stops::Always]),
+                ("on_unix", vec![Stops::Sometimes]),
+                ("runs", vec![]),
+                ("runs_too", vec![]),
             ]
             .map(|(name, ignored)| (name.to_owned(), ignored))
         );

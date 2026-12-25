@@ -1,6 +1,8 @@
 use wf::guard::Advice;
 use wf::report::shell::Ran;
 
+use super::launchers::launched_by;
+
 const SAYS_SO_IN_FULL: [&str; 4] = [
     "--update-snapshots",
     "--updateSnapshot",
@@ -17,14 +19,11 @@ const COMPARES_SNAPSHOTS: [&str; 7] = [
     "react-scripts",
     "vitest",
 ];
-const LAUNCHES_ANOTHER: [&str; 11] = [
-    "bun", "bunx", "node", "npm", "npx", "pnpm", "poetry", "python", "python3", "uv", "yarn",
-];
+const RUNS_A_FILE_OR_MODULE: [&str; 3] = ["node", "python", "python3"];
 const VITEST: &str = "vitest";
 const VITEST_IN_FULL: &str = "--update";
 const PYTHONS: [&str; 2] = ["py.test", "pytest"];
 const RUNS_THE_PROJECTS_TESTS: [&str; 4] = ["bun", "npm", "pnpm", "yarn"];
-const RUN: [&str; 2] = ["run", "run-script"];
 const TEST: [&str; 2] = ["test", "t"];
 const TEST_OF_A_KIND: &str = "test:";
 const INSTA: &str = "insta";
@@ -56,7 +55,8 @@ fn insta_accepts(program: &str, args: &[&str]) -> bool {
 }
 
 fn a_runner_accepts(program: &str, args: &[&str]) -> bool {
-    let behind_a_launcher = if LAUNCHES_ANOTHER.contains(&program) {
+    let launched = launched_by(program, args);
+    let behind_a_launcher = if launched.is_some() || RUNS_A_FILE_OR_MODULE.contains(&program) {
         args
     } else {
         &[]
@@ -67,11 +67,9 @@ fn a_runner_accepts(program: &str, args: &[&str]) -> bool {
         .copied()
         .find(|word| COMPARES_SNAPSHOTS.contains(word));
     let runs_the_projects_tests = RUNS_THE_PROJECTS_TESTS.contains(&program)
-        && args
-            .iter()
-            .filter(|arg| !arg.starts_with('-') && !RUN.contains(arg))
-            .take(1)
-            .any(|script| TEST.contains(script) || script.starts_with(TEST_OF_A_KIND));
+        && launched
+            .and_then(<[&str]>::first)
+            .is_some_and(|script| TEST.contains(script) || script.starts_with(TEST_OF_A_KIND));
     if runner.is_none() && !runs_the_projects_tests {
         return false;
     }

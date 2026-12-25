@@ -6,6 +6,7 @@ mod command;
 mod declared_modules;
 mod git;
 mod goal_check;
+mod marks;
 mod new_tests;
 mod old_tests;
 mod other_tests;
@@ -25,6 +26,7 @@ pub use base_tests::{BASE_TESTS, BaseTests, Report, base_tests};
 pub use command::{HeldSignals, Ran, Show, run_to_its_end};
 pub use git::POINTS_GIT_ELSEWHERE;
 pub use goal_check::{Goal, GoalCheck, Side, goal_check};
+pub use marks::{Mark, Stops};
 pub use new_tests::{
     Added, NEW_TESTS, NewTests, Reading, TestsAdded, Why, new_tests, readings_table, tests_added,
     verdict,

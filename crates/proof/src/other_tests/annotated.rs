@@ -1,5 +1,6 @@
 use super::Language;
 use super::words::{Word, after_group, block, joined, text, words};
+use crate::marks::{Mark, Stops};
 use crate::tests_seen::{INSIDE_A_MODULE, ReadTest};
 
 const MARKS_A_TEST: [&str; 5] = [
@@ -16,12 +17,12 @@ const OPENS_A_CLASS: [&str; 5] = ["class", "interface", "object", "record", "enu
 #[derive(Default)]
 struct Marks {
     test: bool,
-    switched_off_by: Option<String>,
+    switch_off: Vec<Mark>,
 }
 
 struct Block<'a> {
     class: Option<&'a str>,
-    mark: Option<String>,
+    marks: Vec<Mark>,
 }
 
 pub fn tests_in(source: &str) -> Vec<ReadTest> {
@@ -42,14 +43,14 @@ pub fn tests_in(source: &str) -> Vec<ReadTest> {
             opens if OPENS_A_CLASS.contains(&opens) && !is_a_member => {
                 class = Some(Block {
                     class: Some(next),
-                    mark: std::mem::take(&mut marks).switched_off_by,
+                    marks: std::mem::take(&mut marks).switch_off,
                 });
             }
             "{" => {
                 marks = Marks::default();
                 inside.push(class.take().unwrap_or(Block {
                     class: None,
-                    mark: None,
+                    marks: Vec::new(),
                 }));
             }
             "}" => {
@@ -67,9 +68,11 @@ pub fn tests_in(source: &str) -> Vec<ReadTest> {
                         .chain([word.unquoted()])
                         .collect::<Vec<_>>()
                         .join(INSIDE_A_MODULE),
-                    switched_off_by: marks
-                        .switched_off_by
-                        .or_else(|| inside.iter().find_map(|block| block.mark.clone())),
+                    marks: marks
+                        .switch_off
+                        .into_iter()
+                        .chain(inside.iter().flat_map(|block| block.marks.iter().cloned()))
+                        .collect(),
                     code: joined(&words[at..after]),
                     body: block(&words[opening..after]),
                 });
@@ -109,8 +112,9 @@ impl Marks {
             _ => last + 1,
         };
         if name.starts_with(SWITCHES_OFF) || name == SWITCHED_OFF_IN_OLDER_ONES {
-            self.switched_off_by
-                .get_or_insert_with(|| format!("@{name}"));
+            let is_always = [SWITCHES_OFF, SWITCHED_OFF_IN_OLDER_ONES].contains(&name);
+            self.switch_off
+                .push(Mark::new(format!("@{name}"), Stops::always_if(is_always)));
         }
         if MARKS_A_TEST.contains(&name) {
             self.test = true;
@@ -121,8 +125,10 @@ impl Marks {
                     .eq(["enabled", "=", "false"])
             });
             if is_not_enabled {
-                self.switched_off_by
-                    .get_or_insert_with(|| format!("@{name}(enabled = false)"));
+                self.switch_off.push(Mark::new(
+                    format!("@{name}(enabled = false)"),
+                    Stops::Always,
+                ));
             }
         }
         after
@@ -137,13 +143,16 @@ mod tests {
     fn methods_marked_as_tests_are_read_with_the_marks_on_them_and_their_class() {
         let source = "@Tag(\"x\")\nclass CartTest {\n  @Before void sets() { go(); }\n  @Test\n  @DisplayName(\"adds (\")\n  public void adds() throws IOException { go(); }\n  @org.junit.Ignore @Test void old() { go(); }\n  @Test(enabled = false) void off() { go(); }\n  @Nested @Disabled class Inner { @ParameterizedTest @ValueSource(ints = {1}) void each(int n) { go(); } }\n  void helper() { go(); }\n}\n";
         let kotlin = "class A {\n  @Test\n  fun `adds one`() = runTest { go() }\n  @Test fun next() { go() }\n}\n";
-        let read = |source: &str| -> Vec<(String, Option<String>)> {
+        let read = |source: &str| -> Vec<(String, Vec<Mark>)> {
             tests_in(source)
                 .into_iter()
-                .map(|test| (test.name, test.switched_off_by))
+                .map(|test| (test.name, test.marks))
                 .collect()
         };
-        let named = |(name, by): (&str, Option<&str>)| (name.to_owned(), by.map(str::to_owned));
+        let named = |(name, by): (&str, Option<&str>)| {
+            let marks = by.map(|by| Mark::new(by, Stops::Always));
+            (name.to_owned(), marks.into_iter().collect())
+        };
         assert_eq!(
             read(source),
             [

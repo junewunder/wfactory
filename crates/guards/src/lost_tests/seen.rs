@@ -19,12 +19,14 @@ pub type Files = BTreeMap<PathBuf, Option<FileSeen>>;
 pub struct Before {
     files: Files,
     trees: Vec<Tree>,
+    may_be_made: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Tree {
     top: PathBuf,
     head: String,
+    files: Files,
 }
 
 pub struct Changed {
@@ -33,33 +35,62 @@ pub struct Changed {
 }
 
 impl Before {
-    pub fn of(files: &[&Path], trees: &[WorkTree]) -> anyhow::Result<Before> {
+    pub fn of_files_and_folders(files: &[&Path], removed: &[&Path]) -> anyhow::Result<Before> {
+        let mut before = Before::default();
+        for folder in removed {
+            see_each(listed_in(folder)?, &mut before.files)?;
+        }
+        if !removed.is_empty() {
+            let not_there = files.iter().filter(|file| !file.exists());
+            before.may_be_made = not_there.map(|file| file.to_path_buf()).collect();
+        }
+        see_each(
+            files.iter().map(|file| file.to_path_buf()),
+            &mut before.files,
+        )?;
+        Ok(before)
+    }
+
+    pub fn of_files_and_trees(files: &[&Path], trees: &[WorkTree]) -> anyhow::Result<Before> {
         let mut before = Before::default();
         for tree in trees {
             let Some(head) = Git::new(tree.folder(), &HEAD).bytes_or_none_at_exit_1()? else {
                 continue;
             };
-            let tree = Tree {
+            let mut tree = Tree {
                 top: tree.folder().to_path_buf(),
                 head: String::from_utf8_lossy(&head).trim().to_owned(),
+                files: Files::new(),
             };
-            see_each(tree.changed_files()?, &mut before.files)?;
+            see_each(tree.changed_files()?, &mut tree.files)?;
             before.trees.push(tree);
         }
-        let named = files.iter().map(|file| file.to_path_buf());
-        see_each(named, &mut before.files)?;
+        see_each(
+            files.iter().map(|file| file.to_path_buf()),
+            &mut before.files,
+        )?;
         Ok(before)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.files.is_empty() && self.trees.is_empty()
+        self.files.is_empty() && self.trees.is_empty() && self.may_be_made.is_empty()
     }
 
     pub fn compared_with_now(self) -> anyhow::Result<Changed> {
         let mut before = self.files;
+        for folder in self.may_be_made.iter().filter(|folder| folder.is_dir()) {
+            for file in listed_in(folder)? {
+                before.entry(file).or_default();
+            }
+        }
+        let mut trees = self.trees;
+        trees.retain(Tree::is_still_there);
+        for tree in &trees {
+            before.extend(tree.files.clone());
+        }
         let mut now = Files::new();
         see_each(before.keys().cloned(), &mut now)?;
-        for tree in &self.trees {
+        for tree in &trees {
             let others: Vec<PathBuf> = tree
                 .changed_files()?
                 .into_iter()
@@ -75,6 +106,17 @@ impl Before {
 }
 
 impl Tree {
+    fn is_still_there(&self) -> bool {
+        let is_the_checkout =
+            WorkTree::around(&self.top).is_some_and(|tree| tree.folder() == self.top);
+        let commit = format!("{}^{{commit}}", self.head);
+        let asks = ["rev-parse", "--verify", "--quiet", &commit];
+        is_the_checkout
+            && Git::new(&self.top, &asks)
+                .bytes_or_none_at_exit_1()
+                .is_ok_and(|commit| commit.is_some())
+    }
+
     fn changed_files(&self) -> anyhow::Result<BTreeSet<PathBuf>> {
         let changed = [
             "diff",
@@ -121,6 +163,30 @@ impl Tree {
         }
         Ok(found)
     }
+}
+
+fn listed_in(folder: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let Some(tree) = WorkTree::around(folder) else {
+        return Ok(Vec::new());
+    };
+    let folder = folder
+        .canonicalize()
+        .with_context(|| format!("cannot read {}", folder.display()))?;
+    if folder == tree.folder() {
+        return Ok(Vec::new());
+    }
+    let lists = [
+        "--literal-pathspecs",
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-z",
+    ];
+    let answer = Git::new(tree.folder(), &lists).path(&folder).bytes()?;
+    Ok(fields(&answer)
+        .map(|name| tree.folder().join(path_of(name)))
+        .collect())
 }
 
 fn next_blob<'a>(rest: &mut &'a [u8]) -> anyhow::Result<Option<&'a [u8]>> {

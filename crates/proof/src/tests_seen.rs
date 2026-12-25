@@ -3,12 +3,14 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::marks::{Mark, Stops, added};
 use crate::other_tests::{Language, is_named_as_a_test_file};
 use crate::rust_source::test_functions;
 use crate::rust_tests;
 
 const RUST: &str = "rs";
 const IGNORES: &str = "#[ignore]";
+const IGNORES_SOMETIMES: &str = "#[cfg_attr(.., ignore)]";
 pub const INSIDE_A_MODULE: &str = "::";
 pub const INSIDE_A_GROUP: &str = " > ";
 
@@ -33,7 +35,7 @@ pub struct SwitchedOff {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TestSeen {
     pub at: TestAt,
-    pub switched_off_by: Option<String>,
+    pub marks: Vec<Mark>,
     code: u64,
     body: Option<u64>,
 }
@@ -54,9 +56,19 @@ pub struct TestsCompared {
 
 pub struct ReadTest {
     pub name: String,
-    pub switched_off_by: Option<String>,
+    pub marks: Vec<Mark>,
     pub code: String,
     pub body: Option<String>,
+}
+
+#[cfg(test)]
+impl ReadTest {
+    pub fn marked(&self) -> Vec<(&str, Stops)> {
+        self.marks
+            .iter()
+            .map(|mark| (mark.name.as_str(), mark.stops))
+            .collect()
+    }
 }
 
 impl TestSeen {
@@ -97,12 +109,10 @@ impl TestsCompared {
     }
 
     fn pair(&mut self, was: TestSeen, now: TestSeen) {
-        if was.switched_off_by.is_none()
-            && let Some(by) = now.switched_off_by
-        {
+        if let Some(mark) = added(&was.marks, &now.marks) {
             self.switched_off.push(SwitchedOff {
                 at: now.at.clone(),
-                by,
+                by: mark.name.clone(),
             });
         } else if was.body.is_some() && now.body.is_none() {
             self.emptied.push(now.at.clone());
@@ -143,7 +153,14 @@ pub fn tests_seen(file: &str, source: &str) -> Vec<TestSeen> {
             .into_iter()
             .map(|function| ReadTest {
                 name: function.name,
-                switched_off_by: function.ignored.then(|| IGNORES.to_owned()),
+                marks: function
+                    .ignored
+                    .into_iter()
+                    .map(|stops| match stops {
+                        Stops::Always => Mark::new(IGNORES, stops),
+                        _ => Mark::new(IGNORES_SOMETIMES, stops),
+                    })
+                    .collect(),
                 code: function.code,
                 body: function.body,
             })
@@ -157,7 +174,7 @@ pub fn tests_seen(file: &str, source: &str) -> Vec<TestSeen> {
                 file: file.to_owned(),
                 name: test.name,
             },
-            switched_off_by: test.switched_off_by,
+            marks: test.marks,
             code: digest(&test.code),
             body: test.body.as_deref().map(digest),
         })
@@ -214,6 +231,13 @@ mod tests {
                 "describe.skip",
             ),
             (
+                "a.test.ts",
+                "describe(Cart.name, () => { it('adds', () => { go(); }); });",
+                "xdescribe(Cart.name, () => { it('adds', () => { go(); }); });",
+                "Cart.name > adds",
+                "xdescribe",
+            ),
+            (
                 "test_a.py",
                 "class TestA:\n    def test_b(self):\n        go()\n",
                 "class TestA:\n    @pytest.mark.xfail(reason='x')\n    def test_b(self):\n        go()\n",
@@ -248,6 +272,68 @@ mod tests {
                 TestsCompared::default(),
                 "{after}"
             );
+        }
+    }
+
+    #[test]
+    fn a_test_skipped_only_sometimes_is_named_when_a_mark_is_added_and_not_when_it_stays() {
+        for (file, before, after, by) in [
+            (
+                "a_test.go",
+                "func TestA(t *testing.T) { if testing.Short() { t.Skip(\"slow\") }; check(t) }",
+                "func TestA(t *testing.T) { t.Skip(\"flaky\"); if testing.Short() { t.Skip(\"slow\") }; check(t) }",
+                "t.Skip",
+            ),
+            (
+                "test_a.py",
+                "@pytest.mark.skipif(old, reason='x')\ndef test_a():\n    check()\n",
+                "@pytest.mark.skipif(old, reason='x')\n@pytest.mark.skip\ndef test_a():\n    check()\n",
+                "@pytest.mark.skip",
+            ),
+            (
+                "test_a.py",
+                "@unittest.skipUnless(new, 'x')\ndef test_a():\n    check()\n",
+                "@pytest.mark.xfail\n@unittest.skipUnless(new, 'x')\ndef test_a():\n    check()\n",
+                "@pytest.mark.xfail",
+            ),
+            (
+                "a.test.ts",
+                "it.skipIf(slow)('a', () => { check(); })",
+                "describe.skip('', () => { it.skipIf(slow)('a', () => { check(); }) })",
+                "describe.skip",
+            ),
+            (
+                "a.spec.ts",
+                "test('a', () => { test.skip(slow, 'x'); check(); })",
+                "test.fixme('a', () => { test.skip(slow, 'x'); check(); })",
+                "test.fixme",
+            ),
+            (
+                "ATest.java",
+                "class A { @DisabledOnOs(MAC) @Test void a() { check(); } }",
+                "class A { @Disabled @DisabledOnOs(MAC) @Test void a() { check(); } }",
+                "@Disabled",
+            ),
+            (
+                "a.rs",
+                "#[test]\n#[cfg_attr(windows, ignore)]\nfn a() { check(); }\n",
+                "#[test]\n#[ignore]\nfn a() { check(); }\n",
+                "#[ignore]",
+            ),
+        ] {
+            let named: Vec<String> = compared(file, before, after)
+                .switched_off
+                .into_iter()
+                .map(|switched_off| switched_off.by)
+                .collect();
+            assert_eq!(named, [by], "{after}");
+            let edited = before.replace("check(", "check_more(");
+            assert_eq!(
+                compared(file, before, &edited),
+                TestsCompared::default(),
+                "{edited}"
+            );
+            assert_eq!(compared(file, after, before).switched_off, [], "{before}");
         }
     }
 
