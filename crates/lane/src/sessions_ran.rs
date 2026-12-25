@@ -6,7 +6,7 @@ use tracker::UnitId;
 
 use crate::Error;
 use crate::attempt_steps::{StepKind, StepOutput, output_of, parsed};
-use crate::in_flight_sessions::worker_asked_for;
+use crate::in_flight_sessions::worker_given;
 use crate::review::REVIEW_STEP;
 use crate::session::{OWNERS_SESSION, SESSION_STEP, WorkerChoice, sent_prompt_path};
 
@@ -51,7 +51,7 @@ pub fn sessions_ran(
 ) -> Result<Vec<PastSession>, Error> {
     let mut query = conn.prepare(
         "SELECT effect.attempt, effect.seq, effect.kind, effect.input, effect.result,
-           submission.outcome, submission.report
+           submission.outcome, submission.report, effect.id
          FROM effect LEFT JOIN submission ON submission.effect = effect.id
          WHERE effect.unit = ?1 AND effect.kind IN (?2, ?3)
          ORDER BY effect.attempt, effect.seq",
@@ -71,8 +71,12 @@ pub fn sessions_ran(
             .get::<_, Option<String>>(5)?
             .zip(row.get(6)?)
             .map(|(outcome, text)| Ending { outcome, text });
-        let provider = parsed(Some(&input))["provider"]
+        let by_the_owners_session = result["owner"]["provider"] == OWNERS_SESSION;
+        let asked = parsed(Some(&input));
+        let provider = result["owner"]["provider"]
             .as_str()
+            .filter(|_| !by_the_owners_session)
+            .or_else(|| asked["provider"].as_str())
             .unwrap_or(DEFAULT_PROVIDER)
             .to_owned();
         sessions.push(PastSession {
@@ -80,9 +84,9 @@ pub fn sessions_ran(
             attempt,
             step,
             kind,
-            worker: worker_asked_for(&step_kind, &input).unwrap_or_default(),
+            worker: worker_given(conn, row.get(7)?, &step_kind, &input)?.unwrap_or_default(),
             provider,
-            by_the_owners_session: result["owner"]["provider"] == OWNERS_SESSION,
+            by_the_owners_session,
             prompt: sent_prompt_path(state_dir, unit, attempt, step),
             output: output_of(conn, &result, &crate::step_tag(unit, attempt, step))?,
             submitted,

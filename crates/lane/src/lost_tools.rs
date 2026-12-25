@@ -1,11 +1,11 @@
 use crate::review::{REVIEW_STEP, ReviewRecord, ReviewStep, Reviewed, review_footer};
 use crate::session::{
-    Ask, DEFAULT_SILENT_AFTER, SESSION_STEP, Selected, SessionRecord, SessionRef, Worker,
+    Ask, DEFAULT_SILENT_AFTER, PickedBy, SESSION_STEP, Selected, SessionRecord, SessionRef, Worker,
     WorkerAsk, WorkerChoice,
 };
 use crate::tools::{TOOLS_SERVER, all_served_tools};
 use crate::workspace::Workspace;
-use crate::{Cx, Stop};
+use crate::{Cx, Error, Stop};
 
 pub const TOOL_SERVER_ENDS: &str = "The server of your tools ends now";
 const CONNECTION_CLOSED: [&str; 2] = ["Connection closed", "MCP error -32000: Connection closed"];
@@ -46,24 +46,30 @@ pub(crate) const ALREADY_RESUMED: &str = "it was already resumed once with its t
 pub(crate) const REVIEWER_CHANGED_THE_TREE: &str =
     "the reviewer changed the work tree, so its review counts for nothing";
 
-impl Cx<'_> {
+impl<'a> Cx<'a> {
     pub(crate) fn lost_its_tools(
         &self,
         dir: &std::path::Path,
-        ask: &WorkerAsk<'_>,
+        ask: &WorkerAsk<'a>,
         worked: &crate::session::Worked,
         effect: i64,
         never_resumed: Option<&str>,
-    ) -> bool {
+    ) -> Result<bool, Error> {
         let ended_silent = worked.submitted.is_none()
             && worked.unserved.is_none()
             && (worked.waited.silent || worked.ended_well());
         if !ended_silent || !worked.transcript.lost_tools {
-            return false;
+            return Ok(false);
         }
+        let (worker, choice) = self.who_held(&worked.session, (ask.worker, ask.choice.clone()))?;
+        let held = WorkerAsk {
+            worker,
+            choice,
+            ..ask.clone()
+        };
         let why_not = never_resumed
             .map(String::from)
-            .or_else(|| Self::continuable(dir, ask, &worked.session).err());
+            .or_else(|| Self::continuable(dir, &held, &worked.session).err());
         tracing::warn!(
             name: "session.lost_its_tools",
             unit = self.unit.id.0,
@@ -74,7 +80,7 @@ impl Cx<'_> {
             why_not,
             "session.lost_its_tools"
         );
-        why_not.is_none()
+        Ok(why_not.is_none())
     }
 
     pub(crate) fn session_with_its_tools_back(
@@ -84,10 +90,15 @@ impl Cx<'_> {
         (worker, choice): (&dyn Worker, WorkerChoice),
         cut_short: &SessionRecord,
     ) -> Result<SessionRecord, Stop> {
+        let session = cut_short.conversation();
         let ask = Ask {
             prompt: tools_are_back(SESSION_STANDS),
             read_first: Vec::new(),
-            continues: Some(cut_short.conversation()),
+            worker: match session.worker_a_setting_gave_it_to() {
+                Some(_) => Some(choice.clone()),
+                None => ask.worker.clone(),
+            },
+            continues: Some(session),
             ..ask.clone()
         };
         let selected = self.selected(ask, worker)?;
@@ -143,6 +154,7 @@ impl Cx<'_> {
             dir,
             &WorkerAsk {
                 worker,
+                picked_by: PickedBy::Program,
                 prompt: &|tools| {
                     format!(
                         "{}{}",

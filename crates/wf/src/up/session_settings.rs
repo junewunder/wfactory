@@ -61,7 +61,7 @@ impl Render for SettingsListed {
     fn human(&self) -> String {
         if self.settings.is_empty() {
             return String::from(
-                "nothing is set: each session runs at the model and effort its program or its worker names, and lanes pause at the factory's level",
+                "nothing is set: each session runs on the worker its program names, or the default one, at the model and effort the program or the worker names, and lanes pause at the factory's level",
             );
         }
         rows(&self.settings)

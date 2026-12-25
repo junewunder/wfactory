@@ -10,7 +10,7 @@ use crate::journal::InFlight;
 use crate::review::{
     NOT_AT_THE_CANDIDATE, REVIEW_STEP, ReviewAsk, ReviewRecord, ReviewStep, Reviewed,
 };
-use crate::session::{DEFAULT_SILENT_AFTER, Worker, WorkerAsk, shell_join};
+use crate::session::{DEFAULT_SILENT_AFTER, PickedBy, Worker, WorkerAsk, shell_join};
 use crate::tools::{SUBMIT_TOOL, served_name};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
@@ -109,6 +109,7 @@ impl Cx<'_> {
             let time_limit = cx.time_left(first, reviewed.ask.time_limit)?;
             let ask = WorkerAsk {
                 worker,
+                picked_by: PickedBy::Program,
                 prompt: &|tools| what_else_prompt(tools, &submit_command),
                 time_limit,
                 memory_max: None,

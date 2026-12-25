@@ -310,3 +310,64 @@ fn a_pause_level_that_would_pause_nothing_is_refused() {
         assert_eq!(listed(dir.path()), [], "{words:?}");
     }
 }
+
+#[test]
+fn a_worker_is_set_at_each_place_and_one_the_factory_did_not_register_is_refused_with_the_list() {
+    let dir = state_dir();
+    let factory = two_workers();
+    let settings = |words: &[&str]| settings(&factory, dir.path(), words);
+    for place in PLACES {
+        let refused = settings(&set_at(place, &["--use-worker", "cdx"])).unwrap_err();
+        assert!(refused.contains("default, codex"), "{refused}");
+        assert_eq!(listed(dir.path()), [], "{place:?}");
+        for worker in ["default", "codex"] {
+            settings(&set_at(place, &["--use-worker", worker])).unwrap();
+            let shown: Vec<_> = listed(dir.path())
+                .iter()
+                .map(|setting| (setting.value.name(), setting.value.shown()))
+                .collect();
+            assert_eq!(shown, [("use_worker", worker.to_owned())]);
+        }
+        settings(&set_at(place, &["--effort", "low"])).unwrap();
+        settings(&[&["clear", "--use-worker", "--note", "x"], place].concat()).unwrap();
+        assert_eq!(listed(dir.path()).len(), 1, "the effort stays");
+        settings(&[&["clear", "--note", "x"], place].concat()).unwrap();
+    }
+}
+
+#[test]
+fn a_factory_that_keeps_the_choice_refuses_a_worker_in_its_own_words_and_takes_a_model() {
+    const HOW: &str = "label the issue fold or crease";
+    let dir = state_dir();
+    let set = set_at(&[], &["--use-worker", "codex"]);
+    settings(&two_workers(), dir.path(), &set).unwrap();
+    let list = |factory: &Factory| {
+        SettingsListed {
+            settings: factory.settings_shown(listed(dir.path())),
+        }
+        .human()
+    };
+    assert!(!list(&two_workers()).contains("no longer applies"));
+    let gone = list(&one_worker());
+    assert!(
+        gone.contains("no longer applies: f has no worker"),
+        "{gone}"
+    );
+    let keeps = two_workers().keeps_the_choice_of_worker(HOW);
+    let kept = list(&keeps);
+    assert!(
+        kept.contains("no longer applies") && kept.contains(HOW),
+        "{kept}"
+    );
+    let settings = |words: &[&str]| settings(&keeps, dir.path(), words);
+    settings(&["clear", "--note", "x"]).unwrap();
+    for place in PLACES {
+        for worker in ["codex", "default", "cdx"] {
+            let refused = settings(&set_at(place, &["--use-worker", worker])).unwrap_err();
+            assert!(refused.contains(HOW), "{refused}");
+        }
+        assert_eq!(listed(dir.path()), []);
+        settings(&set_at(place, &["--model", "other", "--worker", "codex"])).unwrap();
+        settings(&[&["clear", "--note", "x"], place].concat()).unwrap();
+    }
+}

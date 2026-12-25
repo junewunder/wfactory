@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -28,12 +29,15 @@ use crate::usage::{
     RateLimits, SessionRan, Unserved, take_last_reading, take_limit_hit, take_outage, take_served,
     take_sign_in_refused,
 };
-use crate::wait::{Launch, StartsSession, Waited, Watch, ended_in_words};
+use crate::wait::{Launch, StartsSession, Waited, Watch, WhoseTurn, ended_in_words};
 use crate::work::SessionJobTag;
 use crate::workspace::Workspace;
-use crate::{Cx, Error, Stop};
+use crate::{Cx, Error, NamedWorkers, Stop};
 use jobs::JobId;
-use tracker::{BeforeAttempt, Cause, Effort, EndedAttempt, QuestionId, SessionSettings, Tried};
+use tracker::{
+    BeforeAttempt, Cause, DEFAULT_WORKER, Effort, EndedAttempt, QuestionId, SessionSettings,
+    Setting, SettingValue, Tried,
+};
 
 const SESSION_NEVER_STARTED: &str = "the service manager did not start the job of its session in time, or gave no answer when asked to";
 
@@ -101,6 +105,17 @@ impl WorkerChoice {
             ..self
         }
     }
+
+    pub(crate) fn given_to(self, worker: &str) -> WorkerChoice {
+        if worker == DEFAULT_WORKER {
+            return self;
+        }
+        WorkerChoice {
+            name: Some(worker.to_owned()),
+            model: None,
+            ..self
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +131,8 @@ pub(crate) struct Conversation {
     provider: String,
     native: Option<String>,
     workspace: PathBuf,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    given_by_a_setting: bool,
 }
 
 pub(crate) const OWNERS_SESSION: &str = "the owner's session";
@@ -127,6 +144,7 @@ impl Conversation {
             provider: String::from(OWNERS_SESSION),
             native: None,
             workspace: workspace.to_owned(),
+            given_by_a_setting: false,
         }
     }
 }
@@ -134,6 +152,22 @@ impl Conversation {
 impl SessionRef {
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    pub(crate) fn worker_a_setting_gave_it_to(&self) -> Option<&str> {
+        self.owner
+            .as_ref()
+            .filter(|owner| owner.given_by_a_setting)?
+            .name
+            .as_deref()
+    }
+
+    fn worker_the_program_named(&self) -> Option<&str> {
+        self.owner
+            .as_ref()
+            .filter(|owner| !owner.given_by_a_setting)?
+            .name
+            .as_deref()
     }
 
     pub(crate) fn of(id: String) -> SessionRef {
@@ -151,7 +185,8 @@ impl Ask {
             choice.name = self
                 .continues
                 .as_ref()
-                .and_then(|s| s.owner.as_ref()?.name.clone());
+                .and_then(SessionRef::worker_the_program_named)
+                .map(str::to_owned);
         }
         choice
     }
@@ -350,8 +385,73 @@ fn as_set(choice: &WorkerChoice, settings: &SessionSettings) -> WorkerChoice {
     }
 }
 
+#[derive(Clone)]
+pub(crate) enum PickedBy {
+    Program,
+    Settings(Option<Box<Setting>>),
+}
+
+impl PickedBy {
+    pub(crate) fn of(choice: &WorkerChoice) -> PickedBy {
+        match choice.name {
+            Some(_) => PickedBy::Program,
+            None => PickedBy::Settings(None),
+        }
+    }
+
+    fn setting(&self) -> Option<&Setting> {
+        match self {
+            PickedBy::Program => None,
+            PickedBy::Settings(setting) => setting.as_deref(),
+        }
+    }
+}
+
+fn named_in(setting: Option<&Setting>) -> &str {
+    match setting.map(|setting| &setting.value) {
+        Some(SettingValue::UseWorker(worker)) => worker,
+        _ => DEFAULT_WORKER,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Workers<'a> {
+    default: &'a dyn Worker,
+    named: &'a NamedWorkers,
+}
+
+impl<'a> Workers<'a> {
+    fn named(self, name: &str) -> Result<&'a dyn Worker, Error> {
+        self.named.get(name).map(|w| &**w as &dyn Worker).ok_or_else(|| {
+            let names = self.named.keys().collect::<Vec<_>>();
+            Error::Worker(format!("unknown worker {name:?}, register it with named_worker, omit the name for the default, or choose from {names:?}"))
+        })
+    }
+
+    fn resolve(self, choice: &WorkerChoice) -> Result<&'a dyn Worker, Error> {
+        match &choice.name {
+            Some(name) => self.named(name),
+            None => Ok(self.default),
+        }
+    }
+
+    fn has(self, name: &str) -> bool {
+        name == DEFAULT_WORKER || self.named.contains_key(name)
+    }
+}
+
+struct Starting<'a> {
+    ask: WorkerAsk<'a>,
+    start: SessionStart,
+    env: SessionEnv,
+    prompt: String,
+    program: String,
+}
+
+#[derive(Clone)]
 pub(crate) struct WorkerAsk<'a> {
     pub worker: &'a dyn Worker,
+    pub picked_by: PickedBy,
     pub prompt: &'a dyn Fn(bool) -> String,
     pub time_limit: SignedDuration,
     pub memory_max: Option<u64>,
@@ -371,6 +471,39 @@ pub(crate) struct Worked {
     pub submitted: Option<Submission>,
     pub session: SessionRef,
     pub unserved: Option<Unserved>,
+}
+
+impl<'a> WorkerAsk<'a> {
+    fn given_by(
+        &self,
+        setting: Option<Setting>,
+        workers: Workers<'a>,
+    ) -> Result<WorkerAsk<'a>, Error> {
+        let Some(setting) = setting else {
+            return Ok(self.clone());
+        };
+        let choice = self.choice.clone().given_to(named_in(Some(&setting)));
+        Ok(WorkerAsk {
+            worker: match &choice.name {
+                Some(name) => workers.named(name)?,
+                None => self.worker,
+            },
+            choice,
+            picked_by: PickedBy::Settings(Some(Box::new(setting))),
+            ..self.clone()
+        })
+    }
+
+    fn was_given_by_a_setting(&self) -> bool {
+        let Some(name) = self.choice.name.as_deref() else {
+            return false;
+        };
+        self.picked_by.setting().is_some()
+            || self
+                .continues
+                .and_then(SessionRef::worker_a_setting_gave_it_to)
+                == Some(name)
+    }
 }
 
 impl Worked {
@@ -884,14 +1017,47 @@ impl<'a> Cx<'a> {
     }
 
     pub(crate) fn resolve(&self, choice: &WorkerChoice) -> Result<&'a dyn Worker, Error> {
-        let Some(name) = &choice.name else {
-            return Ok(self.worker);
-        };
-        self.named_workers.get(name).map(|w| &**w as &dyn Worker).ok_or_else(|| {
-            let names = self.named_workers.keys().collect::<Vec<_>>();
-            Error::Worker(format!("unknown worker {name:?}, register it with named_worker, omit the name for the default, or choose from {names:?}"))
+        self.workers().resolve(choice)
+    }
+
+    fn workers(&self) -> Workers<'a> {
+        Workers {
+            default: self.worker,
+            named: self.named_workers,
+        }
+    }
+
+    fn worker_set(&self) -> Result<Option<Setting>, Error> {
+        if self.settings.keeps_worker_choice {
+            return Ok(None);
+        }
+        Ok(tracker::worker_setting(self.store.sql()?, &self.unit)?
+            .filter(|setting| self.workers().has(named_in(Some(setting)))))
+    }
+
+    fn worker_set_for(&self, picked_by: &PickedBy) -> Result<Option<Setting>, Error> {
+        match picked_by {
+            PickedBy::Program => Ok(None),
+            PickedBy::Settings(_) => self.worker_set(),
+        }
+    }
+
+    pub(crate) fn choice_as_given(&self, choice: &WorkerChoice) -> Result<WorkerChoice, Error> {
+        let set = self.worker_set_for(&PickedBy::of(choice))?;
+        Ok(choice.clone().given_to(named_in(set.as_ref())))
+    }
+
+    pub(crate) fn who_held(
+        &self,
+        session: &SessionRef,
+        (worker, choice): (&'a dyn Worker, WorkerChoice),
+    ) -> Result<(&'a dyn Worker, WorkerChoice), Error> {
+        Ok(match session.worker_a_setting_gave_it_to() {
+            Some(name) => (self.workers().named(name)?, choice.given_to(name)),
+            None => (worker, choice),
         })
     }
+
     pub fn session(&mut self, workspace: &Workspace, ask: &Ask) -> Result<Said, Stop> {
         let choice = ask.choice();
         let worker = if self.taken_by.is_some() {
@@ -917,12 +1083,9 @@ impl<'a> Cx<'a> {
         })?;
         self.unless_not_counted()?;
         if record.lost_tools {
-            record = self.session_with_its_tools_back(
-                workspace,
-                &selected.input,
-                (worker, choice),
-                &record,
-            )?;
+            let held_by = self.who_held(&record.conversation(), (worker, choice))?;
+            record =
+                self.session_with_its_tools_back(workspace, &selected.input, held_by, &record)?;
             self.unless_not_counted()?;
         }
         let session = record.conversation();
@@ -987,6 +1150,10 @@ impl<'a> Cx<'a> {
         let submit_command = self.settings.submit_command.clone();
         let worker_ask = WorkerAsk {
             worker,
+            picked_by: match never_resumed {
+                Some(_) => PickedBy::Program,
+                None => PickedBy::of(&choice),
+            },
             prompt: &|tools| match tools {
                 true => ask.prompt_as_sent(),
                 false => prompt_with_footer(&ask.asked(), &submit_command),
@@ -1009,7 +1176,7 @@ impl<'a> Cx<'a> {
             &worked,
             in_flight.effect,
             never_resumed,
-        );
+        )?;
         let waited = &worked.waited;
         let said = match worked.submitted.clone().map(Submission::parts) {
             Some((Submitted::Waits, report, Some(job))) => SaidRecord::Waits {
@@ -1085,79 +1252,28 @@ impl<'a> Cx<'a> {
         ask: &WorkerAsk<'_>,
         in_flight: crate::journal::InFlight,
     ) -> Result<Worked, Stop> {
-        let worker = ask.worker;
         let found = self.found_by_tag(in_flight.seq)?;
-        let pinned = self.pinned_start(dir, ask, in_flight.effect, found.is_some())?;
         let resumed = found.is_some();
-        let (job, prompt_bytes) = match found {
-            Some(job) => (job, None),
+        let (job, ask, pinned, prompt_bytes) = match found {
+            Some(job) => {
+                let set = tracker::started_with(self.store.sql()?, in_flight.effect)
+                    .map_err(Error::from)?
+                    .use_worker()
+                    .cloned();
+                let ask = ask.given_by(set, self.workers())?;
+                (job, ask, self.kept_start(in_flight.effect)?, None)
+            }
             None => {
-                let tools_command = self
-                    .settings
-                    .tools_command
-                    .clone()
-                    .filter(|_| worker.speaks_mcp());
-                let prompt =
-                    self.with_messages_told((ask.prompt)(tools_command.is_some()), in_flight)?;
-                let env = SessionEnv {
-                    submit_command: self.settings.submit_command.clone(),
-                    may_run: ask.may_run.to_vec(),
-                    workspace: dir.to_path_buf(),
-                    tools_command,
-                    choice: ask.choice.clone(),
-                    session: pinned.clone().ok_or_else(|| {
-                        Error::Worker("pin the session before launching a new worker".into())
-                    })?,
-                };
-                let command = |cx: &mut Cx<'_>| -> Result<Vec<String>, Stop> {
-                    let env = SessionEnv {
-                        choice: cx.choice_as_set_now(worker, &ask.choice, in_flight.effect)?,
-                        ..env.clone()
-                    };
-                    worker.validate(&env).map_err(Error::Worker)?;
-                    Ok(worker.command(&prompt, &env))
-                };
-                let prompt_file = self.write_prompt(in_flight.seq, &prompt)?;
-                let vars = BTreeMap::from([
-                    (
-                        String::from(WF_STATE_DIR),
-                        self.state_dir.to_string_lossy().into_owned(),
-                    ),
-                    (String::from(WF_UNIT), self.unit.id.to_string()),
-                    (String::from(WF_ATTEMPT), self.attempt.to_string()),
-                    (String::from(WF_EFFECT), in_flight.effect.to_string()),
-                    (
-                        String::from(WF_PROMPT_FILE),
-                        prompt_file.to_string_lossy().into_owned(),
-                    ),
-                    (
-                        String::from(WF_SUBMIT),
-                        shell_join(&self.settings.submit_command),
-                    ),
-                ]);
-                let command_now = command(self)?;
-                let job = self.launch_within(
-                    in_flight.seq,
-                    Launch {
-                        sandbox: None,
-                        command: command_now,
-                        dir,
-                        env: vars,
-                        memory_max: ask.memory_max,
-                        memory_needed: ask.memory_needed,
-                        slots: ask.slots.to_vec(),
-                        merge_check: false,
-                    },
-                    None,
-                    None,
-                    Some(StartsSession {
-                        worker,
-                        command: &command,
-                    }),
-                )?;
-                (job, Some(prompt.len()))
+                let (job, started) = self.start_session(dir, ask, in_flight)?;
+                (
+                    job,
+                    started.ask,
+                    Some(started.start),
+                    Some(started.prompt.len()),
+                )
             }
         };
+        let (ask, worker) = (&ask, ask.worker);
         let choice = as_set(
             &ask.choice,
             &tracker::started_with(self.store.sql()?, in_flight.effect).map_err(Error::from)?,
@@ -1266,15 +1382,126 @@ impl<'a> Cx<'a> {
         Ok(worked)
     }
 
+    fn starting<'w>(
+        &mut self,
+        dir: &Path,
+        ask: WorkerAsk<'w>,
+        in_flight: crate::journal::InFlight,
+    ) -> Result<Starting<'w>, Stop> {
+        let start = self.pin_start(dir, &ask, in_flight.effect)?;
+        let tools_command = self
+            .settings
+            .tools_command
+            .clone()
+            .filter(|_| ask.worker.speaks_mcp());
+        let prompt = self.with_messages_told((ask.prompt)(tools_command.is_some()), in_flight)?;
+        let env = SessionEnv {
+            submit_command: self.settings.submit_command.clone(),
+            may_run: ask.may_run.to_vec(),
+            workspace: dir.to_path_buf(),
+            tools_command,
+            choice: ask.choice.clone(),
+            session: start.clone(),
+        };
+        self.write_prompt(in_flight.seq, &prompt)?;
+        let program = ask.worker.command(&prompt, &env).into_iter().next();
+        Ok(Starting {
+            ask,
+            start,
+            env,
+            prompt,
+            program: program.unwrap_or_default(),
+        })
+    }
+
+    fn start_session<'w>(
+        &mut self,
+        dir: &Path,
+        ask: &WorkerAsk<'w>,
+        in_flight: crate::journal::InFlight,
+    ) -> Result<(jobs::Job, Starting<'w>), Stop>
+    where
+        'a: 'w,
+    {
+        let workers = self.workers();
+        let set = self.worker_set_for(&ask.picked_by)?;
+        let first = self.starting(dir, ask.given_by(set, workers)?, in_flight)?;
+        let starting = RefCell::new(first);
+        let whose_turn = |cx: &mut Cx<'_>| -> Result<WhoseTurn, Stop> {
+            let set = cx.worker_set_for(&ask.picked_by)?;
+            let given_to = named_in(starting.borrow().ask.picked_by.setting()).to_owned();
+            if named_in(set.as_ref()) != given_to {
+                let next = cx.starting(dir, ask.given_by(set, workers)?, in_flight)?;
+                starting.replace(next);
+            }
+            let starting = starting.borrow();
+            Ok(WhoseTurn {
+                plan: starting.ask.worker.plan(),
+                program: starting.program.clone(),
+            })
+        };
+        let command = |cx: &mut Cx<'_>| -> Result<Vec<String>, Stop> {
+            let starting = starting.borrow();
+            let worker = starting.ask.worker;
+            let env = SessionEnv {
+                choice: cx.choice_as_set_now(&starting.ask, in_flight.effect)?,
+                ..starting.env.clone()
+            };
+            worker.validate(&env).map_err(Error::Worker)?;
+            Ok(worker.command(&starting.prompt, &env))
+        };
+        let prompt_file =
+            sent_prompt_path(self.state_dir, self.unit.id, self.attempt, in_flight.seq);
+        let vars = BTreeMap::from([
+            (
+                String::from(WF_STATE_DIR),
+                self.state_dir.to_string_lossy().into_owned(),
+            ),
+            (String::from(WF_UNIT), self.unit.id.to_string()),
+            (String::from(WF_ATTEMPT), self.attempt.to_string()),
+            (String::from(WF_EFFECT), in_flight.effect.to_string()),
+            (
+                String::from(WF_PROMPT_FILE),
+                prompt_file.to_string_lossy().into_owned(),
+            ),
+            (
+                String::from(WF_SUBMIT),
+                shell_join(&self.settings.submit_command),
+            ),
+        ]);
+        let command_now = command(self)?;
+        let job = self.launch_within(
+            in_flight.seq,
+            Launch {
+                sandbox: None,
+                command: command_now,
+                dir,
+                env: vars,
+                memory_max: ask.memory_max,
+                memory_needed: ask.memory_needed,
+                slots: ask.slots.to_vec(),
+                merge_check: false,
+            },
+            None,
+            None,
+            Some(StartsSession {
+                whose_turn: &whose_turn,
+                command: &command,
+            }),
+        )?;
+        Ok((job, starting.into_inner()))
+    }
+
     fn choice_as_set_now(
         &mut self,
-        worker: &dyn Worker,
-        choice: &WorkerChoice,
+        ask: &WorkerAsk<'_>,
         effect: i64,
     ) -> Result<WorkerChoice, Stop> {
-        let name = choice.name.as_deref().unwrap_or(tracker::DEFAULT_WORKER);
-        let mut settings =
-            tracker::session_settings(self.store.sql()?, &self.unit, name).map_err(Error::from)?;
+        let (worker, choice) = (ask.worker, &ask.choice);
+        let name = choice.name.as_deref().unwrap_or(DEFAULT_WORKER);
+        let mut settings = tracker::session_settings(self.store.sql()?, &self.unit, name)
+            .map_err(Error::from)?
+            .with_worker(ask.picked_by.setting().cloned());
         if worker.pinned_model().is_some() {
             settings = settings.without_model();
         }
@@ -1357,14 +1584,8 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn pinned_start(
-        &mut self,
-        dir: &Path,
-        ask: &WorkerAsk<'_>,
-        effect: i64,
-        launched: bool,
-    ) -> Result<Option<SessionStart>, Stop> {
-        let pinned: Option<String> = self
+    fn kept_start(&self, effect: i64) -> Result<Option<SessionStart>, Stop> {
+        let kept: Option<String> = self
             .store
             .sql()?
             .query_row(
@@ -1373,30 +1594,33 @@ impl<'a> Cx<'a> {
                 |row| row.get(0),
             )
             .map_err(Error::from)?;
-        let session = match pinned {
-            Some(start) => serde_json::from_str(&start).map_err(Error::from)?,
-            None if launched => return Ok(None),
-            None => {
-                let start = self.session_start(dir, ask, effect);
-                let change = self.store.change().map_err(Error::from)?;
-                crate::journal::refuse_unless_live(
-                    self.fence,
-                    change.sql(),
-                    self.unit.id,
-                    self.attempt,
-                )?;
-                change
-                    .sql()
-                    .execute(
-                        "UPDATE effect SET session_start=?1 WHERE id=?2",
-                        params![serde_json::to_string(&start).map_err(Error::from)?, effect],
-                    )
-                    .map_err(Error::from)?;
-                change.commit().map_err(Error::from)?;
-                start
-            }
-        };
-        Ok(Some(session))
+        Ok(kept
+            .map(|start| serde_json::from_str(&start))
+            .transpose()
+            .map_err(Error::from)?)
+    }
+
+    fn pin_start(
+        &mut self,
+        dir: &Path,
+        ask: &WorkerAsk<'_>,
+        effect: i64,
+    ) -> Result<SessionStart, Stop> {
+        let start = self.session_start(dir, ask, effect);
+        if self.kept_start(effect)?.as_ref() == Some(&start) {
+            return Ok(start);
+        }
+        let change = self.store.change().map_err(Error::from)?;
+        crate::journal::refuse_unless_live(self.fence, change.sql(), self.unit.id, self.attempt)?;
+        change
+            .sql()
+            .execute(
+                "UPDATE effect SET session_start=?1 WHERE id=?2",
+                params![serde_json::to_string(&start).map_err(Error::from)?, effect],
+            )
+            .map_err(Error::from)?;
+        change.commit().map_err(Error::from)?;
+        Ok(start)
     }
 
     fn conversation(
@@ -1418,6 +1642,7 @@ impl<'a> Cx<'a> {
                 provider: worker.provider().to_owned(),
                 native,
                 workspace: dir.to_owned(),
+                given_by_a_setting: ask.was_given_by_a_setting(),
             });
         SessionRef {
             id: id.into(),

@@ -9,8 +9,8 @@ use crate::gather::{GATHERED_DIR, Gathered, read_first_section, write_gathered};
 use crate::lost_tools::REVIEWER_CHANGED_THE_TREE;
 use crate::reviewed_before::UnderReview;
 use crate::session::{
-    Ask, Candidate, Conversation, DEFAULT_SILENT_AFTER, SessionRef, Transcript, Worked, WorkerAsk,
-    WorkerChoice, shell_join, tools_ran_in,
+    Ask, Candidate, Conversation, DEFAULT_SILENT_AFTER, PickedBy, SessionRef, Transcript, Worked,
+    WorkerAsk, WorkerChoice, shell_join, tools_ran_in,
 };
 use crate::submit::Submitted;
 use crate::tools::{SUBMIT_TOOL, served_name};
@@ -250,14 +250,14 @@ impl Cx<'_> {
             cx.run_review(workspace, &selected.input, worker, in_flight)
         })?;
         self.unless_not_counted()?;
+        let (worker, step) = self.reviewed_by(&record, worker, selected.input)?;
         if record.lost_tools {
-            record =
-                self.review_with_its_tools_back(workspace, &selected.input, worker, &record)?;
+            record = self.review_with_its_tools_back(workspace, &step, worker, &record)?;
             self.unless_not_counted()?;
         }
         match record.reviewed {
-            Reviewed::Fix { ref findings } if selected.input.ask.asks_what_else => {
-                self.ask_what_else(workspace, &selected.input, worker, &record, findings)
+            Reviewed::Fix { ref findings } if step.ask.asks_what_else => {
+                self.ask_what_else(workspace, &step, worker, &record, findings)
             }
             Reviewed::Pass { report } => {
                 self.file_what_was_set_aside(workspace)?;
@@ -265,6 +265,22 @@ impl Cx<'_> {
             }
             reviewed => Ok(reviewed),
         }
+    }
+}
+
+impl<'a> Cx<'a> {
+    fn reviewed_by(
+        &self,
+        record: &ReviewRecord,
+        worker: &'a dyn crate::Worker,
+        mut step: ReviewStep,
+    ) -> Result<(&'a dyn crate::Worker, ReviewStep), Error> {
+        let session = record.conversation();
+        let (worker, choice) = self.who_held(&session, (worker, step.choice()))?;
+        if session.worker_a_setting_gave_it_to().is_some() {
+            step.ask.worker = Some(choice);
+        }
+        Ok((worker, step))
     }
 
     pub(crate) fn is_at(&self, dir: &Path, commit: &str) -> Result<bool, Error> {
@@ -275,7 +291,7 @@ impl Cx<'_> {
         &mut self,
         workspace: &Workspace,
         step: &ReviewStep,
-        worker: &dyn crate::Worker,
+        worker: &'a dyn crate::Worker,
         in_flight: crate::journal::InFlight,
     ) -> Result<ReviewRecord, Stop> {
         let dir = &workspace.path;
@@ -333,6 +349,7 @@ impl Cx<'_> {
         let choice = self.choice_of(&step.ask)?;
         let ask = WorkerAsk {
             worker,
+            picked_by: PickedBy::of(&step.choice()),
             prompt: &|tools| review_prompt(&asked, &change, choice, tools, &submit_command),
             time_limit: step.ask.time_limit,
             memory_max: None,
@@ -349,7 +366,8 @@ impl Cx<'_> {
         let never_resumed = self
             .reviewer_changed(dir, &step.commit, in_flight.seq)?
             .map(|_| REVIEWER_CHANGED_THE_TREE);
-        let lost_tools = self.lost_its_tools(dir, &ask, &worked, in_flight.effect, never_resumed);
+        let lost_tools =
+            self.lost_its_tools(dir, &ask, &worked, in_flight.effect, never_resumed)?;
         let reviewed =
             self.submitted_by_reviewer(dir, step, &worked, step.ask.time_limit, in_flight.seq)?;
         let record = ReviewRecord {

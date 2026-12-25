@@ -188,7 +188,7 @@ pub use crate::seats::{FIRST_PAUSE, LONGEST_PAUSE, Retrying};
 pub use crate::session_settings::{
     ClearedSettings, DEFAULT_WORKER, NewSetting, SessionSettings, SetFor, Setting, SettingPlace,
     SettingValue, SettingsChanged, keep_started_with, pause_setting, session_settings,
-    settings_in_force, started_with,
+    settings_in_force, started_with, worker_setting,
 };
 pub use crate::take_unit::NotTaken;
 pub use crate::told_messages::{

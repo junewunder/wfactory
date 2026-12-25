@@ -14,6 +14,7 @@ pub const DEFAULT_WORKER: &str = "default";
 
 const SETTING: &str = "setting";
 const PAUSE_SETTING: &str = "pause_setting";
+const WORKER_SETTING: &str = "worker_setting";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "place", content = "of", rename_all = "snake_case")]
@@ -69,6 +70,7 @@ pub enum SettingValue {
         percent: u32,
         provider: Option<String>,
     },
+    UseWorker(String),
 }
 
 impl SettingValue {
@@ -77,12 +79,13 @@ impl SettingValue {
             SettingValue::Model(_) => "model",
             SettingValue::Effort(_) => "effort",
             SettingValue::PauseBelow { .. } => "pause_below",
+            SettingValue::UseWorker(_) => "use_worker",
         }
     }
 
     pub fn shown(&self) -> String {
         match self {
-            SettingValue::Model(model) => model.clone(),
+            SettingValue::Model(name) | SettingValue::UseWorker(name) => name.clone(),
             SettingValue::Effort(effort) => effort.name().to_owned(),
             SettingValue::PauseBelow { percent, .. } => format!("{percent}%"),
         }
@@ -91,7 +94,7 @@ impl SettingValue {
     pub fn provider(&self) -> Option<&str> {
         match self {
             SettingValue::PauseBelow { provider, .. } => provider.as_deref(),
-            SettingValue::Model(_) | SettingValue::Effort(_) => None,
+            SettingValue::Model(_) | SettingValue::Effort(_) | SettingValue::UseWorker(_) => None,
         }
     }
 
@@ -99,6 +102,7 @@ impl SettingValue {
         match self {
             SettingValue::Model(_) | SettingValue::Effort(_) => SETTING,
             SettingValue::PauseBelow { .. } => PAUSE_SETTING,
+            SettingValue::UseWorker(_) => WORKER_SETTING,
         }
     }
 }
@@ -145,6 +149,7 @@ pub struct ClearedSettings<'a> {
     pub model: bool,
     pub effort: bool,
     pub pause_below: bool,
+    pub use_worker: bool,
 }
 
 impl ClearedSettings<'_> {
@@ -153,8 +158,9 @@ impl ClearedSettings<'_> {
             SettingValue::Model(_) => self.model,
             SettingValue::Effort(_) => self.effort,
             SettingValue::PauseBelow { .. } => self.pause_below,
+            SettingValue::UseWorker(_) => self.use_worker,
         };
-        (named || !(self.model || self.effort || self.pause_below))
+        (named || !(self.model || self.effort || self.pause_below || self.use_worker))
             && self
                 .provider
                 .is_none_or(|provider| setting.value.provider() == Some(provider))
@@ -172,15 +178,26 @@ impl SessionSettings {
     pub fn model(&self) -> Option<&str> {
         self.0.iter().find_map(|setting| match &setting.value {
             SettingValue::Model(model) => Some(model.as_str()),
-            SettingValue::Effort(_) | SettingValue::PauseBelow { .. } => None,
+            _ => None,
         })
     }
 
     pub fn effort(&self) -> Option<Effort> {
         self.0.iter().find_map(|setting| match setting.value {
             SettingValue::Effort(effort) => Some(effort),
-            SettingValue::Model(_) | SettingValue::PauseBelow { .. } => None,
+            _ => None,
         })
+    }
+
+    pub fn use_worker(&self) -> Option<&Setting> {
+        self.0
+            .iter()
+            .find(|setting| matches!(setting.value, SettingValue::UseWorker(_)))
+    }
+
+    pub fn with_worker(mut self, use_worker: Option<Setting>) -> SessionSettings {
+        self.0.extend(use_worker);
+        self
     }
 
     pub fn without_model(mut self) -> SessionSettings {
@@ -221,9 +238,9 @@ fn is_in_force(conn: &Connection, place: &SettingPlace) -> Result<bool, Error> {
 
 pub fn settings_in_force(conn: &Connection) -> Result<Vec<Setting>, Error> {
     let rows: Vec<(String, String)> = conn
-        .prepare("SELECT key, value FROM meta WHERE key GLOB ?1 OR key GLOB ?2 ORDER BY key")?
+        .prepare("SELECT key, value FROM meta WHERE key GLOB ?1 OR key GLOB ?2 OR key GLOB ?3 ORDER BY key")?
         .query_map(
-            [SETTING, PAUSE_SETTING].map(|kept_under| format!("{kept_under}/*")),
+            [SETTING, PAUSE_SETTING, WORKER_SETTING].map(|kept_under| format!("{kept_under}/*")),
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?
         .collect::<Result<_, _>>()?;
@@ -271,6 +288,15 @@ pub fn session_settings(
             .filter_map(narrowest)
             .collect(),
     ))
+}
+
+pub fn worker_setting(conn: &Connection, unit: &Unit) -> Result<Option<Setting>, Error> {
+    Ok(settings_in_force(conn)?
+        .into_iter()
+        .filter(|setting| {
+            matches!(setting.value, SettingValue::UseWorker(_)) && setting.place.covers(unit)
+        })
+        .max_by(|a, b| a.place.cmp(&b.place)))
 }
 
 pub fn pause_setting(conn: &Connection, provider: &str) -> Result<Option<Setting>, Error> {

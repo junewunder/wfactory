@@ -163,13 +163,16 @@ fn a_pause_level_is_cleared_for_one_provider_or_all_and_ends_with_its_run() {
 }
 
 #[test]
-fn a_pause_level_is_kept_where_a_wf_from_before_it_does_not_look_for_settings() {
+fn a_pause_level_and_a_worker_are_kept_where_a_wf_from_before_them_does_not_look_for_settings() {
     let (_dir, mut store, _) = store();
     Runs::new(&mut store).up(&one_lane(), now()).unwrap();
-    let level = [pause_below(30, None)];
-    runs(&mut store)
-        .set(SetFor::OpenRun, &level, now())
-        .unwrap();
+    let worker = NewSetting {
+        worker: None,
+        value: SettingValue::UseWorker(String::from("codex")),
+    };
+    let new = [pause_below(30, None), worker];
+    let set = runs(&mut store).set(SetFor::OpenRun, &new, now()).unwrap();
+    assert_eq!(set.after.len(), 2);
     let read_by_it: i64 = store
         .sql()
         .unwrap()

@@ -128,7 +128,9 @@ fn factory_asked_for() -> Result<Factory, String> {
         Some(trial) => trial.factory(),
         None => usual_factory()?,
     };
-    factory = factory.command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove);
+    factory = factory
+        .command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove)
+        .keeps_the_choice_of_worker(&providers::how_to_choose_one());
     if let Some(share) = share {
         factory = share.register(factory, efforts.codex);
     }

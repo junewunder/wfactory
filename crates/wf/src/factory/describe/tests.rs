@@ -74,6 +74,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
     }),
     ("on_down", |f| f.on_down(|_| Ok(()))),
     ("pause_below", |f| f.pause_below(84)),
+    ("keeps_the_choice_of_worker", |f| {
+        f.keeps_the_choice_of_worker("ask the folder")
+    }),
     ("holds_takes_while_paused", |f| {
         f.holds_takes_while_paused(true)
     }),

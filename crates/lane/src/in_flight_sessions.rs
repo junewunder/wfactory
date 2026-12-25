@@ -25,7 +25,7 @@ pub struct SessionInFlight {
     pub worker: Option<WorkerChoice>,
 }
 
-pub(crate) fn worker_asked_for(kind: &str, input: &str) -> Option<WorkerChoice> {
+fn worker_asked_for(kind: &str, input: &str) -> Option<WorkerChoice> {
     match kind {
         SESSION_STEP => serde_json::from_str::<Ask>(input)
             .ok()
@@ -36,7 +36,22 @@ pub(crate) fn worker_asked_for(kind: &str, input: &str) -> Option<WorkerChoice> 
     }
 }
 
+pub(crate) fn worker_given(
+    conn: &rusqlite::Connection,
+    effect: i64,
+    kind: &str,
+    input: &str,
+) -> Result<Option<WorkerChoice>, Error> {
+    let set = tracker::started_with(conn, effect)?;
+    let set = set.use_worker().map(|setting| setting.value.shown());
+    Ok(worker_asked_for(kind, input).map(|asked| match &set {
+        Some(worker) => asked.given_to(worker),
+        None => asked,
+    }))
+}
+
 struct LiveStep {
+    effect: i64,
     tag: StepTag,
     kind: String,
     input: String,
@@ -54,17 +69,18 @@ fn live_steps(store: &mut Store, os: &dyn Os) -> Result<Vec<LiveStep>, Error> {
         let Some(tag) = job.tag.as_deref().and_then(StepTag::parse) else {
             continue;
         };
-        let step: Option<(String, String)> = store
+        let step: Option<(i64, String, String)> = store
             .sql()?
             .query_row(
-                "SELECT kind, input FROM effect
+                "SELECT id, kind, input FROM effect
                  WHERE unit = ?1 AND attempt = ?2 AND seq = ?3 AND kind IN (?4, ?5)",
                 params![tag.unit.0, tag.attempt, tag.seq, SESSION_STEP, REVIEW_STEP],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        if let Some((kind, input)) = step {
+        if let Some((effect, kind, input)) = step {
             steps.push(LiveStep {
+                effect,
                 tag,
                 kind,
                 input,
@@ -98,7 +114,7 @@ pub fn sessions_in_flight(
         found.push(SessionInFlight {
             unit: step.tag.unit,
             attempt: step.tag.attempt,
-            worker: worker_asked_for(&step.kind, &step.input),
+            worker: worker_given(store.sql()?, step.effect, &step.kind, &step.input)?,
             step: step.kind,
             job,
         });

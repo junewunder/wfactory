@@ -37,12 +37,17 @@ pub struct Launch<'r> {
     pub sandbox: Option<os::Sandbox>,
 }
 
-type CommandAsSet<'s> = &'s dyn Fn(&mut Cx<'_>) -> Result<Vec<String>, Stop>;
+type AsSet<'s, T> = &'s dyn Fn(&mut Cx<'_>) -> Result<T, Stop>;
+
+pub(crate) struct WhoseTurn {
+    pub plan: Option<crate::Plan>,
+    pub program: String,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct StartsSession<'s> {
-    pub worker: &'s dyn Worker,
-    pub command: CommandAsSet<'s>,
+    pub whose_turn: AsSet<'s, WhoseTurn>,
+    pub command: AsSet<'s, Vec<String>>,
 }
 
 #[derive(Clone, Copy)]
@@ -267,13 +272,10 @@ impl Cx<'_> {
         let mut waited = std::time::Duration::ZERO;
         let launched = loop {
             if let Some(session) = session {
-                let program = request.command.first().map_or("", String::as_str);
-                let command = self
-                    .wait_until_served(session.worker.plan(), program)
-                    .and_then(|()| {
-                        self.end_pause_the_unit_was_resumed_under();
-                        (session.command)(self)
-                    });
+                let command = self.wait_until_served(session.whose_turn).and_then(|()| {
+                    self.end_pause_the_unit_was_resumed_under();
+                    (session.command)(self)
+                });
                 match command {
                     Ok(command) => request.command = command,
                     Err(stop) => {
@@ -549,7 +551,7 @@ impl Cx<'_> {
             .transpose()?)
     }
 
-    fn wait_until_served(&mut self, plan: Option<crate::Plan>, program: &str) -> Result<(), Stop> {
+    fn wait_until_served(&mut self, whose_turn: AsSet<'_, WhoseTurn>) -> Result<(), Stop> {
         let clock = self.clock;
         let holder = &self.settings.holder;
         let by = tries_as(self.store, self.settings);
@@ -566,7 +568,11 @@ impl Cx<'_> {
             }) {
                 break Err(stop);
             }
-            let missing = pause_of_program(self.state_dir, program, now);
+            let WhoseTurn { plan, program } = match whose_turn(self) {
+                Ok(turn) => turn,
+                Err(stop) => break Err(stop),
+            };
+            let missing = pause_of_program(self.state_dir, &program, now);
             let plan = self.with_level(plan)?;
             let pause = pause_unless_it_tries(plan.as_ref(), missing, self.settings, &by, now);
             let Some(pause) = pause else {
