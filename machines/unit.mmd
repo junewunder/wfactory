@@ -38,8 +38,12 @@ stateDiagram-v2
     stuck --> parked: park
     stuck --> dropped: drop
     stuck --> stuck: note
+    stuck --> done: settle
+    stuck --> done: vouch
     parked --> queued: unpark
     parked --> dropped: drop
     parked --> parked: note
+    parked --> done: settle
+    parked --> done: vouch
     done --> [*]
     dropped --> [*]
