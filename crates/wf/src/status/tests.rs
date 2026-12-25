@@ -5221,6 +5221,14 @@ fn a_failed_look_of_an_earlier_run_or_of_a_kind_no_lane_has_is_not_shown() {
     assert!(shown.needs_the_owner.github_sign_in.is_none());
 }
 
+fn set_queue_cap(store: &mut Store, cap: u32, second: i64) {
+    let up = Up {
+        queue_cap: tracker::NewQueueCap::Runs(cap.try_into().unwrap()),
+        ..Up::default()
+    };
+    Runs::new(store).up(&up, at(second)).unwrap();
+}
+
 #[test]
 fn status_says_how_many_pull_requests_and_candidates_hold_the_lanes_at_the_cap() {
     let db = Db::new();
@@ -5234,7 +5242,7 @@ fn status_says_how_many_pull_requests_and_candidates_hold_the_lanes_at_the_cap()
     let text = crate::output::Render::human(&full);
     assert!(
         text.contains(&format!(
-            "the cap of 2 allows: the landing queue is full, {held}"
+            "no lane takes new work: the landing queue is full at the factory's cap of 2, {held}"
         )),
         "{text}"
     );
@@ -5245,7 +5253,26 @@ fn status_says_how_many_pull_requests_and_candidates_hold_the_lanes_at_the_cap()
     assert_eq!(json["landing_queue_full"]["open_pull_requests"], 1);
     assert_eq!(json["landing_queue_full"]["lander_candidates"], 1);
 
-    let room = with_looks(&mut store, 700, 3);
+    assert_eq!(json["landing_queue_full"]["cap"], 2);
+    assert_eq!(json["landing_queue_full"]["cap_is_the_runs"], false);
+
+    set_queue_cap(&mut store, 1, 12);
+    let lowered = with_looks(&mut store, 700, 3);
+    let text = crate::output::Render::human(&lowered);
+    assert!(
+        text.contains(&format!("the run's cap of 1, {held}")),
+        "{text}"
+    );
+    assert!(
+        text.contains("claiming nothing new while 1 wait to land"),
+        "{text}"
+    );
+    let json = serde_json::to_value(&lowered).unwrap();
+    assert_eq!(json["landing_queue_full"]["cap_is_the_runs"], true);
+    assert_eq!(json["run"]["queue_cap"], 1);
+
+    set_queue_cap(&mut store, 3, 13);
+    let room = with_looks(&mut store, 700, 2);
     assert!(room.landing_queue_full.is_none());
     assert!(
         room.lanes[0]

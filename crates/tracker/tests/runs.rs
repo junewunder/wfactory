@@ -4,7 +4,8 @@ use jiff::{SignedDuration, Timestamp};
 use machines::unit::State;
 use store::Store;
 use tracker::{
-    ClaimHours, Error, LabelFilter, Only, Runs, StopTime, StopsClaiming, Tracker, Up, Wait, Waited,
+    ClaimHours, Error, LabelFilter, NewQueueCap, Only, QueueCap, Runs, StopTime, StopsClaiming,
+    Tracker, Up, Wait, Waited,
 };
 use uuid::Uuid;
 
@@ -773,4 +774,42 @@ fn a_run_keeps_its_hours_across_up_and_down_until_they_are_changed_or_dropped() 
     assert_eq!(hours_after(ClaimHours::Keep), Some(night));
     assert_eq!(hours_after(ClaimHours::Within(evening)), Some(evening));
     assert_eq!(hours_after(ClaimHours::AllDay), None);
+}
+
+#[test]
+fn a_run_keeps_its_queue_cap_until_it_is_changed_or_dropped_and_the_next_run_has_none() {
+    let (_dir, mut store) = store();
+    let mut runs = Runs::new(&mut store);
+    let first = Up {
+        lanes: Some(2),
+        until: StopTime::At(at(5000)),
+        only: Only::Labels(vec![String::from("docs")]),
+        ..Up::default()
+    };
+    let opened = runs.up(&first, at(0)).unwrap().run;
+    assert_eq!(QueueCap::of(Some(&opened), 10), QueueCap::Factorys(10));
+    let mut with = |queue_cap, second| {
+        let up = Up {
+            queue_cap,
+            ..Up::default()
+        };
+        runs.up(&up, at(second)).unwrap().run
+    };
+    let fourteen = 14.try_into().unwrap();
+    let raised = with(NewQueueCap::Runs(fourteen), 1);
+    assert_eq!(QueueCap::of(Some(&raised), 10), QueueCap::Runs(fourteen));
+    let only_the_cap_changed = tracker::Run {
+        queue_cap: Some(fourteen),
+        upped_at: at(1),
+        ..opened
+    };
+    assert_eq!(raised, only_the_cap_changed);
+    assert_eq!(with(NewQueueCap::Keep, 2).queue_cap, Some(fourteen));
+    assert_eq!(with(NewQueueCap::Factorys, 3).queue_cap, None);
+    with(NewQueueCap::Runs(fourteen), 4);
+    let ended = runs.down(None, at(5)).unwrap();
+    assert_eq!(ended.queue_cap, Some(fourteen));
+    assert!(runs.close(&ended, || at(6)).unwrap());
+    let next = runs.up(&first, at(7)).unwrap().run;
+    assert_eq!(QueueCap::of(Some(&next), 10), QueueCap::Factorys(10));
 }

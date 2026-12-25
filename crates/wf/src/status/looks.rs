@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 use serde::Serialize;
 use store::Store;
-use tracker::{LabelFilter, QueueHeld, Run, Tracker, Wait};
+use tracker::{LabelFilter, QueueCap, QueueHeld, Run, Tracker, Wait};
 
 use super::{Status, clock_time};
 
@@ -27,6 +27,7 @@ pub struct GithubSignIn {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct LandingQueueFull {
     pub cap: u32,
+    pub cap_is_the_runs: bool,
     #[serde(flatten)]
     pub held_by: QueueHeld,
     pub on_the_owner: Vec<String>,
@@ -105,18 +106,20 @@ impl GithubSignIn {
 }
 
 impl LandingQueueFull {
-    fn of(wait: Wait, cap: u32) -> Option<LandingQueueFull> {
+    fn of(wait: Wait) -> Option<LandingQueueFull> {
         let says = wait.to_string();
-        let (held_by, on_the_owner) = match wait {
-            Wait::QueueFull { held_by } => (held_by, Vec::new()),
+        let (cap, held_by, on_the_owner) = match wait {
+            Wait::QueueFull { cap, held_by } => (cap, held_by, Vec::new()),
             Wait::QueueFullOnTheOwner {
+                cap,
                 held_by,
                 on_the_owner,
-            } => (held_by, on_the_owner),
+            } => (cap, held_by, on_the_owner),
             _ => return None,
         };
         Some(LandingQueueFull {
-            cap,
+            cap: cap.number(),
+            cap_is_the_runs: matches!(cap, QueueCap::Runs(_)),
             held_by,
             on_the_owner,
             says,
@@ -124,10 +127,7 @@ impl LandingQueueFull {
     }
 
     pub(super) fn says(&self) -> String {
-        format!(
-            "no lane takes new work while as many wait to land as the cap of {} allows: {}",
-            self.cap, self.says
-        )
+        format!("no lane takes new work: {}", self.says)
     }
 }
 
@@ -163,9 +163,9 @@ impl Status {
         queue_cap: u32,
     ) -> anyhow::Result<()> {
         self.landing_queue_full = Tracker::new(store)
-            .with_queue_cap(queue_cap)
+            .with_queue_cap(QueueCap::of(self.run.as_ref(), queue_cap))
             .landing_queue_full(self.evidence.now)?
-            .and_then(|wait| LandingQueueFull::of(wait, queue_cap));
+            .and_then(LandingQueueFull::of);
         let looks = lane::looks(store.state_dir());
         self.failed_looks = match &self.run {
             None => Vec::new(),

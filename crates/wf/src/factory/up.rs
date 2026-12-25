@@ -162,6 +162,7 @@ impl Factory {
             kinds: by_kind.then_some(kinds),
             until,
             hours: args.hours.unwrap_or_default(),
+            queue_cap: args.queue_cap.unwrap_or_default(),
             only,
             grace: args.grace,
             stack_lander: args.stack_lander,
@@ -524,6 +525,29 @@ pub(super) mod tests {
             );
         }
         assert_eq!(open_run(dir.path()).unwrap().lanes, 1);
+    }
+
+    #[test]
+    fn up_with_only_a_queue_cap_sets_it_on_the_open_run_and_leaves_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = Scripted::new();
+        let first = ["--lanes", "2", "--only", "docs", "--until", "8h"];
+        up_said(&os, dir.path(), &first).unwrap();
+        let before = open_run(dir.path()).unwrap();
+        let said = up_said(&os, dir.path(), &["--queue-cap", "14"]).unwrap();
+        assert!(
+            said.contains("claiming nothing new while 14 wait to land"),
+            "{said}"
+        );
+        let raised = open_run(dir.path()).unwrap();
+        let expected = tracker::Run {
+            queue_cap: Some(14.try_into().unwrap()),
+            upped_at: raised.upped_at,
+            ..before.clone()
+        };
+        assert_eq!(raised, expected);
+        up_said(&os, dir.path(), &["--queue-cap", "factory"]).unwrap();
+        assert_eq!(open_run(dir.path()).unwrap().queue_cap, None);
     }
 
     #[test]

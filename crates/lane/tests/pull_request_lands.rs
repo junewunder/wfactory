@@ -520,6 +520,7 @@ fn a_long_run_of_factory_merges_holds_the_cap_only_with_pull_requests_that_can_s
         assert_eq!(
             wait,
             tracker::Wait::QueueFull {
+                cap: CAP.into(),
                 held_by: tracker::QueueHeld {
                     open_pull_requests: CAP,
                     lander_candidates: 0
@@ -578,6 +579,7 @@ fn no_unit_is_claimed_while_the_cap_is_held_by_the_landers_queue_and_open_pull_r
     assert_eq!(
         wait,
         tracker::Wait::QueueFull {
+            cap: 2.into(),
             held_by: tracker::QueueHeld {
                 open_pull_requests: 1,
                 lander_candidates: 1

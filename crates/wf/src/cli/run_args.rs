@@ -30,6 +30,13 @@ pub struct UpArgs {
     pub hours: Option<tracker::ClaimHours>,
     #[arg(
         long,
+        value_name = "N",
+        value_parser = crate::up::parse_queue_cap,
+        help = "Lanes claim nothing new while this many changes wait to land, such as 14, or factory for the number the factory sets. On an open run each lane goes by it from its next look. A lower number hands nothing back: lanes only wait for longer. A new run has none of its own, an open run keeps its own"
+    )]
+    pub queue_cap: Option<tracker::NewQueueCap>,
+    #[arg(
+        long,
         value_name = "LABEL",
         value_parser = parse_only_label,
         help = "Lanes take only units carrying this label; repeat to take units carrying any of them; all takes units whatever their labels"
@@ -103,7 +110,7 @@ pub struct UpArgs {
     pub worker: Option<String>,
     #[arg(
         long,
-        conflicts_with_all = ["lanes", "kind", "until", "hours", "only", "grace", "hand_back", "when_quiet", "hold_claims", "change_setting", "keep_settings", "stack_lander", "model", "effort", "worker"],
+        conflicts_with_all = ["lanes", "kind", "until", "hours", "queue_cap", "only", "grace", "hand_back", "when_quiet", "hold_claims", "change_setting", "keep_settings", "stack_lander", "model", "effort", "worker"],
         help = "Move the open run back to the wf build it was on before its last move, and to the store as it stood then, which status names. It stops the lanes, landers and every session started since, brings the kept store up to date from the branches, pull requests, issues and the store it replaces, and starts the lanes on the kept wf build. A unit that landed since is done, and one with work on its branch or a pull request goes on from there or is left stuck for you with the reason. The run keeps the lanes, stop time and settings it has now. The store it replaces is set aside in set-aside in the state directory. Cut off partway, run it again to finish. With --dry-run it changes nothing and lists each unit that changed since and what becomes of it"
     )]
     pub back: bool,
@@ -250,6 +257,30 @@ mod tests {
                 refused.contains("22:00-08:00") && refused.contains("none"),
                 "{refused}"
             );
+        }
+    }
+
+    #[test]
+    fn up_takes_a_queue_cap_or_the_factorys_and_refuses_zero_with_the_way_to_stop_claiming() {
+        use clap::Parser;
+
+        use crate::cli::{FactoryCli, FactoryCommand};
+        let cap = |word: &str| {
+            let cli = FactoryCli::try_parse_from(["toy", "up", "--queue-cap", word])
+                .map_err(|refused| refused.to_string())?;
+            let FactoryCommand::Up(up) = cli.command else {
+                panic!("{cli:?}");
+            };
+            Ok::<_, String>(up.queue_cap)
+        };
+        let fourteen = tracker::NewQueueCap::Runs(14.try_into().unwrap());
+        assert_eq!(cap("14"), Ok(Some(fourteen)));
+        assert_eq!(cap("factory"), Ok(Some(tracker::NewQueueCap::Factorys)));
+        let zero = cap("0").unwrap_err();
+        assert!(zero.contains("use hold") && zero.contains("down"), "{zero}");
+        for wrong in ["none", "-1", "1.5"] {
+            let refused = cap(wrong).unwrap_err();
+            assert!(!refused.contains("use hold"), "{refused}");
         }
     }
 

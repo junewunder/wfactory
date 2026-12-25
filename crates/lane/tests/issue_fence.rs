@@ -15,7 +15,9 @@ use machines::unit::State;
 use store::Store;
 use support::fake_gh::{FakeGh, fork_opens_from};
 use support::{GREETING, Harness, SessionPlan, ask, fix_and_gate, greeting_checks};
-use tracker::{Claim, LabelFilter, NewFence, Outside, Tracker, Unit, UnitId, Wait};
+use tracker::{
+    Claim, LabelFilter, NewFence, NewQueueCap, Outside, Runs, Tracker, Unit, UnitId, Up, Wait,
+};
 use uuid::Uuid;
 
 const REPO: &str = "o/r";
@@ -2842,6 +2844,10 @@ fn idle_in(
         setup.settings.gh = gh;
         setup.kind = Some(kind);
         setup.settings.queue_cap = queue_cap;
+        if let Some(run) = Runs::new(setup.store).open_run().unwrap() {
+            setup.settings.holder = String::from("lane-1");
+            setup.settings.run = Some(run.id);
+        }
         lane::work(&mut setup, &just_works(), Mode::Forever { idle: IDLE })
     }));
     harness.clock.clear_on_sleep();
@@ -3057,6 +3063,99 @@ fn looks_with_a_full_queue(kind: LaneKind, harness: &Harness, fake: &FakeGh) {
             .any(|run| run["args"].contains("commit-tree")),
         "{name}: the claim commit is made once there is a place"
     );
+}
+
+fn up_with(store: &mut Store, queue_cap: NewQueueCap, now: Timestamp) {
+    let up = Up {
+        lanes: Some(1),
+        queue_cap,
+        ..Up::default()
+    };
+    Runs::new(store).up(&up, now).unwrap();
+}
+
+fn runs_cap(cap: u32) -> NewQueueCap {
+    NewQueueCap::Runs(cap.try_into().unwrap())
+}
+
+struct AfterTheCapChanged {
+    claimed_after: Option<SignedDuration>,
+    waited_for: Vec<String>,
+    waiting: Vec<State>,
+}
+
+fn a_lane_works_on_while_the_cap_changes(
+    from: NewQueueCap,
+    to: NewQueueCap,
+    changed_after: SignedDuration,
+) -> AfterTheCapChanged {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let waiting = fill_the_landing_queue(&harness);
+    let started = harness.clock.now();
+    let next = Tracker::new(&mut harness.store())
+        .add("next", "", ISSUE_KIND, started)
+        .unwrap();
+    up_with(&mut harness.store(), from, started);
+    let changed = std::sync::Mutex::new(false);
+    let db = harness.db.clone();
+    let capture = support::Capture::default();
+    support::captured_by(&capture, || {
+        idle_in(
+            &harness,
+            &fake,
+            LaneKind::queue(),
+            SignedDuration::from_mins(1),
+            tracker::DEFAULT_QUEUE_CAP,
+            move |since| {
+                let mut changed = changed.lock().unwrap();
+                if !*changed && since >= changed_after {
+                    let mut store = Store::open(&db, Uuid::from_u128(support::STORE_ID)).unwrap();
+                    up_with(&mut store, to, started + since);
+                    *changed = true;
+                }
+            },
+        );
+    });
+    let mut store = harness.store();
+    let tracker = Tracker::new(&mut store);
+    let state = |id: &UnitId| tracker.show(*id).unwrap().0.state;
+    AfterTheCapChanged {
+        claimed_after: support::claimed_at(&harness, next)
+            .first()
+            .map(|at| at.duration_since(started)),
+        waited_for: capture
+            .named("lane.queue_full")
+            .into_iter()
+            .map(|full| full["waits"].clone())
+            .collect(),
+        waiting: waiting.iter().map(state).collect(),
+    }
+}
+
+#[test]
+fn a_lane_that_waits_at_the_cap_claims_at_its_next_look_once_the_run_is_given_a_higher_one() {
+    let raised_after = SignedDuration::from_secs(30);
+    let seen = a_lane_works_on_while_the_cap_changes(NewQueueCap::Keep, runs_cap(14), raised_after);
+    let claimed = seen.claimed_after.unwrap();
+    assert!(
+        (raised_after..=raised_after + IDLE).contains(&claimed),
+        "claimed after {claimed:?}"
+    );
+    assert!(seen.waited_for.len() >= 5, "{:?}", seen.waited_for);
+    for waits in &seen.waited_for {
+        assert!(waits.contains("full at the factory's cap of 10"), "{waits}");
+    }
+}
+
+#[test]
+fn a_cap_lowered_below_what_waits_claims_nothing_and_hands_nothing_back() {
+    let seen =
+        a_lane_works_on_while_the_cap_changes(runs_cap(10), runs_cap(3), SignedDuration::ZERO);
+    assert_eq!(seen.claimed_after, None);
+    assert_eq!(seen.waiting, vec![State::ReadyToLand; 10]);
+    let last = seen.waited_for.last().unwrap();
+    assert!(last.contains("full at the run's cap of 3"), "{last}");
 }
 
 #[test]

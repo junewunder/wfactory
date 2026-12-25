@@ -99,6 +99,7 @@ Everything it promises nothing about is the factory's own Rust.
   A lane that finds only such issues skips its take function until the first wait ends, unless its kind, labels or local queue change.
   It still polls its own units at `--idle`.
   While as many changes wait to land as the factory's `queue_cap` allows, a lane skips its take function too, so a kind of lane that lists work elsewhere asks for no list until a place is free.
+  `up --queue-cap 14` sets another number for the run, which its lanes read at each look.
   A take by key always checks afresh.
 - Only checked work lands, on the commit the checks ran on.
   That covers what wf lands: a session allowed the whole shell can push with the owner's sign-in, and only a branch rule on the host refuses that.

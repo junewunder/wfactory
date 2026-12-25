@@ -75,6 +75,7 @@ enum Placed, open
 enum Plan, open
 enum Probing, open
 enum QuestionRef, open
+enum QueueCap, open
 enum Rebase, open
 enum Refusal, open
 enum Reply, open
@@ -122,6 +123,8 @@ enum lane::taken_by::Handing, unnamed
 enum lane::text_as_of::TextAsOf, unnamed
 enum lane::usage::WindowName, unnamed
 enum logdb::error::Error, unnamed
+enum machines::goal_lane::Event, unnamed
+enum machines::goal_lane::State, unnamed
 enum machines::planned_command::Event, unnamed
 enum machines::planned_command::State, unnamed
 enum machines::told_message::Event, unnamed
@@ -156,6 +159,7 @@ enum tracker::plan::PlanFault, unnamed
 enum tracker::plan::PlanNeed, unnamed
 enum tracker::priorities::NewPriority, unnamed
 enum tracker::priorities::Prioritized, unnamed
+enum tracker::runs::StopsClaiming, unnamed
 enum tracker::session_settings::SettingPlace, unnamed
 enum tracker::take_unit::NotTaken, unnamed
 enum tracker::told_messages::GivenIn, unnamed
@@ -448,6 +452,8 @@ field QuestionOption::key: String
 field QuestionOption::label: String
 field QuestionRef::Id::0: QuestionId
 field QuestionRef::Name::0: String
+field QueueCap::Factorys::0: u32
+field QueueCap::Runs::0: std::num::NonZeroU32
 field QueueHeld::lander_candidates: u32
 field QueueHeld::open_pull_requests: u32
 field Ran::how: HowItRan
@@ -612,7 +618,9 @@ field TakeWait::Blocked::open_questions: Vec<tracker::types::Asking>
 field TakeWait::LeftRunning::waits: Vec<String>
 field TakeWait::NothingFits::queued: u32
 field TakeWait::OnlyOtherLabels::queued: u32
+field TakeWait::QueueFull::cap: QueueCap
 field TakeWait::QueueFull::held_by: QueueHeld
+field TakeWait::QueueFullOnTheOwner::cap: QueueCap
 field TakeWait::QueueFullOnTheOwner::held_by: QueueHeld
 field TakeWait::QueueFullOnTheOwner::on_the_owner: Vec<String>
 field TakeWait::Waiting::moving: u32
@@ -1705,9 +1713,16 @@ field tracker::find::Where::place: tracker::find::Place
 field tracker::flaky_tests::PassingOutput::job: JobId
 field tracker::flaky_tests::PassingOutput::path: std::path::PathBuf
 field tracker::flaky_tests::PassingOutput::tag: Option<String>
+field tracker::goal_lanes::GoalSeat::kind: Option<String>
+field tracker::goal_lanes::GoalSeat::label: String
+field tracker::goal_lanes::GoalSeat::name: String
+field tracker::goal_lanes::GoalSeat::seat: u32
+field tracker::goal_lanes::GoalSeat::state: machines::goal_lane::State
 field tracker::grants::NotGranted::actor: String
 field tracker::grants::NotGranted::missing: Vec<tracker::grants::Grantable>
 field tracker::grants::NotGranted::run: tracker::runs::RunId
+field tracker::hours::Closed::from: jiff::Timestamp
+field tracker::hours::Closed::until: jiff::Timestamp
 field tracker::lander_takes::LanderTakes::Scope::0: String
 field tracker::lander_takes::LanderTakes::Shared::named: Vec<String>
 field tracker::left_running::LeftRunning::attempt: u32
@@ -1768,7 +1783,34 @@ field tracker::probes::NextLook::name: String
 field tracker::probes::ProbeRan::arg: String
 field tracker::probes::ProbeRan::name: String
 field tracker::probes::ProbeRan::probed: tracker::types::Probed
+field tracker::runs::LeftDown::at: jiff::Timestamp
+field tracker::runs::LeftDown::retry_at: Option<jiff::Timestamp>
+field tracker::runs::LeftDown::why: String
+field tracker::runs::Run::build: Option<tracker::runs::RunBuild>
+field tracker::runs::Run::ended_at: Option<jiff::Timestamp>
+field tracker::runs::Run::environment: Option<tracker::runs::RunEnvironment>
+field tracker::runs::Run::goal_lanes: Vec<tracker::goal_lanes::GoalSeat>
+field tracker::runs::Run::grace: jiff::SignedDuration
+field tracker::runs::Run::hours: Option<tracker::hours::Hours>
+field tracker::runs::Run::id: tracker::runs::RunId
+field tracker::runs::Run::kinds: Vec<String>
+field tracker::runs::Run::lanes: u32
+field tracker::runs::Run::left_down: std::collections::BTreeMap<u32, tracker::runs::LeftDown>
+field tracker::runs::Run::only: Vec<String>
+field tracker::runs::Run::queue_cap: Option<std::num::NonZeroU32>
+field tracker::runs::Run::retrying: std::collections::BTreeMap<u32, tracker::seats::Retrying>
+field tracker::runs::Run::stack_lander: bool
+field tracker::runs::Run::started_at: jiff::Timestamp
+field tracker::runs::Run::until: Option<jiff::Timestamp>
+field tracker::runs::Run::upped_at: jiff::Timestamp
+field tracker::runs::RunBuild::build: os::build::Build
+field tracker::runs::RunBuild::schema: Option<i64>
+field tracker::runs::RunBuild::since: jiff::Timestamp
+field tracker::runs::RunEnvironment::sha256: String
+field tracker::runs::RunEnvironment::since: jiff::Timestamp
 field tracker::runs::RunId::0: i64
+field tracker::seats::Retrying::paused: jiff::SignedDuration
+field tracker::seats::Retrying::since: jiff::Timestamp
 field tracker::session_settings::SettingPlace::Kind::0: String
 field tracker::session_settings::SettingPlace::Run::0: tracker::runs::RunId
 field tracker::session_settings::SettingPlace::Unit::0: UnitId
@@ -2224,6 +2266,8 @@ fn Plan::how_to_sign_in(self) -> String, in impl Plan
 fn Plan::name(self) -> &'static str, in impl Plan
 fn Plan::named_in(&str) -> Option<(Plan, &str)>, in impl Plan
 fn Plan::with_level(self, &store::Store, u32) -> Result<lane::usage::PlanWithLevel, tracker::error::Error>, in impl Plan
+fn QueueCap::number(self) -> u32, in impl QueueCap
+fn QueueCap::of(Option<&tracker::runs::Run>, u32) -> QueueCap, in impl QueueCap
 fn Ran::output_tail(&self) -> Result<String, lane::error::Error>, in impl Ran
 fn Ran::succeeded(&self) -> bool, in impl Ran
 fn RedAtBase::describe(&self) -> String, in impl RedAtBase
@@ -2408,7 +2452,7 @@ fn Tracker::with_max_put_backs(self, u32) -> Tracker<'store>, in impl<'store> Tr
 fn Tracker::with_max_refusals(self, u32) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_only_kinds(self, Option<&[String]>) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_only_units(self, Option<&[UnitId]>) -> Tracker<'store>, in impl<'store> Tracker<'store>
-fn Tracker::with_queue_cap(self, u32) -> Tracker<'store>, in impl<'store> Tracker<'store>
+fn Tracker::with_queue_cap(self, impl Into<QueueCap>) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_too_long(self, Vec<String>) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::withdraw(&mut self, &QuestionRef, &str, jiff::Timestamp) -> Result<tracker::types::Settled, tracker::error::Error>, in impl Tracker<'_>
 fn Trusted::comment(&self, &str) -> bool, in impl Trusted
@@ -2682,8 +2726,27 @@ fn tracker::acting::Acting::is_owner(&self) -> bool, in impl tracker::acting::Ac
 fn tracker::acting::Acting::name(&self) -> &str, in impl tracker::acting::Acting
 fn tracker::acting::Acting::reason(&self) -> &str, in impl tracker::acting::Acting
 fn tracker::find::Place::plural(self) -> &'static str, in impl tracker::find::Place
+fn tracker::goal_lanes::GoalSeat::labels(&self) -> LabelFilter, in impl tracker::goal_lanes::GoalSeat
 fn tracker::grants::Grantable::allows(self) -> &'static str, in impl tracker::grants::Grantable
+fn tracker::hours::Hours::closed(self, jiff::Timestamp, &jiff::tz::TimeZone, i64) -> Vec<tracker::hours::Closed>, in impl tracker::hours::Hours
+fn tracker::hours::Hours::closed_until(self, jiff::Timestamp, &jiff::tz::TimeZone) -> Option<jiff::Timestamp>, in impl tracker::hours::Hours
+fn tracker::hours::Hours::last_closed_at(self, jiff::Timestamp, &jiff::tz::TimeZone) -> jiff::Timestamp, in impl tracker::hours::Hours
 fn tracker::left_running::LeftRunning::line(&self) -> String, in impl tracker::left_running::LeftRunning
+fn tracker::runs::Run::downed(&self, Option<jiff::SignedDuration>, jiff::Timestamp) -> tracker::runs::Run, in impl tracker::runs::Run
+fn tracker::runs::Run::fits(&self, jiff::SignedDuration, jiff::Timestamp) -> bool, in impl tracker::runs::Run
+fn tracker::runs::Run::goal_lane(&self, u32) -> Option<&tracker::goal_lanes::GoalSeat>, in impl tracker::runs::Run
+fn tracker::runs::Run::grace_ends(&self) -> Option<jiff::Timestamp>, in impl tracker::runs::Run
+fn tracker::runs::Run::kind_of(&self, u32) -> Option<&str>, in impl tracker::runs::Run
+fn tracker::runs::Run::labels(&self) -> LabelFilter, in impl tracker::runs::Run
+fn tracker::runs::Run::labels_of(&self, u32) -> LabelFilter, in impl tracker::runs::Run
+fn tracker::runs::Run::members_start_since(&self) -> Option<jiff::Timestamp>, in impl tracker::runs::Run
+fn tracker::runs::Run::next_try(&self, u32, jiff::Timestamp) -> Option<jiff::Timestamp>, in impl tracker::runs::Run
+fn tracker::runs::Run::on_build(&self, &os::build::Build) -> bool, in impl tracker::runs::Run
+fn tracker::runs::Run::passes_on(&self, &str) -> bool, in impl tracker::runs::Run
+fn tracker::runs::Run::past_until(&self, jiff::Timestamp) -> bool, in impl tracker::runs::Run
+fn tracker::runs::Run::stops_claiming(&self, u32, jiff::Timestamp) -> Option<tracker::runs::StopsClaiming>, in impl tracker::runs::Run
+fn tracker::runs::Run::stranded_below(&self, i64) -> Option<&tracker::runs::RunBuild>, in impl tracker::runs::Run
+fn tracker::runs::Run::wanted_lanes(&self) -> impl Iterator<Item = u32> + '_, in impl tracker::runs::Run
 fn tracker::told_messages::ToldMessage::for_the_session(&self) -> String, in impl tracker::told_messages::ToldMessage
 fn tracker::types::Candidate::put_backs_with_one_more(&self) -> u32, in impl tracker::types::Candidate
 fn tracker::types::Candidate::sticks_at_one_more_put_back(&self, u32) -> bool, in impl tracker::types::Candidate
@@ -2784,6 +2847,7 @@ impl Clone for PullRequest
 impl Clone for QuestionId
 impl Clone for QuestionOption
 impl Clone for QuestionRef
+impl Clone for QueueCap
 impl Clone for QueueHeld
 impl Clone for Ran
 impl Clone for Rebase
@@ -2914,6 +2978,8 @@ impl Clone for logdb::read::EventRow
 impl Clone for logdb::read::Filter
 impl Clone for logdb::read::Table
 impl Clone for machines::Illegal
+impl Clone for machines::goal_lane::Event
+impl Clone for machines::goal_lane::State
 impl Clone for machines::planned_command::Event
 impl Clone for machines::planned_command::State
 impl Clone for machines::told_message::Event
@@ -3009,8 +3075,11 @@ impl Clone for tracker::find::Search
 impl Clone for tracker::find::Subject
 impl Clone for tracker::find::Where
 impl Clone for tracker::flaky_tests::PassingOutput
+impl Clone for tracker::goal_lanes::GoalSeat
 impl Clone for tracker::grants::Grantable
 impl Clone for tracker::grants::NotGranted
+impl Clone for tracker::hours::Closed
+impl Clone for tracker::hours::Hours
 impl Clone for tracker::lander_takes::LanderTakes
 impl Clone for tracker::left_running::LeftRunning
 impl Clone for tracker::plan::PlanEntry
@@ -3023,7 +3092,13 @@ impl Clone for tracker::priorities::NewPriority
 impl Clone for tracker::priorities::Prioritized
 impl Clone for tracker::probes::NextLook
 impl Clone for tracker::probes::ProbeRan
+impl Clone for tracker::runs::LeftDown
+impl Clone for tracker::runs::Run
+impl Clone for tracker::runs::RunBuild
+impl Clone for tracker::runs::RunEnvironment
 impl Clone for tracker::runs::RunId
+impl Clone for tracker::runs::StopsClaiming
+impl Clone for tracker::seats::Retrying
 impl Clone for tracker::session_settings::SettingPlace
 impl Clone for tracker::take_unit::NotTaken
 impl Clone for tracker::told_messages::GivenIn
@@ -3075,6 +3150,7 @@ impl Copy for NewsKind
 impl Copy for PermissionMode
 impl Copy for Plan
 impl Copy for QuestionId
+impl Copy for QueueCap
 impl Copy for QueueHeld
 impl Copy for Revision
 impl Copy for Submitter
@@ -3102,6 +3178,8 @@ impl Copy for lane::submit::Submitted
 impl Copy for lane::usage::RateLimits
 impl Copy for lane::usage::Window
 impl Copy for lane::usage::WindowName
+impl Copy for machines::goal_lane::Event
+impl Copy for machines::goal_lane::State
 impl Copy for machines::planned_command::Event
 impl Copy for machines::planned_command::State
 impl Copy for machines::told_message::Event
@@ -3123,8 +3201,12 @@ impl Copy for tracker::branch_turns::TurnId
 impl Copy for tracker::checks::OnTree
 impl Copy for tracker::find::Place
 impl Copy for tracker::grants::Grantable
+impl Copy for tracker::hours::Closed
+impl Copy for tracker::hours::Hours
 impl Copy for tracker::priorities::NewPriority
 impl Copy for tracker::runs::RunId
+impl Copy for tracker::runs::StopsClaiming
+impl Copy for tracker::seats::Retrying
 impl Copy for tracker::types::AskedBy
 impl Copy for tracker::types::Resolved
 impl Copy for tracker::waits::StalledIn
@@ -3248,6 +3330,7 @@ impl Eq for PullRequest
 impl Eq for QuestionId
 impl Eq for QuestionOption
 impl Eq for QuestionRef
+impl Eq for QueueCap
 impl Eq for QueueHeld
 impl Eq for Ran
 impl Eq for Rebase
@@ -3364,6 +3447,8 @@ impl Eq for lane::usage::Window
 impl Eq for lane::usage::WindowName
 impl Eq for logdb::read::Filter
 impl Eq for machines::Illegal
+impl Eq for machines::goal_lane::Event
+impl Eq for machines::goal_lane::State
 impl Eq for machines::planned_command::Event
 impl Eq for machines::planned_command::State
 impl Eq for machines::told_message::Event
@@ -3445,8 +3530,11 @@ impl Eq for tracker::find::Search
 impl Eq for tracker::find::Subject
 impl Eq for tracker::find::Where
 impl Eq for tracker::flaky_tests::PassingOutput
+impl Eq for tracker::goal_lanes::GoalSeat
 impl Eq for tracker::grants::Grantable
 impl Eq for tracker::grants::NotGranted
+impl Eq for tracker::hours::Closed
+impl Eq for tracker::hours::Hours
 impl Eq for tracker::lander_takes::LanderTakes
 impl Eq for tracker::left_running::LeftRunning
 impl Eq for tracker::plan::PlanNeed
@@ -3457,7 +3545,13 @@ impl Eq for tracker::priorities::KeptPriority
 impl Eq for tracker::priorities::NewPriority
 impl Eq for tracker::probes::NextLook
 impl Eq for tracker::probes::ProbeRan
+impl Eq for tracker::runs::LeftDown
+impl Eq for tracker::runs::Run
+impl Eq for tracker::runs::RunBuild
+impl Eq for tracker::runs::RunEnvironment
 impl Eq for tracker::runs::RunId
+impl Eq for tracker::runs::StopsClaiming
+impl Eq for tracker::seats::Retrying
 impl Eq for tracker::session_settings::SettingPlace
 impl Eq for tracker::take_unit::NotTaken
 impl Eq for tracker::told_messages::GivenIn
@@ -3538,6 +3632,7 @@ impl From<store::error::Error> for tracker::error::Error
 impl From<tracker::error::Error> for TakeFailed
 impl From<tracker::error::Error> for lane::error::Error
 impl From<tracker::grants::NotGranted> for tracker::error::Error
+impl From<u32> for QueueCap
 impl From<u32> for lane::usage::PauseLevel
 impl Ord for CallRefused
 impl Ord for CandidateId
@@ -3638,6 +3733,7 @@ impl PartialEq for PullRequest
 impl PartialEq for QuestionId
 impl PartialEq for QuestionOption
 impl PartialEq for QuestionRef
+impl PartialEq for QueueCap
 impl PartialEq for QueueHeld
 impl PartialEq for Ran
 impl PartialEq for Rebase
@@ -3760,6 +3856,8 @@ impl PartialEq for logdb::read::EventRow
 impl PartialEq for logdb::read::Filter
 impl PartialEq for logdb::read::Table
 impl PartialEq for machines::Illegal
+impl PartialEq for machines::goal_lane::Event
+impl PartialEq for machines::goal_lane::State
 impl PartialEq for machines::planned_command::Event
 impl PartialEq for machines::planned_command::State
 impl PartialEq for machines::told_message::Event
@@ -3850,8 +3948,11 @@ impl PartialEq for tracker::find::Search
 impl PartialEq for tracker::find::Subject
 impl PartialEq for tracker::find::Where
 impl PartialEq for tracker::flaky_tests::PassingOutput
+impl PartialEq for tracker::goal_lanes::GoalSeat
 impl PartialEq for tracker::grants::Grantable
 impl PartialEq for tracker::grants::NotGranted
+impl PartialEq for tracker::hours::Closed
+impl PartialEq for tracker::hours::Hours
 impl PartialEq for tracker::lander_takes::LanderTakes
 impl PartialEq for tracker::left_running::LeftRunning
 impl PartialEq for tracker::plan::PlanEntry
@@ -3864,7 +3965,13 @@ impl PartialEq for tracker::priorities::NewPriority
 impl PartialEq for tracker::priorities::Prioritized
 impl PartialEq for tracker::probes::NextLook
 impl PartialEq for tracker::probes::ProbeRan
+impl PartialEq for tracker::runs::LeftDown
+impl PartialEq for tracker::runs::Run
+impl PartialEq for tracker::runs::RunBuild
+impl PartialEq for tracker::runs::RunEnvironment
 impl PartialEq for tracker::runs::RunId
+impl PartialEq for tracker::runs::StopsClaiming
+impl PartialEq for tracker::seats::Retrying
 impl PartialEq for tracker::session_settings::SettingPlace
 impl PartialEq for tracker::take_unit::NotTaken
 impl PartialEq for tracker::told_messages::GivenIn
@@ -3927,6 +4034,7 @@ impl clap::ValueEnum for hook::App
 impl lane::clock::Clock for SystemClock
 impl lane::clock::Clock for std::sync::Arc<C>
 impl machines::Machine for UnitState
+impl machines::Machine for machines::goal_lane::State
 impl machines::Machine for machines::planned_command::State
 impl machines::Machine for machines::told_message::State
 impl serde::Deserialize for AnotherApproach
@@ -4060,6 +4168,7 @@ impl serde::Serialize for PreviousAttempt
 impl serde::Serialize for QuestionId
 impl serde::Serialize for QuestionOption
 impl serde::Serialize for QuestionRef
+impl serde::Serialize for QueueCap
 impl serde::Serialize for QueueHeld
 impl serde::Serialize for Ran
 impl serde::Serialize for Rebase
@@ -4142,12 +4251,18 @@ impl serde::Serialize for tracker::find::Search
 impl serde::Serialize for tracker::find::Subject
 impl serde::Serialize for tracker::find::Where
 impl serde::Serialize for tracker::grants::Grantable
+impl serde::Serialize for tracker::hours::Hours
 impl serde::Serialize for tracker::left_running::LeftRunning
 impl serde::Serialize for tracker::plan::PlannedNeed
 impl serde::Serialize for tracker::plan::PlannedUnit
 impl serde::Serialize for tracker::priorities::KeptPriority
 impl serde::Serialize for tracker::probes::ProbeRan
+impl serde::Serialize for tracker::runs::LeftDown
+impl serde::Serialize for tracker::runs::Run
+impl serde::Serialize for tracker::runs::RunBuild
 impl serde::Serialize for tracker::runs::RunId
+impl serde::Serialize for tracker::runs::StopsClaiming
+impl serde::Serialize for tracker::seats::Retrying
 impl serde::Serialize for tracker::session_settings::SettingPlace
 impl serde::Serialize for tracker::told_messages::GivenIn
 impl serde::Serialize for tracker::told_messages::GivenTo
@@ -4287,6 +4402,7 @@ impl std::fmt::Debug for PullRequest
 impl std::fmt::Debug for QuestionId
 impl std::fmt::Debug for QuestionOption
 impl std::fmt::Debug for QuestionRef
+impl std::fmt::Debug for QueueCap
 impl std::fmt::Debug for QueueHeld
 impl std::fmt::Debug for Ran
 impl std::fmt::Debug for Rebase
@@ -4426,6 +4542,8 @@ impl std::fmt::Debug for logdb::read::EventRow
 impl std::fmt::Debug for logdb::read::Filter
 impl std::fmt::Debug for logdb::read::Table
 impl std::fmt::Debug for machines::Illegal
+impl std::fmt::Debug for machines::goal_lane::Event
+impl std::fmt::Debug for machines::goal_lane::State
 impl std::fmt::Debug for machines::planned_command::Event
 impl std::fmt::Debug for machines::planned_command::State
 impl std::fmt::Debug for machines::told_message::Event
@@ -4527,8 +4645,11 @@ impl std::fmt::Debug for tracker::find::Search
 impl std::fmt::Debug for tracker::find::Subject
 impl std::fmt::Debug for tracker::find::Where
 impl std::fmt::Debug for tracker::flaky_tests::PassingOutput
+impl std::fmt::Debug for tracker::goal_lanes::GoalSeat
 impl std::fmt::Debug for tracker::grants::Grantable
 impl std::fmt::Debug for tracker::grants::NotGranted
+impl std::fmt::Debug for tracker::hours::Closed
+impl std::fmt::Debug for tracker::hours::Hours
 impl std::fmt::Debug for tracker::lander_takes::LanderTakes
 impl std::fmt::Debug for tracker::left_running::LeftRunning
 impl std::fmt::Debug for tracker::plan::PlanEntry
@@ -4542,7 +4663,13 @@ impl std::fmt::Debug for tracker::priorities::NewPriority
 impl std::fmt::Debug for tracker::priorities::Prioritized
 impl std::fmt::Debug for tracker::probes::NextLook
 impl std::fmt::Debug for tracker::probes::ProbeRan
+impl std::fmt::Debug for tracker::runs::LeftDown
+impl std::fmt::Debug for tracker::runs::Run
+impl std::fmt::Debug for tracker::runs::RunBuild
+impl std::fmt::Debug for tracker::runs::RunEnvironment
 impl std::fmt::Debug for tracker::runs::RunId
+impl std::fmt::Debug for tracker::runs::StopsClaiming
+impl std::fmt::Debug for tracker::seats::Retrying
 impl std::fmt::Debug for tracker::session_settings::SettingPlace
 impl std::fmt::Debug for tracker::take_unit::NotTaken
 impl std::fmt::Debug for tracker::told_messages::GivenIn
@@ -4593,6 +4720,7 @@ impl std::fmt::Display for PayloadMisfit
 impl std::fmt::Display for QuestionId
 impl std::fmt::Display for QuestionOption
 impl std::fmt::Display for QuestionRef
+impl std::fmt::Display for QueueCap
 impl std::fmt::Display for QueueHeld
 impl std::fmt::Display for Standing
 impl std::fmt::Display for Stands
@@ -4624,6 +4752,8 @@ impl std::fmt::Display for lane::usage::PauseLevel
 impl std::fmt::Display for lane::usage::WindowName
 impl std::fmt::Display for logdb::error::Error
 impl std::fmt::Display for machines::Illegal
+impl std::fmt::Display for machines::goal_lane::Event
+impl std::fmt::Display for machines::goal_lane::State
 impl std::fmt::Display for machines::planned_command::Event
 impl std::fmt::Display for machines::planned_command::State
 impl std::fmt::Display for machines::told_message::Event
@@ -4649,11 +4779,13 @@ impl std::fmt::Display for tracker::find::Subject
 impl std::fmt::Display for tracker::find::Where
 impl std::fmt::Display for tracker::grants::Grantable
 impl std::fmt::Display for tracker::grants::NotGranted
+impl std::fmt::Display for tracker::hours::Hours
 impl std::fmt::Display for tracker::left_running::LeftRunning
 impl std::fmt::Display for tracker::plan::PlanFault
 impl std::fmt::Display for tracker::plan::PlanNeed
 impl std::fmt::Display for tracker::plan::PlannedNeed
 impl std::fmt::Display for tracker::runs::RunId
+impl std::fmt::Display for tracker::runs::StopsClaiming
 impl std::fmt::Display for tracker::session_settings::SettingPlace
 impl std::fmt::Display for tracker::take_unit::NotTaken
 impl std::fmt::Display for tracker::types::Asking
@@ -4675,6 +4807,8 @@ impl std::hash::Hash for Trust
 impl std::hash::Hash for UnitEvent
 impl std::hash::Hash for UnitId
 impl std::hash::Hash for UnitState
+impl std::hash::Hash for machines::goal_lane::Event
+impl std::hash::Hash for machines::goal_lane::State
 impl std::hash::Hash for machines::planned_command::Event
 impl std::hash::Hash for machines::planned_command::State
 impl std::hash::Hash for machines::told_message::Event
@@ -4693,17 +4827,22 @@ impl std::str::FromStr for QuestionRef
 impl std::str::FromStr for UnitEvent
 impl std::str::FromStr for UnitName
 impl std::str::FromStr for UnitState
+impl std::str::FromStr for machines::goal_lane::Event
+impl std::str::FromStr for machines::goal_lane::State
 impl std::str::FromStr for machines::planned_command::Event
 impl std::str::FromStr for machines::planned_command::State
 impl std::str::FromStr for machines::told_message::Event
 impl std::str::FromStr for machines::told_message::State
 impl std::str::FromStr for tracker::find::Place
 impl std::str::FromStr for tracker::grants::Grantable
+impl std::str::FromStr for tracker::hours::Hours
 impl std::str::FromStr for tracker::types::LabelChange
 impl strum::EnumCount for NewsKind
 impl strum::EnumIter for Plan
 impl strum::EnumIter for UnitEvent
 impl strum::EnumIter for UnitState
+impl strum::EnumIter for machines::goal_lane::Event
+impl strum::EnumIter for machines::goal_lane::State
 impl strum::EnumIter for machines::planned_command::Event
 impl strum::EnumIter for machines::planned_command::State
 impl strum::EnumIter for machines::told_message::Event
@@ -4716,6 +4855,8 @@ impl strum::IntoStaticStr for first_look::ChangedBefore
 impl strum::IntoStaticStr for guard::Answer
 impl strum::IntoStaticStr for hook::Answer
 impl strum::IntoStaticStr for hook::Moment
+impl strum::IntoStaticStr for machines::goal_lane::Event
+impl strum::IntoStaticStr for machines::goal_lane::State
 impl strum::IntoStaticStr for machines::planned_command::Event
 impl strum::IntoStaticStr for machines::planned_command::State
 impl strum::IntoStaticStr for machines::told_message::Event
@@ -4969,7 +5110,10 @@ struct tracker::find::Found, unnamed
 struct tracker::find::Search, unnamed
 struct tracker::find::Where, unnamed
 struct tracker::flaky_tests::PassingOutput, unnamed
+struct tracker::goal_lanes::GoalSeat, unnamed
 struct tracker::grants::NotGranted, unnamed
+struct tracker::hours::Closed, unnamed
+struct tracker::hours::Hours, unnamed
 struct tracker::left_running::LeftRunning, unnamed
 struct tracker::plan::PlanEntry, unnamed
 struct tracker::plan::PlannedNeed, unnamed
@@ -4978,7 +5122,12 @@ struct tracker::priorities::ClosedIssue, unnamed
 struct tracker::priorities::KeptPriority, unnamed
 struct tracker::probes::NextLook, unnamed
 struct tracker::probes::ProbeRan, unnamed
+struct tracker::runs::LeftDown, unnamed
+struct tracker::runs::Run, unnamed
+struct tracker::runs::RunBuild, unnamed
+struct tracker::runs::RunEnvironment, unnamed
 struct tracker::runs::RunId, unnamed
+struct tracker::seats::Retrying, unnamed
 struct tracker::told_messages::GivenTo, unnamed
 struct tracker::told_messages::ToldMessage, unnamed
 struct tracker::types::AskedBy, unnamed
@@ -5014,9 +5163,11 @@ type <QuestionRef as std::str::FromStr>::Err = String
 type <UnitName as std::str::FromStr>::Err = String
 type <UnitState as machines::Machine>::Event = UnitEvent
 type <lane::clock::SharedClock as std::ops::Deref>::Target = dyn lane::clock::Clock + Send + Sync
+type <machines::goal_lane::State as machines::Machine>::Event = machines::goal_lane::Event
 type <machines::planned_command::State as machines::Machine>::Event = machines::planned_command::Event
 type <machines::told_message::State as machines::Machine>::Event = machines::told_message::Event
 type <os::name::JobName as TryFrom<String>>::Error = os::name::BadName
+type <tracker::hours::Hours as std::str::FromStr>::Err = String
 type <tracker::types::LabelChange as std::str::FromStr>::Err = String
 type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>
 type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>
@@ -5173,6 +5324,8 @@ variant Probing::Met {}, open
 variant Probing::NotYet {}, open
 variant QuestionRef::Id(), open
 variant QuestionRef::Name(), open
+variant QueueCap::Factorys(), open
+variant QueueCap::Runs(), open
 variant Rebase::Conflict {}, open
 variant Rebase::Onto {}, open
 variant Refusal::BranchBroken {}, open
@@ -5475,6 +5628,16 @@ variant logdb::error::Error::SchemaUnknown {}
 variant logdb::error::Error::Spawn()
 variant logdb::error::Error::Sqlite()
 variant logdb::error::Error::StillRead
+variant machines::goal_lane::Event::End
+variant machines::goal_lane::Event::LaneGone
+variant machines::goal_lane::Event::Read
+variant machines::goal_lane::Event::RunClosed
+variant machines::goal_lane::Event::SetGoal
+variant machines::goal_lane::Event::Start
+variant machines::goal_lane::State::Ended
+variant machines::goal_lane::State::Ending
+variant machines::goal_lane::State::NotStarted
+variant machines::goal_lane::State::Working
 variant machines::planned_command::Event::Cancel
 variant machines::planned_command::Event::CannotStart
 variant machines::planned_command::Event::CutOff
@@ -5712,6 +5875,10 @@ variant tracker::priorities::NewPriority::Exactly()
 variant tracker::priorities::NewPriority::First
 variant tracker::priorities::Prioritized::Issue()
 variant tracker::priorities::Prioritized::Unit()
+variant tracker::runs::StopsClaiming::GoalLaneEnded
+variant tracker::runs::StopsClaiming::LaneRemoved
+variant tracker::runs::StopsClaiming::RunClosed
+variant tracker::runs::StopsClaiming::StopTime
 variant tracker::session_settings::SettingPlace::Kind()
 variant tracker::session_settings::SettingPlace::Run()
 variant tracker::session_settings::SettingPlace::Unit()

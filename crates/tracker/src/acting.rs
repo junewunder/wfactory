@@ -282,6 +282,8 @@ pub(crate) fn log_owner_action(
         until_after = after.map(stop_time),
         hours_before = before.and_then(|run| run.hours).map(|hours| hours.to_string()),
         hours_after = after.and_then(|run| run.hours).map(|hours| hours.to_string()),
+        queue_cap_before = before.and_then(|run| run.queue_cap).map(std::num::NonZeroU32::get),
+        queue_cap_after = after.and_then(|run| run.queue_cap).map(std::num::NonZeroU32::get),
         goal_lane = goal_after.map(|lane| lane.name.as_str()),
         goal_before = goal_before.map(|lane| lane.goal.text.as_str()),
         goal_after = goal_after.map(|lane| lane.goal.text.as_str()),
