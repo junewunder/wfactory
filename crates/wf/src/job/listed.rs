@@ -1,0 +1,284 @@
+use std::cmp::Reverse;
+
+use jiff::Timestamp;
+use jobs::Job;
+use machines::Machine;
+use serde::Serialize;
+
+use crate::commands::table;
+use crate::output::Render;
+use crate::report::cut;
+use crate::room::since_in_words;
+use crate::up::local_time;
+
+pub const LATEST_ENDED: usize = 20;
+const FOR_CHARS: usize = 32;
+const ENDING_CHARS: usize = 40;
+const COMMAND_CHARS: usize = 60;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndedShown {
+    Latest,
+    All,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
+pub struct JobsListed {
+    jobs: Vec<Job>,
+    #[serde(skip)]
+    ended_shown: EndedShown,
+    #[serde(skip)]
+    now: Timestamp,
+}
+
+impl JobsListed {
+    pub fn new(jobs: Vec<Job>, ended_shown: EndedShown, now: Timestamp) -> JobsListed {
+        JobsListed {
+            jobs,
+            ended_shown,
+            now,
+        }
+    }
+
+    fn row(&self, job: &Job) -> [String; 7] {
+        let dash = || String::from("-");
+        let ran_until = job.ended_at.unwrap_or(self.now);
+        [
+            job.id.to_string(),
+            job.state.to_string(),
+            job.tag.as_deref().map_or_else(dash, who_it_is_for),
+            local_time(job.launched_at),
+            since_in_words(ran_until.duration_since(job.launched_at)),
+            job.ending.as_ref().map_or_else(dash, |ending| {
+                start_of(&ending.ended.to_string(), ENDING_CHARS)
+            }),
+            start_of(&job.spec.command.join(" "), COMMAND_CHARS),
+        ]
+    }
+}
+
+fn who_it_is_for(tag: &str) -> String {
+    lane::attempt_of_job(tag).map_or_else(
+        || start_of(tag, FOR_CHARS),
+        |(unit, attempt)| format!("unit {unit} attempt {attempt}"),
+    )
+}
+
+fn start_of(text: &str, chars: usize) -> String {
+    let words: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect();
+    cut(&words.join(" "), chars)
+}
+
+impl Render for JobsListed {
+    fn human(&self) -> String {
+        let (mut ended, mut going): (Vec<&Job>, Vec<&Job>) =
+            self.jobs.iter().partition(|job| job.state.is_final());
+        going.sort_by_key(|job| Reverse(job.id));
+        ended.sort_by_key(|job| Reverse((job.ended_at, job.id)));
+        let left_out = match self.ended_shown {
+            EndedShown::Latest => ended.len().saturating_sub(LATEST_ENDED),
+            EndedShown::All => 0,
+        };
+        ended.truncate(ended.len() - left_out);
+        let mut rows = vec![
+            [
+                "ID", "STATE", "FOR", "STARTED", "RAN FOR", "ENDING", "COMMAND",
+            ]
+            .map(String::from),
+        ];
+        rows.extend(going.into_iter().chain(ended).map(|job| self.row(job)));
+        let mut text = table(&rows);
+        if left_out > 0 {
+            let jobs = if left_out == 1 { "job" } else { "jobs" };
+            text.push_str(&format!(
+                "\n\n{left_out} more ended {jobs} left out: add --all to list every job"
+            ));
+        }
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use jiff::{SignedDuration, Timestamp};
+    use jobs::{Ended, Ending, Job, JobId, StoredSpec};
+    use machines::job::State;
+
+    use super::{COMMAND_CHARS, EndedShown, JobsListed, LATEST_ENDED};
+    use crate::output::Render;
+
+    fn at(second: i64) -> Timestamp {
+        Timestamp::from_second(second).unwrap()
+    }
+
+    fn running(id: i64) -> Job {
+        Job {
+            id: JobId(id),
+            name: os::JobName::new(format!("toy-{id}")).unwrap(),
+            tag: None,
+            state: State::Running,
+            spec: StoredSpec {
+                launched_by: None,
+                command: vec![String::from("make")],
+                dir: PathBuf::from("/work"),
+                output: PathBuf::from("/work/out"),
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+                cpu_weight: None,
+                stop_timeout: SignedDuration::from_secs(1),
+                time_limit: None,
+                env_names: Vec::new(),
+                sandbox: None,
+                env_sha256: None,
+            },
+            launched_at: at(id),
+            ended_at: None,
+            ending: None,
+        }
+    }
+
+    fn ended(id: i64, after: i64) -> Job {
+        Job {
+            state: State::Exited,
+            ended_at: Some(at(id + after)),
+            ending: Some(Ending::from(Ended::Exited { code: 0 })),
+            ..running(id)
+        }
+    }
+
+    fn listed(jobs: &[Job], ended_shown: EndedShown) -> String {
+        JobsListed::new(jobs.to_vec(), ended_shown, at(10_000)).human()
+    }
+
+    fn ids(text: &str) -> Vec<i64> {
+        text.lines()
+            .skip(1)
+            .take_while(|line| !line.is_empty())
+            .map(|line| line.split_whitespace().next().unwrap().parse().unwrap())
+            .collect()
+    }
+
+    fn a_long_history() -> Vec<Job> {
+        let mut jobs = vec![running(1)];
+        jobs.extend((2..=501).map(|id| ended(id, 5)));
+        jobs.push(running(502));
+        jobs
+    }
+
+    #[test]
+    fn every_running_job_comes_first_however_old_then_the_latest_ended_and_how_many_are_left_out() {
+        let text = listed(&a_long_history(), EndedShown::Latest);
+        let latest = (0..).map(|back| 501 - back).take(LATEST_ENDED);
+        assert_eq!(
+            ids(&text),
+            [502, 1].into_iter().chain(latest).collect::<Vec<_>>()
+        );
+        assert!(
+            text.ends_with("\n\n480 more ended jobs left out: add --all to list every job"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn asked_for_all_it_lists_every_job_and_leaves_none_out() {
+        let text = listed(&a_long_history(), EndedShown::All);
+        assert_eq!(ids(&text).len(), 502);
+        assert!(!text.contains("left out"), "{text}");
+    }
+
+    #[test]
+    fn the_latest_ended_job_is_the_one_that_ended_last_not_the_one_started_last() {
+        let text = listed(&[ended(1, 100), ended(2, 5)], EndedShown::Latest);
+        assert_eq!(ids(&text), [1, 2]);
+        assert!(!text.contains("left out"), "{text}");
+    }
+
+    #[test]
+    fn a_job_takes_one_short_line_whatever_its_command_and_ending_hold() {
+        let mut job = ended(7, 65);
+        let prompt = "Fix\tthe \u{1b}[1mthing\r\n\n".repeat(300);
+        job.spec.command = vec![String::from("agent"), prompt];
+        job.ending = Some(Ending::from(Ended::Lost {
+            why: "no answer\nat all ".repeat(50),
+        }));
+        let text = listed(&[job], EndedShown::Latest);
+        let [_, line] = text.lines().collect::<Vec<_>>()[..] else {
+            panic!("{text}");
+        };
+        assert!(!line.contains(char::is_control), "{line:?}");
+        let (_, command) = line.split_once("agent ").unwrap();
+        assert!(command.starts_with("Fix the [1mthing Fix the"), "{line}");
+        assert_eq!("agent ".len() + command.chars().count(), COMMAND_CHARS);
+        assert!(
+            line.contains("  lost: no answer at all no answer"),
+            "{line}"
+        );
+        assert!(line.chars().count() < 200, "{line}");
+    }
+
+    #[test]
+    fn a_line_says_who_the_job_is_for_when_it_started_how_long_it_ran_and_how_it_ended() {
+        let step = Job {
+            tag: Some(String::from("t9.a2.s1")),
+            ..ended(100, 65)
+        };
+        let other = Job {
+            tag: Some(String::from("nightly")),
+            ..running(9_990)
+        };
+        let text = listed(&[step, other], EndedShown::Latest);
+        let cells: Vec<Vec<&str>> = text
+            .lines()
+            .map(|line| {
+                line.split("  ")
+                    .map(str::trim)
+                    .filter(|cell| !cell.is_empty())
+                    .collect()
+            })
+            .collect();
+        let started = [9_990, 100].map(|second| crate::up::local_time(at(second)));
+        assert_eq!(
+            cells,
+            [
+                vec![
+                    "ID", "STATE", "FOR", "STARTED", "RAN FOR", "ENDING", "COMMAND"
+                ],
+                vec![
+                    "9990",
+                    "running",
+                    "nightly",
+                    &started[0],
+                    "10s",
+                    "-",
+                    "make"
+                ],
+                vec![
+                    "100",
+                    "exited",
+                    "unit 9 attempt 2",
+                    &started[1],
+                    "1m 5s",
+                    "exit code 0",
+                    "make"
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn json_holds_every_job_whole_and_oldest_first() {
+        let jobs = a_long_history();
+        let shown = JobsListed::new(jobs.clone(), EndedShown::Latest, at(10_000));
+        assert_eq!(
+            serde_json::to_value(shown).unwrap(),
+            serde_json::to_value(jobs).unwrap()
+        );
+    }
+}
