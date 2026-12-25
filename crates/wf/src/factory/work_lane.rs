@@ -30,11 +30,12 @@ impl Factory {
         check_tools(&self.tools).map_err(anyhow::Error::msg)?;
         let started_by_hand = args.run.is_none();
         if let Some(refused) = started_by_hand
-            .then(|| self.unrunnable_requirements(crate::up::Starting::LaneByHand))
+            .then(|| self.unrunnable_requirements(crate::up::Starting::Lane))
             .flatten()
         {
             anyhow::bail!(refused);
         }
+        self.refuse_no_base_to_land_on(crate::up::Starting::Lane, &root)?;
         if let Some(drift) = self.mcp_json_drift(Some(&root)) {
             out.show(&drift)?;
         }

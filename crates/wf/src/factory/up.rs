@@ -79,6 +79,7 @@ impl Factory {
         if let Some(refused) = self.unrunnable_requirements(crate::up::Starting::Run) {
             anyhow::bail!(refused);
         }
+        self.refuse_no_base_to_land_on(crate::up::Starting::Run, &root)?;
         self.refuse_another_factory_in_the_lanes(&os, &root, &exe)?;
         let upped = self.up_on(&os, (&root, &exe), args, acting, state_dir, &SystemClock)?;
         match upped.having_ignored(ignored) {

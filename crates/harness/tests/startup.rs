@@ -28,6 +28,7 @@ impl Checkout {
                 "-m",
                 "seed",
             ],
+            &["remote", "add", "origin", "."],
         ] {
             let ran = Command::new("git")
                 .args(args)

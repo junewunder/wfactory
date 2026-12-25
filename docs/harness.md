@@ -769,6 +769,9 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 6. **Start lanes.**
    Name each executable the lanes cannot run without, such as a check's `python3`, with `Factory::requires`: `up` and `up --dry-run` then refuse, before they open or move a run, while it is not executable on the PATH the keeper gets.
    `lane` started by hand refuses the same way before it claims a unit; a lane the keeper starts does not.
+   Units land on `origin/main` unless `Factory::remote` names another remote and branch.
+   Once a kind of unit has a program, `up`, `up --dry-run`, `lane` and `lander` refuse while the checkout has no such remote or the remote has no such branch, also when the keeper starts the lane or lander.
+   A remote that gives no answer within 20 seconds, or an error, refuses nothing: they start, and log `remote.not_asked`.
    Once a kind of unit has a program, the program the factory's default worker starts, as `Worker::program` names it, is required without being declared.
    A worker given to `Factory::named_worker` is not, since some attempts never use it: declare its program if every run needs it.
    With `Factory::refuses_up_when` they also refuse, in the factory's own words, a shell the factory cannot start from, such as one that sets a variable it stopped reading; no other command does, so lanes an older build started with that variable go on, and neither does `up --back`, which starts the lanes with what the run's keeper already has.

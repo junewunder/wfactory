@@ -794,6 +794,70 @@ fn a_lane_by_hand_and_up_refuse_without_the_default_workers_program_and_claim_no
 }
 
 #[test]
+fn up_lane_and_lander_refuse_without_the_branch_they_land_on_and_start_while_nobody_can_tell() {
+    const COMMANDS: [(&[&str], &str); 4] = [
+        (&["up", "--dry-run"], "up started nothing"),
+        (&["up", "--lanes", "1"], "up started nothing"),
+        (
+            &["lane", "--name", "a", "--once"],
+            "the lane claimed nothing",
+        ),
+        (&["lander", "--once"], "the lander landed nothing"),
+    ];
+    let kept = Kept::new(&["slugify"]);
+    let git = |args: &[&str]| {
+        let ran = Command::new("git")
+            .args(args)
+            .current_dir(&kept.repo)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{args:?}: {ran:?}");
+    };
+    let all_refuse = |parts: &[&str]| {
+        for (args, did_nothing) in COMMANDS {
+            let refused = kept.toy(args).output().unwrap();
+            assert!(!refused.status.success(), "{args:?}: {refused:?}");
+            let said = String::from_utf8_lossy(&refused.stderr);
+            for part in parts.iter().chain([&did_nothing]) {
+                assert!(said.contains(part), "{args:?}: {part}: {said}");
+            }
+        }
+        assert!(kept.closed(), "a refused up opens no run");
+        assert_eq!(
+            (kept.state_of(1).as_str(), kept.attempt_of(1)),
+            ("queued", 0)
+        );
+    };
+
+    git(&["init", "-q", "--bare", "-b", "master", "../other.git"]);
+    git(&["remote", "set-url", "origin", "../other.git"]);
+    all_refuse(&[
+        "origin is empty",
+        "Push the branch first",
+        "HEAD:refs/heads/main",
+    ]);
+    git(&["push", "-q", "origin", "main:master", "main:a-feature"]);
+    all_refuse(&[
+        "has no branch main",
+        "It has master, a-feature.",
+        ".remote(REMOTE, BRANCH)",
+    ]);
+    git(&["remote", "remove", "origin"]);
+    all_refuse(&["remote add origin URL", ".remote(REMOTE, BRANCH)"]);
+
+    git(&["remote", "add", "origin", "../unreachable.git"]);
+    git(&["update-ref", "refs/remotes/origin/main", "main"]);
+    for args in [
+        &["up", "--dry-run"][..],
+        &["lane", "--name", "a", "--once", "--only", "unused"],
+        &["lander", "--once"],
+    ] {
+        let started = kept.toy(args).output().unwrap();
+        assert!(started.status.success(), "{args:?}: {started:?}");
+    }
+}
+
+#[test]
 fn a_named_workers_missing_program_refuses_nothing_and_a_missing_python3_does() {
     let kept = Kept::new(&["slugify"]);
     let with_a_named_worker = |programs: &[&str], args: &[&str]| {
