@@ -10,6 +10,7 @@ use tracker::{CheckVerdict, Tracker};
 
 use super::{OwnerCheckRun, OwnerChecks, files_of, whole_seconds};
 use crate::check::{Judged, RunCheck};
+use crate::check_answer::NOT_COUNTED_STARTED_ON;
 use crate::finished_check::FinishedCheck;
 use crate::needed_checks::{FilesOfRun, NeededChecks, OnTheseFiles};
 use crate::owner::OwnerScope;
@@ -28,22 +29,46 @@ pub struct AllNeededAsk {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunOnOtherFiles {
+pub struct RunNotCounted {
     pub check: String,
     pub job: JobId,
+    pub started_on: FilesOfRun,
+}
+
+impl RunNotCounted {
+    fn in_words(&self) -> String {
+        let files = match self.started_on {
+            FilesOfRun::AsTheyStand => "these files and was told to stop",
+            FilesOfRun::ChangedSince => "other files than these",
+            FilesOfRun::Unknown => "files that are not on record",
+        };
+        format!(
+            "job {} of the check {}{NOT_COUNTED_STARTED_ON}{files}: it does not count, and was stopped if it still ran.",
+            self.job, self.check
+        )
+    }
+
+    fn while_it_stops(&self) -> String {
+        let why = match self.started_on {
+            FilesOfRun::AsTheyStand => "was told to stop",
+            FilesOfRun::ChangedSince => "started on other files",
+            FilesOfRun::Unknown => "started on files that are not on record",
+        };
+        format!("job {} of {}, which {why},", self.job, self.check)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NeededWait {
     For(OwnerCheckRun),
-    ToStop(RunOnOtherFiles),
+    ToStop(RunNotCounted),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AllNeededRun {
     pub needed: NeededChecks,
     pub ended: Vec<FinishedCheck>,
-    pub on_other_files: Vec<RunOnOtherFiles>,
+    pub not_counted: Vec<RunNotCounted>,
     pub waits: Option<NeededWait>,
     pub left: Vec<String>,
 }
@@ -69,8 +94,8 @@ impl AllNeededRun {
             }
             Some(NeededWait::ToStop(run)) => {
                 return format!(
-                    "The next starts once job {} of {}, which started on other files, has stopped: {again} to go on.",
-                    run.job, run.check
+                    "The next starts once {} has stopped: {again} to go on.",
+                    run.while_it_stops()
                 );
             }
             None => {}
@@ -119,12 +144,7 @@ impl AllNeededRun {
                 _ => {}
             }
         }
-        lines.extend(self.on_other_files.iter().map(|run| {
-            format!(
-                "job {} of the check {} started on other files than these: it does not count, and was stopped if it still ran.",
-                run.job, run.check
-            )
-        }));
+        lines.extend(self.not_counted.iter().map(RunNotCounted::in_words));
         match &self.waits {
             Some(NeededWait::For(OwnerCheckRun::Running {
                 check,
@@ -176,8 +196,9 @@ impl AllNeededRun {
 
 enum InTheWay {
     Nothing,
+    Cleared,
     RunsOnTheseFiles(String),
-    Stopping(RunOnOtherFiles),
+    Stopping(RunNotCounted),
 }
 
 type Took = BTreeMap<String, SignedDuration>;
@@ -196,29 +217,28 @@ impl OwnerScope {
         let budget = Budget::start(runner.clock, ask.wait);
         let took = self.times_of_passes(runner.store)?;
         let mut ended: Vec<FinishedCheck> = Vec::new();
-        let mut on_other_files = Vec::new();
+        let mut not_counted = Vec::new();
         let mut tried = BTreeSet::new();
         loop {
             let now = runner.clock.now();
             let (needed, files) =
                 self.needed_on_files(runner.store, runner.os, now, repo, checks)?;
             let mut left = self.left_the_quickest_first(&needed, &took);
-            let known = on_other_files.len();
             let going = match self.clear_the_way(
                 runner,
                 &files,
                 budget,
                 (&mut *checks, &mut *unanswered),
-                &mut on_other_files,
+                &mut not_counted,
             )? {
-                InTheWay::Nothing if on_other_files.len() > known => continue,
+                InTheWay::Cleared => continue,
                 InTheWay::Nothing => None,
                 InTheWay::RunsOnTheseFiles(check) => Some(check),
                 InTheWay::Stopping(run) => {
                     return Ok(AllNeededRun {
                         needed,
                         ended,
-                        on_other_files,
+                        not_counted,
                         waits: Some(NeededWait::ToStop(run)),
                         left,
                     });
@@ -239,7 +259,7 @@ impl OwnerScope {
                 return Ok(AllNeededRun {
                     needed,
                     ended,
-                    on_other_files,
+                    not_counted,
                     waits: None,
                     left,
                 });
@@ -257,7 +277,7 @@ impl OwnerScope {
                     return Ok(AllNeededRun {
                         needed,
                         ended,
-                        on_other_files,
+                        not_counted,
                         waits: Some(NeededWait::For(waits)),
                         left,
                     });
@@ -311,9 +331,10 @@ impl OwnerScope {
         files: &str,
         budget: Budget,
         (checks, unanswered): (&mut OwnerChecks, &mut Unanswered),
-        on_other_files: &mut Vec<RunOnOtherFiles>,
+        not_counted: &mut Vec<RunNotCounted>,
     ) -> Result<InTheWay, Error> {
         let mut going = None;
+        let mut cleared = false;
         for (_, job) in self.started(&runner.jobs())? {
             let Some(check) = self.check_run_as(&job) else {
                 continue;
@@ -324,34 +345,40 @@ impl OwnerScope {
             }
             let now = runner.clock.now();
             let job = runner.jobs().observe(job.id, now)?;
-            let run = RunOnOtherFiles {
+            let run = RunNotCounted {
                 check: check.name.clone(),
                 job: job.id,
+                started_on: files_of(runner.store, job.id, files)?,
             };
-            if job.state != State::Stopping {
-                if files_of(runner.store, job.id, files)? == FilesOfRun::AsTheyStand {
-                    if !job.state.is_final() {
-                        going = Some(run.check);
-                    }
-                    continue;
-                }
+            let live = OwnerScope::live(&job);
+            let given_up = job.state == State::Stopping && !to_hear;
+            if run.started_on == FilesOfRun::AsTheyStand && !given_up {
                 if !job.state.is_final() {
-                    let now = runner.clock.now();
-                    runner
-                        .jobs()
-                        .stop(job.id, SESSION_ACTOR, STARTED_ON_OTHER_FILES, now)?;
+                    going = Some(run.check);
                 }
-                if to_hear || !job.state.is_final() {
-                    on_other_files.push(run.clone());
-                }
+                continue;
+            }
+            if live {
+                let now = runner.clock.now();
+                runner
+                    .jobs()
+                    .stop(job.id, SESSION_ACTOR, STARTED_ON_OTHER_FILES, now)?;
+            }
+            if to_hear || live {
+                not_counted.push(run.clone());
             }
             checks.unreported.remove(&job.id);
             unanswered.ran.remove(&job.id);
+            cleared = true;
             if !has_stopped(runner, job.id, budget)? {
                 return Ok(InTheWay::Stopping(run));
             }
         }
-        Ok(going.map_or(InTheWay::Nothing, InTheWay::RunsOnTheseFiles))
+        Ok(match going {
+            _ if cleared => InTheWay::Cleared,
+            Some(check) => InTheWay::RunsOnTheseFiles(check),
+            None => InTheWay::Nothing,
+        })
     }
 }
 

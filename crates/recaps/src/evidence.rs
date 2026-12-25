@@ -411,6 +411,9 @@ impl Reading<'_> {
                 self.checks_ran((pending.call, pending.began), ended, &ran, verdict);
             }
             Awaited::Check { name, .. } if !answer.failed && name == lane::ALL_NEEDED => {
+                for check in CheckAnswer::not_counted_in_words(said) {
+                    self.asked_checks.remove(check);
+                }
                 for (check, answer) in CheckAnswer::each_in_words(said) {
                     self.check_said(check.to_owned(), pending.began, at, answer);
                 }

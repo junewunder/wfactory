@@ -322,7 +322,7 @@ pub use crate::owner::{OwnerJobTag, OwnerScope};
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{
     ALL_NEEDED, AllNeededAsk, AllNeededRun, EarlierRun, NeededWait, OwnerCheckRun, OwnerChecks,
-    RunOnOtherFiles,
+    RunNotCounted,
 };
 pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,

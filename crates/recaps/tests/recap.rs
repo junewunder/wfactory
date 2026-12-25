@@ -503,6 +503,30 @@ fn a_call_for_every_needed_check_is_told_as_the_checks_it_ran() {
 }
 
 #[test]
+fn a_run_that_a_call_for_every_needed_check_stopped_is_not_taken_for_the_one_after_it() {
+    let needed = || json!({"check": lane::ALL_NEEDED});
+    let runs = format!(
+        "Checks this change calls for: 1. One is still running\n- the check gate is still running: it started at {}, 1s ago, and is stopped at its limit of 30m.",
+        at(0)
+    );
+    for (verdict, told) in [("passed.", "passed"), ("failed: exit 1.", "failed")] {
+        let said = format!(
+            "Checks this change calls for: 1. Each has run\n- the check gate {verdict} It ran 5s. Full output for job 4 is in /out.\n- job 3 of the check gate started on other files than these: it does not count, and was stopped if it still ran."
+        );
+        has(
+            &Transcript::new()
+                .wf("run_check", needed(), &runs)
+                .until(20)
+                .edits("a.rs")
+                .until(40)
+                .wf("run_check", needed(), &said)
+                .later(),
+            &format!("- gate: {told}, and no change was seen since"),
+        );
+    }
+}
+
+#[test]
 fn a_failure_in_one_folder_is_not_hidden_by_a_pass_of_the_same_command_in_another() {
     let recap = Transcript::new()
         .shell("cd frontend && cargo test", 1)

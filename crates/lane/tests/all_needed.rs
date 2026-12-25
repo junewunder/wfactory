@@ -234,8 +234,16 @@ fn an_edit_between_two_calls_runs_again_what_passed_and_stops_what_still_ran() {
 
     session.writes(NOTES, "edited\n");
     let second = waits_long(&mut session);
-    assert_eq!(second.on_other_files.len(), 1);
-    assert_eq!(second.on_other_files[0].job, stale);
+    assert_eq!(second.not_counted.len(), 1);
+    assert_eq!(second.not_counted[0].job, stale);
+    let words = second.in_words();
+    assert!(
+        words.contains(&format!(
+            "- job {stale} of the check slow started on other files than these: it does not count"
+        )),
+        "{words}"
+    );
+    assert_eq!(CheckAnswer::not_counted_in_words(&words), [SLOW]);
     assert_eq!(ended(&second), [(FAST, "pass"), (SLOW, "pass")]);
     assert_ne!(second.ended[1].job, stale);
     assert!(second.all_passed());
@@ -262,7 +270,70 @@ fn no_check_starts_while_one_on_other_files_is_still_stopping() {
         );
         assert_eq!(run.left, [SLOW, FAST]);
         assert_eq!(started(&harness), [SLOW]);
+        assert!(run.in_words().contains("which started on other files,"));
     }
+}
+
+fn has_stopped_at_last(harness: &Harness) {
+    let name = harness.os.stops().remove(0);
+    harness
+        .os
+        .set(&name, support::ended(os::How::Signaled { signal: 15 }));
+}
+
+#[test]
+fn a_run_past_its_limit_is_heard_as_a_failure_though_a_call_came_while_it_was_stopping() {
+    for calls_while_stopping in [0, 1, 2] {
+        let harness = on_a_changed_branch();
+        harness.check_ends(SLOW, vec![RUNNING]);
+        harness.check_ends(FAST, after(0, 0));
+        harness.os.on_stop(|_| None);
+        let mut session = session(&harness, &[SLOW, FAST]);
+        let job = running(&looks(&mut session)).1;
+        harness.clock.advance(SignedDuration::from_mins(6));
+        assert_eq!(running(&looks(&mut session)), (SLOW, job));
+        assert_eq!(harness.os.stops().len(), 1);
+        for _ in 0..calls_while_stopping {
+            let run = looks(&mut session);
+            assert_eq!(running(&run), (SLOW, job));
+            assert_eq!(run.left, [FAST]);
+        }
+        has_stopped_at_last(&harness);
+        let run = waits_long(&mut session);
+        assert_eq!(ended(&run), [(SLOW, "fail")]);
+        assert_eq!(run.ended[0].job, job);
+        assert!(run.not_counted.is_empty());
+        assert_eq!(run.left, [FAST]);
+        let again = waits_long(&mut session);
+        assert!(ended(&again).is_empty(), "{again:?}");
+        assert_eq!(started(&harness), [SLOW]);
+    }
+}
+
+#[test]
+fn a_stopping_run_is_said_to_be_on_other_files_only_while_it_is() {
+    let harness = on_a_changed_branch();
+    harness.check_ends(SLOW, vec![RUNNING]);
+    harness.check_ends(FAST, after(0, 0));
+    harness.os.on_stop(|_| None);
+    let mut session = session(&harness, &[SLOW, FAST]);
+    let stale = running(&looks(&mut session)).1;
+    session.writes(NOTES, "edited\n");
+    looks(&mut session);
+    session.writes(NOTES, "one\n");
+    let run = looks(&mut session);
+    let words = run.in_words();
+    assert!(
+        words.contains(&format!(
+            "once job {stale} of slow, which was told to stop, has stopped"
+        )) && !words.contains("other files"),
+        "{words}"
+    );
+    has_stopped_at_last(&harness);
+    harness.check_ends(SLOW, after(0, 0));
+    let run = waits_long(&mut session);
+    assert_eq!(ended(&run).len(), 2);
+    assert!(run.all_passed(), "{run:?}");
 }
 
 #[test]

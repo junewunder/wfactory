@@ -22,7 +22,7 @@ use crate::session_jobs::{JobNow, follow_job};
 use crate::tools::{Budget, CheckRunner, RESTARTED, RunAsk, SESSION_ACTOR, Unanswered, ended_job};
 use crate::what_failed::what_failed;
 
-pub use all_needed::{ALL_NEEDED, AllNeededAsk, AllNeededRun, NeededWait, RunOnOtherFiles};
+pub use all_needed::{ALL_NEEDED, AllNeededAsk, AllNeededRun, NeededWait, RunNotCounted};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EarlierRun {

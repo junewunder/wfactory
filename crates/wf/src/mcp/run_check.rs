@@ -142,7 +142,7 @@ impl Server<'_> {
             self.remember_started(check, *job);
         }
         let ended = ran.ended.iter().map(|finished| finished.job);
-        for job in ended.chain(ran.on_other_files.iter().map(|run| run.job)) {
+        for job in ended.chain(ran.not_counted.iter().map(|run| run.job)) {
             self.session_heard_the_end_of(job);
         }
         Answer::ok(ran.in_words())

@@ -1,3 +1,5 @@
+pub(crate) const NOT_COUNTED_STARTED_ON: &str = " started on ";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckAnswer {
     Passed,
@@ -44,14 +46,25 @@ impl CheckAnswer {
         })
     }
 
+    pub fn not_counted_in_words(said: &str) -> Vec<&str> {
+        lines_of_all_needed(said)
+            .filter_map(|line| line.strip_prefix("job ")?.split_once(" of the check "))
+            .filter_map(|(_, run)| Some(run.split_once(NOT_COUNTED_STARTED_ON)?.0))
+            .collect()
+    }
+
     pub fn each_in_words(said: &str) -> Vec<(&str, &str)> {
-        said.lines()
-            .take_while(|line| !line.is_empty())
-            .filter_map(|line| line.strip_prefix("- "))
+        lines_of_all_needed(said)
             .filter(|line| CheckAnswer::in_words(line).is_some())
             .filter_map(|line| Some((line.strip_prefix("the check ")?.split_once(' ')?.0, line)))
             .collect()
     }
+}
+
+fn lines_of_all_needed(said: &str) -> impl Iterator<Item = &str> {
+    said.lines()
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.strip_prefix("- "))
 }
 
 #[cfg(test)]
