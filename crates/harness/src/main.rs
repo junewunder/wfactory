@@ -20,6 +20,7 @@ mod further_findings;
 mod gate_shown;
 mod gate_time;
 mod goal_commands;
+mod guarded;
 mod guide;
 mod handed_over;
 mod intake;
@@ -143,20 +144,13 @@ fn factory_asked_for() -> Result<Factory, String> {
     factory = red_base.register(factory);
     factory = chosen_tests.register(factory);
     factory = guides::register_for::<guide::ByArm>(factory);
-    factory = guarded(factory);
-    Ok(factory)
-}
-
-fn guarded(factory: Factory) -> Factory {
-    let factory = factory.hook_limits(Limits {
+    factory = factory.hook_limits(Limits {
         before_tool: offered::LONGEST_LOOK,
         after_tool: LONGEST_LOOK_FOR_GUIDES,
         ..Limits::default()
     });
-    let factory = std::iter::once(offered::guard())
-        .chain(guards::all())
-        .fold(factory, Factory::guard);
-    guards::tried::register(guards::kept::register(factory))
+    factory = guarded::register(factory);
+    Ok(factory)
 }
 
 fn usual_factory() -> Result<Factory, String> {
