@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use super::*;
+use crate::guide::Moment;
 use crate::{ASSIGNMENT, rules};
 
 pub mod standing;
@@ -250,7 +251,7 @@ fn the_fingerprint_changes_with_each_thing_the_arm_gives_and_not_with_its_name()
 #[test]
 fn each_thing_an_arm_gives_is_a_part_it_can_differ_in_and_its_name_is_not() {
     type Edit = fn(&mut Arm);
-    let edits: [(Edit, &[&str]); 14] = [
+    let edits: [(Edit, &[&str]); 15] = [
         (|arm| arm.name = "renamed".to_owned(), &[]),
         (|arm| drop(arm.jobs.remove(1)), &["job build"]),
         (
@@ -266,8 +267,12 @@ fn each_thing_an_arm_gives_is_a_part_it_can_differ_in_and_its_name_is_not() {
             &["check xtask_check"],
         ),
         (
-            |arm| arm.guides = Guides::all_at(Moment::Cue),
+            |arm| arm.guides.place("machine-first", Moment::Cue).unwrap(),
             &["guide machine-first"],
+        ),
+        (
+            |arm| arm.guides = arm.guides.none_given(),
+            &["guides of the checkout"],
         ),
         (
             |arm| arm.plan_first = Some(PlanFirst::offered()),
@@ -316,11 +321,27 @@ fn the_rules_are_hashed_as_the_text_sessions_are_given() {
 
 #[test]
 fn a_guide_no_arm_offers_leaves_the_arm_as_it_was_before_guides() {
-    let arm = serde_json::to_value(current()).unwrap();
-    assert!(
-        arm.get("guides").is_none(),
-        "Hash only guides the arm offers, or adding one nobody is given starts every repeat over: {arm:#}"
+    let mut without = current();
+    without.guides = without.guides.none_given();
+    for arm in [without.clone(), Catalog::offered().minimal()] {
+        let arm = serde_json::to_value(arm).unwrap();
+        assert!(
+            arm.get("guides").is_none(),
+            "Hash only guides the arm offers, or adding one nobody is given starts every repeat over: {arm:#}"
+        );
+    }
+    assert_ne!(
+        without.fingerprint(&worker::claude()),
+        current().fingerprint(&worker::claude()),
+        "Tell sessions given guides at their own cues from those before them"
     );
+}
+
+#[test]
+fn minimal_offers_no_guide() {
+    let minimal = Catalog::offered().minimal();
+    assert!(minimal.guides.offer_nothing(), "{:?}", minimal.guides);
+    assert!(!current().guides.offer_nothing());
 }
 
 #[test]

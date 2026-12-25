@@ -1,6 +1,7 @@
 workspace
 gather assignment.json
 gather corrections.json
+observe guides-and-their-text-called-for
 observe tests_beside_wf_and_lane
 session
 observe declared_split

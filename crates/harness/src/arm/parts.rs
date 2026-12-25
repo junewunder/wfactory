@@ -7,6 +7,7 @@ use crate::chosen_tests::CheckedBy;
 use crate::plan_first;
 
 const CHECKED_BY: &str = "checks it is handed over after";
+const OTHER_GUIDES: &str = "guides of the checkout";
 
 impl Arm {
     pub fn parts_that_differ(&self, other: &Arm) -> Vec<String> {
@@ -57,6 +58,9 @@ impl Arm {
                 .map(|placed| (placed.guide.name.as_str(), placed)),
             other.guides.given().map(|it| (it.guide.name.as_str(), it)),
         ));
+        if guides.others() != other.guides.others() {
+            parts.push(OTHER_GUIDES.to_owned());
+        }
         parts.extend(each_that_differs(
             "tool",
             plan_first.iter().map(|plan| (plan_first::TOOL, plan)),

@@ -272,6 +272,7 @@ const BESIDE: [&str; 5] = [
     "-p test-factory --test own_runner",
 ];
 
+const CALLS_FOR_GUIDES: &str = "guides-and-their-text-called-for";
 const RUNS_THEM_TOGETHER: &str = "tests_beside_wf_and_lane";
 const TAKES_SEVERAL: (&str, &str) = ("xtask/src/test_run/targets.rs", "pub struct Targets;\n");
 const QUICK: &str = "xtask quick";
@@ -410,7 +411,7 @@ chooses '{{"targets":["-p greets --test quiet"],"why":"the greeting is quiet"}}'
         steps.collect::<Result<_, _>>().unwrap()
     }
 
-    fn was_worked_by_a_build_without(&self, observed: &str) {
+    fn was_worked_by_a_build_without(&self, readings: &[&str]) {
         let at = jiff::Timestamp::UNIX_EPOCH;
         let earlier = os::Build::of(b"earlier");
         let mut store = store::Store::open(&self.database(), uuid::Uuid::from_u128(1)).unwrap();
@@ -423,18 +424,20 @@ chooses '{{"targets":["-p greets --test quiet"],"why":"the greeting is quiet"}}'
         runs.move_to_build(&run, &earlier, || at).unwrap();
         drop(store);
         let sql = Connection::open(self.database()).unwrap();
-        let left_out: i64 = sql
-            .query_row(
-                "DELETE FROM effect WHERE kind = 'observe' AND json_extract(input, '$.name') = ?1
-                 RETURNING seq",
-                [observed],
-                |row| row.get(0),
-            )
-            .unwrap();
-        sql.execute("UPDATE effect SET seq = -seq WHERE seq > ?1", [left_out])
-            .unwrap();
-        sql.execute("UPDATE effect SET seq = -seq - 1 WHERE seq < 0", [])
-            .unwrap();
+        for observed in readings {
+            let left_out: i64 = sql
+                .query_row(
+                    "DELETE FROM effect WHERE kind = 'observe' AND json_extract(input, '$.name') = ?1
+                     RETURNING seq",
+                    [observed],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            sql.execute("UPDATE effect SET seq = -seq WHERE seq > ?1", [left_out])
+                .unwrap();
+            sql.execute("UPDATE effect SET seq = -seq - 1 WHERE seq < 0", [])
+                .unwrap();
+        }
         let (keeps_the_build, made_by): (String, String) = sql
             .query_row(
                 "SELECT name, sql FROM sqlite_master
@@ -472,7 +475,8 @@ fn the_steps_of_an_issue_from_claim_to_landing_are_the_ones_units_in_flight_have
 fn a_finished_unit_whose_journal_lacks_a_step_added_since_carries_on_and_lands() {
     let factory = Factory::whose_session_says_hello();
     factory.works();
-    factory.was_worked_by_a_build_without(RUNS_THEM_TOGETHER);
+    let added_since = [CALLS_FOR_GUIDES, RUNS_THEM_TOGETHER];
+    factory.was_worked_by_a_build_without(&added_since);
     let said = answers(factory.runs(&["--json", "up", "--dry-run"]));
     let in_flight = said["in_flight"].as_array().unwrap();
     assert_eq!(in_flight.len(), 1, "{said:#}");
@@ -480,6 +484,8 @@ fn a_finished_unit_whose_journal_lacks_a_step_added_since_carries_on_and_lands()
     factory.lands();
     assert_eq!(factory.github.unit()["unit"]["attempt"], 1);
     assert_eq!(factory.prompts_of("work").len(), 1);
-    let left_out = format!("observe {RUNS_THEM_TOGETHER}");
-    assert!(!factory.journal().contains(&left_out));
+    for left_out in added_since {
+        let step = format!("observe {left_out}");
+        assert!(!factory.journal().contains(&step), "{step}");
+    }
 }

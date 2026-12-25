@@ -49,9 +49,8 @@ fn arms_that_differ_in_a_job_and_the_ground_rules_run_only_when_compared_whole()
 
 #[test]
 fn arms_with_two_names_and_the_same_content_are_refused_before_a_repository_is_made() {
-    let spelled_out = "current+no-first-inputs+no-job-build+no-job-clippy+no-job-land_fifty+no-job-land_ten+no-job-land_thirty+no-job-rehearse_discard+no-job-test+no-rule-build-and-clippy-as-jobs+no-rule-check-at-every-commit+no-rule-format-before-the-gate+no-rule-job-by-id+no-rule-machine-first+no-rule-test-file-as-a-job+no-rule-wf-waits-for-room+no-rule-whole-suite-never-in-the-shell";
     let case = Case::new("development");
-    case.compares("minimal+no-first-inputs", spelled_out, false);
+    case.compares("current", "current+whole-check", false);
     case.refuses(
         case.runs(&["--experiment", "E-001"]),
         &["Made-up reminder (E-001)", "the same under two names"],
