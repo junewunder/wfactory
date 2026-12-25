@@ -537,11 +537,12 @@ fn settle_after_stopping(
                 serde_json::to_value(refusal)
                     .map_err(Error::from)
                     .and_then(|recorded| {
-                        let note = refusal.describe();
+                        let (note, cause) = (refusal.describe(), refusal.cause());
                         if refusal.is_verdict_on_the_work() {
-                            tracker.refuse(unit, candidate, &recorded, &note, now)
+                            tracker.refuse_with_cause(unit, candidate, &recorded, &note, cause, now)
                         } else {
-                            tracker.put_back(unit, candidate, &recorded, &note, now)
+                            tracker
+                                .put_back_with_cause(unit, candidate, &recorded, &note, cause, now)
                         }
                         .map(Some)
                         .map_err(Error::from)

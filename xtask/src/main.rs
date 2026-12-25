@@ -8,6 +8,7 @@ mod code_words;
 mod comment_lint;
 mod counted_lists;
 mod docs_lint;
+mod ending_lint;
 mod endless_wait_lint;
 mod experiment_records;
 mod feature_lint;
@@ -72,6 +73,7 @@ const STEPS: &[Step] = &[
     Step::reads("fake program lint", program_lint::check),
     Step::reads("test world lint", world_lint::check),
     Step::reads("endless wait lint", endless_wait_lint::check),
+    Step::reads("ending cause lint", ending_lint::check),
     Step::reads("job runner lint", job_runner_lint::check),
     Step::reads("query name lint", query_lint::check),
     Step::reads("checked-out commit lint", revision_lint::check),

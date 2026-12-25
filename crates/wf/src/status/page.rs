@@ -583,6 +583,11 @@ impl<'a> Page<'a> {
         if stuck.is_empty() {
             html.markup("<p>Nothing is stuck.</p>");
         }
+        if self.shows == Shows::Everything {
+            for (cause, lines) in super::shared_causes(stuck) {
+                html.quiet(&format!("{} units stuck for cause {cause}", lines.len()));
+            }
+        }
         html.markup("<ul class=\"items\">\n");
         for line in stuck {
             self.stuck_unit(html, line);

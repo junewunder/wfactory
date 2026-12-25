@@ -1,0 +1,2 @@
+What changed: Every ending that wf decides itself is recorded with a cause, such as "repair changed nothing" or "issue closed", as a Cause::Named. Stop::FenceLost has a new field, cause, which tells an issue that was closed from one that another holder has.
+What to do: Where you match Stop::FenceLost by its fields, add `..`, and where you build one, give the cause. Where you compare a unit's cause with Cause::Unclassified to find what wf ended itself, compare it with the cause's name.

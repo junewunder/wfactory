@@ -199,6 +199,17 @@ impl Tracker<'_> {
         note: &str,
         now: Timestamp,
     ) -> Result<crate::Unit, Error> {
+        self.lose_with_cause(id, attempt, note, crate::Cause::Unclassified, now)
+    }
+
+    pub fn lose_with_cause(
+        &mut self,
+        id: UnitId,
+        attempt: u32,
+        note: &str,
+        cause: crate::Cause,
+        now: Timestamp,
+    ) -> Result<crate::Unit, Error> {
         let mut change = self.begin()?;
         let (unit, holder) = fenced(change.sql(), id, attempt)?;
         if unit.state == State::Parking && !crate::landed_in(change.sql(), unit.id, attempt)? {
@@ -224,7 +235,7 @@ impl Tracker<'_> {
             &holder,
             note,
             now,
-            Keeps::Nothing,
+            Keeps::Cause(cause),
         )?;
         let unit = apply(
             &mut change,

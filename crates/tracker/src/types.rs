@@ -241,6 +241,10 @@ impl Cause {
         Cause::Named(String::from("would bring back a dropped commit"))
     }
 
+    pub fn broken_base() -> Cause {
+        Cause::Named(String::from("branch broken"))
+    }
+
     pub fn is_machine_wide(&self) -> bool {
         match self {
             Cause::StoreLock

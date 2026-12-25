@@ -5,11 +5,12 @@ use jiff::{SignedDuration, Timestamp};
 use machines::unit::State;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tracker::{NewFence, Outside, Tracker, Wait};
+use tracker::{Cause, NewFence, Outside, Tracker, Wait};
 
 use crate::command::Run;
 use crate::draft_close::Retried;
-use crate::fence::{Held, Ours, held_elsewhere};
+use crate::ending::EndedBy;
+use crate::fence::{Hold, Ours, held_elsewhere};
 use crate::github::{hold_github, write_github};
 use crate::take::{PassedOnGithub, Take, TakeFailed, Took};
 use crate::{Error, Gh};
@@ -187,6 +188,7 @@ fn settle_at_take(
     take: &mut Take<'_>,
     candidate: &Outside,
     how: AtTake,
+    cause: Cause,
     why_for: impl FnOnce(tracker::UnitId) -> String,
 ) -> Result<Option<Took>, TakeFailed> {
     let (holder, ttl, now) = (take.holder, take.ttl, take.now);
@@ -228,8 +230,8 @@ fn settle_at_take(
     }
     let mut tracker = Tracker::new(take.store);
     match how {
-        AtTake::Escalate => tracker.escalate(id, attempt, &why, now)?,
-        AtTake::SetAside => tracker.set_aside(id, attempt, &why, now)?,
+        AtTake::Escalate => tracker.escalate_with_cause(id, attempt, &why, cause, now)?,
+        AtTake::SetAside => tracker.set_aside_with_cause(id, attempt, &why, cause, now)?,
     };
     tracing::info!(
         name: "issue.settled_at_take",
@@ -262,11 +264,17 @@ pub(crate) fn take_queued_issue(
             labels: unit.labels.clone(),
             ..Outside::new(key, &unit.title, &unit.kind)
         };
-        return settle_at_take(take, &candidate, AtTake::Escalate, |id| {
-            format!(
-                "unit {id} is keyed {key}, which names no GitHub issue as {GITHUB_KEY_PREFIX}owner/repo#number, so it cannot be fenced: drop it, or add it again under the issue's key"
-            )
-        });
+        return settle_at_take(
+            take,
+            &candidate,
+            AtTake::Escalate,
+            EndedBy::KeyNamesNoIssue.into(),
+            |id| {
+                format!(
+                    "unit {id} is keyed {key}, which names no GitHub issue as {GITHUB_KEY_PREFIX}owner/repo#number, so it cannot be fenced: drop it, or add it again under the issue's key"
+                )
+            },
+        );
     };
     let candidate = Outside {
         body: unit.body.clone(),
@@ -753,11 +761,17 @@ impl Issues {
             drop(shared);
             tracing::info!(name: "issue.closed_before_take", key, holder = take.holder, "issue.closed_before_take");
             if existing.is_some() {
-                return settle_at_take(take, candidate, AtTake::SetAside, |_| {
-                    format!(
-                        "{key} was closed before the unit was taken again: reopen it on GitHub and unpark the unit to work it"
-                    )
-                });
+                return settle_at_take(
+                    take,
+                    candidate,
+                    AtTake::SetAside,
+                    EndedBy::IssueClosed.into(),
+                    |_| {
+                        format!(
+                            "{key} was closed before the unit was taken again: reopen it on GitHub and unpark the unit to work it"
+                        )
+                    },
+                );
             }
             return if take.by_key() {
                 Err(format!(
@@ -849,7 +863,7 @@ impl Issues {
         };
         let (id, attempt) = (claim.unit.id, claim.attempt);
         match site.hold(take.store, &claim) {
-            Ok(Held::Held) => {
+            Ok(Hold::Held) => {
                 take.passed_on_github = PassedOnGithub::Nothing;
                 let branch = crate::unit_branch(take.store, id)?;
                 tracing::info!(
@@ -863,8 +877,8 @@ impl Issues {
                 );
                 Ok(Some(Took::Claimed(Box::new(claim))))
             }
-            Ok(Held::Lost { why }) => {
-                Tracker::new(take.store).lose(id, attempt, &why, now)?;
+            Ok(Hold::Lost { by, why }) => {
+                Tracker::new(take.store).lose_with_cause(id, attempt, &why, by.into(), now)?;
                 tracing::info!(
                     name: "issue.fence_lost",
                     unit = id.0,
@@ -879,8 +893,14 @@ impl Issues {
                     Ok(None)
                 }
             }
-            Ok(Held::LetGo { why }) => {
-                Tracker::new(take.store).set_aside(id, attempt, &why, now)?;
+            Ok(Hold::LetGo { why }) => {
+                Tracker::new(take.store).set_aside_with_cause(
+                    id,
+                    attempt,
+                    &why,
+                    EndedBy::PullRequestClosed.into(),
+                    now,
+                )?;
                 if take.by_key() {
                     Err(why.into())
                 } else {
@@ -896,7 +916,13 @@ impl Issues {
                     error.cause(),
                     now,
                 )?;
-                Tracker::new(take.store).let_go(id, attempt, &why, now)?;
+                Tracker::new(take.store).let_go_with_cause(
+                    id,
+                    attempt,
+                    &why,
+                    error.cause(),
+                    now,
+                )?;
                 Err(error.into())
             }
         }
@@ -908,12 +934,13 @@ impl Issues {
         candidate: &Outside,
         from: &str,
     ) -> Result<Option<Took>, TakeFailed> {
-        settle_at_take(take, candidate, AtTake::Escalate, |id| {
-            Error::StartMissing {
-                unit: id,
-                commit: from.to_owned(),
-            }
-            .to_string()
+        let missing = |unit| Error::StartMissing {
+            unit,
+            commit: from.to_owned(),
+        };
+        let cause = missing(tracker::UnitId(0)).cause();
+        settle_at_take(take, candidate, AtTake::Escalate, cause, |id| {
+            missing(id).to_string()
         })
     }
 

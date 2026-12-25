@@ -15,7 +15,7 @@ use pull_requests::{
     factory_lands_with, factory_reviews_fixes, fix_review, gated, gated_by_chance_and_reviewed,
     heads_in, landed_alone, merges_called, no_breaks_check, opened_with_failing_checks,
     posts_after_the_review, posts_in_its_gate_and_reviews_no_fix, pull_request,
-    records_pushed_heads, resolver_runs, reviewed_commits, settles, steps,
+    records_pushed_heads, resolver_runs, reviewed_commits, settles, steps, stuck_on,
     the_owner_pushes_to_the_branch, unit, writes_the_list,
 };
 use support::fake_gh::FakeGh;
@@ -132,6 +132,7 @@ fn a_refused_conflict_resolution_uses_the_fix_rounds_and_only_the_conflict_itsel
     assert_eq!(reviewed_commits(&harness).len(), 4);
     assert_eq!(gh.head_of(1), opened);
     assert_eq!(unit(&harness, id).state, State::Stuck);
+    assert_eq!(stuck_on(&harness, id), Cause::FixRounds);
 }
 
 #[test]
@@ -453,6 +454,7 @@ fn each_refused_fix_uses_a_round_and_the_last_refusal_is_told_to_the_owner() {
     assert!(why.contains(REFUSAL), "{why}");
     assert_eq!(gh.head_of(1), opened);
     assert_eq!(unit(&harness, id).state, State::Stuck);
+    assert_eq!(stuck_on(&harness, id), Cause::FixRounds);
 }
 
 #[test]

@@ -650,14 +650,18 @@ impl<'store> Tracker<'store> {
         reason: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
-        self.hand_back(
-            id,
-            attempt,
-            |_, _| Ok(Event::Release),
-            reason,
-            Cause::Unclassified,
-            now,
-        )
+        self.let_go_with_cause(id, attempt, reason, Cause::Unclassified, now)
+    }
+
+    pub fn let_go_with_cause(
+        &mut self,
+        id: UnitId,
+        attempt: u32,
+        reason: &str,
+        cause: Cause,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
+        self.hand_back(id, attempt, |_, _| Ok(Event::Release), reason, cause, now)
     }
 
     pub fn escalate(
@@ -688,6 +692,17 @@ impl<'store> Tracker<'store> {
         note: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
+        self.set_aside_with_cause(id, attempt, note, Cause::Unclassified, now)
+    }
+
+    pub fn set_aside_with_cause(
+        &mut self,
+        id: UnitId,
+        attempt: u32,
+        note: &str,
+        cause: Cause,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
         let (unit, holder) = fenced(change.sql(), id, attempt)?;
         let forgotten = crate::fences::forget_fence_pull_request(change.sql(), unit.id)?;
@@ -703,7 +718,7 @@ impl<'store> Tracker<'store> {
             &holder,
             note,
             now,
-            Keeps::Nothing,
+            Keeps::Cause(cause),
         )?;
         let unit = apply(
             &mut change,
@@ -902,6 +917,18 @@ impl<'store> Tracker<'store> {
         note: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
+        self.refuse_with_cause(id, candidate, refusal, note, Cause::Unclassified, now)
+    }
+
+    pub fn refuse_with_cause(
+        &mut self,
+        id: UnitId,
+        candidate: CandidateId,
+        refusal: &Value,
+        note: &str,
+        cause: Cause,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
         let max_refusals = self.max_refusals;
         let mut change = self.begin()?;
         let unit = fence_candidate(change.sql(), id, candidate)?;
@@ -926,7 +953,7 @@ impl<'store> Tracker<'store> {
             LANDER_ACTOR,
             note,
             now,
-            Keeps::Nothing,
+            Keeps::Cause(cause),
         )?;
         change.commit()?;
         Ok(unit)
@@ -1079,7 +1106,7 @@ impl<'store> Tracker<'store> {
             LANDER_ACTOR,
             note,
             now,
-            Keeps::Nothing,
+            Keeps::Cause(Cause::broken_base()),
         )?;
         change.commit()?;
         Ok(unit)

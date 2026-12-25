@@ -273,7 +273,7 @@ fn a_candidate_outside_its_scope_is_handed_back_naming_the_files_the_scope_and_t
     let transitions = Tracker::new(&mut store).show(claim.unit.id).unwrap().1;
     let release = transitions.last().unwrap();
     assert_eq!(release.event, machines::unit::Event::Release);
-    assert_eq!(release.cause, tracker::Cause::Unclassified);
+    assert_eq!(release.cause.to_string(), "outside the scope");
     assert_eq!(
         settled.settle,
         Settle::Release {

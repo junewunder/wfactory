@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::ending::EndedBy;
 use crate::reviewed_before::FixRound;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop, ToolError};
@@ -149,7 +150,7 @@ impl ToolFailures {
         match self.in_error(why) {
             Some(refusal) if refusal.says_nothing_about_the_work() => Err(refusal.into()),
             Some(_) => Ok(Cause::Network),
-            None => Ok(Cause::Unclassified),
+            None => Ok(EndedBy::GatherFailed.into()),
         }
     }
 }
@@ -287,7 +288,7 @@ impl Cx<'_> {
             return Err(Stop::GatherFailed {
                 name: name.to_owned(),
                 why: String::from(GATHER_NAME_RULE),
-                cause: Cause::Unclassified,
+                cause: EndedBy::GatherFailed.into(),
             });
         }
         let record: GatherRecord = self.step(GATHER_STEP, &GatherInput { name }, |cx, _| {
