@@ -119,6 +119,7 @@ machines! {
     pub mod stand_in;
     pub mod hook_handler;
     pub mod opened_session;
+    pub mod tools_watch;
     pub mod hold_exemption;
     pub mod kept_priority;
     pub mod parked_issue;

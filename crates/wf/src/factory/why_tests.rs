@@ -296,6 +296,7 @@ impl World {
             issue_queues: Vec::new(),
             default_branch: self.factory.default_branch(),
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
+            offers: crate::mcp::ToolsOffered::default(),
             answer_by: None,
             owner_jobs: Vec::new(),
             out: Output::of(false),

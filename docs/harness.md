@@ -747,6 +747,13 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A line already shown for the same files is not shown again, unless a check ran since and the line says something else.
      Only the checkout the message was sent in is looked at, ignored files are not, and a lane's session shows nothing.
      Noting the files at a message takes about what `git add -A` does there: where that outlasts the 2 seconds of `hook_limits`, give `prompt_sent` more, or no line shows.
+   - a session whose tools never came, or went away, with nobody told → `Factory::tells_the_person_when_tools_are_missing`.
+     At a prompt the person sees one line when the server never started, ended while the session went on, or ended for a newer build, with the likely reason and what to do.
+     An approval that was refused and one that was never asked for look the same from a hook, and the line says so.
+     The session gets the factory's `ground_rules` with it, without the sentences that name a tool.
+     Each loss is told once: a server that comes up later is no fault, and one that ends after that is told again.
+     A server has 30 seconds from the session's start, and as long as the launcher builds it.
+     A checkout whose `.mcp.json` does not name the factory's server is never told that it did not start, a lane's session is told nothing, and the hook repairs and restarts nothing.
    - facts about the checkout that sessions spend their first calls on → `Factory::start_line`, once for each line: `wf::start` has `BRANCH`, `UNCOMMITTED` and `DISTANCE`, and a factory can add a function of its own with a name and a rank.
      A new, resumed or compacted session is told them through the same hook, before any handler's answer.
      The lines are asked while the handlers run, and get no more time than `hook_limits` gives a session's start.

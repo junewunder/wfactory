@@ -48,6 +48,7 @@ mod run_image;
 mod said_once;
 mod schedule;
 mod session_input;
+mod session_server;
 mod session_shown;
 mod stack_lander;
 pub mod start;

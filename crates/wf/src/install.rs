@@ -27,6 +27,7 @@ pub const LAUNCHER_MARK: &str = "# a wf factory's MCP launcher, written by its m
 pub const HOOK_LAUNCHER: &str = "hook.sh";
 pub const HOOK_LAUNCHER_MARK: &str =
     "# a wf factory's hook launcher, written by its mcp --install:";
+const BUILD_LOCK: &str = "wf-build/lock";
 const BUILD_AGAIN_TOOL: &str = "build_harness";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -372,6 +373,26 @@ impl Install {
             checked_line: None,
         })
     }
+}
+
+pub(crate) fn is_being_built(top: &Path) -> bool {
+    let found = std::process::Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-dir"])
+        .current_dir(top)
+        .output();
+    let Some(git_dir) = found
+        .ok()
+        .filter(|found| found.status.success())
+        .and_then(|found| String::from_utf8(found.stdout).ok())
+    else {
+        return false;
+    };
+    std::fs::File::open(Path::new(git_dir.trim_end()).join(BUILD_LOCK)).is_ok_and(|lock| {
+        matches!(
+            lock.try_lock_shared(),
+            Err(std::fs::TryLockError::WouldBlock)
+        )
+    })
 }
 
 pub(crate) fn newest_first(builds: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {

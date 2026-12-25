@@ -15,6 +15,7 @@ use crate::new_tests::Proving;
 use crate::opened::Opened;
 use crate::output::Render;
 use crate::session_input::{Incoming, Lines, SessionInput};
+use crate::session_server;
 use crate::takeover::{HandedOver, NextServer, StartedBefore};
 
 pub const SESSION_LOCK_TRIES: u32 = 15;
@@ -68,6 +69,7 @@ impl Factory {
                     "mcp.take_over_failed"
                 );
                 send(&mut std::io::stdout(), &handed.refusal_if_not_served)?;
+                session_server::ends_for_a_newer_build(state_dir, SystemClock.now());
                 Ok(ExitCode::from(store::MOVED_EXIT))
             }
             (served, _) => served,
@@ -231,6 +233,7 @@ impl Factory {
             None => ServerWas::Started,
             Some(_) => ServerWas::Called,
         });
+        session_server::serves(state_dir, clock.now());
         tracing::info!(
             name: "mcp.owner_session_started",
             owner_session,
@@ -285,6 +288,7 @@ impl Factory {
                 tracing::error!(name: "mcp.not_handed_over", owner_session, error = %error, "mcp.not_handed_over");
                 send(&mut std::io::stdout(), &call.refusal)?;
             }
+            session_server::ends_for_a_newer_build(state_dir, ended_at);
             return Ok(ended_for_a_moved_store(call.moved));
         }
         log_its_end(ended_at);
@@ -293,7 +297,10 @@ impl Factory {
         server.remove_copies_left();
         if let Err(error) = served.and(stopped) {
             return match server.store.moved() {
-                Ok(Some(moved)) => Ok(ended_for_a_moved_store(moved)),
+                Ok(Some(moved)) => {
+                    session_server::ends_for_a_newer_build(state_dir, ended_at);
+                    Ok(ended_for_a_moved_store(moved))
+                }
                 Ok(None) | Err(_) => Err(error),
             };
         }

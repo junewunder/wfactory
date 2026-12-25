@@ -7,6 +7,7 @@ use serde_json::Value;
 use store::Store;
 use tracker::Tracker;
 
+use crate::mcp::ToolsOffered;
 use crate::output::{Output, Render};
 
 pub struct Hand<'a, S = &'a mut Store> {
@@ -21,6 +22,7 @@ pub struct Hand<'a, S = &'a mut Store> {
     pub(crate) owner_jobs: Vec<lane::Run>,
     pub(crate) default_branch: DefaultBranch,
     pub(crate) memory_reserve: u64,
+    pub(crate) offers: ToolsOffered,
     pub(crate) answer_by: Option<Instant>,
     pub(crate) out: Output,
 }
@@ -195,6 +197,7 @@ impl Hand<'_, ()> {
             owner_jobs: self.owner_jobs,
             default_branch: self.default_branch,
             memory_reserve: self.memory_reserve,
+            offers: self.offers,
             answer_by: self.answer_by,
             out: self.out,
         })

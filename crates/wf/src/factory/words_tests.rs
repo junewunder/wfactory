@@ -193,6 +193,7 @@ fn the_tool_the_import_and_status_all_follow_the_factorys_one_setting() {
             owner_jobs: Vec::new(),
             default_branch: crate::hand::DefaultBranch::default(),
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
+            offers: crate::mcp::ToolsOffered::default(),
             answer_by: None,
             out: crate::output::Output::of(false),
         }

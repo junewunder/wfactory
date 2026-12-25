@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::{Answer, Concerns, Event, Handler, StateDir};
 use crate::hand::{DefaultBranch, Hand};
+use crate::mcp::ToolsOffered;
 use crate::opened::WAITS_FOR_THE_STORE;
 use crate::output::Output;
 
@@ -36,6 +37,7 @@ pub struct Surroundings {
     pub owner_jobs: Vec<lane::Run>,
     pub default_branch: DefaultBranch,
     pub memory_reserve: u64,
+    pub offers: ToolsOffered,
     pub answer_by: Option<Instant>,
 }
 
@@ -53,6 +55,7 @@ impl Surroundings {
             owner_jobs: self.owner_jobs.clone(),
             default_branch: self.default_branch.clone(),
             memory_reserve: self.memory_reserve,
+            offers: self.offers.clone(),
             answer_by: self.answer_by,
             out: Output::ASIDE,
         }
