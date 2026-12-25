@@ -8,6 +8,7 @@ use lane::CallRefused;
 
 use super::bounds::Bounds;
 use super::calls::Session;
+use super::{Reached, reached};
 
 const CHECKOUT: &str = "/w/factory";
 const STATE_DIR: &str = "/w/factory/.wf";
@@ -403,6 +404,65 @@ fn a_directory_changed_to_lasts_while_it_is_in_the_tree() {
             vec![],
         ]
     );
+}
+
+fn reached_by(calls: &[(Option<&str>, &str)]) -> Reached {
+    let checkout = tempfile::tempdir().unwrap();
+    let state_dir = checkout.path().join(".wf");
+    std::fs::create_dir(&state_dir).unwrap();
+    let (layer, guard) = logdb::open(
+        &wf::log_path(&state_dir),
+        String::from("the session's submit"),
+        |error| panic!("the log was not written: {error}"),
+    )
+    .unwrap();
+    test_log::captured_by(layer, || {
+        for (subagent, command) in calls {
+            tracing::debug!(
+                name: "session.tool",
+                unit = 3_i64,
+                attempt = 1_u32,
+                subagent = *subagent,
+                tool = "Bash",
+                input = *command,
+                "session.tool"
+            );
+        }
+    });
+    drop(guard);
+    let bounds = Bounds::around(&[checkout.path().to_path_buf()], &state_dir, None);
+    reached(&state_dir, wf::UnitId(3), 1, bounds).unwrap()
+}
+
+#[test]
+fn a_directory_one_agent_changed_to_moves_no_other_agent_of_the_attempt() {
+    const PARENT: Option<&str> = None;
+    const FIRST: Option<&str> = Some("a1");
+    const SECOND: Option<&str> = Some("b2");
+    const OUT_FROM_THE_TOP: &str = "cat ../unit-9-a1/notes";
+    const IN_FROM_CRATES_LANE: &str = "cat ../../README.md";
+
+    for (moved, at_the_top) in [(PARENT, FIRST), (PARENT, SECOND), (FIRST, SECOND)] {
+        let found = reached_by(&[(moved, "cd crates/lane"), (at_the_top, OUT_FROM_THE_TOP)]);
+        let leaks: Vec<_> = found
+            .leaks
+            .iter()
+            .map(|leak| (leak.n, &*leak.input))
+            .collect();
+        assert_eq!(leaks, [(2, OUT_FROM_THE_TOP)], "{moved:?} {at_the_top:?}");
+        assert_eq!(found.calls, 2);
+    }
+
+    let found = reached_by(&[
+        (PARENT, "cd crates/lane"),
+        (FIRST, "cd crates/lane"),
+        (SECOND, "cd crates"),
+        (PARENT, IN_FROM_CRATES_LANE),
+        (FIRST, IN_FROM_CRATES_LANE),
+        (SECOND, "cat ../README.md"),
+    ]);
+    assert_eq!(found.leaks, []);
+    assert_eq!(found.calls, 6);
 }
 
 #[test]
