@@ -2,7 +2,7 @@ use std::path::Path;
 
 use wf::report::shell::{Ran, RanIn, everything_ran_from};
 
-use super::{ShellCall, Write, asks_for_help, graphql};
+use super::{ShellCall, Write, asks_for_help, graphql, with_files_shown_by_cat};
 
 pub const GH: &str = "gh";
 const API: &str = "api";
@@ -126,7 +126,7 @@ impl GhCall<'_> {
                 Query::In(file) => {
                     graphql::names_a_mutation(&self.within.text)
                         || if file == STDIN {
-                            self.within.ran.iter().any(shows_a_mutation)
+                            self.may_show_a_file().any(shows_a_mutation)
                         } else {
                             holds_a_mutation(self.folder, file)
                         }
@@ -137,13 +137,20 @@ impl GhCall<'_> {
     fn is_filled_in_from_a_mutation(&self, query: &str, is_known: bool) -> bool {
         let filled_in_by = ran_by_the_substitutions_in(query);
         let may_come_from_any = filled_in_by.is_empty() && !is_known;
-        self.within
-            .ran
-            .iter()
+        self.may_show_a_file()
             .filter(|found| {
                 may_come_from_any || filled_in_by.iter().any(|ran| may_be_the_same(ran, found))
             })
             .any(shows_a_mutation)
+    }
+
+    fn may_show_a_file(&self) -> impl Iterator<Item = &RanIn> {
+        let ShellCall {
+            ran,
+            ran_with_files_shown_by_cat,
+            ..
+        } = self.within;
+        ran.iter().chain(ran_with_files_shown_by_cat)
     }
 }
 
@@ -175,6 +182,13 @@ fn holds_a_mutation(folder: Option<&Path>, file: &str) -> bool {
 }
 
 fn ran_by_the_substitutions_in(query: &str) -> Vec<Ran> {
+    [query, &with_files_shown_by_cat(query)]
+        .into_iter()
+        .flat_map(ran_by_the_substitutions_as_written_in)
+        .collect()
+}
+
+fn ran_by_the_substitutions_as_written_in(query: &str) -> Vec<Ran> {
     let in_parens = query.match_indices("$(").filter_map(|(at, begins)| {
         let inside = &query[at + begins.len()..];
         let mut open = 1_usize;

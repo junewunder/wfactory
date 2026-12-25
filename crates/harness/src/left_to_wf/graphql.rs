@@ -1,4 +1,5 @@
 const MUTATION: &str = "mutation";
+const BEGINS_AN_ESCAPE: char = '\\';
 const BLOCK_QUOTE: &str = "\"\"\"";
 
 pub fn is_a_mutation(document: &str) -> bool {
@@ -35,8 +36,13 @@ pub fn is_a_mutation(document: &str) -> bool {
 }
 
 pub fn names_a_mutation(text: &str) -> bool {
-    text.split(|c| !is_in_a_name(c))
-        .any(|name| name == MUTATION)
+    let mut after_a_backslash = false;
+    text.split_inclusive(|c| !is_in_a_name(c)).any(|piece| {
+        let name = name_at_the_start(piece);
+        let may_begin_with_an_escape = after_a_backslash;
+        after_a_backslash = piece.ends_with(BEGINS_AN_ESCAPE);
+        name == MUTATION || (may_begin_with_an_escape && name.ends_with(MUTATION))
+    })
 }
 
 fn is_in_a_name(c: char) -> bool {
@@ -60,7 +66,7 @@ fn length_of_a_string(text: &str) -> usize {
             return at + quote.len();
         }
         at += next.len_utf8();
-        if next == '\\' {
+        if next == BEGINS_AN_ESCAPE {
             at += text[at..].chars().next().map_or(0, char::len_utf8);
         }
     }

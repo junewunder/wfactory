@@ -197,6 +197,31 @@ fn a_graphql_query_passes_and_a_mutation_does_not_wherever_it_is_written() {
             "cat write.graphql; gh api graphql -f query=\"$(cat read.graphql)\"",
             false,
         ),
+        (
+            "gh api graphql -f query=\"$(</dev/null jq -r .query write.json)\"",
+            true,
+        ),
+        (
+            "gh api graphql -f query=\"$(</dev/null sh -c 'cat write.graphql')\"",
+            true,
+        ),
+        ("gh api graphql -F query=@- <<< \"$(<write.graphql)\"", true),
+        (r"gh api graphql -f query=$'\nmutation { a }'", true),
+        (
+            r"gh api graphql -f query=$'# close it\nmutation { a }'",
+            true,
+        ),
+        (r"gh api graphql -f query=$'\x6dutation { a }'", true),
+        (r"gh api graphql -F query=@- <<< $'\nmutation { a }'", true),
+        (
+            r"printf '\nmutation { a }' | gh api graphql -F query=@-",
+            true,
+        ),
+        (r"gh api graphql -f query=$'\nquery { a }'", false),
+        (
+            r"gh api graphql -f query=$'# no mutation\nquery { a }'",
+            false,
+        ),
         ("cat write.json | gh api graphql --input -", true),
         ("gh api graphql --input - < write.json", true),
         ("gh api graphql --input - < read.json", false),
@@ -211,6 +236,27 @@ fn a_graphql_query_passes_and_a_mutation_does_not_wherever_it_is_written() {
     ] {
         let wanted = mutates.then_some(Write::Mutation);
         assert_eq!(first_write(command, folder.path()), wanted, "{command}");
+    }
+}
+
+#[test]
+fn a_write_is_seen_behind_a_redirect_that_begins_a_substitution() {
+    for (command, wanted) in [
+        (
+            "url=$(< body.json gh api repos/o/r/issues --input -)",
+            Write::Api,
+        ),
+        (
+            "url=`< body.json gh api repos/o/r/issues --input -`",
+            Write::Api,
+        ),
+        ("$(<notes.md gh pr create -F -)", Write::PullRequest),
+        ("`<notes.md gh pr create -F -`", Write::PullRequest),
+        ("$(</dev/null git push origin HEAD)", Write::Push),
+        ("`</dev/null git push origin HEAD`", Write::Push),
+        (r"bash -c $'cd a\ngit push'", Write::Push),
+    ] {
+        assert_eq!(write(command), Some(wanted), "{command}");
     }
 }
 
@@ -417,6 +463,48 @@ fn a_push_from_a_repository_the_same_call_makes_passes_unless_the_call_names_ano
         (
             String::from(
                 "D=$(mktemp -d); git init -q --bare \"$D/r\"; git init -q -b main \"$D/c\"; cd \"$D/c\"; git remote add origin ../r; git commit -q --allow-empty -m a; git push -u origin main",
+            ),
+            true,
+        ),
+        (
+            String::from(
+                "R=$(mktemp -d); git init -q --bare $R; W=$(mktemp -d); git worktree add -q $W HEAD; cd $W && git push origin HEAD",
+            ),
+            false,
+        ),
+        (
+            String::from(
+                "R=$(mktemp -d); git init -q $R; git worktree add -q -b topic $R/w HEAD; cd $R/w && git push origin HEAD",
+            ),
+            false,
+        ),
+        (
+            String::from(
+                "R=$(mktemp -d); git init -q $R; W=$(mktemp -d); cp -r . $W; cd $W && git push origin HEAD",
+            ),
+            false,
+        ),
+        (
+            String::from(
+                "W=$(mktemp -d); git init -q $W; cp -r . $W; cd $W && git push origin HEAD",
+            ),
+            false,
+        ),
+        (
+            String::from(
+                "R=`mktemp -d`; git init -q $R; W=`mktemp -d`; cd $W && git push origin HEAD",
+            ),
+            false,
+        ),
+        (
+            String::from(
+                "R=$(mktemp -d); git init -q --bare $R; W=$(mktemp -d); git clone -q $R $W; cd $W; git push origin HEAD:main",
+            ),
+            true,
+        ),
+        (
+            String::from(
+                "R=$(mktemp -d); git init -q --bare $R; W=$(mktemp -d); git init -q $W; cd $W; cp $W/a $W/b; git push $R HEAD:main",
             ),
             true,
         ),

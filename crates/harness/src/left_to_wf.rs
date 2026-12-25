@@ -108,18 +108,23 @@ fn what_a_lanes_session_would_write(
 struct ShellCall {
     text: String,
     ran: Vec<RanIn>,
+    ran_with_files_shown_by_cat: Vec<RanIn>,
     ran_in_folders_as_named: Vec<RanIn>,
 }
 
 impl ShellCall {
     fn of(command: &str, folder: &Path) -> ShellCall {
-        let text = with_files_shown_by_cat(command);
         ShellCall {
-            ran: everything_ran_from(&text, folder),
-            ran_in_folders_as_named: everything_ran_in_the_past_with_folders_as_named(
-                &text, folder,
+            text: command.to_owned(),
+            ran: everything_ran_from(command, folder),
+            ran_with_files_shown_by_cat: everything_ran_from(
+                &with_files_shown_by_cat(command),
+                folder,
             ),
-            text,
+            ran_in_folders_as_named: everything_ran_in_the_past_with_folders_as_named(
+                &fixture::with_each_mktemp_told_apart(command),
+                folder,
+            ),
         }
     }
 
@@ -153,18 +158,24 @@ impl ShellCall {
 }
 
 fn with_files_shown_by_cat(command: &str) -> String {
+    with_each_substitution(command, |inside| {
+        let begins_with_a_file = inside
+            .trim_start()
+            .strip_prefix('<')
+            .is_some_and(|rest| !rest.starts_with(['<', '(']));
+        let shown_by = if begins_with_a_file { "cat " } else { "" };
+        format!("{shown_by}{inside}")
+    })
+}
+
+fn with_each_substitution(command: &str, mut rewritten: impl FnMut(&str) -> String) -> String {
     BEGIN_A_SUBSTITUTION
         .into_iter()
         .fold(command.to_owned(), |command, begins| {
             let mut parts = command.split(begins);
             let first = parts.next().unwrap_or_default().to_owned();
             parts.fold(first, |before, inside| {
-                let only_names_a_file = inside
-                    .trim_start()
-                    .strip_prefix('<')
-                    .is_some_and(|rest| !rest.starts_with(['<', '(']));
-                let shown_by = if only_names_a_file { "cat " } else { "" };
-                format!("{before}{begins}{shown_by}{inside}")
+                format!("{before}{begins}{}", rewritten(inside))
             })
         })
 }

@@ -6,7 +6,7 @@ use wf::guard::where_it_is_or_would_be;
 use wf::report::shell::git::{Act, Checkout, Does, GitCall, GitWords, what_git_would_do};
 use wf::report::shell::{Ran, RanIn, everything_ran_from};
 
-use super::{GIT, ShellCall, readings};
+use super::{GIT, ShellCall, readings, with_each_substitution};
 
 const TEMPORARY: [&str; 2] = ["/tmp", "/var/tmp"];
 const FILE_URL: &str = "file://";
@@ -21,10 +21,17 @@ const FILLED_IN_AS_IT_RUNS: [char; 2] = ['$', '`'];
 
 const MKTEMP: &str = "mktemp";
 const MADE_BY_MKTEMP: &str = "made-by-mktemp";
+const TOLD_APART_AS: &str = "--told-apart-as=";
 const MAKES_A_FOLDER: [&str; 6] = ["-d", "--directory", "-dt", "-td", "-dq", "-qd"];
 const IS_A_NAME_IN_THE_TEMPORARY_FOLDER: [&str; 5] = ["-t", "-dt", "-td", "--tmpdir", "-p"];
 const CHANGES_NO_PLACE: [&str; 2] = ["-q", "--quiet"];
 const MKTEMP_FILLS_IN: &str = "XXX";
+
+const BRINGS_A_FOLDER: [&str; 4] = ["cp", "ln", "mv", "rsync"];
+const NAMES_WHERE_IT_GOES_FIRST: char = 't';
+const MATCHES_SEVERAL: [char; 4] = ['*', '?', '[', '{'];
+const HOLDS_A_REPOSITORY: &str = ".git";
+const PLACES_A_WORK_TREE: [&str; 2] = ["add", "move"];
 
 struct TakesAValue {
     letters: &'static [char],
@@ -67,6 +74,10 @@ const OF_REMOTE: TakesAValue = TakesAValue {
     letters: &['m', 't'],
     long: &["--master", "--track"],
 };
+const OF_WORKTREE: TakesAValue = TakesAValue {
+    letters: &['b', 'B'],
+    long: &["--reason"],
+};
 const REPO: &str = "--repo";
 const OF_PUSH: TakesAValue = TakesAValue {
     letters: &['o'],
@@ -85,6 +96,9 @@ pub fn is_pushed_to(call: &ShellCall, at: usize) -> anyhow::Result<bool> {
     let (Some(from), Some(before)) = (named.get(at), named.get(..at)) else {
         return Ok(false);
     };
+    if named.len() != call.ran.len() || before.iter().any(may_bring_a_repository) {
+        return Ok(false);
+    }
     let before: Vec<&RanIn> = before
         .iter()
         .filter(|found| found.ran.program == GIT)
@@ -96,6 +110,12 @@ pub fn is_pushed_to(call: &ShellCall, at: usize) -> anyhow::Result<bool> {
         return Ok(false);
     }
     let folder = folder_git_starts_in(from);
+    if before
+        .iter()
+        .any(|found| may_make_a_work_tree_around(found, folder.as_deref()))
+    {
+        return Ok(false);
+    }
     let made_by: Vec<&RanIn> = before
         .into_iter()
         .filter(|found| {
@@ -103,7 +123,7 @@ pub fn is_pushed_to(call: &ShellCall, at: usize) -> anyhow::Result<bool> {
             made.is_some_and(|made| folder.as_ref().is_some_and(|from| from.starts_with(made)))
         })
         .collect();
-    let address = destination(&push.ran).filter(|named| is_an_address(named));
+    let address = destination(&from.ran).filter(|named| is_an_address(named));
     let is_cloned_from_elsewhere = || {
         made_by
             .iter()
@@ -221,6 +241,51 @@ fn may_move_a_later_push(found: &RanIn) -> bool {
             }
             _ => false,
         }
+}
+
+fn may_bring_a_repository(found: &RanIn) -> bool {
+    let Ran { program, args, .. } = &found.ran;
+    if !BRINGS_A_FOLDER.contains(&program.as_str()) {
+        return false;
+    }
+    let (flags, mut operands): (Vec<&String>, Vec<&String>) =
+        args.iter().partition(|arg| arg.starts_with('-'));
+    if !flags
+        .iter()
+        .any(|flag| flag.contains(NAMES_WHERE_IT_GOES_FIRST))
+    {
+        operands.pop();
+    }
+    let folder = found
+        .folder
+        .as_ref()
+        .and_then(|folder| settled(folder.to_str()?, None));
+    operands.into_iter().any(|source| {
+        source.contains(MATCHES_SEVERAL)
+            || settled(source, folder.as_deref()).is_none_or(|source| {
+                source.is_dir()
+                    || source
+                        .components()
+                        .any(|part| part.as_os_str() == HOLDS_A_REPOSITORY)
+            })
+    })
+}
+
+fn may_make_a_work_tree_around(found: &RanIn, folder: Option<&Path>) -> bool {
+    let words = GitWords::of(args_of(&found.ran));
+    let operands = OF_WORKTREE.operands(words.args);
+    let Some((does, places)) = operands.split_first() else {
+        return false;
+    };
+    let starts_in = folder_git_starts_in(found);
+    words.name == "worktree"
+        && PLACES_A_WORK_TREE.contains(does)
+        && places.iter().any(
+            |place| match (settled(place, starts_in.as_deref()), folder) {
+                (Some(place), Some(folder)) => folder.starts_with(place),
+                _ => true,
+            },
+        )
 }
 
 fn folder_git_starts_in(found: &RanIn) -> Option<PathBuf> {
@@ -397,23 +462,40 @@ fn with_what_mktemp_makes(named: &str) -> String {
         .into_iter()
         .find_map(|(begins, ends)| {
             let (command, below) = named.strip_prefix(begins)?.split_once(ends)?;
-            makes_a_temporary_folder(command).then(|| {
-                let made = std::env::temp_dir().join(MADE_BY_MKTEMP);
-                format!("{}{below}", made.display())
-            })
+            let told_apart_as = makes_a_temporary_folder(command)?;
+            let made = std::env::temp_dir().join(format!("{MADE_BY_MKTEMP}-{told_apart_as}"));
+            Some(format!("{}{below}", made.display()))
         })
         .unwrap_or_else(|| named.to_owned())
 }
 
-fn makes_a_temporary_folder(command: &str) -> bool {
+pub fn with_each_mktemp_told_apart(command: &str) -> String {
+    let mut seen = 0_usize;
+    with_each_substitution(command, |inside| {
+        let args = inside
+            .trim_start()
+            .strip_prefix(MKTEMP)
+            .filter(|args| args.starts_with(char::is_whitespace));
+        match args {
+            Some(args) => {
+                seen += 1;
+                format!("{MKTEMP} {TOLD_APART_AS}{seen}{args}")
+            }
+            None => inside.to_owned(),
+        }
+    })
+}
+
+fn makes_a_temporary_folder(command: &str) -> Option<String> {
     let ran = everything_ran_from(command, Path::new("/"));
     let [only] = ran.as_slice() else {
-        return false;
+        return None;
     };
-    let args = &only.ran.args;
+    let (told_apart_as, args) = only.ran.args.split_first()?;
+    let told_apart_as = told_apart_as.strip_prefix(TOLD_APART_AS)?;
     let has_one_of = |flags: &[&str]| args.iter().any(|arg| flags.contains(&arg.as_str()));
     let is_named_there = has_one_of(&IS_A_NAME_IN_THE_TEMPORARY_FOLDER);
-    command.trim_start().starts_with(MKTEMP)
+    let is_temporary_folder = command.trim_start().starts_with(MKTEMP)
         && only.ran.program == MKTEMP
         && has_one_of(&MAKES_A_FOLDER)
         && args.iter().all(|arg| {
@@ -428,7 +510,8 @@ fn makes_a_temporary_folder(command: &str) -> bool {
                 || (!arg.contains(FILLED_IN_AS_IT_RUNS)
                     && Path::new(arg).is_absolute()
                     && is_temporary(&where_it_is_or_would_be(&without_steps_up(Path::new(arg)))))
-        })
+        });
+    is_temporary_folder.then(|| told_apart_as.to_owned())
 }
 
 fn git(checkout: &Checkout, args: &[&str]) -> anyhow::Result<Option<String>> {
