@@ -1,4 +1,5 @@
 mod commands;
+mod status_section;
 
 use std::path::Path;
 

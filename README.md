@@ -142,9 +142,16 @@ Early, and Linux only: it needs a systemd user session. Lanes, landers,
 scopes (parts of the repo that each land under their own checks), review
 sessions, questions to the owner, jobs and child units a unit waits on,
 landing through pull requests, GitHub issues as a tracker, usage pauses and
-`up`/`down` with a stop time all work. Not built yet: lanes on a second
-machine and a status per scope. The open issues whose titles start "wf2:"
-are the list.
+`up`/`down` with a stop time all work. So does a stack lander
+(`stack-lander`), which lands several finished pull requests under one gate.
+Work under way is in the
+[open issues](https://github.com/junewunder/wfactory/issues).
+
+Not built yet:
+
+- [lanes on a second machine](https://github.com/junewunder/wfactory/issues/113)
+- [a status per scope](https://github.com/junewunder/wfactory/issues/196)
+- [a session that starts from a copy of an earlier one](https://github.com/junewunder/wfactory/issues/138)
 
 This is wfactory 2, written from scratch. wfactory 1, a Claude Code skill
 in TypeScript, is retired and kept at the tag
