@@ -1536,6 +1536,16 @@ END;
         sql: "ALTER TABLE run ADD COLUMN queue_cap INTEGER CHECK (queue_cap IS NULL OR queue_cap BETWEEN 1 AND 4294967295);",
         then: None,
     },
+    Migration {
+        name: "run_moving_to",
+        sql: "
+ALTER TABLE run ADD COLUMN moving_to TEXT
+  CHECK (moving_to IS NULL OR (length(moving_to) = 64 AND moving_to NOT GLOB '*[^0-9a-f]*'));
+ALTER TABLE run ADD COLUMN moving_since INTEGER
+  CHECK ((moving_to IS NULL) = (moving_since IS NULL) AND (moving_since IS NULL OR moving_since >= started_at));
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -1613,6 +1623,7 @@ fn rewrite_the_unit_table(tx: &Transaction<'_>, from: &str, to: &str) -> Result<
 pub struct StandingRun {
     pub id: i64,
     pub build: Option<String>,
+    pub moves: bool,
     pub understands: Understands,
 }
 
@@ -1635,6 +1646,11 @@ pub fn standing_run(conn: &Connection) -> Result<Option<StandingRun>, Error> {
         return Ok(None);
     }
     let build = if has("build")? { "build" } else { "NULL" };
+    let moves = if has("moving_to")? {
+        "moving_to IS NOT NULL"
+    } else {
+        "0"
+    };
     let records_schemas = has("build_schema")?;
     let schema = if records_schemas {
         "build_schema"
@@ -1643,13 +1659,14 @@ pub fn standing_run(conn: &Connection) -> Result<Option<StandingRun>, Error> {
     };
     Ok(conn
         .query_row(
-            &format!("SELECT id, {build}, {schema} FROM run WHERE ended_at IS NULL"),
+            &format!("SELECT id, {build}, {schema}, {moves} FROM run WHERE ended_at IS NULL"),
             [],
             |row| {
                 let schema: Option<i64> = row.get(2)?;
                 Ok(StandingRun {
                     id: row.get(0)?,
                     build: row.get(1)?,
+                    moves: row.get(3)?,
                     understands: match schema {
                         Some(schema) => Understands::Schema(schema),
                         None if records_schemas => Understands::OnlyAnOlderSchema,

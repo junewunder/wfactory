@@ -623,6 +623,7 @@ field TakeWait::QueueFull::held_by: QueueHeld
 field TakeWait::QueueFullOnTheOwner::cap: QueueCap
 field TakeWait::QueueFullOnTheOwner::held_by: QueueHeld
 field TakeWait::QueueFullOnTheOwner::on_the_owner: Vec<String>
+field TakeWait::RunMoves::to: os::build::Build
 field TakeWait::Waiting::moving: u32
 field TakeWait::Waiting::on_the_owner: Vec<String>
 field Took::Claimed::0: Box<tracker::types::Claim>
@@ -1666,6 +1667,7 @@ field tracker::error::Error::Stale::id: UnitId
 field tracker::error::Error::Stale::state: UnitState
 field tracker::error::Error::StopTimePassedInTheWait::0: jiff::Timestamp
 field tracker::error::Error::Store::0: store::error::Error
+field tracker::error::Error::TakenSinceTheReplay::unit: UnitId
 field tracker::error::Error::TurnGone::id: tracker::branch_turns::TurnId
 field tracker::error::Error::WaitCycle::circle: String
 field tracker::error::Error::WaitCycle::id: UnitId
@@ -1783,6 +1785,8 @@ field tracker::probes::NextLook::name: String
 field tracker::probes::ProbeRan::arg: String
 field tracker::probes::ProbeRan::name: String
 field tracker::probes::ProbeRan::probed: tracker::types::Probed
+field tracker::run_move::RunMove::since: jiff::Timestamp
+field tracker::run_move::RunMove::to: os::build::Build
 field tracker::runs::LeftDown::at: jiff::Timestamp
 field tracker::runs::LeftDown::retry_at: Option<jiff::Timestamp>
 field tracker::runs::LeftDown::why: String
@@ -1796,6 +1800,7 @@ field tracker::runs::Run::id: tracker::runs::RunId
 field tracker::runs::Run::kinds: Vec<String>
 field tracker::runs::Run::lanes: u32
 field tracker::runs::Run::left_down: std::collections::BTreeMap<u32, tracker::runs::LeftDown>
+field tracker::runs::Run::moving: Option<tracker::run_move::RunMove>
 field tracker::runs::Run::only: Vec<String>
 field tracker::runs::Run::queue_cap: Option<std::num::NonZeroU32>
 field tracker::runs::Run::retrying: std::collections::BTreeMap<u32, tracker::seats::Retrying>
@@ -1916,6 +1921,7 @@ field tracker::types::Taken::candidate: tracker::types::Candidate
 field tracker::types::Taken::unit: Unit
 field tracker::waits::Resume::ReadyUnderOtherLabels::ready: u32
 field tracker::waits::Resume::Resumed::0: Box<tracker::types::Claim>
+field tracker::waits::Resume::RunMoves::to: os::build::Build
 field tracker::waits::Waiting::attempt: u32
 field tracker::waits::Waiting::effect: i64
 field tracker::waits::Waiting::gave_up: bool
@@ -2461,6 +2467,7 @@ fn Tracker::with_only_units(self, Option<&[UnitId]>) -> Tracker<'store>, in impl
 fn Tracker::with_queue_cap(self, impl Into<QueueCap>) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_too_long(self, Vec<String>) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::withdraw(&mut self, &QuestionRef, &str, jiff::Timestamp) -> Result<tracker::types::Settled, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::working_on(self, Option<os::build::Build>) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Trusted::comment(&self, &str) -> bool, in impl Trusted
 fn Trusted::everything() -> Trusted, in impl Trusted
 fn Trusted::text(&self, &str) -> bool, in impl Trusted
@@ -2745,6 +2752,7 @@ fn tracker::runs::Run::grace_ends(&self) -> Option<jiff::Timestamp>, in impl tra
 fn tracker::runs::Run::kind_of(&self, u32) -> Option<&str>, in impl tracker::runs::Run
 fn tracker::runs::Run::labels(&self) -> LabelFilter, in impl tracker::runs::Run
 fn tracker::runs::Run::labels_of(&self, u32) -> LabelFilter, in impl tracker::runs::Run
+fn tracker::runs::Run::leaves_behind(&self, &os::build::Build) -> Option<&os::build::Build>, in impl tracker::runs::Run
 fn tracker::runs::Run::members_start_since(&self) -> Option<jiff::Timestamp>, in impl tracker::runs::Run
 fn tracker::runs::Run::next_try(&self, u32, jiff::Timestamp) -> Option<jiff::Timestamp>, in impl tracker::runs::Run
 fn tracker::runs::Run::on_build(&self, &os::build::Build) -> bool, in impl tracker::runs::Run
@@ -3098,6 +3106,7 @@ impl Clone for tracker::priorities::NewPriority
 impl Clone for tracker::priorities::Prioritized
 impl Clone for tracker::probes::NextLook
 impl Clone for tracker::probes::ProbeRan
+impl Clone for tracker::run_move::RunMove
 impl Clone for tracker::runs::LeftDown
 impl Clone for tracker::runs::Run
 impl Clone for tracker::runs::RunBuild
@@ -3552,6 +3561,7 @@ impl Eq for tracker::priorities::KeptPriority
 impl Eq for tracker::priorities::NewPriority
 impl Eq for tracker::probes::NextLook
 impl Eq for tracker::probes::ProbeRan
+impl Eq for tracker::run_move::RunMove
 impl Eq for tracker::runs::LeftDown
 impl Eq for tracker::runs::Run
 impl Eq for tracker::runs::RunBuild
@@ -3973,6 +3983,7 @@ impl PartialEq for tracker::priorities::NewPriority
 impl PartialEq for tracker::priorities::Prioritized
 impl PartialEq for tracker::probes::NextLook
 impl PartialEq for tracker::probes::ProbeRan
+impl PartialEq for tracker::run_move::RunMove
 impl PartialEq for tracker::runs::LeftDown
 impl PartialEq for tracker::runs::Run
 impl PartialEq for tracker::runs::RunBuild
@@ -4266,6 +4277,7 @@ impl serde::Serialize for tracker::plan::PlannedNeed
 impl serde::Serialize for tracker::plan::PlannedUnit
 impl serde::Serialize for tracker::priorities::KeptPriority
 impl serde::Serialize for tracker::probes::ProbeRan
+impl serde::Serialize for tracker::run_move::RunMove
 impl serde::Serialize for tracker::runs::LeftDown
 impl serde::Serialize for tracker::runs::Run
 impl serde::Serialize for tracker::runs::RunBuild
@@ -4673,6 +4685,7 @@ impl std::fmt::Debug for tracker::priorities::NewPriority
 impl std::fmt::Debug for tracker::priorities::Prioritized
 impl std::fmt::Debug for tracker::probes::NextLook
 impl std::fmt::Debug for tracker::probes::ProbeRan
+impl std::fmt::Debug for tracker::run_move::RunMove
 impl std::fmt::Debug for tracker::runs::LeftDown
 impl std::fmt::Debug for tracker::runs::Run
 impl std::fmt::Debug for tracker::runs::RunBuild
@@ -5134,6 +5147,7 @@ struct tracker::priorities::ClosedIssue, unnamed
 struct tracker::priorities::KeptPriority, unnamed
 struct tracker::probes::NextLook, unnamed
 struct tracker::probes::ProbeRan, unnamed
+struct tracker::run_move::RunMove, unnamed
 struct tracker::runs::LeftDown, unnamed
 struct tracker::runs::Run, unnamed
 struct tracker::runs::RunBuild, unnamed
@@ -5409,6 +5423,7 @@ variant TakeWait::NothingFits {}, open
 variant TakeWait::OnlyOtherLabels {}, open
 variant TakeWait::QueueFull {}, open
 variant TakeWait::QueueFullOnTheOwner {}, open
+variant TakeWait::RunMoves {}, open
 variant TakeWait::Waiting {}, open
 variant Tier::Summary, open
 variant Tier::Wake, open
@@ -5858,6 +5873,7 @@ variant tracker::error::Error::Sqlite()
 variant tracker::error::Error::Stale {}
 variant tracker::error::Error::StopTimePassedInTheWait()
 variant tracker::error::Error::Store()
+variant tracker::error::Error::TakenSinceTheReplay {}
 variant tracker::error::Error::TurnGone {}
 variant tracker::error::Error::WaitCycle {}
 variant tracker::error::Error::WaitsOnItself {}
@@ -5922,6 +5938,7 @@ variant tracker::types::Resolved::Withdrawn
 variant tracker::waits::Resume::NoneReady
 variant tracker::waits::Resume::ReadyUnderOtherLabels {}
 variant tracker::waits::Resume::Resumed()
+variant tracker::waits::Resume::RunMoves {}
 variant tracker::waits::StalledIn::Parked
 variant tracker::waits::StalledIn::Stuck
 variant tracker::when::Foreseen::AtRest {}

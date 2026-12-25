@@ -227,6 +227,7 @@ pub struct Take<'a> {
     pub(crate) queue_cap: QueueCap,
     pub(crate) too_long: Vec<String>,
     pub(crate) among: Option<&'a [tracker::UnitId]>,
+    pub(crate) works_on: Option<os::Build>,
     pub(crate) repo: &'a Repo,
     pub(crate) git_limit: Duration,
     pub(crate) gh: &'a Gh,
@@ -308,6 +309,7 @@ impl<'a> Take<'a> {
             .with_labels(labels)
             .with_too_long(self.too_long.clone())
             .with_only_units(self.among)
+            .working_on(self.works_on.clone())
             .with_fenced_keys(GITHUB_KEY_PREFIX)
             .with_only_kinds(kinds)
             .claim(self.holder, self.ttl, self.now)
@@ -343,6 +345,7 @@ impl<'a> Take<'a> {
             .with_labels(self.labels.clone())
             .with_too_long(self.too_long.clone())
             .with_only_units(self.among)
+            .working_on(self.works_on.clone())
     }
 
     pub(crate) fn may_claim(&self, unit: Option<tracker::UnitId>) -> bool {
@@ -451,6 +454,7 @@ pub fn take_by_key(
             queue_cap: QueueCap::Factorys(u32::MAX),
             too_long: Vec::new(),
             among: None,
+            works_on: None,
             repo: by_key.repo,
             git_limit: by_key.git_limit,
             gh: by_key.gh,

@@ -863,6 +863,15 @@ impl Status {
         self.claims_held.is_some() || self.held_by_hand.is_some() || self.outside_hours.is_some()
     }
 
+    fn move_line(&self) -> Option<String> {
+        let moving = self.run.as_ref()?.moving.as_ref()?;
+        Some(format!(
+            "lanes and landers hold still for a move to wf build {}, told by up at {}",
+            moving.to,
+            clock_time(moving.since)
+        ))
+    }
+
     fn why_claims_are_held(&self) -> Option<String> {
         let by_hand = self.held_by_hand.as_ref().map(|held| {
             format!(
@@ -880,7 +889,12 @@ impl Status {
             .outside_hours
             .as_ref()
             .map(crate::up::outside_hours_line);
-        let every: Vec<_> = by_hand.into_iter().chain(by_up).chain(by_hours).collect();
+        let every: Vec<_> = by_hand
+            .into_iter()
+            .chain(by_up)
+            .chain(by_hours)
+            .chain(self.move_line())
+            .collect();
         (!every.is_empty()).then(|| every.join(", and "))
     }
 
@@ -1202,6 +1216,11 @@ impl Render for Status {
                 held_until(held),
                 clock_time(held.since),
                 held.why
+            ));
+        }
+        if let Some(line) = self.move_line() {
+            text.push_str(&format!(
+                "  {line}. What is in flight goes on, and the keeper of that wf build starts them again. If this line stays, that keeper did not start: run up again from that wf build\n"
             ));
         }
         if let Some(outside) = &self.outside_hours {

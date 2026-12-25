@@ -271,7 +271,13 @@ pub fn land_queue(
                 tip(setup)
             };
             let now = setup.clock.now();
-            match Tracker::new(setup.store).take(now, tip.as_deref(), &takes)? {
+            let works_on = setup.settings.build.build()?;
+            let taken = Tracker::new(setup.store).working_on(Some(works_on)).take(
+                now,
+                tip.as_deref(),
+                &takes,
+            )?;
+            match taken {
                 Some(taken) => {
                     record_pause(setup, None);
                     (vec![taken], true)

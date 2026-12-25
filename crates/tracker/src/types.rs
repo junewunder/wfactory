@@ -361,6 +361,9 @@ pub enum Wait {
     NothingFits {
         queued: u32,
     },
+    RunMoves {
+        to: os::Build,
+    },
     LeftRunning {
         waits: Vec<String>,
     },
@@ -436,6 +439,10 @@ impl Display for Wait {
                 f,
                 "a queued unit this lane takes waits for a job its last attempt left running, and is claimed once the job ends, at its limit at the latest: {}",
                 waits.join("; ")
+            ),
+            Wait::RunMoves { to } => write!(
+                f,
+                "the run moves to wf build {to}, and this process is of another: what it holds goes on, and the lanes and landers of that wf build take what is left"
             ),
             Wait::NothingFits { queued } => write!(
                 f,

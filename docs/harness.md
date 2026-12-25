@@ -305,6 +305,9 @@ Everything it promises nothing about is the factory's own Rust.
   At the end of a run the keeper keeps trying for a minute, and leaves the rest to the next run's keeper.
 - A run keeps its own copy of the factory.
   Only `up` moves the keeper, lanes and landers to another wf build.
+  From the moment `up` tells a run to move, its lanes and landers on another build claim, resume and land nothing new, and wait to be replaced; what they hold goes on.
+  A unit one of them took while `up` replayed is replayed too before the run is told, and `up` moves nothing when they keep taking units through 10 replays.
+  If the new keeper never starts, `status` says that lanes and landers hold still for a move: run `up` again from the build it names, or from the run's own build to stay there.
   The owner's commands and tool servers still use their checkout.
   So a merged change is not yet in use: `Hand::run_copy` reads the revision the copy was built from and `Hand::run_holds` says whether that holds a commit.
   When it cannot tell it says why, and that is never a no.

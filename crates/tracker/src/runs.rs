@@ -11,7 +11,7 @@ use crate::grants::{grants, grants_used, needed_to_change};
 use crate::session_settings::{log_settings_changed, settings_at, write_settings};
 use crate::{
     Acting, ClaimHours, Error, GoalSeat, Grantable, Hours, LabelFilter, NewQueueCap, NewSetting,
-    OwnerAction, Retrying, Setting, SettingPlace, UnitId,
+    Onto, OwnerAction, Retrying, RunMove, Setting, SettingPlace, UnitId,
 };
 
 pub const DEFAULT_GRACE: SignedDuration = SignedDuration::from_mins(20);
@@ -69,6 +69,8 @@ pub struct Run {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub retrying: BTreeMap<u32, Retrying>,
     pub build: Option<RunBuild>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moving: Option<RunMove>,
     #[serde(skip)]
     pub environment: Option<RunEnvironment>,
     #[serde(skip)]
@@ -372,6 +374,7 @@ pub struct Opened {
 pub struct Runs<'store> {
     pub(crate) store: &'store mut Store,
     pub(crate) acting: Acting,
+    pub(crate) onto: Option<Onto>,
 }
 
 impl<'store> Runs<'store> {
@@ -379,6 +382,7 @@ impl<'store> Runs<'store> {
         Runs {
             store,
             acting: Acting::default(),
+            onto: None,
         }
     }
 
@@ -554,6 +558,9 @@ impl<'store> Runs<'store> {
                         queue_cap
                     ],
                 )?;
+                if let Some(onto) = &self.onto {
+                    crate::run_move::tell(&mut change, run, onto, self.acting.name(), now)?;
+                }
                 crate::seats::up_brings_back(&mut change, run.id, self.acting.name(), now)?;
                 (run.id, false)
             }
@@ -677,7 +684,7 @@ impl<'store> Runs<'store> {
         build: &os::Build,
         stamp: impl FnOnce() -> Timestamp,
     ) -> Result<Run, Error> {
-        let change = self.store.change()?;
+        let mut change = self.store.change()?;
         let now = stamp();
         let moved = change.sql().execute(
             "UPDATE run SET build = ?2, build_at = max(?3, started_at), build_schema = ?4
@@ -689,6 +696,9 @@ impl<'store> Runs<'store> {
                 store::SCHEMA_VERSION
             ],
         )? == 1;
+        if moved {
+            crate::run_move::arrive(&mut change, seen.id, build, now)?;
+        }
         let run = load(change.sql(), seen.id)?.ok_or(Error::NoSuchRun(seen.id))?;
         change.commit()?;
         if moved {
@@ -973,7 +983,7 @@ pub fn queued_kinds(conn: &Connection) -> Result<Vec<String>, Error> {
         .collect::<Result<_, _>>()?)
 }
 
-const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at, build_schema, stack_lander, environment, environment_at, hours, queue_cap";
+const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at, build_schema, stack_lander, environment, environment_at, hours, queue_cap, moving_to, moving_since";
 
 pub fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
     let id: Option<i64> = conn
@@ -1032,6 +1042,8 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
     let environment_at: Option<i64> = row.get(14)?;
     let hours: Option<String> = row.get(15)?;
     let queue_cap: Option<i64> = row.get(16)?;
+    let moving_to: Option<String> = row.get(17)?;
+    let moving_since: Option<i64> = row.get(18)?;
     Ok((|| {
         Ok(Run {
             id,
@@ -1088,6 +1100,17 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
                     })?,
                     since: corrupt_time(id, "build_at", since)?,
                     schema: build_schema,
+                }),
+                _ => None,
+            },
+            moving: match (moving_to, moving_since) {
+                (Some(to), Some(since)) => Some(RunMove {
+                    to: os::Build::parse(&to).ok_or_else(|| Error::CorruptRun {
+                        id,
+                        column: "moving_to",
+                        value: to.clone(),
+                    })?,
+                    since: corrupt_time(id, "moving_since", since)?,
                 }),
                 _ => None,
             },

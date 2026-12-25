@@ -151,6 +151,7 @@ mod tests {
     fn up_names_each_unit_in_flight_and_for_one_handed_back_how_long_its_session_ran() {
         let now = jiff::Timestamp::from_second(1_800_000_000 + 57 * 60).unwrap();
         let line = InFlight {
+            replayed: None,
             run: None,
             restarts: false,
             changes: Default::default(),
@@ -225,6 +226,7 @@ mod tests {
         let counted = Some(PutBack::Counted);
         let gets_stuck = Some(PutBack::GetsStuck);
         let flight = InFlight {
+            replayed: None,
             run: None,
             restarts: false,
             changes: Default::default(),

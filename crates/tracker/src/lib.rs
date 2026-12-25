@@ -51,6 +51,7 @@ mod questions;
 mod queue_cap;
 mod requeues;
 mod restored;
+mod run_move;
 mod runs;
 mod schedule;
 mod scope_seats;
@@ -81,6 +82,7 @@ use crate::grants::drop_grants_used;
 use crate::labels::set_labels;
 use crate::lander_takes::TAKES;
 use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
+use crate::run_move::held_for_a_move;
 use crate::waits::{moving_without_the_owner, waiting_taken};
 
 pub use crate::acting::{
@@ -174,6 +176,7 @@ pub use crate::questions::{
 pub use crate::queue_cap::{NewQueueCap, QueueCap};
 pub use crate::requeues::Requeued;
 pub use crate::restored::{HandedBack, settle_restored};
+pub use crate::run_move::{Onto, ReplayedUpTo, RunMove};
 pub use crate::runs::open_run as open_run_in;
 pub use crate::runs::{
     DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunEnvironment,
@@ -244,6 +247,7 @@ pub struct Tracker<'store> {
     fenced_keys: Option<String>,
     only_kinds: Option<String>,
     only_units: Option<Vec<UnitId>>,
+    works_on: Option<os::Build>,
     acting: Acting,
 }
 
@@ -272,6 +276,7 @@ impl<'store> Tracker<'store> {
             fenced_keys: None,
             only_kinds: None,
             only_units: None,
+            works_on: None,
             acting: Acting::default(),
         }
     }
@@ -293,6 +298,11 @@ impl<'store> Tracker<'store> {
 
     pub fn with_only_units(mut self, units: Option<&[UnitId]>) -> Tracker<'store> {
         self.only_units = units.map(<[UnitId]>::to_vec);
+        self
+    }
+
+    pub fn working_on(mut self, build: Option<os::Build>) -> Tracker<'store> {
+        self.works_on = build;
         self
     }
 
@@ -479,7 +489,11 @@ impl<'store> Tracker<'store> {
         let fenced = self.fenced_keys.clone();
         let kinds = self.only_kinds.clone();
         let units = self.only_units();
+        let works_on = self.works_on.clone();
         let mut change = self.begin()?;
+        if let Some(moves) = held_for_a_move(change.sql(), works_on.as_ref())? {
+            return Ok(Err(moves));
+        }
         let next: Option<i64> = change
             .sql()
             .query_row(
@@ -770,7 +784,12 @@ impl<'store> Tracker<'store> {
         tip: Option<&str>,
         takes: &LanderTakes,
     ) -> Result<Option<Taken>, Error> {
+        let works_on = self.works_on.clone();
         let mut change = self.begin()?;
+        if let Some(moves) = held_for_a_move(change.sql(), works_on.as_ref())? {
+            tracing::info!(name: "lander.run_moves", waits = %moves, "lander.run_moves");
+            return Ok(None);
+        }
         let takes = takes.params();
         let mut values = takes.named().to_vec();
         values.push((":tip", &tip));

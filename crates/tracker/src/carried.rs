@@ -201,6 +201,7 @@ pub fn bring_back_seats(
     acting: &Acting,
     now: Timestamp,
 ) -> Result<(), Error> {
+    crate::run_move::call_off_in_any_schema(change, run, acting.name(), now)?;
     crate::seats::up_brings_back(change, run, acting.name(), now)
 }
 
