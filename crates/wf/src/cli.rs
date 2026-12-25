@@ -2,6 +2,7 @@ mod at_command;
 mod cache_command;
 mod global;
 mod goal_lane_command;
+mod guards_command;
 mod hook_args;
 mod hosts_command;
 mod job_command;
@@ -37,6 +38,7 @@ pub use self::at_command::*;
 pub use self::cache_command::*;
 pub use self::global::*;
 pub use self::goal_lane_command::*;
+pub use self::guards_command::*;
 pub use self::hook_args::*;
 pub use self::hosts_command::*;
 pub use self::job_command::*;
@@ -132,6 +134,10 @@ impl FactoryCli {
         {
             let by = self.global.by.as_deref().unwrap_or(OWNER_ACTOR);
             return Ok(Acting::new(by, note)?);
+        }
+        if let FactoryCommand::Guards(GuardsCommand::Allow(AllowArgs { why, .. })) = &self.command {
+            let by = self.global.by.as_deref().unwrap_or(OWNER_ACTOR);
+            return Ok(Acting::new(by, why)?);
         }
         self.global.acting(self.command.owner_act())
     }
@@ -427,12 +433,17 @@ pub enum FactoryCommand {
         after_help = "They are kept in hosts.toml, beside machine.toml in wf's config folder, for every factory of yours. --machine NAME goes anywhere before a --, and every other argument reaches the program there as you gave it. That program reads them, so a file named in one is a file there, and an option it is too old for gets its own message. Only its own wf opens its state. The ssh sign-in must need no password, since none is asked for. If ssh itself fails, the command says that the machine did not answer and ends with 255. With this machine's own name the command runs here, without ssh."
     )]
     Hosts(HostsCommand),
+    #[command(
+        subcommand,
+        about = "Let a call through that a guard of Factory::guard refused to a session someone opened"
+    )]
+    Guards(GuardsCommand),
     #[command(hide = true)]
     Keep,
     #[command(
         hide = true,
         about = "Answer one hook of an agent app: read its JSON on stdin and print what the factory's guards, start lines and handlers say of it, or nothing",
-        after_help = "Run by the launcher mcp --install writes, not by hand. In a session someone opened it keeps that session's record, opening the state at its start, at its end, and otherwise at most once a minute. The record and each handler are worked on at the same time, and each waits at most 0.3 seconds for a database another process holds locked: then the record is left for the next event, and a handler that needs the store fails. In a lane's session with no handler (Factory::on_hook), no guard (Factory::guard) and no start line (Factory::start_line) registered it reads nothing and opens no state. With no handler, it reads each moment's input and, beside that record, opens the state only at a session's start, to tell the session the start lines, at a prompt that names an issue, if the factory has an issue lane and tells of its issues (Factory::tells_of_named_issues), and for a tool call that a guard answers, fails on or has to look at the state for. A guard that fails lets the call through. A handler that fails, input it cannot read and a state directory it cannot open are said on stderr and never refuse a call: it exits 0, and only the refusal of a guard or a handler refuses. An argument it does not know exits 2, which an agent app takes as a refusal, so an app is only ever pointed at the launcher."
+        after_help = "Run by the launcher mcp --install writes, not by hand. In a session someone opened it keeps that session's record, opening the state at its start, at its end, and otherwise at most once a minute. The record and each handler are worked on at the same time, and each waits at most 0.3 seconds for a database another process holds locked: then the record is left for the next event, and a handler that needs the store fails. In a lane's session with no handler (Factory::on_hook), no guard (Factory::guard) and no start line (Factory::start_line) registered it reads nothing and opens no state. With no handler, it reads each moment's input and, beside that record, opens the state only at a session's start, to tell the session the start lines, at a prompt that names an issue, if the factory has an issue lane and tells of its issues (Factory::tells_of_named_issues), and for a tool call that a guard answers, fails on or has to look at the state for. A guard that fails lets the call through. In a session someone opened, a guard's refusal ends with a code for guards allow. A handler that fails, input it cannot read and a state directory it cannot open are said on stderr and never refuse a call: it exits 0, and only the refusal of a guard or a handler refuses. An argument it does not know exits 2, which an agent app takes as a refusal, so an app is only ever pointed at the launcher."
     )]
     Hook(HookArgs),
     #[command(hide = true, name = crate::up::DESCRIBE_FOR_UP)]

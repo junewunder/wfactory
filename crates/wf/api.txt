@@ -27,6 +27,7 @@ const QUEUE_KIND: &str
 const SHARED_SCOPE: &str
 const Submitter::ALL: [Submitter; _], in impl Submitter
 const first_look::HANDLER: hook::Handler
+const guard::REFUSALS_DIR: &str
 const report::BASH_TOOL: &str
 const report::EDIT_TOOLS: [&str; _]
 const report::GREP_TOOL: &str
@@ -802,6 +803,8 @@ field guard::Guard::examples: guard::Examples
 field guard::Guard::looks_again: Option<guard::LooksAgain>
 field guard::Guard::name: String
 field guard::Guard::stops: guard::Pattern
+field guard::KeptRefusals::file: std::path::PathBuf
+field guard::KeptRefusals::session: String
 field guard::Pattern::Edits::0: Vec<String>
 field guard::Pattern::Runs::0: Vec<guard::CommandLine>
 field guard::Pattern::Where::0: fn(&guard::Asked<'_>) -> bool
@@ -2793,6 +2796,8 @@ fn guard::CommandLine::new(&str, &[&str]) -> guard::CommandLine, in impl guard::
 fn guard::Example::edits(&str) -> guard::Example, in impl guard::Example
 fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
 fn guard::faults(&[guard::Guard]) -> Vec<String>
+fn guard::forget_refusals(&std::path::Path, impl Fn(&guard::KeptRefusals) -> anyhow::Result<bool>) -> anyhow::Result<()>
+fn guard::kept_refusals(&std::path::Path) -> anyhow::Result<Vec<guard::KeptRefusals>>
 fn harness_tools() -> impl Iterator<Item = &'static str>
 fn hook::App::edited_file(self, &hook::Call) -> Option<&std::path::Path>, in impl hook::App
 fn hook::App::has_a_tool_that_changes_no_file(self, &hook::Call) -> bool, in impl hook::App
@@ -3242,6 +3247,7 @@ impl Clone for guard::Example
 impl Clone for guard::Examples
 impl Clone for guard::Found
 impl Clone for guard::Guard
+impl Clone for guard::KeptRefusals
 impl Clone for guard::Pattern
 impl Clone for hook::Answer
 impl Clone for hook::App
@@ -3782,6 +3788,7 @@ impl Eq for guard::CommandLine
 impl Eq for guard::Example
 impl Eq for guard::Examples
 impl Eq for guard::Found
+impl Eq for guard::KeptRefusals
 impl Eq for hook::Answer
 impl Eq for hook::App
 impl Eq for hook::Limits
@@ -4228,6 +4235,7 @@ impl PartialEq for guard::CommandLine
 impl PartialEq for guard::Example
 impl PartialEq for guard::Examples
 impl PartialEq for guard::Found
+impl PartialEq for guard::KeptRefusals
 impl PartialEq for hook::Answer
 impl PartialEq for hook::App
 impl PartialEq for hook::Call
@@ -4973,6 +4981,7 @@ impl std::fmt::Debug for guard::Example
 impl std::fmt::Debug for guard::Examples
 impl std::fmt::Debug for guard::Found
 impl std::fmt::Debug for guard::Guard
+impl std::fmt::Debug for guard::KeptRefusals
 impl std::fmt::Debug for guard::Pattern
 impl std::fmt::Debug for hook::Answer
 impl std::fmt::Debug for hook::App
@@ -5535,6 +5544,7 @@ struct guard::CommandLine, open
 struct guard::Examples, open
 struct guard::Found, open
 struct guard::Guard, open
+struct guard::KeptRefusals, open
 struct hook::Call, open
 struct hook::Event, open
 struct hook::Limits, open

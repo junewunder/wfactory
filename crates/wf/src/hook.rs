@@ -149,6 +149,12 @@ impl App {
         }
     }
 
+    pub(crate) fn what_makes_it_the_same_call(self, call: &Call) -> Value {
+        match self {
+            App::ClaudeCode => claude_code::what_makes_it_the_same_call(call),
+        }
+    }
+
     pub fn leaves_its_command_running(self, call: &Call, ended: &Ended) -> bool {
         match self {
             App::ClaudeCode => claude_code::leaves_its_command_running(call, ended),

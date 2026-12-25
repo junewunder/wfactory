@@ -737,6 +737,11 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      `looks_again` answers with a `wf::guard::Found`, which carries its own `Refuse` or `Warn`, and `wf::guard::Asked::time_left` says how long it may still take.
      A guard that fails, panics or runs over the limit lets the call through and logs `guard.failed`; one that answers logs `guard.fired`.
      It is asked again at the next call, however often it failed.
+     In a session someone opened, a refusal ends with a code, and `guards allow CODE`, which the person types in a terminal of their own, lets that same call through once.
+     The same call has the same tool, arguments and folder; only a shell command's description and time limit may differ.
+     `--for 2h` keeps the guard quiet in that session for that long, and `guards allow --help` says how long a code holds.
+     A session that runs `guards allow` through a tool is refused, which stops a slip and not a script, and a lane's session is shown no code.
+     So never tell a session to allow a call itself, and write a guard's `instead` as if nobody could.
      Hold `wf::guard::faults(factory.guards())` empty in a test: it tries each guard on its own examples.
    - a person who reads only the session's own account of what it checked → `Factory::tells_the_person_what_was_checked`.
      At a stop the person sees one line that names what passed on these files, what failed and what was not checked and why, and the session is told nothing of it.

@@ -34,7 +34,7 @@ fn judged(guards: &[Guard], event: Event) -> Judged<'_> {
 }
 
 fn answer(guards: &[Guard], example: &Example) -> hook::Answer {
-    judged(guards, example.event()).answer()
+    judged(guards, example.event()).answer(&Settled::default(), "f")
 }
 
 fn stops(pattern: &Pattern, example: &Example) -> bool {
@@ -79,7 +79,7 @@ fn a_glob_is_read_from_the_top_of_the_checkout_and_an_absolute_one_from_the_root
             Answer::Refuse,
             Pattern::Edits(vec![glob.into()]),
         )];
-        judged(&guards, event).answer() != hook::Answer::Nothing
+        judged(&guards, event).answer(&Settled::default(), "f") != hook::Answer::Nothing
     };
     for (glob, file, stopped) in [
         ("deep/*.lock", "a.lock", true),
@@ -148,7 +148,7 @@ fn a_guard_that_panics_or_fails_lets_the_call_through_and_the_others_still_answe
     let event = Example::runs("fold --wet").event();
     let judged = judged(&guards, event);
     assert_eq!(
-        judged.answer(),
+        judged.answer(&Settled::default(), "f"),
         hook::Answer::ForAgent(String::from("warns forbids it. Do as warns says."))
     );
     let broken: Vec<(&str, &Failure)> = judged
@@ -180,7 +180,7 @@ fn the_second_look_is_asked_only_about_a_call_the_pattern_matches_and_has_the_la
         };
         Judging::all_at_once(std::slice::from_ref(&asks), &event, look_again, LONG_ENOUGH)
             .judged()
-            .answer()
+            .answer(&Settled::default(), "f")
     };
     let found = |answer| Found {
         answer,
@@ -279,4 +279,14 @@ fn a_guard_with_a_blank_no_example_or_a_wrong_one_is_named_with_what_to_correct(
         matches!(twice.as_slice(), [one] if one.contains("two guards are named")),
         "{twice:?}"
     );
+}
+
+#[test]
+fn the_guard_on_allowing_is_right_about_its_own_examples_under_every_name_of_the_program() {
+    for programs in [&["papers"][..], &["papers", "harness"]] {
+        assert_eq!(faults(&[that_only_a_person_allows(programs)]), [""; 0]);
+    }
+    let guard = that_only_a_person_allows(&["papers", "harness"]);
+    let by_its_binary = Example::runs("target/debug/harness guards allow k7qmx");
+    assert!(guard.matches_example(&by_its_binary).unwrap());
 }

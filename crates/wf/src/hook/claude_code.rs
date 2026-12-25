@@ -84,6 +84,7 @@ pub const HOW_TO_GET_ITS_TOOLS_BACK: &str =
     "Reconnect the server wf under /mcp, or start a new session";
 pub const HOW_TO_BE_ASKED_FOR_APPROVAL: &str = "Approve or reconnect the server wf under /mcp; if it is not listed there, run `claude mcp reset-project-choices` in this checkout and start a new session, which asks again";
 const SHELL: &str = "Bash";
+const CHANGE_NOTHING_A_COMMAND_DOES: [&str; 2] = ["description", "timeout"];
 const WRITE: &str = "Write";
 const RUNS_ON_WHILE_THE_SESSION_WORKS: &str = "Monitor";
 const CHANGE_NO_FILE: [&str; 20] = [
@@ -138,6 +139,16 @@ pub fn shell_command(call: &Call) -> Option<&str> {
         SHELL => call.input["command"].as_str(),
         _ => None,
     }
+}
+
+pub fn what_makes_it_the_same_call(call: &Call) -> Value {
+    let mut input = call.input.clone();
+    if call.tool == SHELL
+        && let Some(fields) = input.as_object_mut()
+    {
+        fields.retain(|name, _| !CHANGE_NOTHING_A_COMMAND_DOES.contains(&name.as_str()));
+    }
+    json!([call.tool, input])
 }
 
 pub fn leaves_its_command_running(call: &Call, ended: &Ended) -> bool {

@@ -40,6 +40,7 @@ impl FactoryCommand {
             | FactoryCommand::Resize { .. }
             | FactoryCommand::GoalLane(_)
             | FactoryCommand::Grant(_)
+            | FactoryCommand::Guards(_)
             | FactoryCommand::Down(_)
             | FactoryCommand::Restart(_)
             | FactoryCommand::Hold(_)

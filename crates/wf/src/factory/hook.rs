@@ -10,7 +10,8 @@ use jiff::{SignedDuration, Timestamp};
 use super::{Chosen, Factory};
 use crate::cli::{Global, HookArgs};
 use crate::commands::DATABASE_FILE;
-use crate::guard::{Asked as AskedOf, Guard, Judging, LooksAgain};
+use crate::guard::refusals::Settled;
+use crate::guard::{self, Asked as AskedOf, Guard, Judging, LooksAgain};
 use crate::hook::checked_line;
 use crate::hook::hearing::{self, Ask, Failure, Hearing, Hooked, Said, Surroundings};
 use crate::hook::issue_news::{self, ISSUE_NEWS};
@@ -138,7 +139,8 @@ impl Factory {
         hearing::note_where_a_handler_panics();
         let event = Arc::new(event);
         let named = self.issues_to_tell_of(&event);
-        let judging = self.judge(&event, global, limit);
+        let guards = self.guards_and_the_one_on_allowing();
+        let judging = self.judge(&guards, &event, global, limit);
         let judged = LazyCell::new(move || judging.judged());
         let to_look_in = StateDir::given_as(global.state_dir.as_deref());
         let concerned: Vec<&Hooked> = self
@@ -149,6 +151,7 @@ impl Factory {
         let asks_no_other =
             concerned.is_empty() && named.is_empty() && !self.tells_the_start(&event.moment);
         let opened = Opened::by_a_hook(&event);
+        let somebody_may_be_there = opened.is_some();
         if asks_no_other && opened.is_none() && judged.has_nothing_to_log() {
             return Ok(());
         }
@@ -196,7 +199,12 @@ impl Factory {
             let told_at_the_start = start_text
                 .iter()
                 .map(|told| Answer::ForAgent(told.text.clone()));
-            let answers: Vec<Answer> = std::iter::once(judged.answer())
+            let settled = if somebody_may_be_there {
+                judged.settled(&event, state_dir, clock())
+            } else {
+                Settled::default()
+            };
+            let answers: Vec<Answer> = std::iter::once(judged.answer(&settled, &self.name))
                 .chain(told_at_the_start)
                 .chain(hearing.answers())
                 .collect();
@@ -209,7 +217,7 @@ impl Factory {
             if let Some(start_text) = &start_text {
                 log_start_text(start_text);
             }
-            judged.log(&event, state_dir);
+            judged.log(&event, &settled, state_dir);
             log(&hearing, limit);
             standings.note(&hearing.said, clock());
             Ok(ExitCode::SUCCESS)
@@ -217,14 +225,37 @@ impl Factory {
         .map(|_: ExitCode| ())
     }
 
-    fn judge(&self, event: &Arc<Event>, global: &Global, limit: Duration) -> Judging<'_> {
+    fn guards_and_the_one_on_allowing(&self) -> Vec<Guard> {
+        if self.guards.is_empty() {
+            return Vec::new();
+        }
+        let runs = os::executable().ok();
+        let runs = runs
+            .as_deref()
+            .and_then(|program| program.file_name()?.to_str());
+        let built = self.built_from.as_ref().map(|(_, binary)| binary.as_str());
+        let programs: Vec<&str> = [Some(self.name.as_str()), built, runs]
+            .into_iter()
+            .flatten()
+            .collect();
+        let on_allowing = guard::that_only_a_person_allows(&programs);
+        self.guards.iter().cloned().chain([on_allowing]).collect()
+    }
+
+    fn judge<'g>(
+        &self,
+        guards: &'g [Guard],
+        event: &Arc<Event>,
+        global: &Global,
+        limit: Duration,
+    ) -> Judging<'g> {
         let given = global.state_dir.clone();
         let surroundings = self.surroundings();
         let look_again = move |looks: LooksAgain, asked: &AskedOf<'_>| {
             let state_dir = crate::logging::state_dir(given.as_deref())?;
             looks(asked, &surroundings(state_dir).hand())
         };
-        Judging::all_at_once(&self.guards, event, look_again, limit)
+        Judging::all_at_once(guards, event, look_again, limit)
     }
 
     fn surroundings(&self) -> impl Fn(PathBuf) -> Surroundings + Clone + Send + use<> {

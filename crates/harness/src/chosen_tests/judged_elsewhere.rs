@@ -168,6 +168,7 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
             "crates/wf/src/factory/hook.rs",
             "crates/wf/src/factory/mcp.rs",
             "crates/wf/src/guard.rs",
+            "crates/wf/src/guard/refusals.rs",
             "crates/wf/src/lib.rs",
             "crates/wf/src/mcp.rs",
             "crates/wf/src/schedule.rs",

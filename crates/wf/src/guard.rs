@@ -1,3 +1,5 @@
+pub(crate) mod refusals;
+
 use std::any::Any;
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
@@ -8,11 +10,17 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use globset::GlobBuilder;
+use jiff::Timestamp;
 
+use self::refusals::{RefusedCall, Settled};
 use crate::hand::Hand;
 use crate::hook::hearing::{Ask, Asking, Failure};
 use crate::hook::{self, App, Call, Event, Moment};
 use crate::report::shell::{Ran, RanIn, Variables, everything_ran, everything_ran_from, pipelines};
+
+pub use self::refusals::{DIR as REFUSALS_DIR, KeptRefusals, forget_refusals, kept_refusals};
+
+const ALLOWS_ITSELF: &str = "allows-itself";
 
 pub type LooksAgain = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<Found>>;
 
@@ -262,6 +270,71 @@ struct Fired<'g> {
     found: Found,
 }
 
+impl Fired<'_> {
+    fn refuses(&self) -> bool {
+        self.found.answer == Answer::Refuse
+    }
+}
+
+fn words_kept(event: &Event, state_dir: &Path) -> Option<String> {
+    Asked::of(event, None)
+        .and_then(|asked| asked.in_words())
+        .filter(|_| lane::forgotten_on_request(state_dir, &event.session).is_none())
+}
+
+fn how_a_person_allows(code: &str, factory: &str) -> String {
+    format!(
+        "If the call is right all the same, ask the person, who alone can let it through. Within {:#} they type this in a terminal of their own, and then this same call passes once: {factory} guards allow {code}",
+        refusals::HOLDS_FOR
+    )
+}
+
+pub(crate) fn that_only_a_person_allows(programs: &[&str]) -> Guard {
+    let arguments = ["guards", "allow"];
+    let by_cargo = CommandLine::new("cargo", &["run", "--", "guards", "allow"]);
+    let commands = programs
+        .iter()
+        .map(|program| CommandLine::new(program, &arguments))
+        .chain([by_cargo])
+        .collect();
+    let program = programs.first().copied().unwrap_or_default();
+    let each = |forms: &[&str]| {
+        forms
+            .iter()
+            .map(|form| Example::Runs(form.replace("PROGRAM", program)))
+            .collect()
+    };
+    Guard {
+        name: ALLOWS_ITSELF.to_owned(),
+        stops: Pattern::Runs(commands),
+        answer: Answer::Refuse,
+        advice: Advice {
+            reason: String::from(
+                "Only a person lets a refused call through, never the session it was refused to.",
+            ),
+            instead: String::from(
+                "Ask the person to type this command in a terminal of their own, or do what the refusal named in place of the call.",
+            ),
+        },
+        examples: Examples {
+            stopped: each(&[
+                "PROGRAM guards allow k7qmx",
+                "cd a && ./target/release/PROGRAM --json guards allow k7qmx --for 2h",
+                "sh -c 'PROGRAM guards allow k7qmx'",
+                "cargo run -q -p harness -- guards allow k7qmx",
+            ]),
+            let_through: each(&[
+                "PROGRAM guards allow-list",
+                "PROGRAM status",
+                "echo 'PROGRAM guards allow k7qmx'",
+                "git commit -m 'Say when to type PROGRAM guards allow'",
+                "cargo test -p guards allow",
+            ]),
+        },
+        looks_again: None,
+    }
+}
+
 struct Broken<'g> {
     guard: &'g Guard,
     failure: Failure,
@@ -330,30 +403,63 @@ impl Judged<'_> {
         self.fired.is_empty() && self.broken.is_empty()
     }
 
-    pub(crate) fn answer(&self) -> hook::Answer {
-        let words: Vec<String> = self
+    pub(crate) fn settled(&self, event: &Event, state_dir: &Path, now: Timestamp) -> Settled {
+        let refused_by = self
             .fired
             .iter()
+            .filter(|fired| fired.refuses())
+            .map(|fired| fired.guard.name.clone())
+            .collect();
+        let call = RefusedCall {
+            event,
+            refused_by,
+            words: words_kept(event, state_dir),
+        };
+        refusals::settle(call, state_dir, now)
+    }
+
+    fn heard<'a>(&'a self, settled: &'a Settled) -> impl Iterator<Item = &'a Fired<'a>> + Clone {
+        self.fired
+            .iter()
+            .filter(|fired| !settled.silent.contains(&fired.guard.name))
+    }
+
+    pub(crate) fn answer(&self, settled: &Settled, factory: &str) -> hook::Answer {
+        let words: Vec<String> = self
+            .heard(settled)
             .map(|Fired { found, .. }| format!("{} {}", found.advice.reason, found.advice.instead))
+            .chain(
+                settled
+                    .code
+                    .iter()
+                    .map(|code| how_a_person_allows(code, factory)),
+            )
             .collect();
         if words.is_empty() {
             return hook::Answer::Nothing;
         }
         let words = words.join("\n\n");
-        let refuses = |fired: &Fired<'_>| fired.found.answer == Answer::Refuse;
-        if self.fired.iter().any(refuses) {
+        if self.heard(settled).any(Fired::refuses) {
             hook::Answer::Refusal(words)
         } else {
             hook::Answer::ForAgent(words)
         }
     }
 
-    pub(crate) fn log(&self, event: &Event, state_dir: &Path) {
+    pub(crate) fn log(&self, event: &Event, settled: &Settled, state_dir: &Path) {
         let keeps_words = lane::forgotten_on_request(state_dir, &event.session).is_none();
-        let call = Asked::of(event, None)
-            .and_then(|asked| asked.in_words())
-            .filter(|_| keeps_words);
-        for Fired { guard, found } in &self.fired {
+        let call = words_kept(event, state_dir);
+        for Fired { guard, .. } in &self.fired {
+            if settled.silent.contains(&guard.name) {
+                tracing::info!(
+                    name: "guard.kept_silent",
+                    guard = guard.name,
+                    session = event.session,
+                    "guard.kept_silent"
+                );
+            }
+        }
+        for Fired { guard, found } in self.heard(settled) {
             let answer: &str = found.answer.into();
             tracing::info!(
                 name: "guard.fired",

@@ -7,6 +7,7 @@ use clap::{CommandFactory, FromArgMatches};
 use jiff::Timestamp;
 
 use super::Factory;
+use super::guards::guards;
 use super::news::attend;
 use super::run_changes::{go_on, grant, hold, resize};
 use super::run_check::NO_VERDICT_EXIT;
@@ -204,6 +205,11 @@ impl Factory {
             FactoryCommand::Grant(args) => {
                 crate::run(&cli.global, "grant", |state_dir, clock, out| {
                     grant(args, &acting, state_dir, clock, out)
+                })
+            }
+            FactoryCommand::Guards(command) => {
+                crate::run(&cli.global, "guards", |state_dir, clock, out| {
+                    guards(command, &acting, state_dir, clock(), out)
                 })
             }
             FactoryCommand::Down(args) => {
