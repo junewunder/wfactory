@@ -631,7 +631,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Give `Factory::job_target` its name if it needs a target;
    - a slow command whose result depends only on its inputs → the cache: the factory's code keeps its result with `wf::Cache` (`<factory> cache --help`, and `examples/cache-factory`);
    - a rule sessions keep rediscovering → a check, or a line of `Factory::ground_rules` when no check can hold it.
-     Every session pays for ground rules, so keep them few.
+     Every session pays for ground rules, so keep them few: `mcp --install` refuses them when an agent app would cut the text they stand in.
    - something to tell or refuse at a set moment in every session, a lane's or one someone opened → a handler given to `Factory::on_hook`, at a session's start, a prompt, a tool call before and after it, a stop, or its end, where nothing can be told any more.
      `examples/hook-factory` shows each answer.
      All handlers run at once, and their answers are joined in the order registered.

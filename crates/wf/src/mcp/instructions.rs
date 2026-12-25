@@ -6,6 +6,12 @@ const GITHUB_READ_RULE: &str = "Read GitHub issues, pull requests and failed job
 const MESSAGE_RULE: &str = "The person who runs this factory may write to you while you work: their text then comes in front of the answer of one of these tools, headed \"Message from\". It is theirs, so follow it.";
 const HAND_OVER_RULE: &str = "Never merge a pull request yourself, with `gh pr merge`, a push or on GitHub: call hand_over with its number once it is ready. The stack lander checks it with the others and lands it, so it needs no full check first, while a merge by hand throws away the check the stack lander is running.";
 
+pub const MOST_CHARACTERS: usize = 4096;
+const MOST_TITLE_CHARACTERS: usize = 60;
+const MOST_NAMES_CHARACTERS: usize = 160;
+const LONGEST_UNIT_ID: &str = "9999999";
+const LONGEST_ATTEMPT: u32 = 999;
+
 pub fn unheard(instructions: &str) -> String {
     format!(
         "This session began before its harness was built, so it has not heard what the harness tells a session at its start:\n{instructions}"
@@ -22,7 +28,7 @@ impl Server<'_> {
                 scope.attempt,
                 scope.submitter.kind()
             ),
-            Served::Owner(owner) => owner.instructions.clone(),
+            Served::Owner(owner) => owner.instructions.fitted().text,
         }
     }
 }
@@ -46,81 +52,190 @@ pub enum Takes {
     Units,
 }
 
-pub fn holds_line(claim: &tracker::Claim) -> String {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnerText {
+    opening: String,
+    holds: Option<String>,
+    used_first: Vec<String>,
+    other_code: Option<String>,
+    takes: Option<String>,
+    standing: Vec<String>,
+    ground_rules: Vec<String>,
+    advice: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fitted {
+    pub text: String,
+    pub advice_left_out: usize,
+    pub still_over: usize,
+}
+
+impl OwnerText {
+    pub fn holding(&mut self, claim: &tracker::Claim) {
+        self.holds = Some(holds_line(
+            &claim.unit.id.to_string(),
+            &claim.unit.title,
+            claim.attempt,
+        ));
+    }
+
+    pub fn cannot_take(&mut self, why: &str) {
+        self.takes = Some(format!("This session's server cannot take a unit: {why}."));
+    }
+
+    pub fn over(&self) -> usize {
+        characters_over(&self.with_advice(self.advice.len()))
+    }
+
+    pub fn fitted(&self) -> Fitted {
+        let mut kept = self.advice.len();
+        let mut text = self.with_advice(kept);
+        while kept > 0 && characters_over(&text) > 0 {
+            kept -= 1;
+            text = self.with_advice(kept);
+        }
+        Fitted {
+            advice_left_out: self.advice.len() - kept,
+            still_over: characters_over(&text),
+            text,
+        }
+    }
+
+    pub fn refuse_if_cut(&self) -> anyhow::Result<()> {
+        let mut longest = self.clone();
+        if longest.takes.is_some() {
+            longest.holds = Some(holds_line(
+                LONGEST_UNIT_ID,
+                &"x".repeat(MOST_TITLE_CHARACTERS),
+                LONGEST_ATTEMPT,
+            ));
+        }
+        let over = longest.over();
+        anyhow::ensure!(
+            over == 0,
+            "what the server tells a session at its start is {over} characters over the {MOST_CHARACTERS} an agent app shows, and the app cuts the rest without a word: take {over} characters or more out of .ground_rules(..), such as a rule a check already holds"
+        );
+        Ok(())
+    }
+
+    fn with_advice(&self, kept: usize) -> String {
+        let of_wf: Vec<&str> = std::iter::once(&self.opening)
+            .chain(&self.holds)
+            .chain(&self.used_first)
+            .chain(&self.other_code)
+            .chain(&self.takes)
+            .chain(&self.standing)
+            .map(String::as_str)
+            .collect();
+        [
+            of_wf.join("\n"),
+            self.ground_rules.join("\n"),
+            self.advice[..kept].join("\n"),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+    }
+}
+
+fn characters_over(text: &str) -> usize {
+    text.chars().count().saturating_sub(MOST_CHARACTERS)
+}
+
+fn holds_line(unit: &str, title: &str, attempt: u32) -> String {
+    let title = if title.chars().count() > MOST_TITLE_CHARACTERS {
+        let start: String = title.chars().take(MOST_TITLE_CHARACTERS - 1).collect();
+        format!("{start}…")
+    } else {
+        title.to_owned()
+    };
     format!(
-        "This session holds unit {} ({}) at attempt {}: call take with no unit to see what its program asks.",
-        claim.unit.id, claim.unit.title, claim.attempt
+        "This session holds unit {unit} ({title}) at attempt {attempt}: call take with no unit to see what its program asks."
     )
 }
 
-pub fn owner_instructions(rules: &OwnerRules<'_>) -> String {
-    let heavy = match rules.jobs {
-        [] => String::from(
-            "A heavy command run here takes memory and slots the lanes count on, and this factory names none to start as a job: ask the owner before one.",
-        ),
-        jobs => format!(
-            "Start a heavy command with start_job rather than in Bash, so the machine's memory and slots hold for everyone: {}.",
-            jobs.iter()
-                .map(|run| run.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    };
-    let mut lines = vec![
-        format!(
+fn listed<'a>(names: impl Iterator<Item = &'a str>, tool: &str) -> String {
+    let names: Vec<&str> = names.collect();
+    let mut length = 0;
+    let shown = names
+        .iter()
+        .take_while(|name| {
+            length += name.chars().count() + 2;
+            length <= MOST_NAMES_CHARACTERS
+        })
+        .count();
+    let listed = names[..shown].join(", ");
+    match (shown, names.len() - shown) {
+        (_, 0) => listed,
+        (0, all) => format!("the {all} that {tool} lists"),
+        (_, more) => format!("{listed} and {more} more that {tool} lists"),
+    }
+}
+
+pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
+    let command = rules.command;
+    let mut used_first = vec![String::from(if rules.jobs.is_empty() {
+        "Ask the owner before a heavy command: it takes memory and slots the lanes count on, and this factory names no job for one."
+    } else {
+        "Start a heavy command with start_job rather than in Bash, so the machine's memory and slots hold for everyone."
+    })];
+    let mut standing = vec![format!(
+        "Lanes may be working right now, each in a work tree of its own: leave those, the state directory {} and the git refs under refs/wf/ alone.",
+        rules.state_dir.display()
+    )];
+    if rules.hands_over {
+        standing.push(String::from(HAND_OVER_RULE));
+    }
+    standing.push(GITHUB_READ_RULE.to_owned());
+    if !rules.jobs.is_empty() {
+        standing.push(format!(
+            "The jobs: {}.",
+            listed(rules.jobs.iter().map(|run| run.name.as_str()), "start_job")
+        ));
+    }
+    if !rules.checks.is_empty() {
+        used_first.push(String::from(
+            "To judge a change made outside any unit, call run_check, which runs a check on this checkout as it stands.",
+        ));
+        standing.push(format!(
+            "The checks: {}. Call needed_checks to see which the change calls for, and verified for what did and did not pass on these files before you say the work is checked.",
+            listed(
+                rules.checks.iter().map(|check| check.run.name.as_str()),
+                "run_check"
+            )
+        ));
+    }
+    OwnerText {
+        opening: format!(
             "This is the repo of the wfactory factory {}, in a session its owner started.",
             rules.factory
         ),
-        format!(
-            "Lanes may be working right now, each in a work tree of its own: leave those, the state directory {} and the git refs under refs/wf/ alone.",
-            rules.state_dir.display()
-        ),
-        heavy,
-        GITHUB_READ_RULE.to_owned(),
-        format!(
-            "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `{0} job room` mean wider or more jobs are yours to start, and a job refused or waiting while memory is available is a fault to fix then, not a status to report. `{0} job start --wait 8h` waits for room itself: never write a loop around start.",
-            rules.command
-        ),
-        format!(
-            "A slow command whose result depends only on its inputs, run again and again, belongs in the cache: the factory's code keeps it under a key wf hashes, and `{} cache --help` says how.",
-            rules.command
-        ),
-        format!(
-            "The factory's own commands: run `{} --help`.",
-            rules.command
-        ),
-    ];
-    if let Some(other_code) = &rules.other_code {
-        lines.insert(1, other_code.clone());
+        holds: None,
+        used_first,
+        other_code: rules.other_code.clone(),
+        takes: match rules.takes {
+            Takes::NoPrograms => None,
+            Takes::NoSessionId => Some(String::from(
+                "This session cannot take one of the factory's units: neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set where its server runs.",
+            )),
+            Takes::Units => Some(String::from(
+                "To work one of the factory's units in this session, call take with its id or key: the factory claims it for this session and runs its program here, and the program asks for the work through take and submit, then checks and lands it as it would a lane's.",
+            )),
+        },
+        standing,
+        ground_rules: rules.ground_rules.to_vec(),
+        advice: vec![
+            format!("The factory's own commands: run `{command} --help`."),
+            format!(
+                "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `{command} job room` mean wider or more jobs are yours to start, and a job refused or waiting while memory is available is a fault to fix then, not a status to report. `{command} job start --wait 8h` waits for room itself: never write a loop around start."
+            ),
+            format!(
+                "A slow command whose result depends only on its inputs, run again and again, belongs in the cache: the factory's code keeps it under a key wf hashes, and `{command} cache --help` says how."
+            ),
+        ],
     }
-    if !rules.checks.is_empty() {
-        lines.push(format!(
-            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Call needed_checks to see which the change calls for, and verified for what did and did not pass on these files before you say the work is checked. The checks: {}.",
-            rules
-                .checks
-                .iter()
-                .map(|check| check.run.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
-    }
-    if rules.hands_over {
-        lines.push(String::from(HAND_OVER_RULE));
-    }
-    match rules.takes {
-        Takes::NoPrograms => {}
-        Takes::NoSessionId => lines.push(String::from(
-            "This session cannot take one of the factory's units: neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set where its server runs.",
-        )),
-        Takes::Units => lines.push(String::from(
-            "To work one of the factory's units in this session, call take with its id or key: the factory claims it for this session and runs its program here, and the program asks for the work through take and submit, then checks and lands it as it would a lane's.",
-        )),
-    }
-    if !rules.ground_rules.is_empty() {
-        lines.push(String::new());
-        lines.extend(rules.ground_rules.iter().cloned());
-    }
-    lines.join("\n")
 }
 
 pub fn some_variables_missing(unit: bool, attempt: bool, effect: bool) -> String {
@@ -148,65 +263,156 @@ pub fn some_variables_missing(unit: bool, attempt: bool, effect: bool) -> String
 mod tests {
     use std::path::Path;
 
-    use super::{OwnerRules, owner_instructions, some_variables_missing};
+    use super::{
+        MOST_CHARACTERS, OwnerRules, OwnerText, Takes, holds_line, owner_text,
+        some_variables_missing,
+    };
+    use crate::mcp::for_tests::{gate, job};
 
-    #[test]
-    fn a_factory_with_no_jobs_and_no_text_of_its_own_gets_wfs_lines_alone() {
-        let said = owner_instructions(&OwnerRules {
+    const COMMAND: &str = "cargo run -q --release --manifest-path crates/some-factory/Cargo.toml --bin some-factory --";
+    const FIRST_READ_ALONE: usize = 512;
+    const LEFT_FOR_GROUND_RULES: usize = 1000;
+
+    fn plain() -> OwnerRules<'static> {
+        OwnerRules {
             factory: "plain",
             state_dir: Path::new("/repo/.wf"),
             command: "plain",
             jobs: &[],
             checks: &[],
             ground_rules: &[],
-            takes: super::Takes::NoPrograms,
+            takes: Takes::NoPrograms,
             other_code: None,
             hands_over: false,
-        });
+        }
+    }
+
+    fn of_many_jobs_and_checks(ground_rules: &[String]) -> OwnerText {
+        let jobs: Vec<lane::Run> = (0..80)
+            .map(|at| lane::Run {
+                name: format!("a_heavy_job_{at}"),
+                ..job()
+            })
+            .collect();
+        let checks: Vec<lane::OwnerCheck> = (0..80)
+            .map(|at| {
+                let mut check = gate();
+                check.name = format!("a_check_{at}");
+                check.into()
+            })
+            .collect();
+        owner_text(&OwnerRules {
+            factory: "some-factory",
+            state_dir: Path::new("/home/someone/projects/some-repository/.wf"),
+            command: COMMAND,
+            jobs: &jobs,
+            checks: &checks,
+            ground_rules,
+            takes: Takes::Units,
+            hands_over: true,
+            ..plain()
+        })
+    }
+
+    fn room_for_ground_rules() -> usize {
+        let mut most = 0;
+        while of_many_jobs_and_checks(&["é".repeat(most + 1)])
+            .refuse_if_cut()
+            .is_ok()
+        {
+            most += 1;
+        }
+        most
+    }
+
+    #[test]
+    fn a_factory_with_no_jobs_and_no_text_of_its_own_gets_wfs_lines_alone() {
         assert_eq!(
-            said.lines().collect::<Vec<_>>(),
+            owner_text(&plain())
+                .fitted()
+                .text
+                .lines()
+                .collect::<Vec<_>>(),
             [
                 "This is the repo of the wfactory factory plain, in a session its owner started.",
+                "Ask the owner before a heavy command: it takes memory and slots the lanes count on, and this factory names no job for one.",
                 "Lanes may be working right now, each in a work tree of its own: leave those, the state directory /repo/.wf and the git refs under refs/wf/ alone.",
-                "A heavy command run here takes memory and slots the lanes count on, and this factory names none to start as a job: ask the owner before one.",
                 "Read GitHub issues, pull requests and failed job logs with `github_read`. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.",
+                "",
+                "The factory's own commands: run `plain --help`.",
                 "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `plain job room` mean wider or more jobs are yours to start, and a job refused or waiting while memory is available is a fault to fix then, not a status to report. `plain job start --wait 8h` waits for room itself: never write a loop around start.",
                 "A slow command whose result depends only on its inputs, run again and again, belongs in the cache: the factory's code keeps it under a key wf hashes, and `plain cache --help` says how.",
-                "The factory's own commands: run `plain --help`.",
             ]
         );
     }
 
     #[test]
-    fn an_owners_session_reads_second_that_its_server_is_of_other_code() {
-        let said = owner_instructions(&OwnerRules {
-            factory: "plain",
-            state_dir: Path::new("/repo/.wf"),
-            command: "plain",
-            jobs: &[],
-            checks: &[],
-            ground_rules: &[],
-            takes: super::Takes::NoPrograms,
-            other_code: Some(String::from("This server is of other code.")),
-            hands_over: false,
-        });
-        assert_eq!(said.lines().nth(1), Some("This server is of other code."));
+    fn the_first_512_characters_name_the_repository_the_held_unit_and_checks_and_jobs() {
+        let mut text = of_many_jobs_and_checks(&[]);
+        text.holds = Some(holds_line("1234567", &"é long title ".repeat(30), 12));
+        text.other_code = Some("This server is of other code. ".repeat(12));
+        let said = text.fitted().text;
+        let first: String = said.chars().take(FIRST_READ_ALONE).collect();
+        for whole in [
+            text.opening.as_str(),
+            text.holds.as_deref().unwrap(),
+            text.used_first[0].as_str(),
+            text.used_first[1].as_str(),
+        ] {
+            assert!(
+                first.contains(whole),
+                "{whole}\n\nis not whole in\n\n{first}"
+            );
+        }
+        assert!(first.contains("start_job") && first.contains("run_check"));
+    }
+
+    #[test]
+    fn wfs_own_lines_leave_a_factory_room_for_its_ground_rules() {
+        let room = room_for_ground_rules();
+        assert!(
+            room >= LEFT_FOR_GROUND_RULES,
+            "wf's own lines leave {room} characters: shorten them to leave {LEFT_FOR_GROUND_RULES}"
+        );
+    }
+
+    #[test]
+    fn rules_that_would_be_cut_are_refused_with_the_characters_they_are_over() {
+        let room = room_for_ground_rules();
+        let refused = of_many_jobs_and_checks(&["é".repeat(room + 7)])
+            .refuse_if_cut()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("is 7 characters over the 4096"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_text_too_long_loses_wfs_advice_from_its_end_and_no_ground_rule() {
+        let room = room_for_ground_rules();
+        for (longer, still_over) in [(400, false), (MOST_CHARACTERS, true)] {
+            let rules = "é".repeat(room + longer);
+            let text = of_many_jobs_and_checks(std::slice::from_ref(&rules));
+            let fitted = text.fitted();
+            assert!(fitted.text.contains(&rules));
+            assert!(fitted.advice_left_out > 0);
+            assert!(!fitted.text.contains("cache --help"));
+            assert_eq!(fitted.still_over > 0, still_over);
+            assert_eq!(fitted.text.contains(&text.advice[0]), !still_over);
+        }
     }
 
     #[test]
     fn an_owners_session_hands_over_instead_of_merging_only_where_a_stack_lander_lands() {
         for hands_over in [true, false] {
-            let said = owner_instructions(&OwnerRules {
-                factory: "plain",
-                state_dir: Path::new("/repo/.wf"),
-                command: "plain",
-                jobs: &[],
-                checks: &[],
-                ground_rules: &[],
-                takes: super::Takes::NoPrograms,
-                other_code: None,
+            let said = owner_text(&OwnerRules {
                 hands_over,
-            });
+                ..plain()
+            })
+            .fitted()
+            .text;
             let told = said.contains("Never merge a pull request yourself")
                 && said.contains("call hand_over");
             assert_eq!(told, hands_over, "{said}");
