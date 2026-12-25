@@ -3,6 +3,8 @@ use std::ops::Range;
 
 use ra_ap_rustc_lexer::{DocStyle, FrontmatterAllowed, TokenKind, strip_shebang, tokenize};
 
+use crate::rust_tests::build_only_in_tests;
+
 const LOGS: [&str; 12] = [
     "trace",
     "debug",
@@ -117,16 +119,14 @@ fn path_named(attribute: &[Word<'_>]) -> Option<String> {
     }
 }
 
-fn builds_only_with_tests(attribute: &[Word<'_>]) -> bool {
-    let says = |wanted: &[&str]| {
-        attribute.windows(wanted.len()).any(|found| {
-            found
-                .iter()
-                .map(|word| word.text)
-                .eq(wanted.iter().copied())
-        })
-    };
-    says(&["[", "cfg", "("]) && says(&["test"]) && !says(&["not", "(", "test"])
+fn with_attribute(before: Option<Range<usize>>, attribute: &[Word<'_>]) -> Option<Range<usize>> {
+    let (first, last) = (attribute.first()?, attribute.last()?);
+    let start = before.map_or(first.at, |before| before.start);
+    Some(start..last.at + last.text.len())
+}
+
+fn builds_only_with_tests(source: &str, attributes: Option<Range<usize>>) -> bool {
+    attributes.is_some_and(|attributes| build_only_in_tests(&source[attributes]))
 }
 
 fn marks_a_test(attribute: &[Word<'_>]) -> bool {
@@ -152,19 +152,17 @@ fn marks_as_ignored(attribute: &[Word<'_>]) -> bool {
 fn test_modules(source: &str) -> Vec<Range<usize>> {
     let words = words(source);
     let mut found = Vec::new();
-    let mut began = None;
-    let mut only_with_tests = false;
+    let mut attributes: Option<Range<usize>> = None;
     let mut at = 0;
     while let Some(word) = words.get(at) {
         match (word.text, text(&words, at + 1)) {
             _ if word.is_doc => {
-                began.get_or_insert(word.at);
+                attributes = with_attribute(attributes, &words[at..=at]);
                 at += 1;
             }
             ("#", "[") => {
-                began.get_or_insert(word.at);
                 let after = after_group(&words, at + 1);
-                only_with_tests |= builds_only_with_tests(&words[at..after]);
+                attributes = with_attribute(attributes, &words[at..after]);
                 at = after;
             }
             ("pub", _) => at = after_visibility(&words, at),
@@ -173,15 +171,14 @@ fn test_modules(source: &str) -> Vec<Range<usize>> {
                     "{" => after_group(&words, at + 2),
                     _ => (at + 3).min(words.len()),
                 };
-                if let (Some(start), true) = (began, only_with_tests) {
-                    let last = words[after - 1];
-                    found.push(start..last.at + last.text.len());
+                let whole = with_attribute(attributes.clone(), &words[at..after]);
+                if builds_only_with_tests(source, attributes.take()) {
+                    found.extend(whole);
                 }
-                (began, only_with_tests) = (None, false);
                 at = after;
             }
             (what, _) => {
-                (began, only_with_tests) = (None, false);
+                attributes = None;
                 at = match what {
                     "(" | "[" | "{" => after_group(&words, at),
                     _ => at + 1,
@@ -271,14 +268,14 @@ pub fn declared_modules(source: &str) -> Vec<DeclaredModule> {
     let mut found = Vec::new();
     let mut inside: Vec<Block<'_>> = Vec::new();
     let mut path = None;
-    let mut only_with_tests = false;
+    let mut attributes = None;
     let mut at = 0;
     while let Some(word) = words.get(at) {
         match (word.text, text(&words, at + 1), text(&words, at + 2)) {
             ("#", "[", _) => {
                 let after = after_group(&words, at + 1);
                 path = path_named(&words[at..after]).or(path);
-                only_with_tests |= builds_only_with_tests(&words[at..after]);
+                attributes = with_attribute(attributes, &words[at..after]);
                 at = after;
                 continue;
             }
@@ -294,15 +291,16 @@ pub fn declared_modules(source: &str) -> Vec<DeclaredModule> {
                     .collect(),
                 name: name.to_owned(),
                 path: path.take(),
-                only_for_tests: inside
-                    .first()
-                    .map_or(only_with_tests, |outermost| outermost.only_with_tests),
+                only_for_tests: match inside.first() {
+                    Some(outermost) => outermost.only_with_tests,
+                    None => builds_only_with_tests(source, attributes.take()),
+                },
             }),
             ("mod", name, "{") => {
                 path = None;
                 inside.push(Block {
                     module: Some(name),
-                    only_with_tests: std::mem::take(&mut only_with_tests),
+                    only_with_tests: builds_only_with_tests(source, attributes.take()),
                 });
                 at += 3;
                 continue;
@@ -320,7 +318,7 @@ pub fn declared_modules(source: &str) -> Vec<DeclaredModule> {
             }
             _ => path = None,
         }
-        only_with_tests = false;
+        attributes = None;
         at += 1;
     }
     found
@@ -441,6 +439,24 @@ mod tests {
                 "fn a() { old }\n\n#[cfg(test)]\nmod first;\n\n/// Tests.\n#[cfg(all(test, unix))]\n#[allow(x)]\npub(crate) mod tests { new }\n"
             ))
         );
+    }
+
+    #[test]
+    fn a_module_that_also_builds_outside_tests_or_never_in_them_goes_back_with_the_code() {
+        for attributes in [
+            "#[cfg(any(test, feature = \"test-util\"))]",
+            "#[cfg(not(any(test, loom)))]",
+            "#[cfg(test)]\n#[cfg(not(test))]",
+        ] {
+            for body in [";", " { new }"] {
+                let candidate = format!("fn a() {{}}\n{attributes}\nmod fake{body}\n");
+                assert_eq!(
+                    taken_back("fn a() {}\n", &candidate),
+                    TakenBack::AsAtTheBase,
+                    "{candidate}"
+                );
+            }
+        }
     }
 
     #[test]

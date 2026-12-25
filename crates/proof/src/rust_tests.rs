@@ -2,7 +2,7 @@ use std::ops::{Range, RangeInclusive};
 
 use anyhow::{Context, bail, ensure};
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
-use syn::parse::{Parse, ParseStream};
+use syn::parse::{Parse, ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::{AttrStyle, Attribute, Item, ItemFn, ItemMacro, ItemMod, LitBool, Meta, Token};
 
@@ -316,9 +316,18 @@ fn start(attributes: &[Attribute]) -> Option<usize> {
     })
 }
 
+pub fn build_only_in_tests(attributes: &str) -> bool {
+    Attribute::parse_outer
+        .parse_str(attributes)
+        .is_ok_and(|attributes| built_under(&attributes) == Built::OnlyInTests)
+}
+
 fn built(module: &ItemMod) -> Built {
-    let conditions: Vec<Condition> = module
-        .attrs
+    built_under(&module.attrs)
+}
+
+fn built_under(attributes: &[Attribute]) -> Built {
+    let conditions: Vec<Condition> = attributes
         .iter()
         .filter(|attribute| {
             matches!(attribute.style, AttrStyle::Outer) && attribute.path().is_ident("cfg")

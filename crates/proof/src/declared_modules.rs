@@ -214,7 +214,7 @@ mod tests {
         for (file, source) in [
             (
                 "a/src/lib.rs",
-                "#[cfg(test)]\nuse x::y;\nmod plain;\n#[cfg(test)]\npub(crate) mod plain_tests;\n#[cfg(test)]\n#[path = \"odd.rs\"]\nmod renamed;\n#[cfg(test)]\nmod both;\n#[cfg(not(test))]\nmod real;\n#[cfg(test)]\nmod held { mod deep; }\nmod open { #[cfg(test)] mod nested; }\n",
+                "#[cfg(test)]\nuse x::y;\nmod plain;\n#[cfg(test)]\npub(crate) mod plain_tests;\n#[cfg(test)]\n#[path = \"odd.rs\"]\nmod renamed;\n#[cfg(test)]\nmod both;\n#[cfg(not(test))]\nmod real;\n#[cfg(any(test, feature = \"test-util\"))]\npub mod fake;\n#[cfg(not(any(test, loom)))]\nmod unmodelled;\n#[cfg(test)]\nmod held { mod deep; }\nmod open { #[cfg(test)] mod nested; }\n",
             ),
             ("a/src/main.rs", "mod both;\n"),
             ("a/src/plain.rs", ""),
@@ -223,6 +223,8 @@ mod tests {
             ("a/src/odd.rs", ""),
             ("a/src/both.rs", ""),
             ("a/src/real.rs", ""),
+            ("a/src/fake.rs", ""),
+            ("a/src/unmodelled.rs", ""),
             ("a/src/held/deep.rs", ""),
             ("a/src/open/nested.rs", ""),
             ("a/src/ghost_tests.rs", ""),
@@ -240,6 +242,8 @@ mod tests {
             ("odd.rs", true),
             ("both.rs", false),
             ("real.rs", false),
+            ("fake.rs", false),
+            ("unmodelled.rs", false),
             ("held/deep.rs", true),
             ("open/nested.rs", false),
             ("ghost_tests.rs", false),

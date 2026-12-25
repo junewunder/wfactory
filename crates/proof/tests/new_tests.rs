@@ -152,6 +152,23 @@ fn a_test_file_of_any_name_is_kept_when_only_a_test_module_declares_it() {
 }
 
 #[test]
+fn a_file_that_also_builds_outside_tests_goes_back_with_the_change() {
+    let declares = "#[cfg(any(test, feature = \"test-util\"))]\npub mod fake;\n";
+    let candidate = format!("{declares}{}", in_a_module(TIED));
+    let fixture = Fixture::new(
+        &[("src/lib.rs", declares), ("src/fake.rs", OLD)],
+        &[("src/lib.rs", &candidate), ("src/fake.rs", FIXED)],
+    );
+    let found = asked(
+        &fixture,
+        "grep -q '{ 2 }' src/fake.rs && echo 'test tests::tied ... ok' || echo 'test tests::tied ... FAILED'",
+    )
+    .unwrap();
+    assert_eq!(readings(&found), [("tests::tied", Reading::FailsWithout)]);
+    assert_eq!(verdict(&found), 0);
+}
+
+#[test]
 fn a_test_that_goes_back_with_the_change_cannot_be_told() {
     let fixture = Fixture::new(
         &[("src/lib.rs", OLD)],
