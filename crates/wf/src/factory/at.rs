@@ -64,11 +64,15 @@ impl Factory {
         };
         match (&args.command, &args.plan) {
             (None, Some(plan)) => {
+                let command = self.words_to_plan(plan)?.command;
                 let dir = match crate::logging::main_checkout() {
-                    Ok(root) => root,
+                    Ok(root) => {
+                        self.refuse_to_plan_another_factory(&os, &root, &command)
+                            .with_context(|| would_be_refused(&plan.words))?;
+                        root
+                    }
                     Err(why) => {
-                        let to_plan = self.words_to_plan(plan)?;
-                        if matches!(to_plan.command, FactoryCommand::Up(_)) {
+                        if matches!(command, FactoryCommand::Up(_)) {
                             return Err(anyhow::Error::new(why)
                                 .context(UP_NEEDS_THE_MAIN_CHECKOUT)
                                 .context(would_be_refused(&plan.words)));
@@ -265,7 +269,7 @@ impl Factory {
         self.asked(named(), named, words.map(OsString::from))
     }
 
-    fn words_to_plan(&self, args: &PlanArgs) -> anyhow::Result<ToPlan> {
+    pub(super) fn words_to_plan(&self, args: &PlanArgs) -> anyhow::Result<ToPlan> {
         let said = lane::shell_join(&args.words);
         let matches = self.read_words(&args.words).map_err(|refused| {
             let refused = refused.to_string();
@@ -321,9 +325,9 @@ impl Factory {
     }
 }
 
-struct ToPlan {
+pub(super) struct ToPlan {
     words: Vec<String>,
-    command: FactoryCommand,
+    pub(super) command: FactoryCommand,
 }
 
 fn would_be_refused(words: &[String]) -> String {

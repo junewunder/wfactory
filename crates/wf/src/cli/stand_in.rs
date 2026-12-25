@@ -33,6 +33,7 @@ impl FactoryCommand {
             | FactoryCommand::Mcp(_)
             | FactoryCommand::Install
             | FactoryCommand::Describe { .. }
+            | FactoryCommand::DescribeForUp
             | FactoryCommand::Up(_)
             | FactoryCommand::Resize { .. }
             | FactoryCommand::GoalLane(_)

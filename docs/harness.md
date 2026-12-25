@@ -766,6 +766,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Once a kind of unit has a program, the program the factory's default worker starts, as `Worker::program` names it, is required without being declared.
    A worker given to `Factory::named_worker` is not, since some attempts never use it: declare its program if every run needs it.
    With `Factory::refuses_up_when` they also refuse, in the factory's own words, a shell the factory cannot start from, such as one that sets a variable it stopped reading; no other command does, so lanes an older build started with that variable go on, and neither does `up --back`, which starts the lanes with what the run's keeper already has.
+   They refuse too when the lanes would run a different factory than the shell does, and name what differs: a worker or its model, a kind of unit or lane, the remote and branch, or a scheduled function.
+   Lanes get none of the shell's variables but `PATH`, `HOME` and what the factory passes, so pass each variable the factory's `main` reads with `Factory::env`.
+   Planning such an `up` with `at` is refused as well; `up --back` is not.
+   A difference in anything else, such as the command of a `Script` worker or a limit, is not looked for.
    They refuse the same way while `gh` holds no sign-in for the checkout's host, if the factory uses `Factory::issue_lane` or `Factory::pull_requests`.
    While only a login session can read that sign-in, as from a desktop keyring, `up` starts the run and warns, as `status` does while the run is open, that the lanes lose it at a reboot, with the command that keeps it in a plain text file.
    A sign-in lost later stands in `status` under what waits on the owner, with the command that restores it, until a look for work succeeds.

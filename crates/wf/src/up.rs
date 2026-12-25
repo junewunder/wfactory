@@ -1,3 +1,4 @@
+mod another_factory;
 mod answers;
 mod arguments;
 mod courier;
@@ -12,6 +13,7 @@ mod session_settings;
 mod settings;
 mod sign_ins;
 
+pub use another_factory::*;
 pub use answers::*;
 pub use arguments::*;
 pub use courier::*;

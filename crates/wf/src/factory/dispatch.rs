@@ -132,6 +132,9 @@ impl Factory {
             FactoryCommand::Describe { group } => Output::of(cli.global.json)
                 .show(&self.describe(*group))
                 .map(|()| ExitCode::SUCCESS),
+            FactoryCommand::DescribeForUp => Output::of(true)
+                .show(&self.compared())
+                .map(|()| ExitCode::SUCCESS),
             FactoryCommand::Schedule(command) => {
                 crate::run(&cli.global, "schedule", |state_dir, clock, out| {
                     self.schedule(command, state_dir, clock, out)
