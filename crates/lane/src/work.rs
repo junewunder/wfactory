@@ -1062,11 +1062,7 @@ fn take_next(
         .with_only_kinds(kind.unit_kinds())
         .with_held_by_level(levels)
         .passed_over_for_level(now)?;
-    passed_over.extend(
-        queued
-            .into_iter()
-            .map(|passed| (format!("unit {}", passed.unit), passed.why)),
-    );
+    passed_over.extend(crate::idle_log::by_name(queued));
     let took = match (took, passed_over.values().next()) {
         (Ok(Took::Nothing(wait)), Some(why)) if leaves_nothing_to_take(&wait) => {
             Ok(Took::Nothing(Wait::UnderTheirLevel {

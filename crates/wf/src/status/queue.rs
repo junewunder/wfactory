@@ -79,16 +79,28 @@ pub struct UnderLevelLine {
     pub key: Option<String>,
     pub title: String,
     pub why: String,
+    #[serde(skip)]
+    pub(super) labels: Vec<String>,
 }
 
 impl UnderLevelLine {
-    fn line(&self) -> String {
+    fn of(unit: &tracker::Unit, why: &str) -> UnderLevelLine {
+        UnderLevelLine {
+            unit: Some(unit.id),
+            key: unit.key.clone(),
+            title: unit.title.clone(),
+            why: why.to_owned(),
+            labels: unit.labels.clone(),
+        }
+    }
+
+    fn line(&self, passed_over: &str) -> String {
         let who = match (self.unit, &self.key) {
             (Some(unit), _) => format!("unit {unit} {:?}", self.title),
             (None, Some(key)) => format!("{key} {:?}, no unit here", self.title),
             (None, None) => format!("{:?}", self.title),
         };
-        format!("  passed over for its pause level: {who}: {}\n", self.why)
+        format!("  {passed_over}: {who}: {}\n", self.why)
     }
 }
 
@@ -337,6 +349,8 @@ pub struct Queue {
     pub held_elsewhere: Vec<HeldLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub under_their_level: Vec<UnderLevelLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub to_land_under_their_level: Vec<UnderLevelLine>,
     pub stale: Vec<StaleLine>,
     pub new: Vec<NewLine>,
     pub held_back: Vec<HeldBackLine>,
@@ -398,6 +412,13 @@ impl Queue {
                 .filter(|issue| labels.takes(std::slice::from_ref(&issue.label)))
                 .count(),
         }
+    }
+
+    pub(super) fn passed_over_under(&self, labels: &LabelFilter) -> usize {
+        self.under_their_level
+            .iter()
+            .filter(|passed_over| labels.takes(&passed_over.labels))
+            .count()
     }
 
     pub fn idle_because(&self, labels: &LabelFilter) -> String {
@@ -478,6 +499,9 @@ impl Queue {
 
     pub fn human(&self, text: &mut String) {
         self.units_and_issues(text);
+        for held in &self.to_land_under_their_level {
+            text.push_str(&held.line("waits to land, passed over for its pause level"));
+        }
         if !self.exempt.is_empty() {
             text.push_str("exempt from the factory's hold:\n");
         }
@@ -522,7 +546,7 @@ impl Queue {
             text.push_str(&next.lines());
         }
         for passed_over in &self.under_their_level {
-            text.push_str(&passed_over.line());
+            text.push_str(&passed_over.line("passed over for its pause level"));
         }
         for held in &self.held_elsewhere {
             let who = match &held.unit {
@@ -654,6 +678,14 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     let mut takeable_issues = Vec::new();
     let mut shown = Queue {
         factory_holds_since: factory_holds.iter().map(|hold| hold.since).min(),
+        to_land_under_their_level: all
+            .iter()
+            .filter(|unit| unit.state == State::ReadyToLand)
+            .filter_map(|unit| {
+                let why = seen.held_by_level.why(Some(unit.id), &unit.kind)?;
+                Some(UnderLevelLine::of(unit, why))
+            })
+            .collect(),
         ..Queue::default()
     };
     for unit in all.iter().filter(|unit| unit.state == State::Queued) {
@@ -695,12 +727,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             }
         } else if let Some(why) = seen.held_by_level.why(Some(unit.id), &unit.kind) {
             shown.queued.under_their_level += 1;
-            shown.under_their_level.push(UnderLevelLine {
-                unit: Some(unit.id),
-                key: unit.key.clone(),
-                title: unit.title.clone(),
-                why: why.to_owned(),
-            });
+            shown.under_their_level.push(UnderLevelLine::of(unit, why));
         } else {
             takeable_issues.extend(key.and_then(lane::issue_of_key).map(|at| (at, unit)));
             shown.queued.takeable += 1;
@@ -791,6 +818,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
                         key: Some(key),
                         title: issue.title.clone(),
                         why: why.to_owned(),
+                        labels: vec![listed.label.clone()],
                     });
                 }
                 (None, None, None) => {

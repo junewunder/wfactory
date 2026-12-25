@@ -10,6 +10,7 @@ use tracker::HeldByLevel;
 use super::Factory;
 use crate::commands::open_store_to_show;
 use crate::output::Output;
+use crate::usage::Levels;
 
 impl Factory {
     pub(super) fn usage(
@@ -36,21 +37,23 @@ impl Factory {
         Ok(ExitCode::SUCCESS)
     }
 
+    pub(super) fn levels(&self) -> Option<Levels> {
+        let named = self.named_workers.values().map(|worker| worker.plan());
+        let plan = lane::Plan::of_every_worker(std::iter::once(self.worker.plan()).chain(named))?;
+        Some(Levels {
+            plan,
+            usage_file: lane::usage_file()?,
+            pause_below: *self.pause_below,
+        })
+    }
+
     pub(super) fn held_by_level(
         &self,
         store: &Store,
         now: Timestamp,
     ) -> anyhow::Result<HeldByLevel> {
-        let named = self.named_workers.values().map(|worker| worker.plan());
-        let plan = lane::Plan::of_every_worker(std::iter::once(self.worker.plan()).chain(named));
-        let Some((plan, base)) = plan.zip(lane::usage_file()) else {
-            return Ok(HeldByLevel::default());
-        };
-        let held = plan.held_by_level(store, &base, *self.pause_below, now)?;
-        Ok(match held.any_has_its_own() {
-            true => held,
-            false => HeldByLevel::default(),
-        })
+        self.levels()
+            .map_or_else(|| Ok(HeldByLevel::default()), |of| of.held(store, now))
     }
 
     pub(super) fn plans_with_levels(&self, store: &Store) -> anyhow::Result<Vec<PlanWithLevel>> {

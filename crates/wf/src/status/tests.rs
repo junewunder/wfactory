@@ -2716,6 +2716,59 @@ fn work_passed_over_for_its_pause_level_is_shown_with_why_and_makes_no_lane_faul
 }
 
 #[test]
+fn work_passed_over_for_its_level_counts_as_held_by_the_queue_and_hides_no_short_one() {
+    let db = Db::new();
+    let mut store = db.store();
+    add(&mut store, "Repair parser", &[], 0);
+    let parked_low = add(&mut store, "Sweep the attic", &[], 0);
+    let mut seen = super::QueueSeen {
+        lists_all_work: true,
+        ..Default::default()
+    };
+    let why = Some(String::from("20% is left, under the 50%"));
+    seen.held_by_level.units.insert(parked_low, why);
+    let mut short_for = |lanes: u32| {
+        up_with_lanes(&mut store, lanes, 0);
+        let mut shown = running_lanes(&mut store, 5000);
+        shown.with_queue(super::queue(&mut store, at(5000), &seen).unwrap());
+        dry(&shown).map(|fault| fault.reason.clone())
+    };
+    assert_eq!(short_for(2), None, "the two would fill the lanes");
+    assert_eq!(
+        short_for(5).as_deref(),
+        Some(
+            "The queue holds 1 takeable unit or issue and 1 passed over for their pause level for 5 running lanes: approve or add work, or run fewer lanes."
+        )
+    );
+}
+
+#[test]
+fn a_unit_ready_to_land_that_its_level_holds_is_shown_with_why() {
+    let db = Db::new();
+    let mut store = db.store();
+    let (held, _) = ready_to_land(&mut store, "Sweep the attic", None, 1);
+    let (free, _) = ready_to_land(&mut store, "Repair parser", None, 2);
+    let why = "20% is left, under the 50%";
+    let mut seen = super::QueueSeen::default();
+    seen.held_by_level.units.insert(held, Some(why.to_owned()));
+    let queue = super::queue(&mut store, at(9), &seen).unwrap();
+    let mut text = String::new();
+    queue.human(&mut text);
+    assert_eq!(
+        text,
+        format!(
+            "  waits to land, passed over for its pause level: unit {held} \"Sweep the attic\": {why}\n"
+        ),
+        "unit {free} is not held"
+    );
+    let json = serde_json::to_value(&queue).unwrap();
+    assert_eq!(
+        json["to_land_under_their_level"],
+        json!([{"unit": held, "key": null, "title": "Sweep the attic", "why": why}])
+    );
+}
+
+#[test]
 fn idle_with_work_needs_ten_quiet_minutes_and_one_unexplained_lane() {
     let db = Db::new();
     let mut store = db.store();

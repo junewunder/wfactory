@@ -48,6 +48,7 @@ pub struct FactoryKnows<'a> {
     pub names_within: Option<crate::room::NamesFactoriesWithin>,
     pub machine_file: Option<&'a Path>,
     pub scopes: Option<&'a lane::Scopes>,
+    pub levels: Option<&'a crate::usage::Levels>,
 }
 
 pub fn execute(

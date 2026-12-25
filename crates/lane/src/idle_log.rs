@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
 use machines::lane_idle::{Event, State};
-use tracker::{Claim, LabelFilter, QueueCap, RunId, Wait};
+use tracker::{Claim, LabelFilter, PassedOverForLevel, QueueCap, RunId, Wait};
 
 use crate::Setup;
 use crate::claim_hold::ClaimHolds;
@@ -312,6 +312,13 @@ pub(crate) fn ready_under_other_labels(setup: &mut Setup<'_>, ready: u32) {
             "lane.ready_under_other_labels"
         );
     }
+}
+
+pub(crate) fn by_name(passed_over: Vec<PassedOverForLevel>) -> BTreeMap<String, String> {
+    passed_over
+        .into_iter()
+        .map(|passed| (format!("unit {}", passed.unit), passed.why))
+        .collect()
 }
 
 pub(crate) fn passed_over_for_level(setup: &mut Setup<'_>, passed_over: &BTreeMap<String, String>) {

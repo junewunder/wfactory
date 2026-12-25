@@ -8,20 +8,29 @@ pub(crate) const ROUNDS: usize = 2000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Begins {
-    Already { lane: Option<usize> },
+    Already { lane: Option<usize>, from: i64 },
     OnceAll { done: Vec<usize>, at: i64 },
     OnceAny { done: Vec<usize>, at: Option<i64> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Pause {
+    pub(crate) until: i64,
+    pub(crate) is_for_a_level: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Lane {
     pub(crate) free_at: i64,
-    pub(crate) paused_until: Option<i64>,
+    pub(crate) paused: Option<Pause>,
 }
 
 impl Lane {
-    fn claims_new_work(&self, at: i64) -> bool {
-        self.paused_until.is_none_or(|until| at >= until)
+    fn claims(&self, work: &Work, at: i64) -> bool {
+        !work.is_new
+            || self.paused.is_none_or(|pause| {
+                at >= pause.until || (pause.is_for_a_level && work.starts_past_a_pause)
+            })
     }
 }
 
@@ -29,6 +38,7 @@ impl Lane {
 pub(crate) struct Work {
     pub(crate) seed: u64,
     pub(crate) is_new: bool,
+    pub(crate) starts_past_a_pause: bool,
     pub(crate) was_started: bool,
     pub(crate) begins: Begins,
     pub(crate) lanes: Vec<usize>,
@@ -50,7 +60,7 @@ impl Work {
 
     fn is_claimed_by(&self, place: usize, lane: &Lane, ends: &[Option<i64>], at: i64) -> bool {
         self.lanes.contains(&place)
-            && (!self.is_new || lane.claims_new_work(at))
+            && lane.claims(self, at)
             && self.last_claim.is_none_or(|last| at <= last)
             && self.is_ready(ends, at)
     }
@@ -117,8 +127,8 @@ fn play_once(
     let mut looks = BinaryHeap::from([Reverse(now)]);
     for (index, work) in works.iter().enumerate() {
         match &work.begins {
-            Begins::Already { lane } => {
-                let end = now.saturating_add(lengths[index].whole);
+            Begins::Already { lane, from } => {
+                let end = now.max(*from).saturating_add(lengths[index].whole);
                 ends[index] = Some(end);
                 looks.push(Reverse(end));
                 if let Some(lane) = lane {
@@ -138,7 +148,7 @@ fn play_once(
     }
     for lane in &lanes {
         looks.push(Reverse(lane.free_at));
-        looks.extend(lane.paused_until.map(Reverse));
+        looks.extend(lane.paused.map(|pause| Reverse(pause.until)));
     }
     looks.extend(closed.iter().map(|closed| Reverse(closed.end)));
     while let Some(Reverse(at)) = looks.pop() {
@@ -177,19 +187,24 @@ pub(crate) fn by_which(mut ends: Vec<Option<i64>>, tenths: usize) -> Option<i64>
 
 #[cfg(test)]
 mod tests {
-    use super::{Begins, Lane, ROUNDS, Work, by_which, play, play_once};
+    use super::{Begins, Lane, Pause, ROUNDS, Work, by_which, play, play_once};
     use crate::lengths::Length;
 
     fn work(begins: Begins, lanes: &[usize]) -> Work {
         Work {
             seed: 1,
             is_new: true,
+            starts_past_a_pause: false,
             was_started: false,
             begins,
             lanes: lanes.to_vec(),
             last_claim: None,
             lengths: vec![Length::default()],
         }
+    }
+
+    fn at_work_on(lane: Option<usize>) -> Begins {
+        Begins::Already { lane, from: 0 }
     }
 
     fn queued(lanes: &[usize]) -> Work {
@@ -203,7 +218,7 @@ mod tests {
     fn free_from(free_at: i64) -> Lane {
         Lane {
             free_at,
-            paused_until: None,
+            paused: None,
         }
     }
 
@@ -246,7 +261,7 @@ mod tests {
 
     #[test]
     fn a_unit_at_work_keeps_its_lane_and_each_unit_goes_to_a_lane_that_takes_it() {
-        let at_work = work(Begins::Already { lane: Some(0) }, &[]);
+        let at_work = work(at_work_on(Some(0)), &[]);
         let works = [at_work, queued(&[0]), queued(&[1]), queued(&[0, 1])];
         assert_eq!(
             once(&works, &[(40, 30), (10, 10), (5, 5), (7, 7)], 2),
@@ -262,7 +277,10 @@ mod tests {
         };
         let paused = Lane {
             free_at: 100,
-            paused_until: Some(500),
+            paused: Some(Pause {
+                until: 500,
+                is_for_a_level: true,
+            }),
         };
         let works = [queued(&[0]), resumed, queued(&[0, 1])];
         assert_eq!(
@@ -295,7 +313,7 @@ mod tests {
 
     #[test]
     fn a_wait_on_any_of_several_ends_with_the_first() {
-        let at_work = |_| work(Begins::Already { lane: None }, &[]);
+        let at_work = |_| work(at_work_on(None), &[]);
         let waits = work(
             Begins::OnceAny {
                 done: vec![0, 1],

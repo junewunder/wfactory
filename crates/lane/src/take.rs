@@ -446,6 +446,7 @@ pub struct ByKey<'a> {
     pub repo: &'a Repo,
     pub git_limit: Duration,
     pub gh: &'a Gh,
+    pub held_by_level: &'a HeldByLevel,
 }
 
 thread_local! {
@@ -468,9 +469,10 @@ pub fn take_by_key(
     store: &mut Store,
     kinds: &[LaneKind],
     by_key: &ByKey<'_>,
-) -> Result<Option<Claim>, TakeFailed> {
+) -> Result<Took, TakeFailed> {
     let _restore = RestoreTake(TAKING_BY_KEY.replace(true));
     let labels = LabelFilter::default();
+    let mut nothing = Wait::Empty;
     for kind in kinds {
         let mut take = Take {
             store,
@@ -483,7 +485,7 @@ pub fn take_by_key(
             too_long: Vec::new(),
             among: None,
             works_on: None,
-            held_by_level: HeldByLevel::default(),
+            held_by_level: by_key.held_by_level.clone(),
             new_under_their_level: BTreeMap::new(),
             repo: by_key.repo,
             git_limit: by_key.git_limit,
@@ -493,9 +495,15 @@ pub fn take_by_key(
             listed: Listed::default(),
             passed_on_github: PassedOnGithub::default(),
         };
-        if let Took::Claimed(claim) = kind.take(&mut take)? {
-            return Ok(Some(*claim));
+        match kind.take(&mut take)? {
+            Took::Claimed(claim) => return Ok(Took::Claimed(claim)),
+            Took::Nothing(wait @ Wait::UnderTheirLevel { .. }) => nothing = wait,
+            Took::Nothing(_) => {
+                if let Some(why) = take.new_under_their_level.into_values().next() {
+                    nothing = Wait::UnderTheirLevel { queued: 1, why };
+                }
+            }
         }
     }
-    Ok(None)
+    Ok(Took::Nothing(nothing))
 }

@@ -1866,13 +1866,32 @@ fn a_refusal_by_the_provider_stops_a_unit_at_level_0_too() {
 fn a_paused_lander_lands_the_unit_at_level_0_and_leaves_an_earlier_one_waiting() {
     let harness = Harness::new();
     open_a_run(&harness);
-    let (rest, repair) = (handed_off(&harness), handed_off(&harness));
+    let [rest, repair, another] = ["rest", "repair", "another"].map(|_| handed_off(&harness));
     let usage = left_until(&harness, 5, reset_of(&harness));
     let now = harness.clock.now();
     set_level_for(&harness.db, tracker::SetFor::Unit(repair), 0, None, now);
+    set_level_for(&harness.db, tracker::SetFor::Unit(another), 7, None, now);
     harness.plan(SessionPlan::says(Submitted::Done, "looked"));
-    assert_eq!(land(&harness, &usage, Mode::Once).len(), 1);
+    let both_held = [
+        (format!("unit {rest}"), "under the 8%"),
+        (format!("unit {another}"), "under the 7%"),
+    ];
+    let named_as_passed_over = |lands: usize| {
+        let (landed, logs) = captured(|| land(&harness, &usage, Mode::Once));
+        assert_eq!(landed.len(), lands);
+        let passed = logs.named("lane.passed_over_for_level");
+        assert_eq!(passed.len(), 2, "{passed:?}");
+        for (unit, level) in &both_held {
+            assert!(
+                passed
+                    .iter()
+                    .any(|event| event["passed_over"] == *unit && event["why"].contains(level)),
+                "{unit} {level}: {passed:?}"
+            );
+        }
+    };
+    named_as_passed_over(1);
     assert_eq!(times_of(&harness, repair, Event::Take).len(), 1);
-    assert!(land(&harness, &usage, Mode::Once).is_empty());
+    named_as_passed_over(0);
     assert!(times_of(&harness, rest, Event::Take).is_empty());
 }

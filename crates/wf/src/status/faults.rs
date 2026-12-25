@@ -648,10 +648,11 @@ fn run_that_needs_a_queue(status: &Status) -> Option<&Run> {
 
 fn queue_short(status: &Status) -> Option<Fault> {
     let evidence = &status.evidence;
-    let run =
-        run_that_needs_a_queue(status).filter(|_| status.queue.under_their_level.is_empty())?;
+    let run = run_that_needs_a_queue(status)?;
     let work = status.work_for_lanes()?;
-    let missing = work.lanes.checked_sub(work.dry.takeable + 1)?;
+    let missing = work
+        .lanes
+        .checked_sub(work.dry.takeable + work.passed_over + 1)?;
     if run.until.is_some_and(|stop| !work.dry.before(stop)) {
         return None;
     }
@@ -663,8 +664,9 @@ fn queue_short(status: &Status) -> Option<Fault> {
         key: QUEUE_SHORT.into(),
         since,
         reason: format!(
-            "The queue holds {} for {}: approve or add work, or run fewer lanes.",
+            "The queue holds {}{} for {}: approve or add work, or run fewer lanes.",
             work.units_and_issues(),
+            work.and_passed_over(),
             work.running_lanes()
         ),
     })

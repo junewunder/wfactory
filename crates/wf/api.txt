@@ -1822,7 +1822,9 @@ field tracker::grants::NotGranted::missing: Vec<tracker::grants::Grantable>
 field tracker::grants::NotGranted::run: tracker::runs::RunId
 field tracker::held_by_level::HeldByLevel::every_other: Option<String>
 field tracker::held_by_level::HeldByLevel::kinds: std::collections::BTreeMap<String, Option<String>>
+field tracker::held_by_level::HeldByLevel::paused_at_any_level: bool
 field tracker::held_by_level::HeldByLevel::units: std::collections::BTreeMap<UnitId, Option<String>>
+field tracker::held_by_level::HeldByLevel::until: Option<jiff::Timestamp>
 field tracker::held_by_level::PassedOverForLevel::unit: UnitId
 field tracker::held_by_level::PassedOverForLevel::why: String
 field tracker::hours::Closed::from: jiff::Timestamp
@@ -2066,6 +2068,7 @@ field tracker::waits::Waiting::unread_from_another_build: bool
 field tracker::waits::Waiting::wake_on_stalled: bool
 field tracker::when::ClaimRules::expected: std::collections::BTreeMap<String, jiff::SignedDuration>
 field tracker::when::ClaimRules::held_back: std::collections::BTreeMap<String, String>
+field tracker::when::ClaimRules::held_by_level: tracker::held_by_level::HeldByLevel
 field tracker::when::ClaimRules::in_order: Vec<Unit>
 field tracker::when::ClaimRules::kinds_by_lane: std::collections::BTreeMap<u32, Vec<String>>
 field tracker::when::Foreseen::AtRest::state: UnitState
@@ -2516,6 +2519,7 @@ fn Tracker::any_waiting(&self) -> Result<bool, tracker::error::Error>, in impl T
 fn Tracker::any_waiting_to_finish(&self, &tracker::runs::Run, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::broken_bases_waiting(&self, &tracker::lander_takes::LanderTakes) -> Result<Vec<String>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::candidates(&self, UnitId) -> Result<Vec<tracker::types::Candidate>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::candidates_passed_over_for_level(&self, &tracker::lander_takes::LanderTakes, Option<&str>) -> Result<Vec<tracker::held_by_level::PassedOverForLevel>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::check_exempt(&self, &str, &tracker::acting::Acting) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::check_unexempt(&self, &str) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::children(&self, UnitId) -> Result<Vec<Child>, tracker::error::Error>, in impl Tracker<'_>
@@ -2947,7 +2951,9 @@ fn tracker::find::Place::plural(self) -> &'static str, in impl tracker::find::Pl
 fn tracker::goal_lanes::GoalSeat::labels(&self) -> LabelFilter, in impl tracker::goal_lanes::GoalSeat
 fn tracker::grants::Grantable::allows(self) -> &'static str, in impl tracker::grants::Grantable
 fn tracker::held_by_level::HeldByLevel::any_has_its_own(&self) -> bool, in impl tracker::held_by_level::HeldByLevel
+fn tracker::held_by_level::HeldByLevel::held_until(&self, UnitId, &str) -> Option<jiff::Timestamp>, in impl tracker::held_by_level::HeldByLevel
 fn tracker::held_by_level::HeldByLevel::lets_one_start_that_has_its_own(&self) -> bool, in impl tracker::held_by_level::HeldByLevel
+fn tracker::held_by_level::HeldByLevel::starts_past_a_pause(&self, UnitId, &str) -> bool, in impl tracker::held_by_level::HeldByLevel
 fn tracker::held_by_level::HeldByLevel::why(&self, Option<UnitId>, &str) -> Option<&str>, in impl tracker::held_by_level::HeldByLevel
 fn tracker::left_running::LeftRunning::line(&self) -> String, in impl tracker::left_running::LeftRunning
 fn tracker::runs::Run::asked_to_finish(&self, Option<jiff::Timestamp>, jiff::Timestamp) -> Result<tracker::runs::Run, tracker::error::Error>, in impl tracker::runs::Run

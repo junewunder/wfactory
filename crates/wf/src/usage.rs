@@ -4,8 +4,29 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use lane::{LimitHit, Outage, PauseLevel, Usage, WindowName};
 use serde::Serialize;
+use store::Store;
+use tracker::HeldByLevel;
 
 use crate::output::Render;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Levels {
+    pub plan: lane::Plan,
+    pub usage_file: PathBuf,
+    pub pause_below: u32,
+}
+
+impl Levels {
+    pub fn held(&self, store: &Store, now: Timestamp) -> anyhow::Result<HeldByLevel> {
+        let held = self
+            .plan
+            .held_by_level(store, &self.usage_file, self.pause_below, now)?;
+        Ok(match held.any_has_its_own() {
+            true => held,
+            false => HeldByLevel::default(),
+        })
+    }
+}
 
 #[derive(Debug, Serialize)]
 pub struct WindowLine {

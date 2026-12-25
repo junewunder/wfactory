@@ -7,13 +7,14 @@ use machines::unit::State;
 use rusqlite::Connection;
 use serde::Serialize;
 
+use crate::lane_waits::level_named_in;
 use crate::lengths::{LEAST_FINISHED, Length, finished_lengths, left_after, length_so_far};
-use crate::play::{Begins, Lane, Work, by_which, play};
+use crate::play::{Begins, Lane, Pause, Work, by_which, play};
 use crate::types::as_text;
 use crate::waits::wait_of;
 use crate::{
-    Error, Need, Needed, On, Run, Stands, Tracker, Unit, UnitId, WaitsOn, lane_of_holder, load,
-    open_lane_waits,
+    Error, HeldByLevel, Need, Needed, On, Run, Stands, Tracker, Unit, UnitId, WaitsOn,
+    lane_of_holder, load, open_lane_waits,
 };
 
 const DAYS_OF_HOURS_PLAYED: i64 = 60;
@@ -24,6 +25,7 @@ pub struct ClaimRules {
     pub kinds_by_lane: BTreeMap<u32, Vec<String>>,
     pub expected: BTreeMap<String, SignedDuration>,
     pub held_back: BTreeMap<String, String>,
+    pub held_by_level: HeldByLevel,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -91,10 +93,16 @@ impl Lanes {
         let Some(run) = &lanes.run else {
             return Ok(lanes);
         };
-        let paused_until: BTreeMap<u32, i64> = open_lane_waits(conn)?
+        let paused: BTreeMap<u32, Pause> = open_lane_waits(conn)?
             .into_iter()
             .filter(|wait| wait.waits_on == WaitsOn::Usage)
-            .filter_map(|wait| Some((lane_of_holder(&wait.holder)?, wait.until?.as_millisecond())))
+            .filter_map(|wait| {
+                let pause = Pause {
+                    until: wait.until?.as_millisecond(),
+                    is_for_a_level: level_named_in(&wait.why).is_some(),
+                };
+                Some((lane_of_holder(&wait.holder)?, pause))
+            })
             .collect();
         for seat in run.wanted_lanes() {
             let free_at = if run.left_down.contains_key(&seat) {
@@ -106,7 +114,7 @@ impl Lanes {
                 lanes.seats.push(seat);
                 lanes.lanes.push(Lane {
                     free_at: free_at.max(now).as_millisecond(),
-                    paused_until: paused_until.get(&seat).copied(),
+                    paused: paused.get(&seat).copied(),
                 });
             }
         }
@@ -167,7 +175,7 @@ impl Lanes {
 }
 
 enum Start {
-    AtWork,
+    AtWork { from: i64 },
     OnceAll { done: Vec<UnitId>, at: i64 },
     OnceAny { done: Vec<UnitId>, at: Option<i64> },
 }
@@ -199,7 +207,12 @@ impl Foresight<'_> {
         let start = match unit.state {
             State::Queued => self.start_of_queued(unit)?,
             State::Claimed | State::Waiting => self.start_of_begun(unit)?,
-            State::ReadyToLand | State::Landing => Ok(Start::AtWork),
+            State::ReadyToLand => Ok(Start::AtWork {
+                from: self.held_until(unit).as_millisecond(),
+            }),
+            State::Landing => Ok(Start::AtWork {
+                from: self.now.as_millisecond(),
+            }),
             state @ (State::Parking
             | State::Dropping
             | State::Recalling
@@ -212,7 +225,7 @@ impl Foresight<'_> {
             Ok(start) => start,
             Err(on) => return Ok(Some(Foreseen::WaitsOn { on })),
         };
-        let takes_a_lane = !matches!(start, Start::AtWork);
+        let takes_a_lane = !matches!(start, Start::AtWork { .. });
         self.starts.insert(unit.id, start);
         if self.finished(&unit.kind) < LEAST_FINISHED {
             return Ok(Some(Foreseen::TooLittleToGoBy {
@@ -225,9 +238,16 @@ impl Foresight<'_> {
         Ok(None)
     }
 
+    fn held_until(&self, unit: &Unit) -> Timestamp {
+        self.rules
+            .held_by_level
+            .held_until(unit.id, &unit.kind)
+            .map_or(self.now, |until| until.max(self.now))
+    }
+
     fn start_of_queued(&mut self, unit: &Unit) -> Result<Result<Start, Vec<String>>, Error> {
         let mut done = Vec::new();
-        let mut at = self.now;
+        let mut at = self.held_until(unit);
         let mut on = Vec::new();
         for need in self.needs.remove(&unit.id).unwrap_or_default() {
             match &need.on {
@@ -262,7 +282,7 @@ impl Foresight<'_> {
         let waiting = wait_of(self.conn, unit.id, self.now)?;
         let waiting = match waiting {
             Some(waiting) if !waiting.over => waiting,
-            _ if unit.state == State::Claimed => return Ok(Ok(Start::AtWork)),
+            _ if unit.state == State::Claimed => return Ok(Ok(Start::AtWork { from: now })),
             _ => {
                 return Ok(Ok(Start::OnceAll {
                     done: Vec::new(),
@@ -359,7 +379,14 @@ impl Foresight<'_> {
                 done: place_of(done),
                 at: *at,
             },
-            Some(Start::AtWork) | None => Begins::Already { lane: held_lane },
+            Some(Start::AtWork { from }) => Begins::Already {
+                lane: held_lane,
+                from: *from,
+            },
+            None => Begins::Already {
+                lane: held_lane,
+                from: self.now.as_millisecond(),
+            },
         };
         let lengths = if unit.state == State::Queued {
             lengths.to_vec()
@@ -370,6 +397,10 @@ impl Foresight<'_> {
         Ok(Work {
             seed: unit.id.0.unsigned_abs(),
             is_new: unit.state == State::Queued,
+            starts_past_a_pause: self
+                .rules
+                .held_by_level
+                .starts_past_a_pause(unit.id, &unit.kind),
             was_started: unit.attempt > 0,
             begins,
             lanes: self.lanes.that_take(unit, self.rules),

@@ -93,7 +93,7 @@ use crate::acting::{Stood, UnitStood, log_owner_action};
 use crate::grants::drop_grants_used;
 use crate::held_by_level::NOT_HELD_BY_LEVEL;
 use crate::labels::set_labels;
-use crate::lander_takes::TAKES;
+use crate::lander_takes::{NOT_ON_A_BROKEN_BASE, TAKES};
 use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::run_move::held_for_a_move;
 use crate::waits::{moving_without_the_owner, waiting_taken};
@@ -856,7 +856,7 @@ impl<'store> Tracker<'store> {
                 &format!(
                     "SELECT unit.id, unit.attempt, candidate.id FROM unit JOIN candidate ON candidate.id = unit.candidate
                      WHERE unit.state = 'ready_to_land' AND {TAKES} AND {NOT_HELD_BY_LEVEL}
-                       AND (candidate.broken_base IS NULL OR (:tip IS NOT NULL AND candidate.broken_base != :tip))
+                       AND {NOT_ON_A_BROKEN_BASE}
                      ORDER BY candidate.id LIMIT 1"
                 ),
                 values.as_slice(),
@@ -864,7 +864,7 @@ impl<'store> Tracker<'store> {
             )
             .optional()?;
         let Some((id, attempt, candidate)) = next else {
-            let passed_over = held_by_level.candidates_held(change.sql(), &takes)?;
+            let passed_over = held_by_level.candidates_held(change.sql(), &takes, tip)?;
             change.commit()?;
             return Ok(Err(match passed_over.first() {
                 Some(first) => Wait::UnderTheirLevel {

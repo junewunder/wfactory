@@ -1,11 +1,9 @@
-use std::collections::BTreeMap;
-
 use serde::Deserialize;
 use tracker::{CandidateId, LanderTakes, Taken, Tracker, Unit, UnitId};
 
 use crate::check::{Check, Checked};
 use crate::git::Git;
-use crate::idle_log::passed_over_for_level;
+use crate::idle_log::{by_name, passed_over_for_level};
 use crate::land::{Landed, Refusal};
 use crate::lander_of::LanderOf;
 use crate::plan_try::give_back;
@@ -284,10 +282,12 @@ pub fn land_queue(
             };
             let now = setup.clock.now();
             let works_on = setup.settings.build.build()?;
-            let taken = Tracker::new(setup.store)
+            let mut tracker = Tracker::new(setup.store)
                 .working_on(Some(works_on))
-                .with_held_by_level(&levels)
-                .take_or_wait(now, tip.as_deref(), &takes)?;
+                .with_held_by_level(&levels);
+            let taken = tracker.take_or_wait(now, tip.as_deref(), &takes)?;
+            let passed_over = tracker.candidates_passed_over_for_level(&takes, tip.as_deref())?;
+            passed_over_for_level(setup, &by_name(passed_over));
             match taken {
                 Ok(taken) => {
                     record_pause(setup, None);
@@ -296,13 +296,6 @@ pub fn land_queue(
                 Err(wait) => {
                     setup.watched.found_nothing = matches!(wait, tracker::Wait::Empty);
                     give_back(setup);
-                    let passed_over = match wait {
-                        tracker::Wait::UnderTheirLevel { queued, why } => {
-                            BTreeMap::from([(format!("{queued} units that wait to land"), why)])
-                        }
-                        _ => BTreeMap::new(),
-                    };
-                    passed_over_for_level(setup, &passed_over);
                     match mode {
                         Mode::Once | Mode::WithoutWaiting => return Ok(settled),
                         Mode::UntilEmpty if of.is_quiet(setup.store, setup.clock.now())? => {

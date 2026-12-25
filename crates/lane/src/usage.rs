@@ -724,8 +724,13 @@ impl Plan {
             let (window, pause) = usage.under_level(now, level)?;
             (!window.refused).then(|| self.names_itself_in(&pause.to_string()))
         };
+        let window = usage.five_hour.map(|reading| reading.window);
         let mut held = HeldByLevel {
             every_other: why(&self.with_level(store, factorys_percent)?.level),
+            until: window
+                .map(|window| window.resets_at)
+                .filter(|resets_at| *resets_at > now),
+            paused_at_any_level: usage.pause(now, 0).is_some(),
             ..HeldByLevel::default()
         };
         for setting in tracker::pause_settings(store.sql()?, self.name())? {

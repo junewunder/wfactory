@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use rusqlite::{Connection, named_params};
 use serde_json::json;
 
-use crate::lander_takes::{TAKES, TakesParams};
+use crate::lander_takes::{LanderTakes, NOT_ON_A_BROKEN_BASE, TAKES, TakesParams};
 use crate::needs::CLAIMABLE;
 use crate::{Error, FITS, OF_KINDS, OF_UNITS, QUEUE_ORDER, TAKEN, Tracker, UnitId, label_params};
 
@@ -16,6 +16,8 @@ pub struct HeldByLevel {
     pub every_other: Option<String>,
     pub kinds: BTreeMap<String, Option<String>>,
     pub units: BTreeMap<UnitId, Option<String>>,
+    pub until: Option<Timestamp>,
+    pub paused_at_any_level: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,10 +28,22 @@ pub struct PassedOverForLevel {
 
 impl HeldByLevel {
     pub fn why(&self, unit: Option<UnitId>, kind: &str) -> Option<&str> {
-        unit.and_then(|unit| self.units.get(&unit))
-            .or_else(|| self.kinds.get(kind))
+        self.at_its_own_level(unit, kind)
             .unwrap_or(&self.every_other)
             .as_deref()
+    }
+
+    fn at_its_own_level(&self, unit: Option<UnitId>, kind: &str) -> Option<&Option<String>> {
+        unit.and_then(|unit| self.units.get(&unit))
+            .or_else(|| self.kinds.get(kind))
+    }
+
+    pub fn held_until(&self, unit: UnitId, kind: &str) -> Option<Timestamp> {
+        self.why(Some(unit), kind).and(self.until)
+    }
+
+    pub fn starts_past_a_pause(&self, unit: UnitId, kind: &str) -> bool {
+        !self.paused_at_any_level && self.at_its_own_level(Some(unit), kind) == Some(&None)
     }
 
     pub fn any_has_its_own(&self) -> bool {
@@ -47,13 +61,16 @@ impl HeldByLevel {
         &self,
         conn: &Connection,
         takes: &TakesParams,
+        tip: Option<&str>,
     ) -> Result<Vec<PassedOverForLevel>, Error> {
+        let mut values = takes.named().to_vec();
+        values.push((":tip", &tip));
         let ready: Vec<(UnitId, String)> = conn
             .prepare(&format!(
                 "SELECT unit.id, unit.kind FROM unit JOIN candidate ON candidate.id = unit.candidate
-                 WHERE unit.state = 'ready_to_land' AND candidate.broken_base IS NULL AND {TAKES} ORDER BY candidate.id"
+                 WHERE unit.state = 'ready_to_land' AND {TAKES} AND {NOT_ON_A_BROKEN_BASE} ORDER BY candidate.id"
             ))?
-            .query_map(takes.named().as_slice(), |row| {
+            .query_map(values.as_slice(), |row| {
                 Ok((UnitId(row.get(0)?), row.get(1)?))
             })?
             .collect::<Result<_, _>>()?;
@@ -100,6 +117,18 @@ impl<'store> Tracker<'store> {
         Ok(self
             .held_by_level
             .passed_over(self.claimable_at_any_level(now)?))
+    }
+
+    pub fn candidates_passed_over_for_level(
+        &self,
+        takes: &LanderTakes,
+        tip: Option<&str>,
+    ) -> Result<Vec<PassedOverForLevel>, Error> {
+        if self.held_by_level == HeldByLevel::default() {
+            return Ok(Vec::new());
+        }
+        self.held_by_level
+            .candidates_held(self.store.sql()?, &takes.params(), tip)
     }
 
     pub fn has_a_unit_its_level_lets_start(&self, now: Timestamp) -> Result<bool, Error> {

@@ -396,7 +396,7 @@ fn error_reply(id: Value, error: RpcError) -> Value {
 }
 
 #[cfg(test)]
-mod for_tests;
+pub(crate) mod for_tests;
 #[cfg(test)]
 mod made_up;
 
