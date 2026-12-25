@@ -34,7 +34,7 @@ impl Factory {
         }
     }
 
-    fn env_not_to_print(&self) -> BTreeMap<String, String> {
+    pub(super) fn env_not_to_print(&self) -> BTreeMap<String, String> {
         let mut env: BTreeMap<String, String> = std::env::vars_os()
             .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
             .filter(|(name, _)| names_a_secret(name))
@@ -607,7 +607,7 @@ fn part_chosen_by<T: PartialEq + ?Sized>(whole: ChosenBy, part: &T, wfs: &T) -> 
     }
 }
 
-fn what_it_takes(lane: &lane::LaneKind) -> String {
+pub(super) fn what_it_takes(lane: &lane::LaneKind) -> String {
     match (lane.issue_queue(), lane.unit_kinds()) {
         (Some(queue), _) => format!(
             "GitHub issues labelled {:?}, as units of kind {}",
@@ -619,7 +619,7 @@ fn what_it_takes(lane: &lane::LaneKind) -> String {
     }
 }
 
-fn plain_provider(provider: &str) -> String {
+pub(super) fn plain_provider(provider: &str) -> String {
     provider
         .rsplit("::")
         .next()

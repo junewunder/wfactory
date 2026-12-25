@@ -667,6 +667,10 @@ pub fn landing_test_modules_among(tree: &Path, among: &[String]) -> Result<Vec<S
 pub const LANDING_TESTS_BIN: &str = "toy-landing-tests";
 
 pub const SCOPES_ENV: &str = "TOY_SCOPES";
+pub const VARIANT_ENV: &str = "TOY_VARIANT";
+pub const VARIANT_WORKER_ENV: &str = "TOY_VARIANT_WORKER";
+pub const PASSES_THE_WORKER: &str = "passes-the-worker";
+pub const NEEDS_THE_WORKER: &str = "needs-the-worker";
 pub const REQUIRES_ENV: &str = "TOY_REQUIRES";
 pub const BACKUPS_ENV: &str = "TOY_BACKUPS";
 pub const POLL_MS_ENV: &str = "TOY_POLL_MS";

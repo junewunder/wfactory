@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::Path;
@@ -103,10 +104,30 @@ pub fn version_of(program: &Path, limit: Duration) -> Result<Ran, RunError> {
     run_within(program, &["--version".into()], limit)
 }
 
+pub fn run_given_only(
+    env: &BTreeMap<String, String>,
+    dir: &Path,
+    program: &Path,
+    args: &[OsString],
+    limit: Duration,
+) -> Result<Ran, RunError> {
+    let mut command = Command::new(program);
+    command.args(args).current_dir(dir).env_clear().envs(env);
+    ran_within(command, || without_the_jobs_command(program, args), limit)
+}
+
 fn run_within(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, RunError> {
-    let shown = || without_the_jobs_command(program, args);
-    let mut child = Command::new(program)
-        .args(args)
+    let mut command = Command::new(program);
+    command.args(args);
+    ran_within(command, || without_the_jobs_command(program, args), limit)
+}
+
+fn ran_within(
+    mut command: Command,
+    shown: impl Fn() -> String,
+    limit: Duration,
+) -> Result<Ran, RunError> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

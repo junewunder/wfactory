@@ -8,6 +8,7 @@ mod dispatch;
 mod goal_lane;
 mod hook;
 mod in_flight;
+mod in_the_lanes;
 mod install;
 mod keeper;
 mod landing;

@@ -387,6 +387,8 @@ pub enum FactoryCommand {
         after_help = "Run by the launcher mcp --install writes, not by hand. In a session someone opened it keeps that session's record, opening the state at its start, at its end, and otherwise at most once a minute. The record and each handler are worked on at the same time, and each waits at most 0.3 seconds for a database another process holds locked: then the record is left for the next event, and a handler that needs the store fails. In a lane's session with no handler (Factory::on_hook), no guard (Factory::guard) and no start line (Factory::start_line) registered it reads nothing and opens no state. With no handler, it reads each moment's input and, beside that record, opens the state only at a session's start, to tell the session the start lines, at a prompt that names an issue, if the factory has an issue lane and tells of its issues (Factory::tells_of_named_issues), and for a tool call that a guard answers, fails on or has to look at the state for. A guard that fails lets the call through. A handler that fails, input it cannot read and a state directory it cannot open are said on stderr and never refuse a call: it exits 0, and only the refusal of a guard or a handler refuses. An argument it does not know exits 2, which an agent app takes as a refusal, so an app is only ever pointed at the launcher."
     )]
     Hook(HookArgs),
+    #[command(hide = true, name = crate::up::DESCRIBE_FOR_UP)]
+    DescribeForUp,
     #[command(hide = true, name = crate::new_tests::IN_A_COPY)]
     NewTestsInACopy {
         #[arg(long, help = "The commit the copy's changes are counted from")]
