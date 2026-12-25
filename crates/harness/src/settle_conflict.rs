@@ -20,6 +20,8 @@ const PASS: &str = "PASS";
 const COULD_NOT_RUN: u8 = 75;
 const COMMITS_SHOWN_CHARS: usize = 7000;
 const OUTPUT_SHOWN_CHARS: usize = 8000;
+const DIAGRAMS: &str = "machines";
+const WRITES_THE_DIAGRAMS: [&str; 2] = ["xtask", "machines"];
 
 pub const GUIDE_CONFLICT: &str = "docs/harness.md holds only what code cannot say, within a word limit. Drop a paragraph that a side added there when --help, a name, an error message or a test says the same, which loses nothing. Move it to one of those when it could say it, and keep it only when none can.";
 
@@ -88,8 +90,8 @@ enum Settled {
 fn compiles_as_solved_before(tree: &Path) -> anyhow::Result<Settled> {
     let left = unmerged(tree)?;
     ensure!(left.is_empty(), "still unmerged: {}", left.join(", "));
-    staged(tree)?;
-    Ok(match compiled(tree)? {
+    let staged = staged(tree)?;
+    Ok(match compiled(tree, &staged)? {
         None => Settled::BothSidesKept,
         Some(why) => Settled::Not { why },
     })
@@ -112,13 +114,14 @@ fn settle(tree: &Path) -> anyhow::Result<Settled> {
                 "New files that are not staged, so stage those the merge needs with `git add` and delete the others:\n{new}"
             )]
         } else if left.is_empty() {
-            let files = staged(tree)?;
-            if judged_before.as_ref() == Some(&files) {
+            let staged = staged(tree)?;
+            if judged_before.as_ref() == Some(&staged.files) {
                 let why = format!("the session changed nothing about what was found: {said}");
                 return Ok(Settled::Not { why });
             }
-            judged_before = Some(files);
-            judged(tree, &conflicted)?
+            let findings = judged(tree, &conflicted, &staged)?;
+            judged_before = Some(staged.files);
+            findings
         } else {
             vec![format!(
                 "Still unmerged, so settle and stage with `git add` or `git rm`: {}",
@@ -156,16 +159,16 @@ fn gives_up(said: &str) -> bool {
     })
 }
 
-fn judged(tree: &Path, conflicted: &[String]) -> anyhow::Result<Vec<String>> {
+fn judged(tree: &Path, conflicted: &[String], staged: &Staged) -> anyhow::Result<Vec<String>> {
     let (compiled, reviewed) = std::thread::scope(|scope| {
         let reviewed = scope.spawn(|| reviewed(tree, conflicted));
-        (compiled(tree), reviewed.join())
+        (compiled(tree, staged), reviewed.join())
     });
     let reviewed = reviewed.map_err(|_| anyhow::anyhow!("the review panicked"))??;
     Ok([compiled?, reviewed].into_iter().flatten().collect())
 }
 
-fn compiled(tree: &Path) -> anyhow::Result<Option<String>> {
+fn compiled(tree: &Path, staged: &Staged) -> anyhow::Result<Option<String>> {
     let lints = ["xtask", "lint"];
     let types = [
         "check",
@@ -176,23 +179,30 @@ fn compiled(tree: &Path) -> anyhow::Result<Option<String>> {
         "short",
     ];
     for args in [&types[..], &lints[..]] {
-        let ran = Command::new("cargo")
-            .current_dir(tree)
-            .env_remove(WF_STATE_DIR)
-            .args(args)
-            .output()
-            .context("cannot run cargo")?;
-        if !ran.status.success() {
-            let printed = [ran.stdout, ran.stderr].concat();
-            let printed = String::from_utf8_lossy(&printed);
-            return Ok(Some(format!(
-                "`cargo {}` fails:\n{}",
-                args.join(" "),
-                end_of(&printed, OUTPUT_SHOWN_CHARS)
-            )));
+        if let Some(why) = cargo_fails(tree, args)? {
+            return Ok(Some(why));
         }
     }
-    Ok(None)
+    Ok(staged.diagrams_not_written.clone())
+}
+
+fn cargo_fails(tree: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
+    let ran = Command::new("cargo")
+        .current_dir(tree)
+        .env_remove(WF_STATE_DIR)
+        .args(args)
+        .output()
+        .context("cannot run cargo")?;
+    if ran.status.success() {
+        return Ok(None);
+    }
+    let printed = [ran.stdout, ran.stderr].concat();
+    let printed = String::from_utf8_lossy(&printed);
+    Ok(Some(format!(
+        "`cargo {}` fails:\n{}",
+        args.join(" "),
+        end_of(&printed, OUTPUT_SHOWN_CHARS)
+    )))
 }
 
 fn reviewed(tree: &Path, conflicted: &[String]) -> anyhow::Result<Option<String>> {
@@ -224,7 +234,7 @@ fn prompt(tree: &Path, conflicted: &[String]) -> anyhow::Result<String> {
         .collect::<Vec<_>>()
         .join("\n");
     Ok(format!(
-        "You settle one merge conflict for the merge queue of this Rust repository. The work tree has a merge under way: HEAD is a finished, reviewed change, and MERGE_HEAD is the branch as it will be once what is being checked now has landed. These files hold conflict markers:\n{files}\n\nThe finished change:\n{change}\n\nWhat landed in those files since the two parted:\n{landed}\n\nMake the tree mean what both sides meant. Nothing either side added, changed or removed may be lost: if one side moved or renamed what the other changed, make that change in the new place. {GUIDE_CONFLICT} Then look past the markers. Files that merged without a conflict may still call something the other side renamed, build a struct without a field the other side added, or repeat a definition, a number or a list entry. Grep for such uses and mend them. Change nothing else.\n\nRun no cargo: the queue compiles and tests the result. Stage every file you settled with `git add`, and commit nothing.\n\nIf the two sides contradict each other so that both cannot be kept, change nothing further and begin your answer with {CANNOT} and why. Otherwise answer in a few lines: for each conflicted file, what each side meant and where both now stand."
+        "You settle one merge conflict for the merge queue of this Rust repository. The work tree has a merge under way: HEAD is a finished, reviewed change, and MERGE_HEAD is the branch as it will be once what is being checked now has landed. These files hold conflict markers:\n{files}\n\nThe finished change:\n{change}\n\nWhat landed in those files since the two parted:\n{landed}\n\nMake the tree mean what both sides meant. Nothing either side added, changed or removed may be lost: if one side moved or renamed what the other changed, make that change in the new place. {GUIDE_CONFLICT} Then look past the markers. Files that merged without a conflict may still call something the other side renamed, build a struct without a field the other side added, or repeat a definition, a number or a list entry. Grep for such uses and mend them. Change nothing else.\n\nRun no cargo: the queue compiles and tests the result. It also writes the diagrams in {DIAGRAMS}/ and Cargo.lock again from the sources you settled, so an edit of one is refused and none is needed. If one of them conflicts, take either side whole with `git checkout --ours -- FILE` or `git checkout --theirs -- FILE`, or `git rm` a diagram whose machine is gone. Stage every file you settled with `git add`, and commit nothing.\n\nIf the two sides contradict each other so that both cannot be kept, change nothing further and begin your answer with {CANNOT} and why. Otherwise answer in a few lines: for each conflicted file, what each side meant and where both now stand."
     ))
 }
 
@@ -233,7 +243,12 @@ fn unmerged(tree: &Path) -> anyhow::Result<Vec<String>> {
     Ok(listed.lines().map(String::from).collect())
 }
 
-fn staged(tree: &Path) -> anyhow::Result<String> {
+struct Staged {
+    files: String,
+    diagrams_not_written: Option<String>,
+}
+
+fn staged(tree: &Path) -> anyhow::Result<Staged> {
     let ran = Command::new("cargo")
         .current_dir(tree)
         .args(["metadata", "--offline", "--format-version", "1"])
@@ -243,8 +258,15 @@ fn staged(tree: &Path) -> anyhow::Result<String> {
     if !ran.is_ok_and(|ran| ran.success()) {
         tracing::info!(name: "conflict.lock_not_written", "conflict.lock_not_written");
     }
+    let diagrams_not_written = cargo_fails(tree, &WRITES_THE_DIAGRAMS)?;
     git(tree, &["add", "--update"])?;
-    git(tree, &["write-tree"])
+    if tree.join(DIAGRAMS).is_dir() {
+        git(tree, &["add", "--", DIAGRAMS])?;
+    }
+    Ok(Staged {
+        files: git(tree, &["write-tree"])?,
+        diagrams_not_written,
+    })
 }
 
 fn git(tree: &Path, args: &[&str]) -> anyhow::Result<String> {

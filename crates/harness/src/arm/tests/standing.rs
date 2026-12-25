@@ -8,7 +8,6 @@ use crate::chosen_tests::{Gate, RunAs};
 use crate::guide::tests::{all_called_for, names as guide_names};
 use crate::observed::Observed;
 use crate::red_base::RedBase;
-use crate::rules::HeldBy;
 use crate::{Given, Reported, judge_changes};
 
 const PLAN_FIRST: &str = "plan-first";
@@ -163,7 +162,7 @@ fn undeclared(base: &Arm, changed: &Arm) -> BTreeSet<String> {
 fn minimal_from(current: Ask) -> Ask {
     let held = Rules::all()
         .iter()
-        .filter(|rule| !matches!(rule.held_by, HeldBy::Nothing { .. }))
+        .filter(|rule| rule.held_by.holds_it_whole())
         .fold(current, |ask, rule| {
             declared(ask, &format!("no-rule-{}", rule.id))
         });
@@ -458,7 +457,7 @@ fn minimal_holds_only_the_rules_nothing_else_holds() {
     assert!(minimal.rules.iter().count() > 0);
     for rule in minimal.rules.iter() {
         assert!(
-            matches!(rule.held_by, HeldBy::Nothing { .. }),
+            !rule.held_by.holds_it_whole(),
             "{} is held already: leave it out of minimal",
             rule.id
         );

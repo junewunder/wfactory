@@ -23,10 +23,10 @@ fn problem(root: &Path, rule: &Rule) -> Option<String> {
         return Some(format!("{id:?} has a blank part: fill it in"));
     }
     let (file, quoted) = match rule.held_by {
-        HeldBy::Check { file, message } => {
-            if !file.starts_with(GATE) && file != SHELL_HOOK {
+        HeldBy::Check { file, message } | HeldBy::PartlyByCheck { file, message, .. } => {
+            if !file.starts_with(GATE) && ![SHELL_HOOK, MERGE_GUARD].contains(&file) {
                 return Some(format!(
-                    "{id} names {file}, which is no check: name a file of the gate under {GATE} or {SHELL_HOOK}"
+                    "{id} names {file}, which is no check: name a file of the gate under {GATE}, {SHELL_HOOK} or {MERGE_GUARD}"
                 ));
             }
             (file, message)
@@ -107,10 +107,24 @@ fn a_rule_held_by_words_nobody_says_is_refused() {
         .unwrap();
     }
     let check = |file, message| problem(root.path(), &rule(HeldBy::Check { file, message }));
+    let partly = |message| {
+        let not_the_rest = "Nobody hears a nod.";
+        let file = gate;
+        problem(
+            root.path(),
+            &rule(HeldBy::PartlyByCheck {
+                file,
+                message,
+                not_the_rest,
+            }),
+        )
+    };
     let wf_words = |file, phrase| problem(root.path(), &rule(HeldBy::WfWords { file, phrase }));
     assert_eq!(check(gate, "no greeting: add one"), None);
     assert_eq!(wf_words(words, "add one"), None);
+    assert_eq!(partly("no greeting: add one"), None);
     for (refused, why) in [
+        (partly("never printed"), "no longer says"),
         (check(gate, "never printed"), "no longer says"),
         (check(gate, "only tested"), "no longer says"),
         (check("xtask/src/gone.rs", "add one"), "cannot be read"),

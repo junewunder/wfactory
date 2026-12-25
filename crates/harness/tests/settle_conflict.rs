@@ -6,10 +6,14 @@ use std::process::Output;
 
 use serde_json::json;
 use support::runner::Runner;
-use support::{World, answers, logged};
+use support::{World, answers, hooked, logged};
 
 const LIST: &str = "list.txt";
 const BOTH: &str = "first\none\ntwo\n";
+const SIDES: [&str; 3] = ["first\n", "first\none\n", "first\ntwo\n"];
+const DIAGRAM: &str = "machines/lamp.mmd";
+const NEW_DIAGRAM: &str = "machines/door.mmd";
+const HOOK: &str = "crates/harness/hook.sh";
 
 fn git(world: &World, args: &[&str]) -> Output {
     std::process::Command::new("git")
@@ -27,17 +31,29 @@ struct Merging {
 
 impl Merging {
     fn begun() -> Merging {
+        Merging::begun_on(&[(LIST, SIDES)])
+    }
+
+    fn begun_on(files: &[(&str, [&str; 3])]) -> Merging {
         let world = World::new();
-        let adds = |text: &str| {
-            std::fs::write(world.repo().join(LIST), text).unwrap();
-            git(&world, &["add", LIST]);
-            assert!(git(&world, &["commit", "-q", "-m", text]).status.success());
+        let adds = |side: usize| {
+            for (file, sides) in files {
+                let path = world.repo().join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, sides[side]).unwrap();
+            }
+            git(&world, &["add", "."]);
+            assert!(
+                git(&world, &["commit", "-q", "-m", "side"])
+                    .status
+                    .success()
+            );
         };
-        adds("first\n");
+        adds(0);
         git(&world, &["branch", "lands-on-it"]);
-        adds("first\none\n");
+        adds(1);
         git(&world, &["checkout", "-q", "--detach", "lands-on-it"]);
-        adds("first\ntwo\n");
+        adds(2);
         assert!(!git(&world, &["merge", "main"]).status.success());
         for (moment, script) in [
             (
@@ -135,7 +151,11 @@ printf '{{"result":"%s","session_id":"the-session"}}\n' "$said""#,
     }
 
     fn staged(&self) -> String {
-        let shown = git(&self.world, &["show", &format!(":{LIST}")]);
+        self.staged_of(LIST)
+    }
+
+    fn staged_of(&self, file: &str) -> String {
+        let shown = git(&self.world, &["show", &format!(":{file}")]);
         String::from_utf8(shown.stdout).unwrap()
     }
 }
@@ -160,6 +180,65 @@ fn a_settled_conflict_is_left_staged_once_it_compiles_and_a_fresh_review_passes_
     let cargo = merging.lines("cargo-calls");
     assert!(cargo.iter().any(|call| call.starts_with("check ")));
     assert!(cargo.iter().any(|call| call == "xtask lint"), "{cargo:?}");
+}
+
+#[test]
+fn a_conflicted_diagram_is_settled_under_the_registered_guards_and_written_from_the_sources() {
+    let hook = include_str!("../hook.sh");
+    let merging = Merging::begun_on(&[(LIST, SIDES), (DIAGRAM, SIDES), (HOOK, [hook; 3])]);
+    let repo = merging.world.repo();
+    let is_refused = |call: serde_json::Value| {
+        let mut input = json!({
+            "session_id": "the-session", "cwd": repo, "hook_event_name": "PreToolUse",
+        });
+        let input_fields = input.as_object_mut().unwrap();
+        input_fields.extend(call.as_object().unwrap().clone());
+        let said = hooked(&repo, &merging.world.at("state"), None, &input).stdout;
+        String::from_utf8(said).unwrap().contains(r#""deny""#)
+    };
+    assert!(is_refused(json!({
+        "tool_name": "Edit",
+        "tool_input": {"file_path": repo.join(DIAGRAM), "old_string": "one", "new_string": "two"},
+    })));
+    let calls = [
+        String::from("printf 'first\\none\\ntwo\\n' > list.txt"),
+        format!("git checkout --ours -- {DIAGRAM}"),
+        format!("git add list.txt {DIAGRAM}"),
+    ];
+    for command in &calls {
+        let call = json!({"tool_name": "Bash", "tool_input": {"command": command}});
+        assert!(!is_refused(call), "{command}");
+    }
+    merging.when_it("settles", &calls.join("\n"));
+    merging.when_it(
+        "compiles",
+        &format!(
+            "[ \"$*\" != 'xtask machines' ] || {{ cp list.txt {DIAGRAM}; cp list.txt {NEW_DIAGRAM}; }}"
+        ),
+    );
+    merging.is_settled();
+    assert_eq!(merging.sessions(), ["settle", "review"]);
+    for diagram in [DIAGRAM, NEW_DIAGRAM] {
+        assert_eq!(merging.staged_of(diagram), BOTH, "{diagram}");
+    }
+    let settles = merging.call_of("settle");
+    assert!(
+        settles.contains("take either side whole with `git checkout --ours -- FILE`"),
+        "tell the session what to do with a diagram it may not edit: {settles}"
+    );
+}
+
+#[test]
+fn diagrams_that_could_not_be_written_are_a_finding_though_the_merge_compiles() {
+    let merging = Merging::begun();
+    merging.when_it(
+        "compiles",
+        "[ \"$*\" != 'xtask machines' ] || { echo 'no list of machines' >&2; exit 1; }",
+    );
+    merging.is_not_settled();
+    let mend = merging.call_of("mend");
+    assert!(mend.contains("`cargo xtask machines` fails"), "{mend}");
+    assert!(mend.contains("no list of machines"), "{mend}");
 }
 
 #[test]
