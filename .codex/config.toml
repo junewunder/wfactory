@@ -1,0 +1,31 @@
+[mcp_servers.wf]
+command = "sh"
+args = ["-c", 'top=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "wfactory: its harness did not start: git finds no checkout around this folder" >&2; exit 1; }; exec sh "$top/crates/harness/mcp.sh"']
+env_vars = [
+    "WF_STATE_DIR",
+    "WF_UNIT",
+    "WF_ATTEMPT",
+    "WF_EFFECT",
+    "WF_ADMISSION_DIR",
+    "WF_OTHER_FACTORIES",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "T3CODE_THREAD_ID",
+    "T3CODE_HOME",
+    "WF_GITHUB_FILE",
+    "WF_USAGE_FILE",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "GH_CONFIG_DIR",
+    "XDG_CONFIG_HOME",
+    "SSH_AUTH_SOCK",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "XDG_CACHE_HOME",
+    "CODEX_HOME",
+    "WF_FRESH_ISSUES",
+    "GIT_ALLOW_PROTOCOL",
+]
+tool_timeout_sec = 1260

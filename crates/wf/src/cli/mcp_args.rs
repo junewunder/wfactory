@@ -2,13 +2,22 @@ use std::path::PathBuf;
 
 use clap::Args;
 
+use crate::install::App;
+
 #[derive(Debug, Args)]
 pub struct McpArgs {
     #[arg(
         long,
-        help = "Add or update the wf server in the .mcp.json and wf's hooks in the .claude/settings.json at the top of this checkout, instead of serving"
+        help = "Add or update the wf server in the .mcp.json, and in the .codex/config.toml if there is a .codex folder, and wf's hooks in the .claude/settings.json at the top of this checkout, instead of serving"
     )]
     pub install: bool,
+    #[arg(
+        long = "app",
+        requires = "install",
+        value_enum,
+        help = "Write the entry of this agent app too, though the repository has no folder for it yet"
+    )]
+    pub apps: Vec<App>,
     #[arg(
         long,
         hide = true,

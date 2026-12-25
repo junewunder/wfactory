@@ -11,6 +11,7 @@ fn toy(dir: &Path, home: &Path, args: &[&str]) -> Output {
         .args(args)
         .current_dir(dir)
         .env("HOME", home)
+        .env_remove("CODEX_HOME")
         .env("PATH", "/usr/bin:/bin")
         .env("WF_STATE_DIR", home.join("state"))
         .env_remove("WF_UNIT")
@@ -116,6 +117,72 @@ fn status_names_mcp_install_until_it_has_written_the_wf_entry() {
         "{}",
         said(&unchanged)
     );
+}
+
+#[test]
+fn codex_gets_its_entry_when_named_and_status_says_when_it_differs_but_never_a_persons_own() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    checkout(&repo);
+    make_an_empty_state(home.path());
+    let config = repo.join(".codex/config.toml");
+    let plain = toy(&repo, home.path(), &["mcp", "--install"]);
+    assert!(
+        plain.status.success() && !said(&plain).contains("Codex"),
+        "{}",
+        said(&plain)
+    );
+    assert!(!config.exists());
+    let named = toy(&repo, home.path(), &["mcp", "--install", "--app", "codex"]);
+    assert!(
+        said(&named).contains("Codex asks each person once whether to trust the project"),
+        "{}",
+        said(&named)
+    );
+    let status = || said(&toy(&repo, home.path(), &["status"]));
+    assert!(!status().contains(".codex"), "{}", status());
+    let written = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        written.replace("tool_timeout_sec", "startup_timeout_sec"),
+    )
+    .unwrap();
+    assert!(
+        status().starts_with("the repo's .codex/config.toml has a wf server other than the one install writes, so sessions you start here in Codex may not get wf's tools: run `toy mcp --install`\n"),
+        "{}",
+        status()
+    );
+
+    checkout(home.path());
+    let own = home.path().join(".codex/config.toml");
+    let not_made = toy(
+        home.path(),
+        home.path(),
+        &["mcp", "--install", "--app", "codex"],
+    );
+    assert!(
+        !not_made.status.success() && said(&not_made).contains("your own Codex settings"),
+        "{}",
+        said(&not_made)
+    );
+    assert!(!own.parent().unwrap().exists());
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::write(&own, "model = \"mine\"\n").unwrap();
+    let beside = toy(home.path(), home.path(), &["mcp", "--install"]);
+    assert!(beside.status.success(), "{}", said(&beside));
+    let refused = toy(
+        home.path(),
+        home.path(),
+        &["mcp", "--install", "--app", "codex"],
+    );
+    assert!(!refused.status.success());
+    assert!(
+        said(&refused).contains("your own Codex settings"),
+        "{}",
+        said(&refused)
+    );
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), "model = \"mine\"\n");
 }
 
 #[test]

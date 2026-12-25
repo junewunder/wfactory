@@ -41,7 +41,7 @@ impl Install {
         json!({ "command": "sh", "args": ["-c", start_line(&self.name, &launcher)] })
     }
 
-    fn wrote(&self, top: &Path, entry: &Value) -> bool {
+    pub(super) fn wrote(&self, top: &Path, entry: &Value) -> bool {
         let args: Option<Vec<&str>> = entry["args"]
             .as_array()
             .and_then(|args| args.iter().map(Value::as_str).collect());

@@ -1,3 +1,4 @@
+mod codex_config;
 mod mcp_json;
 mod strangers;
 
@@ -1314,6 +1315,10 @@ fn this_repos_own_mcp_json_and_launcher_are_the_ones_install_writes() {
         own.mcp_json_drift(&top).map(|drift| drift.line()),
         None,
         "run cargo run --bin wfactory -- mcp --install and commit what it writes"
+    );
+    assert!(
+        own.codex_drift(&top).is_none() && top.join(super::codex_entry::CODEX_CONFIG).is_file(),
+        "run cargo run --bin wfactory -- mcp --install --app codex and commit what it writes"
     );
     for planned in [
         own.plan_hook_settings(&top).unwrap(),

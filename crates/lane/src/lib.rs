@@ -227,7 +227,7 @@ pub use crate::claude::{
 pub use crate::clean::{Clean, Cleared, InTheWay, Left, Stays, WouldGo};
 pub use crate::clock::{Clock, OnSleep, SavedClock, SharedClock, Stopwatch, VirtualClock};
 pub use crate::closed_issues::{ClosedBy, FoundClosed};
-pub use crate::codex::Codex;
+pub use crate::codex::{CODEX_SERVER_ENV, Codex};
 pub use crate::command::{HowItRan, Ran, Run};
 pub use crate::entries::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, EntryRow,

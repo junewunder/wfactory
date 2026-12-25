@@ -114,7 +114,7 @@ fn last_turns_rate_limits(history: &Path) -> RateLimits {
     limits
 }
 
-const SERVER_ENV: [&str; 8] = [
+pub const CODEX_SERVER_ENV: [&str; 8] = [
     "WF_STATE_DIR",
     "WF_UNIT",
     "WF_ATTEMPT",
@@ -155,7 +155,7 @@ fn names_an_outage(message: &str) -> bool {
 }
 
 fn server(command: &[String]) -> String {
-    let env = Value::from(SERVER_ENV.to_vec());
+    let env = Value::from(CODEX_SERVER_ENV.to_vec());
     let program = Value::from(command.first().cloned().unwrap_or_default());
     let args = Value::from(command.get(1..).unwrap_or_default().to_vec());
     format!(

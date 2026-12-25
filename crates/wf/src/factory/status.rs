@@ -146,6 +146,7 @@ impl Factory {
             ),
         }
         shown.mcp_json = part("mcp_json", || self.mcp_json_drift(look.checkout()));
+        shown.codex_config = part("codex_config", || self.codex_drift(look.checkout()));
         if shown.run.is_some()
             && let Some(root) = look.checkout()
         {
