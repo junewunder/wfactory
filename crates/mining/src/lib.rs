@@ -11,6 +11,7 @@ mod detectors;
 mod draft;
 mod empty_inputs;
 mod events;
+mod everyday;
 mod finding_text;
 mod friction;
 mod given;
@@ -29,6 +30,7 @@ mod picked;
 mod queued;
 mod review_findings;
 mod sample;
+mod script_work;
 mod sent_back;
 mod shared_fixes;
 mod sightings;
@@ -59,6 +61,7 @@ pub use crate::empty_inputs::{EmptyInput, GatherUnit};
 pub use crate::events::{READ_EVENTS, READ_SPANS, ReadEvent, ReadSpan, Writer};
 pub use crate::friction::{
     Detour, Example, Friction, FrictionList, InSession, Kind, MAX_EXAMPLES, friction,
+    friction_and_the_everyday,
 };
 pub use crate::given::{ArmsGiven, Fingerprints, SessionsGiven};
 pub use crate::judged::{Coverage, NotJudged, Reason, UnjudgedSession};

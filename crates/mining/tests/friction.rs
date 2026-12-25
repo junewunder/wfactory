@@ -127,7 +127,7 @@ fn titled<'a>(list: &'a FrictionList, kind: Kind, title: &str) -> &'a Friction {
 #[test]
 fn three_sessions_of_two_units_rank_above_one_session_calling_twenty_times() {
     let fixture = Fixture::with_units(&["one", "two", "three"]).log(&[
-        (3, 10, vec![bash("git status"); 20]),
+        (3, 10, vec![bash("cargo fmt"); 20]),
         (1, 11, vec![bash("just check")]),
         (1, 12, vec![bash("just check")]),
         (2, 13, vec![bash("just check")]),
@@ -148,31 +148,31 @@ fn three_sessions_of_two_units_rank_above_one_session_calling_twenty_times() {
         .collect();
     assert_eq!(
         ranked,
-        [("just check", 3, 2, 3, 4), ("git status", 1, 1, 20, 4)]
+        [("just check", 3, 2, 3, 4), ("cargo fmt", 1, 1, 20, 4)]
     );
 }
 
 #[test]
 fn units_break_a_tie_of_sessions_before_calls_do() {
     let fixture = Fixture::with_units(&["one", "two"]).log(&[
-        (1, 10, vec![bash("git status"); 9]),
-        (1, 11, vec![bash("git status"), bash("just check")]),
+        (1, 10, vec![bash("cargo fmt"); 9]),
+        (1, 11, vec![bash("cargo fmt"), bash("just check")]),
         (2, 12, vec![bash("just check")]),
     ]);
     let found = fixture.found();
     let titles: Vec<&str> = found.friction.iter().map(|f| f.title.as_str()).collect();
-    assert_eq!(titles, ["just check", "git status"]);
+    assert_eq!(titles, ["just check", "cargo fmt"]);
 }
 
 #[test]
 fn examples_come_from_every_session_before_one_session_gives_a_second() {
     let fixture = Fixture::with_units(&["one", "two"]).log(&[
-        (1, 10, vec![bash("git status"); 20]),
-        (1, 11, vec![bash("git status")]),
-        (2, 12, vec![bash("git status")]),
+        (1, 10, vec![bash("cargo fmt"); 20]),
+        (1, 11, vec![bash("cargo fmt")]),
+        (2, 12, vec![bash("cargo fmt")]),
     ]);
     let found = fixture.found();
-    let status = titled(&found, Kind::Command, "git status");
+    let status = titled(&found, Kind::Command, "cargo fmt");
     let from: Vec<(Option<&str>, Option<i64>)> = status
         .examples
         .iter()
@@ -194,10 +194,10 @@ fn a_call_that_repeats_a_shape_within_itself_is_one_call() {
     let fixture = Fixture::with_units(&["one"]).log(&[(
         1,
         10,
-        vec![bash("git status && git status"), bash("git status")],
+        vec![bash("cargo fmt && cargo fmt"), bash("cargo fmt")],
     )]);
     let found = fixture.found();
-    let status = titled(&found, Kind::Command, "git status");
+    let status = titled(&found, Kind::Command, "cargo fmt");
     assert_eq!((status.calls, status.examples.len()), (2, 2));
 }
 
@@ -214,6 +214,7 @@ fn every_kind_is_found_and_counted_as_report_tools_counts_it() {
                 lane::START_JOB_TOOL,
                 json!({"name": "test", "target": "-p lane --lib"}),
             ),
+            bash("W=/opt/toy; $W job list"),
             bash("/opt/toy submit --outcome done"),
         ]
     };
@@ -227,6 +228,10 @@ fn every_kind_is_found_and_counted_as_report_tools_counts_it() {
     assert_eq!(kinds.len(), 4, "{found:#?}");
     assert!(
         found.friction.iter().all(|f| !f.title.contains("submit")),
+        "{found:#?}"
+    );
+    assert!(
+        found.friction.iter().all(|f| !f.title.is_empty()),
         "{found:#?}"
     );
     titled(&found, Kind::Read, "src/a.rs");
@@ -252,6 +257,7 @@ fn every_kind_is_found_and_counted_as_report_tools_counts_it() {
             .iter()
             .map(move |item| ((kind, item.shape.as_str()), (item.sessions, item.calls)))
     })
+    .filter(|((_, shape), _)| !["", "cat <path>"].contains(shape))
     .collect();
     let mined: BTreeMap<(Kind, &str), (usize, usize)> = found
         .friction
@@ -266,8 +272,8 @@ fn every_kind_is_found_and_counted_as_report_tools_counts_it() {
 
 #[test]
 fn a_name_is_the_kind_and_eight_hex_digits_of_the_title_alone() {
-    let first = Fixture::with_units(&["one"]).log(&[(1, 10, vec![bash("git status"); 2])]);
-    let second = Fixture::with_units(&["other"]).log(&[(1, 77, vec![bash("git status"); 7])]);
+    let first = Fixture::with_units(&["one"]).log(&[(1, 10, vec![bash("cargo fmt"); 2])]);
+    let second = Fixture::with_units(&["other"]).log(&[(1, 77, vec![bash("cargo fmt"); 7])]);
     let name = first.found().friction[0].name.clone();
     assert_eq!(name, second.found().friction[0].name);
     let hash = name.strip_prefix("command:").unwrap();
@@ -282,7 +288,7 @@ fn a_period_without_sessions_says_so() {
     let fixture = Fixture::with_units(&["one"]).log(&[]);
     assert_eq!(fixture.found().human(), "no sessions in this period");
 
-    let fixture = fixture.log(&[(1, 10, vec![bash("git status"); 2])]);
+    let fixture = fixture.log(&[(1, 10, vec![bash("cargo fmt"); 2])]);
     let log = StateLog::open(&fixture.state_dir).unwrap();
     let later = friction(&log.calls(Some(i64::MAX), &[]).unwrap());
     assert_eq!(later.human(), "no sessions in this period");
@@ -380,7 +386,7 @@ fn two_complete_and_two_incomplete() -> Vec<Partial> {
             unit: 1,
             job: 11,
             ran: Some(1),
-            logged: vec!["git status"],
+            logged: vec!["cargo fmt"],
             read_in_work_tree: vec![],
         },
         Partial {
@@ -523,12 +529,12 @@ fn a_session_older_than_the_first_row_of_an_event_is_not_judged_and_the_event_is
                 read_in_work_tree: vec![],
             }],
         )
-        .log(&[(1, 10, vec![bash("git status"); 2])])
+        .log(&[(1, 10, vec![bash("cargo fmt"); 2])])
         .found();
     let not_yet = Reason::EventNotYetWritten {
         event: String::from("session.tool"),
     };
-    let status = titled(&found, Kind::Command, "git status");
+    let status = titled(&found, Kind::Command, "cargo fmt");
     for coverage in [&status.coverage, &found.coverage] {
         assert_eq!(
             (coverage.sessions_examined, coverage.sessions_judged),
@@ -552,17 +558,14 @@ fn a_session_older_than_the_first_row_of_an_event_is_not_judged_and_the_event_is
 
 #[test]
 fn a_cut_input_leaves_a_session_unjudged_only_where_nothing_matched() {
-    let long = format!(
-        "git status && echo {}",
-        "x".repeat(lane::BASH_COMMAND_CHARS)
-    );
+    let long = format!("cargo fmt && echo {}", "x".repeat(lane::BASH_COMMAND_CHARS));
     let edit = (
         String::from("Edit"),
         json!({"file_path": "/w/a.rs", "new_string": "x".repeat(lane::TOOL_INPUT_CHARS)}),
     );
     let found = Fixture::with_units(&["one"])
         .log(&[
-            (1, 10, vec![bash("git status"), bash("just check")]),
+            (1, 10, vec![bash("cargo fmt"), bash("just check")]),
             (1, 11, vec![bash(&long)]),
             (1, 12, vec![bash("just check"), edit]),
         ])
@@ -571,7 +574,7 @@ fn a_cut_input_leaves_a_session_unjudged_only_where_nothing_matched() {
         reason: Reason::InputCut,
         sessions: 1,
     }];
-    let status = titled(&found, Kind::Command, "git status");
+    let status = titled(&found, Kind::Command, "cargo fmt");
     assert_eq!((status.sessions, status.coverage.sessions_judged), (2, 3));
     assert_eq!(status.coverage.not_judged, []);
     let check = titled(&found, Kind::Command, "just check");
@@ -599,7 +602,7 @@ fn a_thread_logs_its_calls_before_its_end_and_each_take_is_a_session_of_its_own(
                         thread = "t",
                         n,
                         tool = "Bash",
-                        input = "git status",
+                        input = "cargo fmt",
                         "session.tool"
                     );
                 }
@@ -614,7 +617,7 @@ fn a_thread_logs_its_calls_before_its_end_and_each_take_is_a_session_of_its_own(
             }
         })
         .found();
-    let status = titled(&found, Kind::Command, "git status");
+    let status = titled(&found, Kind::Command, "cargo fmt");
     assert_eq!((status.sessions, status.calls), (1, 2));
     assert_eq!(
         (
@@ -1020,7 +1023,7 @@ fn an_owner_session_in_the_period_counts_whole_and_one_silent_since_before_it_do
 fn calls_copied_from_an_owner_session_stay_with_its_unit_and_apart_from_its_harness_tool_calls() {
     for from in [CopiedFrom::Thread, CopiedFrom::Session] {
         let found = Fixture::with_units(&["one"])
-            .log(&[(1, 10, vec![bash("git status")])])
+            .log(&[(1, 10, vec![bash("cargo fmt")])])
             .writes(|| {
                 let owner = Owner("a");
                 owner.started();
@@ -1419,4 +1422,38 @@ fn a_test_command_typed_in_the_shell_is_the_test_job_whose_script_hands_its_word
         .found();
     assert_eq!(found.named(IN_SHELL).unwrap().calls, 2);
     assert_eq!(shell_calls_of(&found), [("test", 2)]);
+}
+
+#[test]
+fn scripts_are_ranked_by_their_work_and_what_every_session_does_is_not() {
+    let script = |code: &str| bash(&format!("python3 - <<'EOF'\n{code}\nEOF"));
+    let edit = "s=open('a').read()\nopen('a','w').write(s.replace('a','b'))";
+    let fixture = Fixture::with_units(&["one", "two"]).log(&[
+        (
+            1,
+            10,
+            vec![
+                script("import sqlite3\nprint(sqlite3.connect('a'))"),
+                script(edit),
+                bash("cat src/a.rs | head -5"),
+            ],
+        ),
+        (
+            2,
+            11,
+            vec![
+                script("import sqlite3 as s\nfor row in s.connect('b').execute('x'): print(row)"),
+                script(edit),
+                bash("cat src/b.rs | head -9"),
+            ],
+        ),
+    ]);
+    let found = fixture.found();
+    let ranked: Vec<(&str, usize)> = found
+        .friction
+        .iter()
+        .filter(|friction| friction.kind != Kind::Read)
+        .map(|friction| (friction.title.as_str(), friction.sessions))
+        .collect();
+    assert_eq!(ranked, [("a script that queries SQLite", 2)]);
 }

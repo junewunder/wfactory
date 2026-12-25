@@ -10,6 +10,7 @@ use crate::calls::{Call, Calls, Session};
 use crate::check_reruns::CheckReruns;
 use crate::detectors::DETECTORS;
 use crate::empty_inputs::EmptyInput;
+use crate::everyday::is_everyday;
 use crate::judged::{
     Coverage, Findings, UnjudgedSession, of_the_list, session_in_words, unjudged_in_words,
 };
@@ -159,6 +160,14 @@ pub struct FrictionList {
 }
 
 pub fn friction(calls: &Calls) -> FrictionList {
+    let mut found = friction_and_the_everyday(calls);
+    found
+        .friction
+        .retain(|friction| !is_everyday(friction.kind, &friction.title));
+    found
+}
+
+pub fn friction_and_the_everyday(calls: &Calls) -> FrictionList {
     let findings: Vec<Findings<'_>> = DETECTORS
         .iter()
         .map(|detector| Findings::of(detector, calls))

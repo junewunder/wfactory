@@ -252,6 +252,25 @@ fn a_failed_build_leaves_the_words_to_the_newest_older_build_that_says_it_stands
 }
 
 #[test]
+fn running_starts_the_newest_copy_a_run_keeps_and_builds_nothing() {
+    let launched = Launched::new();
+    let main = launched.main().canonicalize().unwrap();
+    let asks = ["--running", "status", "a b"];
+
+    let (ran, said, why) = launched.types(&main, &asks);
+    assert!(!ran, "{said}");
+    assert!(why.contains("no run has a copy of the factory"), "{why}");
+
+    launched.built(RELEASE, "", 0);
+    launched.built(".wf/run/0b/gbaa-factory", "", 9);
+    launched.built(RUNS_COPY, "", 5);
+    let (ran, said, why) = launched.types(&main, &asks);
+    assert!(ran, "{why}");
+    assert_eq!(said, format!("{RUNS_COPY} status a b heard \n"));
+    assert_eq!(launched.cargo_ran(), Vec::<String>::new());
+}
+
+#[test]
 fn an_interrupt_ends_the_build_and_the_shim_and_nothing_is_said_after_it() {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     let typed = Typed::with(

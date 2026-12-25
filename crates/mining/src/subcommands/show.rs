@@ -4,7 +4,7 @@ use wf::Hand;
 
 use super::sent_back::{failed_checks_since, review_findings_since};
 use crate::command::{InThisFactory, Subcommand};
-use crate::friction::{Kind, friction};
+use crate::friction::{Kind, friction_and_the_everyday};
 use crate::picked::{picked_calls, sessions_arg};
 
 pub const SUBCOMMAND: Subcommand = Subcommand { declare, run };
@@ -40,7 +40,8 @@ fn run(asked: &ArgMatches, here: &InThisFactory, hand: &mut Hand<'_>) -> anyhow:
         return hand.show(&shown.human(), &serde_json::to_value(shown)?);
     }
     let log = here.log(hand)?;
-    let found = friction(&picked_calls(asked, &log, None, &here.owner_jobs, hand)?);
+    let found =
+        friction_and_the_everyday(&picked_calls(asked, &log, None, &here.owner_jobs, hand)?);
     if *name == found.check_reruns.name {
         let reruns = &found.check_reruns;
         return hand.show(&reruns.human(), &serde_json::to_value(reruns)?);

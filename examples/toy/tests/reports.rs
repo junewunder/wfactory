@@ -19,7 +19,7 @@ used() {
 }
 inputs='"Read"|{"file_path":".wf-gathered/inputs.md"}'
 again='"Bash"|{"command":"cat .wf-gathered/inputs.md"}'
-look='"Bash"|{"command":"git log --oneline"}'
+look='"Bash"|{"command":"cargo tree"}'
 edit='"Edit"|{"file_path":"src/toy/clamp.py"}'
 if grep -q 'Implement the function `slugify`' "$WF_PROMPT_FILE"; then
   calls "$inputs" "$look" "$look" "$edit"
@@ -170,10 +170,9 @@ fn cost_and_friction_give_the_numbers_the_scripted_sessions_imply() {
     assert_eq!(
         recurring,
         [
-            ("git log --oneline", [3, 2, 4]),
+            ("cargo tree", [3, 2, 4]),
             (".wf-gathered/inputs.md", [2, 2, 4]),
             ("assignment-reread", [1, 1, 2]),
-            ("cat <path>", [1, 1, 2]),
         ]
     );
 }

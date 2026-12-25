@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use mining::{FrictionName, MAX_SAMPLED_SESSIONS, StateLog, friction};
+use mining::{FrictionName, MAX_SAMPLED_SESSIONS, StateLog, friction_and_the_everyday};
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -59,7 +59,7 @@ fn logged(sessions: &[Vec<ToolCall>]) -> (tempfile::TempDir, StateLog) {
 }
 
 fn name_of(log: &StateLog, title: &str) -> FrictionName {
-    let listed = friction(&log.calls(None, &[]).unwrap());
+    let listed = friction_and_the_everyday(&log.calls(None, &[]).unwrap());
     let found = listed.friction.iter().find(|found| found.title == title);
     let found = found.unwrap_or_else(|| panic!("no friction titled {title} in {listed:#?}"));
     found.name.parse().unwrap()
