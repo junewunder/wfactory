@@ -304,3 +304,55 @@ chooses '{{"targets":["-p greets --test loud"],"why":"the greeting is loud"}}'"#
         "{repair}"
     );
 }
+
+const BESIDE: [&str; 5] = [
+    "-p toy --test up",
+    "-p tool-factory --test take",
+    "-p tool-factory --test owner",
+    "-p wfactory --test follow_ups",
+    "-p test-factory --test own_runner",
+];
+
+#[test]
+fn code_of_wf_calls_for_the_tests_beside_it_once_together_or_each_alone_under_an_older_xtask() {
+    let session = |runs_first: &str| {
+        Factory::whose_tests_and_sessions(
+            r#"*"xtask test"*) exit 0 ;;"#,
+            &format!(
+                r#"echo HELLO > {EDITED}
+mkdir -p crates/wf/src
+echo 'fn greets() {{}}' > crates/wf/src/greets.rs
+{runs_first}
+chooses '{{"targets":["-p greets --test quiet"],"why":"the greeting is quiet"}}'"#
+            ),
+        )
+    };
+    let takes_several = "mkdir -p xtask/src; echo 'pub fn run_targets()' > xtask/src/test_run.rs";
+    let together = format!("xtask test {}", BESIDE.join(" "));
+    let quiet = String::from("xtask test -p greets --test quiet");
+    let quick = String::from("xtask quick");
+
+    let ran_by_the_session = session(&format!(
+        "{takes_several}\nruns_check tests_beside_wf_and_lane"
+    ));
+    ran_by_the_session.works();
+    assert_eq!(
+        ran_by_the_session.checks(),
+        [together.clone(), quick.clone(), quiet.clone()],
+        "the gate takes the pass its session had on the same files"
+    );
+
+    let left_to_the_gate = session(takes_several);
+    left_to_the_gate.works();
+    assert_eq!(
+        left_to_the_gate.checks(),
+        [quick.clone(), quiet.clone(), together]
+    );
+    let body = left_to_the_gate.github.pull_request_body();
+    assert!(body.contains("tends to break them"), "{body}");
+
+    let older = session("");
+    older.works();
+    let each_alone = BESIDE.map(|target| format!("xtask test {target}"));
+    assert_eq!(older.checks(), [&[quick, quiet][..], &each_alone].concat());
+}

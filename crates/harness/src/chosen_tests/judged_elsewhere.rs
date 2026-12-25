@@ -1,7 +1,11 @@
 use std::path::Path;
 use std::process::Command;
 
+use proof::{builds_only_for_tests, differ_only_in_tests, is_test_file};
+
+use super::RunAs;
 use crate::test_target;
+use crate::trial::older_base::file_at;
 
 struct Judged {
     files: &'static [&'static str],
@@ -168,6 +172,19 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
     },
 ];
 
+const CODE_OTHERS_TEST: [&str; 2] = ["crates/wf/src/", "crates/lane/src/"];
+
+const BROKEN_BY_IT: [&str; 5] = [
+    "-p toy --test up",
+    "-p tool-factory --test take",
+    "-p tool-factory --test owner",
+    "-p wfactory --test follow_ups",
+    "-p test-factory --test own_runner",
+];
+
+const RUNS_TARGETS: &str = "xtask/src/test_run.rs";
+const RUNS_SEVERAL_TOGETHER: &str = "pub fn run_targets(";
+
 const HARNESS: &str = "-p wfactory --bin wfactory";
 
 const fn whole(target: &'static str) -> Test {
@@ -203,21 +220,102 @@ impl Test {
     }
 }
 
-pub fn brought_by(tree: &Path, since: &str, commit: &str) -> Result<Vec<String>, String> {
-    let tests = judging(&changed(tree, since, commit)?);
-    if tests.is_empty() {
+pub fn beside_together() -> String {
+    BROKEN_BY_IT.join(" ")
+}
+
+pub fn is_run_beside(target: &str) -> bool {
+    BROKEN_BY_IT.contains(&target) || target == beside_together()
+}
+
+pub fn brought_by(
+    tree: &Path,
+    since: &str,
+    commit: &str,
+    run_as: &RunAs,
+    is_chosen: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, String> {
+    let changed = changed(tree, since, commit)?;
+    let tests = judging(&changed);
+    let beside = changes_code_others_test(tree, since, commit, &changed)?;
+    if tests.is_empty() && !beside {
         return Ok(Vec::new());
     }
     let offered = test_target::offered_by(tree);
-    Ok(tests
+    let is_offered = |target: &str| offered.as_ref().map_or(true, |offered| offered(target));
+    let judging = tests
         .into_iter()
-        .filter(|test| {
-            offered
-                .as_ref()
-                .map_or(true, |offered| offered(test.target))
-        })
+        .filter(|test| is_offered(test.target))
         .map(Test::words)
-        .collect())
+        .filter(|words| !is_chosen(words));
+    let beside: Vec<String> = if !beside {
+        Vec::new()
+    } else if run_as.is_by_xtask()
+        && runs_several_together(tree)
+        && BROKEN_BY_IT.iter().all(|target| is_offered(target))
+    {
+        vec![beside_together()]
+    } else {
+        BROKEN_BY_IT
+            .into_iter()
+            .filter(|target| is_offered(target) && !is_chosen(target))
+            .map(String::from)
+            .collect()
+    };
+    Ok(judging.chain(beside).collect())
+}
+
+fn runs_several_together(tree: &Path) -> bool {
+    std::fs::read_to_string(tree.join(RUNS_TARGETS))
+        .is_ok_and(|source| source.contains(RUNS_SEVERAL_TOGETHER))
+}
+
+fn changes_code_others_test(
+    tree: &Path,
+    since: &str,
+    commit: &str,
+    changed: &[String],
+) -> Result<bool, String> {
+    for file in changed {
+        let is_code = CODE_OTHERS_TEST.iter().any(|code| file.starts_with(code));
+        if is_code && !changes_only_tests(tree, since, commit, Path::new(file))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn changes_only_tests(tree: &Path, since: &str, commit: &str, file: &Path) -> Result<bool, String> {
+    if is_test_file(file) {
+        return Ok(true);
+    }
+    if file.extension().is_none_or(|extension| extension != "rs") {
+        return Ok(false);
+    }
+    let before = file_at(tree, since, file)?;
+    let after = file_at(tree, commit, file)?;
+    let declared_at = if after.is_some() { commit } else { since };
+    if let (Some(before), Some(after)) = (&before, &after)
+        && differ_only_in_tests(before, after)
+    {
+        return Ok(true);
+    }
+    let (Some(folder), Some(module)) = (file.parent(), file.file_stem()) else {
+        return Ok(false);
+    };
+    let module = module.to_string_lossy();
+    for declares in [
+        folder.with_extension("rs"),
+        folder.join("mod.rs"),
+        folder.join("lib.rs"),
+    ] {
+        if let Some(source) = file_at(tree, declared_at, &declares)?
+            && builds_only_for_tests(&module, &source)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn judging(changed: &[String]) -> Vec<&'static Test> {
@@ -284,6 +382,104 @@ mod tests {
                     judged.files
                 );
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn what_wf_and_the_lane_break_is_there_and_one_run_of_the_check_takes_it_all()
+    -> Result<(), String> {
+        for code in CODE_OTHERS_TEST {
+            assert!(root().join(code).is_dir(), "{code} is gone");
+        }
+        assert_eq!(
+            test_target::as_the_job_takes_them(&root(), &beside_together())?,
+            beside_together(),
+            "one run must take these and no other"
+        );
+        assert!(
+            runs_several_together(&root()),
+            "name in RUNS_SEVERAL_TOGETHER what {RUNS_TARGETS} has now that it takes several targets"
+        );
+        assert!(
+            crate::chosen_tests::HOW.contains(crate::chosen_tests::BESIDE)
+                && CODE_OTHERS_TEST
+                    .iter()
+                    .all(|code| crate::chosen_tests::HOW.contains(code)),
+            "tell a session of the check and of the code that calls for it"
+        );
+        Ok(())
+    }
+
+    const BEFORE: &[(&str, &str)] = &[
+        (
+            "crates/wf/src/lib.rs",
+            "mod new_tests;\n#[cfg(test)]\nmod at_tests;\nfn a() {}\n",
+        ),
+        ("crates/wf/src/new_tests.rs", "fn a() {}\n"),
+        ("crates/wf/src/at_tests.rs", "fn a() {}\n"),
+        ("crates/lane/src/kept/tests.rs", "fn a() {}\n"),
+        ("crates/lane/src/run.rs", "fn a() {}\n"),
+        ("crates/lane/src/run.sh", "true\n"),
+        ("crates/lane/tests/run.rs", "fn a() {}\n"),
+        ("crates/os/src/lib.rs", "fn a() {}\n"),
+    ];
+
+    #[test]
+    fn code_of_wf_or_the_lane_calls_for_the_tests_beside_it_and_its_tests_alone_do_not()
+    -> Result<(), String> {
+        let tree = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let tree = tree.path();
+        let git = |args: &[&str]| -> Result<String, String> {
+            let output = Command::new("git")
+                .current_dir(tree)
+                .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .map_err(|error| error.to_string())?;
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        };
+        let writes = |file: &str, text: &str| -> Result<(), String> {
+            let file = tree.join(file);
+            std::fs::create_dir_all(file.parent().unwrap_or(tree))
+                .and_then(|()| std::fs::write(&file, text))
+                .map_err(|error| error.to_string())
+        };
+        git(&["init", "-q"])?;
+        for (file, text) in BEFORE {
+            writes(file, text)?;
+        }
+        git(&["add", "."])?;
+        git(&["commit", "-q", "-m", "before"])?;
+        let since = git(&["rev-parse", "HEAD"])?;
+        for (file, text, calls) in [
+            ("crates/lane/src/run.rs", "fn b() {}\n", true),
+            (
+                "crates/lane/src/run.rs",
+                "fn a() {}\n\n#[cfg(test)]\nmod tests { fn b() {} }\n",
+                false,
+            ),
+            ("crates/lane/src/run.sh", "false\n", true),
+            ("crates/lane/src/added.rs", "fn b() {}\n", true),
+            ("crates/lane/src/kept/tests.rs", "fn b() {}\n", false),
+            ("crates/lane/tests/run.rs", "fn b() {}\n", false),
+            ("crates/wf/src/new_tests.rs", "fn b() {}\n", true),
+            ("crates/wf/src/at_tests.rs", "fn b() {}\n", false),
+            ("crates/os/src/lib.rs", "fn b() {}\n", false),
+        ] {
+            writes(file, text)?;
+            git(&["add", "."])?;
+            git(&["commit", "-q", "-m", "after"])?;
+            let commit = git(&["rev-parse", "HEAD"])?;
+            let changed = changed(tree, &since, &commit)?;
+            assert_eq!(
+                changes_code_others_test(tree, &since, &commit, &changed)?,
+                calls,
+                "{file}: {text}"
+            );
+            git(&["reset", "-q", "--hard", &since])?;
         }
         Ok(())
     }

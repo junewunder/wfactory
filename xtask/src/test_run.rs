@@ -36,7 +36,7 @@ const LISTED_WHOLE: &str = "failed test: ";
 pub const PASSED_BEFORE: &str = "     Passed before, at ";
 const RUNS_EVERY_TIME: &str = "     Runs every time: ";
 const PACKAGE: &str = "-p";
-const NAME_ONE_TARGET: &str = "name one target, as -p PACKAGE --test NAME, -p PACKAGE --lib or -p PACKAGE --bin NAME, and after it at most one word, to run only the tests with that word in their name";
+const NAME_TARGETS: &str = "name one target, as -p PACKAGE --test NAME, -p PACKAGE --lib or -p PACKAGE --bin NAME, and after it at most one word, to run only the tests with that word in their name, or name several targets one after another and no word";
 
 pub fn run_what_changed(root: &Path) -> anyhow::Result<()> {
     run(root, false)
@@ -92,9 +92,21 @@ fn target_and_word(words: &[String]) -> Option<(&[String], Option<&str>)> {
     }
 }
 
-pub fn run_target(root: &Path, words: &[String]) -> anyhow::Result<()> {
-    let Some((target, word)) = target_and_word(words) else {
-        bail!("{:?} is not one target: {NAME_ONE_TARGET}", words.join(" "));
+fn targets_and_word(words: &[String]) -> Option<(&[String], Option<&str>)> {
+    let are_whole_targets = || {
+        words
+            .chunk_by(|_, next| next != PACKAGE)
+            .all(|one| matches!(target_and_word(one), Some((_, None))))
+    };
+    target_and_word(words).or_else(|| {
+        let several = !words.is_empty() && are_whole_targets();
+        several.then_some((words, None))
+    })
+}
+
+pub fn run_targets(root: &Path, words: &[String]) -> anyhow::Result<()> {
+    let Some((targets, word)) = targets_and_word(words) else {
+        bail!("{:?} is no test target: {NAME_TARGETS}", words.join(" "));
     };
     let cores = std::thread::available_parallelism()?.get();
     let shape = Shape::of_one_target(cores);
@@ -107,7 +119,7 @@ pub fn run_target(root: &Path, words: &[String]) -> anyhow::Result<()> {
         folder: workspace.target_folder.clone(),
         now: now(),
     };
-    let executables = build::executables(root, target)?;
+    let executables = build::executables(root, targets)?;
     one.run(root, &executables, word.as_slice(), &shape, &mut |text| {
         print!("{text}")
     })
@@ -702,7 +714,7 @@ mod tests {
     }
 
     #[test]
-    fn words_that_do_not_name_one_target_run_nothing_and_are_told_how_to() {
+    fn words_that_name_no_whole_targets_run_nothing_and_are_told_how_to() {
         let words =
             |line: &str| -> Vec<String> { line.split_whitespace().map(String::from).collect() };
         for (line, target, word) in [
@@ -711,10 +723,11 @@ mod tests {
             ("-p wfactory --bin wfactory", 4, None),
             ("-p wfactory --lib", 3, None),
             ("-p wfactory --lib a::", 3, Some("a::")),
+            ("-p lane --test check_runs -p os --lib", 7, None),
         ] {
             let words = words(line);
             assert_eq!(
-                target_and_word(&words),
+                targets_and_word(&words),
                 Some((&words[..target], word)),
                 "{line}"
             );
@@ -725,12 +738,14 @@ mod tests {
             "lane --lib",
             "-p lane",
             "-p lane --test",
-            "-p lane --lib -p os --lib",
+            "-p lane --lib a -p os --lib",
+            "-p lane --lib -p os --lib a",
+            "-p lane --lib -p os",
             "-p lane --lib a b",
             "-p lane --lib --ignored",
         ] {
-            let why = run_target(Path::new("/nowhere"), &words(line)).unwrap_err();
-            assert!(why.to_string().contains(NAME_ONE_TARGET), "{line:?}: {why}");
+            let why = run_targets(Path::new("/nowhere"), &words(line)).unwrap_err();
+            assert!(why.to_string().contains(NAME_TARGETS), "{line:?}: {why}");
         }
     }
 

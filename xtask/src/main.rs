@@ -356,7 +356,7 @@ fn before_the_tests() -> &'static [Step] {
 fn test(root: &Path) -> anyhow::Result<()> {
     let words: Vec<String> = std::env::args().skip(2).collect();
     println!("xtask {TEST}: {}", words.join(" "));
-    test_run::run_target(root, &words)?;
+    test_run::run_targets(root, &words)?;
     println!("xtask {TEST}: all passed");
     Ok(())
 }

@@ -31,7 +31,19 @@ impl Factory {
             }, {
                 "name": "toy",
                 "manifest_path": "/w/examples/toy/Cargo.toml",
-                "targets": [target("readme")],
+                "targets": [target("readme"), target("up")],
+            }, {
+                "name": "tool-factory",
+                "manifest_path": "/w/examples/tool-factory/Cargo.toml",
+                "targets": [target("take"), target("owner")],
+            }, {
+                "name": "wfactory",
+                "manifest_path": "/w/crates/harness/Cargo.toml",
+                "targets": [target("follow_ups")],
+            }, {
+                "name": "test-factory",
+                "manifest_path": "/w/crates/test-factory/Cargo.toml",
+                "targets": [target("own_runner")],
             }],
         });
         std::fs::write(world.at("metadata"), metadata.to_string()).unwrap();
@@ -57,6 +69,9 @@ exit 0"#,
         ));
         world.workers_edit_by(&format!(
             r#"wf=$(eval "set -- $WF_SUBMIT"; echo "$1")
+runs_check() {{
+  echo '{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"run_check","arguments":{{"check":"'"$1"'"}}}}}}' | "$wf" mcp
+}}
 chooses() {{
   echo '{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"choose_tests","arguments":'"$1"'}}}}' | "$wf" mcp
 }}

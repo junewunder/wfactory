@@ -165,12 +165,50 @@ fn a_brought_test_runs_after_the_chosen_ones_and_not_twice_when_its_target_was_c
 }
 
 #[test]
+fn the_tests_beside_wf_and_the_lane_are_one_check_that_a_session_is_offered_word_for_word() {
+    let together = judged_elsewhere::beside_together();
+    let chosen = Chosen {
+        brought: vec![String::from("-p wf --lib page_names::"), together.clone()],
+        ..chosen(&["-p lane --lib", "-p toy --test up"], "it covers it").unwrap()
+    };
+    let checks = chosen.checks(&RedBase::Strict, &RunAs::default());
+    let commands: Vec<String> = Gate::of(&chosen, &RedBase::Strict, &RunAs::default())
+        .command()
+        .split(" && ")
+        .map(String::from)
+        .collect();
+    assert_eq!(
+        commands,
+        [
+            String::from("cargo xtask quick"),
+            String::from("cargo xtask test -p lane --lib"),
+            String::from("cargo xtask test -p wf --lib page_names::"),
+            format!("cargo xtask test {together}"),
+        ],
+        "the target the session chose too runs only among the five"
+    );
+    assert_eq!(
+        checks.last(),
+        Some(&Check::Run(beside())),
+        "a session's pass stands for the gate's only under the same name and command"
+    );
+    let told = chosen.below("Done.");
+    for part in [
+        "a file they judge: `-p wf --lib page_names::`.",
+        "`-p toy --test up`",
+        &format!("tends to break them: `{together}`."),
+    ] {
+        assert!(told.contains(part), "{part} is missing from: {told}");
+    }
+}
+
+#[test]
 fn a_session_that_chooses_is_offered_the_check_without_tests_and_no_rule_of_the_whole_one() {
     for name in [CURRENT, MINIMAL] {
         let arm = named(Some(name.to_owned())).unwrap();
         assert_eq!(arm.checked_by(CheckedBy::WholeCheck), arm);
         let choosing = arm.checked_by(CheckedBy::ChosenTests);
-        assert_eq!(choosing.checks, [but_tests()]);
+        assert_eq!(choosing.checks, [but_tests(), beside()]);
         assert!(!choosing.rules.text().contains(&check().name));
         for rule in RULES_OF_THE_WHOLE_CHECK {
             assert!(

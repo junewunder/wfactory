@@ -97,7 +97,10 @@ fn with_the_setting_on_a_trial_is_handed_over_after_the_tests_its_session_chose(
     assert_eq!(trial["arm"]["name"], "current");
     let named = &logged(&trial, "arm.given")[0];
     assert_eq!(named["checked_by"], "chosen_tests", "{named:#}");
-    assert_eq!(named["checks"], "xtask_check_but_tests", "{named:#}");
+    assert_eq!(
+        named["checks"], "xtask_check_but_tests,tests_beside_wf_and_lane",
+        "{named:#}"
+    );
     assert_eq!(named["fingerprint"], trial["arm"]["fingerprint"]);
 }
 

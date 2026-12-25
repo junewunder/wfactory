@@ -25,6 +25,8 @@ pub use new_tests::{
     Added, NEW_TESTS, NewTests, Reading, TestsAdded, Why, new_tests, readings_table, tests_added,
     verdict,
 };
+pub use old_tests::is_test_file;
+pub use rust_source::{builds_only_for_tests, differ_only_in_tests};
 pub use table::table_file_name;
 pub use test_changes::{Moved, RemovedFile, TestAt, TestChanges, test_changes};
 pub use with_base::{WithBase, with_base};

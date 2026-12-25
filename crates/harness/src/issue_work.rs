@@ -9,7 +9,7 @@ use wf::{
 
 use crate::approach::{self, After};
 use crate::arm::{self, Arm, Session, Task};
-use crate::chosen_tests::{self, CheckedBy, ChosenTests, Gate, RunAs};
+use crate::chosen_tests::{self, BESIDE, CheckedBy, ChosenTests, Gate, RunAs};
 use crate::intake::{
     ASSOCIATION_QUERY, Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS, marked,
     readiness,
@@ -298,6 +298,9 @@ impl Given {
                     offered.clone_from(stands_in);
                 }
             }
+        }
+        if self.case_gate.is_some() || !self.chosen_run_as.is_by_xtask() {
+            ask.may_run.retain(|check| check.name != BESIDE);
         }
         ask
     }

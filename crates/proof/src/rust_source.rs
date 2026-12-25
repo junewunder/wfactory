@@ -189,6 +189,22 @@ pub fn taken_back(base: &str, candidate: &str) -> TakenBack {
     TakenBack::WithTheCandidatesTests(source)
 }
 
+pub fn differ_only_in_tests(one: &str, other: &str) -> bool {
+    let code = |source: &str| -> Vec<String> {
+        words(&without(source, &test_modules(source)))
+            .iter()
+            .map(|word| word.text.to_owned())
+            .collect()
+    };
+    code(one) == code(other)
+}
+
+pub fn builds_only_for_tests(module: &str, declared_in: &str) -> bool {
+    test_modules(declared_in)
+        .into_iter()
+        .any(|range| declared_in[range].ends_with(&format!("mod {module};")))
+}
+
 pub fn test_functions(source: &str) -> Vec<TestFunction> {
     let words: Vec<Word<'_>> = words(source)
         .into_iter()
@@ -255,7 +271,9 @@ pub fn test_functions(source: &str) -> Vec<TestFunction> {
 
 #[cfg(test)]
 mod tests {
-    use super::{TakenBack, taken_back, test_functions};
+    use super::{
+        TakenBack, builds_only_for_tests, differ_only_in_tests, taken_back, test_functions,
+    };
 
     #[test]
     fn tests_are_named_by_their_modules_and_quoted_or_unmarked_functions_are_not_tests() {
@@ -307,5 +325,25 @@ mod tests {
         let old = with("\n#[cfg(test)]\nmod tests { old }\n");
         assert_eq!(taken_back(&old, &module), TakenBack::NothingButTests);
         assert_eq!(taken_back(&old, &with("")), TakenBack::AsAtTheBase);
+    }
+
+    #[test]
+    fn sources_differ_only_in_tests_when_nothing_outside_a_test_module_does() {
+        let code = "fn a() {}\n\nfn b() {}\n";
+        let tested = "fn a() {}\n\n#[cfg(test)]\nmod a_tests;\n\nfn b() {}\n#[cfg(test)]\nmod tests { fn c() {} }\n";
+        assert!(differ_only_in_tests(code, tested) && differ_only_in_tests(tested, code));
+        assert!(!differ_only_in_tests(tested, "fn a() {}\n"));
+        assert!(!differ_only_in_tests(
+            code,
+            "fn a() {}\nmod new_tests;\nfn b() {}\n"
+        ));
+        assert!(builds_only_for_tests("a_tests", tested));
+        for (module, source) in [
+            ("tests", tested),
+            ("new_tests", "mod new_tests;\n#[cfg(test)]\nmod tests;\n"),
+            ("b", "#[cfg(test)]\nmod a_b;\n"),
+        ] {
+            assert!(!builds_only_for_tests(module, source), "{module}");
+        }
     }
 }
