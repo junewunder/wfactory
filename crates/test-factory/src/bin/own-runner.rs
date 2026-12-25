@@ -2,13 +2,14 @@ use std::io::Write;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use os::{HeldFolder, JobName, JobSpec, Observed};
+use os::{HeldFolder, JobName, JobRunner, JobSpec, Observed};
 use test_services::Scripted;
 use wf::hook::Limits;
 use wf::{Cx, Factory, Outcome, Run, Script, SignedDuration, Stop, Unit};
 
 const STARTS_ENV: &str = "WF_TEST_STARTS";
 const PROCESS_OF_A_JOB_ENV: &str = "WF_TEST_PROCESS_OF_A_JOB";
+const SUPERVISES_ENV: &str = "WF_TEST_SUPERVISES_ITS_JOBS";
 const GUARD_THAT_ASKS_THE_RUNNER: &str = "killing";
 const BUILD_FOLDER: &str = "the-build-folder";
 const RUNNER: &str = "the runner of this test";
@@ -57,7 +58,7 @@ fn works_nothing(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
     })
 }
 
-fn main() -> ExitCode {
+fn scripted() -> JobRunner {
     let runner = Scripted::called(RUNNER);
     go_on_with_what_was_started(&runner);
     runner.refuse_start(|spec| {
@@ -69,7 +70,16 @@ fn main() -> ExitCode {
                 message: format!("{STARTS_ENV} names no file to write: {error}"),
             })
     });
-    if os::stand_in_for_the_job_runner(Arc::new(runner)).is_err() {
+    Arc::new(runner)
+}
+
+fn main() -> ExitCode {
+    let runner = if std::env::var_os(SUPERVISES_ENV).is_some() {
+        Arc::new(os::Supervised::new())
+    } else {
+        scripted()
+    };
+    if os::stand_in_for_the_job_runner(runner).is_err() {
         return ExitCode::FAILURE;
     }
     let limit = SignedDuration::from_mins(1);

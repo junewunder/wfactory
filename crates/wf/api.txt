@@ -1336,6 +1336,7 @@ field os::JobSpec::until_stopped: bool
 field os::NoManager::Missing::why: String
 field os::NoManager::NoAnswer::0: os::Unreachable
 field os::Observed::Ended::0: os::End
+field os::Observed::Lost::why: String
 field os::Observed::Running::memory_in_use: Option<os::held::InUse>
 field os::Observed::Running::pid: u32
 field os::Observed::Unknown::why: String
@@ -6451,6 +6452,7 @@ variant os::NoManager::Missing {}
 variant os::NoManager::NoAnswer()
 variant os::Observed::Absent
 variant os::Observed::Ended()
+variant os::Observed::Lost {}
 variant os::Observed::NotStarted
 variant os::Observed::Running {}
 variant os::Observed::Starting

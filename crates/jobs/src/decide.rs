@@ -22,21 +22,25 @@ pub fn next_event(
         (State::Launching, Observed::Absent | Observed::NotStarted | Observed::Starting) => {
             (since_launch > policy.launch_timeout).then_some(Event::LaunchTimedOut)
         }
-        (State::Launching, Observed::Running { .. }) => Some(Event::Started),
+        (State::Launching, Observed::Running { .. } | Observed::Lost { .. }) => {
+            Some(Event::Started)
+        }
         (State::Launching | State::Running, Observed::Ended(end)) => Some(ended(end)),
         (
             State::Running | State::Stopping,
             Observed::Running { .. } | Observed::NotStarted | Observed::Starting,
         ) => None,
-        (State::Running, Observed::Absent) => Some(Event::Vanished),
-        (State::Stopping, Observed::Absent | Observed::Ended(_)) => Some(Event::Gone),
+        (State::Running, Observed::Absent | Observed::Lost { .. }) => Some(Event::Vanished),
+        (State::Stopping, Observed::Absent | Observed::Ended(_) | Observed::Lost { .. }) => {
+            Some(Event::Gone)
+        }
         (State::Exited | State::Stopped | State::Killed | State::Lost, _) => None,
     }
 }
 
 pub fn seen(observed: &Observed) -> String {
     match observed {
-        Observed::Unknown { why } => why.clone(),
+        Observed::Unknown { why } | Observed::Lost { why } => why.clone(),
         Observed::Absent => String::from("not found"),
         Observed::NotStarted => String::from("loaded and not started yet"),
         Observed::Starting => String::from("starting"),
@@ -83,6 +87,12 @@ mod tests {
                 },
             ),
             ("absent", Observed::Absent),
+            (
+                "lost",
+                Observed::Lost {
+                    why: String::from("nobody saw it end"),
+                },
+            ),
             ("not_started", Observed::NotStarted),
             ("starting", Observed::Starting),
             (
@@ -115,15 +125,16 @@ mod tests {
                 Some(E::LaunchTimedOut)
             }
             (S::Launching, "absent" | "not_started" | "starting") => None,
-            (S::Launching, "running") => Some(E::Started),
+            (S::Launching, "running" | "lost") => Some(E::Started),
             (S::Launching | S::Running, "oom") => Some(E::Oom),
             (S::Launching | S::Running, "past_limit") => Some(E::PastItsLimit),
             (S::Launching | S::Running, "exited" | "failed" | "signaled") => Some(E::Exited),
             (S::Running | S::Stopping, "running" | "not_started" | "starting") => None,
-            (S::Running, "absent") => Some(E::Vanished),
-            (S::Stopping, "absent" | "exited" | "failed" | "signaled" | "oom" | "past_limit") => {
-                Some(E::Gone)
-            }
+            (S::Running, "absent" | "lost") => Some(E::Vanished),
+            (
+                S::Stopping,
+                "absent" | "lost" | "exited" | "failed" | "signaled" | "oom" | "past_limit",
+            ) => Some(E::Gone),
             _ => None,
         }
     }
