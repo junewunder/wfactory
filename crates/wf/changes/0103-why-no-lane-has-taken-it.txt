@@ -1,0 +1,2 @@
+What changed: Every factory has the command why. It takes one unit or issue and prints everything that keeps the lanes from it, each with what ends it, or how many are ahead of it. Tracker has draft_being_closed.
+What to do: Rename a command of the factory's own named why, since a factory with one does not start. Otherwise nothing.

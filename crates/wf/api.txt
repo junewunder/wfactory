@@ -2518,6 +2518,7 @@ fn Tracker::claim_outside_fenced(&mut self, &str, jiff::SignedDuration, jiff::Ti
 fn Tracker::claimable(&self, jiff::Timestamp) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::claimable_to_finish(&self, jiff::Timestamp) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::count_towards_defaults(&mut self, jiff::SignedDuration, jiff::Timestamp) -> Result<Vec<tracker::types::Settled>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::draft_being_closed(&self, UnitId) -> Result<Option<String>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::drop_queued_by_factory(&mut self, UnitId, &std::collections::BTreeSet<UnitId>, &str, jiff::Timestamp) -> Result<tracker::queued_drops::QueuedDrop, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::drop_unit(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::edit(&mut self, UnitId, &tracker::edits::NewText<'_>, &str, jiff::Timestamp) -> Result<tracker::edits::Edited, tracker::error::Error>, in impl Tracker<'_>

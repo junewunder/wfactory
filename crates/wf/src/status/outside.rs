@@ -117,7 +117,7 @@ impl NotRead {
         }
     }
 
-    pub(super) fn line(&self) -> String {
+    pub fn line(&self) -> String {
         format!("not read: {}; {}\n", self.why, self.instead)
     }
 }

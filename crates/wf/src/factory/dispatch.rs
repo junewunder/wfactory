@@ -245,6 +245,11 @@ impl Factory {
                     self.unapproved(args, state_dir, clock, out)
                 })
             }
+            FactoryCommand::Why(args) => {
+                crate::run_where(no_state, &cli.global, "why", |state_dir, clock, out| {
+                    self.answers_why(&args.which, state_dir, clock, out)
+                })
+            }
             FactoryCommand::Session(args) => {
                 crate::run_where(no_state, &cli.global, "session", |state_dir, clock, out| {
                     self.session(args, state_dir, clock, out)

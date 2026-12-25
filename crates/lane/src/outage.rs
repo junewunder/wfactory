@@ -180,12 +180,16 @@ pub(crate) struct Outage {
     pub look_again_after: SignedDuration,
 }
 
-pub(crate) fn outage(setup: &Setup<'_>, now: Timestamp) -> Option<Outage> {
+pub fn github_outage(setup: &Setup<'_>, now: Timestamp) -> Option<Refused> {
     let known = backoff(setup).known(&setup.watched.outage);
-    let refused = known.backing_off(now)?;
+    known.backing_off(now).cloned()
+}
+
+pub(crate) fn outage(setup: &Setup<'_>, now: Timestamp) -> Option<Outage> {
+    let refused = github_outage(setup, now)?;
     Some(Outage {
         until: refused.until,
-        why: refused.why.clone(),
+        why: refused.why,
         look_again_after: refused
             .until
             .duration_since(now)

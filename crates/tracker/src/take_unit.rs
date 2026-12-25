@@ -3,7 +3,7 @@ use std::fmt::Display;
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
 use machines::unit::{Event, State};
-use rusqlite::{OptionalExtension, named_params};
+use rusqlite::named_params;
 
 use crate::needs::CLAIMABLE;
 use crate::waits::wait_of;
@@ -154,15 +154,7 @@ impl Tracker<'_> {
             |row| row.get(0),
         )?;
         if !claimable {
-            if let Some(url) = change
-                .sql()
-                .query_row(
-                    "SELECT url FROM draft_close WHERE unit = ?1",
-                    [id.0],
-                    |row| row.get(0),
-                )
-                .optional()?
-            {
+            if let Some(url) = crate::needs::draft_being_closed(change.sql(), id)? {
                 return Ok(Err(NotTaken::ClosingDraft { url }));
             }
             if let Some(left) = crate::left_running::left_running_of(change.sql(), id)? {

@@ -15,6 +15,7 @@ impl FactoryCommand {
             FactoryCommand::Status(_)
             | FactoryCommand::News(_)
             | FactoryCommand::Unapproved(_)
+            | FactoryCommand::Why(_)
             | FactoryCommand::Session(_)
             | FactoryCommand::Usage
             | FactoryCommand::NeededChecks

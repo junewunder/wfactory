@@ -49,6 +49,15 @@ pub struct UnapprovedArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct WhyArgs {
+    #[arg(
+        value_name = VALUE_NAME,
+        help = "The unit by its id or key, or the issue, which needs no unit yet, as OWNER/REPO#N or issue:N"
+    )]
+    pub which: UnitName,
+}
+
+#[derive(Debug, Args)]
 pub struct SessionArgs {
     #[arg(value_name = VALUE_NAME, help = "The unit, by its id, its key, OWNER/REPO#N or issue:N")]
     pub unit: UnitName,
