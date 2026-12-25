@@ -147,6 +147,13 @@ pub enum Error {
     #[error("no run is open: start one with up --lanes N")]
     NoOpenRun,
     #[error(
+        "run {run} already stops, since {until}, so its lanes finish no more than its grace allows: up brings it back, and down --once-landed then lets what is in flight land"
+    )]
+    AlreadyStopping {
+        run: crate::RunId,
+        until: jiff::Timestamp,
+    },
+    #[error(
         "{0:?} is not a goal lane's name: use lowercase letters, digits and dashes, such as trim-tests"
     )]
     BadGoalLaneName(String),

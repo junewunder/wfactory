@@ -168,6 +168,20 @@ pub struct DownArgs {
     pub grace: Option<SignedDuration>,
     #[arg(
         long,
+        conflicts_with_all = ["now", "grace"],
+        help = "End the run by itself once everything in flight has finished and landed, however long that takes. Until then lanes claim nothing new, but go on with what was started and with what a unit in flight waits for. A unit that waits for your answer does not keep the run open: it is named and left waiting. up before then keeps the run open"
+    )]
+    pub once_landed: bool,
+    #[arg(
+        long,
+        value_name = "TIME",
+        requires = "once_landed",
+        value_parser = crate::up::parse_last_moment,
+        help = "With --once-landed, the last moment for it: a time of day such as 07:30, a date and time such as 2026-12-10T07:30, or a length such as 8h. If something is still in flight then, the run's usual grace starts. A stop time of the run that comes first counts instead"
+    )]
+    pub latest: Option<crate::up::Until>,
+    #[arg(
+        long,
         help = "Change nothing: list each unit in flight and what down would do to it"
     )]
     pub dry_run: bool,

@@ -1574,6 +1574,8 @@ field tracker::error::Error::AlreadyNeeds::on: On
 field tracker::error::Error::AlreadyResolved::first: String
 field tracker::error::Error::AlreadyResolved::question: QuestionRef
 field tracker::error::Error::AlreadyResolved::title: String
+field tracker::error::Error::AlreadyStopping::run: tracker::runs::RunId
+field tracker::error::Error::AlreadyStopping::until: jiff::Timestamp
 field tracker::error::Error::AnswerNeedsKey::offered: String
 field tracker::error::Error::AnswerNeedsKey::question: QuestionRef
 field tracker::error::Error::AnswerNeedsKey::title: String
@@ -1854,6 +1856,9 @@ field tracker::probes::ProbeRan::probed: tracker::types::Probed
 field tracker::queued_drops::QueuedDrop::Dropped::0: Box<Unit>
 field tracker::queued_drops::QueuedDrop::NeededBy::0: std::collections::BTreeSet<UnitId>
 field tracker::queued_drops::QueuedDrop::NotQueued::0: UnitState
+field tracker::run_finish::RunFinish::by: Option<jiff::Timestamp>
+field tracker::run_finish::RunFinish::finished_at: Option<jiff::Timestamp>
+field tracker::run_finish::RunFinish::since: jiff::Timestamp
 field tracker::run_move::RunMove::since: jiff::Timestamp
 field tracker::run_move::RunMove::to: os::build::Build
 field tracker::runs::LeftDown::at: jiff::Timestamp
@@ -1862,6 +1867,7 @@ field tracker::runs::LeftDown::why: String
 field tracker::runs::Run::build: Option<tracker::runs::RunBuild>
 field tracker::runs::Run::ended_at: Option<jiff::Timestamp>
 field tracker::runs::Run::environment: Option<tracker::runs::RunEnvironment>
+field tracker::runs::Run::finish: Option<tracker::run_finish::RunFinish>
 field tracker::runs::Run::goal_lanes: Vec<tracker::goal_lanes::GoalSeat>
 field tracker::runs::Run::grace: jiff::SignedDuration
 field tracker::runs::Run::hours: Option<Hours>
@@ -2465,6 +2471,7 @@ fn Tracker::claim(&mut self, &str, jiff::SignedDuration, jiff::Timestamp) -> Res
 fn Tracker::claim_outside(&mut self, &str, jiff::SignedDuration, jiff::Timestamp, &[Outside]) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::claim_outside_fenced(&mut self, &str, jiff::SignedDuration, jiff::Timestamp, &Outside, &tracker::fences::NewFence) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::claimable(&self, jiff::Timestamp) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::claimable_to_finish(&self, jiff::Timestamp) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::count_towards_defaults(&mut self, jiff::SignedDuration, jiff::Timestamp) -> Result<Vec<tracker::types::Settled>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::drop_queued_by_factory(&mut self, UnitId, &std::collections::BTreeSet<UnitId>, &str, jiff::Timestamp) -> Result<tracker::queued_drops::QueuedDrop, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::drop_unit(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -2864,7 +2871,11 @@ fn tracker::find::Place::plural(self) -> &'static str, in impl tracker::find::Pl
 fn tracker::goal_lanes::GoalSeat::labels(&self) -> LabelFilter, in impl tracker::goal_lanes::GoalSeat
 fn tracker::grants::Grantable::allows(self) -> &'static str, in impl tracker::grants::Grantable
 fn tracker::left_running::LeftRunning::line(&self) -> String, in impl tracker::left_running::LeftRunning
+fn tracker::runs::Run::asked_to_finish(&self, Option<jiff::Timestamp>, jiff::Timestamp) -> Result<tracker::runs::Run, tracker::error::Error>, in impl tracker::runs::Run
 fn tracker::runs::Run::downed(&self, Option<jiff::SignedDuration>, jiff::Timestamp) -> tracker::runs::Run, in impl tracker::runs::Run
+fn tracker::runs::Run::finish_is_cut_off_at(&self) -> Option<jiff::Timestamp>, in impl tracker::runs::Run
+fn tracker::runs::Run::finished(&self) -> bool, in impl tracker::runs::Run
+fn tracker::runs::Run::finishing(&self, jiff::Timestamp) -> Option<&tracker::run_finish::RunFinish>, in impl tracker::runs::Run
 fn tracker::runs::Run::fits(&self, jiff::SignedDuration, jiff::Timestamp) -> bool, in impl tracker::runs::Run
 fn tracker::runs::Run::goal_lane(&self, u32) -> Option<&tracker::goal_lanes::GoalSeat>, in impl tracker::runs::Run
 fn tracker::runs::Run::grace_ends(&self) -> Option<jiff::Timestamp>, in impl tracker::runs::Run
@@ -3241,6 +3252,7 @@ impl Clone for tracker::priorities::Prioritized
 impl Clone for tracker::probes::NextLook
 impl Clone for tracker::probes::ProbeRan
 impl Clone for tracker::queued_drops::QueuedDrop
+impl Clone for tracker::run_finish::RunFinish
 impl Clone for tracker::run_move::RunMove
 impl Clone for tracker::runs::LeftDown
 impl Clone for tracker::runs::Run
@@ -3719,6 +3731,7 @@ impl Eq for tracker::priorities::KeptPriority
 impl Eq for tracker::priorities::NewPriority
 impl Eq for tracker::probes::NextLook
 impl Eq for tracker::probes::ProbeRan
+impl Eq for tracker::run_finish::RunFinish
 impl Eq for tracker::run_move::RunMove
 impl Eq for tracker::runs::LeftDown
 impl Eq for tracker::runs::Run
@@ -4158,6 +4171,7 @@ impl PartialEq for tracker::priorities::Prioritized
 impl PartialEq for tracker::probes::NextLook
 impl PartialEq for tracker::probes::ProbeRan
 impl PartialEq for tracker::queued_drops::QueuedDrop
+impl PartialEq for tracker::run_finish::RunFinish
 impl PartialEq for tracker::run_move::RunMove
 impl PartialEq for tracker::runs::LeftDown
 impl PartialEq for tracker::runs::Run
@@ -4459,6 +4473,7 @@ impl serde::Serialize for tracker::plan::PlannedNeed
 impl serde::Serialize for tracker::plan::PlannedUnit
 impl serde::Serialize for tracker::priorities::KeptPriority
 impl serde::Serialize for tracker::probes::ProbeRan
+impl serde::Serialize for tracker::run_finish::RunFinish
 impl serde::Serialize for tracker::run_move::RunMove
 impl serde::Serialize for tracker::runs::LeftDown
 impl serde::Serialize for tracker::runs::Run
@@ -4885,6 +4900,7 @@ impl std::fmt::Debug for tracker::priorities::Prioritized
 impl std::fmt::Debug for tracker::probes::NextLook
 impl std::fmt::Debug for tracker::probes::ProbeRan
 impl std::fmt::Debug for tracker::queued_drops::QueuedDrop
+impl std::fmt::Debug for tracker::run_finish::RunFinish
 impl std::fmt::Debug for tracker::run_move::RunMove
 impl std::fmt::Debug for tracker::runs::LeftDown
 impl std::fmt::Debug for tracker::runs::Run
@@ -5362,6 +5378,7 @@ struct tracker::priorities::ClosedIssue, unnamed
 struct tracker::priorities::KeptPriority, unnamed
 struct tracker::probes::NextLook, unnamed
 struct tracker::probes::ProbeRan, unnamed
+struct tracker::run_finish::RunFinish, unnamed
 struct tracker::run_move::RunMove, unnamed
 struct tracker::runs::LeftDown, unnamed
 struct tracker::runs::Run, unnamed
@@ -6029,6 +6046,7 @@ variant tracker::error::Error::ActingWithoutReason()
 variant tracker::error::Error::AlreadyExempt {}
 variant tracker::error::Error::AlreadyNeeds {}
 variant tracker::error::Error::AlreadyResolved {}
+variant tracker::error::Error::AlreadyStopping {}
 variant tracker::error::Error::AnswerNeedsKey {}
 variant tracker::error::Error::BadActingName()
 variant tracker::error::Error::BadGoal()

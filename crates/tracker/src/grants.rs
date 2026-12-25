@@ -145,7 +145,8 @@ pub(crate) fn needed_to_change(
     let stops_later = run
         .until
         .is_some_and(|now| until.is_none_or(|new| new.as_millisecond() > now.as_millisecond()))
-        || (run.until_empty && !until_empty);
+        || (run.until_empty && !until_empty)
+        || run.finish.is_some();
     let labels = |only: &[String]| only.iter().cloned().collect::<BTreeSet<_>>();
     let adds_a_lane_of_no_named_kind =
         !run.kinds.is_empty() && lanes > run.lanes && run.kind_of(lanes).is_none();

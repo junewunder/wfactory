@@ -93,6 +93,10 @@ impl RunThen {
         self.ends(format!("{down} ends it"), format!("{down} ends that one"));
     }
 
+    fn finishes(&mut self, by: Option<Timestamp>) {
+        self.until = [self.until, by].into_iter().flatten().min();
+    }
+
     fn up(&mut self, command: &PlannedCommand, up: &Up, args: UpArgs) {
         match &mut self.then {
             Then::TheOpenOne(run) => {
@@ -295,6 +299,14 @@ impl Factory {
                     if let Ok(up) = self.up_asked(&args, command.at) {
                         run.up(command, &up, args);
                     }
+                }
+                Ok(FactoryCommand::Down(args)) if args.once_landed => {
+                    let zone = jiff::tz::TimeZone::system();
+                    let by = args
+                        .latest
+                        .map(|by| by.moment(command.at, &zone))
+                        .transpose()?;
+                    run.finishes(by.flatten());
                 }
                 Ok(FactoryCommand::Down(_)) => run.down(command),
                 _ => {}

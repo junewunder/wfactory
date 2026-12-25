@@ -64,6 +64,14 @@ pub fn parse_planned_time(text: &str) -> Result<Until, String> {
     })
 }
 
+pub fn parse_last_moment(text: &str) -> Result<Until, String> {
+    a_time(text).ok_or_else(|| {
+        format!(
+            "{text:?} is not a last moment: give a time of day such as 07:30, a date and time such as 2026-12-10T07:30, or a length such as 8h, or leave --latest out to wait however long it takes"
+        )
+    })
+}
+
 fn a_time(text: &str) -> Option<Until> {
     if let Ok(instant) = Timestamp::from_str(text) {
         return Some(Until::Exactly(instant));

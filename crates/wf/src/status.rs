@@ -675,6 +675,8 @@ pub struct Status {
     pub held_by_hand: Option<lane::HeldByHand>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outside_hours: Option<lane::OutsideHours>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finishing: Option<tracker::ToFinish>,
     pub attended: Option<AttendedLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lingering: Option<os::Lingering>,
@@ -853,7 +855,7 @@ impl Status {
     fn runs_dry(&self, queue: &Queue, labels: &tracker::LabelFilter) -> Option<RunsDry> {
         let now = self.evidence.now;
         let run = self.run.as_ref()?;
-        let claims_no_more = run.ended_at.is_some() || run.past_until(now);
+        let claims_no_more = run.ended_at.is_some() || run.past_until(now) || run.finish.is_some();
         let takeable = queue.under(labels).total();
         self.evidence
             .lane_claims
@@ -878,7 +880,10 @@ impl Status {
     }
 
     fn holds_claims(&self) -> bool {
-        self.claims_held.is_some() || self.held_by_hand.is_some() || self.outside_hours.is_some()
+        self.claims_held.is_some()
+            || self.held_by_hand.is_some()
+            || self.outside_hours.is_some()
+            || self.finishing.is_some()
     }
 
     fn move_line(&self) -> Option<String> {
@@ -907,10 +912,16 @@ impl Status {
             .outside_hours
             .as_ref()
             .map(crate::up::outside_hours_line);
+        let by_finish = self.finishing.as_ref().map(|_| {
+            String::from(
+                "it claims nothing new, as the run ends once nothing is in flight any more",
+            )
+        });
         let every: Vec<_> = by_hand
             .into_iter()
             .chain(by_up)
             .chain(by_hours)
+            .chain(by_finish)
             .chain(self.move_line())
             .collect();
         (!every.is_empty()).then(|| every.join(", and "))
@@ -1298,6 +1309,15 @@ impl Render for Status {
                 "  {}. What is started goes on and lands\n",
                 crate::up::outside_hours_line(outside)
             ));
+        }
+        if let (Some(run), Some(finishing)) = (&self.run, &self.finishing) {
+            text.push_str(&format!(
+                "  the run {}. Lanes claim nothing new, and up before then keeps it open\n",
+                crate::up::ends_once_landed(run)
+            ));
+            for line in crate::up::to_finish_lines(finishing) {
+                text.push_str(&format!("    {line}\n"));
+            }
         }
         if let Some(way_back) = &self.way_back {
             text.push_str(&format!("  {}\n", way_back.line()));
@@ -1868,6 +1888,10 @@ pub fn status(
     let holds = run.as_ref().map_or_else(lane::ClaimHolds::default, |run| {
         lane::claim_holds(store.state_dir(), Some(run), now, &TimeZone::system())
     });
+    let finishing = match run.as_ref().filter(|run| run.finishing(now).is_some()) {
+        Some(run) => Some(part("finishing", || Runs::new(store).to_finish(run, now))?),
+        None => None,
+    };
     let running = match &run {
         Some(run) => part("members", || running(store, os, run, now, landers.scopes))?,
         None => Running::default(),
@@ -1938,6 +1962,7 @@ pub fn status(
         claims_held: holds.by_up,
         held_by_hand: holds.by_hand,
         outside_hours: holds.by_hours,
+        finishing,
         run,
         planned_commands,
         unit_scopes: landers

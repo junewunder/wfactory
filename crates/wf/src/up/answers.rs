@@ -140,7 +140,18 @@ pub(crate) fn describe(run: &Run, unit_scopes: &[String]) -> String {
         (Some(until), None) => format!("until {}", local_time(until)),
         (None, None) => String::from("until down"),
     };
-    let until_empty = if run.until_empty && run.out_of_work_at.is_none() {
+    let until = match &run.finish {
+        Some(finish) if finish.finished_at.is_some() => {
+            format!(
+                "ending, as what was in flight has finished, since {}",
+                run.until.map(local_time).unwrap_or_default()
+            )
+        }
+        Some(_) if run.until.is_some() => format!("{until} or until nothing is in flight"),
+        Some(_) => String::from("until nothing is in flight"),
+        None => until,
+    };
+    let until_empty = if run.until_empty && run.out_of_work_at.is_none() && run.finish.is_none() {
         " or until it is out of work"
     } else {
         ""
@@ -261,6 +272,8 @@ pub struct GoneOn {
     pub still_held: Option<lane::ClaimsHeld>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outside_hours: Option<lane::OutsideHours>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub finishing: bool,
 }
 
 impl Render for GoneOn {
@@ -275,6 +288,9 @@ impl Render for GoneOn {
             (None, Some(outside)) => format!(
                 "the hold set by hand on run {run} is over, but {}",
                 outside_hours_line(outside)
+            ),
+            (None, None) if self.finishing => format!(
+                "the hold set by hand on run {run} is over, but its lanes claim nothing new, as down --once-landed ends the run: up keeps it open"
             ),
             (None, None) => format!("lanes of run {run} claim again"),
         }

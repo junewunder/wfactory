@@ -5481,6 +5481,40 @@ fn status_names_a_hold_set_by_hand_who_set_it_and_why_and_reports_no_idle_lane_f
 }
 
 #[test]
+fn status_says_that_the_run_ends_once_landed_and_names_what_it_waits_for() {
+    let db = Db::new();
+    let mut store = db.store();
+    add(&mut store, "Repair parser", &[], 0);
+    up_with_lanes(&mut store, 3, 1);
+    Tracker::new(&mut store)
+        .claim("lane-1", SignedDuration::from_hours(9), at(4))
+        .unwrap()
+        .unwrap();
+    add(&mut store, "Never started", &[], 5);
+    Runs::new(&mut store)
+        .finish(Some(at(90_000)), at(6))
+        .unwrap();
+    let shown = with_all_work_listed(&mut store, &[], 5000);
+    let text = crate::output::Render::human(&shown);
+    for part in [
+        String::from("until nothing is in flight (grace"),
+        format!(
+            "  the run ends once nothing is in flight any more, and at {} its grace",
+            crate::up::local_time(at(90_000))
+        ),
+        String::from("    waits for unit 1 \"Repair parser\" (attempt 1, claimed)\n"),
+    ] {
+        assert!(text.contains(&part), "{part}: {text}");
+    }
+    let json = serde_json::to_value(&shown).unwrap();
+    assert_eq!(json["finishing"]["waits_for"][0]["unit"], json!(1));
+    assert_eq!(json["finishing"]["waits_for"][1], json!(null));
+    Runs::new(&mut store).up(&Up::default(), at(5001)).unwrap();
+    let shown = with_all_work_listed(&mut store, &[], 5002);
+    assert_eq!(shown.finishing, None);
+}
+
+#[test]
 fn status_shows_a_goal_lane_apart_with_its_goal_its_readings_and_who_started_it() {
     let db = Db::new();
     let mut store = db.store();

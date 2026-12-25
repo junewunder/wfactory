@@ -9,7 +9,7 @@ use super::Factory;
 use crate::cli::{DownArgs, GrantArgs, HoldArgs};
 use crate::commands::open_store;
 use crate::output::Output;
-use crate::up::DownLine;
+use crate::up::{DownLine, FinishLine};
 
 pub(super) fn resize(
     run: i64,
@@ -87,8 +87,95 @@ pub(super) fn go_on(
         ended,
         still_held: holds.by_up,
         outside_hours: holds.by_hours,
+        finishing: holds.by_finish.is_some(),
     })?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn copy_of_an_open_runs_state(
+    state_dir: &Path,
+) -> anyhow::Result<(tempfile::TempDir, store::Store)> {
+    let live = state_dir.join(crate::commands::DATABASE_FILE);
+    if !live.exists() {
+        return Err(tracker::Error::NoOpenRun.into());
+    }
+    super::in_flight::copy_of_the_state(state_dir, &live)
+}
+
+fn start_the_keeper(os: &dyn Os, store: &store::Store) -> anyhow::Result<()> {
+    let name = crate::up::keeper_name(store)?;
+    if let Err(error) = os.start_service(&name, false) {
+        tracing::warn!(name: "down.keeper_not_started", why = %error, "down.keeper_not_started");
+    }
+    Ok(())
+}
+
+fn or_why_unread<T: Default, E: std::fmt::Display>(listed: Result<T, E>) -> (T, Option<String>) {
+    match listed {
+        Ok(units) => (units, None),
+        Err(error) => {
+            tracing::warn!(name: "down.in_flight_unread", why = %error, "down.in_flight_unread");
+            (T::default(), Some(error.to_string()))
+        }
+    }
+}
+
+fn last_moment(args: &DownArgs, now: Timestamp) -> anyhow::Result<Option<Timestamp>> {
+    let by = args
+        .latest
+        .map(|by| by.moment(now, &jiff::tz::TimeZone::system()))
+        .transpose()?
+        .flatten();
+    if let Some(by) = by.filter(|by| *by <= now) {
+        anyhow::bail!(
+            "--latest {by} has passed: give a time to come, or use down without --once-landed"
+        );
+    }
+    Ok(by)
+}
+
+pub(super) fn finish_previewed(
+    args: &DownArgs,
+    state_dir: &Path,
+    now: Timestamp,
+) -> anyhow::Result<FinishLine> {
+    let by = last_moment(args, now)?;
+    let (_dir, mut store) = copy_of_an_open_runs_state(state_dir)?;
+    let runs = tracker::Runs::new(&mut store);
+    let run = runs
+        .open_run()?
+        .ok_or(tracker::Error::NoOpenRun)?
+        .asked_to_finish(by, now)?;
+    Ok(FinishLine {
+        to_finish: runs.to_finish(&run, now)?,
+        run,
+        dry_run: true,
+        in_flight_unread: None,
+    })
+}
+
+pub(super) fn finishes(
+    os: &dyn Os,
+    args: &DownArgs,
+    acting: &Acting,
+    state_dir: &Path,
+    clock: &dyn Fn() -> Timestamp,
+) -> anyhow::Result<FinishLine> {
+    std::fs::create_dir_all(state_dir)?;
+    let mut store = open_store(state_dir, clock())?;
+    let now = clock();
+    let by = last_moment(args, now)?;
+    let mut runs = tracker::Runs::new(&mut store).acting(acting);
+    let run = runs.finish(by, now)?;
+    let listed = runs.to_finish(&run, now);
+    start_the_keeper(os, &store)?;
+    let (to_finish, in_flight_unread) = or_why_unread(listed);
+    Ok(FinishLine {
+        run,
+        dry_run: false,
+        to_finish,
+        in_flight_unread,
+    })
 }
 
 impl Factory {
@@ -112,6 +199,15 @@ impl Factory {
         clock: &dyn Fn() -> Timestamp,
         out: Output,
     ) -> anyhow::Result<ExitCode> {
+        if args.once_landed {
+            let line = if args.dry_run {
+                finish_previewed(args, state_dir, clock())?
+            } else {
+                finishes(os, args, acting, state_dir, clock)?
+            };
+            out.show(&line)?;
+            return Ok(ExitCode::SUCCESS);
+        }
         let line = if args.dry_run {
             self.down_previewed(args, state_dir, clock())?
         } else {
@@ -127,11 +223,7 @@ impl Factory {
         state_dir: &Path,
         now: Timestamp,
     ) -> anyhow::Result<DownLine> {
-        let live = state_dir.join(crate::commands::DATABASE_FILE);
-        if !live.exists() {
-            return Err(tracker::Error::NoOpenRun.into());
-        }
-        let (_dir, mut store) = super::in_flight::copy_of_the_state(state_dir, &live)?;
+        let (_dir, mut store) = copy_of_an_open_runs_state(state_dir)?;
         let run = tracker::Runs::new(&mut store)
             .open_run()?
             .ok_or(tracker::Error::NoOpenRun)?
@@ -161,17 +253,8 @@ impl Factory {
             .acting(acting)
             .down(args.grace_given(), now)?;
         let listed = lane::units_at_down(&mut store, self.scoped.as_ref(), &run, now);
-        let name = crate::up::keeper_name(&store)?;
-        if let Err(error) = os.start_service(&name, false) {
-            tracing::warn!(name: "down.keeper_not_started", why = %error, "down.keeper_not_started");
-        }
-        let (in_flight, in_flight_unread) = match listed {
-            Ok(units) => (units, None),
-            Err(error) => {
-                tracing::warn!(name: "down.in_flight_unread", why = %error, "down.in_flight_unread");
-                (Vec::new(), Some(error.to_string()))
-            }
-        };
+        start_the_keeper(os, &store)?;
+        let (in_flight, in_flight_unread) = or_why_unread(listed);
         Ok(DownLine {
             run,
             now: args.now,

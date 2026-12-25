@@ -105,6 +105,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "`up --until-empty` has the run end as after `down` once it is out of work",
     },
     Promise {
+        name: "a-run-can-end-once-what-is-in-flight-has-landed",
+        opening: "`down --once-landed` ends the run by itself, without a grace period",
+    },
+    Promise {
         name: "an-attempt-keeps-the-text-it-began-with",
         opening: "An attempt has one title and body from its claim to its end",
     },

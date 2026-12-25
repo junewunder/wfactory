@@ -253,6 +253,13 @@ pub(crate) fn log_owner_action(
         run.until
             .map_or_else(|| NO_STOP_TIME.to_owned(), |until| until.to_string())
     };
+    let once_landed = |run: &Run| {
+        run.finish.as_ref().map(|finish| {
+            finish
+                .by
+                .map_or_else(|| NO_STOP_TIME.to_owned(), |by| by.to_string())
+        })
+    };
     tracing::debug!(
         name: OWNER_ACTED_EVENT,
         actor,
@@ -285,6 +292,8 @@ pub(crate) fn log_owner_action(
         until_after = after.map(stop_time),
         until_empty_before = before.map(|run| run.until_empty),
         until_empty_after = after.map(|run| run.until_empty),
+        once_landed_before = before.and_then(once_landed),
+        once_landed_after = after.and_then(once_landed),
         hours_before = before.and_then(|run| run.hours).map(|hours| hours.to_string()),
         hours_after = after.and_then(|run| run.hours).map(|hours| hours.to_string()),
         queue_cap_before = before.and_then(|run| run.queue_cap).map(std::num::NonZeroU32::get),

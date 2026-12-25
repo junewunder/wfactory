@@ -11,7 +11,7 @@ use crate::grants::{grants, grants_used, needed_to_change};
 use crate::session_settings::{log_settings_changed, settings_at, write_settings};
 use crate::{
     Acting, ClaimHours, Error, GoalSeat, Grantable, Hours, LabelFilter, NewQueueCap, NewSetting,
-    Onto, OwnerAction, Retrying, RunMove, Setting, SettingPlace, UnitId,
+    Onto, OwnerAction, Retrying, RunFinish, RunMove, Setting, SettingPlace, UnitId,
 };
 
 pub const DEFAULT_GRACE: SignedDuration = SignedDuration::from_mins(20);
@@ -62,6 +62,8 @@ pub struct Run {
     pub until_empty: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub out_of_work_at: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish: Option<RunFinish>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hours: Option<Hours>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -167,6 +169,7 @@ impl Run {
         Run {
             until: Some(self.until.map_or(now, |until| until.min(now))),
             grace: grace.unwrap_or(self.grace),
+            finish: None,
             ..self.clone()
         }
     }
@@ -239,14 +242,14 @@ pub struct Waited {
 
 impl Waited {
     pub fn saw(&mut self, open: Option<&Run>, at: Timestamp) {
-        if let Some(run) = open.filter(|run| !run.past_until(at)) {
+        if let Some(run) = open.filter(|run| !run.past_until(at) && run.finish.is_none()) {
             self.saw_claiming = Some(run.id);
         }
     }
 
     pub fn stopped(self, open: Option<&Run>, now: Timestamp) -> Option<RunId> {
         self.saw_claiming
-            .filter(|_| open.is_none_or(|run| run.past_until(now)))
+            .filter(|_| open.is_none_or(|run| run.past_until(now) || run.finish.is_some()))
     }
 }
 
@@ -304,6 +307,7 @@ impl Up {
             until,
             until_empty,
             out_of_work_at: None,
+            finish: None,
             hours,
             queue_cap,
             grace,
@@ -428,7 +432,13 @@ impl<'store> Runs<'store> {
         self
     }
 
-    fn log(&self, action: OwnerAction, used: &[Grantable], before: Option<&Run>, after: &Run) {
+    pub(crate) fn log(
+        &self,
+        action: OwnerAction,
+        used: &[Grantable],
+        before: Option<&Run>,
+        after: &Run,
+    ) {
         log_owner_action(
             self.acting.name(),
             action,
@@ -601,6 +611,7 @@ impl<'store> Runs<'store> {
                 if let Some(onto) = &self.onto {
                     crate::run_move::tell(&mut change, run, onto, self.acting.name(), now)?;
                 }
+                crate::run_finish::call_off(&mut change, run, self.acting.name(), now)?;
                 crate::seats::up_brings_back(&mut change, run.id, self.acting.name(), now)?;
                 (run.id, false)
             }
@@ -666,9 +677,10 @@ impl<'store> Runs<'store> {
     }
 
     pub fn down(&mut self, grace: Option<SignedDuration>, now: Timestamp) -> Result<Run, Error> {
-        let change = self.store.change()?;
+        let mut change = self.store.change()?;
         let before = open_run(change.sql())?.ok_or(Error::NoOpenRun)?;
         let downed = before.downed(grace, now);
+        crate::run_finish::call_off(&mut change, &before, self.acting.name(), now)?;
         change.sql().execute(
             "UPDATE run SET until = ?2, grace_ms = ?3 WHERE id = ?1",
             params![
@@ -1033,7 +1045,7 @@ pub fn queued_kinds(conn: &Connection) -> Result<Vec<String>, Error> {
         .collect::<Result<_, _>>()?)
 }
 
-const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at, build_schema, stack_lander, environment, environment_at, hours, queue_cap, moving_to, moving_since, until_empty, out_of_work_at";
+const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at, build_schema, stack_lander, environment, environment_at, hours, queue_cap, moving_to, moving_since, until_empty, out_of_work_at, finishing_since, finish_by, finished_at";
 
 pub fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
     let id: Option<i64> = conn
@@ -1096,6 +1108,9 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
     let moving_since: Option<i64> = row.get(18)?;
     let until_empty: bool = row.get(19)?;
     let out_of_work_at: Option<i64> = row.get(20)?;
+    let finishing_since: Option<i64> = row.get(21)?;
+    let finish_by: Option<i64> = row.get(22)?;
+    let finished_at: Option<i64> = row.get(23)?;
     Ok((|| {
         Ok(Run {
             id,
@@ -1119,6 +1134,19 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
             until_empty,
             out_of_work_at: out_of_work_at
                 .map(|at| corrupt_time(id, "out_of_work_at", at))
+                .transpose()?,
+            finish: finishing_since
+                .map(|since| {
+                    Ok::<_, Error>(RunFinish {
+                        since: corrupt_time(id, "finishing_since", since)?,
+                        by: finish_by
+                            .map(|by| corrupt_time(id, "finish_by", by))
+                            .transpose()?,
+                        finished_at: finished_at
+                            .map(|at| corrupt_time(id, "finished_at", at))
+                            .transpose()?,
+                    })
+                })
                 .transpose()?,
             hours: hours
                 .map(|hours| {

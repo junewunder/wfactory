@@ -209,3 +209,55 @@ fn down_refuses_now_with_a_grace_and_a_dry_run_where_no_run_is_open() {
     assert_eq!(refused.to_string(), tracker::Error::NoOpenRun.to_string());
     assert!(!fleet.state_dir.exists(), "a dry run makes no state");
 }
+
+#[test]
+fn down_once_landed_previews_what_it_then_does_and_a_dry_run_changes_nothing() {
+    let fleet = Fleet::with_a_session();
+    let (rows, files) = (fleet.rows(), left_in(&fleet.state_dir));
+    let words = ["--once-landed", "--latest", "2h"];
+    let args = asked(&words).unwrap();
+    let previewed = super::run_changes::finish_previewed(&args, &fleet.state_dir, at(57)).unwrap();
+    assert_eq!(fleet.rows(), rows);
+    assert_eq!(left_in(&fleet.state_dir), files);
+    let clock = || at(57);
+    let line = super::run_changes::finishes(
+        &fleet.os,
+        &args,
+        &Acting::default(),
+        &fleet.state_dir,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(
+        (&line.to_finish, &line.run),
+        (&previewed.to_finish, &previewed.run)
+    );
+    let text = line.human();
+    for part in [
+        String::from("run 1: lanes claim nothing new, and the run ends once nothing is in flight"),
+        format!(
+            "at {} its grace of 20m",
+            crate::up::local_time(at(57 + 120))
+        ),
+        String::from("\n  waits for unit 1 \"say hello\" (attempt 1, claimed)"),
+    ] {
+        assert!(text.contains(&part), "{part}: {text}");
+    }
+    assert_eq!(fleet.run().until, None, "the run has not stopped");
+}
+
+#[test]
+fn down_takes_a_last_moment_only_with_once_landed_and_neither_with_a_grace() {
+    for refused in [
+        &["--latest", "2h"][..],
+        &["--once-landed", "--now"],
+        &["--once-landed", "--grace", "5m"],
+        &["--once-landed", "--latest", "none"],
+    ] {
+        assert!(asked(refused).is_err(), "{refused:?}");
+    }
+    let fleet = Fleet::with_a_session();
+    let passed = asked(&["--once-landed", "--latest", "2001-01-01T00:00:00Z"]).unwrap();
+    let refused = super::run_changes::finish_previewed(&passed, &fleet.state_dir, at(1));
+    assert!(refused.unwrap_err().to_string().contains("has passed"));
+}

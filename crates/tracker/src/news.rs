@@ -1119,15 +1119,17 @@ fn read(
     items.extend(flaky_tests(conn, after, cursor)?);
     items.extend(folder_waits(conn, after, cursor)?);
     items.extend(conflicts_again(conn, after, cursor)?);
-    let ended: Vec<(i64, i64, bool)> = conn
-        .prepare("SELECT id, ended_at, out_of_work_at IS NOT NULL FROM run WHERE ended_at > ?1 AND ended_at <= ?2")?
+    let ended: Vec<(i64, i64, bool, bool)> = conn
+        .prepare("SELECT id, ended_at, out_of_work_at IS NOT NULL, finished_at IS NOT NULL FROM run WHERE ended_at > ?1 AND ended_at <= ?2")?
         .query_map(params![after.at, cursor.at], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?
         .collect::<Result<_, _>>()?;
-    for (run, at, out_of_work) in ended {
+    for (run, at, out_of_work, finished) in ended {
         let ended = if out_of_work {
             "ran out of work and ended"
+        } else if finished {
+            "finished what was in flight and ended"
         } else {
             "ended"
         };
