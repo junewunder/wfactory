@@ -20,6 +20,8 @@ const LOGS: [&str; 12] = [
     "span",
 ];
 
+const WORDS_OF_AN_EMPTY_BLOCK: usize = 2;
+
 #[derive(Clone, Copy)]
 struct Word<'a> {
     text: &'a str,
@@ -31,6 +33,7 @@ struct Word<'a> {
 pub struct TestFunction {
     pub name: String,
     pub code: String,
+    pub body: Option<String>,
     pub ignored: bool,
 }
 
@@ -355,13 +358,15 @@ pub fn test_functions(source: &str) -> Vec<TestFunction> {
                     .unwrap_or(words.len());
                 let after = after_group(&words, opening);
                 let path = inside.iter().flatten().copied().chain([name]);
+                let joined = |words: &[Word<'_>]| {
+                    let texts: Vec<&str> = words.iter().map(|word| word.text).collect();
+                    texts.join(" ")
+                };
+                let body = words.get(opening..after).unwrap_or_default();
                 found.push(TestFunction {
                     name: path.collect::<Vec<_>>().join("::"),
-                    code: words[at..after]
-                        .iter()
-                        .map(|word| word.text)
-                        .collect::<Vec<_>>()
-                        .join(" "),
+                    code: joined(&words[at..after]),
+                    body: (body.len() > WORDS_OF_AN_EMPTY_BLOCK).then(|| joined(body)),
                     ignored,
                 });
                 at = after;

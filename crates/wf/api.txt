@@ -828,6 +828,7 @@ field first_look::WorkTree::repository: String
 field first_look::WorkTree::top: String
 field guard::Advice::instead: String
 field guard::Advice::reason: String
+field guard::AfterTheCall::Compares::0: guard::Compares
 field guard::AfterTheCall::Looks::0: guard::LooksAfter
 field guard::AfterTheCall::Tells::0: guard::WhatRan
 field guard::ChangedFile::file: &'a std::path::Path
@@ -6151,6 +6152,7 @@ type ProbeFn = fn(&str) -> Result<Option<String>, String>
 type Program = fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>
 type ResolveFn = fn(&std::path::Path, &[String]) -> Result<(), String>
 type ScopeOf = fn(&Unit) -> String
+type guard::Compares = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Advice>>
 type guard::FollowsCommands = fn(&guard::Followed<'_>, &Hand<'_, ()>) -> anyhow::Result<Vec<guard::ToLog>>
 type guard::LooksAfter = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::WhatRan>>
 type guard::LooksAgain = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Found>>
@@ -6462,6 +6464,7 @@ variant first_look::ChangedBefore::AndSince, open
 variant first_look::ChangedBefore::AndUntouchedSince, open
 variant first_look::ChangedBefore::No, open
 variant first_look::ChangedBefore::NotKnown, open
+variant guard::AfterTheCall::Compares(), open
 variant guard::AfterTheCall::Looks(), open
 variant guard::AfterTheCall::Tells(), open
 variant guard::Answer::Refuse, open

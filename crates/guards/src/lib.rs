@@ -9,6 +9,7 @@ mod git_words;
 pub mod heavy;
 pub mod kept;
 pub mod killing;
+pub mod lost_tests;
 pub mod no_verify;
 pub mod packs;
 mod patterns;
@@ -37,6 +38,7 @@ pub fn all() -> Vec<Guard> {
         removal::guard(),
         switched_checkout::guard(),
         generated::guard(),
+        lost_tests::guard(),
     ]
 }
 
