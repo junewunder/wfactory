@@ -892,6 +892,50 @@ fn what_a_unit_handed_in_leaves_with_a_session_known_only_by_its_thread_or_by_no
     assert_eq!(stays[2]["note"], "no session ran");
 }
 
+#[test]
+fn the_body_an_edit_replaced_is_never_in_the_log_and_the_rest_of_the_edit_leaves_it_once_forgotten()
+{
+    let checkout = Checkout::new();
+    let edits = |args: &[&str]| {
+        let edit = [&["tracker", "edit", "1"][..], args].concat();
+        succeeds(checkout.wfactory(&edit));
+    };
+    edits(&["--title", MARK, "--body", OTHERS_MARK]);
+    checkout.claims_the_unit("t");
+    let mut store = store::Store::open(
+        &checkout.state().join(wf::DATABASE_FILE),
+        uuid::Uuid::now_v7(),
+    )
+    .unwrap();
+    tracker::Tracker::new(&mut store)
+        .escalate(UnitId(LANES_UNIT), 1, "no greeting fits", now())
+        .unwrap();
+    checkout.log(|| {
+        tracing::info!(name: "session.ended", unit = LANES_UNIT, attempt = 1, session = LANES, "session.ended");
+    });
+    edits(&["--title", "Greet", "--body", "Say it.", "--note", REPORTED]);
+    let edited = support::logged(&checkout.state(), "transition");
+    assert!(
+        edited.iter().any(|moved| moved["note"] == REPORTED),
+        "{edited:?}"
+    );
+    let with_the_body = checkout.files_with(OTHERS_MARK);
+    assert!(
+        with_the_body.iter().all(|file| is_of_the_store(file)),
+        "{with_the_body:?}"
+    );
+
+    checkout.forget(&["--session", LANES]);
+
+    for mark in [MARK, OTHERS_MARK, REPORTED] {
+        let files = checkout.files_with(mark);
+        assert!(files.iter().any(|file| is_of_the_store(file)), "{files:?}");
+        assert!(files.iter().all(|file| is_of_the_store(file)), "{files:?}");
+    }
+    let shown = answers(checkout.wfactory(&["tracker", "show", "1", "--json"]));
+    assert!(shown.to_string().contains(OTHERS_MARK), "{shown}");
+}
+
 struct Refusals {
     checkout: Checkout,
     store: store::Store,

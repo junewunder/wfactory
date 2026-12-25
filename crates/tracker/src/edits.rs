@@ -101,6 +101,7 @@ impl Tracker<'_> {
             json!({ ATTEMPT: before.attempt, WAS: was }),
             now,
         )?;
+        change.keep_out_of_the_log(WAS);
         change.sql().execute(
             "UPDATE unit SET title = coalesce(?1, title), body = coalesce(?2, body) WHERE id = ?3",
             params![new.title, new.body, id.0],

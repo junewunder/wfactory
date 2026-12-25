@@ -49,7 +49,7 @@ use tracker::NewPriority;
 use undo::undo;
 use when::{Asked, when};
 
-pub(crate) use edit::refuse_what_is_fixed;
+pub(crate) use edit::{refuse_a_file_not_to_be_found_later, refuse_what_is_fixed};
 pub use needs::PLAIN_WF_RUNS_NO_PROBES;
 
 pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyhow::Result<()> {

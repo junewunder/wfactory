@@ -572,30 +572,32 @@ impl Factory {
         let Some((id, state)) = self.unit_then(name, look)? else {
             return Ok(());
         };
-        if state.on(event).is_some() {
-            return Ok(());
-        }
-        if state.is_final() {
-            machines::step(state, event)
-                .map_err(store::Error::from)
-                .with_context(|| format!("unit {id} is {state} for good"))?;
-        }
-        look.assume(format!(
-            "unit {id} has moved on by then: it is {state} now, and {event} is refused there"
-        ));
-        Ok(())
+        move_of((id, state), event, look)
     }
 
     fn tracker_then(&self, command: &TrackerCommand, look: &mut Look<'_>) -> anyhow::Result<()> {
         match command {
             TrackerCommand::Requeue { id, .. } => self.move_then(id, UnitEvent::Requeue, look),
             TrackerCommand::Note { id, .. } => self.move_then(id, UnitEvent::Note, look),
-            TrackerCommand::Edit { id, payload, .. } => {
-                if let Some((unit, _)) = self.unit_then(id, look)? {
-                    let (unit, _) = Tracker::new(&mut look.store).show(unit)?;
-                    crate::commands::refuse_what_is_fixed(&unit, payload.as_deref())?;
+            TrackerCommand::Edit {
+                id,
+                payload,
+                body_file,
+                ..
+            } => {
+                if let Some(file) = body_file {
+                    crate::commands::refuse_a_file_not_to_be_found_later(file)?;
+                    look.assume(format!(
+                        "{} holds the new body then, as it is read at that time",
+                        file.display()
+                    ));
                 }
-                self.move_then(id, UnitEvent::Edit, look)
+                let Some((unit, state)) = self.unit_then(id, look)? else {
+                    return Ok(());
+                };
+                let (found, _) = Tracker::new(&mut look.store).show(unit)?;
+                crate::commands::refuse_what_is_fixed(&found, payload.as_deref())?;
+                move_of((unit, state), UnitEvent::Edit, look)
             }
             TrackerCommand::Unpark { id, .. } => self.move_then(id, UnitEvent::Unpark, look),
             TrackerCommand::Recall { id, .. } => self.move_then(id, UnitEvent::Recall, look),
@@ -663,6 +665,25 @@ impl Factory {
             | TrackerCommand::Undo { .. } => Ok(()),
         }
     }
+}
+
+fn move_of(
+    (id, state): (UnitId, machines::unit::State),
+    event: UnitEvent,
+    look: &mut Look<'_>,
+) -> anyhow::Result<()> {
+    if state.on(event).is_some() {
+        return Ok(());
+    }
+    if state.is_final() {
+        machines::step(state, event)
+            .map_err(store::Error::from)
+            .with_context(|| format!("unit {id} is {state} for good"))?;
+    }
+    look.assume(format!(
+        "unit {id} has moved on by then: it is {state} now, and {event} is refused there"
+    ));
+    Ok(())
 }
 
 fn names_or_none<'a>(names: impl Iterator<Item = &'a str>) -> String {

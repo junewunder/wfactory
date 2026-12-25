@@ -698,6 +698,7 @@ fn a_down_planned_after_a_planned_up_is_accepted_with_no_run_open_and_says_what_
     for words in [
         &["resize", "7", "1", "2"][..],
         &["tracker", "park", "99"],
+        &["tracker", "edit", "99", "--title", "x"],
         &["go-on"],
     ] {
         let words = [&["2h", "--"][..], words].concat();
@@ -742,6 +743,37 @@ fn a_command_on_a_unit_says_the_state_it_assumed_and_is_refused_once_that_unit_i
         let refused = format!("{:#}", assumed(&refused).unwrap_err());
         assert!(refused.contains("done"), "{refused}");
     }
+}
+
+#[test]
+fn a_planned_edit_takes_its_body_only_from_a_whole_path_it_can_read() {
+    let night = Night::new();
+    let mut store = crate::commands::open_store(&night.state_dir(), night.clock.now()).unwrap();
+    tracker::Tracker::new(&mut store)
+        .add("say hello", "", "unit", night.clock.now())
+        .unwrap();
+    let edit = |file: &str| {
+        let words = ["1h", "--", "tracker", "edit", "1", "--body-file", file];
+        night.plan(&words)
+    };
+    let whole = |file: &str| std::path::absolute(file).unwrap().display().to_string();
+    let missing = night.dir.path().join("body.md").display().to_string();
+    for (file, says) in [
+        ("Cargo.toml", format!("--body-file {}", whole("Cargo.toml"))),
+        (&missing, format!("cannot read the new body from {missing}")),
+    ] {
+        let refused = format!("{:#}", edit(file).unwrap_err());
+        assert!(refused.starts_with("nothing is planned"), "{refused}");
+        assert!(refused.contains(&says), "{refused}");
+    }
+    assert!(night.os.timers().is_empty());
+
+    std::fs::write(&missing, "Say it twice.").unwrap();
+    let planned = edit(&missing).unwrap();
+    let [assumed] = &planned.assumed[..] else {
+        panic!("{:?}", planned.assumed);
+    };
+    assert!(assumed.contains(&missing), "{assumed}");
 }
 
 #[test]

@@ -26,14 +26,7 @@ pub(super) fn edit(
     refuse_what_is_fixed(&unit, asked.payload)?;
     let from_file = asked
         .body_file
-        .map(|file| {
-            std::fs::read_to_string(file).with_context(|| {
-                format!(
-                    "cannot read the new body from {}: nothing was changed",
-                    file.display()
-                )
-            })
-        })
+        .map(|file| new_body_in(file).context("nothing was changed"))
         .transpose()?;
     let new = NewText {
         title: asked.title,
@@ -52,6 +45,22 @@ pub(super) fn edit(
             was: None,
         },
     })
+}
+
+fn new_body_in(file: &Path) -> anyhow::Result<String> {
+    std::fs::read_to_string(file)
+        .with_context(|| format!("cannot read the new body from {}", file.display()))
+}
+
+pub(crate) fn refuse_a_file_not_to_be_found_later(file: &Path) -> anyhow::Result<()> {
+    if file.is_relative() {
+        bail!(
+            "--body-file {} is relative, and a planned command does not run in this directory. Give its whole path: --body-file {}",
+            file.display(),
+            shell_word(&std::path::absolute(file)?.to_string_lossy())
+        );
+    }
+    new_body_in(file).map(drop)
 }
 
 pub(crate) fn refuse_what_is_fixed(unit: &Unit, payload: Option<&str>) -> anyhow::Result<()> {
