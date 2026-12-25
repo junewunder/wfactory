@@ -258,12 +258,15 @@ fn two_that_cut_at_once_report_no_error_and_count_each_file_once() {
     let (state, outputs) = (fixture.dir.path().join("state.db"), fixture.outputs());
     let logged = Logged::default();
     let cut: Vec<OutputsCut> = test_log::captured_by(logged.clone(), || {
+        let capture = test_log::this_threads_capture();
         std::thread::scope(|scope| {
             let cutting = || {
                 let conn = rusqlite::Connection::open(&state).unwrap();
                 both.wait();
-                cut_old_outputs(&conn, &outputs, &DEFAULT_OUTPUTS_KEPT, |_, _| false, now())
-                    .unwrap()
+                capture.takes(|| {
+                    cut_old_outputs(&conn, &outputs, &DEFAULT_OUTPUTS_KEPT, |_, _| false, now())
+                        .unwrap()
+                })
             };
             [scope.spawn(cutting), scope.spawn(cutting)]
                 .map(|cutter| cutter.join().unwrap())
@@ -278,10 +281,27 @@ fn two_that_cut_at_once_report_no_error_and_count_each_file_once() {
         assert!(left.ends_with(LAST_LINES));
     }
     let logged = logged.0.lock().unwrap();
+    assert!(!logged.is_empty(), "no line of either cutter was captured");
     assert!(
         logged
             .iter()
             .all(|line| line.starts_with(OUTPUTS_CUT_EVENT)),
         "{logged:?}"
     );
+}
+
+#[test]
+fn while_another_holds_the_folder_nothing_is_cut_and_nothing_is_logged() {
+    let fixture = Fixture::new();
+    let old = fixture.job(Some(days_ago(15)), LARGE);
+    let other = std::fs::File::open(fixture.outputs()).unwrap();
+    other.lock().unwrap();
+    let logged = Logged::default();
+    let cut = test_log::captured_by(logged.clone(), || fixture.cut(&DEFAULT_OUTPUTS_KEPT));
+    assert_eq!(cut, OutputsCut::default());
+    assert!(fixture.is_whole(old, LARGE));
+    let logged = logged.0.lock().unwrap();
+    assert!(logged.is_empty(), "{logged:?}");
+    drop(other);
+    assert_eq!(fixture.cut(&DEFAULT_OUTPUTS_KEPT).files, 1);
 }
