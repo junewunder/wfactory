@@ -129,7 +129,9 @@ impl Cx<'_> {
                 column: "result",
                 value: result.clone(),
             })?;
-            open.push(found);
+            if !found.is_empty() {
+                open.push(found);
+            }
         }
         open.reverse();
         Ok((!open.is_empty()).then(|| open.join("\n\n")))

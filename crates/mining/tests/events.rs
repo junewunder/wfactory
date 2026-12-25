@@ -236,6 +236,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "pull_request.merged_files_unknown",
     "pull_request.not_handed_over",
     "pull_request.not_written_again",
+    "pull_request.repair_notes_unread",
     "readiness.refused",
     "recap.not_written",
     "restore.timer_left: it finds its command ended and runs nothing",

@@ -59,6 +59,7 @@ fn words(action: OwnerAction) -> &'static [&'static str] {
         OwnerAction::Down => &["down"],
         OwnerAction::Hold => &["hold", "--for", "1h"],
         OwnerAction::GoOn => &["go-on"],
+        OwnerAction::RepairNote => &["repair-note", "7", "keep both names", "--send-back"],
         OwnerAction::StartGoalLane => &[
             "goal-lane",
             "start",
@@ -81,6 +82,28 @@ fn words(action: OwnerAction) -> &'static [&'static str] {
         OwnerAction::UnsetMachineLimit => &["machine", "unset", "slots.heavy"],
         OwnerAction::SetSettings => &["settings", "set", "--model", "opus", "--effort", "low"],
         OwnerAction::ClearSettings => &["settings", "clear", "--unit", "1"],
+    }
+}
+
+const NOTED_AT: &str = "https://github.test/o/r/pull/7#issuecomment-1";
+
+fn gh_with_a_units_pull_request(dir: &Path) -> lane::Gh {
+    let viewed = json!({
+        "number": 7, "url": "https://github.test/o/r/pull/7", "state": "OPEN",
+        "headRefName": format!("{}unit-1", tracker::BRANCH_PREFIX), "headRefOid": "c0ffee", "statusCheckRollup": [],
+        "reviews": [], "isDraft": false, "isCrossRepository": false, "baseRefName": "main",
+    });
+    let program = dir.join("gh");
+    os::write_program(
+        &program,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n  'pr view'*) echo '{viewed}' ;;\n  *body=*) echo '{NOTED_AT}' ;;\nesac\n"
+        ),
+    )
+    .unwrap();
+    lane::Gh {
+        program,
+        ..lane::Gh::on(Stands)
     }
 }
 
@@ -138,6 +161,10 @@ fn stood(action: OwnerAction) -> Value {
             json!({"run": 1, "hold_until_after": until.to_string()})
         }
         OwnerAction::GoOn => json!({"run": 1, "hold_until_before": "go-on"}),
+        OwnerAction::RepairNote => json!({
+            "pull_request": 7, "head": "c0ffee", "comment": NOTED_AT,
+            "repair_note": "keep both names", "sent_back": true,
+        }),
         OwnerAction::StartGoalLane => goal_lane(None, "under 1475", Some(1912.0)),
         OwnerAction::SetLaneGoal => goal_lane(Some("under 1475"), "under 900", None),
         OwnerAction::ReadLaneGoal => goal_lane(Some("under 1475"), "under 1475", Some(1475.0)),
@@ -283,6 +310,19 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
     let os = Scripted::new();
     let factory = Factory::new("f");
     let ended = match &cli.command {
+        FactoryCommand::RepairNote {
+            pull_request,
+            text,
+            send_back,
+            ..
+        } => Factory::new("f")
+            .gh(gh_with_a_units_pull_request(dir))
+            .repair_note(
+                (*pull_request, text, *send_back),
+                dir.to_owned(),
+                &acting,
+                out,
+            )?,
         FactoryCommand::Up(args) if args.back => {
             factory.back_on(&os, dir.to_owned(), &acting, &state_dir, (&Stands, false))?;
             ExitCode::SUCCESS

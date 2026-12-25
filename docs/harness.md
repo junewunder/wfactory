@@ -200,6 +200,8 @@ Everything it promises nothing about is the factory's own Rust.
   It needs no full check first, waits like a unit's and lands in a stack with the others.
   Handing over sets the commit status `wf/handed-over` on the pull request's head, so a later push does not land until it is handed over again.
   One that conflicts with the branch, or fails the check twice alone, gets a comment with the reason and a failed `wf/stack-lander` status, and starts no unit.
+  What whoever oversees a run knows about a unit's pull request that was sent back, or will be, reaches its next repair session with `<factory> repair-note NUMBER TEXT`, from any machine; `--send-back` also fails a head nothing has refused.
+  A lane on a build older than that command reads only what a failed status links to, so there a note reaches it only with `--send-back` on a head nothing has failed.
   A stack lander that stays says every 5 minutes, in a ref on the remote, that it runs, so `hand-over` on any machine can tell when none does.
   A merge by hand throws away the check that runs: the log names it as `stack_lander.merged_by_hand`, with the time from the start of that stack's check in `checked_ms`.
   A gate check that opts in with `red_at_base` passes when it fails at the merge base too and the change adds no failure: by the names its pattern finds, or by exit code when it has no pattern.

@@ -460,7 +460,7 @@ def overseen(case):
 
             for args in (['lane'], ['install'], ['tracker'], ['tracker', 'add'], ['tracker', 'recall', '32'], ['tracker requeue', '32']):
                 refused = call('act', args=args, why=why, error=True)
-                assert 'tracker requeue, tracker park, tracker unpark, tracker prioritize, tracker exempt, tracker unexempt, tracker answer, tracker drop, tracker note, resize, goal-lane, up, down' in refused, refused
+                assert 'tracker requeue, tracker park, tracker unpark, tracker prioritize, tracker exempt, tracker unexempt, tracker answer, tracker drop, tracker note, repair-note, resize, goal-lane, up, down' in refused, refused
             for override in (['--by', 'owner'], ['--by=owner'], ['--note', 'another reason'], ['--note=other'], ['--why', 'another reason'], ['--state-dir', 'elsewhere']):
                 assert override[0].split('=')[0] in call('act', args=requeue + override, why=why, error=True)
             for invalid in (dict(args='up', why=why), dict(args=['tracker', 'park', 32], why=why), dict(args=requeue),

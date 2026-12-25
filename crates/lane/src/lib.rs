@@ -94,6 +94,7 @@ mod recorded;
 mod red_at_base;
 mod references;
 mod repair_again;
+mod repair_note;
 mod resolver;
 mod review;
 mod reviewed_before;
@@ -312,6 +313,7 @@ pub use crate::references::{Reference, Repository, without_scheme};
 pub use crate::repair_again::{
     AFTER_A_LOST_REPAIR, REPAIR_PAUSE_STEP, REPAIRS_ASKED_AGAIN, lost_in_words,
 };
+pub use crate::repair_note::{NotedForRepair, REPAIR_NOTES_STEP, RepairDue, note_for_repair};
 pub use crate::resolver::{RESOLVE_STEP, ResolveFn, Resolver};
 pub use crate::review::{
     AnotherApproach, DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER,

@@ -1352,7 +1352,7 @@ impl StackLander {
             )
         };
         let body = format!(
-            "body={onto} was moved back, and {head} still holds commits it dropped, so landing this pull request would bring them back. It did not land. The commits:\n\n{fence}text\n{}\n{fence}\n\n{to_keep_its_own_work} To land the dropped commits with this pull request after all, run this in a checkout:\n\n```sh\ngit push {remote} {} &&\ngh api 'repos/{{owner}}/{{repo}}/statuses/{head}' --silent -f state=success -f context={STACK_LANDER_STATUS}\n```",
+            "{onto} was moved back, and {head} still holds commits it dropped, so landing this pull request would bring them back. It did not land. The commits:\n\n{fence}text\n{}\n{fence}\n\n{to_keep_its_own_work} To land the dropped commits with this pull request after all, run this in a checkout:\n\n```sh\ngit push {remote} {} &&\ngh api 'repos/{{owner}}/{{repo}}/statuses/{head}' --silent -f state=success -f context={STACK_LANDER_STATUS}\n```",
             lost.named, lost.let_through
         );
         let says = format!("Holds commits {onto} dropped when it was moved back");
@@ -1822,7 +1822,7 @@ impl StackLander {
         let output = tail(&self.without_paths(output), LOG_TAIL_CHARS);
         let fence = fence_around(&output);
         let mut body = format!(
-            "body={}{base}, and the gate failed there ({why}), so this pull request did not land. What the gate printed:\n\n{fence}text\n{}\n{fence}",
+            "{}{base}{FAILED_THERE} ({why}), so this pull request did not land. What the gate printed:\n\n{fence}text\n{}\n{fence}",
             merged_onto_the_branch(one.head(), &self.repo.branch),
             output.trim_end()
         );
@@ -1852,7 +1852,7 @@ impl StackLander {
         }
         let fence = fence_around(&said);
         let body = format!(
-            "body=This pull request did not land: {} conflicts with {onto} at {base} in\n\n{fence}text\n{said}\n{fence}\n\n{}",
+            "This pull request did not land: {} conflicts with {onto} at {base} in\n\n{fence}text\n{said}\n{fence}\n\n{}",
             one.head(),
             to_try_again(
                 &format!("Merge {onto} into its branch, push that"),
@@ -1868,33 +1868,8 @@ impl StackLander {
 
     fn comment_and_fail(&self, one: &Finished, body: &str, says: &str) -> Result<String, Error> {
         let root = &self.repo.root;
-        let comments = format!("repos/{{owner}}/{{repo}}/issues/{}/comments", one.number());
-        let link = self
-            .gh
-            .run(root, &["api", &comments, "-f", body, "--jq", ".html_url"])?;
-        if comment_of_link(&link).is_none() {
-            return Err(Error::GhAnswer {
-                asked: format!("api {comments}"),
-                answer: link,
-                why: String::from("it names no comment the unit could read"),
-            });
-        }
-        self.gh.run(
-            root,
-            &[
-                "api",
-                &format!("repos/{{owner}}/{{repo}}/statuses/{}", one.head()),
-                "--silent",
-                "-f",
-                "state=failure",
-                "-f",
-                &format!("context={STACK_LANDER_STATUS}"),
-                "-f",
-                &format!("description={says}"),
-                "-f",
-                &format!("target_url={link}"),
-            ],
-        )?;
+        let link = comment_on(&self.gh, root, one.number(), body)?;
+        fail_on_head(&self.gh, root, one.head(), says, &link)?;
         Ok(link)
     }
 
@@ -1907,6 +1882,46 @@ impl StackLander {
     }
 }
 
+pub(crate) fn comment_on(gh: &Gh, root: &Path, number: u64, body: &str) -> Result<String, Error> {
+    let comments = format!("repos/{{owner}}/{{repo}}/issues/{number}/comments");
+    let body = format!("body={body}");
+    let link = gh.run(root, &["api", &comments, "-f", &body, "--jq", ".html_url"])?;
+    if comment_of_link(&link).is_none() {
+        return Err(Error::GhAnswer {
+            asked: format!("api {comments}"),
+            answer: link,
+            why: String::from("it names no comment the unit could read"),
+        });
+    }
+    Ok(link)
+}
+
+pub(crate) fn fail_on_head(
+    gh: &Gh,
+    root: &Path,
+    head: &str,
+    says: &str,
+    link: &str,
+) -> Result<(), Error> {
+    gh.run(
+        root,
+        &[
+            "api",
+            &format!("repos/{{owner}}/{{repo}}/statuses/{head}"),
+            "--silent",
+            "-f",
+            "state=failure",
+            "-f",
+            &format!("context={STACK_LANDER_STATUS}"),
+            "-f",
+            &format!("description={says}"),
+            "-f",
+            &format!("target_url={link}"),
+        ],
+    )?;
+    Ok(())
+}
+
 fn is_a_work_tree(git: &Git, tree: &Path) -> Result<bool, Error> {
     let Ok(at) = tree.canonicalize() else {
         return Ok(false);
@@ -1915,14 +1930,27 @@ fn is_a_work_tree(git: &Git, tree: &Path) -> Result<bool, Error> {
     Ok(top.code == Some(0) && Path::new(top.stdout.trim_end()) == at)
 }
 
+const MERGED: &str = "The stack lander merged ";
+const FAILED_THERE: &str = ", and the gate failed there";
+
 fn merged_onto_the_branch(head: &str, branch: &str) -> String {
-    format!("The stack lander merged {head} onto {branch} at ")
+    format!("{MERGED}{head} onto {branch} at ")
+}
+
+pub(crate) fn failed_on_the_branch(comment: &str) -> Option<&str> {
+    let first = comment.lines().next()?;
+    let (head, _) = first
+        .strip_prefix(MERGED)?
+        .split_once(FAILED_THERE)?
+        .0
+        .split_once(" onto ")?;
+    Some(head)
 }
 
 pub(crate) fn failed_onto<'c>(comment: &'c str, head: &str, branch: &str) -> Option<&'c str> {
     let (base, _) = comment
         .strip_prefix(&merged_onto_the_branch(head, branch))?
-        .split_once(", and the gate failed there")?;
+        .split_once(FAILED_THERE)?;
     base.bytes()
         .all(|byte| byte.is_ascii_hexdigit())
         .then_some(base)

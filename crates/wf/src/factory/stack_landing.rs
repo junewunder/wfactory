@@ -86,6 +86,19 @@ impl Factory {
         Ok(ExitCode::SUCCESS)
     }
 
+    pub(super) fn repair_note(
+        &self,
+        (pull_request, text, send_back): (u64, &str, bool),
+        root: std::path::PathBuf,
+        acting: &tracker::Acting,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        let repo = self.repo(root);
+        let noted = lane::note_for_repair(&self.gh, &repo, pull_request, text, send_back, acting)?;
+        out.show(&noted.map_err(anyhow::Error::msg)?)?;
+        Ok(ExitCode::SUCCESS)
+    }
+
     pub(super) fn hands_over_to(&self, root: std::path::PathBuf) -> Option<lane::Repo> {
         self.stack_lander.as_ref().map(|_| self.repo(root))
     }

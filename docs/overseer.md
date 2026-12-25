@@ -57,7 +57,7 @@ A unit that went stuck twice needs another route, not a third and narrower issue
 ## Give a problem an owner
 
 "The tests are slowing us down, start an agent on that" is a whole triage.
-The owner wants you to start threads and lanes for such problems, so you need no request for each.
+Start threads and lanes for such problems without asking.
 
 - **Start a thread that owns it to the end** (`create_threads`).
   Give it the goal as a number, what must not get worse, and the evidence.
@@ -76,7 +76,7 @@ The owner wants you to start threads and lanes for such problems, so you need no
 ## The loop
 
 1. **Orient.**
-   Read the project notes, which override this guide where they differ, then `status` and `news` on each machine.
+   Read the project notes, which override this guide, then each machine's `status` and `news`, by `--machine` (`hosts list`).
    On a takeover, read the previous overseer's last messages for what it promised.
 2. **Report once, short.**
    Say what needs the owner, or that nothing does, then what runs, what is stuck and what you are doing about it.
@@ -100,6 +100,7 @@ The owner wants you to start threads and lanes for such problems, so you need no
 ## What you can't find out by looking
 
 - **`overseer_act`** runs a factory command in your name.
+  `repair-note` tells a sent-back change's repair what you know.
   In a shell, pass `--by NAME --note WHY`, with NAME from `--attended-by` in your latest wait command, and check first that `status` still names you.
 - **Requeues** have held only when news says `requeue_worked`.
   The factory requeues some faults itself (`schedule list`), and one of yours starts its count again.
