@@ -90,7 +90,7 @@ const NOTED_AT: &str = "https://github.test/o/r/pull/7#issuecomment-1";
 fn gh_with_a_units_pull_request(dir: &Path) -> lane::Gh {
     let viewed = json!({
         "number": 7, "url": "https://github.test/o/r/pull/7", "state": "OPEN",
-        "headRefName": "wf/unit-1", "headRefOid": "c0ffee", "statusCheckRollup": [],
+        "headRefName": format!("{}unit-1", tracker::BRANCH_PREFIX), "headRefOid": "c0ffee", "statusCheckRollup": [],
         "reviews": [], "isDraft": false, "isCrossRepository": false, "baseRefName": "main",
     });
     let program = dir.join("gh");
