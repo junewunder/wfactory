@@ -1,7 +1,7 @@
 use lane::TOOL_SERVER_ENDS;
 use serde_json::{Value, json};
 
-use super::{Served, Server, StartedHere};
+use super::{CallNamingTheSession, Served, Server, StartedHere};
 use crate::own_build::Placed;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -9,6 +9,7 @@ pub enum Ended {
     InputClosed,
     StoreMoved(CallAfterTheMove),
     NewerBuild(CallForTheNewerBuild),
+    SessionNamed(CallNamingTheSession),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

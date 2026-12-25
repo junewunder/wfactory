@@ -124,6 +124,7 @@ impl Checkout {
                 ids: &lane::SessionIds {
                     session: Some(session.to_owned()),
                     thread: None,
+                    codex_thread: None,
                     parent: None,
                     t3_home: None,
                     claude_projects: Some(self.projects()),
@@ -929,6 +930,34 @@ fn what_a_unit_handed_in_leaves_with_a_session_known_only_by_its_thread_or_by_no
     assert_eq!(checkout.files_with(OTHERS_MARK), [""; 0]);
     let stays = support::logged(&checkout.state(), "transition");
     assert_eq!(stays[2]["note"], "no session ran");
+}
+
+#[test]
+fn what_a_codex_thread_handed_in_goes_by_its_id_and_stays_while_its_unit_is_in_hand() {
+    let checkout = Checkout::new();
+    let [thread, another] = ["a-codex-thread", "another-codex-thread"];
+    let holder = |thread: &str| format!("{}{thread}", lane::CODEX_HOLDER_PREFIX);
+    let hands_in = |unit: i64, thread: &str, mark: &str| {
+        tracing::info!(name: "session.ended", unit, attempt = 1, holder = holder(thread), said = "waits", "session.ended");
+        tracing::info!(name: "transition", machine = "unit", id = unit, to = "waiting", note = format!("report: {mark}"), "transition");
+    };
+    checkout.log(|| {
+        hands_in(LANES_UNIT + 1, thread, MARK);
+        hands_in(LANES_UNIT, another, OTHERS_MARK);
+    });
+    checkout.claims_the_unit("lane-1");
+    let words = &checkout.kept()["places"][1];
+    assert_eq!(
+        (&words["sessions"], &words["sessions_without_an_id"]),
+        (&json!(2), &json!(0))
+    );
+
+    let refused = checkout.refuses_to_forget(&["--session", another]);
+    assert!(refused.contains("holds unit 1"), "{refused}");
+    checkout.forget(&["--session", thread]);
+
+    assert_eq!(checkout.files_with(MARK), [""; 0]);
+    assert!(!checkout.files_with(OTHERS_MARK).is_empty());
 }
 
 #[test]

@@ -663,6 +663,7 @@ fn owners_session(tree: &Path) -> lane::TakenBy {
         ids: lane::SessionIds {
             session: Some(String::from("claude-test")),
             thread: Some(String::from("test")),
+            codex_thread: None,
             parent: None,
             t3_home: None,
             claude_projects: None,

@@ -146,11 +146,9 @@ fn running_jobs_of(
     let holders: Vec<String> = sessions
         .into_iter()
         .filter_map(|session| {
-            SessionIds {
-                session: Some(session),
-                ..ids.clone()
-            }
-            .holder()
+            ids.clone()
+                .of_a_session_in(&event.app.to_string(), &session)
+                .holder()
         })
         .collect();
     let started = jobs::jobs_tagged_from(store.sql()?, OwnerJobTag::PREFIX)?;

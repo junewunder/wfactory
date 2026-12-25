@@ -14,6 +14,7 @@ use store::Store;
 
 use crate::SystemClock;
 use crate::commands::open_store;
+use crate::mcp::OwnerSession;
 use crate::opened::Opened;
 use crate::session_input::{Closed, SessionInput};
 
@@ -27,6 +28,7 @@ pub struct CallsLeft {
     pub owner_session: String,
     pub checkout: PathBuf,
     pub parent: Option<String>,
+    pub codex_thread: Option<String>,
     pub no_session_lock: Option<String>,
     pub ran: CallsWanted,
     pub server_ended: bool,
@@ -65,6 +67,7 @@ impl CallsLeft {
             owner_session: &self.owner_session,
             ids: &lane::SessionIds {
                 parent: self.parent.clone(),
+                codex_thread: self.codex_thread.clone(),
                 ..lane::SessionIds::of(|name| std::env::var(name).ok())
             },
             session_lock: self.no_session_lock.as_deref().map_or(Ok(()), Err),
@@ -75,12 +78,31 @@ impl CallsLeft {
     }
 }
 
+pub struct EndsAs {
+    scope: OwnerScope,
+    parent: Option<String>,
+    codex_thread: Option<String>,
+    no_session_lock: Option<String>,
+}
+
+impl EndsAs {
+    pub fn of(owner: &OwnerSession) -> EndsAs {
+        EndsAs {
+            scope: owner.scope.clone(),
+            parent: owner.ids.parent.clone(),
+            codex_thread: owner.ids.codex_thread.clone(),
+            no_session_lock: match &owner.session_lock {
+                Some(Err(why)) => Some(why.clone()),
+                Some(Ok(_)) | None => None,
+            },
+        }
+    }
+}
+
 pub struct SessionEnd {
     pub state_dir: PathBuf,
-    pub scope: OwnerScope,
+    pub ends_as: EndsAs,
     pub opened: Option<Opened>,
-    pub parent: Option<String>,
-    pub no_session_lock: Option<String>,
     pub handover: Option<Arc<Handover>>,
     pub serves_from: Timestamp,
 }
@@ -89,10 +111,11 @@ impl SessionEnd {
     fn calls_left(&mut self, to: Timestamp, server_ended: bool) -> CallsLeft {
         let from = std::mem::replace(&mut self.serves_from, to);
         CallsLeft {
-            owner_session: self.scope.server.clone(),
-            checkout: self.scope.checkout.clone(),
-            parent: self.parent.clone(),
-            no_session_lock: self.no_session_lock.clone(),
+            owner_session: self.ends_as.scope.server.clone(),
+            checkout: self.ends_as.scope.checkout.clone(),
+            parent: self.ends_as.parent.clone(),
+            codex_thread: self.ends_as.codex_thread.clone(),
+            no_session_lock: self.ends_as.no_session_lock.clone(),
             ran: CallsWanted {
                 left_to_units: self
                     .handover
@@ -114,7 +137,8 @@ impl SessionEnd {
         let ended_at = SystemClock.now();
         let (stopped, store) = match store {
             Ok(store) => (
-                self.scope
+                self.ends_as
+                    .scope
                     .stop_started_in(store, os, &SystemClock)
                     .map_err(anyhow::Error::from),
                 Some(store),
@@ -123,7 +147,7 @@ impl SessionEnd {
         };
         tracing::info!(
             name: "mcp.owner_session_ended",
-            owner_session = self.scope.server,
+            owner_session = self.ends_as.scope.server,
             signal = closed.signal(),
             jobs_asked_to_stop = stopped.as_ref().ok().map(Vec::len),
             jobs_not_stopped = stopped.as_ref().err().map(|error| format!("{error:#}")),
@@ -191,6 +215,12 @@ impl EndsOnce {
             }
             drop(held);
             std::thread::park();
+        }
+    }
+
+    pub fn now_end_as(&self, ends_as: EndsAs) {
+        if let Some(end) = self.hold().as_mut() {
+            end.ends_as = ends_as;
         }
     }
 

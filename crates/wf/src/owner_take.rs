@@ -28,7 +28,7 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     call: |server, arguments| server.take(arguments),
 };
 
-pub const NO_SESSION_ID: &str = "take needs to know which session this is, to hold the unit for it and find it again after a restart, and neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set in this server's environment: start the server from T3 Code or Claude Code";
+pub const NO_SESSION_ID: &str = "take needs to know which session this is, to hold the unit for it and find it again after a restart, and neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set in this server's environment, nor did this call name its thread, as those of Codex do: start the server from T3 Code, Claude Code or Codex";
 pub const TAKE_A_UNIT_FIRST: &str =
     "is for a session that holds a unit: call take with a unit's id or key first";
 pub const HANDED_BACK_BY_THE_OWNERS_SESSION: &str =

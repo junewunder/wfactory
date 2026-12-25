@@ -15,7 +15,7 @@ use crate::new_tests::Proving;
 use crate::opened::Opened;
 use crate::output::Render;
 use crate::own_build::{FailedBuild, Keeps, Moves};
-use crate::session_end::{CallsLeft, EndsOnce, SessionEnd};
+use crate::session_end::{CallsLeft, EndsAs, EndsOnce, SessionEnd};
 use crate::session_input::{Closed, Lines, SessionInput, UntilClosed};
 use crate::session_server;
 use crate::takeover::{HandedOver, NextServer, StartedBefore};
@@ -23,6 +23,7 @@ use crate::takeover::{HandedOver, NextServer, StartedBefore};
 pub const SESSION_LOCK_TRIES: u32 = 15;
 pub const SESSION_LOCK_RETRY_AFTER: std::time::Duration = std::time::Duration::from_millis(200);
 const AN_ENDING_SESSION_HAS: std::time::Duration = std::time::Duration::from_secs(3);
+const NO_SESSION_TO_HOLD: &str = "it knows no session to hold";
 const PICKED_UP_PROGRAM_SPEAKS_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
 
 fn hold_session_lock(state_dir: &Path, holder: &str) -> Result<lane::NameGuard, String> {
@@ -42,6 +43,23 @@ fn hold_session_lock(state_dir: &Path, holder: &str) -> Result<lane::NameGuard, 
             Err(error) => return Err(error.to_string()),
         }
     }
+}
+
+fn session_lock_of(
+    state_dir: &Path,
+    holder: Option<&str>,
+) -> Option<Result<lane::NameGuard, String>> {
+    let holder = holder?;
+    let lock = hold_session_lock(state_dir, holder);
+    if let Err(why) = &lock {
+        tracing::warn!(
+            name: "mcp.session_lock_not_held",
+            holder,
+            why,
+            "mcp.session_lock_not_held"
+        );
+    }
+    Some(lock)
 }
 
 struct HandedCall<'a> {
@@ -106,6 +124,9 @@ impl Factory {
                         .as_ref()
                         .map(|handed| handed.servers.clone())
                         .unwrap_or_default(),
+                    handed
+                        .as_ref()
+                        .and_then(|handed| handed.codex_thread.clone()),
                 )?,
             )),
             (unit, attempt, effect) => anyhow::bail!(crate::mcp::some_variables_missing(
@@ -172,46 +193,7 @@ impl Factory {
         let owner_session = owner.scope.server.clone();
         let span = tracing::info_span!("owner_session", owner_session);
         let _entered = span.enter();
-        if let Some(taking) = &owner.taking
-            && taking.no_program.is_none()
-            && let Some(holder) = taking.holder.clone()
-        {
-            let lock = match &owner.session_lock {
-                Some(Ok(_)) => Ok(()),
-                Some(Err(why)) => Err(why.clone()),
-                None => Err(String::from("it knows no session to hold")),
-            };
-            let program = lock.and_then(|()| {
-                self.owners_program(state_dir, &holder, &taking.handover, span.clone())
-            });
-            let started = program.is_ok();
-            if let Served::Owner(owner) = &mut server.session
-                && let Some(taking) = &mut owner.taking
-            {
-                match program {
-                    Ok(program) => taking.program = Some(program),
-                    Err(why) => {
-                        tracing::warn!(name: "mcp.program_not_started", why, "mcp.program_not_started");
-                        owner.instructions.cannot_take(&why);
-                        taking.no_program = Some(why);
-                    }
-                }
-            }
-            if started
-                && let Some(held) = server.pick_up_held().map_err(anyhow::Error::msg)?
-                && let Served::Owner(owner) = &mut server.session
-            {
-                owner.instructions.holding(&held);
-                if handed.is_some()
-                    && let Some(taking) = &owner.taking
-                {
-                    taking.handover.wait_while(
-                        |handing| matches!(handing, lane::Handing::Running { .. }),
-                        PICKED_UP_PROGRAM_SPEAKS_WITHIN,
-                    );
-                }
-            }
-        }
+        self.begin_to_hold(&mut server, state_dir, &span, handed.is_some())?;
         let Served::Owner(owner) = &server.session else {
             return Ok(ExitCode::SUCCESS);
         };
@@ -223,16 +205,11 @@ impl Factory {
         } = owner.instructions.fitted();
         let checkout = owner.scope.checkout.clone();
         let ids = owner.ids.clone();
-        let served_as = session_server::ServedAs::of(&owner.scope);
+        let served_as = session_server::ServedAs::by(owner);
         let ends = EndsOnce::new(SessionEnd {
             state_dir: state_dir.to_path_buf(),
-            scope: owner.scope.clone(),
+            ends_as: EndsAs::of(owner),
             opened: owner.opened.clone(),
-            parent: ids.parent.clone(),
-            no_session_lock: match &owner.session_lock {
-                Some(Err(why)) => Some(why.clone()),
-                Some(Ok(_)) | None => None,
-            },
             handover: owner.taking.as_ref().map(|taking| taking.handover.clone()),
             serves_from,
         });
@@ -277,13 +254,18 @@ impl Factory {
             send(&mut std::io::stdout(), &crate::mcp::tools_changed())?;
         }
         self.keep_the_build_current(state_dir, &settings, span.clone());
-        let not_handed_over = std::cell::Cell::new(None);
-        let mut lines =
-            std::iter::from_fn(|| not_handed_over.take().map(Ok).or_else(|| input.next()));
+        let put_back = std::cell::Cell::new(None);
+        let mut lines = std::iter::from_fn(|| put_back.take().map(Ok).or_else(|| input.next()));
         let served = loop {
             let served = server.serve(&mut lines, std::io::stdout());
-            let Ok(Ended::NewerBuild(call)) = served else {
-                break served;
+            let call = match served {
+                Ok(Ended::NewerBuild(call)) => call,
+                Ok(Ended::SessionNamed(call)) => {
+                    self.name_the_session(&mut server, call.codex_thread, state_dir, &span, &ends);
+                    put_back.set(Some(call.line));
+                    continue;
+                }
+                served => break served,
             };
             if signalled(&input) {
                 break Ok(Ended::InputClosed);
@@ -312,7 +294,7 @@ impl Factory {
             if let Some(moves) = &mut server.moves {
                 moves.pass_over(&call.placed);
             }
-            not_handed_over.set(Some(call.line));
+            put_back.set(Some(call.line));
         };
         let ended_at = clock.now();
         if let Ok(Ended::StoreMoved(call)) = &served {
@@ -421,6 +403,113 @@ impl Factory {
         Ok(ExitCode::SUCCESS)
     }
 
+    fn begin_to_hold(
+        &self,
+        server: &mut Server<'_>,
+        state_dir: &Path,
+        span: &tracing::Span,
+        waits_for_its_program: bool,
+    ) -> anyhow::Result<()> {
+        let Served::Owner(owner) = &mut server.session else {
+            return Ok(());
+        };
+        let Some(taking) = &mut owner.taking else {
+            return Ok(());
+        };
+        let (None, Some(holder)) = (&taking.no_program, &taking.holder) else {
+            return Ok(());
+        };
+        let lock = match &owner.session_lock {
+            Some(Ok(_)) => Ok(()),
+            Some(Err(why)) => Err(why.clone()),
+            None => Err(String::from(NO_SESSION_TO_HOLD)),
+        };
+        let program = lock.and_then(|()| {
+            self.owners_program(
+                state_dir,
+                (holder, &owner.ids),
+                &taking.handover,
+                span.clone(),
+            )
+        });
+        match program {
+            Ok(program) => taking.program = Some(program),
+            Err(why) => {
+                tracing::warn!(name: "mcp.program_not_started", why, "mcp.program_not_started");
+                owner.instructions.cannot_take(&why);
+                taking.no_program = Some(why);
+                return Ok(());
+            }
+        }
+        let held = server.pick_up_held().map_err(anyhow::Error::msg)?;
+        if let Some(held) = held
+            && let Served::Owner(owner) = &mut server.session
+        {
+            owner.instructions.holding(&held);
+            if waits_for_its_program && let Some(taking) = &owner.taking {
+                taking.handover.wait_while(
+                    |handing| matches!(handing, lane::Handing::Running { .. }),
+                    PICKED_UP_PROGRAM_SPEAKS_WITHIN,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn name_the_session(
+        &self,
+        server: &mut Server<'_>,
+        codex_thread: String,
+        state_dir: &Path,
+        span: &tracing::Span,
+        ends: &EndsOnce,
+    ) {
+        let Served::Owner(owner) = &mut server.session else {
+            return;
+        };
+        owner.ids.parent = or_unread(Opened::parent_of_an_unrecorded_server(
+            &server.store,
+            Some(&codex_thread),
+            None,
+        ));
+        owner.ids.codex_thread = Some(codex_thread);
+        let holder = owner.ids.holder();
+        owner.session_lock = session_lock_of(state_dir, holder.as_deref());
+        owner.scope.holder = holder
+            .clone()
+            .filter(|_| matches!(owner.session_lock, Some(Ok(_))));
+        ends.now_end_as(EndsAs::of(owner));
+        tracing::info!(
+            name: "mcp.owner_session_named",
+            owner_session = owner.scope.server,
+            holder,
+            parent = owner.ids.parent,
+            "mcp.owner_session_named"
+        );
+        if let Some(taking) = &mut owner.taking {
+            match &owner.ids.parent {
+                Some(parent) => owner.instructions.started_by(parent),
+                None => owner.instructions.can_take(),
+            }
+            taking.held_while_paused = self.held_while_paused(holder.as_deref());
+            taking.no_program = owner.ids.parent.as_deref().map(taking_belongs_to);
+            taking.holder = holder;
+        }
+        session_server::serves(
+            state_dir,
+            session_server::ServedAs::by(owner),
+            server.clock.now(),
+        );
+        if let Err(error) = self.begin_to_hold(server, state_dir, span, true)
+            && let Served::Owner(owner) = &mut server.session
+            && let Some(taking) = &mut owner.taking
+        {
+            let why = format!("the unit it may hold was not picked up: {error:#}");
+            tracing::warn!(name: "mcp.held_unit_not_picked_up", why, "mcp.held_unit_not_picked_up");
+            taking.no_program = Some(why);
+        }
+    }
+
     fn serve_lane(
         &self,
         server: &mut Server<'_>,
@@ -445,6 +534,7 @@ impl Factory {
             served_until: server.clock.now(),
             refusal_if_not_served: call.refusal.clone(),
             instructions_unheard: server.instructions_unheard,
+            codex_thread: None,
             input: unanswered(&call.line, input.read_ahead()),
         };
         match NextServer::of_the_run(&server.state_dir, &handed) {
@@ -553,6 +643,7 @@ impl Factory {
             served_until,
             refusal_if_not_served: call.refusal.clone(),
             instructions_unheard: server.instructions_unheard,
+            codex_thread: owner.ids.codex_thread.clone(),
             input: unanswered(call.line, input.leave_the_rest_to_the_next_server()),
         };
         NextServer::first_that_starts(builds, &server.state_dir, &handed).unwrap_or_else(|error| {
@@ -569,7 +660,7 @@ impl Factory {
     fn owners_program(
         &self,
         state_dir: &Path,
-        holder: &str,
+        (holder, ids): (&str, &lane::SessionIds),
         handover: &std::sync::Arc<lane::Handover>,
         span: tracing::Span,
     ) -> Result<std::sync::mpsc::Sender<tracker::Claim>, String> {
@@ -584,7 +675,7 @@ impl Factory {
         let taken_by = lane::TakenBy {
             holder: holder.to_owned(),
             checkout,
-            ids: lane::SessionIds::of(|name| std::env::var(name).ok()),
+            ids: ids.clone(),
             handover: handover.clone(),
         };
         let programs = self.programs.clone();
@@ -683,6 +774,7 @@ impl Factory {
         state_dir: &Path,
         (store, os): (&mut store::Store, &dyn os::Os),
         took_over_from: Vec<String>,
+        codex_thread: Option<String>,
     ) -> anyhow::Result<OwnerSession> {
         let top = crate::logging::git_toplevel();
         let install = self.install().ok();
@@ -726,28 +818,19 @@ impl Factory {
                 }),
         };
         let mut ids = lane::SessionIds::of(|name| std::env::var(name).ok());
+        ids.codex_thread = codex_thread.filter(|_| !ids.are_in_the_environment());
         let mut opened = Opened::by_a_server(&ids, &checkout);
-        let parent = match &mut opened {
+        ids.parent = or_unread(match &mut opened {
             Some(opened) => opened.parent_of_a_server(store, AN_ENDING_SESSION_HAS),
-            None => Opened::parent_of_a_server_that_knows_no_session(store, ids.thread.as_deref()),
-        };
-        ids.parent = parent.unwrap_or_else(|error| {
-            tracing::warn!(name: "mcp.parent_unread", error = format!("{error:#}"), "mcp.parent_unread");
-            None
+            None => Opened::parent_of_an_unrecorded_server(
+                store,
+                ids.codex_thread.as_deref(),
+                ids.thread.as_deref(),
+            ),
         });
         let holder = ids.holder();
-        let session_lock = holder
-            .as_deref()
-            .map(|holder| hold_session_lock(state_dir, holder));
+        let session_lock = session_lock_of(state_dir, holder.as_deref());
         let holds_the_lock = matches!(session_lock, Some(Ok(_)));
-        if let Some(Err(why)) = &session_lock {
-            tracing::warn!(
-                name: "mcp.session_lock_not_held",
-                holder = holder.as_deref().unwrap_or_default(),
-                why,
-                "mcp.session_lock_not_held"
-            );
-        }
         let scope = lane::OwnerScope::new(
             checkout,
             self.owner_jobs.clone(),
@@ -826,6 +909,13 @@ impl Factory {
             settings: self.settings(holder?, Vec::new()),
         })
     }
+}
+
+fn or_unread(parent: anyhow::Result<Option<String>>) -> Option<String> {
+    parent.unwrap_or_else(|error| {
+        tracing::warn!(name: "mcp.parent_unread", error = format!("{error:#}"), "mcp.parent_unread");
+        None
+    })
 }
 
 fn taking_belongs_to(parent: &str) -> String {

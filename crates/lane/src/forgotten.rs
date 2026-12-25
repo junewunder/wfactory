@@ -71,7 +71,7 @@ pub fn forgotten_on_request(state_dir: &Path, session: &str) -> Option<String> {
 
 impl SessionIds {
     pub(crate) fn forgotten_on_request(&self, state_dir: &Path) -> Option<String> {
-        [&self.session, &self.thread]
+        [&self.session, &self.thread, &self.codex_thread]
             .into_iter()
             .flatten()
             .find_map(|id| forgotten_on_request(state_dir, id))

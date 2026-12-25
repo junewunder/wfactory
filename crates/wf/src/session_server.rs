@@ -6,6 +6,7 @@ use os::Process;
 use serde::{Deserialize, Serialize};
 
 use crate::hook::kept::KeptForSession;
+use crate::mcp::OwnerSession;
 
 const DIR: &str = "session-servers";
 
@@ -21,6 +22,8 @@ pub struct SessionServer {
 pub struct ServedAs {
     pub servers: Vec<String>,
     pub holder: Option<String>,
+    #[serde(default)]
+    pub waits_for_a_call_to_name_it: bool,
 }
 
 impl ServedAs {
@@ -33,6 +36,14 @@ impl ServedAs {
                 .cloned()
                 .collect(),
             holder: scope.holder.clone(),
+            waits_for_a_call_to_name_it: false,
+        }
+    }
+
+    pub fn by(owner: &OwnerSession) -> ServedAs {
+        ServedAs {
+            waits_for_a_call_to_name_it: owner.ids.wait_for_a_call_to_name_them(),
+            ..ServedAs::of(&owner.scope)
         }
     }
 

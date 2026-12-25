@@ -667,7 +667,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      The log's `hook` and `mcp.owner_session_started` lines carry its id as `opened_session`, so key what you keep about such a session by that id: a server's own id changes when the server is replaced.
      A session is `unknown` once it went silent and its process is gone, which is noticed when another session is recorded, so an `open` one with an old `seen_at` may be over.
      When some of the last 7 days' sessions had no tools, `status` says how many of how many, the commonest reason and its fix; `status --json` has the figures as `opened_sessions` either way.
-     It leaves out sessions shorter than a minute, and counts under `tools_not_known` those of Codex, whose server cannot say which session it serves, unless `.codex/config.toml` names no such server.
+     It leaves out sessions shorter than a minute, and counts under `tools_not_known` those of Codex, whose server does not record which session it serves, unless `.codex/config.toml` names no such server.
      When it is about few events, register it with `Factory::on_hook_where` and a function that says whether it is concerned, from the event and, when that does not settle it, a cheap look at a file of its own in the state directory it can ask for: for any other event the hook then opens neither store nor log on its account.
    - what a session needs to know when it changes certain files → a guide, which `guides::register(factory)` of `crates/guides` gives any session, a lane's or one someone opened, once in each context, after it first changes a file there under the guide's paths.
      A guide is `guides/NAME.md` in any folder of the repository, and its paths are globs relative to the folder that holds `guides`; `guides list --help` shows the form.
@@ -1083,7 +1083,7 @@ Today it does not, in these ways:
   A session holding a unit has that unit's checks instead.
 - **Its calls are logged late, and some never.**
   A lane's session has every tool call logged when it ends.
-  An owner's has them copied from T3 Code's store for a T3 Code thread, or from its transcript for a plain Claude Code session.
+  An owner's has them copied from T3 Code's store for a T3 Code thread, or from its transcript for a plain Claude Code session; a session in plain Codex has none copied.
   The calls of a plain Claude Code session's subagents are copied with them from the files Claude Code keeps beside the transcript, and each names its `subagent` and `subagent_type`.
   `report tools` never adds them to the session's own calls: it gives their number beside it and lists them under the kind `subagent`.
   The calls from a prompt to its submit are copied at the submit, under the unit.
@@ -1111,7 +1111,10 @@ Today it does not, in these ways:
   It may run checks.
   wf knows it by a recorded session of the same thread above it in the process tree, by another id in `CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS`, or by another session of the thread that was on record first and still runs in another process.
   That variable also names the session itself, and hooks do not get it.
-  A server with no session id, as in Codex, goes by the process tree and what its app's hooks recorded: started under a recorded session of its thread it holds nothing in the thread's name, and its jobs end with that server.
+  A session in plain Codex goes by the thread id Codex sends with each tool call: the first call that carries one names the server's session, which then holds its lock and picks up its unit.
+  A call from another thread on that connection gets only `github_read` and `past_answers`.
+  An id in the environment wins over the one in the calls.
+  A server that knows no session id yet goes by the process tree and what its app's hooks recorded: started under a recorded session of its thread it holds nothing in the thread's name, and its jobs end with that server.
   Such a child that left its parent's process tree is not known, and works as the thread.
   A thread whose conversation gets a new id, as after clearing it, keeps its jobs and its unit.
 - **No limits or pauses.**

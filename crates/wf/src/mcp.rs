@@ -1,4 +1,5 @@
 mod ask_owner;
+mod conversation;
 mod factory_tool;
 mod github_read;
 mod hand_over;
@@ -31,6 +32,7 @@ use tracker::ServerWas;
 use self::factory_tool::factory_tool_json;
 use crate::new_tests::Proving;
 
+pub use self::conversation::CallNamingTheSession;
 pub use self::factory_tool::{Checkout, SessionTool, ToolFn, ToolScope, check_tools};
 pub use self::harness_tool::{HarnessTool, Place};
 pub(crate) use self::instructions::holds_line;
@@ -172,6 +174,12 @@ impl Server<'_> {
                         return Ok(Ended::NewerBuild(CallForTheNewerBuild {
                             refusal: newer_build_failed_answer(&message, &placed),
                             placed,
+                            line,
+                        }));
+                    }
+                    Ok(None) | Err(_) if let Some(codex_thread) = self.named_first_by(&message) => {
+                        return Ok(Ended::SessionNamed(CallNamingTheSession {
+                            codex_thread,
                             line,
                         }));
                     }
@@ -344,12 +352,17 @@ impl Server<'_> {
         let _entered = span.enter();
         self.opened_session_was(ServerWas::Called);
         let harness_tool = self.harness_tools.iter().find(|tool| tool.name == name);
-        let answer = match harness_tool {
-            Some(tool) => (tool.call)(self, arguments),
-            None => self.factory_tool(&name, &arguments),
+        let another = self.another_conversation(params);
+        let refusal = another
+            .as_ref()
+            .and_then(|another| another.refusal_of(&name));
+        let answer = match (refusal, harness_tool) {
+            (Some(refusal), _) => refusal,
+            (None, Some(tool)) => (tool.call)(self, arguments),
+            (None, None) => self.factory_tool(&name, &arguments),
         }
         .within_limit();
-        if !answer.refused {
+        if !answer.refused && another.is_none() {
             self.note_a_wanted_call(&name);
         }
         match &self.session {

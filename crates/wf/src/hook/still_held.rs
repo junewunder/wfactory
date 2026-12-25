@@ -28,7 +28,9 @@ pub fn concerns(event: &Event, state_dir: &StateDir) -> bool {
 
 fn tell_the_agent(event: &Event, hand: &mut Hand<'_>) -> anyhow::Result<Answer> {
     let now = hand.now();
-    let ServedAs { servers, holder } = served_as(event, hand)?;
+    let ServedAs {
+        servers, holder, ..
+    } = served_as(event, hand)?;
     let scope = OwnerScope::new(
         hand.root.clone().unwrap_or_else(|| event.folder.clone()),
         hand.owner_jobs.clone(),
@@ -71,17 +73,18 @@ fn served_as(event: &Event, hand: &Hand<'_>) -> anyhow::Result<ServedAs> {
         Some(app) => ServedAs::to_the_app(app, hand.state_dir)?,
         None => None,
     };
-    if let Some(by_its_server) = by_its_server {
-        return Ok(by_its_server);
-    }
-    let ids = SessionIds::on_record(hand.store.sql()?, &event.app.to_string(), &event.session)?;
-    let session = match event.app {
-        App::ClaudeCode => Some(event.session.clone()),
-        App::Codex => None,
+    let servers = match by_its_server {
+        Some(served) if served.waits_for_a_call_to_name_it && event.app == App::Codex => {
+            served.servers
+        }
+        Some(served) => return Ok(served),
+        None => Vec::new(),
     };
+    let ids = SessionIds::on_record(hand.store.sql()?, &event.app.to_string(), &event.session)?;
     Ok(ServedAs {
-        servers: Vec::new(),
-        holder: SessionIds { session, ..ids }.holder(),
+        servers,
+        holder: ids.holder(),
+        waits_for_a_call_to_name_it: false,
     })
 }
 

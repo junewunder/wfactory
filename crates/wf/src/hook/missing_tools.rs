@@ -125,9 +125,9 @@ impl Watch {
     ) -> anyhow::Result<Option<Missing>> {
         let server = SessionServer::started_by(app, hand.state_dir())?;
         let holds_the_session = SessionIds {
-            session: Some(event.session.clone()),
             parent: parent_on_record(event, hand.state_dir()),
             ..SessionIds::of(|name| std::env::var(name).ok())
+                .of_a_session_in(&event.app.to_string(), &event.session)
         }
         .holder()
         .map_or(Ok(false), |holder| {

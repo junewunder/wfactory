@@ -29,6 +29,8 @@ pub struct HandedOver {
     pub refusal_if_not_served: Value,
     #[serde(default)]
     pub instructions_unheard: bool,
+    #[serde(default)]
+    pub codex_thread: Option<String>,
     #[serde(skip)]
     pub input: Vec<u8>,
 }
@@ -94,6 +96,7 @@ pub fn answers(
         served_until: now,
         refusal_if_not_served: Value::Null,
         instructions_unheard: false,
+        codex_thread: None,
         input: Vec::new(),
     };
     let handed = nothing
@@ -180,6 +183,7 @@ mod tests {
             served_until: Timestamp::UNIX_EPOCH,
             refusal_if_not_served: json!({"id": "x\ny"}),
             instructions_unheard: true,
+            codex_thread: Some(String::from("a-thread")),
             input: b"one\ntwo\n\xe2\x82".to_vec(),
         };
         let path = handed.write(state.path()).unwrap();
