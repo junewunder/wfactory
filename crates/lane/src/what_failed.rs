@@ -11,6 +11,7 @@ const TAIL_KEEPS_BYTES: usize = 1000;
 const HEADLINE_BYTES: usize = 200;
 const NAME_BYTES: usize = 200;
 const NOT_FINISHED_BYTES: usize = 600;
+const CUT_SHORT: char = '…';
 const FAILURES_BYTES: usize = ANSWER_BYTES - TAIL_KEEPS_BYTES - HEADLINE_BYTES - NOT_FINISHED_BYTES;
 
 #[derive(Debug, Clone, Copy)]
@@ -113,7 +114,15 @@ pub(crate) fn shown_then_tail(shown: Option<&str>, output_tail: &str) -> String 
     };
     let mut said = format!("{shown}The output ends:\n");
     let left = ANSWER_BYTES.saturating_sub(said.len());
-    said.push_str(end_of(output_tail, left));
+    if output_tail.len() <= left {
+        said.push_str(output_tail);
+    } else {
+        said.push(CUT_SHORT);
+        said.push_str(end_of(
+            output_tail,
+            left.saturating_sub(CUT_SHORT.len_utf8()),
+        ));
+    }
     said
 }
 
@@ -196,8 +205,8 @@ fn start_of(text: &str, bytes: usize) -> String {
     if text.len() <= bytes {
         return text.to_owned();
     }
-    let kept = text.floor_char_boundary(bytes.saturating_sub('…'.len_utf8()));
-    format!("{}…", &text[..kept])
+    let kept = text.floor_char_boundary(bytes.saturating_sub(CUT_SHORT.len_utf8()));
+    format!("{}{CUT_SHORT}", &text[..kept])
 }
 
 fn end_of(text: &str, bytes: usize) -> &str {
@@ -208,7 +217,7 @@ fn end_of(text: &str, bytes: usize) -> &str {
 mod tests {
     use failures::{Failure, Place, WhatFailed};
 
-    use super::{ANSWER_BYTES, TAIL_KEEPS_BYTES, failures_then_tail, names_of_failures};
+    use super::{ANSWER_BYTES, CUT_SHORT, TAIL_KEEPS_BYTES, failures_then_tail, names_of_failures};
 
     fn failure(name: &str, message: Vec<String>) -> Failure {
         Failure {
@@ -301,6 +310,8 @@ mod tests {
             let said = failures_then_tail(Some(&read), &tail);
             assert!(said.len() <= ANSWER_BYTES, "{count}: {}", said.len());
             let (before, end) = said.split_once("The output ends:\n").unwrap();
+            let kept = end.strip_prefix(CUT_SHORT).unwrap();
+            assert!(tail.ends_with(kept), "{count}: {end}");
             assert!(end.len() + 1 >= TAIL_KEEPS_BYTES, "{count}: {}", end.len());
             let shown = before.lines().filter(|line| line.starts_with("- ")).count();
             assert!(shown > 0, "{said}");
