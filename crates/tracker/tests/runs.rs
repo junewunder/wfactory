@@ -85,7 +85,7 @@ fn up_opens_one_run_and_on_an_open_run_changes_it_in_place() {
 fn down_brings_the_stop_time_to_now_and_now_skips_the_grace_and_a_closed_run_stays_closed() {
     let (_dir, mut store) = store();
     let mut runs = Runs::new(&mut store);
-    assert!(matches!(runs.down(false, at(0)), Err(Error::NoOpenRun)));
+    assert!(matches!(runs.down(None, at(0)), Err(Error::NoOpenRun)));
     let run = runs
         .up(
             &Up {
@@ -97,12 +97,12 @@ fn down_brings_the_stop_time_to_now_and_now_skips_the_grace_and_a_closed_run_sta
         .unwrap()
         .run;
     assert_eq!(run.until, None);
-    let down = runs.down(false, at(30)).unwrap();
+    let down = runs.down(None, at(30)).unwrap();
     assert_eq!(
         (down.until, down.grace),
         (Some(at(30)), tracker::DEFAULT_GRACE)
     );
-    let now = runs.down(true, at(31)).unwrap();
+    let now = runs.down(Some(jiff::SignedDuration::ZERO), at(31)).unwrap();
     assert_eq!(
         (now.until, now.grace),
         (Some(at(30)), SignedDuration::ZERO),
@@ -144,6 +144,38 @@ fn down_brings_the_stop_time_to_now_and_now_skips_the_grace_and_a_closed_run_sta
     assert_ne!(next.run.id, run.id);
 }
 
+#[test]
+fn a_second_down_with_another_grace_moves_the_end_counted_from_the_first_and_one_without_keeps_it()
+{
+    let (_dir, mut store) = store();
+    let mut runs = Runs::new(&mut store);
+    let opened = open_with(
+        &mut runs,
+        Up {
+            lanes: Some(2),
+            only: Only::Labels(vec![String::from("docs")]),
+            ..Up::default()
+        },
+    );
+    let mins = SignedDuration::from_mins;
+    for (minute, given, ends) in [
+        (30, Some(mins(90)), 120),
+        (45, Some(mins(10)), 40),
+        (50, Some(mins(60)), 90),
+        (55, None, 90),
+    ] {
+        let foreseen = runs.open_run().unwrap().unwrap().downed(given, at(minute));
+        let down = runs.down(given, at(minute)).unwrap();
+        assert_eq!(down, foreseen, "down at {minute}");
+        assert_eq!(
+            (down.until, down.grace_ends()),
+            (Some(at(30)), Some(at(ends))),
+            "down at {minute}"
+        );
+        assert_eq!((down.lanes, &down.only), (2, &opened.only));
+    }
+}
+
 fn open_with(runs: &mut Runs<'_>, up: Up) -> tracker::Run {
     runs.up(&up, at(0)).unwrap().run
 }
@@ -163,7 +195,7 @@ fn up_after_down_clears_the_passed_stop_time_and_keeps_what_down_did_not_touch()
             ..Up::default()
         },
     );
-    runs.down(false, at(10)).unwrap();
+    runs.down(None, at(10)).unwrap();
     let up = runs
         .up(
             &Up {
@@ -194,7 +226,7 @@ fn a_run_keeps_a_stack_lander_only_once_told_and_until_told_otherwise() {
     let mut keeps = |told, minute| {
         runs.up(&up(told), at(minute)).unwrap();
         let open = runs.open_run().unwrap().unwrap();
-        runs.down(false, at(minute)).unwrap();
+        runs.down(None, at(minute)).unwrap();
         open.stack_lander
     };
     let told = [None, Some(true), None, Some(false), None, Some(true)];
@@ -221,7 +253,7 @@ fn up_after_down_now_restores_the_grace_unless_up_gives_one_and_takes_a_new_stop
             ..Up::default()
         },
     );
-    let down = runs.down(true, at(10)).unwrap();
+    let down = runs.down(Some(jiff::SignedDuration::ZERO), at(10)).unwrap();
     assert_eq!(down.grace, SignedDuration::ZERO);
     let given = SignedDuration::from_mins(7);
     let up = runs
@@ -236,7 +268,7 @@ fn up_after_down_now_restores_the_grace_unless_up_gives_one_and_takes_a_new_stop
         .unwrap()
         .run;
     assert_eq!((up.lanes, up.until, up.grace), (1, Some(at(90)), given));
-    runs.down(true, at(20)).unwrap();
+    runs.down(Some(jiff::SignedDuration::ZERO), at(20)).unwrap();
     let bare = runs.up(&Up::default(), at(21)).unwrap().run;
     assert_eq!(
         (bare.until, bare.grace),
@@ -649,7 +681,7 @@ fn up_after_a_wait_leaves_alone_a_run_that_stopped_since_the_last_look() {
         !runs.up_after_a_wait(&clears, waited, || at(2)).unwrap().new,
         "a run still claiming is changed"
     );
-    let down = runs.down(false, at(3)).unwrap();
+    let down = runs.down(None, at(3)).unwrap();
     for up in [&lanes, &clears] {
         assert!(matches!(
             runs.up_after_a_wait(up, waited, || at(3)),

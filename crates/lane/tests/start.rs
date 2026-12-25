@@ -402,7 +402,7 @@ fn a_waited_on_job_survives_down_and_the_grace_running_out_and_tidy_stops_it_onc
     assert_eq!(state(&harness, unit), (State::Waiting, 1));
     let score = job_named(&harness, "score").id;
     Runs::new(&mut harness.store())
-        .down(false, harness.clock.now())
+        .down(None, harness.clock.now())
         .unwrap();
     let launch = {
         let (dir, output_dir) = (harness.root.clone(), harness.state_dir.join(lane::JOBS_DIR));

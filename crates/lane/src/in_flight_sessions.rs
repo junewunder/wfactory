@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use jiff::Timestamp;
 use jobs::{Job, Jobs};
 use machines::Machine;
@@ -9,6 +11,7 @@ use strum::IntoEnumIterator;
 use tracker::UnitId;
 
 use crate::Error;
+use crate::preview::RefusesEveryChange;
 use crate::review::{REVIEW_STEP, ReviewStep};
 use crate::session::{Ask, SESSION_STEP, WorkerChoice};
 use crate::work::StepTag;
@@ -22,7 +25,7 @@ pub struct SessionInFlight {
     pub worker: Option<WorkerChoice>,
 }
 
-fn worker_asked_for(kind: &str, input: &str) -> Option<WorkerChoice> {
+pub(crate) fn worker_asked_for(kind: &str, input: &str) -> Option<WorkerChoice> {
     match kind {
         SESSION_STEP => serde_json::from_str::<Ask>(input)
             .ok()
@@ -33,17 +36,20 @@ fn worker_asked_for(kind: &str, input: &str) -> Option<WorkerChoice> {
     }
 }
 
-pub fn sessions_in_flight(
-    store: &mut Store,
-    os: &dyn Os,
-    now: Timestamp,
-) -> Result<Vec<SessionInFlight>, Error> {
+struct LiveStep {
+    tag: StepTag,
+    kind: String,
+    input: String,
+    job: Job,
+}
+
+fn live_steps(store: &mut Store, os: &dyn Os) -> Result<Vec<LiveStep>, Error> {
     let mut live = Vec::new();
     for state in State::iter().filter(|state| !state.is_final()) {
         live.extend(Jobs::new(store, os).list(Some(state))?);
     }
     live.sort_by_key(|job| job.id);
-    let mut found = Vec::new();
+    let mut steps = Vec::new();
     for job in live {
         let Some(tag) = job.tag.as_deref().and_then(StepTag::parse) else {
             continue;
@@ -57,18 +63,43 @@ pub fn sessions_in_flight(
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let Some((step, input)) = step else {
-            continue;
-        };
-        let job = Jobs::new(store, os).observe(job.id, now)?;
+        if let Some((kind, input)) = step {
+            steps.push(LiveStep {
+                tag,
+                kind,
+                input,
+                job,
+            });
+        }
+    }
+    Ok(steps)
+}
+
+pub(crate) fn session_jobs_as_recorded(
+    store: &mut Store,
+) -> Result<BTreeMap<(UnitId, u32), Job>, Error> {
+    Ok(live_steps(store, &RefusesEveryChange)?
+        .into_iter()
+        .map(|step| ((step.tag.unit, step.tag.attempt), step.job))
+        .collect())
+}
+
+pub fn sessions_in_flight(
+    store: &mut Store,
+    os: &dyn Os,
+    now: Timestamp,
+) -> Result<Vec<SessionInFlight>, Error> {
+    let mut found = Vec::new();
+    for step in live_steps(store, os)? {
+        let job = Jobs::new(store, os).observe(step.job.id, now)?;
         if job.state.is_final() {
             continue;
         }
         found.push(SessionInFlight {
-            unit: tag.unit,
-            attempt: tag.attempt,
-            worker: worker_asked_for(&step, &input),
-            step,
+            unit: step.tag.unit,
+            attempt: step.tag.attempt,
+            worker: worker_asked_for(&step.kind, &step.input),
+            step: step.kind,
             job,
         });
     }

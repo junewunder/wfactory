@@ -2,6 +2,7 @@ use clap::Args;
 use jiff::SignedDuration;
 
 use super::parsers::{parse_cursor, parse_overseer};
+use crate::unit_name::{UnitName, VALUE_NAME};
 
 #[derive(Debug, Args)]
 pub struct StatusArgs {
@@ -45,6 +46,35 @@ fn parse_filed_since(text: &str) -> Result<FiledSince, String> {
 pub struct UnapprovedArgs {
     #[arg(long, value_name = "TIME", value_parser = parse_filed_since, help = "List only the issues filed since this time: a date and time such as 2026-12-10T07:30, a length such as 8h for that long ago, or run for when the open run began")]
     pub since: Option<FiledSince>,
+}
+
+#[derive(Debug, Args)]
+pub struct SessionArgs {
+    #[arg(value_name = VALUE_NAME, help = "The unit, by its id, its key, OWNER/REPO#N or issue:N")]
+    pub unit: UnitName,
+    #[arg(
+        long,
+        value_name = "NUMBER",
+        help = "Look only at this attempt of the unit"
+    )]
+    pub attempt: Option<u32>,
+    #[arg(
+        long,
+        value_name = "NUMBER",
+        conflicts_with = "all",
+        help = "Show the session or review that is this step, in the last attempt that has one or in the one --attempt names"
+    )]
+    pub step: Option<u32>,
+    #[arg(
+        long,
+        help = "Show every session and review, oldest first, of the unit or of the attempt --attempt names"
+    )]
+    pub all: bool,
+    #[arg(
+        long,
+        help = "Print each call whole: all of its input and all of its answer, also when it did not fail"
+    )]
+    pub calls: bool,
 }
 
 #[derive(Debug, Args)]

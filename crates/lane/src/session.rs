@@ -16,6 +16,7 @@ use crate::findings::Finding;
 use crate::gather::{Gathered, read_first_section};
 use crate::latest_call::LatestCall;
 use crate::missing_program::{self, NamedWorker};
+use crate::session_entries::{CANNOT_READ_ITS_SESSIONS, SessionEntry};
 use crate::session_time::whole_session_limit;
 use crate::start::Started;
 use crate::submit::Submitted;
@@ -523,8 +524,8 @@ pub struct ToolCall {
 }
 
 impl ToolCall {
-    pub(crate) fn input_to_keep(&self, secrets: &Secrets) -> String {
-        let hidden = match serde_json::from_str::<Value>(&self.input) {
+    pub fn input_hiding(&self, secrets: &Secrets) -> String {
+        match serde_json::from_str::<Value>(&self.input) {
             Ok(mut input) if self.name != SHELL_TOOL => {
                 let whole = input.clone();
                 secrets.hide_in(&mut input);
@@ -535,8 +536,11 @@ impl ToolCall {
                 }
             }
             _ => secrets.hide(&self.input),
-        };
-        self.cut_to_its_limit(&hidden)
+        }
+    }
+
+    pub(crate) fn input_to_keep(&self, secrets: &Secrets) -> String {
+        self.cut_to_its_limit(&self.input_hiding(secrets))
     }
 
     pub fn input_shown(&self) -> String {
@@ -692,6 +696,9 @@ pub trait Worker {
 
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String>;
     fn read(&self, output: &Path) -> Transcript;
+    fn entries_on(&self, _line: &str) -> Result<Vec<SessionEntry>, String> {
+        Err(String::from(CANNOT_READ_ITS_SESSIONS))
+    }
     fn hear(&self, _line: &str, _open_calls: &mut BTreeSet<String>) {}
     fn latest_call(&self, _output: &Path) -> Option<LatestCall> {
         None

@@ -1,6 +1,7 @@
 mod answers;
 mod arguments;
 mod courier;
+mod down;
 mod fates;
 mod goal_lane;
 mod keeper;
@@ -14,6 +15,7 @@ mod sign_ins;
 pub use answers::*;
 pub use arguments::*;
 pub use courier::*;
+pub use down::*;
 pub use goal_lane::*;
 pub use keeper::*;
 pub use needs::*;

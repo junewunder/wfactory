@@ -250,7 +250,11 @@ impl Factory {
             return Err(not_planned());
         }
         let cli = FactoryCli::from_arg_matches(&matches)?;
-        let changes_nothing = matches!(&cli.command, FactoryCommand::Up(up) if up.dry_run);
+        let changes_nothing = match &cli.command {
+            FactoryCommand::Up(up) => up.dry_run,
+            FactoryCommand::Down(down) => down.dry_run,
+            _ => false,
+        };
         let act = match &cli.command {
             FactoryCommand::At(_) => None,
             command => command.owner_act(),
