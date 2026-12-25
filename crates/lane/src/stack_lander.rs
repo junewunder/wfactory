@@ -21,7 +21,7 @@ use crate::ignored_files::IgnoredFiles;
 use crate::latest_checks::holding_a_landing;
 use crate::pull_request::{
     LOG_TAIL_CHARS, Standing, Viewed, comment_of_link, is_ancestor,
-    push_refused_for_a_moved_branch, said_of_open, tail, unmerged,
+    push_refused_for_a_moved_branch, said_of_open, shares_a_commit, tail, unmerged,
 };
 use crate::resolver::{CleanMerge, Merge, NotWritten, Resolver, Settlement, mend_a_clean_merge};
 use crate::stack_check::{StackCheck, stack_check};
@@ -1398,9 +1398,6 @@ impl StackLander {
                 tracing::info!(name: "stack_lander.passed_over", pull_request = one.number(), head = one.head(), fetched = known.code == Some(0), "stack_lander.passed_over");
                 continue;
             }
-            if self.is_held_back(&tree, &base, one)? {
-                continue;
-            }
             let lost = lost_in(
                 &self.git,
                 &tree,
@@ -1413,6 +1410,13 @@ impl StackLander {
                 if self.tell_of_lost(one, &lost)? {
                     round.sent_back.push(one.number());
                 }
+                continue;
+            }
+            if !shares_a_commit(&self.git, &tree, one.head(), "HEAD")? {
+                tracing::warn!(name: "stack_lander.shares_no_commit", pull_request = one.number(), head = one.head(), "stack_lander.shares_no_commit");
+                continue;
+            }
+            if self.is_held_back(&tree, &base, one) {
                 continue;
             }
             round.conflicts.remove(&one.number());
@@ -1454,7 +1458,7 @@ impl StackLander {
         }
         if any_conflicts {
             for one in &on {
-                if self.is_held_back(&tree, &base, one)? {
+                if self.is_held_back(&tree, &base, one) {
                     judged_alone.truncate(judged_alone_before);
                     return self.stacked(asked, round, judged_alone);
                 }

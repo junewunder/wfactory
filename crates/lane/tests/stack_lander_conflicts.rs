@@ -1336,3 +1336,62 @@ fn a_conflict_only_in_files_a_resolver_settles_keeps_nothing_still() {
     let round = queue.round(&mut lander, &mut || {});
     assert_eq!(round.landed[0].pull_requests, [newer]);
 }
+
+#[test]
+fn one_that_shares_no_commit_with_the_branch_stops_no_other_from_landing() {
+    for settles in [true, false] {
+        let queue = Queue::new();
+        let mut settler = queue.settler();
+        let mut lander = if settles {
+            queue.lander()
+        } else {
+            queue.plain_lander()
+        };
+        let mut round = || captured(|| queue.round(&mut lander, &mut || {}));
+        let (repaired, _) = queue.adds("repaired");
+        queue.main_adds("moved");
+        round();
+        queue.repairs_adding(repaired, "repaired");
+        queue.main_adds("moved again");
+        let (_, log) = round();
+        assert_eq!(log.named("kept_still.moved")[0]["to"], "kept_still");
+        let (old, _) = queue.adds("old");
+        let origin = &queue.harness.origin;
+        let new_root = support::git(
+            origin,
+            &["commit-tree", "main^{tree}", "-m", "a new root commit"],
+        );
+        support::git(origin, &["update-ref", "refs/heads/main", new_root.trim()]);
+        let (beside, _) = queue.finishes("beside", "other.txt", "other");
+        if settles {
+            assert_eq!(turn(&mut settler, keeps_both), Turn::NothingToSettle);
+        }
+        let (round, log) = round();
+        assert_eq!(round.landed[0].pull_requests, [beside], "{settles}");
+        assert_eq!(queue.gh.state_of(old), "OPEN");
+        let said_of_it = if settles {
+            "stack_lander.would_bring_back"
+        } else {
+            "kept_still.conflicts_not_read"
+        };
+        let named = log.named(said_of_it);
+        let old = old.to_string();
+        assert!(named.iter().any(|one| one["pull_request"] == old));
+    }
+}
+
+#[test]
+fn one_from_a_root_of_its_own_is_passed_over_in_the_lander_and_the_settler() {
+    let queue = Queue::new();
+    let origin = &queue.harness.origin;
+    let tree = "main^{tree}";
+    let root = support::git(origin, &["commit-tree", tree, "-m", "its own root"]);
+    let (own_root, _) = queue.finishes_from(root.trim(), "own-root", LIST, "own\n");
+    let (beside, _) = queue.finishes("beside", "other.txt", "other");
+    let settled = turn(&mut queue.settler(), keeps_both);
+    assert_eq!(settled, Turn::NothingToSettle);
+    let (round, log) = captured(|| queue.one_round());
+    assert_eq!(round.landed[0].pull_requests, [beside]);
+    let named = log.named("stack_lander.shares_no_commit");
+    assert_eq!(named[0]["pull_request"], own_root.to_string());
+}

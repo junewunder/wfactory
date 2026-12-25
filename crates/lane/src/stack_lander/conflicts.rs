@@ -12,7 +12,7 @@ use super::{Finished, LISTED_AT_MOST, Merged, StackLander};
 use crate::Error;
 use crate::being_checked::Says;
 use crate::git::ToolError;
-use crate::pull_request::{is_ancestor, merging, unmerged};
+use crate::pull_request::{is_ancestor, merging, shares_a_commit, unmerged};
 use crate::resolver::{CleanMerge, Merge, Resolver, Settlement, mend_a_clean_merge, put};
 use crate::settle_command::{SettleCommand, settle_command};
 
@@ -513,7 +513,7 @@ impl ConflictSettler {
                 continue;
             }
             let held = kept_still.held_back(&self.plans.git, &tree, &onto, (head.0, &head.1));
-            if held?.is_some() {
+            if held.is_some() {
                 continue;
             }
             let git = self.plans.git;
@@ -600,7 +600,9 @@ impl ConflictSettler {
         let git = &self.plans.git;
         let commit = format!("{}^{{commit}}", one.head());
         let known = git.ran(tree, &["rev-parse", "--verify", "--quiet", &commit])?;
-        Ok(known.code == Some(0) && !is_ancestor(git, tree, one.head(), "HEAD")?)
+        Ok(known.code == Some(0)
+            && !is_ancestor(git, tree, one.head(), "HEAD")?
+            && shares_a_commit(git, tree, one.head(), "HEAD")?)
     }
 
     fn settles<E: From<Error>>(

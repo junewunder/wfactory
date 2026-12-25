@@ -132,7 +132,7 @@ impl KeptStill {
         tree: &Path,
         base: &str,
         (number, head): (u64, &str),
-    ) -> Result<Option<HeldBack>, Error> {
+    ) -> Option<HeldBack> {
         let kept_before_its_own = self
             .first_kept_first
             .iter()
@@ -145,17 +145,23 @@ impl KeptStill {
             let mut args = vec!["--literal-pathspecs", "diff", "--name-only"];
             args.extend(["--no-renames", "-z", &since, "--"]);
             args.extend(one.files.iter().map(String::as_str));
-            let changes = git.run(tree, &args)?;
+            let changes = match git.run(tree, &args) {
+                Ok(changes) => changes,
+                Err(why) => {
+                    tracing::warn!(name: "kept_still.changes_not_read", pull_request = number, head, why = %why, "kept_still.changes_not_read");
+                    return None;
+                }
+            };
             let files: Vec<String> = changes.split_terminator('\0').map(str::to_owned).collect();
             if !files.is_empty() {
-                return Ok(Some(HeldBack {
+                return Some(HeldBack {
                     behind: one.pull_request,
                     until,
                     files,
-                }));
+                });
             }
         }
-        Ok(None)
+        None
     }
 }
 
@@ -197,8 +203,12 @@ impl StackLander {
         }
         let base = self.fetched_tip()?;
         for one in conflicting {
-            let conflicted = self.conflicts_onto(&base, one.head())?;
-            self.conflicts_at_this_head(one, &conflicted);
+            match self.conflicts_onto(&base, one.head()) {
+                Ok(conflicted) => self.conflicts_at_this_head(one, &conflicted),
+                Err(why) => {
+                    tracing::warn!(name: "kept_still.conflicts_not_read", pull_request = one.number(), head = one.head(), why = %why, "kept_still.conflicts_not_read");
+                }
+            }
         }
         Ok(())
     }
@@ -256,31 +266,26 @@ impl StackLander {
         });
     }
 
-    pub(super) fn is_held_back(
-        &mut self,
-        tree: &Path,
-        base: &str,
-        one: &Finished,
-    ) -> Result<bool, Error> {
+    pub(super) fn is_held_back(&mut self, tree: &Path, base: &str, one: &Finished) -> bool {
         if self.kept_still.keeps_nothing() {
-            return Ok(false);
+            return false;
         }
         let (number, head) = (one.number(), one.head());
         let held = self
             .kept_still
-            .held_back(&self.git, tree, base, (number, head))?;
+            .held_back(&self.git, tree, base, (number, head));
         let Some(HeldBack {
             behind,
             until,
             files,
         }) = held
         else {
-            return Ok(false);
+            return false;
         };
         if self.kept_still.said.insert((number, behind, until)) {
             tracing::info!(name: "stack_lander.held_back", pull_request = number, head, behind, until = %until, files = ?files, "stack_lander.held_back");
         }
-        Ok(true)
+        true
     }
 }
 
