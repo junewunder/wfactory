@@ -725,6 +725,33 @@ fn waits_on(job: Value) -> Value {
     json!({"outcome": "waits", "report": "then I read the count", "job": job, "wait_seconds": 60})
 }
 
+fn command_for_the_background(waiting: &str) -> String {
+    waiting
+        .split('`')
+        .find(|quoted| quoted.contains(" job wait "))
+        .unwrap_or_else(|| panic!("no command to run in the background: {waiting}"))
+        .to_owned()
+}
+
+fn in_the_background(factory: &Factory, command: &str) -> Child {
+    command_in_world("sh", &factory.root)
+        .args(["-c", command])
+        .current_dir(&factory.root)
+        .env_remove("WF_STATE_DIR")
+        .env_remove("T3CODE_THREAD_ID")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn said_with(code: i32, ran: Child) -> String {
+    let output = ran.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(code), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
 fn hold_open(notes: &Path) {
     std::fs::remove_file(notes).unwrap();
     let made = Command::new("mkfifo").arg(notes).status().unwrap();
@@ -800,11 +827,29 @@ fn an_owners_session_waits_on_a_job_holding_nothing_then_takes_the_unit_again_an
         "{text}"
     );
 
-    open_once_job_reads(&notes, job)
-        .write_all(b"one\ntwo\n")
-        .unwrap();
-    let ended = factory.factory(&["job", "wait", &job.to_string()]);
-    assert!(ended.status.success(), "the job ran on: {ended:?}");
+    let command = command_for_the_background(&waiting);
+    let shorter = command.replace("--timeout 25m", "--timeout 1s");
+    assert_ne!(shorter, command);
+    let not_yet = said_with(2, in_the_background(&factory, &shorter));
+    assert!(
+        not_yet.contains("no job ended within 1s")
+            && not_yet.contains(&format!("still running: job {job} "))
+            && not_yet.contains("Run this command again")
+            && !not_yet.contains("Call take"),
+        "{not_yet}"
+    );
+
+    let mut wakes = in_the_background(&factory, &command);
+    let mut holds_the_job = open_once_job_reads(&notes, job);
+    assert!(wakes.try_wait().unwrap().is_none(), "the job still runs");
+    holds_the_job.write_all(b"one\ntwo\n").unwrap();
+    drop(holds_the_job);
+    let woken = said_with(0, wakes);
+    assert!(
+        woken.contains(&format!("the job count_note_lines (job {job}) succeeded"))
+            && woken.contains(&format!("Call take with unit {id} to go on with it")),
+        "{woken}"
+    );
     let again = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
     assert!(
         again.contains(&format!("the job count_note_lines (job {job}) succeeded")),
@@ -820,6 +865,73 @@ fn an_owners_session_waits_on_a_job_holding_nothing_then_takes_the_unit_again_an
     );
     assert!(ended.contains("landed"), "{ended}");
     assert_eq!(factory.origin_notes(), "done");
+}
+
+#[test]
+fn the_command_that_wakes_a_session_leaves_the_unit_to_the_lane_that_took_it_first() {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let checkout = factory.session_checkout("session");
+    let mut mcp = mcp_in(&checkout, Some(SESSION));
+    let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    let notes = work_tree_asked(&asked).join("notes.txt");
+    hold_open(&notes);
+    let job = job_started(&mcp.answered("start_job", json!({"name": "count_note_lines"})));
+    let mut answers_at_once = waits_on(json!(job));
+    answers_at_once["wait_seconds"] = json!(0);
+    let command = command_for_the_background(&mcp.answered("submit", answers_at_once));
+    test_services::until("the unit waits for its job", || {
+        factory.unit(id)["state"] == "waiting"
+    });
+    open_once_job_reads(&notes, job)
+        .write_all(b"one\n")
+        .unwrap();
+
+    let scripted = Scripted::beside(&factory);
+    let waits = test_services::wait_in_sh!(until r#"[ -e "$go" ]"#, "the test to let the lane go");
+    scripted.write(
+        "worker",
+        &format!(
+            r#"#!/bin/bash
+set -eu
+root=$(dirname "$0")
+go="$root/go"
+touch "$root/holds"
+{waits}
+rm notes.txt
+echo done > notes.txt
+eval "$WF_SUBMIT --outcome done --report 'wrote done'"
+"#
+        ),
+    );
+    let lane = scripted
+        .lane(&factory, "--until-empty")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    test_services::until("a lane takes the unit", || {
+        scripted.dir.join("holds").exists()
+    });
+
+    let woken = said_with(0, in_the_background(&factory, &command));
+    std::fs::write(scripted.dir.join("go"), "").unwrap();
+    let worked = lane.wait_with_output().unwrap();
+    assert!(worked.status.success(), "{worked:?}");
+    assert!(
+        woken.contains(&format!("the job count_note_lines (job {job}) succeeded"))
+            && woken.contains(&format!("unit {id} (Write done): "))
+            && woken.contains(" it since ")
+            && woken.contains("Leave it"),
+        "{woken}"
+    );
+    assert!(!woken.contains("Call take"), "{woken}");
+
+    let landed = said_with(0, in_the_background(&factory, &command));
+    assert!(
+        landed.contains("landed at") && !landed.contains("Call take"),
+        "{landed}"
+    );
 }
 
 #[test]

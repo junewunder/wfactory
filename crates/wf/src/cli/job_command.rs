@@ -7,6 +7,7 @@ use machines::job;
 use super::parsers::{
     parse_duration, parse_env, parse_job_state, parse_room_poll, parse_size, parse_slot,
 };
+use crate::unit_name::UnitName;
 
 #[derive(Debug, Subcommand)]
 pub enum JobCommand {
@@ -101,7 +102,7 @@ pub enum JobCommand {
     },
     #[command(
         about = "Observe jobs until the first of them ends, and print its ending",
-        after_help = "Exits 0 when the job exited with code 0, 1 when it ended any other way, and 2 when --timeout passed first. The jobs that have not ended keep running.\n\nWith several ids it ends with the first job to end, whatever the order of the ids, and that job sets the exit code. It prints how that job ended, where its output is and how the output ends, then which jobs still run. A job that had ended by the same look is printed the same way after it. Run in the background by a session, it wakes the session when a job ends."
+        after_help = "Exits 0 when the job exited with code 0, 1 when it ended any other way, and 2 when --timeout passed first. The jobs that have not ended keep running.\n\nWith several ids it ends with the first job to end, whatever the order of the ids, and that job sets the exit code. It prints how that job ended, where its output is and how the output ends, then which jobs still run. A job that had ended by the same look is printed the same way after it. Run in the background by a session, it wakes the session when a job ends.\n\nWith --then-take it also says, last, how that unit stands once the wait is over and what to do about it: take it, leave it because a lane or another session went on with it, or wait again because its job still runs. The unit is read then, not when the command starts, and nothing about it is changed. With --json that is the field unit, whose next is take, held_here, wait_again or leave."
     )]
     Wait {
         #[arg(
@@ -112,6 +113,8 @@ pub enum JobCommand {
         ids: Vec<i64>,
         #[arg(long, value_parser = parse_duration, help = "Give up after this long, such as 90s or 30m; waits for good when left out")]
         timeout: Option<SignedDuration>,
+        #[arg(long, value_name = crate::unit_name::VALUE_NAME, help = format!("Say too what to do about this unit, which waits for the job, as it stands when the wait is over; name it by {}", crate::unit_name::SPELLINGS))]
+        then_take: Option<UnitName>,
         #[arg(long, default_value = "500ms", value_parser = parse_duration, help = "How long to sleep between observations")]
         poll: SignedDuration,
     },

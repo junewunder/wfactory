@@ -14,7 +14,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 use tracker::{Acting, On, Tracker, UnitId};
 
-use crate::cli::{Command, ReportCommand};
+use crate::cli::{Command, JobCommand, ReportCommand};
 use crate::output::{Output, Render};
 use crate::unit_name::{Needed, Repositories, UnitName, UnitOrIssue};
 use find::find;
@@ -76,7 +76,22 @@ pub fn execute(
     let shown = match command {
         Command::Job(job) => {
             let names_within = factory.names_within;
-            return crate::job::execute(job, state_dir, clock, memory_reserve, names_within, out);
+            let then_take = match job {
+                JobCommand::Wait {
+                    then_take: Some(unit),
+                    ..
+                } => Some(call.unit(unit)?),
+                _ => None,
+            };
+            return crate::job::execute(
+                job,
+                state_dir,
+                clock,
+                memory_reserve,
+                names_within,
+                then_take,
+                out,
+            );
         }
         Command::Checks(asked) => {
             let root = crate::logging::git_toplevel().context(
