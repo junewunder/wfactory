@@ -1,12 +1,8 @@
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use jiff::tz::TimeZone;
-use lane::{
-    CLAUDE_HOLDER_PREFIX, IssueQueue, ItsPullRequest, NamedIssue, PullRequestStands, SessionIds,
-    held_by_a_session,
-};
-use machines::unit::{Event as Change, State};
+use lane::{IssueQueue, NamedIssue};
+use machines::unit::State;
 use store::Store;
 use tracker::{Tracker, Transition, Unit};
 
@@ -14,10 +10,10 @@ use super::kept::KeptForSession;
 use super::{Answer, Event, Moment};
 use crate::commands::DATABASE_FILE;
 use crate::hand::Hand;
+use crate::unit_stands::{self, AskingSession};
 
 pub const ISSUE_NEWS: &str = "issue news";
 const DIR: &str = "issues-told";
-const LONGEST_REASON: usize = 300;
 
 type LastTold = BTreeMap<String, String>;
 
@@ -40,7 +36,7 @@ pub fn told(
         tracing::warn!(name: "issue_news.told_unread", error = format!("{error:#}"), "issue_news.told_unread");
         LastTold::new()
     });
-    let this_session = holders_of_this_session(event);
+    let asking = AskingSession::of(event);
     let mut lines = Vec::new();
     for queue in queues {
         let repo = (queue.repository)(hand.root()?).map_err(anyhow::Error::msg)?;
@@ -53,7 +49,7 @@ pub fn told(
             if unit.kind != queue.kind {
                 continue;
             }
-            let Some(says) = news_of(&store, &unit, &history, &this_session, hand.now())? else {
+            let Some(says) = news_of(&store, &unit, &history, &asking, hand.now())? else {
                 continue;
             };
             if last_told.insert(key, says.clone()).as_ref() == Some(&says) {
@@ -85,114 +81,16 @@ pub fn told(
     Ok(Answer::ForAgent(lines.join("\n")))
 }
 
-fn holders_of_this_session(event: &Event) -> Vec<String> {
-    let by_its_server = SessionIds::of(|name| std::env::var(name).ok()).holder();
-    std::iter::once(format!("{CLAUDE_HOLDER_PREFIX}{}", event.session))
-        .chain(by_its_server)
-        .collect()
-}
-
 fn news_of(
     store: &Store,
     unit: &Unit,
     history: &[Transition],
-    this_session: &[String],
+    asking: &AskingSession,
     now: Timestamp,
 ) -> anyhow::Result<Option<String>> {
-    let Some(entered) = history.iter().rev().find(|step| step.from != step.to) else {
-        return Ok(None);
-    };
-    let since = minute(entered.at);
-    let held_here = unit
-        .holder
-        .as_ref()
-        .is_some_and(|holder| this_session.contains(holder));
-    if held_here {
+    let is_no_news = matches!(unit.state, State::Queued | State::Parked | State::Dropped);
+    if is_no_news || asking.works_on(unit) {
         return Ok(None);
     }
-    if let Some(its) = lane::its_pull_request(store, unit, now)?
-        && let Some(says) = of_its_pull_request(&its, unit.state)
-    {
-        return Ok(Some(says));
-    }
-    let says = match unit.state {
-        State::Queued | State::Parked | State::Dropped => return Ok(None),
-        State::Claimed => {
-            let Some(holder) = &unit.holder else {
-                return Ok(None);
-            };
-            let held = history
-                .iter()
-                .find(|step| {
-                    step.attempt == unit.attempt
-                        && step.to == State::Claimed
-                        && step.actor == *holder
-                })
-                .unwrap_or(entered);
-            let since = minute(held.at);
-            match tracker::lane_of_holder(holder) {
-                Some(lane) => format!("lane {lane} has worked on it since {since}"),
-                None if held_by_a_session(holder) => {
-                    format!("another session has held it since {since}")
-                }
-                None => format!("{holder} has held it since {since}"),
-            }
-        }
-        State::Parking | State::Dropping | State::Requeueing => {
-            format!("its attempt was called off at {since} and is being stopped")
-        }
-        State::Waiting => format!(
-            "work on it has been paused since {since}{}",
-            reason(&entered.note)
-        ),
-        State::ReadyToLand => format!("its change is ready and has waited to land since {since}"),
-        State::Landing | State::Recalling => {
-            format!("its change has been landing since {since}")
-        }
-        State::Done => match tracker::landed_commit(store.sql()?, unit.id)? {
-            Some(commit) => format!("landed at {since} as {}", crate::checks::short(&commit)),
-            None if entered.event == Change::Land => format!("landed at {since}"),
-            None => format!(
-                "finished at {since} without landing a change{}",
-                reason(&entered.note)
-            ),
-        },
-        State::Stuck => format!("stuck since {since}{}", reason(&entered.note)),
-    };
-    Ok(Some(says))
-}
-
-fn of_its_pull_request(its: &ItsPullRequest, state: State) -> Option<String> {
-    let number = its.number;
-    match &its.stands {
-        PullRequestStands::WaitsToLand { since } => Some(format!(
-            "its change is ready in pull request #{number} and has waited to land since {}",
-            minute(*since)
-        )),
-        PullRequestStands::Merged { commit } => Some(format!(
-            "its change landed with pull request #{number} as {}",
-            crate::checks::short(commit)
-        )),
-        PullRequestStands::Closed => Some(format!(
-            "its pull request #{number} was closed without landing"
-        )),
-        PullRequestStands::SentBack => (state == State::Waiting).then(|| {
-            format!("its pull request #{number} was sent back and waits for a lane to fix it")
-        }),
-    }
-}
-
-fn reason(note: &str) -> String {
-    let note = crate::start::on_one_line(note);
-    if note.is_empty() {
-        String::new()
-    } else {
-        format!(": {}", crate::report::cut(&note, LONGEST_REASON))
-    }
-}
-
-fn minute(at: Timestamp) -> String {
-    at.to_zoned_datetime(TimeZone::system())
-        .strftime("%Y-%m-%d %H:%M")
-        .to_string()
+    Ok(Some(unit_stands::of(store, unit, history, now)?.says))
 }

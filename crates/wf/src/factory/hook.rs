@@ -22,6 +22,7 @@ use crate::mcp::ToolsOffered;
 use crate::opened::{Mark, Opened};
 use crate::output;
 use crate::start::{self, Asked, LINES_WAIT, LeftOut, START_TEXT, Start, StartLine, StartText};
+use crate::unit_stands::AskingSession;
 
 const OPENED_SESSION: &str = "opened_session";
 const TOGETHER_WORTH_LOGGING: Duration = Duration::from_millis(100);
@@ -183,7 +184,8 @@ impl Factory {
                 .filter(|hooked| !left_out.contains(&hooked.name))
                 .collect();
             let surroundings = self.surroundings()(state_dir.to_path_buf());
-            let there_before_the_recording = state_dir.join(DATABASE_FILE).exists();
+            let database = state_dir.join(DATABASE_FILE);
+            let there_before_the_recording = database.exists();
             let tells_of_issues = !named.is_empty()
                 && there_before_the_recording
                 && !left_out.contains(ISSUE_NEWS);
@@ -191,7 +193,8 @@ impl Factory {
                 let top = surroundings.root.clone();
                 opened.record_beside(&event, top, state_dir, clock())
             });
-            let start_lines = self.ask_start_lines(&event, clock(), limit);
+            let known = there_before_the_recording.then_some(database);
+            let start_lines = self.ask_start_lines(&event, known, clock(), limit);
             let issue_news =
                 tells_of_issues.then(|| self.ask_issue_news(named, &event, &surroundings));
             let hearing = hearing::hear(&asked, issue_news, &event, &surroundings, limit);
@@ -284,7 +287,13 @@ impl Factory {
         !self.start_lines.is_empty() && matches!(moment, Moment::SessionStarts(_))
     }
 
-    fn ask_start_lines(&self, event: &Event, now: Timestamp, limit: Duration) -> Option<Asked> {
+    fn ask_start_lines(
+        &self,
+        event: &Event,
+        database: Option<PathBuf>,
+        now: Timestamp,
+        limit: Duration,
+    ) -> Option<Asked> {
         if !self.tells_the_start(&event.moment) {
             return None;
         }
@@ -294,7 +303,8 @@ impl Factory {
             (&self.remote, &self.branch),
             now,
             wait,
-        );
+        )
+        .knowing_the_units_in(database, AskingSession::of(event));
         Some(start::ask(&self.start_lines, &start, wait))
     }
 }

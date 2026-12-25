@@ -759,7 +759,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Each loss is told once: a server that comes up later is no fault, and one that ends after that is told again.
      A server has 30 seconds from the session's start, and as long as the launcher builds it.
      A checkout whose `.mcp.json` does not name the factory's server is never told that it did not start, a lane's session and one in Codex are told nothing, and the hook repairs and restarts nothing.
-   - facts about the checkout that sessions spend their first calls on → `Factory::start_line`, once for each line: `wf::start` has `BRANCH`, `UNCOMMITTED` and `DISTANCE`, and a factory can add a function of its own with a name and a rank.
+   - facts about the checkout that sessions spend their first calls on → `Factory::start_line`, once for each line: `wf::start` has `BRANCH`, `WORK`, `UNCOMMITTED` and `DISTANCE`, and a factory can add a function of its own with a name and a rank.
+     `WORK` names the unit the branch belongs to, its title and its state, and once that landed, the branch to start from.
+     On a branch wf did not make, a number in the name counts when it matches exactly one issue that has a unit here, or after the word `unit` one unit, and the line says it was read from the name; dates and version numbers do not count.
+     That such a branch was merged is said only when git shows its tip in the default branch as last fetched and that the branch had commits of its own.
      A new, resumed or compacted session is told them through the same hook, before any handler's answer.
      The lines are asked while the handlers run, and get no more time than `hook_limits` gives a session's start.
      A line says facts about this checkout, never a question that is open, and never comes from `status`.
