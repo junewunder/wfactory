@@ -3,13 +3,15 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use super::{HOOK_LAUNCHER, HOOK_LAUNCHER_MARK, Install, Planned, Written, read_json_object};
+use crate::hook::App;
 
 pub const CLAUDE_SETTINGS: &str = ".claude/settings.json";
 pub const CODEX_HOOKS: &str = ".codex/hooks.json";
+const BEFORE_A_TOOL: &str = "PreToolUse";
 const CLAUDE_EVENTS: [&str; 7] = [
     "SessionStart",
     "UserPromptSubmit",
-    "PreToolUse",
+    BEFORE_A_TOOL,
     "PostToolUse",
     "PostToolUseFailure",
     "Stop",
@@ -55,6 +57,17 @@ impl Install {
                 .map(|event| (event, self.claude_hook()))
                 .to_vec(),
         }
+    }
+
+    pub(crate) fn apps_asked_before_a_tool(&self, top: &Path) -> Vec<App> {
+        [
+            (App::ClaudeCode, self.claude_hooks()),
+            (App::Codex, self.codex_hooks()),
+        ]
+        .into_iter()
+        .filter(|(_, file)| file.is_asked_before_a_tool(top))
+        .map(|(app, _)| app)
+        .collect()
     }
 
     fn codex_launcher(&self) -> String {
@@ -121,6 +134,19 @@ impl HookFile {
             Written::Updated
         };
         Planned::json(path, done, file)
+    }
+
+    pub(super) fn is_asked_before_a_tool(&self, top: &Path) -> bool {
+        let file = read_json_object(&top.join(self.path), "{}").unwrap_or_default();
+        file.get("hooks")
+            .and_then(|events| events.get(BEFORE_A_TOOL)?.as_array())
+            .is_some_and(|groups| {
+                groups
+                    .iter()
+                    .filter_map(|group| group["hooks"].as_array())
+                    .flatten()
+                    .any(|hook| self.is_own(hook))
+            })
     }
 
     pub(super) fn are_all_there_are_in(&self, top: &Path) -> bool {

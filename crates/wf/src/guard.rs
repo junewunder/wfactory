@@ -1,3 +1,4 @@
+pub(crate) mod packs;
 mod past;
 pub(crate) mod refusals;
 
@@ -21,10 +22,12 @@ use crate::report::shell::{
     everything_ran_in_the_past_from, pipelines,
 };
 
+pub use self::packs::Pack;
 pub use self::past::{CheckoutsThen, InThePast};
 pub use self::refusals::{DIR as REFUSALS_DIR, KeptRefusals, forget_refusals, kept_refusals};
 
-const ALLOWS_ITSELF: &str = "allows-itself";
+pub(crate) const FIRED_EVENT: &str = "guard.fired";
+pub(crate) const ALLOWS_ITSELF: &str = "allows-itself";
 
 pub type LooksAgain = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<Found>>;
 
@@ -373,6 +376,7 @@ pub(crate) struct Judged<'g> {
 
 pub(crate) struct Judging<'g> {
     guards: &'g [Guard],
+    softened: &'g BTreeSet<String>,
     asking: Asking<Option<Found>>,
     limit: Duration,
 }
@@ -380,6 +384,7 @@ pub(crate) struct Judging<'g> {
 impl<'g> Judging<'g> {
     pub(crate) fn all_at_once<L>(
         guards: &'g [Guard],
+        softened: &'g BTreeSet<String>,
         event: &Arc<Event>,
         look_again: L,
         limit: Duration,
@@ -401,6 +406,7 @@ impl<'g> Judging<'g> {
         });
         Judging {
             guards,
+            softened,
             asking: Asking::all_at_once(asked, limit),
             limit,
         }
@@ -415,7 +421,12 @@ impl<'g> Judging<'g> {
         for (guard, said) in self.guards.iter().zip(self.asking.said()) {
             match said.answer {
                 Ok(None) => {}
-                Ok(Some(found)) => judged.fired.push(Fired { guard, found }),
+                Ok(Some(mut found)) => {
+                    if self.softened.contains(&guard.name) {
+                        found.answer = Answer::Warn;
+                    }
+                    judged.fired.push(Fired { guard, found });
+                }
                 Err(failure) => judged.broken.push(Broken { guard, failure }),
             }
         }

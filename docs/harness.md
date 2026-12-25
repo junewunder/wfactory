@@ -622,8 +622,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Leave exploration of the checkout to the agent.
    Repeated searches for different symbols are often useful work.
    Start with information missing from the checkout and decisions that depend on other sessions.
-   Create the factory crate with `cargo run -p starter --bin write-factory -- REPO NAME --git URL --rev REV` in a checkout of wfactory: it writes `examples/starter`, which serves one tool, one owner's job and one ground rule and has no program, into the repo as `harness/`.
-   Run the `install` and `mcp --install` it prints, replace those three with the repo's own, and choose what the factory can do:
+   Create the factory crate with `cargo run -p starter --bin write-factory -- REPO NAME --git URL --rev REV` in a checkout of wfactory: it writes `examples/starter`, which serves one tool, one owner's job, one ground rule and the everyday guards and has no program, into the repo as `harness/`.
+   Run the `install` and `mcp --install` it prints, replace the tool, the job and the rule with the repo's own, and choose what the factory can do:
    - an assignment spread across a tracker and its discussion → gather it once per attempt with `cx.gather` and give it to the initial and repair sessions through `Ask::read_first`.
      Use `cx.gather_after_first_session` for updates.
      Each later session and review reads the new input when it has content.
@@ -752,18 +752,22 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A session with no recap yet gets one made from its transcript, and where that takes more than three fifths of the time `hook_limits.prompt_sent` leaves, or fails, the text says so once and gives only the command.
    - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
      `crates/guards` holds ready-made ones.
-     Its two in `earlier_edits` stop a `git add` or `git commit` that takes in changes older than the session, and warn when a file holds both older changes and the session's.
+     Take them by a pack: `Factory::guard_pack` with `guards::packs::everyday()`, with `shared_checkout()` where several sessions work in one checkout, or with `pull_requests()` where work lands by pull request.
+     Packs can be named together, and `Factory::drops_guard` or `Factory::softens_guard` leaves one guard out or has it only warn.
+     `guards list` shows what is in force, what was dropped and what a newer wf added.
+     A pack holds guards only, so register what each needs, as said of it below.
+     The crate's two in `earlier_edits` stop a `git add` or `git commit` that takes in changes older than the session, and warn when a file holds both older changes and the session's.
      They need `first_look::HANDLER` on `Factory::on_hook` and say nothing without its record, about a file whose answer is `NotKnown`, about `git add -p`, or where the shell's folder cannot be told.
      They read the files as they are before the call and follow what its git commands stash, bring back, unstage and discard from there.
      A file staged before the session and edited again after that counts as gone once the call discards the later edit with `git checkout --` or `git restore`, though its staged part is still there to commit.
      They resolve every file a sweep would take, so give `hook_limits.before_tool` more time where large untracked folders lie in the checkout: over the limit the sweep goes through.
-     Its `uncommitted` copies the files a git command would discard into a commit under `refs/wf/kept/`, then lets the command run and tells the session how to get them back; it needs `guards::kept::register`, which adds the `kept` command and drops copies after 14 days.
+     The crate's `uncommitted` copies the files a git command would discard into a commit under `refs/wf/kept/`, then lets the command run and tells the session how to get them back; it needs `guards::kept::register`, which adds the `kept` command and drops copies after 14 days.
      It refuses any git command that may remove more than 200 MB of untracked files, such as a `git clean`, or a `git reset --hard` after a `git add` in the same call.
      It names files git ignores without copying them.
      When only the shell knows which revision a command writes, or a `git fetch`, `git pull` or `git remote update` in the same call may move it first, every untracked file is copied in case that revision overwrites it; over 200 MB, the command runs and the session is told that they are not in the copy.
      When it cannot copy them in time, the command runs and the session is told that there is no copy.
      It reads the command's text, so what a script or an alias discards goes uncopied.
-     Its `killing` refuses a kill by a pattern, a name or an id that would hit the session's agent app or what that runs under, the shell of the call itself, another agent session, a job of wf's or a process whose folder lies in another checkout.
+     The crate's `killing` refuses a kill by a pattern, a name or an id that would hit the session's agent app or what that runs under, the shell of the call itself, another agent session, a job of wf's or a process whose folder lies in another checkout.
      It names each process the call would hit and gives the `kill` with the ids that are the session's own.
      The shell of a call does not run yet when the guard is asked, so the guard compares the pattern with the call's text: an app that keeps the text off its shell's command line gets the same refusal.
      It selects processes with `pgrep`, and says nothing where only the shell can fill in the pattern or the id, or where another program filters what `pgrep` lists.
@@ -981,6 +985,23 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    `friction draft NAME --to FILE` writes a whole issue the same way and files nothing: replace its marked **Done when** line with what the work must do.
    The scheduled function `propose-experiments` files such a draft each day for the most widespread friction that has neither an experiment nor an issue.
    The draft gets no `wf-ready`: `unapproved` lists the issues nobody has approved.
+
+### Whether a rule is a guard, a check or a guide
+
+Ask when the mistake can be seen, and what it costs by then.
+
+- **A guard** is for a call that does its harm as it runs, such as one that discards uncommitted work, kills another session's process or sends something away.
+  A later check comes too late for it.
+  The call itself, or a quick look at the state, must tell the wrong case from the right one, and the refusal must name a way that works.
+  Let it warn where the call is sometimes right, and refuse where it hardly ever is.
+- **A check** is for a mistake that can be seen in the files and still be mended there, such as a wrong format, a missing test or a forbidden import.
+  It judges the result whichever tool or person made it, where a guard sees only the calls of a session with hooks and misses what a script does.
+  When both could hold a rule, take the check.
+- **A guide** is for what no command can judge: why a part is built as it is, what to weigh, or where to read more.
+  It stops nothing, so never leave a rule that must hold to a guide alone.
+
+A mistake that is costly at once and also shows in the files can have a guard and a check.
+A rule that every session needs before its first call is a line of `Factory::ground_rules`.
 
 ## Working inside a harness
 

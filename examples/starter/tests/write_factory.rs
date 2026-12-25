@@ -226,17 +226,20 @@ fn the_manifest_has_the_edition_and_dependencies_the_starter_is_compiled_with() 
 }
 
 #[test]
-fn wf_comes_from_the_url_and_revision_given_and_no_path_of_this_machine_is_written() {
+fn wf_and_its_guards_come_from_the_url_and_revision_given_and_no_path_of_this_machine_is_written() {
     let world = World::new();
     world.written("sample", &FROM_GIT);
-    let wf = toml::Table::from_iter([
+    let from = toml::Table::from_iter([
         (String::from("git"), toml::Value::from(URL)),
         (String::from("rev"), toml::Value::from(REV)),
     ]);
-    assert_eq!(
-        world.manifest()["dependencies"]["wf"],
-        toml::Value::Table(wf)
-    );
+    for name in ["guards", "wf"] {
+        assert_eq!(
+            world.manifest()["dependencies"][name],
+            toml::Value::Table(from.clone()),
+            "{name}"
+        );
+    }
     let top = world.dir.path().canonicalize().unwrap();
     for file in ["Cargo.toml", "src/main.rs"] {
         let text = read(&world.harness().join(file));
@@ -247,14 +250,16 @@ fn wf_comes_from_the_url_and_revision_given_and_no_path_of_this_machine_is_writt
 }
 
 #[test]
-fn a_relative_wf_path_is_written_as_the_crate_it_names() {
+fn a_relative_wf_path_is_written_as_the_crate_it_names_and_the_guards_beside_it() {
     let world = World::new();
     world.written("sample", &["--wf-path", "../../crates/wf"]);
-    let wf = workspace().join("crates/wf").canonicalize().unwrap();
-    assert_eq!(
-        world.manifest()["dependencies"]["wf"]["path"].as_str(),
-        wf.to_str()
-    );
+    for name in ["guards", "wf"] {
+        let there = workspace().join("crates").join(name);
+        assert_eq!(
+            world.manifest()["dependencies"][name]["path"].as_str(),
+            there.canonicalize().unwrap().to_str()
+        );
+    }
     let read = cargo_reads(&world.harness().join("Cargo.toml"));
     assert!(read.status.success(), "{}", said(&read));
 }

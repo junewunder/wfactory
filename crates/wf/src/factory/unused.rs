@@ -108,7 +108,9 @@ impl Factory {
                 .scheduled
                 .iter()
                 .any(|function| function.name == REMOTE_BRANCHES_FUNCTION),
+            "drops_guard" => self.guards.drops_any(),
             "fetches_the_branch_every" => by_factory(&self.fetches_the_branch_every),
+            "guard_pack" => self.guards.has_a_pack(),
             "holds_messages_in" => self.quiet_hours.is_some(),
             "job_outputs_at_most" => by_factory(&self.job_outputs_at_most),
             "keeps_its_build_current" => by_factory(&self.keeps_its_build_current),
@@ -123,6 +125,7 @@ impl Factory {
             "questions_take_defaults_after" => by_factory(&self.questions_take_defaults_after),
             "reads_replies_with" => self.reads_replies_with.is_some(),
             "refuses_up_when" => !self.refuses_up_when.is_empty(),
+            "softens_guard" => !self.guards.softened().is_empty(),
             "tells_a_session_what_it_still_holds" => self
                 .hooks
                 .iter()
@@ -199,8 +202,15 @@ mod tests {
         ("deletes_landed_remote_branches_every", |f| {
             f.deletes_landed_remote_branches_every(SignedDuration::from_hours(1))
         }),
+        ("drops_guard", |f| f.drops_guard("no-fold")),
         ("fetches_the_branch_every", |f| {
             f.fetches_the_branch_every(SignedDuration::from_hours(1))
+        }),
+        ("guard_pack", |f| {
+            f.guard_pack(crate::guard::Pack {
+                name: String::from("office"),
+                guards: Vec::new(),
+            })
         }),
         ("holds_messages_in", |f| f.holds_messages_in(|| None)),
         ("job_outputs_at_most", |f| f.job_outputs_at_most(1)),
@@ -228,6 +238,7 @@ mod tests {
             f.reads_replies_with(|_| Ok(tracker::Replies::default()))
         }),
         ("refuses_up_when", |f| f.refuses_up_when(|| None)),
+        ("softens_guard", |f| f.softens_guard("no-fold")),
         (
             "tells_a_session_what_it_still_holds",
             Factory::tells_a_session_what_it_still_holds,

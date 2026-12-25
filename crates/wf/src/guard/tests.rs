@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use super::*;
 
 const LONG_ENOUGH: Duration = Duration::from_mins(1);
+static NONE_SOFTENED: BTreeSet<String> = BTreeSet::new();
 
 fn guard(name: &str, answer: Answer, stops: Pattern) -> Guard {
     Guard {
@@ -30,7 +31,14 @@ fn never_looks(_: LooksAgain, _: &Asked<'_>) -> anyhow::Result<Option<Found>> {
 }
 
 fn judged(guards: &[Guard], event: Event) -> Judged<'_> {
-    Judging::all_at_once(guards, &Arc::new(event), never_looks, LONG_ENOUGH).judged()
+    Judging::all_at_once(
+        guards,
+        &NONE_SOFTENED,
+        &Arc::new(event),
+        never_looks,
+        LONG_ENOUGH,
+    )
+    .judged()
 }
 
 fn answer(guards: &[Guard], example: &Example) -> hook::Answer {
@@ -205,9 +213,15 @@ fn the_second_look_is_asked_only_about_a_call_the_pattern_matches_and_has_the_la
             counts.fetch_add(1, Ordering::Relaxed);
             Ok(found.clone())
         };
-        Judging::all_at_once(std::slice::from_ref(&asks), &event, look_again, LONG_ENOUGH)
-            .judged()
-            .answer(&Settled::default(), "f")
+        Judging::all_at_once(
+            std::slice::from_ref(&asks),
+            &NONE_SOFTENED,
+            &event,
+            look_again,
+            LONG_ENOUGH,
+        )
+        .judged()
+        .answer(&Settled::default(), "f")
     };
     let found = |answer| Found {
         answer,
@@ -234,6 +248,30 @@ fn the_second_look_is_asked_only_about_a_call_the_pattern_matches_and_has_the_la
 }
 
 #[test]
+fn a_softened_guard_only_warns_also_when_its_second_look_refuses() {
+    let mut asks = guard("asks", Answer::Refuse, runs("fold", &["--wet"]));
+    asks.looks_again = Some(|_, _| Ok(None));
+    let refuses = |_: LooksAgain, _: &Asked<'_>| {
+        Ok(Some(Found {
+            answer: Answer::Refuse,
+            advice: Advice {
+                reason: String::from("The paper tears."),
+                instead: String::from("Dry it first."),
+            },
+        }))
+    };
+    let softened = BTreeSet::from([String::from("asks")]);
+    let event = Arc::new(Example::runs("fold --wet").event());
+    let guards = std::slice::from_ref(&asks);
+    assert_eq!(
+        Judging::all_at_once(guards, &softened, &event, refuses, LONG_ENOUGH)
+            .judged()
+            .answer(&Settled::default(), "f"),
+        hook::Answer::ForAgent(String::from("The paper tears. Dry it first."))
+    );
+}
+
+#[test]
 fn a_second_look_is_told_how_much_of_the_limit_is_left() {
     let mut asks = guard("asks", Answer::Warn, runs("fold", &[]));
     asks.looks_again = Some(|_, _| Ok(None));
@@ -245,8 +283,14 @@ fn a_second_look_is_told_how_much_of_the_limit_is_left() {
         assert!(asked.time_left().unwrap() < left);
         Ok(None)
     };
-    let judged =
-        Judging::all_at_once(std::slice::from_ref(&asks), &event, look_again, LONG_ENOUGH).judged();
+    let judged = Judging::all_at_once(
+        std::slice::from_ref(&asks),
+        &NONE_SOFTENED,
+        &event,
+        look_again,
+        LONG_ENOUGH,
+    )
+    .judged();
     assert!(judged.has_nothing_to_log());
 }
 

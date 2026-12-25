@@ -438,7 +438,7 @@ pub enum FactoryCommand {
     Hosts(HostsCommand),
     #[command(
         subcommand,
-        about = "Let a call through that a guard of Factory::guard refused to a session someone opened"
+        about = "List the guards in force, or let a call through that one refused to a session someone opened"
     )]
     Guards(GuardsCommand),
     #[command(hide = true)]

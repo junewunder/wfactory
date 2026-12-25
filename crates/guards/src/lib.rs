@@ -6,6 +6,7 @@ mod git_words;
 pub mod kept;
 pub mod killing;
 pub mod no_verify;
+pub mod packs;
 pub mod tried;
 pub mod uncommitted;
 
