@@ -102,6 +102,11 @@ pub enum Error {
         crate::edits::instead_of_an_edit(*id, *state)
     )]
     TextInUse { id: UnitId, state: State },
+    #[error(
+        "unit {id} is {state}, so it was not requeued and nothing was changed: {}",
+        crate::requeues::instead_of_a_requeue(*id, *state)
+    )]
+    NotRequeued { id: UnitId, state: State },
     #[error(transparent)]
     Illegal(#[from] Illegal),
     #[error("unit {id}: attempt {attempt} no longer holds it (now at attempt {current}, {state})")]

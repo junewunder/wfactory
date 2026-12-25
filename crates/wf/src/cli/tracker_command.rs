@@ -327,7 +327,10 @@ pub enum TrackerCommand {
         #[arg(long, help = "What the owner needs to decide")]
         reason: String,
     },
-    #[command(about = "Owner: put a stuck unit back in the queue")]
+    #[command(
+        about = "Owner: put a stuck unit back in the queue, or end the attempt a lane works on and have the unit begun again",
+        after_help = "A unit a lane works on is called off as by tracker park: it is requeueing until its lane has stopped the session and the unit's jobs and committed the work tree to the unit's branch. Then it is queued ahead of the others of its priority, the attempt does not count, and the next free lane begins it from its branch, with the note. A unit that finishes or lands first is done. The command returns once the call is recorded; --wait waits for the end. A unit whose work waits to land or is being landed is refused, and the refusal names the command that fits. To say something to a session and let it go on, use tracker tell."
+    )]
     Requeue {
         #[arg(value_name = VALUE_NAME, help = UNIT)]
         id: UnitName,
@@ -338,6 +341,13 @@ pub enum TrackerCommand {
             help = "Why it goes back and what to do differently: Cx::previous_attempt gives it to the next attempt's program"
         )]
         note: String,
+        #[arg(
+            long,
+            value_name = "DURATION",
+            value_parser = parse_duration,
+            help = "When a lane works the unit, wait this long at most, such as 2m, for its attempt to end, and say how it did. Past it the command fails and the call stands"
+        )]
+        wait: Option<SignedDuration>,
     },
     #[command(
         about = "Owner: record what was tried on a queued, waiting, stuck or parked unit without moving it",

@@ -1574,6 +1574,7 @@ mod tests {
             key: None,
             labels: Vec::new(),
             priority: 0,
+            requeued_at_work: false,
         }]
     }
 

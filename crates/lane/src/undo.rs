@@ -94,7 +94,7 @@ fn instead_of_undoing(unit: &Unit) -> String {
         State::Claimed => format!(
             "a lane is working it, so call that off with tracker drop {id} --note WHY, or undo it once it has landed"
         ),
-        State::Parking | State::Dropping => format!(
+        State::Parking | State::Dropping | State::Requeueing => format!(
             "its attempt was called off and is being stopped, so look at it with tracker show {id} once that is over"
         ),
         State::Landing => format!(

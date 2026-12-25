@@ -43,6 +43,10 @@ pub(super) fn said_of(unit: &Unit) -> Option<String> {
             "its attempt was called off: its lane stops it and then the unit is dropped, unless it finishes first. A dropped unit's work is not kept: its files and its branch are deleted. tracker show {} says how it ended",
             unit.id
         )),
+        State::Requeueing => Some(format!(
+            "its attempt was called off: its lane stops it, keeps its files on its branch and then the unit is queued ahead of the others of its priority, unless it finishes first. tracker show {} says how it ended",
+            unit.id
+        )),
         State::Done => Some(String::from(
             "it finished before it could be called off, so it is done",
         )),

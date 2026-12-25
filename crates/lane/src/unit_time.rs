@@ -66,6 +66,7 @@ impl Stretch {
             State::Claimed
                 | State::Parking
                 | State::Dropping
+                | State::Requeueing
                 | State::Waiting
                 | State::Landing
                 | State::Recalling
@@ -159,7 +160,7 @@ fn stretches(
             attempt = before.attempt + u32::from(event == Event::Claim);
         }
         let holder = match state {
-            State::Parking | State::Dropping => stretches
+            State::Parking | State::Dropping | State::Requeueing => stretches
                 .last()
                 .map_or(moved.actor, |before| before.holder.clone()),
             State::Landing | State::Recalling => {

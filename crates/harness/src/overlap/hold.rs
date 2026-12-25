@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use lane::IssueListing;
 use store::Store;
-use tracker::{Tracker, UnderKey, UnitId};
+use tracker::{QueuePlace, Tracker, UnderKey, UnitId};
 use wf::anyhow::{self, Context};
 use wf::{
     DATABASE_FILE, Hand, Issue, IssueHold, IssueQueue, ListedIssues, NOT_THE_FACTORYS_WORDS, Unit,
@@ -68,16 +68,18 @@ fn held(listed: &ListedIssues<'_>) -> anyhow::Result<BTreeMap<u64, IssueHold>> {
         .into_iter()
         .map(|kept| (kept.key, kept.priority))
         .collect();
-    let priority = |issue: &Issue| {
+    let place = |issue: &Issue| {
         let key = issue_key(listed.repo, issue.number);
-        if let Some(priority) = kept.get(&key) {
-            return *priority;
-        }
-        units
+        let of_its_unit = units
             .iter()
             .rev()
             .find(|unit| unit.key.as_deref() == Some(&key))
-            .map_or(0, |unit| unit.priority)
+            .map(Unit::queue_place)
+            .unwrap_or_default();
+        QueuePlace {
+            priority: kept.get(&key).copied().unwrap_or(of_its_unit.priority),
+            ..of_its_unit
+        }
     };
     let takeable: Vec<&Issue> = listed
         .open
@@ -110,8 +112,8 @@ fn held(listed: &ListedIssues<'_>) -> anyhow::Result<BTreeMap<u64, IssueHold>> {
                     .total_cmp(&second.share())
                     .then_with(|| first.shared.cmp(&second.shared))
                     .then_with(|| {
-                        lane::issue_order(priority(one), one.number)
-                            .cmp(&lane::issue_order(priority(other), other.number))
+                        lane::issue_order(place(one), one.number)
+                            .cmp(&lane::issue_order(place(other), other.number))
                     })
             })
             .map(|(at, _)| at);
@@ -188,7 +190,7 @@ fn held_units(
         else {
             continue;
         };
-        in_line.push((lane::issue_order(unit.priority, number), unit.id));
+        in_line.push((lane::issue_order(unit.queue_place(), number), unit.id));
         if let Some(why) = why {
             held.insert(unit.id, why.clone());
         }

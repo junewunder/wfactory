@@ -321,6 +321,34 @@ fn a_claimed_unit_is_called_off_at_once_and_a_wait_that_runs_out_leaves_the_call
 }
 
 #[test]
+fn a_claimed_unit_is_requeued_and_one_past_its_sessions_is_refused_with_the_command_that_fits() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    wf(state_dir, &["tracker", "add", "one"]);
+    wf(state_dir, &["tracker", "claim", "--holder", "by-hand"]);
+    let requeue = ["tracker", "requeue", "1", "--note", "look at the parser"];
+    let said = String::from_utf8(wf(state_dir, &requeue).stdout).unwrap();
+    assert!(said.contains("its attempt was called off"), "{said}");
+    assert!(said.contains("queued ahead of the others"), "{said}");
+    let again = String::from_utf8(failing(state_dir, &requeue).stderr).unwrap();
+    assert!(again.contains("requeued already"), "{again}");
+    let release = ["tracker", "release", "1", "--attempt", "1"];
+    wf(
+        state_dir,
+        &[&release[..], &["--reason", "stopped"]].concat(),
+    );
+    let shown = wf_json(state_dir, &["tracker", "show", "1"]);
+    assert_eq!(shown["unit"]["state"], "queued");
+    wf(state_dir, &["tracker", "claim", "--holder", "by-hand"]);
+    let late = failing(state_dir, &[&requeue[..], &["--wait", "1s"]].concat());
+    let late = String::from_utf8(late.stderr).unwrap();
+    assert!(late.contains("the call stands"), "{late}");
+    wf(state_dir, &["tracker", "finish", "1", "--attempt", "2"]);
+    let done = String::from_utf8(failing(state_dir, &requeue).stderr).unwrap();
+    assert!(done.contains("tracker undo 1"), "{done}");
+}
+
+#[test]
 fn by_is_logged_through_the_binary_and_the_owners_own_output_does_not_mention_it() {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path();

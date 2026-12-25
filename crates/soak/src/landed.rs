@@ -16,6 +16,7 @@ const STILL_AT_IT: &[&str] = &[
     "claimed",
     "parking",
     "dropping",
+    "requeueing",
     "waiting",
     "ready_to_land",
     "landing",

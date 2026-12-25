@@ -135,7 +135,7 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
             attempt,
             reason,
         } => escalate(call.unit(id)?, *attempt, reason, call),
-        TrackerCommand::Requeue { id, note } => requeue(call.unit(id)?, note, call),
+        TrackerCommand::Requeue { id, note, wait } => requeue(call.unit(id)?, note, *wait, call),
         TrackerCommand::Note { id, text, .. } => note(call.unit(id)?, text, call),
         TrackerCommand::Edit {
             id,

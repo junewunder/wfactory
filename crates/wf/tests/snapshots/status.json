@@ -270,6 +270,7 @@
     "queued": 2,
     "ready_to_land": 2,
     "recalling": 0,
+    "requeueing": 0,
     "stuck": 3,
     "waiting": 2
   },

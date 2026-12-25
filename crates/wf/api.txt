@@ -747,6 +747,7 @@ field Unit::lease_until: Option<jiff::Timestamp>
 field Unit::payload: serde_json::Value
 field Unit::priority: i64
 field Unit::refusals: u32
+field Unit::requeued_at_work: bool
 field Unit::starts_from: Option<String>
 field Unit::state: UnitState
 field Unit::title: String
@@ -1737,6 +1738,8 @@ field tracker::error::Error::NotGranted::0: tracker::grants::NotGranted
 field tracker::error::Error::NotLanding::candidate: CandidateId
 field tracker::error::Error::NotLanding::id: UnitId
 field tracker::error::Error::NotLanding::state: UnitState
+field tracker::error::Error::NotRequeued::id: UnitId
+field tracker::error::Error::NotRequeued::state: UnitState
 field tracker::error::Error::NotToBeCancelled::id: i64
 field tracker::error::Error::NotToBeCancelled::state: machines::planned_command::State
 field tracker::error::Error::NotToBeDismissed::id: i64
@@ -2032,6 +2035,8 @@ field tracker::types::Question::resolution: Option<tracker::types::Resolution>
 field tracker::types::Question::takes_default: Option<tracker::types::TakesDefault>
 field tracker::types::Question::title: String
 field tracker::types::Question::waiting: u32
+field tracker::types::QueuePlace::priority: i64
+field tracker::types::QueuePlace::requeued_at_work: bool
 field tracker::types::Resolution::Answered::at: jiff::Timestamp
 field tracker::types::Resolution::Answered::chosen: Option<String>
 field tracker::types::Resolution::Answered::note: String
@@ -2638,6 +2643,7 @@ fn Trusted::comment(&self, &str) -> bool, in impl Trusted
 fn Trusted::everything() -> Trusted, in impl Trusted
 fn Trusted::text(&self, &str) -> bool, in impl Trusted
 fn Unit::payload<T: serde::de::DeserializeOwned>(&self) -> Result<T, PayloadMisfit>, in impl Unit
+fn Unit::queue_place(&self) -> tracker::types::QueuePlace, in impl Unit
 fn UnitName::id(&self) -> Option<UnitId>, in impl UnitName
 fn Wait::on(impl IntoIterator<Item = On>) -> Wait, in impl Wait
 fn Woke::ended(&self) -> impl Iterator<Item = &Standing>, in impl Woke
@@ -3356,6 +3362,7 @@ impl Clone for tracker::types::Needed
 impl Clone for tracker::types::NewQuestion
 impl Clone for tracker::types::Probed
 impl Clone for tracker::types::Question
+impl Clone for tracker::types::QueuePlace
 impl Clone for tracker::types::Resolution
 impl Clone for tracker::types::Resolved
 impl Clone for tracker::types::Settled
@@ -3458,6 +3465,7 @@ impl Copy for tracker::runs::RunId
 impl Copy for tracker::runs::StopsClaiming
 impl Copy for tracker::seats::Retrying
 impl Copy for tracker::types::AskedBy
+impl Copy for tracker::types::QueuePlace
 impl Copy for tracker::types::Resolved
 impl Copy for tracker::waits::StalledIn
 impl Copy for wf::install::Found
@@ -3502,6 +3510,7 @@ impl Default for secrets::Secrets
 impl Default for tracker::acting::Acting
 impl Default for tracker::edits::NewText
 impl Default for tracker::types::NewQuestion
+impl Default for tracker::types::QueuePlace
 impl Default for tracker::when::ClaimRules
 impl Drop for Writer
 impl Drop for os::line::Place
@@ -3842,6 +3851,7 @@ impl Eq for tracker::types::Needed
 impl Eq for tracker::types::NewQuestion
 impl Eq for tracker::types::Probed
 impl Eq for tracker::types::Question
+impl Eq for tracker::types::QueuePlace
 impl Eq for tracker::types::Resolution
 impl Eq for tracker::types::Resolved
 impl Eq for tracker::types::Settled
@@ -3934,6 +3944,7 @@ impl Ord for tracker::find::Place
 impl Ord for tracker::grants::Grantable
 impl Ord for tracker::runs::RunId
 impl Ord for tracker::session_settings::SettingPlace
+impl Ord for tracker::types::QueuePlace
 impl PartialEq for AnotherApproach
 impl PartialEq for Answer
 impl PartialEq for Ask
@@ -4292,6 +4303,7 @@ impl PartialEq for tracker::types::Needed
 impl PartialEq for tracker::types::NewQuestion
 impl PartialEq for tracker::types::Probed
 impl PartialEq for tracker::types::Question
+impl PartialEq for tracker::types::QueuePlace
 impl PartialEq for tracker::types::Resolution
 impl PartialEq for tracker::types::Resolved
 impl PartialEq for tracker::types::Settled
@@ -4328,6 +4340,7 @@ impl PartialOrd for tracker::find::Place
 impl PartialOrd for tracker::grants::Grantable
 impl PartialOrd for tracker::runs::RunId
 impl PartialOrd for tracker::session_settings::SettingPlace
+impl PartialOrd for tracker::types::QueuePlace
 impl TryFrom<String> for FailureNames
 impl TryFrom<String> for os::name::JobName
 impl TryFrom<Vec<String>> for Keeps
@@ -5036,6 +5049,7 @@ impl std::fmt::Debug for tracker::types::Needed
 impl std::fmt::Debug for tracker::types::NewQuestion
 impl std::fmt::Debug for tracker::types::Probed
 impl std::fmt::Debug for tracker::types::Question
+impl std::fmt::Debug for tracker::types::QueuePlace
 impl std::fmt::Debug for tracker::types::Resolution
 impl std::fmt::Debug for tracker::types::Resolved
 impl std::fmt::Debug for tracker::types::Settled
@@ -5515,6 +5529,7 @@ struct tracker::types::HandOff, unnamed
 struct tracker::types::Need, unnamed
 struct tracker::types::NewQuestion<'a>, unnamed
 struct tracker::types::Question, unnamed
+struct tracker::types::QueuePlace, unnamed
 struct tracker::types::Settled, unnamed
 struct tracker::types::Taken, unnamed
 struct tracker::types::TakesDefault, unnamed
@@ -5840,6 +5855,7 @@ variant UnitState::Parking, open
 variant UnitState::Queued, open
 variant UnitState::ReadyToLand, open
 variant UnitState::Recalling, open
+variant UnitState::Requeueing, open
 variant UnitState::Stuck, open
 variant UnitState::Waiting, open
 variant Verdict::Fail(), open
@@ -6251,6 +6267,7 @@ variant tracker::error::Error::NotACursor()
 variant tracker::error::Error::NotExempt {}
 variant tracker::error::Error::NotGranted()
 variant tracker::error::Error::NotLanding {}
+variant tracker::error::Error::NotRequeued {}
 variant tracker::error::Error::NotToBeCancelled {}
 variant tracker::error::Error::NotToBeDismissed {}
 variant tracker::error::Error::NothingSet {}

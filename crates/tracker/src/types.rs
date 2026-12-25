@@ -45,9 +45,33 @@ pub struct Unit {
     pub key: Option<String>,
     pub labels: Vec<String>,
     pub priority: i64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub requeued_at_work: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct QueuePlace {
+    pub priority: i64,
+    pub requeued_at_work: bool,
+}
+
+impl QueuePlace {
+    pub fn at_priority(priority: i64) -> QueuePlace {
+        QueuePlace {
+            priority,
+            requeued_at_work: false,
+        }
+    }
 }
 
 impl Unit {
+    pub fn queue_place(&self) -> QueuePlace {
+        QueuePlace {
+            priority: self.priority,
+            requeued_at_work: self.requeued_at_work,
+        }
+    }
+
     pub fn payload<T: DeserializeOwned>(&self) -> Result<T, PayloadMisfit> {
         serde_path_to_error::deserialize(&self.payload).map_err(|error| PayloadMisfit {
             unit: self.id,
