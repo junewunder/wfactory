@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use serde_json::{Value, json};
 use test_services::command_in_world;
@@ -93,7 +93,13 @@ impl Shop {
     }
 
     fn factory(&self, args: &[&str]) -> Value {
-        let output = command_in_world("timeout", &self.root)
+        let output = self.runs(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        serde_json::from_slice(&output.stdout).unwrap_or(Value::Null)
+    }
+
+    fn runs(&self, args: &[&str]) -> Output {
+        command_in_world("timeout", &self.root)
             .args(["--kill-after=10", "240", FACTORY, "--json"])
             .args(args)
             .current_dir(&self.repo)
@@ -106,9 +112,7 @@ impl Shop {
             .env("QUESTION_FACTORY_POLL_MS", "100")
             .env("QUESTION_FACTORY_WORKER", self.root.join("worker.sh"))
             .output()
-            .unwrap();
-        assert!(output.status.success(), "{args:?}: {output:?}");
-        serde_json::from_slice(&output.stdout).unwrap_or(Value::Null)
+            .unwrap()
     }
 
     fn ask_one(&self, name: &str) {
@@ -222,6 +226,18 @@ impl Shop {
             })
             .collect()
     }
+}
+
+#[test]
+fn a_unit_is_added_as_a_question_unasked_and_one_of_a_kind_with_no_program_is_refused() {
+    let shop = Shop::new(&[]);
+    let refused = shop.runs(&["tracker", "add", ASKS, "--kind", "qeustion"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(said.contains("its kinds are question"), "{said}");
+    assert!(shop.states().is_empty());
+    shop.factory(&["tracker", "add", ASKS]);
+    assert_eq!(shop.unit(1)["kind"], "question");
 }
 
 fn record(asks: &str, claims: &str) -> String {

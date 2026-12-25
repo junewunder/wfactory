@@ -6,6 +6,7 @@ use serde::Serialize;
 use tracker::{On, PlanEntry, PlanNeed, PlannedNeed, PlannedUnit, UnitId};
 
 use super::add::{Start, pin_start, resolve_start};
+use super::kinds::refuse_a_kind_with_no_program;
 use super::needs::refuse_unregistered_probes;
 use crate::commands::{Call, FactoryKnows};
 use crate::output::Render;
@@ -93,19 +94,7 @@ fn read_entry(
 ) -> anyhow::Result<(PlanEntry, Option<Start>)> {
     let mut entry: PlanEntry = serde_json::from_str(text).map_err(|error| in_one_line(&error))?;
     entry.line = line;
-    if let Some(kinds) = factory.kinds
-        && !kinds.contains(&entry.kind)
-    {
-        anyhow::bail!(
-            "this factory has no program for kind {:?}: {}",
-            entry.kind,
-            if kinds.is_empty() {
-                String::from("it registers none")
-            } else {
-                format!("its kinds are {}", kinds.join(", "))
-            }
-        );
-    }
+    refuse_a_kind_with_no_program(&entry.kind, factory.kinds)?;
     let things: Vec<On> = entry
         .needs
         .iter()

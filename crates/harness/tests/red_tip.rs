@@ -20,7 +20,7 @@ impl RedTip {
         let world = World::new();
         let tip = git(&world.repo(), &["rev-parse", TIP]);
         let red_tip = RedTip { world, tip };
-        succeeds(red_tip.wf("compare", &["tracker", "add", "gated"]));
+        succeeds(red_tip.wf("compare", &["tracker", "add", "gated", "--kind", "issue"]));
         red_tip
     }
 
