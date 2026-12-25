@@ -311,7 +311,7 @@ pub use crate::observe::{OBSERVE_STEP, ObservedUnread, last_observed};
 pub use crate::old_outputs::cut_old_outputs;
 pub use crate::on_no_branch::sessions_work_on_no_branch;
 pub use crate::open_failure::RUN_AGAIN_STEP;
-pub use crate::outage::{OUTAGE_FILE, outage_file, unanswered_in};
+pub use crate::outage::{OUTAGE_FILE, github_outage, outage_file, unanswered_in};
 pub use crate::owner::{OwnerJobTag, OwnerScope};
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{EarlierRun, OwnerCheckRun, OwnerChecks};
@@ -446,11 +446,11 @@ pub use crate::words::{
 pub use crate::work::{
     CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
     Mode, NameGuard, Programs, SESSIONS_DIR, SessionCopyTag, SessionJobTag, StepTag, Tidied,
-    Watched, attempt_of_job, end_waits_left_open, ended_by_its_silence_limit, expected_length,
-    expected_length_under, expire_claims_of_gone_holders, expire_lapsed, finishes_waits,
-    hold_keeper, hold_lander, hold_name, hold_session, hold_stack_lander, holder_gone, lander_gone,
-    sees_a_lander, session_is_served, stops_claiming, tidy, usage_pause, work, work_one,
-    work_tree_of,
+    Watched, attempt_of_job, claimable_through, end_waits_left_open, ended_by_its_silence_limit,
+    expected_length, expected_length_under, expire_claims_of_gone_holders, expire_lapsed,
+    finishes_waits, hold_keeper, hold_lander, hold_name, hold_session, hold_stack_lander,
+    holder_gone, lander_gone, sees_a_lander, session_is_served, stops_claiming, tidy,
+    too_long_kinds, usage_pause, work, work_one, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Rebase, TreesHeld, Workspace, hold_trees};
 pub use cache::{entry_of, state_of};

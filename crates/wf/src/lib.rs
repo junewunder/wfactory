@@ -60,6 +60,7 @@ mod usage;
 mod verified;
 mod way_back;
 mod wf_source;
+mod why;
 
 use std::path::Path;
 use std::process::ExitCode;

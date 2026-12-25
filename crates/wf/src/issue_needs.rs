@@ -78,6 +78,56 @@ pub(crate) fn factory_holds(state_dir: &Path) -> anyhow::Result<Vec<FactoryHold>
     kept(state_dir, FACTORY_HOLDS)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum KeptHold {
+    Issue(String),
+    OthersWords,
+    Factorys {
+        why: String,
+        since: Option<Timestamp>,
+    },
+}
+
+fn is_an_issue(wait: &str) -> bool {
+    let Some((repo, rest)) = wait.split_once('#') else {
+        return false;
+    };
+    let names_a_repository = repo.is_empty() || (repo.contains('/') && !repo.contains(' '));
+    let number_ends = rest.find(|c: char| !c.is_ascii_digit());
+    names_a_repository && number_ends.is_some_and(|end| end > 0 && rest[end..].starts_with(" ("))
+}
+
+pub(crate) fn kept_holds(state_dir: &Path, key: &str) -> anyhow::Result<Vec<KeptHold>> {
+    let waits = with_what_each_waits_on(state_dir, &issue_waits(state_dir)?)?;
+    let mut holds = Vec::new();
+    for hold in factory_holds(state_dir)? {
+        if let Some(why) = hold.issues.get(key) {
+            holds.push(KeptHold::Factorys {
+                why: why.clone(),
+                since: Some(hold.since),
+            });
+        }
+    }
+    let is_told = |wait: &IssueWait| {
+        let line = key_and_why(&wait.line);
+        holds.iter().any(|hold| {
+            matches!((hold, &line), (KeptHold::Factorys { why, .. }, Some((_, words))) if why == words)
+        })
+    };
+    let others: Vec<KeptHold> = waits
+        .into_iter()
+        .filter(|wait| wait.key().as_deref() == Some(key) && !is_told(wait))
+        .flat_map(|wait| wait.on)
+        .map(|on| match on {
+            words if words == NOT_THE_FACTORYS_WORDS => KeptHold::OthersWords,
+            issue if is_an_issue(&issue) => KeptHold::Issue(issue),
+            why => KeptHold::Factorys { why, since: None },
+        })
+        .collect();
+    holds.extend(others);
+    Ok(holds)
+}
+
 fn kept<T: DeserializeOwned>(state_dir: &Path, name: &str) -> anyhow::Result<Vec<T>> {
     match std::fs::read(state_dir.join(name)) {
         Ok(data) => Ok(serde_json::from_slice(&data)?),

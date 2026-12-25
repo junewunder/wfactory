@@ -45,8 +45,8 @@ pub use page::{LANDED_ON_THE_PAGE, Page, Shows, write as write_page};
 pub use planned::WentWrong;
 
 #[cfg(test)]
-pub use queue::Listed;
-pub use queue::{Queue, QueueSeen, RunsDry, held_in_log, queue};
+pub use queue::HeldSeen;
+pub use queue::{InLine, Listed, Queue, QueueSeen, RunsDry, held_in_log, queue};
 
 pub use sessions::{SessionLine, sessions};
 

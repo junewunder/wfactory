@@ -29,7 +29,7 @@ pub struct Listed {
 }
 
 impl Listed {
-    pub(super) fn is_of(&self, queue: &lane::IssueQueue) -> bool {
+    pub fn is_of(&self, queue: &lane::IssueQueue) -> bool {
         self.label == queue.label && self.kind == queue.kind
     }
 }
@@ -69,6 +69,16 @@ pub struct TakeableLine {
     pub title: String,
     #[serde(skip)]
     pub(super) labels: Vec<String>,
+    #[serde(skip)]
+    kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct InLine {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue: Option<String>,
+    pub unit: Option<UnitId>,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -360,6 +370,52 @@ impl Queue {
             next.issues.retain(|issue| labels.takes(&issue.labels));
         }
         self.next.retain(|next| !next.issues.is_empty());
+    }
+
+    pub fn issues_ahead_of(
+        &self,
+        at: &lane::IssueRef,
+        label: &str,
+        taken: impl Fn(&[String]) -> bool,
+    ) -> Option<Vec<InLine>> {
+        let line = self
+            .next
+            .iter()
+            .find(|next| next.repo == at.repo && next.label == label)?;
+        let place = line
+            .issues
+            .iter()
+            .position(|issue| issue.number == at.number)?;
+        Some(
+            line.issues[..place]
+                .iter()
+                .filter(|issue| taken(&issue.labels))
+                .map(|issue| InLine {
+                    issue: Some(format!("{}#{}", line.repo, issue.number)),
+                    unit: issue.unit,
+                    title: issue.title.clone(),
+                })
+                .collect(),
+        )
+    }
+
+    pub fn units_ahead_of(
+        &self,
+        unit: UnitId,
+        taken: impl Fn(&str, &[String]) -> bool,
+    ) -> Option<Vec<InLine>> {
+        let place = self.takeable.iter().position(|line| line.unit == unit)?;
+        Some(
+            self.takeable[..place]
+                .iter()
+                .filter(|line| taken(&line.kind, &line.labels))
+                .map(|line| InLine {
+                    issue: None,
+                    unit: Some(line.unit),
+                    title: line.title.clone(),
+                })
+                .collect(),
+        )
     }
 
     pub(super) fn under(&self, labels: &LabelFilter) -> Takeable {
@@ -659,6 +715,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
                 unit: unit.id,
                 title: unit.title.clone(),
                 labels: unit.labels.clone(),
+                kind: unit.kind.clone(),
             });
         }
     }

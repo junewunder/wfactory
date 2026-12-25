@@ -34,6 +34,7 @@ mod up;
 mod update;
 mod usage;
 mod verified;
+mod why;
 mod work_lane;
 
 use std::collections::BTreeMap;
@@ -896,6 +897,9 @@ mod spelling_tests;
 
 #[cfg(test)]
 mod unapproved_tests;
+
+#[cfg(test)]
+mod why_tests;
 
 #[cfg(test)]
 mod remote_branches_tests;

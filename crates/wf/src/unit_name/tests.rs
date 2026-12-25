@@ -103,6 +103,7 @@ const TAKES_A_UNIT: &[Row] = &[
     ),
     ("log", "unit", &["--unit", U], Queued, Refused),
     ("session", "unit", &[U], Queued, Refused),
+    ("why", "which", &[U], Queued, Well),
     ("tracker add", "needs", &["x", "--needs", U], Queued, Well),
     ("tracker add", "like", &["--like", U], Queued, Refused),
     ("tracker label", "id", &[U, "+gpu"], Queued, Well),
@@ -236,6 +237,12 @@ fn runs(state: &Path, words: &[&str], queues: &[IssueQueue]) -> Result<(), Strin
                 &now,
                 Output::of(true),
             )
+            .map(drop)
+            .map_err(|error| format!("{error:#}"));
+    }
+    if let FactoryCommand::Why(args) = &cli.command {
+        return factory()
+            .why_from_the_store_alone(&args.which, state, now())
             .map(drop)
             .map_err(|error| format!("{error:#}"));
     }

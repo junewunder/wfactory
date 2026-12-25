@@ -846,7 +846,19 @@ fn claimable_under_a_hold(
     if !holds.any() {
         return Ok(None);
     }
-    let tracker = Tracker::new(setup.store);
+    let claimable = claimable_through(setup.store, &holds, now)?;
+    Ok(Some(UnderAHold {
+        holds,
+        claimable: claimable.into_iter().collect(),
+    }))
+}
+
+pub fn claimable_through(
+    store: &mut Store,
+    holds: &ClaimHolds,
+    now: Timestamp,
+) -> Result<BTreeSet<UnitId>, Error> {
+    let tracker = Tracker::new(store);
     let mut claimable = tracker.claimable(now)?;
     if holds.by_finish.is_some() {
         let to_finish = tracker.claimable_to_finish(now)?;
@@ -860,10 +872,7 @@ fn claimable_under_a_hold(
         let started = tracker.queued_and_started_before(now)?;
         claimable.retain(|unit| started.contains(unit));
     }
-    Ok(Some(UnderAHold {
-        holds,
-        claimable: claimable.into_iter().collect(),
-    }))
+    Ok(claimable)
 }
 
 fn waits_out_the_hold(setup: &mut Setup<'_>, holds: &ClaimHolds, mode: Mode) -> bool {
@@ -1144,7 +1153,7 @@ pub fn expected_length_under(
     Ok(tracker::median_finished_attempt(store.sql()?, kind)?.unwrap_or(DEFAULT_EXPECTED))
 }
 
-fn too_long_kinds(
+pub fn too_long_kinds(
     setup: &Setup<'_>,
     programs: &Programs,
     run: &tracker::Run,

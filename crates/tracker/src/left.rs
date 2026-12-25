@@ -122,14 +122,7 @@ fn why_queued(conn: &Connection, run: &Run, unit: UnitId, now: Timestamp) -> Res
     if !unmet.is_empty() {
         return Ok(format!("is queued and needs {}", unmet.join(" and ")));
     }
-    let draft: Option<String> = conn
-        .query_row(
-            "SELECT url FROM draft_close WHERE unit = ?1",
-            params![unit.0],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if let Some(url) = draft {
+    if let Some(url) = crate::needs::draft_being_closed(conn, unit)? {
         return Ok(format!(
             "is queued, and wf still closes the draft pull request of its earlier attempt, {url}"
         ));

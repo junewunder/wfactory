@@ -90,6 +90,10 @@ impl Tracker<'_> {
             .collect::<Result<_, _>>()?)
     }
 
+    pub fn draft_being_closed(&self, id: UnitId) -> Result<Option<String>, Error> {
+        draft_being_closed(self.store.sql()?, id)
+    }
+
     pub fn queued_and_started_before(&self, now: Timestamp) -> Result<BTreeSet<UnitId>, Error> {
         Ok(self
             .store
@@ -102,6 +106,16 @@ impl Tracker<'_> {
             })?
             .collect::<Result<_, _>>()?)
     }
+}
+
+pub(crate) fn draft_being_closed(conn: &Connection, id: UnitId) -> Result<Option<String>, Error> {
+    Ok(conn
+        .query_row(
+            "SELECT url FROM draft_close WHERE unit = ?1",
+            params![id.0],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 macro_rules! needs_met {

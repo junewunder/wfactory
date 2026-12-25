@@ -760,6 +760,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    `github_repository` reads the queue's repository from the checkout's `origin`.
    Only an open issue with the configured label is eligible.
    The factory's command `unapproved` lists the open issues without it, newest first; an overseer asks it with `--since run` when the queue runs low.
+   The factory's command `why` takes one unit or issue and says everything that holds it back from the lanes, or how many are ahead of it.
    Its lanes take issues by their priority in this machine's store, highest first, then by number; `status` shows that order.
    `tracker prioritize` sets it, also for an issue that has no unit yet.
    A lane lists a hundred issues at a time, oldest first, and reads the next page only when the pages so far gave it nothing to take, up to `ISSUE_PAGES_LIMIT` pages.
