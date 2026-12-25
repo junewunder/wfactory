@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use os::{
-    ForgetError, HeldPeak, InUse, Installed, JobName, JobSpec, Memory, Observed, Os, ReadLimits,
-    Service, StartError, Systemd,
+    ForgetError, HeldPeak, InUse, Installed, JobName, JobSpec, Memory, NoManager, Observed, Os,
+    ReadLimits, Service, StartError, Systemd,
 };
 
 const LIMIT: Duration = Duration::from_millis(300);
@@ -63,7 +63,7 @@ fn a_hanging_systemctl_is_unknown_within_the_limit_and_never_absent() {
     assert!(os.names("wf-test-limits-").is_err());
     let (answered, took) = timed(|| os.manager_answers());
     assert!(
-        matches!(&answered, Err(error) if error.why.contains("no answer")),
+        matches!(&answered, Err(NoManager::NoAnswer(error)) if error.why.contains("no answer")),
         "{answered:?}"
     );
     assert!(took < Duration::from_secs(3), "{took:?}");
@@ -276,7 +276,11 @@ fn garbage_or_a_failing_systemctl_is_unknown() {
         let os = Systemd::new().with_systemctl(&program).with_limit(LIMIT);
         let seen = os.observe(&name());
         assert!(matches!(seen, Observed::Unknown { .. }), "{file}: {seen:?}");
-        assert!(os.manager_answers().is_err(), "{file}");
+        let answered = os.manager_answers();
+        assert!(
+            matches!(answered, Err(NoManager::NoAnswer(_))),
+            "{file}: {answered:?}"
+        );
     }
 }
 
@@ -284,7 +288,27 @@ fn a_missing_systemctl_is_unknown() {
     let os = Systemd::new().with_systemctl("/nonexistent/systemctl");
     assert!(matches!(os.observe(&name()), Observed::Unknown { .. }));
     assert!(os.names("wf-").is_err());
-    assert!(os.manager_answers().is_err());
+    let answered = os.manager_answers();
+    assert!(
+        matches!(answered, Err(NoManager::Missing { .. })),
+        "{answered:?}"
+    );
+}
+
+fn a_systemctl_that_is_there_but_does_not_run_is_not_called_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let not_executable = dir.path().join("not-executable");
+    os::write_program_with_mode(&not_executable, "#!/bin/sh\n", 0o644).unwrap();
+    let without_its_shell = dir.path().join("without-its-shell");
+    os::write_program(&without_its_shell, "#!/nonexistent/sh\n").unwrap();
+    for program in [not_executable, without_its_shell] {
+        let answered = Systemd::new().with_systemctl(&program).manager_answers();
+        assert!(
+            matches!(answered, Err(NoManager::NoAnswer(_))),
+            "{}: {answered:?}",
+            program.display()
+        );
+    }
 }
 
 #[test]
@@ -294,6 +318,7 @@ fn every_call_has_a_time_limit_and_a_bad_answer_is_never_absent() {
     a_missing_systemd_run_is_a_start_nobody_was_asked_for();
     garbage_or_a_failing_systemctl_is_unknown();
     a_missing_systemctl_is_unknown();
+    a_systemctl_that_is_there_but_does_not_run_is_not_called_missing();
     a_meminfo_that_never_answers_is_unknown_within_the_limit();
 }
 
@@ -323,7 +348,8 @@ fn asking_whether_the_manager_answers_is_one_read_that_keeps_systemctls_words_wh
         .with_systemctl(&no_bus)
         .manager_answers()
         .unwrap_err();
-    assert!(refused.why.contains("No medium found"), "{refused}");
+    let said = refused.to_string();
+    assert!(said.contains("No medium found"), "{said}");
 }
 
 fn service(command: &str, dir: &Path) -> Service {

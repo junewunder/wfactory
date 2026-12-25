@@ -1,0 +1,2 @@
+What changed: os::Os::manager_answers returns Result<(), os::NoManager>. NoManager::Missing says that the program that asks the service manager is not on this machine, and NoManager::NoAnswer holds the os::Unreachable it returned before.
+What to do: only a job runner of your own that implements manager_answers changes. Return NoManager::NoAnswer(unreachable) where it returned the Unreachable, and NoManager::Missing { why } where the machine has no such manager at all.

@@ -20,6 +20,12 @@ impl Factory {
         out: Output,
     ) -> anyhow::Result<ExitCode> {
         let of = lane::LanderOf::chosen(self.scoped.as_ref(), args.scope.as_deref())?;
+        let os = os::job_runner();
+        if let Some(refused) =
+            crate::up::no_manager_for_the_jobs_of(&*os, crate::up::Starting::Lander)
+        {
+            anyhow::bail!(refused);
+        }
         let _lander = lane::hold_lander(state_dir, &self.branch, of.scope())?;
         let _awake = crate::awake::stay_awake(&match of.scope() {
             None => format!("the lander of {} is landing", self.branch),
@@ -29,7 +35,6 @@ impl Factory {
             "a lander works the main git checkout of the directory it runs in, even from one of its worktrees",
         )?;
         self.refuse_no_base_to_land_on(crate::up::Starting::Lander, &root)?;
-        let os = os::job_runner();
         let clock = SystemClock;
         let mut store = open_store(state_dir, clock.now())?;
         let mut setup = Setup {

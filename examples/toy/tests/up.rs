@@ -875,7 +875,7 @@ fn a_named_workers_missing_program_refuses_nothing_and_a_missing_python3_does() 
     for args in [&lane[..], &["up", "--lanes", "1", "--dry-run"]] {
         let output = with_a_named_worker(&PROGRAMS_OF_THE_TOY, args);
         assert!(output.status.success(), "{args:?}: {output:?}");
-        let refused = with_a_named_worker(&["git", "sh"], args);
+        let refused = with_a_named_worker(&["git", "sh", "systemctl"], args);
         assert!(!refused.status.success(), "{args:?}: {refused:?}");
         let said = String::from_utf8_lossy(&refused.stderr);
         assert!(said.contains("requires python3"), "{args:?}: {said}");

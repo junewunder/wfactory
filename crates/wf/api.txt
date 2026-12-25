@@ -136,6 +136,7 @@ enum machines::told_message::Event, unnamed
 enum machines::told_message::State, unnamed
 enum os::ForgetError, unnamed
 enum os::How, unnamed
+enum os::NoManager, unnamed
 enum os::Observed, unnamed
 enum os::StartError, unnamed
 enum os::admits::Admits, unnamed
@@ -1275,6 +1276,8 @@ field os::JobSpec::slots: Vec<String>
 field os::JobSpec::stop_timeout: std::time::Duration
 field os::JobSpec::time_limit: Option<std::time::Duration>
 field os::JobSpec::until_stopped: bool
+field os::NoManager::Missing::why: String
+field os::NoManager::NoAnswer::0: os::Unreachable
 field os::Observed::Ended::0: os::End
 field os::Observed::Running::memory_in_use: Option<os::held::InUse>
 field os::Observed::Running::pid: u32
@@ -2771,7 +2774,7 @@ fn os::Os::job_of_process(&self, u32) -> Option<os::name::JobName>
 fn os::Os::keep_held_peak(&self, &os::name::JobName, Option<os::held::HeldPeak>) -> Result<(), os::Unreachable>
 fn os::Os::line(&self) -> Result<Vec<os::line::InLine>, os::Unreachable>
 fn os::Os::lingering(&self) -> os::service::Lingering
-fn os::Os::manager_answers(&self) -> Result<(), os::Unreachable>
+fn os::Os::manager_answers(&self) -> Result<(), os::NoManager>
 fn os::Os::memory_available(&self) -> os::memory::Memory
 fn os::Os::memory_held(&self, &os::name::JobName) -> os::memory::Memory
 fn os::Os::memory_total(&self) -> os::memory::Memory
@@ -3188,6 +3191,7 @@ impl Clone for os::End
 impl Clone for os::ForgetError
 impl Clone for os::How
 impl Clone for os::JobSpec
+impl Clone for os::NoManager
 impl Clone for os::Observed
 impl Clone for os::Sandbox
 impl Clone for os::StartError
@@ -3691,6 +3695,7 @@ impl Eq for os::End
 impl Eq for os::ForgetError
 impl Eq for os::How
 impl Eq for os::JobSpec
+impl Eq for os::NoManager
 impl Eq for os::Observed
 impl Eq for os::Sandbox
 impl Eq for os::StartError
@@ -3850,6 +3855,7 @@ impl From<machines::Illegal> for store::error::Error
 impl From<machines::Illegal> for tracker::error::Error
 impl From<os::How> for jobs::types::Ended
 impl From<os::Unreachable> for jobs::error::Error
+impl From<os::Unreachable> for os::NoManager
 impl From<os::Unreachable> for os::StartError
 impl From<os::Unreachable> for os::promised::NotAdmitted
 impl From<os::Unreachable> for os::service::InstallError
@@ -4121,6 +4127,7 @@ impl PartialEq for os::End
 impl PartialEq for os::ForgetError
 impl PartialEq for os::How
 impl PartialEq for os::JobSpec
+impl PartialEq for os::NoManager
 impl PartialEq for os::Observed
 impl PartialEq for os::Sandbox
 impl PartialEq for os::StartError
@@ -4584,6 +4591,7 @@ impl std::error::Error for lane::missing_check_program::MissingCheckProgram
 impl std::error::Error for logdb::error::Error
 impl std::error::Error for machines::Illegal
 impl std::error::Error for os::ForgetError
+impl std::error::Error for os::NoManager
 impl std::error::Error for os::StartError
 impl std::error::Error for os::Unreachable
 impl std::error::Error for os::build::BuildUnread
@@ -4841,6 +4849,7 @@ impl std::fmt::Debug for os::End
 impl std::fmt::Debug for os::ForgetError
 impl std::fmt::Debug for os::How
 impl std::fmt::Debug for os::JobSpec
+impl std::fmt::Debug for os::NoManager
 impl std::fmt::Debug for os::Observed
 impl std::fmt::Debug for os::Sandbox
 impl std::fmt::Debug for os::StartError
@@ -5068,6 +5077,7 @@ impl std::fmt::Display for machines::planned_command::State
 impl std::fmt::Display for machines::told_message::Event
 impl std::fmt::Display for machines::told_message::State
 impl std::fmt::Display for os::ForgetError
+impl std::fmt::Display for os::NoManager
 impl std::fmt::Display for os::StartError
 impl std::fmt::Display for os::Unreachable
 impl std::fmt::Display for os::build::Build
@@ -6022,6 +6032,8 @@ variant os::ForgetError::NoAnswer {}
 variant os::How::Exited {}
 variant os::How::OutOfMemory
 variant os::How::Signaled {}
+variant os::NoManager::Missing {}
+variant os::NoManager::NoAnswer()
 variant os::Observed::Absent
 variant os::Observed::Ended()
 variant os::Observed::NotStarted
