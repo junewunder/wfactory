@@ -22,6 +22,13 @@ pub struct UpArgs {
     pub until: Option<crate::up::Until>,
     #[arg(
         long,
+        value_name = "START-END",
+        value_parser = crate::up::parse_hours,
+        help = "Lanes start new work only between these times of the day in this machine's time zone, such as 22:00-08:00, or none for all day. Outside them the run stays open: sessions running then go on, what was started finishes and lands, and lanes claim again when the hours begin. status says until when. --until still ends the run. A new run has none, an open run keeps its own"
+    )]
+    pub hours: Option<tracker::ClaimHours>,
+    #[arg(
+        long,
         value_name = "LABEL",
         value_parser = parse_only_label,
         help = "Lanes take only units carrying this label; repeat to take units carrying any of them; all takes units whatever their labels"
@@ -76,7 +83,7 @@ pub struct UpArgs {
     pub stack_lander: Option<bool>,
     #[arg(
         long,
-        conflicts_with_all = ["lanes", "kind", "until", "only", "grace", "hand_back", "when_quiet", "hold_claims", "change_setting", "keep_settings", "stack_lander"],
+        conflicts_with_all = ["lanes", "kind", "until", "hours", "only", "grace", "hand_back", "when_quiet", "hold_claims", "change_setting", "keep_settings", "stack_lander"],
         help = "Move the open run back to the wf build it was on before its last move, and to the store as it stood then, which status names. It stops the lanes, landers and every session started since, brings the kept store up to date from the branches, pull requests, issues and the store it replaces, and starts the lanes on the kept wf build. A unit that landed since is done, and one with work on its branch or a pull request goes on from there or is left stuck for you with the reason. The run keeps the lanes, stop time and settings it has now. The store it replaces is set aside in set-aside in the state directory. Cut off partway, run it again to finish. With --dry-run it changes nothing and lists each unit that changed since and what becomes of it"
     )]
     pub back: bool,
@@ -199,6 +206,31 @@ mod tests {
         assert!(
             FactoryCli::try_parse_from(["toy", "lane", "--name", "n", "--only", "all"]).is_err()
         );
+    }
+
+    #[test]
+    fn up_takes_hours_of_the_day_or_none_and_names_both_when_refusing_another_word() {
+        use clap::Parser;
+
+        use crate::cli::{FactoryCli, FactoryCommand};
+        let hours = |word: &str| {
+            let cli = FactoryCli::try_parse_from(["toy", "up", "--hours", word])
+                .map_err(|refused| refused.to_string())?;
+            let FactoryCommand::Up(up) = cli.command else {
+                panic!("{cli:?}");
+            };
+            Ok::<_, String>(up.hours)
+        };
+        let night = tracker::ClaimHours::Within("22:00-08:00".parse().unwrap());
+        assert_eq!(hours("22:00-08:00"), Ok(Some(night)));
+        assert_eq!(hours("none"), Ok(Some(tracker::ClaimHours::AllDay)));
+        for wrong in ["22:00", "8h", "08:00-08:00"] {
+            let refused = hours(wrong).unwrap_err();
+            assert!(
+                refused.contains("22:00-08:00") && refused.contains("none"),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

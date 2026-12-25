@@ -415,6 +415,49 @@ fn a_name_that_finds_no_unit_says_why() {
 }
 
 #[test]
+fn an_issue_with_no_unit_or_only_a_dropped_one_can_be_prioritized() {
+    let dir = tempfile::tempdir().unwrap();
+    factory_with(dir.path(), Queued);
+    let prioritize = |words: &[&str], queues: &[IssueQueue]| {
+        runs(
+            dir.path(),
+            &[&["tracker", "prioritize"][..], words].concat(),
+            queues,
+        )
+    };
+    let kept = || {
+        let store = open_store(dir.path(), now()).unwrap();
+        let kept = tracker::kept_priorities(store.sql().unwrap()).unwrap();
+        kept.into_iter()
+            .map(|kept| (kept.key, kept.priority))
+            .collect::<Vec<_>>()
+    };
+    prioritize(&["issue:2", "--first"], &[QUEUE]).unwrap();
+    assert!(kept().is_empty(), "its unit has the priority");
+    prioritize(&["O/R#9", "5"], &[QUEUE]).unwrap();
+    assert_eq!(kept(), [(String::from("github:o/r#9"), 5)]);
+    runs(dir.path(), &["tracker", "drop", "1"], &[QUEUE]).unwrap();
+    prioritize(&["issue:2", "--first"], &[QUEUE]).unwrap();
+    assert_eq!(kept()[1], (KEY.to_owned(), 6));
+    let units = Tracker::new(&mut open_store(dir.path(), now()).unwrap())
+        .list(None)
+        .unwrap();
+    assert_eq!(units.len(), 2, "no unit was made");
+
+    let elsewhere = prioritize(&["x/y#7", "5"], &[QUEUE]).unwrap_err();
+    assert!(
+        elsewhere.contains("no lane of this factory takes issues of x/y"),
+        "{elsewhere}"
+    );
+    let plain = prioritize(&["o/r#7", "5"], &[]).unwrap_err();
+    assert!(plain.contains("the factory's own command"), "{plain}");
+    for words in [&["issue:9"][..], &["issue:9", "5", "--first"]] {
+        prioritize(words, &[QUEUE]).unwrap_err();
+    }
+    assert_eq!(kept().len(), 2);
+}
+
+#[test]
 fn an_exempted_issue_is_matched_against_the_queues_that_can_be_read() {
     let dir = tempfile::tempdir().unwrap();
     factory_with(dir.path(), Queued);

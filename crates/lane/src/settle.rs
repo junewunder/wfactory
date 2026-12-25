@@ -36,7 +36,7 @@ impl Cx<'_> {
         let mut next = ask.clone();
         let mut waited = 0;
         loop {
-            let said = self.session(workspace, &next)?;
+            let said = self.session_again_if_a_repair_is_lost(workspace, &next)?;
             if waited == rounds {
                 return Ok(said);
             }

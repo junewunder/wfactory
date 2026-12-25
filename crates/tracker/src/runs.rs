@@ -7,7 +7,10 @@ use store::Store;
 
 use crate::acting::{Stood, log_owner_action};
 use crate::grants::{grants, grants_used, needed_to_change};
-use crate::{Acting, Error, GoalSeat, Grantable, LabelFilter, OwnerAction, Retrying, UnitId};
+use crate::{
+    Acting, ClaimHours, Error, GoalSeat, Grantable, Hours, LabelFilter, OwnerAction, Retrying,
+    UnitId,
+};
 
 pub const DEFAULT_GRACE: SignedDuration = SignedDuration::from_mins(20);
 pub const LANE_HOLDER_PREFIX: &str = "lane-";
@@ -53,6 +56,8 @@ pub struct Run {
     pub kinds: Vec<String>,
     pub stack_lander: bool,
     pub until: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hours: Option<Hours>,
     #[serde(with = "grace_ms")]
     pub grace: SignedDuration,
     pub ended_at: Option<Timestamp>,
@@ -247,6 +252,7 @@ pub enum Only {
 pub struct Up {
     pub lanes: Option<u32>,
     pub until: StopTime,
+    pub hours: ClaimHours,
     pub only: Only,
     pub kinds: Option<Vec<String>>,
     pub grace: Option<SignedDuration>,
@@ -258,6 +264,7 @@ struct Settings {
     lanes: u32,
     only: Vec<String>,
     until: Option<Timestamp>,
+    hours: Option<Hours>,
     grace: SignedDuration,
     kinds: Vec<String>,
     stack_lander: bool,
@@ -274,6 +281,11 @@ impl Up {
             (StopTime::At(until), _) => Some(until),
             (StopTime::Clear, _) | (StopTime::Keep, None) => None,
             (StopTime::Keep, Some(run)) => run.until.filter(|_| !undoes_down),
+        };
+        let hours = match self.hours {
+            ClaimHours::Within(hours) => Some(hours),
+            ClaimHours::AllDay => None,
+            ClaimHours::Keep => open.and_then(|run| run.hours),
         };
         let grace = match (self.grace, open) {
             (Some(grace), _) => grace,
@@ -302,6 +314,7 @@ impl Up {
             lanes,
             only,
             until,
+            hours,
             grace,
             kinds,
             stack_lander,
@@ -311,7 +324,13 @@ impl Up {
 
 impl Settings {
     fn grants_needed(&self, open: &Run) -> Vec<Grantable> {
-        needed_to_change(open, self.until, &self.only, &self.kinds, self.lanes)
+        needed_to_change(
+            open,
+            (self.until, self.hours),
+            &self.only,
+            &self.kinds,
+            self.lanes,
+        )
     }
 }
 
@@ -480,13 +499,14 @@ impl<'store> Runs<'store> {
         };
         let only = serde_json::json!(settings.only).to_string();
         let until = settings.until.map(Timestamp::as_millisecond);
+        let hours = settings.hours.map(|hours| hours.to_string());
         let grace = grace_millis(settings.grace);
         let kinds = serde_json::json!(settings.kinds).to_string();
         let (id, new) = match &found {
             None => {
                 change.sql().execute(
-                    "INSERT INTO run (started_at, upped_at, lanes, only_labels, until, grace_ms, lane_kinds, stack_lander)
-                     VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    "INSERT INTO run (started_at, upped_at, lanes, only_labels, until, grace_ms, lane_kinds, stack_lander, hours)
+                     VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![
                         now.as_millisecond(),
                         settings.lanes,
@@ -494,7 +514,8 @@ impl<'store> Runs<'store> {
                         until,
                         grace,
                         kinds,
-                        settings.stack_lander
+                        settings.stack_lander,
+                        hours
                     ],
                 )?;
                 (RunId(change.sql().last_insert_rowid()), true)
@@ -502,7 +523,7 @@ impl<'store> Runs<'store> {
             Some(run) => {
                 change.sql().execute(
                     "UPDATE run SET upped_at = max(?2, started_at), lanes = ?3, only_labels = ?4,
-                       until = ?5, grace_ms = ?6, lane_kinds = ?7, stack_lander = ?8 WHERE id = ?1",
+                       until = ?5, grace_ms = ?6, lane_kinds = ?7, stack_lander = ?8, hours = ?9 WHERE id = ?1",
                     params![
                         run.id.0,
                         now.as_millisecond(),
@@ -511,7 +532,8 @@ impl<'store> Runs<'store> {
                         until,
                         grace,
                         kinds,
-                        settings.stack_lander
+                        settings.stack_lander,
+                        hours
                     ],
                 )?;
                 crate::seats::up_brings_back(&mut change, run.id, self.acting.name(), now)?;
@@ -521,12 +543,14 @@ impl<'store> Runs<'store> {
         let run = load(change.sql(), id)?.ok_or(Error::NoSuchRun(id))?;
         change.commit()?;
         let until = run.until.map(|until| until.to_string());
+        let hours = run.hours.map(|hours| hours.to_string());
         if new {
             tracing::info!(
                 name: "run.opened",
                 run = run.id.0,
                 lanes = run.lanes,
                 until,
+                hours,
                 grace_ms = grace_millis(run.grace),
                 only = ?run.only,
                 kinds = ?run.kinds,
@@ -539,6 +563,7 @@ impl<'store> Runs<'store> {
                 run = run.id.0,
                 lanes = run.lanes,
                 until,
+                hours,
                 grace_ms = grace_millis(run.grace),
                 only = ?run.only,
                 kinds = ?run.kinds,
@@ -908,7 +933,7 @@ pub fn queued_kinds(conn: &Connection) -> Result<Vec<String>, Error> {
         .collect::<Result<_, _>>()?)
 }
 
-const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at, build_schema, stack_lander, environment, environment_at";
+const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at, build_schema, stack_lander, environment, environment_at, hours";
 
 pub fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
     let id: Option<i64> = conn
@@ -965,6 +990,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
     let stack_lander: bool = row.get(12)?;
     let environment: Option<String> = row.get(13)?;
     let environment_at: Option<i64> = row.get(14)?;
+    let hours: Option<String> = row.get(15)?;
     Ok((|| {
         Ok(Run {
             id,
@@ -984,6 +1010,15 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
             stack_lander,
             until: until
                 .map(|until| corrupt_time(id, "until", until))
+                .transpose()?,
+            hours: hours
+                .map(|hours| {
+                    hours.parse().map_err(|_| Error::CorruptRun {
+                        id,
+                        column: "hours",
+                        value: hours,
+                    })
+                })
                 .transpose()?,
             grace: SignedDuration::from_millis(grace),
             ended_at: ended_at

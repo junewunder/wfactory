@@ -152,6 +152,27 @@ fn a_failing_job_runs_to_its_exit_code_with_output_transitions_and_log() {
 }
 
 #[test]
+fn a_job_whose_command_holds_a_long_prompt_takes_one_line_of_the_list_and_is_shown_whole() {
+    let mut factory = Factory::new();
+    let prompt = "one line of a prompt\n".repeat(300);
+    let (id, _) = factory.start(&["sh", "-c", "exit 0", &prompt]);
+    assert_eq!(factory.wait(&id).0, Some(0));
+    for asked in [
+        &["job", "list"][..],
+        &["job", "list", "--all"],
+        &["job", "list", "--state", "exited"],
+    ] {
+        let listed = factory.run(asked);
+        assert!(listed.status.success(), "{listed:?}");
+        let said = String::from_utf8(listed.stdout).unwrap();
+        assert_eq!(said.lines().count(), 2, "{asked:?}: {said}");
+        assert!(said.contains("sh -c exit 0 one line of a prompt"), "{said}");
+    }
+    let shown = String::from_utf8(factory.run(&["job", "show", &id]).stdout).unwrap();
+    assert!(shown.contains(&prompt), "{shown}");
+}
+
+#[test]
 fn a_wait_for_several_jobs_ends_with_the_first_that_ends_and_names_the_ones_still_running() {
     let mut factory = Factory::new();
     let (long, long_name) = factory.start(&["sleep", "60"]);

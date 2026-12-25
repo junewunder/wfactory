@@ -3,7 +3,9 @@
 use jiff::Timestamp;
 use machines::unit::State;
 use store::Store;
-use tracker::{Acting, Error, Grantable, Only, RunId, Runs, StopTime, Tracker, UnitId, Up};
+use tracker::{
+    Acting, ClaimHours, Error, Grantable, Only, RunId, Runs, StopTime, Tracker, UnitId, Up,
+};
 
 fn at(second: i64) -> Timestamp {
     Timestamp::from_second(1_700_000_000 + second).unwrap()
@@ -240,4 +242,24 @@ fn only_the_owner_grants_with_a_reason_in_a_run_that_has_not_ended() {
     ));
     let granted = grant(&owner, run, "why").unwrap();
     assert_eq!(Runs::new(&mut store).grants().unwrap(), [granted]);
+}
+
+#[test]
+fn an_up_for_the_owner_may_give_a_run_hours_but_needs_a_grant_to_change_or_drop_them() {
+    let (_dir, mut store) = store();
+    let run = open(&mut store, 0);
+    let mut runs = Runs::new(&mut store).acting(&overseer());
+    let up = |hours| Up {
+        hours,
+        ..Up::default()
+    };
+    let within = |hours: &str| ClaimHours::Within(hours.parse().unwrap());
+    runs.up(&up(within("22:00-08:00")), at(1)).unwrap();
+    runs.up(&up(within("22:00-08:00")), at(2)).unwrap();
+    for other in [within("18:00-08:00"), ClaimHours::AllDay] {
+        let refused = runs.up(&up(other), at(3)).unwrap_err();
+        assert_eq!(missing(refused), [Grantable::WiderRun]);
+    }
+    let kept = runs.get(run).unwrap().hours;
+    assert_eq!(kept, Some("22:00-08:00".parse().unwrap()));
 }

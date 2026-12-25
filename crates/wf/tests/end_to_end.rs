@@ -218,6 +218,43 @@ fn park_and_unpark_through_the_binary() {
     assert_eq!(events, vec!["park", "unpark", "claim"]);
 }
 
+#[test]
+fn show_folds_renewals_in_its_text_and_keeps_every_row_and_full_name_in_json() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    let holder = "session-".repeat(20);
+    wf(state_dir, &["tracker", "add", "one"]);
+    wf(state_dir, &["tracker", "claim", "--holder", &holder]);
+    for _ in 0..5 {
+        wf(state_dir, &["tracker", "renew", "1", "--attempt", "1"]);
+    }
+    wf(state_dir, &["tracker", "finish", "1", "--attempt", "1"]);
+
+    let shown = wf_json(state_dir, &["tracker", "show", "1"]);
+    let transitions = shown["transitions"].as_array().unwrap();
+    let events: Vec<&str> = transitions
+        .iter()
+        .map(|transition| transition["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        events,
+        [
+            "claim", "renew", "renew", "renew", "renew", "renew", "finish"
+        ]
+    );
+    assert!(transitions.iter().all(|row| row["actor"] == holder));
+
+    let human = String::from_utf8(wf(state_dir, &["tracker", "show", "1"]).stdout).unwrap();
+    let rows: Vec<&str> = human.lines().filter(|line| line.contains("-->")).collect();
+    assert_eq!(rows.len(), 3, "{human}");
+    let last = transitions[5]["at"].as_str().unwrap();
+    assert!(
+        rows[1].ends_with(&format!("5 renewals, the last at {last}")),
+        "{human}"
+    );
+    assert!(rows.iter().all(|row| !row.contains(&holder)), "{human}");
+}
+
 fn called_off_while_it_waits(call: &str, settle: &[&str]) -> String {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path();

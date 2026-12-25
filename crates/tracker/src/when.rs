@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
+use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use machines::unit::State;
 use rusqlite::Connection;
@@ -13,6 +15,8 @@ use crate::{
     Error, Need, Needed, On, Run, Stands, Tracker, Unit, UnitId, WaitsOn, lane_of_holder, load,
     open_lane_waits,
 };
+
+const DAYS_OF_HOURS_PLAYED: i64 = 60;
 
 #[derive(Debug, Clone, Default)]
 pub struct ClaimRules {
@@ -107,6 +111,17 @@ impl Lanes {
             }
         }
         Ok(lanes)
+    }
+
+    fn closed(&self, now: Timestamp, zone: &TimeZone) -> Vec<Range<i64>> {
+        self.run
+            .as_ref()
+            .and_then(|run| run.hours)
+            .map(|hours| hours.closed(now, zone, DAYS_OF_HOURS_PLAYED))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|closed| closed.from.as_millisecond()..closed.until.as_millisecond())
+            .collect()
     }
 
     fn held_by(&self, holder: Option<&str>) -> Option<usize> {
@@ -354,6 +369,7 @@ impl Foresight<'_> {
         Ok(Work {
             seed: unit.id.0.unsigned_abs(),
             is_new: unit.state == State::Queued,
+            was_started: unit.attempt > 0,
             begins,
             lanes: self.lanes.that_take(unit, self.rules),
             last_claim: self.lanes.last_claim(unit, self.rules),
@@ -424,7 +440,12 @@ impl Tracker<'_> {
             .iter()
             .map(|unit| foresight.work(unit, &places, &every_kinds))
             .collect::<Result<_, _>>()?;
-        let ends = play(&works, &foresight.lanes.lanes, now.as_millisecond());
+        let ends = play(
+            &works,
+            &foresight.lanes.lanes,
+            &foresight.lanes.closed(now, &TimeZone::system()),
+            now.as_millisecond(),
+        );
         let mut units = Vec::new();
         let mut last_ends: Option<Vec<Option<i64>>> = None;
         let mut with_a_time = 0;

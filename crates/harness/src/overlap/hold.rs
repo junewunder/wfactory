@@ -64,8 +64,15 @@ fn held(listed: &ListedIssues<'_>) -> anyhow::Result<BTreeMap<u64, IssueHold>> {
     for unread in &in_flight.unread {
         log_unread(unread);
     }
+    let kept: BTreeMap<String, i64> = tracker::kept_priorities(store.sql()?)?
+        .into_iter()
+        .map(|kept| (kept.key, kept.priority))
+        .collect();
     let priority = |issue: &Issue| {
         let key = issue_key(listed.repo, issue.number);
+        if let Some(priority) = kept.get(&key) {
+            return *priority;
+        }
         units
             .iter()
             .rev()

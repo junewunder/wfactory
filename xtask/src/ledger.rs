@@ -81,6 +81,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "`hold` keeps lanes from claiming a unit none has started",
     },
     Promise {
+        name: "outside-its-hours-a-run-starts-no-new-unit",
+        opening: "`up --hours 22:00-08:00` has the run's lanes start new units only between those",
+    },
+    Promise {
         name: "a-message-to-a-session-is-given-once",
         opening: "`tracker tell UNIT TEXT` reaches the session or review running on a unit",
     },

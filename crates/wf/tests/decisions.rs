@@ -78,7 +78,7 @@ impl Fixture {
         self.act(second, by, why, |store, acting| {
             Tracker::new(store)
                 .acting(acting)
-                .prioritize(tracker::UnitId(2), second)
+                .prioritize(tracker::UnitId(2), second, at(second))
                 .unwrap();
         });
     }
@@ -356,6 +356,24 @@ fn an_exemption_is_listed_by_its_issue_until_that_has_a_unit() {
             .collect::<Vec<_>>()
             .join(" "),
         "overseer-1 exempt github:o/r#7 it ends the conflicts"
+    );
+}
+
+#[test]
+fn a_priority_kept_for_an_issue_with_no_unit_is_listed_by_the_issue() {
+    let mut fixture = Fixture::new();
+    fixture.up(0, OWNER_ACTOR, "");
+    fixture.act(10, FIRST, "it blocks the most", |store, acting| {
+        Tracker::new(store)
+            .acting(acting)
+            .prioritize_issue("github:o/r#7", tracker::NewPriority::First, at(10))
+            .unwrap();
+    });
+    let said = fixture.said(&["report", "decisions"]);
+    assert!(
+        said.lines().last().unwrap().contains("github:o/r#7")
+            && said.contains("it blocks the most"),
+        "{said}"
     );
 }
 

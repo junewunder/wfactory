@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
 
+use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
 use machines::claim_hold::{Event, State};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tracker::RunId;
+use tracker::{Hours, Run};
 
 use crate::github::write_github;
 use crate::hand_hold::{HeldByHand, held_by_hand, last_held_by_hand_at};
@@ -168,15 +169,39 @@ fn held_by_up(state_dir: &Path, now: Timestamp) -> Result<Option<ClaimsHeld>, Er
     Ok((!name_free(state_dir, CLAIM_HOLD_DIR, LOCK)?).then_some(held))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct OutsideHours {
+    pub hours: Hours,
+    pub until: Timestamp,
+}
+
+impl OutsideHours {
+    fn of(run: &Run, now: Timestamp, zone: &TimeZone) -> Option<OutsideHours> {
+        let hours = run.hours?;
+        let until = hours.closed_until(now, zone)?;
+        Some(OutsideHours { hours, until })
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClaimHolds {
     pub by_up: Option<ClaimsHeld>,
     pub by_hand: Option<HeldByHand>,
+    pub by_hours: Option<OutsideHours>,
 }
 
 impl ClaimHolds {
     pub fn any(&self) -> bool {
-        self.by_up.is_some() || self.by_hand.is_some()
+        self.by_up.is_some() || self.by_hand.is_some() || self.by_hours.is_some()
+    }
+
+    pub fn look_again_after(&self, idle: SignedDuration, now: Timestamp) -> SignedDuration {
+        if self.by_up.is_some() || self.by_hand.is_some() {
+            return idle.min(HELD_RELOOK);
+        }
+        self.by_hours
+            .map_or(idle, |hours| idle.min(hours.until.duration_since(now)))
+            .max(SignedDuration::ZERO)
     }
 
     pub(crate) fn why(&self) -> String {
@@ -185,9 +210,13 @@ impl ClaimHolds {
             format!("{}: {}", held.by, why.unwrap_or("no reason given"))
         });
         let by_up = self.by_up.as_ref().map(|held| held.why.clone());
+        let by_hours = self
+            .by_hours
+            .map(|outside| format!("outside the run's hours {}", outside.hours));
         by_hand
             .into_iter()
             .chain(by_up)
+            .chain(by_hours)
             .collect::<Vec<_>>()
             .join("; ")
     }
@@ -195,9 +224,11 @@ impl ClaimHolds {
     pub(crate) fn until(&self) -> String {
         let by_hand = self.by_hand.as_ref().map(HeldByHand::ends);
         let by_up = self.by_up.as_ref().map(|held| held.until.to_string());
+        let by_hours = self.by_hours.map(|outside| outside.until.to_string());
         by_hand
             .into_iter()
             .chain(by_up)
+            .chain(by_hours)
             .collect::<Vec<_>>()
             .join("; ")
     }
@@ -210,16 +241,30 @@ fn or_none<T>(read: Result<Option<T>, Error>) -> Option<T> {
     })
 }
 
-pub fn claim_holds(state_dir: &Path, open_run: Option<RunId>, now: Timestamp) -> ClaimHolds {
+pub fn claim_holds(
+    state_dir: &Path,
+    open_run: Option<&Run>,
+    now: Timestamp,
+    zone: &TimeZone,
+) -> ClaimHolds {
     ClaimHolds {
         by_up: or_none(held_by_up(state_dir, now)),
-        by_hand: open_run.and_then(|run| or_none(held_by_hand(state_dir, run, now))),
+        by_hand: open_run.and_then(|run| or_none(held_by_hand(state_dir, run.id, now))),
+        by_hours: open_run.and_then(|run| OutsideHours::of(run, now, zone)),
     }
 }
 
-pub fn claims_last_held_at(state_dir: &Path, run: RunId, now: Timestamp) -> Option<Timestamp> {
+pub fn claims_last_held_at(
+    state_dir: &Path,
+    run: &Run,
+    now: Timestamp,
+    zone: &TimeZone,
+) -> Option<Timestamp> {
     let by_up = or_none(last_hold_of_an_up(state_dir)).map(|held| held.last_held_at);
-    by_up.max(or_none(last_held_by_hand_at(state_dir, run, now)))
+    let by_hours = run.hours.map(|hours| hours.last_closed_at(now, zone));
+    by_up
+        .max(or_none(last_held_by_hand_at(state_dir, run.id, now)))
+        .max(by_hours)
 }
 
 #[cfg(test)]
@@ -232,7 +277,7 @@ mod tests {
     const WAIT: SignedDuration = SignedDuration::from_hours(2);
 
     fn claims_held(state_dir: &std::path::Path, now: Timestamp) -> Option<ClaimsHeld> {
-        crate::claim_holds(state_dir, None, now).by_up
+        crate::claim_holds(state_dir, None, now, &jiff::tz::TimeZone::UTC).by_up
     }
 
     fn began() -> Timestamp {

@@ -93,6 +93,7 @@ mod pull_request;
 mod recorded;
 mod red_at_base;
 mod references;
+mod repair_again;
 mod resolver;
 mod review;
 mod reviewed_before;
@@ -183,7 +184,7 @@ pub use crate::check_again::{
 };
 pub use crate::check_answer::CheckAnswer;
 pub use crate::claim_hold::{
-    CLAIM_HOLD_DIR, ClaimHold, ClaimHolds, ClaimsHeld, HELD_RELOOK, LAST_LOOK_TAKES,
+    CLAIM_HOLD_DIR, ClaimHold, ClaimHolds, ClaimsHeld, LAST_LOOK_TAKES, OutsideHours,
     THE_MOVE_TAKES, claim_holds, claims_last_held_at,
 };
 pub use crate::claude::{
@@ -306,6 +307,9 @@ pub use crate::pull_request::{
 pub use crate::pull_request::{IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
 pub use crate::recorded::{NotSure, WhyNotSure};
 pub use crate::references::{Reference, Repository, without_scheme};
+pub use crate::repair_again::{
+    AFTER_A_LOST_REPAIR, REPAIR_PAUSE_STEP, REPAIRS_ASKED_AGAIN, lost_in_words,
+};
 pub use crate::resolver::{RESOLVE_STEP, ResolveFn, Resolver};
 pub use crate::review::{
     AnotherApproach, DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER,
@@ -718,6 +722,7 @@ pub struct Cx<'a> {
     runs_again: Option<open_failure::RunsAgain>,
     files_further: Option<further_findings::FilesFurther>,
     moved_base_rounds: u32,
+    lost_repairs: Option<Vec<String>>,
     fence: Fence,
     suspended: Option<String>,
     handed_back: Option<crate::journal::HandedBack>,
@@ -755,6 +760,7 @@ impl<'a> Cx<'a> {
             runs_again: None,
             files_further: None,
             moved_base_rounds: MOVED_BASE_ROUNDS,
+            lost_repairs: None,
             fence: Fence::Claim,
             suspended: None,
             handed_back: None,
@@ -800,6 +806,7 @@ impl<'a> Cx<'a> {
             runs_again: None,
             files_further: None,
             moved_base_rounds: MOVED_BASE_ROUNDS,
+            lost_repairs: None,
             fence: Fence::Candidate(entry.candidate),
             suspended: None,
             handed_back: None,

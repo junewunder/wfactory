@@ -209,6 +209,7 @@ pub struct Lane<'h> {
     pub owner_program: lane::Program,
     pub prepare: Option<lane::Prepare>,
     pub resolvers: Vec<Resolver>,
+    pub path: Option<PathBuf>,
 }
 
 impl<'h> Lane<'h> {
@@ -223,6 +224,7 @@ impl<'h> Lane<'h> {
             owner_program: owner_merges,
             prepare: None,
             resolvers: Vec::new(),
+            path: None,
         }
     }
 
@@ -264,6 +266,11 @@ impl<'h> Lane<'h> {
         setup.settings.build = self.build.clone().into();
         setup.settings.resolvers = self.resolvers.clone();
         setup.prepare = self.prepare;
+        if let Some(path) = &self.path {
+            setup
+                .passed_env
+                .insert(String::from("PATH"), path.display().to_string());
+        }
         setup.between_polls = Some(&run_probes);
         lane::work(
             &mut setup,

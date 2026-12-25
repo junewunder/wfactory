@@ -116,6 +116,7 @@ machines! {
     pub mod hook_handler;
     pub mod opened_session;
     pub mod hold_exemption;
+    pub mod kept_priority;
     pub mod held_watch;
     pub mod folder_wait;
     pub mod agent_call;

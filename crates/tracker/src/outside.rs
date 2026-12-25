@@ -8,6 +8,7 @@ use crate::added::{insert_unit, log_added, refuse_unfit};
 use crate::branches::NamedBy;
 use crate::fences::{NewFence, record_fence};
 use crate::needs::CLAIMABLE;
+use crate::priorities::give_kept_priority;
 use crate::{
     Claim, Error, Hold, Keeps, LabelFilter, NewUnit, Tracker, Unit, UnitId, Wait, apply,
     lease_until, load, queue_full, waiting_to_land,
@@ -155,16 +156,17 @@ impl Tracker<'_> {
         }
         let (id, added) = match found {
             Some(id) => (id, false),
-            None => (
-                insert_unit(
+            None => {
+                let id = insert_unit(
                     change.sql(),
                     &candidate.as_new_unit(),
                     Some(&candidate.key),
                     NamedBy::OutsideKey(&candidate.key),
                     now,
-                )?,
-                true,
-            ),
+                )?;
+                give_kept_priority(&mut change, &candidate.key, id, now)?;
+                (id, true)
+            }
         };
         let unit = apply(
             &mut change,

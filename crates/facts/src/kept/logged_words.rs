@@ -49,6 +49,7 @@ pub const WORDS_IN_EVENTS: &[(&str, &[&str])] = &[
     ),
     ("plans.made", &["died"]),
     (PROBE_MET, &["detail"]),
+    ("pull_request.repair_asked_again", &["why"]),
     ("question.added", &["title", "options"]),
     ("question.resolved", &["chosen", "note"]),
     ("reading.ended", &["why"]),
@@ -243,6 +244,7 @@ fn quote(
         first: at,
         last: at,
         bytes: std::mem::take(&mut bytes),
+        whole_file: None,
     });
     Ok(Some(Quote {
         row,

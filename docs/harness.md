@@ -114,6 +114,10 @@ Everything it promises nothing about is the factory's own Rust.
   When the review that uses the last of `rounds` was told to choose between the last fixes and another approach, and named fixes, one more session makes them.
   A failure the stack lander reports on a commit of the branch that the pull request does not hold yet uses neither: those repairs have their own limit, set with `cx.limit_moved_base_rounds`.
   When the pull request already holds that commit, nothing moved, and the failure uses one of `rounds`.
+  A fix session that is lost, because it could not be started or its process ended without an answer, is asked for again in the same attempt, twice at most, after pauses of 1 and 2 minutes, and uses none of these limits.
+  What it left in the work tree is committed first, and the next session is told to carry on from there.
+  When every try is lost, the attempt is handed back with how each one was.
+  A fix session that submitted nothing though its program ended well is not asked for again, nor is one someone stopped, and one refused for a usage limit waits for the plan like any other session.
   Choosing other checks for the same files counts as a correction too, so the fix is gated with them and reviewed again.
   A fix that failed the gate stays in the tree for the next session in the same way.
   If that session changes nothing and the gate now passes, the unit goes on to landing, unless something besides the gate is still asked of that head: a review or a check on the host, also one that spoke before someone else pushed that head, or a fix to make again because that push conflicted with it.
@@ -354,6 +358,10 @@ Everything it promises nothing about is the factory's own Rust.
 - `hold` keeps lanes from claiming a unit none has started, until `go-on` or for the length given with `--for`, and everything started goes on and lands.
   Unlike `--hold-claims`, it leaves a unit that was never started in the queue also when one in flight waits for it.
   Lanes claim once neither hold stands, and a hold ends with its run.
+- `up --hours 22:00-08:00` has the run's lanes start new units only between those times of the day, in the time zone of the machine they run on, until `up --hours none`.
+  Outside them it acts like `hold`: the run stays open, sessions running at the end go on, and everything started finishes and lands, but a unit that was never started stays queued also when one in flight waits for it.
+  A time the clocks skip counts as reached when they jump over it, and of one that comes twice the first counts.
+  `--until` and `down` end the run inside the hours and outside them.
 - `tracker tell UNIT TEXT` reaches the session or review running on a unit, once and only there.
   The text comes in front of the next answer any wf tool gives it, marked as from the person who runs the factory.
   It counts as given before that answer is sent, so calls answered at once give it once, and a tool server that dies right then takes it along.
@@ -601,7 +609,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    For a GitHub queue like this repo’s, use `Factory::issue_lane` and schedule `Hand::issue_needs` for status and local waits.
    Only an open issue with the configured label is eligible.
    The factory's command `unapproved` lists the open issues without it, newest first; an overseer asks it with `--since run` when the queue runs low.
-   Its lanes take issues by the priority of their unit in this machine's store, highest first, then by number; `status` shows that order.
+   Its lanes take issues by their priority in this machine's store, highest first, then by number; `status` shows that order.
+   `tracker prioritize` sets it, also for an issue that has no unit yet.
    A lane lists a hundred issues at a time, oldest first, and reads the next page only when the pages so far gave it nothing to take, up to `ISSUE_PAGES_LIMIT` pages.
    A listing that stops there logs `issues.listing_cut_short`, and `status` says it is not complete.
    Anyone or anything able to apply that label can admit work, so leave it off public issue forms.
