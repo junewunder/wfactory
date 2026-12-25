@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 
+use crate::open_value;
+
 pub const FILE: &str = "wf.toml";
 const GIVEN_TWICE: &str = "duplicate key";
 const OF_AN_OPEN_LIST: [&str; 3] = [
@@ -8,6 +10,7 @@ const OF_AN_OPEN_LIST: [&str; 3] = [
     "unclosed array",
 ];
 const AS_TOML: &str = "write each line as key = value, with text in \"quotes\" and a list in [\"square\", \"brackets\"]";
+const AS_HEADER: &str = "write [check.NAME] or [job.NAME] on a line of its own";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{FILE}:{line}: {}{wrong}; {fix}", before_the_rest(.key))]
@@ -38,8 +41,10 @@ fn one_on_each_line(mistakes: &[Mistake]) -> String {
 pub(crate) struct Found<'t> {
     text: &'t str,
     mistakes: Vec<Mistake>,
+    entry_lines: Vec<usize>,
     unreadable: BTreeSet<usize>,
     may_lack_what_was_written: bool,
+    has_unreadable_header: bool,
 }
 
 impl<'t> Found<'t> {
@@ -47,8 +52,10 @@ impl<'t> Found<'t> {
         let mut found = Found {
             text,
             mistakes: Vec::new(),
+            entry_lines: open_value::entry_lines(text),
             unreadable: BTreeSet::new(),
             may_lack_what_was_written: false,
+            has_unreadable_header: false,
         };
         let mut second_copy = None;
         let mut has_open_list = false;
@@ -59,23 +66,27 @@ impl<'t> Found<'t> {
             let is_given_twice = error.message() == GIVEN_TWICE;
             found.may_lack_what_was_written |= !is_given_twice;
             let header = found.header_above(line);
+            found.has_unreadable_header |= !is_given_twice && header == line;
             if !is_new || has_open_list || (is_given_twice && second_copy == Some(header)) {
                 continue;
             }
-            let (line, wrong, fix) = if is_given_twice {
+            let entry = found.entry_line(line);
+            let (line, entry, wrong, fix) = if is_given_twice {
                 if header == line {
                     second_copy = Some(line);
                 }
-                (line, "this is given twice", "keep one of the two")
+                (line, entry, "this is given twice", "keep one of the two")
             } else if let Some(opened) = found.open_list(error.message(), at, line) {
                 has_open_list = true;
-                (opened, "this list has no end", "close it with ]")
+                (opened, opened, "this list has no end", "close it with ]")
+            } else if header == line {
+                (line, entry, error.message(), AS_HEADER)
             } else {
-                (line, error.message(), AS_TOML)
+                (line, entry, error.message(), AS_TOML)
             };
             found.mistakes.push(Mistake {
                 line,
-                key: found.key_on(line),
+                key: found.key_on(entry),
                 wrong: wrong.replace('\n', ", "),
                 fix: fix.to_owned(),
             });
@@ -84,9 +95,7 @@ impl<'t> Found<'t> {
     }
 
     pub(crate) fn has_unreadable_header(&self) -> bool {
-        self.unreadable
-            .iter()
-            .any(|line| self.may_lack_what_was_written && self.header_above(*line) == *line)
+        self.has_unreadable_header
     }
 
     fn line(&self, line: usize) -> &'t str {
@@ -97,11 +106,47 @@ impl<'t> Found<'t> {
             .trim()
     }
 
+    fn entry_line(&self, line: usize) -> usize {
+        let index = line.checked_sub(1);
+        let entry = index.and_then(|index| self.entry_lines.get(index));
+        entry.copied().unwrap_or(line)
+    }
+
+    fn is_header(&self, line: usize) -> bool {
+        let written = self.line(line).split('#').next().unwrap_or_default();
+        let lacks_its_start = written.contains(']') && !written.contains(['[', '=']);
+        self.entry_line(line) == line && (written.starts_with('[') || lacks_its_start)
+    }
+
     fn header_above(&self, line: usize) -> usize {
         let mut above = (1..=line).rev();
-        above
-            .find(|line| self.line(*line).starts_with('['))
-            .unwrap_or(0)
+        above.find(|line| self.is_header(*line)).unwrap_or(0)
+    }
+
+    fn keys_written_on(&self, line: usize) -> Vec<&'t str> {
+        let written = self.line(line);
+        let mut before_equals: Vec<&str> = written.split('=').collect();
+        before_equals.pop();
+        if self.unreadable.contains(&line) {
+            before_equals.extend(written.split([' ', '\t', '=', ':', '#']).next());
+        } else {
+            before_equals.truncate(1);
+        }
+        let is_in_no_key = |it: char| !(it.is_alphanumeric() || it == '-' || it == '_');
+        let keys = before_equals.iter().filter_map(|before| {
+            let mut words = before.rsplit(is_in_no_key);
+            words.find(|word| !word.is_empty())
+        });
+        keys.collect()
+    }
+
+    fn lost_a_key(&self, table_at: usize, is_key: impl Fn(&str) -> bool) -> bool {
+        let first = self.line_at(table_at);
+        let is_own_header = |line: usize| line == first && table_at > 0;
+        let mut lines = (first..=self.entry_lines.len())
+            .take_while(|line| is_own_header(*line) || !self.is_header(*line));
+        self.may_lack_what_was_written
+            && lines.any(|line| self.keys_written_on(line).into_iter().any(&is_key))
     }
 
     fn open_list(&self, message: &str, at: usize, line: usize) -> Option<usize> {
@@ -127,9 +172,14 @@ impl<'t> Found<'t> {
     fn key_on(&self, line: usize) -> String {
         let written = self.line(line);
         let header = self.header_above(line);
-        let table = self.line(header).split('#').next().unwrap_or_default();
-        let table = table.trim_matches(|it: char| it.is_whitespace() || it == '[' || it == ']');
+        let table = self.line(header).trim_start_matches('[');
+        let table = table.split([']', '#']).next().unwrap_or_default().trim();
         let key = written.split(['=', ':', '#']).next().unwrap_or_default();
+        let key = if written.contains('=') {
+            key
+        } else {
+            key.split_whitespace().next().unwrap_or_default()
+        };
         if header == line || key.is_empty() {
             table.to_owned()
         } else if table.is_empty() {
@@ -173,9 +223,16 @@ impl<'t> Found<'t> {
         }
     }
 
-    pub(crate) fn add_missing(&mut self, at: usize, key: &str, fix: &str) {
-        if !self.may_lack_what_was_written {
-            self.add(at, key, "this is missing", fix);
+    pub(crate) fn add_missing(
+        &mut self,
+        table_at: usize,
+        key: &str,
+        fix: &str,
+        is_key: impl Fn(&str) -> bool,
+    ) {
+        if !self.lost_a_key(table_at, is_key) {
+            let missing = self.mistake(table_at, key, "this is missing", fix);
+            self.mistakes.push(missing);
         }
     }
 

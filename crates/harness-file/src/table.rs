@@ -61,9 +61,9 @@ impl<'t> Table<'t> {
     }
 
     pub(crate) fn is_missing(&self, name: &str, fix: &str, found: &mut Found<'_>) {
-        let is_misspelt = |entry: &Entry<'_>| meant(entry.name, &[name]).is_some();
-        if !self.entries.iter().any(is_misspelt) {
-            found.add_missing(self.at, &below(&self.path, name), fix);
+        let is_meant = |written: &str| meant(written, &[name]).is_some();
+        if !self.entries.iter().any(|entry| is_meant(entry.name)) {
+            found.add_missing(self.at, &below(&self.path, name), fix, is_meant);
         }
     }
 

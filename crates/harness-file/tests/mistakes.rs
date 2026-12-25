@@ -208,11 +208,98 @@ fn a_line_that_is_no_toml_is_told_beside_the_other_mistakes_and_causes_none() {
     );
     assert_told(
         "format = 1\n[check.lint\ncommand = \"make\"\ntime = \"1m\"\n",
-        &["wf.toml:2: check.lint: unclosed table, expected `]`"],
+        &[
+            "wf.toml:2: check.lint: unclosed table, expected `]`; write [check.NAME] or [job.NAME] on a line of its own",
+        ],
+    );
+    assert_told(
+        "format = 1\ncheck.lint]\ncommand = \"make\"\ntime = \"1m\"\n",
+        &[
+            "wf.toml:2: check.lint: key with no value, expected `=`; write [check.NAME] or [job.NAME] on a line of its own",
+        ],
     );
     assert_told(
         &check("command\ntime = \"1m\""),
-        &["wf.toml:3: check.lint.command: key with no value, expected `=`"],
+        &[
+            "wf.toml:3: check.lint.command: key with no value, expected `=`; write each line as key = value, ",
+        ],
+    );
+    assert_told(
+        &check("command \"make\"\ntime = \"1m\""),
+        &["wf.toml:3: check.lint.command: key with no value"],
+    );
+}
+
+#[test]
+fn a_line_that_is_no_toml_hides_no_key_that_is_missing() {
+    assert_told(
+        &check("command = \"make\"\ntime = 10m\n[job.build]\ncommand = \"make\""),
+        &[
+            "wf.toml:4: check.lint.time: string values must be quoted",
+            "wf.toml:5: job.build.time: this is missing; ",
+        ],
+    );
+    assert_told(
+        "[check.lint]\ncommand = \"make\"\ntime = 10m\n",
+        &[
+            "wf.toml:1: format: this is missing; ",
+            "wf.toml:3: check.lint.time: string values must be quoted",
+        ],
+    );
+    assert_told(
+        "[check.lint\ncommand = \"make\"\n[job.build]\ntime = \"1m\"\n",
+        &[
+            "wf.toml:1: check.lint: unclosed table",
+            "wf.toml:1: format: this is missing; ",
+            "wf.toml:3: job.build.command: this is missing; ",
+        ],
+    );
+    assert_told(
+        &check("command"),
+        &[
+            "wf.toml:2: check.lint.time: this is missing; ",
+            "wf.toml:3: check.lint.command: key with no value",
+        ],
+    );
+}
+
+#[test]
+fn a_key_that_was_written_where_toml_cannot_read_it_is_not_told_to_be_missing() {
+    for lines in [
+        "command\ntime = \"1m\"",
+        "command\ntiem = \"1m\"",
+        "command = \"make\"\ntime: \"1m\"",
+        "command = \"make\" time = \"1m\"",
+        "command = \"\"\"make\ntime = \"1m\"",
+    ] {
+        let told = told(&check(lines));
+        assert!(!told.is_empty(), "{lines}");
+        assert!(
+            !told.iter().any(|told| told.contains("missing;")),
+            "{lines}\ngave {told:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_line_inside_a_longer_value_is_told_under_the_key_that_holds_it() {
+    assert_told(
+        &check("command = [\n  \"make\",\n  lint,\n]\ntime = \"1m\""),
+        &["wf.toml:5: check.lint.command: string values must be quoted"],
+    );
+    assert_told(
+        &check("command = \"\"\"\n[ -f a ] &&\ngrep \\d a\n\"\"\"\ntime = 10m"),
+        &[
+            "wf.toml:5: check.lint.command: ",
+            "wf.toml:7: check.lint.time: string values must be quoted",
+        ],
+    );
+    assert_told(
+        "format = 1\n[check.lint]\ncommand = [\n  \"a]\", # [\n  lint,\n]\ntime = 10m\n",
+        &[
+            "wf.toml:5: check.lint.command: string values must be quoted",
+            "wf.toml:7: check.lint.time: string values must be quoted",
+        ],
     );
 }
 
@@ -222,10 +309,13 @@ fn a_list_without_an_end_is_told_once_where_it_starts() {
     for lines in [
         "command = [\"make\", \"lint\"\ntime = \"1m\"\n[job.build]\ntime = \"1m\"",
         "command = [\n\"make\",\n\ntime = \"1m\"",
-        "command = [\"make\"",
     ] {
         assert_eq!(told(&check(lines)), [no_end], "{lines}");
     }
+    assert_told(
+        &check("command = [\"make\""),
+        &["wf.toml:2: check.lint.time: this is missing; ", no_end],
+    );
 }
 
 #[test]
@@ -240,8 +330,8 @@ fn a_list_that_lacks_only_a_comma_or_quotes_is_not_told_to_have_no_end() {
         let last = text.lines().count();
         let told = told(&text);
         assert!(!told.iter().any(|told| told.contains("no end")), "{told:?}");
-        for line in [line, last] {
-            let starts = format!("wf.toml:{line}: ");
+        for (line, key) in [(line, "command"), (last, "time")] {
+            let starts = format!("wf.toml:{line}: check.lint.{key}: ");
             assert!(
                 told.iter().any(|told| told.starts_with(&starts)),
                 "{told:?}"
