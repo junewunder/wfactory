@@ -3,8 +3,8 @@
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
 use tracker::{
-    Acting, Claim, Error, Grantable, NewQuestion, NewUnit, On, QuestionId, QuestionRef, Run, Runs,
-    StopTime, Tracker, UnitId, Up, WaitInput, Waited,
+    Acting, Claim, Error, Grantable, NewQuestion, NewUnit, On, Only, QuestionId, QuestionRef, Run,
+    Runs, StopTime, Tracker, UnitId, Up, WaitInput, Waited,
 };
 use uuid::Uuid;
 
@@ -252,5 +252,93 @@ fn an_up_that_waits_for_a_quiet_moment_does_not_undo_it() {
     assert!(
         matches!(refused, Error::RunStoppedInTheWait(id) if id == run.id),
         "{refused}"
+    );
+}
+
+#[test]
+fn up_opens_a_run_again_that_finished_and_has_not_closed_yet() {
+    for (until, stops) in [
+        (StopTime::Keep, None),
+        (StopTime::At(at(600)), Some(at(600))),
+    ] {
+        let (_dir, mut store, run) = opened(StopTime::Keep);
+        finish(&mut store, None, 3);
+        let finished = keeper_looks(&mut store, 4);
+        assert!(finished.finished());
+        assert_eq!(finished.ended_at, None);
+        let up = Up {
+            until,
+            ..Up::default()
+        };
+        let back = Runs::new(&mut store).up(&up, at(5)).unwrap().run;
+        assert_eq!(
+            back,
+            Run {
+                upped_at: at(5),
+                until: stops,
+                ..run
+            }
+        );
+        assert_eq!(keeper_looks(&mut store, 6), back);
+    }
+}
+
+#[test]
+fn no_lane_stays_up_for_a_parent_of_a_child_that_no_lane_of_the_run_takes() {
+    let (_dir, mut store, _) = opened(StopTime::Keep);
+    let up = Up {
+        only: Only::Labels(vec![String::from("a")]),
+        ..Up::default()
+    };
+    Runs::new(&mut store).up(&up, at(0)).unwrap();
+    let labels = [String::from("a")];
+    let parent = NewUnit {
+        title: "parent",
+        kind: "unit",
+        labels: &labels,
+        ..NewUnit::default()
+    };
+    Tracker::new(&mut store).add_unit(&parent, at(1)).unwrap();
+    let parent = claim(&mut store);
+    let child = add(&mut store, "child without the label");
+    waits_on(&mut store, &parent, On::Unit(child));
+    finish(&mut store, None, 3);
+    let finished = keeper_looks(&mut store, 4);
+    assert!(finished.finished());
+    assert!(
+        !Tracker::new(&mut store)
+            .any_waiting_to_finish(&finished, at(4))
+            .unwrap()
+    );
+}
+
+#[test]
+fn no_lane_stays_up_for_a_parent_of_a_child_that_every_lane_passed_over() {
+    let (_dir, mut store, run) = opened(StopTime::Keep);
+    add(&mut store, "parent");
+    let parent = claim(&mut store);
+    let child = add(&mut store, "child");
+    waits_on(&mut store, &parent, On::Unit(child));
+    finish(&mut store, None, 3);
+    let mut runs = Runs::new(&mut store);
+    let look = runs.begin_look(at(61)).unwrap();
+    runs.found_nothing_to_do(run.id, 1, &look).unwrap();
+    let finished = keeper_looks(&mut store, 62);
+    assert!(finished.finished());
+    let still_waited_for = |store: &mut Store, minute| {
+        Tracker::new(store)
+            .any_waiting_to_finish(&finished, at(minute))
+            .unwrap()
+    };
+    assert!(!still_waited_for(&mut store, 62));
+    let unit = NewUnit {
+        title: "added after the last look",
+        kind: "unit",
+        ..NewUnit::default()
+    };
+    Tracker::new(&mut store).add_unit(&unit, at(63)).unwrap();
+    assert!(
+        !still_waited_for(&mut store, 64),
+        "a run that finished claims nothing more, whatever the lanes saw"
     );
 }

@@ -6,6 +6,7 @@ use rusqlite::{Connection, named_params, params};
 
 use crate::needs::CLAIMABLE;
 use crate::probes::was_ever_answered;
+use crate::run_finish::goes_on;
 use crate::runs::{corrupt_time, load as load_run, open_run};
 use crate::waits::{moving_without_the_owner, wait_of, waiting_taken};
 use crate::{
@@ -111,7 +112,11 @@ impl Tracker<'_> {
         }
         let conn = self.store.sql()?;
         let (only, not) = label_params(&self.labels);
-        let moving = going_on(conn, now)?;
+        let moving = if run.finished() {
+            goes_on(conn, run, now)?
+        } else {
+            going_on(conn, now)?
+        };
         Ok(waiting_taken(conn, &only, &not, now)?
             .iter()
             .any(|waiting| moving.contains(&waiting.unit)))

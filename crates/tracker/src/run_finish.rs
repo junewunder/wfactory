@@ -242,7 +242,8 @@ fn never_ends_in(conn: &Connection, run: &Run, now: Timestamp) -> Result<BTreeSe
         .into_iter()
         .filter(|unit| {
             let never_claimed = unit.state == UnitState::Queued
-                && ((unit.attempt == 0 && !awaited.contains(&unit.id))
+                && (run.finished()
+                    || (unit.attempt == 0 && !awaited.contains(&unit.id))
                     || (claimable.contains(&unit.id)
                         && passed_over_by_every_lane(run, &looks, unit)));
             never_claimed || !run.takes(&unit.labels)
@@ -251,7 +252,11 @@ fn never_ends_in(conn: &Connection, run: &Run, now: Timestamp) -> Result<BTreeSe
         .collect())
 }
 
-fn goes_on(conn: &Connection, run: &Run, now: Timestamp) -> Result<BTreeSet<UnitId>, Error> {
+pub(crate) fn goes_on(
+    conn: &Connection,
+    run: &Run,
+    now: Timestamp,
+) -> Result<BTreeSet<UnitId>, Error> {
     let left_out = never_ends_in(conn, run, now)?;
     let mut going = moving_leaving_out(conn, now, &left_out)?;
     going.extend(waits_on_new_probes(conn, now)?);

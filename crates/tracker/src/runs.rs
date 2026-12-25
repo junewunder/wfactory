@@ -590,6 +590,7 @@ impl<'store> Runs<'store> {
                 (RunId(change.sql().last_insert_rowid()), true)
             }
             Some(run) => {
+                crate::run_finish::call_off(&mut change, run, self.acting.name(), now)?;
                 change.sql().execute(
                     "UPDATE run SET upped_at = max(?2, started_at), lanes = ?3, only_labels = ?4,
                        until = ?5, grace_ms = ?6, lane_kinds = ?7, stack_lander = ?8, hours = ?9, queue_cap = ?10,
@@ -611,7 +612,6 @@ impl<'store> Runs<'store> {
                 if let Some(onto) = &self.onto {
                     crate::run_move::tell(&mut change, run, onto, self.acting.name(), now)?;
                 }
-                crate::run_finish::call_off(&mut change, run, self.acting.name(), now)?;
                 crate::seats::up_brings_back(&mut change, run.id, self.acting.name(), now)?;
                 (run.id, false)
             }
