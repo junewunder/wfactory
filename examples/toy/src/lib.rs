@@ -4,10 +4,12 @@ use std::process::Command;
 mod audit;
 mod bench;
 mod folders;
+mod stand_in;
 
 pub use audit::{Audit, Reading, Review, Row, Said, Stricter, Totals};
 pub use bench::{Bench, Implementation, OwnTests, Tests, Verdict, Wrong};
 pub use folders::FOLDER_FUNCTIONS;
+pub use stand_in::{ASKS_AGAIN_FOR, ASKS_FOR, Answer, DID_NOT_PASS, stand_in};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 

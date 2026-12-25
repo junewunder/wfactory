@@ -48,6 +48,8 @@ A session reaches the harness in one of two ways, through the same server, `<fac
 
 - A **lane's session** runs a headless worker as one step of a unit's program.
   A factory can choose Claude Code, Codex CLI or its own worker for each step.
+  `examples/toy/src/bin/toy-worker.rs` is the example of a factory's own worker: a program that `Script` starts in the unit's work tree, with no model.
+  It reads its prompt from the file `WF_PROMPT_FILE` names, and hands in by running the shell command in `WF_SUBMIT` with `--outcome` and `--report`.
   A model alias such as `opus` lets the provider change the model between two sessions of one unit, so name a full model id when a change in quality or usage must have a commit behind it.
   `settings set` changes the model or effort for the open run, a kind of unit or one unit, over what the program and the worker name; each session reads it as it starts, and one that runs or has ended keeps its own.
   `up --model` and `up --effort` set the same for the run they open or change, before its first lane claims.
