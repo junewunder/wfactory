@@ -109,6 +109,24 @@ impl Hosts {
         })
     }
 
+    pub fn others<'a>(
+        &'a self,
+        factory: &'a str,
+        this_machine: &'a str,
+    ) -> impl Iterator<Item = (&'a str, Reached<'a>)> {
+        self.machines
+            .iter()
+            .filter(move |(name, _)| !is_this_machine(name, this_machine))
+            .filter_map(move |(name, machine)| {
+                let place = machine.factories.get(factory)?;
+                let reached = Reached {
+                    ssh: &machine.ssh,
+                    place,
+                };
+                Some((name.as_str(), reached))
+            })
+    }
+
     fn add(&mut self, factory: &str, added: &HostsAdd) -> Listed {
         let machine = self
             .machines

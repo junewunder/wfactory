@@ -60,6 +60,7 @@ pub struct AskedLine {
     pub asked_at: Timestamp,
     pub waiting: u32,
     pub above: Vec<Above>,
+    pub options: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub takes_default: Option<TakesDefault>,
     #[serde(skip)]
@@ -1605,6 +1606,11 @@ fn needs_the_owner(
                 asked_at: question.created_at,
                 waiting: graph.count_above(blocker),
                 above: graph.above(blocker),
+                options: question
+                    .options
+                    .iter()
+                    .map(|option| option.key.clone())
+                    .collect(),
                 takes_default: question.takes_default.clone(),
                 full: question,
             }

@@ -25,6 +25,20 @@ pub struct StatusArgs {
         help = "Leave everything written about a unit or question but its title out of the page: details, options, reports, reasons and causes"
     )]
     pub titles_only: bool,
+    #[arg(
+        long,
+        conflicts_with_all = ["since", "disk", "page"],
+        help = "Ask this machine and every one that hosts add named for this factory, all at once: one line for each, then what needs you on any of them"
+    )]
+    pub all_machines: bool,
+    #[arg(
+        long,
+        value_name = "DURATION",
+        requires = "all_machines",
+        value_parser = super::parsers::parse_duration,
+        help = format!("How long to wait for each machine, such as 10s; {:#} unless given", crate::every_machine::ANSWERS_WITHIN)
+    )]
+    pub answer_within: Option<SignedDuration>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

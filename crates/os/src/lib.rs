@@ -104,7 +104,7 @@ pub use crate::promised::{
 };
 pub use crate::read::{READ_LIMITS, ReadLimits};
 pub use crate::reservation::{Reservation, Reserved};
-pub use crate::run::{call_began, run, run_given_only, version_of, version_on_path};
+pub use crate::run::{Ran, RunError, call_began, run, run_given_only, version_of, version_on_path};
 pub use crate::runner::{
     A_JOB_RUNNER, JobRunner, SERVICE_MANAGER, job_runner, job_runner_read_within,
     stand_in_for_the_job_runner,
