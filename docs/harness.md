@@ -993,6 +993,11 @@ To set it up:
 `overseer_act` runs a factory command on the selected machine (local by default) under the attached overseer's name.
 It checks that this overseer is still current and attends the selected machine's run, and records the reason from `why` with the action.
 
+`overseer_stop` runs `down` on the machine it is given, or on `all`, with the overseer's name and the reason.
+Without a machine it ends the only open run; with several open it stops none and lists them.
+It asks every machine again afterwards and answers with a line for each: stopped, ending at a time with what is still in flight, still running, or not reached.
+One machine that fails keeps no other from being stopped.
+
 Every wait leaves one line in a record of what the overseer was shown and when.
 `bridge.py wakes ROOT FACTORY` prints it, and `bridge.py --help` names its fields.
 `bridge.py report ROOT FACTORY` prints the facts of the daily report, among them when the last wait on that record ended.

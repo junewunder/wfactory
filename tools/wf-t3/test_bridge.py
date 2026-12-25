@@ -27,7 +27,8 @@ up) if test -f in-flight; then
   echo "$@" >> starts; touch running;;
 status) if test -f slow; then echo looked >> slow-looks; exec sleep 60; fi
   if test -f partial; then partial=,$(cat partial); else partial=; fi
-  if test -f running; then run='{"id":7,"lanes":1}'; else run=null; fi
+  if test -f until; then until=',"grace":1200000,"until":"'$(cat until)'"'; else until=; fi
+  if test -f running; then run='{"id":7,"lanes":1'"$until"'}'; else run=null; fi
   if test -f faults; then faults=$(cat faults); else faults='[]'; fi
   if test -f silent-since; then silent='"'$(cat silent-since)'"'; else silent=null; fi
   if test -f attended-at; then since=',"attended_at":"'$(cat attended-at)'"'; else since=; fi
@@ -39,7 +40,14 @@ status) if test -f slow; then echo looked >> slow-looks; exec sleep 60; fi
 spent) echo "$@" >> spent-args
   if test -f hangs; then sleep 60; fi
   if test -f trend; then cat trend; else echo "2026-12-19T01:58:30Z INFO opened" >&2; echo "error: unrecognized subcommand 'trend'" >&2; echo >&2; echo "Usage: factory spent" >&2; exit 2; fi;;
-down) echo down >> downs; rm -f running;;
+down) if test -f down-fails; then echo "2026-12-19T01:58:30Z INFO opened" >&2; echo "error: the state cannot be written" >&2; exit 1; fi
+  case "$*" in
+  *--dry-run*) ;;
+  *) echo down >> downs
+    if test -f drains; then cp drains until; else rm -f running; fi
+    if test -f lost-after-down; then touch disconnected; fi;;
+  esac
+  if test -f at-down; then cat at-down; else echo '{"in_flight":[]}'; fi;;
 attend) test -f running || { echo "no run is open" >&2; exit 1; }; echo "$2" > attended;;
 news) echo "$@" >> news-args
   name=; for word; do test "$last" = --attended-by && name=$word; last=$word; done
@@ -241,6 +249,9 @@ CASES = (
     'attends_a_run_that_opens_later',
     'is_replaced_from_any_machine',
     'starts_a_run_on_a_named_machine',
+    'stops_the_machine_named_or_all',
+    'never_calls_a_machine_stopped_that_did_not_say_so',
+    'stops_the_only_machine_as_before',
 )
 GUIDED = set()
 
@@ -1004,7 +1015,7 @@ def overseen(case):
 
             fresh = subprocess.Popen(bridge + [str(root), str(root/'factory')], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
             try:
-                stopped = call('stop', server=fresh)
+                stopped = call('stop', server=fresh, machine='local')
             finally:
                 fresh.stdin.close()
                 fresh.wait()
@@ -1113,6 +1124,77 @@ def overseen(case):
             assert started['overseen'] == ['third'] and started['no_open_run'] == ['local', 'other'] and set(started['not_attended']) == {'far'}, started
             assert attends(third) in started['wait_command'] and started['run']['id'] == 7
 
+        def lines(stopped):
+            return dict(line.split(' ', 1) for line in stopped['answer'])
+
+        def drains(folder, minutes_ago=1):
+            """Have down leave the run of this machine draining, as it does while a unit is in flight."""
+            until = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes_ago)
+            (folder/'drains').write_text(until.isoformat())
+            (folder/'at-down').write_text(json.dumps(dict(in_flight=[dict(unit=5, title='Tidy the parser', at_down='left_waiting', on=[])])))
+            return (until + datetime.timedelta(minutes=20)).isoformat()
+
+        def stops_the_machine_named_or_all():
+            begin()
+            take_actions()
+            listed = call('stop')
+            assert not (root/'downs').exists() and not (root/'other'/'downs').exists(), 'with two runs open and none named, neither is stopped'
+            assert lines(listed) == {'local': f'({socket.gethostname()}): still running: it was not asked to stop.',
+                                     'other': '(fakehost): still running: it was not asked to stop.'}, listed['answer']
+            assert 'local, other' in listed['next'] and 'ask them which' in listed['next'], listed['next']
+            assert 'local, other' in call('stop', machine='unknown', error=True)
+
+            ends = drains(root/'other')
+            named = call('stop', machine='other', why=why)
+            assert take_actions(root/'other') == ['down', '--by', attends(), '--note', why, '--json'] and not take_actions()
+            assert lines(named)['other'] == f'(fakehost): ending at {shown(ends)}; still in flight: Tidy the parser (unit 5).', named['answer']
+            assert 'still running' in lines(named)['local'], 'the machine that was not named is said to run on'
+
+            (root/'other'/'until').unlink()
+            both = call('stop', machine='all', why='--the night is over')
+            for folder in (root, root/'other'):
+                assert take_actions(folder) == ['down', '--by', attends(root/'other'), '--note=--the night is over', '--json'], folder
+            assert 'stopped' in lines(both)['local'] and 'ending at' in lines(both)['other'], both['answer']
+
+            again = call('stop', machine='all')
+            assert take_actions(root/'other') == ['down', '--by', attends(), '--note', 'the owner asked to stop the factory', '--json', '--dry-run'], \
+                'a run that already ends is only asked what is in flight'
+            assert not take_actions() and lines(again) == lines(both), again['answer']
+            (root/'other'/'at-down').write_text('{"in_flight":[],"in_flight_unread":"the state is busy"}')
+            assert 'could not be read: the state is busy' in lines(call('stop'))['other'], 'an unread list is not an empty one'
+
+            (root/'other'/'until').unlink()
+            (root/'other'/'drains').unlink()
+            only = call('stop')
+            assert 'stopped' in lines(only)['other'] and (root/'other'/'downs').read_text().split() == ['down'] * 3, 'the only open run needs no name'
+
+        def never_calls_a_machine_stopped_that_did_not_say_so():
+            third = with_a_third()
+            (third/'running').touch()
+            settings['roots'][str(root)]['factories']['far'] = {'command': bridge + ['remote', 'downhost', 'other', './factory']}
+            (root/'config.json').write_text(json.dumps(settings))
+            begin()
+            (root/'down-fails').touch()
+            drains(root/'other')
+            (root/'other'/'lost-after-down').touch()
+            said = lines(call('stop', machine='all'))
+            assert (third/'downs').exists() and said['third'] == '(thirdhost): stopped: no run is open.', 'the machines that answer are stopped all the same'
+            assert said['local'].endswith('still running: down failed: error: the state cannot be written'), said
+            assert said['far'].startswith('(downhost): not reached: ssh: connect to host downhost') and 'may still be going' in said['far'], said
+            assert (root/'other'/'downs').exists() and said['other'].startswith('(fakehost): not reached: ssh: connection lost'), said
+            assert 'took the down, but has not been seen to end' in said['other'], 'a down it took is no proof that it stopped: ' + said['other']
+
+        def stops_the_only_machine_as_before():
+            settings['roots'] = {}
+            (root/'config.json').write_text(json.dumps(settings))
+            begin()
+            (root/'down-fails').touch()
+            assert 'the state cannot be written' in call('stop', error=True), 'a down that failed is an error'
+            (root/'down-fails').unlink()
+            stopped = call('stop')
+            assert stopped['run'] is None and stopped['machines'].keys() == {'local'} and (root/'downs').read_text().split() == ['down']
+            assert 'stopped' in lines(call('stop'))['local'] and (root/'downs').read_text().split() == ['down'], 'with no run open there is nothing to stop'
+
         cases = {found.__name__: found for found in (
             starts_and_acts, waits_and_records, tells_trends_and_how_a_wait_ended,
             reports, tells_each_fault_once, tells_a_slow_machine_once, tells_a_slow_machine_that_is_lost,
@@ -1120,7 +1202,8 @@ def overseen(case):
             backs_off_and_tells_a_machine_that_is_down, prints_a_default_wait_before_it_is_killed,
             tells_what_a_stopped_wait_could_not_reach, tells_a_moved_factory, hands_over_to_another_copy,
             says_whether_a_wait_runs, oversees_runs_elsewhere_without_a_local_one, attends_a_run_that_opens_later,
-            is_replaced_from_any_machine, starts_a_run_on_a_named_machine)}
+            is_replaced_from_any_machine, starts_a_run_on_a_named_machine, stops_the_machine_named_or_all,
+            never_calls_a_machine_stopped_that_did_not_say_so, stops_the_only_machine_as_before)}
         assert cases.keys() == set(CASES), 'every case written here is named in CASES, or it would not run'
         try:
             cases[case]()
