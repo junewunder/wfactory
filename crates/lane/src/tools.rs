@@ -157,7 +157,7 @@ pub fn session_scope(
             value: start,
         })?,
         None => SessionStart::Fresh {
-            id: fresh_session_id(store.id(), effect),
+            id: fresh_session_id(store.sessions_from(), effect),
         },
     };
     let session = start.session_id(ask.continues.as_ref()).to_owned();

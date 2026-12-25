@@ -384,6 +384,15 @@ Everything it promises nothing about is the factory's own Rust.
 - A backup has its name only once it is whole.
   `backup DIR` copies the state, the log and the commits of unfinished units into a new folder in DIR while lanes work, and `Factory::backs_up_every` has lanes do it and keep the newest few.
   Uncommitted work is in no backup.
+- A restored factory goes on from its backup, and uses nothing of the folder the backup was made in.
+  `restore DIR` puts one back in the same checkout or in another, on this machine or another, for a wf at the backup's schema or a newer one.
+  Units that were claimed or waited are queued again with the attempt not counted, and go on from their branches.
+  The run is closed, planned commands are cancelled and the build cache starts empty; the log keeps the paths it was written with.
+  A state that is there already stays unless `--replace` is given, and is then set aside whole under `set-aside` in the state directory.
+  `--replace` is refused while a run is open there, a unit is held or a job runs.
+  With `--moved` the copy has an id of its own, so its services and jobs are not those of the original on one account.
+  Not covered: the original itself.
+  wf stops no factory on another machine, and two that go on from one backup work the same units.
 - Text on GitHub reaches a session only from the accounts `Gh::words_from` names, by default everyone.
   The value covers `github_read`, the command and tool `pr`, the reviews and comments a pull request says back, the log of a run another account started or whose code came from a fork, the titles `status` lists for issues with no unit, and issues taken by a queue or `Issues`.
   A program's own gather asks `Gh::trusted` with the ids of what it read, using `cx.gh()`.

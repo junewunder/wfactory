@@ -21,12 +21,16 @@ pub fn keeper_name(store: &Store) -> Result<JobName, os::BadName> {
     keeper_of(store.id())
 }
 
-fn keeper_of(store: uuid::Uuid) -> Result<JobName, os::BadName> {
+pub fn keeper_of(store: uuid::Uuid) -> Result<JobName, os::BadName> {
     service_of(store, "keeper")
 }
 
 pub fn planned_command_name(store: &Store, id: i64) -> Result<JobName, os::BadName> {
-    let of_the_store = service_of(store.id(), "at")?;
+    planned_command_of(store.id(), id)
+}
+
+pub fn planned_command_of(store: uuid::Uuid, id: i64) -> Result<JobName, os::BadName> {
+    let of_the_store = service_of(store, "at")?;
     JobName::new(format!("{of_the_store}-{id}"))
 }
 

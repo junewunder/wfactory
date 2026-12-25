@@ -58,7 +58,7 @@ pub fn find(live: &Path) -> Result<Found, Error> {
     })
 }
 
-fn open_to_write(path: &Path) -> Result<Connection, Error> {
+pub(crate) fn open_to_write(path: &Path) -> Result<Connection, Error> {
     let mut conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.busy_handler(Some(os::retry_while_busy))?;
     Ok(conn)
@@ -199,27 +199,17 @@ impl Carry {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let triggers = texts(
-            &tx,
-            "SELECT sql FROM main.sqlite_schema WHERE type = 'trigger'",
-        )?;
-        for drop in texts(
-            &tx,
-            "SELECT 'DROP TRIGGER main.' || name FROM main.sqlite_schema WHERE type = 'trigger'",
-        )? {
-            tx.execute_batch(&drop)?;
-        }
-        for table in texts(
-            &tx,
-            "SELECT older.name FROM main.sqlite_schema AS older
-             JOIN now.sqlite_schema AS newer ON newer.type = 'table' AND newer.name = older.name
-             WHERE older.type = 'table' AND older.name NOT LIKE 'sqlite_%'",
-        )? {
-            carry_table(&tx, &table)?;
-        }
-        for trigger in triggers {
-            tx.execute_batch(&trigger)?;
-        }
+        without_triggers(&tx, || {
+            for table in texts(
+                &tx,
+                "SELECT older.name FROM main.sqlite_schema AS older
+                 JOIN now.sqlite_schema AS newer ON newer.type = 'table' AND newer.name = older.name
+                 WHERE older.type = 'table' AND older.name NOT LIKE 'sqlite_%'",
+            )? {
+                carry_table(&tx, &table)?;
+            }
+            Ok(())
+        })?;
         let dangling: Option<(String, String)> = tx
             .query_row(
                 "SELECT \"table\", parent FROM main.pragma_foreign_key_check LIMIT 1",
@@ -285,7 +275,28 @@ impl Carry {
     }
 }
 
-fn texts(conn: &Connection, sql: &str) -> Result<Vec<String>, Error> {
+pub(crate) fn without_triggers<T>(
+    tx: &Transaction<'_>,
+    work: impl FnOnce() -> Result<T, Error>,
+) -> Result<T, Error> {
+    let triggers = texts(
+        tx,
+        "SELECT sql FROM main.sqlite_schema WHERE type = 'trigger'",
+    )?;
+    for drop in texts(
+        tx,
+        "SELECT 'DROP TRIGGER main.' || name FROM main.sqlite_schema WHERE type = 'trigger'",
+    )? {
+        tx.execute_batch(&drop)?;
+    }
+    let done = work()?;
+    for trigger in triggers {
+        tx.execute_batch(&trigger)?;
+    }
+    Ok(done)
+}
+
+pub(crate) fn texts(conn: &Connection, sql: &str) -> Result<Vec<String>, Error> {
     Ok(conn
         .prepare(sql)?
         .query_map([], |row| row.get(0))?

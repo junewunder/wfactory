@@ -46,6 +46,7 @@ mod play;
 mod probes;
 mod questions;
 mod requeues;
+mod restored;
 mod runs;
 mod schedule;
 mod scope_seats;
@@ -162,6 +163,7 @@ pub use crate::questions::{
     past_answers, same_question,
 };
 pub use crate::requeues::Requeued;
+pub use crate::restored::{HandedBack, settle_restored};
 pub use crate::runs::open_run as open_run_in;
 pub use crate::runs::{
     DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunEnvironment,
