@@ -458,7 +458,7 @@ fn cores_in_words(cores: &Cores) -> String {
     }
 }
 
-fn since_in_words(since: SignedDuration) -> String {
+pub(crate) fn since_in_words(since: SignedDuration) -> String {
     let seconds = SignedDuration::from_secs(since.as_secs().max(0));
     format!("{seconds:#}")
 }
