@@ -655,12 +655,14 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      When it is about few events, register it with `Factory::on_hook_where` and a function that says whether it is concerned, from the event and, when that does not settle it, a cheap look at a file of its own in the state directory it can ask for: for any other event the hook then opens neither store nor log on its account.
    - what a session needs to know when it changes certain files → a guide, which `guides::register(factory)` of `crates/guides` gives any session, a lane's or one someone opened, once in each context, after it first changes a file there under the guide's paths.
      A guide is `guides/NAME.md` in any folder of the repository, and its paths are globs relative to the folder that holds `guides`; `guides list --help` shows the form.
+     When a document in the repository already says it, give the guide `from = "docs/a.md#a-heading"` instead of a body, and never a copy: a session gets that section as it stands then.
+     A table of areas, each with the document to read, moves as it is into one guide with `[[areas]]`.
      To help a session someone opened keep a correction, add `guides::takes_corrections(factory)`: it offers the tool `keep_correction`, which asks which check will refuse the mistake, and writes a guide only when the session says why none can.
      It writes no guide that only a command calls for, since no guide is given at a command: a guard refuses one.
      To let any session ask, a review too, add `guides::answers_questions::<D>(factory)`, where `D` implements `guides::Docs` and names markdown files as globs from the top of the checkout: it offers the tool `ask_guides`, which answers a question from the guides and the headed sections of those files, with no model.
      It matches words, so a page answers better in many headed sections than in a few long ones.
      A guide it returns counts as given in that context, and `guides list` shows each question nothing answered: a guide that is missing.
-     Run `guides check` in the gate: it fails on a malformed guide, which the hook passes over while it gives the others.
+     Run `guides check` in the gate: it fails on a malformed guide and on one whose document or heading is gone, which the hook passes over while it gives the others.
      To choose the guides of a unit's session, call `guides::register_for` with a type that implements `guides::ForUnits`.
      An edit made with an edit tool is seen in every session.
      What a shell command changed, also through a script that names no path, is seen only in a session someone opened: it comes from the notes of `together`, which `guides::register` switches on too, so add `together::CHANGED_FILES` to `facts::Keeping`.

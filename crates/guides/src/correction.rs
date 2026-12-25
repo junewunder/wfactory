@@ -212,11 +212,13 @@ fn apply_together(new: &Guide, other: &Guide, files: &[PathBuf]) -> bool {
 }
 
 fn change_one_of(doubled: &[&Guide]) -> String {
-    let named: Vec<String> = doubled
+    let mut named: Vec<String> = doubled
         .iter()
         .map(|guide| format!("{}: {}", guide.file().display(), guide.cue))
         .collect();
-    let names: Vec<&str> = doubled.iter().map(|guide| guide.name.as_str()).collect();
+    let mut names: Vec<&str> = doubled.iter().map(|guide| guide.name.as_str()).collect();
+    named.dedup();
+    names.dedup();
     format!(
         "No guide is written, since these already apply in the same place:\n{}\nRead them, and change the one this correction belongs in. If they are all about something else, call again with beside {}.",
         named.join("\n"),

@@ -51,6 +51,11 @@ fn every_guide_of_this_repo_is_whole_and_built_in_and_about_paths_that_exist() {
         built_in, there,
         "Name each guide of the repo in FILES in crates/harness/src/guide.rs, so an arm can offer it"
     );
+    assert_eq!(
+        GUIDES.len(),
+        FILES.len(),
+        "An arm offers a guide without a checkout: give each one in FILES a body instead of from"
+    );
     for guide in &found.guides {
         for glob in guide.called_for_by("paths") {
             let folder = glob.split(['*', '?', '[', '{']).next().unwrap();

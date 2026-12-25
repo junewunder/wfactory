@@ -4,11 +4,13 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::cues::finished::{self, Finished};
-use crate::cues::{KINDS, words};
+use crate::cues::{KINDS, paths, words};
+use crate::document::Named;
 
 pub const BODY_MAX_WORDS: usize = 200;
 pub const FENCE: &str = "+++";
-const FORM: &str = "begin it with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"] or finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] }, one or more of them, then another line +++ and the body";
+const FORM: &str = "begin it with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"] or finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] }, one or more of them, then another line +++ and the body, or from = \"docs/a.md#a-heading\" among them and no body";
+const AREAS_FORM: &str = "write [[areas]], then paths = [\"src/**\"] and from = \"docs/a.md#a-heading\", once for each area";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Guide {
@@ -20,6 +22,8 @@ pub struct Guide {
     called_for_by: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finished: Option<Finished>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     pub body: String,
     #[serde(skip)]
     file: PathBuf,
@@ -30,12 +34,81 @@ struct Front {
     cue: String,
     reason: Option<String>,
     finished: Option<toml::Value>,
+    from: Option<String>,
+    areas: Option<Vec<Area>>,
     #[serde(flatten)]
     called_for_by: BTreeMap<String, toml::Value>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Area {
+    paths: toml::Value,
+    from: String,
+}
+
+struct Written {
+    called_for_by: BTreeMap<String, Vec<String>>,
+    from: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct Read {
+    pub guides: Vec<Guide>,
+    pub faults: Vec<String>,
+}
+
 impl Guide {
     pub fn read(file: &Path, text: &str) -> Result<Guide, Vec<String>> {
+        let Read { mut guides, faults } = Guide::every_in(file, text, |document| {
+            Err(format!(
+                "its text is in {}, and only a checkout has that: give the guide a body",
+                document.display()
+            ))
+        });
+        match guides.pop() {
+            Some(guide) if faults.is_empty() => Ok(guide),
+            _ => Err(faults),
+        }
+    }
+
+    pub(crate) fn every_in(
+        file: &Path,
+        text: &str,
+        document: impl Fn(&Path) -> Result<String, String>,
+    ) -> Read {
+        let mut read = Read::default();
+        let (common, written) = match Guide::as_written(file, text) {
+            Ok(parts) => parts,
+            Err(faults) => {
+                read.faults = faults;
+                return read;
+            }
+        };
+        for Written {
+            called_for_by,
+            from,
+        } in written
+        {
+            let body = match &from {
+                None => Ok(common.body.clone()),
+                Some(from) => Named::read(from, common.folder())
+                    .and_then(|named| named.given_from(&document(named.path())?)),
+            };
+            match body {
+                Ok(body) => read.guides.push(Guide {
+                    called_for_by,
+                    from,
+                    body,
+                    ..common.clone()
+                }),
+                Err(fault) => read.faults.push(fault),
+            }
+        }
+        read
+    }
+
+    fn as_written(file: &Path, text: &str) -> Result<(Guide, Vec<Written>), Vec<String>> {
         let text = text.replace("\r\n", "\n");
         let (front, body) =
             split(&text).ok_or_else(|| vec![format!("it has no front matter: {FORM}")])?;
@@ -67,12 +140,27 @@ impl Guide {
         }
         let body = body.trim().to_owned();
         let count = body.split_whitespace().count();
-        if !(1..=BODY_MAX_WORDS).contains(&count) {
-            faults.push(format!(
-                "its body has {count} words: write 1 to {BODY_MAX_WORDS}"
+        let names_a_document = front.from.is_some() || front.areas.is_some();
+        if names_a_document && count > 0 {
+            faults.push(String::from(
+                "it has both a body and from: leave out the body, or from and what it names",
             ));
         }
-        if front.called_for_by.is_empty() && front.finished.is_none() {
+        if !names_a_document && !(1..=BODY_MAX_WORDS).contains(&count) {
+            faults.push(format!(
+                "its body has {count} words: write 1 to {BODY_MAX_WORDS}, or name a document with from"
+            ));
+        }
+        let has_a_cue = !front.called_for_by.is_empty() || front.finished.is_some();
+        if front.areas.is_some() && (has_a_cue || front.from.is_some()) {
+            faults.push(format!(
+                "beside its areas it has from or something else that calls for it: {AREAS_FORM}, and keep only cue and reason above them"
+            ));
+        }
+        if front.areas.as_ref().is_some_and(Vec::is_empty) {
+            faults.push(format!("its areas are empty: {AREAS_FORM}"));
+        }
+        if !has_a_cue && front.areas.is_none() {
             faults.push(format!(
                 "nothing calls for it, so no session would get it: add one of {}",
                 every_key()
@@ -82,16 +170,28 @@ impl Guide {
         let finished = front
             .finished
             .and_then(|written| finished::read(written, &mut faults));
+        let written = match front.areas {
+            None => vec![Written {
+                called_for_by,
+                from: front.from,
+            }],
+            Some(areas) => areas
+                .into_iter()
+                .map(|area| area.written(&mut faults))
+                .collect(),
+        };
         if faults.is_empty() {
-            Ok(Guide {
+            let common = Guide {
                 name,
                 cue,
                 reason,
-                called_for_by,
+                called_for_by: BTreeMap::new(),
                 finished,
+                from: None,
                 body,
                 file: file.to_path_buf(),
-            })
+            };
+            Ok((common, written))
         } else {
             Err(faults)
         }
@@ -123,6 +223,16 @@ impl Guide {
     }
 }
 
+impl Area {
+    fn written(self, faults: &mut Vec<String>) -> Written {
+        let paths = BTreeMap::from([(paths::KIND.key.to_owned(), self.paths)]);
+        Written {
+            called_for_by: called_for_by(paths, faults),
+            from: Some(self.from),
+        }
+    }
+}
+
 fn split(text: &str) -> Option<(&str, &str)> {
     let rest = text.strip_prefix(FENCE)?.strip_prefix('\n')?;
     let (front, body) = rest.split_once(&format!("\n{FENCE}"))?;
@@ -149,7 +259,7 @@ fn called_for_by(
     for (key, value) in written {
         let Some(kind) = KINDS.iter().find(|kind| kind.key == key) else {
             faults.push(format!(
-                "its front matter has {key:?}, which means nothing: it takes cue, reason, {}",
+                "its front matter has {key:?}, which means nothing: it takes cue, reason, from, areas, {}",
                 every_key()
             ));
             continue;
@@ -275,6 +385,45 @@ mod tests {
             let faults = Guide::read(Path::new(FILE), text).unwrap_err();
             assert!(faults[0].contains("no front matter"), "{text}: {faults:?}");
         }
+    }
+
+    #[test]
+    fn a_guide_that_names_a_document_has_no_body_and_areas_stand_alone() {
+        let every = |front: &str, body: &str| {
+            let text = format!("+++\ncue = \"a\"\n{front}\n+++\n{body}\n");
+            Guide::every_in(Path::new(FILE), &text, |path| {
+                Ok(format!("Text of {}.", path.display()))
+            })
+        };
+        let from = "paths = [\"b\"]\nfrom = \"docs/a.md\"";
+        let read_one = every(from, "");
+        assert_eq!(read_one.faults, [""; 0]);
+        assert_eq!(read_one.guides[0].body, "Text of apps/a/docs/a.md.");
+        assert_eq!(read_one.guides[0].from.as_deref(), Some("docs/a.md"));
+        let area = "[[areas]]\npaths = [\"b\"]\nfrom = \"docs/a.md\"";
+        let broken = "[[areas]]\npaths = [\"c\"]\nfrom = \"docs/a.md#gone\"";
+        let some = every(&format!("{area}\n{broken}\n{area}"), "");
+        assert_eq!((some.guides.len(), some.faults.len()), (2, 1));
+        for (front, body, says) in [
+            (from, "Greet.", "both a body and from"),
+            (area, "Greet.", "both a body and from"),
+            (&format!("{from}\n{area}"), "", "beside its areas"),
+            (&format!("paths = [\"b\"]\n{area}"), "", "beside its areas"),
+            ("areas = []", "", "its areas are empty"),
+            ("from = \"docs/a.md\"", "", "nothing calls for it"),
+            (&area.replace("[\"b\"]", "[\"../b\"]"), "", "in paths, "),
+            (&area.replace("paths", "words"), "", "cannot be read"),
+        ] {
+            let refused = every(front, body);
+            assert!(refused.guides.is_empty(), "{says}");
+            assert!(
+                matches!(&refused.faults[..], [fault] if fault.contains(says)),
+                "{says}: {:?}",
+                refused.faults
+            );
+        }
+        let alone = read(FILE, &format!("cue = \"a\"\n{from}"), "").unwrap_err();
+        assert!(alone[0].contains("only a checkout has that"), "{alone:?}");
     }
 
     #[test]
