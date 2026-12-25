@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use lane::IssueListing;
 use store::Store;
-use tracker::{QueuePlace, Tracker, UnderKey, UnitId};
+use tracker::{Tracker, UnderKey, UnitId};
 use wf::anyhow::{self, Context};
 use wf::{
     DATABASE_FILE, Hand, Issue, IssueHold, IssueQueue, ListedIssues, NOT_THE_FACTORYS_WORDS, Unit,
@@ -64,22 +64,10 @@ fn held(listed: &ListedIssues<'_>) -> anyhow::Result<BTreeMap<u64, IssueHold>> {
     for unread in &in_flight.unread {
         log_unread(unread);
     }
-    let kept: BTreeMap<String, i64> = tracker::kept_priorities(store.sql()?)?
-        .into_iter()
-        .map(|kept| (kept.key, kept.priority))
-        .collect();
-    let place = |issue: &Issue| {
-        let key = issue_key(listed.repo, issue.number);
-        let of_its_unit = units
-            .iter()
-            .rev()
-            .find(|unit| unit.key.as_deref() == Some(&key))
-            .map(Unit::queue_place)
-            .unwrap_or_default();
-        QueuePlace {
-            priority: kept.get(&key).copied().unwrap_or(of_its_unit.priority),
-            ..of_its_unit
-        }
+    let places = lane::places_in_line(&mut store, listed.repo)?;
+    let order = |issue: &Issue| {
+        let place = places.get(&issue.number).copied().unwrap_or_default();
+        lane::issue_order(place, issue.number)
     };
     let takeable: Vec<&Issue> = listed
         .open
@@ -111,10 +99,7 @@ fn held(listed: &ListedIssues<'_>) -> anyhow::Result<BTreeMap<u64, IssueHold>> {
                     .share()
                     .total_cmp(&second.share())
                     .then_with(|| first.shared.cmp(&second.shared))
-                    .then_with(|| {
-                        lane::issue_order(place(one), one.number)
-                            .cmp(&lane::issue_order(place(other), other.number))
-                    })
+                    .then_with(|| order(one).cmp(&order(other)))
             })
             .map(|(at, _)| at);
         if let Some(at) = smallest {
