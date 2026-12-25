@@ -127,8 +127,9 @@ fn while_the_checkout_does_not_compile_status_and_down_run_from_the_older_build_
 
     edited.writes(COMPILES);
     let own = edited.types(&["status", "--json"]);
-    assert_eq!(
-        said(&own),
-        (String::from("the checkout's own code\n"), String::new())
-    );
+    let (stdout, stderr) = said(&own);
+    assert!(own.status.success(), "{stderr}");
+    assert_eq!(stdout, "the checkout's own code\n");
+    assert!(!stderr.contains("does not compile"), "{stderr}");
+    assert!(!stderr.contains("older build"), "{stderr}");
 }

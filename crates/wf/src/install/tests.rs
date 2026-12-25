@@ -77,6 +77,7 @@ fn the_shim_runs_cargo_on_the_manifest_of_the_checkout_it_is_run_in() {
 
 struct Typed {
     dir: tempfile::TempDir,
+    install: Install,
 }
 
 const LONG_BUILD: &str =
@@ -84,20 +85,26 @@ const LONG_BUILD: &str =
 
 impl Typed {
     fn with(cargo: &str, factory: &str) -> Typed {
+        Typed::of(gbaa(), cargo, factory)
+    }
+
+    fn of(install: Install, cargo: &str, factory: &str) -> Typed {
         let typed = Typed {
             dir: tempfile::tempdir().unwrap(),
+            install,
         };
         let at = |name: &str| typed.dir.path().join(name);
         std::fs::create_dir_all(at("bin")).unwrap();
         std::fs::create_dir_all(at("checkout")).unwrap();
         repo_with_manifest(&at("checkout"));
-        gbaa().install_shim(&at("bin"), None).unwrap();
-        os::write_program(at("gbaa-factory"), format!("#!/bin/sh\n{factory}\n")).unwrap();
+        typed.install.install_shim(&at("bin"), None).unwrap();
+        let built = at(&typed.install.bin);
+        os::write_program(&built, format!("#!/bin/sh\n{factory}\n")).unwrap();
         os::write_program(
             at("bin/cargo"),
             format!(
                 "#!/bin/sh\nif [ \"$1\" = build ]; then\n{cargo}\nexit\nfi\nexec '{}'\n",
-                at("gbaa-factory").display()
+                built.display()
             ),
         )
         .unwrap();
@@ -106,7 +113,7 @@ impl Typed {
 
     fn command(&self) -> Command {
         let bin = self.dir.path().join("bin");
-        let mut command = Command::new(bin.join("gbaa"));
+        let mut command = Command::new(bin.join(&self.install.name));
         command
             .args(["status", "--json"])
             .current_dir(self.dir.path().join("checkout"))
@@ -151,6 +158,34 @@ fn the_shim_says_once_that_a_long_build_is_one_before_the_commands_own_output() 
 fn the_shim_calls_no_long_command_a_build() {
     let typed = Typed::with("sleep 0.3", "sleep 5\necho '{}'");
     assert_eq!(typed.says(), (Some(0), String::from("{}\n"), String::new()));
+}
+
+#[test]
+fn a_long_command_of_a_factory_named_as_its_binary_is_called_no_build_after_a_quick_one() {
+    let named_as_its_binary = || Install::new("gbaa", "harness/Cargo.toml", "gbaa").unwrap();
+    let built = Typed::of(named_as_its_binary(), "sleep 0.3", "sleep 4\necho '{}'");
+    assert_eq!(built.says(), (Some(0), String::from("{}\n"), String::new()));
+
+    let failed = Typed::of(
+        named_as_its_binary(),
+        "sleep 0.3\necho 'error: no such crate' >&2\nexit 101",
+        "",
+    );
+    let release = failed.dir.path().join("checkout/target/release");
+    std::fs::create_dir_all(&release).unwrap();
+    os::write_program(
+        release.join("gbaa"),
+        "#!/bin/sh\n[ \"$1\" != stand-in-for-a-failed-build ] || { echo 'an older build runs'; exit; }\nsleep 4\necho '{}'\n",
+    )
+    .unwrap();
+    assert_eq!(
+        failed.says(),
+        (
+            Some(0),
+            String::from("{}\n"),
+            String::from("an older build runs\n")
+        )
+    );
 }
 
 #[test]

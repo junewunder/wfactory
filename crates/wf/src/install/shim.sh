@@ -28,30 +28,26 @@ command -v cargo >/dev/null 2>&1 || {
   exit 127
 }
 
-# This shell waits for the build, then becomes cargo, and cargo becomes the factory, all in
-# one process: while that process is this shell, the factory is being built. The watch ends as
-# soon as it is not, since whoever reads stderr to its end waits for the watch too.
+# The build is a process of its own, which is gone once it ends, so the watch goes by that and by
+# no name: a factory may be named as this script is. It ends with the build, since whoever reads
+# stderr to its end waits for the watch too.
 say_when_the_build_is_long() {
   for tenth in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-    sleep 0.1 && read -r process <"/proc/$$/stat" || return
+    sleep 0.1 && read -r process <"/proc/$1/stat" || return
     case $process in
     *') '[ZX]' '*) return ;;
-    "$this_shell) "*) ;;
-    *) return ;;
     esac
   done 2>/dev/null
   echo "@NAME@: building the factory from this checkout, $top: the command follows when it is built" >&2
 }
-
-read -r this_shell <"/proc/$$/stat"
-this_shell=${this_shell%%') '*}
-(say_when_the_build_is_long </dev/null >&2 &)
 
 # The compiler's words are held back, since a command that an older build runs goes without.
 colour=
 [ ! -t 2 ] || [ -n "$NO_COLOR$CARGO_TERM_COLOR" ] || colour=always
 compiler_said=$(
   [ -z "$colour" ] || export CARGO_TERM_COLOR="$colour"
+  read -r build rest 2>/dev/null </proc/self/stat &&
+    (say_when_the_build_is_long "$build" </dev/null >&2 &)
   exec cargo build -q --release --manifest-path "$top/@MANIFEST@" --bin @BIN@ 2>&1 </dev/null >/dev/null
 )
 ended=$?
