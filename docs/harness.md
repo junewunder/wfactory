@@ -431,6 +431,12 @@ Everything it promises nothing about is the factory's own Rust.
   An ignored file that a program or session made and still needs after a wait is gone, so have `prepare` make it.
   Running jobs keep going.
   `clean`, for a factory that is not running, removes what lanes keep between units, so `prepare` runs again there too on the trees of waiting units.
+- A branch on the remote is deleted only where the factory asked for it or the owner ran `remote-branches --yes`, and only while it holds nothing but what wf pushed there and landed.
+  `Factory::deletes_landed_remote_branches_every` has lanes do it; `remote-branches` without `--yes` lists what done units left.
+  The unit is done, the base branch on the remote holds its landed commit, and the remote itself refuses the delete once the branch has moved from the commit wf last pushed.
+  A branch stays while an open pull request comes from it or uses it as its base, and one made for a GitHub issue stays until GitHub says that issue is closed.
+  Branches of units in any other state, and those this factory has no unit for, are never touched.
+  A round the remote or GitHub does not answer fails by itself and changes no landing; the next one tries again.
 - A backup has its name only once it is whole.
   `backup DIR` copies the state, the log and the commits of unfinished units into a new folder in DIR while lanes work, and `Factory::backs_up_every` has lanes do it and keep the newest few.
   Uncommitted work is in no backup.

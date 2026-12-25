@@ -98,6 +98,7 @@ mod question_defaults;
 mod recorded;
 mod red_at_base;
 mod references;
+mod remote_branches;
 mod repair_again;
 mod repair_note;
 mod resolver;
@@ -320,6 +321,9 @@ pub use crate::pull_request::{
 pub use crate::pull_request::{IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
 pub use crate::recorded::{NotSure, WhyNotSure};
 pub use crate::references::{Reference, Repository, without_scheme};
+pub use crate::remote_branches::{
+    BranchKept, DeletedBranches, Leftover, Leftovers, RemoteBranches,
+};
 pub use crate::repair_again::{
     AFTER_A_LOST_REPAIR, REPAIR_PAUSE_STEP, REPAIRS_ASKED_AGAIN, lost_in_words,
 };
