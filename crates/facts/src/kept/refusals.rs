@@ -98,6 +98,7 @@ fn refusals(state_dir: &Path) -> anyhow::Result<Vec<(MessageId, Held)>> {
             first: Some(told_at),
             last: Some(told_at),
             bytes: u64::try_from(bytes)?,
+            whole_file: None,
         };
         refusals.push((MessageId(message), held));
     }
