@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use super::scope::Input;
 use super::through::{self, EVAL, Elsewhere, ExitOfTheWrapper};
 use super::{Joint, Part, Pipeline, Ran, Scope, Simple, Variables, parts};
+use crate::first_look::WorkTree;
 
+pub const WHERE_THE_CHECKOUT_BEGINS: &str = "$(git rev-parse --show-toplevel)";
 const MOVES_THE_SHELL: [&str; 3] = ["cd", "pushd", "popd"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,6 +14,7 @@ pub struct RanIn {
     pub ran: Ran,
     pub folder: Option<PathBuf>,
     pub place: Place,
+    pub redirected_into: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +49,16 @@ pub enum WhyUnread {
 }
 
 pub(super) type IsThere = fn(&Path) -> bool;
+
+pub fn in_the_checkout_around(folder: &Path, word: &str) -> Option<PathBuf> {
+    let below = word.strip_prefix(WHERE_THE_CHECKOUT_BEGINS)?;
+    if !below.is_empty() && !below.starts_with('/') {
+        return None;
+    }
+    let mut there = WorkTree::around(folder)?.folder().to_path_buf();
+    there.extend(below.split('/').filter(|name| !name.is_empty()));
+    Some(there)
+}
 
 pub(super) fn is_named_plainly(folder: &Path) -> bool {
     folder.components().all(|part| {
@@ -274,6 +287,7 @@ impl Walk {
                     ran: ran.clone(),
                     folder: its_folder.clone(),
                     place: self.place.clone(),
+                    redirected_into: scope.redirected_into(simple),
                 },
                 itself_in_step: Some(nth),
                 exit: read.exit,
@@ -397,6 +411,11 @@ impl Walk {
         }
     }
 
+    fn in_its_checkout(&self, target: &str, folder: Option<&Path>) -> Option<PathBuf> {
+        let folder = folder.filter(|_| self.place == Place::ThisMachine)?;
+        in_the_checkout_around(folder, target)
+    }
+
     fn leaves_the_shell_in(&self, ran: &Ran, folder: Option<&Path>) -> Option<PathBuf> {
         if !MOVES_THE_SHELL.contains(&ran.program.as_str()) {
             return folder.map(Path::to_path_buf);
@@ -405,11 +424,14 @@ impl Walk {
         let there = match (ran.program.as_str(), target) {
             ("cd", None) => self.home()?,
             (_, None) | ("popd", _) => return None,
-            (_, Some(target)) => match target.strip_prefix('~') {
-                Some("") => self.home()?,
-                Some(rest) => self.home()?.join(rest.strip_prefix('/')?),
-                None if Path::new(target).is_absolute() => PathBuf::from(target),
-                None => folder?.join(target),
+            (_, Some(target)) => match (self.in_its_checkout(target, folder), target) {
+                (Some(there), _) => there,
+                (None, "~") => self.home()?,
+                (None, target) => match target.strip_prefix('~') {
+                    Some(rest) => self.home()?.join(rest.strip_prefix('/')?),
+                    None if Path::new(target).is_absolute() => PathBuf::from(target),
+                    None => folder?.join(target),
+                },
             },
         };
         (self.is_there)(&there).then_some(there)
@@ -528,6 +550,45 @@ mod tests {
                 [WhyUnread::ScriptsAreNestedTooDeep],
                 "{command}"
             );
+        }
+    }
+
+    #[test]
+    fn the_folder_a_checkout_begins_in_is_known_from_any_folder_below_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(top.join("a/b")).unwrap();
+        std::fs::create_dir(top.join(".git")).unwrap();
+        for (command, folder) in [
+            (
+                "cd \"$(git rev-parse --show-toplevel)\" && here",
+                top.clone(),
+            ),
+            (
+                "cd $(git rev-parse --show-toplevel)/a && here",
+                top.join("a"),
+            ),
+            (
+                "top=$(git rev-parse --show-toplevel); cd \"$top\"; here",
+                top.clone(),
+            ),
+        ] {
+            let ran = everything_ran_from(command, &top.join("a/b"));
+            let here = ran.iter().find(|found| found.ran.program == "here");
+            assert_eq!(here.unwrap().folder.as_ref(), Some(&folder), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_command_is_told_with_the_files_its_output_goes_into() {
+        for (command, files) in [
+            ("git show a:b > b", vec!["b"]),
+            ("f=b; ls >> $f 2>&1", vec!["b"]),
+            ("make &> a 2> \"$b\"", vec!["a", "$b"]),
+            ("cat < a 2>&1", vec![]),
+        ] {
+            let ran = everything_ran_from(command, Path::new("/"));
+            assert_eq!(ran[0].redirected_into, files, "{command}");
         }
     }
 

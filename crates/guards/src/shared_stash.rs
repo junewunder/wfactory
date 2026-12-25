@@ -1,21 +1,90 @@
+mod changes;
 mod entries;
+mod words;
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry::{Occupied, Vacant};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use wf::first_look::{ChangedBefore, anything_was_changed_before, changed_before_each};
+use wf::first_look::{
+    ChangedBefore, anything_was_changed_before, changed_before_each, work_tree_holding,
+};
 use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
-use wf::report::shell::Ran;
 use wf::report::shell::git::{Act, Does, Stash, what_git_would_do};
+use wf::report::shell::{Ran, RanIn, only_reads};
 use wf::{Hand, shell_join};
 
+use self::changes::{BroughtBack, Changes, PutAway};
 use self::entries::{Entry, On, entries, repository_of};
+use self::words::Words;
 use crate::git_words::{OFFERED_AT_MOST, line_naming, named, subcommand};
 
 const LISTED_AT_MOST: usize = 10;
-const MOVES_THE_SHELL: [&str; 3] = ["cd", "pushd", "popd"];
-const ENDS_THE_FLAGS: &str = "--";
+const CHANGES_NO_FILE: [&str; 41] = [
+    "}",
+    ":",
+    "break",
+    "case",
+    "column",
+    "comm",
+    "continue",
+    "date",
+    "done",
+    "esac",
+    "exit",
+    "false",
+    "fi",
+    "for",
+    "hash",
+    "hostname",
+    "less",
+    "md5sum",
+    "popd",
+    "printenv",
+    "printf",
+    "pushd",
+    "read",
+    "return",
+    "rev",
+    "select",
+    "seq",
+    "set",
+    "sha256sum",
+    "shopt",
+    "tac",
+    "trap",
+    "tree",
+    "true",
+    "type",
+    "ulimit",
+    "umask",
+    "uname",
+    "unset",
+    "wait",
+    "whoami",
+];
+const GIT_LEAVES_THE_FILES: [&str; 16] = [
+    "branch",
+    "bundle",
+    "config",
+    "fetch",
+    "gc",
+    "maintenance",
+    "notes",
+    "pack-refs",
+    "prune",
+    "push",
+    "reflog",
+    "remote",
+    "repack",
+    "tag",
+    "update-ref",
+    "worktree",
+];
+const HOME: &str = "~/";
+const FILLED_IN_BY_THE_SHELL: [char; 5] = ['$', '`', '*', '?', '{'];
+const DEVICES: &str = "/dev/";
 const SERVES_BETTER: &str = "All work trees of a repository share one stash list, so a commit on your own branch usually keeps work better, and `git worktree add --detach PATH HEAD` gives a second work tree at the base to compare with.";
 const SECONDS_IN_A_MINUTE: i64 = 60;
 const SECONDS_IN_AN_HOUR: i64 = 60 * SECONDS_IN_A_MINUTE;
@@ -105,6 +174,12 @@ enum Slot {
     Made(usize),
 }
 
+enum Take {
+    Copy { restores_the_index: bool },
+    Out { restores_the_index: bool },
+    Away,
+}
+
 struct Repository {
     entries: Vec<Entry>,
     slots: Vec<Slot>,
@@ -112,7 +187,7 @@ struct Repository {
 
 struct Put {
     tree: PathBuf,
-    files: Vec<PathBuf>,
+    away: PutAway,
     takes_untracked: bool,
     comes_back: bool,
 }
@@ -121,8 +196,9 @@ struct Followed {
     now: Timestamp,
     session_folder: Option<PathBuf>,
     repositories: BTreeMap<PathBuf, Repository>,
+    trees: BTreeMap<PathBuf, Changes>,
     puts: Vec<Put>,
-    may_have_written: bool,
+    may_have_written_anywhere: bool,
     had_nothing_to_put_away: bool,
 }
 
@@ -131,14 +207,18 @@ fn looks_at_the_entries(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Resul
         now: hand.now(),
         session_folder: asked.event().folder.canonicalize().ok(),
         repositories: BTreeMap::new(),
+        trees: BTreeMap::new(),
         puts: Vec::new(),
-        may_have_written: false,
+        may_have_written_anywhere: false,
         had_nothing_to_put_away: false,
     };
     for found in asked.ran_in_folders() {
+        followed.redirects(&found)?;
         let ran = &found.ran;
         if ran.program != "git" {
-            followed.may_have_written |= !MOVES_THE_SHELL.contains(&ran.program.as_str());
+            if !changes_no_file(ran) {
+                followed.may_have_written();
+            }
             continue;
         }
         let Some(folder) = found.folder else {
@@ -154,7 +234,60 @@ fn looks_at_the_entries(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Resul
     followed.warns_of_earlier_changes(asked, hand)
 }
 
+fn changes_no_file(ran: &Ran) -> bool {
+    let args: Vec<&str> = ran.args.iter().map(String::as_str).collect();
+    CHANGES_NO_FILE.contains(&ran.program.as_str()) || only_reads(&ran.program, &args)
+}
+
+fn file_named(target: &str, folder: Option<&Path>) -> Option<PathBuf> {
+    if target.contains(FILLED_IN_BY_THE_SHELL) {
+        return None;
+    }
+    match target.strip_prefix(HOME) {
+        Some(below) => Some(std::env::home_dir()?.join(below)),
+        None if Path::new(target).is_absolute() => Some(PathBuf::from(target)),
+        None => Some(folder?.join(target)),
+    }
+}
+
 impl Followed {
+    fn redirects(&mut self, found: &RanIn) -> anyhow::Result<()> {
+        for target in &found.redirected_into {
+            if target.starts_with(DEVICES) {
+                continue;
+            }
+            match file_named(target, found.folder.as_deref()) {
+                None => self.may_have_written(),
+                Some(file) => {
+                    if let Some((tree, file)) = work_tree_holding(&file) {
+                        self.changes_in(tree.folder())?.is_written(file)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn may_have_written(&mut self) {
+        self.may_have_written_anywhere = true;
+        for changes in self.trees.values_mut() {
+            changes.may_be_anywhere();
+        }
+    }
+
+    fn changes_in(&mut self, tree: &Path) -> anyhow::Result<&mut Changes> {
+        Ok(match self.trees.entry(tree.canonicalize()?) {
+            Occupied(followed) => followed.into_mut(),
+            Vacant(new) => {
+                let mut changes = Changes::of(tree)?;
+                if self.may_have_written_anywhere {
+                    changes.may_be_anywhere();
+                }
+                new.insert(changes)
+            }
+        })
+    }
+
     fn runs(&mut self, ran: &Ran, folder: &Path) -> anyhow::Result<Option<Advice>> {
         let Some(call) = what_git_would_do(ran, folder)? else {
             return Ok(None);
@@ -162,31 +295,50 @@ impl Followed {
         let Some(tree) = call.checkout.and_then(|checkout| checkout.work_tree) else {
             return Ok(None);
         };
+        let Some(words) = Words::of(ran, folder, &tree) else {
+            return Ok(None);
+        };
         let acts = match call.does {
             Does::OnlyReads => return Ok(None),
             Does::Acts(acts) => acts,
             _ => {
-                self.may_have_written = true;
                 if unnamed(ran) == Some(Unnamed::Puts) {
-                    self.puts_away(ran, tree, Vec::new())?;
+                    self.puts_away(&words, &tree, None)?;
+                } else if !GIT_LEAVES_THE_FILES.contains(&words.name) {
+                    self.changes_in(&tree)?.may_be_anywhere();
                 }
                 return Ok(None);
             }
         };
+        self.changes_in(&tree)?.follows(&acts, &words);
         for act in acts {
             let Act::Stashes(stash) = act else {
-                self.may_have_written = true;
                 continue;
             };
             let refused = match stash {
                 Stash::Puts { files, .. } => {
-                    self.puts_away(ran, tree.clone(), files)?;
+                    self.puts_away(&words, &tree, Some(&files))?;
                     None
                 }
-                Stash::Applies { entry, .. } => self.takes(ran, &tree, entry.as_deref(), false)?,
-                Stash::Pops { entry, .. } | Stash::Drops { entry } => {
-                    self.takes(ran, &tree, entry.as_deref(), true)?
-                }
+                Stash::Applies {
+                    entry,
+                    restores_the_index,
+                } => self.takes(
+                    ran,
+                    &tree,
+                    entry.as_deref(),
+                    &Take::Copy { restores_the_index },
+                )?,
+                Stash::Pops {
+                    entry,
+                    restores_the_index,
+                } => self.takes(
+                    ran,
+                    &tree,
+                    entry.as_deref(),
+                    &Take::Out { restores_the_index },
+                )?,
+                Stash::Drops { entry } => self.takes(ran, &tree, entry.as_deref(), &Take::Away)?,
                 Stash::Clears => self.clears(&tree)?,
                 _ => None,
             };
@@ -210,18 +362,25 @@ impl Followed {
             .ok_or_else(|| anyhow::anyhow!("the stash of {} was not kept", place.display()))
     }
 
-    fn puts_away(&mut self, ran: &Ran, tree: PathBuf, files: Vec<PathBuf>) -> anyhow::Result<()> {
-        if files.is_empty() && !self.may_have_written {
-            self.had_nothing_to_put_away = true;
+    fn puts_away(
+        &mut self,
+        words: &Words<'_>,
+        tree: &Path,
+        files: Option<&[PathBuf]>,
+    ) -> anyhow::Result<()> {
+        let away = self.changes_in(tree)?.puts_away(files, words);
+        self.had_nothing_to_put_away = away.is_none();
+        let Some(away) = away else {
             return Ok(());
-        }
+        };
         let nth = self.puts.len();
-        let repository = self.repository(&tree)?;
-        repository.slots.insert(0, Slot::MadeInThisCall(nth));
+        self.repository(tree)?
+            .slots
+            .insert(0, Slot::MadeInThisCall(nth));
         self.puts.push(Put {
-            tree,
-            files,
-            takes_untracked: takes_untracked(ran),
+            tree: tree.to_path_buf(),
+            away,
+            takes_untracked: words.takes_untracked(),
             comes_back: false,
         });
         Ok(())
@@ -232,7 +391,7 @@ impl Followed {
         ran: &Ran,
         tree: &Path,
         entry: Option<&str>,
-        removes: bool,
+        take: &Take,
     ) -> anyhow::Result<Option<Advice>> {
         let (now, had_nothing) = (self.now, self.had_nothing_to_put_away);
         let here = tree.canonicalize()?;
@@ -255,17 +414,24 @@ impl Followed {
                 had_nothing,
             )));
         }
-        if removes {
+        if !matches!(take, Take::Copy { .. }) {
             repository.slots.remove(at);
         }
-        if let Slot::MadeInThisCall(nth) = slot
-            && subcommand(&ran.args)
-                .and_then(|(_, words)| words.first())
-                .is_none_or(|verb| verb != "drop")
-        {
-            self.puts[nth].comes_back = true;
-        }
-        self.may_have_written = true;
+        let (Take::Copy { restores_the_index } | Take::Out { restores_the_index }) = take else {
+            return Ok(None);
+        };
+        self.changes_in(tree)?;
+        let Some(changes) = self.trees.get_mut(&here) else {
+            return Ok(None);
+        };
+        let back = match slot {
+            Slot::MadeInThisCall(nth) => {
+                self.puts[nth].comes_back = true;
+                BroughtBack::MadeInThisCall(&self.puts[nth].away)
+            }
+            Slot::Made(_) => BroughtBack::MadeBefore,
+        };
+        changes.gets_back(&back, *restores_the_index);
         Ok(None)
     }
 
@@ -323,10 +489,16 @@ impl Followed {
             return Ok(None);
         }
         for put in stay_away {
-            let whole: Vec<PathBuf> = put.files.iter().map(|file| put.tree.join(file)).collect();
+            let whole: Vec<PathBuf> = put
+                .away
+                .files
+                .iter()
+                .map(|file| put.tree.join(file))
+                .collect();
             let told = changed_before_each(hand, event.app, &event.session, &whole)?;
             let those = |wanted: &[ChangedBefore]| -> Vec<&Path> {
-                put.files
+                put.away
+                    .files
                     .iter()
                     .zip(&told)
                     .filter(|(_, told)| wanted.contains(told))
@@ -446,7 +618,7 @@ impl Repository {
             None => "wf cannot tell that this work tree made that one",
         };
         let nothing = if had_nothing_to_put_away {
-            " The `git stash` before it has nothing to put away, so it makes no entry."
+            " As far as wf can tell, the `git stash` before it has nothing to put away, so it makes no entry."
         } else {
             ""
         };
@@ -488,18 +660,6 @@ fn numbered(at: usize) -> String {
 fn number_of(entry: &str) -> Option<usize> {
     let (_, number) = entry.strip_suffix('}')?.split_once("stash@{")?;
     number.parse().ok()
-}
-
-fn takes_untracked(ran: &Ran) -> bool {
-    ran.args
-        .iter()
-        .take_while(|word| *word != ENDS_THE_FLAGS)
-        .any(|word| match word.strip_prefix("--") {
-            Some(long) => long == "include-untracked" || long == "all",
-            None => word
-                .strip_prefix('-')
-                .is_some_and(|letters| letters.starts_with(['u', 'a']) || letters.ends_with('u')),
-        })
 }
 
 fn age(seconds: i64) -> String {

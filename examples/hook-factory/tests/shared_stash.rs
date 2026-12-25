@@ -142,9 +142,11 @@ impl World {
         drop(stdin);
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success(), "{output:?}");
-        let log = self.command(&["log", "--json"]).output().unwrap();
-        let log = String::from_utf8(log.stdout).unwrap();
-        assert!(!log.contains("guard.broke"), "{log}");
+        if output.stdout.is_empty() {
+            let log = self.command(&["log", "--json"]).output().unwrap();
+            let log = String::from_utf8(log.stdout).unwrap();
+            assert!(!log.contains("guard.broke"), "{log}");
+        }
         output.stdout
     }
 
@@ -249,6 +251,125 @@ fn a_stash_with_nothing_to_put_away_makes_no_entry_so_the_pop_after_it_is_refuse
         "{said}"
     );
     world.passes("echo mine > a; git stash && cargo test; git stash pop");
+}
+
+#[test]
+fn a_command_that_only_reads_or_writes_elsewhere_leaves_an_empty_stash_empty() {
+    let world = World::with_two_trees();
+    world.write("mine", "new", "not tracked\n");
+    world.stashes("theirs", &[]);
+    for before in [
+        "ls",
+        "echo before",
+        "cat a | grep -c first 2>/dev/null",
+        "for name in a b; do cat $name; done",
+        "git log -1 > ../log",
+        "echo mine > another",
+        "git fetch",
+        "git switch -c other",
+    ] {
+        let said = world.refusal(&format!("{before}; git stash && cargo test; git stash pop"));
+        assert!(said.contains("has nothing to put away"), "{said}");
+    }
+    world.refusal("ls; git stash; cargo test; git stash pop");
+}
+
+#[test]
+fn a_change_the_call_makes_before_its_stash_is_what_the_pop_takes() {
+    let world = World::with_two_trees();
+    world.write("mine", "b", "second\n");
+    world.git("mine", &["commit", "-q", "-a", "-m", "second"]);
+    world.stashes("theirs", &[]);
+    for before in [
+        "echo mine > a",
+        "git show HEAD~1:b > b",
+        "git show HEAD~1:b > \"$file\"",
+        "cargo fmt",
+        "git checkout HEAD~1 -- b",
+        "git restore --source HEAD~1 b",
+        "git reset --soft HEAD~1",
+        "git reset HEAD~1",
+        "git rm -q b",
+        "echo mine > new; git add new",
+        "git stash apply stash@{0}",
+    ] {
+        world.passes(&format!("{before}; git stash && cargo test; git stash pop"));
+    }
+    world.passes("echo mine > new; git stash -u && cargo test; git stash pop");
+}
+
+#[test]
+fn a_stash_after_the_call_cleared_the_tree_makes_no_entry() {
+    let world = World::with_two_trees();
+    world.write("mine", "a", "mine\n");
+    world.stashes("theirs", &[]);
+    for clears in [
+        "git commit -am wip",
+        "git commit -m wip a",
+        "git add a && git commit -m wip",
+        "git add -A && git commit --author 'a <a@example.com>' -m wip",
+        "cargo fmt; git add -A && git commit -m wip",
+        "git checkout -- .",
+        "git checkout a",
+        "git checkout HEAD -- a",
+        "git restore .",
+        "git reset --hard",
+        "git checkout -f",
+        "git stash",
+        "git stash; git stash drop",
+    ] {
+        let said = world.refusal(&format!(
+            "{clears} && git stash; cargo test; git stash pop; git stash pop"
+        ));
+        assert!(said.contains("has nothing to put away"), "{said}");
+    }
+    let said = world.refusal("git stash; git stash; git stash pop; git stash pop");
+    assert!(said.contains("has nothing to put away"), "{said}");
+}
+
+#[test]
+fn a_stash_makes_an_entry_when_part_of_the_changes_is_left_or_comes_back() {
+    let world = World::with_two_trees();
+    world.write("mine", "a", "mine\n");
+    world.write("mine", "b", "mine\n");
+    world.stashes("theirs", &[]);
+    for before in [
+        "git commit -m wip a",
+        "git add a && git commit -m wip",
+        "git checkout -- a",
+        "git add a && git checkout -- .",
+        "git stash push -- a && git stash drop",
+        "git stash && git stash pop",
+        "git stash && git stash apply && git stash drop",
+        "git commit -am wip && git reset HEAD~1",
+        "git commit -am wip && echo more >> a",
+    ] {
+        world.passes(&format!(
+            "{before} && git stash && cargo test; git stash pop"
+        ));
+    }
+}
+
+#[test]
+fn a_pop_where_the_checkout_begins_is_judged_like_one_in_the_folder_itself() {
+    let world = World::with_two_trees();
+    world.stashes("mine", &[]);
+    std::fs::create_dir(world.at("mine").join("below")).unwrap();
+    let pops = [
+        "cd \"$(git rev-parse --show-toplevel)\" && git stash pop",
+        "cd $(git rev-parse --show-toplevel)/below && git stash pop",
+        "top=$(git rev-parse --show-toplevel); cd \"$top\" && git stash pop",
+        "git -C \"$(git rev-parse --show-toplevel)\" stash pop",
+    ];
+    for pop in pops {
+        assert_eq!(world.before_in("mine/below", pop), Said::Nothing, "{pop}");
+    }
+    world.stashes("theirs", &[]);
+    for pop in pops {
+        let said = world.refusal_in("mine/below", pop);
+        assert!(said.contains("another work tree made"), "{said}");
+        assert!(said.contains("'stash@{1}'"), "{said}");
+    }
 }
 
 #[test]

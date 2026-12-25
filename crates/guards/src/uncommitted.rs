@@ -8,10 +8,10 @@ use anyhow::Context;
 use jiff::Timestamp;
 use wf::Hand;
 use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
-use wf::report::shell::Ran;
 use wf::report::shell::git::{Act, Does, what_git_would_do};
+use wf::report::shell::{Ran, WHERE_THE_CHECKOUT_BEGINS, in_the_checkout_around};
 
-use crate::git::{Git, fields, path_of, top_of};
+use crate::git::{Git, fields, path_of};
 use crate::git_words::subcommand;
 use crate::kept::{self, Before};
 
@@ -21,7 +21,6 @@ const LARGEST_NAMED: usize = 5;
 const NOT_KEPT_NAMED: usize = 5;
 const LONGEST_TIME_TO_ANSWER: Duration = Duration::from_millis(200);
 const SHARE_OF_THE_TIME_TO_ANSWER: u32 = 5;
-const WHERE_THE_CHECKOUT_BEGINS: &str = "$(git rev-parse --show-toplevel)";
 const HERE: &[u8] = b"./";
 const RUNS_A_SCRIPT: [&str; 8] = [
     "bash", "sh", "zsh", "dash", "eval", "find", "flock", "watch",
@@ -828,8 +827,7 @@ impl Folders {
             .iter()
             .filter_map(|here| match &in_home {
                 Some(folder) => Some(folder.clone()),
-                None if to == WHERE_THE_CHECKOUT_BEGINS => top_of(here).ok(),
-                None => Some(here.join(to)),
+                None => in_the_checkout_around(here, to).or_else(|| Some(here.join(to))),
             })
             .filter(|folder| folder.is_dir())
             .filter_map(|folder| folder.canonicalize().ok())
