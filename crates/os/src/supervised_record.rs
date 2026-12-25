@@ -102,6 +102,10 @@ impl FileOfAJobAround {
         }
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub(crate) fn is(&self, file: &Path) -> bool {
         self.path == file && file.metadata().is_ok_and(|now| now.ino() == self.inode)
     }

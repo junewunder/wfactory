@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 
 use crate::machine_folder::System;
-use crate::run::run;
+use crate::run::{Ran, run};
 use crate::supervised_record::{
     FileOfAJobAround, SeenRunning, files_given_to_jobs, is_given_to_a_job,
 };
@@ -20,6 +20,7 @@ const LSOF: &str = "/usr/sbin/lsof";
 const LSOF_TELLS_PIDS_AND_NAMES: &[&str] = &["-n", "-P", "-w", "-F", "pn"];
 const ONLY_OF_PROCESS: [&str; 2] = ["-a", "-p"];
 const LSOF_ANSWERS_WITHIN: Duration = Duration::from_secs(5);
+const LSOF_ASKED_WHILE_FILES_VANISH_AT_MOST: usize = 5;
 const READS_IN_A_LOOK_AT_MOST: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,10 +133,28 @@ fn holdings_told_by_lsof(
     all_jobs: &Path,
     only_of: Option<u32>,
 ) -> std::io::Result<Vec<Holding>> {
-    let files = files_given_to_jobs(all_jobs)?;
-    if files.is_empty() {
-        return Ok(Vec::new());
+    let mut asked = 1;
+    loop {
+        let files: Vec<FileOfAJobAround> = files_given_to_jobs(all_jobs)?
+            .into_iter()
+            .filter_map(|file| FileOfAJobAround::at(file).transpose())
+            .collect::<std::io::Result<_>>()?;
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ran = lsof_of(lsof, &files, only_of)?;
+        if !ran.stdout.is_empty() || ran.stderr.trim().is_empty() {
+            return Ok(parse_lsof(&ran.stdout));
+        }
+        let one_vanished = files.iter().any(|file| !file.is(file.path()));
+        if !one_vanished || asked == LSOF_ASKED_WHILE_FILES_VANISH_AT_MOST {
+            return Err(Error::other(ran.stderr.trim().to_owned()));
+        }
+        asked += 1;
     }
+}
+
+fn lsof_of(lsof: &Path, files: &[FileOfAJobAround], only_of: Option<u32>) -> std::io::Result<Ran> {
     let only = only_of.map(|pid| {
         let [and, of_process] = ONLY_OF_PROCESS.map(OsString::from);
         [and, of_process, pid.to_string().into()]
@@ -145,13 +164,9 @@ fn holdings_told_by_lsof(
         .map(OsString::from)
         .chain(only.into_iter().flatten())
         .chain([OsString::from("--")])
-        .chain(files.into_iter().map(PathBuf::into_os_string))
+        .chain(files.iter().map(|file| file.path().into()))
         .collect();
-    let ran = run(lsof, &args, LSOF_ANSWERS_WITHIN).map_err(|error| Error::other(error.why()))?;
-    if ran.stdout.is_empty() && !ran.stderr.trim().is_empty() {
-        return Err(Error::other(ran.stderr.trim().to_owned()));
-    }
-    Ok(parse_lsof(&ran.stdout))
+    run(lsof, &args, LSOF_ANSWERS_WITHIN).map_err(|error| Error::other(error.why()))
 }
 
 fn parse_lsof(told: &str) -> Vec<Holding> {
@@ -473,7 +488,7 @@ mod tests {
         holdings_told_by_lsof, parse_lsof,
     };
     use crate::run::call_began;
-    use crate::supervised_record::{FileOfAJobAround, SeenRunning};
+    use crate::supervised_record::{FileOfAJobAround, SeenRunning, files_given_to_jobs};
     use crate::{ListedProcess, ProcessesUnread, StartedProcess};
 
     const SUPERVISOR: u32 = 50;
@@ -911,6 +926,62 @@ mod tests {
         assert_eq!(answered(&of_one).unwrap(), []);
         let error = answered("echo 'made up' >&2; exit 1").unwrap_err();
         assert_eq!(error.to_string(), "made up");
+    }
+
+    #[test]
+    fn a_job_forgotten_while_lsof_is_asked_does_not_keep_the_holders_from_being_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let all_jobs = dir.path().join("supervised-jobs");
+        let make = |job: &str| {
+            let file = all_jobs.join(job).join("given-to-the-job");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::File::create(&file).unwrap();
+            file.to_str().unwrap().to_owned()
+        };
+        let [stays, forgotten] = ["wf-1", "wf-2"].map(make);
+        let taken_away = dir.path().join("taken-away");
+        let lsof = dir.path().join("lsof");
+        let read_after = |on_vanishing: &str| {
+            let _ = std::fs::remove_file(&taken_away);
+            make("wf-2");
+            let script = format!(
+                "#!/bin/sh\n\
+                 if [ ! -e {away} ]; then\n\
+                 mv {forgotten} {away}\n\
+                 {on_vanishing}\n\
+                 echo 'lsof: status error on {forgotten}: No such file or directory' >&2\n\
+                 exit 1\n\
+                 fi\n\
+                 printf 'p70\\nf90\\nn{stays}\\n'\n",
+                away = taken_away.display(),
+            );
+            crate::write_program(&lsof, script).unwrap();
+            holdings_told_by_lsof(&lsof, &all_jobs, Some(70))
+        };
+        assert_eq!(read_after("").unwrap(), [holding(70, &stays)]);
+        let name_taken_again = format!(": > {forgotten}");
+        assert_eq!(
+            read_after(&name_taken_again).unwrap(),
+            [holding(70, &stays)]
+        );
+    }
+
+    #[test]
+    fn an_lsof_that_fails_each_time_while_files_keep_vanishing_is_asked_a_few_times_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let all_jobs = dir.path().join("supervised-jobs");
+        for job in 0..10 {
+            let folder = all_jobs.join(format!("wf-{job}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::File::create(folder.join("given-to-the-job")).unwrap();
+        }
+        let lsof = dir.path().join("lsof");
+        let script = "#!/bin/sh\nfor last; do :; done\nrm \"$last\"\necho 'made up' >&2\nexit 1\n";
+        crate::write_program(&lsof, script).unwrap();
+        let error = holdings_told_by_lsof(&lsof, &all_jobs, None).unwrap_err();
+        assert_eq!(error.to_string(), "made up");
+        let left = files_given_to_jobs(&all_jobs).unwrap().len();
+        assert!((1..9).contains(&left), "{left} of 10 files are left");
     }
 
     #[test]
