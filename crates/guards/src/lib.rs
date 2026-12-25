@@ -7,6 +7,7 @@ pub mod kept;
 pub mod killing;
 pub mod no_verify;
 pub mod packs;
+pub mod shared_stash;
 pub mod tried;
 pub mod uncommitted;
 
@@ -19,6 +20,7 @@ pub fn all() -> Vec<Guard> {
         earlier_edits::untouched(),
         earlier_edits::mixed(),
         killing::guard(),
+        shared_stash::guard(),
     ]
 }
 
