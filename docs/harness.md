@@ -854,12 +854,15 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A number in code, a quote, a link to another repository or what looks like a program's output is passed over.
      The same session hears of an issue again only when the line on it changed, and never of a unit it holds itself.
      A lane's own session is told nothing, since its unit brought it the issue.
+     A session in Cursor or Copilot CLI never hears it, since neither app takes text for the agent at a prompt.
 
    `mcp --install` sets the hooks for Claude Code and for Codex, and for Cursor and Gemini CLI where the repo has files of the app or `--app` names it; the same handlers, guards and start lines answer them all.
    Copilot CLI runs the hooks in `.claude/settings.json` by itself, and wf knows its events there by their fields, so it needs no file of its own.
    In Copilot CLI, Cursor and Gemini CLI this is written from the apps' documentation and tried in no real session yet; OpenCode has plugins in place of command hooks and gets none.
-   A handler sees a tool call of these three in Claude Code's words, such as `Bash` with `command` or `Edit` with `file_path`, and a patch in Copilot CLI as Codex's `apply_patch`.
-   What an app has no form for is left out, never sent as another kind of answer, and logged once a session as `hook.untold`: text for the agent before a call in all three, so a guard that only warns is not heard there; a line for the person in Cursor, unless a refusal goes with it; and in Copilot CLI any text or refusal at a prompt or after a failed call.
+   A handler sees a call of a built-in tool of these three in Claude Code's words, such as `Bash` with `command` or `Edit` with `file_path`, and a patch in Copilot CLI as Codex's `apply_patch`.
+   A call of one of wf's own tools is `mcp__wf__<tool>` in Copilot CLI and Gemini CLI too, but not in Cursor: its tool hooks send `MCP:<tool>` and leave the server out, so a handler that looks for `mcp__wf__submit` is silent there, with nothing in the log.
+   A tool of any other MCP server keeps the name the app gives it in all three.
+   What an app has no form for is left out, never sent as another kind of answer, and logged once a session as `hook.untold`: text for the agent before a call in all three, so a guard that only warns is not heard there; text for the agent at a prompt in Cursor and Copilot CLI; a line for the person in Cursor, unless a refusal goes with it; and in Copilot CLI a refusal at a prompt, and any text or refusal after a failed call.
    A refusal after a call is told to the agent in these three as text beside the call's result.
    A Claude Code session started in a folder below the checkout's top gets none, since Claude Code reads no settings from above it; one that moves there later keeps them.
    Codex runs them only after a person trusted the project, which it asks about when it starts there, and then each hook, with `/hooks` in that session.

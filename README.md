@@ -143,8 +143,10 @@ itself. For these last three the hooks are written from the apps'
 documentation and tried in no real session yet. The hooks call what the factory
 registers with `on_hook` and `guard`, tell each session the lines it adds
 with `start_line`, and with `tells_of_named_issues` say where an issue
-stands when a prompt names it. Codex runs them only after you trust the
-project and then each hook, with `/hooks` in a Codex session there.
+stands when a prompt names it. That news does not reach a session in Cursor
+or Copilot CLI, which take no text for the session at a prompt. Codex runs
+the hooks only after you trust the project and then each hook, with `/hooks`
+in a Codex session there.
 With `tells_a_session_what_it_still_holds` a session whose conversation was
 compacted or resumed is told its unit, its running jobs and the jobs that
 ended unheard.

@@ -1,5 +1,5 @@
 {
-  "from": "https://cursor.com/docs/hooks, which leads to https://docs.grok.com/build/agents-window/hooks, read on 2026-12-25: written after its examples and field tables, recorded in no session. That page shows the input of the Shell tool only",
+  "from": "https://cursor.com/docs/hooks, which leads to https://docs.grok.com/build/agents-window/hooks, read on 2026-12-25: written after its examples and field tables, recorded in no session. That page shows the input of the Shell tool only. It names an MCP server's tool MCP:<tool_name>, without the server, and shows no such call's input",
   "moments": {
     "session_starts": {
       "confirmed_by_a_real_session": false,
@@ -139,6 +139,45 @@
           "file_path": "/repo/sub/src/a.rs"
         },
         "tool_use_id": "c2"
+      }
+    },
+    "before_one_of_wfs_tools": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "conversation_id": "s1",
+        "generation_id": "g1",
+        "model": "m",
+        "model_id": "m",
+        "model_params": [
+          {
+            "id": "effort",
+            "value": "max"
+          }
+        ],
+        "hook_event_name": "preToolUse",
+        "cursor_version": "1.7.2",
+        "workspace_roots": [
+          "/repo/sub"
+        ],
+        "user_email": null,
+        "transcript_path": null,
+        "agent_message": "Running it...",
+        "tool_name": "MCP:run_check",
+        "tool_input": {
+          "check": "c"
+        },
+        "tool_use_id": "c1",
+        "cwd": "/repo/sub"
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "MCP:run_check",
+        "tool_use_id": "c1",
+        "tool_input": {
+          "check": "c"
+        }
       }
     },
     "after_a_command": {

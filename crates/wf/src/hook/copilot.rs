@@ -8,6 +8,7 @@ use super::told::{Heard, Told, Untold};
 use super::{App, Call, Ended, Event, Moment, Step, claude_code};
 
 const WORDS: Words = Words {
+    wfs_tools_begin: Some("wf-"),
     tools: &[
         ("bash", "Bash"),
         ("powershell", "Bash"),

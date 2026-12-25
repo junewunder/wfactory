@@ -12,6 +12,7 @@ const DELETE: &str = "Delete";
 const COMPLETED: &str = "completed";
 
 const WORDS: Words = Words {
+    wfs_tools_begin: None,
     tools: &[("Shell", "Bash")],
     inputs: &[InputNamed {
         of_tools: NAMES_ONE_FILE,

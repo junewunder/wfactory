@@ -1,5 +1,5 @@
 {
-  "from": "https://docs.github.com/en/copilot/reference/hooks-reference, read on 2026-12-25: the inputs it calls VS Code compatible, which an event named as in Claude Code's settings gets; written after its type listings, recorded in no session. The names of a tool's arguments are not in that page",
+  "from": "https://docs.github.com/en/copilot/reference/hooks-reference, read on 2026-12-25: the inputs it calls VS Code compatible, which an event named as in Claude Code's settings gets; written after its type listings, recorded in no session. The names of a tool's arguments are not in that page. The name of an MCP server's tool is after https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference, read the same day, which joins the server's name and the tool's with a hyphen",
   "moments": {
     "session_starts": {
       "confirmed_by_a_real_session": false,
@@ -117,6 +117,28 @@
         "tool_name": "Edit",
         "tool_input": {
           "file_path": "/repo/sub/src/a.rs"
+        }
+      }
+    },
+    "before_one_of_wfs_tools": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "s1",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "cwd": "/repo/sub",
+        "tool_name": "wf-run_check",
+        "tool_input": {
+          "check": "c"
+        }
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "mcp__wf__run_check",
+        "tool_input": {
+          "check": "c"
         }
       }
     },

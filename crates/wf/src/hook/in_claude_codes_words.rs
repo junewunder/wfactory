@@ -3,6 +3,7 @@ use serde_json::Value;
 use super::Call;
 
 pub struct Words {
+    pub wfs_tools_begin: Option<&'static str>,
     pub tools: &'static [(&'static str, &'static str)],
     pub inputs: &'static [InputNamed],
 }
@@ -18,6 +19,12 @@ pub const SHELL: &str = "Bash";
 
 impl Words {
     pub fn put(&self, mut call: Call) -> Call {
+        if let Some(tool) = self
+            .wfs_tools_begin
+            .and_then(|begin| call.tool.strip_prefix(begin))
+        {
+            call.tool = lane::served_name(tool);
+        }
         if let Some((_, there)) = self.tools.iter().find(|(here, _)| *here == call.tool) {
             (*there).clone_into(&mut call.tool);
         }

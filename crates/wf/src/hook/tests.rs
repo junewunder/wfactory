@@ -289,3 +289,28 @@ fn text_with_no_refusal_beside_it_lets_a_call_through_and_is_untold() {
         (None, vec![Untold::ForAgent])
     );
 }
+
+#[test]
+fn text_and_a_refusal_after_a_failed_call_reach_the_agent_in_cursor_and_not_in_copilot() {
+    let cursor = told(App::Cursor, "after_a_failure", &every_answer());
+    assert_eq!(
+        cursor.lines(),
+        [json!({ "additional_context": "no\n\none" })]
+    );
+    assert_eq!(cursor.untold, [Untold::ForPerson]);
+    let copilot = told(App::Copilot, "after_a_failure", &every_answer());
+    assert_eq!(copilot.reply, None);
+    assert_eq!(copilot.untold, [Untold::ForAgent, Untold::Refusal]);
+}
+
+#[test]
+fn a_call_of_wfs_own_tool_has_its_served_name_unless_the_app_leaves_the_server_out() {
+    for (app, tool) in [
+        (App::Copilot, lane::served_name("run_check")),
+        (App::Cursor, String::from("MCP:run_check")),
+        (App::Gemini, lane::served_name("run_check")),
+    ] {
+        let event = read(app, "before_one_of_wfs_tools");
+        assert_eq!(event.moment.call().unwrap().tool, tool, "{app}");
+    }
+}

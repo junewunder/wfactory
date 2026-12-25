@@ -64,7 +64,7 @@ impl AgentApp for Cursor {
     }
 
     fn to_know_of_its_hooks(&self) -> &'static str {
-        "Cursor shows the person no line of a handler's, except beside a refusal, and gives the agent no text at a prompt or before a call: those are left out, and the log says so once a session"
+        "Cursor shows the person no line of a handler's, except beside a refusal, and gives the agent no text at a prompt or before a call: those are left out, and the log says so once a session. So no session there hears where an issue its prompt names stands. Cursor names an MCP tool without its server, as MCP:submit, so a handler that looks for mcp__wf__submit does not know the call"
     }
 
     fn tried_in_a_real_session(&self) -> bool {

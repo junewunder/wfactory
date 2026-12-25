@@ -7,9 +7,8 @@ use super::in_claude_codes_words::{InputNamed, SHELL, Words, folder_of_the_shell
 use super::told::{Heard, Told, Untold};
 use super::{App, Call, Ended, Event, Moment, StartedBy, Step};
 
-const WFS_TOOLS_HERE: &str = "mcp_wf_";
-
 const WORDS: Words = Words {
+    wfs_tools_begin: Some("mcp_wf_"),
     tools: &[
         ("run_shell_command", "Bash"),
         ("read_file", "Read"),
@@ -80,13 +79,9 @@ struct ToolUse {
 
 impl From<ToolUse> for Call {
     fn from(ran: ToolUse) -> Call {
-        let tool = match ran.tool_name.strip_prefix(WFS_TOOLS_HERE) {
-            Some(tool) => lane::served_name(tool),
-            None => ran.tool_name,
-        };
         WORDS.put(Call {
             id: None,
-            tool,
+            tool: ran.tool_name,
             input: ran.tool_input,
         })
     }
