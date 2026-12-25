@@ -125,7 +125,7 @@ impl Factory {
             shown.sign_in_lost_at_reboot = part("sign_in_after_a_reboot", || {
                 self.open_run_loses_its_sign_in_at_reboot(
                     &os,
-                    state_dir,
+                    &store,
                     root,
                     OUTSIDE_LIMIT.saturating_sub(began.elapsed()),
                 )

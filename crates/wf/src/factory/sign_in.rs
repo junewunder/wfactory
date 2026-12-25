@@ -93,12 +93,12 @@ impl Factory {
     pub(super) fn open_run_loses_its_sign_in_at_reboot(
         &self,
         os: &dyn Os,
-        state_dir: &Path,
+        store: &store::Store,
         root: &Path,
         limit: Duration,
     ) -> Option<SignInLostAtReboot> {
         let env_of_the_run = || {
-            let keeper = crate::up::open_runs_keeper(state_dir).ok()??;
+            let keeper = crate::up::keeper_of(store.id_if_a_run_is_open().ok()??).ok()?;
             os.service_env(&keeper).ok()?
         };
         let question = self.github_sign_in_question(

@@ -4,11 +4,13 @@ mod support;
 
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use serde_json::Value;
 use support::{World, answers, has_a_running_lane, logged, succeeds};
 use test_services::command_in_world;
 
+const IN_TIME: Duration = Duration::from_secs(20);
 const NO_FILE_MAY_BE_WRITTEN: &str = "trap '' XFSZ; ulimit -f 0; exec \"$@\"";
 
 fn with_no_room(world: &World, command: &Command) -> Command {
@@ -55,7 +57,14 @@ fn answers_and_says_what_could_not_be_written(world: &World) {
     let state = world.at("state");
     let logged_before = logged(&state, "status.observed").len();
 
+    let began = os::call_began();
     let shown = answers(with_no_room(world, &world.usual(&["--json", "status"])));
+    let took = began.elapsed();
+    assert!(
+        took < IN_TIME,
+        "status took {took:?}: a database busy for {:?} may be one it holds open itself, so read from the store status has open: {shown:#}",
+        os::SQLITE_BUSY_FOR
+    );
     assert_eq!(shown["faults"][0]["key"], "low_disk", "{shown:#}");
     assert_eq!(shown["needs_the_owner"]["low_disk"], true, "{shown:#}");
     assert_eq!(parts_not_written(&shown), ["log", "state"], "{shown:#}");
