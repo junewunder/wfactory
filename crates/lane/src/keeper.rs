@@ -13,6 +13,7 @@ use crate::failing_keepers::WatchesKeepers;
 use crate::merged_outside::MergeLooks;
 use crate::question_defaults::QuestionDefaults;
 use crate::scope::{SHARED_SCOPE, Scopes};
+use crate::slow_manager::WatchesManager;
 use crate::work::{CheckRunTag, SessionCopyTag, SessionJobTag, StepTag};
 use crate::{Clock, Error, Stopwatch};
 
@@ -210,6 +211,7 @@ pub struct Keeper<'a> {
     grace: GraceWatch,
     question_defaults: QuestionDefaults,
     keepers: WatchesKeepers<'a>,
+    manager: WatchesManager,
     merge_looks: Option<MergeLooks>,
 }
 
@@ -325,6 +327,7 @@ impl<'a> Keeper<'a> {
             grace: GraceWatch::default(),
             question_defaults: QuestionDefaults::default(),
             keepers: WatchesKeepers::default(),
+            manager: WatchesManager::default(),
             merge_looks: None,
         }
     }
@@ -468,6 +471,9 @@ impl<'a> Keeper<'a> {
         }
         if let Err(why) = self.keepers.look(self.store, now) {
             tracing::warn!(name: "keeper.keepers_not_told", run = run.id.0, why = %why, "keeper.keepers_not_told");
+        }
+        if let Err(why) = self.manager.look(self.store, self.os, now) {
+            tracing::warn!(name: "keeper.slow_manager_not_told", run = run.id.0, why = %why, "keeper.slow_manager_not_told");
         }
         if let Some(merge_looks) = &mut self.merge_looks {
             merge_looks.look_when_due(self.clock);

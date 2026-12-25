@@ -18,6 +18,7 @@ mod failing_keepers;
 mod no_lander;
 mod page;
 mod sessions;
+mod slow_manager;
 mod stuck_checks;
 
 fn at_8_percent(plans: &[lane::Plan]) -> impl Iterator<Item = lane::PlanWithLevel> {
@@ -1287,6 +1288,15 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
             };
             tracker::KeeperWatch::new(store)
                 .see(&[failing], at(20))
+                .unwrap();
+        }),
+        (NewsKind::ServiceManagerSlow, |store| {
+            let slow = tracker::SlowManagerTold {
+                since: at(2),
+                says: String::from("the service manager answers too slowly"),
+            };
+            tracker::ManagerWatch::new(store)
+                .see(Some(&slow), at(20))
                 .unwrap();
         }),
         (NewsKind::AllWaitOnTheOwner, |store| {

@@ -1,10 +1,8 @@
-use std::ffi::OsString;
-use std::path::Path;
 use std::time::Duration;
 
 use crate::launch::STALL_A_CALL_OUTLASTS;
 use crate::promised::ADMISSION_WAIT;
-use crate::run::{Ran, RunError, run};
+use crate::run::{Ran, RunError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadLimits {
@@ -40,12 +38,15 @@ impl ReadLimits {
     }
 }
 
-pub(crate) fn read(program: &Path, args: &[OsString], limits: ReadLimits) -> Result<Ran, RunError> {
-    match run(program, args, limits.first_try) {
+pub(crate) fn read(
+    ask: impl Fn(Duration) -> Result<Ran, RunError>,
+    limits: ReadLimits,
+) -> Result<Ran, RunError> {
+    match ask(limits.first_try) {
         Err(RunError::NoAnswer(_)) => {}
         answered => return answered,
     }
-    run(program, args, limits.second_try).map_err(|error| match error {
+    ask(limits.second_try).map_err(|error| match error {
         RunError::NoAnswer(why) => RunError::NoAnswer(format!(
             "{why}, asked again after no answer within {:?}",
             limits.first_try

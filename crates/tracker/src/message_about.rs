@@ -108,6 +108,9 @@ impl About {
             NewsKind::KeeperFailing => !crate::keeper_watch::keepers_still_failing(conn, 0, up_to)?
                 .iter()
                 .any(|failure| Some(&failure.keeper) == self.keeper.as_ref()),
+            NewsKind::ServiceManagerSlow => {
+                crate::manager_watch::manager_still_slow(conn, 0, up_to)?.is_empty()
+            }
             NewsKind::RunEnded
             | NewsKind::ConflictsAgain
             | NewsKind::Landed

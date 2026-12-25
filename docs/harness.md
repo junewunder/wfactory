@@ -308,6 +308,13 @@ Everything it promises nothing about is the factory's own Rust.
   It ends once that keeper ran for ten minutes, was started by `up` or was removed.
   A factory whose jobs another job runner than the service manager runs looks for no such keeper.
   The keeper of an open run looks every minute, and its `news --wait` wakes once for each such keeper until that one recovers.
+- `status` shows a service manager that answers too slowly as the standing fault `service_manager_slow`, and needs no answer from it to say so.
+  Every wf process on the machine counts the calls to it that were given 5 seconds or more and got no answer: 5 within ten minutes make the fault, so one slow call among good ones does not.
+  It ends with the first call answered within 5 seconds once ten minutes have passed since the last unanswered one.
+  The fault gives how many units the service manager held and how many of them had failed, as last counted if it does not say now, and the command that clears the failed units of `wf-*` names.
+  wf clears nothing by itself: a job among them whose end wf has not read yet would be recorded as lost.
+  The keeper of an open run looks every minute, and its `news --wait` wakes once until the service manager answers in time again.
+  A factory whose jobs another job runner runs shows no such fault.
 - A question waits for a person, however long that takes, unless the factory sets `Factory::questions_take_defaults_after` with the shortest time it accepts.
   `ask_owner` then takes `default_after_minutes`, only together with `default`, and a shorter time than the factory's becomes the factory's.
   When that time is over with no answer, the keeper settles the question with its default as an act of the factory: it ends as `defaulted`, never as answered, and `past_answers`, `tracker show` and `cx.answers()` tell the two apart.

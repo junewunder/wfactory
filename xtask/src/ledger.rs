@@ -73,6 +73,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "`status` shows each keeper on the machine that keeps failing",
     },
     Promise {
+        name: "a-slow-service-manager-is-named-without-its-answer",
+        opening: "`status` shows a service manager that answers too slowly",
+    },
+    Promise {
         name: "a-question-waits-for-a-person",
         opening: "A question waits for a person, however long that takes, unless the factory sets `Factory::questions_take_defaults_after`",
     },

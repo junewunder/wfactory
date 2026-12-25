@@ -446,3 +446,109 @@ fn a_disabled_service_keeps_its_file_and_the_next_install_enables_it() {
         .collect();
     assert_eq!(verbs, ["enable", "disable", "enable"], "{said}");
 }
+
+struct Counted {
+    dir: tempfile::TempDir,
+    os: Systemd,
+}
+
+impl Counted {
+    fn new() -> Counted {
+        let dir = tempfile::tempdir().unwrap();
+        let program = script(
+            dir.path(),
+            "systemctl",
+            &format!(
+                "cd '{}'\n[ -e hangs ] && exec sleep 60\n[ -e refuses ] && exit 1\nprintf 'NNames=812\\nNFailedUnits=296\\n'",
+                dir.path().display()
+            ),
+        );
+        let os = Systemd::new()
+            .with_systemctl(&program)
+            .with_limit(LIMIT)
+            .with_read_limits(ReadLimits::each(Duration::from_millis(200)))
+            .counting_calls_unanswered_within(Duration::from_millis(200))
+            .admitting_apart_in(dir.path());
+        Counted { dir, os }
+    }
+
+    fn turns(&self, how: &str, on: bool) {
+        let file = self.dir.path().join(how);
+        if on {
+            std::fs::write(file, "").unwrap();
+        } else {
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+
+    fn is_slow_after_three_reads(&self) -> os::SlowManager {
+        self.turns("hangs", true);
+        for _ in 0..3 {
+            assert!(self.os.names("wf-").is_err());
+        }
+        self.turns("hangs", false);
+        self.os.slow_manager().unwrap()
+    }
+
+    fn eleven_minutes_pass(&self) {
+        let file = self.dir.path().join("admission.manager-calls");
+        let mut kept: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        for field in ["since", "last_unanswered"] {
+            let at: jiff::Timestamp = kept["slow"][field].as_str().unwrap().parse().unwrap();
+            kept["slow"][field] = serde_json::json!(at - jiff::SignedDuration::from_mins(11));
+        }
+        std::fs::write(file, kept.to_string()).unwrap();
+    }
+}
+
+#[test]
+fn several_unanswered_calls_are_a_slow_manager_to_every_process_and_one_read_among_good_ones_is_not()
+ {
+    let counted = Counted::new();
+    counted.turns("hangs", true);
+    assert!(counted.os.names("wf-").is_err());
+    counted.turns("hangs", false);
+    counted.os.names("wf-").unwrap();
+    assert_eq!(counted.os.slow_manager(), None);
+
+    let slow = counted.is_slow_after_three_reads();
+    assert!(slow.unanswered >= os::UNANSWERED_CALLS_THAT_SHOW_A_SLOW_MANAGER);
+    assert_eq!(slow.units, None);
+    let another_process = Systemd::new().admitting_apart_in(counted.dir.path());
+    assert_eq!(another_process.slow_manager(), Some(slow));
+
+    let units = counted.os.units_held().unwrap();
+    assert_eq!((units.units, units.failed), (812, 296));
+    assert_eq!(another_process.slow_manager().unwrap().units, Some(units));
+}
+
+#[test]
+fn a_call_given_less_time_than_a_good_answer_may_take_shows_no_slow_manager() {
+    let counted = Counted::new();
+    counted.turns("hangs", true);
+    let impatient = counted
+        .os
+        .clone()
+        .counting_calls_unanswered_within(Duration::from_secs(1));
+    for _ in 0..3 {
+        assert!(impatient.names("wf-").is_err());
+    }
+    assert_eq!(impatient.slow_manager(), None);
+}
+
+#[test]
+fn a_slow_manager_is_over_once_a_call_is_answered_in_time_ten_minutes_later_and_a_refusal_is_no_answer()
+ {
+    let counted = Counted::new();
+    counted.is_slow_after_three_reads();
+    counted.os.names("wf-").unwrap();
+    assert!(counted.os.slow_manager().is_some(), "it answered only once");
+    counted.eleven_minutes_pass();
+    counted.turns("refuses", true);
+    assert!(counted.os.names("wf-").is_err());
+    assert!(counted.os.slow_manager().is_some());
+    counted.turns("refuses", false);
+    counted.os.names("wf-").unwrap();
+    assert_eq!(counted.os.slow_manager(), None);
+}

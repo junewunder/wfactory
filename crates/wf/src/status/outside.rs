@@ -329,6 +329,14 @@ impl Os for AsksBriefly<'_> {
         self.reachable(|| self.os.manager_answers())
     }
 
+    fn slow_manager(&self) -> Option<os::SlowManager> {
+        self.os.slow_manager()
+    }
+
+    fn units_held(&self) -> Result<os::UnitsHeld, Unreachable> {
+        self.reachable(|| self.os.units_held())
+    }
+
     fn environment(&self) -> Result<BTreeMap<String, String>, Unreachable> {
         self.reachable_by(self.keepers_service.manager_name(), || {
             self.keepers_service.environment()
