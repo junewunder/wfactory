@@ -391,6 +391,10 @@ Everything it promises nothing about is the factory's own Rust.
   Outside them it acts like `hold`: the run stays open, sessions running at the end go on, and everything started finishes and lands, but a unit that was never started stays queued also when one in flight waits for it.
   A time the clocks skip counts as reached when they jump over it, and of one that comes twice the first counts.
   `--until` and `down` end the run inside the hours and outside them.
+- An attempt has one title and body from its claim to its end.
+  `tracker edit UNIT` corrects them while the unit is queued, stuck or parked, and the unit's history keeps the text as it was.
+  A claimed or waiting unit is refused, since its program is replayed from that text.
+  The payload and the key never change, and the text of a unit made from a GitHub issue is edited on GitHub.
 - `tracker tell UNIT TEXT` reaches the session or review running on a unit, once and only there.
   The text comes in front of the next answer any wf tool gives it, marked as from the person who runs the factory.
   It counts as given before that answer is sent, so calls answered at once give it once, and a tool server that dies right then takes it along.

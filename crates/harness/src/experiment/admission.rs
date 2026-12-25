@@ -254,7 +254,7 @@ fn was_withdrawn(tracker: &Tracker<'_>, unit: &Unit) -> Result<bool, String> {
 fn parked_as_withdrawn(transitions: &[Transition]) -> bool {
     transitions
         .iter()
-        .rfind(|moved| moved.event != UnitEvent::Note)
+        .rfind(|moved| !machines::unit::leaves_the_unit_where_it_is(moved.event))
         .is_some_and(|last| last.event == UnitEvent::Park && last.note.contains(WITHDRAWN))
 }
 

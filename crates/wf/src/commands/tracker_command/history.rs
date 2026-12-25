@@ -35,7 +35,27 @@ pub(super) fn history(transitions: &[Transition]) -> String {
                 ]
             }),
     );
-    table(&rows)
+    let mut shown = vec![table(&rows)];
+    shown.extend(transitions.iter().filter_map(text_before_an_edit));
+    shown.join("\n\n")
+}
+
+fn text_before_an_edit(edit: &Transition) -> Option<String> {
+    let was = edit.was.as_ref()?;
+    let title = was.title.iter().map(|title| format!("title: {title}"));
+    let body = was.body.iter().map(|body| {
+        if body.is_empty() {
+            String::from("body: empty")
+        } else {
+            format!("body:\n{body}")
+        }
+    });
+    let lines: Vec<String> = title.chain(body).collect();
+    Some(format!(
+        "before the edit at {}:\n{}",
+        edit.at,
+        lines.join("\n")
+    ))
 }
 
 fn renewed_again(before: &Transition, after: &Transition) -> bool {
@@ -93,6 +113,7 @@ mod tests {
             attempt,
             actor: String::from("lane-1"),
             note: String::new(),
+            was: None,
         }
     }
 
