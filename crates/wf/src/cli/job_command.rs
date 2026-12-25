@@ -57,7 +57,7 @@ pub enum JobCommand {
     },
     #[command(
         about = format!("List the jobs that have not ended, then the {} that ended last, one line each", crate::job::LATEST_ENDED),
-        after_help = "Each line holds the start of the job's command: job show ID prints the whole of it. With --json it prints every job, oldest first and whole, with or without --all."
+        after_help = format!("Each line holds the start of the job's command: job show ID prints the whole of it. Beside a job that has not ended, LAST GOOD RUNS says how many of the last {} runs of the same command that exited 0 are known and the shortest and longest time they took. With --json it prints every job, oldest first and whole, with or without --all, and one that has not ended has the same under running.", jobs::EARLIER_RUNS)
     )]
     List {
         #[arg(long, value_parser = parse_job_state, help = "Only jobs in this state, such as running or lost")]
@@ -65,7 +65,9 @@ pub enum JobCommand {
         #[arg(long, help = "Every job that has ended, not only the latest")]
         all: bool,
     },
-    #[command(about = "Show one job: its command, times, ending, output file and transitions")]
+    #[command(
+        about = "Show one job: its command, times, ending, output file and transitions, and while it runs how long its command's last good runs took"
+    )]
     Show {
         #[arg(help = "The job's id")]
         id: i64,
