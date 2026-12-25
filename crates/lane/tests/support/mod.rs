@@ -1005,7 +1005,7 @@ pub fn commits_straight_to(
     content: &str,
 ) -> String {
     let change = changed_to(file, content);
-    imports_commit(repository, branch, from, start().as_second(), file, &change)
+    imports_commit(repository, branch, from, file, &change)
 }
 
 fn changed_to(file: &str, content: &str) -> String {
@@ -1019,7 +1019,6 @@ fn imports_commit(
     repository: &Path,
     branch: &str,
     from: &str,
-    at: i64,
     message: &str,
     change: &str,
 ) -> String {
@@ -1031,7 +1030,8 @@ fn imports_commit(
         .spawn()
         .unwrap();
     let commit = format!(
-        "commit refs/heads/{branch}\nmark :1\ncommitter test <test@localhost> {at} +0000\ndata {}\n{message}\nfrom {from}\n{change}get-mark :1\n",
+        "commit refs/heads/{branch}\nmark :1\ncommitter test <test@localhost> {} +0000\ndata {}\n{message}\nfrom {from}\n{change}get-mark :1\n",
+        start().as_second(),
         message.len(),
     );
     let mut stdin = import.stdin.take().unwrap();
@@ -1063,9 +1063,8 @@ pub fn cloned_elsewhere(origin: &Path) -> PathBuf {
 }
 
 fn push_change_elsewhere(origin: &Path, file: &str, change: &str) {
-    let now = Timestamp::now().as_second();
     let message = format!("elsewhere: {file}");
-    imports_commit(origin, "main", "refs/heads/main^0", now, &message, change);
+    imports_commit(origin, "main", "refs/heads/main^0", &message, change);
 }
 
 pub struct PanicAt {
