@@ -1793,7 +1793,7 @@ impl StackLander {
         let output = tail(&self.without_paths(output), LOG_TAIL_CHARS);
         let fence = fence_around(&output);
         let mut body = format!(
-            "body={}{base}, and the gate failed there ({why}), so this pull request did not land. The gate's output ends:\n\n{fence}text\n{}\n{fence}",
+            "body={}{base}, and the gate failed there ({why}), so this pull request did not land. What the gate printed:\n\n{fence}text\n{}\n{fence}",
             merged_onto_the_branch(one.head(), &self.repo.branch),
             output.trim_end()
         );

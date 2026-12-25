@@ -385,7 +385,9 @@ fn fix_until_green(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             Verdict::Fail(findings) => {
                 prompt = format!(
                     "{}\n\nThe check {} failed:\n{}",
-                    unit.body, findings.check, findings.output_tail
+                    unit.body,
+                    findings.check,
+                    findings.output()
                 );
             }
             Verdict::NoVerdict { why, .. } => return Ok(Outcome::Cant { why }),
@@ -438,6 +440,104 @@ fn a_failing_check_feeds_its_findings_to_a_second_session_in_the_same_attempt() 
         support::git(&harness.origin, &["rev-list", "--count", "main"]),
         "3"
     );
+}
+
+const MOST_SHOWN: usize = 4000;
+
+fn told_twice_of_its_tests(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let mut prompt = unit.body.clone();
+    let mut told = String::new();
+    for _ in 0..2 {
+        let Said::Done { candidate, .. } = cx.session(&workspace, &ask(&prompt))? else {
+            panic!("not done");
+        };
+        let checks = [support::check("tests", "tests")];
+        let Verdict::Fail(findings) = cx.check(&workspace, &candidate, &checks)? else {
+            panic!("not failed");
+        };
+        assert!(findings.output().len() <= MOST_SHOWN);
+        told = findings.to_string();
+        prompt = format!("{}\n\n{told}", unit.body);
+    }
+    Ok(Outcome::HandedBack { why: told })
+}
+
+fn stops_once_checked(cx: &mut Cx<'_>, unit: &Unit) {
+    let workspace = cx.workspace().unwrap();
+    let said = cx.session(&workspace, &ask(&unit.body)).unwrap();
+    let Said::Done { candidate, .. } = said else {
+        panic!("not done: {said:?}");
+    };
+    let checks = [support::check("tests", "tests")];
+    let verdict = cx.check(&workspace, &candidate, &checks).unwrap();
+    assert!(matches!(verdict, Verdict::Fail(_)), "{verdict:?}");
+}
+
+fn with_its_tests_failed_once() -> (Harness, tracker::Claim) {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.check_does("tests", support::fails_then_talks_for_50_kb);
+    harness.plan(SessionPlan::done("hello world"));
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    stops_once_checked(&mut Cx::new(&mut setup, &claim), &claim.unit);
+    drop(setup);
+    let output = &starts_of(&harness, "tests")[0].output;
+    std::fs::remove_file(output).unwrap();
+    (harness, claim)
+}
+
+fn second_prompt_and_the_same_end_replayed(harness: &Harness, claim: &tracker::Claim) -> String {
+    let mut store = harness.store();
+    let mut goes_on = || {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        told_twice_of_its_tests(&mut Cx::new(&mut setup, claim), &claim.unit).unwrap()
+    };
+    let ended = goes_on();
+    let starts = harness.os.starts().len();
+    for test_run in starts_of(harness, "tests").iter().skip(1) {
+        std::fs::remove_file(&test_run.output).unwrap();
+    }
+    assert_eq!(goes_on(), ended, "the replay ends as the run did");
+    assert_eq!(harness.os.starts().len(), starts);
+    let sessions = starts_of(harness, "claude");
+    assert_eq!(sessions.len(), 2);
+    support::prompt_of(&sessions[1])
+}
+
+#[test]
+fn the_next_session_reads_the_recorded_failure_though_50_kb_follow_it_and_the_output_is_gone() {
+    let (harness, claim) = with_its_tests_failed_once();
+    let prompt = second_prompt_and_the_same_end_replayed(&harness, &claim);
+    for shown in support::FAILED_THEN_TALKED {
+        assert!(prompt.contains(shown), "{shown} is missing from {prompt}");
+    }
+    assert!(
+        prompt.contains("The output ends:\n") && prompt.contains("and more\nand more\n"),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn a_failed_check_an_earlier_build_recorded_replays_with_the_end_of_its_output_alone() {
+    let (harness, claim) = with_its_tests_failed_once();
+    assert_eq!(
+        support::journaled_without(&harness, lane::CHECK_STEP, "$.what_failed"),
+        1
+    );
+    let prompt = second_prompt_and_the_same_end_replayed(&harness, &claim);
+    let output = "and more\n".repeat(6_000);
+    let tail = &output[output.len() - MOST_SHOWN..];
+    assert!(
+        prompt.contains(&format!(
+            "the check tests failed (exit 1):\n{}",
+            tail.trim_end()
+        )),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("The output ends:"), "{prompt}");
 }
 
 #[test]

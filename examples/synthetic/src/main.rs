@@ -246,7 +246,7 @@ fn land_the_change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                     },
                 );
             }
-            Verdict::Fail(findings) => failed = findings.output_tail,
+            Verdict::Fail(findings) => failed = findings.output(),
             Verdict::NoVerdict { check, why } => {
                 return Ok(Outcome::HandedBack {
                     why: format!("{check} gave no verdict: {why}"),

@@ -466,7 +466,7 @@ impl GateJobs<'_> {
                 Judged::Pass => Gated::Passed { job: job.id },
                 Judged::Fail { why, .. } => Gated::Failed {
                     why: format!("{}: {why}", check.name),
-                    output: lane::output_tail(&job.spec.output)?,
+                    output: lane::output_of_a_failure(&job.spec.output)?,
                     failed_tests: match self.named_tests {
                         Some(named) if asked == StackGate::Full && !timed_out => {
                             tests_named_in(&job.spec.output, &named.failed)?

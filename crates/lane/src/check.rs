@@ -21,6 +21,7 @@ use crate::name_pattern::{BadNamePattern, NamePattern};
 use crate::needed_checks::changed_files;
 use crate::session::{Candidate, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
 use crate::wait::{Launch, Waited, run_ms};
+use crate::what_failed::{failures_shown, shown_then_tail};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 
@@ -282,13 +283,21 @@ pub struct Findings {
     pub check: String,
     pub exit: Option<i32>,
     pub why: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what_failed: Option<Box<str>>,
     pub output_tail: String,
+}
+
+impl Findings {
+    pub fn output(&self) -> String {
+        shown_then_tail(self.what_failed.as_deref(), &self.output_tail)
+    }
 }
 
 impl std::fmt::Display for Findings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "the check {} failed ({})", self.check, self.why)?;
-        match self.output_tail.trim_end() {
+        match self.output().trim_end() {
             "" => write!(f, "."),
             printed => write!(f, ":\n{printed}"),
         }
@@ -460,6 +469,8 @@ pub(crate) struct CheckRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) output_tail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) what_failed: Option<Box<str>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) diffed_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) key: Option<String>,
@@ -487,6 +498,7 @@ impl CheckRecord {
             reused_from: None,
             reused_session_run: None,
             output_tail: None,
+            what_failed: None,
             diffed_from: None,
             key,
             outside: Vec::new(),
@@ -541,6 +553,7 @@ impl Cx<'_> {
                         check: check.name().to_owned(),
                         exit,
                         why: why.clone(),
+                        what_failed: record.what_failed.clone(),
                         output_tail: record.output_tail.clone().unwrap_or_default(),
                     };
                     let Check::Run(run) = check else {
@@ -669,6 +682,7 @@ impl Cx<'_> {
         let record = match not_there {
             NotBuilt::Failed(findings) => CheckRecord {
                 output_tail: Some(findings.output_tail),
+                what_failed: findings.what_failed,
                 ..CheckRecord::of(
                     check,
                     tree,
@@ -847,6 +861,7 @@ impl Cx<'_> {
             Judged::Fail { .. } => Some(output_tail(&waited.job.spec.output)?),
             _ => None,
         };
+        let what_failed = failures_shown(&judged, &waited.job.spec.output)?;
         let failures = match (&judged, check.failure_names()) {
             (Judged::Fail { .. }, Some(names)) => {
                 Some(failures_in(names, &waited.job.spec.output)?)
@@ -856,6 +871,7 @@ impl Cx<'_> {
         let record = CheckRecord {
             job: Some(waited.job.id.0),
             output_tail,
+            what_failed,
             failures,
             stopped: !waited.timed_out() && was_stopped(&waited.job),
             ..CheckRecord::of(check, tree, judged, key)
@@ -1014,6 +1030,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
             reused_from: None,
             reused_session_run: None,
             output_tail: None,
+            what_failed: None,
             diffed_from: None,
             outside: Vec::new(),
             key: None,
@@ -1041,6 +1058,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
         reused_from: None,
         reused_session_run: None,
         output_tail: Some(listed),
+        what_failed: None,
         diffed_from: None,
         key: None,
         outside: outside.iter().map(|path| String::from(*path)).collect(),
@@ -1094,6 +1112,7 @@ mod tests {
             check: String::from("suite"),
             exit: Some(1),
             why: String::from("exit 1"),
+            what_failed: None,
             output_tail: output_tail.to_owned(),
         };
         for (output_tail, said) in [

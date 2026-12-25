@@ -21,6 +21,7 @@ use crate::session::Candidate;
 use crate::session_build::{SessionBuildTag, WrittenBy};
 use crate::submit::Submitter;
 use crate::wait::run_ms;
+use crate::what_failed::failures_shown;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, ROOM_LOG_EVERY, Stop};
 
@@ -261,6 +262,8 @@ pub(crate) struct BuildRecord {
     built_by: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     output_tail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    what_failed: Option<Box<str>>,
 }
 
 impl BuildRecord {
@@ -277,6 +280,7 @@ impl BuildRecord {
             job: None,
             built_by: None,
             output_tail: None,
+            what_failed: None,
         }
     }
 }
@@ -311,6 +315,7 @@ impl From<BuildRecord> for Built {
                 check: record.build,
                 exit,
                 why,
+                what_failed: record.what_failed,
                 output_tail: record.output_tail.unwrap_or_default(),
             }),
             Judged::NoVerdict { why } => Built::NoVerdict {
@@ -883,10 +888,12 @@ impl Cx<'_> {
             Judged::Fail { .. } => Some(output_tail(&waited.job.spec.output)?),
             _ => None,
         };
+        let what_failed = failures_shown(&judged, &waited.job.spec.output)?;
         let record = BuildRecord {
             job: Some(waited.job.id.0),
             built_by: matches!(judged, Judged::Pass).then_some(effect),
             output_tail,
+            what_failed,
             ..BuildRecord::of(build, key, judged)
         };
         self.log_build(&record, run_ms(&waited.job));

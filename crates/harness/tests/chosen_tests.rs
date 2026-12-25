@@ -275,3 +275,32 @@ chooses '{{"targets":["-p greets --test quiet"],"why":"the greeting is quiet"}}'
         "{body}"
     );
 }
+
+#[test]
+fn a_repair_is_told_the_failure_itself_when_50_kb_were_printed_after_it() {
+    let failure = "error: greets quietly";
+    let factory = Factory::whose_tests_and_sessions(
+        &format!(
+            r#"*"--test loud") if ! grep -q HELLO {EDITED}; then
+    echo '{failure}'
+    echo ' --> src/lib.rs:3:18'
+    echo
+    yes 'and more' | head -n 6000
+    exit 1
+  fi ;;"#
+        ),
+        &format!(
+            r#"if [ -f {EDITED} ]; then echo HELLO > {EDITED}; else echo hello > {EDITED}; fi
+chooses '{{"targets":["-p greets --test loud"],"why":"the greeting is loud"}}'"#
+        ),
+    );
+    factory.works();
+    let prompts = factory.prompts_of("work");
+    let [_, repair] = &prompts[..] else {
+        panic!("one session and its repair: {prompts:?}");
+    };
+    assert!(
+        repair.contains(&format!("{failure} at src/lib.rs:3")) && repair.contains("and more"),
+        "{repair}"
+    );
+}
