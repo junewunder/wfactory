@@ -26,7 +26,7 @@ use crate::session_jobs::kept_by_waits_anywhere;
 use crate::start::stop_started_jobs_past_their_limit;
 use crate::take::{LaneKind, PassedOnGithub, Take, TakeFailed, Took, queued_units};
 use crate::tools::SESSION_ENDED;
-use crate::usage::{Pause, USAGE_RECHECK};
+use crate::usage::{Pause, PlanWithLevel, USAGE_RECHECK};
 use crate::workspace::hold_trees;
 use crate::{Cx, DEFAULT_EXPECTED, Error, LANE_ACTOR, Outcome, Program, Setup, Stop};
 
@@ -553,7 +553,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
         } else {
             claimable_under_a_hold(setup, now)?
         };
-        let pause = match usage_pause(setup, now) {
+        let pause = match usage_pause(setup, now)? {
             Some(pause)
                 if !only_finishes_waits
                     && Tracker::new(setup.store)
@@ -611,7 +611,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
             return Ok(settled);
         }
-        let tries = pause.is_some() && tries_the_plan(setup, now);
+        let tries = pause.is_some() && tries_the_plan(setup, now)?;
         if let Some(pause) = pause.filter(|_| !tries) {
             let wake = pause
                 .until
@@ -962,20 +962,21 @@ pub fn end_waits_left_open(setup: &mut Setup<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn usage_pause(setup: &Setup<'_>, now: Timestamp) -> Option<Pause> {
-    let pause = plan_of_every_worker(setup).and_then(|plan| plan.pause(&setup.settings, now));
-    longest(pause, pause_of_every_worker(setup, now))
+pub fn usage_pause(setup: &Setup<'_>, now: Timestamp) -> Result<Option<Pause>, Error> {
+    let pause = plan_of_every_worker(setup)?.and_then(|plan| plan.pause(&setup.settings, now));
+    Ok(longest(pause, pause_of_every_worker(setup, now)))
 }
 
-pub(crate) fn tries_the_plan(setup: &Setup<'_>, now: Timestamp) -> bool {
-    pause_unless_it_tries(
-        plan_of_every_worker(setup),
+pub(crate) fn tries_the_plan(setup: &Setup<'_>, now: Timestamp) -> Result<bool, Error> {
+    let tries = pause_unless_it_tries(
+        plan_of_every_worker(setup)?.as_ref(),
         pause_of_every_worker(setup, now),
         &setup.settings,
         &tries_as(setup.store, &setup.settings),
         now,
     )
-    .is_none()
+    .is_none();
+    Ok(tries)
 }
 
 fn pause_of_every_worker(setup: &Setup<'_>, now: Timestamp) -> Option<Pause> {
@@ -991,13 +992,16 @@ fn pause_of_every_worker(setup: &Setup<'_>, now: Timestamp) -> Option<Pause> {
         .and_then(|every| every.into_iter().min_by_key(|pause| pause.until))
 }
 
-fn plan_of_every_worker(setup: &Setup<'_>) -> Option<crate::Plan> {
-    let plan = setup.worker.plan()?;
-    setup
-        .named_workers
-        .values()
-        .all(|worker| worker.plan() == Some(plan))
-        .then_some(plan)
+fn plan_of_every_worker(setup: &Setup<'_>) -> Result<Option<PlanWithLevel>, Error> {
+    let plan = setup.worker.plan().filter(|plan| {
+        setup
+            .named_workers
+            .values()
+            .all(|worker| worker.plan() == Some(*plan))
+    });
+    Ok(plan
+        .map(|plan| plan.with_level(setup.store, setup.settings.pause_below))
+        .transpose()?)
 }
 
 pub fn stops_claiming(

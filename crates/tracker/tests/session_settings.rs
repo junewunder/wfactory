@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use store::Store;
 use tracker::{
     Acting, ClearedSettings, Effort, Error, NewSetting, Runs, SetFor, SettingValue, Tracker,
-    UnitId, Up, session_settings,
+    UnitId, Up, pause_setting, session_settings,
 };
 
 fn one_lane() -> Up {
@@ -102,4 +102,82 @@ fn a_run_must_be_open_and_a_reason_given() {
         matches!(refused, Err(Error::SettingWithoutReason)),
         "{refused:?}"
     );
+}
+
+fn pause_below(percent: u32, provider: Option<&str>) -> NewSetting {
+    NewSetting {
+        worker: None,
+        value: SettingValue::PauseBelow {
+            percent,
+            provider: provider.map(str::to_owned),
+        },
+    }
+}
+
+fn pause_shown(store: &Store, provider: &str) -> Option<String> {
+    pause_setting(store.sql().unwrap(), provider)
+        .unwrap()
+        .map(|setting| setting.value.shown())
+}
+
+#[test]
+fn a_pause_level_is_cleared_for_one_provider_or_all_and_ends_with_its_run() {
+    let (_dir, mut store, _) = store();
+    Runs::new(&mut store).up(&one_lane(), now()).unwrap();
+    let both = [
+        pause_below(30, None),
+        pause_below(0, Some("codex")),
+        effort(None, Effort::Low),
+    ];
+    let set = |store: &mut Store| {
+        runs(store).set(SetFor::OpenRun, &both, now()).unwrap();
+    };
+    set(&mut store);
+    assert_eq!(pause_shown(&store, "claude").as_deref(), Some("30%"));
+    assert_eq!(pause_shown(&store, "codex").as_deref(), Some("0%"));
+
+    let codex = ClearedSettings {
+        provider: Some("codex"),
+        ..ClearedSettings::default()
+    };
+    let left = runs(&mut store).clear(SetFor::OpenRun, codex).unwrap();
+    assert_eq!(left.after.len(), 2);
+    assert_eq!(pause_shown(&store, "codex").as_deref(), Some("30%"));
+
+    set(&mut store);
+    let every_level = ClearedSettings {
+        pause_below: true,
+        ..ClearedSettings::default()
+    };
+    let left = runs(&mut store)
+        .clear(SetFor::OpenRun, every_level)
+        .unwrap()
+        .after;
+    assert_eq!(left.len(), 1, "the effort stays: {left:?}");
+
+    set(&mut store);
+    let run = Runs::new(&mut store).down(None, now()).unwrap();
+    assert!(Runs::new(&mut store).close(&run, now).unwrap());
+    Runs::new(&mut store).up(&one_lane(), now()).unwrap();
+    assert_eq!(pause_shown(&store, "claude"), None);
+}
+
+#[test]
+fn a_pause_level_is_kept_where_a_wf_from_before_it_does_not_look_for_settings() {
+    let (_dir, mut store, _) = store();
+    Runs::new(&mut store).up(&one_lane(), now()).unwrap();
+    let level = [pause_below(30, None)];
+    runs(&mut store)
+        .set(SetFor::OpenRun, &level, now())
+        .unwrap();
+    let read_by_it: i64 = store
+        .sql()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM meta WHERE key GLOB 'setting/*'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(read_by_it, 0);
 }

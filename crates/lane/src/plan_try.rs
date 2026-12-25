@@ -7,7 +7,9 @@ use machines::{Illegal, Machine, step};
 use serde::{Deserialize, Serialize};
 use store::Store;
 
-use crate::usage::{Pause, Plan, Usage, change_usage, legal, read_usage};
+use crate::usage::{
+    Pause, PauseLevel, Plan, PlanWithLevel, Usage, change_usage, legal, read_usage,
+};
 use crate::{Cx, Error, Settings, Setup};
 
 pub const PLAN_TRY_EVERY: SignedDuration = SignedDuration::from_hours(1);
@@ -103,7 +105,7 @@ impl Usage {
         (refusal.until.duration_since(next.max(now)) > PLAN_TRY_EVERY).then_some(next)
     }
 
-    fn may_try(&self, by: &str, now: Timestamp, pause_below: u32) -> MayTry {
+    fn may_try(&self, by: &str, now: Timestamp, level: &PauseLevel) -> MayTry {
         let usage = self.trusted(now);
         let holds =
             usage
@@ -115,11 +117,11 @@ impl Usage {
                         && refusal.read_at <= held.at
                         && now.duration_since(held.at) < ITS_LANE_STARTS_WITHIN
                 });
-        if holds && usage.only_refused(now, pause_below) {
+        if holds && usage.only_refused(now, level) {
             return MayTry::Holds;
         }
         let due = usage
-            .pause(now, pause_below)
+            .pause(now, level.clone())
             .and_then(|pause| pause.next_try)
             .is_some_and(|next| next <= now);
         if due { MayTry::Takes } else { MayTry::No }
@@ -179,19 +181,23 @@ impl Usage {
     }
 }
 
-impl Plan {
-    fn takes_try(self, settings: &Settings, by: &str, now: Timestamp) -> bool {
-        let Some(file) = settings.usage_file.as_ref().map(|file| self.file(file)) else {
+impl PlanWithLevel {
+    fn takes_try(&self, settings: &Settings, by: &str, now: Timestamp) -> bool {
+        let Some(file) = settings
+            .usage_file
+            .as_ref()
+            .map(|file| self.plan.file(file))
+        else {
             return false;
         };
-        match read_usage(&file).may_try(by, now, settings.pause_below) {
+        match read_usage(&file).may_try(by, now, &self.level) {
             MayTry::No => return false,
             MayTry::Holds => return true,
             MayTry::Takes => {}
         }
         let mut tries = false;
         let kept = change_usage(&file, |usage| {
-            let may = usage.may_try(by, now, settings.pause_below);
+            let may = usage.may_try(by, now, &self.level);
             let took = may == MayTry::Takes && legal(usage.take_try(by, now));
             tries = took || may == MayTry::Holds;
             took
@@ -213,7 +219,7 @@ pub(crate) fn tries_as(store: &Store, settings: &Settings) -> String {
 }
 
 pub(crate) fn pause_unless_it_tries(
-    plan: Option<Plan>,
+    plan: Option<&PlanWithLevel>,
     missing: Option<Pause>,
     settings: &Settings,
     by: &str,
@@ -309,8 +315,8 @@ mod tests {
 
     use super::{PLAN_TRY_EVERY, pause_unless_it_tries};
     use crate::usage::{
-        Pause, Plan, RateLimits, Reading, SessionRan, Usage, Window, change_usage, read_usage,
-        take_last_reading, take_limit_hit,
+        Pause, Plan, PlanWithLevel, RateLimits, Reading, SessionRan, Usage, Window, change_usage,
+        read_usage, take_last_reading, take_limit_hit,
     };
 
     const HOUR: i64 = 60;
@@ -366,7 +372,11 @@ mod tests {
         }
 
         fn paused(&self, by: &str, now: Timestamp, missing: Option<Pause>) -> Option<Pause> {
-            pause_unless_it_tries(Some(Plan::Claude), missing, &self.settings, by, now)
+            let plan = PlanWithLevel {
+                plan: Plan::Claude,
+                level: self.settings.pause_below.into(),
+            };
+            pause_unless_it_tries(Some(&plan), missing, &self.settings, by, now)
         }
 
         fn next_try(&self, now: Timestamp) -> Option<Timestamp> {

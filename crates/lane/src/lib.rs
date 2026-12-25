@@ -375,10 +375,10 @@ pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, 
 pub use crate::unlanded::{LANDING_LIMIT, NotOver, Unlanded, not_over, unlanded};
 pub use crate::usage::{
     DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LONGEST_OUTAGE_WAIT, LimitHit, Outage, PROVIDER_OUTAGE_ENDED,
-    Pause, Plan, RateLimits, Reading, SIGN_IN_REFUSED_ENDED, SessionRan, SignInRefused, USAGE_FILE,
-    USAGE_FILE_ENV, USAGE_LIMIT_ENDED, USAGE_RECHECK, Unserved, Usage, Window, WindowName,
-    read_usage, take_limit_hit, take_outage, take_reading, take_served, take_sign_in_refused,
-    usage_file, used_percent,
+    Pause, PauseLevel, Plan, PlanWithLevel, RateLimits, Reading, SIGN_IN_REFUSED_ENDED, SessionRan,
+    SignInRefused, USAGE_FILE, USAGE_FILE_ENV, USAGE_LIMIT_ENDED, USAGE_RECHECK, Unserved, Usage,
+    Window, WindowName, read_usage, take_limit_hit, take_outage, take_reading, take_served,
+    take_sign_in_refused, usage_file, used_percent,
 };
 pub use crate::verified::{
     AskedAbout, CheckedLine, FailedLine, KeptRun, NotCheckedLine, NotCheckedSince, RanTo,
