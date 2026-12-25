@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod earlier_edits;
+pub mod forced_push;
 mod git;
 mod git_words;
 pub mod kept;
@@ -19,6 +20,7 @@ pub fn all() -> Vec<Guard> {
         earlier_edits::untouched(),
         earlier_edits::mixed(),
         killing::guard(),
+        forced_push::guard(),
     ]
 }
 

@@ -671,6 +671,63 @@ fn a_push_of_a_named_branch_goes_where_the_settings_send_it() {
 }
 
 #[test]
+fn a_push_of_a_pattern_updates_each_ref_that_git_matches() {
+    let fixture = Fixture::with_a_remote();
+    fixture.in_a(&["tag", "v1"]);
+    let every = "refs/heads/*:refs/heads/*";
+    for (command, forced) in [
+        (format!("git push origin '{every}'"), &[][..]),
+        (
+            format!("git push origin '+{every}'"),
+            &["refs/heads/both", "refs/heads/main", "refs/heads/other"],
+        ),
+        (
+            String::from("git push -f origin 'refs/tags/*'"),
+            &["refs/tags/v1"],
+        ),
+        (
+            String::from("git push origin '+refs/heads/ma*:refs/heads/new/*'"),
+            &["refs/heads/new/in"],
+        ),
+        (
+            format!("git push --force-with-lease=main origin '{every}'"),
+            &["refs/heads/main"],
+        ),
+        (
+            format!("git -c 'remote.origin.push=+{every}' push"),
+            &["refs/heads/both", "refs/heads/main", "refs/heads/other"],
+        ),
+    ] {
+        let pushes = match &fixture.acts(&command)[..] {
+            [Act::Pushes(push)] => push.refs.clone(),
+            other => panic!("{command}: {other:?}"),
+        };
+        let (mut named, mut found) = (Vec::new(), Vec::new());
+        for pushed in pushes {
+            if let RefChange::Updates { force, .. } = pushed.change
+                && force != Force::No
+            {
+                found.push(pushed.on_the_remote.clone());
+            }
+            named.push(pushed.on_the_remote);
+        }
+        assert_eq!(found, forced, "{command}");
+        let mut by_git: Vec<String> = fixture
+            .pushed_by_git(&command)
+            .into_iter()
+            .map(|(_, to)| to)
+            .collect();
+        by_git.sort();
+        assert_eq!(named, by_git, "{command}");
+    }
+    for refused in ["'refs/heads/*:refs/heads/new'", "'refs/*/*'"] {
+        let command = format!("git push -f origin {refused}");
+        assert_eq!(fixture.does(&command), Does::Unknown, "{command}");
+        assert!(fixture.pushed_by_git(&command).is_empty(), "{command}");
+    }
+}
+
+#[test]
 fn a_push_to_a_remote_set_to_mirror_forces_every_ref() {
     let fixture = Fixture::with_a_remote();
     let mirrored = fixture.acts("git push --mirror");
