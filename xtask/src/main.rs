@@ -6,6 +6,7 @@ mod build_profile;
 mod citation_lint;
 mod code_words;
 mod comment_lint;
+mod conflict_lint;
 mod counted_lists;
 mod docs_lint;
 mod ending_lint;
@@ -47,6 +48,7 @@ const QUICK: &str = "quick";
 const TEST: &str = "test";
 const BRIDGE_TEST: &str = "wf-t3 bridge test";
 const TESTS: &str = "tests";
+const CONFLICT_LINT: &str = "conflict mark lint";
 
 const VERBS: &[Verb] = &[
     Verb::new("check", check),
@@ -68,6 +70,7 @@ const STEPS: &[Step] = &[
     Step::reads("machine files format", machine_list::check_format),
     Step::reads("machines list", machine_list::check),
     Step::reads("comment lint", comment_lint::check),
+    Step::reads_commits_too(CONFLICT_LINT, conflict_lint::check),
     Step::reads("branch name lint", branch_lint::check),
     Step::reads("state enum lint", state_lint::check),
     Step::reads("fake program lint", program_lint::check),
@@ -539,6 +542,15 @@ mod tests {
             late.is_empty(),
             "{late:?} need no build, so a tree they refuse must hear it before one: move them above {:?} in STEPS",
             STEPS[first_build].name
+        );
+    }
+
+    #[test]
+    fn marks_in_a_file_that_was_new_in_the_quick_check_are_looked_for_again_once_it_is_committed() {
+        let step = STEPS.iter().find(|step| step.name == CONFLICT_LINT);
+        assert!(
+            step.is_some_and(|step| step.does == Does::OnlyReads && step.reads_commits),
+            "a commit starts to track a new file without changing it, so a full check would rely on a quick pass that never read the file: keep {CONFLICT_LINT} in STEPS with Step::reads_commits_too"
         );
     }
 
