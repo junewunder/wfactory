@@ -67,8 +67,12 @@ impl World {
         factory.wait_with_output().unwrap()
     }
 
-    fn starts(&self) -> String {
-        std::fs::read_to_string(self.at("starts")).unwrap_or_default()
+    fn starts(&self) -> Vec<String> {
+        std::fs::read_to_string(self.at("starts"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| Some(line.split_once(' ')?.1.to_owned()))
+            .collect()
     }
 
     fn systemd_calls(&self) -> String {
@@ -83,7 +87,26 @@ fn job_starts_and_reads_its_job_through_the_machines_one_job_runner() {
     assert!(started.status.success(), "{started:?}");
     let room = world.told(&["--json", "job", "room"], None);
     assert!(room.status.success(), "{room:?}");
-    assert_eq!(world.starts(), "asked-by-job\n", "{started:?}");
+    assert_eq!(world.starts(), ["asked-by-job"], "{started:?}");
+    assert_eq!(world.systemd_calls(), "");
+}
+
+#[test]
+fn status_reads_a_job_through_the_job_runner_that_started_it() {
+    let world = World::new();
+    for args in [
+        &["--json", "job", "start", "--", "asked-by-job"][..],
+        &["--json", "job", "observe", "1"],
+    ] {
+        let told = world.told(args, None);
+        assert!(told.status.success(), "{told:?}");
+    }
+    let status = world.told(&["--json", "status"], None);
+    assert!(status.status.success(), "{status:?}");
+    let shown: Value = serde_json::from_slice(&status.stdout).unwrap();
+    let waiting = &shown["waits"]["folders"];
+    assert_eq!(waiting.as_array().map(Vec::len), Some(1), "{waiting}");
+    assert_eq!(waiting[0]["command"], json!(["asked-by-job"]));
     assert_eq!(world.systemd_calls(), "");
 }
 
@@ -98,6 +121,6 @@ fn the_tool_server_starts_a_job_through_the_machines_one_job_runner() {
     });
     let served = world.told(&["mcp"], Some(&call));
     assert!(served.status.success(), "{served:?}");
-    assert_eq!(world.starts(), "asked-by-the-tool-server\n", "{served:?}");
+    assert_eq!(world.starts(), ["asked-by-the-tool-server"], "{served:?}");
     assert_eq!(world.systemd_calls(), "");
 }

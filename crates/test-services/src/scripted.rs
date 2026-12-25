@@ -431,7 +431,7 @@ impl Os for Scripted {
                 .or_else(|| fence_refusal(spec))
         {
             return Err(StartError::SandboxRefused {
-                runner: os::SERVICE_MANAGER,
+                runner: self.runner_name,
                 name: spec.name.clone(),
                 message: why,
             });
@@ -748,14 +748,17 @@ mod tests {
             os.forget(&name, None).unwrap_err().to_string(),
             "the supervisor gave no answer: jammed"
         );
-        let refused = StartError::Refused {
-            runner: os.runner_name(),
-            name,
-            message: String::from("full"),
-        };
+        os.reachable();
+        os.refuse_sandboxes("no namespaces");
+        let mut fenced = spec("wf-1-1");
+        fenced.sandbox = Some(Sandbox {
+            hidden: Vec::new(),
+            writable: Vec::new(),
+            read_only: Vec::new(),
+        });
         assert_eq!(
-            refused.to_string(),
-            "the supervisor refused to start wf-1-1: full"
+            os.start(&fenced).unwrap_err().to_string(),
+            "the supervisor could not start wf-1-1 inside the fence outside its tree: no namespaces"
         );
     }
 

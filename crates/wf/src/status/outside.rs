@@ -13,6 +13,7 @@ use os::{
 use serde::Serialize;
 
 use super::clock_time;
+use crate::up::KeepersService;
 
 pub const OUTSIDE_LIMIT: Duration = Duration::from_secs(5);
 pub const SERVICE_READS: ReadLimits = ReadLimits::each(Duration::from_millis(1500));
@@ -125,6 +126,7 @@ type ReadsDisk = fn(&Path) -> Result<Disk, String>;
 
 pub struct AsksBriefly<'a> {
     os: &'a dyn Os,
+    keepers_service: &'a KeepersService,
     disk: ReadsDisk,
     limit: Duration,
     left: Cell<Duration>,
@@ -133,13 +135,19 @@ pub struct AsksBriefly<'a> {
 }
 
 impl<'a> AsksBriefly<'a> {
-    pub fn of(os: &'a dyn Os) -> AsksBriefly<'a> {
-        AsksBriefly::within(os, Disk::read, SERVICES_LIMIT)
+    pub fn of(os: &'a dyn Os, keepers_service: &'a KeepersService) -> AsksBriefly<'a> {
+        AsksBriefly::within(os, keepers_service, Disk::read, SERVICES_LIMIT)
     }
 
-    fn within(os: &'a dyn Os, disk: ReadsDisk, limit: Duration) -> AsksBriefly<'a> {
+    fn within(
+        os: &'a dyn Os,
+        keepers_service: &'a KeepersService,
+        disk: ReadsDisk,
+        limit: Duration,
+    ) -> AsksBriefly<'a> {
         AsksBriefly {
             os,
+            keepers_service,
             disk,
             limit,
             left: Cell::new(limit),
@@ -164,14 +172,14 @@ impl<'a> AsksBriefly<'a> {
 
     fn asked<T>(
         &self,
+        asked: &'static str,
         ask: impl FnOnce() -> T,
         unanswered: impl FnOnce(&T) -> Option<String>,
         instead: impl FnOnce(String) -> T,
     ) -> T {
         if !self.has_time_left() {
             let why = format!(
-                "{} took over {:?} to answer, so it was asked no more",
-                self.os.runner_name(),
+                "{asked} took over {:?} to answer, so it was asked no more",
                 self.limit
             );
             self.unread.borrow_mut().get_or_insert_with(|| why.clone());
@@ -188,15 +196,19 @@ impl<'a> AsksBriefly<'a> {
     }
 
     fn reachable<T>(&self, ask: impl FnOnce() -> Result<T, Unreachable>) -> Result<T, Unreachable> {
+        self.reachable_by(self.os.runner_name(), ask)
+    }
+
+    fn reachable_by<T>(
+        &self,
+        runner: &'static str,
+        ask: impl FnOnce() -> Result<T, Unreachable>,
+    ) -> Result<T, Unreachable> {
         self.asked(
+            runner,
             ask,
             |answer| answer.as_ref().err().map(|error| error.why.clone()),
-            |why| {
-                Err(Unreachable {
-                    runner: self.os.runner_name(),
-                    why,
-                })
-            },
+            |why| Err(Unreachable { runner, why }),
         )
     }
 }
@@ -224,6 +236,7 @@ impl Os for AsksBriefly<'_> {
 
     fn observe(&self, name: &JobName) -> Observed {
         self.asked(
+            self.os.runner_name(),
             || self.os.observe(name),
             |observed| match observed {
                 Observed::Unknown { why } => Some(why.clone()),
@@ -308,18 +321,20 @@ impl Os for AsksBriefly<'_> {
     }
 
     fn environment(&self) -> Result<BTreeMap<String, String>, Unreachable> {
-        self.reachable(|| self.os.environment())
+        self.reachable_by(self.keepers_service.manager_name(), || {
+            self.keepers_service.environment()
+        })
     }
 
     fn service_env(
         &self,
         name: &JobName,
     ) -> Result<Option<BTreeMap<String, String>>, InstallError> {
-        self.os.service_env(name)
+        self.keepers_service.env(name)
     }
 
     fn lingering(&self) -> Lingering {
-        self.os.lingering()
+        self.keepers_service.lingering()
     }
 }
 
@@ -330,11 +345,37 @@ mod tests {
     use os::{Observed, Os};
 
     use super::{AsksBriefly, Outside};
+    use crate::up::KeepersService;
+
+    fn no_service() -> KeepersService {
+        KeepersService::run_by(test_services::Scripted::new())
+    }
+
+    #[test]
+    fn jobs_are_read_from_their_runner_and_only_the_keepers_service_from_its_manager() {
+        let runner = test_services::Scripted::called("the supervisor");
+        let name = os::JobName::new("wf-1-1").unwrap();
+        runner.set_job_of_process(7, &name);
+        let manager = test_services::Scripted::new();
+        manager.set_lingering(os::Lingering::On);
+        manager.set_environment([(String::from("A"), String::from("b"))].into());
+        let service = KeepersService::run_by(manager);
+        let brief = AsksBriefly::of(&runner, &service);
+        assert_eq!(brief.runner_name(), "the supervisor");
+        assert_eq!(brief.job_of_process(7), Some(name.clone()));
+        assert_eq!(brief.observe(&name), Observed::Absent);
+        assert_eq!(runner.calls(), [test_services::Call::Observe(name.clone())]);
+        assert_eq!(brief.lingering(), os::Lingering::On);
+        assert_eq!(brief.environment().unwrap()["A"], "b");
+        assert_eq!(brief.service_env(&name), Ok(None));
+        assert_eq!(runner.calls().len(), 1, "{:?}", runner.calls());
+    }
 
     #[test]
     fn a_service_manager_that_used_up_its_time_is_asked_no_more_and_named_once() {
         let os = test_services::Scripted::new();
-        let brief = AsksBriefly::within(&os, os::Disk::read, Duration::ZERO);
+        let service = no_service();
+        let brief = AsksBriefly::within(&os, &service, os::Disk::read, Duration::ZERO);
         let name = os::JobName::new("wf-1-1").unwrap();
         assert!(!brief.has_time_left());
         assert!(matches!(brief.observe(&name), Observed::Unknown { .. }));
@@ -349,7 +390,8 @@ mod tests {
     #[test]
     fn processor_time_the_service_manager_does_not_tell_is_named_as_not_read() {
         let os = test_services::Scripted::new();
-        let brief = AsksBriefly::within(&os, os::Disk::read, Duration::from_secs(60));
+        let service = no_service();
+        let brief = AsksBriefly::within(&os, &service, os::Disk::read, Duration::from_secs(60));
         let name = os::JobName::new("wf-1-1").unwrap();
         os.set_cpu_used(&name, Duration::from_millis(130));
         assert_eq!(brief.cpu_used(&name), Ok(Some(Duration::from_millis(130))));
@@ -369,7 +411,8 @@ mod tests {
             Err(String::from("too late"))
         }
         let os = test_services::Scripted::new();
-        let brief = AsksBriefly::within(&os, hangs, Duration::from_secs(60));
+        let service = no_service();
+        let brief = AsksBriefly::within(&os, &service, hangs, Duration::from_secs(60));
         let why = brief.disk(std::path::Path::new("/")).unwrap_err();
         assert_eq!(why, "the disk gave no answer within 1s");
         assert_eq!(brief.not_read()[0].part, Outside::Disk);

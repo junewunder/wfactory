@@ -91,7 +91,8 @@ pub use crate::read::{READ_LIMITS, ReadLimits};
 pub use crate::reservation::{Reservation, Reserved};
 pub use crate::run::{call_began, run, version_of, version_on_path};
 pub use crate::runner::{
-    A_JOB_RUNNER, JobRunner, SERVICE_MANAGER, job_runner, stand_in_for_the_job_runner,
+    A_JOB_RUNNER, JobRunner, SERVICE_MANAGER, job_runner, job_runner_read_within,
+    stand_in_for_the_job_runner,
 };
 pub use crate::service::{
     InstallError, Installed, LOOK_AGAIN_EXIT, Lingering, RESTART_AFTER_SECS,

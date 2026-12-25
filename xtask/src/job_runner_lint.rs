@@ -7,9 +7,18 @@ use crate::files;
 use crate::program_lint::is_crate_or_example;
 use crate::test_items::{Word, regions, words};
 
-pub const MESSAGE: &str = "code that starts or reads a job picks its job runner itself, so it would go around the one this machine has: take it from os::job_runner(). Only crates/os and up, whose persistent services are systemd's alone, construct Systemd, and only a test calls os::stand_in_for_the_job_runner";
+pub const MESSAGE: &str = "code that starts or reads a job picks its job runner itself, so it would go around the one this machine has: take it from os::job_runner(). Only the commands that handle the keeper's service or timers (up, down, keep, at and restore) call up::systemd(), and status reads that service through up::KeepersService. Only crates/os and up, whose persistent services are systemd's alone, construct Systemd, and only a test calls os::stand_in_for_the_job_runner";
 
 const MAY_CONSTRUCT: [&str; 2] = ["crates/os", "crates/wf/src/up"];
+const HANDLE_SERVICES: [&str; 5] = [
+    "crates/wf/src/factory/at.rs",
+    "crates/wf/src/factory/keeper.rs",
+    "crates/wf/src/factory/restore.rs",
+    "crates/wf/src/factory/run_changes.rs",
+    "crates/wf/src/factory/up.rs",
+];
+const UPS_SYSTEMD: &str = "systemd";
+const MODULE_OF_TESTS: &str = "_tests";
 const SYSTEMD: &str = "Systemd";
 const STAND_IN: &str = "stand_in_for_the_job_runner";
 
@@ -30,11 +39,31 @@ fn picks_a_runner(words: &[Word<'_>]) -> bool {
     }
 }
 
-pub fn runners_picked(source: &str) -> Vec<usize> {
+fn asks_up_for_systemd(words: &[Word<'_>], at: usize) -> bool {
+    let is = |at: Option<usize>, text: &str| {
+        at.and_then(|at| words.get(at))
+            .is_some_and(|word| word.text == text)
+    };
+    let from_up =
+        is(at.checked_sub(1), ":") && is(at.checked_sub(2), ":") && is(at.checked_sub(3), "up");
+    let called_or_renamed = is(at.checked_add(1), "(") || is(at.checked_add(1), "as");
+    is(Some(at), UPS_SYSTEMD) && (from_up || called_or_renamed) && !is(at.checked_sub(1), "fn")
+}
+
+fn is_a_module_of_tests(relative: &Path) -> bool {
+    relative
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.ends_with(MODULE_OF_TESTS))
+}
+
+pub fn runners_picked(source: &str, handles_services: bool) -> Vec<usize> {
     let words = words(source);
     let tests = regions(source).tests;
     (0..words.len())
-        .filter(|at| picks_a_runner(&words[*at..]))
+        .filter(|at| {
+            picks_a_runner(&words[*at..]) || !handles_services && asks_up_for_systemd(&words, *at)
+        })
         .filter(|at| !tests.iter().any(|region| words[*at].starts_in(region)))
         .map(|at| words[at].line_in(source))
         .collect()
@@ -45,10 +74,12 @@ pub fn scan(root: &Path, sources: &[PathBuf]) -> anyhow::Result<Vec<PickedAt>> {
     for path in sources {
         let relative = path.strip_prefix(root).unwrap_or(path);
         let may_construct = MAY_CONSTRUCT.iter().any(|own| relative.starts_with(own));
-        if !is_crate_or_example(relative) || may_construct || is_only_for_tests(relative) {
+        let is_for_tests = is_only_for_tests(relative) || is_a_module_of_tests(relative);
+        if !is_crate_or_example(relative) || may_construct || is_for_tests {
             continue;
         }
-        let lines = runners_picked(&std::fs::read_to_string(path)?);
+        let handles_services = HANDLE_SERVICES.iter().any(|own| relative == Path::new(own));
+        let lines = runners_picked(&std::fs::read_to_string(path)?, handles_services);
         found.extend(lines.into_iter().map(|line| PickedAt {
             path: relative.to_path_buf(),
             line,
@@ -85,7 +116,52 @@ fn asks() { os::job_runner(); let said = \"Systemd::new()\"; }
 #[cfg(test)]
 mod tests { fn own() { os::Systemd::new(); } }
 ";
-        assert_eq!(runners_picked(source), [1, 3, 4, 5]);
+        assert_eq!(runners_picked(source, false), [1, 3, 4, 5]);
+    }
+
+    #[test]
+    fn ups_systemd_is_found_where_it_is_called_or_imported_unless_the_file_handles_services() {
+        let source = "use crate::up::systemd;
+use crate::up::{keep, systemd as runner};
+fn hidden() { crate::up::systemd().with_read_limits(limits); }
+fn imported() { systemd(); }
+fn systemd() {}
+fn other() { let systemd = os::job_runner(); let said = \"up::systemd()\"; }
+#[cfg(test)]
+mod tests { fn own() { crate::up::systemd(); } }
+";
+        assert_eq!(runners_picked(source, false), [1, 2, 3, 4]);
+        assert!(runners_picked(source, true).is_empty());
+        assert_eq!(
+            runners_picked("fn own() { os::Systemd::new(); }", true),
+            [1]
+        );
+    }
+
+    #[test]
+    fn only_a_command_that_handles_the_keepers_service_or_timers_calls_ups_systemd() {
+        let root = tempfile::tempdir().unwrap();
+        files::tests::git(root.path(), &["init", "-q"]).unwrap();
+        for name in [
+            "at",
+            "dispatch",
+            "keeper",
+            "restore",
+            "run_changes",
+            "status",
+            "up",
+            "way_back_tests",
+        ] {
+            let path = root.path().join(format!("crates/wf/src/factory/{name}.rs"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "fn a() { crate::up::systemd(); }\n").unwrap();
+        }
+        assert_eq!(
+            check(root.path()).unwrap_err().to_string(),
+            format!(
+                "crates/wf/src/factory/dispatch.rs:1, crates/wf/src/factory/status.rs:1: {MESSAGE}"
+            )
+        );
     }
 
     #[test]

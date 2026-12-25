@@ -177,7 +177,7 @@ impl Factory {
             }
             FactoryCommand::Down(args) => {
                 crate::run(&cli.global, "down", |state_dir, clock, out| {
-                    self.down(&crate::up::systemd(), args, &acting, state_dir, clock, out)
+                    self.answers_down(args, &acting, state_dir, clock, out)
                 })
             }
             FactoryCommand::Hold(args) => {
@@ -205,7 +205,7 @@ impl Factory {
                     self.back_up(&*os::job_runner(), dir, state_dir, clock(), out)
                 })
             }
-            FactoryCommand::Restore(args) => self.restore(&crate::up::systemd(), args, &cli.global),
+            FactoryCommand::Restore(args) => self.restore(args, &cli.global),
             FactoryCommand::Status(args) => self.answers_status(args, &cli.global),
             FactoryCommand::Unapproved(args) => {
                 crate::run(&cli.global, "unapproved", |state_dir, clock, out| {
