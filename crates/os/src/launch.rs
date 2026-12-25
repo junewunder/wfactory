@@ -66,6 +66,17 @@ impl Launch {
     }
 }
 
+pub(crate) const ANSWERED: &str = "answered";
+
+pub(crate) fn log_launch(name: &JobName, tries: u32, took: Duration, ended: &str) {
+    let took_ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+    if tries == 1 && ended == ANSWERED {
+        tracing::info!(name: "os.launch", unit = name.as_str(), tries, took_ms, ended, "os.launch");
+    } else {
+        tracing::warn!(name: "os.launch", unit = name.as_str(), tries, took_ms, ended, "os.launch");
+    }
+}
+
 impl Systemd {
     pub(crate) fn launch(
         &self,
@@ -74,19 +85,14 @@ impl Systemd {
     ) -> Result<Launch, Unreachable> {
         let began = call_began();
         let (tries, launch) = self.launch_in_at_most_two_tries(name, args);
-        let took_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
         let ended = match &launch {
-            Ok(Launch::Answered) => "answered",
+            Ok(Launch::Answered) => ANSWERED,
             Ok(Launch::FoundByName) => "found_by_name",
             Ok(Launch::Refused(_)) => "refused",
             Ok(Launch::NotAsked(_)) => "not_asked",
             Err(_) => "unreachable",
         };
-        if tries == 1 && matches!(launch, Ok(Launch::Answered)) {
-            tracing::info!(name: "os.launch", unit = name.as_str(), tries, took_ms, ended, "os.launch");
-        } else {
-            tracing::warn!(name: "os.launch", unit = name.as_str(), tries, took_ms, ended, "os.launch");
-        }
+        log_launch(name, tries, began.elapsed(), ended);
         if matches!(launch, Ok(Launch::Answered | Launch::FoundByName)) {
             self.weigh_jobs_slice();
         }

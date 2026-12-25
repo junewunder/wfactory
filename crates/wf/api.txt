@@ -4648,6 +4648,8 @@ impl serde::Deserialize for lane::pull_request::Review
 impl serde::Deserialize for lane::pull_request::Viewed
 impl serde::Deserialize for lane::usage::Window
 impl serde::Deserialize for lane::usage::WindowName
+impl serde::Deserialize for os::End
+impl serde::Deserialize for os::How
 impl serde::Deserialize for os::Sandbox
 impl serde::Deserialize for os::held::EarlierPeak
 impl serde::Deserialize for os::line::MemoryHeld
@@ -4771,6 +4773,7 @@ impl serde::Serialize for lane::issues::Listing
 impl serde::Serialize for lane::missing_check_program::MissingCheckProgram
 impl serde::Serialize for lane::usage::Window
 impl serde::Serialize for lane::usage::WindowName
+impl serde::Serialize for os::End
 impl serde::Serialize for os::How
 impl serde::Serialize for os::Sandbox
 impl serde::Serialize for os::build::Build

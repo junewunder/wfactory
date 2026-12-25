@@ -228,6 +228,10 @@ fn run_command(
         Output::of(global.json).show(&repo_checks::list(&asked.folder)?)?;
         return Ok(ExitCode::SUCCESS);
     }
+    if let Command::SuperviseJob { folder, detached } = command {
+        os::supervise_job(folder, *detached)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Command::Report(ReportCommand::Instructions(asked)) = command {
         Output::of(global.json).show(&instructions::list(&asked.checkout)?)?;
         return Ok(ExitCode::SUCCESS);

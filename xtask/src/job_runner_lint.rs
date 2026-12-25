@@ -7,7 +7,7 @@ use crate::files;
 use crate::program_lint::is_crate_or_example;
 use crate::test_items::{Word, regions, words};
 
-pub const MESSAGE: &str = "code that starts or reads a job picks its job runner itself, so it would go around the one this machine has: take it from os::job_runner(). Only the commands that handle the keeper's service or timers (up, down, keep, at, restore, restart and merge-here) call up::systemd(), and status reads that service through up::KeepersService. Only crates/os and up, whose persistent services are systemd's alone, construct Systemd, and only a test calls os::stand_in_for_the_job_runner";
+pub const MESSAGE: &str = "code that starts or reads a job picks its job runner itself, so it would go around the one this machine has: take it from os::job_runner(). Only the commands that handle the keeper's service or timers (up, down, keep, at, restore, restart and merge-here) call up::systemd(), and status reads that service through up::KeepersService. Only crates/os and up, whose persistent services are systemd's alone, construct Systemd or Supervised, and only a test calls os::stand_in_for_the_job_runner";
 
 const MAY_CONSTRUCT: [&str; 2] = ["crates/os", "crates/wf/src/up"];
 const HANDLE_SERVICES: &[&str] = &[
@@ -21,7 +21,7 @@ const HANDLE_SERVICES: &[&str] = &[
 ];
 const UPS_SYSTEMD: &str = "systemd";
 const MODULE_OF_TESTS: &str = "_tests";
-const SYSTEMD: &str = "Systemd";
+const RUNNERS: [&str; 2] = ["Systemd", "Supervised"];
 const STAND_IN: &str = "stand_in_for_the_job_runner";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -34,7 +34,7 @@ fn picks_a_runner(words: &[Word<'_>]) -> bool {
     let next = |after: usize| words.get(after).map(|word| word.text);
     match next(0) {
         Some(STAND_IN) => true,
-        Some(SYSTEMD) => {
+        Some(runner) if RUNNERS.contains(&runner) => {
             matches!((next(1), next(2)), (Some(":"), Some(":")) | (Some("as"), _))
         }
         _ => false,
@@ -115,10 +115,11 @@ fn own() { let os = os::Systemd::new(); }
 fn other() { Systemd::default(); }
 fn stands_in() { os::stand_in_for_the_job_runner(mine); }
 fn asks() { os::job_runner(); let said = \"Systemd::new()\"; }
+fn supervises() { os::Supervised::new(); }
 #[cfg(test)]
 mod tests { fn own() { os::Systemd::new(); } }
 ";
-        assert_eq!(runners_picked(source, false), [1, 3, 4, 5]);
+        assert_eq!(runners_picked(source, false), [1, 3, 4, 5, 7]);
     }
 
     #[test]
