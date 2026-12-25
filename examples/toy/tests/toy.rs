@@ -1660,7 +1660,7 @@ fn a_unit_that_lists_its_checks_from_the_live_tree_diverges_on_resume_and_names_
 #[test]
 fn a_whole_unit_files_a_child_per_unwritten_function_waits_for_them_and_measures_the_tip() {
     let toy = Toy::unfiled(&RIGHT);
-    file_whole(&toy);
+    file_whole(&toy, &["slugify", "clamp"]);
     lane_and_lander(&toy);
     let units = toy.units();
     let seen: Vec<(Value, Value, Value, Value)> = units
@@ -1714,7 +1714,8 @@ fn a_whole_unit_files_a_child_per_unwritten_function_waits_for_them_and_measures
     assert_eq!(shown["parent"]["unit"]["id"], 1);
 }
 
-fn file_whole(toy: &Toy) {
+fn file_whole(toy: &Toy, functions: &[&str]) {
+    let payload = serde_json::json!({ "functions": functions }).to_string();
     toy.json(&[
         "tracker",
         "add",
@@ -1722,7 +1723,7 @@ fn file_whole(toy: &Toy) {
         "--kind",
         toy::WHOLE,
         "--payload",
-        r#"{"functions":["slugify","clamp"]}"#,
+        &payload,
     ]);
 }
 
@@ -1746,17 +1747,15 @@ fn state_and_last_note(toy: &Toy, unit: &str) -> (String, String) {
 fn a_whole_unit_with_a_stuck_child_ends_stuck_and_names_the_function_and_the_child() {
     let toy = Toy::unfiled(&[RIGHT[0], WRONG[1]]);
     std::fs::write(toy.root.join("impls/right/clamp.py"), WRONG[1].1).unwrap();
-    file_whole(&toy);
+    file_whole(&toy, &["clamp"]);
     lane_and_lander(&toy);
-    assert_eq!(state_and_last_note(&toy, "2").0, "done");
-    assert_eq!(state_and_last_note(&toy, "3").0, "stuck");
+    assert_eq!(state_and_last_note(&toy, "2").0, "stuck");
     let (state, note) = state_and_last_note(&toy, "1");
     assert_eq!(state, "stuck", "{note}");
     assert!(
-        note.contains("clamp is not written (unit 3 \"Write clamp\": stuck"),
+        note.contains("clamp is not written (unit 2 \"Write clamp\": stuck"),
         "{note}"
     );
-    assert!(!note.contains("slugify is not written"), "{note}");
     assert!(note.contains("measured suite fail (exit 1) at "), "{note}");
 }
 
@@ -1764,7 +1763,7 @@ fn a_whole_unit_with_a_stuck_child_ends_stuck_and_names_the_function_and_the_chi
 fn a_whole_unit_with_a_dropped_child_ends_stuck_and_finishes_once_another_unit_lands_the_function()
 {
     let toy = Toy::unfiled(&RIGHT);
-    file_whole(&toy);
+    file_whole(&toy, &["slugify", "clamp"]);
     toy.run_until_empty(&["lane", "--name", "t", "--once"]);
     toy.json(&["tracker", "drop", "3", "--note", "not wanted now"]);
     lane_and_lander(&toy);
@@ -1774,6 +1773,7 @@ fn a_whole_unit_with_a_dropped_child_ends_stuck_and_finishes_once_another_unit_l
         note.contains("clamp is not written (unit 3 \"Write clamp\": dropped: not wanted now)"),
         "{note}"
     );
+    assert!(!note.contains("slugify is not written"), "{note}");
 
     toy.json(&[
         "tracker",
@@ -1798,42 +1798,43 @@ fn a_whole_unit_with_a_dropped_child_ends_stuck_and_finishes_once_another_unit_l
 
 #[test]
 fn a_whole_unit_whose_children_all_landed_ends_stuck_unless_the_suite_passes_at_the_tip() {
-    for (suite_file, verdict, end) in [
-        (
-            "import unittest\n\n\nclass TestPair(unittest.TestCase):\n    def test_pair(self):\n        self.fail(\"the pair disagrees\")\n",
-            "measured suite fail (exit 1) at ",
-            Some("the pair disagrees"),
-        ),
-        (
-            "import os\n\nos._exit(75)\n",
-            "measured suite no verdict (",
-            None,
-        ),
-    ] {
-        let toy = Toy::unfiled(&RIGHT);
+    let toy = Toy::unfiled(&RIGHT);
+    let push_suite_file = |suite_file: &str| {
         push_from_elsewhere(
             &toy,
             "tests/test_pair.py",
             |_| suite_file.to_owned(),
             "a test of both functions",
         );
-        file_whole(&toy);
-        lane_and_lander(&toy);
-        for child in ["2", "3"] {
-            assert_eq!(state_and_last_note(&toy, child).0, "done");
-        }
+        std::fs::remove_dir_all(toy.root.join("elsewhere")).unwrap();
+    };
+    let stuck_with_every_function_written = || {
         let (state, note) = state_and_last_note(&toy, "1");
         assert_eq!(state, "stuck", "{note}");
         assert!(note.contains("every function is written; "), "{note}");
-        assert!(note.contains(verdict), "{note}");
-        match end {
-            Some(printed) => {
-                let (_, output) = note.split_once("The end of suite's output:\n").unwrap();
-                assert!(output.contains(printed), "{note}");
-            }
-            None => assert!(!note.contains("The end of"), "{note}"),
-        }
+        note
+    };
+
+    push_suite_file(
+        "import unittest\n\n\nclass TestPair(unittest.TestCase):\n    def test_pair(self):\n        self.fail(\"the pair disagrees\")\n",
+    );
+    file_whole(&toy, &["slugify", "clamp"]);
+    lane_and_lander(&toy);
+    for child in ["2", "3"] {
+        assert_eq!(state_and_last_note(&toy, child).0, "done");
     }
+    let note = stuck_with_every_function_written();
+    assert!(note.contains("measured suite fail (exit 1) at "), "{note}");
+    let (_, output) = note.split_once("The end of suite's output:\n").unwrap();
+    assert!(output.contains("the pair disagrees"), "{note}");
+
+    push_suite_file("import os\n\nos._exit(75)\n");
+    toy.json(&["tracker", "requeue", "1", "--note", "the suite changed"]);
+    toy.lane();
+    let note = stuck_with_every_function_written();
+    assert!(note.contains("measured suite no verdict ("), "{note}");
+    assert!(!note.contains("The end of"), "{note}");
+    assert_eq!(toy.units().len(), 3, "the requeued unit files nothing");
 }
 
 #[test]
