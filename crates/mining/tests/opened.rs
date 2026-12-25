@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use facts::OpenedTranscripts;
 use mining::{Calls, Draft, FrictionList, Picked, Reason, Sample, StateLog, friction};
@@ -23,6 +25,26 @@ fn bash(second: u32, command: &str) -> Made {
         input: json!({"command": command}),
         said: None,
     }
+}
+
+fn read_inputs(second: u32) -> Made {
+    Made {
+        tool: "mcp__wf__read_inputs",
+        input: json!({}),
+        ..bash(second, "")
+    }
+}
+
+fn edit(second: u32) -> Made {
+    Made {
+        tool: "Edit",
+        input: json!({"file_path": "/w/src/a.rs", "old_string": "a", "new_string": "b"}),
+        ..bash(second, "")
+    }
+}
+
+fn tree_of(unit: i64) -> String {
+    format!("/w/.wf/work/unit-{unit}-a1")
 }
 
 fn at(second: u32) -> String {
@@ -137,6 +159,69 @@ impl Fixture {
         self.happens_at(3);
     }
 
+    fn has_unit_with_issue(&self, number: u64) -> i64 {
+        wf::ensure_unit(
+            self.state(),
+            &format!("github:o/r#{number}"),
+            &tracker::NewUnit {
+                title: "one of an issue",
+                kind: "issue",
+                payload: Some(&json!({"repo": "o/r", "number": number})),
+                ..tracker::NewUnit::default()
+            },
+        )
+        .unwrap()
+        .id()
+        .0
+    }
+
+    fn held(&self, session: &str, unit: i64, seconds: RangeInclusive<u32>, calls: &[Made]) {
+        let store = rusqlite::Connection::open(self.state().join(wf::DATABASE_FILE)).unwrap();
+        let started: jiff::Timestamp = at(*seconds.start()).parse().unwrap();
+        store
+            .execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+                 VALUES (?1, 1, (SELECT COUNT(*) FROM effect), 'session', '{}', ?2)",
+                rusqlite::params![unit, started.as_millisecond()],
+            )
+            .unwrap();
+        let effect = store.last_insert_rowid();
+        store
+            .execute(
+                "UPDATE effect SET result = '{}', ended_at = started_at WHERE id = ?1",
+                [effect],
+            )
+            .unwrap();
+        self.logs(|| {
+            for (n, made) in calls.iter().enumerate() {
+                let input = match made.input["command"].as_str() {
+                    Some(command) => command.to_owned(),
+                    None => made.input.to_string(),
+                };
+                tracing::debug!(
+                    name: "session.tool",
+                    unit, attempt = 1, session, n, tool = made.tool, input,
+                    "session.tool"
+                );
+            }
+            tracing::info!(
+                name: "session.ended",
+                unit, attempt = 1, effect, session, tool_calls = calls.len(),
+                workspace = tree_of(unit),
+                "session.ended"
+            );
+        });
+        let ended: jiff::Timestamp = at(*seconds.end()).parse().unwrap();
+        let logged_just_now: jiff::Timestamp = at(3000).parse().unwrap();
+        rusqlite::Connection::open(wf::log_path(self.state()))
+            .unwrap()
+            .execute(
+                "UPDATE event SET at = ?1 WHERE at > ?2",
+                [ended, logged_just_now].map(jiff::Timestamp::as_microsecond),
+            )
+            .unwrap();
+    }
+
     fn lane_ran(&self, job: i64, command: &str) {
         let transcript = json!({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "name": "Bash", "input": {"command": command}}
@@ -232,6 +317,216 @@ fn an_opened_session_whose_transcript_is_gone_counts_from_the_log_as_opened() {
     let groups = both.friction[0].by_group.unwrap();
     assert_eq!((groups.lanes.sessions, groups.opened.sessions), (1, 1));
     assert_eq!(counts(&fixture.listed(Picked::Opened), CHECK), (1, 1, 2));
+}
+
+#[test]
+fn an_opened_session_whose_transcript_is_gone_is_one_session_whatever_it_took() {
+    let fixture = Fixture::new();
+    let other = fixture.has_unit_with_issue(2);
+    let read_in = |unit| Made {
+        tool: "Read",
+        input: json!({"file_path": format!("{}/src/a.rs", tree_of(unit))}),
+        ..bash(0, "")
+    };
+    fixture.held("gone", 1, 1..=10, &[bash(0, CHECK), read_in(1)]);
+    fixture.held("gone", other, 20..=30, &[bash(0, "ls"), read_in(other)]);
+    fixture.held("gone", other, 40..=50, &[bash(0, CHECK)]);
+    for picked in [Picked::Both, Picked::Opened] {
+        let calls = fixture.calls(picked);
+        let list = friction(&calls);
+        assert_eq!(list.coverage.sessions_examined, 1, "{picked}");
+        assert_eq!(counts(&list, CHECK), (1, 2, 2), "{picked}");
+        assert_eq!(counts(&list, "src/a.rs"), (1, 2, 2), "{picked}");
+        let [session] = calls.sessions.as_slice() else {
+            panic!("{:#?}", calls.sessions);
+        };
+        assert_eq!(session.calls_ran, Some(5));
+        let numbers: Vec<i64> = session.calls.iter().map(|call| call.logged.n).collect();
+        assert_eq!(numbers, [0, 1, 2, 3, 4]);
+        let check = list
+            .friction
+            .iter()
+            .find(|found| found.title == CHECK)
+            .unwrap();
+        assert_eq!(check.examples[0].opened_session.as_deref(), Some("gone"));
+        let sample = Sample::of(&calls, &check.name.parse().unwrap(), 0).unwrap();
+        assert_eq!((sample.sessions(), sample.calls()), (1, 2));
+    }
+    let lanes = fixture.listed(Picked::Lanes);
+    assert_eq!(lanes.coverage.sessions_examined, 3);
+    assert_eq!(counts(&lanes, CHECK), (2, 2, 2));
+}
+
+#[test]
+fn a_session_joined_from_the_log_is_not_judged_when_the_calls_of_one_part_are_unknown() {
+    let fixture = Fixture::new();
+    let other = fixture.has_unit_with_issue(2);
+    fixture.held("gone", 1, 1..=10, &[bash(0, CHECK), bash(0, CHECK)]);
+    fixture.logs(|| {
+        tracing::info!(
+            name: "session.ended",
+            unit = other, attempt = 1, session = "gone",
+            "session.ended"
+        );
+    });
+    let both = fixture.listed(Picked::Both);
+    assert_eq!(both.coverage.sessions_examined, 1);
+    assert_eq!(both.unjudged[0].reason, Reason::CallsMissing);
+    assert_eq!(both.unjudged[0].calls_ran, None);
+}
+
+fn rereads(fixture: &Fixture) -> usize {
+    let list = fixture.listed(Picked::Both);
+    assert_eq!(list.coverage.sessions_examined, 1);
+    list.named("detour:assignment-reread")
+        .map_or(0, |found| found.calls)
+}
+
+fn two_units(fixture: &Fixture) -> [i64; 2] {
+    [11, 12].map(|number| fixture.has_unit_with_issue(number))
+}
+
+#[test]
+fn an_opened_session_that_reads_the_assignment_of_each_unit_it_took_once_rereads_none() {
+    let units = two_units(&Fixture::new());
+    let gathered = |second, unit| {
+        let path = format!("{}/.wf-gathered/issue.json", tree_of(unit));
+        bash(second, &format!("cat {path}"))
+    };
+    for calls in [
+        [
+            bash(1, "gh issue view 11"),
+            bash(2, "gh issue view 12"),
+            edit(45),
+        ],
+        [read_inputs(5), read_inputs(25), edit(45)],
+        [gathered(5, units[0]), read_inputs(25), edit(45)],
+        [read_inputs(5), gathered(15, units[0]), edit(45)],
+    ] {
+        let fixture = Fixture::new().opens("s", &calls, &[]);
+        assert_eq!(two_units(&fixture), units);
+        fixture.held("s", units[0], 4..=10, &[]);
+        fixture.held("s", units[1], 20..=30, &[]);
+        assert_eq!(rereads(&fixture), 0);
+    }
+    let gone = Fixture::new();
+    assert_eq!(two_units(&gone), units);
+    gone.held("s", units[0], 4..=10, &[read_inputs(0)]);
+    gone.held("s", units[1], 20..=30, &[read_inputs(0), edit(0)]);
+    assert_eq!(rereads(&gone), 0);
+}
+
+#[test]
+fn an_opened_session_that_took_two_units_and_read_one_issue_twice_rereads_it() {
+    for again in [bash(6, "gh issue view 11"), read_inputs(6)] {
+        let both = bash(1, "gh issue view 11; gh issue view 12");
+        let fixture = Fixture::new().opens("s", &[both, again, edit(45)], &[]);
+        let units = two_units(&fixture);
+        fixture.held("s", units[0], 4..=10, &[]);
+        fixture.held("s", units[1], 20..=30, &[]);
+        assert_eq!(rereads(&fixture), 1);
+    }
+    let gone = Fixture::new();
+    let units = two_units(&gone);
+    let first_again = [bash(0, "gh issue view 11"), read_inputs(0)];
+    gone.held("s", units[0], 4..=10, &[read_inputs(0)]);
+    gone.held("s", units[1], 20..=30, &first_again);
+    assert_eq!(rereads(&gone), 1);
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .args([
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@localhost",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+}
+
+#[test]
+fn a_value_in_the_env_file_of_any_tree_a_session_worked_in_or_took_is_hidden() {
+    const SAID: &str = "north-velvet-spoon quiet-maple-drum amber-fjord-kite plum-otter-lantern";
+    let held = tempfile::tempdir().unwrap();
+    let main = held.path().join("main");
+    std::fs::create_dir(&main).unwrap();
+    std::fs::write(main.join(".gitignore"), ".env\n").unwrap();
+    git(&main, &["init", "-q"]);
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-q", "-m", "first"]);
+    let with_env = |tree: &Path, value: &str| {
+        std::fs::write(tree.join(".env"), format!("PHRASE={value}\n")).unwrap();
+    };
+    let worktree = |name: &str, value: &str| {
+        let tree = held.path().join(name);
+        let path = tree.display().to_string();
+        git(&main, &["worktree", "add", "-q", "--detach", &path]);
+        with_env(&tree, value);
+        tree
+    };
+    let moved_into = worktree("moved-into", "north-velvet-spoon");
+    let of_a_subagent = worktree("of-a-subagent", "quiet-maple-drum");
+    let taken = worktree("taken", "amber-fjord-kite");
+    let says = |second| Made {
+        said: Some((SAID, false)),
+        ..bash(second, &format!("echo {SAID}"))
+    };
+    let hidden_by = |found: &Fixture| {
+        let calls = found.calls(Picked::Both);
+        let [session] = calls.sessions.as_slice() else {
+            panic!("{:#?}", calls.sessions);
+        };
+        let shown: Vec<(String, String)> = session
+            .calls
+            .iter()
+            .map(|call| {
+                let said = call.result.as_ref().unwrap().said.clone();
+                (call.logged.input.clone(), said)
+            })
+            .collect();
+        shown
+    };
+
+    let mut fixture = Fixture::new();
+    let own = fixture.write("s", &main, false, &[says(1)]);
+    let moved = fixture.write("moved", &moved_into, false, &[says(2)]);
+    let lines = [&own, &moved].map(|path| std::fs::read_to_string(path).unwrap());
+    std::fs::write(&own, lines.concat()).unwrap();
+    let subagent = fixture.write("agent-s", &of_a_subagent, true, &[says(3)]);
+    fixture.found.push(OpenedTranscripts {
+        session: String::from("s"),
+        own,
+        of_its_subagents: vec![subagent],
+    });
+    fixture.logs(|| {
+        tracing::info!(
+            name: "session.ended",
+            unit = 1, attempt = 1, session = "s", workspace = %taken.display(), tool_calls = 1,
+            "session.ended"
+        );
+    });
+    let shown = "(hidden) (hidden) (hidden) plum-otter-lantern";
+    let each = (format!("echo {shown}"), shown.to_owned());
+    assert_eq!(hidden_by(&fixture), vec![each; 3]);
+
+    with_env(&main, "plum-otter-lantern");
+    let mut fixture = Fixture::new();
+    let own = fixture.write("s", &main.join("removed/deeper"), false, &[says(1)]);
+    fixture.found.push(OpenedTranscripts {
+        session: String::from("s"),
+        own,
+        of_its_subagents: Vec::new(),
+    });
+    let shown = "north-velvet-spoon quiet-maple-drum amber-fjord-kite (hidden)";
+    let each = (format!("echo {shown}"), shown.to_owned());
+    assert_eq!(hidden_by(&fixture), vec![each]);
 }
 
 #[test]

@@ -73,7 +73,7 @@ pub(crate) struct Findings<'a> {
 }
 
 fn unreadable(detector: &Detector, session: &SessionCalls, calls: &Calls) -> Option<Reason> {
-    let is_logged = session.session.key.unit().is_some();
+    let is_logged = session.is_from_the_log();
     let unwritten = (detector.reads_events)(session.session.step)
         .into_iter()
         .filter(|_| is_logged)

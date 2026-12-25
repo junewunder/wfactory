@@ -1,11 +1,11 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs::File;
 use std::io::BufReader;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use anyhow::Context;
@@ -15,10 +15,12 @@ use lane::ToolCall;
 use secrets::Secrets;
 use serde::Serialize;
 use serde_json::Value;
+use tracker::UnitId;
 use wf::report::{LoggedCall, SessionKey, Step};
 
 use crate::calls::{Call, Session, SessionCalls, StateLog, call_of};
 use crate::detectors::DETECTORS;
+use crate::given::MICROS_IN_A_MILLI;
 
 const MOST_READERS: usize = 4;
 const RESULT_END_CHARS: usize = 1000;
@@ -170,6 +172,7 @@ struct Transcript {
     session: SessionCalls,
     started_in: Option<PathBuf>,
     about: Opened,
+    held: Vec<Held>,
 }
 
 struct Made {
@@ -244,22 +247,43 @@ impl Reading {
 }
 
 #[derive(Default)]
-struct SecretsNear(Mutex<HashMap<PathBuf, Arc<Secrets>>>);
+struct SecretsNear(Mutex<HashMap<PathBuf, Secrets>>);
 
 impl SecretsNear {
-    fn of(&self, place: Option<&Path>) -> Arc<Secrets> {
+    fn of<'a>(&self, places: impl Iterator<Item = &'a Path>) -> Secrets {
+        let places: BTreeSet<&Path> = places.collect();
+        let that_remain: BTreeSet<&Path> = places
+            .into_iter()
+            .filter_map(|place| place.ancestors().find(|folder| folder.is_dir()))
+            .collect();
         let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let near = || Arc::new(lane::secrets_near(place.filter(|place| place.is_dir())));
-        known
-            .entry(place.map(Path::to_path_buf).unwrap_or_default())
-            .or_insert_with(near)
-            .clone()
+        that_remain
+            .into_iter()
+            .fold(Secrets::default(), |all, folder| {
+                all.and(
+                    known
+                        .entry(folder.to_path_buf())
+                        .or_insert_with(|| lane::secrets_near([folder])),
+                )
+            })
+    }
+}
+
+fn whole_session(file: usize) -> Session {
+    Session {
+        key: SessionKey::OfTranscript {
+            file,
+            by_subagent: false,
+        },
+        step: Step::Session,
+        run: 0,
     }
 }
 
 fn read(
     at: usize,
     found: &OpenedTranscripts,
+    trees: &TreesTaken,
     near: &SecretsNear,
 ) -> anyhow::Result<Option<Transcript>> {
     let mut reading = Reading::default();
@@ -273,17 +297,11 @@ fn read(
         return Ok(None);
     };
     let started_in = reading.calls.iter().find_map(|made| made.cwd.clone());
-    let secrets = near.of(started_in.as_deref());
+    let ran_in = reading.calls.iter().filter_map(|made| made.cwd.as_deref());
+    let secrets = near.of(ran_in.chain(trees.of(&found.session)));
     let mut calls = reading.calls;
     calls.sort_by_key(|made| made.at);
-    let session = Session {
-        key: SessionKey::OfTranscript {
-            file: at,
-            by_subagent: false,
-        },
-        step: Step::Session,
-        run: 0,
-    };
+    let session = whole_session(at);
     Ok(Some(Transcript {
         first_at_micros: first.as_microsecond(),
         session: SessionCalls {
@@ -302,6 +320,7 @@ fn read(
             units: BTreeSet::new(),
             trees: started_in.iter().cloned().collect(),
         },
+        held: Vec::new(),
         started_in,
     }))
 }
@@ -351,7 +370,7 @@ impl Made {
     }
 }
 
-fn read_all(found: &[OpenedTranscripts]) -> anyhow::Result<Vec<Transcript>> {
+fn read_all(found: &[OpenedTranscripts], trees: &TreesTaken) -> anyhow::Result<Vec<Transcript>> {
     let readers = thread::available_parallelism().map_or(1, usize::from);
     let near = SecretsNear::default();
     let next = AtomicUsize::new(0);
@@ -362,7 +381,7 @@ fn read_all(found: &[OpenedTranscripts]) -> anyhow::Result<Vec<Transcript>> {
             let Some(one) = found.get(at) else {
                 return Ok(some);
             };
-            some.extend(read(at, one, &near)?);
+            some.extend(read(at, one, trees, &near)?);
         }
     };
     let every: Vec<anyhow::Result<Vec<Transcript>>> = thread::scope(|scope| {
@@ -399,12 +418,79 @@ struct Taking {
     may_be: Vec<String>,
 }
 
+struct TreesTaken {
+    state_dir: PathBuf,
+    by_session: HashMap<String, BTreeSet<PathBuf>>,
+}
+
+impl TreesTaken {
+    fn of(&self, session: &str) -> impl Iterator<Item = &Path> {
+        self.by_session
+            .get(session)
+            .into_iter()
+            .flatten()
+            .chain([&self.state_dir])
+            .map(PathBuf::as_path)
+    }
+}
+
+struct Held {
+    unit: i64,
+    micros: RangeInclusive<i64>,
+}
+
+fn held_at(held: &[Held], at_micros: i64) -> Option<i64> {
+    held.iter()
+        .filter(|held| held.micros.contains(&at_micros))
+        .min_by_key(|held| *held.micros.end())
+        .map(|held| held.unit)
+}
+
+fn joined(
+    runs: Vec<SessionCalls>,
+    session: Session,
+    workspaces: &HashMap<SessionKey, PathBuf>,
+) -> SessionCalls {
+    SessionCalls {
+        session,
+        effect: None,
+        ended_by: runs.iter().filter_map(|run| run.ended_by).max(),
+        last_at_micros: runs
+            .iter()
+            .map(|run| run.last_at_micros)
+            .max()
+            .unwrap_or_default(),
+        calls_ran: runs.iter().map(|run| run.calls_ran).sum(),
+        calls: (0..)
+            .zip(runs.into_iter().flat_map(|run| run.calls))
+            .map(|(n, call)| Call {
+                session,
+                logged: LoggedCall {
+                    session: session.key,
+                    n,
+                    cwd: workspaces.get(&call.session.key).cloned(),
+                    ..call.logged
+                },
+                ..call
+            })
+            .collect(),
+    }
+}
+
 struct Span {
     transcript: usize,
     micros: RangeInclusive<i64>,
 }
 
 impl Taking {
+    fn of<'a>(run: &SessionCalls, takings: &'a HashMap<i64, Taking>) -> Option<&'a Taking> {
+        let first_call = run.calls.first().and_then(|call| call.logged.event);
+        [run.ended_by, first_call]
+            .into_iter()
+            .flatten()
+            .find_map(|event| takings.get(&event))
+    }
+
     fn transcript(&self, spans: &HashMap<String, Span>) -> Option<usize> {
         let known = || self.may_be.iter().filter_map(|session| spans.get(session));
         known()
@@ -438,14 +524,49 @@ impl StateLog {
         Ok(takings)
     }
 
+    fn trees_taken(
+        &self,
+        logged: &[SessionCalls],
+        takings: &HashMap<i64, Taking>,
+        workspaces: &HashMap<SessionKey, PathBuf>,
+    ) -> TreesTaken {
+        let mut by_session: HashMap<String, BTreeSet<PathBuf>> = HashMap::new();
+        for run in logged {
+            let key = run.session.key;
+            let attempt = key
+                .attempt()
+                .and_then(|attempt| u32::try_from(attempt).ok());
+            let own = key
+                .unit()
+                .zip(attempt)
+                .map(|(unit, attempt)| lane::work_tree(&self.state_dir, UnitId(unit), attempt));
+            let trees = || own.iter().chain(workspaces.get(&key)).cloned();
+            for session in Taking::of(run, takings)
+                .into_iter()
+                .flat_map(|taking| &taking.may_be)
+            {
+                by_session
+                    .entry(session.clone())
+                    .or_default()
+                    .extend(trees());
+            }
+        }
+        TreesTaken {
+            state_dir: self.state_dir.clone(),
+            by_session,
+        }
+    }
+
     pub(crate) fn with_opened(
         &self,
         logged: Vec<SessionCalls>,
         mut workspaces: HashMap<SessionKey, PathBuf>,
         found: &[OpenedTranscripts],
     ) -> anyhow::Result<Counted> {
-        let mut transcripts = read_all(found)?;
         let takings = self.takings()?;
+        let steps = self.steps()?;
+        let trees = self.trees_taken(&logged, &takings, &workspaces);
+        let mut transcripts = read_all(found, &trees)?;
         let spans: HashMap<String, Span> = transcripts
             .iter()
             .enumerate()
@@ -456,32 +577,61 @@ impl StateLog {
             .collect();
         let mut opened = HashMap::new();
         let mut sessions = Vec::new();
+        let mut with_no_transcript: BTreeMap<String, Vec<SessionCalls>> = BTreeMap::new();
         for run in logged {
             let key = run.session.key;
-            let first_call = run.calls.first().and_then(|call| call.logged.event);
-            let taking = [run.ended_by, first_call]
-                .into_iter()
-                .flatten()
-                .find_map(|event| takings.get(&event));
-            if let Some(taking) = taking {
+            if let Some(taking) = Taking::of(&run, &takings) {
                 let whole = taking
                     .transcript(&spans)
                     .and_then(|at| transcripts.get_mut(at));
                 if let Some(whole) = whole {
                     whole.about.units.extend(key.unit());
                     whole.about.trees.extend(workspaces.get(&key).cloned());
+                    let taken_at = steps
+                        .that_ran(key, run.session.step, run.effect)
+                        .map_or(i64::MIN, |step| step.started_at_millis * MICROS_IN_A_MILLI);
+                    whole.held.extend(key.unit().map(|unit| Held {
+                        unit,
+                        micros: taken_at..=run.last_at_micros,
+                    }));
                     continue;
                 }
-                let taken = Opened {
-                    id: taking.may_be.first().cloned().unwrap_or_default(),
-                    units: key.unit().into_iter().collect(),
-                    trees: Vec::new(),
-                };
-                opened.insert(run.session, taken);
+                let id = taking.may_be.first().cloned().unwrap_or_default();
+                with_no_transcript.entry(id).or_default().push(run);
+                continue;
             }
             sessions.push(run);
         }
-        for read in transcripts {
+        for (file, (id, mut runs)) in (found.len()..).zip(with_no_transcript) {
+            let mut seen = HashSet::new();
+            runs.retain(|run| run.effect.is_none_or(|effect| seen.insert(effect)));
+            let trees: Vec<PathBuf> = runs
+                .iter()
+                .filter_map(|run| workspaces.get(&run.session.key).cloned())
+                .collect();
+            let units = runs
+                .iter()
+                .filter_map(|run| run.session.key.unit())
+                .collect();
+            let whole = match <[SessionCalls; 1]>::try_from(runs) {
+                Ok([run]) => run,
+                Err(runs) => {
+                    let session = whole_session(file);
+                    let whole = joined(runs, session, &workspaces);
+                    workspaces.extend(trees.first().map(|tree| (session.key, tree.clone())));
+                    whole
+                }
+            };
+            opened.insert(whole.session, Opened { id, units, trees });
+            sessions.push(whole);
+        }
+        for mut read in transcripts {
+            for call in &mut read.session.calls {
+                call.unit_held = call
+                    .logged
+                    .at_micros
+                    .and_then(|at_micros| held_at(&read.held, at_micros));
+            }
             let session = read.session.session;
             workspaces.extend(read.started_in.map(|started_in| (session.key, started_in)));
             opened.insert(session, read.about);

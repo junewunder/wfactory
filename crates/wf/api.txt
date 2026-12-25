@@ -2629,6 +2629,7 @@ fn report::shell::told_by_exit(&str) -> Vec<report::shell::ToldByExit>
 fn report::shell::words_that_run(&[String]) -> Vec<String>
 fn report::shell::writes_file(&str, Option<&std::path::Path>) -> bool
 fn report::tools_report(&report::Sources, Option<&str>, usize) -> report::ToolsReport
+fn secrets::Secrets::and(self, &secrets::Secrets) -> secrets::Secrets, in impl secrets::Secrets
 fn secrets::Secrets::hide(&self, &str) -> String, in impl secrets::Secrets
 fn secrets::Secrets::hide_in(&self, &mut serde_json::Value), in impl secrets::Secrets
 fn sent_prompt_path(&std::path::Path, UnitId, u32, u32) -> std::path::PathBuf

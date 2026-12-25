@@ -35,6 +35,7 @@ pub struct Call {
     pub input_was_cut: bool,
     pub result: Option<CallResult>,
     pub(crate) agent: usize,
+    pub(crate) unit_held: Option<i64>,
     pub submits: bool,
     pub pipelines_besides_submit: Vec<Pipeline>,
 }
@@ -50,6 +51,10 @@ pub struct SessionCalls {
 }
 
 impl SessionCalls {
+    pub(crate) fn is_from_the_log(&self) -> bool {
+        self.ended_by.is_some() || self.calls.iter().any(|call| call.logged.event.is_some())
+    }
+
     pub(crate) fn calls_missing(&self) -> bool {
         self.calls_ran.is_none_or(|ran| self.calls.len() < ran)
     }
@@ -406,6 +411,7 @@ pub(crate) fn call_of(
         input_was_cut: logged.input_reached_limit(),
         result: None,
         agent: 0,
+        unit_held: session.key.unit(),
         submits: logged.submits(submit),
         pipelines_besides_submit,
     }
