@@ -127,7 +127,10 @@ fn a_session_on_the_default_branch_is_sent_to_a_branch_with_its_changes() {
         .unwrap();
     assert!(said.contains("`git push -u origin fix`"), "{said}");
     let release = "git switch -c release/1 && git commit -m x";
-    assert!(world.refusal(SWITCHED_ON, release).is_some());
+    let said = world.refusal(SWITCHED_ON, release).unwrap();
+    assert!(said.contains("`git switch -c NAME`"), "{said}");
+    let after_a_pull = "git switch main && git pull --rebase && git commit -am x";
+    assert!(world.refusal(SWITCHED_ON, after_a_pull).is_some());
 
     git(&mine, &["remote", "set-head", "origin", "--delete"]);
     let push = "git push origin HEAD:main";

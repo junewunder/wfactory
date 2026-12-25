@@ -194,6 +194,133 @@ fn the_branch_is_followed_through_the_switches_of_one_call() {
 }
 
 #[test]
+fn a_command_that_ends_on_the_same_branch_does_not_hide_the_commit_after_it() {
+    let clone = Clone::new();
+    clone.git(&["branch", "topic"]);
+    clone.git(&["config", "alias.co", "checkout"]);
+    clone.git(&["config", "alias.up", "pull --rebase"]);
+    for refused in [
+        "git pull --rebase && git commit -am x",
+        "git pull --rebase && git push",
+        "git pull --rebase && git commit -am x && git push",
+        "git pull -r origin main && git push origin HEAD",
+        "git up && git commit -am x",
+        "git update-index --chmod=+x a.rs && git commit -m x",
+        "git submodule update --init && git commit -am x",
+        "git lfs track '*.bin' && git commit -am x",
+        "git rebase --onto origin/new origin/old && git push",
+        "git branch -m topic other && git commit -am x",
+        "git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main && git commit -am x",
+    ] {
+        clone.refused(refused);
+    }
+    for passes in [
+        "git co -b fix && git commit -am x",
+        "git branch -m main fix && git commit -am x",
+        "git rebase origin/new topic && git push origin HEAD",
+        "git fetch && git switch not-fetched-yet && git commit -am x",
+        "git branch fix && git symbolic-ref HEAD refs/heads/fix && git commit -am x",
+        "git stash branch fix && git commit -am x",
+        "git bisect start HEAD HEAD~3 && git commit -am x",
+    ] {
+        clone.passes(passes);
+    }
+}
+
+#[test]
+fn the_command_given_starts_where_the_switch_would_have() {
+    let clone = Clone::new();
+    clone.git(&["switch", "-q", "-c", "topic"]);
+    clone.commits("a.rs", "2");
+    clone.commits("a.rs", "3");
+    let topic = clone.git(&["rev-parse", "topic"]);
+    let before = clone.git(&["rev-parse", "topic~1"]);
+    let main = clone.git(&["rev-parse", "main"]);
+    clone.git(&["branch", "-q", "-D", "main"]);
+    clone.git(&["branch", "-q", "base", "origin/main"]);
+    for (command, told, starts_at) in [
+        ("git switch -c release/1 && git commit -m x", "NAME", &topic),
+        ("git checkout -qb release/1 && git push", "NAME", &topic),
+        (
+            "git switch -c release/1 base && git commit -m x",
+            "NAME base",
+            &main,
+        ),
+        (
+            "git switch base && git switch -c release/1 && git commit -m x",
+            "NAME base",
+            &main,
+        ),
+        (
+            "git checkout --detach topic && git switch -c release/1 HEAD~1 && git commit -m x",
+            "NAME 'topic~1'",
+            &before,
+        ),
+        ("git switch -c main && git commit -m x", "NAME", &topic),
+        (
+            "git switch main && git commit -m x",
+            "NAME origin/main",
+            &main,
+        ),
+        ("git checkout main && git push", "NAME origin/main", &main),
+        (
+            "git switch --track origin/main && git commit -m x",
+            "NAME origin/main",
+            &main,
+        ),
+    ] {
+        let advice = clone.refused(command);
+        let told = format!("`git switch -c {told}`");
+        assert!(advice.instead.contains(&told), "{command}: {advice:?}");
+        clone.runs_what_is_told(&advice);
+        assert_eq!(clone.git(&["branch", "--show-current"]), "NAME");
+        assert_eq!(&clone.git(&["rev-parse", "HEAD"]), starts_at, "{command}");
+        clone.passes("git commit -m x");
+        clone.git(&["switch", "-q", "topic"]);
+        clone.git(&["branch", "-q", "-D", "NAME"]);
+    }
+}
+
+#[test]
+fn a_push_to_the_address_of_a_remote_is_a_push_to_that_remote() {
+    let clone = Clone::new();
+    clone.git_in(".", &["init", "-q", "--bare", "elsewhere"]);
+    clone.git(&["switch", "-q", "-c", "topic"]);
+    clone.commits("a.rs", "2");
+    let whole = clone.at("remote").display().to_string();
+    for address in [
+        "../remote",
+        "../remote/",
+        &whole,
+        &format!("file://{whole}"),
+    ] {
+        let advice = clone.refused(&format!("git push {address} HEAD:main"));
+        assert!(advice.reason.contains("main, the default branch of origin"));
+        assert!(advice.instead.contains("`git push -u origin topic`"));
+        clone.passes(&format!("git push {address} HEAD:topic"));
+    }
+    clone.passes("git push ../elsewhere HEAD:main");
+    clone.git(&["remote", "set-url", "--push", "origin", "../elsewhere"]);
+    clone.refused("git push ../elsewhere HEAD:main");
+    clone.refused("git push ../remote HEAD:main");
+
+    clone.git(&["config", "--unset", "remote.origin.pushurl"]);
+    clone.git(&["config", "url.https://example.com/.insteadOf", "ex:"]);
+    clone.git(&["remote", "set-url", "origin", "git@example.com:ada/toy.git"]);
+    for address in [
+        "git@example.com:ada/toy.git",
+        "https://example.com/ada/toy",
+        "https://token@example.com/ada/toy.git",
+        "ssh://git@example.com/ada/toy.git",
+        "ex:ada/toy",
+    ] {
+        clone.refused(&format!("git push {address} HEAD:main"));
+    }
+    clone.passes("git push https://example.com/grace/toy.git HEAD:main");
+    clone.passes("git push https://example.org/ada/toy.git HEAD:main");
+}
+
+#[test]
 fn a_push_to_the_default_branch_is_refused_from_any_branch() {
     let clone = Clone::new();
     let own = clone.refused("git push").instead;

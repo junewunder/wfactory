@@ -6,14 +6,14 @@ use wf::guard::Advice;
 use wf::report::shell::git::{
     Act, Does, Force, GitCall, Push, PushedRef, RefChange, what_git_would_do,
 };
-use wf::report::shell::{Place, Ran, RanIn};
+use wf::report::shell::{Place, RanIn};
 use wf::shell_join;
 
 use super::HeldBranches;
+use super::moves::{may_leave_the_branch, starts_at};
 use crate::forced_push::clone::{BRANCHES, CloneHere, DefaultOf, REMOTE_BRANCHES};
 use crate::generated::matcher;
 use crate::git_words::subcommand;
-use crate::switched_checkout::calls::may_move_the_head;
 
 const GIT: &str = "git";
 const HEAD: &str = "HEAD";
@@ -72,6 +72,12 @@ enum MadeInThisCall {
     Commits,
 }
 
+#[derive(Debug, Clone, Default)]
+struct Head {
+    branch: Option<String>,
+    starts_at: Option<String>,
+}
+
 struct Followed<'a> {
     rules: &'a Rules,
     top: PathBuf,
@@ -80,8 +86,8 @@ struct Followed<'a> {
     defaults: Vec<DefaultOf>,
     has_a_remote: bool,
     found_on: Option<String>,
-    on: Option<String>,
-    left: Option<String>,
+    on: Head,
+    left: Head,
     has_switched: bool,
     staged: BTreeSet<PathBuf>,
     staged_is_known: bool,
@@ -120,7 +126,7 @@ pub fn judged(
         let Some(checkout) = checkouts.get_mut(&git_dir) else {
             continue;
         };
-        if let Some(advice) = checkout.runs(ran, name, args, &does)? {
+        if let Some(advice) = checkout.runs(name, args, &does)? {
             return Ok(Some(advice));
         }
     }
@@ -143,7 +149,7 @@ pub fn makes_a_commit(name: &str, args: &[String]) -> bool {
     }
 }
 
-fn before_the_dashes(args: &[String]) -> impl Iterator<Item = &str> {
+pub fn before_the_dashes(args: &[String]) -> impl Iterator<Item = &str> {
     args.iter()
         .map(String::as_str)
         .take_while(|arg| *arg != ENDS_THE_FLAGS)
@@ -189,9 +195,12 @@ impl Followed<'_> {
             is_where_the_session_is: is_inside(session_is_in, &top),
             defaults,
             has_a_remote,
-            on: found_on.clone(),
+            on: Head {
+                branch: found_on.clone(),
+                starts_at: None,
+            },
             found_on,
-            left: None,
+            left: Head::default(),
             has_switched: false,
             staged: written
                 .iter()
@@ -209,13 +218,7 @@ impl Followed<'_> {
         CloneHere { folder: &self.top }
     }
 
-    fn runs(
-        &mut self,
-        ran: &Ran,
-        name: &str,
-        args: &[String],
-        does: &Does,
-    ) -> anyhow::Result<Option<Advice>> {
+    fn runs(&mut self, name: &str, args: &[String], does: &Does) -> anyhow::Result<Option<Advice>> {
         if *does == Does::OnlyReads {
             return Ok(None);
         }
@@ -232,8 +235,12 @@ impl Followed<'_> {
         let acts = match does {
             Does::Acts(acts) => acts.as_slice(),
             _ => {
-                if may_move_the_head(ran) {
-                    self.switches(None);
+                let on = self.on.branch.as_deref();
+                if may_leave_the_branch(&self.clone_here(), on, name, args)? {
+                    self.switches(Head {
+                        branch: None,
+                        ..self.on.clone()
+                    });
                 }
                 self.staged_is_known &= LEAVES_WHAT_IS_STAGED.contains(&name);
                 return Ok(None);
@@ -246,7 +253,7 @@ impl Followed<'_> {
                         return Ok(Some(advice));
                     }
                 }
-                Act::Switches { to } => self.switches_to(to, args),
+                Act::Switches { to } => self.switches_to(to, name, args)?,
                 Act::Stages { files, .. } => self.staged.extend(files.iter().cloned()),
                 _ => self.staged_is_known = false,
             }
@@ -254,22 +261,28 @@ impl Followed<'_> {
         Ok(None)
     }
 
-    fn switches(&mut self, to: Option<String>) {
+    fn switches(&mut self, to: Head) {
         self.left = std::mem::replace(&mut self.on, to);
         self.has_switched = true;
     }
 
-    fn switches_to(&mut self, to: &str, args: &[String]) {
-        if before_the_dashes(args).any(|word| DETACHES.contains(&word)) {
-            self.switches(None);
-        } else if !NAMES_THE_HEAD.contains(&to) {
-            self.switches(Some(to.to_owned()));
+    fn switches_to(&mut self, to: &str, name: &str, args: &[String]) -> anyhow::Result<()> {
+        let detaches = before_the_dashes(args).any(|word| DETACHES.contains(&word));
+        if detaches || !NAMES_THE_HEAD.contains(&to) {
+            let before = self.on.starts_at.as_deref();
+            let starts_at = starts_at(&self.clone_here(), before, to, name, args)?;
+            self.switches(Head {
+                branch: (!detaches).then(|| to.to_owned()),
+                starts_at,
+            });
         }
+        Ok(())
     }
 
-    fn held_as(&self, branch: &str, remote: Option<&str>) -> Option<String> {
+    fn held_as(&self, branch: &str, among: Option<&[String]>) -> Option<String> {
         let default = self.defaults.iter().find(|default| {
-            default.branch == branch && remote.is_none_or(|remote| default.remote == remote)
+            default.branch == branch
+                && among.is_none_or(|remotes| remotes.contains(&default.remote))
         });
         if let Some(DefaultOf { remote, .. }) = default {
             return Some(format!("{branch}, the default branch of {remote}"));
@@ -282,6 +295,7 @@ impl Followed<'_> {
     fn commits(&mut self, name: &str, args: &[String], does: &Does) -> Option<Advice> {
         let held = self
             .on
+            .branch
             .clone()
             .and_then(|branch| Some((self.held_as(&branch, None)?, branch)));
         let Some((held_as, branch)) = held else {
@@ -345,9 +359,11 @@ impl Followed<'_> {
 
     fn how_to_make_a_branch(&self, held: &str) -> String {
         if self.found_on.as_deref() != Some(held) {
+            let mut command = vec!["switch", "-c", NEW_BRANCH];
+            command.extend(self.on.starts_at.as_deref());
             return format!(
-                "In place of the switch to {held}, make a branch from it, which takes the uncommitted changes along: `{}`. {}",
-                self.git(&["switch", "-c", NEW_BRANCH, held]),
+                "In place of the switch to {held}, make a branch from the same place, which takes the uncommitted changes along: `{}`. {}",
+                self.git(&command),
                 "Commit there, and open a pull request from it."
             );
         }
@@ -398,7 +414,7 @@ impl Followed<'_> {
         if !goes_by_the_head {
             return Some(pushed.clone());
         }
-        let now = self.on.as_ref().map(|on| format!("{BRANCHES}{on}"));
+        let now = self.on.branch.as_ref().map(|on| format!("{BRANCHES}{on}"));
         let mut moved = pushed.clone();
         if pushed.on_the_remote == *from {
             moved.on_the_remote.clone_from(now.as_ref()?);
@@ -411,6 +427,8 @@ impl Followed<'_> {
     }
 
     fn pushes(&self, push: &Push, args: &[String]) -> anyhow::Result<Option<Advice>> {
+        let remotes = self.clone_here().remotes_at(&push.remote)?;
+        let remote = remotes.first().unwrap_or(&push.remote);
         for pushed in &push.refs {
             let Some(pushed) = self.after_the_switches(pushed, args) else {
                 continue;
@@ -418,7 +436,7 @@ impl Followed<'_> {
             let Some(branch) = pushed.on_the_remote.strip_prefix(BRANCHES) else {
                 continue;
             };
-            let Some(held_as) = self.held_as(branch, Some(&push.remote)) else {
+            let Some(held_as) = self.held_as(branch, Some(&remotes)) else {
                 continue;
             };
             let RefChange::Updates { from, force } = &pushed.change else {
@@ -429,14 +447,16 @@ impl Followed<'_> {
                     ),
                 }));
             };
-            if *force == Force::No && self.pushes_only_what_may_go_directly(push, &pushed, from)? {
+            if *force == Force::No
+                && self.pushes_only_what_may_go_directly(remote, &pushed, from)?
+            {
                 continue;
             }
             return Ok(Some(Advice {
                 reason: format!(
                     "This push would write to {held_as}, and this project takes changes there only by pull request."
                 ),
-                instead: self.how_to_push_a_branch(&push.remote, from),
+                instead: self.how_to_push_a_branch(remote, from)?,
             }));
         }
         Ok(None)
@@ -444,7 +464,7 @@ impl Followed<'_> {
 
     fn pushes_only_what_may_go_directly(
         &self,
-        push: &Push,
+        remote: &str,
         pushed: &PushedRef,
         from: &str,
     ) -> anyhow::Result<bool> {
@@ -452,7 +472,7 @@ impl Followed<'_> {
             return Ok(false);
         }
         let clone = self.clone_here();
-        let tracked = clone.tracked(&push.remote, &pushed.on_the_remote)?;
+        let tracked = clone.tracked(remote, &pushed.on_the_remote)?;
         let (Some(tracked), Some(source)) = (tracked, clone.commit(from)?) else {
             return Ok(false);
         };
@@ -464,19 +484,24 @@ impl Followed<'_> {
         })
     }
 
-    fn how_to_push_a_branch(&self, remote: &str, from: &str) -> String {
+    fn how_to_push_a_branch(&self, remote: &str, from: &str) -> anyhow::Result<String> {
         let source = from.strip_prefix(BRANCHES).unwrap_or(from);
-        let is_a_branch_of_its_own =
-            from.starts_with(BRANCHES) && self.held_as(source, None).is_none();
-        if is_a_branch_of_its_own {
-            return format!(
+        let is_held = self.held_as(source, None).is_some();
+        if from.starts_with(BRANCHES) && !is_held {
+            return Ok(format!(
                 "Push the branch itself, `{}`, and open a pull request from it.",
                 self.git(&["push", "-u", remote, source])
-            );
+            ));
         }
-        format!(
+        let is_made_by_this_call = is_held
+            && self.on.branch.as_deref() == Some(source)
+            && self.clone_here().commit(from)?.is_none();
+        if is_made_by_this_call {
+            return Ok(self.how_to_make_a_branch(source));
+        }
+        Ok(format!(
             "Push the same commits to a branch of their own, `{}`, and open a pull request from it.",
             self.git(&["push", remote, &format!("{source}:{BRANCHES}{NEW_BRANCH}")])
-        )
+        ))
     }
 }

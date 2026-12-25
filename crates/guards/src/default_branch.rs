@@ -1,4 +1,5 @@
 mod judged;
+mod moves;
 
 use wf::Hand;
 use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
