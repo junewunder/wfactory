@@ -912,6 +912,78 @@ fn what_a_lane_printed_goes_with_a_session_that_ran_meanwhile_once_the_lane_has_
     assert_eq!(checkout.files_with(MARK), ["jobs/80.out"]);
 }
 
+fn from_place<'f>(forgot: &'f Value, place: &str) -> &'f Value {
+    let places = forgot["from"].as_array().unwrap();
+    places.iter().find(|from| from["place"] == place).unwrap()
+}
+
+#[test]
+fn output_two_sessions_share_is_counted_once_and_whole_for_whichever_of_them_is_forgotten() {
+    let checkout = Checkout::new();
+    let others_unit = wf::add_unit(&checkout.state(), "Part", "", "issue").unwrap();
+    let store = Connection::open(checkout.state().join(wf::DATABASE_FILE)).unwrap();
+    for (unit, pull_request) in [(LANES_UNIT, 6), (others_unit, 7)] {
+        store
+            .execute(
+                "INSERT INTO fence (unit, repo, issue, claim, pull_request, url, at) VALUES (?1, 'o/r', ?2, ?3, ?2, 'u', 0)",
+                params![unit, pull_request, format!("{pull_request}").repeat(40)],
+            )
+            .unwrap();
+    }
+    drop(store);
+    let outputs = [(80, "lane-output"), (91, "job-output")].map(|(job, place)| {
+        let path = jobs::output_in(&checkout.state().join(lane::JOBS_DIR), jobs::JobId(job));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("{place} {MARK}")).unwrap();
+        let bytes = std::fs::metadata(&path).unwrap().len();
+        (path, place, bytes)
+    });
+    checkout.log(|| {
+        tracing::info!(name: "job.launched", machine = "job", id = 80, actor = lane::KEEPER_ACTOR, "job.launched");
+        for (unit, job, session) in [(LANES_UNIT, LANES_JOB, LANES), (others_unit, LANES_JOB + 1, OTHER)] {
+            tracing::info!(name: "session.ended", unit, attempt = 1, job, session, "session.ended");
+        }
+        tracing::info!(name: "job.ended", machine = "job", id = 80, "job.ended");
+        let gate = tracing::info_span!("stack_lander.gate", pull_requests = ?[6, 7]);
+        gate.in_scope(|| {
+            let tag = format!("{}run1:head:0", lane::STACK_GATE_TAG);
+            tracing::info!(name: "job.launched", machine = "job", id = 91, tag, actor = "owner", "job.launched");
+        });
+        tracing::info!(name: "job.ended", machine = "job", id = 91, "job.ended");
+    });
+    let reports = |forgot: &Value, sessions: u64| {
+        for (_, place, bytes) in &outputs {
+            let from = from_place(forgot, place);
+            assert_eq!(
+                (&from["sessions"], &from["bytes"]),
+                (&json!(sessions), &json!(bytes)),
+                "{from}"
+            );
+        }
+    };
+    for session in [LANES, OTHER] {
+        reports(&checkout.forget(&["--session", session, "--dry-run"]), 1);
+    }
+    let both = ["--session", LANES, "--session", OTHER, "--dry-run"];
+    reports(&checkout.forget(&both), 2);
+
+    checkout.claims_the_unit("a-lane");
+    let refused = checkout.refuses_to_forget(&["--session", LANES]);
+    assert!(refused.contains("holds unit 1"), "{refused}");
+    reports(&checkout.forget(&["--session", OTHER]), 1);
+
+    let removed = support::logged(&checkout.state(), "sessions.removed_from");
+    for (path, place, bytes) in &outputs {
+        assert!(!path.exists(), "{}", path.display());
+        let logged: Vec<&Value> = removed
+            .iter()
+            .filter(|from| from["place"] == *place)
+            .map(|from| &from["bytes"])
+            .collect();
+        assert_eq!(logged, [&json!(bytes)], "{place}");
+    }
+}
+
 #[test]
 fn what_a_session_said_of_a_merge_conflict_leaves_the_log_and_its_jobs_output() {
     let checkout = Checkout::new();

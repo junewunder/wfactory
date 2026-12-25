@@ -243,6 +243,7 @@ fn quote(
         first: at,
         last: at,
         bytes: std::mem::take(&mut bytes),
+        whole_file: None,
     });
     Ok(Some(Quote {
         row,
