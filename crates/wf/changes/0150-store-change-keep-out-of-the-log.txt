@@ -1,0 +1,2 @@
+What changed: `store::Change::keep_out_of_the_log` takes a `store::Unlogged` in place of the name of a field, so what the log leaves out is known in one place.
+What to do: pass `store::Unlogged::EarlierText` for the field `was`, or `store::Unlogged::EndValue` for the field `value`. A factory that only uses the tracker changes nothing.

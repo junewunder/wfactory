@@ -18,6 +18,7 @@ use machines::{Machine, step};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::Value;
+use strum::{EnumIter, IntoEnumIterator};
 use uuid::Uuid;
 
 use crate::carry::{open_to_write, texts, without_triggers};
@@ -279,6 +280,34 @@ struct Recorded {
     actor: String,
     note: String,
     detail: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumIter)]
+pub enum Unlogged {
+    EarlierText,
+    EndValue,
+}
+
+impl Unlogged {
+    pub const fn field(self) -> &'static str {
+        match self {
+            Unlogged::EarlierText => "was",
+            Unlogged::EndValue => "value",
+        }
+    }
+
+    fn leave_out_of(self, detail: &mut Value) {
+        if let Value::Object(fields) = detail {
+            fields.remove(self.field());
+        }
+    }
+}
+
+pub fn detail_as_logged(mut detail: Value) -> Value {
+    for unlogged in Unlogged::iter() {
+        unlogged.leave_out_of(&mut detail);
+    }
+    detail
 }
 
 #[must_use = "a change that is not committed is rolled back and never logged"]
@@ -589,13 +618,9 @@ impl Change<'_> {
         Ok(to)
     }
 
-    pub fn keep_out_of_the_log(&mut self, field_of_the_last_detail: &str) {
-        if let Some(Recorded {
-            detail: Value::Object(detail),
-            ..
-        }) = self.recorded.last_mut()
-        {
-            detail.remove(field_of_the_last_detail);
+    pub fn keep_out_of_the_log(&mut self, of_the_last_detail: Unlogged) {
+        if let Some(recorded) = self.recorded.last_mut() {
+            of_the_last_detail.leave_out_of(&mut recorded.detail);
         }
     }
 

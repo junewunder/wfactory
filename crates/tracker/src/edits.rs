@@ -3,11 +3,12 @@ use machines::unit::{Event, State};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use store::Unlogged;
 
 use crate::acting::{Stood, UnitStood, log_owner_action};
 use crate::{ATTEMPT, Error, OwnerAction, Tracker, Unit, UnitId, load};
 
-pub(crate) const WAS: &str = "was";
+pub(crate) const WAS: &str = Unlogged::EarlierText.field();
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NewText<'a> {
@@ -104,7 +105,7 @@ impl Tracker<'_> {
             json!({ ATTEMPT: before.attempt, WAS: was }),
             now,
         )?;
-        change.keep_out_of_the_log(WAS);
+        change.keep_out_of_the_log(Unlogged::EarlierText);
         change.sql().execute(
             "UPDATE unit SET title = coalesce(?1, title), body = coalesce(?2, body) WHERE id = ?3",
             params![new.title, new.body, id.0],
