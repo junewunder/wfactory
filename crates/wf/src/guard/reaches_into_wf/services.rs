@@ -20,7 +20,7 @@ const TAKE_THE_NEXT_WORD: [&str; 15] = [
     "--kill-whom",
     "--root",
 ];
-const SERVICE: &str = ".service";
+const KINDS_OF_UNIT: [&str; 2] = [".service", ".timer"];
 const EVERY_JOB: &str = "wf.slice";
 const KEEPER: &str = "keeper-";
 const PLANNED: &str = "at-";
@@ -50,7 +50,10 @@ fn is_of_a_store(of: &str) -> bool {
 }
 
 fn one(unit: &str) -> Option<Ended> {
-    let name = unit.strip_suffix(SERVICE).unwrap_or(unit);
+    let name = KINDS_OF_UNIT
+        .iter()
+        .find_map(|kind| unit.strip_suffix(kind))
+        .unwrap_or(unit);
     let rest = name.strip_prefix(JOB_PREFIX)?;
     let (is, of) = if let Some(of) = rest.strip_prefix(KEEPER) {
         (Is::Keeper, of)

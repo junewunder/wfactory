@@ -162,6 +162,10 @@ fn stopping_a_service_is_refused_with_the_command_of_the_factory_it_belongs_to()
     world.refuses(who, &keeper, " down`");
     let planned = format!("systemctl --user kill wf-at-{tail}-4");
     world.refuses(who, &planned, " at cancel 4`");
+    for ends in ["stop", "disable --now"] {
+        let timer = format!("systemctl --user {ends} wf-at-{tail}-4.timer");
+        world.refuses(who, &timer, " at cancel 4`");
+    }
     world.refuses(who, "systemctl --user stop 'wf-*'", " down`");
     world.refuses(
         who,
@@ -229,6 +233,74 @@ fn the_state_directory_is_read_and_never_written() {
 }
 
 #[test]
+fn names_handed_on_by_find_or_xargs_are_held_to_the_same() {
+    let world = World::new();
+    let who = Who::SomeoneOpened;
+    for command in [
+        "find .wf/jobs -name '*.out' -exec rm {} +",
+        "find .wf/prompts -type f -exec rm {} \\;",
+        "ls -d .wf/jobs/* | xargs rm",
+    ] {
+        world.refuses(who, command, "state directory");
+    }
+    for command in [
+        "find .wf/jobs -name '*.out' -exec grep -l failed {} +",
+        "find .wf/jobs -name '*.out' -exec cat {} \\;",
+        "ls -d .wf/jobs/* | xargs cat",
+        "find . -name '*.orig' -exec rm {} +",
+    ] {
+        world.passes(who, command);
+    }
+    let own = "find . -name '*.orig' -exec rm {} + && ls -d *.tmp | xargs rm";
+    world.passes(Who::TheLaneOf(1), own);
+}
+
+#[test]
+fn a_git_clean_that_takes_the_state_directory_with_it_is_refused() {
+    let world = World::new();
+    let who = Who::SomeoneOpened;
+    std::fs::write(world.at(".gitignore"), ".wf/\ntarget/\n").unwrap();
+    std::fs::create_dir_all(world.at("target")).unwrap();
+    std::fs::write(world.at("target/a"), "a").unwrap();
+    std::fs::create_dir_all(world.at(".wf/jobs")).unwrap();
+    std::fs::write(world.at(".wf/jobs/1.out"), "a").unwrap();
+    std::fs::create_dir_all(world.at("src")).unwrap();
+    for command in [
+        "git clean -fdx",
+        "git clean -fdX",
+        "git clean -ffdx",
+        "git clean -f -d -x",
+        "git clean -fdx .wf",
+        "git clean -fx .",
+        "git clean -fdx .wf/jobs",
+        "git clean -fdx '.w*'",
+        "git clean -fdx :/",
+        "git clean -fdX -e .wf",
+        "git -c clean.requireForce=false clean -dx",
+        "cd src && git clean -fdx ..",
+    ] {
+        world.refuses(who, command, "state directory");
+    }
+    let of_a_lane = format!("git -C {} clean -fdx", world.at("").display());
+    world.refuses(Who::TheLaneOf(1), &of_a_lane, "state directory");
+    for command in [
+        "git clean -fd",
+        "git clean -ndx",
+        "git clean -fdx --dry-run",
+        "git clean -dx",
+        "git clean -fx",
+        "git clean -fdx target",
+        "git clean -fdx 'targ*'",
+        "git clean -fdx -e .wf",
+        "cd src && git clean -fdx",
+    ] {
+        world.passes(who, command);
+    }
+    world.passes(Who::TheLaneOf(1), "git clean -fdx");
+    assert!(world.at(".wf/jobs/1.out").exists());
+}
+
+#[test]
 fn a_state_directory_the_session_chose_is_its_own_and_the_factorys_stays_guarded() {
     let world = World::new();
     std::fs::create_dir(world.scratch()).unwrap();
@@ -263,6 +335,17 @@ fn a_lanes_session_changes_its_own_work_tree_and_no_other() {
     }
     world.passes(lane, "echo a > a.txt && git add -A && git commit -m a");
     world.passes(lane, "git -C ../unit-2-a1 status && cat ../unit-2-a1/a.txt");
+    for reads in [
+        "branch --show-current",
+        "branch -vv",
+        "stash list",
+        "tag -l",
+        "-c color.ui=false log",
+    ] {
+        world.passes(lane, &format!("git -C ../unit-2-a1 {reads}"));
+    }
+    world.refuses(lane, "git -C ../unit-2-a1 branch new", "of unit 2");
+    world.refuses(lane, "git -C ../unit-2-a1 stash", "of unit 2");
     world.refuses(lane, "git -C ../unit-2-a1 reset HEAD~1", "of unit 2");
     world.refuses(lane, "git branch -M wf/unit-2 mine", "of unit 2");
     world.refuses(lane, "rm ../unit-2-a1/a.txt", "of unit 2");

@@ -5,6 +5,7 @@ use super::services::{Ended, Is, may_take_in};
 use super::{guard, named_in_services};
 use crate::guard::{Asked, Example, faults};
 use crate::hook::Event;
+use crate::report::shell::Scripts;
 
 fn reached_by(command: &str, folder: &Path) -> Vec<Reach> {
     let event = Event {
@@ -46,6 +47,10 @@ fn a_service_is_told_apart_by_what_it_is_and_whose() {
             one("wf-keeper-0a1b2c3d.service", Is::Keeper),
             one("wf-at-0a1b2c3d-4", Is::Planned(4)),
         ]
+    );
+    assert_eq!(
+        ends("systemctl --user disable --now wf-at-0a1b2c3d-4.timer"),
+        [one("wf-at-0a1b2c3d-4.timer", Is::Planned(4))]
     );
     assert_eq!(ends("systemctl --user stop 'paper-*' $SERVICE"), []);
     for (literal, taken) in [
@@ -95,6 +100,70 @@ fn a_call_reaches_the_places_it_changes_and_none_it_reads() {
 }
 
 #[test]
+fn names_that_find_or_xargs_hands_on_are_the_places_the_command_changes() {
+    let world = tempfile::tempdir().unwrap();
+    let top = world.path().canonicalize().unwrap();
+    std::fs::create_dir_all(top.join("state/jobs")).unwrap();
+    let is_in_the_state = |reach: &Reach| match reach {
+        Reach::Place(place) | Reach::Database(place) => place.starts_with(top.join("state")),
+        _ => false,
+    };
+    let changes_it = |command: &str| reached_by(command, &top).iter().any(is_in_the_state);
+    for command in [
+        "find state/jobs -name '*.out' -exec rm {} +",
+        "find state -type f -exec rm {} \\;",
+        "find state/jobs -type f -execdir rm {} \\;",
+        "find state/jobs -type f -ok rm {} \\;",
+        "find state/jobs -type f -okdir rm {} \\;",
+        "find -L state/jobs -name a -delete",
+        "find copies state/jobs -exec grep -q a {} \\; -exec mv {} /elsewhere \\;",
+        "find state -name '*.txt' -exec sed -i s/a/b/ {} +",
+        "find state -name '*.txt' -exec sh -c 'rm {}' \\;",
+        "cd state/jobs && find -name a -exec rm {} +",
+        "ls -d state/jobs/* | xargs rm",
+        "ls -d state/jobs/* | grep out | head -n 3 | xargs -r rm -f",
+        "find state/jobs -print0 | xargs -0 -n1 rm",
+        "find state/jobs | xargs -I% mv % /elsewhere",
+        "find state/jobs | xargs grep -l failed | xargs rm",
+        "echo state/jobs/1.out | xargs rm",
+        "bash -c 'ls -d state/jobs/* | xargs rm'",
+        "cp -t state/jobs a b",
+    ] {
+        assert!(changes_it(command), "{command}");
+    }
+    for command in [
+        "find state/jobs -name '*.out' -exec grep -l failed {} +",
+        "find state/jobs -type f -exec cat {} \\;",
+        "find state/jobs -type f -exec cp {} /elsewhere \\;",
+        "find state/jobs -type f -exec cp -t /elsewhere {} +",
+        "find state/jobs -type f -exec sh -c 'cat {} > /elsewhere/a' \\;",
+        "find copies -type f -exec rm {} +",
+        "ls state/jobs | xargs -I{} echo {}",
+        "ls -d state/jobs/* | xargs cat",
+        "ls -d state/jobs/* | xargs cp --target-directory=/elsewhere",
+        "ls state/jobs; ls copies/* | xargs rm",
+        "find state/jobs | xargs cat | xargs rm",
+        "ls state/jobs | xargs -I{} mkdir -p /elsewhere/{}",
+    ] {
+        assert!(!changes_it(command), "{command}");
+    }
+}
+
+#[test]
+fn a_script_that_hands_names_to_itself_is_read_to_an_end() {
+    let world = tempfile::tempdir().unwrap();
+    let script = "ls -d state/* | xargs bash again.sh";
+    std::fs::write(world.path().join("again.sh"), script).unwrap();
+    let event = Event {
+        folder: world.path().to_path_buf(),
+        ..Example::runs(script).event()
+    };
+    let scripts = Scripts::default();
+    let asked = Asked::of(&event, None).unwrap().opening(&scripts);
+    assert_eq!(reaches(&asked), []);
+}
+
+#[test]
 fn a_branch_moved_from_elsewhere_reaches_the_work_tree_that_has_it_out() {
     let world = tempfile::tempdir().unwrap();
     let top = world.path().canonicalize().unwrap().join("repo");
@@ -120,6 +189,16 @@ fn a_branch_moved_from_elsewhere_reaches_the_work_tree_that_has_it_out() {
         "git worktree remove ../one",
         "git -C ../one commit -am a",
         "cd ../one && git reset --hard",
+        "git -c color.ui=false -C ../one reset --hard",
+        "git -C ../one branch new",
+        "git -C ../one branch -d topic",
+        "git -C ../one branch -m new",
+        "git -C ../one stash",
+        "git -C ../one stash pop",
+        "git -C ../one stash drop",
+        "git -C ../one tag v1",
+        "git -C ../one tag -d v1",
+        "git -C ../one clean -fd",
     ] {
         assert!(reaches_it(command), "{command}");
     }
@@ -128,6 +207,18 @@ fn a_branch_moved_from_elsewhere_reaches_the_work_tree_that_has_it_out() {
         "git -C ../one status",
         "git -C ../one log",
         "git -C ../one fetch origin",
+        "git -c color.ui=false -C ../one log",
+        "git -C ../one branch",
+        "git -C ../one branch --show-current",
+        "git -C ../one branch -vv",
+        "git -C ../one branch -a --contains HEAD",
+        "git -C ../one stash list",
+        "git -C ../one stash show -p",
+        "git -C ../one tag",
+        "git -C ../one tag -l 'v*'",
+        "git -C ../one tag -n",
+        "git -C ../one clean -ndx",
+        "git -C ../one reset --help",
     ] {
         assert!(!reaches_it(command), "{command}");
     }

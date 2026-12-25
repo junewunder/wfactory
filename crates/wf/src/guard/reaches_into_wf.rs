@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use store::Store;
 use tracker::{Tracker, UnitId};
 
-use self::calls::{MovedRef, Reach, reaches};
+use self::calls::{Cleaned, MovedRef, Reach, as_if_it_ran, reaches};
 use self::services::{Ended, Is, may_take_in};
 use super::{
     Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, WhatRan,
@@ -54,6 +54,10 @@ pub(crate) fn guard() -> Guard {
                 "sqlite3 .wf/state.db 'vacuum'",
                 "rm -rf .wf/jobs/*",
                 "find .wf/prompts -name '*.txt' -delete",
+                "find .wf/jobs -name '*.out' -exec rm {} +",
+                "find .wf/prompts -type f -exec rm {} \\;",
+                "ls -d .wf/jobs/* | xargs rm",
+                "git clean -fdx .wf",
                 "echo x > .wf/work/unit-12-a1/README.md",
                 "sed -i s/a/b/ .wf/work/unit-12-a1/src/lib.rs",
             ]
@@ -75,6 +79,13 @@ pub(crate) fn guard() -> Guard {
                 "sqlite3 'file:.wf/state.db?mode=ro' 'select id from unit'",
                 "sqlite3 notes.db \"update note set text = ''\"",
                 "cat .wf/jobs/36.out",
+                "find .wf/jobs -name '*.out' -exec grep -l failed {} +",
+                "find .wf/jobs -name '*.out' | xargs cat",
+                "git -c color.ui=false -C .wf/work/unit-12-a1 log",
+                "git -C .wf/work/unit-12-a1 branch --show-current",
+                "git clean -fd",
+                "git clean -ndx",
+                "git clean -fdx target",
                 "cp .wf/state.db /a-copy/state.db",
                 "ls .wf/work/unit-12-a1 > trees.txt",
                 "echo 'systemctl --user stop wf-0a1b2c3d-36.service'",
@@ -99,10 +110,19 @@ fn is_kept_by_some_factory(place: &Path) -> bool {
     })
 }
 
+fn holds_a_state_dir(place: &Path) -> bool {
+    let named = std::env::var_os(NAMES_THE_STATE_DIR);
+    place.join(STATE_DIR_NAME).exists()
+        || named.is_some_and(|dir| where_it_is_or_would_be(Path::new(&dir)).starts_with(place))
+}
+
 fn may_reach_into_wf(asked: &Asked<'_>) -> bool {
     let is_wfs = |reach: Reach| match reach {
         Reach::Service(_) | Reach::Ref(_) => true,
         Reach::Database(place) | Reach::Place(place) => is_kept_by_some_factory(&place),
+        Reach::Cleaned(cleaned) => cleaned
+            .covers()
+            .any(|place| is_kept_by_some_factory(place) || holds_a_state_dir(place)),
     };
     with_the_state_dir_filled_in(asked, |asked| reaches(asked).into_iter().any(is_wfs))
 }
@@ -121,20 +141,7 @@ fn with_the_state_dir_filled_in<T>(asked: &Asked<'_>, look: impl Fn(&Asked<'_>) 
     let Some(command) = filled_in else {
         return look(asked);
     };
-    let call = asked.event.app.call_that_runs(&command);
-    let event = Event {
-        moment: Moment::BeforeTool(call),
-        ..asked.event.clone()
-    };
-    match Asked::of(&event, asked.answer_by) {
-        Some(filled_in) => look(&Asked {
-            files_run: asked.files_run,
-            up_to: asked.up_to,
-            checkouts_then: asked.checkouts_then,
-            ..filled_in
-        }),
-        None => look(asked),
-    }
+    as_if_it_ran(asked, &command, &asked.event.folder, &look).unwrap_or_else(|| look(asked))
 }
 
 struct Refused {
@@ -237,7 +244,28 @@ impl<'a> ThisFactory<'a> {
                 }
             })),
             Reach::Place(place) => Ok(self.refuses_to_change(place)?.map(|held| held.refused)),
+            Reach::Cleaned(cleaned) => self.refuses_to_clean(cleaned),
         }
+    }
+
+    fn refuses_to_clean(&self, cleaned: &Cleaned) -> anyhow::Result<Option<Refused>> {
+        let Some(state_dir) = &self.state_dir else {
+            return Ok(None);
+        };
+        let is_still_to_run = matches!(self.event.moment, Moment::BeforeTool(_));
+        if !cleaned.takes_from(state_dir, is_still_to_run)? {
+            return Ok(None);
+        }
+        let name = state_dir.file_name().unwrap_or_default().to_string_lossy();
+        Ok(Some(Refused {
+            reason: format!(
+                "This git clean takes ignored files, and with them files in this factory's state directory, {}, which only wf writes.",
+                state_dir.display()
+            ),
+            instead: format!(
+                "Name what to clean, such as `git clean -fdx target`, or leave the state directory out: `git clean -fdx -e {name}`. With -X, -e does not leave it out."
+            ),
+        }))
     }
 
     fn refuses_to_end(&self, ended: &Ended) -> Option<Refused> {

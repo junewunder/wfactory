@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use super::reading::Place;
 use super::{Ran, SHELLS, Word};
 
-pub(super) const FILLED_IN_LATER: &str = "{}";
+pub(crate) const FILLED_IN_LATER: &str = "{}";
 const ENDS_THE_FLAGS: &str = "--";
 pub(super) const TIMEOUT: &str = "timeout";
 const XARGS: &str = "xargs";
@@ -533,12 +533,16 @@ pub(super) fn never_reads_its_input(program: &str) -> bool {
     NEVER_READS_ITS_INPUT.contains(&program)
 }
 
-fn run_by_find(words: &[&str]) -> HeldScript {
+pub(crate) struct RunByFind<'a> {
+    pub(crate) words: Vec<&'a str>,
+    pub(crate) runs_beside_what_it_finds: bool,
+}
+
+pub(crate) fn commands_find_runs<'a>(words: &[&'a str]) -> Vec<RunByFind<'a>> {
     let mut commands = Vec::new();
-    let mut runs_in_another_folder = false;
     let mut rest = words;
     while let Some(flag) = rest.iter().position(|word| FIND_RUNS.contains(word)) {
-        runs_in_another_folder |= FIND_RUNS_BESIDE.contains(&rest[flag]);
+        let runs_beside_what_it_finds = FIND_RUNS_BESIDE.contains(&rest[flag]);
         rest = &rest[flag + 1..];
         let end = (0..rest.len())
             .find(|at| {
@@ -546,16 +550,25 @@ fn run_by_find(words: &[&str]) -> HeldScript {
                     || (rest[*at] == "+" && *at > 0 && rest[*at - 1] == FILLED_IN_LATER)
             })
             .unwrap_or(rest.len());
-        commands.push(typed(&rest[..end]));
+        commands.push(RunByFind {
+            words: rest[..end].to_vec(),
+            runs_beside_what_it_finds,
+        });
         rest = &rest[end..];
     }
+    commands
+}
+
+fn run_by_find(words: &[&str]) -> HeldScript {
+    let commands = commands_find_runs(words);
+    let scripts: Vec<String> = commands.iter().map(|run| typed(&run.words)).collect();
     HeldScript {
-        script: commands.join("\n"),
-        runs_in_another_folder,
+        script: scripts.join("\n"),
+        runs_in_another_folder: commands.iter().any(|run| run.runs_beside_what_it_finds),
     }
 }
 
-pub(super) fn typed(words: &[&str]) -> String {
+pub(crate) fn typed(words: &[&str]) -> String {
     let typed: Vec<String> = words.iter().map(|word| as_one_word(word)).collect();
     typed.join(" ")
 }

@@ -13,6 +13,7 @@ use super::{Ran, in_the_checkout_around};
 use look::{Look, Refused};
 
 pub(super) const GIT: &str = "git";
+const CLEAN: &str = "clean";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -136,6 +137,61 @@ pub fn is_read_only(args: &[String]) -> bool {
             .is_some_and(|(name, args)| only_reads::only_reads(name, args))
 }
 
+pub(crate) fn only_looks(args: &[String]) -> bool {
+    before_the_subcommand(args).is_some_and(|(_, words)| match words.split_first() {
+        None => true,
+        Some((name, args)) => {
+            asks_for_help(name, args)
+                || only_reads::only_reads(name, args)
+                || acts::only_lists(name, args)
+        }
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Cleaning {
+    pub(crate) paths: Vec<String>,
+    pub(crate) takes_ignored_files: bool,
+    pub(crate) goes_into_folders: bool,
+    pub(crate) is_forced: bool,
+    pub(crate) spares_what_it_excludes: bool,
+}
+
+pub(crate) fn cleaning(args: &[String]) -> Option<Cleaning> {
+    let (_, words) = before_the_subcommand(args)?;
+    let (name, args) = words.split_first()?;
+    (name == CLEAN).then(|| acts::cleaning(args))?
+}
+
+pub(crate) fn would_clean(
+    args: &[String],
+    folder: &Path,
+    paths: &[String],
+) -> anyhow::Result<Vec<PathBuf>> {
+    let Some((for_git, [_, args @ ..])) = before_the_subcommand(args) else {
+        return Ok(Vec::new());
+    };
+    let Some(look) = Look::at(folder, for_git)? else {
+        return Ok(Vec::new());
+    };
+    let Some(top) = look.checkout.work_tree.clone() else {
+        return Ok(Vec::new());
+    };
+    match acts::would_clean_whole(&look, args, paths) {
+        Ok(cleaned) => Ok(cleaned.iter().map(|path| top.join(path)).collect()),
+        Err(error) if error.is::<Refused>() => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+fn asks_for_help(name: &str, args: &[String]) -> bool {
+    match args {
+        [first, ..] if first == "--help" => true,
+        [only] => only == "-h" && acts::reader_of(name).is_some(),
+        _ => false,
+    }
+}
+
 fn call(args: &[String], folder: &Path) -> anyhow::Result<GitCall> {
     let args: Vec<String> = with_home(args, std::env::home_dir().as_deref())
         .into_iter()
@@ -163,12 +219,7 @@ fn call(args: &[String], folder: &Path) -> anyhow::Result<GitCall> {
 
 fn does(look: Option<&Look>, name: &str, args: &[String]) -> anyhow::Result<Does> {
     let reader = acts::reader_of(name);
-    let asks_for_help = match args {
-        [first, ..] if first == "--help" => true,
-        [only] => only == "-h" && reader.is_some(),
-        _ => false,
-    };
-    if asks_for_help || only_reads::only_reads(name, args) {
+    if asks_for_help(name, args) || only_reads::only_reads(name, args) {
         return Ok(Does::OnlyReads);
     }
     let (Some(look), Some(reader)) = (look, reader) else {

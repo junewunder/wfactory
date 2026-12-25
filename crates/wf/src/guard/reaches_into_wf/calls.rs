@@ -4,8 +4,9 @@ use super::services::{self, Ended};
 use crate::backup::WF_REFS;
 use crate::first_look::work_tree::{WorkTree, repository_of};
 use crate::guard::{Asked, where_it_is_or_would_be};
-use crate::report::shell::git::{GitWords, is_read_only, with_home};
-use crate::report::shell::{RanIn, normal};
+use crate::hook::{Event, Moment};
+use crate::report::shell::git::{self, GitWords, with_home};
+use crate::report::shell::{FILLED_IN_LATER, RanIn, commands_find_runs, normal, typed};
 
 const SQLITE: &str = "sqlite3";
 const ONLY_READS: &str = "readonly";
@@ -28,6 +29,15 @@ const GIT: &str = "git";
 const FIND: &str = "find";
 const CHANGE_EACH_OPERAND: [&str; 7] =
     ["mkdir", "mv", "rm", "rmdir", "shred", "truncate", "unlink"];
+const FIND_FLAGS_BEFORE_ITS_FOLDERS: [&str; 3] = ["-H", "-L", "-P"];
+const PRINT_THE_NAMES_GIVEN: [&str; 5] = ["dirname", "echo", "printf", "readlink", "realpath"];
+const SEARCHES: [&str; 4] = ["egrep", "fgrep", "grep", "rg"];
+const PRINT_ONLY_NAMES: [&str; 3] = ["--files", "--files-with-matches", "--files-without-match"];
+const LETTERS_BEFORE_A_VALUE: [char; 4] = ['S', 'g', 'm', 'o'];
+const TAKE_A_FOLDER_FIRST: [&str; 4] = ["cp", "install", "ln", "mv"];
+const TARGET_FOLDER: &str = "--target-directory";
+const DEEPEST_FILLED_IN: usize = 3;
+const PATHSPEC_MAGIC: char = ':';
 const CHANGE_THE_LAST_OPERAND: [&str; 4] = ["cp", "install", "ln", "rsync"];
 const PATTERN_LETTERS: [char; 4] = ['*', '?', '[', '{'];
 const LEAVE_THE_WORK_TREE: [&str; 3] = ["fetch", "ls-remote", "worktree"];
@@ -41,6 +51,109 @@ pub enum Reach {
     Ref(MovedRef),
     Database(PathBuf),
     Place(PathBuf),
+    Cleaned(Cleaned),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cleaned {
+    args: Vec<String>,
+    folder: PathBuf,
+    covers: Vec<Cover>,
+    is_forced: bool,
+    spares_what_it_excludes: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Cover {
+    under: PathBuf,
+    matched_by: Option<String>,
+}
+
+impl Cleaned {
+    fn by(args: &[String], folder: &Path) -> Option<Cleaned> {
+        let cleaning = git::cleaning(args)?;
+        let inside = folder_of_git(GitWords::of(args).before, Some(folder))?;
+        let covers = if cleaning.paths.is_empty() {
+            cleaning
+                .goes_into_folders
+                .then(|| place(Some(&inside), "."))
+                .flatten()
+                .map(|under| Cover {
+                    under,
+                    matched_by: None,
+                })
+                .into_iter()
+                .collect()
+        } else {
+            let covered = |word: &String| Cover::of(word, &inside);
+            cleaning.paths.iter().filter_map(covered).collect()
+        };
+        cleaning.takes_ignored_files.then(|| Cleaned {
+            args: args.to_vec(),
+            folder: folder.to_path_buf(),
+            covers,
+            is_forced: cleaning.is_forced,
+            spares_what_it_excludes: cleaning.spares_what_it_excludes,
+        })
+    }
+
+    pub fn covers(&self) -> impl Iterator<Item = &Path> {
+        self.covers.iter().map(|cover| cover.under.as_path())
+    }
+
+    pub fn takes_from(&self, state_dir: &Path, is_still_to_run: bool) -> anyhow::Result<bool> {
+        for Cover { under, matched_by } in &self.covers {
+            let there = if under.starts_with(state_dir) {
+                under
+            } else if state_dir.starts_with(under) {
+                state_dir
+            } else {
+                continue;
+            };
+            let is_in_a_tree_wf_keeps =
+                WorkTree::around(there).is_some_and(|tree| tree.folder().starts_with(state_dir));
+            if is_in_a_tree_wf_keeps {
+                continue;
+            }
+            let is_taken = if is_still_to_run {
+                let asked = matched_by
+                    .clone()
+                    .unwrap_or_else(|| there.to_string_lossy().into_owned());
+                git::would_clean(&self.args, &self.folder, &[asked])?
+                    .iter()
+                    .any(|path| path.starts_with(state_dir) || state_dir.starts_with(path))
+            } else {
+                self.is_forced && !self.spares_what_it_excludes && matched_by.is_none()
+            };
+            if is_taken {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+impl Cover {
+    fn of(word: &str, inside: &Path) -> Option<Cover> {
+        if word.starts_with(PATHSPEC_MAGIC) {
+            return Some(Cover {
+                under: WorkTree::around(inside)?.folder().to_path_buf(),
+                matched_by: Some(word.to_owned()),
+            });
+        }
+        let is_a_pattern = word.contains(PATTERN_LETTERS);
+        let named = if is_a_pattern {
+            let folder = before_the_pattern(word);
+            let folder = folder.trim_end_matches('*');
+            if folder.is_empty() { "." } else { folder }.to_owned()
+        } else {
+            word.to_owned()
+        };
+        Some(Cover {
+            under: place(Some(inside), &named)?,
+            matched_by: is_a_pattern.then(|| word.to_owned()),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,9 +239,14 @@ fn places_changed(program: &str, args: &[String], folder: Option<&Path>) -> Vec<
     let is_an_operand =
         |word: &&String| !word.starts_with('-') && !word.bytes().all(|byte| byte.is_ascii_digit());
     let operands: Vec<&String> = args.iter().filter(is_an_operand).collect();
-    let goes = |word: &String| place_that_goes(folder, &before_the_pattern(word));
+    let goes = |word: &str| place_that_goes(folder, &before_the_pattern(word));
     if CHANGE_EACH_OPERAND.contains(&program) {
-        return operands.into_iter().filter_map(goes).collect();
+        return operands.into_iter().filter_map(|word| goes(word)).collect();
+    }
+    if TAKE_A_FOLDER_FIRST.contains(&program)
+        && let Some(into) = folder_named_first(args)
+    {
+        return place(folder, into).into_iter().collect();
     }
     if CHANGE_THE_LAST_OPERAND.contains(&program) && operands.len() > 1 {
         let into = operands.last().and_then(|word| place(folder, word));
@@ -139,13 +257,202 @@ fn places_changed(program: &str, args: &[String], folder: Option<&Path>) -> Vec<
             .iter()
             .filter_map(|word| place(folder, word.strip_prefix("of=")?))
             .collect(),
-        FIND if args.iter().any(|word| word == "-delete") => args
+        FIND if args.iter().any(|word| word == "-delete") => starting_folders(args)
             .iter()
-            .take_while(|word| !word.starts_with(['-', '(', '!']))
-            .filter_map(goes)
+            .filter_map(|word| goes(word))
             .collect(),
         _ => Vec::new(),
     }
+}
+
+fn folder_named_first(args: &[String]) -> Option<&str> {
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        if word == TARGET_FOLDER {
+            return words.next().map(String::as_str);
+        }
+        if let Some(into) = word
+            .strip_prefix(TARGET_FOLDER)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
+            return Some(into);
+        }
+        let letters = word
+            .strip_prefix('-')
+            .filter(|letters| !letters.starts_with('-'));
+        if let Some((before, into)) = letters.and_then(|letters| letters.split_once('t'))
+            && !before.contains(LETTERS_BEFORE_A_VALUE)
+        {
+            return if into.is_empty() {
+                words.next().map(String::as_str)
+            } else {
+                Some(into)
+            };
+        }
+    }
+    None
+}
+
+fn starting_folders(args: &[String]) -> Vec<&str> {
+    let folders: Vec<&str> = args
+        .iter()
+        .map(String::as_str)
+        .skip_while(|word| FIND_FLAGS_BEFORE_ITS_FOLDERS.contains(word))
+        .take_while(|word| !word.starts_with(['-', '(', '!']))
+        .collect();
+    if folders.is_empty() {
+        vec!["."]
+    } else {
+        folders
+    }
+}
+
+fn names_printed<'a>(program: &str, args: &'a [String]) -> Option<Vec<&'a str>> {
+    let operands = || args.iter().filter(|word| !word.starts_with('-'));
+    let prints_only_names = |word: &String| {
+        PRINT_ONLY_NAMES.contains(&word.as_str())
+            || word
+                .strip_prefix('-')
+                .is_some_and(|letters| !letters.starts_with('-') && letters.contains(['l', 'L']))
+    };
+    match program {
+        FIND => Some(starting_folders(args)),
+        "ls" if operands().next().is_none() => Some(vec!["."]),
+        "ls" => Some(operands().map(String::as_str).collect()),
+        _ if PRINT_THE_NAMES_GIVEN.contains(&program) => Some(
+            operands()
+                .flat_map(|word| word.split_whitespace())
+                .collect(),
+        ),
+        _ if SEARCHES.contains(&program) && args.iter().any(prints_only_names) => {
+            Some(operands().map(String::as_str).collect())
+        }
+        _ => None,
+    }
+}
+
+fn with_the_name_in(found: &RanIn, name: &str) -> Option<Vec<String>> {
+    let stands_for_it = |word: &str| {
+        let later = found.filled_in_later.iter().map(String::as_str);
+        later
+            .chain([FILLED_IN_LATER])
+            .filter(|later| !later.is_empty())
+            .fold(word.to_owned(), |word, later| word.replace(later, name))
+    };
+    let filled_in: Vec<String> = found
+        .ran
+        .args
+        .iter()
+        .map(|word| stands_for_it(word))
+        .collect();
+    (filled_in != found.ran.args).then_some(filled_in)
+}
+
+fn names_piped_into(found: &RanIn) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for before in &found.fed_by {
+        let filled_in: Vec<Vec<String>> = names
+            .iter()
+            .filter_map(|name| with_the_name_in(before, name))
+            .collect();
+        let takes_the_names = !filled_in.is_empty();
+        let calls = if takes_the_names {
+            filled_in
+        } else {
+            vec![before.ran.args.clone()]
+        };
+        let program = before.ran.program.as_str();
+        let printed: Option<Vec<Vec<&str>>> = calls
+            .iter()
+            .map(|args| names_printed(program, args))
+            .collect();
+        if let Some(printed) = printed {
+            names = printed
+                .concat()
+                .into_iter()
+                .filter_map(|word| named_wholly(before.folder.as_deref(), word))
+                .collect();
+        } else if takes_the_names {
+            names.clear();
+        }
+    }
+    names
+}
+
+fn named_wholly(folder: Option<&Path>, word: &str) -> Option<String> {
+    let there = place_that_goes(folder, &before_the_pattern(word))?;
+    Some(there.to_string_lossy().into_owned())
+}
+
+struct FilledIn {
+    command: String,
+    folder: PathBuf,
+}
+
+fn with_the_names_it_is_given(found: &RanIn) -> Vec<FilledIn> {
+    let nowhere = || PathBuf::from("/");
+    let folder = found.folder.clone();
+    if found.ran.program == FIND {
+        let words: Vec<&str> = found.ran.args.iter().map(String::as_str).collect();
+        let runs = commands_find_runs(&words);
+        let starts: Vec<String> = starting_folders(&found.ran.args)
+            .into_iter()
+            .filter_map(|word| named_wholly(folder.as_deref(), word))
+            .collect();
+        let on = |start: &String| -> Vec<FilledIn> {
+            let filled_in = runs.iter().map(|run| {
+                let words: Vec<String> = run
+                    .words
+                    .iter()
+                    .map(|word| word.replace(FILLED_IN_LATER, start))
+                    .collect();
+                FilledIn {
+                    command: typed(&words.iter().map(String::as_str).collect::<Vec<_>>()),
+                    folder: if run.runs_beside_what_it_finds {
+                        PathBuf::from(start)
+                    } else {
+                        folder.clone().unwrap_or_else(nowhere)
+                    },
+                }
+            });
+            filled_in.collect()
+        };
+        return starts.iter().flat_map(on).collect();
+    }
+    names_piped_into(found)
+        .iter()
+        .filter_map(|name| {
+            let args = with_the_name_in(found, name)?;
+            let words: Vec<&str> = std::iter::once(&found.ran.program)
+                .chain(&args)
+                .map(String::as_str)
+                .collect();
+            Some(FilledIn {
+                command: typed(&words),
+                folder: folder.clone().unwrap_or_else(nowhere),
+            })
+        })
+        .collect()
+}
+
+pub fn as_if_it_ran<T>(
+    asked: &Asked<'_>,
+    command: &str,
+    folder: &Path,
+    look: impl FnOnce(&Asked<'_>) -> T,
+) -> Option<T> {
+    let event = Event {
+        moment: Moment::BeforeTool(asked.event.app.call_that_runs(command)),
+        folder: folder.to_path_buf(),
+        ..asked.event.clone()
+    };
+    let filled_in = Asked::of(&event, asked.answer_by)?;
+    Some(look(&Asked {
+        files_run: asked.files_run,
+        up_to: asked.up_to,
+        checkouts_then: asked.checkouts_then,
+        ..filled_in
+    }))
 }
 
 fn folder_of_git(before: &[String], folder: Option<&Path>) -> Option<PathBuf> {
@@ -288,19 +595,23 @@ fn reached_by(found: &RanIn, whole: &str) -> Vec<Reach> {
     let (program, args) = (found.ran.program.as_str(), found.ran.args.as_slice());
     let folder = found.folder.as_deref();
     if program == GIT {
-        if is_read_only(args) {
+        if git::only_looks(args) {
             return Vec::new();
         }
         let args = with_home(args, std::env::home_dir().as_deref());
         let words = GitWords::of(&args);
-        let git = Git {
+        let call = Git {
             folder: folder_of_git(words.before, folder),
             words,
             mentions_refs: whole.contains(WF_REFS.trim_end_matches('/')),
         };
-        let refs = git.refs_moved().into_iter().map(Reach::Ref);
-        let places = git.places_changed().into_iter().map(Reach::Place);
-        return refs.chain(places).collect();
+        let refs = call.refs_moved().into_iter().map(Reach::Ref);
+        let places = call.places_changed().into_iter().map(Reach::Place);
+        let cleaned = folder.and_then(|folder| Cleaned::by(&args, folder));
+        return refs
+            .chain(places)
+            .chain(cleaned.map(Reach::Cleaned))
+            .collect();
     }
     if program == SQLITE {
         let database = opened_to_write(args, folder).map(Reach::Database);
@@ -316,12 +627,24 @@ fn reached_by(found: &RanIn, whole: &str) -> Vec<Reach> {
 }
 
 pub fn reaches(asked: &Asked<'_>) -> Vec<Reach> {
+    reaches_filling_in(asked, DEEPEST_FILLED_IN)
+}
+
+fn reaches_filling_in(asked: &Asked<'_>, times_left: usize) -> Vec<Reach> {
     let whole = asked.command_and_scripts().unwrap_or_default();
-    let mut reaches: Vec<Reach> = asked
-        .ran_in_folders()
+    let ran = asked.ran_in_folders();
+    let mut reaches: Vec<Reach> = ran
         .iter()
         .flat_map(|found| reached_by(found, &whole))
         .collect();
+    if let Some(times_left) = times_left.checked_sub(1) {
+        for FilledIn { command, folder } in ran.iter().flat_map(with_the_names_it_is_given) {
+            let deeper = as_if_it_ran(asked, &command, &folder, |filled_in| {
+                reaches_filling_in(filled_in, times_left)
+            });
+            reaches.extend(deeper.unwrap_or_default());
+        }
+    }
     for written in asked.written() {
         let place = if written.is_only_removed {
             place_that_goes(None, &written.named.to_string_lossy())

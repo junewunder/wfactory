@@ -32,6 +32,7 @@ pub use reading::{
 pub(crate) use reading::{Sight, ran_here, read_through, was_there};
 use scope::Item;
 pub use scope::{Ran, Scope, Set, Variables, assigned_by, program_named};
+pub(crate) use through::{FILLED_IN_LATER, commands_find_runs, typed};
 pub(crate) use written::files_written_seen;
 pub use written::{FilesWritten, files_written};
 
