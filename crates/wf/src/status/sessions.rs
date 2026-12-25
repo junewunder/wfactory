@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
-use lane::{LatestCall, Worker, WorkerChoice};
+use lane::{LatestCall, RunsAt, Worker, WorkerChoice};
 use os::Os;
 use secrets::Secrets;
 use serde::Serialize;
@@ -15,6 +15,7 @@ pub struct SessionLine {
     pub attempt: u32,
     pub step: String,
     pub job: i64,
+    pub runs_at: Option<RunsAt>,
     pub last_output: Option<Timestamp>,
     pub last_call: Option<CallLine>,
 }
@@ -60,6 +61,25 @@ impl CallLine {
     }
 }
 
+const WIDTH: usize = 80;
+
+fn on_lines(parts: &[String], indent: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for part in parts {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + ", ".len() + part.chars().count() < WIDTH => {
+                line.push_str(&format!(", {part}"));
+            }
+            Some(line) => {
+                line.push(',');
+                lines.push(format!("{indent}  {part}"));
+            }
+            None => lines.push(format!("{indent}{part}")),
+        }
+    }
+    lines
+}
+
 fn lasted(since: Timestamp, now: Timestamp) -> String {
     let seconds = now.duration_since(since).as_secs().max(0);
     format!("{:#}", SignedDuration::from_secs(seconds))
@@ -68,6 +88,38 @@ fn lasted(since: Timestamp, now: Timestamp) -> String {
 impl SessionLine {
     pub(super) fn is_of(&self, (unit, attempt): (Option<i64>, Option<u32>)) -> bool {
         unit == Some(self.unit) && attempt == Some(self.attempt)
+    }
+
+    pub(super) fn runs_at_lines(&self, indent: &str) -> Vec<String> {
+        let Some(runs_at) = &self.runs_at else {
+            return vec![format!(
+                "{indent}model and effort not recorded: an earlier wf started it"
+            )];
+        };
+        let started = [
+            format!("worker {}", runs_at.worker),
+            runs_at.at.model.in_words("model"),
+            runs_at.at.effort.in_words("effort"),
+        ];
+        let mut lines = on_lines(&started, indent);
+        if let Some(next) = &runs_at.next {
+            let mut differs: Vec<String> = next
+                .each()
+                .map(|(name, stated)| stated.in_words(name))
+                .collect();
+            if let Some(first) = differs.first_mut() {
+                first.insert_str(0, "the next session differs: ");
+            }
+            lines.extend(on_lines(&differs, indent));
+        }
+        lines
+    }
+
+    pub(super) fn add_runs_at(&self, text: &mut String, indent: &str) {
+        for line in self.runs_at_lines(indent) {
+            text.push_str(&line);
+            text.push('\n');
+        }
     }
 
     pub(super) fn says(&self, now: Timestamp) -> String {
@@ -153,6 +205,7 @@ pub fn sessions<'w>(
             attempt: session.attempt,
             step: session.step,
             job: session.job.id.0,
+            runs_at: session.runs_at,
             last_output,
             last_call: latest.map(|latest| CallLine::of(&latest, secrets.as_ref())),
         })

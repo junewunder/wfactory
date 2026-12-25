@@ -17,6 +17,7 @@ mod prioritize;
 mod questions;
 mod recall;
 mod requeue;
+mod sessions;
 mod show;
 mod steps;
 mod tell;

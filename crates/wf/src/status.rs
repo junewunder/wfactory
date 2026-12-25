@@ -1351,6 +1351,7 @@ impl Render for Status {
             text.push_str(&format!("  {}{}\n", line.lane, line.does()));
             for session in self.sessions_of(line) {
                 text.push_str(&format!("    {}\n", session.says(self.evidence.now)));
+                session.add_runs_at(&mut text, "      ");
             }
         }
         if !self.goal_lanes.is_empty() {
@@ -1371,6 +1372,7 @@ impl Render for Status {
                 ));
                 for session in self.sessions_of(line) {
                     text.push_str(&format!("    {}\n", session.says(self.evidence.now)));
+                    session.add_runs_at(&mut text, "      ");
                 }
             }
         }
@@ -1381,6 +1383,7 @@ impl Render for Status {
                 session.attempt,
                 session.says(self.evidence.now)
             ));
+            session.add_runs_at(&mut text, "    ");
         }
         crate::awake::human(&self.may_sleep, &mut text);
         for turn in &self.turns {

@@ -192,6 +192,18 @@ impl ClearedSettings<'_> {
 pub struct SessionSettings(Vec<Setting>);
 
 impl SessionSettings {
+    pub fn model_setting(&self) -> Option<&Setting> {
+        self.0
+            .iter()
+            .find(|setting| matches!(setting.value, SettingValue::Model(_)))
+    }
+
+    pub fn effort_setting(&self) -> Option<&Setting> {
+        self.0
+            .iter()
+            .find(|setting| matches!(setting.value, SettingValue::Effort(_)))
+    }
+
     pub fn model(&self) -> Option<&str> {
         self.0.iter().find_map(|setting| match &setting.value {
             SettingValue::Model(model) => Some(model.as_str()),

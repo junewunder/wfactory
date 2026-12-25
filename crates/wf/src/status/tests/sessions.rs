@@ -4,13 +4,14 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use lane::{ClaudeCode, Script, Worker, WorkerChoice};
+use lane::{ClaudeCode, RunsAt, Script, Worker, WorkerChoice};
 use serde_json::{Value, json};
 use store::Store;
+use tracker::{ModelAndEffort, NextDiffers, RunId, Stated, StatedBy};
 
 use super::{Db, NO_SCOPES, add, at, claim, job_request, status, up};
 use crate::output::Render;
-use crate::status::{Page, SessionLine, Shows, Status, sessions};
+use crate::status::{LaneLine, Page, SessionLine, Shows, Status, sessions};
 
 const PATIENT: Duration = Duration::from_secs(60);
 const CALLED: i64 = 100;
@@ -169,6 +170,7 @@ fn a_session_that_stopped_writing_between_calls_gives_the_time_of_its_last_outpu
             "attempt": 1,
             "step": "session",
             "job": 1,
+            "runs_at": null,
             "last_output": at(250).to_string(),
             "last_call": {
                 "tool": "Bash",
@@ -272,5 +274,107 @@ fn the_page_shows_what_a_session_calls_and_keeps_its_input_out_of_titles_only() 
         let html = page.html();
         assert!(html.contains("session: Bash open for 12m 30s"), "{html}");
         assert_eq!(html.contains("make &lt;all&gt;"), has_input, "{html}");
+    }
+}
+
+fn stated(value: Option<&str>, by: StatedBy) -> Stated {
+    Stated {
+        value: value.map(str::to_owned),
+        by,
+    }
+}
+
+fn high_and_next(next: Option<NextDiffers>) -> RunsAt {
+    RunsAt {
+        worker: String::from("default"),
+        provider: String::from("claude"),
+        at: ModelAndEffort {
+            model: stated(Some("example-model-20300101"), StatedBy::Worker),
+            effort: stated(Some("high"), StatedBy::Run(RunId(1))),
+        },
+        next,
+    }
+}
+
+fn low_next() -> NextDiffers {
+    NextDiffers {
+        effort: Some(stated(Some("low"), StatedBy::Run(RunId(1)))),
+        ..NextDiffers::default()
+    }
+}
+
+#[test]
+fn status_and_its_page_name_what_a_session_started_with_and_what_the_next_one_will_have() {
+    let mut session = Session::of("session", &asked(None));
+    let mut shown = session.status();
+    let text = shown.human();
+    let not_recorded = "      model and effort not recorded: an earlier wf started it\n";
+    assert!(text.contains(not_recorded), "{text}");
+
+    shown.sessions[0].runs_at = Some(high_and_next(Some(low_next())));
+    let started = "worker default, model example-model-20300101, effort high";
+    let next = "the next session differs: effort low";
+    let text = shown.human();
+    assert!(
+        text.contains(&format!("\n      {started}\n      {next}\n")),
+        "{text}"
+    );
+    let mut store = session.db.store();
+    let page = Page::of("toy", &shown, &mut store, Shows::TitlesOnly, TimeZone::UTC).unwrap();
+    let html = page.html();
+    assert!(html.contains(started) && html.contains(next), "{html}");
+
+    shown.sessions[0].runs_at.as_mut().unwrap().at.effort = stated(None, StatedBy::Provider);
+    let text = shown.human();
+    assert!(text.contains(" the provider's default effort\n"), "{text}");
+}
+
+#[test]
+fn ten_lanes_with_a_session_each_keep_their_model_and_effort_within_80_columns() {
+    let mut session = Session::of("session", &asked(None));
+    let mut shown = session.status();
+    let line = shown.sessions.remove(0);
+    shown.lanes.clear();
+    for n in 1..=10 {
+        shown.lanes.push(LaneLine {
+            lane: format!("lane-{n}"),
+            running: true,
+            job: None,
+            unit: Some(1000 + n),
+            attempt: Some(1),
+            step: Some(String::from("session")),
+            since: Some(at(3)),
+            step_job: None,
+            left_down: None,
+            next_try: None,
+            idle: None,
+        });
+        let long = "example-model-with-a-long-name-20310101";
+        let next = NextDiffers {
+            model: Some(stated(Some(long), StatedBy::Program)),
+            ..low_next()
+        };
+        let mut runs_at = high_and_next((n % 2 == 0).then_some(next));
+        runs_at.at.model.value = Some(String::from(long));
+        shown.sessions.push(SessionLine {
+            unit: 1000 + n,
+            runs_at: Some(runs_at),
+            ..line.clone()
+        });
+    }
+    let text = shown.human();
+    let lanes: Vec<&str> = text
+        .lines()
+        .skip_while(|line| !line.starts_with("  lane-1:"))
+        .take_while(|line| line.starts_with("  "))
+        .collect();
+    assert_eq!(text.matches("worker default").count(), 10, "{text}");
+    assert_eq!(
+        text.matches("the next session differs").count(),
+        5,
+        "{text}"
+    );
+    for line in lanes {
+        assert!(line.chars().count() <= 80, "{line}");
     }
 }

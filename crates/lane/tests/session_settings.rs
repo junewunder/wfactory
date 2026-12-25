@@ -11,7 +11,9 @@ use jiff::SignedDuration;
 use lane::{Ask, Clock, Cx, Effort, Said, WorkerChoice};
 use os::Observed;
 use support::{Capture, Harness, SessionPlan, arg_after, ask, captured, exited, start, starts_of};
-use tracker::{Acting, ClearedSettings, NewSetting, Runs, SetFor, SettingValue, Up};
+use tracker::{
+    Acting, ClearedSettings, NewSetting, Runs, SetFor, SettingValue, Stated, StatedBy, Up,
+};
 
 fn one_lane() -> Up {
     Up {
@@ -521,6 +523,33 @@ fn a_session_a_restarted_lane_picks_up_stays_with_the_worker_it_started_on() {
     assert_eq!(starts_of(&harness, "claude").len(), 1);
 }
 
+fn loses_them(plan: SessionPlan) -> SessionPlan {
+    SessionPlan {
+        output: Some(String::from(
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"mcp__wf__submit","input":{}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","is_error":true,"content":"Connection closed"}]}}
+{"type":"result","subtype":"success","num_turns":1}"#,
+        )),
+        submits: Vec::new(),
+        ..plan
+    }
+}
+
+fn review_ask(worker: Option<&str>) -> lane::ReviewAsk {
+    lane::ReviewAsk {
+        prompt: String::from("Review the greeting."),
+        read_first: Vec::new(),
+        time_limit: SignedDuration::from_mins(10),
+        worker: worker.map(WorkerChoice::named),
+        asks_what_else: true,
+        another_approach: None,
+    }
+}
+
+fn asks_for_a_fix() -> SessionPlan {
+    SessionPlan::says(lane::Submitted::Fix, "wrong: the greeting")
+}
+
 #[test]
 fn a_session_and_a_reviewer_that_lost_their_tools_get_them_back_on_the_worker_that_was_set() {
     let harness = with_run();
@@ -530,15 +559,6 @@ fn a_session_and_a_reviewer_that_lost_their_tools_get_them_back_on_the_worker_th
     setup.settings.tools_command = Some(vec![String::from("toy"), String::from("mcp")]);
     with_second(&mut setup, &harness.worker);
     use_worker(&harness.db, SetFor::OpenRun, "second");
-    let loses_them = |plan: SessionPlan| SessionPlan {
-        output: Some(String::from(
-            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"mcp__wf__submit","input":{}}]}}
-{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","is_error":true,"content":"Connection closed"}]}}
-{"type":"result","subtype":"success","num_turns":1}"#,
-        )),
-        submits: Vec::new(),
-        ..plan
-    };
     let mut cx = Cx::new(&mut setup, &claim);
     let tree = cx.workspace().unwrap();
     harness.plan(loses_them(SessionPlan::done("hello")));
@@ -553,14 +573,7 @@ fn a_session_and_a_reviewer_that_lost_their_tools_get_them_back_on_the_worker_th
         "wrong: the greeting",
     ));
     harness.plan_review(SessionPlan::finds_nothing_more());
-    let review = lane::ReviewAsk {
-        prompt: String::from("Review the greeting."),
-        read_first: Vec::new(),
-        time_limit: SignedDuration::from_mins(10),
-        worker: None,
-        asks_what_else: true,
-        another_approach: None,
-    };
+    let review = review_ask(None);
     cx.review(&tree, candidate, &review).unwrap();
     let starts = starts_of(&harness, "claude");
     assert_eq!(models(&harness), ["second-model"; 5]);
@@ -569,4 +582,298 @@ fn a_session_and_a_reviewer_that_lost_their_tools_get_them_back_on_the_worker_th
         assert!(id.is_some());
         assert_eq!(arg_after(&starts[resumed], "--resume"), id, "{resumed}");
     }
+}
+
+fn runs_at_of(harness: &Harness, unit: tracker::UnitId) -> Vec<lane::RunsAt> {
+    lane::sessions_ran(&harness.sql(), &harness.state_dir, unit)
+        .unwrap()
+        .into_iter()
+        .map(|ran| ran.runs_at.unwrap())
+        .collect()
+}
+
+fn stated(value: &str, by: StatedBy) -> Stated {
+    Stated {
+        value: Some(value.to_owned()),
+        by,
+    }
+}
+
+#[test]
+fn a_running_session_is_shown_at_the_effort_it_started_with_and_says_the_next_will_differ() {
+    let harness = with_run();
+    let claim = harness.claim("fix the greeting");
+    set(&harness, SetFor::OpenRun, Effort::High);
+    let run = open_run(&harness);
+    harness.plan(still_running("one"));
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (os, db, sees) = (Arc::clone(&harness.os), harness.db.clone(), seen.clone());
+    set_low_once_a_session_runs(&harness, move || {
+        let id = uuid::Uuid::from_u128(support::STORE_ID);
+        let mut store = store::Store::open(&db, id).unwrap();
+        let running = Observed::Running {
+            pid: 5,
+            memory_in_use: None,
+        };
+        let name = os.starts().last().unwrap().name.clone();
+        os.set(&name, running);
+        *sees.lock().unwrap() = lane::sessions_in_flight(&mut store, &*os, start()).unwrap();
+        os.set(&name, exited(0));
+    });
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let tree = cx.workspace().unwrap();
+    cx.session(&tree, &ask("one")).unwrap();
+
+    let in_flight = seen.lock().unwrap().remove(0).runs_at.unwrap();
+    let next = in_flight.next.clone().unwrap();
+    assert_eq!(in_flight.at.effort, stated("high", StatedBy::Run(run)));
+    assert_eq!(next.effort, Some(stated("low", StatedBy::Run(run))));
+    assert_eq!((next.worker, next.model), (None, None));
+    assert_eq!(runs_at_of(&harness, claim.unit.id), [in_flight]);
+
+    clear(&harness, SetFor::OpenRun);
+    let next = runs_at_of(&harness, claim.unit.id).remove(0).next.unwrap();
+    let providers = Stated {
+        value: None,
+        by: StatedBy::Provider,
+    };
+    assert_eq!(next.effort, Some(providers));
+    set(&harness, SetFor::OpenRun, Effort::High);
+    assert_eq!(runs_at_of(&harness, claim.unit.id).remove(0).next, None);
+}
+
+fn open_run(harness: &Harness) -> tracker::RunId {
+    let mut store = harness.store();
+    Runs::new(&mut store).open_run().unwrap().unwrap().id
+}
+
+fn started_at(
+    harness: &Harness,
+    claim: &tracker::Claim,
+    worker: &lane::ClaudeCode,
+    choice: Option<WorkerChoice>,
+) -> tracker::ModelAndEffort {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, worker);
+    let mut cx = Cx::new(&mut setup, claim);
+    let tree = cx.workspace().unwrap();
+    let mut request = ask("fix it");
+    request.worker = choice;
+    harness.plan(SessionPlan::done("hello"));
+    cx.session(&tree, &request).unwrap();
+    runs_at_of(harness, claim.unit.id).pop().unwrap().at
+}
+
+#[test]
+fn each_effort_and_model_is_named_with_the_place_it_came_from() {
+    let harness = with_run();
+    let run = open_run(&harness);
+    let plain = harness.worker.clone();
+    let at = started_at(&harness, &harness.claim("one"), &plain, None);
+    assert_eq!((at.effort.value, at.effort.by), (None, StatedBy::Provider));
+    assert_eq!(at.model, stated("haiku", StatedBy::Worker));
+
+    let max = plain.effort(Effort::Max);
+    let at = started_at(&harness, &harness.claim("two"), &max, None);
+    assert_eq!(at.effort, stated("max", StatedBy::Worker));
+
+    let named = Some(WorkerChoice::model("sonnet").effort(Effort::Medium));
+    let at = started_at(&harness, &harness.claim("three"), &max, named.clone());
+    assert_eq!(at.effort, stated("medium", StatedBy::Program));
+    assert_eq!(at.model, stated("sonnet", StatedBy::Program));
+
+    let kind = StatedBy::Kind(String::from("unit"));
+    for (effort, by) in [
+        (Effort::Low, StatedBy::Run(run)),
+        (Effort::High, kind),
+        (Effort::Xhigh, StatedBy::Unit(tracker::UnitId(6))),
+    ] {
+        let claim = harness.claim(effort.name());
+        let place = match by {
+            StatedBy::Unit(unit) => {
+                assert_eq!(unit, claim.unit.id);
+                SetFor::Unit(unit)
+            }
+            StatedBy::Kind(_) => SetFor::Kind("unit"),
+            _ => SetFor::OpenRun,
+        };
+        let model = format!("for-{}", effort.name());
+        set(&harness, place, effort);
+        let to_model = SettingValue::Model(model.clone());
+        set_value(&harness.db, place, Some("default"), to_model);
+        let at = started_at(&harness, &claim, &max, named.clone());
+        assert_eq!(at.effort, stated(effort.name(), by.clone()));
+        assert_eq!(at.model, stated(&model, by));
+    }
+}
+
+#[test]
+fn a_setting_that_the_next_session_would_not_follow_is_not_said_to_change_it() {
+    let harness = with_run();
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let pinned = harness.worker.clone().pin_model();
+    let mut setup = harness.setup(&mut store, &pinned);
+    with_second(&mut setup, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let tree = cx.workspace().unwrap();
+    let next = || runs_at_of(&harness, claim.unit.id).pop().unwrap().next;
+
+    let mut on_second = ask("one");
+    on_second.worker = Some(WorkerChoice::named("second"));
+    harness.plan(SessionPlan::done("one"));
+    cx.session(&tree, &on_second).unwrap();
+    use_worker(&harness.db, SetFor::OpenRun, "default");
+    assert_eq!(next(), None, "the program names its worker");
+
+    harness.plan(SessionPlan::done("two"));
+    cx.session(&tree, &ask("two")).unwrap();
+    let opus = SettingValue::Model(String::from("opus"));
+    set_value(&harness.db, SetFor::OpenRun, Some("default"), opus);
+    assert_eq!(next(), None, "the factory pins the model");
+
+    use_worker(&harness.db, SetFor::OpenRun, "second");
+    let run = open_run(&harness);
+    let worker = next().unwrap().worker;
+    assert_eq!(worker, Some(stated("second", StatedBy::Run(run))));
+    assert_eq!(
+        runs_at_of(&harness, claim.unit.id)[0].next,
+        None,
+        "only the last session tells of the next"
+    );
+}
+
+#[test]
+fn a_worker_set_that_is_not_registered_is_not_the_next_and_hides_no_changed_effort() {
+    let harness = with_run();
+    let claim = harness.claim("fix the greeting");
+    let run = open_run(&harness);
+    set(&harness, SetFor::OpenRun, Effort::High);
+    use_worker(&harness.db, SetFor::Unit(claim.unit.id), "gone");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    with_second(&mut setup, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let tree = cx.workspace().unwrap();
+    harness.plan(SessionPlan::done("one"));
+    cx.session(&tree, &ask("one")).unwrap();
+    let last = || runs_at_of(&harness, claim.unit.id).pop().unwrap();
+    assert_eq!((last().worker.as_str(), last().next), ("default", None));
+
+    set(&harness, SetFor::OpenRun, Effort::Low);
+    let next = last().next.unwrap();
+    assert_eq!((next.worker, next.model), (None, None));
+    assert_eq!(next.effort, Some(stated("low", StatedBy::Run(run))));
+}
+
+#[test]
+fn a_step_held_by_the_conversation_it_continues_still_tells_of_a_changed_worker() {
+    let by_run = |harness: &Harness, name: &str| stated(name, StatedBy::Run(open_run(harness)));
+    let by_program = |name: &str| stated(name, StatedBy::Program);
+    for (set_first, named, held_on) in [
+        (None, None, "default"),
+        (Some("second"), None, "second"),
+        (None, Some("second"), "second"),
+    ] {
+        let harness = with_run();
+        let claim = harness.claim("fix the greeting");
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.settings.tools_command = Some(vec![String::from("toy"), String::from("mcp")]);
+        with_second(&mut setup, &harness.worker);
+        if let Some(worker) = set_first {
+            use_worker(&harness.db, SetFor::OpenRun, worker);
+        }
+        let changes_the_worker = |what: &str| {
+            let next = || runs_at_of(&harness, claim.unit.id).pop().unwrap().next;
+            assert_eq!(next(), None, "{what}");
+            let expected = match set_first {
+                Some(_) => {
+                    clear(&harness, SetFor::OpenRun);
+                    by_program("default")
+                }
+                None => {
+                    use_worker(&harness.db, SetFor::OpenRun, "second");
+                    by_run(&harness, "second")
+                }
+            };
+            let worker = next().and_then(|next| next.worker);
+            assert_eq!(worker, named.is_none().then_some(expected), "{what}");
+            match set_first {
+                Some(worker) => use_worker(&harness.db, SetFor::OpenRun, worker),
+                None => clear(&harness, SetFor::OpenRun),
+            }
+        };
+        let mut cx = Cx::new(&mut setup, &claim);
+        let tree = cx.workspace().unwrap();
+        harness.plan(loses_them(SessionPlan::done("hello")));
+        harness.plan(SessionPlan::done("hello"));
+        let mut request = ask("one");
+        request.worker = named.map(WorkerChoice::named);
+        let said = cx.session(&tree, &request).unwrap();
+        let Said::Done { candidate, .. } = &said else {
+            panic!("{said:?}");
+        };
+        changes_the_worker("a session with its tools back");
+
+        harness.plan_review(loses_them(SessionPlan::ends(vec![exited(0)])));
+        harness.plan_review(SessionPlan::says(lane::Submitted::Pass, "right"));
+        cx.review(&tree, candidate, &review_ask(named)).unwrap();
+        changes_the_worker("a review with its tools back");
+
+        harness.plan_review(asks_for_a_fix());
+        harness.plan_review(SessionPlan::finds_nothing_more());
+        cx.review(&tree, candidate, &review_ask(named)).unwrap();
+        changes_the_worker("the question what else");
+
+        let held: Vec<String> = runs_at_of(&harness, claim.unit.id)
+            .into_iter()
+            .map(|ran| ran.worker)
+            .collect();
+        assert_eq!(held, [held_on; 6]);
+    }
+}
+
+#[test]
+fn a_review_whose_second_question_was_skipped_tells_of_the_next_itself() {
+    let harness = with_run();
+    let claim = harness.claim("fix the greeting");
+    set(&harness, SetFor::OpenRun, Effort::High);
+    let run = open_run(&harness);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let tree = cx.workspace().unwrap();
+    harness.plan(SessionPlan::done("hello"));
+    let said = cx.session(&tree, &ask("one")).unwrap();
+    let Said::Done { candidate, .. } = &said else {
+        panic!("{said:?}");
+    };
+    harness.plan_review(SessionPlan {
+        then: still_running("one")
+            .then
+            .into_iter()
+            .chain([exited(0)])
+            .collect(),
+        ..asks_for_a_fix()
+    });
+    let projects = harness.dir.path().join(support::CLAUDE_PROJECTS);
+    harness.clock.on_sleep(move |_| {
+        let _ = std::fs::remove_dir_all(&projects);
+    });
+    cx.review(&tree, candidate, &review_ask(None)).unwrap();
+    assert_eq!(starts_of(&harness, "claude").len(), 2);
+
+    set(&harness, SetFor::OpenRun, Effort::Low);
+    let ran = lane::sessions_ran(&harness.sql(), &harness.state_dir, claim.unit.id).unwrap();
+    let [session, review, skipped] = &ran[..] else {
+        panic!("{ran:?}");
+    };
+    assert_eq!(session.runs_at.as_ref().unwrap().next, None);
+    let next = review.runs_at.as_ref().unwrap().next.clone().unwrap();
+    assert_eq!(next.effort, Some(stated("low", StatedBy::Run(run))));
+    assert_eq!((&skipped.output, &skipped.runs_at), (&None, &None));
+    assert_eq!(skipped.recorded.as_ref().unwrap().outcome, "fix");
 }
