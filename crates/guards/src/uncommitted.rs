@@ -1,3 +1,7 @@
+mod counted;
+mod deleted;
+mod on_the_default;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -9,10 +13,12 @@ use jiff::Timestamp;
 use wf::Hand;
 use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
 use wf::report::shell::git::{Act, Does, what_git_would_do};
-use wf::report::shell::{Ran, WHERE_THE_CHECKOUT_BEGINS, in_the_checkout_around};
+use wf::report::shell::{Ran, WHERE_THE_CHECKOUT_BEGINS, in_the_checkout_around, pipelines};
 
+use self::counted::Counted;
+use self::deleted::{Deleted, LostCommits, LostTree, deletes, deletes_a_tag};
 use crate::git::{Git, fields, path_of};
-use crate::git_words::subcommand;
+use crate::git_words::{NAMED_AT_MOST, subcommand};
 use crate::kept::{self, Before};
 
 pub const MOST_UNTRACKED_BYTES: u64 = 200 * BYTES_IN_A_MEGABYTE;
@@ -38,7 +44,9 @@ pub fn guard() -> Guard {
         stops: Pattern::Where(may_discard),
         answer: Answer::Warn,
         advice: Advice {
-            reason: String::from("This git command discards uncommitted work."),
+            reason: String::from(
+                "This git command discards uncommitted work, or a branch or work tree that may hold the only copy of some commits.",
+            ),
             instead: String::from(
                 "Get it back with kept restore, which kept list names a copy for.",
             ),
@@ -56,6 +64,14 @@ pub fn guard() -> Guard {
                 "git switch --discard-changes main",
                 "git rm -rf old",
                 "git clean -fd -ename",
+                "git branch -D fix",
+                "git branch -dr origin/fix",
+                "git branch | grep fix | xargs git branch -D",
+                "git update-ref -d refs/heads/fix",
+                "git push origin --delete fix",
+                "git push origin :fix",
+                "git worktree remove --force ../b",
+                "git -C ../b worktree remove ../c",
                 "bash -c 'git clean -fdx'",
                 "!(git reset --hard)",
                 "((git reset --hard) || true)",
@@ -75,6 +91,14 @@ pub fn guard() -> Guard {
                 "git checkout -b fix",
                 "git rm old",
                 "git clean -nd old",
+                "git branch -a",
+                "git branch -m fix",
+                "git push origin fix",
+                "git push origin a:b",
+                "git tag -d v1",
+                "git worktree add ../b",
+                "git worktree list",
+                "git commit -m 'git branch -D fix'",
                 "git clean -fd --dry-run",
                 "git rm -rfn old",
                 "git commit -m 'git reset --hard'",
@@ -259,7 +283,8 @@ fn may_discard(asked: &Asked<'_>) -> bool {
     asked
         .ran()
         .iter()
-        .any(|ran| ran.program == "git" && discards(ran) != Discards::Never)
+        .filter(|ran| ran.program == "git")
+        .any(|ran| discards(ran) != Discards::Never || deletes(ran))
 }
 
 fn copies_what_is_lost(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<Option<Found>> {
@@ -303,9 +328,7 @@ fn no_copy(why: &str) -> Found {
     Found {
         answer: Answer::Warn,
         advice: Advice {
-            reason: format!(
-                "wf made no copy of the uncommitted files this git command may discard: {why}."
-            ),
+            reason: format!("wf made no copy of what this git command may discard: {why}."),
             instead: String::from("What it discards cannot be brought back with kept restore."),
         },
     }
@@ -322,6 +345,7 @@ struct Call {
 #[derive(Default)]
 struct Lost {
     in_checkouts: BTreeMap<PathBuf, LostHere>,
+    deleted: Deleted,
     somewhere_unknown: bool,
 }
 
@@ -336,6 +360,7 @@ struct LostHere {
     may_stage_ignored_first: bool,
     may_lose_ignored: bool,
     is_acted_on: bool,
+    with_its_tree: Option<LostTree>,
 }
 
 impl Call {
@@ -343,6 +368,24 @@ impl Call {
         let mut lost = self.lost()?;
         lost.in_checkouts.retain(|_, here| here.is_acted_on);
         let order_is_unknown = self.may_run_out_of_order();
+        let mut told = Vec::new();
+        let mut deleted = Vec::new();
+        for found in std::mem::take(&mut lost.deleted).lost() {
+            let mut found = match found {
+                Ok(found) => found,
+                Err(error) => {
+                    told.push(no_copy(&format!("{error:#}")));
+                    continue;
+                }
+            };
+            for tree in std::mem::take(&mut found.trees) {
+                let here = lost.in_checkouts.entry(tree.path.clone()).or_default();
+                here.act_on();
+                here.discarded.extend(tree.files.iter().cloned());
+                here.with_its_tree = Some(tree);
+            }
+            deleted.push(found);
+        }
         for (top, here) in &mut lost.in_checkouts {
             if order_is_unknown {
                 here.act_on();
@@ -353,7 +396,17 @@ impl Call {
                 return Ok(Some(refused));
             }
         }
-        let mut told = Vec::new();
+        for found in deleted {
+            if let Some(commits) = &found.commits {
+                let kept = self.keep_commits(commits).map(|mut kept| {
+                    let on_the_default = found.told_of_changes_on_the_default(commits);
+                    kept.advice.reason.push_str(&on_the_default);
+                    kept
+                });
+                told.push(kept.unwrap_or_else(|error| no_copy(&format!("{error:#}"))));
+            }
+            told.extend(found.not_known.iter().map(|why| no_copy(why)));
+        }
         for (top, here) in lost.in_checkouts {
             if here.may_lose_ignored {
                 told.push(no_copy(
@@ -373,29 +426,41 @@ impl Call {
         let mut files = here.discarded;
         files.extend(here.untracked);
         let uncopied = here.may_overwrite_uncopied;
+        let mut not_kept = [uncopied.clone(), here.ignored].concat();
+        let (made_again_with, commits) = match here.with_its_tree {
+            Some(tree) => {
+                let named: Vec<String> = tree
+                    .not_copied
+                    .into_iter()
+                    .filter(|name| !not_kept.contains(name))
+                    .collect();
+                not_kept.extend(named);
+                (Some(tree.made_again_with), tree.commits)
+            }
+            None => (None, None),
+        };
         let before = Before {
             checkout: top.to_string_lossy().into_owned(),
             session: self.session.clone(),
             command: self.command.clone(),
-            not_kept: [uncopied.clone(), here.ignored].concat(),
+            not_kept,
+            commits: commits.as_ref().map_or(0, |commits| commits.count),
+            branches: commits
+                .as_ref()
+                .map(|commits| commits.branches.clone())
+                .unwrap_or_default(),
+            made_again_with,
         };
-        let Some(copy) = kept::keep(top, &files, before, self.now)? else {
+        let tips = commits.map(|commits| commits.tips).unwrap_or_default();
+        let Some(copy) = kept::keep(top, &files, &tips, before, self.now)? else {
             return Ok((!uncopied.is_empty())
                 .then(|| no_copy(&format!("it may overwrite {}", uncopied.join(", and ")))));
         };
-        if let Err(error) = kept::drop_old(top, self.now) {
-            tracing::warn!(name: "kept.not_dropped", error = format!("{error:#}"), "kept.not_dropped");
+        self.drop_old_copies(top);
+        let mut command = restores(&copy.id, &copy.before.checkout)?;
+        if let Some(makes_it) = &copy.before.made_again_with {
+            command = format!("{makes_it} && {command}");
         }
-        let factory = wf::executable()?.to_string_lossy().into_owned();
-        let command = [
-            &factory,
-            "kept",
-            "restore",
-            &copy.id,
-            "--checkout",
-            &copy.before.checkout,
-        ]
-        .map(str::to_owned);
         let not_kept = &copy.before.not_kept;
         let not_kept = if not_kept.is_empty() {
             String::new()
@@ -414,21 +479,68 @@ impl Call {
             answer: Answer::Warn,
             advice: Advice {
                 reason: format!(
-                    "wf copied {count} uncommitted file{} in {} before this git command.",
+                    "wf copied {count} uncommitted file{}{} in {} before this git command.",
                     if count == 1 { "" } else { "s" },
+                    match copy.before.commits {
+                        0 => String::new(),
+                        commits => format!(" and kept {} found nowhere else", in_commits(commits)),
+                    },
                     copy.before.checkout
                 ),
-                instead: format!(
-                    "To get what it discards back, run: {}{}",
-                    lane::shell_join(&command),
-                    not_kept
-                ),
+                instead: format!("To get what it discards back, run: {command}{not_kept}"),
             },
         }))
     }
 
+    fn keep_commits(&self, lost: &LostCommits) -> anyhow::Result<Found> {
+        let place = lost.place.to_string_lossy().into_owned();
+        let before = Before {
+            checkout: place.clone(),
+            session: self.session.clone(),
+            command: self.command.clone(),
+            commits: lost.count,
+            branches: lost.branches.clone(),
+            ..Before::default()
+        };
+        let copy = kept::keep(&lost.place, &BTreeSet::new(), &lost.tips, before, self.now)?
+            .context("no commit was there to keep")?;
+        self.drop_old_copies(&lost.place);
+        let names: Vec<&str> = lost
+            .branches
+            .iter()
+            .map(|kept| kept.name.as_str())
+            .collect();
+        Ok(Found {
+            answer: Answer::Warn,
+            advice: Advice {
+                reason: format!(
+                    "wf kept {} of {} that no other branch, tag or remote-tracking ref holds.",
+                    in_commits(lost.count),
+                    some_of(&names)
+                ),
+                instead: format!(
+                    "To get {} back as {}, run: {}",
+                    if lost.count == 1 { "it" } else { "them" },
+                    if names.len() == 1 {
+                        "a branch"
+                    } else {
+                        "branches"
+                    },
+                    restores(&copy.id, &place)?
+                ),
+            },
+        })
+    }
+
+    fn drop_old_copies(&self, top: &Path) {
+        if let Err(error) = kept::drop_old(top, self.now) {
+            tracing::warn!(name: "kept.not_dropped", error = format!("{error:#}"), "kept.not_dropped");
+        }
+    }
+
     fn lost(&self) -> anyhow::Result<Lost> {
         let mut lost = Lost::default();
+        let counted = Counted::in_loops_of(&pipelines(&self.command));
         let mut folders = Folders::from(&self.folder, self.leaves_a_folder_again());
         let mut refs_may_have_moved =
             self.may_run_out_of_order() && self.ran.iter().any(may_move_refs);
@@ -439,6 +551,20 @@ impl Call {
                 continue;
             }
             if ran.program != "git" {
+                continue;
+            }
+            if deletes(ran) || deletes_a_tag(ran) {
+                if folders.is_lost {
+                    lost.somewhere_unknown |= deletes(ran);
+                    if !folders.may_be_in_any {
+                        continue;
+                    }
+                }
+                for ran in counted.each_time(ran) {
+                    for folder in folders.git_may_run_in() {
+                        lost.somewhere_unknown |= !lost.deleted.add(&ran, folder)?;
+                    }
+                }
                 continue;
             }
             let discards = discards(ran);
@@ -743,6 +869,10 @@ fn untracked_over_the_limit<'a>(
 }
 
 fn holds_ignored_files(top: &Path) -> anyhow::Result<bool> {
+    Ok(!ignored_files(top)?.is_empty())
+}
+
+fn ignored_files(top: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let ignored = [
         "ls-files",
         "--others",
@@ -751,7 +881,8 @@ fn holds_ignored_files(top: &Path) -> anyhow::Result<bool> {
         "--directory",
         "-z",
     ];
-    Ok(!Git::new(top, &ignored).bytes()?.is_empty())
+    let answer = Git::new(top, &ignored).bytes()?;
+    Ok(fields(&answer).map(path_of).collect())
 }
 
 fn uncommitted(top: &Path, untracked: &str) -> anyhow::Result<Vec<PathBuf>> {
@@ -768,6 +899,26 @@ fn uncommitted(top: &Path, untracked: &str) -> anyhow::Result<Vec<PathBuf>> {
         .filter_map(|entry| entry.split_at_checked(3))
         .map(|(_, path)| path_of(path))
         .collect())
+}
+
+fn in_commits(count: usize) -> String {
+    format!("{count} commit{}", if count == 1 { "" } else { "s" })
+}
+
+fn some_of(names: &[&str]) -> String {
+    let more = names.len().saturating_sub(NAMED_AT_MOST);
+    let named = names[..names.len() - more].join(", ");
+    if more > 0 {
+        format!("{named} and {more} more")
+    } else {
+        named
+    }
+}
+
+fn restores(id: &str, checkout: &str) -> anyhow::Result<String> {
+    let factory = wf::executable()?.to_string_lossy().into_owned();
+    let command = [&factory, "kept", "restore", id, "--checkout", checkout];
+    Ok(lane::shell_join(&command.map(str::to_owned)))
 }
 
 fn megabytes(bytes: u64) -> u64 {

@@ -45,6 +45,11 @@ impl<'a> Git<'a> {
         self
     }
 
+    pub fn paths(mut self, paths: impl Iterator<Item = PathBuf>) -> Git<'a> {
+        self.command.arg("--").args(paths);
+        self
+    }
+
     pub fn env(mut self, name: &str, value: impl AsRef<OsStr>) -> Git<'a> {
         self.command.env(name, value);
         self
@@ -117,6 +122,17 @@ pub fn fields(answer: &[u8]) -> impl Iterator<Item = &[u8]> {
 
 pub fn path_of(bytes: &[u8]) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(bytes))
+}
+
+pub fn git_folder_of(folder: &Path, which: &str) -> anyhow::Result<PathBuf> {
+    let answer = Git::new(folder, &["rev-parse", "--path-format=absolute", which])
+        .bytes()
+        .with_context(|| format!("{} is in no git repository", folder.display()))?;
+    Ok(path_of(answer.strip_suffix(b"\n").unwrap_or(&answer)))
+}
+
+pub fn top_or_git_folder_of(folder: &Path) -> anyhow::Result<PathBuf> {
+    top_of(folder).or_else(|_| git_folder_of(folder, "--git-dir"))
 }
 
 pub fn top_of(folder: &Path) -> anyhow::Result<PathBuf> {

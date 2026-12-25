@@ -89,6 +89,67 @@ fn the_command_a_session_is_told_brings_back_what_its_reset_and_clean_threw_away
     assert_eq!(fired[0]["guard"], "uncommitted");
 }
 
+#[test]
+fn the_command_a_session_is_told_brings_back_a_deleted_branch_and_a_removed_work_tree() {
+    let world = tempfile::tempdir().unwrap();
+    let state = world.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let repo = world.path().canonicalize().unwrap().join("a repo");
+    let tree = repo.with_file_name("a tree");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let commit = |folder: &Path, file: &str| {
+        std::fs::write(folder.join(file), file).unwrap();
+        git(folder, &["add", file]);
+        git(folder, &["commit", "-q", "-m", file]);
+        git(folder, &["rev-parse", "HEAD"])
+    };
+    commit(&repo, "first");
+    git(&repo, &["switch", "-q", "-c", "x"]);
+    commit(&repo, "second");
+    let on_the_branch = commit(&repo, "third");
+    git(&repo, &["switch", "-q", "main"]);
+    let shown = tree.to_str().unwrap();
+    git(&repo, &["worktree", "add", "-q", "--detach", shown]);
+    let on_the_tree = commit(&tree, "fourth");
+    std::fs::write(tree.join("loose"), "untracked").unwrap();
+    let runs = |said: &str| {
+        let (_, command) = said.split_once("run: ").unwrap();
+        let ran = support::in_the_shell_of(world.path(), &state, None, command)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{command}: {ran:?}");
+    };
+
+    let said = hook_says(&state, &repo, "git branch -D x").unwrap();
+    assert_eq!(said.lines().count(), 1, "{said}");
+    assert!(said.contains("kept 2 commits"), "{said}");
+    git(&repo, &["branch", "-q", "-D", "x"]);
+    runs(&said);
+    assert_eq!(git(&repo, &["rev-parse", "x"]), on_the_branch);
+
+    let said = hook_says(&state, &repo, "git worktree remove --force '../a tree'").unwrap();
+    git(&repo, &["worktree", "remove", "--force", shown]);
+    let listed = kept(&state, &repo, &["list"]);
+    let copy = &listed[1];
+    assert_eq!(copy["files"], json!(["loose"]));
+    assert_eq!(copy["commits"], 1);
+    let refused = wfactory(&state)
+        .args(["kept", "restore", copy["id"].as_str().unwrap()])
+        .current_dir(&repo)
+        .env("WF_STATE_DIR", &state)
+        .output()
+        .unwrap();
+    let why = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success() && why.contains("worktree add"),
+        "{why}"
+    );
+    runs(&said);
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), on_the_tree);
+    assert_eq!(std::fs::read(tree.join("loose")).unwrap(), b"untracked");
+}
+
 struct Past {
     dir: tempfile::TempDir,
 }

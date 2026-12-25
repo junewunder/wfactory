@@ -1,3 +1,4 @@
+mod branches;
 mod command;
 mod restore;
 
@@ -13,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::git::{Git, fields, path_of};
 
+pub use branches::restore_branches;
 pub use command::register;
 pub use restore::restore;
 
@@ -24,7 +26,7 @@ const FILES: &str = "files/";
 const STAGED: &str = "staged/";
 const PERMISSIONS: &str = "permissions";
 const ID_LENGTH: usize = 12;
-const SUBJECT: &str = "Uncommitted files wf kept before a git command discarded them";
+const SUBJECT: &str = "Work wf kept before a git command discarded it";
 const REGULAR: &str = "100644";
 const EXECUTABLE: &str = "100755";
 const SYMLINK: &str = "120000";
@@ -38,6 +40,18 @@ pub struct Before {
     pub session: String,
     pub command: String,
     pub not_kept: Vec<String>,
+    #[serde(default)]
+    pub commits: usize,
+    #[serde(default)]
+    pub branches: Vec<Branch>,
+    #[serde(default)]
+    pub made_again_with: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Branch {
+    pub name: String,
+    pub commit: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -63,6 +77,7 @@ struct Blob {
 pub fn keep(
     top: &Path,
     files: &BTreeSet<PathBuf>,
+    tips: &[String],
     mut before: Before,
     now: Timestamp,
 ) -> anyhow::Result<Option<Copy>> {
@@ -77,9 +92,13 @@ pub fn keep(
             wanted.insert(file, metadata);
         }
     }
-    let mut staged = staged(top)?;
+    let mut staged = if files.is_empty() {
+        BTreeMap::new()
+    } else {
+        staged(top)?
+    };
     staged.retain(|path, _| files.contains(path));
-    if wanted.is_empty() && staged.is_empty() {
+    if wanted.is_empty() && staged.is_empty() && tips.is_empty() {
         return Ok(None);
     }
     let named = repositories
@@ -123,7 +142,11 @@ pub fn keep(
     let tree = on_the_temporary_index(&["write-tree"]).text()?;
     let message = format!("{SUBJECT}\n\n{}\n", serde_json::to_string(&before)?);
     let date = format!("@{} +0000", now.as_second());
-    let commit = Git::new(top, &["commit-tree", &tree, "-F", "-"])
+    let mut makes_the_commit = vec!["commit-tree", &tree, "-F", "-"];
+    for tip in tips {
+        makes_the_commit.extend(["-p", tip]);
+    }
+    let commit = Git::new(top, &makes_the_commit)
         .env("GIT_AUTHOR_NAME", "wf")
         .env("GIT_AUTHOR_EMAIL", "wf@localhost")
         .env("GIT_AUTHOR_DATE", &date)

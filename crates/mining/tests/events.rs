@@ -212,6 +212,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "keeper.tidy_failed",
     "keeper.units_not_counted",
     "kept.dropped",
+    "kept.not_compared",
     "kept.not_dropped",
     "kept_still.changes_not_read",
     "kept_still.conflicts_not_read",

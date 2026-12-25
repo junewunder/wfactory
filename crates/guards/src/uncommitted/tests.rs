@@ -1,7 +1,9 @@
+mod deleted;
+
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
-use wf::report::shell::{Variables, everything_ran, pipelines};
+use wf::report::shell::{Variables, everything_ran};
 
 use super::*;
 use crate::kept::{KEPT_FOR, drop_old, drop_one, list, restore};

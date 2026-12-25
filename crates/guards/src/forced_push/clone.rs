@@ -38,7 +38,7 @@ pub struct Commit {
 }
 
 impl CloneHere<'_> {
-    fn git(&self, args: &[&str]) -> Git<'_> {
+    pub fn git(&self, args: &[&str]) -> Git<'_> {
         Git::new(self.folder, args)
             .env(lane::GIT_PROTOCOLS_ENV, NO_PROTOCOL)
             .env(NO_LAZY_FETCH_ENV, "1")
