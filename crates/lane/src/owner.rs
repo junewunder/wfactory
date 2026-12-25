@@ -488,7 +488,7 @@ impl OwnerScope {
             let now = runner.clock.now();
             let job = Jobs::new(runner.store, runner.os).observe(job.id, now)?;
             let limit = tag.time_limit();
-            if OwnerScope::live(&job) && now.duration_since(job.launched_at) > limit {
+            if OwnerScope::live(&job) && job.ran_so_far(runner.os, now) > limit {
                 let after = Jobs::new(runner.store, runner.os).stop_past_limit(
                     job.id,
                     SESSION_ACTOR,

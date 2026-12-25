@@ -104,6 +104,7 @@ fn ended(how: How, second: i64) -> Observed {
         memory_peak: Some(2048),
         cpu_ns: Some(99),
         timed_out: false,
+        asleep: None,
     })
 }
 
@@ -267,6 +268,86 @@ fn a_job_with_a_limit_carries_it_to_the_os_and_the_os_stopping_it_there_reads_as
     assert_eq!(
         jobs::stopped_past_limit(store.sql().unwrap(), job.id).unwrap(),
         Some(limit)
+    );
+}
+
+fn ended_after_sleeping(second: i64, asleep: u64, timed_out: bool) -> Observed {
+    Observed::Ended(End {
+        how: How::Exited { code: 0 },
+        ended_at: Some(at(second)),
+        memory_peak: None,
+        cpu_ns: None,
+        timed_out,
+        asleep: Some(Duration::from_secs(asleep)),
+    })
+}
+
+#[test]
+fn a_job_is_as_long_as_the_machine_was_awake_for_it() {
+    const HOUR: i64 = 3600;
+    let minutes = SignedDuration::from_mins;
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let request = Request {
+        time_limit: Some(minutes(10)),
+        ..fixture.request()
+    };
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let job = jobs.launch(&request, "owner", at(0)).unwrap();
+    let running = Observed::Running {
+        pid: 7,
+        memory_in_use: None,
+    };
+    fixture.os.set(&job.name, running);
+    fixture
+        .os
+        .set_asleep(&job.name, Duration::from_secs(8 * 3600));
+    let end = 8 * HOUR + 8 * 60;
+    let job = jobs.observe(job.id, at(end)).unwrap();
+    assert_eq!(jobs.ran_so_far(&job, at(end)), minutes(8));
+    fixture
+        .os
+        .set(&job.name, ended_after_sleeping(end, 8 * 3600, false));
+    let done = jobs.observe(job.id, at(end)).unwrap();
+    assert!(done.ending.as_ref().unwrap().succeeded());
+    assert_eq!(done.ran(), Some(minutes(8)));
+    assert_eq!(done.asleep_in_all(), SignedDuration::from_hours(8));
+
+    let next = jobs.launch(&request, "owner", at(end)).unwrap();
+    assert_eq!(
+        jobs.lengths_of_good_runs_before(&next).unwrap(),
+        [minutes(8)]
+    );
+    fixture.count(
+        "UPDATE job SET ending = json_remove(ending, '$.asleep_ms') WHERE id = 1 RETURNING id",
+    );
+    let stored_before = jobs.show(done.id).unwrap().0;
+    assert_eq!(stored_before.asleep_in_all(), SignedDuration::ZERO);
+    assert_eq!(stored_before.ran(), Some(minutes(8 * 60 + 8)));
+}
+
+#[test]
+fn a_clock_set_back_gives_no_negative_length_and_hides_no_limit_the_runner_kept() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let request = Request {
+        time_limit: Some(SignedDuration::from_mins(10)),
+        ..fixture.request()
+    };
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    for (timed_out, passed) in [(false, true), (true, false)] {
+        let job = jobs.launch(&request, "owner", at(7200)).unwrap();
+        fixture
+            .os
+            .set(&job.name, ended_after_sleeping(4080, 0, timed_out));
+        let done = jobs.observe(job.id, at(4080)).unwrap();
+        assert_eq!(done.ran(), Some(SignedDuration::ZERO));
+        assert_eq!(done.ending.unwrap().succeeded(), passed);
+    }
+    let next = jobs.launch(&request, "owner", at(7200)).unwrap();
+    assert_eq!(
+        jobs.lengths_of_good_runs_before(&next).unwrap(),
+        [SignedDuration::ZERO]
     );
 }
 
@@ -1355,6 +1436,7 @@ fn peaked(bytes: u64, second: i64) -> Observed {
         memory_peak: Some(bytes),
         cpu_ns: None,
         timed_out: false,
+        asleep: None,
     })
 }
 
@@ -2923,6 +3005,10 @@ impl Os for SlowToRead {
         self.os.cpu_used(name)
     }
 
+    fn asleep(&self, name: &JobName) -> Option<Duration> {
+        self.os.asleep(name)
+    }
+
     fn waits_for_folder(&self, name: &JobName) -> Result<Option<os::HeldFolder>, String> {
         self.os.waits_for_folder(name)
     }
@@ -3149,6 +3235,7 @@ fn a_stalled_launch_is_counted_at_its_commands_earlier_peak_as_it_was_admitted()
             memory_peak: Some(8 * GIB),
             cpu_ns: None,
             timed_out: false,
+            asleep: None,
         }),
     );
     theirs.observe(earlier.id, at(-50)).unwrap();
@@ -4085,6 +4172,10 @@ impl Os for OneWontUnload {
 
     fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable> {
         self.os.cpu_used(name)
+    }
+
+    fn asleep(&self, name: &JobName) -> Option<Duration> {
+        self.os.asleep(name)
     }
 
     fn waits_for_folder(&self, name: &JobName) -> Result<Option<os::HeldFolder>, String> {
@@ -5206,6 +5297,7 @@ fn a_job_that_declares_no_memory_is_sized_by_its_earlier_run_while_memory_is_hel
             memory_peak: Some(4 * GIB),
             cpu_ns: None,
             timed_out: false,
+            asleep: None,
         }),
     );
     Jobs::new(&mut factory.store, &fixture.os)

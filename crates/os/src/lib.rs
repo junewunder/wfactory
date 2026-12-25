@@ -2,6 +2,7 @@
 
 mod admits;
 mod apart;
+mod asleep;
 mod awake;
 mod boot;
 mod build;
@@ -209,6 +210,7 @@ pub struct End {
     pub memory_peak: Option<u64>,
     pub cpu_ns: Option<u64>,
     pub timed_out: bool,
+    pub asleep: Option<Duration>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,6 +297,7 @@ pub trait Os {
     }
     fn memory_held(&self, name: &JobName) -> Memory;
     fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable>;
+    fn asleep(&self, name: &JobName) -> Option<Duration>;
     fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String>;
     fn held_peak(&self, name: &JobName) -> Option<HeldPeak>;
     fn keep_held_peak(&self, name: &JobName, peak: Option<HeldPeak>) -> Result<(), Unreachable>;

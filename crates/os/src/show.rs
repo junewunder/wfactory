@@ -207,6 +207,7 @@ fn ended(props: &Props<'_>) -> Result<Observed, String> {
         memory_peak: props.quantity("MemoryPeak"),
         cpu_ns: props.quantity(CPU_PROPERTY),
         timed_out: result == TIMED_OUT_RESULT,
+        asleep: None,
     }))
 }
 
@@ -393,6 +394,7 @@ CPUUsageNSec=31046000
                 memory_peak: Some(1_835_008),
                 cpu_ns: Some(4_072_000),
                 timed_out: false,
+                asleep: None,
             })
         );
     }

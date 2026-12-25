@@ -337,3 +337,54 @@ fn a_session_whose_lane_died_is_counted_once_when_its_step_ends_and_by_its_job_w
     assert_eq!(used().ran, ran_in_all(&harness));
     assert!(used().ran.is_positive());
 }
+
+#[test]
+fn time_the_machine_slept_during_a_session_uses_up_no_session_time() {
+    let harness = Harness::new();
+    add(&harness);
+    let night = SignedDuration::from_hours(8);
+    let Observed::Ended(end) = exited(1) else {
+        unreachable!("exited is an end");
+    };
+    let slept = Observed::Ended(os::End {
+        asleep: Some(night.unsigned_abs()),
+        ..end
+    });
+    harness.plan(SessionPlan::ends(vec![RUNNING, slept]));
+    let clock = std::sync::Arc::downgrade(&harness.clock);
+    let awake = std::sync::atomic::AtomicBool::new(true);
+    harness.clock.on_sleep(move |_| {
+        if awake.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            clock.upgrade().unwrap().suspend(night);
+        }
+    });
+    let allows = Allows {
+        tokens: None,
+        time: Some(SignedDuration::from_hours(2)),
+    };
+    work(&harness, allows, Mode::Once, one_session);
+    let awake = ran_in_all(&harness) - night;
+    assert!(
+        awake.is_positive() && awake < SignedDuration::from_mins(1),
+        "{awake:#}"
+    );
+    let used = || {
+        tracker::used_since_requeue(&harness.sql(), UNIT)
+            .unwrap()
+            .ran
+    };
+    assert_eq!(used(), awake, "as the session's step kept it");
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = work(&harness, allows, Mode::Once, one_session);
+    assert_eq!(state(&harness), State::Done, "{settled:?}");
+
+    harness
+        .sql()
+        .execute("DELETE FROM session_used", [])
+        .unwrap();
+    assert_eq!(
+        used(),
+        ran_in_all(&harness) - night,
+        "as the job's ending tells it"
+    );
+}

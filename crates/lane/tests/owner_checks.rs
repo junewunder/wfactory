@@ -215,6 +215,28 @@ fn a_check_past_its_limit_is_stopped_and_failed() {
 }
 
 #[test]
+fn a_check_the_machine_slept_through_is_past_no_limit_for_a_server_that_finds_it() {
+    let harness = Harness::new();
+    harness.check_ends(GATE, vec![RUNNING]);
+    let left = session(&harness).looks().job().unwrap();
+    let name = harness.os.starts().last().unwrap().name.clone();
+    let slept = SignedDuration::from_hours(8);
+    harness.clock.suspend(slept);
+    harness.os.set_asleep(&name, slept.unsigned_abs());
+    let mut found = session(&harness);
+    let stopped =
+        found.with_runner(|_, runner, _, _| lane::OwnerScope::stop_overrun(runner).unwrap());
+    assert_eq!(stopped, []);
+    assert_eq!(found.looks().verdict(), "running");
+    assert_eq!(harness.os.stops(), []);
+
+    harness.os.set_asleep(&name, std::time::Duration::ZERO);
+    let stopped =
+        found.with_runner(|_, runner, _, _| lane::OwnerScope::stop_overrun(runner).unwrap());
+    assert_eq!(stopped, [left]);
+}
+
+#[test]
 fn a_replaced_server_joins_the_run_left_going_and_its_pass_counts() {
     let harness = Harness::new();
     harness.check_ends(GATE, vec![RUNNING, RUNNING, RUNNING, exited(0)]);
@@ -439,6 +461,7 @@ fn exited_at(code: i32, at: Timestamp) -> Observed {
         memory_peak: None,
         cpu_ns: None,
         timed_out: false,
+        asleep: None,
     })
 }
 

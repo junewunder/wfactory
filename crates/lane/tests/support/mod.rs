@@ -126,6 +126,7 @@ pub fn ended(how: How) -> Observed {
         memory_peak: None,
         cpu_ns: None,
         timed_out: false,
+        asleep: None,
     })
 }
 

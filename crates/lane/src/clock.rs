@@ -91,6 +91,13 @@ impl Stopwatch {
         }
     }
 
+    pub fn of_a_job(clock: &dyn Clock, os: &dyn os::Os, job: &jobs::Job) -> Stopwatch {
+        Stopwatch {
+            before: job.ran_so_far(os, clock.now()),
+            from: clock.awake(),
+        }
+    }
+
     pub fn elapsed(&self, clock: &dyn Clock) -> SignedDuration {
         self.before
             .saturating_add(clock.awake().saturating_sub(self.from))

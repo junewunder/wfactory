@@ -311,7 +311,7 @@ pub(crate) fn stop_started_jobs_past_their_limit(
         let ran = watched
             .started
             .entry(job.job)
-            .or_insert_with(|| Stopwatch::since(clock, found.launched_at))
+            .or_insert_with(|| Stopwatch::of_a_job(clock, os, &found))
             .elapsed(clock);
         if ran <= job.time_limit {
             continue;

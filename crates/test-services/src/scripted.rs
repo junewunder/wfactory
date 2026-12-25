@@ -88,6 +88,7 @@ struct Script {
     cpu_used_by_all: Option<Duration>,
     held: BTreeMap<JobName, Memory>,
     cpu_used: BTreeMap<JobName, Duration>,
+    asleep: BTreeMap<JobName, Duration>,
     held_folders: BTreeMap<JobName, Result<HeldFolder, String>>,
     held_unread: BTreeMap<JobName, String>,
     peaks: BTreeMap<JobName, HeldPeak>,
@@ -123,6 +124,7 @@ impl Default for Script {
             cpu_used_by_all: None,
             held: BTreeMap::new(),
             cpu_used: BTreeMap::new(),
+            asleep: BTreeMap::new(),
             held_folders: BTreeMap::new(),
             held_unread: BTreeMap::new(),
             peaks: BTreeMap::new(),
@@ -307,6 +309,10 @@ impl Scripted {
 
     pub fn set_cpu_used(&self, name: &JobName, used: Duration) {
         self.script().cpu_used.insert(name.clone(), used);
+    }
+
+    pub fn set_asleep(&self, name: &JobName, asleep: Duration) {
+        self.script().asleep.insert(name.clone(), asleep);
     }
 
     pub fn set_waits_for_folder(&self, name: &JobName, waits: Result<Option<HeldFolder>, String>) {
@@ -712,6 +718,10 @@ impl Os for Scripted {
     fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable> {
         let script = self.record(Call::CpuUsed(name.clone()))?;
         Ok(script.cpu_used.get(name).copied())
+    }
+
+    fn asleep(&self, name: &JobName) -> Option<Duration> {
+        self.script().asleep.get(name).copied()
     }
 
     fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String> {

@@ -54,6 +54,7 @@ fn ended(how: How) -> Observed {
         memory_peak: None,
         cpu_ns: None,
         timed_out: false,
+        asleep: None,
     })
 }
 
@@ -1691,6 +1692,7 @@ fn a_command_stopped_at_its_time_limit_has_not_settled_the_conflict() {
             memory_peak: None,
             cpu_ns: None,
             timed_out: true,
+            asleep: None,
         })]
     });
     let minutes = Cell::new(0);

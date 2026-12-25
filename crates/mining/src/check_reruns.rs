@@ -13,7 +13,8 @@ pub const CHECK_RERUN_UNCHANGED: &str = "check-rerun-unchanged";
 
 const RUNS: &str = "
 SELECT job.id, job.tag, job.launched_at, job.ended_at,
-  tree.check_name, tree.command, tree.started_on, tree.passed_on IS NOT NULL
+  tree.check_name, tree.command, tree.started_on, tree.passed_on IS NOT NULL,
+  coalesce(json_extract(job.ending, '$.asleep_ms'), 0)
 FROM state.job AS job LEFT JOIN state.session_check_tree AS tree ON tree.job = job.id
 WHERE job.tag IS NOT NULL
 ORDER BY job.id";
@@ -162,9 +163,10 @@ impl StateLog {
                 command,
                 tree,
                 passed,
+                asleep_ms,
             ] = row.as_slice()
             else {
-                anyhow::bail!("the store gave a job with {} columns, not 8", row.len());
+                anyhow::bail!("the store gave a job with {} columns, not 9", row.len());
             };
             let Some(tag) = tag.as_str().and_then(CheckRunTag::parse) else {
                 continue;
@@ -174,6 +176,7 @@ impl StateLog {
                 .as_i64()
                 .with_context(|| format!("job {job} has no launch time"))?;
             let ended_at_ms = ended_at.as_i64();
+            let asleep_ms = asleep_ms.as_i64().unwrap_or(0);
             let in_the_period = since_micros.is_none_or(|since| {
                 ended_at_ms.is_none_or(|ended| ended.saturating_mul(1000) >= since)
             });
@@ -205,7 +208,8 @@ impl StateLog {
                         unit: same.unit,
                         attempt: tag.attempt,
                         tree: same.tree,
-                        took_ms: ended_at_ms.map(|ended| ended - launched_at_ms),
+                        took_ms: ended_at_ms
+                            .map(|ended| (ended - launched_at_ms - asleep_ms).max(0)),
                     });
                 }
             }

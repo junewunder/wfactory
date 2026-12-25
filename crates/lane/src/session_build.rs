@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use jiff::SignedDuration;
 use jobs::{Job, JobId};
 use machines::Machine;
 use machines::entry::State;
@@ -548,7 +547,7 @@ impl SessionScope {
         key: &str,
         job: &Job,
     ) -> Result<Got, Error> {
-        let watch = Stopwatch::since(runner.clock, job.launched_at);
+        let watch = Stopwatch::of_a_job(runner.clock, runner.os, job);
         loop {
             let now = runner.clock.now();
             let job = runner.jobs().observe(job.id, now)?;
@@ -632,9 +631,7 @@ fn build_ended(
         job: job.id,
         what_failed: what_failed(&judged, &job.spec.output)?,
         judged,
-        ran: job.ended_at.map_or(SignedDuration::ZERO, |at| {
-            at.duration_since(job.launched_at)
-        }),
+        ran: job.ran().unwrap_or_default(),
         output: job.spec.output.clone(),
         output_tail: output_tail(&job.spec.output)?,
         reuse: Some(Reuse::AdvisoryOnly),

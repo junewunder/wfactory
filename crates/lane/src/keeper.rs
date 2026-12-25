@@ -289,14 +289,11 @@ impl Seen {
         self.latest().is_some_and(|job| !job.state.is_final())
     }
 
-    fn outlived_a_retry(&self, since: Timestamp, now: Timestamp) -> bool {
+    fn outlived_a_retry(&self, os: &dyn Os, since: Timestamp, now: Timestamp) -> bool {
         self.jobs
             .iter()
             .filter(|job| job.launched_at >= since)
-            .any(|job| {
-                let until = job.ended_at.unwrap_or(now);
-                until.duration_since(job.launched_at) >= DIES_FAST_WITHIN
-            })
+            .any(|job| job.ran_so_far(os, now) >= DIES_FAST_WITHIN)
     }
 
     fn fast_deaths(&self, since: Timestamp) -> Vec<&Job> {
@@ -325,10 +322,7 @@ fn died_fast(job: &Job) -> bool {
         Ended::Exited { code } => code != 0 && code != i32::from(os::LOOK_AGAIN_EXIT),
         Ended::Signaled { .. } | Ended::OutOfMemory | Ended::Lost { .. } => true,
     };
-    let lived = job
-        .ended_at
-        .map(|ended| ended.duration_since(job.launched_at));
-    died && lived.is_some_and(|lived| lived < DIES_FAST_WITHIN)
+    died && job.ran().is_some_and(|lived| lived < DIES_FAST_WITHIN)
 }
 
 fn how_it_ended(job: &Job) -> String {
@@ -574,7 +568,7 @@ impl<'a> Keeper<'a> {
             .filter(|(member, seen)| {
                 run.retrying
                     .get(&member.seat())
-                    .is_some_and(|retry| seen.outlived_a_retry(retry.since, now))
+                    .is_some_and(|retry| seen.outlived_a_retry(self.os, retry.since, now))
             })
             .map(|(member, _)| member.seat())
             .collect();

@@ -44,6 +44,7 @@ impl Factory {
                 memory_peak: None,
                 cpu_ns: None,
                 timed_out: false,
+                asleep: None,
             })]
         });
         let keeper = keeper_name(&open(&dir.path().join("state.db"))).unwrap();

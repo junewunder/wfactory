@@ -10,6 +10,7 @@ use machines::Machine;
 use machines::supervised_job::{Event, State};
 use serde::{Deserialize, Serialize};
 
+use crate::asleep::Asleep;
 use crate::job_memory::{JobMemory, MemoryRead};
 use crate::machine_folder::create_for_owner_alone;
 use crate::run::call_ended;
@@ -135,6 +136,7 @@ pub(crate) struct Record {
     pub(crate) stop_timeout: Duration,
     pub(crate) promise: BTreeMap<String, String>,
     pub(crate) memory: Option<MemoryRead>,
+    pub(crate) asleep: Option<Asleep>,
     pub(crate) end: Option<End>,
     pub(crate) lost_at: Option<Timestamp>,
 }
@@ -154,6 +156,7 @@ impl Record {
             stop_timeout,
             promise,
             memory: None,
+            asleep: None,
             end: None,
             lost_at: None,
         }
@@ -394,9 +397,10 @@ impl JobFolder {
         Ok((path, file))
     }
 
-    pub(crate) fn keep_memory(
+    pub(crate) fn keep_reading(
         &self,
         record: &mut Record,
+        asleep: Asleep,
         read: std::result::Result<JobMemory, String>,
     ) {
         let before = record.memory;
@@ -417,10 +421,11 @@ impl JobFolder {
                 "its memory is not known, so no cap can hold: {why}"
             ));
         }
-        if record.memory != before
-            && let Err(error) = self.write(record)
-        {
-            self.note(&format!("its memory could not be recorded: {error}"));
+        record.asleep = Some(asleep);
+        if let Err(error) = self.write(record) {
+            self.note(&format!(
+                "its memory and the time asleep could not be recorded: {error}"
+            ));
         }
     }
 
@@ -548,6 +553,7 @@ mod tests {
             memory_peak: None,
             cpu_ns: None,
             timed_out: false,
+            asleep: None,
         };
         Record {
             state,
@@ -689,6 +695,7 @@ mod tests {
                 memory_peak: None,
                 cpu_ns: None,
                 timed_out: false,
+                asleep: None,
             }),
             ..running()
         };

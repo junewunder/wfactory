@@ -570,6 +570,19 @@ impl Os for Supervised {
         Ok(None)
     }
 
+    fn asleep(&self, name: &JobName) -> Option<Duration> {
+        match self.look(&self.folder_of(name).ok()?).ok()? {
+            Look::Absent | Look::FromAnEarlierBoot => None,
+            Look::Kept(Record { end: Some(end), .. }) => end.asleep,
+            Look::Kept(record) => record
+                .asleep
+                .map(|asleep| asleep.with_a_sleep_its_supervisor_has_not_seen_yet(call_ended())),
+            Look::Orphaned { record, .. } | Look::Lost(record) => {
+                record.asleep.map(|asleep| asleep.so_far)
+            }
+        }
+    }
+
     fn waits_for_folder(&self, _name: &JobName) -> Result<Option<HeldFolder>, String> {
         Ok(None)
     }
@@ -640,8 +653,9 @@ mod tests {
     use machines::supervised_job::State;
 
     use super::Supervised;
+    use crate::asleep::Asleep;
     use crate::supervised_record::{JobFolder, Record, SeenRunning, Started, folder_beside};
-    use crate::{JobName, Observed, Os, Process, Ps};
+    use crate::{End, How, JobName, Observed, Os, Process, Ps};
 
     const THIS_BOOT: &str = "made-up-boot-2";
     const EARLIER_BOOT: &str = "made-up-boot-1";
@@ -712,6 +726,7 @@ mod tests {
             stop_timeout: Duration::from_secs(1),
             promise: BTreeMap::new(),
             memory: None,
+            asleep: None,
             end: None,
             lost_at: None,
         }
@@ -747,6 +762,54 @@ mod tests {
             assert!(world.is_named());
             assert_eq!(world.os.job_of_process(COMMAND), None);
         }
+    }
+
+    #[test]
+    fn the_time_asleep_is_read_from_the_record_and_one_written_before_it_was_kept_still_reads() {
+        const SLEPT: Duration = Duration::from_secs(8 * 60 * 60);
+        let looked_at = crate::run::call_ended();
+        let slept = Record {
+            asleep: Some(Asleep {
+                so_far: SLEPT,
+                looked_at,
+            }),
+            ..running_in(THIS_BOOT)
+        };
+        let ended = Record {
+            state: State::Ended,
+            end: Some(End {
+                how: How::Exited { code: 0 },
+                ended_at: Some(looked_at),
+                memory_peak: None,
+                cpu_ns: None,
+                timed_out: false,
+                asleep: Some(SLEPT),
+            }),
+            ..slept.clone()
+        };
+        for (record, processes) in [
+            (&slept, &[SUPERVISES, RUNS][..]),
+            (&slept, &[RUNS]),
+            (&slept, &[]),
+            (&ended, &[]),
+        ] {
+            let world = World::with(record, processes);
+            assert_eq!(world.os.asleep(&world.name), Some(SLEPT), "{processes:?}");
+        }
+
+        let world = World::with(&ended, &[]);
+        let path = world.folder().path().join("record.json");
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("asleep").unwrap();
+        let end = old["end"].as_object_mut().unwrap();
+        end.remove("asleep").unwrap();
+        std::fs::write(&path, old.to_string()).unwrap();
+        assert!(matches!(
+            world.observe(),
+            Observed::Ended(End { asleep: None, .. })
+        ));
+        assert_eq!(world.os.asleep(&world.name), None);
     }
 
     #[test]

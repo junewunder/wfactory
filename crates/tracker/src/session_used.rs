@@ -42,7 +42,11 @@ pub fn used_since_requeue(conn: &Connection, unit: UnitId) -> Result<UnitUsed, E
     let mut query = conn.prepare_cached(
         "SELECT used.input_tokens, used.cached_input_tokens, used.output_tokens,
            coalesce(used.tokens_are_partial, 0),
-           max(coalesce(used.ran_ms, job.ended_at - job.launched_at, 0), 0)
+           max(coalesce(
+             used.ran_ms,
+             job.ended_at - job.launched_at - coalesce(json_extract(job.ending, '$.asleep_ms'), 0),
+             0
+           ), 0)
          FROM effect
          LEFT JOIN session_used AS used ON used.effect = effect.id
          LEFT JOIN job ON job.tag = 't' || effect.unit || '.a' || effect.attempt || '.s' || effect.seq

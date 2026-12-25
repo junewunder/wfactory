@@ -309,6 +309,7 @@ fn the_end_of_a_run_is_sent_before_the_keeper_that_closed_it_ends() {
             memory_peak: None,
             cpu_ns: None,
             timed_out: false,
+            asleep: None,
         })]
     });
     let kept = factory.keep(factory.sender(|_| Ok(())));

@@ -116,6 +116,7 @@ impl Fleet {
                 memory_peak: None,
                 cpu_ns: None,
                 timed_out: false,
+                asleep: None,
             }),
         );
     }
@@ -216,6 +217,7 @@ fn a_new_process_that_dies_at_once_did_not_come_back_and_the_line_says_what_it_p
                     memory_peak: None,
                     cpu_ns: None,
                     timed_out: false,
+                    asleep: None,
                 }),
             );
         })

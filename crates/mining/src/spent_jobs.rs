@@ -19,7 +19,8 @@ const BYTE_MINUTES_IN_A_GIB_HOUR: i128 = 60 << 30;
 
 const RUNS: &str = "
 SELECT job.id, job.tag, json_extract(job.spec, '$.command'), job.launched_at, job.ended_at,
-  (SELECT sum(most) FROM job_memory WHERE job_memory.job = job.id AND minute >= ?2)
+  (SELECT sum(most) FROM job_memory WHERE job_memory.job = job.id AND minute >= ?2),
+  coalesce(json_extract(job.ending, '$.asleep_ms'), 0)
 FROM job
 WHERE job.ended_at IS NULL OR job.ended_at >= ?1
 ORDER BY job.id";
@@ -147,7 +148,10 @@ pub fn job_runs(
                 Work::Command(shell_join(&command))
             }
         };
+        let asleep_ms: i64 = row.get(6)?;
         let until = ended_at.unwrap_or(now.as_millisecond());
+        let in_the_period = until.saturating_sub(launched_at.max(since_ms));
+        let awake_in_all = until.saturating_sub(launched_at).saturating_sub(asleep_ms);
         runs.push(JobRun {
             job,
             work,
@@ -156,7 +160,7 @@ pub fn job_runs(
                 .and_then(attempt_of_job)
                 .map(|(unit, _)| unit),
             still_running: ended_at.is_none(),
-            time_ms: until.saturating_sub(launched_at.max(since_ms)).max(0),
+            time_ms: in_the_period.min(awake_in_all).max(0),
             memory_byte_minutes: row.get(5)?,
         });
     }

@@ -175,6 +175,7 @@ impl Fixture {
                 memory_peak: None,
                 cpu_ns: None,
                 timed_out: false,
+                asleep: None,
             })]
         });
         let worker = ClaudeCode::new(DEFAULT_MODEL);

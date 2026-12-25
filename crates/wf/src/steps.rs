@@ -77,8 +77,7 @@ impl<W: Fn(&str)> Steps<W> {
         let by_its_job = || {
             let store = self.store()?;
             let job = jobs::load_job(store.sql().ok()?, jobs::JobId(fields.number("job")?)).ok()?;
-            let took = job.ended_at?.duration_since(job.launched_at);
-            i64::try_from(took.as_millis()).ok()
+            i64::try_from(job.ran()?.as_millis()).ok()
         };
         by_its_job()
             .or_else(|| fields.number("duration_ms"))

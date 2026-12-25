@@ -236,7 +236,8 @@ fn outlasting(store: &mut Store, os: &dyn Os, now: Timestamp) -> anyhow::Result<
             continue;
         }
         let waited = jobs.waited_for_folders(job.id, now)?;
-        let since = job.launched_at + waited + limit;
+        let slept = job.asleep(os);
+        let since = job.launched_at + waited + slept + limit;
         if now <= since {
             continue;
         }
@@ -246,6 +247,14 @@ fn outlasting(store: &mut Store, os: &dyn Os, now: Timestamp) -> anyhow::Result<
             format!(
                 ", not counting {:#} it waited for a build folder",
                 whole_seconds(waited)
+            )
+        };
+        let slept_meanwhile = if whole_seconds(slept).is_zero() {
+            String::new()
+        } else {
+            format!(
+                ", not counting {:#} the machine slept",
+                whole_seconds(slept)
             )
         };
         let did_nothing = os
@@ -265,9 +274,9 @@ fn outlasting(store: &mut Store, os: &dyn Os, now: Timestamp) -> anyhow::Result<
             key: format!("outlasting:{}", job.name),
             since,
             reason: format!(
-                "{title:?} (unit {unit}) has run `{}` for {:#}{waited_first}, more than twice the longest of its last {} good runs, which took {:#} to {:#}.{did_nothing}",
+                "{title:?} (unit {unit}) has run `{}` for {:#}{waited_first}{slept_meanwhile}, more than twice the longest of its last {} good runs, which took {:#} to {:#}.{did_nothing}",
                 job.spec.command.join(" "),
-                whole_seconds(now.duration_since(job.launched_at) - waited),
+                whole_seconds(job.ran_so_far(os, now) - waited),
                 earlier.len(),
                 whole_seconds(shortest),
                 whole_seconds(longest)

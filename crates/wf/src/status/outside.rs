@@ -297,6 +297,10 @@ impl Os for AsksBriefly<'_> {
         self.reachable(|| self.os.cpu_used(name))
     }
 
+    fn asleep(&self, name: &JobName) -> Option<Duration> {
+        self.os.asleep(name)
+    }
+
     fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String> {
         self.os.waits_for_folder(name)
     }

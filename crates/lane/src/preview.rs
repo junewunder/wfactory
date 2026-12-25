@@ -533,6 +533,10 @@ impl Os for RefusesEveryChange {
         Err(refused())
     }
 
+    fn asleep(&self, _name: &JobName) -> Option<Duration> {
+        None
+    }
+
     fn waits_for_folder(&self, _name: &JobName) -> Result<Option<os::HeldFolder>, String> {
         Err(String::from(PREVIEW_CHANGES_NOTHING))
     }

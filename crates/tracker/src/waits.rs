@@ -487,10 +487,9 @@ pub(crate) fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Sta
                     }),
                     output: job.spec.output.clone(),
                     past_its_limit: jobs::stopped_past_limit(conn, *id)?,
-                    ms: job.ended_at.map_or(0, |ended| {
-                        i64::try_from(ended.duration_since(job.launched_at).as_millis())
-                            .unwrap_or(i64::MAX)
-                    }),
+                    ms: job
+                        .ran()
+                        .map_or(0, |ran| i64::try_from(ran.as_millis()).unwrap_or(i64::MAX)),
                 }
             } else {
                 Stands::Going {

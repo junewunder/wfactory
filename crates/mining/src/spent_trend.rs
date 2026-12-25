@@ -334,9 +334,13 @@ fn checks_ended(
             .map(|ending| serde_json::from_str(&ending))
             .transpose()
             .with_context(|| format!("job {job} has an ending wf cannot read"))?;
+        let asleep_ms = ending
+            .as_ref()
+            .and_then(|ending| ending.asleep_ms)
+            .map_or(Ok(0), i64::try_from)?;
         found.entry(check).or_default().push(RunTook {
             end: RunEnd::of(conn, JobId(job), ending.as_ref())?,
-            clock_ms: ended_at - launched_at,
+            clock_ms: (ended_at - launched_at - asleep_ms).max(0),
             cpu_ms: ending
                 .and_then(|ending| ending.cpu_ns)
                 .map(|cpu_ns| i64::try_from(cpu_ns / NS_IN_A_MS))

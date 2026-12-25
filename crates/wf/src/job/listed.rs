@@ -64,8 +64,12 @@ impl JobsListed {
 
     fn row(&self, Listed { job, running }: &Listed) -> [String; 8] {
         let dash = || String::from("-");
-        let ran_until = job.ended_at.unwrap_or(self.now);
-        let ran_for = || since_in_words(ran_until.duration_since(job.launched_at));
+        let ran_for = || {
+            since_in_words(
+                job.ran()
+                    .unwrap_or_else(|| self.now.duration_since(job.launched_at)),
+            )
+        };
         [
             job.id.to_string(),
             job.state.to_string(),

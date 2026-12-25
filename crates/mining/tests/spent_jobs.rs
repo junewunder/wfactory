@@ -152,6 +152,39 @@ fn gate_check() -> Work {
     Work::GateCheck(String::from("xtask_check"))
 }
 
+fn minutes_of_a_job_that_slept_eight_hours(until: i64, since: Option<i64>) -> i64 {
+    let mut machine = Machine::new();
+    let job = machine.job(None, &["cargo"], 0, Some(until), &[]);
+    let ending = json!({"how": "exited", "code": 0, "asleep_ms": 8 * 60 * MINUTE_MS});
+    machine
+        .store
+        .sql()
+        .unwrap()
+        .execute(
+            "UPDATE job SET ending = ?1 WHERE id = ?2",
+            params![ending.to_string(), job.0],
+        )
+        .unwrap();
+    let runs = job_runs(machine.store.sql().unwrap(), since.map(at), at(NOW)).unwrap();
+    runs[0].time_ms / MINUTE_MS
+}
+
+#[test]
+fn time_the_machine_slept_is_not_time_a_job_took() {
+    let ended = 8 * 60 + 8;
+    assert_eq!(minutes_of_a_job_that_slept_eight_hours(ended, None), 8);
+    assert_eq!(minutes_of_a_job_that_slept_eight_hours(ended, Some(4)), 8);
+}
+
+#[test]
+fn sleep_before_the_period_takes_nothing_off_the_time_a_job_worked_in_it() {
+    let (woke, ended) = (9 * 60, 10 * 60);
+    assert_eq!(
+        minutes_of_a_job_that_slept_eight_hours(ended, Some(woke)),
+        60
+    );
+}
+
 #[test]
 fn six_long_runs_of_a_check_rank_above_thirty_short_runs_of_a_job() {
     let mut machine = Machine::new();

@@ -447,6 +447,7 @@ fn the_list_settles_a_command_whose_process_is_gone_and_leaves_one_it_cannot_see
         memory_peak: None,
         cpu_ns: None,
         timed_out: false,
+        asleep: None,
     });
     let states = || {
         (1..=4)

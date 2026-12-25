@@ -942,11 +942,11 @@ fn follow(
         if job.state.is_final() {
             return ended(runner, check, &job);
         }
-        let clock = runner.clock;
+        let (clock, os) = (runner.clock, runner.os);
         let ran = unanswered
             .ran
             .entry(id)
-            .or_insert_with(|| Stopwatch::since(clock, job.launched_at))
+            .or_insert_with(|| Stopwatch::of_a_job(clock, os, &job))
             .elapsed(clock);
         if job.state != State::Stopping && ran > check.time_limit {
             runner.jobs().stop_past_limit(
@@ -971,11 +971,11 @@ fn running(
     job: &Job,
     unanswered: &mut Unanswered,
 ) -> Result<CheckRun, Error> {
-    let clock = runner.clock;
+    let (clock, os) = (runner.clock, runner.os);
     let ran = unanswered
         .ran
         .entry(job.id)
-        .or_insert_with(|| Stopwatch::since(clock, job.launched_at))
+        .or_insert_with(|| Stopwatch::of_a_job(clock, os, job))
         .elapsed(clock);
     Ok(CheckRun::Running {
         check: check.name.clone(),
@@ -1060,9 +1060,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
         job: job.id,
         what_failed: what_failed(&judged, &job.spec.output)?,
         judged,
-        ran: job.ended_at.map_or(SignedDuration::ZERO, |at| {
-            at.duration_since(job.launched_at)
-        }),
+        ran: job.ran().unwrap_or_default(),
         output: job.spec.output.clone(),
         output_tail: output_tail(&job.spec.output)?,
         reuse: Some(Reuse::AdvisoryOnly),

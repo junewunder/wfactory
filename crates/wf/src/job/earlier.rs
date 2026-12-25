@@ -87,12 +87,11 @@ fn ran_for(
     job: &Job,
     now: Timestamp,
 ) -> Result<Option<SignedDuration>, jobs::Error> {
-    let Some(ended_at) = job.ended_at else {
+    let Some(ran) = job.ran() else {
         return Ok(None);
     };
     let waited = jobs.waited_for_folders(job.id, now)?;
-    let since_launch = ended_at.duration_since(job.launched_at);
-    Ok(Some((since_launch - waited).max(SignedDuration::ZERO)))
+    Ok(Some((ran - waited).max(SignedDuration::ZERO)))
 }
 
 #[derive(Debug, Serialize)]
