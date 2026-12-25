@@ -7,7 +7,10 @@ mod folders;
 mod stand_in;
 
 pub use audit::{Audit, Reading, Review, Row, Said, Stricter, Totals};
-pub use bench::{Bench, Implementation, OwnTests, Tests, Verdict, Wrong};
+pub use bench::{
+    Bench, Comparison, Given, Implementation, Inputs, KnownDisagreement, OwnTests, Tests, Verdict,
+    Wrong,
+};
 pub use folders::FOLDER_FUNCTIONS;
 pub use stand_in::{ASKS_AGAIN_FOR, ASKS_FOR, Answer, DID_NOT_PASS, stand_in};
 
@@ -23,17 +26,29 @@ pub struct Function {
     pub name: &'static str,
     pub description: &'static str,
     pub signature: &'static str,
+    pub covered: Inputs<'static>,
+    pub known_disagreements: &'static [KnownDisagreement],
     pub tests: &'static str,
     pub stricter_tests: &'static str,
     pub right: &'static [Implementation],
     pub wrong: &'static [Wrong],
 }
 
+const ASCII_TEXTS: &str = r#"itertools.chain(
+    itertools.product(map("".join, itertools.product(map(chr, range(128)), repeat=2))),
+    (("".join(some),) for length in range(5) for some in itertools.product("aB0_ -", repeat=length)),
+)"#;
+
 pub const FUNCTIONS: [Function; 5] = [
     Function {
         name: "slugify",
         description: "Lowercase the text, join each run of letters and digits with a single dash, and drop everything else. The text is ASCII.",
         signature: "text",
+        covered: Inputs {
+            listed_by: ASCII_TEXTS,
+            given: Given::AsArguments,
+        },
+        known_disagreements: &[],
         tests: r#"    def test_words_join_with_dashes(self):
         self.assertEqual(slugify("Hello, World!"), "hello-world")
 
@@ -115,6 +130,11 @@ def slugify(text):
         name: "clamp",
         description: "Return value limited to the range from low to high, both included.",
         signature: "value, low, high",
+        covered: Inputs {
+            listed_by: "[(value, low, high) for value, low, high in itertools.product(range(-2, 3), repeat=3) if low <= high]",
+            given: Given::AsArguments,
+        },
+        known_disagreements: &[],
         tests: r#"    def test_inside_stays(self):
         self.assertEqual(clamp(5, 1, 9), 5)
 
@@ -186,6 +206,11 @@ def slugify(text):
         name: "chunks",
         description: "Split a list into lists of size items, the last one shorter if needed; a size below 1 raises ValueError.",
         signature: "items, size",
+        covered: Inputs {
+            listed_by: "[(list(range(length)), size) for length in range(7) for size in range(-2, 9)]",
+            given: Given::AsArguments,
+        },
+        known_disagreements: &[],
         tests: r#"    def test_the_last_chunk_is_shorter(self):
         self.assertEqual(chunks([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]])
 
@@ -259,6 +284,15 @@ def slugify(text):
         name: "is_palindrome",
         description: "Say whether the text reads the same backwards, counting only letters and digits and ignoring case. The text is ASCII.",
         signature: "text",
+        covered: Inputs {
+            listed_by: ASCII_TEXTS,
+            given: Given::AsArguments,
+        },
+        known_disagreements: &[KnownDisagreement {
+            between: ["reversed copy", "paired from both ends"],
+            input: "'İ'",
+            why: "Lower-casing İ gives an i and a combining dot, and only the reversed copy drops the dot. The description covers ASCII text, so neither answer is wrong.",
+        }],
         tests: r#"    def test_case_and_punctuation_do_not_count(self):
         self.assertTrue(is_palindrome("A man, a plan, a canal: Panama"))
 
@@ -330,6 +364,11 @@ def slugify(text):
         name: "roman",
         description: "Write a whole number from 1 to 3999 in Roman numerals, using subtractive pairs such as IV and CM; a number outside that range raises ValueError.",
         signature: "number",
+        covered: Inputs {
+            listed_by: "[(number,) for number in range(-3, 4004)]",
+            given: Given::AsArguments,
+        },
+        known_disagreements: &[],
         tests: r#"    def test_small_numbers(self):
         self.assertEqual(roman(4), "IV")
         self.assertEqual(roman(9), "IX")
@@ -469,6 +508,16 @@ impl Function {
     pub fn implementations(&self) -> impl Iterator<Item = &'static Implementation> {
         let wrong = self.wrong.iter().map(|wrong| &wrong.implementation);
         self.right.iter().chain(wrong)
+    }
+
+    pub fn known_disagreement(
+        &self,
+        between: [&str; 2],
+        input: &str,
+    ) -> Option<&'static KnownDisagreement> {
+        self.known_disagreements
+            .iter()
+            .find(|known| known.between == between && known.input == input)
     }
 
     pub fn stub(&self) -> String {
