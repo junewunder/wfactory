@@ -65,6 +65,10 @@ impl Runs<'_> {
     pub fn last_run(&self) -> Result<LastRun, Error> {
         last_run(self.store.sql()?, &ThisStore::of(self.store))
     }
+
+    pub fn as_a_last_run(&self, run: RunId) -> Result<LastRun, Error> {
+        as_a_last_run(self.store.sql()?, run, &ThisStore::of(self.store))
+    }
 }
 
 fn key(run: RunId) -> String {
@@ -95,6 +99,10 @@ pub(crate) fn last_run(conn: &Connection, store: &ThisStore) -> Result<LastRun, 
         return Err(Error::LikeLastBesideAnOpenRun(open.id));
     }
     let id = last_ended_run(conn)?.ok_or(Error::NoRunToStartLike)?;
+    as_a_last_run(conn, id, store)
+}
+
+fn as_a_last_run(conn: &Connection, id: RunId, store: &ThisStore) -> Result<LastRun, Error> {
     let ran = load(conn, id)?.ok_or(Error::NoSuchRun(id))?;
     let kept: Option<String> = conn
         .query_row("SELECT value FROM meta WHERE key = ?1", [key(id)], |row| {

@@ -6,7 +6,7 @@ use serde::Serialize;
 use tracker::{ClaimHours, LastRun, NewQueueCap, Only, PassedVariables, RunId, StopTime, Up};
 
 use super::session_settings::{SettingShown, for_worker};
-use super::settings::{SettingChange, is_setting, lines_beside, naming};
+use super::settings::{BESIDE_SETTINGS, SettingChange, is_setting, lines_beside, naming};
 use super::sign_ins::local_time;
 use crate::describe::names_a_secret;
 use crate::output::Render;
@@ -148,6 +148,10 @@ fn left_out(last: &LastRun, beside: &Up, named: &[String]) -> Vec<String> {
             "its variables: the wf build it ran on kept none, so this run passes on those of this shell",
         )),
         Some(variables) => {
+            left.push(format!(
+                "its {}: this run passes on those of this shell, as after every up",
+                BESIDE_SETTINGS.join(" and ")
+            ));
             let from_this_shell: Vec<&str> = variables
                 .only_named
                 .iter()

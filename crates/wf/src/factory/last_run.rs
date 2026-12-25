@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::Context;
@@ -34,9 +35,10 @@ impl Factory {
         last: &LastRun,
         up: &Up,
         args: &UpArgs,
+        env: &BTreeMap<String, String>,
     ) -> anyhow::Result<TakenOver> {
         let run = &last.starts_from;
-        self.refuse_other_variables(last, &args.change_setting)?;
+        refuse_other_variables(last, &args.change_setting, env)?;
         if up.kinds.is_none() {
             for kind in &run.kinds {
                 self.kind_named(Some(kind)).with_context(|| {
@@ -66,26 +68,56 @@ impl Factory {
         ))
     }
 
-    fn refuse_other_variables(&self, last: &LastRun, named: &[String]) -> anyhow::Result<()> {
-        let Some(variables) = &last.variables else {
-            return Ok(());
-        };
-        let run = last.starts_from.id;
-        let env = self.passed_env();
-        let missing: Vec<&str> = variables
-            .only_named
-            .iter()
-            .filter(|name| !named.contains(name) && !env.contains_key(*name))
-            .map(String::as_str)
-            .collect();
-        if !missing.is_empty() {
-            anyhow::bail!(crate::up::values_asked_for(run, &missing));
+    pub(super) fn env_like_the_last_run(
+        &self,
+        last: &LastRun,
+        named: &[String],
+    ) -> BTreeMap<String, String> {
+        match &last.variables {
+            None => self.passed_env(),
+            Some(variables) => {
+                let from_this_shell = [named, &variables.only_named].concat();
+                self.env_with_the_runs_settings(&variables.kept, &from_this_shell)
+            }
         }
-        let changes = crate::up::setting_changes(&variables.kept, &env);
-        let otherwise = crate::up::unnamed_changes(&changes, named);
-        if !otherwise.is_empty() {
-            anyhow::bail!(crate::up::passed_on_otherwise(run, &otherwise));
-        }
-        Ok(())
     }
+
+    pub(super) fn passed_on_only_by_the_last_run(
+        &self,
+        last: &LastRun,
+        named: &[String],
+    ) -> Vec<String> {
+        let env = self.passed_env();
+        let kept = last.variables.iter().flat_map(|with| with.kept.keys());
+        kept.filter(|name| !named.contains(name) && !env.contains_key(*name))
+            .filter(|name| !crate::job::PASSED_THROUGH.contains(&name.as_str()))
+            .cloned()
+            .collect()
+    }
+}
+
+fn refuse_other_variables(
+    last: &LastRun,
+    named: &[String],
+    env: &BTreeMap<String, String>,
+) -> anyhow::Result<()> {
+    let Some(variables) = &last.variables else {
+        return Ok(());
+    };
+    let run = last.starts_from.id;
+    let missing: Vec<&str> = variables
+        .only_named
+        .iter()
+        .filter(|name| !named.contains(name) && !env.contains_key(*name))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        anyhow::bail!(crate::up::values_asked_for(run, &missing));
+    }
+    let changes = crate::up::setting_changes(&variables.kept, env);
+    let otherwise = crate::up::unnamed_changes(&changes, named);
+    if !otherwise.is_empty() {
+        anyhow::bail!(crate::up::passed_on_otherwise(run, &otherwise));
+    }
+    Ok(())
 }

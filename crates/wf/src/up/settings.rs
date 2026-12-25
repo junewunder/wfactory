@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::keeper::{KEEPERS_OWN, open_runs_keeper};
 
 const COULD_NOT_READ: &str = "up changed nothing: it could not read the settings the open run has";
-const BESIDE_SETTINGS: [&str; 2] = ["PATH", "HOME"];
+pub(super) const BESIDE_SETTINGS: [&str; 2] = ["PATH", "HOME"];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnvironmentChanges {

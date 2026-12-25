@@ -1,4 +1,4 @@
-use test_services::Scripted;
+use test_services::{Call, Scripted};
 use tracker::Runs;
 
 use super::Factory;
@@ -115,6 +115,29 @@ fn a_preview_says_what_is_taken_over_and_an_option_beside_it_takes_only_its_own_
     assert_eq!((run.lanes, run.until), (2, None));
     assert_eq!(run.kinds, ["issues", "docs"]);
     assert_eq!(run.only, ["night"]);
+}
+
+#[test]
+fn path_and_home_come_from_this_shell_and_the_preview_says_so() {
+    let world = World::new();
+    let run = |path: &str| Factory::new("f").env("PATH", path).env(MODEL, "one");
+    world.up(&run("/tools"), &["--lanes", "1"]).unwrap();
+    world.ends_the_run();
+    let bare = run("/bare");
+    let said = "its PATH and HOME: this run passes on those of this shell";
+    let shown = world.up(&bare, &["--like-last", "--dry-run"]).unwrap();
+    says(&shown, &["not taken over:", said]);
+    world.up(&bare, &["--like-last"]).unwrap();
+    let passed: Vec<_> = world
+        .os
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::InstallService(service) => service.env.get("PATH").cloned(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(passed, ["/tools", "/bare"]);
 }
 
 #[test]

@@ -11,8 +11,8 @@ use machines::unit::Event as UnitEvent;
 use os::Os;
 use store::Store;
 use tracker::{
-    Acting, Grantable, NewGoalLane, PlannedCommand, PlannedCommands, Resolved, Run, Runs, SetFor,
-    StopTime, Tracker, UnitId, Up,
+    Acting, Grantable, LastRun, NewGoalLane, PlannedCommand, PlannedCommands, Resolved, Run, Runs,
+    SetFor, StopTime, Tracker, UnitId, Up,
 };
 
 use super::Factory;
@@ -25,6 +25,8 @@ use crate::unit_name::{Repositories, UnitName};
 use crate::up::SettingChange;
 
 pub(super) const UP_NEEDS_THE_MAIN_CHECKOUT: &str = "up keeps lanes working the main git checkout of the directory it runs in, even from one of its worktrees";
+
+const NOTHING_OF_THE_LAST_RUN_REFUSES: &str = "nothing of the run that ended last by then refuses this up: no kind of lane or stack lander the factory lacks, no variable that may be secret and is not set in this shell, and no missing GitHub sign-in.";
 
 pub(super) struct AtItsTime<'a> {
     pub os: &'a dyn Os,
@@ -48,6 +50,7 @@ struct ChangedBy {
 
 struct RunThen {
     now: Option<Run>,
+    starts_another: bool,
     then: Then,
     until: Option<Timestamp>,
     story: Vec<String>,
@@ -63,6 +66,7 @@ impl RunThen {
                 None => Then::NoneOpen,
             },
             now,
+            starts_another: false,
             story: Vec::new(),
             changed_by: Vec::new(),
         }
@@ -117,6 +121,7 @@ impl RunThen {
             }
             Then::NoneOpen if (up.lanes.is_some() || args.like_last) && !args.keep_settings => {
                 self.then = Then::AnotherOne;
+                self.starts_another = true;
                 self.until = match up.until {
                     StopTime::At(until) => Some(until),
                     StopTime::Clear | StopTime::Keep => None,
@@ -172,25 +177,15 @@ impl Look<'_> {
         self.assume(format!("a run is open then. {story}"));
     }
 
-    fn needs_an_ended_run_and_none_open(&mut self) -> anyhow::Result<()> {
+    fn needs_none_open(&mut self) {
         let open = match (&self.run.then, &self.run.now) {
             (Then::TheOpenOne(run), _) => format!("Run {} is open now", run.id),
             (Then::AnotherOne, _) => self.run.story(),
-            (Then::NoneOpen, Some(_)) => return Ok(()),
-            (Then::NoneOpen, None) => {
-                let none_ended = tracker::last_ended_run(self.store.sql()?)?.is_none();
-                if none_ended && self.run.story.is_empty() {
-                    self.assume(String::from(
-                        "a run has started and ended here by then. None has yet",
-                    ));
-                }
-                return Ok(());
-            }
+            (Then::NoneOpen, _) => return,
         };
         self.assume(format!(
             "no run is open then, as --like-last starts one only when none is. {open}"
         ));
-        Ok(())
     }
 
     fn refused_by_the_open_run(
@@ -361,7 +356,7 @@ impl Factory {
             return Err(tracker::Error::StopTimePassedInTheWait(until).into());
         }
         if args.like_last {
-            return look.needs_an_ended_run_and_none_open();
+            return self.like_last_then(args, &up, look);
         }
         if up.lanes.is_none() || args.keep_settings {
             look.needs_an_open_run();
@@ -403,6 +398,63 @@ impl Factory {
             ));
         }
         Ok(())
+    }
+
+    fn like_last_then(&self, args: &UpArgs, up: &Up, look: &mut Look<'_>) -> anyhow::Result<()> {
+        look.needs_none_open();
+        let open_now = look.run.now.as_ref().map(|run| run.id);
+        let runs = Runs::new(&mut look.store);
+        let last = match open_now {
+            _ if look.run.starts_another => None,
+            Some(run) => Some(runs.as_a_last_run(run)?),
+            None => match runs.last_run() {
+                Ok(last) => Some(last),
+                Err(tracker::Error::NoRunToStartLike) => {
+                    look.assume(String::from(
+                        "a run has started and ended here by then. None has yet",
+                    ));
+                    None
+                }
+                Err(error) => return Err(error.into()),
+            },
+        };
+        let Some(last) = last else {
+            look.assume(format!(
+                "{NOTHING_OF_THE_LAST_RUN_REFUSES} That run has not started yet"
+            ));
+            return Ok(());
+        };
+        let id = last.starts_from.id;
+        let checked = self.refused_like(&last, args, up, look.plan);
+        if open_now.is_some() {
+            let as_it_stands = match checked {
+                Ok(()) => format!("Run {id} is still open, and as it stands now nothing does"),
+                Err(why) => format!("As run {id}, still open, stands now this is refused: {why:#}"),
+            };
+            look.assume(format!("{NOTHING_OF_THE_LAST_RUN_REFUSES} {as_it_stands}"));
+        } else {
+            checked?;
+        }
+        let only_by_it = self.passed_on_only_by_the_last_run(&last, &args.change_setting);
+        if !only_by_it.is_empty() {
+            look.assume(format!(
+                "the factory's code still passes on {} then, once up sets it as run {id} had it. From this shell, which may lack it, it does not",
+                only_by_it.join(", ")
+            ));
+        }
+        Ok(())
+    }
+
+    fn refused_like(
+        &self,
+        last: &LastRun,
+        args: &UpArgs,
+        up: &Up,
+        plan: &AtItsTime<'_>,
+    ) -> anyhow::Result<()> {
+        let env = self.env_like_the_last_run(last, &args.change_setting);
+        self.what_it_takes_over(last, up, args, &env)?;
+        self.sign_in_then(plan, || env)
     }
 
     fn sign_in_then(

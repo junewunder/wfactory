@@ -1225,11 +1225,13 @@ fn up_like_the_last_run_from_an_empty_shell_has_its_kinds_labels_and_variables_a
     let first = kept.json(&[
         "up", "--kind", "queue=2", "--only", "night", "--grace", "7m", "--until", "2h",
     ]);
+    let other_path = format!("{}:/another-place", std::env::var("PATH").unwrap());
     let from_an_empty_shell = |words: &[&str]| {
         kept.toy(&[&["--json", "up"], words].concat())
             .env_remove(toy::POLL_MS_ENV)
             .env_remove("TOY_WORKER")
             .env(toy::IDLE_MS_ENV, "300")
+            .env("PATH", &other_path)
             .output()
             .unwrap()
     };
@@ -1246,6 +1248,7 @@ fn up_like_the_last_run_from_an_empty_shell_has_its_kinds_labels_and_variables_a
         String::from("taken over from run 1"),
         format!("{}: \"{LANES_POLL_MS}\"", toy::POLL_MS_ENV),
         String::from("its stop time: this run has none"),
+        String::from("its PATH and HOME: this run passes on those of this shell"),
     ] {
         assert!(said.contains(&part), "{part} in {said}");
     }
@@ -1259,6 +1262,7 @@ fn up_like_the_last_run_from_an_empty_shell_has_its_kinds_labels_and_variables_a
     until(&kept, "lane-1 runs", || kept.member(1).is_some());
     let environment = environment_of(&kept.running_member(1));
     for (name, value) in [
+        ("PATH", other_path.as_str()),
         (toy::IDLE_MS_ENV, "250"),
         (toy::POLL_MS_ENV, LANES_POLL_MS),
         ("TOY_WORKER", kept.root.join("worker.sh").to_str().unwrap()),

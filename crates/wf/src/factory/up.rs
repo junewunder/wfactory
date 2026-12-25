@@ -206,7 +206,7 @@ impl Factory {
         let taken_over = if args.like_last {
             let last = self.last_run(&state_dir)?;
             up.like_last = Some(last.starts_from.id);
-            Some(self.what_it_takes_over(&last, &up, args)?)
+            Some(self.what_it_takes_over(&last, &up, args, &self.passed_env())?)
         } else {
             None
         };

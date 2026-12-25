@@ -120,7 +120,7 @@ pub struct UpArgs {
     #[arg(
         long,
         conflicts_with = "keep_settings",
-        help = "Start a run the way the last one on this machine ran: its lanes, kinds, labels, hours, queue cap, grace, session settings, --until-empty and stack lander, and the environment variables it passed to its lanes, whatever this shell holds. Its stop time is never taken over: give --until, or the run has none. An option given beside it replaces that part, and --change-setting NAME takes that variable from this shell. The values of variables that may be secret are not kept, so set those in this shell: up names the ones it misses. It prints what it takes over before it starts. Refused when a run is open or none has ended here"
+        help = "Start a run the way the last one on this machine ran: its lanes, kinds, labels, hours, queue cap, grace, session settings, --until-empty and stack lander, and the environment variables it passed to its lanes, whatever this shell holds. Its stop time is never taken over: give --until, or the run has none. An option given beside it replaces that part, and --change-setting NAME takes that variable from this shell. PATH and HOME come from this shell as always. The values of variables that may be secret are not kept, so set those in this shell: up names the ones it misses. It prints what it takes over before it starts. Refused when a run is open or none has ended here"
     )]
     pub like_last: bool,
     #[arg(

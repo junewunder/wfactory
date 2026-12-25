@@ -997,20 +997,6 @@ fn a_grant_that_an_earlier_planned_up_makes_needless_or_needed_is_assumed() {
 #[test]
 fn keep_settings_asks_for_the_github_sign_in_with_the_variables_of_the_run() {
     let night = Night::new();
-    let git = std::process::Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(night.dir.path())
-        .status()
-        .unwrap();
-    assert!(git.success());
-    let program = night.dir.path().join("gh");
-    os::write_program(&program, "#!/bin/sh\ntest -n \"$GH_TOKEN\"\n").unwrap();
-    let asks_gh = |factory: Factory| {
-        factory.needs_github_sign_in().gh(lane::Gh {
-            program: program.clone(),
-            ..lane::Gh::on(super::SystemClock)
-        })
-    };
     let kept = ["2h", "--", "up", "--keep-settings"];
     let with_token = passing(&[("GH_TOKEN", "synthetic")]);
     night
@@ -1018,7 +1004,7 @@ fn keep_settings_asks_for_the_github_sign_in_with_the_variables_of_the_run() {
         .unwrap();
     night.step(AN_HOUR);
     night.fire();
-    let without = asks_gh(passing(&[]));
+    let without = night.asks_gh(passing(&[]));
     night.plan_as(&without, &kept).unwrap();
     let refused = night
         .plan_as(&without, &["2h", "--", "up", "--lanes", "1"])
@@ -1035,22 +1021,134 @@ fn keep_settings_asks_for_the_github_sign_in_with_the_variables_of_the_run() {
     );
 }
 
+impl Night {
+    fn ran(&self, factory: &Factory, up: &[&str]) {
+        self.plan_as(factory, &[&["1h", "--", "up"][..], up].concat())
+            .unwrap();
+        self.step(AN_HOUR);
+        self.fire();
+    }
+
+    fn ends_the_run(&self) {
+        let mut store = crate::commands::open_store(&self.state_dir(), self.clock.now()).unwrap();
+        let mut runs = tracker::Runs::new(&mut store);
+        let run = runs.open_run().unwrap().unwrap();
+        assert!(runs.close(&run, || self.clock.now()).unwrap());
+    }
+
+    fn tries(&self, factory: &Factory, words: &[&str]) -> anyhow::Result<PlannedLine> {
+        let planned = self.plan_as(factory, words)?;
+        self.with_ground(|ground| cancel(ground, planned.command.id, &Acting::default()))?;
+        Ok(planned)
+    }
+
+    fn asks_gh(&self, factory: Factory) -> Factory {
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(self.dir.path())
+            .status()
+            .unwrap();
+        assert!(git.success());
+        let program = self.dir.path().join("gh");
+        os::write_program(&program, "#!/bin/sh\ntest -n \"$GH_TOKEN\"\n").unwrap();
+        factory.needs_github_sign_in().gh(lane::Gh {
+            program,
+            ..lane::Gh::on(super::SystemClock)
+        })
+    }
+}
+
+const LIKE_LAST: [&str; 4] = ["2h", "--", "up", "--like-last"];
+const TOKEN: &str = "F_API_TOKEN";
+
 #[test]
-fn an_up_like_the_last_run_is_planned_from_a_shell_without_its_variables_and_assumes_none_is_open()
-{
-    let night = Night::new();
-    let like_last = ["2h", "--", "up", "--like-last"];
+fn an_up_like_the_last_run_says_what_it_assumes_of_a_run_that_has_yet_to_end() {
     let shell = passing(&[]);
-    let before_any = night.plan_as(&shell, &like_last).unwrap();
-    assumed_in(&before_any, &["a run has started and ended here by then"]);
-    night.opens_a_run(&two_lanes());
-    let beside_one = night.plan_as(&shell, &like_last).unwrap();
-    assumed_in(&beside_one, &["no run is open then", "Run 1 is open now"]);
     let night = Night::new();
-    night.opens_a_run(&two_lanes());
+    let before_any = night.tries(&shell, &LIKE_LAST).unwrap();
+    assumed_in(&before_any, &["a run has started and ended here by then"]);
+
+    let night = Night::new();
+    let had_a_secret = passing(&[(TOKEN, "synthetic")]);
+    night.ran(&had_a_secret, &["--lanes", "1"]);
+    let beside_one = night.tries(&had_a_secret, &LIKE_LAST).unwrap();
+    let as_it_stands = "Run 1 is still open, and as it stands now nothing does";
+    assumed_in(
+        &beside_one,
+        &["no run is open then", "Run 1 is open now", as_it_stands],
+    );
     night.plan_as(&shell, &["1h", "--", "down"]).unwrap();
-    let after_down = night.plan_as(&shell, &like_last).unwrap();
-    assert_eq!(after_down.assumed, Vec::<String>::new());
+    let after_down = night.tries(&had_a_secret, &LIKE_LAST).unwrap();
+    assert_eq!(after_down.assumed.len(), 1, "{:?}", after_down.assumed);
+    assumed_in(&after_down, &[as_it_stands]);
+    let without = night.tries(&shell, &LIKE_LAST).unwrap();
+    assumed_in(
+        &without,
+        &["stands now this is refused", "does not pass them", TOKEN],
+    );
+
+    let up = ["90m", "--", "up", "--lanes", "1", "--until", "15m"];
+    night.plan_as(&shell, &up).unwrap();
+    let after_another = night.tries(&shell, &LIKE_LAST).unwrap();
+    assert_eq!(
+        after_another.assumed.len(),
+        1,
+        "{:?}",
+        after_another.assumed
+    );
+    assumed_in(&after_another, &["That run has not started yet"]);
+}
+
+#[test]
+fn an_up_like_a_last_run_that_had_a_secret_is_planned_only_from_a_shell_that_has_it() {
+    let night = Night::new();
+    let whole = passing(&[(MODEL, "a"), (TOKEN, "synthetic")]);
+    night.ran(&whole, &["--lanes", "1"]);
+    night.ends_the_run();
+    let without = passing(&[(MODEL, "b")]);
+    let refused = format!("{:#}", night.tries(&without, &LIKE_LAST).unwrap_err());
+    assert!(refused.starts_with("nothing is planned"), "{refused}");
+    assert!(
+        refused.contains("does not pass them") && refused.contains(TOKEN),
+        "{refused}"
+    );
+    assert!(night.os.timers().is_empty());
+
+    let left_out = [&LIKE_LAST[..], &["--change-setting", TOKEN]].concat();
+    let planned = night.tries(&without, &left_out).unwrap();
+    assert_eq!(planned.assumed, Vec::<String>::new());
+    let with_it = passing(&[(MODEL, "b"), (TOKEN, "synthetic")]);
+    let planned = night.tries(&with_it, &LIKE_LAST).unwrap();
+    assert_eq!(planned.assumed, Vec::<String>::new());
+    let lacks_the_model = passing(&[(TOKEN, "synthetic")]);
+    let planned = night.tries(&lacks_the_model, &LIKE_LAST).unwrap();
+    assumed_in(&planned, &["still passes on F_MODEL then"]);
+}
+
+#[test]
+fn an_up_like_a_last_run_is_not_planned_without_its_kinds_or_the_github_sign_in() {
+    let night = Night::new();
+    let docs = passing(&[]).lane("docs", |_| Ok(lane::Took::Nothing(tracker::Wait::Empty)));
+    night.opens_a_run(&tracker::Up {
+        kinds: Some(vec![String::from("docs")]),
+        ..two_lanes()
+    });
+    night.ends_the_run();
+    night.tries(&docs, &LIKE_LAST).unwrap();
+    let refused = night.plan_as(&passing(&[]), &LIKE_LAST).unwrap_err();
+    let refused = format!("{refused:#}");
+    assert!(refused.contains("a lane of kind docs"), "{refused}");
+
+    let night = Night::new();
+    night.ran(&passing(&[("GH_TOKEN", "synthetic")]), &["--lanes", "1"]);
+    night.ends_the_run();
+    let signed_in = night.asks_gh(passing(&[("GH_TOKEN", "synthetic")]));
+    night.tries(&signed_in, &LIKE_LAST).unwrap();
+    let left_out = [&LIKE_LAST[..], &["--change-setting", "GH_TOKEN"]].concat();
+    let signed_out = night.asks_gh(passing(&[]));
+    let refused = night.tries(&signed_out, &left_out).unwrap_err();
+    let refused = format!("{refused:#}");
+    assert!(refused.contains("gh auth login"), "{refused}");
 }
 
 #[test]
