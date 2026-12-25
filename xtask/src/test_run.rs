@@ -59,9 +59,15 @@ pub fn run_every_test(root: &Path) -> anyhow::Result<()> {
 fn run(root: &Path, every_test: bool) -> anyhow::Result<()> {
     let shape = Shape::of(std::thread::available_parallelism()?.get());
     let refused_in = RefusedIn::this_check(root)?;
-    run_in(root, &shape, every_test, refused_in, now(), &mut |text| {
-        print!("{text}")
-    })
+    run_in(
+        root,
+        &shape,
+        every_test,
+        refused_in,
+        now(),
+        Managers::here,
+        &mut |text| print!("{text}"),
+    )
 }
 
 #[expect(
@@ -97,9 +103,15 @@ struct Kept {
 pub fn run_targets(root: &Path, words: &[String]) -> anyhow::Result<()> {
     let refused_in = || RefusedIn::this_check(root);
     let cores = std::thread::available_parallelism()?.get();
-    run_targets_in(root, words, cores, refused_in, now(), &mut |text| {
-        print!("{text}")
-    })
+    run_targets_in(
+        root,
+        words,
+        cores,
+        refused_in,
+        now(),
+        Managers::here,
+        &mut |text| print!("{text}"),
+    )
 }
 
 fn run_targets_in(
@@ -108,6 +120,7 @@ fn run_targets_in(
     cores: usize,
     refused_in: impl FnOnce() -> anyhow::Result<RefusedIn>,
     now: Timestamp,
+    managers: impl FnOnce() -> Managers,
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
     let Some(asked) = targets::asked_for(words) else {
@@ -124,7 +137,7 @@ fn run_targets_in(
         build::built(root, &which)?
     };
     built.tests.retain(|test| targets.have(test));
-    let managers = Managers::here();
+    let managers = managers();
     say(&managers.told());
     let kept = Kept {
         seen: Seen::default(),
@@ -210,6 +223,7 @@ fn run_in(
     every_test: bool,
     refused_in: RefusedIn,
     now: Timestamp,
+    managers: impl FnOnce() -> Managers,
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
     let workspace = Workspace::of(root)?;
@@ -223,7 +237,7 @@ fn run_in(
         shape.at_once,
         shape.threads
     ));
-    let managers = Managers::here();
+    let managers = managers();
     say(&managers.told());
     let docs = || {
         let mut command = crate::cargo(root, &DOC_TESTS);
@@ -601,6 +615,10 @@ mod tests {
         systemctl: Option<PathBuf>,
     }
 
+    fn no_managers() -> Managers {
+        Managers::none(String::from("this test needs none"))
+    }
+
     impl Programs {
         fn new() -> Programs {
             let root = tempfile::tempdir().unwrap();
@@ -749,7 +767,7 @@ mod tests {
             if self.counts_jobs {
                 return Managers::here();
             }
-            let none = Managers::none(String::from("this test needs none"));
+            let none = no_managers();
             match &self.systemctl {
                 Some(systemctl) => none.asked(Questions {
                     systemctl: systemctl.clone(),
@@ -1377,6 +1395,7 @@ mod tests {
             false,
             RefusedIn::NoPackage,
             NOON,
+            Managers::here,
             &mut |text| {
                 said.push_str(text);
             },
@@ -1430,6 +1449,7 @@ mod tests {
             false,
             RefusedIn::NoPackage,
             NOON,
+            Managers::here,
             &mut |text| {
                 said.push_str(text);
             },
@@ -1957,6 +1977,7 @@ mod tests {
                 false,
                 RefusedIn::NoPackage,
                 NOON,
+                no_managers,
                 &mut |text| {
                     said.push_str(text);
                 },
@@ -1979,9 +2000,15 @@ mod tests {
             let words: Vec<String> = words.split(' ').map(String::from).collect();
             let mut said = String::new();
             let refused_in = || Ok(RefusedIn::NoPackage);
-            let judged = run_targets_in(self.0.path(), &words, 4, refused_in, NOON, &mut |text| {
-                said.push_str(text)
-            });
+            let judged = run_targets_in(
+                self.0.path(),
+                &words,
+                4,
+                refused_in,
+                NOON,
+                no_managers,
+                &mut |text| said.push_str(text),
+            );
             let mut ran: Vec<String> = said
                 .lines()
                 .filter_map(|line| {
@@ -1997,9 +2024,16 @@ mod tests {
         fn named_tests(&self, tests: &[&str]) -> (Result<(), String>, String) {
             let tests: Vec<String> = tests.iter().copied().map(String::from).collect();
             let mut said = String::new();
-            let judged = named::run_them(self.0.path(), &tests, &TWO_AT_ONCE, NOON, &mut |text| {
-                said.push_str(text);
-            });
+            let judged = named::run_them(
+                self.0.path(),
+                &tests,
+                &TWO_AT_ONCE,
+                NOON,
+                no_managers,
+                &mut |text| {
+                    said.push_str(text);
+                },
+            );
             (judged.map_err(|error| format!("{error:#}")), said)
         }
 
