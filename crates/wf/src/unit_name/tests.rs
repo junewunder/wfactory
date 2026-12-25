@@ -113,6 +113,7 @@ const TAKES_A_UNIT: &[Row] = &[
     ("tracker show", "id", &[U], Queued, Well),
     ("tracker steps", "id", &[U], Queued, Well),
     ("tracker when", "ids", &[U], Queued, Well),
+    ("tracker wait", "ids", &[U], Stuck, Well),
     ("tracker need", "id", &[U, "2"], Queued, Well),
     ("tracker need", "on", &["2", U], Queued, Well),
     ("tracker unneed", "id", &[U, "2"], NeedsTwo, Well),

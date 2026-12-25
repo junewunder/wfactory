@@ -24,8 +24,11 @@ mod steps;
 mod tell;
 mod undo;
 mod units;
+mod wait;
 mod when;
 mod whereabouts;
+
+use std::process::ExitCode;
 
 use super::Call;
 use crate::cli::TrackerCommand;
@@ -51,13 +54,22 @@ use steps::steps;
 use tell::tell;
 use tracker::NewPriority;
 use undo::undo;
+use wait::{Until, wait};
 use when::{Asked, when};
 
 pub(crate) use edit::{refuse_a_file_not_to_be_found_later, refuse_what_is_fixed};
 pub use needs::PLAIN_WF_RUNS_NO_PROBES;
+pub use wait::{NEEDS_SOMEBODY_EXIT, TIME_OVER_EXIT};
 
-pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyhow::Result<()> {
-    match command {
+pub(super) fn execute_tracker(
+    command: &TrackerCommand,
+    call: Call<'_>,
+) -> anyhow::Result<ExitCode> {
+    let shown = match command {
+        TrackerCommand::Wait { ids, all, length } => {
+            let until = if *all { Until::All } else { Until::First };
+            return wait(&call.units(ids)?, until, *length, call);
+        }
         TrackerCommand::Add {
             file: Some(file),
             dry_run,
@@ -177,5 +189,6 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
             on_my_word,
         } => done(call.unit(id)?, note, *on_my_word, call),
         TrackerCommand::Drop { id, note, wait } => drop_unit(call.unit(id)?, note, *wait, call),
-    }
+    };
+    shown.map(|()| ExitCode::SUCCESS)
 }

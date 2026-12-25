@@ -13,6 +13,7 @@ mod branches;
 mod carried;
 mod checks;
 mod children;
+mod come_to;
 mod conflicts_again;
 mod edits;
 mod effort;
@@ -134,6 +135,7 @@ pub use crate::checks::{
 pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };
+pub use crate::come_to::{ComeTo, come_to};
 pub use crate::edits::{EarlierText, Edited, NewText};
 pub use crate::effort::{Effort, UnknownEffort};
 pub use crate::error::Error;

@@ -7,6 +7,7 @@ use tracker::{LAST_FINISHED, LEAST_FINISHED, LabelChange, OwnerAction, QuestionR
 
 use super::parsers::{parse_duration, parse_json, parse_label};
 use super::{ListArgs, OwnerAct, QuestionCommand};
+use crate::commands::{NEEDS_SOMEBODY_EXIT, TIME_OVER_EXIT};
 use crate::unit_name::{Needed, SPELLINGS, UnitName, VALUE_NAME};
 
 const UNIT: &str = "The unit: its id, its key, OWNER/REPO#N or issue:N";
@@ -265,6 +266,30 @@ pub enum TrackerCommand {
         ids: Vec<UnitName>,
         #[arg(long, help = "Every queued unit, in the order lanes claim")]
         all: bool,
+    },
+    #[command(
+        about = "Wait until a unit is done, stuck, parked or dropped, or has a question open for the operator, and say which",
+        after_help = format!("With several units it ends with the first of them to get there, and tells every one that is there by then. With --all it ends once each of them is there at the same time. A unit that is there already ends the wait at once. One put back into the queue, for example after a refused landing, goes on and does not end it.\n\nFor each unit it prints the commit it landed as, the reason it is stuck, parked or dropped, or each open question with its options and the command that answers it. A question counts when the unit asked it, needs it or waits on it, also when it takes its default by itself later. A unit that goes on is listed with its state.\n\nExits 0 when every unit that got there is done, {NEEDS_SOMEBODY_EXIT} when one of them is stuck, parked or dropped or has a question open, and {TIME_OVER_EXIT} when --for passed first. Any other code means the wait itself failed. Run in the background by a session, it wakes the session when it ends.\n\nWhen no run is open it says so on stderr at the start and waits all the same. It changes nothing. For whatever wakes the operator anywhere in the factory use news --wait, and for a job use job wait.\n\nWith --json it prints one object with the fields ended (done, needs_somebody or time_over) and units. Each unit has unit, title, stands (done, dropped, stalled or going) with what belongs to it, such as landed, note or state, and questions when any is open.")
+    )]
+    Wait {
+        #[arg(
+            required = true,
+            value_name = VALUE_NAME,
+            help = format!("The units, each by {SPELLINGS}")
+        )]
+        ids: Vec<UnitName>,
+        #[arg(
+            long,
+            help = "Wait until every one of the units is there, not only the first"
+        )]
+        all: bool,
+        #[arg(
+            long = "for",
+            value_name = "DURATION",
+            value_parser = parse_duration,
+            help = "Give up after this long, such as 90s, 30m or 2h; waits for good when left out"
+        )]
+        length: Option<SignedDuration>,
     },
     #[command(
         about = "Claim the oldest queued unit, after returning any claim whose lease ran out and whose lane is gone"
@@ -573,6 +598,7 @@ impl TrackerCommand {
             TrackerCommand::Show { .. } => "tracker show",
             TrackerCommand::Steps { .. } => "tracker steps",
             TrackerCommand::When { .. } => "tracker when",
+            TrackerCommand::Wait { .. } => "tracker wait",
             TrackerCommand::Claim { .. } => "tracker claim",
             TrackerCommand::Renew { .. } => "tracker renew",
             TrackerCommand::Finish { .. } => "tracker finish",

@@ -463,6 +463,9 @@ Everything it promises nothing about is the factory's own Rust.
   A queued unit counts no more once every lane that could take it has looked 5 minutes or more after the last change of any unit and passed it over.
   `--latest` gives the last moment, at which the run stops as if `down` had been run then; a stop time that comes first does the same.
   `up` before then keeps the run open with the stop time it had, and a plain `down` stops it as ever.
+- `tracker wait UNIT...` ends when one of the units, or with `--all` each of them, is done, stuck, parked or dropped, or has a question open for the operator, and tells which.
+  Use it in place of a loop around `tracker show`, which misses the endings it does not look for: its exit code tells done, needs somebody and time over apart.
+  `news --wait` stays the way to hear whatever wakes the operator anywhere in the factory, which a landing does not.
 - `tracker tell UNIT TEXT` reaches the session or review running on a unit, once and only there.
   The text comes in front of the next answer any wf tool gives it, marked as from the person who runs the factory.
   It counts as given before that answer is sent, so calls answered at once give it once, and a tool server that dies right then takes it along.

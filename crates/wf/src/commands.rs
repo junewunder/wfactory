@@ -33,7 +33,7 @@ pub use open_store::{
 pub use reports::tools_in_transcripts;
 pub(crate) use submit::{Submitted, SubmittedQuestion};
 pub use table::table;
-pub use tracker_command::PLAIN_WF_RUNS_NO_PROBES;
+pub use tracker_command::{NEEDS_SOMEBODY_EXIT, PLAIN_WF_RUNS_NO_PROBES, TIME_OVER_EXIT};
 pub(crate) use tracker_command::{refuse_a_file_not_to_be_found_later, refuse_what_is_fixed};
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -148,7 +148,7 @@ pub fn execute(
             state_dir: state_dir.to_path_buf(),
         }),
         Command::Find { words, place } => find(&words.join(" "), *place, call),
-        Command::Tracker(command) => execute_tracker(command, call),
+        Command::Tracker(command) => return execute_tracker(command, call),
         Command::Submit {
             outcome,
             report,

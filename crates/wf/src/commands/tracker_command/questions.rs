@@ -79,7 +79,7 @@ impl Render for QuestionAdded {
     }
 }
 
-fn option_lines(question: &Question) -> Vec<String> {
+pub(super) fn option_lines(question: &Question) -> Vec<String> {
     question
         .options
         .iter()
