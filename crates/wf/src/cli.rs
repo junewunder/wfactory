@@ -9,6 +9,7 @@ mod machine_command;
 mod mcp_args;
 mod parsers;
 mod question_command;
+mod repo_checks_command;
 mod report_command;
 mod run_args;
 mod schedule_command;
@@ -39,6 +40,7 @@ pub use self::machine_command::*;
 pub use self::mcp_args::*;
 pub use self::parsers::{MIN_ROOM_POLL, parse_report_window};
 pub use self::question_command::*;
+pub use self::repo_checks_command::*;
 pub use self::report_command::*;
 pub use self::run_args::*;
 pub use self::schedule_command::*;
@@ -463,6 +465,11 @@ pub enum Command {
     )]
     Checks(ChecksAsked),
     #[command(
+        about = "List the checks a repository already has in its package.json scripts, make targets, just recipes, cargo aliases and pyproject.toml tools, before it has any factory",
+        after_help = "It runs none of them, needs no factory and leaves no state directory behind. It reads the files git tracks and the new ones git does not ignore, and none under node_modules, target or a submodule.\n\nKIND is format, lint, types, tests, build or cannot tell, and FROM says what it was read from: the name, the tools the command runs, or the scripts it calls. A script that deploys, publishes, installs or starts a server, itself or through one it calls, is listed apart as not a check. That is read from the text of the command alone, so look at a script before you run it: what a program it starts does is not seen. For pyproject.toml the command is the usual one for each tool that has a section.\n\nA file that does not parse is named with its error."
+    )]
+    RepoChecks(RepoChecksAsked),
+    #[command(
         about = "Keep the result of a slow step whose output depends only on its inputs, and see what the cache holds",
         after_help = "For a step that takes minutes and gives the same output for the same inputs: an analysis, a generated dataset, a model's output. A factory's own code calls it: Cache::open on the state directory, then a key from what the step reads (file for content wf hashes, value for what the code states, depends_on for another entry's key, depends_on_copy for a folder holding a copy of one, sees for a path by name), then entry, which is a hit to copy_to a folder or a miss whose writer runs the step and commits the folder. get_or_build does both in one call. The folder is the cache's: copy_to and get_or_build empty it and leave exactly the entry there, with a .wf-cache-entry file naming its key, and refuse a folder holding other files. wf makes the key itself, and an entry promises only what was declared. One process writes a key at a time and the others wait; a writer that dies hands the key and its scratch folder to the next. The example factory examples/cache-factory in the wfactory repository shows it. status shows the keys being written and who waits on them, and names commands started as jobs that succeeded several times in a day, long, with one command line, which are worth caching.",
         subcommand
@@ -513,6 +520,7 @@ impl Command {
             Command::Report(report) => report.name(),
             Command::Submit { .. } => "submit",
             Command::Checks(_) => "checks",
+            Command::RepoChecks(_) => "repo-checks",
             Command::Cache(CacheCommand::List) => "cache list",
             Command::Cache(CacheCommand::Why { .. }) => "cache why",
             Command::Changes { .. } => "changes",
