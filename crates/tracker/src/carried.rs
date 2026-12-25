@@ -6,7 +6,7 @@ use store::Change;
 use crate::acting::{Stood, log_owner_action};
 use crate::{
     Acting, Cause, Error, Hold, Keeps, OwnerAction, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP,
-    Run, RunId, TRACKER_ACTOR, Unit, UnitId, apply, load, runs,
+    Run, RunId, TRACKER_ACTOR, Transition, Unit, UnitId, apply, load, runs,
 };
 
 pub const LANDING_PUSH_STEP: &str = "push";
@@ -46,6 +46,17 @@ pub fn recorded_pull_requests(conn: &Connection, id: UnitId) -> Result<Vec<u64>,
         .collect())
 }
 
+pub(crate) fn last_sent_back_by_a_person(moves: &[Transition]) -> Option<Timestamp> {
+    moves
+        .iter()
+        .rev()
+        .find(|moved| {
+            matches!(moved.event, Event::Requeue | Event::Unpark)
+                && !crate::acting::is_part_of_wf(&moved.actor)
+        })
+        .map(|moved| moved.at)
+}
+
 pub fn carried_unit(conn: &Connection, id: UnitId) -> Result<CarriedUnit, Error> {
     let unit = load(conn, id)?;
     let mut commits: Vec<String> = conn
@@ -76,14 +87,7 @@ pub fn carried_unit(conn: &Connection, id: UnitId) -> Result<CarriedUnit, Error>
         .iter()
         .find(|moved| moved.event == Event::Claim)
         .map(|moved| moved.at);
-    let owner_sent_back_at = moves
-        .iter()
-        .rev()
-        .find(|moved| {
-            matches!(moved.event, Event::Requeue | Event::Unpark)
-                && !crate::acting::is_part_of_wf(&moved.actor)
-        })
-        .map(|moved| moved.at);
+    let owner_sent_back_at = last_sent_back_by_a_person(&moves);
     Ok(CarriedUnit {
         pull_requests: recorded_pull_requests(conn, id)?,
         first_claimed_at,

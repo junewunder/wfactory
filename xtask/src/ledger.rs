@@ -69,6 +69,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A question waits for a person, however long that takes, unless the factory sets `Factory::questions_take_defaults_after`",
     },
     Promise {
+        name: "a-unit-set-aside-finishes-once-its-pull-request-is-merged",
+        opening: "A stuck or parked unit whose pull request someone merged finishes by itself",
+    },
+    Promise {
         name: "a-message-is-sent-until-it-is-taken",
         opening: "What needs the operator is handed to the factory's sender until the sender takes it",
     },

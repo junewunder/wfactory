@@ -299,6 +299,10 @@ Everything it promises nothing about is the factory's own Rust.
   A session that asks what an open question already asks waits on that one: the longer of their times holds, and the question waits for a person if this session gives no time or names another default.
   A run whose factory no longer sets it takes the time off its open questions, and they wait for a person again.
   A default settles nothing but its question: it gives no grant.
+- A stuck or parked unit whose pull request someone merged finishes by itself.
+  While a run is open, its keeper asks GitHub about every five minutes, in one request, about the last pull request of each such unit.
+  One merged into the factory's branch settles its unit as done with the merge commit: `news` tells it once as landed, and what needs the unit can start.
+  A merge from before a person last requeued or unparked the unit does not count, since they sent it back for more; `tracker done` settles that one.
 - What needs the operator is handed to the factory's sender until the sender takes it.
   `Factory::sends_messages_with` sets the sender: a function that carries one message and answers `Ok` once it is taken, or `Err` with why not.
   The run's keeper hands it each news that wakes, as `Factory::news_tier` sets it, also while every lane is in a long session, and the end of the run before the keeper ends.
