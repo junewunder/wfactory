@@ -87,12 +87,21 @@ impl Factory {
             )),
             None => None,
         };
+        let mut left_builds = crate::stack_lander::LeftBuilds::new({
+            let (state_dir, branch) = (std::path::absolute(state_dir)?, self.branch.clone());
+            let poll = *self.poll;
+            move || {
+                let os = crate::up::systemd();
+                crate::stack_lander::give_back_what_was_left(&state_dir, &branch, &os, poll)
+            }
+        });
         let kept = crate::up::keep(
             &mut keeper,
             &mut down_store,
             courier.as_mut(),
             &mut run_on_down,
             |store| crate::run_image::tidy(state_dir, &exe, store, &os),
+            &mut left_builds,
             || os.forget_failed_starts(&service),
         )?;
         tracing::info!(name: "keeper.ended", kept = ?kept, "keeper.ended");

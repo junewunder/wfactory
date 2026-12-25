@@ -9,6 +9,7 @@ use store::Store;
 use tracker::Run;
 
 use super::courier::Courier;
+use crate::stack_lander::LeftBuilds;
 
 pub const KEEPER_OUTPUT: &str = "keeper.out";
 pub const KEEP_EVERY: SignedDuration = SignedDuration::from_secs(2);
@@ -192,6 +193,7 @@ pub fn keep(
     mut courier: Option<&mut Courier<'_>>,
     on_down: &mut dyn FnMut(&mut Store) -> Result<(), String>,
     mut tidy: impl FnMut(&Store) -> anyhow::Result<bool>,
+    left_builds: &mut LeftBuilds,
     forget_failed_starts: impl Fn() -> Result<(), os::Unreachable>,
 ) -> anyhow::Result<Kept> {
     let forgets = || {
@@ -216,7 +218,10 @@ pub fn keep(
             });
         }
         match kept {
-            Ok(Kept::Keeping(_)) => last_ones_carried = false,
+            Ok(keeping @ Kept::Keeping(_)) => {
+                last_ones_carried = false;
+                left_builds.look(store, &keeping);
+            }
             Ok(ended) => {
                 if let Some(courier) = &mut courier {
                     match ended {
@@ -229,6 +234,7 @@ pub fn keep(
                         continue;
                     }
                 }
+                left_builds.look(store, &ended);
                 if keeper_exit(&ended) == os::LOOK_AGAIN_EXIT {
                     forgets();
                 }
@@ -250,6 +256,8 @@ pub fn keep(
 mod tests {
     use std::cell::RefCell;
     use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use jiff::{SignedDuration, Timestamp};
     use lane::{Clock, Keeper, VirtualClock};
@@ -257,8 +265,8 @@ mod tests {
     use tracker::{RunId, Runs, Up};
 
     use super::{
-        KeeperService, KeeperStarted, Kept, keep, keeper_cannot_open, keeper_exit, keeper_name,
-        start_keeper,
+        KeeperService, KeeperStarted, Kept, LeftBuilds, keep, keeper_cannot_open, keeper_exit,
+        keeper_name, start_keeper,
     };
 
     const AN_HOUR: SignedDuration = SignedDuration::from_hours(1);
@@ -316,12 +324,21 @@ mod tests {
             &file_build,
         );
         let asked = RefCell::new(Vec::new());
+        let gave_back = Arc::new(AtomicUsize::new(0));
+        let mut left_builds = LeftBuilds::new({
+            let gave_back = gave_back.clone();
+            move || {
+                gave_back.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+        });
         let kept = keep(
             &mut keeper,
             &mut down_store,
             None,
             &mut |_| Ok(()),
             |_| Ok(false),
+            &mut left_builds,
             || {
                 let ran_for = clock.now().duration_since(began);
                 asked.borrow_mut().push(ran_for);
@@ -329,6 +346,12 @@ mod tests {
             },
         )
         .unwrap();
+        left_builds.waits();
+        assert_eq!(
+            gave_back.load(Ordering::Relaxed),
+            usize::from(kept == Kept::NoRun),
+            "a keeper of a run without a stack lander gives back once what one left"
+        );
         (kept, asked.into_inner())
     }
 
