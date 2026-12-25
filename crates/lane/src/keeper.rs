@@ -66,6 +66,30 @@ impl Member {
         Member::in_seat(store, seat)
     }
 
+    pub fn named(store: &mut Store, name: &str) -> Result<Option<Member>, Error> {
+        if let Some(lane) = tracker::lane_of_holder(name) {
+            return Ok(Some(Member::Lane(lane)));
+        }
+        if name == tracker::STACK_LANDER_ACTOR {
+            return Ok(Some(Member::StackLander));
+        }
+        if name == Member::Lander.to_string() {
+            return Ok(Some(Member::Lander));
+        }
+        let shared = tracker::lander_holder(None);
+        let Some(scope) = name
+            .strip_prefix(&shared)
+            .and_then(|rest| rest.strip_prefix('.'))
+        else {
+            return Ok(None);
+        };
+        let seat = ScopeSeats::new(store).seat_in(scope)?;
+        Ok(seat.map(|seat| Member::ScopeLander {
+            seat,
+            scope: scope.to_owned(),
+        }))
+    }
+
     pub fn is_lane(&self) -> bool {
         matches!(self, Member::Lane(_))
     }
@@ -393,6 +417,7 @@ impl<'a> Keeper<'a> {
         }
         let mut seen = self.members(&run, now)?;
         let run = self.settle_seats(run, &seen, now)?;
+        self.end_members_asked_to_restart(&run, &mut seen, now)?;
         self.move_members(&run, &mut seen, now)?;
         for (member, found) in &seen {
             if !found.alive() {
@@ -773,6 +798,37 @@ impl<'a> Keeper<'a> {
         Ok(())
     }
 
+    fn end_members_asked_to_restart(
+        &mut self,
+        run: &Run,
+        seen: &mut BTreeMap<Member, Seen>,
+        now: Timestamp,
+    ) -> Result<(), Error> {
+        for (member, found) in seen
+            .iter_mut()
+            .filter(|(member, _)| **member != Member::StackLander)
+        {
+            let Some(restart) = run.asked_to_restart(member.seat()) else {
+                continue;
+            };
+            let Some(job) = found.jobs.last_mut().filter(|job| !job.state.is_final()) else {
+                continue;
+            };
+            let because = match restart.why.trim() {
+                "" => String::new(),
+                why => format!(" ({why})"),
+            };
+            let why = format!(
+                "{} restarts it{because}; its sessions keep running",
+                restart.by
+            );
+            if let Some(stopped) = self.stop_member(run, member, job, &why, now)? {
+                *job = stopped;
+            }
+        }
+        Ok(())
+    }
+
     fn move_members(
         &mut self,
         run: &Run,
@@ -846,11 +902,16 @@ impl<'a> Keeper<'a> {
         if !wanted || found.alive() {
             return Ok(ControlFlow::Continue(()));
         }
-        let restarted = run.members_start_since();
+        let moved = run.members_start_since();
         let retried = run.retrying.get(&member.seat()).map(|retry| retry.since);
-        let counted_since = restarted
+        let restarted = run
+            .restarts
+            .get(&member.seat())
+            .map(|restart| restart.asked_at);
+        let counted_since = moved
             .into_iter()
             .chain(retried)
+            .chain(restarted)
             .fold(run.upped_at, Timestamp::max);
         let deaths = found.fast_deaths(counted_since);
         if deaths.len() >= FAST_DEATHS_TO_LEAVE_DOWN {
@@ -914,6 +975,9 @@ impl<'a> Keeper<'a> {
             path: request.output_dir.clone(),
             source,
         })?;
+        if run.asked_to_restart(member.seat()).is_some() {
+            Runs::new(self.store).starts_after_a_restart(run.id, member.seat(), now)?;
+        }
         let job =
             Jobs::new(self.store, self.os).launch_until_stopped(&request, KEEPER_ACTOR, now)?;
         tracing::info!(

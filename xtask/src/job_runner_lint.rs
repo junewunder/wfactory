@@ -7,13 +7,14 @@ use crate::files;
 use crate::program_lint::is_crate_or_example;
 use crate::test_items::{Word, regions, words};
 
-pub const MESSAGE: &str = "code that starts or reads a job picks its job runner itself, so it would go around the one this machine has: take it from os::job_runner(). Only the commands that handle the keeper's service or timers (up, down, keep, at, restore and merge-here) call up::systemd(), and status reads that service through up::KeepersService. Only crates/os and up, whose persistent services are systemd's alone, construct Systemd, and only a test calls os::stand_in_for_the_job_runner";
+pub const MESSAGE: &str = "code that starts or reads a job picks its job runner itself, so it would go around the one this machine has: take it from os::job_runner(). Only the commands that handle the keeper's service or timers (up, down, keep, at, restore, restart and merge-here) call up::systemd(), and status reads that service through up::KeepersService. Only crates/os and up, whose persistent services are systemd's alone, construct Systemd, and only a test calls os::stand_in_for_the_job_runner";
 
 const MAY_CONSTRUCT: [&str; 2] = ["crates/os", "crates/wf/src/up"];
 const HANDLE_SERVICES: &[&str] = &[
     "crates/wf/src/factory/at.rs",
     "crates/wf/src/factory/keeper.rs",
     "crates/wf/src/factory/merging.rs",
+    "crates/wf/src/factory/restart.rs",
     "crates/wf/src/factory/restore.rs",
     "crates/wf/src/factory/run_changes.rs",
     "crates/wf/src/factory/up.rs",

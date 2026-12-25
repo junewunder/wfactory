@@ -111,6 +111,7 @@ mod remote_branches;
 mod repair_again;
 mod repair_note;
 mod resolver;
+mod restart;
 mod review;
 mod reviewed_before;
 mod roles;
@@ -352,6 +353,7 @@ pub use crate::repair_note::{
     NotedForRepair, REPAIR_NOTES_STEP, RepairDue, check_repair_note, note_for_repair,
 };
 pub use crate::resolver::{RESOLVE_STEP, ResolveFn, Resolver};
+pub use crate::restart::{Restarts, Returned, members_to_restart};
 pub use crate::review::{
     AnotherApproach, DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER,
     REVIEW_STEP, REVIEW_TOOLS_FOOTER, REVIEWS_DIR, ReviewAsk, ReviewChoice, ReviewEnded, Reviewed,

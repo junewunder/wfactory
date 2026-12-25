@@ -146,6 +146,7 @@ impl FactoryCommand {
             FactoryCommand::Down(args) => (OwnerAction::Down, &args.note),
             FactoryCommand::MergeHere(args) => (OwnerAction::MergeHere, &args.note),
             FactoryCommand::StopMerging(args) => (OwnerAction::StopMerging, &args.note),
+            FactoryCommand::Restart(args) => (OwnerAction::Restart, &args.note),
             FactoryCommand::Hold(args) => (OwnerAction::Hold, &args.note),
             FactoryCommand::RepairNote { note, .. } => (OwnerAction::RepairNote, note),
             FactoryCommand::GoOn { note } => (OwnerAction::GoOn, note),
@@ -282,6 +283,11 @@ pub enum FactoryCommand {
         after_help = "Sets the run's stop time to now, or leaves one that has passed. Sessions still running when the grace period ends, or at once with --now, are stopped, their work kept on the unit's branch and their attempt not counted. It lists each unit in flight and what becomes of it: a session with how long it has run and when it is stopped, a landing that goes on or is left for the next run, a unit left waiting. --dry-run prints that list and changes nothing.\n\n--grace needs none of the run's other settings. On a run already ending, down --grace gives a longer or shorter one, still counted from when lanes stopped claiming; a session already told to stop is not saved by it. The keeper closes the run once no lane or lander is left, and news then says what the run left.\n\n--once-landed ends the run without that grace: it returns at once, and the keeper ends the run when no unit is worked, lands or waits on anything that ends without you. It lists what the run waits for, as status does until then, and what it leaves waiting. --latest sets the last moment, after which the grace period starts. A plain down after it stops the run as always."
     )]
     Down(DownArgs),
+    #[command(
+        about = "Start lanes or landers of the open run again, and say whether each came back",
+        after_help = "For a lane that hangs, or that should read again what it reads only at its start. The run's keeper ends the process and starts a new one, so it does not count as a death. Sessions and checks go on meanwhile, and the new process picks up its unit at the same attempt. One the keeper left down is started too, and its count of quick deaths begins again.\n\nIt waits until each new process has run its first look, for at most a minute. It exits 1 when one ended before that, with how it ended and the last lines it printed, or did not get there in time, with what it waits for. The restart then still stands, and status shows what became of it.\n\nA stack lander finishes the gate it runs first, which can take longer than that minute.\n\nA name that is not there is refused with those that are, and nothing is restarted. So is a run on another wf build, with the path of the copy to run instead. With --json it prints one object: run, and members, each with name, came_back, job, null unless it came back, and why, null when it did."
+    )]
+    Restart(RestartArgs),
     #[command(
         about = "Have the open run's lanes claim nothing new, until go-on or for a length, while everything started goes on",
         after_help = "Sessions, waiting units, lanes and landers keep running, and what is started finishes and lands. A unit back in the queue that a lane had started, as after a refused landing, is claimed again. One never started stays queued, also when a unit in flight waits for it.\n\nThe hold ends with the run, and stays when up moves the run to another wf build or that up ends a hold of its own. Given again, hold replaces the length and the reason. status names it, with who set it and why. A lane of a wf build from before this command does not see it."

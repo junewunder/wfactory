@@ -206,6 +206,11 @@ impl Factory {
                     self.answers_down(args, &acting, state_dir, clock, out)
                 })
             }
+            FactoryCommand::Restart(args) => {
+                crate::run_where(no_state, &cli.global, "restart", |state_dir, _, out| {
+                    self.restart(args, &acting, state_dir, out)
+                })
+            }
             FactoryCommand::Hold(args) => {
                 crate::run(&cli.global, "hold", |state_dir, clock, out| {
                     hold(args, &acting, state_dir, clock, out)

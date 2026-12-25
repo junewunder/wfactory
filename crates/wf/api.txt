@@ -1919,6 +1919,7 @@ field tracker::runs::Run::moving: Option<tracker::run_move::RunMove>
 field tracker::runs::Run::only: Vec<String>
 field tracker::runs::Run::out_of_work_at: Option<jiff::Timestamp>
 field tracker::runs::Run::queue_cap: Option<std::num::NonZeroU32>
+field tracker::runs::Run::restarts: std::collections::BTreeMap<u32, tracker::seats::Restart>
 field tracker::runs::Run::retrying: std::collections::BTreeMap<u32, tracker::seats::Retrying>
 field tracker::runs::Run::stack_lander: bool
 field tracker::runs::Run::started_at: jiff::Timestamp
@@ -1940,6 +1941,10 @@ field tracker::runs::RunSettings::queue_cap: Option<std::num::NonZeroU32>
 field tracker::runs::RunSettings::stack_lander: bool
 field tracker::runs::RunSettings::until: Option<jiff::Timestamp>
 field tracker::runs::RunSettings::until_empty: bool
+field tracker::seats::Restart::asked_at: jiff::Timestamp
+field tracker::seats::Restart::by: String
+field tracker::seats::Restart::old_process_ends_first: bool
+field tracker::seats::Restart::why: String
 field tracker::seats::Retrying::paused: jiff::SignedDuration
 field tracker::seats::Retrying::since: jiff::Timestamp
 field tracker::session_settings::SettingPlace::Kind::0: String
@@ -2962,6 +2967,7 @@ fn tracker::held_by_level::HeldByLevel::starts_past_a_pause(&self, UnitId, &str)
 fn tracker::held_by_level::HeldByLevel::why(&self, Option<UnitId>, &str) -> Option<&str>, in impl tracker::held_by_level::HeldByLevel
 fn tracker::left_running::LeftRunning::line(&self) -> String, in impl tracker::left_running::LeftRunning
 fn tracker::runs::Run::asked_to_finish(&self, Option<jiff::Timestamp>, jiff::Timestamp) -> Result<tracker::runs::Run, tracker::error::Error>, in impl tracker::runs::Run
+fn tracker::runs::Run::asked_to_restart(&self, u32) -> Option<&tracker::seats::Restart>, in impl tracker::runs::Run
 fn tracker::runs::Run::downed(&self, Option<jiff::SignedDuration>, jiff::Timestamp) -> tracker::runs::Run, in impl tracker::runs::Run
 fn tracker::runs::Run::finish_is_cut_off_at(&self) -> Option<jiff::Timestamp>, in impl tracker::runs::Run
 fn tracker::runs::Run::finished(&self) -> bool, in impl tracker::runs::Run
@@ -3361,6 +3367,7 @@ impl Clone for tracker::runs::RunEnvironment
 impl Clone for tracker::runs::RunId
 impl Clone for tracker::runs::RunSettings
 impl Clone for tracker::runs::StopsClaiming
+impl Clone for tracker::seats::Restart
 impl Clone for tracker::seats::Retrying
 impl Clone for tracker::session_settings::SettingPlace
 impl Clone for tracker::settled::ItsLanding
@@ -3852,6 +3859,7 @@ impl Eq for tracker::runs::RunEnvironment
 impl Eq for tracker::runs::RunId
 impl Eq for tracker::runs::RunSettings
 impl Eq for tracker::runs::StopsClaiming
+impl Eq for tracker::seats::Restart
 impl Eq for tracker::seats::Retrying
 impl Eq for tracker::session_settings::SettingPlace
 impl Eq for tracker::settled::ItsLanding
@@ -4302,6 +4310,7 @@ impl PartialEq for tracker::runs::RunEnvironment
 impl PartialEq for tracker::runs::RunId
 impl PartialEq for tracker::runs::RunSettings
 impl PartialEq for tracker::runs::StopsClaiming
+impl PartialEq for tracker::seats::Restart
 impl PartialEq for tracker::seats::Retrying
 impl PartialEq for tracker::session_settings::SettingPlace
 impl PartialEq for tracker::settled::ItsLanding
@@ -5048,6 +5057,7 @@ impl std::fmt::Debug for tracker::runs::RunEnvironment
 impl std::fmt::Debug for tracker::runs::RunId
 impl std::fmt::Debug for tracker::runs::RunSettings
 impl std::fmt::Debug for tracker::runs::StopsClaiming
+impl std::fmt::Debug for tracker::seats::Restart
 impl std::fmt::Debug for tracker::seats::Retrying
 impl std::fmt::Debug for tracker::session_settings::SettingPlace
 impl std::fmt::Debug for tracker::settled::ItsLanding
@@ -5535,6 +5545,7 @@ struct tracker::runs::RunBuild, unnamed
 struct tracker::runs::RunEnvironment, unnamed
 struct tracker::runs::RunId, unnamed
 struct tracker::runs::RunSettings, unnamed
+struct tracker::seats::Restart, unnamed
 struct tracker::seats::Retrying, unnamed
 struct tracker::settled::ItsLanding, unnamed
 struct tracker::settled::SetAsideOpened, unnamed

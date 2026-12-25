@@ -36,6 +36,7 @@ pub enum OwnerAction {
     MoveBack,
     MergeHere,
     StopMerging,
+    Restart,
     StartGoalLane,
     SetLaneGoal,
     ReadLaneGoal,
@@ -157,6 +158,10 @@ pub(crate) enum Stood<'a> {
     ClaimHold(&'a HoldChanged),
     Settings(&'a SettingsChanged),
     Repair(&'a RepairNoted),
+    Restart {
+        run: RunId,
+        names: &'a str,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,8 +232,8 @@ pub(crate) fn log_owner_action(
     });
     let (mut unit, mut question, mut run, mut goal_lane, mut exemption, mut planned) =
         (None, None, None, None, None, None);
-    let (mut machine_limit, mut settings, mut hold, mut kept, mut repair) =
-        (None, None, None, None, None);
+    let (mut machine_limit, mut settings, mut hold, mut kept, mut repair, mut restart) =
+        (None, None, None, None, None, None);
     match stood {
         Stood::Unit(stood) => unit = Some(*stood),
         Stood::Question(stood) => question = Some(*stood),
@@ -240,6 +245,7 @@ pub(crate) fn log_owner_action(
         Stood::MachineLimit(changed) => machine_limit = Some(*changed),
         Stood::ClaimHold(changed) => hold = Some(*changed),
         Stood::Repair(noted) => repair = Some(*noted),
+        Stood::Restart { run, names } => restart = Some((*run, *names)),
         Stood::Settings(changed) => settings = Some(*changed),
     }
     let (run_set, unit_set) = match settings.map(|changed| &changed.place) {
@@ -281,7 +287,9 @@ pub(crate) fn log_owner_action(
             .map(|run| run.id.0)
             .or(goal_after.map(|lane| lane.run.0))
             .or(run_set.map(|run| run.0))
-            .or(hold.map(|hold| hold.run.0)),
+            .or(hold.map(|hold| hold.run.0))
+            .or(restart.map(|(run, _)| run.0)),
+        restarted = restart.map(|(_, names)| names),
         title = unit
             .map(|unit| unit.title.as_str())
             .or(question.map(|question| question.title.as_str()))

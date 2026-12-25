@@ -14,7 +14,7 @@ use crate::session_settings::{
 };
 use crate::{
     Acting, ClaimHours, Error, GoalSeat, Grant, Grantable, Hours, LabelFilter, NewQueueCap,
-    NewSetting, Onto, OwnerAction, PassedVariables, Retrying, RunFinish, RunMove, Setting,
+    NewSetting, Onto, OwnerAction, PassedVariables, Restart, Retrying, RunFinish, RunMove, Setting,
     SettingPlace, UnitId,
 };
 
@@ -78,6 +78,8 @@ pub struct Run {
     pub left_down: BTreeMap<u32, LeftDown>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub retrying: BTreeMap<u32, Retrying>,
+    #[serde(skip)]
+    pub restarts: BTreeMap<u32, Restart>,
     pub build: Option<RunBuild>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moving: Option<RunMove>,
@@ -1257,6 +1259,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
                 .transpose()?,
             left_down: BTreeMap::new(),
             retrying: BTreeMap::new(),
+            restarts: BTreeMap::new(),
             goal_lanes: Vec::new(),
             build: match (build, build_at) {
                 (Some(build), Some(since)) => Some(RunBuild {

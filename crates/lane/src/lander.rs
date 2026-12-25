@@ -8,6 +8,7 @@ use crate::land::{Landed, Refusal};
 use crate::lander_of::LanderOf;
 use crate::plan_try::give_back;
 use crate::preview::{Fate, fate_of_end, fate_reached};
+use crate::restart::says_it_looked;
 use crate::review::Reviewed;
 use crate::scope::Scopes;
 use crate::session::{Candidate, SaidRecord};
@@ -261,6 +262,7 @@ pub fn land_queue(
                     .duration_since(now)
                     .min(USAGE_RECHECK)
                     .max(jiff::SignedDuration::from_secs(1));
+                says_it_looked(setup);
                 setup.clock.sleep(wake);
                 match mode {
                     Mode::Forever { .. } => continue,
@@ -269,6 +271,7 @@ pub fn land_queue(
             }
             if let Some(wait) = crate::outage::wait_of_a_lander(setup, now) {
                 give_back(setup);
+                says_it_looked(setup);
                 setup.clock.sleep(wait);
                 continue;
             }
@@ -296,6 +299,7 @@ pub fn land_queue(
                 Err(wait) => {
                     setup.watched.found_nothing = matches!(wait, tracker::Wait::Empty);
                     give_back(setup);
+                    says_it_looked(setup);
                     match mode {
                         Mode::Once | Mode::WithoutWaiting => return Ok(settled),
                         Mode::UntilEmpty if of.is_quiet(setup.store, setup.clock.now())? => {
@@ -310,6 +314,7 @@ pub fn land_queue(
         } else {
             (resumed, false)
         };
+        says_it_looked(setup);
         settled.extend(land_batch(setup, lander, &of, batch, fresh, &mut branch));
         give_back(setup);
         if mode.takes_one() {

@@ -2,12 +2,13 @@
 
 mod support;
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use jiff::SignedDuration;
 use jobs::Request;
-use lane::{Clock, Cx, Keeper, Kept, Member, Mode, Outcome, Programs, Stop};
+use lane::{Clock, Cx, Keeper, Kept, Member, Mode, Outcome, Programs, Restarts, Returned, Stop};
 use machines::Machine;
 use machines::unit::State;
 use os::{How, Observed, Os};
@@ -2018,4 +2019,255 @@ fn the_end_of_the_hours_stops_no_member_and_a_stop_time_within_them_closes_the_r
     let lander = member_jobs(&harness, "lander").pop().unwrap();
     harness.os.set(&lander.name, exited(0));
     assert_eq!(keep_once(&harness, &mut || Ok(())), Kept::Closed(run.id));
+}
+
+fn ask_to_restart(harness: &Harness, run: RunId, names: &[&str]) -> Restarts {
+    let mut store = harness.store();
+    let run = Runs::new(&mut store).get(run).unwrap();
+    let members = names
+        .iter()
+        .map(|name| Member::named(&mut store, name).unwrap().unwrap())
+        .collect();
+    let acting = tracker::Acting::new("overseer-2", "it hangs").unwrap();
+    let now = harness.clock.now();
+    Restarts::ask(&mut store, &*harness.os, &run, members, &acting, now).unwrap()
+}
+
+fn returned(harness: &Harness, asked: &Restarts) -> Vec<Returned> {
+    asked
+        .look(&mut harness.store(), &*harness.os)
+        .unwrap()
+        .into_values()
+        .collect()
+}
+
+fn back_as(harness: &Harness, member: &str) -> Returned {
+    Returned::Back {
+        job: member_jobs(harness, member).pop().unwrap().name.to_string(),
+    }
+}
+
+fn waits_as(returned: &[Returned], says: &str) {
+    assert!(
+        matches!(returned, [Returned::NotYet { why }] if why.contains(says)),
+        "{returned:?} does not wait since {says:?}"
+    );
+}
+
+#[test]
+fn a_restarted_lanes_process_is_replaced_while_its_session_runs_on_and_its_attempt_ends_it() {
+    support::quiet_crashes();
+    let harness = Arc::new(Harness::new());
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    members_run(&harness);
+    let unit = add(&harness, "unit");
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(1),
+            ..Up::default()
+        },
+    )
+    .id;
+    keep_once(&harness, &mut || Ok(()));
+    sessions_run_on(&harness);
+    let asked = Arc::new(Mutex::new(None));
+    let in_flight = |harness: &Harness| {
+        lane::sessions_in_flight(&mut harness.store(), &*harness.os, harness.clock.now()).unwrap()
+    };
+
+    let (kept, asks) = (harness.clone(), asked.clone());
+    harness.clock.on_sleep(move |_| {
+        if in_flight(&kept).is_empty() {
+            return;
+        }
+        let restarts = ask_to_restart(&kept, run, &[LANE]);
+        waits_as(&returned(&kept, &restarts), "has not ended yet");
+        for _ in 0..2 {
+            keep_once(&kept, &mut || Ok(()));
+        }
+        waits_as(&returned(&kept, &restarts), "has not run its first look");
+        *asks.lock().unwrap() = Some(restarts);
+        std::panic::panic_any(support::CRASH);
+    });
+    let mut store = harness.store();
+    let old_process = catch_unwind(AssertUnwindSafe(|| {
+        lane::work(
+            &mut lane_setup(&harness, &mut store, run),
+            &Programs::new().with("unit", finishes_once_its_session_ends),
+            Mode::UntilEmpty,
+        )
+    }));
+    assert!(old_process.is_err());
+    let asked = asked.lock().unwrap().take().unwrap();
+    assert_eq!(starts(&harness, &[LANE, "lander"]), [2, 1]);
+    let processes = member_jobs(&harness, LANE);
+    assert_eq!(processes[0].state, machines::job::State::Stopped);
+    assert!(is_up(&harness, LANE));
+    let sessions = in_flight(&harness);
+    assert_eq!(sessions.len(), 1, "its session was not stopped");
+    let session = sessions[0].job.name.clone();
+
+    let kept = harness.clone();
+    let settled = work_while_kept(&harness, (run, finishes_once_its_session_ends), move || {
+        assert_eq!(returned(&kept, &asked), [back_as(&kept, LANE)]);
+        keep_once(&kept, &mut || Ok(()));
+        kept.os.set(&session, exited(0));
+    });
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    let (found, moves) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!((found.state, found.attempt), (State::Done, 1), "{moves:?}");
+    let sessions: i64 = harness
+        .sql()
+        .query_row(
+            "SELECT count(*) FROM effect WHERE kind = 'session'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(sessions, 1, "the new process took over the same session");
+    assert_eq!(starts(&harness, &[LANE]), [2]);
+}
+
+#[test]
+fn restarts_within_a_minute_leave_no_seat_down() {
+    let harness = Harness::new();
+    harness
+        .os
+        .on_stop(|_| Some(ended(How::Signaled { signal: 9 })));
+    members_run(&harness);
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(1),
+            ..Up::default()
+        },
+    )
+    .id;
+    let both = [LANE, "lander"];
+    keep_once(&harness, &mut || Ok(()));
+    for restarted in 1..=3 {
+        ask_to_restart(&harness, run, &both);
+        for _ in 0..2 {
+            harness.clock.advance(SignedDuration::from_secs(5));
+            keep_once(&harness, &mut || Ok(()));
+        }
+        assert_eq!(starts(&harness, &both), [1 + restarted; 2]);
+        assert!(both.iter().all(|member| is_up(&harness, member)));
+    }
+    let run = Runs::new(&mut harness.store()).get(run).unwrap();
+    assert!(run.left_down.is_empty(), "{:?}", run.left_down);
+}
+
+#[test]
+fn a_restart_starts_a_seat_left_down_and_counts_its_quick_deaths_from_nothing() {
+    let harness = Harness::new();
+    members_run(&harness);
+    let run = a_run_of_one_lane(&harness, StopTime::Keep).id;
+    let left_down = || {
+        let run = Runs::new(&mut harness.store()).get(run).unwrap();
+        run.left_down.contains_key(&1)
+    };
+    dies_twice_at_once(&harness, &[LANE]);
+    assert!(left_down());
+    let before = starts(&harness, &[LANE])[0];
+    let asked = ask_to_restart(&harness, run, &[LANE]);
+    assert!(!left_down());
+    waits_as(
+        &returned(&harness, &asked),
+        "has not started its new process",
+    );
+    keep_once(&harness, &mut || Ok(()));
+    assert_eq!(starts(&harness, &[LANE]), [before + 1]);
+    let dies = || {
+        kill(&harness, LANE);
+        harness.clock.advance(SignedDuration::from_secs(5));
+        keep_once(&harness, &mut || Ok(()));
+    };
+    dies();
+    assert_eq!(
+        starts(&harness, &[LANE]),
+        [before + 2],
+        "one death after a restart is only one"
+    );
+    let said = returned(&harness, &asked);
+    assert!(
+        matches!(said.as_slice(), [Returned::Failed { why }] if why.contains("ended before its first look") && why.contains("signal 9")),
+        "{said:?}"
+    );
+    dies();
+    assert_eq!(starts(&harness, &[LANE]), [before + 2]);
+    assert!(left_down());
+    let said = returned(&harness, &asked);
+    assert!(
+        matches!(said.as_slice(), [Returned::Failed { why }] if why.contains("died 2 times")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_restarted_stack_lander_is_left_to_end_itself_and_then_started_again() {
+    let harness = Harness::new();
+    let run = a_run_with_a_stack_lander(&harness).id;
+    let asked = ask_to_restart(&harness, run, &[STACK]);
+    for _ in 0..3 {
+        harness.clock.advance(SignedDuration::from_mins(1));
+        keep_once(&harness, &mut || Ok(()));
+        waits_as(&returned(&harness, &asked), "finishes the gate it runs");
+    }
+    assert!(harness.os.stops().is_empty(), "a gate was cut off");
+    let old = member_jobs(&harness, STACK).pop().unwrap();
+    harness
+        .os
+        .set(&old.name, exited(i32::from(os::LOOK_AGAIN_EXIT)));
+    keep_once(&harness, &mut || Ok(()));
+    assert_eq!(starts(&harness, &[LANE, "lander", STACK]), [1, 1, 2]);
+    waits_as(&returned(&harness, &asked), "has not run its first look");
+    let mut store = harness.store();
+    assert!(
+        Runs::new(&mut store)
+            .ran_its_first_look(run, tracker::STACK_LANDER_SEAT, STACK, || harness
+                .clock
+                .now())
+            .unwrap()
+    );
+    assert_eq!(returned(&harness, &asked), [back_as(&harness, STACK)]);
+}
+
+#[test]
+fn a_restarted_lane_and_lander_with_nothing_to_do_say_they_looked() {
+    let harness = Harness::new();
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    members_run(&harness);
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(1),
+            ..Up::default()
+        },
+    )
+    .id;
+    keep_once(&harness, &mut || Ok(()));
+    let asked = ask_to_restart(&harness, run, &[LANE, "lander"]);
+    for _ in 0..2 {
+        keep_once(&harness, &mut || Ok(()));
+    }
+    let mut store = harness.store();
+    let mut setup = lane_setup(&harness, &mut store, run);
+    lane::work(&mut setup, &Programs::new(), Mode::Once).unwrap();
+    setup.settings.holder = String::from(lane::LANDER_HOLDER);
+    setup.settings.run = None;
+    lane::land_queue(
+        &mut setup,
+        lane::serial,
+        &lane::LanderOf::Branch,
+        Mode::Once,
+    )
+    .unwrap();
+    let mut back = [back_as(&harness, LANE), back_as(&harness, "lander")];
+    let mut said = returned(&harness, &asked);
+    let by_job = |returned: &Returned| format!("{returned:?}");
+    back.sort_by_key(by_job);
+    said.sort_by_key(by_job);
+    assert_eq!(said, back);
 }

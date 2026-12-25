@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeMap;
+
 use jiff::{SignedDuration, Timestamp};
 use machines::unit::State;
 use store::Store;
@@ -812,4 +814,39 @@ fn a_run_keeps_its_queue_cap_until_it_is_changed_or_dropped_and_the_next_run_has
     assert!(runs.close(&ended, || at(6)).unwrap());
     let next = runs.up(&first, at(7)).unwrap().run;
     assert_eq!(QueueCap::of(Some(&next), 10), QueueCap::Factorys(10));
+}
+
+#[test]
+fn an_up_while_a_lane_restarts_leaves_the_restart_to_be_done() {
+    let (_dir, mut store) = store();
+    let mut runs = Runs::new(&mut store);
+    let lanes = Up {
+        lanes: Some(2),
+        ..Up::default()
+    };
+    let id = runs.up(&lanes, at(0)).unwrap().run.id;
+    let lane = BTreeMap::from([(1, String::from("lane-1"))]);
+    let asked = runs.restart(id, &lane, at(1)).unwrap();
+    runs.up(&Up::default(), at(2)).unwrap();
+    let run = runs.get(id).unwrap();
+    assert_eq!(run.asked_to_restart(1).unwrap().asked_at, at(1));
+    assert!(run.asked_to_restart(2).is_none());
+    assert!(runs.starts_after_a_restart(id, 1, at(3)).unwrap());
+    runs.up(&Up::default(), at(4)).unwrap();
+    assert!(!runs.looked_since(&asked, 1).unwrap());
+    assert!(runs.ran_its_first_look(id, 1, "lane-1", || at(5)).unwrap());
+    assert!(runs.looked_since(&asked, 1).unwrap());
+    assert!(
+        !runs.ran_its_first_look(id, 1, "lane-1", || at(6)).unwrap(),
+        "only the first look is recorded"
+    );
+    assert!(
+        !runs.ran_its_first_look(id, 2, "lane-2", || at(6)).unwrap(),
+        "a lane nobody restarted records none"
+    );
+    let again = runs.restart(id, &lane, at(7)).unwrap();
+    assert!(
+        !runs.looked_since(&again, 1).unwrap(),
+        "a look before a restart does not answer it"
+    );
 }

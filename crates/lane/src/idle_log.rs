@@ -280,6 +280,7 @@ impl IdleLog {
 }
 
 pub(crate) fn idles(setup: &mut Setup<'_>, why: Idles<'_>) {
+    crate::restart::says_it_looked(setup);
     let now = setup.clock.now();
     let log = &mut setup.watched.idle;
     log.took_nothing(now);
@@ -290,6 +291,7 @@ pub(crate) fn idles(setup: &mut Setup<'_>, why: Idles<'_>) {
 }
 
 pub(crate) fn idles_through_a_recorded_pause(setup: &mut Setup<'_>) {
+    crate::restart::says_it_looked(setup);
     let now = setup.clock.now();
     setup.watched.idle.took_nothing(now);
     setup.watched.idle.reason = Beat::default();

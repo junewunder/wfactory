@@ -1567,11 +1567,13 @@ fn up_hands_a_session_back_only_when_told_and_one_killed_while_it_holds_claims_l
 }
 
 #[test]
-fn a_session_runs_on_and_lands_during_a_hold_and_the_free_lane_claims_again_after_go_on() {
+fn a_session_runs_on_through_two_restarts_of_its_lane_and_a_hold_and_the_free_lane_claims_after_go_on()
+ {
     let kept = Kept::new(&["slugify", "clamp"]);
     kept.json(&["tracker", "park", "2"]);
     let first = kept.json(&["up", "--lanes", "1"]);
     works_its_first_session(&kept, &first);
+    comes_back_from_two_restarts_at_once(&kept);
     kept.json(&["up", "--lanes", "2"]);
     let held = kept.json(&["hold", "--for", "1h", "--note", "a game"]);
     assert_eq!(
@@ -1623,6 +1625,25 @@ fn a_session_runs_on_and_lands_during_a_hold_and_the_free_lane_claims_again_afte
         free,
         "the hold restarted no lane"
     );
+}
+
+fn comes_back_from_two_restarts_at_once(kept: &Kept) {
+    let session = kept.session_job();
+    let mut processes = vec![kept.running_member(1)];
+    for _ in 0..2 {
+        let said = kept.json(&["restart", "1", "--note", "it hangs"]);
+        let lane = &said["members"][0];
+        assert_eq!(
+            (&lane["name"], &lane["came_back"]),
+            (&"lane-1".into(), &true.into()),
+            "{said}"
+        );
+        let new = kept.running_member(1);
+        assert_eq!(lane["job"], new.as_str(), "{said}");
+        assert!(!processes.contains(&new), "{processes:?}");
+        processes.push(new);
+    }
+    assert_eq!(kept.session_job(), session, "the session ran on");
 }
 
 #[test]

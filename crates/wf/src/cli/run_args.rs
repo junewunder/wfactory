@@ -245,6 +245,23 @@ pub struct StopMergingArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct RestartArgs {
+    #[arg(
+        value_name = "NAME",
+        required = true,
+        help = "A lane by its number or its name, such as 2 or lane-2, a goal lane by its own name, a lander or the stack lander, each as status names it"
+    )]
+    pub names: Vec<String>,
+    #[arg(
+        long,
+        alias = "why",
+        default_value = "",
+        help = "Why it is started again"
+    )]
+    pub note: String,
+}
+
+#[derive(Debug, Args)]
 pub struct HoldArgs {
     #[arg(
         long = "for",
