@@ -30,6 +30,7 @@ mod meant;
 mod move_back;
 mod needed_checks;
 mod new_tests;
+mod no_state;
 mod on_machine;
 mod opened;
 mod output;
@@ -66,6 +67,7 @@ use std::process::ExitCode;
 use clap::{CommandFactory, FromArgMatches};
 
 use crate::cli::{Cli, Command, Global, ReportCommand};
+use crate::no_state::{NoState, StateDirFound, WhereNoStateIs};
 use crate::output::Output;
 
 pub use crate::checks::{ChecksAt, LatestStackGate};
@@ -188,9 +190,12 @@ fn exit_code_or(result: anyhow::Result<ExitCode>, on_error: ExitCode) -> ExitCod
         Ok(code) => code,
         Err(error) => {
             output::error(&error);
-            match error.downcast_ref::<job_run::NotRun>() {
-                Some(_) => ExitCode::from(job_run::NOT_RUN_EXIT),
-                None => on_error,
+            if error.downcast_ref::<job_run::NotRun>().is_some() {
+                ExitCode::from(job_run::NOT_RUN_EXIT)
+            } else if error.downcast_ref::<NoState>().is_some() {
+                ExitCode::from(no_state::NO_STATE_EXIT)
+            } else {
+                on_error
             }
         }
     }
@@ -212,7 +217,7 @@ fn run_command(
         Output::of(global.json).show(&repo_checks::list(&asked.folder)?)?;
         return Ok(ExitCode::SUCCESS);
     }
-    run(global, command.name(), execute)
+    run_where(command.where_no_state_is(), global, command.name(), execute)
 }
 
 fn run(
@@ -220,8 +225,36 @@ fn run(
     command: &'static str,
     execute: impl FnOnce(&Path, &dyn Fn() -> Timestamp, Output) -> anyhow::Result<ExitCode>,
 ) -> anyhow::Result<ExitCode> {
-    let state_dir = logging::resolve_state_dir(global.state_dir.as_deref())?;
-    run_in(&state_dir, global, command, execute)
+    run_where(WhereNoStateIs::MakesOne, global, command, execute)
+}
+
+fn run_where(
+    no_state: WhereNoStateIs,
+    global: &Global,
+    command: &'static str,
+    execute: impl FnOnce(&Path, &dyn Fn() -> Timestamp, Output) -> anyhow::Result<ExitCode>,
+) -> anyhow::Result<ExitCode> {
+    let found = logging::find_state_dir(global.state_dir.as_deref())?;
+    run_at(&found, no_state, global, command, execute)
+}
+
+fn run_at(
+    found: &StateDirFound,
+    no_state: WhereNoStateIs,
+    global: &Global,
+    command: &'static str,
+    execute: impl FnOnce(&Path, &dyn Fn() -> Timestamp, Output) -> anyhow::Result<ExitCode>,
+) -> anyhow::Result<ExitCode> {
+    if no_state == WhereNoStateIs::Fails
+        && let Err(refused) = found.refuse_without_state()
+    {
+        if global.json {
+            Output::of(true).show(&refused.shown())?;
+        }
+        return Err(refused.into());
+    }
+    logging::create_state_dir(&found.dir)?;
+    run_in(&found.dir, global, command, execute)
 }
 
 fn run_in(

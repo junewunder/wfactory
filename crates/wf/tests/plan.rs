@@ -53,6 +53,9 @@ impl Queue {
     }
 
     fn listed(&self) -> usize {
+        if !self.dir.path().join("state/state.db").exists() {
+            return 0;
+        }
         self.json(&["tracker", "list"]).as_array().unwrap().len()
     }
 }

@@ -221,6 +221,7 @@ json.dump(issues, open(path, "w"))
     }
 
     fn own_the_keeper(&mut self) {
+        self.ran(&["job", "sweep"]);
         let tail = self.store_tail();
         let keeper = format!("wf-keeper-{tail}");
         let service_dir = runtime_service_dir();
@@ -656,8 +657,8 @@ fn up_refuses_while_gh_holds_no_sign_in_for_the_checkouts_host() {
         );
         assert!(!says(&output, MADE_UP_TOKEN), "{args:?}: {output:?}");
     }
-    assert!(world.json(&["status"])["run"].is_null());
     let state = world.repo.join(".wf");
+    assert!(!state.join("state.db").exists(), "no run was opened");
     assert!(
         holds(&state, "auth token --hostname git.example.test"),
         "the log names the call"

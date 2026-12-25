@@ -150,6 +150,7 @@ fn with_a_slow_git_status_finds_the_state_and_shows_the_last_listing() {
         command.env("WF_STATE_DIR", github.world.repo().join(".wf"));
         command
     };
+    support::make_an_empty_state(&github.world.repo().join(".wf"));
     let first = answers(in_the_checkout(status(&github)));
     is_slow(&github, "git");
     let mut late = status(&github);

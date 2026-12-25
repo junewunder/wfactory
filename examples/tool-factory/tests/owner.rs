@@ -59,6 +59,9 @@ impl Checkout {
     }
 
     fn jobs(&self) -> Vec<Value> {
+        if !self.state_dir().join("state.db").exists() {
+            return Vec::new();
+        }
         let listed = self.factory(&["--json", "job", "list"]);
         assert!(listed.status.success(), "{listed:?}");
         serde_json::from_slice::<Value>(&listed.stdout)

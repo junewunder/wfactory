@@ -498,10 +498,7 @@ fn a_plan_with_a_kind_or_probe_the_factory_lacks_is_refused_whole() {
         assert!(!refused.status.success(), "{refused:?}");
         let refused = String::from_utf8(refused.stderr).unwrap();
         assert!(refused.contains(says), "{refused}, not {says}");
-        assert_eq!(
-            checkout.json(&["tracker", "list"]),
-            Value::Array(Vec::new())
-        );
+        assert!(!checkout.state_dir.join("state.db").exists());
     }
     let added = add(r#"{"title":"second","kind":"waits","needs":["probe:registry-has:x"]}"#);
     assert!(added.status.success(), "{added:?}");

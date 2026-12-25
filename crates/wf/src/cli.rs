@@ -20,6 +20,7 @@ mod submit_outcome;
 mod tests;
 mod tracker_command;
 mod view_args;
+mod where_no_state_is;
 mod worker_args;
 
 use clap::{Parser, Subcommand};

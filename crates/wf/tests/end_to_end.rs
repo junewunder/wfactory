@@ -90,7 +90,7 @@ fn version_names_the_wfactory_revision_and_store_schema_without_opening_state() 
 fn a_newer_store_names_the_wf_to_install() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path();
-    wf(state, &["tracker", "list"]);
+    wf(state, &["tracker", "add", "one"]);
     let db = rusqlite::Connection::open(state.join("state.db")).unwrap();
     let recorded: String = db
         .query_row(
@@ -795,8 +795,7 @@ fn add_from_resolves_the_rev_in_the_checkout_pins_it_and_show_says_where_the_uni
         &["tracker", "add", "t", "--from", "HEAD"],
     ));
     assert!(outside.contains("not in a git checkout"), "{outside}");
-    let listed = wf_in(&repo, &state_dir, &["--json", "tracker", "list"]);
-    assert_eq!(String::from_utf8(listed.stdout).unwrap(), "[]\n");
+    assert!(!state_dir.join("state.db").exists());
     let added = wf_in(
         &repo,
         &state_dir,

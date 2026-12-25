@@ -277,6 +277,7 @@ fn github_read_refuses_in_a_trial_without_running_gh() {
 #[test]
 fn only_a_trial_takes_the_worker_the_variable_names() {
     let world = World::new();
+    support::make_an_empty_state(&world.at("state"));
     let provider = |command| answers(command)["provider"].clone();
     assert_eq!(provider(world.usual(&["--json", "usage"])), "claude");
     assert_eq!(provider(world.trial(&["--json", "usage"])), Value::Null);

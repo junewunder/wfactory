@@ -64,8 +64,8 @@ impl World {
         }
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "first"]);
-        let listed = world.command(&["tracker", "list"]).output().unwrap();
-        assert!(listed.status.success(), "{listed:?}");
+        let made = world.command(&["job", "sweep"]).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
         world
     }
 

@@ -4,6 +4,7 @@ use std::process::ExitCode;
 use anyhow::Context;
 
 use super::Factory;
+use crate::commands::{DATABASE_FILE, open_store};
 use crate::output::Output;
 
 impl Factory {
@@ -25,10 +26,18 @@ impl Factory {
         self.install().ok()?.mcp_json_drift(top?)
     }
 
-    pub(super) fn write_mcp_json(&self, out: Output) -> anyhow::Result<ExitCode> {
+    pub(super) fn write_mcp_json(
+        &self,
+        state_dir: &Path,
+        now: jiff::Timestamp,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
         let top = crate::logging::git_toplevel()
                         .context("mcp --install writes the .mcp.json of the checkout it runs in, and this directory is not in one")?;
         let mut installed = self.install()?.write_mcp_json(&top)?;
+        if !state_dir.join(DATABASE_FILE).try_exists()? {
+            open_store(state_dir, now)?;
+        }
         installed.checked_line = self.says_where_the_checked_line_shows();
         out.show(&installed)?;
         Ok(ExitCode::SUCCESS)

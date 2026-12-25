@@ -82,6 +82,7 @@ impl Factory {
             Ok(acting) => acting,
             Err(refused) => return crate::exit_code(Err(refused)),
         };
+        let no_state = cli.command.where_no_state_is();
         let ran = match &cli.command {
             FactoryCommand::Wf(command) => {
                 crate::run_command(&cli.global, command, |state_dir, clock, out| {
@@ -121,7 +122,9 @@ impl Factory {
                 self.work_lane(args, state_dir, out)
             }),
             FactoryCommand::Mcp(args) if args.install => {
-                crate::run(&cli.global, "mcp", |_, _, out| self.write_mcp_json(out))
+                crate::run(&cli.global, "mcp", |state_dir, clock, out| {
+                    self.write_mcp_json(state_dir, clock(), out)
+                })
             }
             FactoryCommand::Mcp(args) => crate::run(&cli.global, "mcp", |state_dir, _, _| {
                 self.mcp(args, state_dir)
@@ -132,11 +135,12 @@ impl Factory {
             FactoryCommand::Describe { group } => Output::of(cli.global.json)
                 .show(&self.describe(*group))
                 .map(|()| ExitCode::SUCCESS),
-            FactoryCommand::Schedule(command) => {
-                crate::run(&cli.global, "schedule", |state_dir, clock, out| {
-                    self.schedule(command, state_dir, clock, out)
-                })
-            }
+            FactoryCommand::Schedule(command) => crate::run_where(
+                no_state,
+                &cli.global,
+                "schedule",
+                |state_dir, clock, out| self.schedule(command, state_dir, clock, out),
+            ),
             FactoryCommand::Lander(args) => {
                 crate::run(&cli.global, "lander", |state_dir, _, out| {
                     self.land(args, state_dir, out)
@@ -174,14 +178,19 @@ impl Factory {
                     self.goal_lane(command, &acting, state_dir, clock, out)
                 })
             }
-            FactoryCommand::Settings(command) => {
-                crate::run(&cli.global, "settings", |state_dir, clock, out| {
+            FactoryCommand::Settings(command) => crate::run_where(
+                no_state,
+                &cli.global,
+                "settings",
+                |state_dir, clock, out| {
                     self.session_settings(command, &acting, state_dir, clock, out)
+                },
+            ),
+            FactoryCommand::At(args) => {
+                crate::run_where(no_state, &cli.global, "at", |state_dir, _, out| {
+                    self.at(args, &acting, state_dir, out)
                 })
             }
-            FactoryCommand::At(args) => crate::run(&cli.global, "at", |state_dir, _, out| {
-                self.at(args, &acting, state_dir, out)
-            }),
             FactoryCommand::Grant(args) => {
                 crate::run(&cli.global, "grant", |state_dir, clock, out| {
                     grant(args, &acting, state_dir, clock, out)
@@ -233,7 +242,7 @@ impl Factory {
                 })
             }
             FactoryCommand::Session(args) => {
-                crate::run(&cli.global, "session", |state_dir, clock, out| {
+                crate::run_where(no_state, &cli.global, "session", |state_dir, clock, out| {
                     self.session(args, state_dir, clock, out)
                 })
             }
@@ -243,13 +252,15 @@ impl Factory {
                 })
             }
             FactoryCommand::News(args) => {
-                crate::run(&cli.global, "news", |state_dir, clock, out| {
+                crate::run_where(no_state, &cli.global, "news", |state_dir, clock, out| {
                     self.news(args, state_dir, clock, out)
                 })
             }
-            FactoryCommand::Usage => crate::run(&cli.global, "usage", |state_dir, clock, out| {
-                self.usage(state_dir, clock, out)
-            }),
+            FactoryCommand::Usage => {
+                crate::run_where(no_state, &cli.global, "usage", |state_dir, clock, out| {
+                    self.usage(state_dir, clock, out)
+                })
+            }
             FactoryCommand::Update(args) => {
                 crate::run(&cli.global, "update", |state_dir, clock, out| {
                     if args.check {

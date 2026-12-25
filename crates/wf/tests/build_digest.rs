@@ -40,7 +40,7 @@ impl World {
     fn start(&self, state: &str) -> Command {
         let mut command = command_in_world(WF, self.root.path());
         command
-            .args(["tracker", "list"])
+            .args(["tracker", "add", "one"])
             .env("WF_STATE_DIR", self.root.path().join(state))
             .env("XDG_CACHE_HOME", &self.cache);
         command

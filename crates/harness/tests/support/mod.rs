@@ -426,6 +426,11 @@ pub fn answers(command: Command) -> Value {
     serde_json::from_slice(&succeeds(command).stdout).unwrap()
 }
 
+pub fn make_an_empty_state(state: &Path) {
+    std::fs::create_dir_all(state).unwrap();
+    drop(store::Store::open(&state.join(wf::DATABASE_FILE), uuid::Uuid::now_v7()).unwrap());
+}
+
 pub fn has_a_running_lane(state: &Path, launched_at: jiff::Timestamp) {
     let mut store =
         store::Store::open(&state.join(wf::DATABASE_FILE), uuid::Uuid::from_u128(1)).unwrap();
