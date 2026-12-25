@@ -1,9 +1,20 @@
-use crate::{Function, Implementation, OwnTests, Wrong};
+use crate::{Function, Given, Implementation, Inputs, OwnTests, Wrong};
 
 pub const FOLDER_FUNCTIONS: [Function; 1] = [Function {
     name: "tidy_names",
     description: "Return the renames that would replace each space with an underscore in the names of the files directly in folder: a list of (old name, new name) tuples sorted by old name, holding only files whose names have a space. Folders inside it are left out. Rename the files only when apply is true. apply defaults to False, so a call that leaves it out is a preview, and a preview changes nothing in the folder. If a new name is already in the folder, or two files would get the same one, raise FileExistsError, in a preview too, before renaming anything.",
     signature: "folder, apply=False",
+    covered: Inputs {
+        listed_by: r#"[
+    (files, folders, *apply)
+    for count in range(7)
+    for files in itertools.combinations(["a b", "a_b", "c d e.txt", "f g_h", "f_g h", "plain"], count)
+    for folders in [(), ("i j",), ("c_d_e.txt",)]
+    for apply in [(), (False,), (True,)]
+]"#,
+        given: Given::AsFilesAndFoldersThenArguments,
+    },
+    known_disagreements: &[],
     tests: r#"    def folder_holding(self, *names):
         import tempfile
 

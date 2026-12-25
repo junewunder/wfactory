@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use toy::{Bench, Function, OwnTests, Tests, Verdict};
+use toy::{Bench, Comparison, Function, Given, Inputs, OwnTests, Tests, Verdict};
 
 fn function(name: &str) -> &'static Function {
     toy::function_named(name).unwrap()
@@ -312,5 +312,192 @@ fn a_right_implementation_off_the_processor_for_longer_than_its_processor_time_p
     assert_eq!(
         bench.judge(roman, &kept_waiting, Tests::Stricter),
         Verdict::Pass
+    );
+}
+
+const TEXTS_PAST_ASCII: Inputs<'static> = Inputs {
+    listed_by: r#"[("".join(some),) for length in range(4) for some in itertools.product("aB0_ -éİ", repeat=length)]"#,
+    given: Given::AsArguments,
+};
+
+const EVERY_ORDER_OF_BOUNDS: Inputs<'static> = Inputs {
+    listed_by: "itertools.product(range(-2, 3), repeat=3)",
+    given: Given::AsArguments,
+};
+
+fn disagreements_not_named(function: &Function, inputs: &Inputs<'_>) -> Vec<String> {
+    let mut found = Vec::new();
+    for (nth, one) in function.right.iter().enumerate() {
+        for other in &function.right[nth + 1..] {
+            let between = [one.name, other.name];
+            match Bench::default().compare(function, [one.code, other.code], inputs) {
+                Comparison::Same => {}
+                Comparison::Different { first_input, .. }
+                    if function.known_disagreement(between, &first_input).is_some() => {}
+                compared => found.push(format!("{} {between:?}: {compared:?}", function.name)),
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn right_implementations_agree_on_every_covered_input_or_the_function_names_where_they_do_not() {
+    for function in toy::every_function() {
+        assert_eq!(
+            disagreements_not_named(function, &function.covered),
+            [""; 0],
+            "name it in known_disagreements, or correct the covered inputs"
+        );
+    }
+}
+
+#[test]
+fn the_palindrome_pair_is_a_known_disagreement_at_a_dotted_capital_i() {
+    let is_palindrome = function("is_palindrome");
+    let [one, other] = is_palindrome.right else {
+        panic!("not a pair")
+    };
+    assert_eq!(
+        Bench::default().compare(is_palindrome, [one.code, other.code], &TEXTS_PAST_ASCII),
+        Comparison::Different {
+            first_input: String::from("'İ'"),
+            answers: ["True", "False"].map(String::from),
+            differences: 53,
+        }
+    );
+    assert_eq!(
+        disagreements_not_named(is_palindrome, &TEXTS_PAST_ASCII),
+        [""; 0]
+    );
+    let without_the_note = Function {
+        known_disagreements: &[],
+        ..*is_palindrome
+    };
+    assert_eq!(
+        disagreements_not_named(&without_the_note, &TEXTS_PAST_ASCII).len(),
+        1
+    );
+}
+
+#[test]
+fn every_known_disagreement_still_happens_at_its_input() {
+    for function in toy::every_function() {
+        for known in function.known_disagreements {
+            let codes = known.between.map(|name| {
+                function
+                    .right
+                    .iter()
+                    .find(|right| right.name == name)
+                    .unwrap_or_else(|| panic!("{} has no right `{name}`", function.name))
+                    .code
+            });
+            let only_there = Inputs {
+                listed_by: &format!("[({},)]", known.input),
+                given: function.covered.given,
+            };
+            let compared = Bench::default().compare(function, codes, &only_there);
+            assert!(
+                matches!(&compared, Comparison::Different { first_input, .. } if first_input == known.input),
+                "{}: {known:?} reads {compared:?}: remove the note if they now agree",
+                function.name
+            );
+        }
+    }
+}
+
+#[test]
+fn the_clamp_pair_differs_only_where_low_is_above_high() {
+    let clamp = function("clamp");
+    let [one, other] = clamp.right else {
+        panic!("not a pair")
+    };
+    let compare = |inputs| Bench::default().compare(clamp, [one.code, other.code], inputs);
+    assert_eq!(compare(&clamp.covered), Comparison::Same);
+    let past_the_covered = compare(&EVERY_ORDER_OF_BOUNDS);
+    assert!(
+        matches!(
+            past_the_covered,
+            Comparison::Different {
+                differences: 30,
+                ..
+            }
+        ),
+        "{past_the_covered:?}"
+    );
+    assert_eq!(
+        disagreements_not_named(clamp, &EVERY_ORDER_OF_BOUNDS).len(),
+        1
+    );
+}
+
+#[test]
+fn every_wrong_implementation_differs_from_a_right_one_on_a_covered_input() {
+    for function in toy::every_function() {
+        for wrong in function.wrong {
+            let codes = [function.right[0].code, wrong.implementation.code];
+            let compared = Bench::default().compare(function, codes, &function.covered);
+            assert!(
+                matches!(compared, Comparison::Different { .. }),
+                "{} `{}`: {} Yet it reads {compared:?}: list a covered input that shows it",
+                function.name,
+                wrong.implementation.name,
+                wrong.mistake
+            );
+        }
+    }
+}
+
+#[test]
+fn a_comparison_without_an_answer_reads_could_not_run() {
+    let roman = function("roman");
+    let right = roman.right[0].code;
+    let could_not_run = |bench: Bench, other: &str, inputs: &Inputs<'_>| match bench.compare(
+        roman,
+        [right, other],
+        inputs,
+    ) {
+        Comparison::CouldNotRun { why } => why,
+        compared => panic!("{compared:?}"),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let missing = could_not_run(
+        Bench {
+            python: dir.path().join("python3"),
+            ..Bench::default()
+        },
+        right,
+        &roman.covered,
+    );
+    assert!(missing.contains("python3: "), "{missing}");
+    let left_early = could_not_run(
+        Bench::default(),
+        "import os\n\nos._exit(0)\n",
+        &roman.covered,
+    );
+    assert!(left_early.contains("no answer"), "{left_early}");
+    let nothing_compared = could_not_run(
+        Bench::default(),
+        right,
+        &Inputs {
+            listed_by: "[]",
+            given: Given::AsArguments,
+        },
+    );
+    assert!(
+        nothing_compared.contains("no inputs to compare on"),
+        "{nothing_compared}"
+    );
+    let endless = could_not_run(
+        Bench {
+            processor_time: LITTLE_PROCESSOR_TIME,
+            ..Bench::default()
+        },
+        "def roman(number):\n    while True:\n        pass\n",
+        &roman.covered,
+    );
+    assert!(
+        endless.ends_with("did not end within 1s of processor time"),
+        "{endless}"
     );
 }
