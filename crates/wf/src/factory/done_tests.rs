@@ -98,12 +98,17 @@ impl World {
         git(&repo, &["rev-parse", "HEAD"])
     }
 
-    fn opens_its_pull_request(&self) -> String {
+    fn a_person_opens_its_pull_request(&self) -> String {
         let commit = self.commits();
         let branch = self.branch();
         self.gh.run(&[
             "pr", "create", "--head", &branch, "--title", "t", "--body", "b",
         ]);
+        commit
+    }
+
+    fn opens_its_pull_request(&self) -> String {
+        let commit = self.a_person_opens_its_pull_request();
         let writes = rusqlite::Connection::open(self.state().join(crate::DATABASE_FILE)).unwrap();
         writes
             .execute(
@@ -221,6 +226,38 @@ fn a_stuck_unit_whose_pull_request_was_squashed_is_done_with_that_commit_and_fre
     assert_eq!(world.landed_commit(), Some(merged.clone()));
     assert_eq!(world.landed_in_the_news(), [Some(merged)]);
     assert!(world.the_other_is_claimed());
+}
+
+#[test]
+fn a_pull_request_a_person_opened_and_squashed_for_a_unit_stuck_before_its_own_is_proof() {
+    let world = World::with_a_claimed_unit_and_one_that_needs_it();
+    world.is_stuck();
+    world.a_person_opens_its_pull_request();
+    world.gh.owner_merges(1, "--squash");
+    let merged = world.gh.merge_commit(1).trim().to_owned();
+    world.done(&[]).unwrap();
+    assert_eq!(world.stands(), State::Done);
+    assert_eq!(world.last_move().0, Event::Settle);
+    assert_eq!(world.landed_commit(), Some(merged));
+    assert!(world.the_other_is_claimed());
+}
+
+#[test]
+fn a_factory_with_no_github_is_told_it_could_not_be_asked_and_not_that_nothing_was_merged() {
+    let world = World::with_a_claimed_unit_and_one_that_needs_it();
+    world.is_stuck();
+    let why = "none of the git remotes point to a known GitHub host";
+    let has_no_github = format!("echo '{why}' >&2\nexit 1");
+    world.gh.hook_before("pr-list", &has_no_github);
+    let refused = world.done(&[]).unwrap_err();
+    for says in ["GitHub could not be asked", why, "--on-my-word"] {
+        assert!(refused.contains(says), "{refused}");
+    }
+    assert!(!refused.contains("found no merged"), "{refused}");
+    assert_eq!(world.stands(), State::Stuck);
+    world.gh.hook_before("pr-list", &has_no_github);
+    world.done(&["--on-my-word"]).unwrap();
+    assert_eq!(world.last_move().0, Event::Vouch);
 }
 
 #[test]

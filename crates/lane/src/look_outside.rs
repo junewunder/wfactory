@@ -18,6 +18,13 @@ pub enum FoundOutside {
     Nothing,
 }
 
+#[derive(Debug)]
+pub enum LookedForLanding {
+    Found(ItsLanding),
+    NotFound,
+    NotOnTheBranchAndGitHubCannotTell(Error),
+}
+
 pub struct LookOutside<'a> {
     git: Git<'static>,
     gh: &'a Gh,
@@ -161,21 +168,30 @@ impl<'a> LookOutside<'a> {
         &self,
         stands: &tracker::CarriedUnit,
         tries: &[ItsLanding],
-    ) -> Result<Option<ItsLanding>, Error> {
+    ) -> Result<LookedForLanding, Error> {
         for tried in tries {
             if self.is_on_the_branch(&tried.commit)? && !self.adds_nothing(tried)? {
-                return Ok(Some(tried.clone()));
+                return Ok(LookedForLanding::Found(tried.clone()));
             }
         }
-        if stands.asked_github {
-            for pull in self.pull_requests(&stands.branch)? {
-                if let Some(commit) = self.merged(stands, &pull)? {
-                    return Ok(Some(ItsLanding {
-                        commit,
-                        onto: None,
-                        pull_request: Some(pull.number),
-                    }));
-                }
+        Ok(match self.landed_by_pull_request(stands) {
+            Ok(Some(landing)) => LookedForLanding::Found(landing),
+            Ok(None) => LookedForLanding::NotFound,
+            Err(error) => LookedForLanding::NotOnTheBranchAndGitHubCannotTell(error),
+        })
+    }
+
+    fn landed_by_pull_request(
+        &self,
+        stands: &tracker::CarriedUnit,
+    ) -> Result<Option<ItsLanding>, Error> {
+        for pull in self.pull_requests(&stands.branch)? {
+            if let Some(commit) = self.merged(stands, &pull)? {
+                return Ok(Some(ItsLanding {
+                    commit,
+                    onto: None,
+                    pull_request: Some(pull.number),
+                }));
             }
         }
         Ok(None)
