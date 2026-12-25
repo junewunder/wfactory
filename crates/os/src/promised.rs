@@ -447,6 +447,7 @@ impl Admission {
         let shown = path.display();
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|error| Unreachable {
+                runner: crate::A_JOB_RUNNER,
                 why: format!("cannot create {}: {error}", dir.display()),
             })?;
         }
@@ -456,6 +457,7 @@ impl Admission {
             .write(true)
             .open(path)
             .map_err(|error| Unreachable {
+                runner: crate::A_JOB_RUNNER,
                 why: format!("cannot open the admission lock {shown}: {error}"),
             })?;
         let mut tries_left = wait.as_millis() / ADMISSION_POLL.as_millis();
@@ -483,6 +485,7 @@ impl Admission {
                 }
                 Err(TryLockError::Error(error)) => {
                     return Err(Unreachable {
+                        runner: crate::A_JOB_RUNNER,
                         why: format!("cannot lock {shown}: {error}"),
                     }
                     .into());

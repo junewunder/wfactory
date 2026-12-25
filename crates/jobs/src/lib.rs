@@ -203,7 +203,7 @@ impl<'a> Jobs<'a> {
         let running = self.os.promised();
         self.room_read.set(Some(began.elapsed()));
         let running = running.map_err(|unreachable| {
-            format!("the service manager did not answer: {}", unreachable.why)
+            format!("{} did not answer: {}", unreachable.runner, unreachable.why)
         });
         let read = reserved_before_running_is_read
             .map_err(|unreachable| unreachable.why)
@@ -919,7 +919,7 @@ impl<'a> Jobs<'a> {
                     );
                     swept.push(name.clone());
                 }
-                Err(ForgetError::Failed { why }) => {
+                Err(ForgetError::Failed { why, .. }) => {
                     tracing::warn!(
                         name: "job.forget_failed",
                         machine = State::NAME,
@@ -928,7 +928,7 @@ impl<'a> Jobs<'a> {
                         "job.forget_failed"
                     );
                 }
-                Err(ForgetError::NoAnswer { why }) => {
+                Err(ForgetError::NoAnswer { why, .. }) => {
                     tracing::warn!(
                         name: "job.sweep_gave_up",
                         machine = State::NAME,

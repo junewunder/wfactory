@@ -459,8 +459,31 @@ pub const PREVIEW_CHANGES_NOTHING: &str =
     "a preview changes nothing, so it starts, stops and asks after no job";
 
 impl Os for RefusesEveryChange {
+    fn runner_name(&self) -> &'static str {
+        os::A_JOB_RUNNER
+    }
+
+    fn job_of_process(&self, _pid: u32) -> Option<JobName> {
+        None
+    }
+
+    fn environment(&self) -> Result<std::collections::BTreeMap<String, String>, Unreachable> {
+        Err(refused())
+    }
+
+    fn admits(&self) -> &os::Admits {
+        &os::Admits::WithTheMachine
+    }
+
+    fn memory_total(&self) -> Memory {
+        Memory::Unknown {
+            why: String::from(PREVIEW_CHANGES_NOTHING),
+        }
+    }
+
     fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
         Err(StartError::Refused {
+            runner: os::A_JOB_RUNNER,
             name: spec.name.clone(),
             message: String::from(PREVIEW_CHANGES_NOTHING),
         })
@@ -478,6 +501,7 @@ impl Os for RefusesEveryChange {
 
     fn forget(&self, _name: &JobName, _stop_timeout: Option<Duration>) -> Result<(), ForgetError> {
         Err(ForgetError::Failed {
+            runner: os::A_JOB_RUNNER,
             why: String::from(PREVIEW_CHANGES_NOTHING),
         })
     }
@@ -539,6 +563,7 @@ impl Os for RefusesEveryChange {
 
 fn refused() -> Unreachable {
     Unreachable {
+        runner: os::A_JOB_RUNNER,
         why: String::from(PREVIEW_CHANGES_NOTHING),
     }
 }

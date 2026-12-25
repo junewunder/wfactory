@@ -108,7 +108,7 @@ fn has_open(pid: u32, path: &Path) -> bool {
         .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|target| target == path))
 }
 
-pub fn parse_job_of_cgroup(cgroup: &str) -> Option<JobName> {
+fn parse_job_of_cgroup(cgroup: &str) -> Option<JobName> {
     cgroup.lines().find_map(|line| {
         line.rsplit('/')
             .find_map(|part| part.strip_suffix(SERVICE_SUFFIX))
@@ -116,7 +116,7 @@ pub fn parse_job_of_cgroup(cgroup: &str) -> Option<JobName> {
     })
 }
 
-pub fn read_job_of_process(pid: u32) -> Option<JobName> {
+pub(crate) fn read_job_of_process(pid: u32) -> Option<JobName> {
     parse_job_of_cgroup(&std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?)
 }
 

@@ -53,7 +53,7 @@ fn holder_of(lock: &Path) -> String {
     let holders = os::read_flock_holders(lock).unwrap_or_default();
     match holders.holding.first() {
         None => format!("a process that holds {}", lock.display()),
-        Some(pid) => match os::read_job_of_process(*pid) {
+        Some(pid) => match os::job_runner().job_of_process(*pid) {
             Some(job) => format!("process {pid} (job {job})"),
             None => format!("process {pid}"),
         },

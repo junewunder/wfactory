@@ -130,6 +130,7 @@ enum os::ForgetError, unnamed
 enum os::How, unnamed
 enum os::Observed, unnamed
 enum os::StartError, unnamed
+enum os::admits::Admits, unnamed
 enum os::build::ThisBuild, unnamed
 enum os::cores::Cores, unnamed
 enum os::memory::Memory, unnamed
@@ -882,6 +883,7 @@ field lane::Settings::builds_kept_unused: jiff::SignedDuration
 field lane::Settings::checks_run_again: u32
 field lane::Settings::download: lane::pictures::Download
 field lane::Settings::expects: std::collections::BTreeMap<String, jiff::SignedDuration>
+field lane::Settings::first_poll: jiff::SignedDuration
 field lane::Settings::gh: Gh
 field lane::Settings::git_limit: std::time::Duration
 field lane::Settings::holder: String
@@ -1194,7 +1196,9 @@ field os::End::ended_at: Option<jiff::Timestamp>
 field os::End::how: os::How
 field os::End::memory_peak: Option<u64>
 field os::End::timed_out: bool
+field os::ForgetError::Failed::runner: &'static str
 field os::ForgetError::Failed::why: String
+field os::ForgetError::NoAnswer::runner: &'static str
 field os::ForgetError::NoAnswer::why: String
 field os::How::Exited::code: i32
 field os::How::Signaled::signal: i32
@@ -1224,12 +1228,18 @@ field os::Sandbox::writable: Vec<std::path::PathBuf>
 field os::StartError::EmptyCommand::0: os::name::JobName
 field os::StartError::NotAsked::message: String
 field os::StartError::NotAsked::name: os::name::JobName
+field os::StartError::NotAsked::runner: &'static str
 field os::StartError::Refused::message: String
 field os::StartError::Refused::name: os::name::JobName
+field os::StartError::Refused::runner: &'static str
 field os::StartError::SandboxRefused::message: String
 field os::StartError::SandboxRefused::name: os::name::JobName
+field os::StartError::SandboxRefused::runner: &'static str
 field os::StartError::Unreachable::0: os::Unreachable
+field os::Unreachable::runner: &'static str
 field os::Unreachable::why: String
+field os::admits::Admits::ApartIn::0: String
+field os::admits::Admits::Nothing::why: String
 field os::build::BuildUnread::path: std::path::PathBuf
 field os::build::BuildUnread::why: String
 field os::build::ThisBuild::Given::0: os::build::Build
@@ -2275,6 +2285,7 @@ fn Take::queued(&mut self, &LabelFilter) -> Result<Took, TakeFailed>, in impl<'a
 fn Take::queued_of_kinds(&mut self, &[String]) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
 fn ToolCall::input_hiding(&self, &secrets::Secrets) -> String, in impl ToolCall
 fn ToolCall::input_shown(&self) -> String, in impl ToolCall
+fn ToolCall::made(String, &serde_json::Value) -> ToolCall, in impl ToolCall
 fn ToolError::says_nothing_about_the_work(&self) -> bool, in impl ToolError
 fn ToolError::unanswered(&self) -> Option<String>, in impl ToolError
 fn ToolFn::needs_a_unit(self) -> bool, in impl ToolFn
@@ -2532,6 +2543,7 @@ fn os::JobSpec::promise_env(&self) -> Vec<(String, String)>, in impl os::JobSpec
 fn os::JobSpec::promises(&self) -> bool, in impl os::JobSpec
 fn os::JobSpec::tells_when_launched(&self) -> bool, in impl os::JobSpec
 fn os::Os::admission(&self) -> Result<os::promised::Admission, os::promised::NotAdmitted>
+fn os::Os::admits(&self) -> &os::admits::Admits
 fn os::Os::cores(&self) -> os::cores::Cores
 fn os::Os::cpu_used(&self, &os::name::JobName) -> Result<Option<std::time::Duration>, os::Unreachable>
 fn os::Os::cpu_used_by_all(&self) -> Result<std::time::Duration, String>
@@ -2540,24 +2552,28 @@ fn os::Os::environment(&self) -> Result<std::collections::BTreeMap<String, Strin
 fn os::Os::forget(&self, &os::name::JobName, Option<std::time::Duration>) -> Result<(), os::ForgetError>
 fn os::Os::held_peak(&self, &os::name::JobName) -> Option<os::held::HeldPeak>
 fn os::Os::install_service(&self, &os::service::Service) -> Result<os::service::Installed, os::service::InstallError>
+fn os::Os::job_of_process(&self, u32) -> Option<os::name::JobName>
 fn os::Os::keep_held_peak(&self, &os::name::JobName, Option<os::held::HeldPeak>) -> Result<(), os::Unreachable>
 fn os::Os::line(&self) -> Result<Vec<os::line::InLine>, os::Unreachable>
 fn os::Os::lingering(&self) -> os::service::Lingering
 fn os::Os::manager_answers(&self) -> Result<(), os::Unreachable>
 fn os::Os::memory_available(&self) -> os::memory::Memory
 fn os::Os::memory_held(&self, &os::name::JobName) -> os::memory::Memory
+fn os::Os::memory_total(&self) -> os::memory::Memory
 fn os::Os::names(&self, &str) -> Result<Vec<os::name::JobName>, os::Unreachable>
 fn os::Os::names_other_factories(&self) -> bool
 fn os::Os::observe(&self, &os::name::JobName) -> os::Observed
 fn os::Os::promised(&self) -> Result<Vec<os::promised::Promised>, os::Unreachable>
 fn os::Os::remove_timer(&self, &os::name::JobName) -> Result<(), os::service::InstallError>
 fn os::Os::reserved(&self) -> Result<Vec<os::reservation::Reserved>, os::Unreachable>
+fn os::Os::runner_name(&self) -> &'static str
 fn os::Os::service_env(&self, &os::name::JobName) -> Result<Option<std::collections::BTreeMap<String, String>>, os::service::InstallError>
 fn os::Os::set_timer(&self, &os::timer::TimedCommand) -> Result<(), os::service::InstallError>
 fn os::Os::start(&self, &os::JobSpec) -> Result<(), os::StartError>
 fn os::Os::start_service(&self, &os::name::JobName, bool) -> Result<(), os::Unreachable>
 fn os::Os::stop(&self, &os::name::JobName) -> Result<(), os::Unreachable>
 fn os::Os::waits_for_folder(&self, &os::name::JobName) -> Result<Option<os::folder_lock::HeldFolder>, String>
+fn os::admits::Admits::apart_in(&self) -> Option<&str>, in impl os::admits::Admits
 fn os::build::Build::hex(&self) -> &str, in impl os::build::Build
 fn os::build::ThisBuild::build(&self) -> Result<os::build::Build, os::build::BuildUnread>, in impl os::build::ThisBuild
 fn os::line::Place::rest(self, &os::line::Ticket) -> Result<(), os::Unreachable>, in impl os::line::Place
@@ -2629,6 +2645,7 @@ fn report::shell::told_by_exit(&str) -> Vec<report::shell::ToldByExit>
 fn report::shell::words_that_run(&[String]) -> Vec<String>
 fn report::shell::writes_file(&str, Option<&std::path::Path>) -> bool
 fn report::tools_report(&report::Sources, Option<&str>, usize) -> report::ToolsReport
+fn secrets::Secrets::and(self, &secrets::Secrets) -> secrets::Secrets, in impl secrets::Secrets
 fn secrets::Secrets::hide(&self, &str) -> String, in impl secrets::Secrets
 fn secrets::Secrets::hide_in(&self, &mut serde_json::Value), in impl secrets::Secrets
 fn sent_prompt_path(&std::path::Path, UnitId, u32, u32) -> std::path::PathBuf
@@ -2644,6 +2661,7 @@ fn store::Moved::log_the_end(self), in impl store::Moved
 fn store::Store::change(&mut self) -> Result<store::Change<'_>, store::error::Error>, in impl store::Store
 fn store::Store::goes_on_after(&mut self, &rusqlite::Error) -> bool, in impl store::Store
 fn store::Store::id(&self) -> uuid::Uuid, in impl store::Store
+fn store::Store::id_if_a_run_is_open(&self) -> Result<Option<uuid::Uuid>, store::error::Error>, in impl store::Store
 fn store::Store::migrated_on_open(&self) -> bool, in impl store::Store
 fn store::Store::moved(&self) -> Result<Option<store::Moved>, store::error::Error>, in impl store::Store
 fn store::Store::not_written(&self) -> Option<&str>, in impl store::Store
@@ -2903,6 +2921,7 @@ impl Clone for os::Observed
 impl Clone for os::Sandbox
 impl Clone for os::StartError
 impl Clone for os::Unreachable
+impl Clone for os::admits::Admits
 impl Clone for os::build::Build
 impl Clone for os::build::BuildUnread
 impl Clone for os::build::ThisBuild
@@ -3352,6 +3371,7 @@ impl Eq for os::Observed
 impl Eq for os::Sandbox
 impl Eq for os::StartError
 impl Eq for os::Unreachable
+impl Eq for os::admits::Admits
 impl Eq for os::build::Build
 impl Eq for os::build::ThisBuild
 impl Eq for os::disk::Disk
@@ -3747,6 +3767,7 @@ impl PartialEq for os::Observed
 impl PartialEq for os::Sandbox
 impl PartialEq for os::StartError
 impl PartialEq for os::Unreachable
+impl PartialEq for os::admits::Admits
 impl PartialEq for os::build::Build
 impl PartialEq for os::build::ThisBuild
 impl PartialEq for os::cores::Cores
@@ -4412,6 +4433,7 @@ impl std::fmt::Debug for os::Observed
 impl std::fmt::Debug for os::Sandbox
 impl std::fmt::Debug for os::StartError
 impl std::fmt::Debug for os::Unreachable
+impl std::fmt::Debug for os::admits::Admits
 impl std::fmt::Debug for os::build::Build
 impl std::fmt::Debug for os::build::BuildUnread
 impl std::fmt::Debug for os::build::ThisBuild
@@ -5486,6 +5508,9 @@ variant os::StartError::NotAsked {}
 variant os::StartError::Refused {}
 variant os::StartError::SandboxRefused {}
 variant os::StartError::Unreachable()
+variant os::admits::Admits::ApartIn()
+variant os::admits::Admits::Nothing {}
+variant os::admits::Admits::WithTheMachine
 variant os::build::ThisBuild::Given()
 variant os::build::ThisBuild::Running
 variant os::cores::Cores::Known {}
@@ -5720,7 +5745,9 @@ variant wf::install::Found::Differs
 variant wf::install::Found::NoEntry
 variant wf::install::Found::NoFile
 variant wf::install::Found::NotJson
+variant wf::install::Found::NotOurs
 variant wf::install::Found::OtherLauncher
+variant wf::install::Found::Twice
 variant wf::install::Found::Unreadable
 variant wf::install::Written::Added
 variant wf::install::Written::Unchanged

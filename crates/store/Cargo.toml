@@ -23,6 +23,8 @@ uuid.workspace = true
 
 [dev-dependencies]
 rusqlite = { workspace = true, features = ["hooks"] }
+same-features.workspace = true
+store = { workspace = true, features = ["older-stores"] }
 strum.workspace = true
 tempfile.workspace = true
 test-log.workspace = true

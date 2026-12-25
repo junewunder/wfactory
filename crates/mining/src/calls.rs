@@ -1,7 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use facts::OpenedTranscripts;
 use lane::IssueRef;
 use wf::report::shell::{Pipeline, SubmitCommand, Variables, pipelines};
 use wf::report::{BASH_TOOL, LoggedCall, LoggedEnd, SessionKey, Sources, Step};
@@ -10,13 +11,14 @@ use crate::check_reruns::CheckReruns;
 use crate::empty_inputs::EmptyInput;
 use crate::looks::LookedInOn;
 use crate::offers::Offered;
+use crate::opened::{CallResult, Counted, Opened, Picked};
 use crate::owners::OwnerSessions;
 
 pub(crate) const HOME: &str = "HOME";
 
 pub struct StateLog {
     pub(crate) reader: logdb::Reader,
-    state_dir: PathBuf,
+    pub(crate) state_dir: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -30,6 +32,10 @@ pub struct Session {
 pub struct Call {
     pub session: Session,
     pub logged: LoggedCall,
+    pub input_was_cut: bool,
+    pub result: Option<CallResult>,
+    pub(crate) agent: usize,
+    pub(crate) unit_held: Option<i64>,
     pub submits: bool,
     pub pipelines_besides_submit: Vec<Pipeline>,
 }
@@ -38,12 +44,17 @@ pub struct Call {
 pub struct SessionCalls {
     pub session: Session,
     pub effect: Option<i64>,
+    pub(crate) ended_by: Option<i64>,
     pub last_at_micros: i64,
     pub calls_ran: Option<usize>,
     pub calls: Vec<Call>,
 }
 
 impl SessionCalls {
+    pub(crate) fn is_from_the_log(&self) -> bool {
+        self.ended_by.is_some() || self.calls.iter().any(|call| call.logged.event.is_some())
+    }
+
     pub(crate) fn calls_missing(&self) -> bool {
         self.calls_ran.is_none_or(|ran| self.calls.len() < ran)
     }
@@ -51,7 +62,9 @@ impl SessionCalls {
 
 #[derive(Debug, Clone)]
 pub struct Calls {
+    pub picked: Picked,
     pub sessions: Vec<SessionCalls>,
+    pub opened: HashMap<Session, Opened>,
     pub offers: HashMap<Session, Offered>,
     pub first_logged_micros: HashMap<String, i64>,
     pub workspaces: HashMap<SessionKey, PathBuf>,
@@ -89,15 +102,56 @@ impl StateLog {
 
     pub fn calls(&self, since_micros: Option<i64>, owner_jobs: &[String]) -> anyhow::Result<Calls> {
         let sources = self.sources()?;
-        let sessions = sessions_of(&sources, since_micros);
+        let counted = Counted {
+            sessions: sessions_of(&sources, since_micros),
+            opened: HashMap::new(),
+            workspaces: sources.workspaces,
+        };
+        self.calls_in(Picked::Lanes, counted, since_micros, owner_jobs)
+    }
+
+    pub fn calls_picked(
+        &self,
+        picked: Picked,
+        found: &[OpenedTranscripts],
+        since_micros: Option<i64>,
+        owner_jobs: &[String],
+    ) -> anyhow::Result<Calls> {
+        if picked == Picked::Lanes {
+            return self.calls(since_micros, owner_jobs);
+        }
+        let sources = self.sources()?;
+        let logged = sessions_of(&sources, None);
+        let mut counted = self.with_opened(logged, sources.workspaces, found)?;
+        counted.sessions.retain(|session| {
+            since_micros.is_none_or(|since| session.last_at_micros >= since)
+                && (picked == Picked::Both || counted.opened.contains_key(&session.session))
+        });
+        self.calls_in(picked, counted, since_micros, owner_jobs)
+    }
+
+    fn calls_in(
+        &self,
+        picked: Picked,
+        counted: Counted,
+        since_micros: Option<i64>,
+        owner_jobs: &[String],
+    ) -> anyhow::Result<Calls> {
+        let Counted {
+            sessions,
+            opened,
+            workspaces,
+        } = counted;
         let unit_titles = self.unit_titles()?;
         Ok(Calls {
             check_reruns: self.check_reruns(since_micros, &unit_titles)?,
             empty_inputs: self.empty_inputs(since_micros, &unit_titles)?,
             offers: self.known_offers(&sessions)?,
+            picked,
             sessions,
+            opened,
             first_logged_micros: self.first_logged_micros()?,
-            workspaces: sources.workspaces,
+            workspaces,
             unit_titles,
             unit_issues: self.unit_issues()?,
             owner_jobs: owner_jobs.to_vec(),
@@ -173,7 +227,31 @@ impl Calls {
             .collect()
     }
 
+    pub(crate) fn units_of(&self, session: Session) -> BTreeSet<i64> {
+        match self.opened.get(&session) {
+            Some(opened) => opened.units.clone(),
+            None => session.key.unit().into_iter().collect(),
+        }
+    }
+
+    pub(crate) fn units_among(&self, sessions: &BTreeSet<Session>) -> BTreeSet<i64> {
+        sessions
+            .iter()
+            .flat_map(|session| self.units_of(*session))
+            .collect()
+    }
+
+    pub(crate) fn opened_session(&self, session: Session) -> Option<String> {
+        self.opened
+            .get(&session)
+            .filter(|_| session.key.unit().is_none())
+            .map(|opened| opened.id.clone())
+    }
+
     pub fn in_work_tree(&self, call: &Call, path: &str) -> String {
+        if let Some((opened, from)) = self.opened.get(&call.session).zip(call.logged.cwd.as_ref()) {
+            return opened.in_its_tree(path, from);
+        }
         wf::report::relative(path, self.directory(call))
     }
 }
@@ -302,6 +380,7 @@ pub(crate) fn sessions_of(sources: &Sources, since_micros: Option<i64>) -> Vec<S
             SessionCalls {
                 session,
                 effect: run.end.and_then(|end| end.effect),
+                ended_by: run.end.map(|end| end.event),
                 last_at_micros: run.last_at_micros(),
                 calls_ran: run.end.and_then(|end| end.tool_calls),
                 calls: run
@@ -315,7 +394,11 @@ pub(crate) fn sessions_of(sources: &Sources, since_micros: Option<i64>) -> Vec<S
         .collect()
 }
 
-fn call_of(session: Session, logged: &LoggedCall, submit: Option<&SubmitCommand>) -> Call {
+pub(crate) fn call_of(
+    session: Session,
+    logged: &LoggedCall,
+    submit: Option<&SubmitCommand>,
+) -> Call {
     let mut pipelines_besides_submit = if logged.tool == BASH_TOOL {
         pipelines(&logged.input)
     } else {
@@ -325,6 +408,10 @@ fn call_of(session: Session, logged: &LoggedCall, submit: Option<&SubmitCommand>
     Call {
         session,
         logged: logged.clone(),
+        input_was_cut: logged.input_reached_limit(),
+        result: None,
+        agent: 0,
+        unit_held: session.key.unit(),
         submits: logged.submits(submit),
         pipelines_besides_submit,
     }

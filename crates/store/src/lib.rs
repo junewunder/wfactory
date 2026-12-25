@@ -125,6 +125,23 @@ fn open_read_only(path: &Path) -> Result<Connection, Error> {
     Ok(conn)
 }
 
+fn id_if_a_run_is_open(conn: &Connection) -> Result<Option<Uuid>, Error> {
+    let runs_are_kept: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'run')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !runs_are_kept {
+        return Ok(None);
+    }
+    let open: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run WHERE ended_at IS NULL)",
+        [],
+        |row| row.get(0),
+    )?;
+    open.then(|| schema::stored_id(conn)).transpose()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Identity {
     pub id: Uuid,
@@ -373,21 +390,11 @@ impl Store {
     }
 
     pub fn id_while_a_run_is_open(live: &Path) -> Result<Option<Uuid>, Error> {
-        let conn = open_read_only(live)?;
-        let runs_are_kept: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'run')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !runs_are_kept {
-            return Ok(None);
-        }
-        let open: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM run WHERE ended_at IS NULL)",
-            [],
-            |row| row.get(0),
-        )?;
-        open.then(|| schema::stored_id(&conn)).transpose()
+        id_if_a_run_is_open(&open_read_only(live)?)
+    }
+
+    pub fn id_if_a_run_is_open(&self) -> Result<Option<Uuid>, Error> {
+        id_if_a_run_is_open(self.sql()?)
     }
 
     pub fn state_dir(&self) -> &Path {

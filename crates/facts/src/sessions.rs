@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use jiff::Timestamp;
 use lane::Forgotten;
+use serde_json::Value;
 use wf::Hand;
 use wf::report::checkout::folders_of;
 
@@ -22,15 +24,31 @@ struct Transcript {
     written: Timestamp,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedTranscripts {
+    pub session: String,
+    pub own: PathBuf,
+    pub of_its_subagents: Vec<PathBuf>,
+}
+
+impl OpenedTranscripts {
+    pub fn files(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(&self.own)
+            .chain(&self.of_its_subagents)
+            .map(PathBuf::as_path)
+    }
+}
+
 pub struct Sessions {
     transcripts: BTreeMap<String, Transcript>,
+    of_subagents: Vec<PathBuf>,
     log: Log,
     named: NamedChecks,
     forgotten: Forgotten,
 }
 
 impl Sessions {
-    pub fn find(hand: &Hand<'_, ()>, folders: &[PathBuf]) -> anyhow::Result<Sessions> {
+    pub fn find<S>(hand: &Hand<'_, S>, folders: &[PathBuf]) -> anyhow::Result<Sessions> {
         let log = Log::open(hand.state_dir())?;
         let named = NamedChecks::new(
             hand.owner_checks()
@@ -40,6 +58,7 @@ impl Sessions {
         );
         let mut found = Sessions {
             transcripts: BTreeMap::new(),
+            of_subagents: Vec::new(),
             log,
             named,
             forgotten: Forgotten::read(hand.state_dir())?,
@@ -66,7 +85,9 @@ impl Sessions {
                 || path
                     .file_name()
                     .is_some_and(|name| name.to_string_lossy().starts_with(SUBAGENTS_FILE_PREFIX));
-            if !of_a_subagent {
+            if of_a_subagent {
+                self.of_subagents.push(path);
+            } else {
                 self.add(path)?;
             }
         }
@@ -95,11 +116,7 @@ impl Sessions {
             return Ok(());
         };
         let session = session.into_owned();
-        let written = std::fs::metadata(&path)
-            .and_then(|about| about.modified())
-            .map_err(anyhow::Error::from)
-            .and_then(|written| Ok(Timestamp::try_from(written)?))
-            .with_context(|| format!("cannot look at the transcript {}", path.display()))?;
+        let written = written_at(&path)?;
         let newer_is_known = self
             .transcripts
             .get(&session)
@@ -109,6 +126,41 @@ impl Sessions {
                 .insert(session, Transcript { path, written });
         }
         Ok(())
+    }
+
+    pub fn opened(&self, since: Option<Timestamp>) -> anyhow::Result<Vec<OpenedTranscripts>> {
+        let mut of_subagents: BTreeMap<String, BTreeMap<OsString, PathBuf>> = BTreeMap::new();
+        for path in &self.of_subagents {
+            if let Some((session, name)) = session_that_started(path)?.zip(path.file_name()) {
+                of_subagents
+                    .entry(session)
+                    .or_default()
+                    .insert(name.to_owned(), path.clone());
+            }
+        }
+        let mut opened = Vec::new();
+        for (session, transcript) in &self.transcripts {
+            if self.forgotten.has(session) || self.log.has_a_lane_session(session) {
+                continue;
+            }
+            let found = OpenedTranscripts {
+                session: session.clone(),
+                own: transcript.path.clone(),
+                of_its_subagents: of_subagents
+                    .remove(session)
+                    .unwrap_or_default()
+                    .into_values()
+                    .collect(),
+            };
+            let mut last_written = transcript.written;
+            for path in &found.of_its_subagents {
+                last_written = last_written.max(written_at(path)?);
+            }
+            if since.is_none_or(|since| last_written >= since) {
+                opened.push(found);
+            }
+        }
+        Ok(opened)
     }
 
     pub fn lane_sessions_without_an_id(&self) -> usize {
@@ -181,4 +233,31 @@ impl Sessions {
         self.log.add_to(&mut facts);
         Ok(facts)
     }
+}
+
+fn written_at(path: &Path) -> anyhow::Result<Timestamp> {
+    std::fs::metadata(path)
+        .and_then(|about| about.modified())
+        .map_err(anyhow::Error::from)
+        .and_then(|written| Ok(Timestamp::try_from(written)?))
+        .with_context(|| format!("cannot look at the transcript {}", path.display()))
+}
+
+fn session_that_started(subagent: &Path) -> anyhow::Result<Option<String>> {
+    let of_its_folder = subagent
+        .ancestors()
+        .skip_while(|folder| folder.file_name().is_some_and(|name| name != SUBAGENTS_DIR))
+        .nth(1)
+        .and_then(Path::file_name);
+    if let Some(session) = of_its_folder {
+        return Ok(Some(session.to_string_lossy().into_owned()));
+    }
+    let cannot_read = || format!("cannot read the transcript {}", subagent.display());
+    let mut first = Vec::new();
+    BufReader::new(File::open(subagent).with_context(cannot_read)?)
+        .read_until(b'\n', &mut first)
+        .with_context(cannot_read)?;
+    Ok(serde_json::from_slice::<Value>(&first)
+        .ok()
+        .and_then(|line| Some(line["sessionId"].as_str()?.to_owned())))
 }

@@ -430,6 +430,7 @@ fn a_session_with_fewer_rows_than_calls_is_listed_as_missing_calls() {
         Kind::Detour,
     ];
     let unjudged = |job, calls_logged, calls_ran| UnjudgedSession {
+        opened_session: None,
         unit_title: Some(String::from("two")),
         unit: Some(2),
         attempt: Some(1),

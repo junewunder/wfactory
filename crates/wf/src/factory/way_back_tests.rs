@@ -239,7 +239,7 @@ fn a_migrating_up_keeps_the_old_build_and_all_its_lanes_wrote_in_a_store_that_bu
 
     let store = open_store(&world.state(), now()).unwrap();
     let services = tempfile::tempdir().unwrap();
-    let os = os::Systemd::new().with_runtime_systemd_unit_dir(services.path());
+    let os = crate::up::systemd().with_runtime_systemd_unit_dir(services.path());
     std::fs::write(
         services.path().join(world.keeper().systemd_unit()),
         "ExecStart=\"/new/toy\" keep\n",
@@ -353,6 +353,7 @@ fn an_up_that_fails_once_the_new_keeper_is_installed_keeps_the_pair(fails_at: fn
     world.os.on_stop(|_| Some(killed()));
     world.os.refuse_service_once_installed(move |call| {
         fails_at(call).then(|| Unreachable {
+            runner: os::SERVICE_MANAGER,
             why: String::from("systemctl timed out"),
         })
     });

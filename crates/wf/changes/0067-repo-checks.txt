@@ -1,0 +1,2 @@
+What changed: wf and every factory have the command repo-checks, which lists the checks a repository already has in its package.json scripts, make targets, just recipes, cargo aliases and pyproject.toml tools, and runs none of them.
+What to do: Nothing, unless your factory has a command of its own named repo-checks: give it another name.

@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 
 use cases::{ASSIGNMENT_DIR, Asked, Candidate, NotStopped, REPO_DIR, Resumed, TrialEnded, Use};
 use experiments::{Arm, Ending, Id, Record, Records, Slot, Trials, Verdict, Worker};
-use os::Systemd;
 use wf::anyhow::{Context, Result, ensure};
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, Judged, Timestamp, UnitState, json};
@@ -346,7 +345,7 @@ impl Run {
             caller_env: std::env::vars_os().collect(),
         };
         if let Some(begun) = cases::begun(&world)? {
-            return Ok((begun.started, trial.resume(&begun, &Systemd::new())?));
+            return Ok((begun.started, trial.resume(&begun, &*os::job_runner())?));
         }
         place.clear()?;
         let case = cases::materialize_at(root, hand.state_dir(), &case_at, &self.case, purpose)?;

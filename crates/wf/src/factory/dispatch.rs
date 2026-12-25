@@ -177,7 +177,7 @@ impl Factory {
             }
             FactoryCommand::Down(args) => {
                 crate::run(&cli.global, "down", |state_dir, clock, out| {
-                    self.down(&crate::up::systemd(), args, &acting, state_dir, clock, out)
+                    self.answers_down(args, &acting, state_dir, clock, out)
                 })
             }
             FactoryCommand::Hold(args) => {
@@ -195,17 +195,17 @@ impl Factory {
                     let root = crate::logging::main_checkout().context(
                         "clean commits what is left in a work tree to its unit's branch, so run it inside the factory's git checkout",
                     )?;
-                    let shown = self.clean(&os::Systemd::new(), args, &root, state_dir, clock)?;
+                    let shown = self.clean(&*os::job_runner(), args, &root, state_dir, clock)?;
                     out.show(&shown)?;
                     Ok(ExitCode::SUCCESS)
                 })
             }
             FactoryCommand::Backup { dir } => {
                 crate::run(&cli.global, "backup", |state_dir, clock, out| {
-                    self.back_up(&os::Systemd::new(), dir, state_dir, clock(), out)
+                    self.back_up(&*os::job_runner(), dir, state_dir, clock(), out)
                 })
             }
-            FactoryCommand::Restore(args) => self.restore(&crate::up::systemd(), args, &cli.global),
+            FactoryCommand::Restore(args) => self.restore(args, &cli.global),
             FactoryCommand::Status(args) => self.answers_status(args, &cli.global),
             FactoryCommand::Unapproved(args) => {
                 crate::run(&cli.global, "unapproved", |state_dir, clock, out| {

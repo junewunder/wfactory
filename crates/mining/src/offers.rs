@@ -87,11 +87,16 @@ pub(crate) fn once_each(sessions: &[SessionCalls]) -> impl Iterator<Item = &Sess
     })
 }
 
+impl Calls {
+    pub fn each_session_once(mut self) -> Calls {
+        self.sessions = once_each(&self.sessions).cloned().collect();
+        self
+    }
+}
+
 impl StateLog {
     pub fn each_session_once(&self) -> anyhow::Result<Calls> {
-        let mut calls = self.calls(None, &[])?;
-        calls.sessions = once_each(&calls.sessions).cloned().collect();
-        Ok(calls)
+        Ok(self.calls(None, &[])?.each_session_once())
     }
 
     pub fn logged_sessions(&self, since_micros: Option<i64>) -> anyhow::Result<Vec<LoggedSession>> {

@@ -1,0 +1,159 @@
+use std::path::Path;
+
+use anyhow::Context;
+use serde_json::{Value, json};
+
+use super::json_in_place::{self, Unfit};
+use super::{
+    Found, Install, LAUNCHER, LAUNCHER_MARK, MCP_JSON, MCP_SERVER, McpJsonDrift, Planned, Written,
+    plain,
+};
+
+const ENTRY: [&str; 2] = ["mcpServers", MCP_SERVER];
+
+fn start_line(name: &str, launcher: &str) -> String {
+    format!(
+        "top=$(git rev-parse --show-toplevel 2>/dev/null) || {{ echo \"{name}: its harness did not start: git finds no checkout around this folder\" >&2; exit 1; }}; exec sh \"$top/{launcher}\""
+    )
+}
+
+fn is_a_start_line(line: &str) -> bool {
+    let name = line
+        .split_once("echo \"")
+        .and_then(|(_, rest)| rest.split_once(": "))
+        .map(|(name, _)| name);
+    let launcher = line
+        .rsplit_once("\"$top/")
+        .and_then(|(_, rest)| rest.strip_suffix('"'));
+    let (Some(name), Some(launcher)) = (name, launcher) else {
+        return false;
+    };
+    plain(name) && is_a_launchers_path(launcher) && line == start_line(name, launcher)
+}
+
+fn is_a_launchers_path(path: &str) -> bool {
+    plain(path) && Path::new(path).file_name().is_some_and(|it| it == LAUNCHER)
+}
+
+impl Install {
+    pub fn mcp_entry(&self) -> Value {
+        let launcher = self.launcher_path().display().to_string();
+        json!({ "command": "sh", "args": ["-c", start_line(&self.name, &launcher)] })
+    }
+
+    fn wrote(&self, top: &Path, entry: &Value) -> bool {
+        let args: Option<Vec<&str>> = entry["args"]
+            .as_array()
+            .and_then(|args| args.iter().map(Value::as_str).collect());
+        match (entry["command"].as_str(), args.as_deref()) {
+            (Some("sh"), Some(["-c", line])) => is_a_start_line(line),
+            (Some("sh"), Some([launcher])) => {
+                Path::new(launcher) == self.launcher_path()
+                    || is_a_launchers_path(launcher) && has_the_launchers_mark(&top.join(launcher))
+            }
+            (
+                Some("cargo"),
+                Some(
+                    [
+                        "run",
+                        "-q",
+                        "--release",
+                        "--manifest-path",
+                        manifest,
+                        "--bin",
+                        bin,
+                        "--",
+                        "mcp",
+                    ],
+                ),
+            ) => *manifest == self.manifest || *bin == self.bin,
+            _ => false,
+        }
+    }
+
+    pub(super) fn plan_mcp_json(&self, top: &Path) -> anyhow::Result<Planned> {
+        let path = top.join(MCP_JSON);
+        let at = path.display();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error).with_context(|| format!("cannot read {at}")),
+        };
+        let refused = |unfit: Unfit| {
+            let said = match &unfit {
+                Unfit::NotJson(_) => format!(
+                    "{at} is not JSON, so mcp --install leaves it: mend it or move it away, then run it again"
+                ),
+                Unfit::NotAnObject { at: key } if key.is_empty() => format!(
+                    "{at} holds no object at its top, so mcp --install leaves it: make it {{\"mcpServers\": {{}}}}"
+                ),
+                Unfit::NotAnObject { at: key } => format!(
+                    "{at}'s {key} is not an object, so mcp --install leaves it: make it one"
+                ),
+                Unfit::Twice { key } => format!(
+                    "{at} holds the key {key:?} twice in one object, so mcp --install leaves it: keep one of them, then run it again"
+                ),
+            };
+            anyhow::Error::new(unfit).context(said)
+        };
+        let entry = self.mcp_entry();
+        let done = match json_in_place::value_at(&text, &ENTRY).map_err(refused)? {
+            None => Written::Added,
+            Some(found) if found == entry => Written::Unchanged,
+            Some(found) if self.wrote(top, &found) => Written::Updated,
+            Some(found) => {
+                let runs = found["command"].as_str().map_or_else(
+                    || String::from("starts no command"),
+                    |command| format!("runs {command:?}"),
+                );
+                anyhow::bail!(
+                    "{at} has a server named {MCP_SERVER:?} that {runs} and that mcp --install did not write, so it leaves it: rename or remove that server, then run `{} mcp --install` again",
+                    self.name
+                );
+            }
+        };
+        let text = json_in_place::with(&text, &ENTRY, &entry).map_err(refused)?;
+        Ok(Planned {
+            path,
+            done,
+            text,
+            executable: false,
+        })
+    }
+
+    pub fn mcp_json_drift(&self, top: &Path) -> Option<McpJsonDrift> {
+        self.checks_repo(top).ok()?;
+        let found = match std::fs::read_to_string(top.join(MCP_JSON)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Found::NoFile,
+            Err(_) => Found::Unreadable,
+            Ok(text) => match json_in_place::value_at(&text, &ENTRY) {
+                Err(Unfit::NotJson(_)) => Found::NotJson,
+                Err(Unfit::Twice { .. }) => Found::Twice,
+                Err(Unfit::NotAnObject { .. }) | Ok(None) => Found::NoEntry,
+                Ok(Some(entry)) if entry == self.mcp_entry() => {
+                    if std::fs::read(top.join(self.launcher_path()))
+                        .is_ok_and(|held| held == self.launcher().as_bytes())
+                    {
+                        return None;
+                    }
+                    Found::OtherLauncher
+                }
+                Ok(Some(entry)) if self.wrote(top, &entry) => Found::Differs,
+                Ok(Some(_)) => Found::NotOurs,
+            },
+        };
+        Some(McpJsonDrift {
+            found,
+            run: format!("{} mcp --install", self.name),
+        })
+    }
+}
+
+fn has_the_launchers_mark(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| {
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .nth(1)
+            .is_some_and(|line| line.starts_with(LAUNCHER_MARK))
+    })
+}

@@ -14,4 +14,6 @@ os.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+same-features.workspace = true
+store = { workspace = true, features = ["older-stores"] }
 tempfile.workspace = true

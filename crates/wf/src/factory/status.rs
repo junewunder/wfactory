@@ -41,8 +41,9 @@ impl Factory {
         let now = clock();
         let mut look = self.looks_outside(began, OUTSIDE_LIMIT);
         let mut store = part("open_the_store", || open_store_to_show(state_dir, now))?;
-        let systemd = crate::up::systemd().with_read_limits(crate::status::SERVICE_READS);
-        let os = AsksBriefly::of(&systemd);
+        let runner = os::job_runner_read_within(crate::status::SERVICE_READS);
+        let keepers_service = crate::up::KeepersService::read_within(crate::status::SERVICE_READS);
+        let os = AsksBriefly::of(&*runner, &keepers_service);
         let since = args
             .since
             .map(|since| since.at(now, &jiff::tz::TimeZone::system()))
@@ -125,7 +126,7 @@ impl Factory {
             shown.sign_in_lost_at_reboot = part("sign_in_after_a_reboot", || {
                 self.open_run_loses_its_sign_in_at_reboot(
                     &os,
-                    state_dir,
+                    &store,
                     root,
                     OUTSIDE_LIMIT.saturating_sub(began.elapsed()),
                 )

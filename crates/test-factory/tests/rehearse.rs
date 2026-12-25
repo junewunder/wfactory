@@ -217,9 +217,8 @@ fn an_issue_under_the_lanes_label_becomes_a_unit_and_one_under_another_does_not(
 
 #[test]
 fn a_normal_build_of_a_factory_does_not_contain_this_crate() {
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let contains = |edges: &str| {
-        let tree = Command::new(&cargo)
+        let tree = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
             .args(["tree", "--offline", "--locked", "--prefix", "none"])
             .args(["-p", "two-trackers", "-e", edges])
             .current_dir(env!("CARGO_MANIFEST_DIR"))

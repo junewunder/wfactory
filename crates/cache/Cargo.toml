@@ -21,4 +21,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 os.workspace = true
+same-features.workspace = true
+store = { workspace = true, features = ["older-stores"] }
 tempfile.workspace = true

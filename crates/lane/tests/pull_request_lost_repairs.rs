@@ -79,6 +79,7 @@ fn first_repairs_fail_to_start(
 
 fn refused(spec: &os::JobSpec) -> StartError {
     StartError::Refused {
+        runner: os::SERVICE_MANAGER,
         name: spec.name.clone(),
         message: String::from("the service manager is away"),
     }
@@ -86,6 +87,7 @@ fn refused(spec: &os::JobSpec) -> StartError {
 
 fn unanswered(_: &os::JobSpec) -> StartError {
     StartError::Unreachable(Unreachable {
+        runner: os::SERVICE_MANAGER,
         why: String::from("systemd-run gave no answer within 16s"),
     })
 }
