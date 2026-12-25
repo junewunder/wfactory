@@ -18,9 +18,12 @@ use crate::job_run::{self, Asked, NotRun, first_run_need};
 use crate::output::{Output, Render};
 use crate::room::{NamesFactoriesWithin, RoomShown, named_elsewhere, queue_in_log};
 
+mod earlier;
 mod listed;
 mod running_for;
 
+use earlier::Earlier;
+pub use earlier::{COMMANDS_SHOWN, RUNS_SHOWN};
 pub use listed::LATEST_ENDED;
 use listed::{EndedShown, JobsListed};
 use running_for::RunningFor;
@@ -171,6 +174,10 @@ fn executed(
                 running,
                 transitions,
             })?;
+            Ok(ExitCode::SUCCESS)
+        }
+        JobCommand::Earlier { command } => {
+            out.show(&Earlier::read(&jobs, command, now)?)?;
             Ok(ExitCode::SUCCESS)
         }
         JobCommand::Stop { id, note } => {

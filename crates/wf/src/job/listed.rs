@@ -91,7 +91,7 @@ fn who_it_is_for(tag: &str) -> String {
     )
 }
 
-fn start_of(text: &str, chars: usize) -> String {
+pub(super) fn start_of(text: &str, chars: usize) -> String {
     let words: Vec<&str> = text
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| !word.is_empty())

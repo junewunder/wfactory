@@ -765,6 +765,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
   If the shell cuts it off, the job runs on: run the same line in the same directory to join it.
 - Run one before many: one run gives its peak, its time and whether it ends at all (`<factory> job show`).
 - Name the need from a peak you measured, or guess and say so.
+  `<factory> job earlier -- COMMAND` finds the peaks and times of a command's earlier runs, and given only the first words the commands that begin with them.
   Never copy the cap or another command's number.
   wf replaces it with what the job shows after the settle time.
 - A job counts for the memory it holds, not for the files the system keeps in memory for it while there is room.

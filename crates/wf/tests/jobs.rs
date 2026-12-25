@@ -210,6 +210,56 @@ fn a_running_job_is_listed_and_shown_with_what_its_earlier_good_runs_took() {
 }
 
 #[test]
+fn a_commands_earlier_runs_are_found_by_the_command_and_counted_as_the_next_start_counts_it() {
+    let mut factory = Factory::new();
+    let asks = |factory: &Factory, command: &[&str]| {
+        let output = factory.run(&[&["--json", "job", "earlier", "--"], command].concat());
+        assert!(output.status.success(), "{output:?}");
+        json(&output)
+    };
+    let suite = ["sh", "-c", "exit 0", "suite"];
+    let never = factory.run(&["job", "earlier", "--", "sh"]);
+    assert_eq!(never.status.code(), Some(0));
+    assert!(never.stdout.starts_with(b"never ran: "), "{never:?}");
+    for _ in 0..3 {
+        let (id, _) = factory.start(&suite);
+        assert_eq!(factory.wait(&id).0, Some(0));
+    }
+    let (id, _) = factory.start(&["sh", "-c", "exit 0", "other"]);
+    assert_eq!(factory.wait(&id).0, Some(0));
+
+    let earlier = asks(&factory, &suite);
+    assert_eq!(earlier["runs_in_all"], 3, "{earlier}");
+    let mut run = run_in(&factory, factory.state_dir(), &suite);
+    assert!(run.output().unwrap().status.success());
+    let launched = logged(&factory, "job.launched").pop().unwrap();
+    assert!(launched["memory_size"].is_u64(), "{launched}");
+    assert_eq!(earlier["counted_at"]["size"], launched["memory_size"]);
+
+    let begun = asks(&factory, &["sh", "-c"]);
+    let commands = begun["commands_beginning_with_it"].as_array().unwrap();
+    let runs: Vec<&Value> = commands.iter().map(|command| &command["runs"]).collect();
+    assert_eq!(runs, [4, 1], "{begun}");
+}
+
+#[test]
+fn a_run_killed_at_its_memory_cap_is_marked_among_its_commands_earlier_runs() {
+    let mut factory = Factory::new();
+    let eats = ["tail", "/dev/zero"];
+    let start = ["--json", "job", "start", "--memory-max", "32M", "--"];
+    let started = factory.run(&[&start[..], &eats].concat());
+    assert!(started.status.success(), "{started:?}");
+    let id = json(&started)["id"].to_string();
+    factory.started.push(id.clone());
+    let (_, waited) = factory.wait(&id);
+    assert_eq!(waited["job"]["ending"]["how"], "out_of_memory", "{waited}");
+    let earlier = factory.run(&["job", "earlier", "--", "tail", "/dev/zero"]);
+    let earlier = String::from_utf8(earlier.stdout).unwrap();
+    assert!(earlier.contains("  at least "), "{earlier}");
+    assert!(earlier.contains("cap 32 MiB"), "{earlier}");
+}
+
+#[test]
 fn a_wait_for_several_jobs_ends_with_the_first_that_ends_and_names_the_ones_still_running() {
     let mut factory = Factory::new();
     let (long, long_name) = factory.start(&["sleep", "60"]);
