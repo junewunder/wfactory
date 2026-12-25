@@ -122,6 +122,7 @@ machines! {
     pub mod own_build;
     pub mod hook_handler;
     pub mod guard_refusal;
+    pub mod asked_call;
     pub mod guard_standing;
     pub mod guard_way;
     pub mod guards_watch;

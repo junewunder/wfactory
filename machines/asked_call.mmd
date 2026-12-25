@@ -1,0 +1,6 @@
+stateDiagram-v2
+    [*] --> asked
+    asked --> ran: call_ends
+    asked --> did_not_run: turn_ends
+    ran --> [*]
+    did_not_run --> [*]
