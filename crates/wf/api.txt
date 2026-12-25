@@ -153,6 +153,8 @@ enum tracker::grants::Grantable, unnamed
 enum tracker::lander_takes::LanderTakes, unnamed
 enum tracker::plan::PlanFault, unnamed
 enum tracker::plan::PlanNeed, unnamed
+enum tracker::priorities::NewPriority, unnamed
+enum tracker::priorities::Prioritized, unnamed
 enum tracker::session_settings::SettingPlace, unnamed
 enum tracker::take_unit::NotTaken, unnamed
 enum tracker::told_messages::GivenIn, unnamed
@@ -1048,6 +1050,7 @@ field lane::github::Backoff::first_wait: std::time::Duration
 field lane::github::Backoff::longest_wait: std::time::Duration
 field lane::github::Backoff::patience: std::time::Duration
 field lane::github::Backoff::spread: std::time::Duration
+field lane::issue_queue::IssueListing::closed_before: Vec<tracker::priorities::ClosedIssue>
 field lane::issue_queue::IssueListing::complete: bool
 field lane::issue_queue::IssueListing::factory_holds: std::collections::BTreeMap<u64, IssueHold>
 field lane::issue_queue::IssueListing::graph: std::collections::BTreeMap<u64, std::collections::BTreeSet<u64>>
@@ -1728,6 +1731,16 @@ field tracker::plan::PlannedUnit::needs: Vec<tracker::plan::PlannedNeed>
 field tracker::plan::PlannedUnit::priority: i64
 field tracker::plan::PlannedUnit::starts_from: Option<String>
 field tracker::plan::PlannedUnit::title: String
+field tracker::priorities::ClosedIssue::at: jiff::Timestamp
+field tracker::priorities::ClosedIssue::key: String
+field tracker::priorities::KeptPriority::at: jiff::Timestamp
+field tracker::priorities::KeptPriority::by: String
+field tracker::priorities::KeptPriority::key: String
+field tracker::priorities::KeptPriority::priority: i64
+field tracker::priorities::KeptPriority::why: String
+field tracker::priorities::NewPriority::Exactly::0: i64
+field tracker::priorities::Prioritized::Issue::0: tracker::priorities::KeptPriority
+field tracker::priorities::Prioritized::Unit::0: Box<Unit>
 field tracker::runs::RunId::0: i64
 field tracker::session_settings::SettingPlace::Kind::0: String
 field tracker::session_settings::SettingPlace::Run::0: tracker::runs::RunId
@@ -2261,6 +2274,7 @@ fn Tracker::claim_outside(&mut self, &str, jiff::SignedDuration, jiff::Timestamp
 fn Tracker::claim_outside_fenced(&mut self, &str, jiff::SignedDuration, jiff::Timestamp, &Outside, &tracker::fences::NewFence) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::claimable(&self, jiff::Timestamp) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::drop_unit(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::end_kept_priorities(&mut self, &[tracker::priorities::ClosedIssue], jiff::Timestamp) -> Result<Vec<String>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::ensure(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::ensure_outside(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::escalate(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -2279,6 +2293,7 @@ fn Tracker::hand_off(&mut self, UnitId, u32, &tracker::types::HandOff, jiff::Tim
 fn Tracker::held(&self) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::held_by(&self, &str) -> Result<Vec<tracker::types::Claim>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::keep_flaky_tests(&mut self, JobId, Option<UnitId>, &std::collections::BTreeSet<String>, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::kept_priorities(&self) -> Result<Vec<tracker::priorities::KeptPriority>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::label(&mut self, UnitId, &[tracker::types::LabelChange]) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::land(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::landing(&self, &tracker::lander_takes::LanderTakes) -> Result<Vec<tracker::types::Taken>, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -2305,6 +2320,8 @@ fn Tracker::park_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Result<
 fn Tracker::passing_outputs_not_read(&self, &[Vec<String>]) -> Result<Vec<tracker::flaky_tests::PassingOutput>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::preview_plan(&mut self, &[tracker::plan::PlanEntry], jiff::Timestamp) -> Result<Vec<tracker::plan::PlannedUnit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::prioritize(&mut self, UnitId, i64) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::prioritize_issue(&mut self, &str, tracker::priorities::NewPriority, jiff::Timestamp) -> Result<tracker::priorities::Prioritized, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::prioritize_unit(&mut self, UnitId, tracker::priorities::NewPriority) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::put_back(&mut self, UnitId, CandidateId, &serde_json::Value, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::put_back_not_counted(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::put_back_not_counted_with_cause(&mut self, UnitId, CandidateId, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -2946,6 +2963,10 @@ impl Clone for tracker::plan::PlanEntry
 impl Clone for tracker::plan::PlanNeed
 impl Clone for tracker::plan::PlannedNeed
 impl Clone for tracker::plan::PlannedUnit
+impl Clone for tracker::priorities::ClosedIssue
+impl Clone for tracker::priorities::KeptPriority
+impl Clone for tracker::priorities::NewPriority
+impl Clone for tracker::priorities::Prioritized
 impl Clone for tracker::runs::RunId
 impl Clone for tracker::session_settings::SettingPlace
 impl Clone for tracker::take_unit::NotTaken
@@ -3046,6 +3067,7 @@ impl Copy for tracker::branch_turns::TurnId
 impl Copy for tracker::checks::OnTree
 impl Copy for tracker::find::Place
 impl Copy for tracker::grants::Grantable
+impl Copy for tracker::priorities::NewPriority
 impl Copy for tracker::runs::RunId
 impl Copy for tracker::types::AskedBy
 impl Copy for tracker::types::Resolved
@@ -3371,6 +3393,9 @@ impl Eq for tracker::left_running::LeftRunning
 impl Eq for tracker::plan::PlanNeed
 impl Eq for tracker::plan::PlannedNeed
 impl Eq for tracker::plan::PlannedUnit
+impl Eq for tracker::priorities::ClosedIssue
+impl Eq for tracker::priorities::KeptPriority
+impl Eq for tracker::priorities::NewPriority
 impl Eq for tracker::runs::RunId
 impl Eq for tracker::session_settings::SettingPlace
 impl Eq for tracker::take_unit::NotTaken
@@ -3768,6 +3793,10 @@ impl PartialEq for tracker::plan::PlanEntry
 impl PartialEq for tracker::plan::PlanNeed
 impl PartialEq for tracker::plan::PlannedNeed
 impl PartialEq for tracker::plan::PlannedUnit
+impl PartialEq for tracker::priorities::ClosedIssue
+impl PartialEq for tracker::priorities::KeptPriority
+impl PartialEq for tracker::priorities::NewPriority
+impl PartialEq for tracker::priorities::Prioritized
 impl PartialEq for tracker::runs::RunId
 impl PartialEq for tracker::session_settings::SettingPlace
 impl PartialEq for tracker::take_unit::NotTaken
@@ -4049,6 +4078,7 @@ impl serde::Serialize for tracker::grants::Grantable
 impl serde::Serialize for tracker::left_running::LeftRunning
 impl serde::Serialize for tracker::plan::PlannedNeed
 impl serde::Serialize for tracker::plan::PlannedUnit
+impl serde::Serialize for tracker::priorities::KeptPriority
 impl serde::Serialize for tracker::runs::RunId
 impl serde::Serialize for tracker::session_settings::SettingPlace
 impl serde::Serialize for tracker::told_messages::GivenIn
@@ -4435,6 +4465,10 @@ impl std::fmt::Debug for tracker::plan::PlanFault
 impl std::fmt::Debug for tracker::plan::PlanNeed
 impl std::fmt::Debug for tracker::plan::PlannedNeed
 impl std::fmt::Debug for tracker::plan::PlannedUnit
+impl std::fmt::Debug for tracker::priorities::ClosedIssue
+impl std::fmt::Debug for tracker::priorities::KeptPriority
+impl std::fmt::Debug for tracker::priorities::NewPriority
+impl std::fmt::Debug for tracker::priorities::Prioritized
 impl std::fmt::Debug for tracker::runs::RunId
 impl std::fmt::Debug for tracker::session_settings::SettingPlace
 impl std::fmt::Debug for tracker::take_unit::NotTaken
@@ -4861,6 +4895,8 @@ struct tracker::left_running::LeftRunning, unnamed
 struct tracker::plan::PlanEntry, unnamed
 struct tracker::plan::PlannedNeed, unnamed
 struct tracker::plan::PlannedUnit, unnamed
+struct tracker::priorities::ClosedIssue, unnamed
+struct tracker::priorities::KeptPriority, unnamed
 struct tracker::runs::RunId, unnamed
 struct tracker::told_messages::GivenTo, unnamed
 struct tracker::told_messages::ToldMessage, unnamed
@@ -5524,6 +5560,7 @@ variant tracker::error::Error::NewsNotSettled {}
 variant tracker::error::Error::NoBranchTag
 variant tracker::error::Error::NoFence {}
 variant tracker::error::Error::NoOpenRun
+variant tracker::error::Error::NoPriorityIsHigher
 variant tracker::error::Error::NoSessionToTell {}
 variant tracker::error::Error::NoSuchCandidate()
 variant tracker::error::Error::NoSuchGoalLane {}
@@ -5585,6 +5622,10 @@ variant tracker::plan::PlanFault::NoSuchName {}
 variant tracker::plan::PlanFault::Refused()
 variant tracker::plan::PlanNeed::Entry()
 variant tracker::plan::PlanNeed::Thing()
+variant tracker::priorities::NewPriority::Exactly()
+variant tracker::priorities::NewPriority::First
+variant tracker::priorities::Prioritized::Issue()
+variant tracker::priorities::Prioritized::Unit()
 variant tracker::session_settings::SettingPlace::Kind()
 variant tracker::session_settings::SettingPlace::Run()
 variant tracker::session_settings::SettingPlace::Unit()

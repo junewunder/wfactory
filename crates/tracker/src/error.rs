@@ -246,6 +246,10 @@ pub enum Error {
         "nobody attends run {run} yet, and a wait never makes an overseer: run `attend {name}` first, then wait again"
     )]
     NobodyAttends { run: crate::RunId, name: String },
+    #[error(
+        "something that waits has the highest priority there is, so nothing can go above it: lower that one first with `tracker prioritize UNIT PRIORITY`"
+    )]
+    NoPriorityIsHigher,
     #[error("no run is open, so up needs --lanes N to start one")]
     FirstUpNeedsLanes,
     #[error(

@@ -335,6 +335,24 @@ fn an_exemption_is_listed_by_its_issue_until_that_has_a_unit() {
 }
 
 #[test]
+fn a_priority_kept_for_an_issue_with_no_unit_is_listed_by_the_issue() {
+    let mut fixture = Fixture::new();
+    fixture.up(0, OWNER_ACTOR, "");
+    fixture.act(10, FIRST, "it blocks the most", |store, acting| {
+        Tracker::new(store)
+            .acting(acting)
+            .prioritize_issue("github:o/r#7", tracker::NewPriority::First, at(10))
+            .unwrap();
+    });
+    let said = fixture.said(&["report", "decisions"]);
+    assert!(
+        said.lines().last().unwrap().contains("github:o/r#7")
+            && said.contains("it blocks the most"),
+        "{said}"
+    );
+}
+
+#[test]
 fn a_changed_machine_limit_is_listed_with_both_values() {
     let mut fixture = Fixture::new();
     fixture.up(0, OWNER_ACTOR, "");

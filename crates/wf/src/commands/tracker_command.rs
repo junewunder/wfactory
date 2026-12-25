@@ -37,6 +37,7 @@ use recall::recall;
 use requeue::requeue;
 use show::show;
 use tell::tell;
+use tracker::NewPriority;
 use undo::undo;
 use when::{Asked, when};
 
@@ -83,7 +84,8 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
         }
         TrackerCommand::Label { id, changes } => label(call.unit(id)?, changes, call),
         TrackerCommand::Prioritize { id, priority, .. } => {
-            prioritize(call.unit(id)?, *priority, call)
+            let new = priority.map_or(NewPriority::First, NewPriority::Exactly);
+            prioritize(id, new, call)
         }
         TrackerCommand::Exempt { which, .. } => exempt(which, call),
         TrackerCommand::Unexempt { which, .. } => unexempt(which, call),
