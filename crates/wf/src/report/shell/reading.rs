@@ -27,6 +27,7 @@ pub struct RanIn {
     pub place: Place,
     pub redirected_into: Vec<String>,
     pub filled_in_later: Vec<String>,
+    pub(crate) fed_by: Vec<RanIn>,
     pub given_on_its_input: Option<String>,
     pub variables: Variables,
 }
@@ -421,6 +422,7 @@ impl<'s> Walk<'s> {
                 let opened = opening(scope.clone(), folder.clone(), walked);
                 self.opens(simple, &opened, stand, &sure, walked);
             }
+            let mut fed_by: Vec<RanIn> = Vec::new();
             for (at, simple) in step.commands.iter().enumerate() {
                 scope.enter(simple);
                 let spot = (nth, at);
@@ -448,6 +450,14 @@ impl<'s> Walk<'s> {
                 ));
                 let (found_before, opened_before) = (walked.found.len(), walked.opened.len());
                 let next = self.simple(simple, nth, &scope, folder.as_deref(), walked);
+                let itself = walked.found[found_before..]
+                    .iter_mut()
+                    .find(|found| found.itself_in_step == Some(nth));
+                if let Some(itself) = itself {
+                    let feeds_the_next = itself.ran_in.clone();
+                    itself.ran_in.fed_by.clone_from(&fed_by);
+                    fed_by.push(feeds_the_next);
+                }
                 if !sure.is_sure_of(simple) {
                     for found in &mut walked.found[found_before..] {
                         found.is_sure = false;
@@ -534,6 +544,7 @@ impl<'s> Walk<'s> {
                         .cloned()
                         .chain(read.filled_in_later)
                         .collect(),
+                    fed_by: Vec::new(),
                     given_on_its_input: read.input.text().map(str::to_owned),
                     variables,
                 },
