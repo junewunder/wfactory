@@ -40,6 +40,7 @@ impl FactoryCommand {
             | FactoryCommand::Resize { .. }
             | FactoryCommand::GoalLane(_)
             | FactoryCommand::Grant(_)
+            | FactoryCommand::Guards(_)
             | FactoryCommand::Down(_)
             | FactoryCommand::Restart(_)
             | FactoryCommand::Hold(_)
@@ -53,6 +54,7 @@ impl FactoryCommand {
             | FactoryCommand::Attend { .. }
             | FactoryCommand::Keep
             | FactoryCommand::Hook(_)
+            | FactoryCommand::FetchBranch
             | FactoryCommand::RunCheck(_)
             | FactoryCommand::NewTestsInACopy { .. }
             | FactoryCommand::StandIn { .. } => false,

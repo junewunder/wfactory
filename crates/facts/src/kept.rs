@@ -8,6 +8,7 @@ mod logged_words;
 mod printed;
 mod prompts;
 mod refusals;
+mod refused_calls;
 mod whose;
 
 use std::io::ErrorKind;
@@ -25,6 +26,7 @@ pub use self::logged_words::{LOGGED_WORDS, WORDS_IN_EVENTS, WORDS_IN_SPANS};
 pub use self::printed::PRINTED;
 pub use self::prompts::PROMPTS;
 pub use self::refusals::REFUSALS;
+pub use self::refused_calls::REFUSED_CALLS;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held {
@@ -74,6 +76,7 @@ const OWN: &[Place] = &[
     COPIED_CALLS,
     LOGGED_WORDS,
     REFUSALS,
+    REFUSED_CALLS,
     PRINTED,
     JOB_OUTPUT,
     LANE_OUTPUT,

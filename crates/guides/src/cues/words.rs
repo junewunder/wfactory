@@ -1,35 +1,195 @@
-use super::Kind;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use wf::hook::{Event, Moment, sent_by_a_program};
+
+use super::paths::tree_of_ours_around;
+use super::{By, Called, Kind};
+use crate::checkout::in_checkout;
 use crate::guide::Guide;
 
 pub const KIND: Kind = Kind {
     key: "words",
     fault,
-    called_for: |_| Vec::new(),
+    may_call,
+    called_for,
 };
 
-fn plain(text: &str) -> Vec<String> {
-    text.split(|letter: char| !letter.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
-        .collect()
+const LONGEST_LOOK_BEFORE_THE_STATE_IS_OPENED: Duration = Duration::from_millis(500);
+const JOINS_WORDS_INTO_ONE_NAME: [char; 6] = ['/', '\\', '_', '-', '.', ':'];
+
+struct Word {
+    start: usize,
+    end: usize,
+    plain: String,
+}
+
+fn words_of(text: &str) -> Vec<Word> {
+    let mut words = Vec::new();
+    let mut start = 0;
+    for piece in text.split_inclusive(|letter: char| !letter.is_alphanumeric()) {
+        let word = piece.trim_end_matches(|letter: char| !letter.is_alphanumeric());
+        if !word.is_empty() {
+            words.push(Word {
+                start,
+                end: start + word.len(),
+                plain: word.to_lowercase(),
+            });
+        }
+        start += piece.len();
+    }
+    words
 }
 
 fn fault(words: &str) -> Option<String> {
-    plain(words)
+    words_of(words)
         .is_empty()
         .then(|| format!("{words:?} holds no letter or digit, so no text can say it"))
 }
 
-pub fn are_said_in<'a>(guide: &Guide, texts: impl IntoIterator<Item = &'a str>) -> bool {
-    let wanted: Vec<Vec<String>> = guide
-        .called_for_by(KIND.key)
-        .iter()
-        .map(|words| plain(words))
-        .collect();
-    texts.into_iter().any(|text| {
-        let said = plain(text);
-        wanted
+fn places_of<'said>(
+    written: &str,
+    said: &'said [Word],
+) -> impl Iterator<Item = (usize, usize)> + use<'said> {
+    let wanted = words_of(written);
+    said.windows(wanted.len().max(1)).filter_map(move |here| {
+        let is_said = here
             .iter()
-            .any(|words| said.windows(words.len()).any(|here| here == words))
+            .map(|word| &word.plain)
+            .eq(wanted.iter().map(|word| &word.plain));
+        let (first, last) = (here.first()?, here.last()?);
+        is_said.then_some((first.start, last.end))
     })
+}
+
+pub fn are_said_in<'a>(guide: &Guide, texts: impl IntoIterator<Item = &'a str>) -> bool {
+    texts.into_iter().any(|text| {
+        let said = words_of(text);
+        guide
+            .called_for_by(KIND.key)
+            .iter()
+            .any(|written| places_of(written, &said).next().is_some())
+    })
+}
+
+fn is_part_of_a_longer_name(text: &str, (start, end): (usize, usize)) -> bool {
+    let after = &text[end..];
+    let goes_on = after.trim_start_matches(JOINS_WORDS_INTO_ONE_NAME);
+    text[..start].ends_with(JOINS_WORDS_INTO_ONE_NAME)
+        || (goes_on.len() < after.len() && goes_on.starts_with(char::is_alphanumeric))
+}
+
+fn typed_in(event: &Event) -> Option<&str> {
+    let is_of_a_lane = event.step.is_some() || std::env::var_os(lane::WF_UNIT).is_some();
+    match &event.moment {
+        Moment::PromptSent { prompt } if !is_of_a_lane && !sent_by_a_program(prompt) => {
+            Some(prompt)
+        }
+        _ => None,
+    }
+}
+
+fn may_call(event: &Event) -> bool {
+    if typed_in(event).is_none() {
+        return false;
+    }
+    let (sender, calls) = mpsc::channel();
+    let event = event.clone();
+    std::thread::spawn(move || {
+        let calls_for_none = called_for(&event).is_ok_and(|called| called.is_empty());
+        let _ = sender.send(!calls_for_none);
+    });
+    calls
+        .recv_timeout(LONGEST_LOOK_BEFORE_THE_STATE_IS_OPENED)
+        .unwrap_or(true)
+}
+
+fn called_for(event: &Event) -> anyhow::Result<Vec<Called>> {
+    let Some((prompt, tree)) = typed_in(event).zip(tree_of_ours_around(&event.folder)) else {
+        return Ok(Vec::new());
+    };
+    let guides = in_checkout(tree.folder())?.guides;
+    Ok(called_for_by(prompt, guides))
+}
+
+fn called_for_by(prompt: &str, guides: Vec<Guide>) -> Vec<Called> {
+    let typed = lane::typed_by_hand(prompt);
+    let said = words_of(&typed);
+    guides
+        .into_iter()
+        .filter_map(|guide| {
+            let words = guide
+                .called_for_by(KIND.key)
+                .iter()
+                .find(|written| {
+                    places_of(written, &said).any(|place| !is_part_of_a_longer_name(&typed, place))
+                })?
+                .clone();
+            Some(Called {
+                guide,
+                by: By::Words(words),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    fn calls(prompt: &str) -> bool {
+        let text = "+++\ncue = \"a\"\nwords = [\"release\", \"oversee a run\"]\n+++\nb";
+        let guide = Guide::read(Path::new("guides/a.md"), text).unwrap();
+        !called_for_by(prompt, vec![guide]).is_empty()
+    }
+
+    #[test]
+    fn a_prompt_calls_for_a_guide_with_whole_words_that_stand_on_their_own() {
+        for prompt in [
+            "release",
+            "Cut a Release.",
+            "é: the **release**, then?",
+            "What about the release: is it out?",
+            "(release)",
+            "Run `release` now",
+            "Not target/release but a release",
+            "Please OVERSEE a\nrun...",
+            "- oversee a run/",
+        ] {
+            assert!(calls(prompt), "{prompt:?}");
+        }
+        for prompt in [
+            "",
+            "It was released",
+            "prerelease",
+            "ls target/release",
+            "ls target/release/wf",
+            "cd release/bin",
+            "cargo build --release",
+            "read release.md and release-notes and cut_release",
+            "call crate::release::cut",
+            "https://example.com/release",
+            "a run to oversee",
+            "oversee run",
+            "oversee a runner",
+        ] {
+            assert!(!calls(prompt), "{prompt:?}");
+        }
+    }
+
+    #[test]
+    fn words_in_what_a_person_pasted_call_for_nothing() {
+        for prompt in [
+            "Why?\n\n```\ncut a release\n```\n",
+            "Why?\n\n~~~text\ncut a release",
+            "Why?\n\n    cut a release\n",
+            "> cut a release\n\nWhy?",
+            "<pasted_content id=\"a\">\ncut a release\n</pasted_content>",
+            "2026-01-02T03:04:05Z INFO cut a release",
+        ] {
+            assert!(!calls(prompt), "{prompt:?}");
+        }
+    }
 }

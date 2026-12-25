@@ -10,7 +10,9 @@ use super::work_lane::SettledLine;
 use super::{Factory, SystemClock};
 use crate::cli::McpArgs;
 use crate::commands::open_store;
-use crate::mcp::{CallAfterTheMove, Ended, OwnerSession, Served, Server, check_tools, send};
+use crate::mcp::{
+    CallAfterTheMove, Ended, OwnerSession, OwnerText, Served, Server, check_tools, send,
+};
 use crate::new_tests::Proving;
 use crate::opened::Opened;
 use crate::output::Render;
@@ -179,10 +181,7 @@ impl Factory {
                     Ok(program) => taking.program = Some(program),
                     Err(why) => {
                         tracing::warn!(name: "mcp.program_not_started", why, "mcp.program_not_started");
-                        owner.instructions.push('\n');
-                        owner
-                            .instructions
-                            .push_str(&format!("This session's server cannot take a unit: {why}."));
+                        owner.instructions.cannot_take(&why);
                         taking.no_program = Some(why);
                     }
                 }
@@ -191,8 +190,7 @@ impl Factory {
                 && let Some(held) = server.pick_up_held().map_err(anyhow::Error::msg)?
                 && let Served::Owner(owner) = &mut server.session
             {
-                owner.instructions.push('\n');
-                owner.instructions.push_str(&crate::mcp::holds_line(&held));
+                owner.instructions.holding(&held);
                 if handed.is_some()
                     && let Some(taking) = &owner.taking
                 {
@@ -206,6 +204,12 @@ impl Factory {
         let Served::Owner(owner) = &server.session else {
             return Ok(ExitCode::SUCCESS);
         };
+        let over = owner.instructions.over();
+        let crate::mcp::Fitted {
+            advice_left_out,
+            still_over,
+            ..
+        } = owner.instructions.fitted();
         let session_lock = match &owner.session_lock {
             Some(Err(why)) => Err(why.clone()),
             Some(Ok(_)) | None => Ok(()),
@@ -245,6 +249,16 @@ impl Factory {
             began_before_the_build = held.is_some(),
             "mcp.owner_session_started"
         );
+        if over > 0 {
+            tracing::warn!(
+                name: "mcp.instructions_too_long",
+                owner_session,
+                over,
+                advice_left_out,
+                still_over,
+                "mcp.instructions_too_long"
+            );
+        }
         for before in handed.iter().flat_map(|handed| &handed.started) {
             server.remember_started(&before.run, jobs::JobId(before.job));
         }
@@ -596,21 +610,7 @@ impl Factory {
         let main_checkout =
             crate::logging::main_checkout().unwrap_or_else(|_| scope.checkout.clone());
         let hands_over_to = self.hands_over_to(main_checkout.clone());
-        let instructions = crate::mcp::owner_instructions(&crate::mcp::OwnerRules {
-            factory: &self.name,
-            state_dir,
-            command: &command,
-            jobs: &self.owner_jobs,
-            checks: &self.owner_checks,
-            ground_rules: &self.ground_rules,
-            takes: match (has_programs, &holder) {
-                (false, _) => crate::mcp::Takes::NoPrograms,
-                (true, None) => crate::mcp::Takes::NoSessionId,
-                (true, Some(_)) => crate::mcp::Takes::Units,
-            },
-            other_code,
-            hands_over: hands_over_to.is_some(),
-        });
+        let instructions = self.owner_text(state_dir, &command, holder.is_some(), other_code);
         let taking = has_programs.then(|| crate::owner_take::Taking {
             held_while_paused: self.held_while_paused(holder.as_deref()),
             holder,
@@ -634,6 +634,31 @@ impl Factory {
             session_lock,
             opened,
             hands_over_to,
+        })
+    }
+
+    pub(super) fn owner_text(
+        &self,
+        state_dir: &Path,
+        command: &str,
+        knows_its_session: bool,
+        other_code: Option<String>,
+    ) -> OwnerText {
+        let has_programs = self.programs.kinds().next().is_some();
+        crate::mcp::owner_text(&crate::mcp::OwnerRules {
+            factory: &self.name,
+            state_dir,
+            command,
+            jobs: &self.owner_jobs,
+            checks: &self.owner_checks,
+            ground_rules: &self.ground_rules,
+            takes: match (has_programs, knows_its_session) {
+                (false, _) => crate::mcp::Takes::NoPrograms,
+                (true, false) => crate::mcp::Takes::NoSessionId,
+                (true, true) => crate::mcp::Takes::Units,
+            },
+            other_code,
+            hands_over: self.stack_lander.is_some(),
         })
     }
 

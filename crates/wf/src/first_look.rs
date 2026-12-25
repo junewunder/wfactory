@@ -1,7 +1,7 @@
-mod content;
+pub(crate) mod content;
 mod looked_in;
 mod reached;
-mod record;
+pub(crate) mod record;
 pub(crate) mod work_tree;
 
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ use crate::hand::Hand;
 use crate::hook::{Answer, App, Event, Handler, Moment, StartedBy};
 use crate::opened::Opened;
 
+use content::Listed;
 use looked_in::LookedIn;
 use record::Record;
 pub use work_tree::{WorkTree, holding as work_tree_holding};
@@ -56,7 +57,7 @@ fn look_first(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
         }
         let at = hand.now();
         let head = tree.head()?;
-        let found = content::uncommitted_in(tree)?;
+        let found = content::uncommitted_in(tree, Listed::UntrackedFolders)?;
         let may_miss_some = tree.index_or_head_is_written_since(looked_in.since())?;
         looked_in.set_aside(&Looked {
             work_tree: tree.top.clone(),

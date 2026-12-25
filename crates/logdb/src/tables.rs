@@ -324,6 +324,21 @@ const STATE: &[Line] = &[
         columns: "id holder waits_on unit attempt memory slots until:ms why started_at:ms ended_at:ms",
     },
     Line {
+        name: "last_look",
+        row: "one work tree as the last session that left something there left it",
+        columns: "id work_tree opened_session head looked_at:ms",
+    },
+    Line {
+        name: "left_changed",
+        row: "one file that was uncommitted at that last look, with its = 1 when that session changed it",
+        columns: "last_look path staged untracked deleted blob its",
+    },
+    Line {
+        name: "left_job",
+        row: "one job that session had running at that last look",
+        columns: "last_look job",
+    },
+    Line {
         name: "made_like",
         row: "one unit made like an earlier one",
         columns: "unit earlier",

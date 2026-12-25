@@ -1,3 +1,4 @@
+pub(crate) mod branch_news;
 pub(crate) mod checked_line;
 mod claude_code;
 mod codex;
@@ -163,6 +164,13 @@ impl App {
         match self {
             App::ClaudeCode => claude_code::shell_command(call),
             App::Codex => codex::shell_command(call),
+        }
+    }
+
+    pub(crate) fn what_makes_it_the_same_call(self, call: &Call) -> Value {
+        match self {
+            App::ClaudeCode => claude_code::what_makes_it_the_same_call(call),
+            App::Codex => codex::what_makes_it_the_same_call(call),
         }
     }
 

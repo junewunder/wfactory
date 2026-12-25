@@ -7,7 +7,8 @@ use wf::{Value, json};
 const GIVEN: &str = include_str!("support/ground_rules.txt");
 
 #[test]
-fn an_owners_session_is_told_the_ground_rules_last_in_the_usual_factory_and_in_a_trial() {
+fn an_owners_session_is_told_the_ground_rules_apart_from_wfs_lines_in_the_usual_factory_and_in_a_trial()
+ {
     let world = support::World::new();
     let initialize = json!({
         "jsonrpc": "2.0",
@@ -26,8 +27,17 @@ fn an_owners_session_is_told_the_ground_rules_last_in_the_usual_factory_and_in_a
             .unwrap_or_else(|error| panic!("{error}: {output:?}"));
         let instructions = reply["result"]["instructions"].as_str().unwrap();
         assert!(
-            instructions.ends_with(&format!("\n\n{GIVEN}")),
+            instructions.contains(&format!("\n\n{GIVEN}\n\n")),
             "{instructions}"
         );
     }
+}
+
+#[test]
+fn what_this_repositorys_sessions_are_told_fits_what_an_agent_app_shows() {
+    let world = support::World::new();
+    let manifest = world.repo().join("crates/harness/Cargo.toml");
+    std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    std::fs::write(&manifest, "").unwrap();
+    support::succeeds(world.usual(&["mcp", "--install"]));
 }

@@ -260,6 +260,12 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         reader: FACTS,
     },
     ReadEvent {
+        name: "guard.allowed",
+        fields: &["session", "call", "why"],
+        writer: Writer::PrivateCodeIn("crates/wf/src/guard/refusals.rs"),
+        reader: KEPT,
+    },
+    ReadEvent {
         name: "guard.fired",
         fields: &["session", "guard"],
         writer: Writer::PrivateCodeIn("crates/wf/src/guard.rs"),

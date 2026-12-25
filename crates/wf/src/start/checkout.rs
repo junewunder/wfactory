@@ -4,6 +4,8 @@ use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 
 use super::{Says, Start, StartLine};
+use crate::branch_fetch::Fetches;
+use crate::hand::DefaultBranch;
 
 pub const BRANCH: StartLine = StartLine {
     name: "branch",
@@ -78,21 +80,25 @@ fn uncommitted(start: &Start) -> anyhow::Result<Says> {
     if names.is_empty() {
         return Ok(Says::InTheFirstLine(String::from("Nothing uncommitted.")));
     }
+    let files = if names.len() == 1 { "file" } else { "files" };
+    Ok(Says::OnItsOwnLine(format!(
+        "{} {files} uncommitted: {}.",
+        names.len(),
+        some_of(&names)
+    )))
+}
+
+pub(super) fn some_of(names: &[impl AsRef<str>]) -> String {
     let shown: Vec<String> = names
         .iter()
         .take(NAMES_SHOWN)
-        .map(|name| last_chars(name, NAME_CHARS))
+        .map(|name| last_chars(name.as_ref(), NAME_CHARS))
         .collect();
-    let files = if names.len() == 1 { "file" } else { "files" };
     let more = match names.len() - shown.len() {
         0 => String::new(),
         more => format!(" and {more} more"),
     };
-    Ok(Says::OnItsOwnLine(format!(
-        "{} {files} uncommitted: {}{more}.",
-        names.len(),
-        shown.join(", ")
-    )))
+    format!("{}{more}", shown.join(", "))
 }
 
 fn distance(start: &Start) -> anyhow::Result<Says> {
@@ -164,10 +170,25 @@ fn last_fetched(start: &Start, tracking: &str, tip: &str) -> anyhow::Result<Opti
         .find(|(_, what)| what.starts_with("clone:"))
         .map(|(at, _)| at);
     let url = start.git(&["remote", "get-url", &start.remote])?;
-    let seen = fetch_heads(start)?
+    let shared =
+        PathBuf::from(start.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
+    let branch = DefaultBranch {
+        remote: start.remote.clone(),
+        name: start.branch.clone(),
+    };
+    let in_the_background = Fetches::in_repository(&shared, &branch)
+        .last()
+        .filter(|fetched| fetched.tip == tip)
+        .map(|fetched| fetched.at);
+    let seen = fetch_heads(&shared)
         .into_iter()
         .filter_map(|file| fetched_the_tip(&file, &start.branch, tip, &url));
-    Ok(moved.into_iter().chain(cloned).chain(seen).max())
+    Ok(moved
+        .into_iter()
+        .chain(cloned)
+        .chain(in_the_background)
+        .chain(seen)
+        .max())
 }
 
 pub(super) fn reflog(start: &Start, name: &str) -> anyhow::Result<Vec<(Timestamp, String)>> {
@@ -185,18 +206,16 @@ pub(super) fn reflog(start: &Start, name: &str) -> anyhow::Result<Vec<(Timestamp
         .collect()
 }
 
-fn fetch_heads(start: &Start) -> anyhow::Result<Vec<PathBuf>> {
-    let shared =
-        PathBuf::from(start.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
+fn fetch_heads(shared: &Path) -> Vec<PathBuf> {
     let of_linked_trees = std::fs::read_dir(shared.join("worktrees"))
         .into_iter()
         .flatten()
         .flatten()
         .map(|tree| tree.path());
-    Ok(std::iter::once(shared.clone())
+    std::iter::once(shared.to_path_buf())
         .chain(of_linked_trees)
         .map(|folder| folder.join("FETCH_HEAD"))
-        .collect())
+        .collect()
 }
 
 fn fetched_the_tip(file: &Path, branch: &str, tip: &str, url: &str) -> Option<Timestamp> {
@@ -231,7 +250,7 @@ fn seconds(text: &str) -> anyhow::Result<Timestamp> {
         .with_context(|| format!("cannot read git's time {text:?}"))
 }
 
-fn ago(now: Timestamp, at: Timestamp) -> String {
+pub(super) fn ago(now: Timestamp, at: Timestamp) -> String {
     format!("{} ago", lane::age_in_words(now.duration_since(at)))
 }
 

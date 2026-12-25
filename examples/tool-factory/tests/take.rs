@@ -535,9 +535,10 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
     mcp.kill();
     let saved = git(&tree, &["rev-parse", "HEAD"]);
     let mut mcp = mcp_in(&checkout, Some(SESSION));
+    let read_alone: String = mcp.instructions.chars().take(512).collect();
     assert!(
-        mcp.instructions.contains(&format!(
-            "This session holds unit {id} (Write done) at attempt 1"
+        read_alone.contains(&format!(
+            "This session holds unit {id} (Write done) at attempt 1: call take with no unit to see what its program asks."
         )),
         "{}",
         mcp.instructions

@@ -4,9 +4,12 @@ use std::sync::Arc;
 
 use os::{HeldFolder, JobName, JobSpec, Observed};
 use test_services::Scripted;
+use wf::hook::Limits;
 use wf::{Cx, Factory, Outcome, Run, Script, SignedDuration, Stop, Unit};
 
 const STARTS_ENV: &str = "WF_TEST_STARTS";
+const PROCESS_OF_A_JOB_ENV: &str = "WF_TEST_PROCESS_OF_A_JOB";
+const GUARD_THAT_ASKS_THE_RUNNER: &str = "killing";
 const BUILD_FOLDER: &str = "the-build-folder";
 const RUNNER: &str = "the runner of this test";
 
@@ -26,7 +29,13 @@ fn go_on_with_what_was_started(runner: &Scripted) {
     let started = kept
         .lines()
         .filter_map(|line| JobName::new(line.split(' ').next()?).ok());
+    let process = std::env::var(PROCESS_OF_A_JOB_ENV)
+        .ok()
+        .and_then(|id| id.parse().ok());
     for name in started {
+        if let Some(process) = process {
+            runner.set_job_of_process(process, &name);
+        }
         runner.set(
             &name,
             Observed::Running {
@@ -63,7 +72,19 @@ fn main() -> ExitCode {
     if os::stand_in_for_the_job_runner(Arc::new(runner)).is_err() {
         return ExitCode::FAILURE;
     }
-    Factory::new("own-runner")
+    let limit = SignedDuration::from_mins(1);
+    let factory = Factory::new("own-runner").hook_limits(Limits {
+        session_starts: limit,
+        prompt_sent: limit,
+        before_tool: limit,
+        after_tool: limit,
+        stops: limit,
+        session_ends: limit,
+    });
+    guards::all()
+        .into_iter()
+        .filter(|guard| guard.name == GUARD_THAT_ASKS_THE_RUNNER)
+        .fold(factory, Factory::guard)
         .worker(Script {
             command: vec![String::from("true")],
         })

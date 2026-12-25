@@ -1715,6 +1715,34 @@ CREATE TABLE branch_over_budget (
 ",
         then: None,
     },
+    Migration {
+        name: "last_look",
+        sql: "
+CREATE TABLE last_look (
+  id INTEGER PRIMARY KEY,
+  work_tree TEXT NOT NULL UNIQUE CHECK (length(work_tree) > 0),
+  opened_session INTEGER NOT NULL REFERENCES opened_session(id),
+  head TEXT CHECK (head IS NULL OR length(head) > 0),
+  looked_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE left_changed (
+  last_look INTEGER NOT NULL REFERENCES last_look(id),
+  path BLOB NOT NULL CHECK (length(path) > 0),
+  staged INTEGER NOT NULL CHECK (staged IN (0, 1)),
+  untracked INTEGER NOT NULL CHECK (untracked IN (0, 1)),
+  deleted INTEGER NOT NULL CHECK (deleted IN (0, 1)),
+  blob TEXT CHECK (blob IS NULL OR (length(blob) > 0 AND deleted = 0)),
+  its INTEGER CHECK (its IS NULL OR its IN (0, 1)),
+  PRIMARY KEY (last_look, path)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE left_job (
+  last_look INTEGER NOT NULL REFERENCES last_look(id),
+  job INTEGER NOT NULL REFERENCES job(id),
+  PRIMARY KEY (last_look, job)
+) STRICT, WITHOUT ROWID;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {

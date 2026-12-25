@@ -21,6 +21,7 @@ pub const PROVES_NEW_TESTS_ENV: &str = "TOOL_FACTORY_PROVES_NEW_TESTS";
 pub const PULLS_ENV: &str = "TOOL_FACTORY_PULLS";
 pub const WRAPPED_TOOL_ENV: &str = "TOOL_FACTORY_WRAPPED_TOOL";
 pub const CHECKS_RUN_AGAIN_ENV: &str = "TOOL_FACTORY_CHECKS_RUN_AGAIN";
+pub const MORE_GROUND_RULES_ENV: &str = "TOOL_FACTORY_MORE_GROUND_RULES";
 pub const TELLS_HOLDINGS_ENV: &str = "TOOL_FACTORY_TELLS_HOLDINGS";
 pub const CHECKS_ONLY_ENV: &str = "TOOL_FACTORY_CHECKS_ONLY";
 pub const RUN_TESTS: &str = "run_tests";
@@ -93,6 +94,10 @@ fn main() -> ExitCode {
         Err(_) => factory,
     };
     let factory = wrapped_tool::register(factory);
+    let factory = match std::env::var(MORE_GROUND_RULES_ENV) {
+        Ok(rules) => factory.ground_rules(&rules),
+        Err(_) => factory,
+    };
     let factory = match std::env::var(CHECKS_RUN_AGAIN_ENV).map(|times| times.parse()) {
         Ok(Ok(times)) => factory.checks_run_again(times),
         _ => factory,

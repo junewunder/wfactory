@@ -334,7 +334,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "guides",
  "jiff",
  "jobs",
  "lane",
@@ -517,9 +516,12 @@ dependencies = [
  "clap",
  "facts",
  "jiff",
+ "jobs",
  "lane",
  "logdb",
+ "os",
  "proof",
+ "regex",
  "same-features",
  "secrets",
  "serde",
@@ -536,6 +538,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "facts",
  "globset",
  "jiff",
  "lane",
@@ -546,6 +549,7 @@ dependencies = [
  "shell-cases",
  "store",
  "tempfile",
+ "together",
  "toml",
  "tracing",
  "wf",
@@ -1527,6 +1531,7 @@ dependencies = [
 name = "test-factory"
 version = "0.1.0"
 dependencies = [
+ "guards",
  "jiff",
  "lane",
  "machines",

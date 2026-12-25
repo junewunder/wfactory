@@ -36,6 +36,7 @@ mod lander_takes;
 mod landing_watch;
 mod landings;
 mod lane_waits;
+mod last_looks;
 mod last_run;
 mod latest_moves;
 mod left;
@@ -166,6 +167,9 @@ pub use crate::lane_waits::{
     STILL_REFUSED, USAGE_LIMIT_ENDED, WaitsOn, lane_waits_during, open_lane_waits, pauses_started,
     waits_of_every_lane_during,
 };
+pub use crate::last_looks::{
+    LastLook, LastLookId, LastLooks, Left, LeftBy, LeftChanged, last_look, left_changed, left_jobs,
+};
 pub use crate::last_run::{LastRun, PassedVariables};
 pub use crate::left_running::LeftRunning;
 pub use crate::lengths::{LAST_FINISHED, LEAST_FINISHED};
@@ -182,7 +186,8 @@ pub use crate::news::{
 };
 pub use crate::opened_sessions::{
     OpenedSession, OpenedSessionId, OpenedSessions, Reached, ReachedBy, SEEN_WRITTEN_EVERY,
-    SILENT_AFTER, ServerWas, opened_session, opened_sessions,
+    SILENT_AFTER, ServerWas, opened_session, opened_session_of, opened_sessions,
+    sessions_of_process,
 };
 pub use crate::out_of_work::{Look, OUT_OF_WORK_AFTER, why_it_stops};
 pub use crate::outside::{Outside, UnderKey, last_unit_under, under_key};

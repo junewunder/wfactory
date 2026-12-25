@@ -14,6 +14,7 @@ use test_services::command_in_world;
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
 const GROUND_RULES: &str = "Count with the factory's tools rather than by hand.";
+const MORE_GROUND_RULES_ENV: &str = "TOOL_FACTORY_MORE_GROUND_RULES";
 
 struct Checkout {
     _dir: tempfile::TempDir,
@@ -293,7 +294,7 @@ fn a_tool_with_a_blank_description_is_refused_by_name_when_mcp_or_a_lane_starts(
 }
 
 #[test]
-fn an_owners_session_is_told_wfs_ground_rules_then_the_factorys() {
+fn an_owners_session_is_told_what_to_use_then_the_factorys_ground_rules_then_wfs_advice() {
     let checkout = Checkout::new();
     let mcp = checkout.mcp();
     let state_dir = checkout.state_dir();
@@ -302,25 +303,63 @@ fn an_owners_session_is_told_wfs_ground_rules_then_the_factorys() {
         lines,
         [
             "This is the repo of the wfactory factory tool-factory, in a session its owner started.",
+            "Start a heavy command with start_job rather than in Bash, so the machine's memory and slots hold for everyone.",
+            "To judge a change made outside any unit, call run_check, which runs a check on this checkout as it stands.",
+            "This session cannot take one of the factory's units: neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set where its server runs.",
             &format!(
                 "Lanes may be working right now, each in a work tree of its own: leave those, the state directory {} and the git refs under refs/wf/ alone.",
                 state_dir.display()
             ),
-            "Start a heavy command with start_job rather than in Bash, so the machine's memory and slots hold for everyone: count_notes, count_slowly, count_too_long.",
             "Read GitHub issues, pull requests and failed job logs with `github_read`. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.",
+            "The jobs: count_notes, count_slowly, count_too_long.",
+            "The checks: has_notes. Call needed_checks to see which the change calls for, and verified for what did and did not pass on these files before you say the work is checked.",
+            "",
+            GROUND_RULES,
+            "",
+            &format!("The factory's own commands: run `{FACTORY} --help`."),
             &format!(
                 "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `{FACTORY} job room` mean wider or more jobs are yours to start, and a job refused or waiting while memory is available is a fault to fix then, not a status to report. `{FACTORY} job start --wait 8h` waits for room itself: never write a loop around start."
             ),
             &format!(
                 "A slow command whose result depends only on its inputs, run again and again, belongs in the cache: the factory's code keeps it under a key wf hashes, and `{FACTORY} cache --help` says how."
             ),
-            &format!("The factory's own commands: run `{FACTORY} --help`."),
-            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Call needed_checks to see which the change calls for, and verified for what did and did not pass on these files before you say the work is checked. The checks: has_notes.",
-            "This session cannot take one of the factory's units: neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set where its server runs.",
-            "",
-            GROUND_RULES,
         ]
     );
+}
+
+#[test]
+fn ground_rules_too_long_for_an_app_fail_the_install_and_are_still_served_whole_with_a_warning() {
+    let checkout = Checkout::new();
+    let rules = "é".repeat(3000);
+    let manifest = checkout.root.join("examples/tool-factory/Cargo.toml");
+    std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    std::fs::write(&manifest, "").unwrap();
+    let refused = checkout
+        .command(&["mcp", "--install"])
+        .env(MORE_GROUND_RULES_ENV, &rules)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    let why = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        why.contains(" characters over the 4096") && why.contains(".ground_rules("),
+        "{why}"
+    );
+    assert!(!checkout.root.join(".mcp.json").exists());
+
+    let mut command = command_in_world(FACTORY, &checkout.root);
+    command.arg("mcp").env(MORE_GROUND_RULES_ENV, &rules);
+    let mcp = mcp_from(command, &checkout.root, None);
+    assert!(mcp.instructions.contains(GROUND_RULES));
+    assert!(mcp.instructions.contains(&rules));
+    assert!(!mcp.instructions.contains("cache --help"));
+    mcp.end_session();
+    let logged = checkout.factory(&["--json", "log", "--name", "mcp.instructions_too_long"]);
+    assert!(logged.status.success(), "{logged:?}");
+    let warned: Vec<Value> = serde_json::from_slice(&logged.stdout).unwrap();
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert_eq!(warned[0]["level"], "WARN", "{warned:?}");
+    assert!(warned[0]["fields"]["over"].as_u64().unwrap() > 0);
 }
 
 #[test]
@@ -341,12 +380,12 @@ fn an_owners_session_is_told_when_the_code_is_newer_than_its_server() {
             .set_modified(at)
             .unwrap();
     };
-    let second = |mcp: &Mcp| mcp.instructions.lines().nth(1).unwrap().to_owned();
+    let after_what_to_use = |mcp: &Mcp| mcp.instructions.lines().nth(3).unwrap().to_owned();
     written(built);
-    assert!(second(&checkout.mcp()).starts_with("Lanes may be working"));
+    assert!(after_what_to_use(&checkout.mcp()).starts_with("This session cannot take"));
     written(built + Duration::from_secs(60));
     assert_eq!(
-        second(&checkout.mcp()),
+        after_what_to_use(&checkout.mcp()),
         "The code was written after this server was built, so its tools and commands may lack what changed. A session started after `cargo build --release --manifest-path examples/tool-factory/Cargo.toml --bin tool-factory` gets this checkout's, if that build can open the state."
     );
 }

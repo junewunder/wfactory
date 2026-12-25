@@ -41,6 +41,10 @@ pub fn shell_command(call: &Call) -> Option<&str> {
     }
 }
 
+pub fn what_makes_it_the_same_call(call: &Call) -> Value {
+    claude_code::what_makes_it_the_same_call(call)
+}
+
 pub fn only_reads(call: &Call) -> bool {
     ONLY_READ.contains(&call.tool.as_str())
 }

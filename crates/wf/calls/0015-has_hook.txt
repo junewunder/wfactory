@@ -1,0 +1,3 @@
+What it gives: Whether a hook handler of this name is registered already, since registering a second one of a name panics.
+Worth it for: crates whose `register` switches on a handler that another crate or the factory may have switched on too.
+Shortest call: if factory.has_hook("together") { return factory; }

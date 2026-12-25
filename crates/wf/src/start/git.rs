@@ -28,7 +28,7 @@ pub(super) struct GitTime {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("git {asked} was stopped: the time for a session's start text was over")]
+#[error("git {asked} was stopped: the time it was given was over")]
 pub(super) struct OutOfTime {
     asked: String,
 }
@@ -80,9 +80,12 @@ impl Start {
         Ok(ran.stdout.trim_end().to_owned())
     }
 
-    pub(super) fn commit_at(&self, revision: &str) -> anyhow::Result<Option<String>> {
-        let args = ["rev-parse", "--verify", "--quiet", revision];
-        let ran = self.run_git(&args)?;
+    pub(crate) fn commit_at(&self, revision: &str) -> anyhow::Result<Option<String>> {
+        self.unless_none(&["rev-parse", "--verify", "--quiet", revision])
+    }
+
+    pub(crate) fn unless_none(&self, args: &[&str]) -> anyhow::Result<Option<String>> {
+        let ran = self.run_git(args)?;
         if ran.status.code() == Some(NOT_THERE) {
             return Ok(None);
         }

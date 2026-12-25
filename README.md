@@ -141,7 +141,9 @@ With `tells_a_session_what_it_still_holds` a session whose conversation was
 compacted or resumed is told its unit, its running jobs and the jobs that
 ended unheard.
 With `tells_the_person_when_tools_are_missing` the Claude Code hooks tell
-you when wf's tools do not reach your session, and why.
+you when wf's tools do not reach your session, and why. With
+`fetches_the_branch_every` the hooks of both apps fetch the default branch
+in the background and tell your session when it moved.
 The toy below is the exception: it works a repo of its own seeding, so it
 is installed with `cargo install`.
 

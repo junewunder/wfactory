@@ -7,10 +7,12 @@ use clap::{CommandFactory, FromArgMatches};
 use jiff::Timestamp;
 
 use super::Factory;
+use super::guards::guards;
 use super::news::attend;
 use super::run_changes::{go_on, grant, hold, resize};
 use super::run_check::NO_VERDICT_EXIT;
 use super::status::shows_every_factory;
+use crate::branch_fetch::FETCH_BRANCH;
 use crate::cli::{FactoryCli, FactoryCommand, Global};
 use crate::hand::Hand;
 use crate::output::{self, Output};
@@ -206,6 +208,11 @@ impl Factory {
                     grant(args, &acting, state_dir, clock, out)
                 })
             }
+            FactoryCommand::Guards(command) => {
+                crate::run(&cli.global, "guards", |state_dir, clock, out| {
+                    guards(command, &acting, state_dir, clock(), out)
+                })
+            }
             FactoryCommand::Down(args) => {
                 crate::run(&cli.global, "down", |state_dir, clock, out| {
                     self.answers_down(args, &acting, state_dir, clock, out)
@@ -323,6 +330,9 @@ impl Factory {
                 return crate::exit_code_or(ran, ExitCode::from(NO_VERDICT_EXIT));
             }
             FactoryCommand::Hook(args) => return self.answer_hook(args, &cli.global),
+            FactoryCommand::FetchBranch => crate::run(&cli.global, FETCH_BRANCH, |_, clock, _| {
+                self.fetch_the_branch(clock)
+            }),
             FactoryCommand::NewTestsInACopy { base, command } => crate::run(
                 &cli.global,
                 crate::new_tests::IN_A_COPY,

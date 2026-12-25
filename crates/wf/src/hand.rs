@@ -35,6 +35,10 @@ pub(crate) struct DefaultBranch {
 }
 
 impl DefaultBranch {
+    pub fn tracking(&self) -> String {
+        format!("refs/remotes/{}/{}", self.remote, self.name)
+    }
+
     pub fn of(&self, checkout: &Path) -> lane::Repo {
         lane::Repo {
             root: checkout.to_path_buf(),

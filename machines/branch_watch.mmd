@@ -1,0 +1,5 @@
+stateDiagram-v2
+    [*] --> unmoved
+    unmoved --> told_moved: move_apart
+    unmoved --> told_moved: move_onto_its_files
+    told_moved --> told_moved: move_onto_its_files

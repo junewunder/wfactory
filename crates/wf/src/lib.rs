@@ -3,6 +3,7 @@
 mod asked_for;
 mod awake;
 mod backup;
+mod branch_fetch;
 mod cache_view;
 mod changes;
 mod checkout_files;
@@ -24,6 +25,7 @@ mod issue_needs;
 mod job;
 mod job_run;
 mod jobs_heard;
+pub mod last_look;
 mod like;
 mod logging;
 mod machine_limits;

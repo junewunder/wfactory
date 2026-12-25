@@ -631,7 +631,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Give `Factory::job_target` its name if it needs a target;
    - a slow command whose result depends only on its inputs → the cache: the factory's code keeps its result with `wf::Cache` (`<factory> cache --help`, and `examples/cache-factory`);
    - a rule sessions keep rediscovering → a check, or a line of `Factory::ground_rules` when no check can hold it.
-     Every session pays for ground rules, so keep them few.
+     Every session pays for ground rules, so keep them few: `mcp --install` refuses them when an agent app would cut the text they stand in.
    - something to tell or refuse at a set moment in every session, a lane's or one someone opened → a handler given to `Factory::on_hook`, at a session's start, a prompt, a tool call before and after it, a stop, or its end, where nothing can be told any more.
      `examples/hook-factory` shows each answer.
      All handlers run at once, and their answers are joined in the order registered.
@@ -651,11 +651,18 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      The log's `hook` and `mcp.owner_session_started` lines carry its id as `opened_session`, so key what you keep about such a session by that id: a server's own id changes when the server is replaced.
      A session is `unknown` once it went silent and its process is gone, which is noticed when another session is recorded, so an `open` one with an old `seen_at` may be over.
      When it is about few events, register it with `Factory::on_hook_where` and a function that says whether it is concerned, from the event and, when that does not settle it, a cheap look at a file of its own in the state directory it can ask for: for any other event the hook then opens neither store nor log on its account.
-   - what a session needs to know when it changes certain files → a guide, which `guides::register(factory)` of `crates/guides` gives any session, a lane's or one someone opened, once after its first edit under the guide's paths.
+   - what a session needs to know when it changes certain files → a guide, which `guides::register(factory)` of `crates/guides` gives any session, a lane's or one someone opened, once in each context, after it first changes a file there under the guide's paths.
      A guide is `guides/NAME.md` in any folder of the repository, and its paths are globs relative to the folder that holds `guides`; `guides list --help` shows the form.
      Run `guides check` in the gate: it fails on a malformed guide, which the hook passes over while it gives the others.
      To choose the guides of a unit's session, call `guides::register_for` with a type that implements `guides::ForUnits`.
-     Only an edit made with an edit tool is seen, not one made in the shell, and a conversation that was compacted is not given its guides again.
+     An edit made with an edit tool is seen in every session.
+     What a shell command changed, also through a script that names no path, is seen only in a session someone opened: it comes from the notes of `together`, which `guides::register` switches on too, so add `together::CHANGED_FILES` to `facts::Keeping`.
+     It counts every file the notes give the session for that call, also one that another session's call could have changed, and the guide comes when the call ends.
+     A subagent has a context of its own, so its first such change brings the guide whether or not its parent has it, and once a context was compacted its next such change brings the guide again.
+   - what a session needs to know for a certain kind of request → the same guide with `words`: `guides::register` gives its body beside the first message in each context that says them, in a session someone opened, unless that context already had it.
+     Only what the person typed counts: not a message another program sent, nor a code block, a quote or a pasted log.
+     The log keeps which of the guide's words matched, never the message.
+     In a lane a hook never matches words; the factory matches the assignment itself, with `guides::Guide::has_its_words_in`.
    - which uncommitted changes were there before a session someone opened did anything → give `wf::first_look::HANDLER` to `Factory::on_hook`, and ask `wf::first_look::changed_before` with the session and a file's absolute path, or `changed_before_each` for many files at the price of a few git runs.
      It looks once in each work tree of the repository: at a new session's start, and before the first tool call that reaches another tree by its folder, the file it edits or a path in its command.
      A tree first seen only after a shell call, such as one a script went to or one the call itself made, is never recorded, clean or not: the call may have stashed or committed earlier edits, so the answer there stays `NotKnown`.
@@ -670,9 +677,9 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A path in the record that git ignores by now counts as uncommitted.
      A file git already ignored at the look is not in the record, so it answers `No` also when it was there before.
      An untracked folder is recorded as one entry, so a file in it that is newer than the look is `NotKnown`: it may be new, or an earlier one written again.
-   - which files each session someone opened changed and read, whichever tool it used → `together::register(factory)`, and ask `together::Notes` with the session.
+   - which files each session someone opened changed and read, whichever tool it used → `together::register(factory)`, which changes nothing where `guides::register` already made the call, and ask `together::Notes` with the session.
      `crates/together` looks over the checkout with one `git status` after each call that may change files, and compares when each file changed with when each call ran.
-     So ask its note instead of running git again: a guard or the stop message through `together::Notes::of`, and a handler that answers after a tool call through `together::changed_by_this_call`, since all handlers run at once and the note may not be written yet.
+     So ask its note instead of running git again: a guard or the stop message through `together::Notes::of`, and a handler that answers after a tool call through `together::changed_by_this_call`, which looks once however many handlers ask, since all handlers run at once and the note may not be written yet.
      A file is `Its` when only that session's calls ran when it changed, and `OneOf` when another session's call in the same checkout ran then too.
      It is `PerhapsIts` when the call was refused, interrupted or followed by another before it answered, when its beginning was not heard, or when a file vanished and nothing tells whether that was before the call.
      A command sent to the background counts as running until its session or the app's process ends, since nothing tells when it is over: a change made meanwhile is `PerhapsIts` for that session, or `OneOf` when another session's call ran then too.
@@ -725,6 +732,11 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      When only the shell knows which revision a command writes, or a `git fetch`, `git pull` or `git remote update` in the same call may move it first, every untracked file is copied in case that revision overwrites it; over 200 MB, the command runs and the session is told that they are not in the copy.
      When it cannot copy them in time, the command runs and the session is told that there is no copy.
      It reads the command's text, so what a script or an alias discards goes uncopied.
+     Its `killing` refuses a kill by a pattern, a name or an id that would hit the session's agent app or what that runs under, the shell of the call itself, another agent session, a job of wf's or a process whose folder lies in another checkout.
+     It names each process the call would hit and gives the `kill` with the ids that are the session's own.
+     The shell of a call does not run yet when the guard is asked, so the guard compares the pattern with the call's text: an app that keeps the text off its shell's command line gets the same refusal.
+     It selects processes with `pgrep`, and says nothing where only the shell can fill in the pattern or the id, or where another program filters what `pgrep` lists.
+     Over `ssh` it judges only whether the pattern matches the shell that `ssh` starts there.
      What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.
      In a function, read a command through `wf::guard::Asked::ran`, or `ran_in_folders` when the folder a `cd` left it in matters, never by searching its text: a commit message or a heredoc can hold the same words.
      Both leave out what `ssh` runs on another machine and what runs in a container.
@@ -739,8 +751,13 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      `looks_again` answers with a `wf::guard::Found`, which carries its own `Refuse` or `Warn`, and `wf::guard::Asked::time_left` says how long it may still take.
      A guard that fails, panics or runs over the limit lets the call through and logs `guard.failed`; one that answers logs `guard.fired`.
      It is asked again at the next call, however often it failed.
+     In a session someone opened, a refusal ends with a code, and `guards allow CODE`, which the person types in a terminal of their own, lets that same call through once.
+     The same call has the same tool, arguments and folder; only a shell command's description and time limit may differ.
+     `--for 2h` keeps the guard quiet in that session for that long, and `guards allow --help` says how long a code holds.
+     A session that runs `guards allow` through a tool is refused, which stops a slip and not a script, and a lane's session is shown no code.
+     So never tell a session to allow a call itself, and write a guard's `instead` as if nobody could.
      Hold `wf::guard::faults(factory.guards())` empty in a test: it tries each guard on its own examples.
-     Before you switch a guard on, see what it does to the calls you did not think of: `guards::tried::register` adds `guards try NAME`, which asks a declared guard about every recorded call of past sessions.
+     Before you switch a guard on, see what it does to the calls you did not think of: `guards::tried::register` adds `guard try NAME`, which asks a declared guard about every recorded call of past sessions.
      It judges a call by its words and its folder and never calls `looks_again`, so let the pattern itself read nothing from the disk.
      An edit it would have stopped only if a folder nothing records as a checkout was one then, such as a worktree removed since, is counted apart.
    - a person who reads only the session's own account of what it checked → `Factory::tells_the_person_what_was_checked`.
@@ -765,7 +782,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A job is told with the tool of this session that follows it, and never one of another session in the same checkout.
      A unit the session left with `submit` `waits` is told as no longer held, with the job it waits on and the `take` that goes on with it, until some session or lane takes it.
      A session that holds nothing, one that starts fresh and a lane's session hear nothing.
-   - facts about the checkout that sessions spend their first calls on → `Factory::start_line`, once for each line: `wf::start` has `BRANCH`, `WORK`, `UNCOMMITTED` and `DISTANCE`, and a factory can add a function of its own with a name and a rank.
+   - facts about the checkout that sessions spend their first calls on → `Factory::start_line`, once for each line: `wf::start` has `BRANCH`, `WORK`, `UNCOMMITTED`, `DISTANCE` and `LEFT`, and a factory can add a function of its own with a name and a rank.
      `WORK` names the unit the branch belongs to, its title and its state, and once that landed, the branch to start from.
      On a branch wf did not make, a number in the name counts when it matches exactly one issue that has a unit here, or after the word `unit` one unit, and the line says it was read from the name; dates and version numbers do not count.
      That such a branch was merged is said only when git shows its tip in the default branch as last fetched and that the branch had commits of its own.
@@ -774,6 +791,32 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A line says facts about this checkout, never a question that is open, and never comes from `status`.
      A text over `Factory::start_text_bytes` loses its lines of lowest rank first, and the start waits less than a second: a line left out for either reason, or since it failed, is named in the text.
      A function of the factory's own runs git through what it is given, which reaches no remote and stops git when the time is over.
+   - a session that cannot know whose uncommitted files it finds → `Factory::start_line` with `wf::start::LEFT`, and `wf::first_look::HANDLER` and `wf::last_look::HANDLER` on `Factory::on_hook`.
+     At each stop and at the end of a session someone opened, the second handler keeps the `HEAD`, each uncommitted file with git's hash of it, and the running jobs its tool server started since the session began.
+     One such look is kept for each work tree: a later one replaces it, unless it is another session's that left nothing itself.
+     A file that may be older than that other session counts as left by it, unless the look already kept has the file with the same content.
+     The line says what is still so: which files are as that session left them, which were changed since, how many commits made during it are on no remote branch, and which of its jobs run.
+     It says when that session last stopped, and whether it is still open.
+     A file is told by its content, so one written again with the same content is as it was left.
+     What somebody else changed while that session was open, before its last stop, counts as left by it.
+     What was uncommitted before that session began is not named.
+     A file is only said to be perhaps older where nobody can tell: without the whole record of `first_look`, and when it is new in a folder that was already untracked.
+     When such a file was changed after the session's last stop, the line says that too.
+     A commit counts by `HEAD`'s reflog in that work tree while a local branch holds it, so a person's own commit made there meanwhile counts too, and in a repository with no remote none does.
+     Only the work tree the session's folder is in at the stop is looked at.
+     A command the session left running in its own shell is no job and is not named.
+     With long file names the line needs more room than the usual limit leaves it: raise `Factory::start_text_bytes`.
+     `first_look::HANDLER` also makes the two guards of `guards::earlier_edits` speak, where they are declared.
+   - sessions that work for hours while lanes land, and meet the conflict at the last step → `Factory::fetches_the_branch_every`, which is off until a factory calls it.
+     The default branch is fetched at a session's start and then, while a person's session is active, at most once per interval for all sessions of the repository together.
+     The fetch runs as a unit of the service manager, so no hook waits for the remote; it asks nobody for a password, ends after two minutes, and one that failed is not tried again before the interval has passed.
+     It moves the branch's remote-tracking ref and leaves `FETCH_HEAD` alone, and the age `DISTANCE` tells counts it.
+     When the branch has moved since the session's start, the next tool call's answer says how many of its commits the checkout lacks, those from before the start included, and names those that touch files changed there, committed or not.
+     The first move is told whatever it touches, later ones only when a commit not named before touches such a file.
+     A file changed after a look counts at the next move.
+     A subagent and a lane's session are told nothing, and wf never rebases, merges or pulls for it.
+     The look has to fit in the half second a handler gets after a tool call: give `after_tool` more time with `Factory::hook_limits` where `git diff` is slow.
+     A fetch that failed is logged as `branch_fetch.failed`.
    - people who ask a session about an issue a lane already has → `Factory::tells_of_named_issues`, in a factory with an issue lane.
      A prompt that names an issue, as `#812` or by a link to it, brings one line on each whose unit is held, paused, waiting to land, landing, done or stuck.
      A unit whose pull request is open waits to land, unless GitHub's answer or a fix under way says otherwise.
