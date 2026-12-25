@@ -261,12 +261,20 @@ impl Opened {
                 app = %self.app,
                 session = self.session,
                 reached_by = %self.by,
+                state_not_opened = refuses_this_build(&error),
                 error = format!("{error:#}"),
                 "opened_session.not_recorded"
             );
             None
         })
     }
+}
+
+fn refuses_this_build(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<store::Error>(),
+        Some(store::Error::SchemaTooNew { .. } | store::Error::RunOnAnotherBuild { .. })
+    )
 }
 
 fn forget(mark: &Path) {

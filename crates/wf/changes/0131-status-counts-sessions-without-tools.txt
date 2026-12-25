@@ -1,0 +1,2 @@
+What changed: `status` says in one line how many of the sessions people opened in the last 7 days had none of the harness's tools, with the commonest reason and its fix, and says nothing when all had them. Sessions shorter than a minute are left out. `status --json` has the figures as opened_sessions.
+What to do: Nothing.

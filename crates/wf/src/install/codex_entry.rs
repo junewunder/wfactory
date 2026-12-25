@@ -183,6 +183,13 @@ impl Install {
         }))
     }
 
+    pub(crate) fn gives_codex_no_server(&self, top: &Path) -> bool {
+        match std::fs::read_to_string(top.join(CODEX_CONFIG)) {
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            Ok(text) => matches!(toml_in_place::value_at(&text, &ENTRY), Ok(None)),
+        }
+    }
+
     pub fn codex_drift(&self, top: &Path) -> Option<CodexDrift> {
         self.checks_repo(top).ok()?;
         let path = top.join(CODEX_CONFIG);

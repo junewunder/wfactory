@@ -28,6 +28,7 @@ mod look;
 mod looks;
 mod no_lander;
 mod not_written;
+mod opened_sessions;
 mod outside;
 mod page;
 mod planned;
@@ -40,6 +41,7 @@ pub use look::Look;
 pub use looks::{FailedLookLine, GithubSignIn, LandingQueueFull};
 pub use no_lander::{NoLander, no_lander_for};
 pub use not_written::{LOG_LIMIT, NotWritten};
+pub use opened_sessions::{Fixes, OpenedSessions};
 pub use outside::{AsksBriefly, NotRead, OUTSIDE_LIMIT, SERVICE_READS, part, within};
 pub use page::{LANDED_ON_THE_PAGE, Page, Shows, write as write_page};
 pub use planned::WentWrong;
@@ -650,6 +652,8 @@ pub struct Status {
     pub mcp_json: Option<crate::install::McpJsonDrift>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codex_config: Option<crate::install::CodexDrift>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened_sessions: Option<OpenedSessions>,
     pub on_another_build: Option<OnAnotherBuild>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch_asks_for: Option<crate::asked_for::AsksForAnother>,
@@ -1177,6 +1181,9 @@ impl Render for Status {
             .unwrap_or_default();
         if let Some(drift) = &self.codex_config {
             text.push_str(&drift.human());
+        }
+        if let Some(line) = self.opened_sessions.as_ref().and_then(OpenedSessions::line) {
+            text.push_str(&line);
         }
         text.push_str(&match &self.on_another_build {
             Some(another) if owner.stranded_run.is_none() => format!(
@@ -1961,6 +1968,7 @@ pub fn status(
         evidence,
         mcp_json: None,
         codex_config: None,
+        opened_sessions: None,
         on_another_build,
         branch_asks_for: None,
         way_back: crate::way_back::newest(store.state_dir())?,
