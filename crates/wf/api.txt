@@ -175,6 +175,7 @@ enum report::shell::git::Force, open
 enum report::shell::git::RefChange
 enum report::shell::git::Stash
 enum start::Says, open
+enum store::Unlogged, unnamed
 enum store::error::Error, unnamed
 enum tracker::edits::Edited, unnamed
 enum tracker::error::Error, unnamed
@@ -3193,7 +3194,7 @@ fn start::Start::folder(&self) -> &std::path::Path, in impl start::Start
 fn start::Start::git(&self, &[&str]) -> anyhow::Result<String>, in impl start::Start
 fn start::Start::now(&self) -> jiff::Timestamp, in impl start::Start
 fn store::Change::commit(self) -> Result<(), store::error::Error>, in impl store::Change<'_>
-fn store::Change::keep_out_of_the_log(&mut self, &str), in impl store::Change<'_>
+fn store::Change::keep_out_of_the_log(&mut self, store::Unlogged), in impl store::Change<'_>
 fn store::Change::sql(&self) -> &rusqlite::Connection, in impl store::Change<'_>
 fn store::Change::transition<M: machines::Machine>(&mut self, i64, M, M::Event, &str, &str, serde_json::Value, jiff::Timestamp) -> Result<M, store::error::Error>, in impl store::Change<'_>
 fn store::Moved::log_the_end(self), in impl store::Moved
@@ -3212,6 +3213,7 @@ fn store::Store::state_dir(&self) -> &std::path::Path, in impl store::Store
 fn store::Store::tell_build(&self, &os::build::Build) -> Result<(), store::error::Error>, in impl store::Store
 fn store::Store::transitions(&self, &str, i64) -> Result<Vec<store::Transition>, store::error::Error>, in impl store::Store
 fn store::Store::undo_an_unfinished_change(&self) -> Result<bool, store::error::Error>, in impl store::Store
+fn store::Unlogged::field(self) -> &'static str, in impl store::Unlogged, const
 fn table::table<R: AsRef<[String]>>(&[R]) -> String
 fn tracker::acting::Acting::is_owner(&self) -> bool, in impl tracker::acting::Acting
 fn tracker::acting::Acting::name(&self) -> &str, in impl tracker::acting::Acting
@@ -3615,6 +3617,7 @@ impl Clone for start::Start
 impl Clone for start::StartLine
 impl Clone for store::Moved
 impl Clone for store::Transition
+impl Clone for store::Unlogged
 impl Clone for tracker::acting::Acting
 impl Clone for tracker::branch_turns::TurnId
 impl Clone for tracker::checks::OnTree
@@ -3787,6 +3790,7 @@ impl Copy for report::shell::git::Force
 impl Copy for report::shell::git::GitWords
 impl Copy for start::StartLine
 impl Copy for store::Moved
+impl Copy for store::Unlogged
 impl Copy for tracker::branch_turns::TurnId
 impl Copy for tracker::checks::OnTree
 impl Copy for tracker::edits::NewText
@@ -4167,6 +4171,7 @@ impl Eq for report::shell::git::Stash
 impl Eq for secrets::Secrets
 impl Eq for start::Says
 impl Eq for store::Moved
+impl Eq for store::Unlogged
 impl Eq for tracker::acting::Acting
 impl Eq for tracker::branch_turns::TurnId
 impl Eq for tracker::checks::OnTree
@@ -4655,6 +4660,7 @@ impl PartialEq for secrets::Secrets
 impl PartialEq for start::Says
 impl PartialEq for store::Moved
 impl PartialEq for store::Transition
+impl PartialEq for store::Unlogged
 impl PartialEq for tracker::acting::Acting
 impl PartialEq for tracker::branch_turns::TurnId
 impl PartialEq for tracker::checks::OnTree
@@ -5465,6 +5471,7 @@ impl std::fmt::Debug for start::Start
 impl std::fmt::Debug for start::StartLine
 impl std::fmt::Debug for store::Moved
 impl std::fmt::Debug for store::Transition
+impl std::fmt::Debug for store::Unlogged
 impl std::fmt::Debug for store::error::Error
 impl std::fmt::Debug for tracker::acting::Acting
 impl std::fmt::Debug for tracker::branch_turns::TurnId
@@ -5721,6 +5728,7 @@ impl strum::EnumIter for machines::planned_command::Event
 impl strum::EnumIter for machines::planned_command::State
 impl strum::EnumIter for machines::told_message::Event
 impl strum::EnumIter for machines::told_message::State
+impl strum::EnumIter for store::Unlogged
 impl strum::EnumIter for tracker::find::Place
 impl strum::EnumIter for tracker::grants::Grantable
 impl strum::IntoStaticStr for UnitEvent
@@ -6748,6 +6756,8 @@ variant report::shell::git::Stash::Puts {}, open
 variant start::Says::InTheFirstLine(), open
 variant start::Says::Nothing, open
 variant start::Says::OnItsOwnLine(), open
+variant store::Unlogged::EarlierText
+variant store::Unlogged::EndValue
 variant store::error::Error::BeforeTheMove()
 variant store::error::Error::CannotCarry {}
 variant store::error::Error::Corrupt {}

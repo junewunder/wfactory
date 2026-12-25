@@ -4,6 +4,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use store::Unlogged;
 
 use crate::{Error, UnitId, json_of};
 
@@ -11,7 +12,7 @@ pub const LARGEST_END_VALUE_BYTES: usize = 64 * 1024;
 
 pub const DEEPEST_END_VALUE_LEVELS: usize = 100;
 
-pub(crate) const VALUE: &str = "value";
+pub(crate) const VALUE: &str = Unlogged::EndValue.field();
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndValue(Value);

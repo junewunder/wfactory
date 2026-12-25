@@ -232,14 +232,21 @@ impl Carry {
     pub fn forget_moves_of(&mut self, unit: i64) -> Result<(), Error> {
         self.conn.execute(
             "DELETE FROM main.transition WHERE machine = 'unit' AND subject = ?1
-             AND id NOT IN (SELECT id FROM kept.transition)",
+             AND event NOT IN ('note', 'edit') AND id NOT IN (SELECT id FROM kept.transition)",
             [unit],
         )?;
         self.conn.execute(
             "UPDATE main.unit SET holder = NULL, lease_until = NULL, candidate = NULL,
                state = coalesce((SELECT to_state FROM main.transition
-                 WHERE machine = 'unit' AND subject = ?1 ORDER BY id DESC LIMIT 1), 'queued')
+                 WHERE machine = 'unit' AND subject = ?1 AND id IN (SELECT id FROM kept.transition)
+                 ORDER BY id DESC LIMIT 1), 'queued')
              WHERE id = ?1",
+            [unit],
+        )?;
+        self.conn.execute(
+            "UPDATE main.transition SET from_state = unit.state, to_state = unit.state
+             FROM main.unit WHERE unit.id = ?1 AND machine = 'unit' AND subject = ?1
+             AND transition.id NOT IN (SELECT id FROM kept.transition)",
             [unit],
         )?;
         Ok(())

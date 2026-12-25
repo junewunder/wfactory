@@ -773,6 +773,64 @@ fn a_unit_the_new_build_called_done_without_landing_it_is_handed_to_the_owner() 
 }
 
 #[test]
+fn a_unit_edited_since_the_move_keeps_its_old_text_and_notes_when_its_landing_proves_untrue() {
+    let world = World::on_build_a_with(&["lands"]);
+    let unit = UnitId(1);
+    let act = |act: &dyn Fn(&mut Tracker<'_>)| {
+        act(&mut Tracker::new(
+            &mut open_store(&world.state(), now()).unwrap(),
+        ));
+    };
+    act(&|tracker| {
+        tracker.park(unit, "not yet", now()).unwrap();
+    });
+    world.moves_to_build_b();
+    act(&|tracker| {
+        tracker.unpark(unit, "", now()).unwrap();
+        tracker.note(unit, "mind the proxy", now()).unwrap();
+        let new = tracker::NewText {
+            title: Some("lands twice"),
+            body: Some("Twice."),
+        };
+        tracker.edit(unit, &new, "miscounted", now()).unwrap();
+    });
+    let commit = world.hands_off(1);
+    world.records_landing(&commit);
+    world.goes_back(false).unwrap();
+
+    assert_eq!(world.states(), ["parked"]);
+    act(&|tracker| {
+        let (stands, moves) = tracker.show(unit).unwrap();
+        assert_eq!(
+            (stands.title.as_str(), stands.body.as_str()),
+            ("lands twice", "Twice.")
+        );
+        let told: Vec<_> = moves
+            .iter()
+            .map(|moved| {
+                format!(
+                    "{} {} {}: {}",
+                    moved.from, moved.event, moved.to, moved.note
+                )
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                "queued park parked: not yet",
+                "parked note parked: mind the proxy",
+                "parked edit parked: miscounted",
+            ]
+        );
+        let was = moves[2].was.as_ref().unwrap();
+        assert_eq!(
+            (was.title.as_deref(), was.body.as_deref()),
+            (Some("lands"), Some(""))
+        );
+    });
+}
+
+#[test]
 fn a_pull_request_merged_while_the_store_still_waited_for_it_is_done() {
     let world = World::on_build_a_with(&["opens"]);
     world.moves_to_build_b();

@@ -6,7 +6,7 @@ use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, params};
 use soak::breaches;
 use store::Store;
-use tracker::{Tracker, UnitId};
+use tracker::{EndValue, NewText, Tracker, UnitId};
 
 const TTL: SignedDuration = SignedDuration::from_secs(60);
 
@@ -111,6 +111,36 @@ fn a_unit_handed_back_and_claimed_by_another_lane_is_no_breach_and_neither_datab
     let before = read();
     assert_eq!(run.breaches(), Vec::<String>::new());
     assert!(before == read(), "the check changed a database");
+}
+
+#[test]
+fn an_edited_unit_that_finishes_with_a_value_is_no_breach_though_the_log_has_neither_text() {
+    let run = Run::of(|tracker| {
+        let unit = tracker.add("Write a", "Once.", "unit", at(0)).unwrap();
+        for (second, body) in [(1, "Twice."), (2, "Thrice.")] {
+            let new = NewText {
+                body: Some(body),
+                ..NewText::default()
+            };
+            tracker.edit(unit, &new, "miscounted", at(second)).unwrap();
+        }
+        claims(tracker, "lane-1", 3);
+        let value = EndValue::of("written thrice").unwrap();
+        tracker
+            .finish_with(unit, 1, "written", Some(value), at(4))
+            .unwrap();
+    });
+    assert_eq!(run.breaches(), Vec::<String>::new());
+
+    run.edit_log(
+        "DELETE FROM event WHERE id = (SELECT max(id) FROM transition WHERE event = 'edit')",
+    );
+    let found = run.breaches();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains("by edit of owner 2 times in state.db and 1 times in log.db"),
+        "{found:?}"
+    );
 }
 
 #[test]

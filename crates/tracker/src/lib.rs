@@ -1993,7 +1993,7 @@ fn apply(
         detail[CANDIDATE] = json!(shown.0);
     }
     change.transition(id.0, before.state, event, actor, note, detail, now)?;
-    change.keep_out_of_the_log(end_value::VALUE);
+    change.keep_out_of_the_log(store::Unlogged::EndValue);
     change.sql().execute(
         "UPDATE unit SET state = ?1, attempt = ?2, holder = ?3, lease_until = ?4, candidate = ?5 WHERE id = ?6",
         params![
