@@ -4,5 +4,5 @@ stateDiagram-v2
     nothing_called --> hooks_heard: hear_hook
     called_unheard --> hooks_heard: hear_hook
     called_unheard --> told_unguarded: hear_no_hook
-    hooks_heard --> [*]
+    hooks_heard --> called_unheard: answer_call
     told_unguarded --> [*]

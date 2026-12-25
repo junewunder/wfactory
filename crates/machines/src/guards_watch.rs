@@ -31,6 +31,7 @@ impl Machine for State {
         (S::NothingCalled, E::HearHook, S::HooksHeard),
         (S::CalledUnheard, E::HearHook, S::HooksHeard),
         (S::CalledUnheard, E::HearNoHook, S::ToldUnguarded),
+        (S::HooksHeard, E::AnswerCall, S::CalledUnheard),
     ];
 }
 
@@ -46,6 +47,17 @@ mod tests {
         let told = step(called, Event::HearNoHook).unwrap();
         assert_eq!(told, State::ToldUnguarded);
         assert!(told.is_final());
-        assert!(State::HooksHeard.is_final());
+    }
+
+    #[test]
+    fn hooks_heard_once_do_not_answer_for_calls_that_no_hook_came_with() {
+        let heard = step(State::INITIAL, Event::HearHook).unwrap();
+        assert_eq!(heard.on(Event::HearNoHook), None);
+        let called = step(heard, Event::AnswerCall).unwrap();
+        assert_eq!(step(called, Event::HearHook).unwrap(), heard);
+        assert_eq!(
+            step(called, Event::HearNoHook).unwrap(),
+            State::ToldUnguarded
+        );
     }
 }
