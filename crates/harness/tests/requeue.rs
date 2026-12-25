@@ -68,3 +68,25 @@ fn the_scheduled_function_counts_its_requeues_across_processes() {
         .collect();
     assert_eq!(requeued_by, [FACTORY_ACTOR; 3]);
 }
+
+#[test]
+fn show_counts_the_attempts_left_from_the_factorys_own_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path();
+    let unit = with(state_dir, |tracker| {
+        tracker.add("fetch", "", "issue", minutes_ago(200)).unwrap()
+    });
+    sticks_on_network(state_dir, unit, 100);
+    let ran = support::wfactory(state_dir)
+        .args(["--json", "tracker", "show", &unit.to_string()])
+        .current_dir(state_dir)
+        .env("WF_STATE_DIR", state_dir)
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    let shown: serde_json::Value = serde_json::from_slice(&ran.stdout).unwrap();
+    let attempts = &shown["attempts"];
+    assert_eq!(attempts["allowed"], tracker::DEFAULT_MAX_ATTEMPTS);
+    assert_eq!(attempts["left"], tracker::DEFAULT_MAX_ATTEMPTS - 1);
+    assert_eq!(attempts["counted_since"], "added");
+}

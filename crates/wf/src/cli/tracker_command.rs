@@ -1,3 +1,4 @@
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use clap::Subcommand;
@@ -331,6 +332,12 @@ pub enum TrackerCommand {
     Requeue {
         #[arg(value_name = VALUE_NAME, help = UNIT)]
         id: UnitName,
+        #[arg(
+            long,
+            value_name = "N",
+            help = "Give the unit this many attempts from now on, in place of what it had left. It may be more than the factory's limit. Without it the attempts already made still count, and a unit that used them up gets one more"
+        )]
+        attempts: Option<NonZeroU32>,
         #[arg(
             long,
             alias = "why",

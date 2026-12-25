@@ -1,4 +1,5 @@
 use std::fmt::Display;
+use std::num::NonZeroU32;
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::JobId;
@@ -311,6 +312,8 @@ pub struct Transition {
     pub attempt: u32,
     pub actor: String,
     pub note: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<NonZeroU32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub was: Option<EarlierText>,
 }

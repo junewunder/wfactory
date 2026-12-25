@@ -720,6 +720,7 @@ field Transcript::worker: Option<String>
 field Transition::actor: String
 field Transition::at: jiff::Timestamp
 field Transition::attempt: u32
+field Transition::attempts: Option<std::num::NonZeroU32>
 field Transition::cause: Cause
 field Transition::event: UnitEvent
 field Transition::from: UnitState
@@ -2609,6 +2610,7 @@ fn Tracker::release_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timest
 fn Tracker::renew(&mut self, UnitId, u32, jiff::SignedDuration, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::requeue(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::requeue_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::requeue_with_attempts(&mut self, UnitId, std::num::NonZeroU32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::resume(&mut self, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<tracker::waits::Resume, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::runs_on_trees(&self, &str, &[String]) -> Result<Vec<tracker::checks::RunOnTree>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::set_aside(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>

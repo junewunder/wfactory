@@ -1,0 +1,2 @@
+What changed: tracker requeue takes --attempts N, which gives the unit N attempts from then on, also more than Factory::max_attempts. Without it a requeue behaves as before. tracker show says how many attempts are left and since when they are counted. Tracker has requeue_with_attempts, and Transition has the field attempts, which holds the number a requeue gave.
+What to do: Add attempts: None where you build a Transition by hand. Otherwise nothing.

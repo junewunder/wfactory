@@ -4,6 +4,7 @@ mod acting;
 mod added;
 mod ahead;
 mod as_of;
+mod attempts_left;
 mod attendance;
 mod before_attempt;
 mod blocked;
@@ -79,18 +80,18 @@ mod wait_input;
 mod waits;
 mod when;
 
+use std::num::NonZeroU32;
 use std::str::FromStr;
 
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
-use machines::unit::{
-    Event, State, after_handback, after_refusal, holds_a_candidate, is_called_off, is_held,
-};
+use machines::unit::{Event, State, after_refusal, holds_a_candidate, is_called_off, is_held};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use serde_json::{Value, json};
 use store::{Change, Store};
 
 use crate::acting::{Stood, UnitStood, log_owner_action};
+use crate::attempts_left::{ATTEMPTS, event_after_attempt};
 use crate::grants::drop_grants_used;
 use crate::held_by_level::NOT_HELD_BY_LEVEL;
 use crate::labels::set_labels;
@@ -103,6 +104,7 @@ pub use crate::acting::{
     Acting, HoldChanged, LimitChanged, NO_STOP_TIME, OWNER_ACTED_EVENT, OwnerAction, RepairNoted,
     log_hold_changed, log_limit_changed, log_repair_noted,
 };
+pub use crate::attempts_left::{AttemptsLeft, CountedSince};
 pub use crate::attendance::{
     Attendance, Attended, Attends, OverseerWait, UNATTENDED_AFTER, attended, superseded_by,
 };
@@ -292,6 +294,7 @@ enum Keeps {
     Nothing,
     Lease(Hold),
     Candidate(CandidateId),
+    Attempts(NonZeroU32),
 }
 
 impl<'store> Tracker<'store> {
@@ -1269,6 +1272,17 @@ impl<'store> Tracker<'store> {
         note: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
+        self.owner_keeping(id, (action, event), note, now, Keeps::Nothing)
+    }
+
+    fn owner_keeping(
+        &mut self,
+        id: UnitId,
+        (action, event): (OwnerAction, Event),
+        note: &str,
+        now: Timestamp,
+        keeps: Keeps,
+    ) -> Result<Unit, Error> {
         let acting = self.acting.clone();
         let mut change = self.begin()?;
         let stood = UnitStood::read(change.sql(), id)?;
@@ -1276,15 +1290,7 @@ impl<'store> Tracker<'store> {
             OwnerAction::Drop => drop_grants_used(change.sql(), &acting)?,
             _ => Vec::new(),
         };
-        let unit = apply(
-            &mut change,
-            id,
-            event,
-            acting.name(),
-            note,
-            now,
-            Keeps::Nothing,
-        )?;
+        let unit = apply(&mut change, id, event, acting.name(), note, now, keeps)?;
         change.commit()?;
         let reason = match action {
             OwnerAction::Note => acting.reason(),
@@ -1780,21 +1786,6 @@ pub fn recalled_while_settling(ended: &str) -> String {
     format!("recalled before the landing settled, which then ended: {ended}")
 }
 
-fn event_after_attempt(
-    conn: &Connection,
-    id: UnitId,
-    attempt: u32,
-    max_attempts: u32,
-) -> Result<Event, Error> {
-    if not_counted(conn, id, attempt)?.is_some() {
-        return Ok(Event::Release);
-    }
-    Ok(after_handback(
-        counted_attempts(conn, id, attempt)?,
-        max_attempts,
-    ))
-}
-
 fn landed_before_called_off(ended: &str) -> String {
     format!("its work landed before it could be called off; its attempt then ended: {ended}")
 }
@@ -1877,6 +1868,10 @@ fn apply(
         Keeps::Cause(cause) => cause.clone(),
         _ => Cause::Unclassified,
     };
+    let given = match &keeps {
+        Keeps::Attempts(attempts) => Some(*attempts),
+        _ => None,
+    };
     let (holder, lease_until, candidate) = match (to, keeps) {
         (to, Keeps::Lease(hold)) if is_held(to) => (Some(hold.holder), Some(hold.until), None),
         (State::Claimed, _) => return Err(Error::ClaimWithoutLease { id, event }),
@@ -1895,6 +1890,9 @@ fn apply(
         _ => (None, None, None),
     };
     let mut detail = json!({ ATTEMPT: attempt });
+    if let Some(attempts) = given {
+        detail[ATTEMPTS] = json!(attempts);
+    }
     let pending = if is_held(before.state) && !is_held(to) && to != State::Waiting {
         runs::take_cause(change.sql(), id, attempt)?
     } else {
@@ -2137,6 +2135,11 @@ fn typed_transition(unit: UnitId, row: store::Transition) -> Result<Transition, 
         attempt: count(unit, "transition.detail", attempt)?,
         actor: row.actor,
         note: row.note,
+        attempts: row
+            .detail
+            .get(ATTEMPTS)
+            .map(|attempts| serde_json::from_value(attempts.clone()))
+            .transpose()?,
         was: row
             .detail
             .get(edits::WAS)
