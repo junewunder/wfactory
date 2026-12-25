@@ -66,7 +66,7 @@ fn a_session_files_the_defect_it_met_and_goes_on_with_its_own_issue() {
     assert_eq!(issue["title"], TITLE);
     assert_eq!(
         issue["labels"],
-        json!([{"name": "proposed"}, {"name": "bug"}]),
+        json!([{"name": "bug"}]),
         "Only the owner admits work, so a report puts no wf-ready or wf-experiment on its issue"
     );
     assert_eq!(github.writes_to_issues().len(), 1);

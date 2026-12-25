@@ -43,7 +43,7 @@ fn issue(title: &str, body: &str, state: &str) -> Value {
 }
 
 #[test]
-fn a_draft_is_filed_with_the_label_proposed_alone_and_its_source_key_last() {
+fn a_draft_is_filed_with_no_label_and_its_source_key_last() {
     let fake = Fake::new();
     let url = fake
         .files(&draft("Sweep the hall", "dust"), MORNING)
@@ -61,11 +61,9 @@ fn a_draft_is_filed_with_the_label_proposed_alone_and_its_source_key_last() {
             "Sweep the hall",
             "--body",
             "Three sessions met it.\n\nProposed by wfactory from the source key: dust",
-            "--label",
-            "proposed",
         ]
     );
-    assert_eq!(fake.issues()[0]["labels"], json!([{"name": "proposed"}]));
+    assert_eq!(fake.issues()[0]["labels"], json!([]));
 }
 
 #[test]
@@ -80,13 +78,23 @@ fn a_second_draft_waits_for_the_next_utc_day() {
 }
 
 #[test]
-fn an_issue_without_the_label_does_not_count_toward_the_cap() {
-    let fake = Fake::new();
+fn an_issue_counts_toward_the_cap_by_its_source_line_whatever_its_labels() {
     let from_a_source = draft("Oil every hinge", "squeak").body();
-    let mut other = issue("Oil every hinge", &from_a_source, "OPEN");
-    other["createdAt"] = json!(MORNING);
-    fake.holds(&json!([other]));
-    fake.files(&draft("Sweep the hall", "dust"), NIGHT).unwrap();
+    for labels in [
+        json!([]),
+        json!([{"name": "proposed"}]),
+        json!([{"name": crate::READY}]),
+    ] {
+        for (body, counts) in [(from_a_source.as_str(), true), ("It squeaks.", false)] {
+            let fake = Fake::new();
+            let mut other = issue("Oil every hinge", body, "OPEN");
+            other["createdAt"] = json!(MORNING);
+            other["labels"] = labels.clone();
+            fake.holds(&json!([other]));
+            let filed = fake.files(&draft("Sweep the hall", "dust"), NIGHT);
+            assert_eq!(filed.is_err(), counts, "{labels} {body}: {filed:?}");
+        }
+    }
 }
 
 #[test]
@@ -147,11 +155,11 @@ fn titles_are_close_from_four_shared_words_in_five() {
 }
 
 #[test]
-fn a_draft_that_asks_for_another_label_is_refused_before_any_gh_call() {
+fn a_draft_that_asks_for_a_label_is_refused_before_any_gh_call() {
     let fake = Fake::new();
-    for label in ["wf-ready", "wf-experiment", "WF-Ready", "bug"] {
+    for label in ["wf-ready", "wf-experiment", "WF-Ready", "bug", "proposed"] {
         let asks = Draft {
-            labels: vec![PROPOSED.into(), label.into()],
+            labels: vec![label.into()],
             ..draft("Sweep the hall", "dust")
         };
         let why = fake.refuses(&asks, MORNING);
