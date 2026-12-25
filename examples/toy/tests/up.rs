@@ -375,6 +375,13 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
         self.member(seat).is_some_and(|job| job != before)
     }
 
+    fn output_of(&self, job: &str) -> String {
+        let output: String = self.read(&format!(
+            "SELECT json_extract(spec, '$.output') FROM job WHERE name = '{job}'"
+        ));
+        std::fs::read_to_string(output).unwrap()
+    }
+
     fn times_logged_by_lane(&self, lane: &str, event: &str) -> i64 {
         let mut log = rusqlite::Connection::open(self.repo.join(".wf").join("log.db")).unwrap();
         log.busy_handler(Some(os::retry_while_busy)).unwrap();
@@ -1290,13 +1297,21 @@ fn up_hands_a_session_back_only_when_told_and_one_killed_while_it_holds_claims_l
         "a refused move must leave only the current copy"
     );
 
+    let said_while_it_waits = kept.root.join("up-waits.err");
     let mut waiting = kept
         .toy(&["--json", "up", "--when-quiet", "10m", "--hold-claims"])
         .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create(&said_while_it_waits).unwrap())
         .spawn()
         .unwrap();
     until(&kept, "status says that claims are held", || {
         kept.status()["claims_held"]["until"].is_string()
+    });
+    until(&kept, "up says on stderr what it waits for", || {
+        std::fs::read_to_string(&said_while_it_waits)
+            .unwrap()
+            .lines()
+            .any(|line| line.contains("up waits until ") && line.contains(" for unit 1"))
     });
     kept.json(&["tracker", "unpark", "2"]);
     let looks_at_the_hold = || kept.times_logged_by_lane("lane-2", "lane.claims_held");
@@ -1353,6 +1368,24 @@ fn a_session_runs_on_and_lands_during_a_hold_and_the_free_lane_claims_again_afte
     until(&kept, "the unit in flight lands during the hold", || {
         kept.is_done(1)
     });
+    for (seat, outcome) in [(1, "handed_off"), (THE_LANDERS_SEAT, "landed")] {
+        let member = kept.running_member(seat);
+        let says_its_outcome = || {
+            kept.output_of(&member)
+                .lines()
+                .any(|line| line.starts_with("unit 1 at attempt 1") && line.contains(outcome))
+        };
+        until(
+            &kept,
+            &format!("{member} writes {outcome} to its output file"),
+            says_its_outcome,
+        );
+        let output = kept.output_of(&member);
+        assert!(
+            !output.contains(" INFO "),
+            "the output file of {member} is kept, so no info line with a session's prompt belongs there:\n{output}"
+        );
+    }
     assert_eq!((kept.sessions_of(1), kept.attempt_of(1)), (1, 1));
     assert_eq!(kept.state_of(2), "queued", "{}", kept.outputs());
     assert_eq!(kept.status()["held_by_hand"]["why"], "a game");

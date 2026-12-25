@@ -94,6 +94,63 @@ fn the_guard_flushes_every_row_before_the_process_exits() {
     assert_eq!(names, vec!["unit.added", "cmd.end"]);
 }
 
+fn stderr_of(state_dir: &Path, args: &[&str]) -> String {
+    let output = wf(state_dir, args);
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn owner_commands_print_nothing_on_stderr_and_still_log_their_events_and_v_shows_them() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    for args in [
+        &["tracker", "add", "one"][..],
+        &["tracker", "claim", "--holder", "lane"],
+        &[
+            "tracker",
+            "escalate",
+            "1",
+            "--attempt",
+            "1",
+            "--reason",
+            "no paint",
+        ],
+        &["tracker", "requeue", "1"],
+    ] {
+        assert_eq!(stderr_of(state_dir, args), "", "{args:?}");
+    }
+    let logged = strings(
+        &log_db(state_dir),
+        "SELECT c.command || ':' || e.level || ':' || e.name
+         FROM event e JOIN command c ON c.invocation = e.invocation
+         WHERE c.command IN ('tracker add', 'tracker requeue')
+           AND e.name IN ('unit.added', 'transition', 'cmd.end')
+         ORDER BY e.id",
+    );
+    assert_eq!(
+        logged,
+        [
+            "tracker add:INFO:unit.added",
+            "tracker add:DEBUG:cmd.end",
+            "tracker requeue:INFO:transition",
+            "tracker requeue:DEBUG:cmd.end",
+        ]
+    );
+
+    let info = stderr_of(state_dir, &["-v", "tracker", "drop", "1"]);
+    assert!(
+        info.contains("INFO") && info.contains("transition"),
+        "{info}"
+    );
+    assert!(!info.contains("cmd.end"), "{info}");
+    let debug = stderr_of(state_dir, &["-vv", "tracker", "list"]);
+    assert!(
+        debug.contains("DEBUG") && debug.contains("cmd.end"),
+        "{debug}"
+    );
+}
+
 #[test]
 fn every_row_of_one_process_carries_its_invocation() {
     let temp = tempfile::tempdir().unwrap();
