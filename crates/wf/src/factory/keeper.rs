@@ -78,17 +78,31 @@ impl Factory {
         )
         .with_scopes(self.scoped.as_ref())
         .questions_take_defaults_after(*self.questions_take_defaults_after)
+        .looking_for_merges({
+            let state_dir = std::path::absolute(state_dir)?;
+            let (gh, repo) = (self.gh.clone(), self.repo(root.clone()));
+            move || {
+                let mut store = open_store(&state_dir, SystemClock.now())
+                    .map_err(|error| format!("{error:#}"))?;
+                lane::settle_merged(&mut store, &gh, &repo, &SystemClock)
+                    .map(drop)
+                    .map_err(|error| error.to_string())
+            }
+        })
         .passing_on(environment);
         let service = crate::up::keeper_name(&down_store)?;
         let reads_briefly = crate::up::systemd().with_read_limits(crate::status::SERVICE_READS);
         let mut courier = match &self.sends_messages_with {
-            Some(sender) => Some(crate::up::Courier::new(
-                open_store(state_dir, clock.now())?,
-                (&reads_briefly, &clock),
-                &self.name,
-                &self.news_tiers,
-                sender.clone(),
-            )),
+            Some(sender) => Some(
+                crate::up::Courier::new(
+                    open_store(state_dir, clock.now())?,
+                    (&reads_briefly, &clock),
+                    &self.name,
+                    &self.news_tiers,
+                    sender.clone(),
+                )
+                .quiet_in(self.quiet_hours.clone()),
+            ),
             None => None,
         };
         let mut left_builds = crate::stack_lander::LeftBuilds::new({

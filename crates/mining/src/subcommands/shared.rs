@@ -1,7 +1,7 @@
 use clap::{Arg, ArgMatches, Command};
 use wf::Hand;
 
-use crate::command::{Subcommand, since};
+use crate::command::{InThisFactory, Subcommand, since};
 use crate::shared_fixes::shared_fixes;
 
 pub const SUBCOMMAND: Subcommand = Subcommand { declare, run };
@@ -18,7 +18,7 @@ fn declare() -> Command {
         )
 }
 
-fn run(asked: &ArgMatches, _: &[String], hand: &mut Hand<'_>) -> anyhow::Result<()> {
+fn run(asked: &ArgMatches, _: &InThisFactory, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     let since = since(asked, hand.now())?;
     let units = hand.tracker().list(None)?;
     let found = shared_fixes(hand.root()?, hand.state_dir(), &units, since)?;

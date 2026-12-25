@@ -72,6 +72,7 @@ mod look_outside;
 mod looks;
 mod lost_tools;
 mod measure;
+mod merged_outside;
 mod missing_check_program;
 mod missing_program;
 mod name_pattern;
@@ -98,6 +99,7 @@ mod question_defaults;
 mod recorded;
 mod red_at_base;
 mod references;
+mod remote_branches;
 mod repair_again;
 mod repair_note;
 mod resolver;
@@ -282,6 +284,7 @@ pub use crate::look_outside::{FoundOutside, LookOutside, LookedForLanding};
 pub use crate::looks::{FailedLook, LOOKS_FILE, Looks, looks};
 pub use crate::lost_tools::{REVIEW_STANDS, SESSION_STANDS, TOOL_SERVER_ENDS};
 pub use crate::measure::Measured;
+pub use crate::merged_outside::{LOOKS_FOR_MERGES_EVERY, settle_merged};
 pub use crate::missing_check_program::{CHECK_PROGRAMS_STEP, MissingCheckProgram};
 pub use crate::missing_program::MISSING_PROGRAMS_FILE;
 pub use crate::name_pattern::{BadNamePattern, NamePattern};
@@ -321,6 +324,9 @@ pub use crate::pull_request::{
 pub use crate::pull_request::{IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
 pub use crate::recorded::{NotSure, WhyNotSure};
 pub use crate::references::{Reference, Repository, without_scheme};
+pub use crate::remote_branches::{
+    BranchKept, DeletedBranches, Leftover, Leftovers, RemoteBranches,
+};
 pub use crate::repair_again::{
     AFTER_A_LOST_REPAIR, REPAIR_PAUSE_STEP, REPAIRS_ASKED_AGAIN, lost_in_words,
 };

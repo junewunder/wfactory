@@ -1587,6 +1587,17 @@ END;
         then: Some(let_a_question_take_its_default),
     },
     Migration {
+        name: "operator_message_about",
+        sql: "
+ALTER TABLE operator_message ADD COLUMN about TEXT CHECK (about IS NULL OR json_valid(about));
+CREATE TRIGGER operator_message_is_about_the_same BEFORE UPDATE OF about ON operator_message
+BEGIN
+  SELECT RAISE(ABORT, 'a message for the operator keeps what it is about: whether that was settled is read from the store');
+END;
+",
+        then: None,
+    },
+    Migration {
         name: "run_until_empty",
         sql: "
 ALTER TABLE run ADD COLUMN until_empty INTEGER NOT NULL DEFAULT 0 CHECK (until_empty IN (0, 1));

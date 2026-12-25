@@ -1455,7 +1455,7 @@ fn long_waits(
                AND suspended.at + ?3 > ?4 AND suspended.at + ?3 <= ?5
                AND NOT EXISTS (SELECT 1 FROM transition AS next
                  WHERE next.machine = ?1 AND next.subject = suspended.subject AND next.id > suspended.id
-                   AND next.event != 'note' AND next.at < suspended.at + ?3)
+                   AND next.event NOT IN ('note', 'edit') AND next.at < suspended.at + ?3)
              ORDER BY suspended.id",
         )?
         .query_map(
@@ -1515,16 +1515,21 @@ fn long_waits(
 fn last_unit_move(conn: &Connection, cursor: Cursor) -> Result<i64, Error> {
     Ok(conn
         .query_row(
-            "SELECT id FROM transition WHERE id <= ?1 AND machine = ?2 AND event != ?3
+            "SELECT id FROM transition WHERE id <= ?1 AND machine = ?2 AND event NOT IN (?3, ?4)
              ORDER BY id DESC LIMIT 1",
-            params![cursor.transition, State::NAME, Event::Note.to_string()],
+            params![
+                cursor.transition,
+                State::NAME,
+                Event::Note.to_string(),
+                Event::Edit.to_string()
+            ],
             |row| row.get(0),
         )
         .optional()?
         .unwrap_or(0))
 }
 
-fn all_wait_on_the_owner(
+pub(crate) fn all_wait_on_the_owner(
     conn: &Connection,
     cursor: Cursor,
     now: Timestamp,

@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -153,6 +154,8 @@ pub struct FrictionList {
     pub owner_sessions: OwnerSessions,
     pub check_reruns: CheckReruns,
     pub empty_inputs: Vec<EmptyInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_transcripts_at: Option<PathBuf>,
 }
 
 pub fn friction(calls: &Calls) -> FrictionList {
@@ -202,6 +205,7 @@ pub fn friction(calls: &Calls) -> FrictionList {
         owner_sessions: calls.owner_sessions.clone(),
         check_reruns: calls.check_reruns.clone(),
         empty_inputs: calls.empty_inputs.clone(),
+        no_transcripts_at: None,
     }
 }
 
@@ -404,6 +408,12 @@ impl FrictionList {
             .chain(self.check_reruns.in_the_list())
             .chain(self.empty_inputs.iter().map(EmptyInput::in_the_list))
             .chain(owners)
+            .chain(self.no_transcripts_at.as_ref().map(|folder| {
+                format!(
+                    "sessions someone opened are not known: Claude Code keeps their transcripts in {}, which does not exist",
+                    folder.display()
+                )
+            }))
             .collect::<Vec<_>>()
             .join("\n\n")
     }

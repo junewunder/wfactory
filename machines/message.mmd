@@ -5,4 +5,10 @@ stateDiagram-v2
     sending --> put_off: fail
     sending --> waiting: keeper_gone
     put_off --> sending: send
+    waiting --> held: hold
+    put_off --> held: hold
+    held --> gathered: gather
+    held --> settled: settle
     taken --> [*]
+    gathered --> [*]
+    settled --> [*]

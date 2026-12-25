@@ -12,18 +12,21 @@ fn state_with_friction() -> tempfile::TempDir {
     for title in ["Fix the login", "Trim the log"] {
         wf::add_unit(state.path(), title, "", "issue").unwrap();
     }
-    let (layer, guard) = logdb::open(
-        &wf::log_path(state.path()),
-        String::from("fixture"),
-        |error| panic!("{error}"),
-    )
-    .unwrap();
     let transcript = json!({"type": "assistant", "message": {"content": [
         {"type": "tool_use", "name": "Bash", "input": {"command": "just check"}}
     ]}})
     .to_string();
+    log_sessions(state.path(), &[(1, 10), (1, 11), (2, 12)], &transcript);
+    state
+}
+
+fn log_sessions(state: &Path, unit_and_job: &[(i64, i64)], transcript: &str) {
+    let (layer, guard) = logdb::open(&wf::log_path(state), String::from("fixture"), |error| {
+        panic!("{error}")
+    })
+    .unwrap();
     test_log::captured_by(layer, || {
-        for (unit, job) in [(1, 10), (1, 11), (2, 12)] {
+        for &(unit, job) in unit_and_job {
             lane::log_session_ended(&lane::SessionEnded {
                 unit: tracker::UnitId(unit),
                 attempt: 1,
@@ -32,12 +35,11 @@ fn state_with_friction() -> tempfile::TempDir {
                 workspace: Path::new("/w"),
                 submit_command: &[],
                 said: &lane::Said::Silent,
-                transcript: &lane::parse_stream_json(&transcript),
+                transcript: &lane::parse_stream_json(transcript),
             });
         }
     });
     drop(guard);
-    state
 }
 
 fn friction_command(state: &Path, args: &[&str]) -> Command {
@@ -134,6 +136,56 @@ fn the_factory_shows_the_checks_run_again_by_the_name_the_list_gives() {
     let shown = said(friction(state.path(), &["show", name, "--json"]));
     let shown: Value = serde_json::from_str(&shown).unwrap();
     assert_eq!(shown, listed["check_reruns"]);
+}
+
+#[test]
+fn the_factory_counts_a_reread_of_its_assignment_and_of_no_other_gathered_file() {
+    for (file, rereads) in [
+        ("assignment.json", 1),
+        ("issue.json", 1),
+        ("previous.json", 0),
+    ] {
+        let state = state_with_friction();
+        let read = json!({"type": "tool_use", "name": "Read", "input": {"file_path": format!(".wf-gathered/{file}")}});
+        let transcript =
+            json!({"type": "assistant", "message": {"content": [read.clone(), read]}}).to_string();
+        log_sessions(state.path(), &[(1, 20)], &transcript);
+        let listed = said(friction(state.path(), &["list", "--json"]));
+        let listed: Value = serde_json::from_str(&listed).unwrap();
+        let found: Vec<&Value> = listed["friction"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|friction| friction["name"] == "detour:assignment-reread")
+            .map(|friction| &friction["calls"])
+            .collect();
+        assert_eq!(found, vec![&json!(1); rereads], "{file}");
+    }
+}
+
+#[test]
+fn the_list_has_every_job_the_factory_offers_an_owners_session() {
+    let state = state_with_friction();
+    let listed = said(friction(state.path(), &["list", "--json"]));
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    let jobs: Vec<&str> = listed["owner_sessions"]["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|job| job["job"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        jobs,
+        [
+            "test",
+            "build",
+            "clippy",
+            "land_fifty",
+            "land_ten",
+            "land_thirty",
+            "rehearse_discard"
+        ]
+    );
 }
 
 #[test]

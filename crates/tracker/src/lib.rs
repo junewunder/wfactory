@@ -13,6 +13,7 @@ mod carried;
 mod checks;
 mod children;
 mod conflicts_again;
+mod edits;
 mod effort;
 mod error;
 mod exemptions;
@@ -36,6 +37,7 @@ mod left;
 mod left_running;
 mod lengths;
 mod made_like;
+mod message_about;
 mod messages;
 mod needs;
 mod news;
@@ -52,6 +54,7 @@ mod question_defaults;
 mod questions;
 mod queue_cap;
 mod queued_drops;
+mod quiet_hours;
 mod requeues;
 mod restored;
 mod run_move;
@@ -114,6 +117,7 @@ pub use crate::checks::{
 pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };
+pub use crate::edits::{EarlierText, Edited, NewText};
 pub use crate::effort::{Effort, UnknownEffort};
 pub use crate::error::Error;
 pub use crate::exemptions::{Exemption, exemptions};
@@ -144,9 +148,9 @@ pub use crate::lane_waits::{
 pub use crate::left_running::LeftRunning;
 pub use crate::lengths::{LAST_FINISHED, LEAST_FINISHED};
 pub use crate::messages::{
-    FIRST_MESSAGE_PAUSE, HandedOver, LONGEST_MESSAGE_PAUSE, Message, MessageId, MessageOption,
-    Messages, MessagesNotTaken, REFUSAL_FORGOTTEN, messages_not_taken,
-    unit_whose_question_it_tells,
+    Due, FIRST_MESSAGE_PAUSE, HandedOver, LONGEST_MESSAGE_PAUSE, Message, MessageId, MessageKind,
+    MessageOption, Messages, MessagesNotTaken, REFUSAL_FORGOTTEN, messages_not_taken,
+    units_whose_questions_it_tells,
 };
 pub use crate::news::{
     BrokenAt, Cursor, LANDER_SEAT, LONG_FOLDER_WAIT, LONG_WAIT, LandedUnit, News, NewsItem,
@@ -181,6 +185,7 @@ pub use crate::questions::{
 };
 pub use crate::queue_cap::{NewQueueCap, QueueCap};
 pub use crate::queued_drops::QueuedDrop;
+pub use crate::quiet_hours::{QuietHours, RINGS_ANYWAY};
 pub use crate::requeues::Requeued;
 pub use crate::restored::{HandedBack, settle_restored};
 pub use crate::run_move::{Onto, ReplayedUpTo, RunMove};
@@ -204,7 +209,7 @@ pub use crate::session_settings::{
     session_settings, settings_in_force, started_with, worker_setting,
 };
 pub use crate::session_used::{SessionUsed, UnitUsed, keep_session_used, used_since_requeue};
-pub use crate::settled::{ItsLanding, last_tries_to_land};
+pub use crate::settled::{ItsLanding, SetAsideOpened, last_tries_to_land, set_aside_opened};
 pub use crate::take_unit::NotTaken;
 pub use crate::told_messages::{
     GivenIn, GivenTo, LONGEST_MESSAGE_BYTES, ToSession, ToldMessage, ToldMessages, check_message,
@@ -2065,6 +2070,11 @@ fn typed_transition(unit: UnitId, row: store::Transition) -> Result<Transition, 
         attempt: count(unit, "transition.detail", attempt)?,
         actor: row.actor,
         note: row.note,
+        was: row
+            .detail
+            .get(edits::WAS)
+            .map(|was| serde_json::from_value(was.clone()))
+            .transpose()?,
     })
 }
 

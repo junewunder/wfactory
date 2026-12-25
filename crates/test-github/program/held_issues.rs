@@ -9,6 +9,7 @@ const BEFORE_THE_FIRST: u64 = 100;
 const CLOSES: &str = "Closes ";
 const ASKED_BY_NUMBER: &str = "issue(number:";
 pub const ASKS_FOR_RECORDS: &str = "query IssueRecords";
+pub const ASKS_FOR_STATES: &str = "query IssueStates";
 
 pub fn are_held(github: &GitHub) -> bool {
     github.at(FOLDER).is_dir()
@@ -125,6 +126,23 @@ pub fn records(github: &GitHub, words: &Words, viewer: &str) -> Answer {
         records.push((format!("i{asked}"), record));
     }
     let data = object([("viewer", viewer), ("repository", Json::Object(records))]);
+    says(object([("data", data)]).to_string())
+}
+
+pub fn states(github: &GitHub, asked: &str) -> Answer {
+    let mut states = Vec::new();
+    for asked in asked.split(ASKED_BY_NUMBER).skip(1) {
+        let (asked, _) = asked.split_once(')').unwrap_or_default();
+        let Some(mut issue) = numbered(github, asked)? else {
+            return Err(Refused::because(format!(
+                "GraphQL: Could not resolve to an Issue with the number of {asked}."
+            )));
+        };
+        issue.set("stateReason", reason(&issue)?);
+        issue.set("timelineItems", object([("nodes", Json::List(Vec::new()))]));
+        states.push((format!("i{asked}"), issue));
+    }
+    let data = object([("repository", Json::Object(states))]);
     says(object([("data", data)]).to_string())
 }
 

@@ -12,6 +12,7 @@ const PERMISSIONS_THAT_PUSH: [&str; 3] = ["ADMIN", "MAINTAIN", "WRITE"];
 const FIRST_COMMENT: usize = 7000;
 const CHECKS_OF_A_COMMIT: &str = "object(oid:$commit)";
 const IN_THE_MERGE_QUEUE: &str = "isInMergeQueue";
+const MERGED_PULL_REQUESTS: &str = "query MergedPullRequests(";
 const ONLY_THE_VIEWER: &str = "{viewer{login __typename}}";
 
 pub fn answers(github: &GitHub, path: &str, words: &Words) -> Answer {
@@ -104,6 +105,9 @@ fn graphql(github: &GitHub, words: &Words) -> Answer {
     if held_issues::are_held(github) && asked.contains(held_issues::ASKS_FOR_RECORDS) {
         return held_issues::records(github, words, &viewer);
     }
+    if held_issues::are_held(github) && asked.contains(held_issues::ASKS_FOR_STATES) {
+        return held_issues::states(github, &asked);
+    }
     if asked.contains(OWN_PERMISSION) {
         github.refuses_as_told_in("refuse-own-permission")?;
         let own = github.text_or("viewer-permission", "WRITE")?;
@@ -143,6 +147,9 @@ fn graphql(github: &GitHub, words: &Words) -> Answer {
         let queued = PullRequest::new(github, words.field("number")).has("queued");
         return says(queued.to_string());
     }
+    if asked.contains(MERGED_PULL_REQUESTS) {
+        return merged_pull_requests(github, &asked);
+    }
     if asked.contains(CHECKS_OF_A_COMMIT) {
         return checks_of(github, words.field("commit"));
     }
@@ -151,6 +158,43 @@ fn graphql(github: &GitHub, words: &Words) -> Answer {
     } else {
         "fresh"
     })
+}
+
+fn merged_pull_requests(github: &GitHub, asked: &str) -> Answer {
+    let numbers = asked
+        .split("pullRequest(number:")
+        .skip(1)
+        .filter_map(|rest| rest.split_once(')'))
+        .map(|(number, _)| number);
+    let (mut shown, mut unknown) = (Vec::new(), None);
+    for number in numbers {
+        let pull_request = PullRequest::new(github, number);
+        if !pull_request.is_there() {
+            shown.push(format!(r#""p{number}":null"#));
+            unknown = Some(number);
+            continue;
+        }
+        let merged_at = match pull_request.text("merged_at")? {
+            at if at.is_empty() => String::from("null"),
+            at => quoted(&at),
+        };
+        shown.push(format!(
+            r#""p{number}":{{"state":"{}","baseRefName":{},"mergedAt":{merged_at},"mergeCommit":{}}}"#,
+            pull_request.text("state")?,
+            quoted(&github.text_or(&pull_request.file("base"), "main")?),
+            pull_request.merge()?,
+        ));
+    }
+    says(format!(
+        r#"{{"data":{{"repository":{{{}}}}}}}"#,
+        shown.join(",")
+    ))?;
+    match unknown {
+        Some(number) => Err(Refused::because(format!(
+            "gh: Could not resolve to a PullRequest with the number of {number}."
+        ))),
+        None => Ok(()),
+    }
 }
 
 fn checks_of(github: &GitHub, commit: &str) -> Answer {

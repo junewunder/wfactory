@@ -7,6 +7,8 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use jiff::{SignedDuration, Timestamp};
 use wf::{Factory, Hand};
 
+use crate::assignment::AssignmentFiles;
+use crate::calls::StateLog;
 use crate::comparison::counts_no_sessions;
 use crate::count::FrictionName;
 use crate::sightings::sight;
@@ -15,44 +17,62 @@ use crate::subcommands::SUBCOMMANDS;
 use crate::subcommands::compare::asked_to_compare;
 use crate::unit_work::is_in_flight;
 
-const OWNER_JOB: &str = "owner-job";
+const ASSIGNMENT_FILE: &str = "assignment-file";
 const LOOK_FOR_SHARED_FIXES: &str = "shared-fixes";
 const LOOK_EVERY: SignedDuration = SignedDuration::from_mins(15);
 
 pub struct Subcommand {
     pub declare: fn() -> Command,
-    pub run: fn(&ArgMatches, &[String], &mut Hand<'_>) -> anyhow::Result<()>,
+    pub run: fn(&ArgMatches, &InThisFactory, &mut Hand<'_>) -> anyhow::Result<()>,
 }
 
-pub fn register(factory: Factory, owner_jobs: &[String]) -> Factory {
+pub struct InThisFactory {
+    pub owner_jobs: Vec<String>,
+    assignment_files: AssignmentFiles,
+}
+
+impl InThisFactory {
+    pub fn log(&self, hand: &Hand<'_>) -> anyhow::Result<StateLog> {
+        Ok(StateLog::open(hand.state_dir())?.with_assignment_in(self.assignment_files.clone()))
+    }
+}
+
+pub fn register(factory: Factory) -> Factory {
+    register_with_assignment_in(factory, &[])
+}
+
+pub fn register_with_assignment_in(factory: Factory, files: &[&str]) -> Factory {
     crate::spent_command::register(factory)
-        .command(command(owner_jobs), run)
+        .command(command(files), run)
         .every(LOOK_FOR_SHARED_FIXES, LOOK_EVERY, |hand| {
             look_for_shared_fixes(hand).map_err(|error| format!("{error:#}"))
         })
 }
 
-fn command(owner_jobs: &[String]) -> Command {
+fn command(assignment_files: &[&str]) -> Command {
     Command::new("friction")
         .about("What recurs across sessions, with the sessions, units and example calls behind it")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .arg(
-            Arg::new(OWNER_JOB)
-                .long(OWNER_JOB)
+            Arg::new(ASSIGNMENT_FILE)
+                .long(ASSIGNMENT_FILE)
                 .hide(true)
                 .action(ArgAction::Append)
-                .default_values(owner_jobs.to_vec()),
+                .default_values(assignment_files.iter().map(|&name| name.to_owned())),
         )
         .subcommands(SUBCOMMANDS.iter().map(|subcommand| (subcommand.declare)()))
 }
 
 fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
-    let owner_jobs: Vec<String> = matches
-        .get_many::<String>(OWNER_JOB)
-        .unwrap_or_default()
-        .cloned()
-        .collect();
+    let here = InThisFactory {
+        owner_jobs: hand
+            .owner_jobs()
+            .iter()
+            .map(|job| job.name.clone())
+            .collect(),
+        assignment_files: assignment_files(matches),
+    };
     let (name, asked) = matches
         .subcommand()
         .context("friction needs a subcommand: friction --help lists them")?;
@@ -62,7 +82,16 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
         .with_context(|| {
             format!("friction has no subcommand {name}: friction --help lists them")
         })?;
-    (subcommand.run)(asked, &owner_jobs, hand)
+    (subcommand.run)(asked, &here, hand)
+}
+
+fn assignment_files(matches: &ArgMatches) -> AssignmentFiles {
+    let names: Vec<String> = matches
+        .get_many(ASSIGNMENT_FILE)
+        .unwrap_or_default()
+        .cloned()
+        .collect();
+    AssignmentFiles::named(&names)
 }
 
 pub(crate) fn since(asked: &ArgMatches, now: Timestamp) -> anyhow::Result<Option<Timestamp>> {
@@ -108,7 +137,8 @@ fn look_for_shared_fixes(hand: &mut Hand<'_>) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{OWNER_JOB, asked_to_compare, command};
+    use super::{asked_to_compare, assignment_files, command};
+    use crate::assignment::AssignmentFiles;
     use crate::comparison::Sides;
 
     fn compared(sides: &[&str]) -> Result<Sides, String> {
@@ -182,17 +212,17 @@ mod tests {
     }
 
     #[test]
-    fn the_owner_jobs_given_at_registration_reach_the_command_that_runs() {
-        let names = ["gate", "build"].map(String::from);
-        let matches = command(&names)
-            .try_get_matches_from(["friction", "list"])
-            .unwrap();
-        let given: Vec<&String> = matches.get_many(OWNER_JOB).unwrap().collect();
-        assert_eq!(given, names.iter().collect::<Vec<_>>());
-        assert!(
-            command(&[])
+    fn the_assignment_files_named_at_registration_reach_the_command_that_runs() {
+        let read_by = |names: &[&str]| {
+            let matches = command(names)
                 .try_get_matches_from(["friction", "list"])
-                .is_ok()
+                .unwrap();
+            assignment_files(&matches)
+        };
+        assert_eq!(
+            read_by(&["brief.md", "notes.md"]),
+            AssignmentFiles::Named(["brief.md", "notes.md"].map(String::from).to_vec())
         );
+        assert_eq!(read_by(&[]), AssignmentFiles::EveryGathered);
     }
 }

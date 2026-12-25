@@ -4,8 +4,7 @@ use anyhow::Context;
 use clap::{Arg, ArgMatches, Command};
 use wf::Hand;
 
-use crate::calls::StateLog;
-use crate::command::{Subcommand, parse_with_calls, write_new};
+use crate::command::{InThisFactory, Subcommand, parse_with_calls, write_new};
 use crate::count::FrictionName;
 use crate::picked::{picked_calls, sessions_arg};
 use crate::sample::Sample;
@@ -42,7 +41,7 @@ fn declare() -> Command {
         .arg(sessions_arg())
 }
 
-fn run(asked: &ArgMatches, _: &[String], hand: &mut Hand<'_>) -> anyhow::Result<()> {
+fn run(asked: &ArgMatches, here: &InThisFactory, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     let name = asked
         .get_one::<FrictionName>("name")
         .context("friction sample needs a NAME")?;
@@ -52,7 +51,7 @@ fn run(asked: &ArgMatches, _: &[String], hand: &mut Hand<'_>) -> anyhow::Result<
     let around = asked
         .get_one::<usize>("around")
         .context("friction sample needs a number of calls")?;
-    let log = StateLog::open(hand.state_dir())?;
+    let log = here.log(hand)?;
     let sample = Sample::of(&picked_calls(asked, &log, None, &[], hand)?, name, *around)
         .with_context(|| {
             format!(

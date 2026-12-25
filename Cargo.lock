@@ -1689,7 +1689,9 @@ version = "0.1.0"
 dependencies = [
  "cases",
  "clap",
+ "cost",
  "jiff",
+ "mining",
  "os",
  "rusqlite",
  "same-features",

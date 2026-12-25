@@ -299,6 +299,10 @@ Everything it promises nothing about is the factory's own Rust.
   A session that asks what an open question already asks waits on that one: the longer of their times holds, and the question waits for a person if this session gives no time or names another default.
   A run whose factory no longer sets it takes the time off its open questions, and they wait for a person again.
   A default settles nothing but its question: it gives no grant.
+- A stuck or parked unit whose pull request someone merged finishes by itself.
+  While a run is open, its keeper asks GitHub about every five minutes, in one request, about the last pull request of each such unit.
+  One merged into the factory's branch settles its unit as done with the merge commit: `news` tells it once as landed, and what needs the unit can start.
+  A merge from before a person last requeued or unparked the unit does not count, since they sent it back for more; `tracker done` settles that one.
 - What needs the operator is handed to the factory's sender until the sender takes it.
   `Factory::sends_messages_with` sets the sender: a function that carries one message and answers `Ok` once it is taken, or `Err` with why not.
   The run's keeper hands it each news that wakes, as `Factory::news_tier` sets it, also while every lane is in a long session, and the end of the run before the keeper ends.
@@ -310,6 +314,11 @@ Everything it promises nothing about is the factory's own Rust.
   A sender that answers later than that has its message sent again, so give it a shorter time limit of its own.
   `ntfy::register(factory)` of `crates/ntfy` is a sender for an ntfy server the operator runs, and adds `ntfy test`, whose `--help` shows the file each operator writes for themselves.
   A message can also come twice when the keeper was killed before it recorded the answer.
+  `Factory::holds_messages_in` sets a function that gives the operator's quiet hours, read before each send; `ntfy::register` takes them from the operator's file.
+  In those hours, by the machine's local time, a message whose kind is not among those that ring anyway stays in the store, and the first look after them sends all that was held as one: how many questions, stuck units and other things, and up to 8 titles in `Message::held`.
+  By default a broken branch rings, and the end of a run that still had work.
+  What was settled meanwhile is left out: a question answered or withdrawn, a unit no longer stuck, a branch that passes again, a lane brought back, a stall or a long hold that is over, a stack check that passed since, a planned command settled, and "all wait on the owner" once something moves.
+  A run that ends in the quiet hours sends all that is held together with its end, since no keeper runs after it.
   At the end of a run the keeper keeps trying for a minute, and leaves the rest to the next run's keeper.
 - A run keeps its own copy of the factory.
   Only `up` moves the keeper, lanes and landers to another wf build.
@@ -386,6 +395,10 @@ Everything it promises nothing about is the factory's own Rust.
   Outside them it acts like `hold`: the run stays open, sessions running at the end go on, and everything started finishes and lands, but a unit that was never started stays queued also when one in flight waits for it.
   A time the clocks skip counts as reached when they jump over it, and of one that comes twice the first counts.
   `--until` and `down` end the run inside the hours and outside them.
+- An attempt has one title and body from its claim to its end.
+  `tracker edit UNIT` corrects them while the unit is queued, stuck or parked, and the unit's history keeps the text as it was.
+  A claimed or waiting unit is refused, since its program is replayed from that text.
+  The payload and the key never change, and the text of a unit made from a GitHub issue is edited on GitHub.
 - `up --until-empty` has the run end as after `down` once it is out of work, and `news` then says so and names each unit left to the owner.
   That is when nothing waits to land, nothing moves without the owner, and every kind of lane has looked for work 5 minutes or more after the last change of any unit and found none.
   A look counts for a unit only if the unit could be claimed when the look began, so one whose time came or whose question was answered since holds the run until a lane looks again.
@@ -434,6 +447,12 @@ Everything it promises nothing about is the factory's own Rust.
   An ignored file that a program or session made and still needs after a wait is gone, so have `prepare` make it.
   Running jobs keep going.
   `clean`, for a factory that is not running, removes what lanes keep between units, so `prepare` runs again there too on the trees of waiting units.
+- A branch on the remote is deleted only where the factory asked for it or the owner ran `remote-branches --yes`, and only while it holds nothing but what wf pushed there and landed.
+  `Factory::deletes_landed_remote_branches_every` has lanes do it; `remote-branches` without `--yes` lists what done units left.
+  The unit is done, the base branch on the remote holds its landed commit, and the remote itself refuses the delete once the branch has moved from the commit wf last pushed.
+  A branch stays while an open pull request comes from it or uses it as its base, and one made for a GitHub issue stays until GitHub says that issue is closed.
+  Branches of units in any other state, and those this factory has no unit for, are never touched.
+  A round the remote or GitHub does not answer fails by itself and changes no landing; the next one tries again.
 - A backup has its name only once it is whole.
   `backup DIR` copies the state, the log and the commits of unfinished units into a new folder in DIR while lanes work, and `Factory::backs_up_every` has lanes do it and keep the newest few.
   Uncommitted work is in no backup.
@@ -594,6 +613,12 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Its writer runs as a unit of the service manager, since a hook stops every process its handlers started, so a stop does not wait for it.
      Checks are known by the commands of `Factory::owner_check` and `Factory::owner_job`, and by a short list of common test commands.
      Register the hook only where `lane::WF_UNIT` is not set, and add `recaps::RECAPS` and `together::CHANGED_FILES` to `facts::Keeping`.
+   - what the units cost and what sessions stumble over → `cost::register(factory)` of `crates/cost` and `mining::register(factory)` of `crates/mining`, one line each, as in `examples/toy`.
+     The first adds `cost`: the sessions and tokens of each unit and of each landed change, and when a plan's windows run out.
+     The second adds `friction`, which ranks what recurs across sessions, and `spent`, which shows where time and memory went.
+     It also adds the scheduled function `shared-fixes`, which finds the lines several units add alike, for `friction news`.
+     Neither needs issues, goals or experiments, and each says what it could not read.
+     A session that reads a gathered file twice before its first edit counts as reading its assignment again; call `mining::register_with_assignment_in` with the names of the files that hold the assignment to count only those.
    - people who point a session at an earlier one, by its id or by a link to its chat → `recaps::register_pointed_at`, which adds that session's recap to the message for the agent, and the command that prints all of it.
      A chat's id leads through T3 Code's store to the last session in it, and the text says how many came before.
      All recaps of one message share `recaps::LONGEST_TOLD` letters, each shortened to fit; of more than ten sessions with something new to tell, those the person typed come first and the rest are counted.

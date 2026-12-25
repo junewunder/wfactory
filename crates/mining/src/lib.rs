@@ -42,12 +42,12 @@ mod telling;
 mod unit_work;
 
 pub use crate::added_lines::{ADDED_LINES_FORMAT, AddedLine, added_lines};
-pub use crate::assignment::ASSIGNMENT_FILES;
+pub use crate::assignment::AssignmentFiles;
 pub use crate::calls::{Call, Calls, Session, SessionCalls, StateLog};
 pub use crate::check_reruns::{
     After, CHECK_RERUN_UNCHANGED, CheckRerun, CheckReruns, RerunTotal, RunsNotJudged,
 };
-pub use crate::command::register;
+pub use crate::command::{register, register_with_assignment_in};
 pub use crate::comparison::{
     Asked, Comparison, Period, Side, SideOf, Sides, ToolName, ToolRead, ToolSide, ToolVerdict,
     Verdict,

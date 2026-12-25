@@ -13,6 +13,7 @@ use crate::{Error, STACK_LANDER_ACTOR, STACK_LANDER_SEAT};
 
 const KEY: &str = "failed_stacks";
 const FAILURES_NAMED: usize = 5;
+const LANDER_ENDED: &str = "the stack lander ended";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailedCheck {
@@ -110,6 +111,31 @@ fn keep(conn: &Connection, open: &[FailedStack]) -> Result<(), Error> {
 
 pub fn last_failed_stack(conn: &Connection) -> Result<Option<FailedStack>, Error> {
     Ok(open(conn)?.pop())
+}
+
+pub(crate) fn failure_was_settled(
+    conn: &Connection,
+    pull_requests: &[u64],
+    told_up_to: i64,
+) -> Result<bool, Error> {
+    let still_open = open(conn)?.iter().any(|stack| {
+        stack
+            .not_settled
+            .keys()
+            .any(|number| pull_requests.contains(number))
+    });
+    let only_the_lander_ended: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM transition
+         WHERE machine = ?1 AND event = ?2 AND note = ?3 AND id > ?4)",
+        params![
+            State::NAME,
+            Event::Settle.to_string(),
+            LANDER_ENDED,
+            told_up_to
+        ],
+        |row| row.get(0),
+    )?;
+    Ok(!still_open && !only_the_lander_ended)
 }
 
 pub(crate) struct FailureTold {
@@ -222,7 +248,7 @@ impl<'store> FailedStacks<'store> {
     }
 
     pub fn lander_ended(&mut self, now: Timestamp) -> Result<(), Error> {
-        self.settle("the stack lander ended", now, |_, _, _| true)
+        self.settle(LANDER_ENDED, now, |_, _, _| true)
     }
 
     fn settle(

@@ -16,6 +16,7 @@ mod needed_checks;
 mod news;
 mod planned_checks;
 mod rehearsed;
+mod remote_branches;
 mod restore;
 mod run_changes;
 mod schedule;
@@ -94,6 +95,7 @@ pub struct Factory {
     pull_requests_every: Option<SignedDuration>,
     news_tiers: BTreeMap<tracker::NewsKind, tracker::Tier>,
     sends_messages_with: Option<crate::up::Sender>,
+    quiet_hours: Option<crate::up::ReadsQuietHours>,
     builds_kept_unused: Chosen<SignedDuration>,
     job_outputs_whole_for: Chosen<SignedDuration>,
     job_outputs_at_most: Chosen<u64>,
@@ -169,6 +171,7 @@ impl Factory {
             pull_requests_every: None,
             news_tiers: BTreeMap::new(),
             sends_messages_with: None,
+            quiet_hours: None,
             builds_kept_unused: Chosen::by_wf(lane::DEFAULT_BUILDS_KEPT_UNUSED),
             job_outputs_whole_for: Chosen::by_wf(jobs::DEFAULT_OUTPUTS_KEPT.whole_for),
             job_outputs_at_most: Chosen::by_wf(jobs::DEFAULT_OUTPUTS_KEPT.at_most),
@@ -366,6 +369,14 @@ impl Factory {
         self
     }
 
+    pub fn holds_messages_in(
+        mut self,
+        quiet_hours: impl Fn() -> Option<tracker::QuietHours> + Send + Sync + 'static,
+    ) -> Factory {
+        self.quiet_hours = Some(std::sync::Arc::new(quiet_hours));
+        self
+    }
+
     pub fn expects(mut self, kind: &str, duration: SignedDuration) -> Factory {
         self.expects.insert(kind.to_owned(), duration);
         self
@@ -443,6 +454,15 @@ impl Factory {
                 into: into.into(),
                 keep,
             },
+        });
+        self
+    }
+
+    pub fn deletes_landed_remote_branches_every(mut self, interval: SignedDuration) -> Factory {
+        self.scheduled.push(Scheduled {
+            name: String::from(remote_branches::REMOTE_BRANCHES_FUNCTION),
+            interval,
+            run: Runs::Own(remote_branches::delete_leftovers),
         });
         self
     }
@@ -867,6 +887,9 @@ mod spelling_tests;
 
 #[cfg(test)]
 mod unapproved_tests;
+
+#[cfg(test)]
+mod remote_branches_tests;
 
 #[cfg(test)]
 mod done_tests;

@@ -33,6 +33,12 @@ pub(crate) struct Left {
     queued: u32,
 }
 
+impl Left {
+    pub(crate) fn had_work(&self) -> bool {
+        !self.waiting.is_empty() || self.ready_to_land + self.stuck + self.queued > 0
+    }
+}
+
 impl Display for LeftWaiting {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{:?} (unit {}) waits on ", self.title, self.unit)?;

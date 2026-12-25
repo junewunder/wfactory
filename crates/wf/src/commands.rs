@@ -32,6 +32,7 @@ pub use reports::tools_in_transcripts;
 pub(crate) use submit::{Submitted, SubmittedQuestion};
 pub use table::table;
 pub use tracker_command::PLAIN_WF_RUNS_NO_PROBES;
+pub(crate) use tracker_command::{refuse_a_file_not_to_be_found_later, refuse_what_is_fixed};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FactoryKnows<'a> {

@@ -4,7 +4,7 @@ mod tests;
 use std::path::Path;
 
 use experiments::{Record, Records};
-use mining::{Calls, Friction, StateLog};
+use mining::{Calls, Friction};
 use wf::anyhow::{self, Result};
 use wf::{Gh, Hand, SignedDuration, Timestamp};
 
@@ -40,7 +40,7 @@ pub fn propose(hand: &mut Hand<'_>) -> Result<()> {
 
 impl Proposing<'_> {
     fn for_the_most_widespread_friction(&self) -> Result<String> {
-        let calls = StateLog::open(self.state_dir)?.each_session_once()?;
+        let calls = crate::friction_log::open(self.state_dir)?.each_session_once()?;
         let most_widespread_first = mining::friction(&calls).friction;
         let recurring: Vec<&Friction> = most_widespread_first
             .iter()

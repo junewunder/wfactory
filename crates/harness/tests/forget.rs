@@ -892,6 +892,50 @@ fn what_a_unit_handed_in_leaves_with_a_session_known_only_by_its_thread_or_by_no
     assert_eq!(stays[2]["note"], "no session ran");
 }
 
+#[test]
+fn the_body_an_edit_replaced_is_never_in_the_log_and_the_rest_of_the_edit_leaves_it_once_forgotten()
+{
+    let checkout = Checkout::new();
+    let edits = |args: &[&str]| {
+        let edit = [&["tracker", "edit", "1"][..], args].concat();
+        succeeds(checkout.wfactory(&edit));
+    };
+    edits(&["--title", MARK, "--body", OTHERS_MARK]);
+    checkout.claims_the_unit("t");
+    let mut store = store::Store::open(
+        &checkout.state().join(wf::DATABASE_FILE),
+        uuid::Uuid::now_v7(),
+    )
+    .unwrap();
+    tracker::Tracker::new(&mut store)
+        .escalate(UnitId(LANES_UNIT), 1, "no greeting fits", now())
+        .unwrap();
+    checkout.log(|| {
+        tracing::info!(name: "session.ended", unit = LANES_UNIT, attempt = 1, session = LANES, "session.ended");
+    });
+    edits(&["--title", "Greet", "--body", "Say it.", "--note", REPORTED]);
+    let edited = support::logged(&checkout.state(), "transition");
+    assert!(
+        edited.iter().any(|moved| moved["note"] == REPORTED),
+        "{edited:?}"
+    );
+    let with_the_body = checkout.files_with(OTHERS_MARK);
+    assert!(
+        with_the_body.iter().all(|file| is_of_the_store(file)),
+        "{with_the_body:?}"
+    );
+
+    checkout.forget(&["--session", LANES]);
+
+    for mark in [MARK, OTHERS_MARK, REPORTED] {
+        let files = checkout.files_with(mark);
+        assert!(files.iter().any(|file| is_of_the_store(file)), "{files:?}");
+        assert!(files.iter().all(|file| is_of_the_store(file)), "{files:?}");
+    }
+    let shown = answers(checkout.wfactory(&["tracker", "show", "1", "--json"]));
+    assert!(shown.to_string().contains(OTHERS_MARK), "{shown}");
+}
+
 struct Refusals {
     checkout: Checkout,
     store: store::Store,
@@ -949,8 +993,9 @@ impl Refusals {
     fn come_again(&mut self, at: Timestamp) {
         let mut messages = tracker::Messages::new(&mut self.store);
         self.checkout.log(|| {
-            while let Some(next) = messages.send_next("toy", at).unwrap() {
-                let repeats_it = Err(format!("no route for {:?}", next.message.line));
+            while let Some(next) = messages.send_next("toy", tracker::Due::All, at).unwrap() {
+                let tracker::Message { line, held, .. } = next.message;
+                let repeats_it = Err(format!("no route for {line:?} {held:?}"));
                 messages.answered(next.id, &repeats_it, at).unwrap();
             }
         });
@@ -1000,6 +1045,25 @@ fn why_a_sender_refused_a_message_leaves_with_the_session_whose_question_it_repe
     refusals.checkout.forget(&["--session", LANES]);
 
     refusals.only_those_of_nobody_are_left();
+    assert_eq!(refusals.in_the_store(OTHERS_MARK), (1, 2));
+}
+
+#[test]
+fn why_a_sender_refused_what_was_held_together_leaves_with_a_session_whose_question_is_in_it() {
+    let mut refusals = Refusals::of_an_old_question_of_the_lanes_session_and_one_of_nobody();
+    let night = tracker::QuietHours::new("23:00-08:00".parse().unwrap());
+    let mut messages = tracker::Messages::new(&mut refusals.store);
+    messages.hold(&night, false, now()).unwrap();
+    messages.gather_held(now()).unwrap();
+    refusals.come_again(now());
+    for mark in [MARK, OTHERS_MARK] {
+        assert_eq!(refusals.in_the_store(mark), (2, 3), "{mark}");
+    }
+
+    refusals.checkout.forget(&["--session", LANES]);
+
+    assert_eq!(refusals.in_the_store(MARK), (0, 0));
+    assert!(!refusals.are_in_the_log(MARK));
     assert_eq!(refusals.in_the_store(OTHERS_MARK), (1, 2));
 }
 

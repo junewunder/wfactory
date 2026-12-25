@@ -45,6 +45,7 @@ fn words(action: OwnerAction) -> &'static [&'static str] {
     match action {
         OwnerAction::Requeue => &["tracker", "requeue", "1"],
         OwnerAction::Note => &["tracker", "note", "1", "restarted the proxy"],
+        OwnerAction::Edit => &["tracker", "edit", "1", "--body", "Say it twice."],
         OwnerAction::Tell => &["tracker", "tell", "1", "look at the parser"],
         OwnerAction::Park => &["tracker", "park", "1"],
         OwnerAction::Unpark => &["tracker", "unpark", "1"],
@@ -148,9 +149,11 @@ fn stood(action: OwnerAction) -> Value {
             "unit": 1, "title": "say hello", "state": "landing",
             "latest_note": "candidate 1 at c0ffee",
         }),
-        OwnerAction::Note | OwnerAction::Park | OwnerAction::Drop | OwnerAction::Prioritize => {
-            unit("queued")
-        }
+        OwnerAction::Note
+        | OwnerAction::Edit
+        | OwnerAction::Park
+        | OwnerAction::Drop
+        | OwnerAction::Prioritize => unit("queued"),
         OwnerAction::Tell => unit("claimed"),
         OwnerAction::Answer | OwnerAction::Withdraw => {
             json!({"question": 1, "title": "Keep the old API?"})

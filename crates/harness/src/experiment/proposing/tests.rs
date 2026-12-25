@@ -70,7 +70,7 @@ impl Fixture {
     }
 
     fn calls(&self) -> Calls {
-        StateLog::open(self.fake.path())
+        crate::friction_log::open(self.fake.path())
             .unwrap()
             .each_session_once()
             .unwrap()

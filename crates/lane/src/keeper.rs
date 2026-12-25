@@ -9,6 +9,7 @@ use os::Os;
 use store::Store;
 use tracker::{LaneWaits, Run, RunId, Runs, STACK_LANDER_SEAT, ScopeSeats, Tracker};
 
+use crate::merged_outside::MergeLooks;
 use crate::question_defaults::QuestionDefaults;
 use crate::scope::{SHARED_SCOPE, Scopes};
 use crate::work::{CheckRunTag, SessionCopyTag, SessionJobTag, StepTag};
@@ -207,6 +208,7 @@ pub struct Keeper<'a> {
     scopes: Option<&'a Scopes>,
     grace: GraceWatch,
     question_defaults: QuestionDefaults,
+    merge_looks: Option<MergeLooks>,
 }
 
 #[derive(Debug, Default)]
@@ -320,6 +322,7 @@ impl<'a> Keeper<'a> {
             scopes: None,
             grace: GraceWatch::default(),
             question_defaults: QuestionDefaults::default(),
+            merge_looks: None,
         }
     }
 
@@ -330,6 +333,14 @@ impl<'a> Keeper<'a> {
 
     pub fn questions_take_defaults_after(mut self, shortest: Option<SignedDuration>) -> Keeper<'a> {
         self.question_defaults.shortest = shortest;
+        self
+    }
+
+    pub fn looking_for_merges(
+        mut self,
+        look: impl Fn() -> Result<(), String> + Send + Sync + 'static,
+    ) -> Keeper<'a> {
+        self.merge_looks = Some(MergeLooks::new(look));
         self
     }
 
@@ -441,6 +452,9 @@ impl<'a> Keeper<'a> {
         }
         if let Err(why) = crate::overload_watch::watch_load(self.store, self.os, &run, now) {
             tracing::warn!(name: "keeper.load_unread", run = run.id.0, why = %why, "keeper.load_unread");
+        }
+        if let Some(merge_looks) = &mut self.merge_looks {
+            merge_looks.look_when_due(self.clock);
         }
         let anything_alive = stack_gate_left || seen.values().any(Seen::alive);
         if run.past_until(now) && !anything_alive && !lander_wanted && !scope_lander_wanted {

@@ -42,6 +42,7 @@ pub enum Event {
     Suspend,
     Resume,
     Note,
+    Edit,
     Settle,
     Vouch,
 }
@@ -58,6 +59,7 @@ impl Machine for State {
         (S::Queued, E::Park, S::Parked),
         (S::Queued, E::Drop, S::Dropped),
         (S::Queued, E::Note, S::Queued),
+        (S::Queued, E::Edit, S::Queued),
         (S::Claimed, E::Renew, S::Claimed),
         (S::Claimed, E::Finish, S::Done),
         (S::Claimed, E::Release, S::Queued),
@@ -92,14 +94,20 @@ impl Machine for State {
         (S::Stuck, E::Park, S::Parked),
         (S::Stuck, E::Drop, S::Dropped),
         (S::Stuck, E::Note, S::Stuck),
+        (S::Stuck, E::Edit, S::Stuck),
         (S::Stuck, E::Settle, S::Done),
         (S::Stuck, E::Vouch, S::Done),
         (S::Parked, E::Unpark, S::Queued),
         (S::Parked, E::Drop, S::Dropped),
         (S::Parked, E::Note, S::Parked),
+        (S::Parked, E::Edit, S::Parked),
         (S::Parked, E::Settle, S::Done),
         (S::Parked, E::Vouch, S::Done),
     ];
+}
+
+pub fn leaves_the_unit_where_it_is(event: Event) -> bool {
+    matches!(event, E::Note | E::Edit)
 }
 
 pub fn holds_a_candidate(state: State) -> bool {
@@ -149,6 +157,18 @@ mod tests {
             assert_eq!(
                 step(state, Event::Note).ok(),
                 at_rest.then_some(state),
+                "{state}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_edit_keeps_the_state_of_a_unit_no_attempt_reads_and_is_refused_on_any_other() {
+        for state in State::iter() {
+            let unread = matches!(state, State::Queued | State::Stuck | State::Parked);
+            assert_eq!(
+                step(state, Event::Edit).ok(),
+                unread.then_some(state),
                 "{state}"
             );
         }
