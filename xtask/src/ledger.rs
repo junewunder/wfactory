@@ -65,6 +65,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A keeper that fails is started again after five seconds",
     },
     Promise {
+        name: "a-failing-keeper-is-shown-by-every-factory-on-its-machine",
+        opening: "`status` shows each keeper on the machine that keeps failing",
+    },
+    Promise {
         name: "a-question-waits-for-a-person",
         opening: "A question waits for a person, however long that takes, unless the factory sets `Factory::questions_take_defaults_after`",
     },

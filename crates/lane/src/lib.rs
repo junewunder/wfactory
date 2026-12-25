@@ -34,6 +34,7 @@ mod env_files;
 mod error;
 mod failed_at;
 mod failed_check_steps;
+mod failing_keepers;
 mod fence;
 mod files_copy;
 mod files_here;
@@ -223,6 +224,9 @@ pub use crate::env_files::secrets_near;
 pub use crate::error::Error;
 pub use crate::failed_at::{FailedAt, failed_at};
 pub use crate::failed_check_steps::{FailedCheckStep, failed_check_steps};
+pub use crate::failing_keepers::{
+    FailingKeeper, KEEPER_RESTARTS_THAT_SHOW_A_FAILURE, KEEPER_RUNS_WELL_AFTER, failing_keepers,
+};
 pub use crate::fence::{
     CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, ClosingFrom, Drafts, FENCE_ROUNDS, Looked,
     YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,

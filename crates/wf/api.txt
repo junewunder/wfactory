@@ -146,6 +146,7 @@ enum os::promised::NotAdmitted, unnamed
 enum os::service::InstallError, unnamed
 enum os::service::Installed, unnamed
 enum os::service::Lingering, unnamed
+enum os::services::ServiceState, unnamed
 enum report::SessionKey, open
 enum report::Step, open
 enum report::shell::git::Act
@@ -1369,6 +1370,15 @@ field os::service::Service::dir: std::path::PathBuf
 field os::service::Service::env: std::collections::BTreeMap<String, String>
 field os::service::Service::name: os::name::JobName
 field os::service::Service::output: std::path::PathBuf
+field os::services::ServiceSeen::changed_at: Option<jiff::Timestamp>
+field os::services::ServiceSeen::command: Vec<String>
+field os::services::ServiceSeen::dir: std::path::PathBuf
+field os::services::ServiceSeen::name: os::name::JobName
+field os::services::ServiceSeen::output: Option<std::path::PathBuf>
+field os::services::ServiceSeen::restarts: u32
+field os::services::ServiceSeen::started_at: Option<jiff::Timestamp>
+field os::services::ServiceSeen::state: os::services::ServiceState
+field os::services::ServiceSeen::waited_to_restart: std::time::Duration
 field os::timer::TimedCommand::at: jiff::Timestamp
 field os::timer::TimedCommand::command: Vec<String>
 field os::timer::TimedCommand::description: String
@@ -2730,6 +2740,7 @@ fn os::Os::remove_timer(&self, &os::name::JobName) -> Result<(), os::service::In
 fn os::Os::reserved(&self) -> Result<Vec<os::reservation::Reserved>, os::Unreachable>
 fn os::Os::runner_name(&self) -> &'static str
 fn os::Os::service_env(&self, &os::name::JobName) -> Result<Option<std::collections::BTreeMap<String, String>>, os::service::InstallError>
+fn os::Os::services(&self, &str) -> Result<Vec<os::services::ServiceSeen>, os::Unreachable>
 fn os::Os::set_timer(&self, &os::timer::TimedCommand) -> Result<(), os::service::InstallError>
 fn os::Os::start(&self, &os::JobSpec) -> Result<(), os::StartError>
 fn os::Os::start_service(&self, &os::name::JobName, bool) -> Result<(), os::Unreachable>
@@ -3143,6 +3154,8 @@ impl Clone for os::service::InstallError
 impl Clone for os::service::Installed
 impl Clone for os::service::Lingering
 impl Clone for os::service::Service
+impl Clone for os::services::ServiceSeen
+impl Clone for os::services::ServiceState
 impl Clone for os::timer::TimedCommand
 impl Clone for report::BeforeFirstEdit
 impl Clone for report::KindReport
@@ -3325,6 +3338,7 @@ impl Copy for os::held::EarlierPeak
 impl Copy for os::held::HeldPeak
 impl Copy for os::held::InUse
 impl Copy for os::service::Installed
+impl Copy for os::services::ServiceState
 impl Copy for report::LoggedEnd
 impl Copy for report::SessionKey
 impl Copy for report::Spread
@@ -3634,6 +3648,8 @@ impl Eq for os::service::InstallError
 impl Eq for os::service::Installed
 impl Eq for os::service::Lingering
 impl Eq for os::service::Service
+impl Eq for os::services::ServiceSeen
+impl Eq for os::services::ServiceState
 impl Eq for os::timer::TimedCommand
 impl Eq for report::LoggedCall
 impl Eq for report::LoggedEnd
@@ -4059,6 +4075,8 @@ impl PartialEq for os::service::InstallError
 impl PartialEq for os::service::Installed
 impl PartialEq for os::service::Lingering
 impl PartialEq for os::service::Service
+impl PartialEq for os::services::ServiceSeen
+impl PartialEq for os::services::ServiceState
 impl PartialEq for os::timer::TimedCommand
 impl PartialEq for report::BeforeFirstEdit
 impl PartialEq for report::KindReport
@@ -4776,6 +4794,8 @@ impl std::fmt::Debug for os::service::InstallError
 impl std::fmt::Debug for os::service::Installed
 impl std::fmt::Debug for os::service::Lingering
 impl std::fmt::Debug for os::service::Service
+impl std::fmt::Debug for os::services::ServiceSeen
+impl std::fmt::Debug for os::services::ServiceState
 impl std::fmt::Debug for os::timer::TimedCommand
 impl std::fmt::Debug for report::BeforeFirstEdit
 impl std::fmt::Debug for report::KindReport
@@ -5270,6 +5290,7 @@ struct os::promised::Promised, unnamed
 struct os::reservation::Reservation, unnamed
 struct os::reservation::Reserved, unnamed
 struct os::service::Service, unnamed
+struct os::services::ServiceSeen, unnamed
 struct os::timer::TimedCommand, unnamed
 struct report::BeforeFirstEdit, open
 struct report::KindReport, open
@@ -5505,6 +5526,7 @@ variant NewsKind::FlakyTest, open
 variant NewsKind::FolderWait, open
 variant NewsKind::HandedBack, open
 variant NewsKind::HeldLong, open
+variant NewsKind::KeeperFailing, open
 variant NewsKind::Landed, open
 variant NewsKind::LandingStalled, open
 variant NewsKind::LaneLeftDown, open
@@ -5938,6 +5960,10 @@ variant os::service::Installed::Unchanged
 variant os::service::Lingering::Off
 variant os::service::Lingering::On
 variant os::service::Lingering::Unknown {}
+variant os::services::ServiceState::Down
+variant os::services::ServiceState::GivenUp
+variant os::services::ServiceState::Runs
+variant os::services::ServiceState::WaitsToRestart
 variant report::SessionKey::OfOwner {}, open
 variant report::SessionKey::OfTranscript {}, open
 variant report::SessionKey::OfUnit {}, open

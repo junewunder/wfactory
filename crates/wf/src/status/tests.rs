@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use super::{Landers, NEWS_POLL, read_news, read_news_up_to, status, wait_for_news};
 
+mod failing_keepers;
 mod no_lander;
 mod page;
 mod sessions;
@@ -1277,6 +1278,16 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
         }),
         (NewsKind::PlannedCommandMissed, |store| {
             ends_a_planned_down(store, machines::planned_command::Event::TooLate);
+        }),
+        (NewsKind::KeeperFailing, |store| {
+            let failing = tracker::KeeperTold {
+                number: 7,
+                since: at(2),
+                says: String::from("another factory's keeper keeps failing"),
+            };
+            tracker::KeeperWatch::new(store)
+                .see(&[failing], at(20))
+                .unwrap();
         }),
         (NewsKind::AllWaitOnTheOwner, |store| {
             let key = ask(store, "which", "Which way?", 20);
@@ -2842,7 +2853,11 @@ fn a_factorys_hold_that_leaves_a_lane_idle_for_ten_minutes_is_a_fault_until_it_l
     let seen = issues_not_read(vec![listed_issues(&[1, 7], 600)]);
     unread.with_queue(super::queue(&mut store, at(702), &seen).unwrap());
     assert_eq!(factory_hold(&unread), None);
-    assert!(unread.faults_not_judged.contains(&"factory_hold"));
+    assert!(
+        unread
+            .faults_not_judged
+            .contains(&String::from("factory_hold"))
+    );
 
     std::fs::remove_file(store.state_dir().join(crate::issue_needs::FACTORY_HOLDS)).unwrap();
     let shown = with_all_work_listed(&mut store, &[1, 7], 703);
