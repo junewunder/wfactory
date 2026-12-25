@@ -6,6 +6,7 @@ mod drop;
 mod edit;
 mod exempt;
 mod history;
+mod kinds;
 mod label;
 mod list;
 mod needs;

@@ -149,14 +149,14 @@ fn a_command_whose_subcommand_has_no_about_is_refused_at_start_by_its_path() {
 #[test]
 fn a_factorys_own_command_runs_beside_the_built_ins_with_the_tracker_in_hand() {
     let checkout = Checkout::new();
-    for (title, kind) in [("a", "unit"), ("b", "unit"), ("c", "other")] {
+    for (title, kind) in [("a", "unit"), ("b", "unit"), ("c", "waits")] {
         let added = checkout.run(&["tracker", "add", title, "--kind", kind]);
         assert!(added.status.success(), "{added:?}");
     }
     let counted = checkout.json(&["count", "--kind", "unit"]);
     assert_eq!(counted["count"], 2, "{counted}");
-    let (stdout, _) = text(&checkout.run(&["count", "--kind", "other"]));
-    assert_eq!(stdout.trim(), "1 units of kind other");
+    let (stdout, _) = text(&checkout.run(&["count", "--kind", "waits"]));
+    assert_eq!(stdout.trim(), "1 units of kind waits");
     let (help, _) = text(&checkout.run(&["--help"]));
     assert!(
         help.contains("count") && help.contains("schedule"),
