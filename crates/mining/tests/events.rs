@@ -87,6 +87,7 @@ const HOLD_WORDS_OF_NO_SESSION: &[&str] = &[
     "case.opened",
     "claims.hand_hold",
     "job.started_by_program",
+    "machine.limit_for_a_while",
     "need.added",
     "need.removed",
     "overlap.hold_switched",

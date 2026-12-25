@@ -1,7 +1,12 @@
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
 use jiff::Timestamp;
-use jobs::{Jobs, LastChange, Limit, MachineLimits, Policy, Room, bytes_in_words};
+use jiff::tz::TimeZone;
+use jobs::{
+    Change, ForAWhile, Jobs, LastChange, Limit, LimitStands, LimitsNow, NewLimit, Policy, Room,
+    bytes_in_words, until_then_in_words,
+};
 use os::{JobName, Memory};
 use serde::Serialize;
 use tracker::{Acting, LimitChanged, OwnerAction, log_limit_changed};
@@ -9,6 +14,7 @@ use tracker::{Acting, LimitChanged, OwnerAction, log_limit_changed};
 use crate::cli::MachineCommand;
 use crate::commands::{table, with_the_store_or_an_empty_one_aside};
 use crate::output::{Output, Render};
+use crate::up::Until;
 
 pub fn execute(
     command: &MachineCommand,
@@ -19,19 +25,46 @@ pub fn execute(
     acting: &Acting,
     out: Output,
 ) -> anyhow::Result<()> {
-    let change = |limit: &Limit, action: OwnerAction, to: Option<u64>| {
-        changed(machine_file, limit, (action, to), acting, now)
+    let change = |limit: &Limit, action: OwnerAction, new: NewLimit| {
+        changed(machine_file, limit, (action, new), acting, now)
     };
     match command {
         MachineCommand::Show => out.show(&shown(machine_file, state_dir, now, memory_reserve)?),
-        MachineCommand::Set { limit, value, .. } => {
-            let value = limit.parse_value(value).map_err(anyhow::Error::msg)?;
-            out.show(&change(limit, OwnerAction::SetMachineLimit, Some(value))?)
+        MachineCommand::Set {
+            limit,
+            value,
+            until,
+            ..
+        } => {
+            let new = limit_to_set(limit, value, *until, now)?;
+            out.show(&change(limit, OwnerAction::SetMachineLimit, new)?)
         }
-        MachineCommand::Unset { limit, .. } => {
-            out.show(&change(limit, OwnerAction::UnsetMachineLimit, None)?)
-        }
+        MachineCommand::Unset { limit, .. } => out.show(&change(
+            limit,
+            OwnerAction::UnsetMachineLimit,
+            NewLimit::Unset,
+        )?),
     }
+}
+
+pub fn limit_to_set(
+    limit: &Limit,
+    value: &str,
+    until: Option<Until>,
+    set_at: Timestamp,
+) -> anyhow::Result<NewLimit> {
+    let value = limit.parse_value(value).map_err(anyhow::Error::msg)?;
+    let until = until
+        .map(|until| until.moment(set_at, &TimeZone::system()))
+        .transpose()
+        .context("cannot place the time the limit holds until")?
+        .flatten();
+    let new = match until {
+        Some(until) => NewLimit::ForAWhile { value, until },
+        None => NewLimit::Lasting(value),
+    };
+    new.check(limit, set_at)?;
+    Ok(new)
 }
 
 #[derive(Debug, Serialize)]
@@ -40,31 +73,53 @@ struct Changed {
     limit: Limit,
     from: Option<u64>,
     to: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    until: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    then: Option<u64>,
+    #[serde(skip)]
+    change: Change,
+    #[serde(skip)]
+    now: Timestamp,
 }
 
 fn changed(
     file: &Path,
     limit: &Limit,
-    (action, to): (OwnerAction, Option<u64>),
+    (action, new): (OwnerAction, NewLimit),
     acting: &Acting,
     now: Timestamp,
 ) -> Result<Changed, jobs::NotChanged> {
     let by = (acting.name(), acting.reason());
-    let changed = jobs::change_limit(file, limit, to, by, now);
-    let (from, unrecorded) = match changed {
-        Ok(change) => (change.from, None),
-        Err(jobs::NotChanged::ChangedWithoutRecord { from, .. }) => (from, changed.err()),
+    let changed = jobs::change_limit(file, limit, new, by, now);
+    let (change, unrecorded) = match changed {
+        Ok(change) => (change, None),
+        Err(
+            jobs::NotChanged::ChangedOnlyThere { ref change, .. }
+            | jobs::NotChanged::ChangedUnrecorded { ref change, .. },
+        ) => (Change::clone(change), changed.err()),
         Err(refused) => return Err(refused),
     };
-    if from != to {
-        let words = |value: Option<u64>| value.map(|value| limit.in_words(value));
+    if change.from != change.to {
+        let words = |stands: &LimitStands| {
+            stands.value()?;
+            Some(match &stands.for_a_while {
+                Some(set) => format!(
+                    "{} (until {:.0}, then {})",
+                    limit.in_words(set.value),
+                    set.until,
+                    value_in_words(limit, stands.lasting)
+                ),
+                None => value_in_words(limit, stands.lasting),
+            })
+        };
         log_limit_changed(
             acting,
             action,
             &LimitChanged {
                 limit: limit.to_string(),
-                before: words(from),
-                after: words(to),
+                before: words(&change.from),
+                after: words(&change.to),
             },
         );
     }
@@ -73,9 +128,25 @@ fn changed(
         None => Ok(Changed {
             file: file.to_path_buf(),
             limit: limit.clone(),
-            from,
-            to,
+            from: change.from.value(),
+            to: change.to.value(),
+            until: change.to.for_a_while.as_ref().map(|set| set.until),
+            then: change.to.for_a_while.as_ref().and(change.to.lasting),
+            change,
+            now,
         }),
+    }
+}
+
+fn stands_in_words(limit: &Limit, stands: &LimitStands, now: Timestamp) -> String {
+    let lasting = value_in_words(limit, stands.lasting);
+    match &stands.for_a_while {
+        Some(set) => format!(
+            "{} {}",
+            limit.in_words(set.value),
+            until_then_in_words(set.until, now, &lasting)
+        ),
+        None => lasting,
     }
 }
 
@@ -85,20 +156,25 @@ fn value_in_words(limit: &Limit, value: Option<u64>) -> String {
 
 impl Render for Changed {
     fn human(&self) -> String {
-        let words = |value| value_in_words(&self.limit, value);
+        let words = |stands| stands_in_words(&self.limit, stands, self.now);
+        let Change { from, to } = &self.change;
         let file = self.file.display();
-        if self.from == self.to {
+        if from == to {
             return format!(
                 "{} is already {} in {file}: nothing changed",
                 self.limit,
-                words(self.to)
+                words(to)
             );
         }
+        let beside = match to.for_a_while {
+            Some(_) => "beside",
+            None => "in",
+        };
         format!(
-            "{} in {file}: {} to {}",
+            "{} {beside} {file}: {} to {}",
             self.limit,
-            words(self.from),
-            words(self.to)
+            words(from),
+            words(to)
         )
     }
 }
@@ -110,12 +186,17 @@ struct Shown {
     factory_memory_reserve: u64,
     limits: Vec<LimitShown>,
     unseen: Option<String>,
+    #[serde(skip)]
+    now: Timestamp,
 }
 
 #[derive(Debug, Serialize)]
 struct LimitShown {
     limit: Limit,
     value: Option<u64>,
+    lasting: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    for_a_while: Option<ForAWhile>,
     in_use: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     held_by: Vec<JobName>,
@@ -130,14 +211,14 @@ fn shown(
     now: Timestamp,
     memory_reserve: u64,
 ) -> anyhow::Result<Shown> {
-    let limits = MachineLimits::read(file)?;
+    let limits = LimitsNow::read(file, now)?;
     let mut last_changes = jobs::last_changes(file)?;
-    let mut named = Limit::all_in(&limits);
+    let mut named = Limit::all_in(&limits.in_effect);
     named.extend(
         last_changes
             .keys()
             .filter_map(|limit| limit.parse().ok())
-            .filter(|limit: &Limit| limit.value_in(&limits).is_none()),
+            .filter(|limit: &Limit| limit.value_in(&limits.in_effect).is_none()),
     );
     let os = os::job_runner();
     let policy = Policy {
@@ -151,9 +232,9 @@ fn shown(
     let limits = named
         .into_iter()
         .map(|limit| {
-            let value = limit.value_in(&limits);
+            let stands = limits.of(&limit);
             let last_change = last_changes.remove(&limit.to_string());
-            LimitShown::new(limit, value, last_change, &room)
+            LimitShown::new(limit, stands, last_change, &room)
         })
         .collect();
     Ok(Shown {
@@ -162,16 +243,22 @@ fn shown(
         factory_memory_reserve: memory_reserve,
         limits,
         unseen: room.unseen,
+        now,
     })
 }
 
 impl LimitShown {
     fn new(
         limit: Limit,
-        value: Option<u64>,
+        stands: LimitStands,
         last_change: Option<LastChange>,
         room: &Room,
     ) -> LimitShown {
+        let value = stands.value();
+        let LimitStands {
+            lasting,
+            for_a_while,
+        } = stands;
         let (in_use, held_by, in_line) = match &limit {
             Limit::MemoryReserve => {
                 let in_use = match (&room.available, value) {
@@ -189,9 +276,11 @@ impl LimitShown {
             }
         };
         LimitShown {
-            differs_from_last_change: last_change.as_ref().is_some_and(|last| last.to != value),
+            differs_from_last_change: last_change.as_ref().is_some_and(|last| last.to != lasting),
             limit,
             value,
+            lasting,
+            for_a_while,
             in_use,
             held_by,
             in_line,
@@ -212,26 +301,55 @@ impl LimitShown {
         }
     }
 
+    fn set_to_in_words(&self, now: Timestamp) -> String {
+        let stands = LimitStands {
+            lasting: self.lasting,
+            for_a_while: self.for_a_while.clone(),
+        };
+        stands_in_words(&self.limit, &stands, now)
+    }
+
     fn last_change_in_words(&self) -> String {
+        let lasting = self.last_lasting_change_in_words();
+        match &self.for_a_while {
+            Some(set) => format!(
+                "{:.0} by {}, for a while{}; of the lasting value: {lasting}",
+                set.at,
+                set.by,
+                reason_in_words(&set.why)
+            ),
+            None => lasting,
+        }
+    }
+
+    fn last_lasting_change_in_words(&self) -> String {
         let Some(last) = &self.last_change else {
             return String::from("none on record");
         };
         let words = |value| value_in_words(&self.limit, value);
-        let mut said = format!(
-            "{:.0} by {}, {} to {}",
-            last.at,
-            last.by,
-            words(last.from),
-            words(last.to)
-        );
-        if !last.why.is_empty() {
-            said.push_str(&format!(": {}", last.why.replace('\n', " ⏎ ")));
-        }
+        let to = words(last.to);
+        let changed = match last.ended_for_a_while.map(|value| words(Some(value))) {
+            Some(ended) if last.from == last.to => format!("{ended} for a while back to {to}"),
+            Some(ended) => format!(
+                "{} to {to}, also ending {ended} for a while",
+                words(last.from)
+            ),
+            None => format!("{} to {to}", words(last.from)),
+        };
+        let mut said = format!("{:.0} by {}, {changed}", last.at, last.by);
+        said.push_str(&reason_in_words(&last.why));
         if self.differs_from_last_change {
             said.push_str(" (edited in the file since, with no record of who and why)");
         }
         said
     }
+}
+
+fn reason_in_words(why: &str) -> String {
+    if why.is_empty() {
+        return String::new();
+    }
+    format!(": {}", why.replace('\n', " ⏎ "))
 }
 
 impl Render for Shown {
@@ -258,7 +376,7 @@ impl Render for Shown {
             rows.extend(self.limits.iter().map(|limit| {
                 [
                     limit.limit.to_string(),
-                    value_in_words(&limit.limit, limit.value),
+                    limit.set_to_in_words(self.now),
                     limit.in_use_in_words(),
                     limit.last_change_in_words(),
                 ]

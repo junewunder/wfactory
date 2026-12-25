@@ -6,6 +6,7 @@ mod earlier;
 mod error;
 mod folder_wait;
 mod follow;
+mod limit_for_a_while;
 mod line;
 mod machine;
 mod machine_change;
@@ -37,6 +38,9 @@ pub use crate::earlier::CountedAt;
 pub use crate::error::Error;
 pub use crate::folder_wait::{FolderWait, command_in_brief};
 pub use crate::follow::{FOLLOWED_EVENT, FOLLOWING_LAPSES, Reads, SEEN_EVENT, memory_minute};
+pub use crate::limit_for_a_while::{
+    EndsByItself, ForAWhile, LIMIT_FOR_A_WHILE_EVENT, LimitStands, LimitsNow, until_then_in_words,
+};
 use crate::line::{Asking, Size, still_in_line, took_up_its_rested_place};
 pub use crate::line::{
     FIRST_IN_LINE_POLL, PLACE_IN_LINE_EVENT, PLACE_LASTS_UNHEARD, PlaceFor, Standing,
@@ -46,7 +50,7 @@ pub use crate::machine::{
     is_slot_name, machine_file, parse_size,
 };
 pub use crate::machine_change::{
-    Change, LastChange, Limit, NotChanged, change_limit, last_changes,
+    Change, LastChange, Limit, NewLimit, NotChanged, change_limit, last_changes,
 };
 use crate::memory_hold::any_memory_is_held;
 pub use crate::memory_hold::{HeldForACheck, MEMORY_HOLD_EVENT};
@@ -243,7 +247,9 @@ impl<'a> Jobs<'a> {
                 promise.tag = job.tag;
             }
         }
-        let machine = self.machine_limits()?;
+        let limits = self.machine_limits(now)?;
+        let end_by_themselves = self.end_by_themselves(&limits);
+        let machine = limits.in_effect;
         let mut capacities = self.policy.slots.clone();
         capacities.extend(machine.slots);
         let mut names: Vec<String> = capacities.keys().cloned().collect();
@@ -271,6 +277,7 @@ impl<'a> Jobs<'a> {
             slots,
             line,
             unseen,
+            end_by_themselves,
         }
         .holding_only_the_largest_returns();
         if !self.os.names_other_factories() {
@@ -293,11 +300,27 @@ impl<'a> Jobs<'a> {
             .collect())
     }
 
-    fn machine_limits(&self) -> Result<MachineLimits, Error> {
+    fn machine_limits(&self, now: Timestamp) -> Result<LimitsNow, Error> {
         Ok(match &self.policy.machine_file {
-            Some(path) => MachineLimits::read(path)?,
-            None => MachineLimits::default(),
+            Some(path) => LimitsNow::read(path, now)?,
+            None => LimitsNow::default(),
         })
+    }
+
+    fn end_by_themselves(&self, limits: &LimitsNow) -> Vec<EndsByItself> {
+        let factorys = |limit: &Limit| match limit {
+            Limit::MemoryReserve => Some(self.policy.memory_reserve),
+            Limit::Slot(name) => self.policy.slots.get(name).copied().map(u64::from),
+        };
+        limits
+            .for_a_while
+            .iter()
+            .map(|(limit, set)| EndsByItself {
+                limit: limit.clone(),
+                until: set.until,
+                then: limit.value_in(&limits.lasting).or_else(|| factorys(limit)),
+            })
+            .collect()
     }
 
     pub fn launch(&mut self, request: &Request, actor: &str, now: Timestamp) -> Result<Job, Error> {
@@ -425,7 +448,9 @@ impl<'a> Jobs<'a> {
         }
         refuse_a_taken_tag(self.store.sql()?, request)?;
         let cpu_weight = if request.merge_check {
-            self.machine_limits()?.cpu_weight_of_a_merge_check()
+            self.machine_limits(now)?
+                .in_effect
+                .cpu_weight_of_a_merge_check()
         } else {
             None
         };
@@ -460,6 +485,7 @@ impl<'a> Jobs<'a> {
             slots: Vec::new(),
             line: Vec::new(),
             unseen,
+            end_by_themselves: Vec::new(),
         };
         let declares_none = request.memory_needed.is_none();
         if declares_none && request.slots.is_empty() {

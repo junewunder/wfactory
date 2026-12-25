@@ -485,6 +485,7 @@ Everything it promises nothing about is the factory's own Rust.
   Lanes, landers and keepers keep the usual weight, and where systemd refuses the slice jobs start without it.
   While the processor is contended, what a lander or the stack lander checks gets more of it than other jobs, as `merge_check_cpu_weight` in `machine.toml` sets.
   `machine set` changes a slot's limit or the reserve for every factory on the machine: a job that waits sees it at its next look, and a job that runs is never stopped for it.
+  With `--until` it holds for a while, and then the lasting value does again with nothing to run, as each start of a job judges the time.
   The output of a job stays whole for 14 days after the job ended (`Factory::job_outputs_whole_for`), and less when all outputs pass 2 GiB (`Factory::job_outputs_at_most`): the oldest are then cut first.
   A cut output keeps its path, and holds a line that says how much was taken out and when, and its last 4,000 bytes.
   Lanes and landers cut between units, and so does a tool server as it starts.

@@ -295,8 +295,13 @@ impl Factory {
             FactoryCommand::Wf(Command::Tracker(command)) => {
                 self.tracker_then(command, &mut look)?;
             }
-            FactoryCommand::Wf(Command::Machine(MachineCommand::Set { limit, value, .. })) => {
-                limit.parse_value(value).map_err(anyhow::Error::msg)?;
+            FactoryCommand::Wf(Command::Machine(MachineCommand::Set {
+                limit,
+                value,
+                until,
+                note: _,
+            })) => {
+                crate::machine_limits::limit_to_set(limit, value, *until, plan.at)?;
             }
             _ => {}
         }

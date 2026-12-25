@@ -114,6 +114,7 @@ enum hook::Moment, open
 enum hook::StartedBy, open
 enum jobs::disk::DiskSpace, unnamed
 enum jobs::error::Error, unnamed
+enum jobs::machine_change::Limit, unnamed
 enum jobs::types::Basis, unnamed
 enum jobs::types::CountsFiles, unnamed
 enum jobs::types::Ended, unnamed
@@ -854,6 +855,9 @@ field jobs::error::Error::TagTaken::job: JobId
 field jobs::error::Error::TagTaken::tag: String
 field jobs::error::Error::Unreachable::0: os::Unreachable
 field jobs::error::Error::Withdrawn::0: String
+field jobs::limit_for_a_while::EndsByItself::limit: jobs::machine_change::Limit
+field jobs::limit_for_a_while::EndsByItself::then: Option<u64>
+field jobs::limit_for_a_while::EndsByItself::until: jiff::Timestamp
 field jobs::line::PlaceFor::of: usize
 field jobs::line::PlaceFor::place: usize
 field jobs::line::PlaceFor::slot: String
@@ -861,8 +865,13 @@ field jobs::line::Standing::goes_first: Vec<os::name::JobName>
 field jobs::line::Standing::is_next: bool
 field jobs::line::Standing::memory_held_for: Vec<jobs::memory_hold::HeldForACheck>
 field jobs::line::Standing::places: Vec<jobs::line::PlaceFor>
+field jobs::machine::BadMachineFile::holds: &'static str
 field jobs::machine::BadMachineFile::path: std::path::PathBuf
 field jobs::machine::BadMachineFile::why: String
+field jobs::machine::MachineLimits::memory_reserve: Option<u64>
+field jobs::machine::MachineLimits::merge_check_cpu_weight: Option<u32>
+field jobs::machine::MachineLimits::slots: std::collections::BTreeMap<String, u32>
+field jobs::machine_change::Limit::Slot::0: String
 field jobs::memory_hold::HeldForACheck::command: Vec<String>
 field jobs::memory_hold::HeldForACheck::dir: std::path::PathBuf
 field jobs::memory_hold::HeldForACheck::since: jiff::Timestamp
@@ -913,6 +922,7 @@ field jobs::types::Promise::tag: Option<String>
 field jobs::types::Promise::with_files: os::held::WithFiles
 field jobs::types::Room::available: os::memory::Memory
 field jobs::types::Room::disk: jobs::disk::DiskSpace
+field jobs::types::Room::end_by_themselves: Vec<jobs::limit_for_a_while::EndsByItself>
 field jobs::types::Room::in_use_by_jobs: u64
 field jobs::types::Room::line: Vec<os::line::Ticket>
 field jobs::types::Room::promised: Vec<jobs::types::Promise>
@@ -2755,11 +2765,16 @@ fn issue_in_output(&str, &str) -> Result<Issue, lane::error::Error>
 fn issue_key(&str, u64) -> String
 fn jobs::disk::DiskSpace::needs_owner(&self) -> bool, in impl jobs::disk::DiskSpace
 fn jobs::disk::DiskSpace::refuses(&self) -> bool, in impl jobs::disk::DiskSpace
+fn jobs::machine::MachineLimits::cpu_weight_of_a_merge_check(&self) -> Option<u32>, in impl jobs::machine::MachineLimits
+fn jobs::machine_change::Limit::in_words(&self, u64) -> String, in impl jobs::machine_change::Limit
+fn jobs::machine_change::Limit::parse_value(&self, &str) -> Result<u64, String>, in impl jobs::machine_change::Limit
+fn jobs::machine_change::Limit::value_in(&self, &jobs::machine::MachineLimits) -> Option<u64>, in impl jobs::machine_change::Limit
 fn jobs::types::Ended::how(&self) -> &'static str, in impl jobs::types::Ended
 fn jobs::types::Ending::succeeded(&self) -> bool, in impl jobs::types::Ending
 fn jobs::types::Expected::why(&self) -> String, in impl jobs::types::Expected
 fn jobs::types::NoRoom::lacks(&self) -> jobs::wait::Lacks, in impl jobs::types::NoRoom
 fn jobs::types::Room::admits(&self, &jobs::types::Expected) -> bool, in impl jobs::types::Room
+fn jobs::types::Room::ends_by_itself(&self, &jobs::machine_change::Limit) -> Option<&jobs::limit_for_a_while::EndsByItself>, in impl jobs::types::Room
 fn jobs::types::Room::full_slots(&self, &[String]) -> Vec<jobs::types::Slot>, in impl jobs::types::Room
 fn jobs::types::Room::held_for_merge_checks(&self) -> u64, in impl jobs::types::Room
 fn jobs::types::Room::held_for_others(&self) -> u64, in impl jobs::types::Room
@@ -3190,8 +3205,11 @@ impl Clone for hook::Moment
 impl Clone for hook::StartedBy
 impl Clone for hook::Step
 impl Clone for jobs::disk::DiskSpace
+impl Clone for jobs::limit_for_a_while::EndsByItself
 impl Clone for jobs::line::PlaceFor
 impl Clone for jobs::line::Standing
+impl Clone for jobs::machine::MachineLimits
+impl Clone for jobs::machine_change::Limit
 impl Clone for jobs::memory_hold::HeldForACheck
 impl Clone for jobs::old_outputs::OutputsKept
 impl Clone for jobs::types::Basis
@@ -3532,6 +3550,7 @@ impl Default for WorkerChoice
 impl Default for guard::Examples
 impl Default for hook::Limits
 impl Default for jobs::line::Standing
+impl Default for jobs::machine::MachineLimits
 impl Default for lane::github::Backoff
 impl Default for lane::issue_queue::IssueListing
 impl Default for lane::owner_calls::UnitsSpans
@@ -3709,8 +3728,11 @@ impl Eq for hook::Limits
 impl Eq for hook::StartedBy
 impl Eq for hook::Step
 impl Eq for jobs::disk::DiskSpace
+impl Eq for jobs::limit_for_a_while::EndsByItself
 impl Eq for jobs::line::PlaceFor
 impl Eq for jobs::line::Standing
+impl Eq for jobs::machine::MachineLimits
+impl Eq for jobs::machine_change::Limit
 impl Eq for jobs::memory_hold::HeldForACheck
 impl Eq for jobs::old_outputs::OutputsKept
 impl Eq for jobs::types::Basis
@@ -3983,6 +4005,7 @@ impl Ord for QuestionId
 impl Ord for QuestionRef
 impl Ord for Tier
 impl Ord for UnitId
+impl Ord for jobs::machine_change::Limit
 impl Ord for lane::usage::WindowName
 impl Ord for os::build::Build
 impl Ord for os::name::JobName
@@ -4147,8 +4170,11 @@ impl PartialEq for hook::Moment
 impl PartialEq for hook::StartedBy
 impl PartialEq for hook::Step
 impl PartialEq for jobs::disk::DiskSpace
+impl PartialEq for jobs::limit_for_a_while::EndsByItself
 impl PartialEq for jobs::line::PlaceFor
 impl PartialEq for jobs::line::Standing
+impl PartialEq for jobs::machine::MachineLimits
+impl PartialEq for jobs::machine_change::Limit
 impl PartialEq for jobs::memory_hold::HeldForACheck
 impl PartialEq for jobs::old_outputs::OutputsKept
 impl PartialEq for jobs::types::Basis
@@ -4383,6 +4409,7 @@ impl PartialOrd for QuestionId
 impl PartialOrd for QuestionRef
 impl PartialOrd for Tier
 impl PartialOrd for UnitId
+impl PartialOrd for jobs::machine_change::Limit
 impl PartialOrd for lane::usage::WindowName
 impl PartialOrd for os::build::Build
 impl PartialOrd for os::name::JobName
@@ -4576,8 +4603,10 @@ impl serde::Serialize for Woke
 impl serde::Serialize for WorkerChoice
 impl serde::Serialize for Workspace
 impl serde::Serialize for jobs::disk::DiskSpace
+impl serde::Serialize for jobs::limit_for_a_while::EndsByItself
 impl serde::Serialize for jobs::line::PlaceFor
 impl serde::Serialize for jobs::line::Standing
+impl serde::Serialize for jobs::machine_change::Limit
 impl serde::Serialize for jobs::memory_hold::HeldForACheck
 impl serde::Serialize for jobs::types::Basis
 impl serde::Serialize for jobs::types::CountsFiles
@@ -4877,9 +4906,12 @@ impl std::fmt::Debug for hook::StartedBy
 impl std::fmt::Debug for hook::Step
 impl std::fmt::Debug for jobs::disk::DiskSpace
 impl std::fmt::Debug for jobs::error::Error
+impl std::fmt::Debug for jobs::limit_for_a_while::EndsByItself
 impl std::fmt::Debug for jobs::line::PlaceFor
 impl std::fmt::Debug for jobs::line::Standing
 impl std::fmt::Debug for jobs::machine::BadMachineFile
+impl std::fmt::Debug for jobs::machine::MachineLimits
+impl std::fmt::Debug for jobs::machine_change::Limit
 impl std::fmt::Debug for jobs::memory_hold::HeldForACheck
 impl std::fmt::Debug for jobs::old_outputs::OutputsKept
 impl std::fmt::Debug for jobs::types::Basis
@@ -5165,6 +5197,7 @@ impl std::fmt::Display for hook::App
 impl std::fmt::Display for jobs::disk::DiskSpace
 impl std::fmt::Display for jobs::error::Error
 impl std::fmt::Display for jobs::machine::BadMachineFile
+impl std::fmt::Display for jobs::machine_change::Limit
 impl std::fmt::Display for jobs::memory_hold::HeldForACheck
 impl std::fmt::Display for jobs::types::Basis
 impl std::fmt::Display for jobs::types::CountsFiles
@@ -5259,6 +5292,7 @@ impl std::str::FromStr for QuestionRef
 impl std::str::FromStr for UnitEvent
 impl std::str::FromStr for UnitName
 impl std::str::FromStr for UnitState
+impl std::str::FromStr for jobs::machine_change::Limit
 impl std::str::FromStr for machines::goal_lane::Event
 impl std::str::FromStr for machines::goal_lane::State
 impl std::str::FromStr for machines::planned_command::Event
@@ -5417,9 +5451,11 @@ struct hook::Event, open
 struct hook::Limits, open
 struct hook::StateDir
 struct hook::Step, open
+struct jobs::limit_for_a_while::EndsByItself, unnamed
 struct jobs::line::PlaceFor, unnamed
 struct jobs::line::Standing, unnamed
 struct jobs::machine::BadMachineFile, unnamed
+struct jobs::machine::MachineLimits, unnamed
 struct jobs::memory_hold::HeldForACheck, unnamed
 struct jobs::old_outputs::OutputsKept, unnamed
 struct jobs::types::Ending, unnamed
@@ -5617,6 +5653,7 @@ type <QuestionOption as std::str::FromStr>::Err = String
 type <QuestionRef as std::str::FromStr>::Err = String
 type <UnitName as std::str::FromStr>::Err = String
 type <UnitState as machines::Machine>::Event = UnitEvent
+type <jobs::machine_change::Limit as std::str::FromStr>::Err = String
 type <lane::clock::SharedClock as std::ops::Deref>::Target = dyn lane::clock::Clock + Send + Sync
 type <machines::goal_lane::State as machines::Machine>::Event = machines::goal_lane::Event
 type <machines::planned_command::State as machines::Machine>::Event = machines::planned_command::Event
@@ -5976,6 +6013,8 @@ variant jobs::error::Error::Store()
 variant jobs::error::Error::TagTaken {}
 variant jobs::error::Error::Unreachable()
 variant jobs::error::Error::Withdrawn()
+variant jobs::machine_change::Limit::MemoryReserve
+variant jobs::machine_change::Limit::Slot()
 variant jobs::types::Basis::EarlierRuns {}
 variant jobs::types::Basis::EarlierRunsFrom {}
 variant jobs::types::Basis::FirstRun
