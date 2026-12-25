@@ -117,6 +117,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A branch on the remote is deleted only where the factory asked for it",
     },
     Promise {
+        name: "git-ignores-the-state-directory",
+        opening: "Git ignores the state directory",
+    },
+    Promise {
         name: "a-named-backup-is-whole",
         opening: "A backup has its name only once it is whole",
     },

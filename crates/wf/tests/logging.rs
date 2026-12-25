@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::Output;
+use std::process::{Command, Output};
 
 use rusqlite::Connection;
 use serde_json::Value;
@@ -249,4 +250,113 @@ fn json_mode_prints_one_json_value() {
     assert!(output.status.success(), "{output:?}");
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["state_dir"], temp.path().display().to_string());
+}
+
+struct Repository(tempfile::TempDir);
+
+impl Repository {
+    fn new() -> Repository {
+        let repository = Repository(tempfile::tempdir().unwrap());
+        repository.git(&["init", "-q"]);
+        repository
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let ran = Command::new("git")
+            .args(args)
+            .current_dir(self.0.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "git {args:?}: {ran:?}");
+        String::from_utf8(ran.stdout).unwrap()
+    }
+
+    fn wf(&self, args: &[&str]) -> Output {
+        let ran = command_in_world(env!("CARGO_BIN_EXE_wf"), &self.0.path().join(".git"))
+            .args(args)
+            .current_dir(self.0.path())
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{args:?}: {ran:?}");
+        ran
+    }
+
+    fn sees_nothing(&self) {
+        assert_eq!(self.git(&["status", "--porcelain"]), "");
+        assert_eq!(self.git(&["clean", "-nd"]), "");
+        self.git(&["add", "-A"]);
+        assert_eq!(self.git(&["ls-files"]), "");
+    }
+}
+
+#[test]
+fn git_sees_nothing_of_a_state_directory_wherever_it_is_in_the_repository() {
+    for (args, state_dir) in [
+        (&["tracker", "add", "one"][..], ".wf"),
+        (
+            &["--state-dir", "kept/state", "tracker", "add", "one"],
+            "kept/state",
+        ),
+    ] {
+        let repository = Repository::new();
+        repository.wf(args);
+        assert!(
+            repository
+                .0
+                .path()
+                .join(state_dir)
+                .join("state.db")
+                .exists()
+        );
+        assert!(!repository.0.path().join(".gitignore").exists());
+        repository.sees_nothing();
+    }
+}
+
+#[test]
+fn a_state_directory_of_an_older_build_is_ignored_once_a_command_opens_it() {
+    let repository = Repository::new();
+    repository.wf(&["tracker", "add", "one"]);
+    std::fs::remove_file(repository.0.path().join(".wf/.gitignore")).unwrap();
+    assert_ne!(repository.git(&["status", "--porcelain"]), "");
+    repository.wf(&["tracker", "list"]);
+    repository.sees_nothing();
+}
+
+#[test]
+fn an_ignore_file_already_in_the_state_directory_is_left_as_it_is() {
+    let repository = Repository::new();
+    let ignore = repository.0.path().join(".wf/.gitignore");
+    std::fs::create_dir(ignore.parent().unwrap()).unwrap();
+    for own in ["", "*\n!notes\n"] {
+        std::fs::write(&ignore, own).unwrap();
+        repository.wf(&["tracker", "add", "one"]);
+        assert_eq!(std::fs::read_to_string(&ignore).unwrap(), own);
+    }
+}
+
+#[test]
+fn a_command_that_reads_answers_where_the_ignore_file_cannot_be_written_and_says_so() {
+    let repository = Repository::new();
+    repository.wf(&["tracker", "add", "one"]);
+    let state_dir = repository.0.path().join(".wf");
+    std::fs::remove_file(state_dir.join(".gitignore")).unwrap();
+    let allow = |mode| {
+        std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o555);
+    let writes_anyway = std::fs::write(state_dir.join("probe"), "").is_ok();
+    let read = (!writes_anyway).then(|| repository.wf(&["state-dir"]));
+    allow(0o755);
+    let Some(read) = read else { return };
+    let (told, warned) = (
+        String::from_utf8(read.stdout).unwrap(),
+        String::from_utf8(read.stderr).unwrap(),
+    );
+    assert!(told.trim_end().ends_with(".wf"), "{told}");
+    assert!(
+        warned.contains("warning: git may add or clean away the state directory"),
+        "{warned}"
+    );
 }

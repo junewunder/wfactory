@@ -11,6 +11,7 @@ use support::{World, answers, has_a_running_lane, logged, succeeds};
 use test_services::command_in_world;
 
 const IN_TIME: Duration = Duration::from_secs(20);
+const IGNORE_FILE: &str = ".gitignore";
 const NO_FILE_MAY_BE_WRITTEN: &str = "trap '' XFSZ; ulimit -f 0; exec \"$@\"";
 
 fn with_no_room(world: &World, command: &Command) -> Command {
@@ -32,6 +33,7 @@ fn with_no_room(world: &World, command: &Command) -> Command {
 fn with_a_lane_whose_end_is_not_recorded() -> World {
     let world = World::new();
     answers(world.usual(&["--json", "status"]));
+    std::fs::remove_file(world.at("state").join(IGNORE_FILE)).unwrap();
     let long_ago = jiff::Timestamp::from_second(1_700_000_000).unwrap();
     has_a_running_lane(&world.at("state"), long_ago);
     world
@@ -73,6 +75,12 @@ fn answers_and_says_what_could_not_be_written(world: &World) {
     assert_eq!(shown["lanes"][0]["running"], false, "{shown:#}");
 
     let output = succeeds(with_no_room(world, &world.usual(&["status"])));
+    let warned = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        warned.contains("warning: git may add or clean away the state directory"),
+        "{warned}"
+    );
+    assert!(!state.join(IGNORE_FILE).exists(), "half a file would stay");
     let text = String::from_utf8(output.stdout).unwrap();
     let after = |start: &str| text.split_once(start).map(|(_, rest)| rest.trim_start());
     assert!(
@@ -91,6 +99,7 @@ fn answers_and_says_what_could_not_be_written(world: &World) {
 fn records_the_end_once_there_is_room(world: &World) {
     let shown = answers(world.usual(&["--json", "status"]));
     assert!(shown["not_written"].is_null(), "{shown:#}");
+    assert!(world.at("state").join(IGNORE_FILE).exists());
     assert_eq!(shown["lanes"][0]["running"], false, "{shown:#}");
     let ends: i64 = held_open(&world.at("state").join(wf::DATABASE_FILE))
         .query_row(

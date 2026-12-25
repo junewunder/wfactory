@@ -161,7 +161,7 @@ pub fn plain_main(revision: Revision) -> ExitCode {
 }
 
 pub fn add_unit(state_dir: &Path, title: &str, body: &str, kind: &str) -> anyhow::Result<i64> {
-    std::fs::create_dir_all(state_dir)?;
+    logging::create_state_dir(state_dir)?;
     let now = now();
     let mut store = commands::open_store(state_dir, now)?;
     Ok(tracker::Tracker::new(&mut store)
@@ -170,7 +170,7 @@ pub fn add_unit(state_dir: &Path, title: &str, body: &str, kind: &str) -> anyhow
 }
 
 pub fn ensure_unit(state_dir: &Path, key: &str, new: &NewUnit<'_>) -> anyhow::Result<Ensured> {
-    std::fs::create_dir_all(state_dir)?;
+    logging::create_state_dir(state_dir)?;
     let now = now();
     let mut store = commands::open_store(state_dir, now)?;
     Ok(tracker::Tracker::new(&mut store).ensure(key, new, now)?)
