@@ -61,6 +61,8 @@ struct GatherInput<'a> {
     name: &'a str,
 }
 
+pub(crate) const GATHER_STEP: &str = "gather";
+
 type GatherLater = dyn Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync;
 
 #[derive(Clone, Copy)]
@@ -225,7 +227,7 @@ impl Cx<'_> {
     }
 
     fn is_next(&self, input: &LaterInput) -> Result<bool, Stop> {
-        if let Some(recorded) = self.next_step_is("gather", &GatherInput { name: input.name })? {
+        if let Some(recorded) = self.next_step_is(GATHER_STEP, &GatherInput { name: input.name })? {
             return Ok(recorded);
         }
         Ok(match input.since {
@@ -288,7 +290,7 @@ impl Cx<'_> {
                 cause: Cause::Unclassified,
             });
         }
-        let record: GatherRecord = self.step("gather", &GatherInput { name }, |cx, _| {
+        let record: GatherRecord = self.step(GATHER_STEP, &GatherInput { name }, |cx, _| {
             let failures = ToolFailures::during_gather();
             let record = match gather(cx, workspace) {
                 Ok(content) => GatherRecord::Content { content },

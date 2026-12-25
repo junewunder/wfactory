@@ -121,6 +121,7 @@ mod stack_lander;
 mod stack_toolchain;
 mod stale_lock;
 mod start;
+mod steps_taken;
 mod submit;
 mod t3;
 mod take;
@@ -133,6 +134,7 @@ mod tries;
 mod unapproved;
 mod undo;
 mod unit_refs;
+mod unit_time;
 mod unlanded;
 mod usage;
 mod verified;
@@ -370,6 +372,7 @@ pub use crate::stack_toolchain::STACK_TOOLCHAIN_FILE;
 pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
 };
+pub use crate::steps_taken::{StepTaken, Waited, WhichAttempt, steps_taken};
 pub use crate::submit::{Submitted, Submitter, submit, submit_fix, submit_waits};
 pub use crate::t3::{
     NotCopied, T3_CLAUDE_DRIVER, T3_HOME_VAR, T3_SESSIONS_TABLE, T3_STORE, ThreadSession,
@@ -392,6 +395,9 @@ pub use crate::tools::{
 pub use crate::tries::{RefusedTry, START_OVER_STEP, Try};
 pub use crate::unapproved::{Unapproved, UnapprovedIssue};
 pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};
+pub use crate::unit_time::{
+    Piece, Stretch, TimedStep, UnitTime, WaitedFor, covers, is_over, timed_steps,
+};
 pub use crate::unlanded::{LANDING_LIMIT, NotOver, Unlanded, not_over, unlanded};
 pub use crate::usage::{
     DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LONGEST_OUTAGE_WAIT, LimitHit, Outage, PROVIDER_OUTAGE_ENDED,

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Context;
 use jobs::bytes_in_words;
+use lane::covers;
 use os::Memory;
 use rusqlite::{Connection, params};
 use serde::Serialize;
@@ -10,7 +11,7 @@ use wf::Timestamp;
 
 use crate::calls::StateLog;
 use crate::lanes_spent::Life;
-use crate::spent::{covers, in_words};
+use crate::spent::in_words;
 use crate::spent_trend::median;
 
 const MINUTE_SECONDS: i64 = 60;

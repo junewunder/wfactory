@@ -26,7 +26,8 @@ pub struct Measured {
     pub output_tail: Option<String>,
 }
 
-const CHECK_OUT_STEP: &str = "check_out";
+pub(crate) const CHECK_OUT_STEP: &str = "check_out";
+pub(crate) const MEASURE_HEAD_STEP: &str = "measure_head";
 
 #[derive(Serialize)]
 struct CheckOutInput<'a> {
@@ -39,7 +40,7 @@ impl Cx<'_> {
         workspace: &Workspace,
         checks: &[RunCheck],
     ) -> Result<Vec<Measured>, Stop> {
-        let head = self.step("measure_head", &(), |cx, _| {
+        let head = self.step(MEASURE_HEAD_STEP, &(), |cx, _| {
             Ok(cx.git().head(&workspace.path).map_err(Error::from)?)
         })?;
         self.measured_at(workspace, Candidate::of(head), checks)

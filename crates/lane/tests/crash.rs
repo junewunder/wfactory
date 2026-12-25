@@ -29,6 +29,20 @@ fn resume(harness: &Harness, claim: &Claim) -> lane::Settled {
     )
 }
 
+fn sessions_listed(harness: &Harness, claim: &Claim) -> Vec<lane::StepTaken> {
+    let now = lane::Clock::now(&*harness.clock);
+    let mut steps = lane::steps_taken(
+        &harness.sql(),
+        claim.unit.id,
+        lane::WhichAttempt::Last,
+        None,
+        now,
+    )
+    .unwrap();
+    steps.retain(|step| step.kind.as_deref() == Some("session"));
+    steps
+}
+
 fn panic_on_first_sleep(harness: &Harness) {
     let armed = AtomicBool::new(true);
     harness.clock.on_sleep(move |_| {
@@ -115,6 +129,9 @@ fn a_job_that_ended_while_nobody_watched_is_read_on_resume() {
     });
     panic_on_first_sleep(&harness);
     crash(&harness, &claim, &harness.worker);
+    let cut_off = sessions_listed(&harness, &claim);
+    assert_eq!(cut_off.len(), 1);
+    assert_eq!(cut_off[0].ending(), "unfinished");
     let session = starts_of(&harness, "claude")[0].clone();
     harness.os.set(&session.name, exited(0));
     harness.clock.clear_on_sleep();
@@ -125,6 +142,10 @@ fn a_job_that_ended_while_nobody_watched_is_read_on_resume() {
     );
     assert_eq!(starts_of(&harness, "claude").len(), 1);
     assert_eq!(starts_of(&harness, "check-greeting").len(), 1);
+    let resumed = sessions_listed(&harness, &claim);
+    assert_eq!(resumed.len(), 1, "a replay is no second step: {resumed:?}");
+    assert_eq!(resumed[0].step, cut_off[0].step);
+    assert!(resumed[0].ending().starts_with("done"), "{resumed:?}");
 }
 
 #[test]

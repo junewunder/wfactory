@@ -646,6 +646,7 @@ impl Factory {
             | TrackerCommand::Question(_)
             | TrackerCommand::List { .. }
             | TrackerCommand::Show { .. }
+            | TrackerCommand::Steps { .. }
             | TrackerCommand::When { .. }
             | TrackerCommand::Claim { .. }
             | TrackerCommand::Renew { .. }

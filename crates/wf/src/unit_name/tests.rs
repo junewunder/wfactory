@@ -110,6 +110,7 @@ const TAKES_A_UNIT: &[Row] = &[
     ("tracker exempt", "which", &[U, "--why", "w"], Queued, Well),
     ("tracker unexempt", "which", &[U], Exempt, Well),
     ("tracker show", "id", &[U], Queued, Well),
+    ("tracker steps", "id", &[U], Queued, Well),
     ("tracker when", "ids", &[U], Queued, Well),
     ("tracker need", "id", &[U, "2"], Queued, Well),
     ("tracker need", "on", &["2", U], Queued, Well),

@@ -46,6 +46,7 @@ pub struct FactoryKnows<'a> {
     pub undoes_with: Option<&'a str>,
     pub names_within: Option<crate::room::NamesFactoriesWithin>,
     pub machine_file: Option<&'a Path>,
+    pub scopes: Option<&'a lane::Scopes>,
 }
 
 pub fn execute(

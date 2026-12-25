@@ -16,6 +16,7 @@ mod questions;
 mod recall;
 mod requeue;
 mod show;
+mod steps;
 mod tell;
 mod undo;
 mod units;
@@ -30,6 +31,7 @@ use done::done;
 use drop::drop_unit;
 use exempt::{exempt, unexempt};
 use label::label;
+use lane::WhichAttempt;
 use list::list;
 use needs::{need, unneed};
 use note::note;
@@ -39,6 +41,7 @@ use questions::{answer, question, withdraw};
 use recall::recall;
 use requeue::requeue;
 use show::show;
+use steps::steps;
 use tell::tell;
 use tracker::NewPriority;
 use undo::undo;
@@ -94,6 +97,14 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
         TrackerCommand::Unexempt { which, .. } => unexempt(which, call),
         TrackerCommand::List { state, labels, .. } => list(*state, labels, call),
         TrackerCommand::Show { id } => show(call.unit(id)?, call),
+        TrackerCommand::Steps { id, attempt, all } => {
+            let which = match (attempt, all) {
+                (Some(attempt), _) => WhichAttempt::Number(*attempt),
+                (None, true) => WhichAttempt::Every,
+                (None, false) => WhichAttempt::Last,
+            };
+            steps(call.unit(id)?, which, call)
+        }
         TrackerCommand::When { all: true, .. } => when(&Asked::EverythingQueued, call),
         TrackerCommand::When { ids, all: false } => when(&Asked::Units(call.units(ids)?), call),
         TrackerCommand::Need { id, on } => need(call.unit(id)?, &call.on(on)?, call),
