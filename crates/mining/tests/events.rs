@@ -334,6 +334,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "status.may_sleep_unknown",
     "status.not_read",
     "status.observation_unread",
+    "status.opened_sessions_not_read",
     "status.pinned_since_unknown",
     "status.sign_in_after_a_reboot_unknown",
     "status.wf_behind_unknown",

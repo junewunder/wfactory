@@ -136,6 +136,29 @@ impl World {
         }
     }
 
+    fn state(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.state_dir().join("state.db")).unwrap()
+    }
+
+    fn sessions_last_an_hour(&self) {
+        self.state()
+            .execute(
+                "UPDATE opened_session SET seen_at = started_at + 3600000",
+                [],
+            )
+            .unwrap();
+    }
+
+    fn status(&self) -> (Value, String) {
+        let answer = |args: &[&str]| {
+            let Output { status, stdout, .. } = self.command(args).output().unwrap();
+            assert!(status.success());
+            String::from_utf8(stdout).unwrap()
+        };
+        let shown: Value = serde_json::from_str(&answer(&["--json", "status"])).unwrap();
+        (shown["opened_sessions"].clone(), answer(&["status"]))
+    }
+
     fn server(&self) -> Server {
         let mut command = self.command(&["mcp"]);
         command.env_remove("CLAUDE_PID").stderr(Stdio::null());
@@ -303,4 +326,62 @@ fn neither_a_lanes_session_nor_a_programs_prompt_is_told() {
     let notice = "<task-notification>\n<task-id>1</task-id>\n</task-notification>";
     assert_eq!(world.prompt_of(SESSION, notice), Value::Null);
     world.assert_told(NEVER_STARTED);
+}
+
+#[test]
+fn status_counts_a_session_without_tools_and_gives_the_last_reason_it_was_told() {
+    let world = World::new();
+    world.starts(SESSION, "startup");
+    world.sessions_last_an_hour();
+    world.a_minute_passes();
+    world.assert_told(NEVER_STARTED);
+    let (figures, text) = world.status();
+    assert_eq!(figures["without_tools"], 1, "{figures}");
+    assert_eq!(
+        figures["reasons"][0]["reason"], "no_server_came",
+        "{figures}"
+    );
+    assert!(text.contains("1 of 1 sessions seen"), "{text}");
+
+    let server = world.server();
+    world.assert_quiet("it is served");
+    let (figures, text) = world.status();
+    assert_eq!(
+        (&figures["opened"], &figures["without_tools"]),
+        (&json!(1), &json!(0))
+    );
+    assert!(!text.contains("sessions seen"), "{text}");
+
+    server.dies();
+    world.assert_told(ENDED);
+    let (figures, _) = world.status();
+    assert_eq!(figures["reasons"][0]["reason"], "server_died", "{figures}");
+}
+
+#[test]
+fn status_counts_a_session_whose_hooks_could_not_open_the_state() {
+    let world = World::new();
+    let sql = world.state();
+    let understood: i64 = sql
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    sql.pragma_update(None, "user_version", understood + 1)
+        .unwrap();
+    world.starts(SESSION, "startup");
+    rusqlite::Connection::open(world.state_dir().join("log.db"))
+        .unwrap()
+        .execute("UPDATE event SET at = at - 3600000000", [])
+        .unwrap();
+    world.starts(SESSION, "resume");
+    sql.pragma_update(None, "user_version", understood).unwrap();
+    let (figures, text) = world.status();
+    assert_eq!(figures["opened"], 1, "{figures}");
+    assert_eq!(
+        figures["reasons"][0]["reason"], "state_not_opened",
+        "{figures}"
+    );
+    assert!(
+        text.contains("no build here could open the state"),
+        "{text}"
+    );
 }
