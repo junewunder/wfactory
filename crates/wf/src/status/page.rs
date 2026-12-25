@@ -555,6 +555,9 @@ impl<'a> Page<'a> {
 
     fn session(&self, html: &mut Html, session: &SessionLine) {
         html.quiet(&session.without_its_input(self.now()));
+        for line in session.runs_at_lines("") {
+            html.quiet(&line);
+        }
         if let Some(input) = session.last_call.as_ref().and_then(|call| call.input()) {
             self.said(html, input);
         }

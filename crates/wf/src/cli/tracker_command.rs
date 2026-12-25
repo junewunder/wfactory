@@ -239,8 +239,8 @@ pub enum TrackerCommand {
         all: bool,
     },
     #[command(
-        about = "Show one unit, how each session, review and check of its last attempt ended and where its output is, and every transition it went through",
-        after_help = "Renewals of one claim with nothing between them are one row, at the time of the first, with their number and the time of the last. A long actor's name is clipped, and names that look the same once clipped are numbered. --json holds every transition as a row of its own, and the full names."
+        about = "Show one unit, how each session, review and check of its last attempt ended and where its output is, the model and effort each session of every attempt was started with, and every transition it went through",
+        after_help = "Renewals of one claim with nothing between them are one row, at the time of the first, with their number and the time of the last. A long actor's name is clipped, and names that look the same once clipped are numbered.\n\nUnder sessions, each model and effort is the one the session or review was started with, as recorded then, with where it came from: a setting for the unit, its kind or the run, the program, the worker's default, or the provider's default when the worker names none. When a setting has changed since the last one started, or since one that still runs did, a line says what the next one starts with. A worker that changes brings its own model and effort, which are not named.\n\n--json holds every transition as a row of its own, and the full names."
     )]
     Show {
         #[arg(value_name = VALUE_NAME, help = UNIT)]

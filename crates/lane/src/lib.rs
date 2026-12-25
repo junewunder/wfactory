@@ -265,7 +265,7 @@ pub use crate::give_back::{give_back_builds, give_back_builds_for_room};
 pub use crate::hand_hold::{HeldByHand, go_on, hold_by_hand};
 pub use crate::hand_off::HandedOff;
 pub use crate::hand_over::{HANDED_OVER_STATUS, HandedOver, StackLanderSeen, hand_over};
-pub use crate::in_flight_sessions::{SessionInFlight, sessions_in_flight};
+pub use crate::in_flight_sessions::{RunsAt, SessionInFlight, sessions_in_flight};
 pub use crate::issue_queue::{
     HoldsFn, IssueHold, IssueListing, IssueQueue, ListedIssues, OpenPullRequest, TITLE_LEFT_OUT,
     TITLE_UNKNOWN, in_lane_order, issue_order,

@@ -328,6 +328,7 @@ fn ran(attempt: u32, step: u32, kind: StepKind) -> PastSession {
         output: None,
         submitted: None,
         recorded: None,
+        runs_at: None,
     }
 }
 

@@ -35,8 +35,8 @@ use crate::workspace::Workspace;
 use crate::{Cx, Error, NamedWorkers, Stop};
 use jobs::JobId;
 use tracker::{
-    BeforeAttempt, Cause, DEFAULT_WORKER, Effort, EndedAttempt, QuestionId, SessionSettings,
-    Setting, SettingValue, Tried,
+    BeforeAttempt, Cause, DEFAULT_WORKER, Effort, EndedAttempt, FollowsSettings, ModelAndEffort,
+    QuestionId, SessionSettings, Setting, SettingValue, StartedAt, Stated, Tried,
 };
 
 const SESSION_NEVER_STARTED: &str = "the service manager did not start the job of its session in time, or gave no answer when asked to";
@@ -392,6 +392,33 @@ fn as_set(choice: &WorkerChoice, settings: &SessionSettings) -> WorkerChoice {
         effort: settings.effort().or(choice.effort),
         ..choice.clone()
     }
+}
+
+fn stated(worker: &dyn Worker, choice: &WorkerChoice, set: &SessionSettings) -> ModelAndEffort {
+    let asked = as_set(choice, set);
+    ModelAndEffort {
+        model: Stated::of(
+            worker.asked_model(&asked),
+            set.model_setting(),
+            choice.model.as_deref(),
+        ),
+        effort: Stated::of(
+            worker.asked_effort(&asked).map(Effort::name),
+            set.effort_setting(),
+            choice.effort.map(Effort::name),
+        ),
+    }
+}
+
+fn follows_a_set_model(worker: &dyn Worker) -> bool {
+    const ANY: &str = "any-model";
+    worker.pinned_model().is_none() && worker.asked_model(&WorkerChoice::model(ANY)) == Some(ANY)
+}
+
+fn follows_a_set_effort(worker: &dyn Worker) -> bool {
+    Effort::ALL
+        .into_iter()
+        .all(|effort| worker.asked_effort(&WorkerChoice::default().effort(effort)) == Some(effort))
 }
 
 #[derive(Clone)]
@@ -1525,7 +1552,22 @@ impl<'a> Cx<'a> {
         if worker.pinned_model().is_some() {
             settings = settings.without_model();
         }
-        if settings != tracker::started_with(self.store.sql()?, effect).map_err(Error::from)? {
+        let started_at = StartedAt {
+            worker: name.to_owned(),
+            provider: worker.provider().to_owned(),
+            at: stated(worker, choice, &settings),
+            without_settings: stated(worker, choice, &SessionSettings::default()),
+            follows_settings: FollowsSettings {
+                worker: matches!(ask.picked_by, PickedBy::Settings(_))
+                    && !self.settings.keeps_worker_choice,
+                model: follows_a_set_model(worker),
+                effort: follows_a_set_effort(worker),
+            },
+        };
+        let conn = self.store.sql()?;
+        if settings != tracker::started_with(conn, effect).map_err(Error::from)?
+            || tracker::started_at(conn, effect).map_err(Error::from)? != Some(started_at.clone())
+        {
             let change = self.store.change().map_err(Error::from)?;
             crate::journal::refuse_unless_live(
                 self.fence,
@@ -1534,6 +1576,7 @@ impl<'a> Cx<'a> {
                 self.attempt,
             )?;
             tracker::keep_started_with(change.sql(), effect, &settings).map_err(Error::from)?;
+            tracker::keep_started_at(change.sql(), effect, &started_at).map_err(Error::from)?;
             change.commit().map_err(Error::from)?;
         }
         Ok(as_set(choice, &settings))
