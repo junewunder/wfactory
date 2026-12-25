@@ -70,7 +70,7 @@ fn checked_out_commit() -> String {
 }
 
 #[test]
-fn version_names_the_wfactory_revision_and_store_schema_without_opening_state() {
+fn version_names_the_workspaces_version_its_revision_and_store_schema_without_opening_state() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().join("absent");
     let version = String::from_utf8(wf(&state, &["--version"]).stdout).unwrap();
@@ -78,7 +78,8 @@ fn version_names_the_wfactory_revision_and_store_schema_without_opening_state() 
     assert_eq!(
         version,
         format!(
-            "wf wfactory {rev} (store schema {}), change note {}\n",
+            "wf wfactory {} {rev} (store schema {}), change note {}\n",
+            env!("CARGO_PKG_VERSION"),
             store::SCHEMA_VERSION,
             notes_in_the_source()
         )

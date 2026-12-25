@@ -213,7 +213,8 @@ fn version_reports_wfactory_even_outside_a_checkout() {
     assert!(output.status.success(), "{output:?}");
     let version = String::from_utf8(output.stdout).unwrap();
     let build = format!(
-        "toy wfactory {} (store schema {}), change note ",
+        "toy wfactory {} {} (store schema {}), change note ",
+        env!("CARGO_PKG_VERSION"),
         checked_out_commit(),
         store::SCHEMA_VERSION
     );
