@@ -20,6 +20,14 @@ pub enum Provider {
     Codex,
 }
 
+pub fn how_to_choose_one() -> String {
+    format!(
+        "it picks the writer and the reviewer of a change together, so that no provider reviews its own work. Label an issue {} or {} to choose who writes its change, or set {SHARE} to the percentage of unlabelled issues Codex writes",
+        Provider::Claude.label(),
+        Provider::Codex.label()
+    )
+}
+
 impl Provider {
     const ALL: [Provider; 2] = [Provider::Claude, Provider::Codex];
 

@@ -489,6 +489,7 @@ pub struct Settings {
     pub job_outputs_kept: jobs::OutputsKept,
     pub build: os::ThisBuild,
     pub resolvers: Vec<Resolver>,
+    pub keeps_worker_choice: bool,
 }
 
 impl Settings {
@@ -528,6 +529,7 @@ impl Settings {
             job_outputs_kept: jobs::DEFAULT_OUTPUTS_KEPT,
             build: build.into(),
             resolvers: Vec::new(),
+            keeps_worker_choice: false,
         }
     }
 }

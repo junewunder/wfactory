@@ -886,6 +886,7 @@ field lane::Settings::gh: Gh
 field lane::Settings::git_limit: std::time::Duration
 field lane::Settings::holder: String
 field lane::Settings::job_outputs_kept: jobs::old_outputs::OutputsKept
+field lane::Settings::keeps_worker_choice: bool
 field lane::Settings::labels: LabelFilter
 field lane::Settings::lease_ttl: jiff::SignedDuration
 field lane::Settings::machine_file: Option<std::path::PathBuf>
@@ -2013,6 +2014,7 @@ fn Factory::issue_lane(self, &str, IssueQueue) -> Factory, in impl Factory
 fn Factory::job_outputs_at_most(self, u64) -> Factory, in impl Factory
 fn Factory::job_outputs_whole_for(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::job_target(self, JobTarget) -> Factory, in impl Factory
+fn Factory::keeps_the_choice_of_worker(self, &str) -> Factory, in impl Factory
 fn Factory::lander(self, Lander) -> Factory, in impl Factory
 fn Factory::lane(self, &str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + 'static) -> Factory, in impl Factory
 fn Factory::lease(self, jiff::SignedDuration) -> Factory, in impl Factory

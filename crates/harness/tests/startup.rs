@@ -278,3 +278,17 @@ fn the_model_of_every_claude_worker_is_pinned_and_codexs_is_the_operators() {
     let codex = checkout.sets_model_of("codex");
     assert!(codex.status.success(), "{codex:?}");
 }
+
+#[test]
+fn a_worker_is_refused_at_each_place_with_the_labels_and_the_share_that_choose_one() {
+    let checkout = Checkout::new();
+    for env in [&[][..], &[("WFACTORY_CODEX_MODEL", "test-model")]] {
+        for place in [&[][..], &["--kind", "issue"], &["--unit", "1"]] {
+            let set = ["settings", "set", "--use-worker", "codex", "--note", "x"];
+            let refused = refusal(&checkout.says(&[&set[..], place].concat(), env));
+            for says in ["worker-claude", "worker-codex", "WFACTORY_CODEX_SHARE"] {
+                assert!(refused.contains(says), "{place:?} {says}: {refused}");
+            }
+        }
+    }
+}

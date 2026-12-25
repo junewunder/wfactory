@@ -55,6 +55,7 @@ pub struct Factory {
     programs: Programs,
     named_workers: lane::NamedWorkers,
     worker: Chosen<std::sync::Arc<dyn Worker + Send + Sync>>,
+    keeps_the_choice_of_worker: Chosen<Option<String>>,
     remote: Chosen<String>,
     branch: Chosen<String>,
     max_attempts: Chosen<u32>,
@@ -125,6 +126,7 @@ impl Factory {
             programs: Programs::new(),
             named_workers: BTreeMap::new(),
             worker: Chosen::by_wf(std::sync::Arc::new(ClaudeCode::new(DEFAULT_MODEL))),
+            keeps_the_choice_of_worker: Chosen::by_wf(None),
             remote: Chosen::by_wf(String::from("origin")),
             branch: Chosen::by_wf(String::from("main")),
             max_attempts: Chosen::by_wf(tracker::DEFAULT_MAX_ATTEMPTS),
@@ -671,6 +673,15 @@ impl Factory {
         self
     }
 
+    pub fn keeps_the_choice_of_worker(mut self, how_to_choose_one: &str) -> Factory {
+        assert!(
+            !how_to_choose_one.trim().is_empty(),
+            "say how to choose a worker in this factory: settings set --use-worker is refused with these words"
+        );
+        self.keeps_the_choice_of_worker = Chosen::by_factory(Some(how_to_choose_one.to_owned()));
+        self
+    }
+
     pub fn remote(mut self, remote: &str, branch: &str) -> Factory {
         self.remote = Chosen::by_factory(remote.to_owned());
         self.branch = Chosen::by_factory(branch.to_owned());
@@ -787,6 +798,7 @@ impl Factory {
                 at_most: *self.job_outputs_at_most,
             },
             resolvers: self.stack_lander_resolvers.clone(),
+            keeps_worker_choice: self.keeps_the_choice_of_worker.is_some(),
             ..Settings::new(holder, submit, os::ThisBuild::Running, self.gh.clone())
         }
     }
