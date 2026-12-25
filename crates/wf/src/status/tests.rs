@@ -1869,8 +1869,8 @@ fn status_shows_issues_in_the_order_lanes_take_them() {
     let ninth = issue_unit(&mut store, 9, &[], 3);
     let first = issue_unit(&mut store, 1, &[], 4);
     let mut tracker = Tracker::new(&mut store);
-    tracker.prioritize(ninth, 10).unwrap();
-    tracker.prioritize(first, -1).unwrap();
+    tracker.prioritize(ninth, 10, at(5)).unwrap();
+    tracker.prioritize(first, -1, at(5)).unwrap();
     let seen = super::QueueSeen {
         listed: vec![listed_issues(&[1, 2, 3, 4, 9], 8)],
         issue_kinds: vec![String::from("issue")],
@@ -1894,6 +1894,61 @@ fn status_shows_issues_in_the_order_lanes_take_them() {
 }
 
 #[test]
+fn status_shows_the_priority_of_an_issue_with_no_unit_or_only_a_dropped_one_at_once() {
+    let db = Db::new();
+    let mut store = db.store();
+    let first = issue_unit(&mut store, 1, &[], 1);
+    let dropped = issue_unit(&mut store, 3, &[], 1);
+    let mut tracker = Tracker::new(&mut store);
+    tracker.prioritize(dropped, 50, at(1)).unwrap();
+    tracker.drop_unit(dropped, "", at(2)).unwrap();
+    let seen = super::QueueSeen {
+        listed: vec![listed_issues(&[1, 2, 3, 4], 8)],
+        issue_kinds: vec![String::from("issue")],
+        ..super::QueueSeen::default()
+    };
+    let order = |store: &mut Store| {
+        let queue = super::queue(store, at(9), &seen).unwrap();
+        let mut text = String::new();
+        queue.human(&mut text);
+        let after = text.split_once("in this order:\n").unwrap().1;
+        after
+            .lines()
+            .take(4)
+            .map(|line| line.trim().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let of_first = format!("#1 \"task\" (unit {first})");
+    assert_eq!(
+        order(&mut store),
+        [
+            of_first.as_str(),
+            "#2 \"task 2\"",
+            "#3 \"task 3\"",
+            "#4 \"task 4\""
+        ]
+    );
+    for number in [3, 4] {
+        Tracker::new(&mut store)
+            .prioritize_issue(
+                &lane::issue_key("o/r", number),
+                tracker::NewPriority::First,
+                at(9),
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        order(&mut store),
+        [
+            "#4 \"task 4\" (priority 2)",
+            "#3 \"task 3\" (priority 1)",
+            of_first.as_str(),
+            "#2 \"task 2\""
+        ]
+    );
+}
+
+#[test]
 fn tracker_list_orders_a_factorys_issue_units_by_number_and_leaves_the_rest_in_place() {
     let db = Db::new();
     let mut store = db.store();
@@ -1903,7 +1958,9 @@ fn tracker_list_orders_a_factorys_issue_units_by_number_and_leaves_the_rest_in_p
         .unwrap();
     let second = issue_unit(&mut store, 2, &[], 3);
     let ninth = issue_unit(&mut store, 9, &[], 4);
-    Tracker::new(&mut store).prioritize(ninth, 10).unwrap();
+    Tracker::new(&mut store)
+        .prioritize(ninth, 10, at(5))
+        .unwrap();
     let mut listed = |issue_kinds: &[String]| -> Vec<UnitId> {
         let units = Tracker::new(&mut store).list(None).unwrap();
         lane::in_lane_order(units, issue_kinds)
@@ -2031,7 +2088,9 @@ fn the_titles_shown_are_the_first_in_the_lanes_order_whatever_their_numbers() {
     let db = Db::new();
     let mut store = db.store();
     let urgent = issue_unit(&mut store, 15, &[], 1);
-    Tracker::new(&mut store).prioritize(urgent, 10).unwrap();
+    Tracker::new(&mut store)
+        .prioritize(urgent, 10, at(1))
+        .unwrap();
     let shown = status_with_listed(&mut store, &(1..=20).collect::<Vec<_>>());
     let text = crate::output::Render::human(&shown);
     let first = format!("in this order:\n    #15 \"task\" (unit {urgent}, priority 10)\n    #1 ");

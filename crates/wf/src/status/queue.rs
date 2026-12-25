@@ -200,7 +200,8 @@ impl NextIssue {
             .strip_prefix(&format!("{number} "))
             .unwrap_or(&self.title);
         match (self.unit, self.priority) {
-            (None, _) => format!("{number} {title:?}"),
+            (None, 0) => format!("{number} {title:?}"),
+            (None, priority) => format!("{number} {title:?} (priority {priority})"),
             (Some(unit), 0) => format!("{number} {title:?} (unit {unit})"),
             (Some(unit), priority) => {
                 format!("{number} {title:?} (unit {unit}, priority {priority})")
@@ -637,7 +638,16 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             });
         }
     }
-    let keys: BTreeSet<&str> = all.iter().filter_map(|unit| unit.key.as_deref()).collect();
+    let keys: BTreeSet<&str> = all
+        .iter()
+        .filter(|unit| unit.state != State::Dropped)
+        .filter_map(|unit| unit.key.as_deref())
+        .collect();
+    let kept_priorities: BTreeMap<String, i64> = tracker
+        .kept_priorities()?
+        .into_iter()
+        .map(|kept| (kept.key, kept.priority))
+        .collect();
     for listed in &seen.listed {
         shown.listed.push(ListedLine {
             repo: listed.repo.clone(),
@@ -699,7 +709,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
                     next.push(NextIssue {
                         number: issue.number,
                         unit: None,
-                        priority: 0,
+                        priority: kept_priorities.get(&key).copied().unwrap_or_default(),
                         title: issue.title.clone(),
                         labels: vec![listed.label.clone()],
                     });

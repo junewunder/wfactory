@@ -111,13 +111,26 @@ pub enum TrackerCommand {
     },
     #[command(
         about = "Set a unit's priority on this machine: claiming takes the highest first, then the oldest, or the lowest number among the issues a GitHub issue lane lists",
-        after_help = "Every unit starts at 0, and a listed GitHub issue with no unit yet counts as 0. A negative priority waits behind the rest. A priority moves no unit past an unmet need, a hold or a claim on another machine. Each machine keeps its own store, so set the priority on every machine whose lanes should follow it."
+        after_help = "Every unit starts at 0, and so does a listed GitHub issue with no unit yet. For such an issue the priority is kept under its number: lanes take the issue by it, and its unit gets it when a lane takes the issue. No unit is made. If the last listing does not hold the issue, for example because it lacks the label, the priority is kept all the same and the answer says so. Closing an issue ends the priority set before it, kept or on its unit, so an issue opened again starts at 0. --first goes one above everything that now waits in the queue, so the last issue put first is taken first. A negative priority waits behind the rest. A priority moves no unit past an unmet need, a hold or a claim on another machine. Each machine keeps its own store, so set the priority on every machine whose lanes should follow it."
     )]
     Prioritize {
-        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        #[arg(
+            value_name = VALUE_NAME,
+            help = "The unit by its id or key, or the issue, which needs no unit yet, as OWNER/REPO#N or issue:N"
+        )]
         id: UnitName,
-        #[arg(allow_negative_numbers = true, help = "The new priority")]
-        priority: i64,
+        #[arg(
+            allow_negative_numbers = true,
+            required_unless_present = "first",
+            help = "The new priority"
+        )]
+        priority: Option<i64>,
+        #[arg(
+            long,
+            conflicts_with = "priority",
+            help = "Put it above everything that now waits, in place of a priority"
+        )]
+        first: bool,
         #[arg(
             long,
             alias = "why",

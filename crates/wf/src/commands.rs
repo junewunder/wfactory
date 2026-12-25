@@ -16,7 +16,7 @@ use tracker::{Acting, On, Tracker, UnitId};
 
 use crate::cli::{Command, ReportCommand};
 use crate::output::{Output, Render};
-use crate::unit_name::{Needed, Repositories, UnitName};
+use crate::unit_name::{Needed, Repositories, UnitName, UnitOrIssue};
 use find::find;
 use log::show_log;
 use reports::{show_decisions, tools_in_log};
@@ -38,6 +38,7 @@ pub struct FactoryKnows<'a> {
     pub branch: Option<&'a str>,
     pub probes: Option<&'a [String]>,
     pub drafts: Option<&'a lane::Drafts>,
+    pub gh: Option<&'a lane::Gh>,
     pub issue_kinds: &'a [String],
     pub lane_kinds: &'a [lane::LaneKind],
     pub expects: Option<&'a std::collections::BTreeMap<String, SignedDuration>>,
@@ -201,6 +202,10 @@ impl Call<'_> {
 
     fn needed(self, needs: &[Needed]) -> anyhow::Result<Vec<On>> {
         needs.iter().map(|needed| self.on(needed)).collect()
+    }
+
+    fn unit_or_issue(self, name: &UnitName) -> anyhow::Result<UnitOrIssue> {
+        self.reading(|tracker, repositories| name.unit_or_issue(tracker, repositories))
     }
 
     fn issue_key(self, name: &UnitName) -> anyhow::Result<String> {

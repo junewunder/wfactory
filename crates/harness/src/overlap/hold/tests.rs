@@ -165,7 +165,7 @@ impl World {
                 )
                 .unwrap()
                 .id();
-            tracker.prioritize(id, priority).unwrap();
+            tracker.prioritize(id, priority, now).unwrap();
             id
         })
     }
@@ -600,6 +600,20 @@ fn when_the_issue_let_through_is_held_elsewhere_the_lane_takes_the_next_one() {
         .unwrap();
     assert!(world.held().contains_key(&62));
     assert_eq!(world.takes(), Some(62));
+}
+
+#[test]
+fn when_every_issue_overlaps_as_much_the_one_with_the_highest_kept_priority_goes() {
+    let world = World::new(&[names(61, &["src/0.rs"]), names(62, &["src/0.rs"])]);
+    world.in_flight(50, &["src/0.rs"]);
+    assert_eq!(world.held().into_keys().collect::<Vec<_>>(), [62]);
+    let now = world.harness.clock.now();
+    world
+        .tracked(|tracker| {
+            tracker.prioritize_issue(&issue_key(REPO, 62), tracker::NewPriority::First, now)
+        })
+        .unwrap();
+    assert_eq!(world.held().into_keys().collect::<Vec<_>>(), [61]);
 }
 
 #[test]

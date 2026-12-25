@@ -4332,7 +4332,7 @@ fn prioritized(machine: &Machine, number: u64, priority: i64, now: Timestamp) {
         )
         .unwrap()
         .id();
-    tracker.prioritize(id, priority).unwrap();
+    tracker.prioritize(id, priority, now).unwrap();
 }
 
 fn taken_in_order(harness: &Harness, gh: &Gh) -> Vec<String> {
@@ -4405,6 +4405,128 @@ fn a_prioritized_issue_past_the_listing_limit_is_still_taken_first() {
         taken_in_order(&harness, &fake.gh()),
         [key(500), key(1), key(2)],
         "#501 cannot be read on GitHub and keeps no other issue back"
+    );
+}
+
+fn put(harness: &Harness, number: u64, new: tracker::NewPriority) -> i64 {
+    let mut store = harness.store();
+    let set = Tracker::new(&mut store).prioritize_issue(&key(number), new, harness.clock.now());
+    match set.unwrap() {
+        tracker::Prioritized::Issue(kept) => kept.priority,
+        tracker::Prioritized::Unit(unit) => panic!("{unit:?}"),
+    }
+}
+
+fn closed_and_opened_again(fake: &FakeGh, number: u64, closed: Timestamp) {
+    for file in ["listing", "fresh"] {
+        let path = fake.state.join(file);
+        let mut answer: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        answer["data"]["repository"][format!("i{number}")]["timelineItems"] =
+            serde_json::json!({"nodes": [{"createdAt": closed}]});
+        std::fs::write(&path, answer.to_string()).unwrap();
+    }
+}
+
+#[test]
+fn the_highest_of_ten_listed_issues_is_taken_next_once_it_is_put_first() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    let ten: Vec<u64> = (71..=80).collect();
+    ready_on_github(&fake, &ten, &[], &[]);
+    prioritized(&machine, 72, 3, harness.clock.now());
+    let first = put(&harness, 79, tracker::NewPriority::First);
+    let later = put(&harness, 80, tracker::NewPriority::First);
+    assert!(3 < first && first < later, "{first} {later}");
+    assert!(machine.unit_under(80).is_none(), "no unit before the take");
+    assert_eq!(
+        taken_in_order(&harness, &fake.gh()),
+        [key(80), key(79), key(72)],
+        "the one put first last is taken first"
+    );
+    assert_eq!(machine.unit_under(80).unwrap().priority, later);
+    assert_eq!(machine.unit_under(79).unwrap().priority, first);
+}
+
+#[test]
+fn a_priority_set_before_its_issue_was_closed_does_not_come_back_when_it_is_opened_again() {
+    for (closed_after, order, priority) in [
+        (SignedDuration::from_mins(1), [71, 72, 73], 0),
+        (SignedDuration::from_mins(-1), [73, 71, 72], 5),
+    ] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        ready_on_github(&fake, &[71, 72, 73], &[], &[]);
+        put(&harness, 73, tracker::NewPriority::Exactly(5));
+        closed_and_opened_again(&fake, 73, harness.clock.now() + closed_after);
+        assert_eq!(
+            taken_in_order(&harness, &fake.gh()),
+            order.map(key),
+            "closed {closed_after:#} after the priority was set"
+        );
+        let unit = Machine::first(&harness).unit_under(73).unwrap();
+        assert_eq!(unit.priority, priority);
+    }
+}
+
+#[test]
+fn a_queued_units_priority_does_not_come_back_once_its_issue_is_closed_and_opened_again() {
+    for (closed_after, order, priority) in [
+        (SignedDuration::from_mins(1), [71, 72, 73], 0),
+        (SignedDuration::from_mins(-1), [73, 71, 72], 5),
+    ] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        let machine = Machine::first(&harness);
+        ready_on_github(&fake, &[71, 72, 73], &[], &[]);
+        put(&harness, 73, tracker::NewPriority::Exactly(5));
+        let mut store = harness.store();
+        let new = tracker::NewUnit {
+            title: "issue 73",
+            kind: ISSUE_KIND,
+            labels: &[READY.to_owned()],
+            ..tracker::NewUnit::default()
+        };
+        Tracker::new(&mut store)
+            .ensure_outside(&key(73), &new, harness.clock.now())
+            .unwrap();
+        assert_eq!(machine.unit_under(73).unwrap().priority, 5);
+        closed_and_opened_again(&fake, 73, harness.clock.now() + closed_after);
+        assert_eq!(taken_in_order(&harness, &fake.gh()), order.map(key));
+        assert_eq!(machine.unit_under(73).unwrap().priority, priority);
+    }
+}
+
+#[test]
+fn an_issue_closed_since_its_listing_was_read_is_taken_without_its_old_priority() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    ready_on_github(&fake, &[71, 72, 73], &[], &[]);
+    put(&harness, 73, tracker::NewPriority::Exactly(5));
+    let listing = std::fs::read(fake.state.join("listing")).unwrap();
+    closed_and_opened_again(
+        &fake,
+        73,
+        harness.clock.now() + SignedDuration::from_mins(1),
+    );
+    std::fs::write(fake.state.join("listing"), listing).unwrap();
+    taken_in_order(&harness, &fake.gh());
+    let unit = Machine::first(&harness).unit_under(73).unwrap();
+    assert_eq!(unit.priority, 0);
+}
+
+#[test]
+fn a_prioritized_issue_with_no_unit_past_the_listing_limit_is_taken_first() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let full: Vec<u64> = (1..=u64::from(lane::ISSUE_LIST_LIMIT)).collect();
+    ready_on_github(&fake, &full, &[], &[500]);
+    created_in_order(&fake, &full);
+    put(&harness, 500, tracker::NewPriority::First);
+    assert_eq!(
+        taken_in_order(&harness, &fake.gh()),
+        [key(500), key(1), key(2)]
     );
 }
 
@@ -4690,6 +4812,30 @@ fn a_lane_waiting_out_held_issues_looks_again_once_a_queued_unit_is_prioritized(
     };
     assert_eq!([looks_after_a_poll(), looks_after_a_poll()], [1, 1]);
     prioritized(&machine, 71, 5, harness.clock.now());
+    assert_eq!([looks_after_a_poll(), looks_after_a_poll()], [2, 2]);
+}
+
+#[test]
+fn a_lane_waiting_out_held_issues_looks_again_once_an_issue_with_no_unit_is_prioritized() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    hand_run_pull_request(&harness, &fake, 71);
+    ready_on_github(&fake, &[71], &[], &[]);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = fake.gh();
+    setup.kind = Some(LaneKind::issues("issues", READY_QUEUE));
+    let mut looks_after_a_poll = || {
+        assert!(
+            lane::work(&mut setup, &just_works(), Mode::Once)
+                .unwrap()
+                .is_empty()
+        );
+        harness.clock.advance(IDLE);
+        fake.called("issue list")
+    };
+    assert_eq!([looks_after_a_poll(), looks_after_a_poll()], [1, 1]);
+    put(&harness, 72, tracker::NewPriority::First);
     assert_eq!([looks_after_a_poll(), looks_after_a_poll()], [2, 2]);
 }
 
