@@ -411,9 +411,9 @@ impl Submission {
     }
 }
 
-pub fn fresh_session_id(store: uuid::Uuid, effect: i64) -> String {
+pub fn fresh_session_id(sessions_from: uuid::Uuid, effect: i64) -> String {
     let effect = u128::from(effect.unsigned_abs() & 0x0000_ffff_ffff_ffff);
-    uuid::Uuid::from_u128(store.as_u128() ^ effect)
+    uuid::Uuid::from_u128(sessions_from.as_u128() ^ effect)
         .hyphenated()
         .to_string()
 }
@@ -1201,7 +1201,7 @@ impl<'a> Cx<'a> {
                 };
             }
             SessionStart::Fresh {
-                id: fresh_session_id(self.store.id(), in_flight.effect),
+                id: fresh_session_id(self.store.sessions_from(), in_flight.effect),
             }
         });
         let session = Self::conversation(dir, ask, &session, &transcript);
@@ -1418,7 +1418,7 @@ impl<'a> Cx<'a> {
 
     fn session_start(&self, dir: &Path, ask: &WorkerAsk<'_>, effect: i64) -> SessionStart {
         let fresh = SessionStart::Fresh {
-            id: fresh_session_id(self.store.id(), effect),
+            id: fresh_session_id(self.store.sessions_from(), effect),
         };
         let Some(earlier) = ask.continues else {
             return fresh;

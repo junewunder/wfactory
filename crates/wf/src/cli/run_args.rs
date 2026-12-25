@@ -260,3 +260,19 @@ pub struct CleanArgs {
     )]
     pub cache: bool,
 }
+
+#[derive(Debug, Clone, Args)]
+pub struct RestoreArgs {
+    #[arg(help = "The folder that backup made")]
+    pub dir: std::path::PathBuf,
+    #[arg(
+        long,
+        help = "Take the place of the state here, which is set aside whole under set-aside in the state directory"
+    )]
+    pub replace: bool,
+    #[arg(
+        long,
+        help = "Give the copy an id of its own, so that its services and jobs are not those of the original on the same account"
+    )]
+    pub moved: bool,
+}

@@ -1,0 +1,2 @@
+What changed: Every factory has the command restore, which puts a folder that backup made back as the factory's state, in the same checkout or in another, on this machine or another. backup.json has the field folders, with where the factory was.
+What to do: Nothing, unless your factory has a command of its own named restore: give it another name. To restore a backup made before this, add folders to its backup.json: restore says what to write.

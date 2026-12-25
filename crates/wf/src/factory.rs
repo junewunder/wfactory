@@ -14,6 +14,7 @@ mod landing;
 mod mcp;
 mod needed_checks;
 mod news;
+mod restore;
 mod run_changes;
 mod schedule;
 mod session;

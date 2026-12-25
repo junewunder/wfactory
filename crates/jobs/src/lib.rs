@@ -859,6 +859,30 @@ impl<'a> Jobs<'a> {
         live.into_iter().map(|id| self.observe(id, now)).collect()
     }
 
+    pub fn end_unseen(&mut self, why: &str, now: Timestamp) -> Result<Vec<Job>, Error> {
+        let mut ended = Vec::new();
+        for job in self.list(None)? {
+            let (event, how) = match job.state {
+                State::Launching => (Event::LaunchTimedOut, lost(why)),
+                State::Running => (Event::Vanished, lost(why)),
+                State::Stopping => (Event::Gone, Ended::Stopped),
+                State::Exited | State::Stopped | State::Killed | State::Lost => continue,
+            };
+            let outcome = Outcome {
+                ending: Ending::from(how),
+                ended_at: now,
+                launch_failed_on: None,
+            };
+            let (after, outcome) =
+                self.recorded(&job, event, JOBS_ACTOR, why, Some(outcome), now)?;
+            if let Some(outcome) = &outcome {
+                log_ended(&after, outcome);
+            }
+            ended.push(after);
+        }
+        Ok(ended)
+    }
+
     pub fn sweep(&mut self) -> Result<Vec<JobName>, Error> {
         let mut swept = Vec::new();
         let names = self.os.names(&self.prefix)?;
@@ -1034,10 +1058,27 @@ impl<'a> Jobs<'a> {
         outcome: Option<Outcome>,
         now: Timestamp,
     ) -> Result<Job, Error> {
+        let (after, outcome) = self.recorded(seen, event, actor, note, outcome, now)?;
+        if let Some(outcome) = &outcome {
+            log_ended(&after, outcome);
+            self.forget(&after);
+        }
+        Ok(after)
+    }
+
+    fn recorded(
+        &mut self,
+        seen: &Job,
+        event: Event,
+        actor: &str,
+        note: &str,
+        outcome: Option<Outcome>,
+        now: Timestamp,
+    ) -> Result<(Job, Option<Outcome>), Error> {
         let mut change = self.store.change()?;
         let job = load_job(change.sql(), seen.id)?;
         if job.state != seen.state {
-            return Ok(job);
+            return Ok((job, None));
         }
         let to = step(job.state, event)?;
         let outcome = to.is_final().then(|| {
@@ -1088,11 +1129,13 @@ impl<'a> Jobs<'a> {
         )?;
         let after = load_job(change.sql(), job.id)?;
         change.commit()?;
-        if let Some(outcome) = &outcome {
-            log_ended(&after, outcome);
-            self.forget(&after);
-        }
-        Ok(after)
+        Ok((after, outcome))
+    }
+}
+
+fn lost(why: &str) -> Ended {
+    Ended::Lost {
+        why: why.to_owned(),
     }
 }
 

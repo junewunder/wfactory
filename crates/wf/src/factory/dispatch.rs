@@ -231,6 +231,7 @@ impl Factory {
                     self.back_up(&os::Systemd::new(), dir, state_dir, clock(), out)
                 })
             }
+            FactoryCommand::Restore(args) => self.restore(&crate::up::systemd(), args, &cli.global),
             FactoryCommand::Status(args) => self.answers_status(args, &cli.global),
             FactoryCommand::Unapproved(args) => {
                 crate::run(&cli.global, "unapproved", |state_dir, clock, out| {
