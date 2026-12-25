@@ -97,14 +97,32 @@ impl World {
         self.hook_with(|_| {}, session, event, fields);
     }
 
+    fn patched_by_codex(&self, session: &str, patch: &str, meanwhile: &str) {
+        let call = json!({"tool_name": "apply_patch", "tool_use_id": "p", "tool_input": {"command": patch}, "tool_response": ""});
+        self.hook_as("codex", |_| {}, session, "PreToolUse", &call);
+        sh(&self.repo(), meanwhile);
+        self.hook_as("codex", |_| {}, session, "PostToolUse", &call);
+    }
+
     fn hook_with(&self, set: impl Fn(&mut Command), session: &str, event: &str, fields: &Value) {
+        self.hook_as("claude-code", set, session, event, fields);
+    }
+
+    fn hook_as(
+        &self,
+        app: &str,
+        set: impl Fn(&mut Command),
+        session: &str,
+        event: &str,
+        fields: &Value,
+    ) {
         let mut input =
             json!({"session_id": session, "cwd": self.repo(), "hook_event_name": event});
         input
             .as_object_mut()
             .unwrap()
             .extend(fields.as_object().unwrap().clone());
-        let mut command = self.command(&["hook", "claude-code"]);
+        let mut command = self.command(&["hook", app]);
         set(&mut command);
         let mut child = command.spawn().unwrap();
         let mut stdin = child.stdin.take().unwrap();
@@ -112,9 +130,11 @@ impl World {
         drop(stdin);
         let output = child.wait_with_output().unwrap();
         assert!(
-            output.status.success() && output.stdout.is_empty() && output.stderr.is_empty(),
+            output.status.success() && output.stderr.is_empty(),
             "{output:?}"
         );
+        let nothing = if app == "codex" { "{}\n" } else { "" };
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), nothing);
         assert_eq!(
             self.logged("'hook.failed', 'hook.panicked', 'hook.over_time'"),
             Vec::<String>::new()
@@ -147,24 +167,12 @@ impl World {
     }
 
     fn whose(&self, session: &str) -> BTreeMap<String, String> {
-        let note = self.note(session);
-        let changed = note["changed"].as_array().cloned().unwrap_or_default();
-        changed
-            .iter()
-            .map(|changed| {
-                let whose = match changed["whose"].as_str() {
-                    Some(word) => word.to_owned(),
-                    None => changed["whose"]["one_of"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|session| session["id"].as_str().unwrap())
-                        .collect::<Vec<_>>()
-                        .join("|"),
-                };
-                (changed["path"].as_str().unwrap().to_owned(), whose)
-            })
-            .collect()
+        whose_in(&self.note(session))
+    }
+
+    fn whose_in_codex(&self, session: &str) -> BTreeMap<String, String> {
+        let kept = self.folder(&format!("state/together/notes/codex.{session}.json"));
+        whose_in(&serde_json::from_slice(&std::fs::read(kept).unwrap()).unwrap())
     }
 
     fn logged(&self, names: &str) -> Vec<String> {
@@ -190,6 +198,26 @@ impl World {
         std::fs::write(&path, "").unwrap();
         calls.lines().map(str::to_owned).collect()
     }
+}
+
+fn whose_in(note: &Value) -> BTreeMap<String, String> {
+    let changed = note["changed"].as_array().cloned().unwrap_or_default();
+    changed
+        .iter()
+        .map(|changed| {
+            let whose = match changed["whose"].as_str() {
+                Some(word) => word.to_owned(),
+                None => changed["whose"]["one_of"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|session| session["id"].as_str().unwrap())
+                    .collect::<Vec<_>>()
+                    .join("|"),
+            };
+            (changed["path"].as_str().unwrap().to_owned(), whose)
+        })
+        .collect()
 }
 
 fn its<const N: usize>(paths: [&str; N]) -> BTreeMap<String, String> {
@@ -342,6 +370,22 @@ fn a_call_that_edits_one_file_is_not_said_to_have_changed_another() {
     let mut ones = its(["one", "three"]);
     ones.extend(all(["two"], &either));
     assert_eq!(world.whose(ONE), ones);
+}
+
+#[test]
+fn a_codex_patch_changes_every_file_it_names_also_those_it_moves_away_or_deletes_and_no_other() {
+    let world = World::new();
+    let start = json!({"source": "startup"});
+    world.hook_as("codex", |_| {}, TWO, "SessionStart", &start);
+    world.patched_by_codex(
+        TWO,
+        "*** Begin Patch\n*** Update File: one\n@@\n-first\n+x\n*** Update File: two\n*** Move to: sub/moved\n@@\n-first\n+x\n*** Delete File: three\n*** End Patch",
+        "echo x > one; rm two three; echo x > sub/moved; echo x > four; rm sub/six",
+    );
+    assert_eq!(
+        world.whose_in_codex(TWO),
+        its(["one", "sub/moved", "three", "two"])
+    );
 }
 
 #[test]

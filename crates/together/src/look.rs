@@ -274,7 +274,7 @@ impl Looker<'_> {
                 .or_default()
                 .is_new |= listed.is_new;
         }
-        let edited = here.iter().filter_map(|call| call.only.as_ref());
+        let edited = here.iter().flat_map(|call| &call.only_files).flatten();
         let known = self.known.iter().flat_map(|known| &known.files);
         for path in edited.chain(known.map(|file| &file.path)) {
             if !candidates.contains_key(path.0.as_os_str()) {

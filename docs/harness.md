@@ -677,7 +677,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A change no call was running for, such as one by a person's editor, is in no note.
      A file is also kept with its content, as a SHA-256 that `together::content_of` makes for comparing.
      A file git ignores is noted only when an edit tool names it, and one that only came with a merge, a pull, a rebase or another branch is not noted.
-     A call is looked at in one work tree: that of the file it edits, else the one its command enters first, else the session's folder.
+     A call is looked at in one work tree: that of the first file it edits, else the one its command enters first, else the session's folder.
      What was changed before the session began is not in the note: ask `wf::first_look::changed_before`.
      The note's `looked_after` names each call after which a look was finished, the work tree it looked at, and whether the call was over by then.
      A call that is not in it may have changed files nobody saw: that there is a note does not show that somebody looked.
@@ -758,8 +758,12 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      The same session hears of an issue again only when the line on it changed, and never of a unit it holds itself.
      A lane's own session is told nothing, since its unit brought it the issue.
 
-   `mcp --install` sets the hooks for Claude Code; other apps get none yet.
-   A session started in a folder below the checkout's top gets none either, since Claude Code reads no settings from above it; one that moves there later keeps them.
+   `mcp --install` sets the hooks for Claude Code and for Codex, and the same handlers, guards and start lines answer both; other apps get none yet.
+   A Claude Code session started in a folder below the checkout's top gets none, since Claude Code reads no settings from above it; one that moves there later keeps them.
+   Codex runs them only after a person trusted the project, which it asks about when it starts there, and then each hook, with `/hooks` in that session.
+   It keeps that trust by the text of `.codex/hooks.json` and asks everybody again when it changes, so do not edit wf's entries there.
+   An edit in Codex is a patch that may touch many files: `wf::hook::App::edited_files` names them all for either app, and `wf::hook::App::removed_files` those a patch moves away or deletes.
+   A lane's Codex session starts with hooks off, and `recaps::register_hook` writes recaps of Claude Code sessions only, since it reads their transcript.
 
    Check the jobs and tools in a fresh session.
    When you try the first units in step 4, check that the session can start without reconstructing its assignment or deciding whether the machine has room for a job.

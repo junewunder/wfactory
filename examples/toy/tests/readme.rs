@@ -41,7 +41,7 @@ const ENTRIES: &[Entry] = &[
     },
     Entry {
         command: "myfactory mcp --install",
-        readme_says: "writes .mcp.json, .claude/settings.json and their launchers; commit all four",
+        readme_says: "writes .mcp.json, .claude/settings.json, .codex/hooks.json and two launchers; commit all five",
         offline: a_factory_writes_its_mcp_files,
     },
     Entry {
@@ -364,13 +364,15 @@ fn a_factory_writes_its_mcp_files(stranger: &mut Stranger, words: &[&str]) -> Re
         .as_str()
         .and_then(|start| start.split_once("exec sh \"$top/")?.1.strip_suffix('"'))
         .ok_or_else(|| format!(".mcp.json starts no launcher: {written}"))?;
-    let settings = std::fs::read_to_string(stranger.factory_repo.join(".claude/settings.json"))
-        .map_err(|error| format!(".claude/settings.json: {error}"))?;
     let hook_launcher = Path::new(launcher).with_file_name("hook.sh");
     let hook_launcher = hook_launcher.display().to_string();
-    ensure(settings.contains(&hook_launcher), || {
-        format!(".claude/settings.json starts no {hook_launcher}: {settings}")
-    })?;
+    for hooks in [".claude/settings.json", ".codex/hooks.json"] {
+        let set = std::fs::read_to_string(stranger.factory_repo.join(hooks))
+            .map_err(|error| format!("{hooks}: {error}"))?;
+        ensure(set.contains(&hook_launcher), || {
+            format!("{hooks} starts no {hook_launcher}: {set}")
+        })?;
+    }
     for launcher in [launcher, &hook_launcher] {
         ensure(stranger.factory_repo.join(launcher).is_file(), || {
             format!("it wrote no launcher at {launcher}")

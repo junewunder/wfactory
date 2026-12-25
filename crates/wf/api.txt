@@ -1394,6 +1394,8 @@ field os::manager_calls::UnitsHeld::units: u64
 field os::memory::Memory::Known::bytes: u64
 field os::memory::Memory::Unknown::why: String
 field os::name::BadName::0: String
+field os::process::Process::pid: u32
+field os::process::Process::started: i64
 field os::program::FoundProgram::NotExecutable::0: std::path::PathBuf
 field os::promised::NotAdmitted::LockBusy::why: String
 field os::promised::NotAdmitted::Unreachable::0: os::Unreachable
@@ -2143,10 +2145,14 @@ field tracker::when::When::until: Option<jiff::Timestamp>
 field wf::cli::report_command::DecisionsAsked::all: bool
 field wf::cli::report_command::DecisionsAsked::by: Option<String>
 field wf::cli::report_command::DecisionsAsked::run: Option<i64>
+field wf::install::CodexHooksInstalled::done: wf::install::Written
+field wf::install::CodexHooksInstalled::launcher: std::path::PathBuf
+field wf::install::CodexHooksInstalled::path: std::path::PathBuf
 field wf::install::HooksInstalled::done: wf::install::Written
 field wf::install::HooksInstalled::launcher: std::path::PathBuf
 field wf::install::HooksInstalled::path: std::path::PathBuf
 field wf::install::McpInstalled::checked_line: Option<String>
+field wf::install::McpInstalled::codex_hooks: wf::install::CodexHooksInstalled
 field wf::install::McpInstalled::done: wf::install::Written
 field wf::install::McpInstalled::hooks: wf::install::HooksInstalled
 field wf::install::McpInstalled::launcher: std::path::PathBuf
@@ -2770,8 +2776,8 @@ fn first_look::work_tree_holding(&std::path::Path) -> Option<(first_look::WorkTr
 fn github_repository::github_repository(&std::path::Path) -> Result<String, String>
 fn guard::Asked::call(&self) -> &hook::Call, in impl<'a> guard::Asked<'a>
 fn guard::Asked::command(&self) -> Option<&str>, in impl<'a> guard::Asked<'a>
-fn guard::Asked::edited_file(&self) -> Option<&std::path::Path>, in impl<'a> guard::Asked<'a>
-fn guard::Asked::edited_path_in_checkout(&self) -> Option<&std::path::Path>, in impl<'a> guard::Asked<'a>
+fn guard::Asked::edited_files(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
+fn guard::Asked::edited_paths_in_checkout(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::event(&self) -> &hook::Event, in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran(&self) -> &[report::shell::Ran], in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl<'a> guard::Asked<'a>
@@ -2781,10 +2787,12 @@ fn guard::Example::edits(&str) -> guard::Example, in impl guard::Example
 fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
 fn guard::faults(&[guard::Guard]) -> Vec<String>
 fn harness_tools() -> impl Iterator<Item = &'static str>
-fn hook::App::edited_file(self, &hook::Call) -> Option<&std::path::Path>, in impl hook::App
+fn hook::App::edited_files(self, &hook::Call) -> Vec<&std::path::Path>, in impl hook::App
 fn hook::App::has_a_tool_that_changes_no_file(self, &hook::Call) -> bool, in impl hook::App
 fn hook::App::leaves_its_command_running(self, &hook::Call, &hook::Ended) -> bool, in impl hook::App
 fn hook::App::read_file(self, &hook::Call) -> Option<&std::path::Path>, in impl hook::App
+fn hook::App::removed_files(self, &hook::Call) -> Vec<&std::path::Path>, in impl hook::App
+fn hook::App::session_process(self) -> Option<os::process::Process>, in impl hook::App
 fn hook::App::shell_command(self, &hook::Call) -> Option<&str>, in impl hook::App
 fn hook::StateDir::find(&self) -> anyhow::Result<std::path::PathBuf>, in impl hook::StateDir
 fn hook::sent_by_a_program(&str) -> bool
@@ -2911,6 +2919,7 @@ fn os::line::Ticket::unnamed_unless_of(self, &str) -> os::line::Ticket, in impl 
 fn os::memory::Memory::known(&self) -> Option<u64>, in impl os::memory::Memory
 fn os::name::JobName::as_str(&self) -> &str, in impl os::name::JobName
 fn os::name::JobName::systemd_unit(&self) -> String, in impl os::name::JobName
+fn os::process::Process::still_runs(&self) -> bool, in impl os::process::Process
 fn os::promised::Admission::clear(&self, &os::name::JobName) -> Result<(), os::Unreachable>, in impl os::promised::Admission
 fn os::promised::Admission::end_place(&self, &os::name::JobName) -> Result<(), os::Unreachable>, in impl os::promised::Admission
 fn os::promised::Admission::hear_place(&self, &mut os::line::Place, &os::line::Ticket) -> Result<(), os::Unreachable>, in impl os::promised::Admission
@@ -3342,6 +3351,7 @@ impl Clone for os::manager_calls::UnitsHeld
 impl Clone for os::memory::Memory
 impl Clone for os::name::BadName
 impl Clone for os::name::JobName
+impl Clone for os::process::Process
 impl Clone for os::program::FoundProgram
 impl Clone for os::promised::Curve
 impl Clone for os::promised::NotAdmitted
@@ -3548,6 +3558,7 @@ impl Copy for os::held::EarlierPeak
 impl Copy for os::held::HeldPeak
 impl Copy for os::held::InUse
 impl Copy for os::manager_calls::UnitsHeld
+impl Copy for os::process::Process
 impl Copy for os::service::Installed
 impl Copy for os::services::ServiceState
 impl Copy for report::LoggedEnd
@@ -3868,6 +3879,7 @@ impl Eq for os::manager_calls::UnitsHeld
 impl Eq for os::memory::Memory
 impl Eq for os::name::BadName
 impl Eq for os::name::JobName
+impl Eq for os::process::Process
 impl Eq for os::program::FoundProgram
 impl Eq for os::promised::Curve
 impl Eq for os::promised::NotAdmitted
@@ -4319,6 +4331,7 @@ impl PartialEq for os::manager_calls::UnitsHeld
 impl PartialEq for os::memory::Memory
 impl PartialEq for os::name::BadName
 impl PartialEq for os::name::JobName
+impl PartialEq for os::process::Process
 impl PartialEq for os::program::FoundProgram
 impl PartialEq for os::promised::Curve
 impl PartialEq for os::promised::NotAdmitted
@@ -4756,6 +4769,7 @@ impl serde::Serialize for tracker::when::Foreseen
 impl serde::Serialize for tracker::when::Together
 impl serde::Serialize for tracker::when::UnitForeseen
 impl serde::Serialize for tracker::when::When
+impl serde::Serialize for wf::install::CodexHooksInstalled
 impl serde::Serialize for wf::install::Found
 impl serde::Serialize for wf::install::HooksInstalled
 impl serde::Serialize for wf::install::McpInstalled
@@ -5070,6 +5084,7 @@ impl std::fmt::Debug for os::manager_calls::UnitsHeld
 impl std::fmt::Debug for os::memory::Memory
 impl std::fmt::Debug for os::name::BadName
 impl std::fmt::Debug for os::name::JobName
+impl std::fmt::Debug for os::process::Process
 impl std::fmt::Debug for os::program::FoundProgram
 impl std::fmt::Debug for os::promised::Admission
 impl std::fmt::Debug for os::promised::Curve
@@ -5214,6 +5229,7 @@ impl std::fmt::Debug for tracker::when::Together
 impl std::fmt::Debug for tracker::when::UnitForeseen
 impl std::fmt::Debug for tracker::when::When
 impl std::fmt::Debug for wf::cli::report_command::DecisionsAsked
+impl std::fmt::Debug for wf::install::CodexHooksInstalled
 impl std::fmt::Debug for wf::install::Found
 impl std::fmt::Debug for wf::install::HooksInstalled
 impl std::fmt::Debug for wf::install::McpInstalled
@@ -5595,6 +5611,7 @@ struct os::manager_calls::SlowManager, unnamed
 struct os::manager_calls::UnitsHeld, unnamed
 struct os::name::BadName, unnamed
 struct os::name::JobName, unnamed
+struct os::process::Process, unnamed
 struct os::promised::Admission, unnamed
 struct os::promised::Curve, unnamed
 struct os::promised::Promised, unnamed
@@ -5702,6 +5719,7 @@ struct tracker::when::Together, unnamed
 struct tracker::when::UnitForeseen, unnamed
 struct tracker::when::When, unnamed
 struct wf::cli::report_command::DecisionsAsked, unnamed
+struct wf::install::CodexHooksInstalled, unnamed
 struct wf::install::HooksInstalled, unnamed
 struct wf::install::McpInstalled, unnamed
 struct wf::install::McpJsonDrift, unnamed
@@ -6049,6 +6067,7 @@ variant hook::Answer::ForPerson(), open
 variant hook::Answer::Nothing, open
 variant hook::Answer::Refusal(), open
 variant hook::App::ClaudeCode, open
+variant hook::App::Codex, open
 variant hook::Ended::Answered(), open
 variant hook::Ended::Failed(), open
 variant hook::Handler::WithStore(), open

@@ -13,9 +13,14 @@ const ONLY_READ: [&str; 34] = [
 ];
 const FIND_WRITES_OR_RUNS: [&str; 5] = ["-delete", "-exec", "-ok", "-fprint", "-fls"];
 
+pub struct Edits {
+    pub files: Vec<PathBuf>,
+    pub removed: Vec<PathBuf>,
+}
+
 pub struct Place {
     pub tree: WorkTree,
-    pub only: Option<PathBuf>,
+    pub only: Option<Edits>,
 }
 
 pub fn may_change_files(app: App, call: &Call) -> bool {
@@ -69,11 +74,24 @@ fn prints_lines(script: &str) -> bool {
 }
 
 pub fn place_of(event: &Event, call: &Call) -> Option<Place> {
-    if let Some(file) = event.app.edited_file(call) {
-        let (tree, place) = work_tree_holding(&event.folder.join(file))?;
+    let edited = event.app.edited_files(call);
+    if let Some(first) = edited.first() {
+        let (tree, _) = work_tree_holding(&event.folder.join(first))?;
+        let in_the_tree = |files: Vec<&Path>| {
+            files
+                .into_iter()
+                .filter_map(|file| work_tree_holding(&event.folder.join(file)))
+                .filter(|(holding, _)| *holding == tree)
+                .map(|(_, place)| place)
+                .collect()
+        };
+        let only = Edits {
+            files: in_the_tree(edited),
+            removed: in_the_tree(event.app.removed_files(call)),
+        };
         return Some(Place {
             tree,
-            only: Some(place),
+            only: Some(only),
         });
     }
     let begins_in = event.app.shell_command(call).map_or_else(

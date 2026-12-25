@@ -10,7 +10,7 @@ use crate::guide::Guide;
 pub struct Kind {
     pub key: &'static str,
     pub fault: fn(&str) -> Option<String>,
-    pub called_for: fn(&Event) -> Option<Called>,
+    pub called_for: fn(&Event) -> Vec<Called>,
 }
 
 pub struct Called {
@@ -23,6 +23,6 @@ pub const KINDS: &[Kind] = &[paths::KIND, words::KIND];
 pub fn called_for(event: &Event) -> impl Iterator<Item = Called> {
     KINDS
         .iter()
-        .filter_map(|kind| (kind.called_for)(event))
+        .flat_map(|kind| (kind.called_for)(event))
         .filter(|called| !called.guides.is_empty())
 }

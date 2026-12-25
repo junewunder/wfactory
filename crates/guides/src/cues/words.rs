@@ -4,7 +4,7 @@ use crate::guide::Guide;
 pub const KIND: Kind = Kind {
     key: "words",
     fault,
-    called_for: |_| None,
+    called_for: |_| Vec::new(),
 };
 
 fn plain(text: &str) -> Vec<String> {

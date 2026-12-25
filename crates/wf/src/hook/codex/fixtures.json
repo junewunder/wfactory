@@ -1,0 +1,141 @@
+{
+  "from": "https://learn.chatgpt.com/docs/hooks, read on 2026-12-25: written after its field tables, recorded in no session",
+  "moments": {
+    "session_starts": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "model": "m",
+        "hook_event_name": "SessionStart",
+        "permission_mode": "default",
+        "source": "startup"
+      }
+    },
+    "prompt_sent": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "model": "m",
+        "hook_event_name": "UserPromptSubmit",
+        "turn_id": "r1",
+        "permission_mode": "default",
+        "prompt": "hello"
+      }
+    },
+    "before_a_command": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "model": "m",
+        "hook_event_name": "PreToolUse",
+        "turn_id": "r1",
+        "permission_mode": "default",
+        "tool_name": "Bash",
+        "tool_use_id": "c2",
+        "tool_input": {
+          "command": "false"
+        }
+      }
+    },
+    "after_a_command": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "model": "m",
+        "hook_event_name": "PostToolUse",
+        "turn_id": "r1",
+        "permission_mode": "default",
+        "tool_name": "Bash",
+        "tool_use_id": "c2",
+        "tool_input": {
+          "command": "false"
+        },
+        "tool_response": "Exit code: 1"
+      }
+    },
+    "before_a_patch": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "model": "m",
+        "hook_event_name": "PreToolUse",
+        "turn_id": "r1",
+        "permission_mode": "default",
+        "tool_name": "apply_patch",
+        "tool_use_id": "c1",
+        "tool_input": {
+          "command": "*** Begin Patch\n*** Add File: src/new.rs\n+fn new() {}\n*** Update File: src/old.rs\n*** Move to: src/moved.rs\n@@\n-old\n+new\n*** Delete File: src/gone.rs\n*** Update File: src/kept.rs\n@@\n-a\n+b\n*** End Patch\n"
+        },
+        "agent_id": "a1",
+        "agent_type": "worker"
+      }
+    },
+    "after_a_patch": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "model": "m",
+        "hook_event_name": "PostToolUse",
+        "turn_id": "r1",
+        "permission_mode": "default",
+        "tool_name": "apply_patch",
+        "tool_use_id": "c1",
+        "tool_input": {
+          "command": "*** Begin Patch\n*** Add File: src/new.rs\n+fn new() {}\n*** Update File: src/old.rs\n*** Move to: src/moved.rs\n@@\n-old\n+new\n*** Delete File: src/gone.rs\n*** Update File: src/kept.rs\n@@\n-a\n+b\n*** End Patch\n"
+        },
+        "tool_response": "Success"
+      }
+    },
+    "stops": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "model": "m",
+        "hook_event_name": "Stop",
+        "turn_id": "r1",
+        "permission_mode": "default",
+        "stop_hook_active": false,
+        "last_assistant_message": "done"
+      }
+    },
+    "stops_again": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "model": "m",
+        "hook_event_name": "Stop",
+        "turn_id": "r1",
+        "permission_mode": "default",
+        "stop_hook_active": true,
+        "last_assistant_message": null
+      }
+    },
+    "session_ends": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "model": "m",
+        "hook_event_name": "SessionEnd",
+        "reason": "other"
+      }
+    }
+  }
+}

@@ -14,6 +14,7 @@ use crate::guard::{Asked as AskedOf, Guard, Judging, LooksAgain};
 use crate::hook::checked_line;
 use crate::hook::hearing::{self, Ask, Failure, Hearing, Hooked, Said, Surroundings};
 use crate::hook::issue_news::{self, ISSUE_NEWS};
+use crate::hook::reply::Reply;
 use crate::hook::standing::Standings;
 use crate::hook::{Answer, Concerns, Event, Handler, Limits, Moment, StateDir, Step};
 use crate::opened::{Mark, Opened};
@@ -97,16 +98,18 @@ impl Factory {
         let in_a_lane = std::env::var_os(lane::WF_UNIT).is_some();
         let answers_nothing =
             self.hooks.is_empty() && self.guards.is_empty() && self.start_lines.is_empty();
+        let reply = Arc::new(Reply::to(args.app));
         if in_a_lane && answers_nothing {
+            reply.give_once(None);
             return ExitCode::SUCCESS;
         }
-        if let Err(error) = self.hear(args, global) {
+        if let Err(error) = self.hear(args, global, &reply) {
             output::error(&error);
         }
-        end_with_all_it_started()
+        end_with_all_it_started(&reply)
     }
 
-    fn hear(&self, args: &HookArgs, global: &Global) -> anyhow::Result<()> {
+    fn hear(&self, args: &HookArgs, global: &Global, reply: &Arc<Reply>) -> anyhow::Result<()> {
         let mut input = Vec::new();
         std::io::Read::read_to_end(&mut std::io::stdin(), &mut input)
             .context("cannot read the hook's input")?;
@@ -114,7 +117,7 @@ impl Factory {
             format!("the hook's input is not JSON of a moment {} has", args.app)
         })?;
         let limit = self.hook_limits.at(&event.moment).unsigned_abs();
-        end_after(limit.saturating_add(AROUND_THE_HANDLERS))?;
+        end_after(limit.saturating_add(AROUND_THE_HANDLERS), Arc::clone(reply))?;
         let adopted = os::adopt_orphans();
         hearing::note_where_a_handler_panics();
         let event = Arc::new(event);
@@ -181,9 +184,7 @@ impl Factory {
                 .chain(told_at_the_start)
                 .chain(hearing.answers())
                 .collect();
-            if let Some(reply) = event.reply(&answers) {
-                output::hook_reply(&reply);
-            }
+            reply.give_once(event.reply(&answers));
             if let Some(id) = recording.and_then(|recording| recording.within(limit)) {
                 span.record(OPENED_SESSION, id.0);
             }
@@ -275,18 +276,19 @@ impl Factory {
     }
 }
 
-fn end_after(limit: Duration) -> anyhow::Result<()> {
+fn end_after(limit: Duration, reply: Arc<Reply>) -> anyhow::Result<()> {
     std::thread::Builder::new()
         .name(String::from("hook limit"))
         .spawn(move || {
             std::thread::sleep(limit);
-            end_with_all_it_started()
+            end_with_all_it_started(&reply)
         })
         .context("cannot start the thread that ends the hook at its limit")?;
     Ok(())
 }
 
-fn end_with_all_it_started() -> ! {
+fn end_with_all_it_started(reply: &Reply) -> ! {
+    reply.give_once(None);
     os::start_nothing_more_and_end_descendants(ENDING_DESCENDANTS);
     std::process::exit(0)
 }

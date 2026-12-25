@@ -1,3 +1,4 @@
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -15,7 +16,6 @@ use tracker::{
 use crate::hook::{App, Event, Moment};
 
 const MARKS_DIR: &str = "opened-sessions";
-const CLAUDE_PROCESS_VAR: &str = "CLAUDE_PID";
 pub const WAITS_FOR_THE_STORE: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,7 +26,7 @@ pub struct Mark {
 }
 
 impl Mark {
-    fn path(state_dir: &Path, app: App, session: &str) -> PathBuf {
+    fn path(state_dir: &Path, app: impl Display, session: &str) -> PathBuf {
         state_dir.join(MARKS_DIR).join(file_name(app, session))
     }
 
@@ -40,7 +40,7 @@ impl Mark {
     }
 }
 
-pub fn file_name(app: App, session: &str) -> String {
+pub fn file_name(app: impl Display, session: &str) -> String {
     let named: String = session
         .bytes()
         .map(|byte| match byte {
@@ -81,15 +81,12 @@ impl Opened {
         if std::env::var_os(lane::WF_UNIT).is_some() || event.session.is_empty() {
             return None;
         }
-        let pid = std::env::var(CLAUDE_PROCESS_VAR).ok();
         Some(Opened {
             app: event.app,
             session: event.session.clone(),
             thread: SessionIds::of(|name| std::env::var(name).ok()).thread,
             checkout: event.folder.clone(),
-            process: pid
-                .and_then(|pid| pid.parse().ok())
-                .and_then(Process::running),
+            process: event.app.session_process(),
             by: ReachedBy::Hooks,
         })
     }
@@ -247,7 +244,7 @@ impl Opened {
         match OpenedSessions::new(store).give_up_the_gone(Process::still_runs, now) {
             Ok(gone) => gone
                 .iter()
-                .for_each(|gone| forget(&Mark::path(state_dir, self.app, &gone.session))),
+                .for_each(|gone| forget(&Mark::path(state_dir, &gone.app, &gone.session))),
             Err(error) => {
                 tracing::info!(name: "opened_session.gone_not_given_up", error = %error, "opened_session.gone_not_given_up");
             }

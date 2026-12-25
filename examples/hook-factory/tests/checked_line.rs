@@ -307,7 +307,7 @@ fn installing_says_once_where_the_line_shows_and_only_if_the_factory_has_it() {
         assert!(output.status.success(), "{output:?}");
         String::from_utf8(output.stdout).unwrap()
     };
-    let says = "what was checked when a session stops appears in claude-code only";
+    let says = "what was checked when a session stops appears in claude-code and codex only";
     std::fs::create_dir_all(world.repo().join("examples/hook-factory")).unwrap();
     world.writes("examples/hook-factory/Cargo.toml", "");
     assert_eq!(installs(true).matches(says).count(), 1);

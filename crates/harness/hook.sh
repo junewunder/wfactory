@@ -3,13 +3,23 @@
 # Answers an agent app's hook with a build that is there and never builds one: in a lane's
 # session the run's own program, else this checkout's release build unless it holds a
 # stranger's code, else the main checkout's, else a run's copy, passing over any from before
-# the hook command. Whatever fails, it prints nothing and exits 0, since an app takes an exit
-# status of 2 as a refusal.
+# the hook command. Whatever fails, it refuses nothing and exits 0, since an app takes an exit
+# status of 2 as a refusal. With nothing to say it prints nothing, or {} to Codex, whose stop
+# hook must print JSON. Codex asks the person again whenever the command that starts this file
+# changes, and not when this file does, so what may change belongs here.
 exec 2>/dev/null
 app=$1
+said=
 answers() {
-  said=$("$1" hook "$app") || return 1
+  said=$("$1" hook "$app") && return
+  said=
+  return 1
+}
+say_and_end() {
+  [ -n "$said" ] || [ "$app" != codex ] || said='{}'
   [ -z "$said" ] || printf '%s\n' "$said"
+  cat >/dev/null
+  exit 0
 }
 
 # Whose code a checkout holds: `whose FOLDER` says own, or what else it is. A branch is a
@@ -164,7 +174,7 @@ how_to_run_it() {
   done
 }
 
-top=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd) && cd "$top" || exit 0
+top=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd) && cd "$top" || say_and_end
 if [ -n "$WF_SUBMIT" ]; then
   answers "$(eval "set -- $WF_SUBMIT" && printf '%s' "$1")"
 else
@@ -176,5 +186,4 @@ else
     answers "$built" && break
   done
 fi
-cat >/dev/null
-exit 0
+say_and_end

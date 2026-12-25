@@ -1,4 +1,4 @@
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use globset::{GlobBuilder, GlobMatcher};
 use wf::first_look::{WorkTree, work_tree_holding};
@@ -38,18 +38,33 @@ fn fault(glob: &str) -> Option<String> {
     matcher(glob).err().map(|error| error.to_string())
 }
 
-fn called_for(event: &Event) -> Option<Called> {
+fn called_for(event: &Event) -> Vec<Called> {
     let Moment::AfterTool {
         call,
         ended: Ended::Answered(_),
     } = &event.moment
     else {
-        return None;
+        return Vec::new();
     };
-    let named = event.folder.join(event.app.edited_file(call)?);
+    let edited = event.app.edited_files(call);
+    if edited.is_empty() {
+        return Vec::new();
+    }
+    let own = std::env::current_dir()
+        .ok()
+        .and_then(|folder| WorkTree::around(&folder));
+    let Some(own) = own else {
+        return Vec::new();
+    };
+    edited
+        .into_iter()
+        .filter_map(|file| called_for_by_an_edit_of(event.folder.join(file), &own))
+        .collect()
+}
+
+fn called_for_by_an_edit_of(named: PathBuf, own: &WorkTree) -> Option<Called> {
     let file = named.canonicalize().unwrap_or(named);
     let (tree, path) = work_tree_holding(&file)?;
-    let own = WorkTree::around(&std::env::current_dir().ok()?)?;
     if tree.repository != own.repository {
         return None;
     }

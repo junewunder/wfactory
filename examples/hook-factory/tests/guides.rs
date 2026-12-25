@@ -180,6 +180,22 @@ fn a_lanes_session_and_one_with_no_unit_get_the_same_text_once_each() {
 }
 
 #[test]
+fn a_codex_patch_brings_the_guides_of_every_file_it_touches() {
+    let world = World::new();
+    world.put("apps/b/guides/of-b.md", &guide("lib/**", "Mind b."));
+    let patch = "*** Begin Patch\n*** Add File: notes.md\n+a\n*** Update File: apps/a/src/x.rs\n*** Move to: apps/b/lib/x.rs\n@@\n-a\n+b\n*** End Patch";
+    let input = json!({
+        "session_id": "s", "cwd": world.repo(), "hook_event_name": "PostToolUse",
+        "tool_name": "apply_patch", "tool_input": {"command": patch}, "tool_response": "",
+    });
+    let mut child = world.command(&["hook", "codex"]).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.to_string().as_bytes()).unwrap();
+    drop(stdin);
+    assert_eq!(context(&printed(child)), "Mind a.\n\nMind b.");
+}
+
+#[test]
 fn a_guide_is_given_only_for_a_file_changed_under_the_folder_that_holds_it() {
     let world = World::new();
     world.put("apps/b/guides/of-b.md", &guide("lib/**", "Mind b."));
