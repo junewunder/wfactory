@@ -4,9 +4,11 @@ mod locks;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use anyhow::Context;
 use globset::{GlobBuilder, GlobMatcher};
+use regex::Regex;
 use wf::Hand;
 use wf::guard::{
     Advice, Answer, Asked, ChangedFile, Example, Examples, Found, Guard, Pattern,
@@ -19,7 +21,14 @@ use self::attributes::{Attribute, Marked};
 const TOLD_AT_MOST: usize = 3;
 const DOES_NOTHING: &str = ":";
 const MAY_STAND_BEFORE_A_COMMAND: [char; 8] = [';', '&', '|', '(', '{', '\'', '"', '`'];
-const MAY_STAND_AFTER_A_COMMAND: [char; 8] = [';', '&', '|', ')', '}', '\'', '"', '`'];
+
+static ENDS_A_COMMAND: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
+    let redirects = r"(?:[ \t]*|[ \t]+[0-9]+)(?:&>>?|>>|>\||>&|<&|<>|>|<)";
+    let target = r#"(?:"[^"]*"|'[^']*'|\\.|[^\s;&|()<>'"`\\])+"#;
+    Regex::new(&format!(
+        r#"\A(?:{redirects}[ \t]*{target})*[ \t]*(?:\z|[\n;&|)}}'"`])"#
+    ))
+});
 
 pub trait Generated {
     const FILES: &'static [GeneratedFiles];
@@ -169,7 +178,7 @@ fn advice_on(
         .map(|(_, made)| *made);
     if let Some(made) = rule {
         return Ok(match made {
-            Made::By { command } if !is_edited_beside(command, file, asked) => None,
+            Made::By { command } if !is_edited_beside(command, file, asked)? => None,
             Made::By { command } => Some(Advice {
                 reason: format!(
                     "{name} is written by a command, so an edit by hand is gone the next time that runs."
@@ -182,7 +191,10 @@ fn advice_on(
                 reason: format!(
                     "{name} is made from {source}, so an edit by hand is gone the next time it is made."
                 ),
-                instead: format!("Edit {source}, and make {name} from it again."),
+                instead: format!(
+                    "Edit {source}, and make {name} from it again. {}",
+                    what_passes(&name.to_string())
+                ),
             }),
         });
     }
@@ -208,7 +220,8 @@ fn advice_on(
                     "{name} is marked as a copy of another project's file, so an edit by hand is gone at the next copy. The mark is {line}."
                 ),
                 instead: format!(
-                    "Change it in the project it comes from and copy it again, or change the code here that uses it. If {name} has to differ from its original, ask the person."
+                    "Change it in the project it comes from, or change the code here that uses it. {} If {name} has to differ from its original, ask the person.",
+                    what_passes(&name.to_string())
                 ),
             },
         }));
@@ -223,7 +236,14 @@ fn advice_on(
 
 fn how_to_find_what_writes(name: &str) -> String {
     format!(
-        "Find what writes {name}, change what it is made from, and run that. If nothing here writes it, ask the person."
+        "Find what writes {name}, change what it is made from, and run that. {} If nothing here writes it, ask the person.",
+        what_passes(name)
+    )
+}
+
+fn what_passes(name: &str) -> String {
+    format!(
+        "A command that writes {name} itself passes. One that copies, patches or redirects into {name} is refused like this one until the factory names that whole command for it with `Made::By` (guards::generated), so do not try that again: ask for it to be named, or for this one call to be let through."
     )
 }
 
@@ -234,40 +254,39 @@ fn top_above(file: &Path, in_checkout: &Path) -> PathBuf {
         .to_path_buf()
 }
 
-fn is_edited_beside(command: &str, file: &Path, asked: &Asked<'_>) -> bool {
+fn is_edited_beside(command: &str, file: &Path, asked: &Asked<'_>) -> anyhow::Result<bool> {
     let Some(call) = asked.command() else {
-        return true;
+        return Ok(true);
     };
-    let Some(rest) = without_the_command(call, command) else {
-        return true;
+    let Some(rest) = without_the_command(call, command)? else {
+        return Ok(true);
     };
     let written = files_written(&rest, &asked.event().folder);
-    written
+    Ok(written
         .named
         .iter()
         .filter(|named| !written.only_removed.contains(named))
-        .any(|named| where_it_is_or_would_be(named) == file)
+        .any(|named| where_it_is_or_would_be(named) == file))
 }
 
-fn without_the_command(call: &str, command: &str) -> Option<String> {
+fn without_the_command(call: &str, command: &str) -> anyhow::Result<Option<String>> {
+    let ends_a_command = ENDS_A_COMMAND
+        .as_ref()
+        .map_err(|error| anyhow::Error::new(error.clone()))?;
     let mut rest = String::new();
     let mut kept_to = 0;
     for (at, _) in call.match_indices(command) {
         let before = call[..at].chars().next_back();
-        let after = call[at + command.len()..]
-            .trim_start_matches([' ', '\t'])
-            .chars()
-            .next();
         let begins =
             before.is_none_or(|c| c.is_whitespace() || MAY_STAND_BEFORE_A_COMMAND.contains(&c));
-        let ends = after.is_none_or(|c| c == '\n' || MAY_STAND_AFTER_A_COMMAND.contains(&c));
+        let ends = ends_a_command.is_match(&call[at + command.len()..]);
         if begins && ends {
             rest.push_str(&call[kept_to..at]);
             rest.push_str(DOES_NOTHING);
             kept_to = at + command.len();
         }
     }
-    (kept_to > 0).then(|| rest + &call[kept_to..])
+    Ok((kept_to > 0).then(|| rest + &call[kept_to..]))
 }
 
 fn matcher(glob: &str) -> anyhow::Result<GlobMatcher> {
@@ -305,14 +324,24 @@ mod tests {
             ("cd web && make types && ls", Some("cd web && : && ls")),
             ("sh -c 'make types'", Some("sh -c ':'")),
             ("make types; make types", Some(":; :")),
-            ("make types > a", None),
+            ("make types > a", Some(": > a")),
+            ("make types 2>&1 | tail -5", Some(": 2>&1 | tail -5")),
+            (
+                "make types >>'a b' 2> \"$log\" && ls",
+                Some(": >>'a b' 2> \"$log\" && ls"),
+            ),
+            ("sh -c 'make types < a'", Some("sh -c ': < a'")),
+            ("make types > a b", None),
+            ("make types 2>&1 b", None),
+            ("make types2>&1", None),
+            ("make types <<EOF\nEOF", None),
             ("make types/b", None),
             ("make types b", None),
             ("remake types", None),
             ("ls", None),
         ] {
             assert_eq!(
-                without_the_command(call, "make types").as_deref(),
+                without_the_command(call, "make types").unwrap().as_deref(),
                 rest,
                 "{call}"
             );

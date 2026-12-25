@@ -188,6 +188,33 @@ fn an_edit_of_a_marked_file_quotes_the_line_that_marks_it() {
 }
 
 #[test]
+fn a_copy_or_redirect_into_a_marked_file_is_told_what_passes_instead() {
+    let world = World::new();
+    for (command, file) in [
+        ("cp /tmp/zlib/zlib.c third/zlib.c", "third/zlib.c"),
+        ("python3 gen.py > src/types.ts", "src/types.ts"),
+        (
+            "python3 gen.py > schema/a.graphql.ts",
+            "schema/a.graphql.ts",
+        ),
+    ] {
+        for names in [
+            format!("copies, patches or redirects into {file} is refused like this one"),
+            String::from("until the factory names that whole command for it with `Made::By`"),
+            String::from("or for this one call to be let through"),
+        ] {
+            world.refused(ONLY_MARKS, &runs(command), &names);
+        }
+    }
+    world.refused(
+        OWN_RULES,
+        &runs("python3 gen.py > docs/api/a.md"),
+        "with `Made::By`",
+    );
+    world.no_guard_broke();
+}
+
+#[test]
 fn a_lock_file_is_left_to_its_package_manager() {
     let world = World::new();
     for call in [
@@ -228,6 +255,8 @@ fn what_the_generators_own_command_writes_is_not_the_sessions_edit() {
         "npm run codegen",
         "cp gen.ts out.generated.ts",
         "npm test && cp gen.ts out.generated.ts; git status",
+        "cp gen.ts out.generated.ts 2>&1 | tail -5",
+        "cp gen.ts out.generated.ts > /dev/null",
     ] {
         world.passes(OWN_RULES, &runs(passes));
     }
@@ -235,6 +264,7 @@ fn what_the_generators_own_command_writes_is_not_the_sessions_edit() {
         "cp src/plain.ts out.generated.ts",
         "cp gen.ts out.generated.ts && sed -i s/a/b/ out.generated.ts",
         "echo cp gen.ts out.generated.ts > out.generated.ts",
+        "cp gen.ts out.generated.ts > out.generated.ts",
     ] {
         world.refused(OWN_RULES, &runs(refused), "`cp gen.ts out.generated.ts`");
     }

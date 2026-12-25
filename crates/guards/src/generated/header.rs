@@ -12,6 +12,14 @@ const QUOTED_AT_MOST: usize = 240;
 const BEGINS_A_COMMENT: [&str; 11] = [
     "//", "#", "/*", "*", "<!--", "--", ";", "%", "{-", "(*", "\"\"\"",
 ];
+const OPENS_AND_CLOSES_A_COMMENT: [(&str, &str); 6] = [
+    ("/*", "*/"),
+    ("<!--", "-->"),
+    ("{-", "-}"),
+    ("(*", "*)"),
+    ("\"\"\"", "\"\"\""),
+    ("'''", "'''"),
+];
 const QUOTES: [&str; 2] = ["\"\"\"", "'''"];
 
 static SAYS_IT_IS_GENERATED: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
@@ -22,20 +30,25 @@ static SAYS_IT_IS_GENERATED: LazyLock<Result<Regex, regex::Error>> = LazyLock::n
     let ends =
         r"(?:\s*$|\s*\n|\s*[.,;:!?)\]>]+(?:\s|$)|\s+[-—–]|\s+(?:do|don.t|please|never|must)\b)";
     Regex::new(&format!(
-        r"(?i){begins}(?:(?P<this>(?:this|these)\s+(?:[\w.-]+\s+){{0,3}}?(?:is|was|are|were|has\s+been|have\s+been)\s+(?:[\w-]+\s+){{0,2}}?{generated}\b)|(?P<by>(?:{what}\s+)?{generated}(?:\s+{what})?\s+(?:by|from|with|using|via|on|at|automatically)\b)|(?P<alone>(?:{what}\s+)?{generated}(?:\s+{what})?{ends})|(?P<tag>@generated\b)|(?P<it>(?:[\w'’]+\s+){{0,4}}(?:edit|modify|change|touch|alter)\s+this(?:\s+\w+){{0,2}}[\s.,;:!—–-]+(?:because\s+|since\s+|as\s+)?(?:it|which)\s+(?:is|was)\s+{generated}\b))"
+        r"(?i){begins}(?:(?P<this>(?:this|these)\s+(?:[\w.-]+\s+){{0,3}}?(?:is|was|are|were|has\s+been|have\s+been)\s+(?:[\w-]+\s+){{0,2}}?{generated}\b)|(?P<by>(?:{what}\s+)?{generated}(?:\s+{what})?\s+(?:by|from|with|using|via|on|at|automatically)\b)|(?P<alone>(?:{what}\s+)?{generated}(?:\s+{what})?{ends})|(?P<tag>@generated\b)|(?P<it>(?:[\w'’]+\s+){{0,4}}(?:edit|modify|change|touch|alter)\s+this(?:\s+\w+){{0,2}}[\s.,;:!—–-]+(?:because\s+|since\s+|as\s+)?(?:it|which)\s+(?:is|was)\s+{generated}\b)|(?P<told>(?:do\s+not|don.t|never)\s+(?:edit|modify|change|touch|alter)\s+(?:this\s+)?{generated}\s+{what}{ends}))"
     ))
 });
 
 static SPEAKS_OF_OTHER_FILES: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)\b(?:not|never)\s+(?:[\w-]+\s+)?@?(?:auto-?)?generated\b|generated\s+(?:files|types|outputs|modules|sources|artifacts)\b|generated\s+(?:by|from|with|using|via)\s+(?:this|it)\b",
-    )
+    let is_not =
+        r"\b(?:(?:is|are|was|were|has|have)\s+(?:not|never)|(?:is|are|was|were|has|have)n.t)";
+    let between = r"(?:(?:been|an?|the|itself|actually|currently|yet|auto|automatically|machine|mechanically|programmatically)[\s-]+)*";
+    let the_script = r"(?:it\b|this(?:\s*[.,;:!?)]|\s*$|\s+(?:[\w-]+\s+)?(?:script|program|tool|generator|command)(?:[\s.,;:!?)]|$)|\s+(?:file|module|macro)(?:[\s.,;:!?)]|$)))";
+    Regex::new(&format!(
+        r"(?i){is_not}\s+{between}@?(?:auto-?)?generated\b|generated\s+(?:files|types|outputs|modules|sources|artifacts)\b|generated\s+(?:by|from|with|using|via)\s+{the_script}"
+    ))
 });
 
 static WRITES_FILES: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)\b(?:generates|writes|emits|creates|produces|renders|prints|outputs)\b|(?:^|\n|[.:]\s)\s*(?:generate|write|emit|create|produce|render|print)\s",
-    )
+    let writes = r"(?:\b(?:generates|writes|emits|creates|produces|renders|prints|outputs)\b|(?:^|\n|[.:]\s)\s*(?:generate|write|emit|create|produce|render|print)\s)";
+    let same_sentence = r"(?:[^.:!?]|[.:!?]\S)*?";
+    let files = r"(?:\b(?:files?|code|types|typings|bindings|modules?|headers?|banner|stubs|definitions|declarations|docs|documentation|outputs?)\b|\w\.[a-z]\w*|\w/|:\s*$)";
+    Regex::new(&format!(r"(?i){writes}{same_sentence}{files}"))
 });
 
 static SAYS_NOT_TO_EDIT: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
@@ -71,7 +84,18 @@ pub fn mark_in(file: &Path) -> anyhow::Result<Option<String>> {
 fn mark_among(text: &str, is_json: bool) -> anyhow::Result<Option<String>> {
     let mut lines: Vec<&str> = Vec::new();
     let mut words: Vec<String> = Vec::new();
+    let mut comments = Comments::default();
+    let mut begins_at = Vec::new();
     for line in text.lines().take(LINES_READ) {
+        let is_introduced = words
+            .iter()
+            .rfind(|words| !words.is_empty())
+            .is_some_and(|words| words.ends_with(':'));
+        let is_another = comments.another_begins_at(line) && !is_introduced;
+        begins_at.push(match begins_at.last() {
+            Some(begun) if !is_another => *begun,
+            _ => lines.len(),
+        });
         lines.push(line);
         words.push(words_of(line, is_json)?);
         if opens_a_text(line)? {
@@ -80,7 +104,10 @@ fn mark_among(text: &str, is_json: bool) -> anyhow::Result<Option<String>> {
     }
     for takes in 1..=LINES_ONE_MARK_TAKES {
         for (from, together) in words.windows(takes).enumerate() {
-            if is_a_mark(&words[..from].join("\n"), &together.join("\n"))? {
+            if is_a_mark(
+                &words[begins_at[from]..from].join("\n"),
+                &together.join("\n"),
+            )? {
                 let said: Vec<&str> = lines[from..from + takes]
                     .iter()
                     .map(|line| line.trim())
@@ -97,14 +124,49 @@ fn is_a_mark(above: &str, said: &str) -> anyhow::Result<bool> {
         return Ok(false);
     }
     let writes_files = read(&WRITES_FILES)?;
-    if writes_files.is_match(above) {
-        return Ok(false);
-    }
     Ok(read(&SAYS_IT_IS_GENERATED)?
         .captures_iter(said)
         .filter_map(|found| found.iter().skip(1).flatten().next())
         .map(|claim| &said[..claim.start()])
-        .any(|before| !writes_files.is_match(before) && !ends_inside_a_quote(before)))
+        .any(|before| {
+            !writes_files.is_match(&format!("{above}\n{before}")) && !ends_inside_a_quote(before)
+        }))
+}
+
+#[derive(Default)]
+struct Comments {
+    closes_with: Option<&'static str>,
+    goes_on: bool,
+}
+
+impl Comments {
+    fn another_begins_at(&mut self, line: &str) -> bool {
+        let line = line.trim();
+        if let Some(closes) = self.closes_with {
+            if line.contains(closes) {
+                self.closes_with = None;
+                self.goes_on = false;
+            }
+            return false;
+        }
+        let is_a_comment = begins_a_comment(line);
+        let another = is_a_comment && !self.goes_on;
+        let opened = OPENS_AND_CLOSES_A_COMMENT
+            .iter()
+            .find_map(|(opens, closes)| Some((line.strip_prefix(opens)?, *closes)));
+        self.closes_with = opened
+            .filter(|(rest, closes)| !rest.contains(closes))
+            .map(|(_, closes)| closes);
+        self.goes_on = is_a_comment && opened.is_none();
+        another
+    }
+}
+
+fn begins_a_comment(line: &str) -> bool {
+    BEGINS_A_COMMENT
+        .iter()
+        .chain(&QUOTES)
+        .any(|begins| line.starts_with(begins))
 }
 
 fn words_of(line: &str, is_json: bool) -> anyhow::Result<String> {
@@ -132,11 +194,7 @@ fn words_of(line: &str, is_json: bool) -> anyhow::Result<String> {
 
 fn opens_a_text(line: &str) -> anyhow::Result<bool> {
     let line = line.trim();
-    let is_a_comment = BEGINS_A_COMMENT
-        .iter()
-        .chain(&QUOTES)
-        .any(|begins| line.starts_with(begins));
-    Ok(!is_a_comment
+    Ok(!begins_a_comment(line)
         && (read(&OPENS_A_TEXT)?.is_match(line)
             || QUOTES
                 .iter()
@@ -188,6 +246,13 @@ mod tests {
             "// <auto-generated>\n// This code was generated by a tool.\n// Changes to this file will be lost if it is generated again.\n",
             "/*\nThis file is generated. Never edit it.\n*/",
             "package a\n\n// Code generated by gen. DO NOT EDIT.\n",
+            "// DO NOT EDIT\n// Generated by gen.py\n",
+            "# DO NOT EDIT GENERATED FILE",
+            "# This file is generated from this repository's schema.sql. Do not edit.\n",
+            "// Creates and manages users.\n\n// Code generated by protoc-gen-go. DO NOT EDIT.\npackage users\n",
+            "// Writes files to the disk.\n\n// Code generated by gen. DO NOT EDIT.\n",
+            "/* Writes files to the disk. */\n/* Code generated by gen. DO NOT EDIT. */\n",
+            "/**\n * Creates and manages users.\n * @generated\n * Do not edit.\n */",
             "use strict;\n1\n2\n3\n4\n5\n6\n7\n8\n# Generated. Do not edit.\n",
         ] {
             assert!(mark_among(text, false).unwrap().is_some(), "{text}");
@@ -216,6 +281,11 @@ mod tests {
             "HEADER = \"\"\"\n# Code generated by gen.py. DO NOT EDIT.\n\"\"\"",
             "cat > a.ts <<'EOF'\n// Code generated by gen.sh. DO NOT EDIT.\nEOF",
             "# This file is not generated. Do not change its name.\n",
+            "# This file isn't auto-generated. Do not change its name.\n",
+            "# Types generated from this file must not be edited.\n",
+            "# Writes types.ts.\n# Its header: Code generated by gen.py. DO NOT EDIT.\n",
+            "# Writes types.ts, headed:\n\n# Code generated by gen.py. DO NOT EDIT.\n",
+            "\"\"\"Write types.ts.\n\nThe top is this.\n\nCode generated by gen.py. DO NOT EDIT.\n\"\"\"",
             "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n# Generated. Do not edit.\n",
         ] {
             assert_eq!(mark_among(text, false).unwrap(), None, "{text}");

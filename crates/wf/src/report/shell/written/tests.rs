@@ -162,6 +162,8 @@ fn a_file_that_is_only_taken_away_is_told_from_one_that_is_written() {
     let deletes = "--- a/gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-k";
     let deletes_an_empty_one = "diff --git a/gone b/gone\ndeleted file mode 100644\nindex e69de29..0000000\ndiff --git a/d b/d\nnew file mode 100644";
     let renames = "diff --git a/gone b/new\nrename from gone\nrename to new";
+    let creates = "--- /dev/null\n+++ b/made\n@@ -0,0 +1 @@\n+k";
+    let renames_and_edits = format!("{renames}\n--- a/gone\n+++ b/new\n@@ -1 +1 @@\n-k\n+l");
     let replaces = "*** Begin Patch\n*** Delete File: a\n*** Add File: a\n+x\n*** End Patch";
     let envelope =
         "*** Begin Patch\n*** Delete File: gone\n*** Update File: b\n@@\n-x\n+y\n*** End Patch";
@@ -180,6 +182,31 @@ fn a_file_that_is_only_taken_away_is_told_from_one_that_is_written() {
             vec!["gone"],
         ),
         (format!("git apply <<'EOF'\n{renames}\nEOF"), vec!["gone"]),
+        (format!("git apply -R <<'EOF'\n{deletes}\nEOF"), vec![]),
+        (format!("patch -p1 -R <<'EOF'\n{deletes}\nEOF"), vec![]),
+        (
+            format!("git apply -R <<'EOF'\n{deletes_an_empty_one}\nEOF"),
+            vec!["d"],
+        ),
+        (format!("git apply <<'EOF'\n{creates}\nEOF"), vec![]),
+        (format!("patch -p1 <<'EOF'\n{creates}\nEOF"), vec![]),
+        (
+            format!("git apply --reverse <<'EOF'\n{creates}\nEOF"),
+            vec!["made"],
+        ),
+        (
+            format!("patch -p1 --reverse <<'EOF'\n{creates}\nEOF"),
+            vec!["made"],
+        ),
+        (format!("git apply -R <<'EOF'\n{renames}\nEOF"), vec!["new"]),
+        (
+            format!("git apply <<'EOF'\n{renames_and_edits}\nEOF"),
+            vec!["gone"],
+        ),
+        (
+            format!("git apply -R <<'EOF'\n{renames_and_edits}\nEOF"),
+            vec!["new"],
+        ),
         (format!("apply_patch <<'EOF'\n{replaces}\nEOF"), vec![]),
         (
             format!("apply_patch <<'EOF'\n{envelope}\nEOF"),
@@ -192,6 +219,19 @@ fn a_file_that_is_only_taken_away_is_told_from_one_that_is_written() {
             .map(|file| Path::new(FOLDER).join(file))
             .collect();
         assert_eq!(found.only_removed, wanted, "{command}");
+    }
+}
+
+#[test]
+fn a_copy_applied_in_reverse_writes_its_source_and_keeps_the_copy() {
+    let copies = "diff --git a/from b/to\ncopy from from\ncopy to to";
+    for (applied, file) in [("git apply", "to"), ("git apply -R", "from")] {
+        let found = files_written(
+            &format!("{applied} <<'EOF'\n{copies}\nEOF"),
+            Path::new(FOLDER),
+        );
+        assert_eq!(found.named, [Path::new(FOLDER).join(file)], "{applied}");
+        assert!(found.only_removed.is_empty(), "{applied}: {found:?}");
     }
 }
 

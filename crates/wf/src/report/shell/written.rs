@@ -11,7 +11,7 @@ use super::scope::Input;
 use super::through::{FILLED_IN_LATER, only_passes_its_input_on};
 use super::{Ran, interpreter_of_its_input, normal};
 use crate::hook::codex;
-use diff::Strip;
+use diff::{Applied, Strip};
 use script::Target;
 
 const DEVICES: &str = "/dev/";
@@ -771,11 +771,19 @@ impl<'a> Writes<'a> {
             Some(Ok(count)) => Strip::Leading(count),
             Some(Err(_)) => return self.cannot_name(),
         };
-        self.changed_by_a_diff(text.as_deref(), strip, at, at);
+        let applied = Applied::reversed_if(words.has("reverse"));
+        self.changed_by_a_diff(text.as_deref(), strip, applied, at, at);
     }
 
-    fn changed_by_a_diff(&mut self, text: Option<&str>, strip: Strip, at: &At, at_for_git: &At) {
-        let read = diff::read(text.unwrap_or_default(), strip);
+    fn changed_by_a_diff(
+        &mut self,
+        text: Option<&str>,
+        strip: Strip,
+        applied: Applied,
+        at: &At,
+        at_for_git: &At,
+    ) {
+        let read = diff::read(text.unwrap_or_default(), strip, applied);
         if read.files.is_empty() || read.something_not_named {
             self.cannot_name();
         }
@@ -889,8 +897,9 @@ impl<'a> Writes<'a> {
                 })
                 .collect()
         };
+        let applied = Applied::reversed_if(words.has("reverse"));
         for text in texts {
-            self.changed_by_a_diff(text.as_deref(), strip, &folder, &top);
+            self.changed_by_a_diff(text.as_deref(), strip, applied, &folder, &top);
         }
     }
 
