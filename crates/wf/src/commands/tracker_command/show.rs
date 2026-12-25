@@ -4,10 +4,11 @@ use tracker::{
     Waiting as UnitWait,
 };
 
+use super::history::history;
 use super::needs::need_line;
 use super::tell::told_line;
 use super::units::{child_line, describe, labels_cell};
-use crate::commands::{Call, open_store, table};
+use crate::commands::{Call, open_store};
 use crate::like::{made_from_line, made_like_line};
 use crate::output::Render;
 
@@ -170,26 +171,7 @@ impl Render for Shown {
             lines.extend(self.last_attempt.iter().map(|step| format!("  {step}")));
         }
         lines.push(String::new());
-        let mut rows = vec![[
-            String::from("AT"),
-            String::from("ATTEMPT"),
-            String::from("ACTOR"),
-            String::from("TRANSITION"),
-            String::from("NOTE"),
-        ]];
-        for transition in &self.transitions {
-            rows.push([
-                transition.at.to_string(),
-                transition.attempt.to_string(),
-                transition.actor.clone(),
-                format!(
-                    "{} --{}--> {}",
-                    transition.from, transition.event, transition.to
-                ),
-                transition.note.clone(),
-            ]);
-        }
-        lines.push(table(&rows));
+        lines.push(history(&self.transitions));
         lines.join("\n")
     }
 }
