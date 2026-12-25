@@ -73,11 +73,7 @@ pub struct Fitted {
 
 impl OwnerText {
     pub fn holding(&mut self, claim: &tracker::Claim) {
-        self.holds = Some(holds_line(
-            &claim.unit.id.to_string(),
-            &claim.unit.title,
-            claim.attempt,
-        ));
+        self.holds = Some(holds_line(claim));
     }
 
     pub fn cannot_take(&mut self, why: &str) {
@@ -105,7 +101,7 @@ impl OwnerText {
     pub fn refuse_if_cut(&self) -> anyhow::Result<()> {
         let mut longest = self.clone();
         if longest.takes.is_some() {
-            longest.holds = Some(holds_line(
+            longest.holds = Some(line_of_held_unit(
                 LONGEST_UNIT_ID,
                 &"x".repeat(MOST_TITLE_CHARACTERS),
                 LONGEST_ATTEMPT,
@@ -144,7 +140,11 @@ fn characters_over(text: &str) -> usize {
     text.chars().count().saturating_sub(MOST_CHARACTERS)
 }
 
-fn holds_line(unit: &str, title: &str, attempt: u32) -> String {
+pub(crate) fn holds_line(claim: &tracker::Claim) -> String {
+    line_of_held_unit(&claim.unit.id.to_string(), &claim.unit.title, claim.attempt)
+}
+
+fn line_of_held_unit(unit: &str, title: &str, attempt: u32) -> String {
     let title = if title.chars().count() > MOST_TITLE_CHARACTERS {
         let start: String = title.chars().take(MOST_TITLE_CHARACTERS - 1).collect();
         format!("{start}…")
@@ -264,7 +264,7 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        MOST_CHARACTERS, OwnerRules, OwnerText, Takes, holds_line, owner_text,
+        MOST_CHARACTERS, OwnerRules, OwnerText, Takes, line_of_held_unit, owner_text,
         some_variables_missing,
     };
     use crate::mcp::for_tests::{gate, job};
@@ -349,7 +349,11 @@ mod tests {
     #[test]
     fn the_first_512_characters_name_the_repository_the_held_unit_and_checks_and_jobs() {
         let mut text = of_many_jobs_and_checks(&[]);
-        text.holds = Some(holds_line("1234567", &"é long title ".repeat(30), 12));
+        text.holds = Some(line_of_held_unit(
+            "1234567",
+            &"é long title ".repeat(30),
+            12,
+        ));
         text.other_code = Some("This server is of other code. ".repeat(12));
         let said = text.fitted().text;
         let first: String = said.chars().take(FIRST_READ_ALONE).collect();
