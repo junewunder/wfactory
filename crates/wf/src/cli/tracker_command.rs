@@ -3,11 +3,10 @@ use std::path::PathBuf;
 
 use clap::Subcommand;
 use jiff::SignedDuration;
-use machines::unit::State;
 use tracker::{LAST_FINISHED, LEAST_FINISHED, LabelChange, OwnerAction, QuestionRef};
 
-use super::parsers::{parse_duration, parse_json, parse_label, parse_state};
-use super::{OwnerAct, QuestionCommand};
+use super::parsers::{parse_duration, parse_json, parse_label};
+use super::{ListArgs, OwnerAct, QuestionCommand};
 use crate::unit_name::{Needed, SPELLINGS, UnitName, VALUE_NAME};
 
 const UNIT: &str = "The unit: its id, its key, OWNER/REPO#N or issue:N";
@@ -224,21 +223,10 @@ pub enum TrackerCommand {
         note: String,
     },
     #[command(
-        about = "List units in queue order: highest priority first, then oldest, or by issue number among the units of a factory's GitHub issue lanes"
+        about = "List the units that are not done or dropped, by what happens next: claimed and landing, waiting, stuck, queued in the order lanes claim them, then parked; the last line counts the done and dropped ones left out",
+        after_help = "Queued units a lane can claim now come before those that still wait on something.\n\n--json leaves out no unit unless --state, --kind, --label or --since does, and always lists in queue order, as --all does."
     )]
-    List {
-        #[arg(long, value_parser = parse_state, help = "Only units in this state, such as queued or stuck")]
-        state: Option<State>,
-        #[arg(
-            long = "label",
-            value_name = "LABEL",
-            value_parser = parse_label,
-            help = "Only units carrying this label; repeat to list units carrying any of them"
-        )]
-        labels: Vec<String>,
-        #[arg(long, hide = true, conflicts_with = "state")]
-        all: bool,
-    },
+    List(ListArgs),
     #[command(
         about = "Show one unit, how each session, review and check of its last attempt ended and where its output is, the model and effort each session of every attempt was started with, and every transition it went through",
         after_help = "Renewals of one claim with nothing between them are one row, at the time of the first, with their number and the time of the last. A long actor's name is clipped, and names that look the same once clipped are numbered.\n\nUnder sessions, each model and effort is the one the session or review was started with, as recorded then, with where it came from: a setting for the unit, its kind or the run, the program, the worker's default, or the provider's default when the worker names none. When a setting has changed since the last one started, or since one that still runs did, a line says what the next one starts with. A worker that changes brings its own model and effort, which are not named.\n\n--json holds every transition as a row of its own, and the full names."
@@ -581,7 +569,7 @@ impl TrackerCommand {
     pub fn name(&self) -> &'static str {
         match self {
             TrackerCommand::Add { .. } => "tracker add",
-            TrackerCommand::List { .. } => "tracker list",
+            TrackerCommand::List(_) => "tracker list",
             TrackerCommand::Show { .. } => "tracker show",
             TrackerCommand::Steps { .. } => "tracker steps",
             TrackerCommand::When { .. } => "tracker when",

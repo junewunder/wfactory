@@ -1,0 +1,227 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::Path;
+
+use jiff::{SignedDuration, Timestamp};
+use serde_json::Value;
+use store::Store;
+use test_services::command_in_world;
+use tracker::{NewUnit, On, Tracker, UnitId};
+
+const HOUR: SignedDuration = SignedDuration::from_hours(1);
+
+struct Units {
+    state: tempfile::TempDir,
+    store: Store,
+    now: Timestamp,
+}
+
+impl Units {
+    fn new() -> Units {
+        let state = tempfile::tempdir().unwrap();
+        let store = Store::open(&state.path().join("state.db"), uuid::Uuid::now_v7()).unwrap();
+        Units {
+            state,
+            store,
+            now: Timestamp::from_second(1_800_000_000).unwrap(),
+        }
+    }
+
+    fn tracker(&mut self) -> Tracker<'_> {
+        Tracker::new(&mut self.store)
+    }
+
+    fn add(&mut self, title: &str, priority: i64, needs: &[On]) -> UnitId {
+        let unit = NewUnit {
+            title,
+            kind: "unit",
+            priority,
+            needs,
+            ..NewUnit::default()
+        };
+        let now = self.now;
+        self.tracker().add_unit(&unit, now).unwrap()
+    }
+
+    fn claim(&mut self, holder: &str) -> UnitId {
+        let now = self.now;
+        let claimed = self.tracker().claim(holder, HOUR, now).unwrap();
+        claimed.unwrap().unit.id
+    }
+
+    fn finish(&mut self, id: UnitId, at: Timestamp) {
+        self.tracker().finish(id, 1, "done", at).unwrap();
+    }
+
+    fn done(&mut self, how_many: usize, at: Timestamp) {
+        for _ in 0..how_many {
+            self.add("fold a map", 100, &[]);
+            let id = self.claim("lane");
+            self.finish(id, at);
+        }
+    }
+
+    fn dropped(&mut self, at: Timestamp) {
+        let id = self.add("moot", 0, &[]);
+        self.tracker().drop_unit(id, "moot", at).unwrap();
+    }
+
+    fn stuck(&mut self) -> UnitId {
+        self.add("no api", 100, &[]);
+        let id = self.claim("lane");
+        let now = self.now;
+        self.tracker().escalate(id, 1, "no api", now).unwrap();
+        id
+    }
+
+    fn parked(&mut self) -> UnitId {
+        let id = self.add("later", 0, &[]);
+        let now = self.now;
+        self.tracker().park(id, "later", now).unwrap();
+        id
+    }
+
+    fn says(&self, args: &[&str]) -> String {
+        list(self.state.path(), args)
+    }
+
+    fn json(&self, args: &[&str]) -> Vec<i64> {
+        let units: Value = serde_json::from_str(&self.says(&[&["--json"], args].concat())).unwrap();
+        let units = units.as_array().unwrap().iter();
+        units.map(|unit| unit["id"].as_i64().unwrap()).collect()
+    }
+}
+
+fn list(state: &Path, args: &[&str]) -> String {
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), state)
+        .args(["tracker", "list"])
+        .args(args)
+        .env("WF_STATE_DIR", state)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn ids(human: &str) -> Vec<i64> {
+    human
+        .lines()
+        .filter_map(|line| line.split(' ').next()?.parse().ok())
+        .collect()
+}
+
+fn numbers(units: &[UnitId]) -> Vec<i64> {
+    units.iter().map(|unit| unit.0).collect()
+}
+
+#[test]
+fn the_open_units_are_listed_by_what_happens_next_and_the_ended_ones_only_counted() {
+    let mut units = Units::new();
+    let now = units.now;
+    let parked = units.parked();
+    let queued = units.add("queued", 0, &[]);
+    units.done(300, now);
+    units.dropped(now);
+    let stuck = units.stuck();
+    units.add("at work", 100, &[]);
+    let claimed = units.claim("lane");
+
+    let listed = units.says(&[]);
+    let expected = numbers(&[claimed, stuck, queued, parked]);
+    assert_eq!(ids(&listed), expected, "{listed}");
+    let lines: Vec<&str> = listed.lines().collect();
+    assert_eq!(
+        lines.last(),
+        Some(&"not shown: 300 done, 1 dropped (--all shows them)")
+    );
+    assert_eq!(lines.len(), 6, "a header, four rows and the counts");
+
+    let set_aside = units.says(&["--state", "stuck", "--state", "parked"]);
+    assert_eq!(ids(&set_aside), numbers(&[stuck, parked]), "{set_aside}");
+    assert!(!set_aside.contains("not shown"), "{set_aside}");
+
+    let in_queue_order = numbers(
+        &units
+            .tracker()
+            .list(None)
+            .unwrap()
+            .iter()
+            .map(|unit| unit.id)
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(in_queue_order.len(), 305);
+    assert_eq!(units.json(&[]), in_queue_order);
+    let all = units.says(&["--all"]);
+    assert_eq!(ids(&all), in_queue_order);
+    assert!(!all.contains("not shown"), "{all}");
+}
+
+#[test]
+fn queued_units_are_listed_in_the_order_two_lanes_then_claim_them() {
+    let mut units = Units::new();
+    let first = units.add("first added", 0, &[]);
+    let last = units.add("last", 9, &[On::Unit(first)]);
+    let before_last = units.add("needed by nothing", -1, &[]);
+    let urgent = units.add("urgent", 5, &[]);
+    let after_last = units.add("needs the last", 10, &[On::Unit(last)]);
+
+    let listed = ids(&units.says(&[]));
+    let mut claimed = Vec::new();
+    for holder in ["one", "two", "one"] {
+        claimed.push(units.claim(holder));
+    }
+    assert_eq!(claimed, [urgent, first, before_last]);
+    let now = units.now;
+    units.finish(first, now);
+    claimed.push(units.claim("two"));
+    units.finish(last, now);
+    claimed.push(units.claim("two"));
+    assert_eq!(claimed.last(), Some(&after_last));
+    assert_eq!(listed, numbers(&claimed));
+}
+
+#[test]
+fn a_store_with_only_ended_units_says_so_and_since_lists_those_that_ended_late() {
+    let mut units = Units::new();
+    assert_eq!(units.says(&[]), "no open units\n");
+    let now = units.now;
+    units.done(2, now - HOUR * 5);
+    units.dropped(now - HOUR);
+    assert_eq!(
+        units.says(&[]),
+        "no open units; not shown: 2 done, 1 dropped (--all shows them)\n"
+    );
+    let open = units.add("still open", 0, &[]);
+
+    let two_hours_ago = &(now - HOUR * 2).to_string();
+    let six_hours_ago = &(now - HOUR * 6).to_string();
+    let recent = units.says(&["--since", two_hours_ago]);
+    assert_eq!(ids(&recent), [open.0, 3], "{recent}");
+    assert!(
+        recent.ends_with("not shown: 2 done (--all without --since shows them)\n"),
+        "{recent}"
+    );
+    assert_eq!(units.json(&["--since", two_hours_ago]), [3, open.0]);
+    let done_late = units.json(&["--state", "done", "--since", two_hours_ago]);
+    assert!(done_late.is_empty(), "{done_late:?}");
+    assert_eq!(
+        units.json(&["--state", "done", "--since", six_hours_ago]),
+        [1, 2]
+    );
+}
+
+#[test]
+fn kind_limits_the_rows_and_the_counts() {
+    let mut units = Units::new();
+    let now = units.now;
+    units.done(2, now);
+    units.add("a unit", 0, &[]);
+    let review = units.tracker().add("look", "", "review", now).unwrap();
+
+    let listed = units.says(&["--kind", "review"]);
+    assert_eq!(ids(&listed), [review.0], "{listed}");
+    assert!(!listed.contains("not shown"), "{listed}");
+    let both = units.says(&["--kind", "review", "--kind", "unit"]);
+    assert!(both.contains("not shown: 2 done"), "{both}");
+    assert_eq!(units.json(&["--kind", "review"]), [review.0]);
+}

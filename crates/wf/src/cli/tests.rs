@@ -14,7 +14,7 @@ fn a_factory_has_a_lane_and_every_wf_command_and_plain_wf_has_no_lane() {
     let listed = FactoryCli::try_parse_from(["toy", "tracker", "list"]).unwrap();
     assert!(matches!(
         listed.command,
-        FactoryCommand::Wf(Command::Tracker(TrackerCommand::List { .. }))
+        FactoryCommand::Wf(Command::Tracker(TrackerCommand::List(_)))
     ));
     assert!(
         FactoryCli::try_parse_from(["toy", "lane", "--name", "n", "--once", "--until-empty"])

@@ -7,7 +7,7 @@ use jiff::{SignedDuration, Timestamp};
 use tracker::{NewQuestion, Tracker};
 
 use super::Factory;
-use crate::cli::{Cli, FactoryCli, FactoryCommand, TrackerCommand};
+use crate::cli::{Cli, FactoryCli, FactoryCommand};
 use crate::commands::open_store;
 use crate::meant::MEANT;
 use crate::output::Output;
@@ -86,11 +86,6 @@ fn does(state_dir: &Path, words: &[&str]) -> Result<String, String> {
         FactoryCommand::Wf(crate::cli::Command::Checks(checks)) => {
             Ok(format!("checks at {:?}", checks.commit()))
         }
-        FactoryCommand::Wf(crate::cli::Command::Tracker(TrackerCommand::List {
-            state,
-            labels,
-            ..
-        })) => Ok(format!("lists {state:?} {labels:?}")),
         FactoryCommand::Wf(command @ crate::cli::Command::Log { .. }) => {
             runs(command, state_dir, at(NOW)).map_err(failed)
         }
@@ -134,10 +129,6 @@ fn every_spelling_people_reach_for_works_or_names_the_right_one() {
         (
             &["--state-dir", "tracker", "--json", "tracker", "take", "7"],
             Gives::Says("the command for this is `toy tracker claim`"),
-        ),
-        (
-            &["tracker", "list", "--all"],
-            Gives::SameAs(&["tracker", "list"]),
         ),
         (
             &["show", "7"],
@@ -398,7 +389,6 @@ fn every_note_that_says_why_takes_why_and_the_help_shows_no_second_name() {
     for (words, hidden) in [
         (&["tracker", "drop"][..], "--why"),
         (&["checks"], "[COMMIT]"),
-        (&["tracker", "list"], "--all"),
     ] {
         let mut at = &mut command;
         for word in words {

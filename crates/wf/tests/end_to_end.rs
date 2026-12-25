@@ -607,9 +607,10 @@ fn needs_and_questions_round_trip_through_the_binary() {
         &["tracker", "drop", "1", "--note", "not worth it"],
     );
     let listed = text(wf(state_dir, &["tracker", "list"]));
+    assert!(listed.contains("Rename the module\n2 "), "{listed}");
     assert!(
         listed.contains(
-            "Use the folded copies\n    waits on \"Fold parameter copies\" (unit 1, dropped)\n    waits on \"The owner reviewed the API\" (q:api-review, open)\n3 "
+            "Use the folded copies\n    waits on \"Fold parameter copies\" (unit 1, dropped)\n    waits on \"The owner reviewed the API\" (q:api-review, open)\nnot shown: 1 dropped "
         ),
         "{listed}"
     );

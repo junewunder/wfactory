@@ -1,7 +1,8 @@
 use clap::Args;
 use jiff::SignedDuration;
+use machines::unit::State;
 
-use super::parsers::{parse_cursor, parse_overseer};
+use super::parsers::{parse_cursor, parse_label, parse_overseer, parse_state};
 use crate::unit_name::{UnitName, VALUE_NAME};
 
 #[derive(Debug, Args)]
@@ -39,6 +40,38 @@ pub struct StatusArgs {
         help = format!("How long to wait for each machine, such as 10s; {:#} unless given", crate::every_machine::ANSWERS_WITHIN)
     )]
     pub answer_within: Option<SignedDuration>,
+}
+
+#[derive(Debug, Args)]
+pub struct ListArgs {
+    #[arg(
+        long = "state",
+        value_name = "STATE",
+        value_parser = parse_state,
+        help = "Only units in this state, such as queued or stuck; repeat to list units in any of them"
+    )]
+    pub states: Vec<State>,
+    #[arg(
+        long = "kind",
+        value_name = "KIND",
+        help = "Only units of this kind; repeat to list units of any of them"
+    )]
+    pub kinds: Vec<String>,
+    #[arg(
+        long = "label",
+        value_name = "LABEL",
+        value_parser = parse_label,
+        help = "Only units carrying this label; repeat to list units carrying any of them"
+    )]
+    pub labels: Vec<String>,
+    #[arg(long, value_name = "TIME", value_parser = crate::status::parse_ended_since, help = "Of the done and dropped units, list only those that ended since this time: a date and time such as 2026-12-10T07:30, or a length such as 8h for that long ago; without --all or --state they come after the open ones")]
+    pub since: Option<crate::status::Since>,
+    #[arg(
+        long,
+        conflicts_with = "states",
+        help = "List the done and dropped units too, all in queue order: highest priority first, then oldest, or by issue number among the units of a factory's GitHub issue lanes"
+    )]
+    pub all: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
