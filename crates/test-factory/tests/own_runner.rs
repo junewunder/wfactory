@@ -43,12 +43,23 @@ impl World {
     }
 
     fn told(&self, args: &[&str], line: Option<&Value>) -> Output {
+        self.told_with_a_job_in(None, args, line)
+    }
+
+    fn told_with_a_job_in(
+        &self,
+        process: Option<u32>,
+        args: &[&str],
+        line: Option<&Value>,
+    ) -> Output {
         let path = std::env::var("PATH").unwrap();
         let mut factory = command_in_world(env!("CARGO_BIN_EXE_own-runner"), self.dir.path())
             .args(args)
             .current_dir(self.at("repo"))
             .env("WF_STATE_DIR", self.at("state"))
             .env("WF_TEST_STARTS", self.at("starts"))
+            .envs(process.map(|id| ("WF_TEST_PROCESS_OF_A_JOB", id.to_string())))
+            .env("CLAUDE_PID", std::process::id().to_string())
             .env("HOME", self.dir.path())
             .env("PATH", format!("{}:{path}", self.at("bin").display()))
             .env_remove("WF_UNIT")
@@ -122,5 +133,40 @@ fn the_tool_server_starts_a_job_through_the_machines_one_job_runner() {
     let served = world.told(&["mcp"], Some(&call));
     assert!(served.status.success(), "{served:?}");
     assert_eq!(world.starts(), ["asked-by-the-tool-server"], "{served:?}");
+    assert_eq!(world.systemd_calls(), "");
+}
+
+#[test]
+fn a_kill_of_a_jobs_process_is_refused_by_what_the_machines_one_job_runner_says() {
+    let world = World::new();
+    let started = world.told(&["--json", "job", "start", "--", "asked-by-job"], None);
+    assert!(started.status.success(), "{started:?}");
+    let mut process = command_in_world("sh", world.dir.path())
+        .args(["-c", "read -r _"])
+        .current_dir(world.at("repo"))
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let call = json!({
+        "session_id": "0193b3c4-killing",
+        "cwd": world.at("repo"),
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": format!("kill {}", process.id())},
+    });
+    let hook = ["hook", "claude-code"];
+    let of_the_job = world.told_with_a_job_in(Some(process.id()), &hook, Some(&call));
+    let of_no_job = world.told(&hook, Some(&call));
+    process.kill().unwrap();
+    process.wait().unwrap();
+
+    assert!(!of_the_job.stdout.is_empty(), "{of_the_job:?}");
+    let said: Value = serde_json::from_slice(&of_the_job.stdout).unwrap();
+    let said = &said["hookSpecificOutput"];
+    assert_eq!(said["permissionDecision"], "deny", "{said}");
+    let refused = said["permissionDecisionReason"].as_str().unwrap();
+    assert!(refused.contains("part of wf's job"), "{refused}");
+    assert!(refused.contains("job stop 1"), "{refused}");
+    assert!(of_no_job.stdout.is_empty(), "{of_no_job:?}");
     assert_eq!(world.systemd_calls(), "");
 }
