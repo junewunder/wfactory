@@ -2,7 +2,7 @@ use jiff::Timestamp;
 use lane::Preview;
 use os::{Installed, Lingering};
 use serde::Serialize;
-use tracker::Run;
+use tracker::{Run, RunSettings};
 
 use super::fates::in_flight_lines;
 use super::preview::InFlightLine;
@@ -127,20 +127,32 @@ fn shown_build(build: Option<&os::Build>) -> String {
 }
 
 pub(crate) fn describe(run: &Run, unit_scopes: &[String]) -> String {
+    describe_settings(&run.settings(), run.out_of_work_at, unit_scopes)
+}
+
+pub(super) fn lanes_in_words(run: &RunSettings) -> String {
     let lanes = match run.lanes {
         1 => String::from("1 lane"),
         n => format!("{n} lanes"),
     };
-    let lanes = match kinds_in_words(run) {
+    match kinds_in_words(run) {
         Some(kinds) => format!("{lanes} ({kinds})"),
         None => lanes,
-    };
-    let until = match (run.until, run.out_of_work_at) {
+    }
+}
+
+pub(super) fn describe_settings(
+    run: &RunSettings,
+    out_of_work_at: Option<Timestamp>,
+    unit_scopes: &[String],
+) -> String {
+    let lanes = lanes_in_words(run);
+    let until = match (run.until, out_of_work_at) {
         (_, Some(at)) => format!("out of work since {}", local_time(at)),
         (Some(until), None) => format!("until {}", local_time(until)),
         (None, None) => String::from("until down"),
     };
-    let until_empty = if run.until_empty && run.out_of_work_at.is_none() {
+    let until_empty = if run.until_empty && out_of_work_at.is_none() {
         " or until it is out of work"
     } else {
         ""
@@ -177,13 +189,14 @@ pub(crate) fn describe(run: &Run, unit_scopes: &[String]) -> String {
     )
 }
 
-fn kinds_in_words(run: &Run) -> Option<String> {
+fn kinds_in_words(run: &RunSettings) -> Option<String> {
     if run.kinds.is_empty() {
         return None;
     }
     let mut counted: Vec<(&str, u32)> = Vec::new();
-    for seat in 1..=run.lanes {
-        let kind = run.kind_of(seat).unwrap_or("the first kind");
+    let unnamed = std::iter::repeat("the first kind");
+    let kinds = run.kinds.iter().map(String::as_str).chain(unnamed);
+    for (_, kind) in (0..run.lanes).zip(kinds) {
         match counted.last_mut() {
             Some((last, count)) if *last == kind => *count += 1,
             _ => counted.push((kind, 1)),

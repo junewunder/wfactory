@@ -719,7 +719,11 @@ fn up_refuses_a_required_worker_the_keepers_path_cannot_run_and_leaves_an_open_r
     assert_eq!(kept.state_of(1), "queued", "a refused up claims no unit");
 
     os::write_program(&fake, std::fs::read(&fake).unwrap()).unwrap();
-    let previewed = requiring(&with_bin, None, &["--json", "up", "--dry-run"]);
+    let previewed = requiring(
+        &with_bin,
+        None,
+        &["--json", "up", "--lanes", "1", "--dry-run"],
+    );
     assert!(previewed.status.success(), "{previewed:?}");
     let overridden = requiring(
         &inherited,
@@ -802,7 +806,7 @@ fn a_named_workers_missing_program_refuses_nothing_and_a_missing_python3_does() 
             .unwrap()
     };
     let lane = ["lane", "--name", "a", "--once", "--only", "unused"];
-    for args in [&lane[..], &["up", "--dry-run"]] {
+    for args in [&lane[..], &["up", "--lanes", "1", "--dry-run"]] {
         let output = with_a_named_worker(&PROGRAMS_OF_THE_TOY, args);
         assert!(output.status.success(), "{args:?}: {output:?}");
         let refused = with_a_named_worker(&["git", "sh"], args);
@@ -816,7 +820,10 @@ fn a_named_workers_missing_program_refuses_nothing_and_a_missing_python3_does() 
 fn a_factory_that_never_asks_github_starts_with_no_gh_on_its_path() {
     let kept = Kept::new(&["slugify"]);
     let bin = kept.path_of(&PROGRAMS_OF_THE_TOY);
-    for args in [&["up", "--dry-run"][..], &["up", "--lanes", "1"]] {
+    for args in [
+        &["up", "--lanes", "1", "--dry-run"][..],
+        &["up", "--lanes", "1"],
+    ] {
         let output = kept.toy(args).env("PATH", &bin).output().unwrap();
         assert!(output.status.success(), "{args:?}: {output:?}");
     }

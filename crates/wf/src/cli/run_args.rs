@@ -55,7 +55,7 @@ pub struct UpArgs {
     pub grace: Option<SignedDuration>,
     #[arg(
         long,
-        help = "Change nothing: list the settings that would change, then each unit in flight, landings included, and what this wf build does with it once the lanes and landers move onto it, whether it carries on, keeps its session, or is handed back to start over"
+        help = "Change nothing: say which run up would open, or what it would change in the open one and in its settings, and fail as up would where it refuses. Then list each unit in flight, landings included, and what this wf build does with it once the lanes and landers move onto it, whether it carries on, keeps its session, or is handed back to start over"
     )]
     pub dry_run: bool,
     #[arg(

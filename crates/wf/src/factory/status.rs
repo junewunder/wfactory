@@ -90,7 +90,7 @@ impl Factory {
         shown.no_stack_lander = shown
             .run
             .as_ref()
-            .is_some_and(|run| self.lacks_a_stack_lander(run));
+            .is_some_and(|run| self.lacks_a_stack_lander(run.stack_lander));
         if self.sends_messages_with.is_some() {
             part("messages", || shown.with_messages(&store))?;
         }

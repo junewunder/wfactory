@@ -74,26 +74,31 @@ pub(super) fn session_setting_change_lines(changes: &[SessionSettingChange]) -> 
     .collect()
 }
 
-pub(super) fn session_settings_line(settings: &[SettingShown]) -> Option<String> {
-    if settings.is_empty() {
-        return None;
-    }
-    let set: Vec<String> = settings
+pub(super) fn session_settings_to_open_with(changes: &[SessionSettingChange]) -> String {
+    let set = changes
         .iter()
-        .map(|SettingShown { setting, .. }| {
-            format!(
-                "{} {} for {}",
-                setting.value.name(),
-                setting.value.shown(),
-                for_worker(setting.worker.as_deref())
-            )
-        })
+        .map(|change| (change.setting, change.now.clone(), change.worker.as_deref()));
+    set_for_sessions(set).unwrap_or_default()
+}
+
+fn set_for_sessions<'a>(
+    set: impl Iterator<Item = (&'static str, String, Option<&'a str>)>,
+) -> Option<String> {
+    let set: Vec<String> = set
+        .map(|(name, value, worker)| format!("{name} {value} for {}", for_worker(worker)))
         .collect();
-    Some(format!(
-        "\nset for the run's sessions: {}{}",
-        set.join(", "),
-        no_longer_applies(settings)
-    ))
+    (!set.is_empty()).then(|| format!("\nset for the run's sessions: {}", set.join(", ")))
+}
+
+pub(super) fn session_settings_line(settings: &[SettingShown]) -> Option<String> {
+    let set = settings.iter().map(|SettingShown { setting, .. }| {
+        (
+            setting.value.name(),
+            setting.value.shown(),
+            setting.worker.as_deref(),
+        )
+    });
+    set_for_sessions(set).map(|line| format!("{line}{}", no_longer_applies(settings)))
 }
 
 fn no_longer_applies(settings: &[SettingShown]) -> String {

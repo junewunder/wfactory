@@ -304,6 +304,23 @@ fn a_change_that_diverges_a_unit_on_the_same_build_is_held_up_until_told_to_hand
 }
 
 #[test]
+fn a_dry_run_is_held_up_by_a_unit_that_diverges_only_where_up_is() {
+    let world = World::with_a_run_on_this_build();
+    world.claims_a_unit_whose_first_step_was("writer");
+    let added = with_model("one").env("TOY_NEW", "x");
+    let dry_run = |factory: &Factory| world.unchanged_by(|| world.up(factory, &["--dry-run"]));
+    let Said::HeldUp(foreseen) = dry_run(&added) else {
+        panic!("a dry run is held up where up is");
+    };
+    let Said::HeldUp(said) = world.up(&added, &[]) else {
+        panic!("a unit that diverges holds up the change");
+    };
+    assert_eq!(foreseen, said);
+    assert!(matches!(dry_run(&with_model("one")), Said::Previewed(_)));
+    assert!(matches!(world.up(&with_model("one"), &[]), Said::Opened(_)));
+}
+
+#[test]
 fn up_when_quiet_waits_for_a_unit_a_changed_setting_would_make_diverge() {
     let world = World::with_a_run_on_this_build();
     world.claims_a_unit_whose_first_step_was("writer");
@@ -356,7 +373,7 @@ fn up_when_quiet_refuses_a_setting_nobody_named_before_it_waits() {
 }
 
 #[test]
-fn a_dry_run_lists_the_settings_that_would_change_and_how_to_keep_them() {
+fn a_dry_run_lists_the_settings_that_were_named_to_change() {
     let world = World::with_a_run_on_this_build();
     let preview = |factory: &Factory, words: &[&str]| {
         let words = [&["--dry-run"], words].concat();
@@ -366,16 +383,8 @@ fn a_dry_run_lists_the_settings_that_would_change_and_how_to_keep_them() {
         }
     };
     let gone = "TOY_MODEL: \"one\" in the run, unset now";
-    let bare = preview(&plain(), &[]);
-    assert!(
-        bare.contains(gone) && bare.contains("env TOY_MODEL=one toy up"),
-        "{bare}"
-    );
     let named = preview(&plain(), &["--change-setting", MODEL]);
-    assert!(
-        named.contains(gone) && !named.contains("up refuses"),
-        "{named}"
-    );
+    assert!(named.contains(gone), "{named}");
     let same = preview(&with_model("one"), &[]);
     assert!(!same.contains(MODEL), "{same}");
 }

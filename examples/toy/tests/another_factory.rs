@@ -9,7 +9,7 @@ const LEAVES_IT_OUT: &str = "";
 const FAILS_AT_ONCE: &str = "#!/bin/sh\nexit 1\n";
 const LEAVES_THE_FACTORY_AS_IT_WAS: &str = "";
 const FIRST_UP: [&str; 3] = ["up", "--lanes", "1"];
-const DRY_RUN: [&str; 2] = ["up", "--dry-run"];
+const DRY_RUN: &[&str] = &["up", "--lanes", "1", "--dry-run"];
 
 struct World {
     _owned: Option<OwnedServices>,
@@ -137,7 +137,7 @@ impl World {
 fn up_its_dry_run_and_a_planned_up_refuse_a_worker_the_lanes_would_not_have_and_name_both() {
     let world = World::where_no_service_can_start();
     for args in [
-        &DRY_RUN[..],
+        DRY_RUN,
         &FIRST_UP,
         &["at", "8h", "--", "up", "--lanes", "1"],
     ] {
@@ -160,7 +160,7 @@ fn up_starts_when_the_variable_is_passed_or_changes_nothing() {
         } else {
             LEAVES_THE_FACTORY_AS_IT_WAS.to_owned()
         };
-        for (args, runs) in [(&DRY_RUN[..], 0), (&FIRST_UP, 1), (&["down", "--now"], 1)] {
+        for (args, runs) in [(DRY_RUN, 0), (&FIRST_UP, 1), (&["down", "--now"], 1)] {
             let output = world.toy(variant, Some(&worker), args);
             assert!(output.status.success(), "{variant:?} {args:?}: {output:?}");
             assert_eq!(world.runs(), runs, "{variant:?} {args:?}");
@@ -169,9 +169,39 @@ fn up_starts_when_the_variable_is_passed_or_changes_nothing() {
 }
 
 #[test]
+fn a_first_dry_run_without_lanes_fails_as_up_does_and_with_them_leaves_no_run_transition_or_job() {
+    let world = World::where_no_service_can_start();
+    let worker = world.script();
+    let failed = |args: &[&str]| {
+        let output = world.toy(toy::PASSES_THE_WORKER, Some(&worker), args);
+        (
+            output.status.code(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let refused = failed(&["up"]);
+    assert_eq!(failed(&["up", "--dry-run"]), refused);
+    assert!(
+        refused.0 != Some(0) && refused.1.contains("up needs --lanes N"),
+        "{refused:?}"
+    );
+    let output = world.toy(toy::PASSES_THE_WORKER, Some(&worker), DRY_RUN);
+    assert!(output.status.success(), "{output:?}");
+    for table in ["run", "transition", "job"] {
+        let rows: i64 = if world.state().exists() {
+            world.read(&format!("SELECT count(*) FROM {table}"))
+        } else {
+            0
+        };
+        assert_eq!(rows, 0, "{table}");
+    }
+    assert!(world.stand_in.as_ref().unwrap().started().is_empty());
+}
+
+#[test]
 fn up_refuses_with_the_error_of_a_factory_that_fails_without_this_shells_variable() {
     let world = World::where_no_service_can_start();
-    for args in [&DRY_RUN[..], &FIRST_UP] {
+    for args in [DRY_RUN, &FIRST_UP] {
         let said = world.refuses(toy::NEEDS_THE_WORKER, &world.script(), args);
         let why = format!("error: {} is not set", toy::VARIANT_WORKER_ENV);
         assert!(said.contains(&why), "{args:?}: {said}");
@@ -183,7 +213,7 @@ fn a_command_at_does_not_take_or_cannot_read_is_not_said_to_be_refused() {
     let world = World::where_no_service_can_start();
     for (planned, why) in [
         (&["status"][..], "status is not a command at takes"),
-        (&DRY_RUN, "up --dry-run is not a command at takes"),
+        (DRY_RUN, "up --lanes 1 --dry-run is not a command at takes"),
         (&["up", "--lans", "1"], "up --lans 1 cannot be run"),
         (&["--by", "someone", "up"], "give --by before the --"),
     ] {

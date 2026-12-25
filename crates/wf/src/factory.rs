@@ -883,6 +883,8 @@ mod owner_act_tests;
 mod at_tests;
 #[cfg(test)]
 mod down_tests;
+#[cfg(test)]
+mod dry_run_tests;
 
 #[cfg(test)]
 mod spelling_tests;

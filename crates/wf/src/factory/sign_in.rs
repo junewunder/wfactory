@@ -206,8 +206,8 @@ mod tests {
             format!(r#"{{"loggedIn":true,"loginExpiresAt":"1970-01-{day:02}T00:00:00.000Z"}}"#)
         };
         for words in [
-            &["--dry-run"][..],
-            &["--dry-run", "--until", "100h"],
+            &["--dry-run", "--lanes", "1"][..],
+            &["--dry-run", "--lanes", "1", "--until", "100h"],
             &["--lanes", "1"],
             &["--dry-run"],
         ] {

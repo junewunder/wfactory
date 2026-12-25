@@ -1,6 +1,7 @@
 mod another_factory;
 mod answers;
 mod arguments;
+mod asked;
 mod courier;
 mod down;
 mod fates;
@@ -16,6 +17,7 @@ mod sign_ins;
 pub use another_factory::*;
 pub use answers::*;
 pub use arguments::*;
+pub use asked::*;
 pub use courier::*;
 pub use down::*;
 pub use goal_lane::*;

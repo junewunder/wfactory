@@ -127,8 +127,29 @@ mod tests {
     use lane::{Fate, Preview, PutBack};
     use machines::unit::State;
 
+    use super::super::asked::{AskedOfRun, RunToOpen};
     use super::super::preview::{InFlight, WaitedForQuiet, hand_back_refused};
     use crate::output::Render;
+
+    fn opens_a_run() -> AskedOfRun {
+        let up = tracker::Up {
+            lanes: Some(1),
+            ..tracker::Up::default()
+        };
+        let owner = tracker::Acting::default();
+        let allowed = up.allowed(None, (&owner, &[]), jiff::Timestamp::UNIX_EPOCH);
+        AskedOfRun::Opens(RunToOpen {
+            settings: allowed.unwrap().settings,
+            unit_scopes: Vec::new(),
+            no_stack_lander: false,
+            default_worker: String::from("script"),
+        })
+    }
+
+    fn of_units(text: &str) -> Vec<&str> {
+        let lines = text.lines();
+        lines.filter(|line| line.starts_with("  unit ")).collect()
+    }
 
     fn in_flight(fate: Fate) -> Preview {
         Preview {
@@ -174,6 +195,7 @@ mod tests {
             ],
         }
         .line(
+            opens_a_run(),
             os::Build::of(b"next"),
             os::Lingering::On,
             None,
@@ -182,9 +204,8 @@ mod tests {
         );
         assert_eq!(line.hands_back, 1);
         let text = line.human();
-        let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
-            lines[1..],
+            of_units(&text),
             [
                 r#"  unit 3 "fix the greeting" (attempt 2, claimed): carries on with step 4 (session), already begun"#,
                 r#"  unit 3 "fix the greeting" (attempt 2, claimed): keeps what runs at step 1 under the prompt and settings it began with; the next one gets the new ones; its running session keeps its tools: at its next call its tool server is exchanged for one of this wf build"#,
@@ -261,6 +282,7 @@ mod tests {
         );
         let text = flight
             .line(
+                opens_a_run(),
                 os::Build::of(b"next"),
                 os::Lingering::On,
                 None,
@@ -268,9 +290,8 @@ mod tests {
                 jiff::Timestamp::UNIX_EPOCH,
             )
             .human();
-        let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
-            lines[1..],
+            of_units(&text),
             [
                 r#"  unit 3 "fix the greeting" (attempt 2, landing): its landing ends at step 7, uncounted, and lands again from the start: its landing checks run again and no session's or review's work is lost: the check's command changed"#,
                 r#"  unit 3 "fix the greeting" (attempt 2, recalling): its landing ends at step 7, and parks, since it was recalled: the check's command changed"#,
