@@ -2,7 +2,7 @@ use clap::{Arg, Command, CommandFactory};
 
 use crate::cli::FactoryCli;
 
-const FACTORY: &str = "<factory>";
+pub const FACTORY: &str = "<factory>";
 
 pub fn factory() -> Command {
     let mut command = FactoryCli::command().name(FACTORY);
