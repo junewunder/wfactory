@@ -14,6 +14,7 @@ stateDiagram-v2
     claimed --> waiting: suspend
     claimed --> parking: park
     claimed --> dropping: drop
+    claimed --> requeueing: requeue
     parking --> parking: renew
     parking --> dropping: drop
     parking --> done: finish
@@ -21,6 +22,11 @@ stateDiagram-v2
     dropping --> dropping: renew
     dropping --> done: finish
     dropping --> dropped: stop
+    requeueing --> requeueing: renew
+    requeueing --> parking: park
+    requeueing --> dropping: drop
+    requeueing --> done: finish
+    requeueing --> queued: stop
     waiting --> claimed: resume
     waiting --> parked: park
     waiting --> dropped: drop

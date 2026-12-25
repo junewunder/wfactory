@@ -9,6 +9,7 @@ pub enum State {
     Claimed,
     Parking,
     Dropping,
+    Requeueing,
     Waiting,
     ReadyToLand,
     Landing,
@@ -69,6 +70,7 @@ impl Machine for State {
         (S::Claimed, E::Suspend, S::Waiting),
         (S::Claimed, E::Park, S::Parking),
         (S::Claimed, E::Drop, S::Dropping),
+        (S::Claimed, E::Requeue, S::Requeueing),
         (S::Parking, E::Renew, S::Parking),
         (S::Parking, E::Drop, S::Dropping),
         (S::Parking, E::Finish, S::Done),
@@ -76,6 +78,11 @@ impl Machine for State {
         (S::Dropping, E::Renew, S::Dropping),
         (S::Dropping, E::Finish, S::Done),
         (S::Dropping, E::Stop, S::Dropped),
+        (S::Requeueing, E::Renew, S::Requeueing),
+        (S::Requeueing, E::Park, S::Parking),
+        (S::Requeueing, E::Drop, S::Dropping),
+        (S::Requeueing, E::Finish, S::Done),
+        (S::Requeueing, E::Stop, S::Queued),
         (S::Waiting, E::Resume, S::Claimed),
         (S::Waiting, E::Park, S::Parked),
         (S::Waiting, E::Drop, S::Dropped),
@@ -115,7 +122,7 @@ pub fn holds_a_candidate(state: State) -> bool {
 }
 
 pub fn is_called_off(state: State) -> bool {
-    matches!(state, S::Parking | S::Dropping)
+    matches!(state, S::Parking | S::Dropping | S::Requeueing)
 }
 
 pub fn is_held(state: State) -> bool {
@@ -189,19 +196,36 @@ mod tests {
     }
 
     #[test]
-    fn a_called_off_unit_ends_as_it_was_asked_to_or_done_and_never_goes_back_to_the_queue() {
-        assert_eq!(step(State::Claimed, Event::Park).unwrap(), State::Parking);
-        assert_eq!(step(State::Claimed, Event::Drop).unwrap(), State::Dropping);
-        for (called_off, end) in [
-            (State::Parking, State::Parked),
-            (State::Dropping, State::Dropped),
+    fn a_called_off_unit_ends_as_it_was_asked_to_or_done() {
+        for (asked, called_off, end) in [
+            (Event::Park, State::Parking, State::Parked),
+            (Event::Drop, State::Dropping, State::Dropped),
+            (Event::Requeue, State::Requeueing, State::Queued),
         ] {
+            assert_eq!(step(State::Claimed, asked).unwrap(), called_off);
             assert!(is_called_off(called_off) && is_held(called_off));
             assert_eq!(step(called_off, Event::Stop).unwrap(), end);
             assert_eq!(step(called_off, Event::Finish).unwrap(), State::Done);
             for event in Event::iter() {
-                assert_ne!(step(called_off, event).ok(), Some(State::Queued), "{event}");
+                let queued = step(called_off, event).ok() == Some(State::Queued);
+                assert_eq!(
+                    queued,
+                    (called_off, event) == (State::Requeueing, Event::Stop),
+                    "{called_off} {event}"
+                );
             }
+        }
+    }
+
+    #[test]
+    fn only_a_stuck_unit_or_one_a_lane_works_on_is_requeued() {
+        for state in State::iter() {
+            let to = match state {
+                State::Stuck => Some(State::Queued),
+                State::Claimed => Some(State::Requeueing),
+                _ => None,
+            };
+            assert_eq!(step(state, Event::Requeue).ok(), to, "{state}");
         }
     }
 
