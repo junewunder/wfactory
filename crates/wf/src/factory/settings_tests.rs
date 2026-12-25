@@ -7,6 +7,7 @@ use test_services::{Call, Scripted};
 use tracker::{Runs, Tracker, Unit};
 
 use super::Factory;
+use super::in_flight::tests::makes_the_state_impossible_to_copy;
 use super::up::tests::Sleeps;
 use crate::cli::{FactoryCli, FactoryCommand};
 use crate::commands::open_store;
@@ -117,20 +118,6 @@ impl World {
         Tracker::new(&mut self.store())
             .finish(tracker::UnitId(1), 1, "", now)
             .unwrap();
-    }
-
-    fn can_no_longer_be_copied(&self) {
-        let store = self.store();
-        let sql = store.sql().unwrap();
-        sql.execute_batch(
-            "CREATE TABLE spare (id INTEGER PRIMARY KEY);
-             PRAGMA writable_schema = ON;
-             UPDATE sqlite_schema SET rootpage =
-               (SELECT rootpage FROM sqlite_schema WHERE name = 'run_one_open')
-             WHERE name = 'spare';
-             PRAGMA writable_schema = OFF;",
-        )
-        .unwrap();
     }
 
     fn up(&self, factory: &Factory, words: &[&str]) -> Said {
@@ -434,7 +421,7 @@ fn path_and_home_are_no_settings_and_a_secret_is_named_without_its_value() {
 fn a_state_that_cannot_be_copied_still_guards_the_settings_and_hand_back_goes_on_without_the_preview()
  {
     let world = World::with_a_run_on_this_build();
-    world.can_no_longer_be_copied();
+    makes_the_state_impossible_to_copy(world.dir.path());
     let refused =
         |factory: &Factory, words: &[&str]| match world.unchanged_by(|| world.up(factory, words)) {
             Said::Refused(why) => why,

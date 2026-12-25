@@ -3,10 +3,13 @@ use std::path::Path;
 use clap::Parser;
 use jiff::Timestamp;
 use test_services::{Call, Scripted};
-use tracker::{Acting, StopTime};
+use tracker::{Acting, STACK_LANDER_SEAT, StopTime};
 
 use super::Factory;
-use super::in_flight::tests::{holds_up_a_move, opens_a_run_on_an_earlier_build, works_in_a_tree};
+use super::in_flight::tests::{
+    holds_up_a_move, makes_the_state_impossible_to_copy, on_the_runs,
+    opens_a_run_on_an_earlier_build, works_in_a_tree,
+};
 use super::up::tests::{Sleeps, asks_no_worker, open_run};
 use crate::cli::{FactoryCli, FactoryCommand};
 use crate::output::Render;
@@ -126,6 +129,20 @@ fn two_workers() -> Factory {
     plain().named_worker("codex", lane::Codex::new("test"))
 }
 
+fn lands_stacks() -> Factory {
+    let check = lane::RunCheck {
+        name: String::from("suite"),
+        command: vec![String::from("run-suite")],
+        time_limit: jiff::SignedDuration::from_mins(5),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        keyed: None,
+        red_at_base: None,
+    };
+    plain().stack_lander(check, "gate")
+}
+
 #[test]
 fn a_dry_run_refuses_each_request_up_refuses_in_the_same_words_and_neither_changes_anything() {
     let limited = || {
@@ -143,6 +160,9 @@ fn a_dry_run_refuses_each_request_up_refuses_in_the_same_words_and_neither_chang
     };
     let moves_a_unit = World::with_a_unit_in_the_way();
     opens_a_run_on_an_earlier_build(moves_a_unit.dir.path(), StopTime::Clear);
+    let cannot_be_copied = World::with_a_run(&plain(), &["--lanes", "1"]);
+    makes_the_state_impossible_to_copy(cannot_be_copied.dir.path());
+    let pins_its_model = || plain().worker(lane::ClaudeCode::new("example-model-1").pin_model());
     let cases: Vec<(World, Factory, &[&str], &str)> = vec![
         (World::new(), plain(), &[], "so up needs --lanes"),
         (
@@ -232,6 +252,19 @@ fn a_dry_run_refuses_each_request_up_refuses_in_the_same_words_and_neither_chang
             &["--lanes", "3"],
             "2 lanes in the run",
         ),
+        (cannot_be_copied, plain(), &[], crate::up::PREVIEW_FAILED),
+        (
+            World::new().by_an_overseer(),
+            pins_its_model(),
+            &["--lanes", "1", "--model", "other"],
+            "pins the model of worker default to example-model-1",
+        ),
+        (
+            World::new(),
+            plain(),
+            &["--lanes", "1", "--until", "99999999h"],
+            "cannot place the stop time",
+        ),
     ];
     for (world, factory, words, why) in cases {
         let before = world.stands();
@@ -302,17 +335,7 @@ fn a_dry_run_with_no_run_open_says_which_run_up_would_open_and_writes_nothing() 
 
 #[test]
 fn a_dry_run_names_the_kinds_of_lane_and_the_stack_lander_a_first_up_would_start() {
-    let check = lane::RunCheck {
-        name: String::from("suite"),
-        command: vec![String::from("run-suite")],
-        time_limit: jiff::SignedDuration::from_mins(5),
-        memory_max: None,
-        memory_needed: None,
-        slots: Vec::new(),
-        keyed: None,
-        red_at_base: None,
-    };
-    let lands_stacks = plain().stack_lander(check, "gate");
+    let lands_stacks = lands_stacks();
     let world = World::new();
     let without = world.previewed(&lands_stacks, &["--lanes", "1"]).human();
     assert!(without.contains(crate::up::NO_STACK_LANDER), "{without}");
@@ -358,4 +381,36 @@ fn a_dry_run_with_a_run_open_says_what_up_changes_before_the_units_in_flight() {
         "{same}"
     );
     assert_eq!(world.stands(), before);
+}
+
+#[test]
+fn a_dry_run_counts_only_the_left_down_lanes_and_landers_up_starts_again() {
+    let factory = lands_stacks();
+    let world = World::with_a_run(&factory, &["--lanes", "3", "--stack-lander"]);
+    let run = open_run(world.dir.path()).unwrap().id;
+    on_the_runs(world.dir.path(), |runs| {
+        for seat in [1, 3, STACK_LANDER_SEAT] {
+            runs.leave_down(run, seat, "died twice", || Timestamp::UNIX_EPOCH)
+                .unwrap();
+        }
+    });
+    let started_again = |words: &[&str]| {
+        let said = world.previewed(&factory, words).human();
+        let line = said.lines().find(|line| line.contains("left down"));
+        line.map(str::to_owned)
+    };
+    let all_three = "3 lanes and landers that were left down start again";
+    let two = "2 lanes and landers that were left down start again";
+    let one = "1 lane or lander that was left down starts again";
+    let drops_both = ["--lanes", "2", "--stack-lander=false"];
+    for (words, says) in [
+        (&[][..], all_three),
+        (&["--lanes", "2"], two),
+        (&["--stack-lander=false"], two),
+        (&drops_both, one),
+    ] {
+        assert_eq!(started_again(words).as_deref(), Some(says), "{words:?}");
+    }
+    world.upped(&factory, &drops_both).unwrap();
+    assert_eq!(started_again(&[]), None);
 }

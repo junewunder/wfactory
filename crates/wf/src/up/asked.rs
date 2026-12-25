@@ -1,5 +1,5 @@
 use serde::Serialize;
-use tracker::{Run, RunId, RunSettings};
+use tracker::{Run, RunId, RunSettings, STACK_LANDER_SEAT};
 
 use super::answers::{NO_STACK_LANDER, describe_settings, lanes_in_words};
 use super::sign_ins::local_time;
@@ -53,7 +53,10 @@ impl RunToOpen {
 
 impl RunToChange {
     pub fn between(open: &Run, asked: &RunSettings) -> RunToChange {
-        let is_removed = |seat: u32| seat > asked.lanes && seat <= open.lanes;
+        let is_removed = |seat: u32| match seat {
+            STACK_LANDER_SEAT => !asked.stack_lander,
+            seat => seat > asked.lanes && seat <= open.lanes,
+        };
         let was = in_words(&open.settings());
         let changes = was.into_iter().zip(in_words(asked));
         RunToChange {

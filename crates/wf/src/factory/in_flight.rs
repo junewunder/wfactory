@@ -159,11 +159,8 @@ pub(super) mod tests {
         claim
     }
 
-    #[test]
-    fn a_dry_run_that_cannot_copy_the_state_says_so_in_one_line_and_names_no_unit() {
-        let dir = tempfile::tempdir().unwrap();
-        holds_up_a_move(dir.path());
-        crate::commands::open_store(&dir.path().join("state"), jiff::Timestamp::UNIX_EPOCH)
+    pub(in crate::factory) fn makes_the_state_impossible_to_copy(dir: &Path) {
+        crate::commands::open_store(&dir.join("state"), jiff::Timestamp::UNIX_EPOCH)
             .unwrap()
             .sql()
             .unwrap()
@@ -176,6 +173,13 @@ pub(super) mod tests {
                  PRAGMA writable_schema = OFF;",
             )
             .unwrap();
+    }
+
+    #[test]
+    fn a_dry_run_that_cannot_copy_the_state_says_so_in_one_line_and_names_no_unit() {
+        let dir = tempfile::tempdir().unwrap();
+        holds_up_a_move(dir.path());
+        makes_the_state_impossible_to_copy(dir.path());
         let said = up_said(&Scripted::new(), dir.path(), &["--dry-run"]).unwrap_err();
         assert!(said.contains("cannot read a copy of the state"), "{said}");
         assert!(
@@ -468,7 +472,7 @@ pub(super) mod tests {
             .unwrap();
     }
 
-    fn on_the_runs(dir: &Path, act: impl FnOnce(&mut tracker::Runs<'_>)) {
+    pub(in crate::factory) fn on_the_runs(dir: &Path, act: impl FnOnce(&mut tracker::Runs<'_>)) {
         let mut store =
             crate::commands::open_store(&dir.join("state"), jiff::Timestamp::UNIX_EPOCH).unwrap();
         act(&mut tracker::Runs::new(&mut store));
