@@ -3,6 +3,7 @@ mod call_off;
 mod claim;
 mod drop;
 mod exempt;
+mod history;
 mod label;
 mod list;
 mod needs;

@@ -226,7 +226,8 @@ pub enum TrackerCommand {
         all: bool,
     },
     #[command(
-        about = "Show one unit, how each session, review and check of its last attempt ended and where its output is, and every transition it went through"
+        about = "Show one unit, how each session, review and check of its last attempt ended and where its output is, and every transition it went through",
+        after_help = "Renewals of one claim with nothing between them are one row, at the time of the first, with their number and the time of the last. A long actor's name is clipped, and names that look the same once clipped are numbered. --json holds every transition as a row of its own, and the full names."
     )]
     Show {
         #[arg(value_name = VALUE_NAME, help = UNIT)]
