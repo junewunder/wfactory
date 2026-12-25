@@ -243,11 +243,19 @@ fn a_run_without_a_verdict_reads_could_not_run() {
     assert!(left_early.contains("no verdict"), "{left_early}");
 }
 
-#[test]
-fn a_scratch_directory_inside_a_work_tree_is_refused() {
-    let tree = tempfile::tempdir().unwrap();
-    std::fs::write(tree.path().join(".git"), "gitdir: elsewhere\n").unwrap();
-    let inside = tree.path().join("tmp");
+fn git(dir: &Path, args: &[&str]) {
+    let ran = Command::new("git")
+        .args(["-c", "user.name=toy", "-c", "user.email=toy@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "git {args:?}: {ran:?}");
+}
+
+fn judged_in_a_folder_of(top: &Path) -> Verdict {
+    let inside = top.join("tmp");
     std::fs::create_dir(&inside).unwrap();
     let bench = Bench {
         scratch_in: inside.clone(),
@@ -255,11 +263,59 @@ fn a_scratch_directory_inside_a_work_tree_is_refused() {
     };
     let roman = function("roman");
     let judged = bench.judge(roman, roman.right[0].code, Tests::Stricter);
+    assert_eq!(std::fs::read_dir(&inside).unwrap().count(), 0);
+    judged
+}
+
+fn assert_refused_inside(tree: &Path) {
+    let judged = judged_in_a_folder_of(tree);
+    let named = format!(
+        "inside the work tree {},",
+        tree.canonicalize().unwrap().display()
+    );
     assert!(
-        matches!(&judged, Verdict::CouldNotRun { why } if why.contains("inside the work tree")),
+        matches!(&judged, Verdict::CouldNotRun { why } if why.contains(&named)),
         "{judged:?}"
     );
-    assert_eq!(std::fs::read_dir(&inside).unwrap().count(), 0);
+}
+
+#[test]
+fn a_scratch_directory_inside_a_repository_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q"]);
+    assert!(dir.path().join(".git").is_dir());
+    assert_refused_inside(dir.path());
+}
+
+#[test]
+fn a_scratch_directory_inside_a_linked_work_tree_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q", "repo"]);
+    let repo = dir.path().join("repo");
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    git(&repo, &["worktree", "add", "-q", "../linked"]);
+    let linked = dir.path().join("linked");
+    assert!(linked.join(".git").is_file());
+    assert_refused_inside(&linked);
+}
+
+#[test]
+fn a_scratch_directory_inside_a_repository_with_a_separate_git_dir_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    git(
+        dir.path(),
+        &["init", "-q", "--separate-git-dir", "kept", "tree"],
+    );
+    let tree = dir.path().join("tree");
+    assert!(tree.join(".git").is_file());
+    assert_refused_inside(&tree);
+}
+
+#[test]
+fn an_empty_git_directory_above_the_scratch_directory_is_not_a_work_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    assert_eq!(judged_in_a_folder_of(dir.path()), Verdict::Pass);
 }
 
 #[test]
