@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
 use serde::Deserialize;
+
+use crate::LimitsNow;
 
 pub const MACHINE_FILE: &str = "wf/machine.toml";
 pub const USUAL_CPU_WEIGHT: u32 = 100;
@@ -16,13 +19,14 @@ pub struct MachineLimits {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error(
-    "{path}: {why}. It holds a memory_reserve such as \"3G\", a merge_check_cpu_weight such as 400 and a [slots] table such as heavy = 2; fix it or remove it"
-)]
+#[error("{path}: {why}. It holds {holds}; fix it or remove it")]
 pub struct BadMachineFile {
     pub path: PathBuf,
     pub why: String,
+    pub holds: &'static str,
 }
+
+const HOLDS: &str = "a memory_reserve such as \"3G\", a merge_check_cpu_weight such as 400 and a [slots] table such as heavy = 2";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,10 +57,15 @@ pub fn machine_file() -> PathBuf {
 }
 
 impl MachineLimits {
-    pub fn read(path: &Path) -> Result<MachineLimits, BadMachineFile> {
+    pub fn read(path: &Path, now: Timestamp) -> Result<MachineLimits, BadMachineFile> {
+        LimitsNow::read(path, now).map(|limits| limits.in_effect)
+    }
+
+    pub(crate) fn read_lasting(path: &Path) -> Result<MachineLimits, BadMachineFile> {
         let bad = |why: String| BadMachineFile {
             path: path.to_path_buf(),
             why,
+            holds: HOLDS,
         };
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
@@ -140,6 +149,8 @@ pub fn parse_size(text: &str) -> Result<u64, String> {
 mod tests {
     use std::collections::BTreeMap;
 
+    use jiff::Timestamp;
+
     use super::MachineLimits;
 
     #[test]
@@ -192,7 +203,7 @@ mod tests {
     fn a_missing_machine_file_sets_nothing() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
-            MachineLimits::read(&dir.path().join("machine.toml")).unwrap(),
+            MachineLimits::read(&dir.path().join("machine.toml"), Timestamp::UNIX_EPOCH).unwrap(),
             MachineLimits::default()
         );
     }

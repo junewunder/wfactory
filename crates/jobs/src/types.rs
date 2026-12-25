@@ -613,6 +613,16 @@ pub struct Room {
     pub slots: Vec<Slot>,
     pub line: Vec<Ticket>,
     pub unseen: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub end_by_themselves: Vec<crate::EndsByItself>,
+}
+
+impl Room {
+    pub fn ends_by_itself(&self, limit: &crate::Limit) -> Option<&crate::EndsByItself> {
+        self.end_by_themselves
+            .iter()
+            .find(|ends| ends.limit == *limit)
+    }
 }
 
 impl Room {

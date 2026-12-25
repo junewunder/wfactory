@@ -64,6 +64,14 @@ pub fn parse_planned_time(text: &str) -> Result<Until, String> {
     })
 }
 
+pub fn parse_limit_end(text: &str) -> Result<Until, String> {
+    a_time(text).ok_or_else(|| {
+        format!(
+            "{text:?} does not say until when the limit holds: give a length such as 2h, a time of day such as 18:00, or a date and time such as 2026-12-10T18:00, or leave --until out for a lasting limit"
+        )
+    })
+}
+
 pub fn parse_last_moment(text: &str) -> Result<Until, String> {
     a_time(text).ok_or_else(|| {
         format!(

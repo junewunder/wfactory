@@ -11,7 +11,11 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use toml_edit::{Document, DocumentMut, Item, TableLike, Value};
 
-use crate::{BadMachineFile, MachineLimits, SLOT_NAME_RULE, is_slot_name, parse_size};
+use crate::limit_for_a_while::{SetForAWhile, Step, path_beside};
+use crate::{
+    BadMachineFile, ForAWhile, LimitStands, LimitsNow, MachineLimits, SLOT_NAME_RULE, is_slot_name,
+    parse_size,
+};
 
 const MEMORY_RESERVE: &str = "memory_reserve";
 const SLOTS: &str = "slots";
@@ -73,6 +77,18 @@ impl Limit {
         }
     }
 
+    pub(crate) fn put_in(&self, limits: &mut MachineLimits, value: u64) -> Result<(), String> {
+        match self {
+            Limit::MemoryReserve => limits.memory_reserve = Some(value),
+            Limit::Slot(name) => {
+                let jobs =
+                    u32::try_from(value).map_err(|_| format!("{value} is too large for {self}"))?;
+                limits.slots.insert(name.clone(), jobs);
+            }
+        }
+        Ok(())
+    }
+
     pub fn parse_value(&self, text: &str) -> Result<u64, String> {
         match self {
             Limit::MemoryReserve if text == "0" => Ok(0),
@@ -113,10 +129,17 @@ pub struct LastChange {
     pub to: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewLimit {
+    Lasting(u64),
+    ForAWhile { value: u64, until: Timestamp },
+    Unset,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
-    pub from: Option<u64>,
-    pub to: Option<u64>,
+    pub from: LimitStands,
+    pub to: LimitStands,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -129,6 +152,14 @@ pub enum NotChanged {
         path: PathBuf,
         why: String,
     },
+    #[error("{limit} was not changed: {until} is not later than now, {now:.0}")]
+    AlreadyOver {
+        limit: Limit,
+        until: Timestamp,
+        now: Timestamp,
+    },
+    #[error(transparent)]
+    Illegal(#[from] machines::Illegal),
     #[error("{limit} is not set in {path}, so there is nothing to unset")]
     NotSet { limit: Limit, path: PathBuf },
     #[error("cannot {what} {path}: {error}")]
@@ -144,11 +175,13 @@ pub enum NotChanged {
         path: PathBuf,
         error: serde_json::Error,
     },
-    #[error("{limit} is changed in {machine_file}, but who changed it and why is not kept: {why}")]
-    ChangedWithoutRecord {
+    #[error(
+        "{limit} is changed in {machine_file}, but not what is kept beside it, which is who changed it and why, and any value it has for a while: {why}"
+    )]
+    ChangedOnlyThere {
         limit: Limit,
         machine_file: PathBuf,
-        from: Option<u64>,
+        change: Box<Change>,
         why: Box<NotChanged>,
     },
 }
@@ -180,7 +213,7 @@ pub fn last_changes(machine_file: &Path) -> Result<BTreeMap<String, LastChange>,
 pub fn change_limit(
     machine_file: &Path,
     limit: &Limit,
-    to: Option<u64>,
+    new: NewLimit,
     (by, why): (&str, &str),
     now: Timestamp,
 ) -> Result<Change, NotChanged> {
@@ -195,54 +228,118 @@ pub fn change_limit(
         .and_then(|opened| opened.lock().map(|()| opened))
         .map_err(cannot("lock", &lock))?;
 
-    let from = limit.value_in(&MachineLimits::read(machine_file)?);
-    if from.is_none() && to.is_none() {
-        return Err(NotChanged::NotSet {
-            limit: limit.clone(),
-            path: machine_file.to_path_buf(),
-        });
-    }
+    let from = LimitsNow::read(machine_file, now)?.of(limit);
+    let (lasting, for_a_while) = match new {
+        NewLimit::Lasting(value) => (Some(value), None),
+        NewLimit::Unset if from == LimitStands::default() => {
+            return Err(NotChanged::NotSet {
+                limit: limit.clone(),
+                path: machine_file.to_path_buf(),
+            });
+        }
+        NewLimit::Unset => (None, None),
+        NewLimit::ForAWhile { until, .. } if until <= now => {
+            return Err(NotChanged::AlreadyOver {
+                limit: limit.clone(),
+                until,
+                now,
+            });
+        }
+        NewLimit::ForAWhile { value, until } => {
+            let set = ForAWhile {
+                value,
+                until,
+                at: now,
+                by: by.to_owned(),
+                why: why.to_owned(),
+            };
+            (from.lasting, Some(set))
+        }
+    };
+    let to = LimitStands {
+        lasting,
+        for_a_while,
+    };
     if from == to {
         return Ok(Change { from, to });
     }
-    let text = text_if_there(machine_file)?.unwrap_or_default();
-    let changed = match to {
-        Some(value) => with_limit(&text, limit, value),
-        None => without_limit(&text, limit),
-    }
-    .and_then(|changed| holds(limit, to, &changed).map(|()| changed))
-    .map_err(|why| NotChanged::WouldNotBeRead {
-        limit: limit.clone(),
-        path: machine_file.to_path_buf(),
-        why,
-    })?;
 
-    let mut changes = last_changes(machine_file)?;
-    let change = LastChange {
-        at: now,
-        by: by.to_owned(),
-        why: why.to_owned(),
-        from,
-        to,
+    let text = text_if_there(machine_file)?.unwrap_or_default();
+    let with = |value: Option<u64>| {
+        match value {
+            Some(value) => with_limit(&text, limit, value),
+            None => without_limit(&text, limit),
+        }
+        .and_then(|changed| holds(limit, value, &changed).map(|()| changed))
+        .map_err(|why| NotChanged::WouldNotBeRead {
+            limit: limit.clone(),
+            path: machine_file.to_path_buf(),
+            why,
+        })
     };
-    changes.insert(limit.to_string(), change);
-    let record = machine_file.with_extension(LAST_CHANGES);
-    let kept = serde_json::to_string_pretty(&changes).map_err(|error| NotChanged::BadRecord {
-        path: record.clone(),
-        error,
-    })?;
-    let limits = Prepared::beside(machine_file, &changed)?;
-    let record = Prepared::beside(&record, &format!("{kept}\n"))?;
-    limits.replace()?;
-    record
-        .replace()
-        .map_err(|why| NotChanged::ChangedWithoutRecord {
+    if let Some(set) = &to.for_a_while {
+        with(Some(set.value))?;
+    }
+    let lasting_changed = if from.lasting == to.lasting {
+        None
+    } else {
+        let change = LastChange {
+            at: now,
+            by: by.to_owned(),
+            why: why.to_owned(),
+            from: from.lasting,
+            to: to.lasting,
+        };
+        let limits = Prepared::beside(machine_file, &with(to.lasting)?)?;
+        Some((limits, recorded(machine_file, limit, change)?))
+    };
+
+    let mut set_for_a_while = SetForAWhile::read(machine_file)?;
+    let mut steps = set_for_a_while.end_what_is_over(now)?;
+    steps.extend(set_for_a_while.change(limit, &from, to.for_a_while.clone())?);
+    let for_a_while = if steps.is_empty() {
+        None
+    } else {
+        Some(prepared_json(&path_beside(machine_file), &set_for_a_while)?)
+    };
+
+    let change = Change { from, to };
+    let mut record = None;
+    let mut is_changed_there = false;
+    if let Some((limits, prepared)) = lasting_changed {
+        limits.replace()?;
+        is_changed_there = true;
+        record = Some(prepared);
+    }
+    let beside = for_a_while
+        .map_or(Ok(()), Prepared::replace)
+        .inspect(|()| steps.iter().for_each(Step::log))
+        .and_then(|()| record.map_or(Ok(()), Prepared::replace));
+    match beside {
+        Err(why) if is_changed_there => Err(NotChanged::ChangedOnlyThere {
             limit: limit.clone(),
             machine_file: machine_file.to_path_buf(),
-            from,
+            change: Box::new(change),
             why: Box::new(why),
-        })?;
-    Ok(Change { from, to })
+        }),
+        beside => beside.map(|()| change),
+    }
+}
+
+fn recorded(
+    machine_file: &Path,
+    limit: &Limit,
+    change: LastChange,
+) -> Result<Prepared, NotChanged> {
+    let mut changes = last_changes(machine_file)?;
+    changes.insert(limit.to_string(), change);
+    prepared_json(&machine_file.with_extension(LAST_CHANGES), &changes)
+}
+
+fn prepared_json(path: &Path, kept: &impl Serialize) -> Result<Prepared, NotChanged> {
+    let text = serde_json::to_string_pretty(kept)
+        .map_err(|error| cannot("write", path)(std::io::Error::from(error)))?;
+    Prepared::beside(path, &format!("{text}\n"))
 }
 
 fn holds(limit: &Limit, value: Option<u64>, text: &str) -> Result<(), String> {
@@ -386,7 +483,9 @@ mod tests {
 
     use jiff::Timestamp;
 
-    use super::{Change, Limit, NotChanged, change_limit, last_changes, with_limit, without_limit};
+    use super::{
+        Change, Limit, NewLimit, NotChanged, change_limit, last_changes, with_limit, without_limit,
+    };
     use crate::MachineLimits;
 
     fn slot(name: &str) -> Limit {
@@ -394,7 +493,8 @@ mod tests {
     }
 
     fn change(path: &Path, limit: &Limit, to: Option<u64>) -> Result<Change, NotChanged> {
-        change_limit(path, limit, to, ("owner", "a try"), Timestamp::UNIX_EPOCH)
+        let new = to.map_or(NewLimit::Unset, NewLimit::Lasting);
+        change_limit(path, limit, new, ("owner", "a try"), Timestamp::UNIX_EPOCH)
     }
 
     #[test]
@@ -512,7 +612,7 @@ mod tests {
                 });
             }
         });
-        let limits = MachineLimits::read(&path).unwrap();
+        let limits = MachineLimits::read(&path, Timestamp::UNIX_EPOCH).unwrap();
         let kept = last_changes(&path).unwrap();
         for number in 0..AT_ONCE {
             let limit = slot(&format!("s{number}"));

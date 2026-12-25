@@ -125,3 +125,64 @@ fn what_the_reader_would_refuse_leaves_the_file_untouched() {
         assert_eq!(machine.text(), LIMITS);
     }
 }
+
+#[test]
+fn a_limit_set_for_a_while_says_until_when_and_what_follows_until_a_plain_set_replaces_both() {
+    let machine = Machine::holding(LIMITS);
+    let set = ["machine", "set", "slots.heavy", "1"];
+    let said = machine.said(
+        "a",
+        &[&set[..], &["--for", "2h", "--note", "a game"]].concat(),
+    );
+    assert!(
+        said.contains(": 2 to 1 (until ") && said.contains(", 2h left, then 2)"),
+        "{said}"
+    );
+    assert_eq!(machine.text(), LIMITS);
+
+    let shown = machine.said("b", &["machine", "show"]);
+    assert!(
+        shown.contains(" left, then 2) ") && shown.contains("by owner, for a while: a game"),
+        "{shown}"
+    );
+    let heavy = machine.limits()[0].take();
+    assert_eq!([&heavy["value"], &heavy["lasting"]], [&json!(1), &json!(2)]);
+    assert_eq!(heavy["differs_from_last_change"], false);
+    machine.said("b", &["tracker", "add", "say hello"]);
+    let room = machine.said("b", &["job", "room"]);
+    assert!(
+        room.contains("heavy  1 (until ") && room.contains(" left, then 2) "),
+        "{room}"
+    );
+    let decided = machine.said("a", &["log", "--name", "owner.acted"]);
+    assert!(
+        decided.contains("1 (until ") && decided.contains(", then 2)"),
+        "{decided}"
+    );
+
+    let said = machine.said("b", &["machine", "set", "slots.heavy", "2"]);
+    assert!(said.contains(", then 2) to 2"), "{said}");
+    assert_eq!(machine.text(), LIMITS);
+    let heavy = machine.limits()[0].take();
+    assert_eq!(
+        (&heavy["value"], heavy.get("for_a_while")),
+        (&json!(2), None)
+    );
+}
+
+#[test]
+fn a_limit_holds_until_a_time_of_day_to_come_and_never_until_one_that_passed() {
+    let machine = Machine::holding(LIMITS);
+    let set = ["--json", "machine", "set", "slots.heavy", "1", "--until"];
+    let said = machine.said("a", &[&set[..], &["18:00"]].concat());
+    let said: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!((&said["to"], &said["then"]), (&json!(1), &json!(2)));
+    assert!(said["until"].is_string(), "{said}");
+    for (until, names) in [
+        ("2020-01-01T00:00:00Z", "is not later than now"),
+        ("none", "leave --until out for a lasting limit"),
+    ] {
+        let refused = machine.refused(&[&set[1..], &[until]].concat());
+        assert!(refused.contains(names), "{until}: {refused}");
+    }
+}
