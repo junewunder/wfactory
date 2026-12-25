@@ -387,10 +387,7 @@ fn an_owners_session_is_served_take_and_every_tool_and_those_on_a_unit_wait_for_
     );
     let (refused, text) = mcp.call("past_answers", json!({"words": "colour"}));
     assert!(!refused, "{text}");
-    assert_eq!(
-        text,
-        r#"no answered or withdrawn question matches "colour""#
-    );
+    assert_eq!(text, r#"no settled question matches "colour""#);
     for needs_a_unit in ["count_lines", "run_check", "read_inputs"] {
         let arguments = match needs_a_unit {
             "run_check" => json!({"check": "says_done"}),
@@ -846,7 +843,7 @@ fn calls_sent_at_once_after_the_store_moved_are_each_answered_once_by_the_newer_
                 replies[1]
             );
             assert!(
-                text_of(&replies[2]).starts_with("no answered or withdrawn question"),
+                text_of(&replies[2]).starts_with("no settled question"),
                 "{}",
                 replies[2]
             );

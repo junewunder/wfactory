@@ -65,6 +65,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A keeper that fails is started again after five seconds",
     },
     Promise {
+        name: "a-question-waits-for-a-person",
+        opening: "A question waits for a person, however long that takes, unless the factory sets `Factory::questions_take_defaults_after`",
+    },
+    Promise {
         name: "a-message-is-sent-until-it-is-taken",
         opening: "What needs the operator is handed to the factory's sender until the sender takes it",
     },
@@ -107,6 +111,10 @@ pub const PROMISES: &[Promise] = &[
     Promise {
         name: "a-cache-entry-never-changes",
         opening: "A cache entry is what one writer committed under a key",
+    },
+    Promise {
+        name: "only-landed-remote-branches-go",
+        opening: "A branch on the remote is deleted only where the factory asked for it",
     },
     Promise {
         name: "a-named-backup-is-whole",

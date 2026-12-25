@@ -289,9 +289,10 @@ impl<'a> Page<'a> {
             .text(&asked.title)
             .markup("</h3>")
             .quiet(&format!(
-                "{}{by}, open {}",
+                "{}{by}, open {}{}",
                 asked.question,
-                self.since(asked.asked_at)
+                self.since(asked.asked_at),
+                asked.takes_default_in_words()
             ));
         self.said(html, &question.detail);
         match self.shows {
@@ -681,7 +682,10 @@ impl<'a> Page<'a> {
             html,
             "Closed or no longer labelled on GitHub, so no lane takes it",
             &queue.stale,
-            |html, line| self.issue(html, &line.key, &line.title, ""),
+            |html, line| {
+                let kept = line.why_kept().unwrap_or_default();
+                self.issue(html, &line.key, &line.title, &kept);
+            },
         );
         group(
             html,

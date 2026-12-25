@@ -73,7 +73,9 @@ fn chosen(answer: &Answer) -> Option<(QuestionId, &QuestionOption)> {
             option: Some(option),
             ..
         } => Some((answer.question, option)),
-        Reply::Answered { option: None, .. } | Reply::Withdrawn { .. } => None,
+        Reply::Answered { option: None, .. }
+        | Reply::Withdrawn { .. }
+        | Reply::Defaulted { .. } => None,
     }
 }
 

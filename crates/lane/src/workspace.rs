@@ -30,6 +30,9 @@ pub const DETACHED: &str = "HEAD";
 pub(crate) const WORKSPACE_STEP: &str = "workspace";
 
 pub(crate) const TIP_STEP: &str = "workspace_at_tip";
+pub(crate) const REBASE_START_STEP: &str = "rebase_start";
+pub(crate) const LANDING_WORKSPACE_STEP: &str = "landing_workspace";
+pub(crate) const BASE_WORKSPACE_STEP: &str = "base_workspace";
 pub(crate) const REBASE_STEP: &str = "rebase_onto_tip";
 
 #[derive(Serialize, Deserialize)]
@@ -160,7 +163,7 @@ impl Cx<'_> {
             branch: &self.repo.branch,
         };
         let path = &workspace.path;
-        let start = self.step("rebase_start", &input, |cx, _| {
+        let start = self.step(REBASE_START_STEP, &input, |cx, _| {
             let git = cx.git();
             if git.rebasing(path).map_err(Error::from)?
                 || !git.is_clean(path).map_err(Error::from)?
@@ -253,7 +256,7 @@ impl Cx<'_> {
 
     pub(crate) fn landing_workspace(&mut self, commit: &str) -> Result<Workspace, Stop> {
         let input = LandingWorkspaceInput { commit };
-        self.step("landing_workspace", &input, |cx, _| {
+        self.step(LANDING_WORKSPACE_STEP, &input, |cx, _| {
             let path = landing_tree(cx.state_dir, cx.unit.id, cx.attempt);
             let workspace = cx.make_detached_workspace(path, commit)?;
             cx.prepare(&workspace)?;
@@ -263,7 +266,7 @@ impl Cx<'_> {
 
     pub(crate) fn base_workspace(&mut self, commit: &str) -> Result<Workspace, Stop> {
         let input = LandingWorkspaceInput { commit };
-        self.step("base_workspace", &input, |cx, _| {
+        self.step(BASE_WORKSPACE_STEP, &input, |cx, _| {
             let path = base_tree(cx.state_dir, cx.unit.id, cx.attempt);
             let workspace = cx.make_detached_workspace(path, commit)?;
             cx.prepare(&workspace)?;

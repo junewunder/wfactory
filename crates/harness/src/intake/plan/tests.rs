@@ -110,6 +110,20 @@ fn a_comment_can_come_after_one_reservation_and_before_another() {
 }
 
 #[test]
+fn a_default_taken_because_nobody_answered_settles_no_choice_reserved_for_the_owner() {
+    let cited = plan(&[pick_citing(json!({"question": 7}))]);
+    let by_silence = Answer {
+        question: QuestionId(7),
+        title: "Which greeting?".to_owned(),
+        reply: Reply::Defaulted {
+            option: None,
+            note: "nobody answered".to_owned(),
+        },
+    };
+    assert_refusal(&cited.check(&unanswered(), &[by_silence]).unwrap_err());
+}
+
+#[test]
 fn a_pick_can_cite_an_answered_or_withdrawn_question_from_this_unit() {
     let issue = unanswered();
     let cited = plan(&[pick_citing(json!({"question": 7}))]);

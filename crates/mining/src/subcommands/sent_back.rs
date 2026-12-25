@@ -4,7 +4,7 @@ use serde::Serialize;
 use store::Store;
 use wf::Hand;
 
-use crate::command::{Subcommand, since};
+use crate::command::{InThisFactory, Subcommand, since};
 use crate::review_findings::{ReviewFindings, review_findings};
 use crate::sent_back::{SentBack, sent_back};
 
@@ -22,7 +22,7 @@ fn declare() -> Command {
         )
 }
 
-fn run(asked: &ArgMatches, _: &[String], hand: &mut Hand<'_>) -> anyhow::Result<()> {
+fn run(asked: &ArgMatches, _: &InThisFactory, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     let since = since(asked, hand.now())?;
     let found = EverySentBack {
         failed_checks: failed_checks_since(hand, since)?,

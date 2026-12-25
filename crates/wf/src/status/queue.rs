@@ -90,6 +90,20 @@ pub struct StaleLine {
     pub title: String,
     pub key: String,
     pub label: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub needed_by: Vec<UnitId>,
+}
+
+impl StaleLine {
+    pub(super) fn why_kept(&self) -> Option<String> {
+        let units: Vec<String> = self.needed_by.iter().map(UnitId::to_string).collect();
+        let who = match units.as_slice() {
+            [] => return None,
+            [unit] => format!("unit {unit} needs it"),
+            units => format!("units {} need it", units.join(", ")),
+        };
+        Some(format!("kept even if its issue is closed, because {who}"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -506,9 +520,13 @@ impl Queue {
                 listed.join(", ")
             ));
             for stale in &self.stale {
+                let kept = stale.why_kept().map(|why| format!(", {why}"));
                 text.push_str(&format!(
-                    "    unit {} {:?} ({})\n",
-                    stale.unit, stale.title, stale.key
+                    "    unit {} {:?} ({}){}\n",
+                    stale.unit,
+                    stale.title,
+                    stale.key,
+                    kept.unwrap_or_default()
                 ));
             }
         }
@@ -608,12 +626,18 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
                 .iter()
                 .any(|issue| issue.number == at.number)
         {
+            let imported = crate::issue_needs::imported_waits_on(&all, unit.id);
             shown.queued.stale += 1;
             shown.stale.push(StaleLine {
                 unit: unit.id,
                 title: unit.title.clone(),
                 key: at.key(),
                 label: listed.label.clone(),
+                needed_by: tracker
+                    .needed_by(unit.id)?
+                    .difference(&imported)
+                    .copied()
+                    .collect(),
             });
         } else if let Some(held) = key.and_then(|key| held.get(key)) {
             shown.queued.held_elsewhere += 1;

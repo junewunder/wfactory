@@ -13,7 +13,7 @@ use crate::tools::ended_job;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 
-const SINCE_PASS_STEP: &str = "since_pass";
+pub(crate) const SINCE_PASS_STEP: &str = "since_pass";
 
 #[derive(Serialize)]
 struct SincePassInput<'a> {

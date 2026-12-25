@@ -106,6 +106,7 @@ fn colour() -> OwnerQuestion {
             },
         ],
         default: Some(String::from("green")),
+        default_after: None,
     }
 }
 

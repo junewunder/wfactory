@@ -1,8 +1,10 @@
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use serde::Deserialize;
+use wf::{Hours, NewsKind, QuietHours};
 
 const NTFY_FILE: &str = "wf/ntfy.toml";
 const TOKENS_BEGIN_WITH: &str = "tk_";
@@ -10,6 +12,8 @@ const LONGEST_TOPIC: usize = 64;
 const HIDDEN: &str = "(hidden)";
 pub const EXAMPLE: &str =
     "server = \"https://ntfy.example.org\"\ntopic = \"my-factory\"\ntoken_file = \"ntfy-token\"\n";
+pub const QUIET_EXAMPLE: &str =
+    "quiet_hours = \"23:00-08:00\"\nring_anyway = [\"branch_broken\", \"run_ended\"]\n";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +21,62 @@ struct Written {
     server: String,
     topic: String,
     token_file: Option<String>,
+    quiet_hours: Option<String>,
+    ring_anyway: Option<Vec<String>>,
+}
+
+impl Written {
+    fn read(text: &str) -> anyhow::Result<Written> {
+        toml::from_str(text).map_err(|error| {
+            anyhow::anyhow!(
+                "{}. It holds a server, a topic, the token_file, quiet_hours and ring_anyway",
+                error.message()
+            )
+        })
+    }
+
+    fn quiet(&self) -> anyhow::Result<Option<QuietHours>> {
+        let Some(hours) = &self.quiet_hours else {
+            if self.ring_anyway.is_some() {
+                bail!(
+                    "ring_anyway names what rings in the quiet hours, and there are none: add quiet_hours, such as \"23:00-08:00\""
+                );
+            }
+            return Ok(None);
+        };
+        let hours: Hours = hours
+            .parse()
+            .map_err(|why| anyhow::anyhow!("quiet_hours: {why}"))?;
+        let mut quiet = QuietHours::new(hours);
+        if let Some(named) = &self.ring_anyway {
+            quiet.ring_anyway = named
+                .iter()
+                .map(|name| kind_named(name))
+                .collect::<anyhow::Result<BTreeSet<NewsKind>>>()?;
+        }
+        Ok(Some(quiet))
+    }
+}
+
+fn kind_named(name: &str) -> anyhow::Result<NewsKind> {
+    NewsKind::named(name).with_context(|| {
+        let known: Vec<&str> = NewsKind::ALL.iter().map(|kind| kind.name()).collect();
+        format!(
+            "ring_anyway names {name:?}, which is no kind of news: use any of {}",
+            known.join(", ")
+        )
+    })
+}
+
+pub fn quiet_hours(file: &Path) -> Option<QuietHours> {
+    let text = std::fs::read_to_string(file).ok()?;
+    match Written::read(&text).and_then(|written| written.quiet()) {
+        Ok(quiet) => quiet,
+        Err(why) => {
+            tracing::debug!(name: "ntfy.quiet_hours_unread", why = %format!("{why:#}"), "ntfy.quiet_hours_unread: nothing is held, and the send that follows is refused for the same reason");
+            None
+        }
+    }
 }
 
 pub struct Token(String);
@@ -73,12 +133,8 @@ impl Destination {
     }
 
     fn parse(text: &str, file: &Path) -> anyhow::Result<Destination> {
-        let written: Written = toml::from_str(text).map_err(|error| {
-            anyhow::anyhow!(
-                "{}. It holds a server, a topic and the token_file",
-                error.message()
-            )
-        })?;
+        let written = Written::read(text)?;
+        written.quiet()?;
         let token = match &written.token_file {
             Some(named) => Some(Token::read(&token_path(named, file)?)?),
             None => None,

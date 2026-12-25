@@ -247,6 +247,22 @@ pub enum TrackerCommand {
         id: UnitName,
     },
     #[command(
+        about = "List every step a unit's attempt took: when it started, how long it lasted, how much of that was waiting and for what, and how it ended",
+        after_help = "Without --attempt or --all it lists the last attempt. A step is one thing the unit's program did: a session, a check, a review, a push. STEP is the number session UNIT --step takes. A step of a kind this wf does not know is listed under its own name.\n\nTOOK is the whole length of the step, and WAITED the part of it that was a wait for room (memory, a slot or disk space), a build, usage of the plan, GitHub, the owner, or a job, another unit or a time. A check that waited ten minutes for room and ran five took 15m and waited 10m. A wait for room or a build that lies in no step has a line of its own, between steps. Times are cut to whole seconds. spent unit adds the same times up, where the factory has that command.\n\nA session that came after a failed check, a review that sent the work back or what a pull request needed is a repair. One that carried on where the last one did not finish is continued. A step with no end is unfinished, because it still runs or because its lane ended, and counts until the next step or the end of its attempt. A lane that takes it up again ends the same step.\n\nWith --json it prints one object with the fields unit, title and steps. A step has attempt, step (null between steps), kind (null between steps), name, given, started_at, ms, waited (each with for and ms), finished, ended, reused and said. given is what the step was asked, with each long text cut to its start. ended is the outcome as recorded and said the first line of the reason or report, each null when there is none."
+    )]
+    Steps {
+        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        id: UnitName,
+        #[arg(
+            long,
+            conflicts_with = "all",
+            help = "The steps of this attempt, counted from 1, in place of the last"
+        )]
+        attempt: Option<u32>,
+        #[arg(long, help = "The steps of every attempt")]
+        all: bool,
+    },
+    #[command(
         about = "Estimate when units will be done, from how long the last finished units of their kind took",
         after_help = format!("Each answer is two times: by the first, half of such units would be done, and by the second, nine in ten. A length runs from a unit's first claim to its end, with every wait and repeat in it, over the last {LAST_FINISHED} units of the kind that finished; with fewer than {LEAST_FINISHED} there is no time. The queue is played forward many times over the lanes that run now, in the order they claim, with needs, a lane's pause for usage and the run's stop time respected. A queued unit that needs an answer, a probe or a unit with no time has no time either, and what it waits on is named. The same holds for a suspended session that only the owner or a unit with no time can wake. One suspended on a job or on any other probe has a time, from what is left of earlier lengths, since those count such waits too. Issues no unit exists for yet are not counted, though lanes may take them first. It is an estimate and changes nothing about what is claimed.")
     )]
@@ -492,6 +508,7 @@ impl TrackerCommand {
             TrackerCommand::Add { .. } => "tracker add",
             TrackerCommand::List { .. } => "tracker list",
             TrackerCommand::Show { .. } => "tracker show",
+            TrackerCommand::Steps { .. } => "tracker steps",
             TrackerCommand::When { .. } => "tracker when",
             TrackerCommand::Claim { .. } => "tracker claim",
             TrackerCommand::Renew { .. } => "tracker renew",

@@ -322,6 +322,15 @@ impl Factory {
                 count,
             ),
             limit(
+                "questions_take_defaults_after",
+                "shortest time after which a question takes its default, when its asker set a time",
+                &self.questions_take_defaults_after,
+                |shortest| match shortest {
+                    Some(shortest) => time(shortest),
+                    None => Amount::Whether(false),
+                },
+            ),
+            limit(
                 "lease",
                 "how long a lane's claim holds unless renewed",
                 &self.lease,
@@ -564,6 +573,7 @@ impl Factory {
                 .collect(),
             tells_of_named_issues: self.tells_of_named_issues,
             sends_messages: self.sends_messages_with.is_some(),
+            holds_messages: self.quiet_hours.is_some(),
             news_moved: self
                 .news_tiers
                 .iter()

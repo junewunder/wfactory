@@ -949,8 +949,9 @@ impl Refusals {
     fn come_again(&mut self, at: Timestamp) {
         let mut messages = tracker::Messages::new(&mut self.store);
         self.checkout.log(|| {
-            while let Some(next) = messages.send_next("toy", at).unwrap() {
-                let repeats_it = Err(format!("no route for {:?}", next.message.line));
+            while let Some(next) = messages.send_next("toy", tracker::Due::All, at).unwrap() {
+                let tracker::Message { line, held, .. } = next.message;
+                let repeats_it = Err(format!("no route for {line:?} {held:?}"));
                 messages.answered(next.id, &repeats_it, at).unwrap();
             }
         });
@@ -1000,6 +1001,25 @@ fn why_a_sender_refused_a_message_leaves_with_the_session_whose_question_it_repe
     refusals.checkout.forget(&["--session", LANES]);
 
     refusals.only_those_of_nobody_are_left();
+    assert_eq!(refusals.in_the_store(OTHERS_MARK), (1, 2));
+}
+
+#[test]
+fn why_a_sender_refused_what_was_held_together_leaves_with_a_session_whose_question_is_in_it() {
+    let mut refusals = Refusals::of_an_old_question_of_the_lanes_session_and_one_of_nobody();
+    let night = tracker::QuietHours::new("23:00-08:00".parse().unwrap());
+    let mut messages = tracker::Messages::new(&mut refusals.store);
+    messages.hold(&night, false, now()).unwrap();
+    messages.gather_held(now()).unwrap();
+    refusals.come_again(now());
+    for mark in [MARK, OTHERS_MARK] {
+        assert_eq!(refusals.in_the_store(mark), (2, 3), "{mark}");
+    }
+
+    refusals.checkout.forget(&["--session", LANES]);
+
+    assert_eq!(refusals.in_the_store(MARK), (0, 0));
+    assert!(!refusals.are_in_the_log(MARK));
     assert_eq!(refusals.in_the_store(OTHERS_MARK), (1, 2));
 }
 

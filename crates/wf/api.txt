@@ -68,6 +68,7 @@ enum LanderOf, open
 enum MergeMethod, open
 enum MergedFiles, open
 enum Merges, open
+enum MessageKind, open
 enum NewsKind, open
 enum On, open
 enum Outcome, open
@@ -117,6 +118,7 @@ enum jobs::types::Ended, unnamed
 enum lane::Between, unnamed
 enum lane::allowance::AllowanceUsedUp, unnamed
 enum lane::clean::InTheWay, unnamed
+enum lane::closed_issues::ClosedBy, unnamed
 enum lane::error::Error, unnamed
 enum lane::session::ProviderLink, unnamed
 enum lane::sign_in::HeldSignIn, unnamed
@@ -162,6 +164,7 @@ enum tracker::plan::PlanFault, unnamed
 enum tracker::plan::PlanNeed, unnamed
 enum tracker::priorities::NewPriority, unnamed
 enum tracker::priorities::Prioritized, unnamed
+enum tracker::queued_drops::QueuedDrop, unnamed
 enum tracker::runs::StopsClaiming, unnamed
 enum tracker::session_settings::SettingPlace, unnamed
 enum tracker::take_unit::NotTaken, unnamed
@@ -369,9 +372,11 @@ field Measured::judged: Judged
 field Measured::output_tail: Option<String>
 field Measured::tree: Option<String>
 field Message::factory: String
-field Message::kind: NewsKind
+field Message::held: Vec<String>
+field Message::kind: MessageKind
 field Message::line: String
 field Message::options: Vec<MessageOption>
+field MessageKind::News::0: NewsKind
 field MessageOption::key: String
 field MessageOption::label: String
 field NewUnit::body: &'a str
@@ -461,6 +466,8 @@ field QueueCap::Factorys::0: u32
 field QueueCap::Runs::0: std::num::NonZeroU32
 field QueueHeld::lander_candidates: u32
 field QueueHeld::open_pull_requests: u32
+field QuietHours::hours: Hours
+field QuietHours::ring_anyway: std::collections::BTreeSet<NewsKind>
 field Ran::how: HowItRan
 field Ran::job: i64
 field Ran::ms: i64
@@ -487,6 +494,8 @@ field RefusedTry::put_back: bool
 field RefusedTry::why: String
 field Reply::Answered::note: String
 field Reply::Answered::option: Option<QuestionOption>
+field Reply::Defaulted::note: String
+field Reply::Defaulted::option: Option<QuestionOption>
 field Reply::Withdrawn::note: String
 field ReviewAsk::another_approach: Option<AnotherApproach>
 field ReviewAsk::asks_what_else: bool
@@ -560,6 +569,8 @@ field Standing::stands: Stands
 field Standing::title: String
 field Stands::Answered::note: String
 field Stands::Answered::option: Option<QuestionOption>
+field Stands::Defaulted::note: String
+field Stands::Defaulted::option: Option<QuestionOption>
 field Stands::Done::landed: Option<String>
 field Stands::Done::note: String
 field Stands::Dropped::note: String
@@ -571,6 +582,7 @@ field Stands::JobEnded::past_its_limit: Option<jiff::SignedDuration>
 field Stands::ProbeMet::detail: String
 field Stands::Stalled::note: String
 field Stands::Stalled::state: tracker::waits::StalledIn
+field Stands::TakesDefaultLater::when: String
 field Stands::Withdrawn::note: String
 field Started::job: JobId
 field Started::name: String
@@ -959,6 +971,10 @@ field lane::clean::InTheWay::Unit::holder: String
 field lane::clean::InTheWay::Unit::title: String
 field lane::clean::InTheWay::Unit::unit: UnitId
 field lane::clean::InTheWay::Unit::until: Option<jiff::Timestamp>
+field lane::closed_issues::ClosedBy::PullRequest::0: u64
+field lane::closed_issues::FoundClosed::by: Option<lane::closed_issues::ClosedBy>
+field lane::closed_issues::FoundClosed::number: u64
+field lane::closed_issues::FoundClosed::reason: Option<String>
 field lane::error::Error::BadCoveredPattern::check: String
 field lane::error::Error::BadCoveredPattern::pattern: String
 field lane::error::Error::BadCoveredPattern::why: String
@@ -1598,6 +1614,7 @@ field tracker::error::Error::CorruptTime::table: &'static str
 field tracker::error::Error::CorruptTime::value: i64
 field tracker::error::Error::CorruptToldMessage::id: i64
 field tracker::error::Error::CorruptToldMessage::value: String
+field tracker::error::Error::DefaultAfterNoTime::0: jiff::SignedDuration
 field tracker::error::Error::DefaultNotOffered::default: String
 field tracker::error::Error::DefaultNotOffered::offered: String
 field tracker::error::Error::DefaultWithoutOptions::0: String
@@ -1807,6 +1824,9 @@ field tracker::probes::NextLook::name: String
 field tracker::probes::ProbeRan::arg: String
 field tracker::probes::ProbeRan::name: String
 field tracker::probes::ProbeRan::probed: tracker::types::Probed
+field tracker::queued_drops::QueuedDrop::Dropped::0: Box<Unit>
+field tracker::queued_drops::QueuedDrop::NeededBy::0: std::collections::BTreeSet<UnitId>
+field tracker::queued_drops::QueuedDrop::NotQueued::0: UnitState
 field tracker::run_move::RunMove::since: jiff::Timestamp
 field tracker::run_move::RunMove::to: os::build::Build
 field tracker::runs::LeftDown::at: jiff::Timestamp
@@ -1817,7 +1837,7 @@ field tracker::runs::Run::ended_at: Option<jiff::Timestamp>
 field tracker::runs::Run::environment: Option<tracker::runs::RunEnvironment>
 field tracker::runs::Run::goal_lanes: Vec<tracker::goal_lanes::GoalSeat>
 field tracker::runs::Run::grace: jiff::SignedDuration
-field tracker::runs::Run::hours: Option<tracker::hours::Hours>
+field tracker::runs::Run::hours: Option<Hours>
 field tracker::runs::Run::id: tracker::runs::RunId
 field tracker::runs::Run::kinds: Vec<String>
 field tracker::runs::Run::lanes: u32
@@ -1911,6 +1931,7 @@ field tracker::types::Needed::Unit::title: String
 field tracker::types::NewQuestion::asked_by: Option<tracker::types::AskedBy>
 field tracker::types::NewQuestion::blocks: &'a [UnitId]
 field tracker::types::NewQuestion::default: Option<&'a str>
+field tracker::types::NewQuestion::default_after: Option<jiff::SignedDuration>
 field tracker::types::NewQuestion::detail: &'a str
 field tracker::types::NewQuestion::name: Option<&'a str>
 field tracker::types::NewQuestion::options: &'a [QuestionOption]
@@ -1929,11 +1950,15 @@ field tracker::types::Question::id: QuestionId
 field tracker::types::Question::name: Option<String>
 field tracker::types::Question::options: Vec<QuestionOption>
 field tracker::types::Question::resolution: Option<tracker::types::Resolution>
+field tracker::types::Question::takes_default: Option<tracker::types::TakesDefault>
 field tracker::types::Question::title: String
 field tracker::types::Question::waiting: u32
 field tracker::types::Resolution::Answered::at: jiff::Timestamp
 field tracker::types::Resolution::Answered::chosen: Option<String>
 field tracker::types::Resolution::Answered::note: String
+field tracker::types::Resolution::Defaulted::at: jiff::Timestamp
+field tracker::types::Resolution::Defaulted::chosen: String
+field tracker::types::Resolution::Defaulted::note: String
 field tracker::types::Resolution::Withdrawn::at: jiff::Timestamp
 field tracker::types::Resolution::Withdrawn::note: String
 field tracker::types::Settled::question: tracker::types::Question
@@ -1941,6 +1966,9 @@ field tracker::types::Settled::released: Vec<Unit>
 field tracker::types::Settled::stuck_askers: Vec<Unit>
 field tracker::types::Taken::candidate: tracker::types::Candidate
 field tracker::types::Taken::unit: Unit
+field tracker::types::TakesDefault::after: jiff::SignedDuration
+field tracker::types::TakesDefault::key: String
+field tracker::types::TakesDefault::waited: jiff::SignedDuration
 field tracker::waits::Resume::ReadyUnderOtherLabels::ready: u32
 field tracker::waits::Resume::Resumed::0: Box<tracker::types::Claim>
 field tracker::waits::Resume::RunMoves::to: os::build::Build
@@ -2085,6 +2113,7 @@ fn Factory::built_from(self, &str, &str) -> Factory, in impl Factory
 fn Factory::checks_run_again(self, u32) -> Factory, in impl Factory
 fn Factory::command(self, clap::Command, CommandFn) -> Factory, in impl Factory
 fn Factory::command_with_exit_code(self, clap::Command, u8, ExitCodeFn) -> Factory, in impl Factory
+fn Factory::deletes_landed_remote_branches_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::env(self, &str, &str) -> Factory, in impl Factory
 fn Factory::every(self, &str, jiff::SignedDuration, EveryFn) -> Factory, in impl Factory
 fn Factory::expects(self, &str, jiff::SignedDuration) -> Factory, in impl Factory
@@ -2092,6 +2121,7 @@ fn Factory::gh(self, Gh) -> Factory, in impl Factory
 fn Factory::ground_rules(self, &str) -> Factory, in impl Factory
 fn Factory::guard(self, guard::Guard) -> Factory, in impl Factory
 fn Factory::guards(&self) -> &[guard::Guard], in impl Factory
+fn Factory::holds_messages_in(self, impl Fn() -> Option<QuietHours> + Send + Sync + 'static) -> Factory, in impl Factory
 fn Factory::holds_takes_while_paused(self, bool) -> Factory, in impl Factory
 fn Factory::hook_limits(self, hook::Limits) -> Factory, in impl Factory
 fn Factory::issue_lane(self, &str, IssueQueue) -> Factory, in impl Factory
@@ -2128,6 +2158,7 @@ fn Factory::probe<Said: Into<Probing> + 'static>(self, &str, jiff::SignedDuratio
 fn Factory::program(self, &str, Program) -> Factory, in impl Factory
 fn Factory::proves_new_tests(self) -> Factory, in impl Factory
 fn Factory::pull_requests(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::questions_take_defaults_after(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::queue_cap(self, u32) -> Factory, in impl Factory
 fn Factory::queued_lane(self, &str, &[&str]) -> Factory, in impl Factory
 fn Factory::refuses_up_when(self, fn() -> Option<String>) -> Factory, in impl Factory
@@ -2200,6 +2231,9 @@ fn HandedOff::candidate(&self) -> CandidateId, in impl HandedOff
 fn HandedOff::commit(&self) -> &str, in impl HandedOff
 fn Hit::copy_to(&self, &std::path::Path) -> Result<Vec<String>, CacheError>, in impl Hit<'_>
 fn Hit::key(&self) -> &str, in impl Hit<'_>
+fn Hours::closed(self, jiff::Timestamp, &jiff::tz::TimeZone, i64) -> Vec<tracker::hours::Closed>, in impl Hours
+fn Hours::closed_until(self, jiff::Timestamp, &jiff::tz::TimeZone) -> Option<jiff::Timestamp>, in impl Hours
+fn Hours::last_closed_at(self, jiff::Timestamp, &jiff::tz::TimeZone) -> jiff::Timestamp, in impl Hours
 fn HowItRan::of(&jobs::types::Ended, bool, jiff::SignedDuration) -> HowItRan, in impl HowItRan
 fn HowItRan::succeeded(&self) -> bool, in impl HowItRan
 fn InputKind::hashed_by_wf(self) -> bool, in impl InputKind
@@ -2224,6 +2258,7 @@ fn IssueQueue::verify(&self, &Issues, u64) -> Result<Issue, TakeFailed>, in impl
 fn IssueRef::key(&self) -> String, in impl IssueRef
 fn Issues::close(&self, u64, &str) -> Result<(), lane::error::Error>, in impl Issues
 fn Issues::close_step(&self, u64, &str) -> Run, in impl Issues
+fn Issues::closed_among(&self, &[u64]) -> Result<Vec<lane::closed_issues::FoundClosed>, TakeFailed>, in impl Issues
 fn Issues::comment(&self, u64, &str) -> Result<(), lane::error::Error>, in impl Issues
 fn Issues::comment_step(&self, u64, &str) -> Run, in impl Issues
 fn Issues::list(&self, &str) -> Result<Vec<Issue>, lane::error::Error>, in impl Issues
@@ -2286,6 +2321,7 @@ fn MayChange::outside<'p>(&self, &'p [String]) -> Vec<&'p str>, in impl MayChang
 fn MayChange::patterns(&self) -> &[String], in impl MayChange
 fn MergedFiles::name(self) -> &'static str, in impl MergedFiles
 fn Merges::probe(self) -> &'static str, in impl Merges
+fn MessageKind::name(self) -> &'static str, in impl MessageKind
 fn NewsKind::name(self) -> &'static str, in impl NewsKind
 fn NewsKind::named(&str) -> Option<NewsKind>, in impl NewsKind
 fn NewsKind::tier(self) -> Tier, in impl NewsKind
@@ -2302,6 +2338,8 @@ fn Plan::named_in(&str) -> Option<(Plan, &str)>, in impl Plan
 fn Plan::with_level(self, &store::Store, u32) -> Result<lane::usage::PlanWithLevel, tracker::error::Error>, in impl Plan
 fn QueueCap::number(self) -> u32, in impl QueueCap
 fn QueueCap::of(Option<&tracker::runs::Run>, u32) -> QueueCap, in impl QueueCap
+fn QuietHours::are_on(&self, jiff::Timestamp, &jiff::tz::TimeZone) -> bool, in impl QuietHours
+fn QuietHours::new(Hours) -> QuietHours, in impl QuietHours
 fn Ran::output_tail(&self) -> Result<String, lane::error::Error>, in impl Ran
 fn Ran::succeeded(&self) -> bool, in impl Ran
 fn RedAtBase::describe(&self) -> String, in impl RedAtBase
@@ -2391,6 +2429,8 @@ fn Tracker::claim(&mut self, &str, jiff::SignedDuration, jiff::Timestamp) -> Res
 fn Tracker::claim_outside(&mut self, &str, jiff::SignedDuration, jiff::Timestamp, &[Outside]) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::claim_outside_fenced(&mut self, &str, jiff::SignedDuration, jiff::Timestamp, &Outside, &tracker::fences::NewFence) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::claimable(&self, jiff::Timestamp) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::count_towards_defaults(&mut self, jiff::SignedDuration, jiff::Timestamp) -> Result<Vec<tracker::types::Settled>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::drop_queued_by_factory(&mut self, UnitId, &std::collections::BTreeSet<UnitId>, &str, jiff::Timestamp) -> Result<tracker::queued_drops::QueuedDrop, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::drop_unit(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::end_kept_priorities(&mut self, &[tracker::priorities::ClosedIssue], jiff::Timestamp) -> Result<Vec<String>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::ensure(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
@@ -2410,6 +2450,7 @@ fn Tracker::flaky_tests(&self) -> Result<Vec<FlakyTest>, tracker::error::Error>,
 fn Tracker::hand_off(&mut self, UnitId, u32, &tracker::types::HandOff, jiff::Timestamp) -> Result<(Unit, CandidateId), tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::held(&self) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::held_by(&self, &str) -> Result<Vec<tracker::types::Claim>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::hold_defaults_to(&mut self, Option<jiff::SignedDuration>) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::keep_flaky_tests(&mut self, JobId, Option<UnitId>, &std::collections::BTreeSet<String>, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::kept_priorities(&self) -> Result<Vec<tracker::priorities::KeptPriority>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::label(&mut self, UnitId, &[tracker::types::LabelChange]) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
@@ -2428,6 +2469,7 @@ fn Tracker::max_attempts(&self) -> u32, in impl<'store> Tracker<'store>
 fn Tracker::moving(&self, jiff::Timestamp) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::name_by_key(&mut self, UnitId) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::need(&mut self, UnitId, &On, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::needed_by(&self, UnitId) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::needs(&self, UnitId, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::new(&'store mut store::Store) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::note(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -2467,6 +2509,7 @@ fn Tracker::suspend(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Uni
 fn Tracker::take(&mut self, jiff::Timestamp, Option<&str>, &tracker::lander_takes::LanderTakes) -> Result<Option<tracker::types::Taken>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::take_or_wait(&mut self, jiff::Timestamp, Option<&str>, &tracker::lander_takes::LanderTakes) -> Result<Result<tracker::types::Taken, TakeWait>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::take_unit(&mut self, UnitId, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<Result<tracker::types::Claim, tracker::take_unit::NotTaken>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::time_left_before_a_default(&self) -> Result<Option<jiff::SignedDuration>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::told(&self, UnitId) -> Result<Vec<tracker::told_messages::ToldMessage>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::undoes(&self, UnitId) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::undone_by(&self, UnitId) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
@@ -2773,9 +2816,6 @@ fn tracker::acting::Acting::reason(&self) -> &str, in impl tracker::acting::Acti
 fn tracker::find::Place::plural(self) -> &'static str, in impl tracker::find::Place
 fn tracker::goal_lanes::GoalSeat::labels(&self) -> LabelFilter, in impl tracker::goal_lanes::GoalSeat
 fn tracker::grants::Grantable::allows(self) -> &'static str, in impl tracker::grants::Grantable
-fn tracker::hours::Hours::closed(self, jiff::Timestamp, &jiff::tz::TimeZone, i64) -> Vec<tracker::hours::Closed>, in impl tracker::hours::Hours
-fn tracker::hours::Hours::closed_until(self, jiff::Timestamp, &jiff::tz::TimeZone) -> Option<jiff::Timestamp>, in impl tracker::hours::Hours
-fn tracker::hours::Hours::last_closed_at(self, jiff::Timestamp, &jiff::tz::TimeZone) -> jiff::Timestamp, in impl tracker::hours::Hours
 fn tracker::left_running::LeftRunning::line(&self) -> String, in impl tracker::left_running::LeftRunning
 fn tracker::runs::Run::downed(&self, Option<jiff::SignedDuration>, jiff::Timestamp) -> tracker::runs::Run, in impl tracker::runs::Run
 fn tracker::runs::Run::fits(&self, jiff::SignedDuration, jiff::Timestamp) -> bool, in impl tracker::runs::Run
@@ -2805,6 +2845,7 @@ fn tracker::types::Question::option(&self, &str) -> Option<&QuestionOption>, in 
 fn tracker::types::Question::reference(&self) -> QuestionRef, in impl tracker::types::Question
 fn tracker::types::Question::resolution_text(&self) -> Option<String>, in impl tracker::types::Question
 fn tracker::types::Resolution::resolved(&self) -> tracker::types::Resolved, in impl tracker::types::Resolution
+fn tracker::types::TakesDefault::left(&self) -> jiff::SignedDuration, in impl tracker::types::TakesDefault
 fn tracker::waits::Waiting::only_the_owner_moves(&self) -> Option<Vec<&Standing>>, in impl tracker::waits::Waiting
 fn tracker::waits::Waiting::woke(&self) -> Woke, in impl tracker::waits::Waiting
 fn uuid_v7(jiff::Timestamp) -> uuid::Uuid
@@ -2844,6 +2885,7 @@ impl Clone for Gh
 impl Clone for Got
 impl Clone for HandedOff
 impl Clone for Holds
+impl Clone for Hours
 impl Clone for HowItRan
 impl Clone for Input
 impl Clone for InputKind
@@ -2872,6 +2914,7 @@ impl Clone for MergeMethod
 impl Clone for MergedFiles
 impl Clone for Merges
 impl Clone for Message
+impl Clone for MessageKind
 impl Clone for MessageOption
 impl Clone for NewUnit
 impl Clone for NewsKind
@@ -2896,6 +2939,7 @@ impl Clone for QuestionOption
 impl Clone for QuestionRef
 impl Clone for QueueCap
 impl Clone for QueueHeld
+impl Clone for QuietHours
 impl Clone for Ran
 impl Clone for Rebase
 impl Clone for RedAtBase
@@ -2992,6 +3036,8 @@ impl Clone for lane::allowance::MaxTokens
 impl Clone for lane::allowance::SessionsUsedUp
 impl Clone for lane::clean::InTheWay
 impl Clone for lane::clock::SharedClock
+impl Clone for lane::closed_issues::ClosedBy
+impl Clone for lane::closed_issues::FoundClosed
 impl Clone for lane::github::Backoff
 impl Clone for lane::issues::Assignee
 impl Clone for lane::issues::IssueLabel
@@ -3130,7 +3176,6 @@ impl Clone for tracker::goal_lanes::GoalSeat
 impl Clone for tracker::grants::Grantable
 impl Clone for tracker::grants::NotGranted
 impl Clone for tracker::hours::Closed
-impl Clone for tracker::hours::Hours
 impl Clone for tracker::lander_takes::LanderTakes
 impl Clone for tracker::left_running::LeftRunning
 impl Clone for tracker::plan::PlanEntry
@@ -3143,6 +3188,7 @@ impl Clone for tracker::priorities::NewPriority
 impl Clone for tracker::priorities::Prioritized
 impl Clone for tracker::probes::NextLook
 impl Clone for tracker::probes::ProbeRan
+impl Clone for tracker::queued_drops::QueuedDrop
 impl Clone for tracker::run_move::RunMove
 impl Clone for tracker::runs::LeftDown
 impl Clone for tracker::runs::Run
@@ -3172,6 +3218,7 @@ impl Clone for tracker::types::Resolution
 impl Clone for tracker::types::Resolved
 impl Clone for tracker::types::Settled
 impl Clone for tracker::types::Taken
+impl Clone for tracker::types::TakesDefault
 impl Clone for tracker::waits::Resume
 impl Clone for tracker::waits::StalledIn
 impl Clone for tracker::waits::Waiting
@@ -3193,12 +3240,14 @@ impl Copy for Checkout
 impl Copy for CommitTree
 impl Copy for Effort
 impl Copy for Got
+impl Copy for Hours
 impl Copy for InputKind
 impl Copy for IssueQueue
 impl Copy for JobId
 impl Copy for MergeMethod
 impl Copy for MergedFiles
 impl Copy for Merges
+impl Copy for MessageKind
 impl Copy for NewUnit
 impl Copy for NewsKind
 impl Copy for PermissionMode
@@ -3258,7 +3307,6 @@ impl Copy for tracker::checks::OnTree
 impl Copy for tracker::find::Place
 impl Copy for tracker::grants::Grantable
 impl Copy for tracker::hours::Closed
-impl Copy for tracker::hours::Hours
 impl Copy for tracker::priorities::NewPriority
 impl Copy for tracker::runs::RunId
 impl Copy for tracker::runs::StopsClaiming
@@ -3342,6 +3390,7 @@ impl Eq for Gh
 impl Eq for Got
 impl Eq for HandedOff
 impl Eq for Holds
+impl Eq for Hours
 impl Eq for HowItRan
 impl Eq for Input
 impl Eq for InputKind
@@ -3366,6 +3415,7 @@ impl Eq for MergeMethod
 impl Eq for MergedFiles
 impl Eq for Merges
 impl Eq for Message
+impl Eq for MessageKind
 impl Eq for MessageOption
 impl Eq for NewUnit
 impl Eq for NewsKind
@@ -3389,6 +3439,7 @@ impl Eq for QuestionOption
 impl Eq for QuestionRef
 impl Eq for QueueCap
 impl Eq for QueueHeld
+impl Eq for QuietHours
 impl Eq for Ran
 impl Eq for Rebase
 impl Eq for RedAtBase
@@ -3474,6 +3525,8 @@ impl Eq for lane::allowance::MaxTokens
 impl Eq for lane::allowance::SessionsUsedUp
 impl Eq for lane::clean::InTheWay
 impl Eq for lane::clock::SharedClock
+impl Eq for lane::closed_issues::ClosedBy
+impl Eq for lane::closed_issues::FoundClosed
 impl Eq for lane::github::Backoff
 impl Eq for lane::issues::Assignee
 impl Eq for lane::issues::IssueLabel
@@ -3595,7 +3648,6 @@ impl Eq for tracker::goal_lanes::GoalSeat
 impl Eq for tracker::grants::Grantable
 impl Eq for tracker::grants::NotGranted
 impl Eq for tracker::hours::Closed
-impl Eq for tracker::hours::Hours
 impl Eq for tracker::lander_takes::LanderTakes
 impl Eq for tracker::left_running::LeftRunning
 impl Eq for tracker::plan::PlanNeed
@@ -3632,6 +3684,7 @@ impl Eq for tracker::types::Question
 impl Eq for tracker::types::Resolution
 impl Eq for tracker::types::Resolved
 impl Eq for tracker::types::Settled
+impl Eq for tracker::types::TakesDefault
 impl Eq for tracker::waits::Resume
 impl Eq for tracker::waits::StalledIn
 impl Eq for tracker::waits::Waiting
@@ -3751,6 +3804,7 @@ impl PartialEq for Gh
 impl PartialEq for Got
 impl PartialEq for HandedOff
 impl PartialEq for Holds
+impl PartialEq for Hours
 impl PartialEq for HowItRan
 impl PartialEq for Input
 impl PartialEq for InputKind
@@ -3775,6 +3829,7 @@ impl PartialEq for MergeMethod
 impl PartialEq for MergedFiles
 impl PartialEq for Merges
 impl PartialEq for Message
+impl PartialEq for MessageKind
 impl PartialEq for MessageOption
 impl PartialEq for NewUnit
 impl PartialEq for NewsKind
@@ -3799,6 +3854,7 @@ impl PartialEq for QuestionOption
 impl PartialEq for QuestionRef
 impl PartialEq for QueueCap
 impl PartialEq for QueueHeld
+impl PartialEq for QuietHours
 impl PartialEq for Ran
 impl PartialEq for Rebase
 impl PartialEq for RedAtBase
@@ -3888,6 +3944,8 @@ impl PartialEq for lane::allowance::MaxTokens
 impl PartialEq for lane::allowance::SessionsUsedUp
 impl PartialEq for lane::clean::InTheWay
 impl PartialEq for lane::clock::SharedClock
+impl PartialEq for lane::closed_issues::ClosedBy
+impl PartialEq for lane::closed_issues::FoundClosed
 impl PartialEq for lane::github::Backoff
 impl PartialEq for lane::issues::Assignee
 impl PartialEq for lane::issues::IssueLabel
@@ -4020,7 +4078,6 @@ impl PartialEq for tracker::goal_lanes::GoalSeat
 impl PartialEq for tracker::grants::Grantable
 impl PartialEq for tracker::grants::NotGranted
 impl PartialEq for tracker::hours::Closed
-impl PartialEq for tracker::hours::Hours
 impl PartialEq for tracker::lander_takes::LanderTakes
 impl PartialEq for tracker::left_running::LeftRunning
 impl PartialEq for tracker::plan::PlanEntry
@@ -4033,6 +4090,7 @@ impl PartialEq for tracker::priorities::NewPriority
 impl PartialEq for tracker::priorities::Prioritized
 impl PartialEq for tracker::probes::NextLook
 impl PartialEq for tracker::probes::ProbeRan
+impl PartialEq for tracker::queued_drops::QueuedDrop
 impl PartialEq for tracker::run_move::RunMove
 impl PartialEq for tracker::runs::LeftDown
 impl PartialEq for tracker::runs::Run
@@ -4062,6 +4120,7 @@ impl PartialEq for tracker::types::Resolution
 impl PartialEq for tracker::types::Resolved
 impl PartialEq for tracker::types::Settled
 impl PartialEq for tracker::types::Taken
+impl PartialEq for tracker::types::TakesDefault
 impl PartialEq for tracker::waits::Resume
 impl PartialEq for tracker::waits::StalledIn
 impl PartialEq for tracker::waits::Waiting
@@ -4209,6 +4268,7 @@ impl serde::Serialize for Findings
 impl serde::Serialize for FlakyTest
 impl serde::Serialize for Gathered
 impl serde::Serialize for Holds
+impl serde::Serialize for Hours
 impl serde::Serialize for HowItRan
 impl serde::Serialize for Input
 impl serde::Serialize for InputKind
@@ -4226,6 +4286,7 @@ impl serde::Serialize for MergeMethod
 impl serde::Serialize for MergedFiles
 impl serde::Serialize for Merges
 impl serde::Serialize for Message
+impl serde::Serialize for MessageKind
 impl serde::Serialize for MessageOption
 impl serde::Serialize for NewsKind
 impl serde::Serialize for NoVerdictRun
@@ -4323,7 +4384,6 @@ impl serde::Serialize for tracker::find::Search
 impl serde::Serialize for tracker::find::Subject
 impl serde::Serialize for tracker::find::Where
 impl serde::Serialize for tracker::grants::Grantable
-impl serde::Serialize for tracker::hours::Hours
 impl serde::Serialize for tracker::left_running::LeftRunning
 impl serde::Serialize for tracker::plan::PlannedNeed
 impl serde::Serialize for tracker::plan::PlannedUnit
@@ -4353,6 +4413,7 @@ impl serde::Serialize for tracker::types::Resolution
 impl serde::Serialize for tracker::types::Resolved
 impl serde::Serialize for tracker::types::Settled
 impl serde::Serialize for tracker::types::Taken
+impl serde::Serialize for tracker::types::TakesDefault
 impl serde::Serialize for tracker::waits::Resume
 impl serde::Serialize for tracker::waits::StalledIn
 impl serde::Serialize for tracker::waits::Waiting
@@ -4429,6 +4490,7 @@ impl std::fmt::Debug for Gh
 impl std::fmt::Debug for Got
 impl std::fmt::Debug for HandedOff
 impl std::fmt::Debug for Holds
+impl std::fmt::Debug for Hours
 impl std::fmt::Debug for HowItRan
 impl std::fmt::Debug for Input
 impl std::fmt::Debug for InputKind
@@ -4457,6 +4519,7 @@ impl std::fmt::Debug for MergeMethod
 impl std::fmt::Debug for MergedFiles
 impl std::fmt::Debug for Merges
 impl std::fmt::Debug for Message
+impl std::fmt::Debug for MessageKind
 impl std::fmt::Debug for MessageOption
 impl std::fmt::Debug for NewUnit
 impl std::fmt::Debug for NewsKind
@@ -4481,6 +4544,7 @@ impl std::fmt::Debug for QuestionOption
 impl std::fmt::Debug for QuestionRef
 impl std::fmt::Debug for QueueCap
 impl std::fmt::Debug for QueueHeld
+impl std::fmt::Debug for QuietHours
 impl std::fmt::Debug for Ran
 impl std::fmt::Debug for Rebase
 impl std::fmt::Debug for RedAtBase
@@ -4581,6 +4645,8 @@ impl std::fmt::Debug for lane::allowance::MaxTokens
 impl std::fmt::Debug for lane::allowance::SessionsUsedUp
 impl std::fmt::Debug for lane::clean::InTheWay
 impl std::fmt::Debug for lane::clock::SharedClock
+impl std::fmt::Debug for lane::closed_issues::ClosedBy
+impl std::fmt::Debug for lane::closed_issues::FoundClosed
 impl std::fmt::Debug for lane::error::Error
 impl std::fmt::Debug for lane::github::Backoff
 impl std::fmt::Debug for lane::issues::Assignee
@@ -4730,7 +4796,6 @@ impl std::fmt::Debug for tracker::goal_lanes::GoalSeat
 impl std::fmt::Debug for tracker::grants::Grantable
 impl std::fmt::Debug for tracker::grants::NotGranted
 impl std::fmt::Debug for tracker::hours::Closed
-impl std::fmt::Debug for tracker::hours::Hours
 impl std::fmt::Debug for tracker::lander_takes::LanderTakes
 impl std::fmt::Debug for tracker::left_running::LeftRunning
 impl std::fmt::Debug for tracker::plan::PlanEntry
@@ -4744,6 +4809,7 @@ impl std::fmt::Debug for tracker::priorities::NewPriority
 impl std::fmt::Debug for tracker::priorities::Prioritized
 impl std::fmt::Debug for tracker::probes::NextLook
 impl std::fmt::Debug for tracker::probes::ProbeRan
+impl std::fmt::Debug for tracker::queued_drops::QueuedDrop
 impl std::fmt::Debug for tracker::run_move::RunMove
 impl std::fmt::Debug for tracker::runs::LeftDown
 impl std::fmt::Debug for tracker::runs::Run
@@ -4773,6 +4839,7 @@ impl std::fmt::Debug for tracker::types::Resolution
 impl std::fmt::Debug for tracker::types::Resolved
 impl std::fmt::Debug for tracker::types::Settled
 impl std::fmt::Debug for tracker::types::Taken
+impl std::fmt::Debug for tracker::types::TakesDefault
 impl std::fmt::Debug for tracker::waits::Resume
 impl std::fmt::Debug for tracker::waits::StalledIn
 impl std::fmt::Debug for tracker::waits::Waiting
@@ -4794,9 +4861,11 @@ impl std::fmt::Display for CandidateId
 impl std::fmt::Display for Cause
 impl std::fmt::Display for Findings
 impl std::fmt::Display for Holds
+impl std::fmt::Display for Hours
 impl std::fmt::Display for HowItRan
 impl std::fmt::Display for JobId
 impl std::fmt::Display for LabelFilter
+impl std::fmt::Display for MessageKind
 impl std::fmt::Display for NewsKind
 impl std::fmt::Display for On
 impl std::fmt::Display for Pause
@@ -4832,6 +4901,7 @@ impl std::fmt::Display for jobs::wait::Lacks
 impl std::fmt::Display for lane::allowance::AllowanceUsedUp
 impl std::fmt::Display for lane::allowance::SessionsUsedUp
 impl std::fmt::Display for lane::clean::InTheWay
+impl std::fmt::Display for lane::closed_issues::FoundClosed
 impl std::fmt::Display for lane::error::Error
 impl std::fmt::Display for lane::missing_check_program::MissingCheckProgram
 impl std::fmt::Display for lane::usage::PauseLevel
@@ -4865,7 +4935,6 @@ impl std::fmt::Display for tracker::find::Subject
 impl std::fmt::Display for tracker::find::Where
 impl std::fmt::Display for tracker::grants::Grantable
 impl std::fmt::Display for tracker::grants::NotGranted
-impl std::fmt::Display for tracker::hours::Hours
 impl std::fmt::Display for tracker::left_running::LeftRunning
 impl std::fmt::Display for tracker::plan::PlanFault
 impl std::fmt::Display for tracker::plan::PlanNeed
@@ -4879,6 +4948,7 @@ impl std::fmt::Display for tracker::types::Asking
 impl std::fmt::Display for tracker::types::Needed
 impl std::fmt::Display for tracker::types::Probed
 impl std::fmt::Display for tracker::types::Resolved
+impl std::fmt::Display for tracker::types::TakesDefault
 impl std::fmt::Display for tracker::waits::StalledIn
 impl std::hash::Hash for CallRefused
 impl std::hash::Hash for CandidateId
@@ -4908,6 +4978,7 @@ impl std::hash::Hash for tracker::branch_turns::TurnId
 impl std::hash::Hash for tracker::runs::RunId
 impl std::ops::Deref for lane::clock::SharedClock
 impl std::str::FromStr for Effort
+impl std::str::FromStr for Hours
 impl std::str::FromStr for On
 impl std::str::FromStr for QuestionOption
 impl std::str::FromStr for QuestionRef
@@ -4922,7 +4993,6 @@ impl std::str::FromStr for machines::told_message::Event
 impl std::str::FromStr for machines::told_message::State
 impl std::str::FromStr for tracker::find::Place
 impl std::str::FromStr for tracker::grants::Grantable
-impl std::str::FromStr for tracker::hours::Hours
 impl std::str::FromStr for tracker::types::LabelChange
 impl strum::EnumCount for NewsKind
 impl strum::EnumIter for Plan
@@ -4977,6 +5047,7 @@ struct Gh, open
 struct Hand<'a, S = &'a mut store::Store>
 struct HandedOff
 struct Hit<'c>
+struct Hours
 struct Input, open
 struct Install, open
 struct Issue, open
@@ -5016,6 +5087,7 @@ struct PullRequest, open
 struct QuestionId, open
 struct QuestionOption, open
 struct QueueHeld, open
+struct QuietHours, open
 struct Ran, open
 struct RedAtBase, open
 struct RefusedTry, open
@@ -5087,6 +5159,7 @@ struct lane::Setup<'a>, unnamed
 struct lane::allowance::MaxTokens, unnamed
 struct lane::allowance::SessionsUsedUp, unnamed
 struct lane::clock::SharedClock, unnamed
+struct lane::closed_issues::FoundClosed, unnamed
 struct lane::git::Ran, unnamed
 struct lane::github::Backoff, unnamed
 struct lane::issue_queue::IssueListing, unnamed
@@ -5202,7 +5275,6 @@ struct tracker::flaky_tests::PassingOutput, unnamed
 struct tracker::goal_lanes::GoalSeat, unnamed
 struct tracker::grants::NotGranted, unnamed
 struct tracker::hours::Closed, unnamed
-struct tracker::hours::Hours, unnamed
 struct tracker::left_running::LeftRunning, unnamed
 struct tracker::plan::PlanEntry, unnamed
 struct tracker::plan::PlannedNeed, unnamed
@@ -5231,6 +5303,7 @@ struct tracker::types::NewQuestion<'a>, unnamed
 struct tracker::types::Question, unnamed
 struct tracker::types::Settled, unnamed
 struct tracker::types::Taken, unnamed
+struct tracker::types::TakesDefault, unnamed
 struct tracker::waits::Waiting, unnamed
 struct tracker::when::ClaimRules, unnamed
 struct tracker::when::Together, unnamed
@@ -5247,6 +5320,7 @@ trait machines::Machine: 'static + Copy + Eq + std::fmt::Debug + std::fmt::Displ
 trait os::Os, unnamed
 type <Effort as std::str::FromStr>::Err = tracker::effort::UnknownEffort
 type <FailureNames as TryFrom<String>>::Error = lane::error::Error
+type <Hours as std::str::FromStr>::Err = String
 type <Keeps as TryFrom<Vec<String>>>::Error = lane::error::Error
 type <On as std::str::FromStr>::Err = String
 type <QuestionOption as std::str::FromStr>::Err = String
@@ -5258,7 +5332,6 @@ type <machines::goal_lane::State as machines::Machine>::Event = machines::goal_l
 type <machines::planned_command::State as machines::Machine>::Event = machines::planned_command::Event
 type <machines::told_message::State as machines::Machine>::Event = machines::told_message::Event
 type <os::name::JobName as TryFrom<String>>::Error = os::name::BadName
-type <tracker::hours::Hours as std::str::FromStr>::Err = String
 type <tracker::types::LabelChange as std::str::FromStr>::Err = String
 type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>
 type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>
@@ -5372,6 +5445,8 @@ variant MergedFiles::Unknown, open
 variant Merges::Factory, open
 variant Merges::Owner, open
 variant Merges::StackLander, open
+variant MessageKind::HeldInQuietHours, open
+variant MessageKind::News(), open
 variant NewsKind::AllWaitOnTheOwner, open
 variant NewsKind::BranchBroken, open
 variant NewsKind::BranchMended, open
@@ -5432,6 +5507,7 @@ variant Refusal::Failed(), open
 variant Refusal::KeptMoving {}, open
 variant Refusal::NoVerdict {}, open
 variant Reply::Answered {}, open
+variant Reply::Defaulted {}, open
 variant Reply::Withdrawn {}, open
 variant Reviewed::AnotherApproach {}, open
 variant Reviewed::Fix {}, open
@@ -5451,12 +5527,14 @@ variant SaidOrDid::Thought(), open
 variant SessionStart::Continues {}, open
 variant SessionStart::Fresh {}, open
 variant Stands::Answered {}, open
+variant Stands::Defaulted {}, open
 variant Stands::Done {}, open
 variant Stands::Dropped {}, open
 variant Stands::Going {}, open
 variant Stands::JobEnded {}, open
 variant Stands::ProbeMet {}, open
 variant Stands::Stalled {}, open
+variant Stands::TakesDefaultLater {}, open
 variant Stands::TimeCame, open
 variant Stands::Withdrawn {}, open
 variant Stop::AllowanceUsedUp(), open
@@ -5624,6 +5702,8 @@ variant lane::allowance::AllowanceUsedUp::Tokens {}
 variant lane::clean::InTheWay::Job {}
 variant lane::clean::InTheWay::Run {}
 variant lane::clean::InTheWay::Unit {}
+variant lane::closed_issues::ClosedBy::AnotherRepository
+variant lane::closed_issues::ClosedBy::PullRequest()
 variant lane::error::Error::BadCoveredPattern {}
 variant lane::error::Error::BadFailuresPattern {}
 variant lane::error::Error::BadKeepsPattern {}
@@ -5887,6 +5967,8 @@ variant tracker::error::Error::CorruptSchedule {}
 variant tracker::error::Error::CorruptSetting {}
 variant tracker::error::Error::CorruptTime {}
 variant tracker::error::Error::CorruptToldMessage {}
+variant tracker::error::Error::DefaultAfterNoTime()
+variant tracker::error::Error::DefaultAfterWithoutDefault
 variant tracker::error::Error::DefaultNotOffered {}
 variant tracker::error::Error::DefaultWithoutOptions()
 variant tracker::error::Error::DropWithNoRunOpen()
@@ -5987,6 +6069,9 @@ variant tracker::priorities::NewPriority::Exactly()
 variant tracker::priorities::NewPriority::First
 variant tracker::priorities::Prioritized::Issue()
 variant tracker::priorities::Prioritized::Unit()
+variant tracker::queued_drops::QueuedDrop::Dropped()
+variant tracker::queued_drops::QueuedDrop::NeededBy()
+variant tracker::queued_drops::QueuedDrop::NotQueued()
 variant tracker::runs::StopsClaiming::GoalLaneEnded
 variant tracker::runs::StopsClaiming::LaneRemoved
 variant tracker::runs::StopsClaiming::RunClosed
@@ -6013,8 +6098,10 @@ variant tracker::types::Probed::Met {}
 variant tracker::types::Probed::NotYet {}
 variant tracker::types::Probed::NotYetChecked
 variant tracker::types::Resolution::Answered {}
+variant tracker::types::Resolution::Defaulted {}
 variant tracker::types::Resolution::Withdrawn {}
 variant tracker::types::Resolved::Answered
+variant tracker::types::Resolved::Defaulted
 variant tracker::types::Resolved::Withdrawn
 variant tracker::waits::Resume::NoneReady
 variant tracker::waits::Resume::ReadyUnderOtherLabels {}

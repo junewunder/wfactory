@@ -35,6 +35,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("max_refusals", |f| f.max_refusals(73)),
     ("checks_run_again", |f| f.checks_run_again(74)),
     ("queue_cap", |f| f.queue_cap(75)),
+    ("questions_take_defaults_after", |f| {
+        f.questions_take_defaults_after(SignedDuration::from_secs(90))
+    }),
     ("lease", |f| f.lease(SignedDuration::from_secs(76))),
     ("owner_lease", |f| {
         f.owner_lease(SignedDuration::from_secs(77))
@@ -101,6 +104,7 @@ const EXAMPLES: &[(&str, Sets)] = &[
         f.news_tier(tracker::NewsKind::Landed, tracker::Tier::Wake)
     }),
     ("sends_messages_with", |f| f.sends_messages_with(|_| Ok(()))),
+    ("quiet_hours", |f| f.holds_messages_in(|| None)),
     ("builds_kept_unused", |f| {
         f.builds_kept_unused(SignedDuration::from_secs(86))
     }),

@@ -6,7 +6,7 @@ use machines::Machine;
 use machines::message::{Event, State};
 use serde_json::Value;
 use store::Store;
-use tracker::{MessageId, Messages, REFUSAL_FORGOTTEN, unit_whose_question_it_tells};
+use tracker::{MessageId, Messages, REFUSAL_FORGOTTEN, units_whose_questions_it_tells};
 
 use super::launches::OfWhom;
 use super::logged_words::{of_whom, together};
@@ -16,7 +16,7 @@ use super::{Goes, Held, Opened, Place, open};
 pub const REFUSALS: Place = Place {
     name: "refused-messages",
     path: wf::DATABASE_FILE,
-    holds: "why the factory's sender refused a message about a question of a unit's session, which may repeat the message",
+    holds: "why the factory's sender refused a message about a question of a unit's session, by itself or among those held in quiet hours, which may repeat the message",
     typed_by_a_person: false,
     count,
     remove,
@@ -25,9 +25,8 @@ pub const REFUSALS: Place = Place {
 const MESSAGES: &str = "operator_message";
 const LINES: &str = "SELECT id, line, created_at FROM state.operator_message";
 
-#[derive(Clone, Copy)]
 pub(super) struct Asked {
-    pub by_unit: i64,
+    pub by_units: Vec<i64>,
     pub told_at: Timestamp,
 }
 
@@ -45,13 +44,14 @@ pub(super) fn asked(opened: &Opened) -> anyhow::Result<HashMap<i64, Asked>> {
         let [Value::Number(id), Value::String(line), Value::Number(at)] = row.as_slice() else {
             continue;
         };
-        if let Some(((unit, id), at)) = unit_whose_question_it_tells(line)
-            .zip(id.as_i64())
-            .zip(at.as_i64())
-        {
+        let units = units_whose_questions_it_tells(line);
+        if units.is_empty() {
+            continue;
+        }
+        if let Some((id, at)) = id.as_i64().zip(at.as_i64()) {
             let told_at = Timestamp::from_millisecond(at)?;
-            let by_unit = unit.0;
-            asked.insert(id, Asked { by_unit, told_at });
+            let by_units = units.iter().map(|unit| unit.0).collect();
+            asked.insert(id, Asked { by_units, told_at });
         }
     }
     Ok(asked)
@@ -85,22 +85,24 @@ fn refusals(state_dir: &Path) -> anyhow::Result<Vec<(MessageId, Held)>> {
         let [message, bytes] = numbers[..] else {
             anyhow::bail!("expected the id and size of a refused message");
         };
-        let Some(Asked { by_unit, told_at }) = asked
-            .get(&message)
-            .copied()
-            .filter(|asked| whose.a_session_ran_for(asked.by_unit))
-        else {
+        let Some(Asked { by_units, told_at }) = asked.get(&message) else {
             continue;
         };
-        let held = Held {
-            sessions: whose.of_unit(by_unit),
-            unit: Some(by_unit),
-            first: Some(told_at),
-            last: Some(told_at),
-            bytes: u64::try_from(bytes)?,
-            whole_file: None,
-        };
-        refusals.push((MessageId(message), held));
+        let mut bytes = u64::try_from(bytes)?;
+        for unit in by_units {
+            if !whose.a_session_ran_for(*unit) {
+                continue;
+            }
+            let held = Held {
+                sessions: whose.of_unit(*unit),
+                unit: Some(*unit),
+                first: Some(*told_at),
+                last: Some(*told_at),
+                bytes: std::mem::take(&mut bytes),
+                whole_file: None,
+            };
+            refusals.push((MessageId(message), held));
+        }
     }
     Ok(refusals)
 }

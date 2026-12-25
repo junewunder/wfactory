@@ -84,6 +84,7 @@ pub struct Server<'a> {
     pub poll: SignedDuration,
     pub room_poll: SignedDuration,
     pub max_attempts: u32,
+    pub questions_take_defaults_after: Option<SignedDuration>,
     pub unanswered: Unanswered,
     pub prepare: Option<Prepare>,
     pub instructions_unheard: bool,

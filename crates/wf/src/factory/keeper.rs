@@ -77,17 +77,21 @@ impl Factory {
             &file_build,
         )
         .with_scopes(self.scoped.as_ref())
+        .questions_take_defaults_after(*self.questions_take_defaults_after)
         .passing_on(environment);
         let service = crate::up::keeper_name(&down_store)?;
         let reads_briefly = crate::up::systemd().with_read_limits(crate::status::SERVICE_READS);
         let mut courier = match &self.sends_messages_with {
-            Some(sender) => Some(crate::up::Courier::new(
-                open_store(state_dir, clock.now())?,
-                (&reads_briefly, &clock),
-                &self.name,
-                &self.news_tiers,
-                sender.clone(),
-            )),
+            Some(sender) => Some(
+                crate::up::Courier::new(
+                    open_store(state_dir, clock.now())?,
+                    (&reads_briefly, &clock),
+                    &self.name,
+                    &self.news_tiers,
+                    sender.clone(),
+                )
+                .quiet_in(self.quiet_hours.clone()),
+            ),
             None => None,
         };
         let mut left_builds = crate::stack_lander::LeftBuilds::new({

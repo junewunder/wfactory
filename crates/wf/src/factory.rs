@@ -16,6 +16,7 @@ mod needed_checks;
 mod news;
 mod planned_checks;
 mod rehearsed;
+mod remote_branches;
 mod restore;
 mod run_changes;
 mod schedule;
@@ -66,6 +67,7 @@ pub struct Factory {
     max_refusals: Chosen<u32>,
     checks_run_again: Chosen<u32>,
     queue_cap: Chosen<u32>,
+    questions_take_defaults_after: Chosen<Option<SignedDuration>>,
     lease: Chosen<SignedDuration>,
     owner_lease: Chosen<SignedDuration>,
     lander: Chosen<Lander>,
@@ -93,6 +95,7 @@ pub struct Factory {
     pull_requests_every: Option<SignedDuration>,
     news_tiers: BTreeMap<tracker::NewsKind, tracker::Tier>,
     sends_messages_with: Option<crate::up::Sender>,
+    quiet_hours: Option<crate::up::ReadsQuietHours>,
     builds_kept_unused: Chosen<SignedDuration>,
     job_outputs_whole_for: Chosen<SignedDuration>,
     job_outputs_at_most: Chosen<u64>,
@@ -140,6 +143,7 @@ impl Factory {
             max_refusals: Chosen::by_wf(tracker::DEFAULT_MAX_REFUSALS),
             checks_run_again: Chosen::by_wf(lane::DEFAULT_CHECKS_RUN_AGAIN),
             queue_cap: Chosen::by_wf(tracker::DEFAULT_QUEUE_CAP),
+            questions_take_defaults_after: Chosen::by_wf(None),
             lease: Chosen::by_wf(DEFAULT_LEASE_TTL),
             owner_lease: Chosen::by_wf(lane::DEFAULT_OWNER_LEASE),
             lander: Chosen::by_wf(lane::serial),
@@ -167,6 +171,7 @@ impl Factory {
             pull_requests_every: None,
             news_tiers: BTreeMap::new(),
             sends_messages_with: None,
+            quiet_hours: None,
             builds_kept_unused: Chosen::by_wf(lane::DEFAULT_BUILDS_KEPT_UNUSED),
             job_outputs_whole_for: Chosen::by_wf(jobs::DEFAULT_OUTPUTS_KEPT.whole_for),
             job_outputs_at_most: Chosen::by_wf(jobs::DEFAULT_OUTPUTS_KEPT.at_most),
@@ -236,6 +241,15 @@ impl Factory {
         match *self.queue_cap {
             0 => Err(String::from(
                 "the factory sets queue_cap(0), so no lane could ever claim a unit: set a cap of at least one, such as .queue_cap(1), or drop queue_cap for the default",
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    fn checked_question_defaults(&self) -> Result<(), String> {
+        match *self.questions_take_defaults_after {
+            Some(shortest) if shortest < SignedDuration::from_mins(1) => Err(format!(
+                "the factory sets questions_take_defaults_after({shortest:#}), which leaves nobody time to answer: give at least a minute, such as SignedDuration::from_hours(4), or drop it so that questions wait for the owner"
             )),
             _ => Ok(()),
         }
@@ -355,6 +369,14 @@ impl Factory {
         self
     }
 
+    pub fn holds_messages_in(
+        mut self,
+        quiet_hours: impl Fn() -> Option<tracker::QuietHours> + Send + Sync + 'static,
+    ) -> Factory {
+        self.quiet_hours = Some(std::sync::Arc::new(quiet_hours));
+        self
+    }
+
     pub fn expects(mut self, kind: &str, duration: SignedDuration) -> Factory {
         self.expects.insert(kind.to_owned(), duration);
         self
@@ -432,6 +454,15 @@ impl Factory {
                 into: into.into(),
                 keep,
             },
+        });
+        self
+    }
+
+    pub fn deletes_landed_remote_branches_every(mut self, interval: SignedDuration) -> Factory {
+        self.scheduled.push(Scheduled {
+            name: String::from(remote_branches::REMOTE_BRANCHES_FUNCTION),
+            interval,
+            run: Runs::Own(remote_branches::delete_leftovers),
         });
         self
     }
@@ -738,6 +769,11 @@ impl Factory {
         self
     }
 
+    pub fn questions_take_defaults_after(mut self, shortest: SignedDuration) -> Factory {
+        self.questions_take_defaults_after = Chosen::by_factory(Some(shortest));
+        self
+    }
+
     pub fn lander(mut self, lander: Lander) -> Factory {
         self.lander = Chosen::by_factory(lander);
         self
@@ -853,6 +889,9 @@ mod spelling_tests;
 mod unapproved_tests;
 
 #[cfg(test)]
+mod remote_branches_tests;
+
+#[cfg(test)]
 mod done_tests;
 #[cfg(test)]
 mod undo_tests;
@@ -870,7 +909,21 @@ mod way_back_tests;
 
 #[cfg(test)]
 mod tests {
+    use jiff::SignedDuration;
+
     use super::Factory;
+
+    #[test]
+    fn a_factory_that_gives_nobody_time_to_answer_is_refused() {
+        let gives = |seconds| {
+            Factory::new("f")
+                .questions_take_defaults_after(SignedDuration::from_secs(seconds))
+                .checked_question_defaults()
+        };
+        assert!(gives(0).unwrap_err().contains("at least a minute"));
+        assert_eq!(gives(60), Ok(()));
+        assert_eq!(Factory::new("f").checked_question_defaults(), Ok(()));
+    }
 
     #[test]
     fn a_factory_may_not_look_at_its_jobs_more_than_ten_times_a_second() {

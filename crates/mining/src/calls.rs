@@ -7,6 +7,7 @@ use lane::IssueRef;
 use wf::report::shell::{Pipeline, SubmitCommand, Variables, pipelines};
 use wf::report::{BASH_TOOL, LoggedCall, LoggedEnd, SessionKey, Sources, Step};
 
+use crate::assignment::AssignmentFiles;
 use crate::check_reruns::CheckReruns;
 use crate::empty_inputs::EmptyInput;
 use crate::looks::LookedInOn;
@@ -19,6 +20,7 @@ pub(crate) const HOME: &str = "HOME";
 pub struct StateLog {
     pub(crate) reader: logdb::Reader,
     pub(crate) state_dir: PathBuf,
+    assignment_files: AssignmentFiles,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -70,6 +72,7 @@ pub struct Calls {
     pub workspaces: HashMap<SessionKey, PathBuf>,
     pub unit_titles: HashMap<i64, String>,
     pub unit_issues: HashMap<i64, IssueRef>,
+    pub(crate) assignment_files: AssignmentFiles,
     pub owner_jobs: Vec<String>,
     pub state_dir: PathBuf,
     pub home: Option<PathBuf>,
@@ -93,7 +96,13 @@ impl StateLog {
         Ok(StateLog {
             reader,
             state_dir: state_dir.to_path_buf(),
+            assignment_files: AssignmentFiles::default(),
         })
+    }
+
+    pub fn with_assignment_in(mut self, files: AssignmentFiles) -> StateLog {
+        self.assignment_files = files;
+        self
     }
 
     pub(crate) fn sources(&self) -> anyhow::Result<Sources> {
@@ -154,6 +163,7 @@ impl StateLog {
             workspaces,
             unit_titles,
             unit_issues: self.unit_issues()?,
+            assignment_files: self.assignment_files.clone(),
             owner_jobs: owner_jobs.to_vec(),
             state_dir: std::path::absolute(&self.state_dir)
                 .with_context(|| format!("cannot make {} absolute", self.state_dir.display()))?,

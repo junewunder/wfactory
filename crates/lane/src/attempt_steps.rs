@@ -13,7 +13,7 @@ use crate::session::SESSION_STEP;
 
 const WHY_CHARS: usize = 200;
 
-const LAST_ATTEMPT: &str = "
+const STEPS_OF_ATTEMPT: &str = "
 SELECT effect.attempt, effect.seq, effect.kind, effect.result,
   COALESCE(json_extract(effect.result, '$.check'), json_extract(effect.input, '$.name')),
   json_extract(effect.input, '$.commit'),
@@ -21,8 +21,8 @@ SELECT effect.attempt, effect.seq, effect.kind, effect.result,
     WHEN ?5 THEN NULLIF(json_extract(effect.result, '$.base'), json_extract(effect.input, '$.commit'))
     WHEN ?6 THEN json_extract(effect.input, '$.commit')
   END
-FROM effect JOIN unit ON unit.id = effect.unit AND unit.attempt = effect.attempt
-WHERE effect.unit = ?1 AND effect.kind IN (?2, ?3, ?4, ?5, ?6)
+FROM effect JOIN unit ON unit.id = effect.unit
+WHERE effect.unit = ?1 AND effect.attempt = COALESCE(?7, unit.attempt) AND effect.kind IN (?2, ?3, ?4, ?5, ?6)
 ORDER BY effect.seq";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -112,7 +112,7 @@ impl std::fmt::Display for AttemptStep {
     }
 }
 
-fn on_one_line(text: &str) -> String {
+pub(crate) fn on_one_line(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     match line.char_indices().nth(WHY_CHARS) {
         Some((end, _)) => format!("{}…", &line[..end]),
@@ -120,10 +120,11 @@ fn on_one_line(text: &str) -> String {
     }
 }
 
-struct Recorded {
-    kind: StepKind,
-    check: Option<String>,
-    at_base: bool,
+pub(crate) struct Recorded {
+    pub(crate) seq: u32,
+    pub(crate) kind: StepKind,
+    pub(crate) check: Option<String>,
+    pub(crate) at_base: bool,
     tag: String,
     result: Value,
 }
@@ -133,8 +134,12 @@ impl Recorded {
         self.result.get(field).and_then(Value::as_str)
     }
 
-    fn ended(&self) -> Option<&str> {
+    pub(crate) fn ended(&self) -> Option<&str> {
         self.text(self.kind.ending_field())
+    }
+
+    pub(crate) fn reused(&self) -> bool {
+        earlier_step(&self.result).is_some() || earlier_run(&self.result).is_some()
     }
 
     fn step(self, conn: &Connection) -> Result<AttemptStep, Error> {
@@ -144,7 +149,7 @@ impl Recorded {
         Ok(AttemptStep {
             output: output_of(conn, &self.result, &self.tag)?,
             ended: self.ended().map(String::from),
-            reused: earlier_step(&self.result).is_some() || earlier_run(&self.result).is_some(),
+            reused: self.reused(),
             why: why.map(String::from),
             kind: self.kind,
             at_base: self.at_base,
@@ -195,15 +200,20 @@ pub(crate) fn parsed(result: Option<&str>) -> Value {
         .unwrap_or_default()
 }
 
-fn recorded(conn: &Connection, unit: UnitId) -> Result<Vec<Recorded>, Error> {
-    let mut query = conn.prepare(LAST_ATTEMPT)?;
+pub(crate) fn recorded(
+    conn: &Connection,
+    unit: UnitId,
+    attempt: Option<u32>,
+) -> Result<Vec<Recorded>, Error> {
+    let mut query = conn.prepare(STEPS_OF_ATTEMPT)?;
     let mut rows = query.query(params![
         unit.0,
         SESSION_STEP,
         REVIEW_STEP,
         CHECK_STEP,
         GATE_BASE_STEP,
-        AT_BASE_STEP
+        AT_BASE_STEP,
+        attempt
     ])?;
     let mut steps = Vec::new();
     let mut base_to_run: Option<String> = None;
@@ -217,6 +227,7 @@ fn recorded(conn: &Connection, unit: UnitId) -> Result<Vec<Recorded>, Error> {
         let is_check = kind == StepKind::Check;
         let named: Option<String> = row.get(4)?;
         steps.push(Recorded {
+            seq: row.get(1)?,
             kind,
             check: is_check.then(|| named.unwrap_or_else(|| String::from(MAY_CHANGE_CHECK))),
             at_base: is_check && base_to_run.take().is_some_and(|base| Some(base) == commit),
@@ -228,7 +239,7 @@ fn recorded(conn: &Connection, unit: UnitId) -> Result<Vec<Recorded>, Error> {
 }
 
 pub fn last_attempt_steps(conn: &Connection, unit: UnitId) -> Result<Vec<AttemptStep>, Error> {
-    recorded(conn, unit)?
+    recorded(conn, unit, None)?
         .into_iter()
         .map(|step| step.step(conn))
         .collect()
@@ -236,7 +247,7 @@ pub fn last_attempt_steps(conn: &Connection, unit: UnitId) -> Result<Vec<Attempt
 
 pub fn last_failed_check(conn: &Connection, unit: UnitId) -> Result<Option<AttemptStep>, Error> {
     let mut passed_later = BTreeSet::new();
-    for step in recorded(conn, unit)?.into_iter().rev() {
+    for step in recorded(conn, unit, None)?.into_iter().rev() {
         if step.kind != StepKind::Check || step.at_base {
             continue;
         }

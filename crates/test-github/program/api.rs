@@ -103,6 +103,9 @@ fn graphql(github: &GitHub, words: &Words) -> Answer {
     if held_issues::are_held(github) && asked.contains(held_issues::ASKS_FOR_RECORDS) {
         return held_issues::records(github, words, &viewer);
     }
+    if held_issues::are_held(github) && asked.contains(held_issues::ASKS_FOR_STATES) {
+        return held_issues::states(github, &asked);
+    }
     if asked.contains(OWN_PERMISSION) {
         github.refuses_as_told_in("refuse-own-permission")?;
         let own = github.text_or("viewer-permission", "WRITE")?;

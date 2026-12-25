@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Context;
+use lane::{TimedStep, covers, timed_steps};
 use rusqlite::Connection;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
@@ -10,7 +11,7 @@ use wf::{Timestamp, UnitId};
 
 use crate::calls::StateLog;
 use crate::queued::{Queued, queued_with_needs_met};
-use crate::spent::{Step, covers, in_words, steps};
+use crate::spent::in_words;
 
 pub const IDLE_FLOOR_MS: i64 = 10 * 60 * 1000;
 const UNITS_IN_WORDS: usize = 3;
@@ -222,7 +223,7 @@ struct Run {
     attempt: u32,
     from: i64,
     until: i64,
-    needing_a_plan: Vec<Step>,
+    needing_a_plan: Vec<TimedStep>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -399,7 +400,7 @@ impl StateLog {
             let until = ended.as_i64().map_or(life.until, ms);
             let mut needing_a_plan = Vec::new();
             if until > from {
-                needing_a_plan = steps(conn, unit, now)?;
+                needing_a_plan = timed_steps(conn, unit, now)?;
                 needing_a_plan.retain(|step| step.attempt == attempt && step.needs_a_plan());
             }
             runs.entry(life.holder.clone()).or_default().push(Run {

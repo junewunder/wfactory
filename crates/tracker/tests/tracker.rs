@@ -1,11 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
 use machines::unit::{Event, State};
 use store::Store;
-use tracker::{Claim, Error, NewUnit, Tracker, Unit, UnitId, Wait};
+use tracker::{Claim, Error, NewUnit, On, QueuedDrop, Tracker, Unit, UnitId, Wait};
 use uuid::Uuid;
 
 const TTL: SignedDuration = SignedDuration::from_secs(60);
@@ -386,6 +387,27 @@ fn a_unit_the_factory_sets_aside_and_queues_again_names_the_factory() {
         .map(|moved| moved.note.as_str())
         .collect();
     assert_eq!(by_factory, ["withdrawn", "back"]);
+}
+
+#[test]
+fn the_factory_drops_only_a_queued_unit_that_no_unit_still_going_needs() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let needed = tracker.add("needed", "", "unit", at(0)).unwrap();
+    let needs_it = tracker.add("needs it", "", "unit", at(0)).unwrap();
+    tracker.need(needs_it, &On::Unit(needed), at(0)).unwrap();
+    let none = BTreeSet::new();
+    let kept = tracker.drop_queued_by_factory(needed, &none, "closed", at(1));
+    assert_eq!(kept.unwrap(), QueuedDrop::NeededBy([needs_it].into()));
+    claimed(tracker.claim("lane", TTL, at(1)).unwrap());
+    let kept = tracker.drop_queued_by_factory(needed, &[needs_it].into(), "closed", at(2));
+    assert_eq!(kept.unwrap(), QueuedDrop::NotQueued(State::Claimed));
+    tracker.release(needed, 1, "", at(3)).unwrap();
+    tracker.drop_unit(needs_it, "", at(4)).unwrap();
+    let dropped = tracker.drop_queued_by_factory(needed, &none, "closed", at(5));
+    assert!(matches!(dropped.unwrap(), QueuedDrop::Dropped(_)));
+    assert_eq!(tracker.show(needed).unwrap().0.state, State::Dropped);
 }
 
 #[test]

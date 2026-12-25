@@ -280,6 +280,7 @@ fn a_unit_that_waits_on_an_answer_or_on_one_that_does_has_no_time_but_what_it_wa
         default: None,
         asked_by: None,
         blocks: &[asks],
+        default_after: None,
     };
     factory.tracker().add_question(&question, at(0)).unwrap();
     factory
@@ -515,6 +516,7 @@ fn a_session_that_waits_is_foreseen_by_what_ends_its_wait_first() {
         default: None,
         asked_by: None,
         blocks: &[],
+        default_after: None,
     };
     factory.tracker().add_question(&question, at(0)).unwrap();
     let colour = || On::Question(QuestionRef::Name(String::from("colour")));

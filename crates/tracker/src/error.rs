@@ -303,6 +303,14 @@ pub enum Error {
     DefaultNotOffered { default: String, offered: String },
     #[error("the default {0} needs options to choose from: add them with --option")]
     DefaultWithoutOptions(String),
+    #[error(
+        "a question takes its default by itself only when it names one: give default with the time, or leave out the time"
+    )]
+    DefaultAfterWithoutDefault,
+    #[error(
+        "a question cannot take its default after {0:#}: give a time of at least a millisecond"
+    )]
+    DefaultAfterNoTime(jiff::SignedDuration),
     #[error("{0} a question needs a note saying why")]
     EmptyResolutionNote(&'static str),
     #[error("{question} {title:?} offers options: answer it with one of its keys: {offered}")]

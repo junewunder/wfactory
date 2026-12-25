@@ -292,6 +292,13 @@ Everything it promises nothing about is the factory's own Rust.
 - A keeper that fails is started again after five seconds, and after each further failure the wait grows, up to five minutes.
   Ten minutes of running bring the wait back to five seconds, and `up` starts a waiting keeper at once.
   A systemd older than version 254 knows no growing wait and starts it every five seconds.
+- A question waits for a person, however long that takes, unless the factory sets `Factory::questions_take_defaults_after` with the shortest time it accepts.
+  `ask_owner` then takes `default_after_minutes`, only together with `default`, and a shorter time than the factory's becomes the factory's.
+  When that time is over with no answer, the keeper settles the question with its default as an act of the factory: it ends as `defaulted`, never as answered, and `past_answers`, `tracker show` and `cx.answers()` tell the two apart.
+  The time counts only while a keeper runs for an open run on a machine that is awake.
+  A session that asks what an open question already asks waits on that one: the longer of their times holds, and the question waits for a person if this session gives no time or names another default.
+  A run whose factory no longer sets it takes the time off its open questions, and they wait for a person again.
+  A default settles nothing but its question: it gives no grant.
 - What needs the operator is handed to the factory's sender until the sender takes it.
   `Factory::sends_messages_with` sets the sender: a function that carries one message and answers `Ok` once it is taken, or `Err` with why not.
   The run's keeper hands it each news that wakes, as `Factory::news_tier` sets it, also while every lane is in a long session, and the end of the run before the keeper ends.
@@ -303,6 +310,11 @@ Everything it promises nothing about is the factory's own Rust.
   A sender that answers later than that has its message sent again, so give it a shorter time limit of its own.
   `ntfy::register(factory)` of `crates/ntfy` is a sender for an ntfy server the operator runs, and adds `ntfy test`, whose `--help` shows the file each operator writes for themselves.
   A message can also come twice when the keeper was killed before it recorded the answer.
+  `Factory::holds_messages_in` sets a function that gives the operator's quiet hours, read before each send; `ntfy::register` takes them from the operator's file.
+  In those hours, by the machine's local time, a message whose kind is not among those that ring anyway stays in the store, and the first look after them sends all that was held as one: how many questions, stuck units and other things, and up to 8 titles in `Message::held`.
+  By default a broken branch rings, and the end of a run that still had work.
+  What was settled meanwhile is left out: a question answered or withdrawn, a unit no longer stuck, a branch that passes again, a lane brought back, a stall or a long hold that is over, a stack check that passed since, a planned command settled, and "all wait on the owner" once something moves.
+  A run that ends in the quiet hours sends all that is held together with its end, since no keeper runs after it.
   At the end of a run the keeper keeps trying for a minute, and leaves the rest to the next run's keeper.
 - A run keeps its own copy of the factory.
   Only `up` moves the keeper, lanes and landers to another wf build.
@@ -419,6 +431,12 @@ Everything it promises nothing about is the factory's own Rust.
   An ignored file that a program or session made and still needs after a wait is gone, so have `prepare` make it.
   Running jobs keep going.
   `clean`, for a factory that is not running, removes what lanes keep between units, so `prepare` runs again there too on the trees of waiting units.
+- A branch on the remote is deleted only where the factory asked for it or the owner ran `remote-branches --yes`, and only while it holds nothing but what wf pushed there and landed.
+  `Factory::deletes_landed_remote_branches_every` has lanes do it; `remote-branches` without `--yes` lists what done units left.
+  The unit is done, the base branch on the remote holds its landed commit, and the remote itself refuses the delete once the branch has moved from the commit wf last pushed.
+  A branch stays while an open pull request comes from it or uses it as its base, and one made for a GitHub issue stays until GitHub says that issue is closed.
+  Branches of units in any other state, and those this factory has no unit for, are never touched.
+  A round the remote or GitHub does not answer fails by itself and changes no landing; the next one tries again.
 - A backup has its name only once it is whole.
   `backup DIR` copies the state, the log and the commits of unfinished units into a new folder in DIR while lanes work, and `Factory::backs_up_every` has lanes do it and keep the newest few.
   Uncommitted work is in no backup.
@@ -579,6 +597,12 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Its writer runs as a unit of the service manager, since a hook stops every process its handlers started, so a stop does not wait for it.
      Checks are known by the commands of `Factory::owner_check` and `Factory::owner_job`, and by a short list of common test commands.
      Register the hook only where `lane::WF_UNIT` is not set, and add `recaps::RECAPS` and `together::CHANGED_FILES` to `facts::Keeping`.
+   - what the units cost and what sessions stumble over → `cost::register(factory)` of `crates/cost` and `mining::register(factory)` of `crates/mining`, one line each, as in `examples/toy`.
+     The first adds `cost`: the sessions and tokens of each unit and of each landed change, and when a plan's windows run out.
+     The second adds `friction`, which ranks what recurs across sessions, and `spent`, which shows where time and memory went.
+     It also adds the scheduled function `shared-fixes`, which finds the lines several units add alike, for `friction news`.
+     Neither needs issues, goals or experiments, and each says what it could not read.
+     A session that reads a gathered file twice before its first edit counts as reading its assignment again; call `mining::register_with_assignment_in` with the names of the files that hold the assignment to count only those.
    - people who point a session at an earlier one, by its id or by a link to its chat → `recaps::register_pointed_at`, which adds that session's recap to the message for the agent, and the command that prints all of it.
      A chat's id leads through T3 Code's store to the last session in it, and the text says how many came before.
      All recaps of one message share `recaps::LONGEST_TOLD` letters, each shortened to fit; of more than ten sessions with something new to tell, those the person typed come first and the rest are counted.
@@ -690,8 +714,11 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    A scheduled function that hands the queued units it holds to `Tracker::watch_held` gets news once the first in line has been held for more than an hour.
    A hook that fails holds nothing and logs `issue.holds_failed`.
    What `IssueQueue::listing` returns then has `holds_failed` set: do not hand it to `Tracker::watch_held`, or every hold counts as lifted.
-   A queued unit whose issue was closed or lost the label stays queued, and no lane takes it: `status` calls it stale, next to the units held elsewhere by an open pull request, those waiting on prerequisites and the listed issues held back by their blockers or by the factory, and an idle lane's line says which of these left it nothing to take.
-   Park or drop stale units.
+   `Hand::issue_needs` drops a queued unit once a complete listing no longer holds its issue and GitHub says the issue is closed; the unit's history names the state and the pull request that closed it.
+   It closes the draft pull request the unit still had, and a lane or lander retries a close that GitHub refused.
+   A closed issue's unit stays while another unit needs it through `tracker need`, and `status` names that unit.
+   A queued unit whose issue only lost the label stays queued, and no lane takes it: `status` calls it stale, next to the units held elsewhere by an open pull request, those waiting on prerequisites and the listed issues held back by their blockers or by the factory, and an idle lane's line says which of these left it nothing to take.
+   Park or drop the units that stay stale.
    Done when a take claims the item the owner expects.
 6. **Start lanes.**
    Name each executable the lanes cannot run without, such as the worker's `claude`, with `Factory::requires`: `up` and `up --dry-run` then refuse, before they open or move a run, while it is not executable on the PATH the keeper gets.
@@ -720,6 +747,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    `friction sent-back` ranks the lints, tests and gate messages that failed unit after unit: make the session meet the top ones before the gate does.
    It then ranks what reviewers asked unit after unit to fix: each of those is a check to add.
    `spent unit` says where one unit's wall time went: look there before making a step faster, since the time may be in a queue.
+   `tracker steps UNIT` lists the same time step by step, with what each step waited for and how it ended: read it, not the table of steps, to see which checks ran and how often a review sent the work back.
    `spent lanes` says the same of each lane over a period, and lists where one sat idle beside a queued unit: look there before adding a lane.
    `spent jobs --since 7d` ranks the checks, jobs and sessions of a period by machine time, or by memory with `--by memory`: start with the top one when lanes wait for room.
    `spent machine` says how much memory a run's jobs really held together, beside what the machine has for them, and how long lanes waited for memory and each slot: read it before you change the number of lanes.

@@ -9,6 +9,7 @@ use os::Os;
 use store::Store;
 use tracker::{LaneWaits, Run, RunId, Runs, STACK_LANDER_SEAT, ScopeSeats, Tracker};
 
+use crate::question_defaults::QuestionDefaults;
 use crate::scope::{SHARED_SCOPE, Scopes};
 use crate::work::{CheckRunTag, SessionCopyTag, SessionJobTag, StepTag};
 use crate::{Clock, Error, Stopwatch};
@@ -205,6 +206,7 @@ pub struct Keeper<'a> {
     environment_sha256: Option<String>,
     scopes: Option<&'a Scopes>,
     grace: GraceWatch,
+    question_defaults: QuestionDefaults,
 }
 
 #[derive(Debug, Default)]
@@ -317,11 +319,17 @@ impl<'a> Keeper<'a> {
             environment_sha256: None,
             scopes: None,
             grace: GraceWatch::default(),
+            question_defaults: QuestionDefaults::default(),
         }
     }
 
     pub fn with_scopes(mut self, scopes: Option<&'a Scopes>) -> Keeper<'a> {
         self.scopes = scopes;
+        self
+    }
+
+    pub fn questions_take_defaults_after(mut self, shortest: Option<SignedDuration>) -> Keeper<'a> {
+        self.question_defaults.shortest = shortest;
         self
     }
 
@@ -336,6 +344,7 @@ impl<'a> Keeper<'a> {
 
     pub fn keep(&mut self, on_down: &mut dyn FnMut() -> Result<(), String>) -> Result<Kept, Error> {
         let Some(run) = Runs::new(self.store).open_run()? else {
+            self.question_defaults.stop_counting();
             return Ok(Kept::NoRun);
         };
         let span = tracing::info_span!("keeper", run = run.id.0);
@@ -356,6 +365,9 @@ impl<'a> Keeper<'a> {
             crate::hand_hold::end_a_hand_hold_that_is_over(self.store.state_dir(), run.id, now)
         {
             tracing::warn!(name: "keeper.hand_hold_not_ended", run = run.id.0, why = %why, "keeper.hand_hold_not_ended");
+        }
+        if let Err(why) = self.question_defaults.count(self.store, self.clock, now) {
+            tracing::warn!(name: "keeper.question_defaults_not_counted", run = run.id.0, why = %why, "keeper.question_defaults_not_counted");
         }
         let mut seen = self.members(&run, now)?;
         let run = self.settle_seats(run, &seen, now)?;

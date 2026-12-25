@@ -13,7 +13,8 @@ use store::Store;
 use strum::IntoEnumIterator;
 use tracker::{
     Above, Blocker, BrokenAt, Cursor, LandedUnit, NewsItem, NewsKind, NotAsOf, OverseerWait,
-    PlannedCommand, Run, RunId, Runs, Tier, Tracker, Tried, UnitId, WaitGraph, WaitsOn,
+    PlannedCommand, Run, RunId, Runs, TakesDefault, Tier, Tracker, Tried, UnitId, WaitGraph,
+    WaitsOn,
 };
 
 use crate::awake::MaySleep;
@@ -58,8 +59,19 @@ pub struct AskedLine {
     pub asked_at: Timestamp,
     pub waiting: u32,
     pub above: Vec<Above>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub takes_default: Option<TakesDefault>,
     #[serde(skip)]
     full: tracker::Question,
+}
+
+impl AskedLine {
+    fn takes_default_in_words(&self) -> String {
+        self.takes_default
+            .as_ref()
+            .map(|later| format!(" and {later}"))
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1142,10 +1154,11 @@ impl Render for Status {
         }
         for asked in &owner.questions {
             text.push_str(&format!(
-                "  {} {:?} is open since {}; {} on it\n",
+                "  {} {:?} is open since {}{}; {} on it\n",
                 asked.question,
                 asked.title,
                 clock_time(asked.asked_at),
+                asked.takes_default_in_words(),
                 units(asked.waiting)
             ));
             above_lines(&mut text, &asked.above, 2);
@@ -1512,6 +1525,7 @@ fn needs_the_owner(
                 asked_at: question.created_at,
                 waiting: graph.count_above(blocker),
                 above: graph.above(blocker),
+                takes_default: question.takes_default.clone(),
                 full: question,
             }
         })

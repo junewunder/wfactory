@@ -8,6 +8,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+cost.workspace = true
+mining.workspace = true
 serde.workspace = true
 tempfile.workspace = true
 wf.workspace = true

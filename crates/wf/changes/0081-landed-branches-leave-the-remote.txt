@@ -1,0 +1,2 @@
+What changed: Factory::deletes_landed_remote_branches_every has lanes delete the branches that done units left on the remote, once their work landed. Without it a factory deletes none there, as before. Every factory has a command `remote-branches`, which lists those branches and, with --yes, deletes them.
+What to do: Nothing must change. Call it with an interval such as one hour to have lanes do it. Rename a command of the factory's own named `remote-branches`, and a scheduled function of that name if you make the call: the factory refuses to start with either.

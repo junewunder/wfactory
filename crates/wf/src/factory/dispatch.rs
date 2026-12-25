@@ -108,6 +108,7 @@ impl Factory {
                             names_within: self.names_within,
                             machine_file: Some(&jobs::machine_file()),
                             undoes_with: self.undoes_with.as_deref(),
+                            scopes: self.scoped.as_ref(),
                         },
                         &acting,
                         out,
@@ -209,6 +210,11 @@ impl Factory {
                     Ok(ExitCode::SUCCESS)
                 })
             }
+            FactoryCommand::RemoteBranches { yes } => {
+                crate::run(&cli.global, "remote-branches", |state_dir, _, out| {
+                    self.remote_branches(*yes, state_dir, out)
+                })
+            }
             FactoryCommand::Backup { dir } => {
                 crate::run(&cli.global, "backup", |state_dir, clock, out| {
                     self.back_up(&*os::job_runner(), dir, state_dir, clock(), out)
@@ -276,6 +282,7 @@ impl Factory {
     pub(super) fn checked(mut self) -> Result<Factory, String> {
         self.checked_queue_cap()?;
         self.checked_undoes_with()?;
+        self.checked_question_defaults()?;
         crate::schedule::check_own_names(&FactoryCli::command(), &self.commands, &self.scheduled)?;
         crate::schedule::check_own_help(&self.commands)?;
         self.scoped = self.checked_scopes()?;

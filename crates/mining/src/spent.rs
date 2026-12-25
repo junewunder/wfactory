@@ -1,15 +1,15 @@
-use std::collections::{BTreeMap, BTreeSet};
 use std::iter::Sum;
 use std::ops::AddAssign;
 
 use anyhow::Context;
-use lane::{CHECK_STEP, PR_PROBE, REVIEW_STEP, SESSION_STEP, STACK_LANDER_PR_PROBE};
-use machines::Machine;
-use rusqlite::{Connection, params};
+use lane::{
+    CHECK_STEP, Piece, REVIEW_STEP, SESSION_STEP, Stretch, TimedStep, UnitTime, WaitedFor, is_over,
+};
+use rusqlite::Connection;
 use serde::Serialize;
 use strum::{EnumIter, IntoEnumIterator};
-use tracker::{LaneWait, On, WAIT_STEP, WaitInput, WaitsOn};
-use wf::{LanderOf, Scopes, SignedDuration, Timestamp, Unit, UnitEvent, UnitId, UnitState};
+use tracker::WAIT_STEP;
+use wf::{Scopes, SignedDuration, Timestamp, Unit, UnitId, UnitState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, EnumIter)]
 #[serde(rename_all = "snake_case")]
@@ -48,27 +48,28 @@ impl Part {
         }
     }
 
-    fn of_step(step: &Step) -> Part {
+    fn of_step(step: &TimedStep) -> Part {
         match step.kind.as_str() {
             SESSION_STEP => Part::Sessions,
             CHECK_STEP => Part::Checks,
             REVIEW_STEP => Part::Reviews,
-            WAIT_STEP => step.waits_on.as_deref().map_or(Part::Unaccounted, |on| {
-                if on.iter().any(On::waits_on_the_owner) {
-                    Part::Owner
-                } else if on.iter().any(waits_on_github) {
-                    Part::Github
-                } else {
-                    Part::JobUnitOrTime
-                }
-            }),
+            WAIT_STEP => step.waited_for().map_or(Part::Unaccounted, Part::from),
             _ => Part::OtherSteps,
         }
     }
 }
 
-fn waits_on_github(on: &On) -> bool {
-    matches!(on, On::Probe { name, .. } if [PR_PROBE, STACK_LANDER_PR_PROBE].contains(&name.as_str()))
+impl From<WaitedFor> for Part {
+    fn from(waited_for: WaitedFor) -> Part {
+        match waited_for {
+            WaitedFor::Room => Part::Room,
+            WaitedFor::Build => Part::Build,
+            WaitedFor::Usage => Part::Usage,
+            WaitedFor::Github => Part::Github,
+            WaitedFor::Owner => Part::Owner,
+            WaitedFor::JobUnitOrTime => Part::JobUnitOrTime,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -175,219 +176,38 @@ pub struct UnitSpent {
     pub parts: Parts,
 }
 
-struct Stretch {
-    attempt: u32,
-    state: UnitState,
-    holder: String,
-    from: i64,
-    until: i64,
-}
-
-pub(crate) struct Step {
-    pub(crate) attempt: u32,
-    kind: String,
-    waits_on: Option<Vec<On>>,
-    pub(crate) from: i64,
-    ended_at: Option<i64>,
-    pub(crate) until: i64,
-}
-
-impl Step {
-    pub(crate) fn needs_a_plan(&self) -> bool {
-        matches!(self.kind.as_str(), SESSION_STEP | REVIEW_STEP)
-    }
-}
-
-pub(crate) fn covers(from: i64, until: i64, at: i64) -> bool {
-    from <= at && at < until
-}
-
-fn runs_steps(state: UnitState) -> bool {
-    matches!(
-        state,
-        UnitState::Claimed
-            | UnitState::Parking
-            | UnitState::Dropping
-            | UnitState::Waiting
-            | UnitState::Landing
-            | UnitState::Recalling
-    )
-}
-
-fn is_last(state: UnitState) -> bool {
-    !UnitState::TABLE.iter().any(|(from, _, _)| *from == state)
-}
-
-fn landers_by_attempt(
-    conn: &Connection,
-    unit: UnitId,
-    scopes: Option<&Scopes>,
-) -> anyhow::Result<BTreeMap<u32, LanderOf>> {
-    Ok(conn
-        .prepare("SELECT attempt, scope FROM candidate WHERE unit = ?1")?
-        .query_map(params![unit.0], |row| {
-            let scope: Option<String> = row.get(1)?;
-            Ok((row.get(0)?, LanderOf::taking(scopes, scope.as_deref())))
-        })?
-        .collect::<Result<_, _>>()?)
-}
-
-fn stretches(
-    conn: &Connection,
-    unit: UnitId,
-    scopes: Option<&Scopes>,
-    now: Timestamp,
-) -> anyhow::Result<Vec<Stretch>> {
-    let landers = landers_by_attempt(conn, unit, scopes)?;
-    let mut stretches: Vec<Stretch> = Vec::new();
-    for moved in store::transitions(conn, UnitState::NAME, unit.0)? {
-        let event: UnitEvent = moved
-            .event
-            .parse()
-            .with_context(|| format!("transition {} has no event wf knows", moved.id))?;
-        if stretches.is_empty() && event != UnitEvent::Claim {
-            continue;
-        }
-        let state: UnitState = moved
-            .to
-            .parse()
-            .with_context(|| format!("transition {} leads to no state wf knows", moved.id))?;
-        let mut at = moved.at.as_millisecond();
-        let mut attempt = 1;
-        if let Some(before) = stretches.last_mut() {
-            if before.state == state {
-                continue;
-            }
-            at = at.max(before.from);
-            before.until = at;
-            attempt = before.attempt + u32::from(event == UnitEvent::Claim);
-        }
-        let holder = match state {
-            UnitState::Parking | UnitState::Dropping => stretches
-                .last()
-                .map_or(moved.actor, |before| before.holder.clone()),
-            UnitState::Landing | UnitState::Recalling => {
-                landers.get(&attempt).map_or(moved.actor, LanderOf::holder)
-            }
-            _ => moved.actor,
-        };
-        stretches.push(Stretch {
-            attempt,
-            state,
-            holder,
-            from: at,
-            until: at,
-        });
-    }
-    if let Some(last) = stretches.last_mut().filter(|last| !is_last(last.state)) {
-        last.until = now.as_millisecond().max(last.from);
-    }
-    Ok(stretches)
-}
-
-pub(crate) fn steps(conn: &Connection, unit: UnitId, until: i64) -> anyhow::Result<Vec<Step>> {
-    let mut steps: Vec<Step> = conn
-        .prepare(
-            "SELECT attempt, kind, CASE kind WHEN ?2 THEN input END, started_at, ended_at
-             FROM effect WHERE unit = ?1 ORDER BY attempt, started_at, id",
-        )?
-        .query_map(params![unit.0, WAIT_STEP], |row| {
-            let input: Option<String> = row.get(2)?;
-            let ended_at: Option<i64> = row.get(4)?;
-            Ok(Step {
-                attempt: row.get(0)?,
-                kind: row.get(1)?,
-                waits_on: input
-                    .and_then(|input| serde_json::from_str::<WaitInput>(&input).ok())
-                    .map(|input| input.on),
-                from: row.get(3)?,
-                ended_at,
-                until: ended_at.unwrap_or(until),
-            })
-        })?
-        .collect::<Result<_, _>>()?;
-    let mut next: Option<(u32, i64)> = None;
-    for step in steps.iter_mut().rev() {
-        if let Some((_, began)) = next.filter(|(attempt, _)| *attempt == step.attempt) {
-            step.until = step.until.min(began);
-        }
-        next = Some((step.attempt, step.from));
-    }
-    Ok(steps)
-}
-
-struct Wait<'a> {
-    row: &'a LaneWait,
-    from: i64,
-    until: i64,
-}
-
-impl Wait<'_> {
-    fn holds_up(&self, stretch: &Stretch, step: Option<&Step>) -> bool {
-        match self.row.waits_on {
-            WaitsOn::Room | WaitsOn::Build => self.row.attempt == Some(stretch.attempt),
-            WaitsOn::Usage => {
-                self.row.holder == stretch.holder && step.is_some_and(Step::needs_a_plan)
-            }
-        }
-    }
-
-    fn part(&self) -> Part {
-        match self.row.waits_on {
-            WaitsOn::Room => Part::Room,
-            WaitsOn::Build => Part::Build,
-            WaitsOn::Usage => Part::Usage,
-        }
-    }
-}
-
-fn part_at(at: i64, stretch: &Stretch, steps: &[&Step], waits: &[Wait<'_>]) -> Part {
-    let step = steps
-        .iter()
-        .rfind(|step| covers(step.from, step.until, at))
-        .copied();
-    let of_step = step.map_or(Part::Unaccounted, Part::of_step);
-    match stretch.state {
+fn part_at(piece: &Piece<'_>) -> Part {
+    match piece.state {
         UnitState::Queued => Part::BetweenAttempts,
         UnitState::Stuck | UnitState::Parked => Part::Owner,
         UnitState::ReadyToLand => Part::ToLand,
-        UnitState::Waiting => of_step,
-        UnitState::Claimed
+        UnitState::Done | UnitState::Dropped => Part::Unaccounted,
+        UnitState::Waiting
+        | UnitState::Claimed
         | UnitState::Parking
         | UnitState::Dropping
         | UnitState::Landing
-        | UnitState::Recalling => waits
-            .iter()
-            .rfind(|wait| covers(wait.from, wait.until, at) && wait.holds_up(stretch, step))
-            .map_or(of_step, Wait::part),
-        UnitState::Done | UnitState::Dropped => Part::Unaccounted,
+        | UnitState::Recalling => piece
+            .waited_for()
+            .map(Part::from)
+            .or_else(|| piece.step.map(Part::of_step))
+            .unwrap_or(Part::Unaccounted),
     }
 }
 
-fn parts_of(stretch: &Stretch, steps: &[Step], waits: &[Wait<'_>]) -> Parts {
-    let steps: Vec<&Step> = steps
-        .iter()
-        .filter(|step| step.attempt == stretch.attempt)
-        .collect();
-    let bounds: BTreeSet<i64> = steps
-        .iter()
-        .flat_map(|step| [step.from, step.until])
-        .chain(waits.iter().flat_map(|wait| [wait.from, wait.until]))
-        .filter(|at| covers(stretch.from, stretch.until, *at))
-        .chain([stretch.from, stretch.until])
-        .collect();
+fn parts_of(time: &UnitTime, stretch: &Stretch) -> Parts {
     let mut parts = Parts::default();
-    for (from, until) in bounds.iter().zip(bounds.iter().skip(1)) {
-        parts.add(part_at(*from, stretch, &steps, waits), until - from);
+    for piece in time.pieces(stretch) {
+        parts.add(part_at(&piece), piece.until - piece.from);
     }
     parts
 }
 
-fn still_running(last: &Stretch, steps: &[Step]) -> anyhow::Result<Option<StillRunning>> {
+fn still_running(last: &Stretch, steps: &[TimedStep]) -> anyhow::Result<Option<StillRunning>> {
     steps
         .iter()
         .rfind(|step| step.attempt == last.attempt)
-        .filter(|step| step.ended_at.is_none() && runs_steps(last.state))
+        .filter(|step| step.ended_at.is_none() && last.runs_steps())
         .map(|step| {
             Ok(StillRunning {
                 step: step.kind.clone(),
@@ -404,55 +224,37 @@ pub fn unit_spent(
     scopes: Option<&Scopes>,
     now: Timestamp,
 ) -> anyhow::Result<UnitSpent> {
-    let stretches = stretches(conn, unit.id, scopes, now)?;
-    let (Some(first), Some(last)) = (stretches.first(), stretches.last()) else {
+    let time = UnitTime::read(conn, unit.id, scopes, now)?;
+    let (Some(first), Some(last)) = (time.stretches.first(), time.stretches.last()) else {
         return Ok(UnitSpent {
             title: unit.title.clone(),
             unit: unit.id,
             state: unit.state.to_string(),
-            ended: is_last(unit.state),
+            ended: is_over(unit.state),
             still_running: None,
             attempts: Vec::new(),
             wall_ms: 0,
             parts: Parts::default(),
         });
     };
-    let steps = steps(conn, unit.id, last.until)?;
-    let rows = tracker::lane_waits_during(
-        conn,
-        unit.id,
-        Timestamp::from_millisecond(first.from)?,
-        Timestamp::from_millisecond(last.until)?,
-    )?;
-    let waits: Vec<Wait<'_>> = rows
-        .iter()
-        .map(|row| Wait {
-            row,
-            from: row.started_at.as_millisecond(),
-            until: row.ended_at.map_or(last.until, Timestamp::as_millisecond),
-        })
-        .collect();
-    let attempts = stretches
+    let attempts = time
+        .stretches
         .chunk_by(|one, next| one.attempt == next.attempt)
-        .map(|stretches| attempt_spent(stretches, &steps, &waits))
+        .map(|stretches| attempt_spent(&time, stretches))
         .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(UnitSpent {
         title: unit.title.clone(),
         unit: unit.id,
         state: last.state.to_string(),
-        ended: is_last(last.state),
-        still_running: still_running(last, &steps)?,
+        ended: is_over(last.state),
+        still_running: still_running(last, &time.steps)?,
         wall_ms: last.until - first.from,
         parts: attempts.iter().map(|attempt| attempt.parts).sum(),
         attempts,
     })
 }
 
-fn attempt_spent(
-    stretches: &[Stretch],
-    steps: &[Step],
-    waits: &[Wait<'_>],
-) -> anyhow::Result<AttemptSpent> {
+fn attempt_spent(time: &UnitTime, stretches: &[Stretch]) -> anyhow::Result<AttemptSpent> {
     let (first, last) = stretches
         .first()
         .zip(stretches.last())
@@ -464,7 +266,7 @@ fn attempt_spent(
         wall_ms: last.until - first.from,
         parts: stretches
             .iter()
-            .map(|stretch| parts_of(stretch, steps, waits))
+            .map(|stretch| parts_of(time, stretch))
             .sum(),
     })
 }

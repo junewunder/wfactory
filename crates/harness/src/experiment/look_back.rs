@@ -136,7 +136,7 @@ impl Looking<'_> {
         let log = match self.log.take() {
             Some(log) => log,
             None => {
-                let log = StateLog::open(self.state_dir)?;
+                let log = crate::friction_log::open(self.state_dir)?;
                 Log {
                     given: log.arms_given()?,
                     log,

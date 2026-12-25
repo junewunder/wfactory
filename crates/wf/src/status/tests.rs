@@ -1913,7 +1913,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
         "{text}"
     );
     assert!(
-        text.contains(&format!("    unit {stale} \"#2 task\" (github:o/r#2)\n")),
+        text.contains(&format!("    unit {stale} \"#2 task\" (github:o/r#2), kept even if its issue is closed, because unit {stale_waiting} needs it\n    unit {stale_waiting} \"#8 task\" (github:o/r#8)\n")),
         "{text}"
     );
     let json = serde_json::to_value(&shown).unwrap();
@@ -5700,4 +5700,38 @@ fn status_says_until_when_a_run_outside_its_hours_claims_nothing_and_reports_no_
         "a lane outside its hours until a second ago is not one that sat idle since the run began"
     );
     assert!(keys(&mut store, 7900).contains(&String::from("idle_with_work")));
+}
+
+#[test]
+fn a_question_that_takes_its_default_by_itself_says_so_and_after_how_long() {
+    let db = Db::new();
+    let store = &mut db.store();
+    up(store, 0);
+    let options = ["green", "red"].map(|key| tracker::QuestionOption {
+        key: key.to_owned(),
+        label: key.to_uppercase(),
+        changes: format!("the shed is {key}"),
+    });
+    let mut tracker = Tracker::new(store);
+    let question = NewQuestion {
+        title: "Which colour?",
+        options: &options,
+        default: Some("green"),
+        default_after: Some(SignedDuration::from_hours(2)),
+        ..NewQuestion::default()
+    };
+    tracker.add_question(&question, at(0)).unwrap();
+    tracker
+        .count_towards_defaults(SignedDuration::from_mins(30), at(1800))
+        .unwrap();
+    let shown = running_lanes(store, 1800);
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains(
+            " and takes its default green if nobody answers for another 1h 30m of an open run; "
+        ),
+        "{text}"
+    );
+    let asked = serde_json::to_value(&shown.needs_the_owner.questions[0]).unwrap();
+    assert_eq!(asked["takes_default"]["key"], "green");
 }

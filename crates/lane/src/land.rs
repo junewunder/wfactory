@@ -1,7 +1,7 @@
 use machines::Machine;
 use machines::landing::{Event, State, after_rebase};
 use serde::{Deserialize, Serialize};
-use tracker::{BranchTurns, CandidateId, TurnAsked, TurnId, UnitId};
+use tracker::{BranchTurns, CandidateId, LANDING_PUSH_STEP, TurnAsked, TurnId, UnitId};
 
 use crate::check::{Check, Checked, Findings, Judging, Verdict};
 use crate::fence::Spliced;
@@ -482,7 +482,7 @@ impl Cx<'_> {
             commit: &head,
             onto: &rounds.onto,
         };
-        let pushed: Pushed = self.step("push", &input, |cx, in_flight| {
+        let pushed: Pushed = self.step(LANDING_PUSH_STEP, &input, |cx, in_flight| {
             cx.push(workspace, &head, in_flight.resuming)
         })?;
         Ok(match pushed {

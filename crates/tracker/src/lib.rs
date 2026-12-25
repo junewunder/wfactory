@@ -36,6 +36,7 @@ mod left;
 mod left_running;
 mod lengths;
 mod made_like;
+mod message_about;
 mod messages;
 mod needs;
 mod news;
@@ -47,8 +48,11 @@ mod planned_commands;
 mod play;
 mod priorities;
 mod probes;
+mod question_defaults;
 mod questions;
 mod queue_cap;
+mod queued_drops;
+mod quiet_hours;
 mod requeues;
 mod restored;
 mod run_move;
@@ -141,9 +145,9 @@ pub use crate::lane_waits::{
 pub use crate::left_running::LeftRunning;
 pub use crate::lengths::{LAST_FINISHED, LEAST_FINISHED};
 pub use crate::messages::{
-    FIRST_MESSAGE_PAUSE, HandedOver, LONGEST_MESSAGE_PAUSE, Message, MessageId, MessageOption,
-    Messages, MessagesNotTaken, REFUSAL_FORGOTTEN, messages_not_taken,
-    unit_whose_question_it_tells,
+    Due, FIRST_MESSAGE_PAUSE, HandedOver, LONGEST_MESSAGE_PAUSE, Message, MessageId, MessageKind,
+    MessageOption, Messages, MessagesNotTaken, REFUSAL_FORGOTTEN, messages_not_taken,
+    units_whose_questions_it_tells,
 };
 pub use crate::news::{
     BrokenAt, Cursor, LANDER_SEAT, LONG_FOLDER_WAIT, LONG_WAIT, LandedUnit, News, NewsItem,
@@ -170,11 +174,14 @@ pub use crate::probes::{
     NextLook, OWNER_PROBE_PREFIX, Probe, ProbeCheck, ProbeFn, ProbeRan, Probes, Probing,
     STILL_BEING_ASKED, refuse_unregistered, waits_on_the_owner,
 };
+pub use crate::question_defaults::log_time_changed_by_asker;
 pub use crate::questions::{
     Asked, answers, ask_in_session, asked_in, check_resolution, insert_question, load_question,
     log_question_added, past_answers, same_question,
 };
 pub use crate::queue_cap::{NewQueueCap, QueueCap};
+pub use crate::queued_drops::QueuedDrop;
+pub use crate::quiet_hours::{QuietHours, RINGS_ANYWAY};
 pub use crate::requeues::Requeued;
 pub use crate::restored::{HandedBack, settle_restored};
 pub use crate::run_move::{Onto, ReplayedUpTo, RunMove};
@@ -209,8 +216,8 @@ pub use crate::types::{
     JOB_PREFIX, LABEL_NAME_RULE, LabelChange, LabelFilter, Need, Needed, NewQuestion, NewUnit,
     OPTION_KEY_RULE, On, PROBE_NAME_RULE, PROBE_PREFIX, PayloadMisfit, Probed, QUESTION_NAME_RULE,
     QUESTION_PREFIX, Question, QuestionId, QuestionOption, QuestionRef, QueueHeld, Reply,
-    Resolution, Resolved, Settled, TIME_PREFIX, Taken, Transition, Unit, UnitId, Wait,
-    is_commit_id, is_label_name, is_option_key, is_probe_name, is_question_name,
+    Resolution, Resolved, Settled, TIME_PREFIX, Taken, TakesDefault, Transition, Unit, UnitId,
+    Wait, is_commit_id, is_label_name, is_option_key, is_probe_name, is_question_name,
     is_spelled_as_no_unit,
 };
 pub use crate::undoes::newest_undo_of_each;

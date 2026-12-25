@@ -1519,7 +1519,7 @@ fn last_unit_move(conn: &Connection, cursor: Cursor) -> Result<i64, Error> {
         .unwrap_or(0))
 }
 
-fn all_wait_on_the_owner(
+pub(crate) fn all_wait_on_the_owner(
     conn: &Connection,
     cursor: Cursor,
     now: Timestamp,

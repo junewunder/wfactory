@@ -22,6 +22,7 @@ mod claude;
 mod claude_calls;
 mod clean;
 mod clock;
+mod closed_issues;
 mod codex;
 mod command;
 mod commit_title;
@@ -93,9 +94,11 @@ mod places;
 mod plan_try;
 mod preview;
 mod pull_request;
+mod question_defaults;
 mod recorded;
 mod red_at_base;
 mod references;
+mod remote_branches;
 mod repair_again;
 mod repair_note;
 mod resolver;
@@ -122,6 +125,7 @@ mod stack_lander;
 mod stack_toolchain;
 mod stale_lock;
 mod start;
+mod steps_taken;
 mod submit;
 mod t3;
 mod take;
@@ -134,6 +138,7 @@ mod tries;
 mod unapproved;
 mod undo;
 mod unit_refs;
+mod unit_time;
 mod unlanded;
 mod usage;
 mod verified;
@@ -158,8 +163,8 @@ pub use crate::add_unit::LANDING_FILES_NO_UNITS;
 pub use crate::allowance::{AllowanceUsedUp, CachedInput, MaxTokens, SessionsUsedUp};
 pub use crate::already_passed::{EarlierPass, StackChecks, passed_before};
 pub use crate::ask_owner::{
-    ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, answer_in_words, ask_owner, past_answers,
-    with_answers,
+    ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, SETTLED_WITHOUT_THE_OWNER, answer_in_words,
+    ask_owner, past_answers, with_answers,
 };
 pub use crate::at_down::{AtDown, UnitAtDown, units_at_down};
 pub use crate::attempt_steps::{
@@ -203,6 +208,7 @@ pub use crate::claude::{
 };
 pub use crate::clean::{Clean, Cleared, InTheWay, Left, Stays, WouldGo};
 pub use crate::clock::{Clock, OnSleep, SavedClock, SharedClock, Stopwatch, VirtualClock};
+pub use crate::closed_issues::{ClosedBy, FoundClosed};
 pub use crate::codex::Codex;
 pub use crate::command::{HowItRan, Ran, Run};
 pub use crate::entries::{
@@ -315,6 +321,9 @@ pub use crate::pull_request::{
 pub use crate::pull_request::{IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
 pub use crate::recorded::{NotSure, WhyNotSure};
 pub use crate::references::{Reference, Repository, without_scheme};
+pub use crate::remote_branches::{
+    BranchKept, DeletedBranches, Leftover, Leftovers, RemoteBranches,
+};
 pub use crate::repair_again::{
     AFTER_A_LOST_REPAIR, REPAIR_PAUSE_STEP, REPAIRS_ASKED_AGAIN, lost_in_words,
 };
@@ -372,6 +381,7 @@ pub use crate::stack_toolchain::STACK_TOOLCHAIN_FILE;
 pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
 };
+pub use crate::steps_taken::{StepTaken, Waited, WhichAttempt, steps_taken};
 pub use crate::submit::{Submitted, Submitter, submit, submit_fix, submit_waits};
 pub use crate::t3::{
     NotCopied, T3_CLAUDE_DRIVER, T3_HOME_VAR, T3_SESSIONS_TABLE, T3_STORE, ThreadSession,
@@ -394,6 +404,9 @@ pub use crate::tools::{
 pub use crate::tries::{RefusedTry, START_OVER_STEP, Try};
 pub use crate::unapproved::{Unapproved, UnapprovedIssue};
 pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};
+pub use crate::unit_time::{
+    Piece, Stretch, TimedStep, UnitTime, WaitedFor, covers, is_over, timed_steps,
+};
 pub use crate::unlanded::{LANDING_LIMIT, NotOver, Unlanded, not_over, unlanded};
 pub use crate::usage::{
     DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LONGEST_OUTAGE_WAIT, LimitHit, Outage, PROVIDER_OUTAGE_ENDED,
