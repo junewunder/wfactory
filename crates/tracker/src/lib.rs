@@ -82,8 +82,8 @@ use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::waits::{moving_without_the_owner, waiting_taken};
 
 pub use crate::acting::{
-    Acting, HoldChanged, LimitChanged, NO_STOP_TIME, OWNER_ACTED_EVENT, OwnerAction,
-    log_hold_changed, log_limit_changed,
+    Acting, HoldChanged, LimitChanged, NO_STOP_TIME, OWNER_ACTED_EVENT, OwnerAction, RepairNoted,
+    log_hold_changed, log_limit_changed, log_repair_noted,
 };
 pub use crate::attendance::{
     Attendance, Attended, Attends, OverseerWait, UNATTENDED_AFTER, attended, superseded_by,

@@ -30,13 +30,13 @@ pub struct HandedOver {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Asked {
+pub(crate) struct Asked {
     is_draft: bool,
     is_cross_repository: bool,
     base_ref_name: String,
     author: Option<Author>,
     #[serde(flatten)]
-    viewed: Viewed,
+    pub(crate) viewed: Viewed,
 }
 
 pub(crate) fn is_handed_over(branch: &str, viewed: &Viewed) -> bool {
@@ -96,7 +96,7 @@ pub fn hand_over(
     }))
 }
 
-fn view(gh: &Gh, repo: &Repo, number: u64) -> Result<Asked, Error> {
+pub(crate) fn view(gh: &Gh, repo: &Repo, number: u64) -> Result<Asked, Error> {
     let asking = gh.asking_about("pr", [number]);
     let number = number.to_string();
     let shown = gh.run(&repo.root, &["pr", "view", &number, "--json", ASKED_FIELDS])?;

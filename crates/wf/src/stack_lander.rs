@@ -631,6 +631,30 @@ impl Render for lane::HandedOver {
     }
 }
 
+impl Render for lane::NotedForRepair {
+    fn human(&self) -> String {
+        let number = self.pull_request;
+        let when = match self.repair {
+            lane::RepairDue::Already => {
+                "Its head already needs a repair: a session that starts from now on gets the note"
+            }
+            lane::RepairDue::SentBackNow => "It is sent back now, and its repair gets the note",
+            lane::RepairDue::OnceItIsSentBack => {
+                "Nothing has failed on its head, so the note waits for its next repair. To send it back now, say it with --send-back"
+            }
+        };
+        let times = match self.sent_back_before {
+            0 => String::from("never sent back"),
+            1 => String::from("sent back once"),
+            times => format!("sent back {times} times"),
+        };
+        format!(
+            "Noted on #{number}: {}\n{when}.\nBefore this head it was {times}.",
+            self.comment
+        )
+    }
+}
+
 impl Render for StackRound {
     fn human(&self) -> String {
         let mut said: Vec<String> = self

@@ -115,10 +115,26 @@ fn checks_of(github: &GitHub, commit: &str) -> Answer {
 }
 
 fn comments(github: &GitHub, number: &str, words: &Words) -> Answer {
+    let on_this_one = format!("comments_on-{number}");
+    let url = PullRequest::new(github, number).url()?;
+    if words.field("body").is_empty() {
+        let mut listed = github.files_in(&on_this_one)?;
+        listed.sort();
+        let mut shown = Vec::new();
+        for file in listed {
+            let comment = last_part(&file);
+            let text = quoted(&github.needed(&format!("comments/{comment}"))?);
+            shown.push(format!(
+                r#"{{"id":"IC_wf_{comment}","text":{text},"link":"{url}#issuecomment-{comment}"}}"#
+            ));
+        }
+        return says(shown.join("\n"));
+    }
+    github.makes_folder(&on_this_one)?;
     github.makes_folder("comments")?;
     let comment = FIRST_COMMENT + github.files_in("comments")?.len();
     github.write(&format!("comments/{comment}"), words.field("body"))?;
-    let url = PullRequest::new(github, number).url()?;
+    github.write(&format!("{on_this_one}/{comment}"), "")?;
     says(format!("{url}#issuecomment-{comment}"))
 }
 

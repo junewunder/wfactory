@@ -18,6 +18,7 @@ pub enum OwnerAction {
     Requeue,
     Note,
     Tell,
+    RepairNote,
     Park,
     Unpark,
     Recall,
@@ -150,6 +151,7 @@ pub(crate) enum Stood<'a> {
     MachineLimit(&'a LimitChanged),
     ClaimHold(&'a HoldChanged),
     Settings(&'a SettingsChanged),
+    Repair(&'a RepairNoted),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,6 +188,25 @@ pub fn log_hold_changed(acting: &Acting, action: OwnerAction, changed: &HoldChan
     );
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepairNoted {
+    pub pull_request: u64,
+    pub head: String,
+    pub comment: String,
+    pub text: String,
+    pub sent_back: bool,
+}
+
+pub fn log_repair_noted(acting: &Acting, noted: &RepairNoted) {
+    log_owner_action(
+        acting.name(),
+        OwnerAction::RepairNote,
+        acting.reason(),
+        &[],
+        &Stood::Repair(noted),
+    );
+}
+
 pub(crate) fn log_owner_action(
     actor: &str,
     action: OwnerAction,
@@ -201,7 +222,8 @@ pub(crate) fn log_owner_action(
     });
     let (mut unit, mut question, mut run, mut goal_lane, mut exemption, mut planned) =
         (None, None, None, None, None, None);
-    let (mut machine_limit, mut settings, mut hold, mut kept) = (None, None, None, None);
+    let (mut machine_limit, mut settings, mut hold, mut kept, mut repair) =
+        (None, None, None, None, None);
     match stood {
         Stood::Unit(stood) => unit = Some(*stood),
         Stood::Question(stood) => question = Some(*stood),
@@ -212,6 +234,7 @@ pub(crate) fn log_owner_action(
         Stood::PlannedCommand(stood) => planned = Some(*stood),
         Stood::MachineLimit(changed) => machine_limit = Some(*changed),
         Stood::ClaimHold(changed) => hold = Some(*changed),
+        Stood::Repair(noted) => repair = Some(*noted),
         Stood::Settings(changed) => settings = Some(*changed),
     }
     let (run_set, unit_set) = match settings.map(|changed| &changed.place) {
@@ -273,6 +296,11 @@ pub(crate) fn log_owner_action(
         limit_after = machine_limit.and_then(|changed| changed.after.as_deref()),
         hold_until_before = hold.and_then(|hold| hold.before.as_deref()),
         hold_until_after = hold.and_then(|hold| hold.after.as_deref()),
+        pull_request = repair.map(|noted| noted.pull_request),
+        head = repair.map(|noted| noted.head.as_str()),
+        comment = repair.map(|noted| noted.comment.as_str()),
+        repair_note = repair.map(|noted| noted.text.as_str()),
+        sent_back = repair.map(|noted| noted.sent_back),
         settings_of = settings.map(|changed| changed.place.to_string()),
         settings_before = settings.and_then(|changed| in_words(&changed.before)),
         settings_after = settings.and_then(|changed| in_words(&changed.after)),
