@@ -1,3 +1,4 @@
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -13,6 +14,11 @@ pub const T3_HOME_VAR: &str = "T3CODE_HOME";
 pub const T3_DEFAULT_HOME: &str = ".t3";
 pub const T3_STORE: &str = "userdata/statev2.sqlite";
 pub const T3_ITEMS_TABLE: &str = "orchestration_v2_projection_turn_items";
+pub const T3_SESSIONS_TABLE: &str = "orchestration_v2_projection_provider_threads";
+pub const T3_CLAUDE_DRIVER: &str = "claudeAgent";
+const ATTACHED_THREAD: &str = "<context kind=\"thread\"";
+const ATTACHED_ENDS: &str = "</context>";
+const ATTACHED_ID: &str = "threadId: ";
 pub const T3_ITEMS_NOT_CALLS: [&str; 14] = [
     "user_message",
     "assistant_message",
@@ -55,6 +61,7 @@ pub enum NotCopied {
     NoStore(PathBuf),
     Unreadable {
         store: PathBuf,
+        table: &'static str,
         why: String,
     },
     NoCalls {
@@ -75,9 +82,9 @@ impl fmt::Display for NotCopied {
                 "T3 Code's store {} is not there: T3 Code may keep it elsewhere now",
                 store.display()
             ),
-            NotCopied::Unreadable { store, why } => write!(
+            NotCopied::Unreadable { store, table, why } => write!(
                 f,
-                "T3 Code's store {} could not be read as {T3_ITEMS_TABLE}, so its format may have changed: {why}",
+                "T3 Code's store {} could not be read as {table}, so its format may have changed: {why}",
                 store.display()
             ),
             NotCopied::NoCalls {
@@ -128,6 +135,7 @@ pub(crate) fn calls_in_thread(
     }
     let unreadable = |why: String| NotCopied::Unreadable {
         store: store.clone(),
+        table: T3_ITEMS_TABLE,
         why,
     };
     let items =
@@ -164,12 +172,78 @@ pub(crate) fn calls_in_thread(
 
 const MARGIN_FOR_ITS_TIME_FORMAT: jiff::SignedDuration = jiff::SignedDuration::from_secs(60);
 
-fn read_items(store: &Path, thread: &str, from: Timestamp) -> rusqlite::Result<Vec<String>> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadSession {
+    pub driver: String,
+    pub id: String,
+}
+
+pub fn sessions_of_threads(
+    home: Option<&Path>,
+    threads: &BTreeSet<String>,
+) -> Result<HashMap<String, Vec<ThreadSession>>, NotCopied> {
+    let store = home.ok_or(NotCopied::NoHome)?.join(T3_STORE);
+    if !store.is_file() {
+        return Err(NotCopied::NoStore(store));
+    }
+    read_sessions(&store, threads).map_err(|error| NotCopied::Unreadable {
+        table: T3_SESSIONS_TABLE,
+        why: error.to_string(),
+        store,
+    })
+}
+
+fn read_sessions(
+    store: &Path,
+    threads: &BTreeSet<String>,
+) -> rusqlite::Result<HashMap<String, Vec<ThreadSession>>> {
+    let conn = open_to_read(store)?;
+    let mut statement = conn.prepare(&format!(
+        "SELECT provider, json_extract(payload_json, '$.nativeThreadRef.nativeId') AS native
+         FROM {T3_SESSIONS_TABLE}
+         WHERE thread_id = ?1 AND owner_node_id IS NULL AND native IS NOT NULL
+         ORDER BY last_run_ordinal, updated_at"
+    ))?;
+    let mut found = HashMap::new();
+    for thread in threads {
+        let sessions = statement
+            .query_map(params![thread], |row| {
+                Ok(ThreadSession {
+                    driver: row.get(0)?,
+                    id: row.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !sessions.is_empty() {
+            found.insert(thread.clone(), sessions);
+        }
+    }
+    Ok(found)
+}
+
+pub fn threads_attached_to(prompt: &str) -> Vec<&str> {
+    prompt
+        .split(ATTACHED_THREAD)
+        .skip(1)
+        .filter_map(|rest| {
+            let (attached, _) = rest.split_once(ATTACHED_ENDS)?;
+            let mut lines = attached.lines();
+            lines.find_map(|line| line.trim().strip_prefix(ATTACHED_ID))
+        })
+        .collect()
+}
+
+fn open_to_read(store: &Path) -> rusqlite::Result<Connection> {
     let mut conn = Connection::open_with_flags(
         store,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     conn.busy_handler(Some(os::retry_while_busy))?;
+    Ok(conn)
+}
+
+fn read_items(store: &Path, thread: &str, from: Timestamp) -> rusqlite::Result<Vec<String>> {
+    let conn = open_to_read(store)?;
     let updated_since = (from - MARGIN_FOR_ITS_TIME_FORMAT)
         .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
         .to_string();
@@ -237,7 +311,7 @@ mod tests {
     use jiff::Timestamp;
     use rusqlite::Connection;
 
-    use super::{NotCopied, T3_STORE, thread_calls};
+    use super::{NotCopied, T3_STORE, sessions_of_threads, thread_calls, threads_attached_to};
     use crate::session::ToolCall;
 
     const ITEM_KINDS: &str = include_str!("t3_item_kinds.jsonl");
@@ -473,5 +547,47 @@ mod tests {
             thread_calls(Some(other.path()), "mcp:another", from, to),
             Err(NotCopied::NoCalls { .. })
         ));
+    }
+
+    #[test]
+    fn the_sessions_of_a_thread_are_told_from_the_first_to_the_last() {
+        let home = tempfile::tempdir().unwrap();
+        let wanted = ["one".to_owned(), "none".to_owned()].into();
+        assert!(matches!(
+            sessions_of_threads(Some(home.path()), &wanted),
+            Err(NotCopied::NoStore(_))
+        ));
+        let store = home.path().join(T3_STORE);
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        let conn = Connection::open(store).unwrap();
+        let changed = sessions_of_threads(Some(home.path()), &wanted).unwrap_err();
+        assert!(
+            changed.to_string().contains("provider_threads"),
+            "{changed}"
+        );
+        conn.execute_batch(
+            r#"CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, owner_node_id TEXT, provider TEXT NOT NULL, last_run_ordinal INTEGER, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL);
+            INSERT INTO orchestration_v2_projection_provider_threads VALUES
+              ('a', 'one', NULL, 'claudeAgent', 9, '2026-01-01', '{"nativeThreadRef":{"nativeId":"last"}}'),
+              ('b', 'one', NULL, 'codex', 2, '2026-01-03', '{"nativeThreadRef":{"nativeId":"first"}}'),
+              ('c', 'one', 'node', 'claudeAgent', 10, '2026-01-03', '{"nativeThreadRef":{"nativeId":"a subagent"}}'),
+              ('d', 'one', NULL, 'claudeAgent', NULL, '2026-01-03', '{"nativeThreadRef":null}'),
+              ('e', 'two', NULL, 'claudeAgent', 11, '2026-01-03', '{"nativeThreadRef":{"nativeId":"of another"}}');"#,
+        )
+        .unwrap();
+        let found = sessions_of_threads(Some(home.path()), &wanted).unwrap();
+        assert_eq!(found.len(), 1);
+        let told: Vec<(&str, &str)> = found["one"]
+            .iter()
+            .map(|session| (session.driver.as_str(), session.id.as_str()))
+            .collect();
+        assert_eq!(told, [("codex", "first"), ("claudeAgent", "last")]);
+    }
+
+    #[test]
+    fn a_thread_attached_to_a_prompt_is_read_from_its_own_line() {
+        let prompt = "Go on from [Fold; ref=thread_one].\n\n<contexts version=\"1\">\n<context kind=\"file\" id=\"file_x\">\nthreadId: no\n</context>\n<context kind=\"thread\" id=\"thread_one\">\ntitle: Fold\nthreadId: one\nenvironmentId: here\n</context>\n</contexts>";
+        assert_eq!(threads_attached_to(prompt), ["one"]);
+        assert_eq!(threads_attached_to("threadId: one"), [""; 0]);
     }
 }

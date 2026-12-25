@@ -13,6 +13,7 @@ use wf::{SignedDuration, Timestamp, UnitId, Value, json};
 const OWNERS: &str = "of-the-owner";
 const LANES: &str = "of-a-lane";
 const OTHER: &str = "another-of-the-owner";
+const NAMED: &str = "0a1b2c3d-0000-4000-8000-000000000001";
 const MARK: &str = "xylophone-marmalade";
 const OTHERS_MARK: &str = "bassoon-chutney";
 const REPORTED: &str = "oboe-pickle";
@@ -1570,7 +1571,23 @@ fn the_recap_of_a_forgotten_session_is_gone_and_is_not_made_again() {
         (output.status.success(), format!("{output:?}"))
     };
     assert!(shown(OWNERS).0);
+    let told = checkout
+        .state()
+        .join("recaps")
+        .join(format!("claude-code.{OWNERS}.told"));
+    checkout.write_transcript(&checkout.root(), NAMED, OTHERS_MARK);
+    let asked = json!({
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": OWNERS,
+        "cwd": checkout.root(),
+        "prompt": format!("Go on from {NAMED}"),
+    });
+    let hook = checkout.wfactory(&["hook", "claude-code"]);
+    let answer = String::from_utf8(support::told(hook, &asked).stdout).unwrap();
+    assert!(answer.contains(NAMED), "{answer}");
+    assert!(told.exists());
     checkout.forget(&["--session", OWNERS]);
+    assert!(!told.exists());
     checkout.writes_a_recap(OWNERS);
 
     let (found, said) = shown(OWNERS);

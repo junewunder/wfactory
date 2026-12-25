@@ -56,6 +56,7 @@ pub fn issues_named_in(prompt: &str) -> Vec<NamedIssue> {
         match part {
             Part::Words(at) => named_in_words(&typed, at, &mut named),
             Part::Address(address) => named.extend(named_by_address(&address)),
+            Part::Code(_) => {}
         }
     }
     let mut once: Vec<NamedIssue> = Vec::new();
@@ -67,7 +68,20 @@ pub fn issues_named_in(prompt: &str) -> Vec<NamedIssue> {
     once
 }
 
+pub fn typed_by_hand(prompt: &str) -> String {
+    let typed = without_tagged_parts(prompt);
+    let parts: Vec<String> = written_by_hand(&typed)
+        .into_iter()
+        .map(|part| match part {
+            Part::Words(at) => typed[at].to_owned(),
+            Part::Address(text) | Part::Code(text) => text,
+        })
+        .collect();
+    parts.join("\n")
+}
+
 enum Part {
+    Code(String),
     Words(Range<usize>),
     Address(String),
 }
@@ -95,6 +109,11 @@ fn written_by_hand(text: &str) -> Vec<Part> {
                 TagEnd::Link | TagEnd::Image | TagEnd::CodeBlock | TagEnd::BlockQuote(_),
             ) => {
                 inside_other_words = inside_other_words.saturating_sub(1);
+            }
+            Event::Code(code) if inside_other_words == 0 => {
+                if !pasted.iter().any(|pasted| pasted.contains(&at.start)) {
+                    parts.push(Part::Code(code.into_string()));
+                }
             }
             Event::Text(_) if inside_other_words == 0 => {
                 if pasted.iter().any(|pasted| pasted.contains(&at.start)) {
@@ -295,7 +314,7 @@ fn issue_number(digits: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PROGRAM_OUTPUT, issues_named_in};
+    use super::{PROGRAM_OUTPUT, issues_named_in, typed_by_hand};
 
     const REPO: &str = "acme/paper";
 
@@ -447,6 +466,19 @@ mod tests {
             let _ = named(prompt);
         }
         assert_eq!(named("Vec<T> é — #812 <b"), [812]);
+    }
+
+    #[test]
+    fn code_in_a_line_and_the_address_of_a_link_are_typed_and_pasted_text_is_not() {
+        let typed = typed_by_hand(
+            "Read `one` and [two](t3-thread://host/three).\n\n> four\n\n```\nfive\n```\n\nINFO `six`\n\n<log>seven</log>",
+        );
+        for word in ["one", "t3-thread://host/three"] {
+            assert!(typed.contains(word), "{typed}");
+        }
+        for word in ["four", "five", "six", "seven"] {
+            assert!(!typed.contains(word), "{typed}");
+        }
     }
 
     #[test]
