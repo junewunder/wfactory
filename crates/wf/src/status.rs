@@ -648,6 +648,8 @@ pub struct Status {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub not_written: Vec<NotWritten>,
     pub mcp_json: Option<crate::install::McpJsonDrift>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_config: Option<crate::install::CodexDrift>,
     pub on_another_build: Option<OnAnotherBuild>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch_asks_for: Option<crate::asked_for::AsksForAnother>,
@@ -1173,6 +1175,9 @@ impl Render for Status {
             .as_ref()
             .map(|drift| format!("{}\n", drift.line()))
             .unwrap_or_default();
+        if let Some(drift) = &self.codex_config {
+            text.push_str(&drift.human());
+        }
         text.push_str(&match &self.on_another_build {
             Some(another) if owner.stranded_run.is_none() => format!(
                 "the installed wf build {} is not the run's: lanes and lander still run wf build {}; up moves them onto it, and sessions keep running\n",
@@ -1955,6 +1960,7 @@ pub fn status(
         faults_not_over: Vec::new(),
         evidence,
         mcp_json: None,
+        codex_config: None,
         on_another_build,
         branch_asks_for: None,
         way_back: crate::way_back::newest(store.state_dir())?,

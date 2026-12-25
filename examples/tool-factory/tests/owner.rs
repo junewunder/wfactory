@@ -111,7 +111,12 @@ fn mcp_from(mut command: Command, dir: &Path, session: Option<&str>) -> Mcp {
     if let Some(session) = session {
         command.env("CLAUDE_CODE_SESSION_ID", session);
     }
+    initialized(command, dir)
+}
+
+fn initialized(mut command: Command, dir: &Path) -> Mcp {
     let mut child = command
+        .current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -499,6 +504,102 @@ fn a_check_asked_for_two_folders_down_runs_at_the_checkouts_top() {
     assert!(!refused, "{text}");
     assert!(text.starts_with("the check has_notes passed."), "{text}");
     assert!(text.trim_end().ends_with("four five six"), "{text}");
+}
+
+const CODEX_ALWAYS_PASSES: [&str; 6] = ["HOME", "PATH", "SHELL", "USER", "LANG", "LOGNAME"];
+
+fn codex_entry(checkout: &Checkout) -> Value {
+    std::fs::create_dir_all(checkout.root.join(".codex")).unwrap();
+    installs_its_mcp_files(checkout);
+    let release = checkout.root.join("target/release/tool-factory");
+    std::fs::create_dir_all(release.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(FACTORY, &release).unwrap();
+    let config = std::fs::read_to_string(checkout.root.join(".codex/config.toml")).unwrap();
+    toml::from_str::<Value>(&config).unwrap()["mcp_servers"]["wf"].clone()
+}
+
+fn words(list: &Value) -> Vec<&str> {
+    let list = list.as_array().map(Vec::as_slice).unwrap_or_default();
+    list.iter().map(|word| word.as_str().unwrap()).collect()
+}
+
+fn started_by_codex(entry: &Value, checkout: &Checkout) -> Mcp {
+    let mut command = command_in_world(entry["command"].as_str().unwrap(), &checkout.root);
+    let of_the_tests_world: Vec<_> = command
+        .get_envs()
+        .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())))
+        .collect();
+    let passed = words(&entry["env_vars"]);
+    let of_a_lane = ["WF_STATE_DIR", "WF_UNIT", "WF_ATTEMPT", "WF_EFFECT"];
+    let of_the_person = std::env::vars_os()
+        .filter(|(name, _)| !of_a_lane.iter().any(|lane| name == *lane))
+        .chain([("T3CODE_THREAD_ID".into(), "a-thread".into())])
+        .filter(|(name, _)| {
+            CODEX_ALWAYS_PASSES
+                .iter()
+                .chain(&passed)
+                .any(|passed| name == *passed)
+        });
+    command
+        .args(words(&entry["args"]))
+        .env_clear()
+        .envs(of_the_person)
+        .envs(of_the_tests_world);
+    initialized(command, &checkout.root)
+}
+
+#[test]
+fn a_session_opened_in_codex_starts_a_job_and_finds_it_again_through_the_variables_its_entry_names()
+{
+    let checkout = Checkout::new();
+    let entry = codex_entry(&checkout);
+    let mut mcp = started_by_codex(&entry, &checkout);
+    let id = mcp.started_job("count_notes");
+    let (refused, text) = mcp.call("job", json!({"id": id, "wait_seconds": 20}));
+    assert!(!refused, "{text}");
+    assert!(
+        text.starts_with(&format!("the job count_notes (job {id}) succeeded")),
+        "{text}"
+    );
+    mcp.end_session();
+    let logged = checkout.factory(&["--json", "log", "--name", "mcp.owner_session_started"]);
+    let logged: Vec<Value> = serde_json::from_slice(&logged.stdout).unwrap();
+    assert_eq!(logged[0]["fields"]["holder"], "t3-thread-a-thread");
+
+    let mut without = entry;
+    without.as_object_mut().unwrap().remove("env_vars");
+    let mut mcp = started_by_codex(&without, &checkout);
+    let (_, text) = mcp.call("start_job", json!({"name": "count_notes"}));
+    assert!(
+        text.starts_with("the job count_notes did not start"),
+        "{text}"
+    );
+}
+
+#[test]
+fn codex_waits_for_a_tool_longer_than_the_longest_wait_any_tool_accepts() {
+    let checkout = Checkout::new();
+    let limit = codex_entry(&checkout)["tool_timeout_sec"].as_u64().unwrap();
+    let offered = checkout.mcp().request("tools/list", json!({}));
+    let waits: Vec<(&str, u64)> = offered["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| {
+            let wait = &tool["inputSchema"]["properties"]["wait_seconds"]["maximum"];
+            Some((tool["name"].as_str().unwrap(), wait.as_u64()?))
+        })
+        .collect();
+    assert!(
+        waits.iter().any(|(tool, _)| *tool == "run_check"),
+        "{waits:?}"
+    );
+    for (tool, wait) in waits {
+        assert!(
+            limit > wait,
+            "{tool} may wait {wait} seconds, Codex {limit}"
+        );
+    }
 }
 
 #[test]

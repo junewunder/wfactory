@@ -46,6 +46,9 @@ impl Factory {
         if let Some(drift) = self.mcp_json_drift(Some(&root)) {
             out.show(&drift)?;
         }
+        if let Some(drift) = self.codex_drift(Some(&root)) {
+            out.show(&drift)?;
+        }
         let exe = Factory::exe()?;
         let submit = vec![exe.clone(), String::from("submit")];
         let clock = SystemClock;

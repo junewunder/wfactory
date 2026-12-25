@@ -759,6 +759,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A lane's own session is told nothing, since its unit brought it the issue.
 
    `mcp --install` sets the hooks for Claude Code; other apps get none yet.
+   A session opened in Codex gets the tools and no hooks, from the `.codex/config.toml` that `mcp --install` writes where the repo has a `.codex` folder or `--app codex` asks for it.
+   A check or tool of the factory's own that reads a variable needs its name added to `env_vars` there, since Codex starts a server without the variables that list leaves out; a later install keeps it.
    A session started in a folder below the checkout's top gets none either, since Claude Code reads no settings from above it; one that moves there later keeps them.
 
    Check the jobs and tools in a fresh session.

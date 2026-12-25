@@ -1,10 +1,11 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context;
 
 use super::Factory;
 use crate::commands::{DATABASE_FILE, open_store};
+use crate::install::{App, CODEX_FOLDER};
 use crate::output::Output;
 
 impl Factory {
@@ -16,6 +17,12 @@ impl Factory {
         };
         let mut install = crate::install::Install::new(&self.name, manifest, bin)?;
         install.remote.clone_from(&self.remote);
+        let set = |name: &str| std::env::var_os(name).map(PathBuf::from);
+        install.codex_homes = set("CODEX_HOME")
+            .into_iter()
+            .chain(set("HOME").map(|home| home.join(CODEX_FOLDER)))
+            .filter(|home| home.is_absolute())
+            .collect();
         Ok(install)
     }
 
@@ -26,15 +33,20 @@ impl Factory {
         self.install().ok()?.mcp_json_drift(top?)
     }
 
+    pub(super) fn codex_drift(&self, top: Option<&Path>) -> Option<crate::install::CodexDrift> {
+        self.install().ok()?.codex_drift(top?)
+    }
+
     pub(super) fn write_mcp_json(
         &self,
+        apps: &[App],
         state_dir: &Path,
         now: jiff::Timestamp,
         out: Output,
     ) -> anyhow::Result<ExitCode> {
         let top = crate::logging::git_toplevel()
                         .context("mcp --install writes the .mcp.json of the checkout it runs in, and this directory is not in one")?;
-        let mut installed = self.install()?.write_mcp_json(&top)?;
+        let mut installed = self.install()?.write_entries(&top, apps)?;
         if !state_dir.join(DATABASE_FILE).try_exists()? {
             open_store(state_dir, now)?;
         }

@@ -1692,6 +1692,7 @@ dependencies = [
  "store",
  "tempfile",
  "test-services",
+ "toml",
  "wf",
 ]
 

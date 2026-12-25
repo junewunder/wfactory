@@ -184,6 +184,7 @@ enum tracker::types::Resolved, unnamed
 enum tracker::waits::Resume, unnamed
 enum tracker::waits::StalledIn, unnamed
 enum tracker::when::Foreseen, unnamed
+enum wf::install::App, unnamed
 enum wf::install::Found, unnamed
 enum wf::install::Written, unnamed
 field AnotherApproach::must_choose_after_fixes: u32
@@ -319,6 +320,7 @@ field Input::kind: InputKind
 field Input::name: String
 field Input::shown: Option<String>
 field Install::bin: String
+field Install::codex_homes: Vec<std::path::PathBuf>
 field Install::manifest: String
 field Install::name: String
 field Install::remote: String
@@ -2137,6 +2139,7 @@ field wf::install::HooksInstalled::done: wf::install::Written
 field wf::install::HooksInstalled::launcher: std::path::PathBuf
 field wf::install::HooksInstalled::path: std::path::PathBuf
 field wf::install::McpInstalled::checked_line: Option<String>
+field wf::install::McpInstalled::codex: Option<wf::install::codex_entry::CodexInstalled>
 field wf::install::McpInstalled::done: wf::install::Written
 field wf::install::McpInstalled::hooks: wf::install::HooksInstalled
 field wf::install::McpInstalled::launcher: std::path::PathBuf
@@ -2146,6 +2149,10 @@ field wf::install::McpJsonDrift::run: String
 field wf::install::ShimInstalled::changed: bool
 field wf::install::ShimInstalled::on_path: bool
 field wf::install::ShimInstalled::path: std::path::PathBuf
+field wf::install::codex_entry::CodexDrift::found: wf::install::Found
+field wf::install::codex_entry::CodexDrift::run: String
+field wf::install::codex_entry::CodexInstalled::done: wf::install::Written
+field wf::install::codex_entry::CodexInstalled::path: std::path::PathBuf
 fn Ask::prompt_as_sent(&self) -> String, in impl Ask
 fn Ask::silence_limit(&self) -> jiff::SignedDuration, in impl Ask
 fn Cache::entry(&mut self, &Key) -> Result<Entry<'_>, CacheError>, in impl Cache
@@ -2367,6 +2374,7 @@ fn HowItRan::of(&jobs::types::Ended, bool, jiff::SignedDuration) -> HowItRan, in
 fn HowItRan::succeeded(&self) -> bool, in impl HowItRan
 fn InputKind::hashed_by_wf(self) -> bool, in impl InputKind
 fn Install::cargo_run(&self) -> String, in impl Install
+fn Install::codex_drift(&self, &std::path::Path) -> Option<wf::install::codex_entry::CodexDrift>, in impl Install
 fn Install::install_shim(&self, &std::path::Path, Option<&str>) -> anyhow::Result<wf::install::ShimInstalled>, in impl Install
 fn Install::launcher(&self) -> String, in impl Install
 fn Install::launcher_path(&self) -> std::path::PathBuf, in impl Install
@@ -2376,6 +2384,7 @@ fn Install::new(&str, &str, &str) -> anyhow::Result<Install>, in impl Install
 fn Install::other_code_than(&self, &std::path::Path, &str, &std::path::Path) -> Option<String>, in impl Install
 fn Install::shim(&self) -> String, in impl Install
 fn Install::shim_in(&self, &std::path::Path) -> Option<std::path::PathBuf>, in impl Install
+fn Install::write_entries(&self, &std::path::Path, &[wf::install::App]) -> anyhow::Result<wf::install::McpInstalled>, in impl Install
 fn Install::write_mcp_json(&self, &std::path::Path) -> anyhow::Result<wf::install::McpInstalled>, in impl Install
 fn Issue::has_label(&self, &str) -> bool, in impl Issue
 fn Issue::is_open(&self) -> bool, in impl Issue
@@ -3054,6 +3063,7 @@ fn tracker::waits::Waiting::only_the_owner_moves(&self) -> Option<Vec<&Standing>
 fn tracker::waits::Waiting::woke(&self) -> Woke, in impl tracker::waits::Waiting
 fn uuid_v7(jiff::Timestamp) -> uuid::Uuid
 fn wf::install::McpJsonDrift::line(&self) -> String, in impl wf::install::McpJsonDrift
+fn wf::install::codex_entry::CodexDrift::line(&self) -> String, in impl wf::install::codex_entry::CodexDrift
 impl Clone for AnotherApproach
 impl Clone for Answer
 impl Clone for Ask
@@ -3457,9 +3467,11 @@ impl Clone for tracker::when::Foreseen
 impl Clone for tracker::when::Together
 impl Clone for tracker::when::UnitForeseen
 impl Clone for tracker::when::When
+impl Clone for wf::install::App
 impl Clone for wf::install::Found
 impl Clone for wf::install::McpJsonDrift
 impl Clone for wf::install::Written
+impl Clone for wf::install::codex_entry::CodexDrift
 impl Copy for AnotherApproach
 impl Copy for BaseMoved
 impl Copy for CachedInput
@@ -3549,6 +3561,7 @@ impl Copy for tracker::types::AskedBy
 impl Copy for tracker::types::QueuePlace
 impl Copy for tracker::types::Resolved
 impl Copy for tracker::waits::StalledIn
+impl Copy for wf::install::App
 impl Copy for wf::install::Found
 impl Copy for wf::install::Written
 impl Default for BaseMoved
@@ -3956,9 +3969,11 @@ impl Eq for tracker::when::Foreseen
 impl Eq for tracker::when::Together
 impl Eq for tracker::when::UnitForeseen
 impl Eq for tracker::when::When
+impl Eq for wf::install::App
 impl Eq for wf::install::Found
 impl Eq for wf::install::McpJsonDrift
 impl Eq for wf::install::Written
+impl Eq for wf::install::codex_entry::CodexDrift
 impl From<&Build> for Run
 impl From<&RunCheck> for Run
 impl From<CacheError> for Stop
@@ -4420,9 +4435,11 @@ impl PartialEq for tracker::when::Foreseen
 impl PartialEq for tracker::when::Together
 impl PartialEq for tracker::when::UnitForeseen
 impl PartialEq for tracker::when::When
+impl PartialEq for wf::install::App
 impl PartialEq for wf::install::Found
 impl PartialEq for wf::install::McpJsonDrift
 impl PartialEq for wf::install::Written
+impl PartialEq for wf::install::codex_entry::CodexDrift
 impl PartialOrd for CallRefused
 impl PartialOrd for CandidateId
 impl PartialOrd for Effort
@@ -4454,6 +4471,7 @@ impl Worker for Codex
 impl Worker for Script
 impl clap::Args for wf::cli::report_command::DecisionsAsked
 impl clap::ValueEnum for hook::App
+impl clap::ValueEnum for wf::install::App
 impl lane::clock::Clock for SystemClock
 impl lane::clock::Clock for std::sync::Arc<C>
 impl machines::Machine for UnitState
@@ -4733,6 +4751,8 @@ impl serde::Serialize for wf::install::McpInstalled
 impl serde::Serialize for wf::install::McpJsonDrift
 impl serde::Serialize for wf::install::ShimInstalled
 impl serde::Serialize for wf::install::Written
+impl serde::Serialize for wf::install::codex_entry::CodexDrift
+impl serde::Serialize for wf::install::codex_entry::CodexInstalled
 impl std::error::Error for CacheError
 impl std::error::Error for PayloadMisfit
 impl std::error::Error for Stop
@@ -5182,12 +5202,15 @@ impl std::fmt::Debug for tracker::when::Together
 impl std::fmt::Debug for tracker::when::UnitForeseen
 impl std::fmt::Debug for tracker::when::When
 impl std::fmt::Debug for wf::cli::report_command::DecisionsAsked
+impl std::fmt::Debug for wf::install::App
 impl std::fmt::Debug for wf::install::Found
 impl std::fmt::Debug for wf::install::HooksInstalled
 impl std::fmt::Debug for wf::install::McpInstalled
 impl std::fmt::Debug for wf::install::McpJsonDrift
 impl std::fmt::Debug for wf::install::ShimInstalled
 impl std::fmt::Debug for wf::install::Written
+impl std::fmt::Debug for wf::install::codex_entry::CodexDrift
+impl std::fmt::Debug for wf::install::codex_entry::CodexInstalled
 impl std::fmt::Display for CacheError
 impl std::fmt::Display for CachedInput
 impl std::fmt::Display for CandidateId
@@ -5671,6 +5694,8 @@ struct wf::install::HooksInstalled, unnamed
 struct wf::install::McpInstalled, unnamed
 struct wf::install::McpJsonDrift, unnamed
 struct wf::install::ShimInstalled, unnamed
+struct wf::install::codex_entry::CodexDrift, unnamed
+struct wf::install::codex_entry::CodexInstalled, unnamed
 trait Worker
 trait lane::clock::Clock, unnamed
 trait machines::Machine: 'static + Copy + Eq + std::fmt::Debug + std::fmt::Display + strum::IntoEnumIterator, unnamed
@@ -6503,11 +6528,13 @@ variant tracker::when::Foreseen::NoLaneTakesIt
 variant tracker::when::Foreseen::NotBeforeTheRunStops {}
 variant tracker::when::Foreseen::TooLittleToGoBy {}
 variant tracker::when::Foreseen::WaitsOn {}
+variant wf::install::App::Codex
 variant wf::install::Found::Differs
 variant wf::install::Found::NoEntry
 variant wf::install::Found::NoFile
 variant wf::install::Found::NotJson
 variant wf::install::Found::NotOurs
+variant wf::install::Found::NotToml
 variant wf::install::Found::OtherLauncher
 variant wf::install::Found::Twice
 variant wf::install::Found::Unreadable

@@ -1,6 +1,8 @@
+mod codex_entry;
 mod hooks;
 mod json_in_place;
 mod mcp_entry;
+mod toml_in_place;
 mod whose;
 
 use std::path::{Component, Path, PathBuf};
@@ -16,6 +18,7 @@ use serde_json::{Map, Value};
 use crate::mcp::{METHOD_NOT_FOUND, PROTOCOL_VERSIONS};
 use crate::no_state::NO_STATE_EXIT;
 use crate::output::Render;
+pub use codex_entry::{CODEX_FOLDER, CodexDrift, CodexInstalled};
 pub(crate) use whose::{withheld_from_a_session, without_a_sign_in};
 
 pub const MCP_JSON: &str = ".mcp.json";
@@ -35,6 +38,12 @@ pub struct Install {
     pub manifest: String,
     pub bin: String,
     pub remote: String,
+    pub codex_homes: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum App {
+    Codex,
 }
 
 fn plain(word: &str) -> bool {
@@ -73,6 +82,7 @@ impl Install {
             manifest: manifest.to_owned(),
             bin: bin.to_owned(),
             remote: String::from("origin"),
+            codex_homes: Vec::new(),
         })
     }
 
@@ -348,6 +358,10 @@ impl Install {
     }
 
     pub fn write_mcp_json(&self, top: &Path) -> anyhow::Result<McpInstalled> {
+        self.write_entries(top, &[])
+    }
+
+    pub fn write_entries(&self, top: &Path, named: &[App]) -> anyhow::Result<McpInstalled> {
         self.checks_repo(top)?;
         let server = [
             self.plan_mcp_json(top)?,
@@ -357,7 +371,8 @@ impl Install {
             self.plan_hook_settings(top)?,
             self.plan_launcher(top, Which::Hook)?,
         ];
-        for planned in server.iter().chain(&hooks) {
+        let codex = self.plan_codex_config(top, named.contains(&App::Codex))?;
+        for planned in server.iter().chain(&hooks).chain(&codex) {
             planned.write()?;
         }
         Ok(McpInstalled {
@@ -369,6 +384,10 @@ impl Install {
                 done: done_with(&hooks),
                 launcher: self.hook_launcher_path(),
             },
+            codex: codex.map(|planned| CodexInstalled {
+                path: planned.path,
+                done: planned.done,
+            }),
             checked_line: None,
         })
     }
@@ -640,6 +659,8 @@ pub struct McpInstalled {
     pub launcher: PathBuf,
     pub hooks: HooksInstalled,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex: Option<CodexInstalled>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub checked_line: Option<String>,
 }
 
@@ -682,7 +703,11 @@ impl Render for McpInstalled {
                 format!("{path} already has this {MCP_SERVER} server: nothing changed\n")
             }
         };
-        server + &self.hooks.line() + self.checked_line.as_deref().unwrap_or_default()
+        let codex = self.codex.as_ref().map(CodexInstalled::line);
+        server
+            + &self.hooks.line()
+            + &codex.unwrap_or_default()
+            + self.checked_line.as_deref().unwrap_or_default()
     }
 }
 
@@ -691,6 +716,7 @@ impl Render for McpInstalled {
 pub enum Found {
     NoFile,
     NotJson,
+    NotToml,
     Unreadable,
     NoEntry,
     Differs,
@@ -707,35 +733,39 @@ pub struct McpJsonDrift {
 
 impl McpJsonDrift {
     pub fn line(&self) -> String {
-        let what = match self.found {
-            Found::NoFile => format!("the repo has no {MCP_JSON}"),
-            Found::NotJson => format!("the repo's {MCP_JSON} is not JSON"),
-            Found::Unreadable => format!("the repo's {MCP_JSON} cannot be read"),
-            Found::NoEntry => format!("the repo's {MCP_JSON} has no {MCP_SERVER} server"),
-            Found::Differs => format!(
-                "the repo's {MCP_JSON} has a {MCP_SERVER} server other than the one install writes"
-            ),
-            Found::NotOurs => {
-                return format!(
-                    "the repo's {MCP_JSON} has a {MCP_SERVER} server that install did not write, so sessions you start here may not get wf's tools: rename or remove that server, then run `{}`",
-                    self.run
-                );
-            }
-            Found::Twice => {
-                return format!(
-                    "the repo's {MCP_JSON} holds mcpServers or its {MCP_SERVER} server twice, so sessions you start here may not get wf's tools: keep one of them, then run `{}`",
-                    self.run
-                );
-            }
-            Found::OtherLauncher => format!(
-                "the launcher the repo's {MCP_JSON} starts is missing or is not the one install writes"
-            ),
-        };
-        format!(
-            "{what}, so sessions you start here may not get wf's tools: run `{}`",
-            self.run
-        )
+        drift_line(MCP_JSON, self.found, "sessions you start here", &self.run)
     }
+}
+
+fn drift_line(file: &str, found: Found, sessions: &str, run: &str) -> String {
+    let (what, first) = match found {
+        Found::NoFile => (format!("the repo has no {file}"), ""),
+        Found::NotJson => (format!("the repo's {file} is not JSON"), ""),
+        Found::NotToml => (format!("the repo's {file} is not TOML"), ""),
+        Found::Unreadable => (format!("the repo's {file} cannot be read"), ""),
+        Found::NoEntry => (format!("the repo's {file} has no {MCP_SERVER} server"), ""),
+        Found::Differs => (
+            format!(
+                "the repo's {file} has a {MCP_SERVER} server other than the one install writes"
+            ),
+            "",
+        ),
+        Found::NotOurs => (
+            format!("the repo's {file} has a {MCP_SERVER} server that install did not write"),
+            "rename or remove that server, then ",
+        ),
+        Found::Twice => (
+            format!("the repo's {file} holds mcpServers or its {MCP_SERVER} server twice"),
+            "keep one of them, then ",
+        ),
+        Found::OtherLauncher => (
+            format!(
+                "the launcher the repo's {file} starts is missing or is not the one install writes"
+            ),
+            "",
+        ),
+    };
+    format!("{what}, so {sessions} may not get wf's tools: {first}run `{run}`")
 }
 
 impl Render for McpJsonDrift {
