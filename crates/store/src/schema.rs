@@ -1564,6 +1564,28 @@ ALTER TABLE run ADD COLUMN moving_since INTEGER
 ",
         then: None,
     },
+    Migration {
+        name: "question_takes_its_default",
+        sql: "
+ALTER TABLE question ADD COLUMN default_after_ms INTEGER
+  CHECK (default_after_ms IS NULL OR (default_after_ms > 0 AND default_option IS NOT NULL));
+ALTER TABLE question ADD COLUMN waited_ms INTEGER NOT NULL DEFAULT 0 CHECK (waited_ms >= 0);
+CREATE TRIGGER question_waits_no_shorter_than_it_said BEFORE UPDATE OF default_after_ms ON question
+WHEN OLD.resolved_at IS NOT NULL
+  OR (NEW.default_after_ms IS NOT NULL AND (OLD.default_after_ms IS NULL OR NEW.default_after_ms < OLD.default_after_ms))
+BEGIN
+  SELECT RAISE(ABORT, 'the time after which an open question takes its default is made longer or taken off, never set later or made shorter');
+END;
+CREATE TRIGGER question_takes_its_default_once_its_time_is_over BEFORE UPDATE OF resolution, chosen ON question
+WHEN NEW.resolution = 'defaulted' AND (
+  NEW.default_after_ms IS NULL OR NEW.waited_ms < NEW.default_after_ms OR NEW.chosen IS NOT NEW.default_option
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a question takes only its own default, and only once it waited the time its asker set');
+END;
+",
+        then: Some(let_a_question_take_its_default),
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -1611,27 +1633,44 @@ fn give_the_store_its_branch_tag(tx: &Transaction<'_>, _: Uuid) -> Result<(), Er
 }
 
 fn give_the_unit_kind_its_new_default(tx: &Transaction<'_>, _: Uuid) -> Result<(), Error> {
-    rewrite_the_unit_table(
+    rewrite_a_table(
         tx,
+        "unit",
         "kind TEXT NOT NULL DEFAULT 'task'",
         "kind TEXT NOT NULL DEFAULT 'unit'",
     )
 }
 
 fn let_a_called_off_unit_keep_its_holder(tx: &Transaction<'_>, _: Uuid) -> Result<(), Error> {
-    rewrite_the_unit_table(
+    rewrite_a_table(
         tx,
+        "unit",
         "(state = 'claimed')",
         "(state IN ('claimed', 'parking', 'dropping'))",
     )
 }
 
-fn rewrite_the_unit_table(tx: &Transaction<'_>, from: &str, to: &str) -> Result<(), Error> {
+fn let_a_question_take_its_default(tx: &Transaction<'_>, _: Uuid) -> Result<(), Error> {
+    rewrite_a_table(
+        tx,
+        "question",
+        "resolution IN ('answered', 'withdrawn')",
+        "resolution IN ('answered', 'withdrawn', 'defaulted')",
+    )?;
+    rewrite_a_table(
+        tx,
+        "question",
+        "(chosen IS NULL OR resolution = 'answered')",
+        "(chosen IS NULL OR resolution IN ('answered', 'defaulted'))",
+    )
+}
+
+fn rewrite_a_table(tx: &Transaction<'_>, table: &str, from: &str, to: &str) -> Result<(), Error> {
     let schema_version: i64 = tx.pragma_query_value(None, "schema_version", |row| row.get(0))?;
     tx.pragma_update(None, "writable_schema", true)?;
     tx.execute(
-        "UPDATE sqlite_schema SET sql = replace(sql, ?1, ?2) WHERE type = 'table' AND name = 'unit'",
-        params![from, to],
+        "UPDATE sqlite_schema SET sql = replace(sql, ?1, ?2) WHERE type = 'table' AND name = ?3",
+        params![from, to, table],
     )?;
     tx.pragma_update(None, "schema_version", schema_version + 1)?;
     tx.pragma_update(None, "writable_schema", false)?;
@@ -2459,6 +2498,55 @@ mod tests {
             [],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_question_takes_only_its_own_default_and_only_after_the_time_its_asker_set() {
+        let (_dir, conn) = fresh();
+        let options = r#"[{"key":"keep","label":"Keep it","changes":"nothing"},{"key":"cut","label":"Cut it","changes":"the API shrinks"}]"#;
+        let add = |default: &str, after: &str| {
+            format!(
+                "INSERT INTO question (title, created_at, options, default_option, default_after_ms) VALUES ('Keep the API?', 0, '{options}', {default}, {after})"
+            )
+        };
+        for (default, after) in [("NULL", "60"), ("'keep'", "0")] {
+            assert!(
+                refused(&conn, &add(default, after)).contains("CHECK"),
+                "{default} {after}"
+            );
+        }
+        conn.execute(&add("'keep'", "60"), []).unwrap();
+        conn.execute(&add("'keep'", "NULL"), []).unwrap();
+        let takes = |chosen: &str, id: i64| {
+            format!(
+                "UPDATE question SET resolved_at = 1, resolution = 'defaulted', note = 'n', chosen = {chosen} WHERE id = {id}"
+            )
+        };
+        let too_soon = "takes only its own default";
+        assert!(refused(&conn, &takes("'keep'", 2)).contains(too_soon));
+        conn.execute("UPDATE question SET waited_ms = 60", [])
+            .unwrap();
+        for sql in [takes("'cut'", 2), takes("NULL", 2), takes("'keep'", 3)] {
+            assert!(refused(&conn, &sql).contains(too_soon), "{sql}");
+        }
+        for (after, id) in [(59, 2), (60, 3)] {
+            assert!(
+                refused(
+                    &conn,
+                    &format!("UPDATE question SET default_after_ms = {after} WHERE id = {id}")
+                )
+                .contains("made longer or taken off"),
+                "{after}"
+            );
+        }
+        conn.execute(&takes("'keep'", 2), []).unwrap();
+        assert!(
+            refused(
+                &conn,
+                "UPDATE question SET default_after_ms = NULL WHERE id = 2"
+            )
+            .contains("made longer or taken off")
+        );
     }
 
     #[test]

@@ -16,7 +16,7 @@ use crate::run_move::held_for_a_move;
 use crate::wait_input::{WaitRow, open_waits, read_wait_input};
 use crate::{
     Claim, Error, Hold, Keeps, On, Probed, QUEUE_ORDER, QuestionOption, QuestionRef, Resolution,
-    TAKEN, Tracker, UnitId, Wait, apply, label_params, lease_until, load,
+    TAKEN, Tracker, UnitId, Wait, apply, label_params, lease_until, load, open_run_in,
 };
 
 pub const WAIT_STEP: &str = "wait";
@@ -64,6 +64,10 @@ pub enum Stands {
     Withdrawn {
         note: String,
     },
+    Defaulted {
+        option: Option<QuestionOption>,
+        note: String,
+    },
     JobEnded {
         ending: jobs::Ending,
         output: PathBuf,
@@ -83,11 +87,17 @@ pub enum Stands {
     Going {
         now: String,
     },
+    TakesDefaultLater {
+        when: String,
+    },
 }
 
 impl Stands {
     pub fn ended(&self) -> bool {
-        !matches!(self, Stands::Stalled { .. } | Stands::Going { .. })
+        !matches!(
+            self,
+            Stands::Stalled { .. } | Stands::Going { .. } | Stands::TakesDefaultLater { .. }
+        )
     }
 
     pub fn stalled(&self) -> bool {
@@ -123,6 +133,19 @@ impl Display for Stands {
             ),
             Stands::Answered { option: None, note } => write!(f, "answered{}", said(note)),
             Stands::Withdrawn { note } => write!(f, "withdrawn{}", said(note)),
+            Stands::Defaulted {
+                option: Some(option),
+                note,
+            } => write!(
+                f,
+                "defaulted to {} ({:?}){}",
+                option.key,
+                option.label,
+                said(note)
+            ),
+            Stands::Defaulted { option: None, note } => {
+                write!(f, "took its default{}", said(note))
+            }
             Stands::JobEnded {
                 past_its_limit: Some(limit),
                 output,
@@ -140,6 +163,7 @@ impl Display for Stands {
             Stands::TimeCame => write!(f, "its time came"),
             Stands::Stalled { state, note } => write!(f, "{state}{}", said(note)),
             Stands::Going { now } => write!(f, "still going ({now})"),
+            Stands::TakesDefaultLater { when } => write!(f, "open, {when}"),
         }
     }
 }
@@ -163,6 +187,10 @@ impl Standing {
             }
             Stands::Going { .. } if matches!(self.on, On::Question(_)) => format!(
                 "{} {:?} is open: answer or withdraw it",
+                self.on, self.title
+            ),
+            Stands::TakesDefaultLater { when } => format!(
+                "{} {:?} is open, {when}: answer or withdraw it",
                 self.on, self.title
             ),
             Stands::Going { now } if self.on.waits_on_the_owner() => {
@@ -424,8 +452,17 @@ fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Standing, Erro
                 Some(Resolution::Withdrawn { note, .. }) => {
                     Stands::Withdrawn { note: note.clone() }
                 }
-                None => Stands::Going {
-                    now: String::from("open"),
+                Some(Resolution::Defaulted { chosen, note, .. }) => Stands::Defaulted {
+                    option: question.option(chosen).cloned(),
+                    note: note.clone(),
+                },
+                None => match &question.takes_default {
+                    Some(later) if open_run_in(conn)?.is_some() => Stands::TakesDefaultLater {
+                        when: later.to_string(),
+                    },
+                    _ => Stands::Going {
+                        now: String::from("open"),
+                    },
                 },
             };
             Ok(Standing {
@@ -670,6 +707,7 @@ pub(crate) fn moving_without_the_owner(
                         (thing_on, Stands::Going { .. }) if thing_on.waits_on_the_owner() => false,
                         (On::Job(_) | On::Probe { .. } | On::Time(_), Stands::Going { .. }) => true,
                         (On::Unit(id), Stands::Going { .. }) => moving.contains(id),
+                        (_, Stands::TakesDefaultLater { .. }) => true,
                         _ => false,
                     });
             if moves {

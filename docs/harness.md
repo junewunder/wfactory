@@ -292,6 +292,13 @@ Everything it promises nothing about is the factory's own Rust.
 - A keeper that fails is started again after five seconds, and after each further failure the wait grows, up to five minutes.
   Ten minutes of running bring the wait back to five seconds, and `up` starts a waiting keeper at once.
   A systemd older than version 254 knows no growing wait and starts it every five seconds.
+- A question waits for a person, however long that takes, unless the factory sets `Factory::questions_take_defaults_after` with the shortest time it accepts.
+  `ask_owner` then takes `default_after_minutes`, only together with `default`, and a shorter time than the factory's becomes the factory's.
+  When that time is over with no answer, the keeper settles the question with its default as an act of the factory: it ends as `defaulted`, never as answered, and `past_answers`, `tracker show` and `cx.answers()` tell the two apart.
+  The time counts only while a keeper runs for an open run on a machine that is awake.
+  A session that asks what an open question already asks waits on that one: the longer of their times holds, and the question waits for a person if this session gives no time or names another default.
+  A run whose factory no longer sets it takes the time off its open questions, and they wait for a person again.
+  A default settles nothing but its question: it gives no grant.
 - What needs the operator is handed to the factory's sender until the sender takes it.
   `Factory::sends_messages_with` sets the sender: a function that carries one message and answers `Ok` once it is taken, or `Err` with why not.
   The run's keeper hands it each news that wakes, as `Factory::news_tier` sets it, also while every lane is in a long session, and the end of the run before the keeper ends.

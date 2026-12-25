@@ -322,6 +322,15 @@ impl Factory {
                 count,
             ),
             limit(
+                "questions_take_defaults_after",
+                "shortest time after which a question takes its default, when its asker set a time",
+                &self.questions_take_defaults_after,
+                |shortest| match shortest {
+                    Some(shortest) => time(shortest),
+                    None => Amount::Whether(false),
+                },
+            ),
+            limit(
                 "lease",
                 "how long a lane's claim holds unless renewed",
                 &self.lease,

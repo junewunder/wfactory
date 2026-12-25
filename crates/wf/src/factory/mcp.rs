@@ -142,6 +142,7 @@ impl Factory {
             poll: settings.poll,
             room_poll: settings.room_poll,
             max_attempts: settings.max_attempts,
+            questions_take_defaults_after: *self.questions_take_defaults_after,
             unanswered: lane::Unanswered::new(),
             prepare: self.prepare,
             instructions_unheard: held.is_some()

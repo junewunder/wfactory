@@ -554,6 +554,7 @@ fn work_a_split_until_only_the_owner_can_move_it(finishes_on_the_first_result: b
             detail: String::from("The shed has no colour named."),
             options: vec![option("green", "Green"), option("red", "Red")],
             default: Some(String::from("green")),
+            default_after: None,
         }],
         submits: vec![(Submitted::Needs, String::from("Which colour?"))],
         then: vec![exited(0)],

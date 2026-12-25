@@ -136,6 +136,7 @@ pub(crate) fn serving<'a>(
         poll: SignedDuration::from_secs(1),
         room_poll: SignedDuration::from_secs(1),
         max_attempts: 1,
+        questions_take_defaults_after: None,
         unanswered: Unanswered::new(),
         prepare: None,
         instructions_unheard: false,

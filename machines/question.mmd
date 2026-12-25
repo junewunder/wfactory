@@ -1,0 +1,8 @@
+stateDiagram-v2
+    [*] --> open
+    open --> answered: answer
+    open --> withdrawn: withdraw
+    open --> defaulted: nobody_answered
+    answered --> [*]
+    withdrawn --> [*]
+    defaulted --> [*]

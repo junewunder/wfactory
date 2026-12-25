@@ -94,6 +94,7 @@ mod places;
 mod plan_try;
 mod preview;
 mod pull_request;
+mod question_defaults;
 mod recorded;
 mod red_at_base;
 mod references;
@@ -161,8 +162,8 @@ pub use crate::add_unit::LANDING_FILES_NO_UNITS;
 pub use crate::allowance::{AllowanceUsedUp, CachedInput, MaxTokens, SessionsUsedUp};
 pub use crate::already_passed::{EarlierPass, StackChecks, passed_before};
 pub use crate::ask_owner::{
-    ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, answer_in_words, ask_owner, past_answers,
-    with_answers,
+    ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, SETTLED_WITHOUT_THE_OWNER, answer_in_words,
+    ask_owner, past_answers, with_answers,
 };
 pub use crate::at_down::{AtDown, UnitAtDown, units_at_down};
 pub use crate::attempt_steps::{

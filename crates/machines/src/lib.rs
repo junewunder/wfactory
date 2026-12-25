@@ -125,6 +125,7 @@ machines! {
     pub mod planned_command;
     pub mod told_message;
     pub mod message;
+    pub mod question;
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 use std::fmt::Display;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use jobs::JobId;
 use machines::unit::{Event, State};
 use serde::de::DeserializeOwned;
@@ -650,6 +650,7 @@ impl std::str::FromStr for On {
 pub enum Resolved {
     Answered,
     Withdrawn,
+    Defaulted,
 }
 
 impl Display for Resolved {
@@ -657,6 +658,7 @@ impl Display for Resolved {
         match self {
             Resolved::Answered => write!(f, "answered"),
             Resolved::Withdrawn => write!(f, "withdrawn"),
+            Resolved::Defaulted => write!(f, "defaulted"),
         }
     }
 }
@@ -862,6 +864,11 @@ pub enum Resolution {
         at: Timestamp,
         note: String,
     },
+    Defaulted {
+        at: Timestamp,
+        chosen: String,
+        note: String,
+    },
 }
 
 impl Resolution {
@@ -869,7 +876,36 @@ impl Resolution {
         match self {
             Resolution::Answered { .. } => Resolved::Answered,
             Resolution::Withdrawn { .. } => Resolved::Withdrawn,
+            Resolution::Defaulted { .. } => Resolved::Defaulted,
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TakesDefault {
+    pub key: String,
+    pub after: SignedDuration,
+    pub waited: SignedDuration,
+}
+
+impl TakesDefault {
+    pub fn left(&self) -> SignedDuration {
+        self.after
+            .saturating_sub(self.waited)
+            .max(SignedDuration::ZERO)
+    }
+}
+
+impl Display for TakesDefault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let left = self.left();
+        let seconds = SignedDuration::from_secs(left.as_secs());
+        write!(
+            f,
+            "takes its default {} if nobody answers for another {:#} of an open run",
+            self.key,
+            if seconds.is_zero() { left } else { seconds }
+        )
     }
 }
 
@@ -881,6 +917,8 @@ pub struct Question {
     pub detail: String,
     pub options: Vec<QuestionOption>,
     pub default: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub takes_default: Option<TakesDefault>,
     pub asked_by: Option<AskedBy>,
     pub created_at: Timestamp,
     pub resolution: Option<Resolution>,
@@ -920,6 +958,12 @@ impl Question {
                 note,
             } => format!("answered at {at}: {note}"),
             Resolution::Withdrawn { at, note } => format!("withdrawn at {at}: {note}"),
+            Resolution::Defaulted { at, chosen, note } => match self.option(chosen) {
+                Some(option) => {
+                    format!("defaulted to {chosen} ({:?}) at {at}: {note}", option.label)
+                }
+                None => format!("defaulted to {chosen} at {at}: {note}"),
+            },
         })
     }
 }
@@ -931,6 +975,7 @@ pub struct NewQuestion<'a> {
     pub name: Option<&'a str>,
     pub options: &'a [QuestionOption],
     pub default: Option<&'a str>,
+    pub default_after: Option<SignedDuration>,
     pub asked_by: Option<AskedBy>,
     pub blocks: &'a [UnitId],
 }
@@ -950,6 +995,10 @@ pub enum Reply {
         note: String,
     },
     Withdrawn {
+        note: String,
+    },
+    Defaulted {
+        option: Option<QuestionOption>,
         note: String,
     },
 }

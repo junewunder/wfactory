@@ -277,6 +277,7 @@ impl Factory {
     pub(super) fn checked(mut self) -> Result<Factory, String> {
         self.checked_queue_cap()?;
         self.checked_undoes_with()?;
+        self.checked_question_defaults()?;
         crate::schedule::check_own_names(&FactoryCli::command(), &self.commands, &self.scheduled)?;
         crate::schedule::check_own_help(&self.commands)?;
         self.scoped = self.checked_scopes()?;

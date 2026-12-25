@@ -93,6 +93,7 @@ impl Fixture {
             default: None,
             asked_by: None,
             blocks: &[],
+            default_after: None,
         };
         Tracker::new(&mut fixture.store)
             .add_question(&question, at(0))

@@ -455,7 +455,9 @@ fn question_with(question: &Question, words: &Words) -> Option<Found> {
     let (state, answer) = match &question.resolution {
         None => (String::from("open"), None),
         Some(
-            resolution @ (Resolution::Answered { note, .. } | Resolution::Withdrawn { note, .. }),
+            resolution @ (Resolution::Answered { note, .. }
+            | Resolution::Withdrawn { note, .. }
+            | Resolution::Defaulted { note, .. }),
         ) => (resolution.resolved().to_string(), Some(note)),
     };
     if let Some(note) = answer {

@@ -295,6 +295,7 @@ pub(crate) fn resolved(id: QuestionId, resolution: &str) -> Result<Resolved, Err
     match resolution {
         "answered" => Ok(Resolved::Answered),
         "withdrawn" => Ok(Resolved::Withdrawn),
+        "defaulted" => Ok(Resolved::Defaulted),
         other => Err(Error::CorruptQuestion {
             id,
             column: "resolution",
