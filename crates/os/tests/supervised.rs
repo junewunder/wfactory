@@ -188,9 +188,7 @@ fn a_program_that_supervises_nothing_is_an_error_of_start_and_frees_the_name() {
     assert_eq!(unit.ended().how, How::Exited { code: 0 });
 }
 
-#[test]
-fn a_job_whose_supervisor_is_gone_is_unknown_and_never_said_to_run_or_to_be_stopped() {
-    let unit = Unit::new("orphan");
+fn left_by_its_supervisor(unit: &Unit) -> (Pid, Observed) {
     unit.start(&["sleep", "60"]);
     let job = pid_of(&unit.observe());
     let listed = os::Processes::list(&os::Ps::default()).unwrap();
@@ -203,6 +201,13 @@ fn a_job_whose_supervisor_is_gone_is_unknown_and_never_said_to_run_or_to_be_stop
     let seen = until(&unit.os, &unit.name, |seen| {
         !matches!(seen, Observed::Running { .. })
     });
+    (job, seen)
+}
+
+#[test]
+fn a_job_whose_supervisor_is_gone_is_unknown_and_never_said_to_run_or_to_be_stopped() {
+    let unit = Unit::new("orphan");
+    let (job, seen) = left_by_its_supervisor(&unit);
     assert!(
         matches!(&seen, Observed::Unknown { why } if why.contains("did not write how the job ended")),
         "{seen:?}"
@@ -211,6 +216,32 @@ fn a_job_whose_supervisor_is_gone_is_unknown_and_never_said_to_run_or_to_be_stop
     assert!(unit.os.forget(&unit.name, None).is_err());
     assert_eq!(unit.os.names("").unwrap(), std::slice::from_ref(&unit.name));
     kill_process(job, Signal::KILL).unwrap();
+}
+
+#[test]
+fn a_process_that_got_the_pid_of_a_command_seen_long_before_it_started_is_of_no_job() {
+    let unit = Unit::new("reused");
+    let (leader, _) = left_by_its_supervisor(&unit);
+    let pid = leader.as_raw_pid().cast_unsigned();
+    assert_eq!(unit.os.job_of_process(pid), Some(unit.name.clone()));
+
+    let path = unit
+        .dir
+        .path()
+        .join("supervised-jobs")
+        .join(unit.name.as_str())
+        .join("record.json");
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(record["command"]["pid"], pid);
+    assert!(record["end"].is_null());
+    let seen_at: jiff::Timestamp = record["command"]["at"].as_str().unwrap().parse().unwrap();
+    let long_before = seen_at - jiff::SignedDuration::from_hours(1);
+    record["command"]["at"] = long_before.to_string().into();
+    std::fs::write(&path, record.to_string()).unwrap();
+    let owner = unit.os.job_of_process(pid);
+    kill_process(leader, Signal::KILL).unwrap();
+    assert_eq!(owner, None);
 }
 
 #[test]

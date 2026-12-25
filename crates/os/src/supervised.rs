@@ -351,9 +351,11 @@ impl Os for Supervised {
         let all = self.all_jobs().ok()?;
         names_in(&all).ok()?.into_iter().find(|name| {
             let record = JobFolder::of(&all, name).read().ok().flatten();
-            record.is_some_and(|record| {
-                record.end.is_none() && record.command.is_some_and(|command| command.pid == group)
-            })
+            record
+                .filter(|record| record.end.is_none())
+                .and_then(|record| record.command)
+                .filter(|command| command.pid == group)
+                .is_some_and(|command| command.still_runs(&self.processes).unwrap_or(false))
         })
     }
 
