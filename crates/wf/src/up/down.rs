@@ -114,7 +114,7 @@ fn becomes(unit: &UnitAtDown, now: Timestamp) -> String {
     }
 }
 
-fn waits_on(on: &[String]) -> String {
+pub(super) fn waits_on(on: &[String]) -> String {
     if on.is_empty() {
         String::new()
     } else {

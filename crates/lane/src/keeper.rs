@@ -397,11 +397,16 @@ impl<'a> Keeper<'a> {
                 LaneWaits::new(self.store).end_all(&member.to_string(), || clock.now())?;
             }
         }
+        let run = match Runs::new(self.store).finish_when_due(&run, || self.clock.now())? {
+            Some(changed) => changed,
+            None => run,
+        };
         let run = match Runs::new(self.store).end_once_out_of_work(&run, || self.clock.now())? {
             Some(ended) => ended,
             None => run,
         };
-        let now = now.max(run.out_of_work_at.unwrap_or(now));
+        let finished_at = run.finish.as_ref().and_then(|finish| finish.finished_at);
+        let now = now.max(run.out_of_work_at.max(finished_at).unwrap_or(now));
         let held = self.held_by_lanes()?;
         let past_grace = self.grace.past(&run, self.clock);
         if past_grace {

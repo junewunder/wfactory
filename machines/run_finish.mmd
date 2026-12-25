@@ -1,0 +1,8 @@
+stateDiagram-v2
+    [*] --> not_asked
+    not_asked --> finishing: ask
+    finishing --> finishing: ask
+    finishing --> finished: nothing_in_flight
+    finishing --> not_asked: time_is_up
+    finishing --> not_asked: call_off
+    finished --> not_asked: call_off

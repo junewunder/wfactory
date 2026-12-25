@@ -472,6 +472,26 @@ fn every_owner_command_logs_one_event_with_who_acted_why_and_what_stood() {
 }
 
 #[test]
+fn a_down_once_landed_logs_its_last_moment_and_a_dry_run_logs_nothing() {
+    let at = "2100-01-01T00:00:00Z";
+    for (options, latest) in [(&[][..], "none"), (&["--latest", at], at)] {
+        let dir = prepared(OwnerAction::Down);
+        let said = [&["down", "--once-landed", "--note", WHY], options].concat();
+        let previewed = [&said[..], &["--dry-run"]].concat();
+        let (ran, events) = logged(dir.path(), &previewed);
+        ran.unwrap();
+        assert!(events.is_empty(), "{events:?}");
+        let (ran, events) = logged(dir.path(), &said);
+        ran.unwrap();
+        let [event] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(event["once_landed_after"], json!(latest));
+        assert_eq!(event["until_after"], json!("none"));
+    }
+}
+
+#[test]
 fn every_owner_command_by_another_name_without_a_reason_names_note_and_changes_nothing() {
     for action in OwnerAction::iter() {
         let dir = prepared(action);

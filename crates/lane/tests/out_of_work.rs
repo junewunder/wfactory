@@ -137,6 +137,18 @@ impl Factory {
             .is_some()
     }
 
+    fn run_now(&self) -> Run {
+        Runs::new(&mut self.harness.store())
+            .get(self.run.id)
+            .unwrap()
+    }
+
+    fn down_once_landed(&self) {
+        Runs::new(&mut self.harness.store())
+            .finish(None, self.harness.clock.now())
+            .unwrap();
+    }
+
     fn lane_stops(&self) {
         let mut store = self.harness.store();
         let lane = jobs::Jobs::new(&mut store, &*self.harness.os)
@@ -154,7 +166,7 @@ impl Factory {
                 return true;
             }
             self.lane_works();
-            if self.out_of_work() {
+            if self.out_of_work() || self.run_now().finished() {
                 self.lane_stops();
             }
             self.harness.clock.advance(MINUTE);
@@ -304,4 +316,61 @@ fn a_listing_that_fails_or_is_cut_short_is_not_an_empty_queue() {
         lists(&factory, "[]");
         assert!(factory.closes_within(30), "{said:.40}");
     }
+}
+
+#[test]
+fn down_once_landed_ends_the_run_after_a_session_and_a_pull_request_landed_and_not_before() {
+    let factory = Factory::up(None);
+    std::fs::write(factory.gh.state.join("checks"), RUNNING_TEST).unwrap();
+    let waits = add(&factory.harness, "factory");
+    factory.harness.plan(SessionPlan::done("hello, world"));
+    factory.lane_works();
+    assert_eq!(factory.state_of(waits), State::Waiting);
+    let worked = add(&factory.harness, "factory");
+    let day = SignedDuration::from_hours(24);
+    tracker::Tracker::new(&mut factory.harness.store())
+        .claim("lane-1", day, factory.harness.clock.now())
+        .unwrap()
+        .unwrap();
+    let never_started = add(&factory.harness, "factory");
+    factory.down_once_landed();
+    for _ in 0..HOURS {
+        assert_eq!(factory.keep(), Kept::Keeping(factory.run.id));
+        factory.harness.clock.advance(MINUTE);
+    }
+    assert_eq!(factory.state_of(worked), State::Claimed);
+    factory
+        .harness
+        .plan(SessionPlan::writes("notes.txt", "said hello"));
+    factory.harness.plan(SessionPlan::done("hello, world"));
+    factory.gh.checks_on_head(1, PASSED_TEST);
+    assert!(
+        !factory.closes_within(HOURS),
+        "the second pull request still waits on its checks"
+    );
+    assert!(!factory.run_now().finished());
+    assert_eq!(factory.state_of(waits), State::Done);
+    factory.gh.checks_on_head(2, PASSED_TEST);
+    assert!(factory.closes_within(15), "it ends without a grace period");
+    let states = [waits, worked, never_started].map(|id| factory.state_of(id));
+    assert_eq!(states, [State::Done, State::Done, State::Queued]);
+    let says = factory.says_it_ended();
+    assert!(
+        says.contains("finished what was in flight and ended"),
+        "{says}"
+    );
+}
+
+#[test]
+fn down_once_landed_leaves_a_unit_that_waits_on_the_owner_waiting_and_news_names_it() {
+    let factory = Factory::up(None);
+    let id = add(&factory.harness, "owner");
+    factory.harness.plan(SessionPlan::done("hello, world"));
+    factory.lane_works();
+    factory.down_once_landed();
+    assert!(factory.closes_within(15), "it ends without a grace period");
+    assert_eq!(factory.state_of(id), State::Waiting);
+    let says = factory.says_it_ended();
+    let names = format!("1 waiting: \"fix the greeting\" (unit {id}) waits on");
+    assert!(says.contains(&names), "{says}");
 }

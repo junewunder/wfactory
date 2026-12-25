@@ -676,7 +676,12 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 let among = held.as_ref().map(|held| held.claimable.as_slice());
                 let looks_for_the_run = run
                     .as_ref()
-                    .filter(|run| run.until_empty && held.is_none())
+                    .filter(|run| match &held {
+                        None => run.until_empty,
+                        Some(held) => {
+                            held.holds.by_finish.is_some() && !held.holds.any_but_the_finish()
+                        }
+                    })
                     .map(|run| {
                         let look = tracker::Runs::new(setup.store).begin_look(now)?;
                         Ok::<_, Error>((run.id, look))
@@ -843,6 +848,10 @@ fn claimable_under_a_hold(
     }
     let tracker = Tracker::new(setup.store);
     let mut claimable = tracker.claimable(now)?;
+    if holds.by_finish.is_some() {
+        let to_finish = tracker.claimable_to_finish(now)?;
+        claimable.retain(|unit| to_finish.contains(unit));
+    }
     if holds.by_up.is_some() {
         let awaited = tracker.queued_for_work_in_flight(now)?;
         claimable.retain(|unit| awaited.contains(unit));

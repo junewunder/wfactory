@@ -105,6 +105,7 @@ machines! {
     pub mod fault;
     pub mod move_back;
     pub mod run_move;
+    pub mod run_finish;
     pub mod migration_route;
     pub mod stack_check;
     pub mod failed_stack;

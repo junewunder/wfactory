@@ -59,6 +59,7 @@ mod queued_drops;
 mod quiet_hours;
 mod requeues;
 mod restored;
+mod run_finish;
 mod run_move;
 mod runs;
 mod schedule;
@@ -192,6 +193,7 @@ pub use crate::queued_drops::QueuedDrop;
 pub use crate::quiet_hours::{QuietHours, RINGS_ANYWAY};
 pub use crate::requeues::Requeued;
 pub use crate::restored::{HandedBack, settle_restored};
+pub use crate::run_finish::{InFlight, RunFinish, ToFinish};
 pub use crate::run_move::{Onto, ReplayedUpTo, RunMove};
 pub use crate::runs::open_run as open_run_in;
 pub use crate::runs::{

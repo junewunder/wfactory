@@ -6,7 +6,7 @@ use machines::Machine;
 use machines::claim_hold::{Event, State};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tracker::{Hours, Run};
+use tracker::{Hours, Run, RunFinish};
 
 use crate::github::write_github;
 use crate::hand_hold::{HeldByHand, held_by_hand, last_held_by_hand_at};
@@ -188,15 +188,20 @@ pub struct ClaimHolds {
     pub by_up: Option<ClaimsHeld>,
     pub by_hand: Option<HeldByHand>,
     pub by_hours: Option<OutsideHours>,
+    pub by_finish: Option<RunFinish>,
 }
 
 impl ClaimHolds {
     pub fn any(&self) -> bool {
+        self.by_finish.is_some() || self.any_but_the_finish()
+    }
+
+    pub(crate) fn any_but_the_finish(&self) -> bool {
         self.by_up.is_some() || self.by_hand.is_some() || self.by_hours.is_some()
     }
 
     pub fn look_again_after(&self, idle: SignedDuration, now: Timestamp) -> SignedDuration {
-        if self.by_up.is_some() || self.by_hand.is_some() {
+        if self.by_up.is_some() || self.by_hand.is_some() || self.by_finish.is_some() {
             return idle.min(HELD_RELOOK);
         }
         self.by_hours
@@ -213,10 +218,15 @@ impl ClaimHolds {
         let by_hours = self
             .by_hours
             .map(|outside| format!("outside the run's hours {}", outside.hours));
+        let by_finish = self
+            .by_finish
+            .as_ref()
+            .map(|_| String::from("the run ends once what is in flight has landed"));
         by_hand
             .into_iter()
             .chain(by_up)
             .chain(by_hours)
+            .chain(by_finish)
             .collect::<Vec<_>>()
             .join("; ")
     }
@@ -225,10 +235,16 @@ impl ClaimHolds {
         let by_hand = self.by_hand.as_ref().map(HeldByHand::ends);
         let by_up = self.by_up.as_ref().map(|held| held.until.to_string());
         let by_hours = self.by_hours.map(|outside| outside.until.to_string());
+        let by_finish = self.by_finish.as_ref().map(|finish| {
+            finish
+                .by
+                .map_or_else(|| String::from("the run ends"), |by| by.to_string())
+        });
         by_hand
             .into_iter()
             .chain(by_up)
             .chain(by_hours)
+            .chain(by_finish)
             .collect::<Vec<_>>()
             .join("; ")
     }
@@ -251,6 +267,7 @@ pub fn claim_holds(
         by_up: or_none(held_by_up(state_dir, now)),
         by_hand: open_run.and_then(|run| or_none(held_by_hand(state_dir, run.id, now))),
         by_hours: open_run.and_then(|run| OutsideHours::of(run, now, zone)),
+        by_finish: open_run.and_then(|run| run.finishing(now)).cloned(),
     }
 }
 
@@ -262,7 +279,9 @@ pub fn claims_last_held_at(
 ) -> Option<Timestamp> {
     let by_up = or_none(last_hold_of_an_up(state_dir)).map(|held| held.last_held_at);
     let by_hours = run.hours.map(|hours| hours.last_closed_at(now, zone));
+    let by_finish = run.finish.as_ref().map(|_| now);
     by_up
+        .max(by_finish)
         .max(or_none(last_held_by_hand_at(state_dir, run.id, now)))
         .max(by_hours)
 }

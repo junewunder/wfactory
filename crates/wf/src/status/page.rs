@@ -398,6 +398,26 @@ impl<'a> Page<'a> {
                 self.at(outside.until)
             ));
         }
+        if let Some(finishing) = &status.finishing {
+            let latest = status
+                .run
+                .as_ref()
+                .and_then(tracker::Run::finish_is_cut_off_at)
+                .map(|at| format!(", or stops at {}", self.at(at)));
+            html.quiet(&format!(
+                "The run ends once nothing is in flight any more{}, and lanes take nothing new",
+                latest.unwrap_or_default()
+            ));
+            for unit in &finishing.waits_for {
+                html.quiet(&format!("It waits for unit {}, {}", unit.unit, unit.title));
+            }
+            for unit in &finishing.left_waiting {
+                html.quiet(&format!(
+                    "It does not wait for unit {}, {}",
+                    unit.unit, unit.title
+                ));
+            }
+        }
         for line in &status.waits.usage {
             let paused = &status.waits.paused;
             if let Some(says) = line.paused_with_no_lane_waiting(paused, |at| self.at(at)) {

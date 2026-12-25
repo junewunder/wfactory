@@ -428,6 +428,14 @@ Everything it promises nothing about is the factory's own Rust.
   A look that failed, or that did not read every issue, does not count, so the run stays up while GitHub does not answer.
   Lanes that may not claim do not look either: the run stays up during a hold, outside `--hours`, in a pause for the usage limit and while the landing queue is full.
   `up --until-empty=false` has it stay up again.
+- `down --once-landed` ends the run by itself, without a grace period, once nothing is in flight: no unit is claimed or lands, none waits on anything that ends without the owner, and none that was started waits in the queue for a lane that takes it.
+  It returns at once and the keeper does the ending, also one started again since.
+  Until then lanes claim only units started before and units that one in flight waits for, and `status` names what the run waits for.
+  A unit that waits for an answer, or for anything else only the owner can end, stays waiting and is named by `down`, `status` and `news`.
+  A question that takes its default by itself, and a pull request whose checks still run, do keep the run open.
+  A queued unit counts no more once every lane that could take it has looked 5 minutes or more after the last change of any unit and passed it over.
+  `--latest` gives the last moment, at which the run stops as if `down` had been run then; a stop time that comes first does the same.
+  `up` before then keeps the run open with the stop time it had, and a plain `down` stops it as ever.
 - `tracker tell UNIT TEXT` reaches the session or review running on a unit, once and only there.
   The text comes in front of the next answer any wf tool gives it, marked as from the person who runs the factory.
   It counts as given before that answer is sent, so calls answered at once give it once, and a tool server that dies right then takes it along.

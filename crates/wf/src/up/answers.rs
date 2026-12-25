@@ -2,7 +2,7 @@ use jiff::Timestamp;
 use lane::Preview;
 use os::{Installed, Lingering};
 use serde::Serialize;
-use tracker::{Run, RunSettings};
+use tracker::{Run, RunFinish, RunSettings};
 
 use super::fates::in_flight_lines;
 use super::last_run::TakenOver;
@@ -130,7 +130,12 @@ fn shown_build(build: Option<&os::Build>) -> String {
 }
 
 pub(crate) fn describe(run: &Run, unit_scopes: &[String]) -> String {
-    describe_settings(&run.settings(), run.out_of_work_at, unit_scopes)
+    describe_settings(
+        &run.settings(),
+        run.out_of_work_at,
+        run.finish.as_ref(),
+        unit_scopes,
+    )
 }
 
 pub(super) fn lanes_in_words(run: &RunSettings) -> String {
@@ -147,6 +152,7 @@ pub(super) fn lanes_in_words(run: &RunSettings) -> String {
 pub(super) fn describe_settings(
     run: &RunSettings,
     out_of_work_at: Option<Timestamp>,
+    finish: Option<&RunFinish>,
     unit_scopes: &[String],
 ) -> String {
     let lanes = lanes_in_words(run);
@@ -155,7 +161,18 @@ pub(super) fn describe_settings(
         (Some(until), None) => format!("until {}", local_time(until)),
         (None, None) => String::from("until down"),
     };
-    let until_empty = if run.until_empty && out_of_work_at.is_none() {
+    let until = match finish {
+        Some(finish) if finish.finished_at.is_some() => {
+            format!(
+                "ending, as what was in flight has finished, since {}",
+                run.until.map(local_time).unwrap_or_default()
+            )
+        }
+        Some(_) if run.until.is_some() => format!("{until} or until nothing is in flight"),
+        Some(_) => String::from("until nothing is in flight"),
+        None => until,
+    };
+    let until_empty = if run.until_empty && out_of_work_at.is_none() && finish.is_none() {
         " or until it is out of work"
     } else {
         ""
@@ -277,6 +294,8 @@ pub struct GoneOn {
     pub still_held: Option<lane::ClaimsHeld>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outside_hours: Option<lane::OutsideHours>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub finishing: bool,
 }
 
 impl Render for GoneOn {
@@ -291,6 +310,9 @@ impl Render for GoneOn {
             (None, Some(outside)) => format!(
                 "the hold set by hand on run {run} is over, but {}",
                 outside_hours_line(outside)
+            ),
+            (None, None) if self.finishing => format!(
+                "the hold set by hand on run {run} is over, but its lanes claim nothing new, as down --once-landed ends the run: up keeps it open"
             ),
             (None, None) => format!("lanes of run {run} claim again"),
         }

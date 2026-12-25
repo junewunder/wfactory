@@ -121,6 +121,7 @@ fn as_a_last_run(conn: &Connection, id: RunId, store: &ThisStore) -> Result<Last
         starts_from: Run {
             until: None,
             out_of_work_at: None,
+            finish: None,
             grace: started_with
                 .as_ref()
                 .map_or(ran.grace, |with| SignedDuration::from_millis(with.grace_ms)),

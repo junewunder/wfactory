@@ -597,6 +597,18 @@ fn needs_on_units(conn: &Connection) -> Result<BTreeMap<UnitId, Vec<UnitId>>, Er
     Ok(needs)
 }
 
+pub(crate) fn awaited_by_work_in_flight(conn: &Connection) -> Result<BTreeSet<UnitId>, Error> {
+    let mut left: Vec<UnitId> = waits_of_units(conn)?.into_values().flatten().collect();
+    let needs = needs_on_units(conn)?;
+    let mut awaited = BTreeSet::new();
+    while let Some(unit) = left.pop() {
+        if awaited.insert(unit) {
+            left.extend(needs.get(&unit).into_iter().flatten());
+        }
+    }
+    Ok(awaited)
+}
+
 pub(crate) fn path_between(
     conn: &Connection,
     from: UnitId,
@@ -672,6 +684,14 @@ pub(crate) fn moving_without_the_owner(
     conn: &Connection,
     now: Timestamp,
 ) -> Result<BTreeSet<UnitId>, Error> {
+    moving_leaving_out(conn, now, &BTreeSet::new())
+}
+
+pub(crate) fn moving_leaving_out(
+    conn: &Connection,
+    now: Timestamp,
+    left_out: &BTreeSet<UnitId>,
+) -> Result<BTreeSet<UnitId>, Error> {
     let ids = |sql: &str, at: Option<i64>| -> Result<Vec<UnitId>, Error> {
         let mut statement = conn.prepare(sql)?;
         let read = |row: &rusqlite::Row<'_>| row.get(0).map(UnitId);
@@ -696,12 +716,16 @@ pub(crate) fn moving_without_the_owner(
         Some(at),
     )?
     .into_iter()
+    .filter(|id| !left_out.contains(id))
     .collect();
     let mut waits = Vec::new();
     for id in ids(
         "SELECT id FROM unit WHERE state = 'waiting' ORDER BY id",
         None,
-    )? {
+    )?
+    .into_iter()
+    .filter(|id| !left_out.contains(id))
+    {
         match wait_of(conn, id, now)? {
             Some(waiting) => waits.push(waiting),
             None => {
@@ -870,15 +894,7 @@ impl Tracker<'_> {
     }
 
     pub fn queued_for_work_in_flight(&self, now: Timestamp) -> Result<Vec<UnitId>, Error> {
-        let conn = self.store.sql()?;
-        let mut left: Vec<UnitId> = waits_of_units(conn)?.into_values().flatten().collect();
-        let needs = needs_on_units(conn)?;
-        let mut awaited = BTreeSet::new();
-        while let Some(unit) = left.pop() {
-            if awaited.insert(unit) {
-                left.extend(needs.get(&unit).into_iter().flatten());
-            }
-        }
+        let awaited = awaited_by_work_in_flight(self.store.sql()?)?;
         let claimable = self.claimable(now)?;
         Ok(awaited.intersection(&claimable).copied().collect())
     }

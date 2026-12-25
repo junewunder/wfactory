@@ -45,7 +45,7 @@ impl RunToOpen {
         };
         format!(
             "no run is open, so up opens one on wf build {build}: {}\nthe default worker is {}{stack_lander}",
-            describe_settings(&self.settings, None, &self.unit_scopes),
+            describe_settings(&self.settings, None, None, &self.unit_scopes),
             self.default_worker
         )
     }
@@ -57,6 +57,11 @@ impl RunToChange {
             STACK_LANDER_SEAT => !asked.stack_lander,
             seat => seat > asked.lanes && seat <= open.lanes,
         };
+        let finish_called_off = open.finish.as_ref().map(|_| RunSettingChange {
+            setting: "once nothing is in flight",
+            was: String::from("it ends"),
+            now: String::from("it stays up"),
+        });
         let was = in_words(&open.settings());
         let changes = was.into_iter().zip(in_words(asked));
         RunToChange {
@@ -64,6 +69,7 @@ impl RunToChange {
             settings: changes
                 .filter(|(was, now)| was != now)
                 .map(|((setting, was), (_, now))| RunSettingChange { setting, was, now })
+                .chain(finish_called_off)
                 .collect(),
             tries_again: open
                 .left_down

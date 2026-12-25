@@ -1636,6 +1636,15 @@ ALTER TABLE probe ADD COLUMN goes_on INTEGER NOT NULL DEFAULT 0 CHECK (goes_on I
         sql: "ALTER TABLE probe_answer ADD COLUMN nothing_reported INTEGER NOT NULL DEFAULT 0 CHECK (nothing_reported IN (0, 1));",
         then: None,
     },
+    Migration {
+        name: "run_finish",
+        sql: "
+ALTER TABLE run ADD COLUMN finishing_since INTEGER;
+ALTER TABLE run ADD COLUMN finish_by INTEGER CHECK (finish_by IS NULL OR finishing_since IS NOT NULL);
+ALTER TABLE run ADD COLUMN finished_at INTEGER CHECK (finished_at IS NULL OR (finishing_since IS NOT NULL AND finished_at IS until));
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {

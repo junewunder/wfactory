@@ -6,6 +6,7 @@ use rusqlite::{Connection, named_params, params};
 
 use crate::needs::CLAIMABLE;
 use crate::probes::was_ever_answered;
+use crate::run_finish::goes_on;
 use crate::runs::{corrupt_time, load as load_run, open_run};
 use crate::waits::{moving_without_the_owner, wait_of, waiting_taken};
 use crate::{
@@ -21,7 +22,7 @@ pub struct Look {
     claimable: BTreeSet<UnitId>,
 }
 
-type Looks = BTreeMap<u32, BTreeSet<UnitId>>;
+pub(crate) type Looks = BTreeMap<u32, BTreeSet<UnitId>>;
 
 impl Run {
     pub(crate) fn takes(&self, labels: &[String]) -> bool {
@@ -41,7 +42,10 @@ impl Run {
     }
 
     fn may_run_out_of_work(&self, now: Timestamp) -> bool {
-        self.until_empty && self.ended_at.is_none() && !self.past_until(now)
+        self.until_empty
+            && self.finish.is_none()
+            && self.ended_at.is_none()
+            && !self.past_until(now)
     }
 }
 
@@ -103,12 +107,16 @@ impl Runs<'_> {
 
 impl Tracker<'_> {
     pub fn any_waiting_to_finish(&self, run: &Run, now: Timestamp) -> Result<bool, Error> {
-        if run.out_of_work_at.is_none() {
+        if run.out_of_work_at.is_none() && !run.finished() {
             return self.any_waiting();
         }
         let conn = self.store.sql()?;
         let (only, not) = label_params(&self.labels);
-        let moving = going_on(conn, now)?;
+        let moving = if run.finished() {
+            goes_on(conn, run, now)?
+        } else {
+            going_on(conn, now)?
+        };
         Ok(waiting_taken(conn, &only, &not, now)?
             .iter()
             .any(|waiting| moving.contains(&waiting.unit)))
@@ -118,6 +126,9 @@ impl Tracker<'_> {
 pub fn why_it_stops(run: &Run, why: StopsClaiming) -> String {
     match (why, run.out_of_work_at) {
         (StopsClaiming::StopTime, Some(_)) => String::from("its run ran out of work"),
+        (StopsClaiming::StopTime, None) if run.finished() => {
+            String::from("its run finished what was in flight")
+        }
         _ => why.to_string(),
     }
 }
@@ -143,7 +154,11 @@ fn last_change(conn: &Connection, run: &Run) -> Result<Timestamp, Error> {
     Ok(of_a_unit.map_or(run.upped_at, |at| at.max(run.upped_at)))
 }
 
-fn looks_that_count(conn: &Connection, run: &Run, now: Timestamp) -> Result<Looks, Error> {
+pub(crate) fn looks_that_count(
+    conn: &Connection,
+    run: &Run,
+    now: Timestamp,
+) -> Result<Looks, Error> {
     let counts_from = last_change(conn, run)?
         .saturating_add(OUT_OF_WORK_AFTER)
         .unwrap_or(Timestamp::MAX);
@@ -170,7 +185,7 @@ fn every_lane_looked(run: &Run, looks: &Looks) -> bool {
         && (!stack_lander_looks || looks.contains_key(&STACK_LANDER_SEAT))
 }
 
-fn every_lane_that_takes_it_passed_it_over(run: &Run, looks: &Looks, unit: &Unit) -> bool {
+pub(crate) fn passed_over_by_every_lane(run: &Run, looks: &Looks, unit: &Unit) -> bool {
     run.lanes_that_take_alike()
         .iter()
         .filter(|alike| {
@@ -209,12 +224,18 @@ fn waits_on_a_probe_never_answered(conn: &Connection, waiting: &Waiting) -> Resu
 
 fn going_on(conn: &Connection, now: Timestamp) -> Result<BTreeSet<UnitId>, Error> {
     let mut going = moving_without_the_owner(conn, now)?;
+    going.extend(waits_on_new_probes(conn, now)?);
+    Ok(going)
+}
+
+pub(crate) fn waits_on_new_probes(conn: &Connection, now: Timestamp) -> Result<Vec<UnitId>, Error> {
+    let mut found = Vec::new();
     for waiting in waiting_taken(conn, "[]", "[]", now)? {
         if waits_on_a_probe_never_answered(conn, &waiting)? {
-            going.insert(waiting.unit);
+            found.push(waiting.unit);
         }
     }
-    Ok(going)
+    Ok(found)
 }
 
 fn anything_goes_on(
@@ -238,8 +259,8 @@ fn anything_goes_on(
         let taken = run.takes(&unit.labels);
         let holds_the_run = match unit.state {
             State::Queued => {
-                let passed_over = claimable.contains(&id)
-                    && every_lane_that_takes_it_passed_it_over(run, looks, &unit);
+                let passed_over =
+                    claimable.contains(&id) && passed_over_by_every_lane(run, looks, &unit);
                 taken && !passed_over
             }
             State::Waiting => taken || !wait_of(conn, id, now)?.is_some_and(|wait| wait.over),
