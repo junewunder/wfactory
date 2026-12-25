@@ -34,6 +34,8 @@ const TAKINGS: &str = "StateLog::takings in crates/mining/src/opened.rs, which c
 const WORKER_SESSIONS_STARTED: &str =
     "StateLog::count_in_worker_sessions in crates/mining/src/count.rs";
 
+const ARMS_GIVEN: &str = "StateLog::arms_given in crates/mining/src/given.rs";
+
 const TAKEN_BY: Writer = Writer::PrivateCodeIn("crates/lane/src/taken_by.rs");
 const CHECK_TOOLS: Writer = Writer::PrivateCodeIn("crates/lane/src/tools.rs");
 const HARNESS_TOOLS: Writer = Writer::PrivateCodeIn("crates/wf/src/mcp.rs");
@@ -192,10 +194,16 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         reader: WORKER_SESSIONS_STARTED,
     },
     ReadEvent {
+        name: "worker.selected",
+        fields: &["effect", "effort_set"],
+        writer: Writer::PrivateCodeIn("crates/lane/src/session.rs"),
+        reader: ARMS_GIVEN,
+    },
+    ReadEvent {
         name: "arm.given",
-        fields: &["unit", "attempt", "fingerprint"],
+        fields: &["unit", "attempt", "fingerprint", "fingerprints_by_effort"],
         writer: Writer::PrivateCodeIn("crates/harness/src/arm.rs"),
-        reader: "StateLog::arms_given in crates/mining/src/given.rs",
+        reader: ARMS_GIVEN,
     },
     ReadEvent {
         name: "fence.ready_for_review",

@@ -356,17 +356,6 @@ impl Cx<'_> {
             .optional()?)
     }
 
-    pub(crate) fn next_session_begun(&mut self) -> Result<Option<i64>, Stop> {
-        let Some(row) = self
-            .find(self.next_seq)?
-            .filter(|row| row.kind == crate::session::SESSION_STEP)
-        else {
-            return Ok(None);
-        };
-        let has_begun = row.result.is_some() || self.found_by_tag(self.next_seq)?.is_some();
-        Ok(has_begun.then_some(row.id))
-    }
-
     pub(crate) fn next_session_was_an_owners(&self) -> Result<bool, Error> {
         Ok(self.store.sql()?.query_row(
             "SELECT EXISTS (SELECT 1 FROM effect WHERE unit = ?1 AND attempt = ?2 AND seq = ?3

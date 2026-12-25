@@ -60,7 +60,7 @@ pub use crate::events::{READ_EVENTS, READ_SPANS, ReadEvent, ReadSpan, Writer};
 pub use crate::friction::{
     Detour, Example, Friction, FrictionList, InSession, Kind, MAX_EXAMPLES, friction,
 };
-pub use crate::given::{ArmsGiven, SessionsGiven};
+pub use crate::given::{ArmsGiven, Fingerprints, SessionsGiven};
 pub use crate::judged::{Coverage, NotJudged, Reason, UnjudgedSession};
 pub use crate::lanes_spent::{
     IDLE_FLOOR_MS, Idle, IdleBesideWork, LaneParts, LaneSpent, LanesSpent, QueuedUnit, lanes_spent,

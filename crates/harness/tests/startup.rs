@@ -259,6 +259,20 @@ fn up_from_a_shell_that_sets_an_old_effort_variable_starts_nothing_and_names_the
 }
 
 #[test]
+fn up_back_is_not_refused_in_a_shell_that_sets_an_old_effort_variable() {
+    let checkout = Checkout::new();
+    let set = [
+        ("WFACTORY_CLAUDE_EFFORT", "medium"),
+        ("WFACTORY_CODEX_EFFORT", "medium"),
+    ];
+    for back in [&["up", "--back"][..], &["up", "--back", "--dry-run"]] {
+        let from_a_clean_shell = refusal(&checkout.says(back, &[]));
+        assert!(!from_a_clean_shell.is_empty());
+        assert_eq!(refusal(&checkout.says(back, &set)), from_a_clean_shell);
+    }
+}
+
+#[test]
 fn the_command_up_names_is_one_it_takes_and_lanes_are_given_no_effort_variable() {
     let checkout = Checkout::new();
     let seen = checkout.at().join("given-to-lanes");

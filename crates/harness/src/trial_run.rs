@@ -2,7 +2,7 @@ mod candidate;
 mod friction;
 mod guard;
 mod leak;
-mod log;
+pub(crate) mod log;
 mod one_change;
 mod place;
 pub mod room;

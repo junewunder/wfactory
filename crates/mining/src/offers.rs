@@ -48,14 +48,16 @@ SELECT id, unit, attempt, kind, build, started_at,
   CASE WHEN json_valid(input) THEN json_extract(input, '$.may_run') END,
   CASE WHEN json_valid(input) THEN json_extract(input, '$.may_start') END,
   CASE WHEN json_valid(input) THEN json_extract(input, '$.read_first') END,
-  json_valid(input)
+  json_valid(input), result IS NOT NULL
 FROM state.effect WHERE kind IN ('session', 'review')";
 
 pub(crate) struct StepRow {
+    pub effect: i64,
     pub unit: i64,
     pub attempt: i64,
     pub step: Step,
     pub started_at_millis: i64,
+    pub has_ended: bool,
     job: Option<i64>,
     build: Option<String>,
     offer: Offer,
@@ -185,9 +187,10 @@ impl StateLog {
                 jobs,
                 inputs,
                 readable,
+                has_ended,
             ] = row.as_slice()
             else {
-                anyhow::bail!("the journal gave a step with {} columns, not 11", row.len());
+                anyhow::bail!("the journal gave a step with {} columns, not 12", row.len());
             };
             let integer = |value: &Value| {
                 value
@@ -209,10 +212,12 @@ impl StateLog {
             steps.by_effect.insert(
                 effect,
                 StepRow {
+                    effect,
                     unit: integer(unit)?,
                     attempt: integer(attempt)?,
                     step,
                     started_at_millis: integer(started_at)?,
+                    has_ended: integer(has_ended)? == 1,
                     job,
                     build: build.as_str().map(String::from),
                     offer: offered.map_or(Offer::Unknown, Offer::Known),

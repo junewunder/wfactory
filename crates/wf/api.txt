@@ -1961,7 +1961,6 @@ fn Cx::cache(&self) -> Result<Cache, Stop>, in impl Cx<'_>
 fn Cx::cache_entry<'c>(&mut self, &'c mut Cache, &Key) -> Result<Entry<'c>, Stop>, in impl Cx<'_>
 fn Cx::check(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Verdict, Stop>, in impl Cx<'_>
 fn Cx::check_reviewed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Option<Outcome>, Stop>, in impl Cx<'_>
-fn Cx::effort_set_for_next_session(&mut self, &WorkerChoice) -> Result<Option<Effort>, Stop>, in impl<'a> Cx<'a>
 fn Cx::file_further_findings(&mut self, &'static str, impl Fn(&[String], &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gate_fixes_with(&mut self, impl Fn(&mut Cx<'_>, &Workspace, &Candidate, &SessionRef) -> Result<GateOrWhyNone, Stop> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gather<E: std::fmt::Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Gathered, Stop>, in impl Cx<'_>

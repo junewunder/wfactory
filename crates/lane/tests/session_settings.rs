@@ -63,7 +63,10 @@ fn efforts_logged(capture: &Capture) -> Vec<String> {
     capture
         .named("worker.selected")
         .iter()
-        .map(|event| event["effort"].clone())
+        .map(|event| {
+            assert_eq!(event["effort"], event["effort_set"], "each was set");
+            event["effort"].clone()
+        })
         .collect()
 }
 
@@ -119,36 +122,6 @@ fn an_effort_set_while_a_lane_works_reaches_its_next_session_and_not_the_one_tha
         .collect();
     assert_eq!(told, [Some("high"), Some("low")]);
     assert_eq!(efforts_logged(&capture), ["high", "low"]);
-}
-
-#[test]
-fn a_program_is_told_the_effort_set_for_its_next_session_and_what_a_begun_one_started_with() {
-    let harness = with_run();
-    let claim = harness.claim("fix the greeting");
-    let mut store = harness.store();
-    let mut setup = harness.setup(&mut store, &harness.worker);
-    let (default, second) = (WorkerChoice::default(), WorkerChoice::named("second"));
-    let mut cx = Cx::new(&mut setup, &claim);
-    let tree = cx.workspace().unwrap();
-    assert_eq!(cx.effort_set_for_next_session(&default).unwrap(), None);
-    set(&harness, SetFor::OpenRun, Effort::High);
-    let of_second = SettingValue::Effort(Effort::Max);
-    set_value(&harness.db, SetFor::OpenRun, Some("second"), of_second);
-    let high = Some(Effort::High);
-    assert_eq!(cx.effort_set_for_next_session(&default).unwrap(), high);
-    let max = Some(Effort::Max);
-    assert_eq!(cx.effort_set_for_next_session(&second).unwrap(), max);
-    harness.plan(SessionPlan::done("one"));
-    cx.session(&tree, &ask("one")).unwrap();
-    set(&harness, SetFor::OpenRun, Effort::Low);
-    let low = Some(Effort::Low);
-    assert_eq!(cx.effort_set_for_next_session(&default).unwrap(), low);
-
-    let mut again = Cx::new(&mut setup, &claim);
-    let tree = again.workspace().unwrap();
-    assert_eq!(again.effort_set_for_next_session(&default).unwrap(), high);
-    again.session(&tree, &ask("one")).unwrap();
-    assert_eq!(again.effort_set_for_next_session(&default).unwrap(), low);
 }
 
 #[test]

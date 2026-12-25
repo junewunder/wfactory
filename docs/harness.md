@@ -50,7 +50,6 @@ A session reaches the harness in one of two ways, through the same server, `<fac
   A factory can choose Claude Code, Codex CLI or its own worker for each step.
   A model alias such as `opus` lets the provider change the model between two sessions of one unit, so name a full model id when a change in quality or usage must have a commit behind it.
   `settings set` changes the model or effort for the open run, a kind of unit or one unit, over what the program and the worker name; each session reads it as it starts, and one that runs or has ended keeps its own.
-  A program that must know the effort beforehand asks `Cx::effort_set_for_next_session`; for a session that has begun, it answers with the one it started with.
   `up --model` and `up --effort` set the same for the run they open or change, before its first lane claims.
   `settings set --pause-below` changes the share of a plan's usage at which lanes pause, for the open run and if you like for one provider; lanes read it at each look, so it also ends a pause.
   `settings set --use-worker` sends sessions for which the program names no worker to another registered one, reviews too; the unit keeps its branch and work tree, and its next session starts a fresh conversation.
@@ -674,7 +673,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Done when a take claims the item the owner expects.
 6. **Start lanes.**
    Name each executable the lanes cannot run without, such as the worker's `claude`, with `Factory::requires`: `up` and `up --dry-run` then refuse, before they open or move a run, while it is not executable on the PATH the keeper gets.
-   With `Factory::refuses_up_when` they also refuse, in the factory's own words, a shell the factory cannot start from, such as one that sets a variable it stopped reading; no other command does, so lanes an older build started with that variable go on.
+   With `Factory::refuses_up_when` they also refuse, in the factory's own words, a shell the factory cannot start from, such as one that sets a variable it stopped reading; no other command does, so lanes an older build started with that variable go on, and neither does `up --back`, which starts the lanes with what the run's keeper already has.
    They refuse the same way while `gh` holds no sign-in for the checkout's host, if the factory uses `Factory::issue_lane` or `Factory::pull_requests`.
    While only a login session can read that sign-in, as from a desktop keyring, `up` starts the run and warns, as `status` does while the run is open, that the lanes lose it at a reboot, with the command that keeps it in a plain text file.
    A sign-in lost later stands in `status` under what waits on the owner, with the command that restores it, until a look for work succeeds.

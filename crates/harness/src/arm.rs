@@ -3,11 +3,13 @@ mod differences;
 mod parts;
 pub mod show;
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wf::{
-    Ask, ClaudeCode, Cx, Effort, Gathered, PayloadMisfit, Run, RunCheck, SignedDuration, Stop,
-    Unit, UnitId, WorkerChoice, json,
+    Ask, ClaudeCode, Effort, Gathered, PayloadMisfit, Run, RunCheck, SignedDuration, Unit, UnitId,
+    WorkerChoice, json,
 };
 
 use crate::arm::change::{Change, FORMS};
@@ -129,7 +131,6 @@ pub struct Session<'a> {
     pub attempt: u32,
     pub task: Task<'a>,
     pub picked_worker: Option<WorkerChoice>,
-    pub effort_set: Option<Effort>,
     pub issue: Gathered,
     pub pictures: &'a [Gathered],
     pub corrections: Option<Gathered>,
@@ -321,14 +322,6 @@ impl Arm {
         self.worker.clone().or(picked)
     }
 
-    pub fn effort_set(
-        &self,
-        cx: &mut Cx<'_>,
-        picked: Option<WorkerChoice>,
-    ) -> Result<Option<Effort>, Stop> {
-        cx.effort_set_for_next_session(&self.worker_or(picked).unwrap_or_default())
-    }
-
     fn runs_the_default(&self) -> bool {
         self.hidden_tool().is_some() || self.worker.as_ref().is_none_or(|it| it.name.is_none())
     }
@@ -388,7 +381,6 @@ impl Arm {
             attempt: _,
             task,
             picked_worker,
-            effort_set: _,
             issue: gathered_issue,
             pictures,
             corrections,
@@ -494,8 +486,9 @@ impl Arm {
 
     pub fn ask(&self, session: Session<'_>) -> Ask {
         let (unit, attempt, task) = (session.unit, session.attempt, session.task);
-        let fingerprint =
-            self.fingerprint_of_a_session(session.picked_worker.as_ref(), session.effort_set);
+        let picked = session.picked_worker.clone();
+        let fingerprint_at = |set| self.fingerprint_of_a_session(picked.as_ref(), set);
+        let by_effort = Effort::ALL.map(|set| (set.name(), fingerprint_at(Some(set))));
         let Built { ask, rules, guides } = self.build(session);
         tracing::info!(
             name: "arm.given",
@@ -503,7 +496,8 @@ impl Arm {
             attempt,
             task = task.name(),
             arm = self.name,
-            fingerprint,
+            fingerprint = fingerprint_at(None),
+            fingerprints_by_effort = %json!(BTreeMap::from(by_effort)),
             checked_by = self.checked_by.name(),
             worker = ask
                 .worker

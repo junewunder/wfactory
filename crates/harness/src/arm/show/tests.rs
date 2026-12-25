@@ -39,7 +39,6 @@ fn the_prompt_shown_is_the_one_a_sessions_ask_is_sent_with() {
                 feedback: "",
             },
             picked_worker: None,
-            effort_set: None,
             issue: placeholder(ASSIGNMENT).unwrap(),
             pictures: &[],
             corrections: None,

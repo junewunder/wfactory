@@ -167,13 +167,11 @@ pub fn maintain_under(
             Rounds::Passed(passed) => passed,
             Rounds::Ended(outcome) => return Ok(outcome),
         };
-        let effort_set = arm.effort_set(cx, passed.writer())?;
         let mut fix = arm.ask(Session {
             unit: cx.unit(),
             attempt: cx.attempt(),
             task: Task::Fix { issue: &at.key() },
             picked_worker: passed.writer(),
-            effort_set,
             issue: given.issue.clone(),
             pictures: &given.pictures,
             corrections: given.corrections.clone(),
@@ -618,7 +616,6 @@ mod tests {
                 attempt: 1,
                 task,
                 picked_worker: None,
-                effort_set: None,
                 issue: issue.clone(),
                 pictures: &[],
                 corrections: None,

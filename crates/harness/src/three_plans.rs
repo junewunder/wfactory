@@ -195,7 +195,6 @@ impl ThreePlans {
         let mut plans = Vec::new();
         let mut died = Vec::new();
         for planner in 1..=self.planners {
-            let effort_set = asked.arm.effort_set(cx, asked.worker.clone())?;
             let mut ask = asked.arm.ask(Session {
                 unit: cx.unit(),
                 attempt: cx.attempt(),
@@ -204,7 +203,6 @@ impl ThreePlans {
                     issue: asked.issue,
                 },
                 picked_worker: asked.worker.clone(),
-                effort_set,
                 issue: asked.given.issue.clone(),
                 pictures: &asked.given.pictures,
                 corrections: asked.given.corrections.clone(),

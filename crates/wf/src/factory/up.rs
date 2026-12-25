@@ -19,12 +19,6 @@ impl Factory {
         state_dir: &Path,
         out: Output,
     ) -> anyhow::Result<ExitCode> {
-        let kept_before = std::env::var(crate::up::KEPT_SETTINGS_ENV)
-            .ok()
-            .filter(|_| args.keep_settings);
-        if let Some(refused) = self.refused_in_this_shell(kept_before.is_some()) {
-            anyhow::bail!(refused);
-        }
         let root = crate::logging::main_checkout().context(
             "up keeps lanes working the main git checkout of the directory it runs in, even from one of its worktrees",
         )?;
@@ -38,6 +32,12 @@ impl Factory {
             )?;
             out.show(&line)?;
             return Ok(ExitCode::SUCCESS);
+        }
+        let kept_before = std::env::var(crate::up::KEPT_SETTINGS_ENV)
+            .ok()
+            .filter(|_| args.keep_settings);
+        if let Some(refused) = self.refused_in_this_shell(kept_before.is_some()) {
+            anyhow::bail!(refused);
         }
         let os = crate::up::systemd();
         let ignored = if args.keep_settings {

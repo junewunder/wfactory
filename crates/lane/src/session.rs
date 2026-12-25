@@ -1047,24 +1047,6 @@ impl<'a> Cx<'a> {
         Ok(choice.clone().given_to(named_in(set.as_ref())))
     }
 
-    pub fn effort_set_for_next_session(
-        &mut self,
-        choice: &WorkerChoice,
-    ) -> Result<Option<Effort>, Stop> {
-        if self.taken_by.is_some() {
-            return Ok(None);
-        }
-        if let Some(begun) = self.next_session_begun()? {
-            let kept = tracker::started_with(self.store.sql()?, begun).map_err(Error::from)?;
-            return Ok(kept.effort());
-        }
-        let given = self.choice_as_given(choice)?;
-        let name = given.name.as_deref().unwrap_or(DEFAULT_WORKER);
-        let set =
-            tracker::session_settings(self.store.sql()?, &self.unit, name).map_err(Error::from)?;
-        Ok(set.effort())
-    }
-
     pub(crate) fn who_held(
         &self,
         session: &SessionRef,
@@ -1292,20 +1274,21 @@ impl<'a> Cx<'a> {
             }
         };
         let (ask, worker) = (&ask, ask.worker);
-        let choice = as_set(
-            &ask.choice,
-            &tracker::started_with(self.store.sql()?, in_flight.effect).map_err(Error::from)?,
-        );
+        let started_with =
+            tracker::started_with(self.store.sql()?, in_flight.effect).map_err(Error::from)?;
+        let choice = as_set(&ask.choice, &started_with);
         tracing::info!(
             name: "worker.selected",
             unit = self.unit.id.0,
             attempt = self.attempt,
+            effect = in_flight.effect,
             job = job.id.0,
             session = pinned.as_ref().map(SessionStart::id),
             worker = ask.choice.name.as_deref().unwrap_or("default"),
             provider = worker.provider(),
             model = worker.asked_model(&choice),
             effort = worker.asked_effort(&choice).map(Effort::name),
+            effort_set = started_with.effort().map(Effort::name),
             permission_mode = worker
                 .asked_permission_mode(&choice)
                 .map(PermissionMode::name),

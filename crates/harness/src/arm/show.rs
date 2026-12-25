@@ -224,7 +224,6 @@ fn build_for_a_placeholder(arm: &Arm, task: Task<'_>, plans: Option<&Plans>) -> 
         attempt: 1,
         task,
         picked_worker: None,
-        effort_set: None,
         issue: placeholder(ASSIGNMENT)?,
         pictures: &[],
         corrections: None,

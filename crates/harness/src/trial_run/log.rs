@@ -2,6 +2,7 @@ use std::path::Path;
 
 use experiments::{Arm, Usage, Worker};
 use logdb::EventRow;
+use mining::Fingerprints;
 use wf::anyhow::{Context, Result};
 use wf::{Value, json};
 
@@ -94,14 +95,21 @@ impl Told {
         let used = cost::logged_usage(&reader)?;
         let asks = rows("arm.given")?;
         let given = asks.first().map(|ask| &ask.fields);
+        let selected = rows("worker.selected")?;
+        let builds = the_one_that_builds(&selected, &asks).map(|event| &event.fields);
         let arm = match given {
             None => asked.clone(),
             Some(given) => Arm {
                 name: text(given, "arm").context("arm.given names no arm")?,
-                fingerprint: text(given, "fingerprint").context("arm.given has no fingerprint")?,
+                fingerprint: Fingerprints::logged(
+                    &given["fingerprint"],
+                    &given["fingerprints_by_effort"],
+                )
+                .of_a_session_at(builds.and_then(|event| event["effort_set"].as_str()))
+                .context("arm.given has no fingerprint for the effort its session ran at")?
+                .to_owned(),
             },
         };
-        let selected = rows("worker.selected")?;
         let mut sessions: Vec<String> = Vec::new();
         for id in selected
             .iter()
@@ -113,10 +121,7 @@ impl Told {
         }
         Ok(Told {
             arm,
-            worker: worker(
-                the_one_that_builds(&selected, &asks).map(|event| &event.fields),
-                given.unwrap_or(&Value::Null),
-            ),
+            worker: worker(builds, given.unwrap_or(&Value::Null)),
             sessions,
             outcome: events("run.ended")?
                 .last()

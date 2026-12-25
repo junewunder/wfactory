@@ -22,7 +22,6 @@ fn session(unit: i64, task: Task<'_>) -> Session<'_> {
         attempt: 2,
         task,
         picked_worker: None,
-        effort_set: None,
         issue: gathered(ASSIGNMENT, 100),
         pictures: &[],
         corrections: None,
@@ -340,6 +339,14 @@ fn each_ask_logs_what_the_arm_gave() {
         .map(|event| event.fields)
         .collect();
     let fingerprint = current().fingerprint(&worker::claude());
+    let by_effort = |arm: &Arm, picked: Option<&str>| {
+        let picked = picked.map(WorkerChoice::named);
+        let at = wf::Effort::ALL.map(|set| {
+            let print = arm.fingerprint_of_a_session(picked.as_ref(), Some(set));
+            (set.name(), print)
+        });
+        json!(std::collections::BTreeMap::from(at)).to_string()
+    };
     let given = |unit: i64, task: &str, worker: &str, inputs: &str, bytes: usize, ask: &Ask| {
         json!({
             "unit": unit,
@@ -347,6 +354,7 @@ fn each_ask_logs_what_the_arm_gave() {
             "task": task,
             "arm": "current",
             "fingerprint": fingerprint,
+            "fingerprints_by_effort": by_effort(&current(), (worker == "codex").then_some(worker)),
             "checked_by": "whole_check",
             "worker": worker,
             "checks": "xtask_check",
@@ -371,6 +379,7 @@ fn each_ask_logs_what_the_arm_gave() {
     );
     without_read_inputs["arm"] = json!(hiding.name);
     without_read_inputs["fingerprint"] = json!(hiding.fingerprint(&worker::claude()));
+    without_read_inputs["fingerprints_by_effort"] = json!(by_effort(&hiding, None));
     without_read_inputs["hidden_tool"] = json!("read_inputs");
     assert_eq!(
         logged,

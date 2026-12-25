@@ -415,8 +415,13 @@ fn trials_whose_sessions_differ_only_by_an_effort_set_for_the_unit_have_other_fi
             ]));
         }
         succeeds(world.trial(&["lane", "--name", "t", "--until-empty"]));
-        let given = logged(&world.at("state"), "arm.given");
-        given[0]["fingerprint"].as_str().unwrap().to_owned()
+        let state = world.at("state");
+        let given = &logged(&state, "arm.given")[0];
+        let started = &logged(&state, "worker.selected")[0];
+        mining::Fingerprints::logged(&given["fingerprint"], &given["fingerprints_by_effort"])
+            .of_a_session_at(started["effort_set"].as_str())
+            .unwrap()
+            .to_owned()
     };
     let [unset, named_in_code, low, max] = std::thread::scope(|scope| {
         [None, Some("high"), Some("low"), Some("max")]
