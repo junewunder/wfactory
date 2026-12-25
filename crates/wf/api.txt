@@ -2370,6 +2370,10 @@ fn Plan::how_to_sign_in(self) -> String, in impl Plan
 fn Plan::name(self) -> &'static str, in impl Plan
 fn Plan::named_in(&str) -> Option<(Plan, &str)>, in impl Plan
 fn Plan::with_level(self, &store::Store, u32) -> Result<lane::usage::PlanWithLevel, tracker::error::Error>, in impl Plan
+fn PrepareTree::copy(&self, &[&str]) -> Result<(), String>, in impl PrepareTree<'_>
+fn PrepareTree::copy_if_there(&self, &[&str]) -> Result<(), String>, in impl PrepareTree<'_>
+fn PrepareTree::link(&self, &[&str]) -> Result<(), String>, in impl PrepareTree<'_>
+fn PrepareTree::link_if_there(&self, &[&str]) -> Result<(), String>, in impl PrepareTree<'_>
 fn QueueCap::number(self) -> u32, in impl QueueCap
 fn QueueCap::of(Option<&tracker::runs::Run>, u32) -> QueueCap, in impl QueueCap
 fn QuietHours::are_on(&self, jiff::Timestamp, &jiff::tz::TimeZone) -> bool, in impl QuietHours

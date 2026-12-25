@@ -60,7 +60,7 @@ impl IgnoredFiles {
     }
 }
 
-fn removed(path: &Path) -> std::io::Result<()> {
+pub(crate) fn removed(path: &Path) -> std::io::Result<()> {
     let removed = std::fs::symlink_metadata(path).and_then(|found| {
         if found.is_dir() {
             std::fs::remove_dir_all(path)

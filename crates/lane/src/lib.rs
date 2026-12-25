@@ -44,6 +44,7 @@ mod findings;
 mod finished_check;
 mod fixes_asked;
 mod forgotten;
+mod from_the_checkout;
 mod further_findings;
 mod gather;
 mod gh_log;

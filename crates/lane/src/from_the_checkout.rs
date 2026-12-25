@@ -1,0 +1,270 @@
+use std::fmt::Display;
+use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Component, Path, PathBuf};
+
+use crate::git::Git;
+use crate::ignored_files::removed;
+use crate::{DEFAULT_GIT_LIMIT, PrepareTree};
+
+const GIT: Git<'static> = Git::limited_to(DEFAULT_GIT_LIMIT);
+const OWNER_MAY_CHANGE_IT: u32 = 0o700;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum As {
+    Link,
+    Copy,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IfMissing {
+    Refuse,
+    LeaveOut,
+}
+
+impl PrepareTree<'_> {
+    pub fn link(&self, paths: &[&str]) -> Result<(), String> {
+        self.bring_all(paths, As::Link, IfMissing::Refuse)
+    }
+
+    pub fn link_if_there(&self, paths: &[&str]) -> Result<(), String> {
+        self.bring_all(paths, As::Link, IfMissing::LeaveOut)
+    }
+
+    pub fn copy(&self, paths: &[&str]) -> Result<(), String> {
+        self.bring_all(paths, As::Copy, IfMissing::Refuse)
+    }
+
+    pub fn copy_if_there(&self, paths: &[&str]) -> Result<(), String> {
+        self.bring_all(paths, As::Copy, IfMissing::LeaveOut)
+    }
+
+    fn bring_all(&self, paths: &[&str], how: As, if_missing: IfMissing) -> Result<(), String> {
+        let checkout = std::path::absolute(self.checkout).map_err(cannot("find", self.checkout))?;
+        let real_tree = self
+            .tree
+            .canonicalize()
+            .map_err(cannot("find", self.tree))?;
+        if checkout.canonicalize().map_err(cannot("find", &checkout))? == real_tree {
+            return Err(format!(
+                "{} is the main checkout itself, and nothing is brought into that",
+                self.tree.display()
+            ));
+        }
+        for path in paths {
+            let bringing = Bringing {
+                checkout: &checkout,
+                tree: self.tree,
+                real_tree: &real_tree,
+                named: plain(path)?,
+                how,
+            };
+            bringing.bring(if_missing)?;
+        }
+        Ok(())
+    }
+}
+
+struct Bringing<'a> {
+    checkout: &'a Path,
+    tree: &'a Path,
+    real_tree: &'a Path,
+    named: PathBuf,
+    how: As,
+}
+
+impl Bringing<'_> {
+    fn bring(&self, if_missing: IfMissing) -> Result<(), String> {
+        let named = self.named.display();
+        self.refuse_below_a_link()?;
+        if let Some(tracked) = self.first_listed(&["--cached"])? {
+            return Err(format!(
+                "git tracks {tracked}, so {named} cannot be brought in from the main checkout: the work tree has its own. Name only paths that git ignores"
+            ));
+        }
+        let source = self.checkout.join(&self.named);
+        match source.metadata() {
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return match if_missing {
+                    IfMissing::LeaveOut => Ok(()),
+                    IfMissing::Refuse => Err(format!(
+                        "{named} is missing from the main checkout: create {}, or have the factory call it optional with link_if_there or copy_if_there",
+                        source.display()
+                    )),
+                };
+            }
+            Err(error) => return Err(cannot("read", &source)(error)),
+        }
+        if let Some(own) = self.first_listed(&["--others", "--exclude-standard"])? {
+            return Err(format!(
+                "the work tree already has {own}, which git does not ignore, so {named} is not put in its place"
+            ));
+        }
+        let made = self.tree.join(&self.named);
+        removed(&made).map_err(cannot("replace", &made))?;
+        if let Some(parent) = made.parent() {
+            std::fs::create_dir_all(parent).map_err(cannot("create", parent))?;
+        }
+        for path in self.ignored_parts()? {
+            match self.how {
+                As::Link => {
+                    let (source, made) = (self.checkout.join(&path), self.tree.join(&path));
+                    std::os::unix::fs::symlink(source, &made).map_err(cannot("link", &made))?;
+                }
+                As::Copy => self.copy(&path, &mut Vec::new())?,
+            }
+        }
+        Ok(())
+    }
+
+    fn refuse_below_a_link(&self) -> Result<(), String> {
+        let link = self
+            .named
+            .ancestors()
+            .skip(1)
+            .find(|above| self.tree.join(above).is_symlink() && !above.as_os_str().is_empty());
+        link.map_or(Ok(()), |link| {
+            Err(format!(
+                "{} in the work tree is a symbolic link, so {} would be written outside the tree: name one of the two",
+                link.display(),
+                self.named.display()
+            ))
+        })
+    }
+
+    fn first_listed(&self, which: &[&str]) -> Result<Option<String>, String> {
+        let named = self.named.to_string_lossy();
+        let mut args = vec!["--literal-pathspecs", "ls-files", "-z"];
+        args.extend(which);
+        args.extend(["--", &named]);
+        let listed = GIT.bytes(self.tree, &args, None).map_err(said)?;
+        Ok(listed
+            .split(|byte| *byte == 0)
+            .find(|name| !name.is_empty())
+            .map(|name| String::from_utf8_lossy(name).into_owned()))
+    }
+
+    fn ignored_parts(&self) -> Result<Vec<PathBuf>, String> {
+        let mut parts = Vec::new();
+        let mut asked = vec![self.named.clone()];
+        while !asked.is_empty() {
+            if self.how == As::Copy {
+                for folder in asked.iter().filter(|path| self.is_folder(path)) {
+                    self.make_folder(folder)?;
+                }
+            }
+            let ignored = GIT.ignored(self.tree, &asked).map_err(said)?;
+            let mut inside = Vec::new();
+            for path in asked {
+                if ignored.contains(&path) {
+                    parts.push(path);
+                } else if self.is_folder(&path) {
+                    self.make_folder(&path)?;
+                    inside.extend(self.entries(&path)?);
+                } else {
+                    return Err(format!(
+                        "git does not ignore {} in the work tree, so it would enter the unit's commits: add it to .gitignore, or name only ignored paths",
+                        path.display()
+                    ));
+                }
+            }
+            asked = inside;
+        }
+        Ok(parts)
+    }
+
+    fn is_folder(&self, path: &Path) -> bool {
+        (self.how == As::Link || self.link_that_stays_inside(path).is_none())
+            && self.checkout.join(path).is_dir()
+    }
+
+    fn entries(&self, folder: &Path) -> Result<Vec<PathBuf>, String> {
+        let source = self.checkout.join(folder);
+        std::fs::read_dir(&source)
+            .and_then(|entries| {
+                entries
+                    .map(|entry| entry.map(|entry| folder.join(entry.file_name())))
+                    .collect()
+            })
+            .map_err(cannot("read", &source))
+    }
+
+    fn make_folder(&self, folder: &Path) -> Result<(), String> {
+        let made = self.tree.join(folder);
+        std::fs::create_dir_all(&made).map_err(cannot("create", &made))
+    }
+
+    fn link_that_stays_inside(&self, path: &Path) -> Option<PathBuf> {
+        let target = std::fs::read_link(self.checkout.join(path)).ok()?;
+        let folders_above = path
+            .strip_prefix(&self.named)
+            .ok()?
+            .components()
+            .count()
+            .checked_sub(1)?;
+        let climbs = target
+            .components()
+            .take_while(|part| *part == Component::ParentDir)
+            .count();
+        let then_only_descends = target
+            .components()
+            .skip(climbs)
+            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+        (climbs <= folders_above && then_only_descends).then_some(target)
+    }
+
+    fn copy(&self, path: &Path, inside: &mut Vec<PathBuf>) -> Result<(), String> {
+        let (source, made) = (self.checkout.join(path), self.tree.join(path));
+        if let Some(target) = self.link_that_stays_inside(path) {
+            return std::os::unix::fs::symlink(target, &made).map_err(cannot("link", &made));
+        }
+        let found = source.metadata().map_err(cannot("copy", &source))?;
+        if found.is_file() {
+            return std::fs::copy(&source, &made)
+                .map(|_| ())
+                .map_err(cannot("copy", &source));
+        }
+        if !found.is_dir() {
+            return Err(format!(
+                "{} is neither a file nor a folder, so it cannot be copied",
+                source.display()
+            ));
+        }
+        let real = source.canonicalize().map_err(cannot("read", &source))?;
+        if self.real_tree.starts_with(&real) || inside.contains(&real) {
+            return Err(format!(
+                "{} leads back to a folder that holds it or the work tree, so a copy of it would have no end",
+                source.display()
+            ));
+        }
+        self.make_folder(path)?;
+        inside.push(real);
+        for entry in self.entries(path)? {
+            self.copy(&entry, inside)?;
+        }
+        inside.pop();
+        let mode = found.permissions().mode() | OWNER_MAY_CHANGE_IT;
+        std::fs::set_permissions(&made, std::fs::Permissions::from_mode(mode))
+            .map_err(cannot("set the permissions of", &made))
+    }
+}
+
+fn plain(path: &str) -> Result<PathBuf, String> {
+    let parts: Vec<Component<'_>> = Path::new(path).components().collect();
+    let is_plain = |part: &Component<'_>| matches!(part, Component::Normal(name) if !name.eq_ignore_ascii_case(".git"));
+    if parts.is_empty() || !parts.iter().all(is_plain) {
+        return Err(format!(
+            "{path:?} cannot be brought in: name a path from the top of the main checkout, with no .., . or .git in it"
+        ));
+    }
+    Ok(parts.iter().collect())
+}
+
+fn cannot<E: Display>(what: &str, path: &Path) -> impl FnOnce(E) -> String {
+    move |error| format!("cannot {what} {}: {error}", path.display())
+}
+
+fn said(error: impl Display) -> String {
+    error.to_string()
+}
