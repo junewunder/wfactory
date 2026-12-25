@@ -160,6 +160,10 @@ const NOT_SHOWN: &[(&str, &str)] = &[
         "main makes it from scopes and scope_of, which are shown",
     ),
     (
+        "refuses_up_when",
+        "up prints why it refuses, and a function has nothing to list before that",
+    ),
+    (
         "names_within",
         "job room shows the names it gives where such a factory's job runs",
     ),

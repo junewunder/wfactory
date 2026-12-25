@@ -19,6 +19,12 @@ impl Factory {
         state_dir: &Path,
         out: Output,
     ) -> anyhow::Result<ExitCode> {
+        let kept_before = std::env::var(crate::up::KEPT_SETTINGS_ENV)
+            .ok()
+            .filter(|_| args.keep_settings);
+        if let Some(refused) = self.refused_in_this_shell(kept_before.is_some()) {
+            anyhow::bail!(refused);
+        }
         let root = crate::logging::main_checkout().context(
             "up keeps lanes working the main git checkout of the directory it runs in, even from one of its worktrees",
         )?;
@@ -35,8 +41,7 @@ impl Factory {
         }
         let os = crate::up::systemd();
         let ignored = if args.keep_settings {
-            let before = std::env::var(crate::up::KEPT_SETTINGS_ENV).ok();
-            let before = crate::up::ignored_before_up_started_again(before)?;
+            let before = crate::up::ignored_before_up_started_again(kept_before)?;
             let named = &args.change_setting;
             if let Some(kept) = self.settings_kept(&os, state_dir, named, before.as_deref())? {
                 return Err(kept.start_up_again_with_them());
@@ -72,6 +77,13 @@ impl Factory {
             }
         }
         Ok(ExitCode::SUCCESS)
+    }
+
+    fn refused_in_this_shell(&self, has_the_runs_variables: bool) -> Option<String> {
+        if has_the_runs_variables {
+            return None;
+        }
+        self.refuses_up_when.iter().find_map(|why| why())
     }
 
     pub(super) fn settings_kept(
@@ -410,6 +422,22 @@ pub(super) mod tests {
 
     pub(in crate::factory) fn asks_no_worker() -> Factory {
         Factory::new("f").env("PATH", "/no-worker-here")
+    }
+
+    #[test]
+    fn a_factorys_refusal_of_this_shell_does_not_count_against_the_runs_own_variables() {
+        let factory = asks_no_worker()
+            .refuses_up_when(|| None)
+            .refuses_up_when(|| Some(String::from("unset FOLD_MODE")));
+        assert_eq!(
+            factory.refused_in_this_shell(false).as_deref(),
+            Some("unset FOLD_MODE")
+        );
+        assert_eq!(
+            factory.refused_in_this_shell(true),
+            None,
+            "With --keep-settings up starts itself again with what the run has, which --change-setting settles"
+        );
     }
 
     pub(in crate::factory) fn up_said(

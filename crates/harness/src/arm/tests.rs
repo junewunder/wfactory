@@ -22,6 +22,7 @@ fn session(unit: i64, task: Task<'_>) -> Session<'_> {
         attempt: 2,
         task,
         picked_worker: None,
+        effort_set: None,
         issue: gathered(ASSIGNMENT, 100),
         pictures: &[],
         corrections: None,
@@ -385,5 +386,41 @@ fn each_ask_logs_what_the_arm_gave() {
             given(8, "fix", "codex", "assignment.json", 100, &asked[1]),
             without_read_inputs,
         ]
+    );
+}
+
+#[test]
+fn a_sessions_fingerprint_takes_in_the_effort_set_for_it_and_not_the_one_named_in_code() {
+    use crate::effort::OF_CLAUDE;
+    let of = |picked: Option<&str>, set| {
+        let picked = picked.map(WorkerChoice::named);
+        current().fingerprint_of_a_session(picked.as_ref(), set)
+    };
+    let unset = current().fingerprint(&worker::claude());
+    let low = Some(wf::Effort::Low);
+    assert_eq!(of(None, None), unset);
+    assert_eq!(of(None, Some(OF_CLAUDE)), unset);
+    assert_eq!(
+        of(None, low),
+        current().fingerprint(&worker::claude().effort(wf::Effort::Low))
+    );
+    assert_eq!(of(Some("codex"), None), unset);
+    let codex = [low, Some(OF_CLAUDE)].map(|set| of(Some("codex"), set));
+    let seen = std::collections::BTreeSet::from([
+        unset,
+        of(None, low),
+        codex[0].clone(),
+        codex[1].clone(),
+    ]);
+    assert_eq!(
+        seen.len(),
+        4,
+        "Tell a Codex session at a set effort from one at Codex's own, also where Claude's is the same: {seen:?}"
+    );
+    let hiding = named(Some("current+no-tool-read_inputs".into())).unwrap();
+    assert_eq!(
+        hiding.fingerprint_of_a_session(None, low),
+        hiding.fingerprint(&worker::claude().effort(wf::Effort::Low)),
+        "A worker that hides a tool is Claude all the same"
     );
 }

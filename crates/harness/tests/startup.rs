@@ -227,28 +227,80 @@ fn a_second_arm_the_factory_cannot_compare_is_refused_and_a_known_one_reaches_it
 }
 
 #[test]
-fn a_misspelled_effort_is_refused_at_startup_and_lanes_are_always_given_claudes() {
-    let checkout = Checkout::new();
-    for name in ["WFACTORY_CLAUDE_EFFORT", "WFACTORY_CODEX_EFFORT"] {
-        let misspelled = refusal(&checkout.previews_up(&[(name, "hihg")]));
-        assert!(
-            misspelled.contains(name) && misspelled.contains("low, medium, high, xhigh or max"),
-            "{misspelled}"
-        );
-    }
-    let seen = checkout.at().join("given-to-lanes");
-    let tells = format!(
-        "#!/bin/sh\necho \"$WFACTORY_CLAUDE_EFFORT\" > '{}'\n",
-        seen.display()
-    );
-    os::write_program(checkout.at().join("bin/gh"), tells).unwrap();
-    for (env, given) in [
-        (&[][..], "high\n"),
-        (&[("WFACTORY_CLAUDE_EFFORT", "medium")], "medium\n"),
+fn up_from_a_shell_that_sets_an_old_effort_variable_starts_nothing_and_names_the_command() {
+    let model = ("WFACTORY_CODEX_MODEL", "test-model");
+    for (name, worker) in [
+        ("WFACTORY_CLAUDE_EFFORT", "default"),
+        ("WFACTORY_CODEX_EFFORT", "codex"),
     ] {
-        let up = checkout.previews_up(env);
-        assert!(up.status.success(), "{up:?}");
-        assert_eq!(std::fs::read_to_string(&seen).unwrap(), given);
+        let checkout = Checkout::new();
+        checkout.installs("codex");
+        let env = [(name, "medium"), model];
+        for up in [&["up", "--lanes", "1"][..], &["up", "--dry-run"]] {
+            let refused = refusal(&checkout.says(up, &env));
+            let command = format!(
+                "env -u {name} wfactory up --change-setting {name} --effort medium --worker {worker} --note WHY"
+            );
+            assert!(refused.contains(&command), "{refused}");
+        }
+        let store = checkout.at().join(".wf").join(wf::DATABASE_FILE);
+        assert!(!store.exists(), "up opened the store to start a run");
+        let set = [
+            "settings", "set", "--kind", "issue", "--effort", "medium", "--worker", worker,
+            "--note", "x",
+        ];
+        let set = checkout.says(&set, &env);
+        assert!(
+            set.status.success(),
+            "Refuse up alone: lanes of a run an older build started still carry {name}: {set:?}"
+        );
+        assert!(store.exists(), "{}", store.display());
+    }
+}
+
+#[test]
+fn the_command_up_names_is_one_it_takes_and_lanes_are_given_no_effort_variable() {
+    let checkout = Checkout::new();
+    let seen = checkout.at().join("given-to-lanes");
+    let tells = format!("#!/bin/sh\nexport -p > '{}'\n", seen.display());
+    os::write_program(checkout.at().join("bin/gh"), tells).unwrap();
+    let up = [
+        "up",
+        "--dry-run",
+        "--change-setting",
+        "WFACTORY_CLAUDE_EFFORT",
+        "--effort",
+        "medium",
+        "--worker",
+        "default",
+        "--note",
+        "WHY",
+    ];
+    let up = checkout.says(&up, &[]);
+    assert!(up.status.success(), "{up:?}");
+    let given = std::fs::read_to_string(&seen).unwrap();
+    assert!(given.contains("WFACTORY_RED_BASE="), "{given}");
+    assert!(!given.contains("_EFFORT="), "{given}");
+}
+
+#[test]
+fn with_no_setting_claude_works_at_the_effort_named_in_code_and_codex_at_its_own() {
+    let checkout = Checkout::new();
+    let old = [
+        ("WFACTORY_CODEX_MODEL", "test-model"),
+        ("WFACTORY_CLAUDE_EFFORT", "low"),
+        ("WFACTORY_CODEX_EFFORT", "low"),
+    ];
+    let said = checkout.says(&["--json", "describe", "workers"], &old);
+    let said: serde_json::Value = serde_json::from_slice(&said.stdout).unwrap();
+    let workers = said["workers"].as_array().unwrap();
+    assert!(workers.iter().any(|worker| worker["provider"] == "codex"));
+    for worker in workers {
+        let effort = match worker["provider"].as_str() {
+            Some("claude") => serde_json::json!("high"),
+            _ => serde_json::Value::Null,
+        };
+        assert_eq!(worker["effort"], effort, "{worker:#}");
     }
 }
 

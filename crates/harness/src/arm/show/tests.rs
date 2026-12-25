@@ -18,11 +18,11 @@ fn current() -> Arm {
 }
 
 fn shown(name: &str) -> Shown {
-    Shown::of(&arm(name)).unwrap()
+    Shown::of(&arm(name), worker::claude()).unwrap()
 }
 
 fn found(fingerprint: &str) -> Result<Arm> {
-    with_fingerprint(fingerprint, &worker::claude())
+    with_fingerprint(fingerprint, &worker::claude()).map(|(arm, _)| arm)
 }
 
 #[test]
@@ -39,6 +39,7 @@ fn the_prompt_shown_is_the_one_a_sessions_ask_is_sent_with() {
                 feedback: "",
             },
             picked_worker: None,
+            effort_set: None,
             issue: placeholder(ASSIGNMENT).unwrap(),
             pictures: &[],
             corrections: None,
@@ -229,4 +230,15 @@ fn a_fingerprint_finds_each_standing_arm_and_each_with_one_change() {
             assert_eq!(found.unwrap(), name);
         }
     }
+}
+
+#[test]
+fn a_fingerprint_finds_the_arm_and_the_effort_that_was_set_for_its_session() {
+    let low = worker::claude().effort(Effort::Low);
+    let fingerprint = arm(MINIMAL).fingerprint(&low);
+    let (arm, worker) = with_fingerprint(&fingerprint, &worker::claude()).unwrap();
+    assert_eq!(arm.name, MINIMAL);
+    let shown = Shown::of(&arm, worker).unwrap();
+    assert_eq!(shown.fingerprint, fingerprint);
+    assert!(shown.human().contains("at effort low"));
 }

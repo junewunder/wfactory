@@ -236,6 +236,7 @@ fn one_try(
             Some(plans) => plans.before_a_repair(&feedback),
             None => feedback.clone(),
         };
+        let effort_set = arm.effort_set(cx, attempt.writer())?;
         let mut ask = given.offers(arm.ask(Session {
             unit: cx.unit(),
             attempt: cx.attempt(),
@@ -244,6 +245,7 @@ fn one_try(
                 feedback: &told,
             },
             picked_worker: attempt.writer(),
+            effort_set,
             issue: issue.clone(),
             pictures,
             corrections: corrections.clone(),

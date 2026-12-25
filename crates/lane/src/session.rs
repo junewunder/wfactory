@@ -1047,6 +1047,24 @@ impl<'a> Cx<'a> {
         Ok(choice.clone().given_to(named_in(set.as_ref())))
     }
 
+    pub fn effort_set_for_next_session(
+        &mut self,
+        choice: &WorkerChoice,
+    ) -> Result<Option<Effort>, Stop> {
+        if self.taken_by.is_some() {
+            return Ok(None);
+        }
+        if let Some(begun) = self.next_session_begun()? {
+            let kept = tracker::started_with(self.store.sql()?, begun).map_err(Error::from)?;
+            return Ok(kept.effort());
+        }
+        let given = self.choice_as_given(choice)?;
+        let name = given.name.as_deref().unwrap_or(DEFAULT_WORKER);
+        let set =
+            tracker::session_settings(self.store.sql()?, &self.unit, name).map_err(Error::from)?;
+        Ok(set.effort())
+    }
+
     pub(crate) fn who_held(
         &self,
         session: &SessionRef,

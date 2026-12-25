@@ -52,8 +52,6 @@ fn friction_command(state: &Path, args: &[&str]) -> Command {
         .env_remove("WFACTORY_CODEX_MODEL")
         .env_remove("WFACTORY_CODEX_SHARE")
         .env_remove("WFACTORY_CODEX_REVIEWS")
-        .env_remove("WFACTORY_CLAUDE_EFFORT")
-        .env_remove("WFACTORY_CODEX_EFFORT")
         .env_remove("WFACTORY_RED_BASE")
         .env_remove("WFACTORY_CHOSEN_TESTS")
         .env_remove("WFACTORY_SECOND_ARM")
