@@ -324,7 +324,6 @@ fn quotes(state_dir: &Path) -> anyhow::Result<Vec<Quote>> {
             .filter(|_| tells_why_refused(&fields))
             .and_then(|message| asked.get(&message));
         let unit = unit_named_in(&fields)
-            .or(refused.map(|asked| asked.by_unit))
             .or_else(|| asked_by.get(&question?).copied())
             .or_else(|| around.and_then(|around| around.unit))
             .or_else(|| {
@@ -337,7 +336,14 @@ fn quotes(state_dir: &Path) -> anyhow::Result<Vec<Quote>> {
                 .and_then(|around| around.step.as_deref())
                 .is_some_and(|step| STEPS_OF_A_SESSION.contains(&step));
         let of_unit = || unit.map_or_else(Vec::new, |unit| whose.of_unit(unit));
-        let of: Vec<OfWhom> = if [CONFLICT_MOVED, CONFLICT_REUSED].contains(&name.as_str()) {
+        let of: Vec<OfWhom> = if let Some(asked) = refused {
+            asked
+                .by_units
+                .iter()
+                .filter(|unit| whose.a_session_ran_for(**unit))
+                .map(|unit| (Some(*unit), whose.of_unit(*unit)))
+                .collect()
+        } else if [CONFLICT_MOVED, CONFLICT_REUSED].contains(&name.as_str()) {
             let sessions = whose.of_settled_conflict(event);
             let settled_by_one = !sessions.is_empty();
             settled_by_one

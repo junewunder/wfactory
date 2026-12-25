@@ -303,6 +303,11 @@ Everything it promises nothing about is the factory's own Rust.
   A sender that answers later than that has its message sent again, so give it a shorter time limit of its own.
   `ntfy::register(factory)` of `crates/ntfy` is a sender for an ntfy server the operator runs, and adds `ntfy test`, whose `--help` shows the file each operator writes for themselves.
   A message can also come twice when the keeper was killed before it recorded the answer.
+  `Factory::holds_messages_in` sets a function that gives the operator's quiet hours, read before each send; `ntfy::register` takes them from the operator's file.
+  In those hours, by the machine's local time, a message whose kind is not among those that ring anyway stays in the store, and the first look after them sends all that was held as one: how many questions, stuck units and other things, and up to 8 titles in `Message::held`.
+  By default a broken branch rings, and the end of a run that still had work.
+  What was settled meanwhile is left out: a question answered or withdrawn, a unit no longer stuck, a branch that passes again, a lane brought back, a stall or a long hold that is over, a stack check that passed since, a planned command settled, and "all wait on the owner" once something moves.
+  A run that ends in the quiet hours sends all that is held together with its end, since no keeper runs after it.
   At the end of a run the keeper keeps trying for a minute, and leaves the rest to the next run's keeper.
 - A run keeps its own copy of the factory.
   Only `up` moves the keeper, lanes and landers to another wf build.

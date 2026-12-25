@@ -2,8 +2,9 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use test_services::HttpServer;
-use wf::{Message, MessageOption, NewsKind};
+use wf::{Message, MessageKind, MessageOption, NewsKind, QuietHours};
 
+use crate::operator_file::quiet_hours;
 use crate::sender::Sender;
 
 const TOKEN: &str = "tk_synthetic/0123456789abcdef";
@@ -54,10 +55,11 @@ impl Operator {
             label: label.to_owned(),
         };
         Sender::with(self.file(), self.curl()).send(&Message {
-            kind: NewsKind::QuestionAsked,
+            kind: MessageKind::News(NewsKind::QuestionAsked),
             factory: String::from("toy"),
             line: line.to_owned(),
             options: vec![option("short", "Short ones"), option("long", "Long ones")],
+            held: Vec::new(),
         })
     }
 
@@ -185,6 +187,18 @@ fn a_file_that_cannot_be_used_is_named_with_what_to_change_and_quotes_no_token()
         (&token_in_the_file, "unknown field `token`"),
         ("topic = \"maps\"", "missing field `server`"),
         (
+            "server = \"https://ntfy.example.org\"\ntopic = \"maps\"\nquiet_hours = \"23-8\"",
+            "quiet_hours: \"23-8\" is not hours of the day",
+        ),
+        (
+            "server = \"https://ntfy.example.org\"\ntopic = \"maps\"\nring_anyway = [\"branch_broken\"]",
+            "add quiet_hours",
+        ),
+        (
+            "server = \"https://ntfy.example.org\"\ntopic = \"maps\"\nquiet_hours = \"23:00-08:00\"\nring_anyway = [\"branch\"]",
+            "\"branch\", which is no kind of news: use any of question_asked,",
+        ),
+        (
             "server = \"ntfy.example.org\"\ntopic = \"maps\"",
             "begins with https://",
         ),
@@ -217,4 +231,50 @@ fn a_text_longer_than_ntfy_takes_is_cut_between_letters() {
     Operator::of(&server).sends(&"ü".repeat(4000)).unwrap();
     let body: Value = serde_json::from_str(&server.heard()[0].body).unwrap();
     assert_eq!(body["message"], format!("{}…", "ü".repeat(1500)));
+}
+
+#[test]
+fn quiet_hours_come_from_the_operators_file_with_the_kinds_that_ring_anyway() {
+    let read = |lines: &str| {
+        let file = format!("server = \"https://ntfy.example.org\"\ntopic = \"maps\"\n{lines}");
+        quiet_hours(&Operator::who_wrote(&file).file())
+    };
+    let night = QuietHours::new("23:00-08:00".parse().unwrap());
+    assert_eq!(read("quiet_hours = \"23:00-08:00\""), Some(night.clone()));
+    assert_eq!(
+        read(crate::operator_file::QUIET_EXAMPLE),
+        Some(night.clone())
+    );
+    assert_eq!(
+        read("quiet_hours = \"23:00-08:00\"\nring_anyway = [\"question_asked\"]"),
+        Some(QuietHours {
+            ring_anyway: [NewsKind::QuestionAsked].into(),
+            ..night
+        })
+    );
+    assert_eq!(read(""), None);
+    assert_eq!(read("quiet_hours = \"at night\""), None);
+    assert_eq!(quiet_hours(&Operator::with_no_file().file()), None);
+}
+
+#[test]
+fn what_was_held_arrives_as_one_message_with_a_line_for_each_title() {
+    let server = HttpServer::answering("200 OK", ACCEPTED).unwrap();
+    let operator = Operator::of(&server);
+    let sent = Sender::with(operator.file(), operator.curl()).send(&Message {
+        kind: MessageKind::HeldInQuietHours,
+        factory: String::from("toy"),
+        line: String::from("held in the quiet hours: 2 stuck units"),
+        options: Vec::new(),
+        held: vec![String::from("Name the maps"), String::from("Fold the maps")],
+    });
+    assert_eq!(sent, Ok(()));
+    assert_eq!(
+        serde_json::from_str::<Value>(&server.heard()[0].body).unwrap(),
+        json!({
+            "topic": "maps",
+            "title": "toy: held in quiet hours",
+            "message": "held in the quiet hours: 2 stuck units\n- Name the maps\n- Fold the maps",
+        })
+    );
 }

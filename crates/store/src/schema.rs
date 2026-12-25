@@ -1554,6 +1554,17 @@ END;
 ",
         then: None,
     },
+    Migration {
+        name: "operator_message_about",
+        sql: "
+ALTER TABLE operator_message ADD COLUMN about TEXT CHECK (about IS NULL OR json_valid(about));
+CREATE TRIGGER operator_message_is_about_the_same BEFORE UPDATE OF about ON operator_message
+BEGIN
+  SELECT RAISE(ABORT, 'a message for the operator keeps what it is about: whether that was settled is read from the store');
+END;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
