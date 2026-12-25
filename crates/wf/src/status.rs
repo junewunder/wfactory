@@ -236,6 +236,22 @@ pub struct Landers<'a> {
     pub branch: &'a str,
     pub scopes: Option<&'a lane::Scopes>,
     pub landing_limit: SignedDuration,
+    pub fetched_base: Option<FetchedBase<'a>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FetchedBase<'a> {
+    pub repo: &'a lane::Repo,
+    pub read_within: std::time::Duration,
+}
+
+impl FetchedBase<'_> {
+    fn last_moved(self) -> Option<Timestamp> {
+        lane::base_last_moved(self.repo, self.read_within).unwrap_or_else(|error| {
+            tracing::warn!(name: "status.base_moves_unread", why = %error, "status.base_moves_unread");
+            None
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1984,7 +2000,7 @@ pub fn status(
             store,
             os,
             now,
-            landers.landing_limit,
+            landers,
             run.as_ref(),
             &needs_the_owner,
             &disk,

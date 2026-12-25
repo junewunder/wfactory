@@ -709,7 +709,9 @@ mod tests {
         });
         let events = writers.chain(READ_SPANS.iter().map(|span| span.opened_in));
         let words = LIST.iter().filter_map(|rule| match rule.held_by {
-            HeldBy::Check { file, .. } | HeldBy::WfWords { file, .. } => Some(file),
+            HeldBy::Check { file, .. }
+            | HeldBy::WfWords { file, .. }
+            | HeldBy::PartlyByCheck { file, .. } => Some(file),
             HeldBy::Nothing { .. } => None,
         });
         let of_another_package = words.filter(|file| !file.starts_with("crates/harness/"));

@@ -7,7 +7,7 @@ use strum::IntoEnumIterator;
 use tracker::{Run, Tracker};
 
 use super::queue::LaneClaims;
-use super::{FailedLookLine, GithubSignIn, NeedsTheOwner, RoomLine, Status};
+use super::{FailedLookLine, FetchedBase, GithubSignIn, Landers, NeedsTheOwner, RoomLine, Status};
 
 const IDLE_LIMIT: SignedDuration = SignedDuration::from_mins(10);
 const ROOM_LIMIT: SignedDuration = SignedDuration::from_mins(10);
@@ -75,7 +75,7 @@ impl Evidence {
         store: &mut Store,
         os: &dyn Os,
         now: Timestamp,
-        landing_limit: SignedDuration,
+        landers: &Landers<'_>,
         run: Option<&Run>,
         owner: &NeedsTheOwner,
         disk: &jobs::DiskSpace,
@@ -112,11 +112,13 @@ impl Evidence {
             lane_claims = Some(LaneClaims::in_run(store, run, now)?);
         }
         let mut late_and_not_over = lane::not_over(store)?;
-        late_and_not_over
-            .retain(|passed| now.duration_since(passed.could_land_since()) >= landing_limit);
+        late_and_not_over.retain(|passed| {
+            now.duration_since(passed.could_land_since()) >= landers.landing_limit
+        });
         let last_landing = match late_and_not_over.as_slice() {
             [] => None,
-            _ => lane::last_landing_of_any(store)?,
+            _ => lane::last_landing_of_any(store)?
+                .max(landers.fetched_base.and_then(FetchedBase::last_moved)),
         };
         let stranded = owner.stranded_run.as_ref().map(|s| s.run.0);
         let disk_unread = matches!(disk, jobs::DiskSpace::Unknown { .. });
@@ -173,7 +175,7 @@ impl Evidence {
         );
         Ok(Self {
             now,
-            landing_limit,
+            landing_limit: landers.landing_limit,
             github_since: None,
             outage_since: None,
             sign_ins_refused: Vec::new(),
