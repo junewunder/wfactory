@@ -1,7 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::process::Command;
-
 use wf::{Tracker, Unit};
 
 use super::*;
@@ -50,6 +48,7 @@ fn choosing_no_test_needs_a_reason_and_a_target_this_workspace_lacks_is_refused(
             targets: Vec::new(),
             why: String::from("only the guide's wording"),
             brought: Vec::new(),
+            in_one_job: false,
         }
     );
     let twice = chosen(
@@ -126,24 +125,27 @@ fn the_status_says_what_passed_and_only_the_tests_are_compared_with_a_red_base()
 }
 
 #[test]
-fn each_target_is_a_check_of_its_own_so_one_the_base_lacks_hides_no_failure_of_another() {
+fn the_targets_run_in_one_job_where_xtask_takes_several_and_else_each_in_its_own() {
     let chosen = chosen(&["-p lane --lib", "-p wfactory --bin wfactory"], "both").unwrap();
-    let commands: Vec<String> = chosen
-        .checks(&RedBase::read(Some("compare")).unwrap(), &RunAs::default())
-        .iter()
-        .filter_map(|check| match check {
-            Check::Run(run) => Some(run.command.join(" ")),
-            Check::MayChange(_) => None,
-        })
-        .collect();
+    let commands = |in_one_job| {
+        let chosen = Chosen {
+            in_one_job,
+            ..chosen.clone()
+        };
+        Gate::of(&chosen, &RedBase::Strict, &RunAs::default()).command()
+    };
     assert_eq!(
-        commands,
+        [true, false].map(commands),
         [
-            "cargo xtask quick",
-            "cargo xtask test -p lane --lib",
-            "cargo xtask test -p wfactory --bin wfactory",
+            "cargo xtask quick && cargo xtask test -p lane --lib -p wfactory --bin wfactory",
+            "cargo xtask quick && cargo xtask test -p lane --lib && cargo xtask test -p wfactory --bin wfactory",
         ]
     );
+    assert!(
+        takes_several_targets(&here().join("../..")),
+        "name in TAKES_SEVERAL_TARGETS the file that reads the targets of cargo xtask test, or every gate of this repository runs a job for each"
+    );
+    assert!(!takes_several_targets(here()));
 }
 
 #[test]
@@ -283,4 +285,33 @@ fn a_choice_gates_only_the_first_commit_its_own_session_hands_in() {
     );
     chooses("first", "code too");
     assert_eq!(tree.gates("first", "two").as_deref(), Some("code too"));
+}
+
+#[test]
+fn the_targets_known_to_be_in_the_gate_are_those_that_gated_this_very_commit() {
+    let tree = InATree::checked_by(CheckedBy::ChosenTests);
+    let path = tree.tree.path();
+    let git = |args: &[&str]| {
+        let identity = ["-c", "user.name=wf", "-c", "user.email=wf@localhost"];
+        let ran = Command::new("git")
+            .current_dir(path)
+            .args(identity)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        String::from_utf8(ran.stdout).unwrap().trim().to_owned()
+    };
+    git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+    let kept = Kept {
+        session: String::from("first"),
+        gated: None,
+        chosen: chosen(&["-p lane --lib"], "it covers it").unwrap(),
+    };
+    keep(path, &kept).unwrap();
+    assert_eq!(gated_here(path), [""; 0]);
+    tree.gates("first", &git(&["rev-parse", "HEAD"]));
+    assert_eq!(gated_here(path), ["-p lane --lib"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "two"]);
+    assert_eq!(gated_here(path), [""; 0]);
 }

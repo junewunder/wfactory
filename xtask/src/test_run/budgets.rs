@@ -215,7 +215,7 @@ impl Budgets {
         &self,
         root: &Path,
         ran: &[Ran<'a>],
-        ran_whole: bool,
+        ran_whole: impl Fn(&Executable) -> bool,
         run_alone: impl Fn(&'a Executable) -> Ran<'a>,
         say: &mut dyn FnMut(&str),
     ) -> Vec<String> {
@@ -224,7 +224,7 @@ impl Budgets {
             let test = in_the_workspace(root, ran.executable);
             match self.breach(&test, ran.used) {
                 None => {}
-                Some(Breach::Under(_)) if !ran_whole || !ran.counts_its_jobs => {}
+                Some(Breach::Under(_)) if !ran_whole(ran.executable) || !ran.counts_its_jobs => {}
                 Some(Breach::Under(number)) => {
                     say(&self.told_of_a_saving(&test, number, ran.used));
                 }
@@ -381,7 +381,7 @@ mod tests {
         let refused = budgets().refused(
             Path::new(""),
             &[ran(Ended::Passed, first)],
-            true,
+            |_| true,
             |_| ran(alone_ended.take().unwrap(), alone_used),
             &mut |text| said.push_str(text),
         );

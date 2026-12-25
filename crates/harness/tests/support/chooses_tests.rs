@@ -71,6 +71,11 @@ chooses() {{
         command
     }
 
+    pub fn xtask_takes_several_targets(&self) {
+        let reads_them = ("xtask/src/test_run/targets.rs", "");
+        self.github.lands_on_main(&[reads_them]);
+    }
+
     pub fn works(&self) {
         succeeds(self.runs(&["lane", "--name", "t", "--once"]));
     }

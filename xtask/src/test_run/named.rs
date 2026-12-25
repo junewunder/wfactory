@@ -104,7 +104,7 @@ pub fn run_them(
     };
     let failed_again =
         rerun::forgive_what_passes_alone(&mut ran, docs.passed, shape, &managers, say);
-    super::judge(root, &ran, &docs, &failed_again, Vec::new(), say).map_err(|error| {
+    super::judge(root, &ran, &docs, &failed_again, Vec::new(), &[], say).map_err(|error| {
         if error.is::<ManagerWasSilent>() {
             error
         } else {
