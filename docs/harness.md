@@ -662,7 +662,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    - what a session needs to know for a certain kind of request → the same guide with `words`: `guides::register` gives its body beside the first message that says them, in a session someone opened.
      Only what the person typed counts: not a message another program sent, nor a code block, a quote or a pasted log.
      The log keeps which of the guide's words matched, never the message.
-     In a lane a hook never matches words; the factory matches the assignment itself, with `Guide::has_its_words_in`.
+     In a lane a hook never matches words; the factory matches the assignment itself, with `guides::Guide::has_its_words_in`.
    - which uncommitted changes were there before a session someone opened did anything → give `wf::first_look::HANDLER` to `Factory::on_hook`, and ask `wf::first_look::changed_before` with the session and a file's absolute path, or `changed_before_each` for many files at the price of a few git runs.
      It looks once in each work tree of the repository: at a new session's start, and before the first tool call that reaches another tree by its folder, the file it edits or a path in its command.
      A tree first seen only after a shell call, such as one a script went to or one the call itself made, is never recorded, clean or not: the call may have stashed or committed earlier edits, so the answer there stays `NotKnown`.
