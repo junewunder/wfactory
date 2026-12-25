@@ -7,6 +7,7 @@ use anyhow::{Context, bail};
 use super::build::Executable;
 use super::in_the_workspace;
 use super::pool::{Ended, Ran};
+use super::services::Numbers;
 use crate::machine_first::{
     asked, changed_since_the_default_branch, commits_this_work_started_from,
 };
@@ -26,6 +27,7 @@ pub struct Budgets {
     pub with_no_line: Duration,
     pub listed: BTreeMap<String, u32>,
     pub refused_in: RefusedIn,
+    pub services: Numbers,
 }
 
 #[derive(Debug)]
@@ -173,6 +175,7 @@ fn check_of(a_unit: bool, root: &Path) -> anyhow::Result<()> {
         with_no_line: WITH_NO_LINE,
         listed: listed.numbers.clone(),
         refused_in: RefusedIn::NoPackage,
+        services: Numbers::default(),
     };
     let refused: Vec<String> = budgets
         .listed
@@ -202,13 +205,15 @@ impl Budgets {
             with_no_line: WITH_NO_LINE,
             listed: Listed::of(root)?.numbers,
             refused_in,
+            services: Numbers::of(root)?,
         })
     }
 
     pub fn keep_a_pass_of(&self, root: &Path, ran: &Ran<'_>) -> bool {
         let test = in_the_workspace(root, ran.executable);
-        !matches!(self.breach(&test, ran.used), Some(Breach::Over(_)))
-            || !self.refused_in.holds(root, ran.executable)
+        let is_within_its_budget = !matches!(self.breach(&test, ran.used), Some(Breach::Over(_)))
+            || !self.refused_in.holds(root, ran.executable);
+        is_within_its_budget && self.services.allow(root, ran)
     }
 
     pub fn refused<'a>(
@@ -355,6 +360,7 @@ mod tests {
                 changed: [String::from("a/src/lib.rs"), String::from(NEW)].into(),
                 added: [String::from(NEW)].into(),
             },
+            services: Numbers::default(),
         }
     }
 
@@ -373,6 +379,7 @@ mod tests {
             took: Duration::ZERO,
             used: Duration::from_secs(seconds),
             counts_its_jobs: true,
+            services: None,
             silences: Vec::new(),
         };
         let mut said = String::new();

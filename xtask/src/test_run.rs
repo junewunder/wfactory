@@ -8,6 +8,7 @@ pub mod passes;
 pub mod pool;
 pub mod repeat;
 mod rerun;
+pub mod services;
 pub mod silence;
 mod times;
 mod unfinished;
@@ -174,14 +175,16 @@ fn settle(
 ) -> anyhow::Result<()> {
     let failed_again =
         rerun::forgive_what_passes_alone(&mut ran, docs.passed, shape_of_the_check, managers, say);
-    let over_their_budget = budgets.refused(
+    let mut over_their_budget = budgets.refused(
         root,
         &ran,
         args.is_empty(),
         |executable| pool::run(executable, shape_of_the_check, managers, args),
         say,
     );
+    over_their_budget.extend(budgets.services.refused(root, &ran));
     say(&pool::told_of_the_processor_time(root, &ran));
+    say(&budgets.services.told(root, &ran));
     judge(root, &ran, &docs, &failed_again, over_their_budget, say)
 }
 
@@ -492,6 +495,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use services::Numbers;
     use silence::Questions;
 
     const NOON: Timestamp = Timestamp::constant(1_000_000_000, 0);
@@ -529,6 +533,7 @@ mod tests {
         changed_by_a_unit: Option<BTreeSet<String>>,
         added_by_a_unit: BTreeSet<String>,
         counts_jobs: bool,
+        services: BTreeMap<String, usize>,
         systemctl: Option<PathBuf>,
     }
 
@@ -545,6 +550,7 @@ mod tests {
                 changed_by_a_unit: None,
                 added_by_a_unit: BTreeSet::new(),
                 counts_jobs: false,
+                services: BTreeMap::new(),
                 systemctl: None,
             }
         }
@@ -664,6 +670,7 @@ mod tests {
                         added: self.added_by_a_unit.clone(),
                     },
                 ),
+                services: Numbers(self.services.clone()),
             }
         }
 
@@ -1580,6 +1587,54 @@ mod tests {
         ] {
             assert!(why.contains(test), "{why}");
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_file_that_starts_six_services_is_refused_at_the_number_four_and_passes_at_five() {
+        let starts = |times: usize| "systemd-run --user --quiet true\n".repeat(times);
+        let six_one_of_them_by_a_job = format!(
+            "{}systemd-run --user --quiet sh -c 'systemd-run --user --quiet true; touch \"$0\"' \"$0.done\"\nfor _ in $(seq 600); do [ -e \"$0.done\" ] && break; sleep 0.1; done\nrm \"$0.done\"\n",
+            starts(4)
+        );
+        let mut programs = Programs::new()
+            .with("six", &six_one_of_them_by_a_job)
+            .with("two", &starts(2));
+        programs.counts_jobs = true;
+        let six = String::from("six/tests/six.rs");
+        let elsewhere = || {
+            let started = std::process::Command::new("systemd-run")
+                .args(["--user", "--quiet", "--collect", "true"])
+                .status()
+                .unwrap();
+            Docs {
+                passed: started.success(),
+                output: String::new(),
+            }
+        };
+        programs.services.insert(six.clone(), 4);
+        for _ in 0..2 {
+            let (judged, said) = programs.judged_while(false, NOON, &TWO_AT_ONCE, &elsewhere);
+            let why = judged.unwrap_err().to_string();
+            for part in [
+                "1 failed:\nsix/tests/six.rs: started 6 services",
+                "test_services::StandIn",
+                "write \"six/tests/six.rs\" = 6 in xtask/test_services.toml",
+            ] {
+                assert!(why.contains(part), "{part}: {why}");
+            }
+            assert!(
+                said.contains("     Started 6 service(s), its number is 4: six/tests/six.rs\n"),
+                "a refused file keeps no pass and is counted again: {said}"
+            );
+        }
+        programs.services.insert(six, 5);
+        let (judged, said) = programs.judged_with_docs(&TWO_AT_ONCE, &elsewhere);
+        judged.unwrap();
+        assert!(
+            said.contains("     Started 8 service(s) in the 2 test file(s)"),
+            "only what the two files started counts: {said}"
+        );
     }
 
     #[test]

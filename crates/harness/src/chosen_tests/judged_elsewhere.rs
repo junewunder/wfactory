@@ -84,6 +84,7 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
             "crates/wf/src/factory.rs",
             "xtask/src/main.rs",
             "xtask/test_budgets.toml",
+            "xtask/test_services.toml",
         ],
         by: &[only(HARNESS, "lists::")],
     },
