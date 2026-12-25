@@ -19,20 +19,15 @@ impl Factory {
         };
         let changes = crate::up::changes_to_the_keepers(os, &keeper, &self.passed_env())?;
         let unnamed = crate::up::unnamed_changes(&changes.settings, &args.change_setting);
-        let how_to_settle = (!unnamed.is_empty()).then(|| {
-            if args.keep_settings {
+        let refused = (!unnamed.is_empty()).then(|| {
+            let how_to_settle = if args.keep_settings {
                 crate::up::how_to_settle_what_was_not_kept(&unnamed)
             } else {
                 crate::up::how_to_settle(&self.name, &keeper, &unnamed)
-            }
+            };
+            crate::up::settings_refused(&unnamed, &how_to_settle)
         });
-        Ok(SettingsThatChange {
-            refused: how_to_settle
-                .as_ref()
-                .map(|how| crate::up::settings_refused(&unnamed, how)),
-            changes,
-            how_to_settle,
-        })
+        Ok(SettingsThatChange { changes, refused })
     }
 
     pub(super) fn in_flight(
@@ -117,12 +112,11 @@ pub(super) fn copy_of_the_state(
 #[derive(Default)]
 pub(super) struct SettingsThatChange {
     pub(super) changes: crate::up::EnvironmentChanges,
-    pub(super) how_to_settle: Option<String>,
     pub(super) refused: Option<String>,
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::Path;
 
     use test_services::Scripted;
@@ -131,7 +125,7 @@ mod tests {
         Sleeps, asks_no_worker, open_run, up_acting, up_of, up_said, up_sleeping,
     };
 
-    fn works_in_a_tree(
+    pub(in crate::factory) fn works_in_a_tree(
         cx: &mut lane::Cx<'_>,
         _: &tracker::Unit,
     ) -> Result<lane::Outcome, lane::Stop> {
@@ -141,7 +135,7 @@ mod tests {
         })
     }
 
-    fn holds_up_a_move(dir: &Path) -> tracker::Claim {
+    pub(in crate::factory) fn holds_up_a_move(dir: &Path) -> tracker::Claim {
         let at = jiff::Timestamp::UNIX_EPOCH;
         std::fs::create_dir_all(dir.join("state")).unwrap();
         let mut store = crate::commands::open_store(&dir.join("state"), at).unwrap();
@@ -165,11 +159,8 @@ mod tests {
         claim
     }
 
-    #[test]
-    fn a_dry_run_that_cannot_copy_the_state_says_so_in_one_line_and_names_no_unit() {
-        let dir = tempfile::tempdir().unwrap();
-        holds_up_a_move(dir.path());
-        crate::commands::open_store(&dir.path().join("state"), jiff::Timestamp::UNIX_EPOCH)
+    pub(in crate::factory) fn makes_the_state_impossible_to_copy(dir: &Path) {
+        crate::commands::open_store(&dir.join("state"), jiff::Timestamp::UNIX_EPOCH)
             .unwrap()
             .sql()
             .unwrap()
@@ -182,6 +173,13 @@ mod tests {
                  PRAGMA writable_schema = OFF;",
             )
             .unwrap();
+    }
+
+    #[test]
+    fn a_dry_run_that_cannot_copy_the_state_says_so_in_one_line_and_names_no_unit() {
+        let dir = tempfile::tempdir().unwrap();
+        holds_up_a_move(dir.path());
+        makes_the_state_impossible_to_copy(dir.path());
         let said = up_said(&Scripted::new(), dir.path(), &["--dry-run"]).unwrap_err();
         assert!(said.contains("cannot read a copy of the state"), "{said}");
         assert!(
@@ -474,13 +472,16 @@ mod tests {
             .unwrap();
     }
 
-    fn on_the_runs(dir: &Path, act: impl FnOnce(&mut tracker::Runs<'_>)) {
+    pub(in crate::factory) fn on_the_runs(dir: &Path, act: impl FnOnce(&mut tracker::Runs<'_>)) {
         let mut store =
             crate::commands::open_store(&dir.join("state"), jiff::Timestamp::UNIX_EPOCH).unwrap();
         act(&mut tracker::Runs::new(&mut store));
     }
 
-    fn opens_a_run_on_an_earlier_build(dir: &Path, until: tracker::StopTime) {
+    pub(in crate::factory) fn opens_a_run_on_an_earlier_build(
+        dir: &Path,
+        until: tracker::StopTime,
+    ) {
         let at = jiff::Timestamp::UNIX_EPOCH;
         on_the_runs(dir, |runs| {
             let up = tracker::Up {

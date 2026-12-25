@@ -63,7 +63,7 @@ impl Checkout {
     }
 
     fn previews_up(&self, env: &[(&str, &str)]) -> Output {
-        self.says(&["up", "--dry-run"], env)
+        self.says(&["up", "--lanes", "1", "--dry-run"], env)
     }
 
     fn sets_model_of(&self, worker: &str) -> Output {
@@ -282,6 +282,8 @@ fn the_command_up_names_is_one_it_takes_and_lanes_are_given_no_effort_variable_o
     let up = [
         "up",
         "--dry-run",
+        "--lanes",
+        "1",
         "--change-setting",
         "WFACTORY_CLAUDE_EFFORT",
         "--effort",

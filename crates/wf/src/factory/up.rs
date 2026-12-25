@@ -189,13 +189,13 @@ impl Factory {
         let asked_at = clock.now();
         let up = self.up_asked(args, asked_at)?;
         tracker::refuse_bad_settings(&up.session_settings, acting)?;
-        let (until, by_kind) = (up.until, !args.kind.is_empty());
+        let until = up.until;
         let build = os::Build::running()?;
         if args.keep_settings {
             crate::up::settings_to_keep(os, &state_dir)?;
         }
         let settings = self.settings_that_change(os, &state_dir, args)?;
-        if let Some(refused) = settings.refused.as_ref().filter(|_| !args.dry_run) {
+        if let Some(refused) = &settings.refused {
             anyhow::bail!(refused.clone());
         }
         let look = |changes: crate::up::EnvironmentChanges| {
@@ -206,12 +206,8 @@ impl Factory {
                 ..in_flight
             })
         };
-        let refuse_ungranted = |in_flight: &crate::up::InFlight, at| -> anyhow::Result<()> {
-            if let Some(run) = &in_flight.run {
-                let needed = up.grants_needed(run, at)?;
-                tracker::grants_used(acting, run.id, &needed, &in_flight.grants)?;
-            }
-            Ok(())
+        let allowed = |in_flight: &crate::up::InFlight, at| {
+            up.allowed(in_flight.run.as_ref(), (acting, &in_flight.grants), at)
         };
         let look_or_hand_back = |changes: crate::up::EnvironmentChanges| match look(changes.clone())
         {
@@ -232,13 +228,7 @@ impl Factory {
         let looked_at = clock.now();
         let first = match look_or_hand_back(settings.changes.clone())? {
             (first, true) => {
-                let names_lanes = by_kind || args.lanes.is_some();
-                if first.run.is_none() && !names_lanes && !args.dry_run {
-                    return Err(tracker::Error::FirstUpNeedsLanes.into());
-                }
-                if !args.dry_run {
-                    refuse_ungranted(&first, looked_at)?;
-                }
+                allowed(&first, looked_at)?;
                 first
             }
             (unknown, false) => unknown,
@@ -290,27 +280,41 @@ impl Factory {
                 .filter_map(|(plan, sign_in)| crate::up::SignInLine::of(plan, sign_in, stop, now))
                 .collect::<Vec<_>>()
         };
-        let stops_at = |in_flight: &crate::up::InFlight| match until {
-            tracker::StopTime::At(at) => Some(at),
-            tracker::StopTime::Clear => None,
-            tracker::StopTime::Keep => in_flight.run.as_ref().and_then(|run| run.until),
+        let foreseen = |mut in_flight: crate::up::InFlight, now| -> anyhow::Result<_> {
+            let settings = allowed(&in_flight, now)?.settings;
+            let sign_ins = sign_ins_until(settings.until, now);
+            let was_set = std::mem::take(&mut in_flight.session_settings);
+            let asked = match &in_flight.run {
+                Some(open) => {
+                    crate::up::AskedOfRun::Changes(crate::up::RunToChange::between(open, &settings))
+                }
+                None => crate::up::AskedOfRun::Opens(crate::up::RunToOpen {
+                    unit_scopes: self.unit_scopes(),
+                    no_stack_lander: self.lacks_a_stack_lander(settings.stack_lander),
+                    default_worker: self.default_worker_with(&up.session_settings),
+                    settings,
+                }),
+            };
+            let line = in_flight
+                .line(
+                    asked,
+                    build.clone(),
+                    lingering.clone(),
+                    sign_in_lost_at_reboot.clone(),
+                    sign_ins,
+                    now,
+                )
+                .telling_session_settings(&up.session_settings, &was_set);
+            Ok(line)
         };
         if args.dry_run {
-            let now = clock.now();
-            let stop = stops_at(&in_flight);
-            let was_set = std::mem::take(&mut in_flight.session_settings);
-            return Ok(Upped::Previewed(
-                in_flight
-                    .line(
-                        build,
-                        lingering,
-                        sign_in_lost_at_reboot,
-                        sign_ins_until(stop, now),
-                        now,
-                    )
-                    .telling_how_to_settle(settings.how_to_settle)
-                    .telling_session_settings(&up.session_settings, &was_set),
-            ));
+            let is_held_up = in_flight.may_be_held_up(&build) && in_flight.holds_up() > 0;
+            let line = foreseen(in_flight, clock.now())?;
+            return Ok(if is_held_up {
+                Upped::HeldUp(line)
+            } else {
+                Upped::Previewed(line)
+            });
         }
         let mut replays = 1;
         let (now, (opened, name, started, environment, mut store), (way_back, no_way_back)) = loop {
@@ -325,17 +329,10 @@ impl Factory {
                 anyhow::bail!(refused);
             }
             if waited.is_some() {
-                refuse_ungranted(&in_flight, now)?;
+                allowed(&in_flight, now)?;
             }
             if in_flight.holds_up() > 0 && !args.hand_back {
-                let stop = stops_at(&in_flight);
-                return Ok(Upped::HeldUp(in_flight.line(
-                    build,
-                    lingering,
-                    sign_in_lost_at_reboot,
-                    sign_ins_until(stop, now),
-                    now,
-                )));
+                return Ok(Upped::HeldUp(foreseen(in_flight, now)?));
             }
             if let Some(until) = waited.and_then(|_| until.passed(now)) {
                 return Err(tracker::Error::StopTimePassedInTheWait(until).into());
@@ -443,7 +440,7 @@ impl Factory {
         Ok(Upped::Opened(Box::new(crate::up::UpLine {
             moves: !opened.new && !opened.run.on_build(&build),
             restarts: opened.run.on_build(&build) && !opened.run.passes_on(&environment),
-            no_stack_lander: self.lacks_a_stack_lander(&opened.run),
+            no_stack_lander: self.lacks_a_stack_lander(opened.run.stack_lander),
             run: opened.run,
             new: opened.new,
             keeper: name.to_string(),
@@ -638,7 +635,11 @@ pub(super) mod tests {
     fn up_and_its_dry_run_name_the_logout_a_run_does_not_outlive_only_while_lingering_is_not_on() {
         let dir = tempfile::tempdir().unwrap();
         let os = Scripted::new();
-        for words in [&["--dry-run"][..], &["--lanes", "1"], &["--dry-run"]] {
+        for words in [
+            &["--dry-run", "--lanes", "1"][..],
+            &["--lanes", "1"],
+            &["--dry-run"],
+        ] {
             os.set_lingering(Lingering::Off);
             let off = up_said(&os, dir.path(), words).unwrap();
             assert!(

@@ -679,7 +679,10 @@ fn up_starts_signed_in_while_github_is_unreachable_and_keeps_the_token_to_itself
     std::fs::write(gh.join("unreachable"), "").unwrap();
     std::fs::write(gh.join("token"), MADE_UP_TOKEN).unwrap();
     world.own_the_keeper();
-    for args in [&["up", "--dry-run"][..], &["up", "--kind", "issues=1"]] {
+    for args in [
+        &["up", "--kind", "issues=1", "--dry-run"][..],
+        &["up", "--kind", "issues=1"],
+    ] {
         let output = world.ran(args);
         assert!(!says(&output, MADE_UP_TOKEN), "{args:?}: {output:?}");
     }
@@ -713,7 +716,10 @@ fn up_and_status_warn_of_a_sign_in_a_reboot_ends_only_while_gh_keeps_it_in_a_key
         says(&output, command)
     };
     assert!(!warns(&["status"]), "no run is open");
-    let ups = [&["up", "--dry-run"][..], &["up", "--kind", "issues=1"]];
+    let ups = [
+        &["up", "--kind", "issues=1", "--dry-run"][..],
+        &["up", "--kind", "issues=1"],
+    ];
     for args in ups.into_iter().chain([&["status"][..]]) {
         assert!(warns(args), "{args:?}");
     }

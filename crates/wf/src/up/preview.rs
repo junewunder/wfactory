@@ -5,8 +5,11 @@ use serde::Serialize;
 use tracker::Run;
 
 use super::answers::logout_warning;
+use super::asked::AskedOfRun;
 use super::fates::{in_flight_lines, in_the_way};
-use super::session_settings::{SessionSettingChange, session_setting_change_lines};
+use super::session_settings::{
+    SessionSettingChange, session_setting_change_lines, session_settings_to_open_with,
+};
 use super::settings::{
     EnvironmentChanges, SettingChange, beside_settings_line, ignored_settings_lines, setting_lines,
 };
@@ -18,6 +21,8 @@ pub const PREVIEW_HOLDER: &str = "up-preview";
 
 #[derive(Debug, Serialize)]
 pub struct InFlightLine {
+    #[serde(flatten)]
+    pub asked: AskedOfRun,
     pub build: os::Build,
     pub run_build: Option<os::Build>,
     pub moves: bool,
@@ -29,8 +34,6 @@ pub struct InFlightLine {
     pub ignored_settings: Vec<SettingChange>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub session_settings: Vec<SessionSettingChange>,
-    #[serde(skip)]
-    pub how_to_settle: Option<String>,
     pub hands_back: usize,
     pub diverges: usize,
     pub cannot_tell: usize,
@@ -60,13 +63,6 @@ impl InFlightLine {
         self.hands_back + self.diverges + self.cannot_tell
     }
 
-    pub fn telling_how_to_settle(self, how_to_settle: Option<String>) -> InFlightLine {
-        InFlightLine {
-            how_to_settle,
-            ..self
-        }
-    }
-
     pub fn telling_session_settings(
         self,
         new: &[tracker::NewSetting],
@@ -85,6 +81,10 @@ impl InFlightLine {
 impl InFlight {
     pub fn moves(&self, build: &os::Build) -> bool {
         !self.run.as_ref().is_some_and(|run| run.on_build(build))
+    }
+
+    pub fn may_be_held_up(&self, build: &os::Build) -> bool {
+        self.moves(build) || self.restarts || !self.changes.settings.is_empty()
     }
 
     pub fn hands_back(&self) -> usize {
@@ -110,6 +110,7 @@ impl InFlight {
 
     pub fn line(
         self,
+        asked: AskedOfRun,
         build: os::Build,
         lingering: Lingering,
         sign_in_lost_at_reboot: Option<SignInLostAtReboot>,
@@ -117,16 +118,16 @@ impl InFlight {
         now: Timestamp,
     ) -> InFlightLine {
         InFlightLine {
-            moves: self.moves(&build),
+            moves: self.run.is_some() && self.moves(&build),
             hands_back: self.hands_back(),
             diverges: self.diverges(),
             cannot_tell: self.holds_up() - self.hands_back() - self.diverges(),
-            how_to_settle: None,
             session_settings: Vec::new(),
             run_build: self
                 .run
                 .as_ref()
                 .and_then(|run| run.build.as_ref().map(|run| run.build.clone())),
+            asked,
             build,
             restarts: self.restarts,
             settings: self.changes.settings,
@@ -252,7 +253,19 @@ pub const PREVIEW_FAILED: &str = "up could not replay the units in flight to say
 
 impl Render for InFlightLine {
     fn human(&self) -> String {
-        let mut text = if !self.moves && self.restarts {
+        let opens = matches!(self.asked, AskedOfRun::Opens(_));
+        let mut text = match &self.asked {
+            AskedOfRun::Opens(run) => run.text(&self.build),
+            AskedOfRun::Changes(run) => run.text(),
+        };
+        text.push('\n');
+        let of_the_units = if opens {
+            String::from(if self.in_flight.is_empty() {
+                "no unit is in flight"
+            } else {
+                "the units in flight fare so:"
+            })
+        } else if !self.moves && self.restarts {
             let fare = if self.in_flight.is_empty() {
                 "no unit is in flight"
             } else {
@@ -278,7 +291,8 @@ impl Render for InFlightLine {
                 self.build
             )
         };
-        if self.moves || self.restarts || !self.settings.is_empty() {
+        text.push_str(&of_the_units);
+        if opens || self.moves || self.restarts || !self.settings.is_empty() {
             text.push_str(&in_flight_lines(&self.in_flight, self.now));
         }
         if !self.settings.is_empty() {
@@ -289,10 +303,11 @@ impl Render for InFlightLine {
         }
         text.extend(ignored_settings_lines(&self.ignored_settings));
         text.extend(beside_settings_line(&self.beside_settings));
-        text.push_str(&session_setting_change_lines(&self.session_settings));
-        if let Some(how) = &self.how_to_settle {
-            text.push_str(&format!("\nup refuses this as it was run. {how}"));
-        }
+        text.push_str(&if opens {
+            session_settings_to_open_with(&self.session_settings)
+        } else {
+            session_setting_change_lines(&self.session_settings)
+        });
         if let Some(warning) = logout_warning(&self.lingering) {
             text.push_str(&format!("\n{warning}"));
         }

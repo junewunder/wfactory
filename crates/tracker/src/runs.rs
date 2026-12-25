@@ -10,8 +10,8 @@ use crate::acting::{Stood, log_owner_action};
 use crate::grants::{grants, grants_used, needed_to_change};
 use crate::session_settings::{log_settings_changed, settings_at, write_settings};
 use crate::{
-    Acting, ClaimHours, Error, GoalSeat, Grantable, Hours, LabelFilter, NewQueueCap, NewSetting,
-    Onto, OwnerAction, Retrying, RunMove, Setting, SettingPlace, UnitId,
+    Acting, ClaimHours, Error, GoalSeat, Grant, Grantable, Hours, LabelFilter, NewQueueCap,
+    NewSetting, Onto, OwnerAction, Retrying, RunMove, Setting, SettingPlace, UnitId,
 };
 
 pub const DEFAULT_GRACE: SignedDuration = SignedDuration::from_mins(20);
@@ -111,6 +111,20 @@ impl std::fmt::Display for StopsClaiming {
 }
 
 impl Run {
+    pub fn settings(&self) -> RunSettings {
+        RunSettings {
+            lanes: self.lanes,
+            only: self.only.clone(),
+            until: self.until,
+            until_empty: self.until_empty,
+            hours: self.hours,
+            queue_cap: self.queue_cap,
+            grace: self.grace,
+            kinds: self.kinds.clone(),
+            stack_lander: self.stack_lander,
+        }
+    }
+
     pub fn labels(&self) -> LabelFilter {
         LabelFilter {
             only: self.only.clone(),
@@ -272,22 +286,29 @@ pub struct Up {
     pub session_settings: Vec<NewSetting>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunSettings {
+    pub lanes: u32,
+    pub only: Vec<String>,
+    pub until: Option<Timestamp>,
+    pub until_empty: bool,
+    pub hours: Option<Hours>,
+    pub queue_cap: Option<NonZeroU32>,
+    #[serde(with = "grace_ms")]
+    pub grace: SignedDuration,
+    pub kinds: Vec<String>,
+    pub stack_lander: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Settings {
-    lanes: u32,
-    only: Vec<String>,
-    until: Option<Timestamp>,
-    until_empty: bool,
-    hours: Option<Hours>,
-    queue_cap: Option<NonZeroU32>,
-    grace: SignedDuration,
-    kinds: Vec<String>,
-    stack_lander: bool,
+pub struct AllowedUp {
+    pub settings: RunSettings,
+    pub used: Vec<Grantable>,
 }
 
 impl Up {
     pub fn changes(&self, open: &Run, now: Timestamp) -> Result<Run, Error> {
-        let Settings {
+        let RunSettings {
             lanes,
             only,
             until,
@@ -317,7 +338,27 @@ impl Up {
         Ok(self.settings(Some(open), now)?.grants_needed(open))
     }
 
-    fn settings(&self, open: Option<&Run>, now: Timestamp) -> Result<Settings, Error> {
+    pub fn allowed(
+        &self,
+        open: Option<&Run>,
+        (acting, held): (&Acting, &[Grant]),
+        now: Timestamp,
+    ) -> Result<AllowedUp, Error> {
+        if let Only::Labels(only) = &self.only
+            && let Some(label) = only.iter().find(|label| !crate::is_label_name(label))
+        {
+            return Err(Error::BadLabelName(label.clone()));
+        }
+        crate::refuse_bad_settings(&self.session_settings, acting)?;
+        let settings = self.settings(open, now)?;
+        let used = match open {
+            Some(open) => grants_used(acting, open.id, &settings.grants_needed(open), held)?,
+            None => Vec::new(),
+        };
+        Ok(AllowedUp { settings, used })
+    }
+
+    fn settings(&self, open: Option<&Run>, now: Timestamp) -> Result<RunSettings, Error> {
         let undoes_down = open.is_some_and(|run| run.past_until(now));
         let until = match (self.until, open) {
             (StopTime::At(until), _) => Some(until),
@@ -360,7 +401,7 @@ impl Up {
         let stack_lander = self
             .stack_lander
             .unwrap_or_else(|| open.is_some_and(|run| run.stack_lander));
-        Ok(Settings {
+        Ok(RunSettings {
             lanes,
             only,
             until,
@@ -374,7 +415,7 @@ impl Up {
     }
 }
 
-impl Settings {
+impl RunSettings {
     fn grants_needed(&self, open: &Run) -> Vec<Grantable> {
         needed_to_change(
             open,
@@ -525,12 +566,6 @@ impl<'store> Runs<'store> {
         waited: Option<Waited>,
         stamp: impl FnOnce() -> Timestamp,
     ) -> Result<Opened, Error> {
-        if let Only::Labels(only) = &up.only
-            && let Some(label) = only.iter().find(|label| !crate::is_label_name(label))
-        {
-            return Err(Error::BadLabelName(label.clone()));
-        }
-        crate::refuse_bad_settings(&up.session_settings, &self.acting)?;
         let mut change = self.store.change()?;
         let now = stamp();
         let found = open_run(change.sql())?;
@@ -543,16 +578,9 @@ impl<'store> Runs<'store> {
             }
         }
         let undid_down = found.as_ref().is_some_and(|run| run.past_until(now));
-        let settings = up.settings(found.as_ref(), now)?;
-        let used = match &found {
-            Some(open) => grants_used(
-                &self.acting,
-                open.id,
-                &settings.grants_needed(open),
-                &grants(change.sql())?,
-            )?,
-            None => Vec::new(),
-        };
+        let held = grants(change.sql())?;
+        let AllowedUp { settings, used } =
+            up.allowed(found.as_ref(), (&self.acting, &held), now)?;
         let only = serde_json::json!(settings.only).to_string();
         let until = settings.until.map(Timestamp::as_millisecond);
         let hours = settings.hours.map(|hours| hours.to_string());

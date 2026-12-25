@@ -1895,6 +1895,15 @@ field tracker::runs::RunBuild::since: jiff::Timestamp
 field tracker::runs::RunEnvironment::sha256: String
 field tracker::runs::RunEnvironment::since: jiff::Timestamp
 field tracker::runs::RunId::0: i64
+field tracker::runs::RunSettings::grace: jiff::SignedDuration
+field tracker::runs::RunSettings::hours: Option<Hours>
+field tracker::runs::RunSettings::kinds: Vec<String>
+field tracker::runs::RunSettings::lanes: u32
+field tracker::runs::RunSettings::only: Vec<String>
+field tracker::runs::RunSettings::queue_cap: Option<std::num::NonZeroU32>
+field tracker::runs::RunSettings::stack_lander: bool
+field tracker::runs::RunSettings::until: Option<jiff::Timestamp>
+field tracker::runs::RunSettings::until_empty: bool
 field tracker::seats::Retrying::paused: jiff::SignedDuration
 field tracker::seats::Retrying::since: jiff::Timestamp
 field tracker::session_settings::SettingPlace::Kind::0: String
@@ -2910,6 +2919,7 @@ fn tracker::runs::Run::next_try(&self, u32, jiff::Timestamp) -> Option<jiff::Tim
 fn tracker::runs::Run::on_build(&self, &os::build::Build) -> bool, in impl tracker::runs::Run
 fn tracker::runs::Run::passes_on(&self, &str) -> bool, in impl tracker::runs::Run
 fn tracker::runs::Run::past_until(&self, jiff::Timestamp) -> bool, in impl tracker::runs::Run
+fn tracker::runs::Run::settings(&self) -> tracker::runs::RunSettings, in impl tracker::runs::Run
 fn tracker::runs::Run::stops_claiming(&self, u32, jiff::Timestamp) -> Option<tracker::runs::StopsClaiming>, in impl tracker::runs::Run
 fn tracker::runs::Run::stranded_below(&self, i64) -> Option<&tracker::runs::RunBuild>, in impl tracker::runs::Run
 fn tracker::runs::Run::wanted_lanes(&self) -> impl Iterator<Item = u32> + '_, in impl tracker::runs::Run
@@ -3283,6 +3293,7 @@ impl Clone for tracker::runs::Run
 impl Clone for tracker::runs::RunBuild
 impl Clone for tracker::runs::RunEnvironment
 impl Clone for tracker::runs::RunId
+impl Clone for tracker::runs::RunSettings
 impl Clone for tracker::runs::StopsClaiming
 impl Clone for tracker::seats::Retrying
 impl Clone for tracker::session_settings::SettingPlace
@@ -3764,6 +3775,7 @@ impl Eq for tracker::runs::Run
 impl Eq for tracker::runs::RunBuild
 impl Eq for tracker::runs::RunEnvironment
 impl Eq for tracker::runs::RunId
+impl Eq for tracker::runs::RunSettings
 impl Eq for tracker::runs::StopsClaiming
 impl Eq for tracker::seats::Retrying
 impl Eq for tracker::session_settings::SettingPlace
@@ -4205,6 +4217,7 @@ impl PartialEq for tracker::runs::Run
 impl PartialEq for tracker::runs::RunBuild
 impl PartialEq for tracker::runs::RunEnvironment
 impl PartialEq for tracker::runs::RunId
+impl PartialEq for tracker::runs::RunSettings
 impl PartialEq for tracker::runs::StopsClaiming
 impl PartialEq for tracker::seats::Retrying
 impl PartialEq for tracker::session_settings::SettingPlace
@@ -4505,6 +4518,7 @@ impl serde::Serialize for tracker::runs::LeftDown
 impl serde::Serialize for tracker::runs::Run
 impl serde::Serialize for tracker::runs::RunBuild
 impl serde::Serialize for tracker::runs::RunId
+impl serde::Serialize for tracker::runs::RunSettings
 impl serde::Serialize for tracker::runs::StopsClaiming
 impl serde::Serialize for tracker::seats::Retrying
 impl serde::Serialize for tracker::session_settings::SettingPlace
@@ -4935,6 +4949,7 @@ impl std::fmt::Debug for tracker::runs::Run
 impl std::fmt::Debug for tracker::runs::RunBuild
 impl std::fmt::Debug for tracker::runs::RunEnvironment
 impl std::fmt::Debug for tracker::runs::RunId
+impl std::fmt::Debug for tracker::runs::RunSettings
 impl std::fmt::Debug for tracker::runs::StopsClaiming
 impl std::fmt::Debug for tracker::seats::Retrying
 impl std::fmt::Debug for tracker::session_settings::SettingPlace
@@ -5415,6 +5430,7 @@ struct tracker::runs::Run, unnamed
 struct tracker::runs::RunBuild, unnamed
 struct tracker::runs::RunEnvironment, unnamed
 struct tracker::runs::RunId, unnamed
+struct tracker::runs::RunSettings, unnamed
 struct tracker::seats::Retrying, unnamed
 struct tracker::settled::ItsLanding, unnamed
 struct tracker::settled::SetAsideOpened, unnamed

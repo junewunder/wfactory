@@ -476,9 +476,10 @@ fn up_dry_run_with_an_effort_shows_what_was_set_beside_it_and_changes_nothing() 
     let dir = tempfile::tempdir().unwrap();
     let (factory, os) = (one_worker(), Scripted::new());
     let dry = ["--dry-run", "--effort", "high"];
-    let said = up(&factory, &os, dir.path(), &dry).unwrap();
+    let first = [&dry[..], &["--lanes", "1"]].concat();
+    let said = up(&factory, &os, dir.path(), &first).unwrap();
     assert!(
-        said.contains("effort for every worker: not set in the run, high with this up"),
+        said.contains("set for the run's sessions: effort high for every worker"),
         "{said}"
     );
     assert_eq!(open_run(dir.path()), None);

@@ -10,10 +10,12 @@ use crate::up::Compared;
 
 impl Factory {
     pub(super) fn compared(&self) -> Compared {
-        let named = self
-            .named_workers
-            .iter()
-            .map(|(name, worker)| (format!("worker {name}"), in_words(&**worker)));
+        let named = self.named_workers.iter().map(|(name, worker)| {
+            (
+                format!("worker {name}"),
+                in_words(&**worker, &lane::WorkerChoice::default()),
+            )
+        });
         let units = self
             .programs
             .kinds()
@@ -31,7 +33,10 @@ impl Factory {
             )
         });
         [
-            (String::from("default worker"), in_words(&**self.worker)),
+            (
+                String::from("default worker"),
+                in_words(&**self.worker, &lane::WorkerChoice::default()),
+            ),
             (
                 String::from("remote and branch"),
                 format!("{} {}", *self.remote, *self.branch),
@@ -43,6 +48,22 @@ impl Factory {
         .chain(lanes)
         .chain(functions)
         .collect()
+    }
+
+    pub(super) fn default_worker_with(&self, settings: &[tracker::NewSetting]) -> String {
+        let model = settings.iter().find_map(|new| match &new.value {
+            tracker::SettingValue::Model(model)
+                if new.worker.as_deref() == Some(tracker::DEFAULT_WORKER) =>
+            {
+                Some(model.clone())
+            }
+            _ => None,
+        });
+        let choice = lane::WorkerChoice {
+            model,
+            ..lane::WorkerChoice::default()
+        };
+        in_words(&**self.worker, &choice)
     }
 
     pub(super) fn refuse_another_factory_in_the_lanes(
@@ -84,9 +105,9 @@ impl Factory {
     }
 }
 
-fn in_words(worker: &dyn lane::Worker) -> String {
+fn in_words(worker: &dyn lane::Worker, choice: &lane::WorkerChoice) -> String {
     let provider = plain_provider(worker.provider());
-    match worker.asked_model(&lane::WorkerChoice::default()) {
+    match worker.asked_model(choice) {
         Some(model) => format!("{provider} with model {model}"),
         None => provider,
     }

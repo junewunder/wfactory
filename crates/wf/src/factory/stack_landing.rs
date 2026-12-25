@@ -178,8 +178,8 @@ impl Factory {
         }
     }
 
-    pub(super) fn lacks_a_stack_lander(&self, run: &tracker::Run) -> bool {
-        self.stack_lander.is_some() && !run.stack_lander
+    pub(super) fn lacks_a_stack_lander(&self, keeps_one: bool) -> bool {
+        self.stack_lander.is_some() && !keeps_one
     }
 }
 
