@@ -161,6 +161,25 @@ fn a_session_learns_which_new_test_needs_its_uncommitted_fix_while_its_full_chec
     assert_eq!(read("before"), read("after"));
     assert_eq!(read("tested"), "test -p greeter --test greets\n".repeat(2));
     assert_no_copy_is_left(&github);
+    assert_starts_with_what_dependencies_there_are(&github);
+}
+
+fn assert_starts_with_what_dependencies_there_are(github: &GitHub) {
+    let log = rusqlite::Connection::open(github.world.at("state/log.db")).unwrap();
+    let told: Vec<String> = log
+        .prepare("SELECT fields FROM event WHERE name = 'tree.starts_empty'")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for trees in ["state/work/", "state/unit-copies/"] {
+        assert!(
+            told.iter()
+                .any(|told| told.contains(trees) && told.contains("no compiled dependencies")),
+            "a tree in {trees} was made without a look for compiled dependencies: {told:?}"
+        );
+    }
 }
 
 #[test]
