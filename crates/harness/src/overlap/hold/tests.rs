@@ -615,6 +615,19 @@ fn when_every_issue_overlaps_as_much_the_one_with_the_highest_kept_priority_goes
 }
 
 #[test]
+fn when_every_issue_overlaps_as_much_the_priority_of_a_dropped_unit_does_not_count() {
+    let world = World::new(&[names(61, &["src/0.rs"]), names(62, &["src/0.rs"])]);
+    world.in_flight(50, &["src/0.rs"]);
+    let unit = world.queued(62, &[], 50);
+    assert_eq!(world.held().into_keys().collect::<Vec<_>>(), [61]);
+    let now = world.harness.clock.now();
+    world
+        .tracked(|tracker| tracker.drop_unit(unit, "not wanted", now))
+        .unwrap();
+    assert_eq!(world.held().into_keys().collect::<Vec<_>>(), [62]);
+}
+
+#[test]
 fn a_reason_names_the_first_files_and_counts_the_rest() {
     let at_tip: BTreeSet<String> = (10..22).map(|number| format!("src/{number}.rs")).collect();
     let unit = UnitSeen::Here(mining::NamedUnit {
