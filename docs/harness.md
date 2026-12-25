@@ -269,6 +269,11 @@ Everything it promises nothing about is the factory's own Rust.
   So a merge commit that adds nothing to a checked head needs no run of its own.
   A session's `run_check` starts nothing when the latest pass or fail of the check on its files, by any unit or by an owner's session with none, is a pass: it names that run, and `restart` runs it anyway.
   That answers the session only; what the check step may take stays as above.
+- A check that exits 75, 126 or 127 could not run, and that is no verdict: `wf::COULD_NOT_RUN` holds these codes.
+  Exit 0 is a pass, and any other code is a failure, which usually starts a repair session.
+  A fenced check gets no verdict either for a code systemd uses when it cannot set a job up.
+  So a tool with a code of its own for a broken setup sends a session to fix code that is fine.
+  Give the check a command around the tool that turns that code into 75, made with `Factory::command_with_exit_code`, as `run-tool` in `examples/tool-factory` is.
 - A check that gives no verdict is run again on the same commit, in the same attempt, after pauses of 1, 2 and 4 minutes.
   `Factory::checks_run_again` sets how many times for all checks of the factory, 3 unless set; 0 never does.
   Only then does the program get no verdict, and the reason names the tries and the last cause.

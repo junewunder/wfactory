@@ -118,6 +118,26 @@ fn refuses_what_wf_lacks(api: &Api) {
     }
 }
 
+const NAMES_THE_CODES: &str = "`wf::COULD_NOT_RUN`";
+
+fn codes_beside_their_name(text: &str) -> Vec<i32> {
+    text.lines()
+        .filter(|line| line.contains(NAMES_THE_CODES))
+        .flat_map(|line| line.split(|c: char| !c.is_ascii_digit()))
+        .filter_map(|digits| digits.parse().ok())
+        .collect()
+}
+
+#[test]
+fn the_guide_names_exactly_the_exit_codes_that_say_a_check_could_not_run() {
+    let guide = std::fs::read_to_string(workspace().join("docs/harness.md")).unwrap();
+    assert_eq!(
+        codes_beside_their_name(&guide),
+        crate::COULD_NOT_RUN,
+        "docs/harness.md must list the codes of COULD_NOT_RUN in crates/lane/src/check.rs, in that order, on the one line that names {NAMES_THE_CODES}, with no other number there"
+    );
+}
+
 #[test]
 fn only_inline_code_is_read_even_when_it_wraps() {
     assert_eq!(

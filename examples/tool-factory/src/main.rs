@@ -1,3 +1,5 @@
+mod wrapped_tool;
+
 use std::process::ExitCode;
 
 use wf::{
@@ -17,6 +19,8 @@ pub const HOLDS_TAKES_ENV: &str = "TOOL_FACTORY_HOLDS_TAKES";
 pub const WORKER_ENV: &str = "TOOL_FACTORY_WORKER";
 pub const PROVES_NEW_TESTS_ENV: &str = "TOOL_FACTORY_PROVES_NEW_TESTS";
 pub const PULLS_ENV: &str = "TOOL_FACTORY_PULLS";
+pub const WRAPPED_TOOL_ENV: &str = "TOOL_FACTORY_WRAPPED_TOOL";
+pub const CHECKS_RUN_AGAIN_ENV: &str = "TOOL_FACTORY_CHECKS_RUN_AGAIN";
 pub const RUN_TESTS: &str = "run_tests";
 pub const STARTS_NOTHING: &str = "starts_nothing";
 pub const PREPARED: &str = "prepared.txt";
@@ -79,6 +83,11 @@ fn main() -> ExitCode {
             command: vec![command],
         }),
         Err(_) => factory,
+    };
+    let factory = wrapped_tool::register(factory);
+    let factory = match std::env::var(CHECKS_RUN_AGAIN_ENV).map(|times| times.parse()) {
+        Ok(Ok(times)) => factory.checks_run_again(times),
+        _ => factory,
     };
     let factory = match std::env::var_os(PROVES_NEW_TESTS_ENV) {
         Some(_) => proves_new_tests(factory),
@@ -146,10 +155,17 @@ fn works_nothing(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
 }
 
 fn says_done() -> RunCheck {
-    shell_check(
+    let check = shell_check(
         SAYS_DONE,
         r#"grep -q done notes.txt || { echo "notes.txt does not say done, only: $(cat notes.txt)"; exit 1; }"#,
-    )
+    );
+    match std::env::var(WRAPPED_TOOL_ENV) {
+        Ok(tool) => RunCheck {
+            command: wrapped_tool::command_around(tool),
+            ..check
+        },
+        Err(_) => check,
+    }
 }
 
 fn shell_check(name: &str, script: &str) -> RunCheck {

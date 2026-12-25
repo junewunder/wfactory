@@ -41,6 +41,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A check runs once on the same files for a unit",
     },
     Promise {
+        name: "three-exit-codes-say-a-check-could-not-run",
+        opening: "A check that exits 75, 126 or 127 could not run, and that is no verdict",
+    },
+    Promise {
         name: "a-check-that-could-not-run-runs-again",
         opening: "A check that gives no verdict is run again on the same commit, in the same attempt",
     },
