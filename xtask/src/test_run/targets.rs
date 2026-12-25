@@ -3,19 +3,25 @@ use std::fmt;
 use std::path::PathBuf;
 
 use super::PACKAGE;
+use super::as_cargo_test;
 use super::build::{Executable, Workspace};
 use super::pool::Shape;
 
+const WHAT_THIS_ALWAYS_DOES: &str = "--no-fail-fast";
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Asked {
-    package: String,
-    flags: Vec<String>,
-    word: Option<String>,
+    pub packages: Vec<String>,
+    pub flags: Vec<String>,
+    pub word: Option<String>,
 }
 
 impl fmt::Display for Asked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{PACKAGE} {} {}", self.package, self.flags.join(" "))
+        for package in &self.packages {
+            write!(f, "{PACKAGE} {package} ")?;
+        }
+        f.write_str(&self.flags.join(" "))
     }
 }
 
@@ -34,7 +40,7 @@ impl Asked {
             _ => return None,
         };
         Some(Asked {
-            package: target[1].clone(),
+            packages: vec![target[1].clone()],
             flags: target[2..].to_vec(),
             word,
         })
@@ -42,11 +48,14 @@ impl Asked {
 }
 
 pub fn asked_for(words: &[String]) -> Option<Vec<Asked>> {
+    let mut words = words.to_vec();
+    words.retain(|word| word != WHAT_THIS_ALWAYS_DOES);
     words
         .chunk_by(|_, next| next != PACKAGE)
         .map(Asked::read)
         .collect::<Option<Vec<_>>>()
         .filter(|asked| !asked.is_empty())
+        .or_else(|| as_cargo_test::asked_for(&words))
 }
 
 #[derive(Debug)]
@@ -70,23 +79,27 @@ impl Targets {
         let mut packages = BTreeSet::new();
         let mut flags = BTreeSet::new();
         for one in asked {
-            let source = workspace
-                .targets
-                .get(&(one.package.clone(), one.flags.clone()));
-            let Some(source) = source else {
-                targets.lacking.push(one.to_string());
-                continue;
-            };
-            packages.insert(&one.package);
-            flags.insert(&one.flags);
-            let only = targets.only.entry(source.clone());
-            let only = only.or_insert_with(|| Some(BTreeSet::new()));
-            match (&one.word, only) {
-                (None, only) => *only = None,
-                (Some(word), Some(words)) => {
-                    words.insert(word.clone());
+            let mut is_there = false;
+            for package in &one.packages {
+                let named = (package.clone(), one.flags.clone());
+                let Some(source) = workspace.targets.get(&named) else {
+                    continue;
+                };
+                is_there = true;
+                packages.insert(package);
+                flags.insert(&one.flags);
+                let only = targets.only.entry(source.clone());
+                let only = only.or_insert_with(|| Some(BTreeSet::new()));
+                match (&one.word, only) {
+                    (None, only) => *only = None,
+                    (Some(word), Some(words)) => {
+                        words.insert(word.clone());
+                    }
+                    (Some(_), None) => {}
                 }
-                (Some(_), None) => {}
+            }
+            if !is_there {
+                targets.lacking.push(one.to_string());
             }
         }
         let which = packages

@@ -262,8 +262,7 @@ fn offered_to_sessions(mut factory: Factory, jobs: Vec<Run>) -> Factory {
 }
 
 fn cargo_jobs() -> Vec<Run> {
-    [
-        (test_target::TEST_JOB, "test"),
+    let others = [
         ("build", "build --workspace --all-targets"),
         ("clippy", "clippy --workspace --all-targets -- -D warnings"),
         (
@@ -292,8 +291,17 @@ fn cargo_jobs() -> Vec<Run> {
             .collect(),
         slots: Vec::new(),
         ..Run::from(&check())
-    })
-    .collect()
+    });
+    std::iter::once(runs_tests_and_keeps_what_passed())
+        .chain(others)
+        .collect()
+}
+
+fn runs_tests_and_keeps_what_passed() -> Run {
+    Run {
+        command: test_target::keeps_what_passed(),
+        ..runs_new_tests()
+    }
 }
 
 fn runs_new_tests() -> Run {

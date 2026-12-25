@@ -17,12 +17,16 @@ const NOT_THERE: &str = "not there";
 #[derive(Default)]
 pub struct Digests(BTreeMap<PathBuf, Digested>);
 
+#[derive(PartialEq, Eq)]
+pub struct Checkout(BTreeMap<PathBuf, Digested>);
+
+#[derive(Clone, PartialEq, Eq)]
 struct Digested {
     of: Stamp,
     digest: String,
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct Stamp {
     inode: (u64, u64),
     length: u64,
@@ -64,6 +68,30 @@ impl Digests {
     }
 }
 
+impl Checkout {
+    pub fn read(root: &Path, digests: &mut Digests) -> anyhow::Result<Checkout> {
+        let files = files_of_the_checkout(root)?;
+        digests.read(files.iter().cloned().collect());
+        let digested = files.into_iter().map(|file| match digests.0.get(&file) {
+            Some(digested) => Ok((file, digested.clone())),
+            None => bail!("cannot read {}", file.display()),
+        });
+        Ok(Checkout(digested.collect::<anyhow::Result<_>>()?))
+    }
+
+    pub fn digests(&self) -> Digests {
+        Digests(self.0.clone())
+    }
+
+    fn contents(&self) -> String {
+        let mut contents = Sha256::new();
+        for (file, digested) in &self.0 {
+            contents.update(format!("file {file:?} {}\n", digested.digest));
+        }
+        format!("{:x}", contents.finalize())
+    }
+}
+
 pub fn files_of_the_checkout(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let listed = crate::files::read_git(
         root,
@@ -72,15 +100,16 @@ pub fn files_of_the_checkout(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
             "--cached",
             "--others",
             "--exclude-standard",
-            "--deduplicate",
             "-z",
         ],
     )?;
-    Ok(listed
+    let the_same_before_and_after_a_commit: BTreeSet<PathBuf> = listed
         .split(|byte| *byte == 0)
         .filter(|relative| !relative.is_empty())
         .map(|relative| root.join(OsStr::from_bytes(relative)))
-        .collect())
+        .filter(|path| path.symlink_metadata().is_ok())
+        .collect();
+    Ok(the_same_before_and_after_a_commit.into_iter().collect())
 }
 
 pub fn of<'a>(
@@ -139,26 +168,17 @@ pub fn of_the_whole_checkout<'a>(
     if executables.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let files = files_of_the_checkout(root)?;
-    let programs = executables.iter().flat_map(|executable| {
-        let handed = executable.programs.iter().map(|(_, path)| path);
-        handed.chain([&executable.path])
-    });
-    digests.read(programs.chain(&files).cloned().collect());
-    let mut in_the_checkout = Sha256::new();
-    for file in &files {
-        let Some(digest) = digests.of(file) else {
-            bail!("cannot read {}", file.display());
-        };
-        in_the_checkout.update(format!("file {file:?} {digest}\n"));
-    }
-    let in_the_checkout = format!("{:x}", in_the_checkout.finalize());
+    let in_the_checkout = Checkout::read(root, digests)?.contents();
     Ok(executables
         .into_iter()
-        .filter_map(|executable| {
-            let mut sees = begun(root, executable, digests)?;
-            sees.update(format!("checkout {in_the_checkout}\n"));
-            Some((executable.path.clone(), format!("{:x}", sees.finalize())))
+        .map(|executable| {
+            let its_name_tells_the_compiler_and_features = &executable.path;
+            let mut sees = Sha256::new();
+            sees.update(format!(
+                "tree {root:?}\ntest {:?} {its_name_tells_the_compiler_and_features:?}\ncheckout {in_the_checkout}\n",
+                executable.source
+            ));
+            (executable.path.clone(), format!("{:x}", sees.finalize()))
         })
         .collect())
 }

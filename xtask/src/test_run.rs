@@ -1,3 +1,4 @@
+mod as_cargo_test;
 mod at_base;
 pub mod budgets;
 pub mod build;
@@ -27,7 +28,7 @@ use jiff::tz::TimeZone;
 use at_base::Base;
 use budgets::{Budgets, RefusedIn};
 use build::{Built, Executable, Workspace};
-use keys::Digests;
+use keys::{Checkout, Digests};
 use managers::Managers;
 use outside::Seen;
 use passes::Passes;
@@ -43,8 +44,9 @@ const REFUSED: &str = "refused: ";
 pub const PASSED_BEFORE: &str = "     Passed before, at ";
 const BUILT_FROM: &str = "     Built from ";
 const RUNS_EVERY_TIME: &str = "     Runs every time: ";
+const CHANGED_WHILE_BUILDING: &str = "a file of the checkout changed while the tests were built, so what passes now is no pass for the files as they are\n";
 const PACKAGE: &str = "-p";
-const NAME_TARGETS: &str = "name each target as -p PACKAGE --test NAME, -p PACKAGE --lib or -p PACKAGE --bin NAME, and after it at most one word, to run only the tests with that word in their name";
+const NAME_TARGETS: &str = "name each target as -p PACKAGE --test NAME, -p PACKAGE --lib or -p PACKAGE --bin NAME, and after it at most one word, to run only the tests with that word in their name. The form cargo test takes works too: every -p PACKAGE first, then every --lib, --test NAME and --bin NAME, and --no-fail-fast, which changes nothing here";
 
 pub fn run_what_changed(root: &Path) -> anyhow::Result<()> {
     run(root, false)
@@ -57,9 +59,15 @@ pub fn run_every_test(root: &Path) -> anyhow::Result<()> {
 fn run(root: &Path, every_test: bool) -> anyhow::Result<()> {
     let shape = Shape::of(std::thread::available_parallelism()?.get());
     let refused_in = RefusedIn::this_check(root)?;
-    run_in(root, &shape, every_test, refused_in, now(), &mut |text| {
-        print!("{text}")
-    })
+    run_in(
+        root,
+        &shape,
+        every_test,
+        refused_in,
+        now(),
+        Managers::here,
+        &mut |text| print!("{text}"),
+    )
 }
 
 #[expect(
@@ -78,7 +86,7 @@ pub fn in_words(at: Timestamp) -> String {
 
 struct Keys {
     of_what_it_sees: Option<String>,
-    on_these_files: String,
+    on_these_files: Option<String>,
 }
 
 struct Kept {
@@ -89,14 +97,21 @@ struct Kept {
     budgets: Budgets,
     managers: Managers,
     targets: Option<Targets>,
+    before_the_build: Option<Checkout>,
 }
 
 pub fn run_targets(root: &Path, words: &[String]) -> anyhow::Result<()> {
     let refused_in = || RefusedIn::this_check(root);
     let cores = std::thread::available_parallelism()?.get();
-    run_targets_in(root, words, cores, refused_in, now(), &mut |text| {
-        print!("{text}")
-    })
+    run_targets_in(
+        root,
+        words,
+        cores,
+        refused_in,
+        now(),
+        Managers::here,
+        &mut |text| print!("{text}"),
+    )
 }
 
 fn run_targets_in(
@@ -105,6 +120,7 @@ fn run_targets_in(
     cores: usize,
     refused_in: impl FnOnce() -> anyhow::Result<RefusedIn>,
     now: Timestamp,
+    managers: impl FnOnce() -> Managers,
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
     let Some(asked) = targets::asked_for(words) else {
@@ -114,13 +130,14 @@ fn run_targets_in(
     let root = &workspace.root;
     let budgets = Budgets::of(root, refused_in()?)?;
     let (targets, which) = Targets::of(&workspace, &asked, Shape::of(cores));
+    let before_the_build = Checkout::read(root, &mut Digests::default()).ok();
     let mut built = if which.is_empty() {
         Built::default()
     } else {
         build::built(root, &which)?
     };
     built.tests.retain(|test| targets.have(test));
-    let managers = Managers::here();
+    let managers = managers();
     say(&managers.told());
     let kept = Kept {
         seen: Seen::default(),
@@ -130,6 +147,7 @@ fn run_targets_in(
         budgets,
         managers,
         targets: Some(targets),
+        before_the_build,
     };
     let no_docs = || Docs {
         passed: true,
@@ -205,11 +223,13 @@ fn run_in(
     every_test: bool,
     refused_in: RefusedIn,
     now: Timestamp,
+    managers: impl FnOnce() -> Managers,
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
     let workspace = Workspace::of(root)?;
     let root = &workspace.root;
     let budgets = Budgets::of(root, refused_in)?;
+    let before_the_build = Checkout::read(root, &mut Digests::default()).ok();
     let built = build::built(root, &[String::from("--workspace")])?;
     say(&format!(
         "{} test executables, {} at a time with {} thread(s) each\n",
@@ -217,7 +237,7 @@ fn run_in(
         shape.at_once,
         shape.threads
     ));
-    let managers = Managers::here();
+    let managers = managers();
     say(&managers.told());
     let docs = || {
         let mut command = crate::cargo(root, &DOC_TESTS);
@@ -233,6 +253,7 @@ fn run_in(
         budgets,
         managers,
         targets: None,
+        before_the_build,
     };
     run_them(root, built.tests, &kept, &docs, shape, say)
 }
@@ -250,7 +271,10 @@ fn run_them(
         let file = in_the_workspace(root, executable);
         say(&format!("{BUILT_FROM}{file}: {}\n", executable.title));
     }
-    let mut digests = Digests::default();
+    let mut digests = kept
+        .before_the_build
+        .as_ref()
+        .map_or_else(Digests::default, Checkout::digests);
     let keys = kept.keys(root, &executables, &mut digests, say);
     let (passed_before, to_run) = kept.passed_before(root, executables, &keys, say);
     let times = Times::of_the_last_run(root, &kept.folder);
@@ -328,13 +352,25 @@ impl Kept {
         digests: &mut Digests,
         say: &mut dyn FnMut(&str),
     ) -> BTreeMap<PathBuf, Keys> {
-        self.keys_of(root, executables, digests)
+        let mut keys = self
+            .keys_of(root, executables, digests)
             .unwrap_or_else(|error| {
                 say(&format!(
                     "every test runs, and no pass is kept for the next run: {error}\n"
                 ));
                 BTreeMap::new()
-            })
+            });
+        if !keys.is_empty() && !self.built_from_the_files_as_they_are(root, digests) {
+            say(CHANGED_WHILE_BUILDING);
+            for keys in keys.values_mut() {
+                keys.on_these_files = None;
+            }
+        }
+        keys
+    }
+
+    fn built_from_the_files_as_they_are(&self, root: &Path, digests: &mut Digests) -> bool {
+        Checkout::read(root, digests).is_ok_and(|now| self.before_the_build == Some(now))
     }
 
     fn keys_of<'e>(
@@ -355,7 +391,7 @@ impl Kept {
             .map(|(path, on_these_files)| {
                 let keys = Keys {
                     of_what_it_sees: of_what_it_sees.remove(&path),
-                    on_these_files,
+                    on_these_files: Some(on_these_files),
                 };
                 (path, keys)
             })
@@ -384,7 +420,7 @@ impl Kept {
                 if self.targets.is_none() {
                     return counts(keys.of_what_it_sees.as_ref()?);
                 }
-                let whole = &keys.on_these_files;
+                let whole = keys.on_these_files.as_ref()?;
                 counts(whole).or_else(|| counts(&self.key_of_what_runs(executable, whole)))
             });
             if let Some(at) = passed_at {
@@ -412,8 +448,10 @@ impl Kept {
                 passes.remove_all_of(&test);
             } else if let (Some(before), Some(after)) = (keys, afterwards.get(&ran.executable.path))
             {
-                let on_these_files =
-                    |keys: &Keys| Some(self.key_of_what_runs(ran.executable, &keys.on_these_files));
+                let on_these_files = |keys: &Keys| {
+                    let whole = keys.on_these_files.as_ref()?;
+                    Some(self.key_of_what_runs(ran.executable, whole))
+                };
                 for (before, after) in [
                     (
                         before.of_what_it_sees.clone(),
@@ -577,6 +615,10 @@ mod tests {
         systemctl: Option<PathBuf>,
     }
 
+    fn no_managers() -> Managers {
+        Managers::none(String::from("this test needs none"))
+    }
+
     impl Programs {
         fn new() -> Programs {
             let root = tempfile::tempdir().unwrap();
@@ -701,6 +743,8 @@ mod tests {
                 budgets: self.budgets(),
                 managers: self.managers(),
                 targets,
+                before_the_build: keys::Checkout::read(self.root.path(), &mut Digests::default())
+                    .ok(),
             }
         }
 
@@ -723,7 +767,7 @@ mod tests {
             if self.counts_jobs {
                 return Managers::here();
             }
-            let none = Managers::none(String::from("this test needs none"));
+            let none = no_managers();
             match &self.systemctl {
                 Some(systemctl) => none.asked(Questions {
                     systemctl: systemctl.clone(),
@@ -773,6 +817,12 @@ mod tests {
             "-p lane --lib a b",
             "-p lane --lib a -p os --lib a b",
             "-p lane --lib --ignored",
+            "-p lane -p os",
+            "--no-fail-fast",
+            "--no-fail-fast --lib",
+            "-p lane -p os --lib --test",
+            "-p lane -p os --lib -- --ignored",
+            "-p lane --lib --test check_runs -p os --lib",
         ] {
             let words: Vec<String> = line.split_whitespace().map(String::from).collect();
             let why = run_targets(Path::new("/nowhere"), &words).unwrap_err();
@@ -1345,6 +1395,7 @@ mod tests {
             false,
             RefusedIn::NoPackage,
             NOON,
+            Managers::here,
             &mut |text| {
                 said.push_str(text);
             },
@@ -1398,6 +1449,7 @@ mod tests {
             false,
             RefusedIn::NoPackage,
             NOON,
+            Managers::here,
             &mut |text| {
                 said.push_str(text);
             },
@@ -1905,6 +1957,9 @@ mod tests {
             ] {
                 checkout.write(path, contents);
             }
+            let locks = ["generate-lockfile", "--offline"];
+            let locked = crate::cargo(checkout.0.path(), &locks).output().unwrap();
+            assert!(locked.status.success(), "{locked:?}");
             checkout
         }
 
@@ -1922,6 +1977,7 @@ mod tests {
                 false,
                 RefusedIn::NoPackage,
                 NOON,
+                no_managers,
                 &mut |text| {
                     said.push_str(text);
                 },
@@ -1944,9 +2000,15 @@ mod tests {
             let words: Vec<String> = words.split(' ').map(String::from).collect();
             let mut said = String::new();
             let refused_in = || Ok(RefusedIn::NoPackage);
-            let judged = run_targets_in(self.0.path(), &words, 4, refused_in, NOON, &mut |text| {
-                said.push_str(text)
-            });
+            let judged = run_targets_in(
+                self.0.path(),
+                &words,
+                4,
+                refused_in,
+                NOON,
+                no_managers,
+                &mut |text| said.push_str(text),
+            );
             let mut ran: Vec<String> = said
                 .lines()
                 .filter_map(|line| {
@@ -1962,9 +2024,16 @@ mod tests {
         fn named_tests(&self, tests: &[&str]) -> (Result<(), String>, String) {
             let tests: Vec<String> = tests.iter().copied().map(String::from).collect();
             let mut said = String::new();
-            let judged = named::run_them(self.0.path(), &tests, &TWO_AT_ONCE, NOON, &mut |text| {
-                said.push_str(text);
-            });
+            let judged = named::run_them(
+                self.0.path(),
+                &tests,
+                &TWO_AT_ONCE,
+                NOON,
+                no_managers,
+                &mut |text| {
+                    said.push_str(text);
+                },
+            );
             (judged.map_err(|error| format!("{error:#}")), said)
         }
 
@@ -2002,8 +2071,26 @@ mod tests {
     const LOW: &str = "pub fn number() -> u8 { 1 }\npub fn word() -> &'static str { \"first\" }\n#[test]\nfn low() {}\n";
 
     #[test]
-    fn several_targets_are_built_at_once_run_no_other_and_run_again_only_after_a_change() {
+    fn targets_named_in_either_form_run_again_only_after_a_file_changed_and_not_after_a_commit() {
         let checkout = Checkout::of_packages_that_depend_on_each_other();
+        let git = |args: &[&str]| crate::files::tests::git(checkout.0.path(), args).unwrap();
+        let commits = || {
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "-m", "work"]);
+        };
+        git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        checkout.write(
+            "high/src/main.rs",
+            "fn main() { println!(\"{}{}\", low::word(), include_str!(\"../../.git/refs/heads/main\")) }\n",
+        );
+        checkout.write("gone.md", "one\n");
+        commits();
+        checkout.write("low/a_new_file.md", "one\n");
+        std::fs::remove_file(checkout.0.path().join("gone.md")).unwrap();
+        let as_cargo_test =
+            "--no-fail-fast -p low -p high -p apart --lib --test starts --test reads";
         let asked = "-p low --lib -p apart --test reads -p high --test starts";
         let (judged, ran, said) = checkout.targets(asked);
         judged.unwrap();
@@ -2014,7 +2101,8 @@ mod tests {
         ];
         assert_eq!(ran, all, "the library of high has tests too: {said}");
 
-        let (judged, ran, said) = checkout.targets(&format!("{asked} -p high --lib"));
+        commits();
+        let (judged, ran, said) = checkout.targets(as_cargo_test);
         judged.unwrap();
         assert_eq!(
             ran,
@@ -2023,13 +2111,13 @@ mod tests {
         );
 
         checkout.write("README.md", "broken\n");
-        let (judged, ran, said) = checkout.targets(&format!("{asked} -p low --test gone"));
-        assert_eq!(ran, all, "{said}");
+        let (judged, ran, said) = checkout.targets(&format!("{as_cargo_test} --test gone"));
+        assert_eq!(ran.len(), 4, "{said}");
         let root = Workspace::of(checkout.0.path()).unwrap().root;
         assert_eq!(
             judged.unwrap_err(),
             format!(
-                "2 failed:\nfailed test: apart/tests/reads.rs: reads\nfailed test: {}: has no target -p low --test gone",
+                "2 failed:\nfailed test: apart/tests/reads.rs: reads\nfailed test: {}: has no target -p low -p high -p apart --test gone",
                 root.display()
             ),
             "the merge base lacks a test file the change adds, and must still list what fails there"
@@ -2048,9 +2136,58 @@ mod tests {
 
         checkout.write("low/leads.sh", "true\n");
         checkout.checked().0.unwrap();
-        let (judged, ran, said) = checkout.targets(&format!("{asked} -p low --test by_a_script"));
+        let (judged, ran, said) =
+            checkout.targets(&format!("{as_cargo_test} --test by_a_script no_such"));
         judged.unwrap();
-        assert!(ran.is_empty(), "the whole check ran them all: {said}");
+        assert!(
+            ran.is_empty(),
+            "the whole check ran them all, also for a word: {said}"
+        );
+    }
+
+    #[test]
+    fn what_changed_while_it_was_built_keeps_no_pass_for_the_files_as_they_are() {
+        const TARGET: &str = "-p apart --test by_a_build_script";
+        let checkout = Checkout::of_packages_that_depend_on_each_other();
+        let out_of_reach_of_the_doc_tests_build_beside_it = "pub fn key() -> &'static str { include_str!(concat!(env!(\"OUT_DIR\"), \"/key.txt\")) }\n";
+        checkout.write(
+            "made/src/lib.rs",
+            out_of_reach_of_the_doc_tests_build_beside_it,
+        );
+        let turns_the_key_while_building_into = |key: &str| {
+            checkout.write("made/key.txt", "one\n");
+            checkout.write(
+                "made/build.rs",
+                &format!(
+                    "fn main() {{ println!(\"cargo::rerun-if-changed=key.txt\"); let out = std::env::var(\"OUT_DIR\").unwrap(); std::fs::copy(\"key.txt\", out + \"/key.txt\").unwrap(); std::fs::write(\"key.txt\", {key:?}).unwrap(); }}\n"
+                ),
+            );
+        };
+        let runs = || {
+            let (judged, ran, said) = checkout.targets(TARGET);
+            assert_eq!(ran, ["apart/tests/by_a_build_script.rs"], "{said}");
+            (judged, said)
+        };
+
+        turns_the_key_while_building_into("broken\n");
+        let (judged, said) = runs();
+        judged.unwrap();
+        assert!(said.contains(CHANGED_WHILE_BUILDING), "{said}");
+        runs().0.unwrap_err();
+
+        turns_the_key_while_building_into("broken\n");
+        checkout.checked().0.unwrap();
+        runs().0.unwrap_err();
+
+        turns_the_key_while_building_into("one\n");
+        for _ in 0..2 {
+            let (judged, said) = runs();
+            judged.unwrap();
+            assert!(
+                said.contains(CHANGED_WHILE_BUILDING),
+                "what was compiled can be an edit that was undone before the build ended: {said}"
+            );
+        }
     }
 
     #[test]

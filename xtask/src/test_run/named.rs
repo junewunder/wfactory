@@ -33,9 +33,14 @@ pub fn run(root: &Path) -> anyhow::Result<()> {
         threads: std::thread::available_parallelism()?.get(),
         limit: pool::LONGER_THAN_ANY_TEST_PROGRAM,
     };
-    run_them(root, &asked.tests, &shape, super::now(), &mut |text| {
-        print!("{text}")
-    })
+    run_them(
+        root,
+        &asked.tests,
+        &shape,
+        super::now(),
+        Managers::here,
+        &mut |text| print!("{text}"),
+    )
 }
 
 pub fn run_them(
@@ -43,6 +48,7 @@ pub fn run_them(
     tests: &[String],
     shape: &Shape,
     now: Timestamp,
+    managers: impl FnOnce() -> Managers,
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
     let say = &mut |text: &str| say(&super::set_apart_from_the_list(text));
@@ -80,7 +86,7 @@ pub fn run_them(
     let programs = built
         .iter()
         .filter_map(|program| Some((program, names_in.get(&program.source)?)));
-    let managers = Managers::here();
+    let managers = managers();
     let mut ran: Vec<Ran<'_>> = programs
         .map(|(program, names)| {
             let args: Vec<&str> = std::iter::once("--exact")

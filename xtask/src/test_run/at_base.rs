@@ -289,6 +289,7 @@ mod tests {
             2,
             refused_in,
             jiff::Timestamp::UNIX_EPOCH,
+            crate::test_run::managers::Managers::here,
             &mut |text| said.push_str(text),
         );
         (judged.map_err(|why| format!("{why:#}")), said)
