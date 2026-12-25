@@ -8,7 +8,7 @@ use logdb::EventRow;
 use wf::Hand;
 use wf::hook::{Answer, Event, Moment, StartedBy, StateDir, Step};
 
-use crate::cues::{self, Called};
+use crate::cues::{self, By, Called};
 
 pub const DELIVERED: &str = "guide.delivered";
 const COMPACTED: &str = "guide.context_compacted";
@@ -44,8 +44,7 @@ impl Given {
 }
 
 pub fn is_called_for(event: &Event, _: &StateDir) -> bool {
-    !event.session.is_empty()
-        && (is_after_a_compaction(event) || cues::called_for(event).next().is_some())
+    !event.session.is_empty() && (is_after_a_compaction(event) || cues::may_call(event))
 }
 
 fn is_after_a_compaction(event: &Event) -> bool {
@@ -72,15 +71,13 @@ pub fn give<U: ForUnits>(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<A
         Some(step) => U::given_in(step, hand)?,
         None => Given::Every,
     };
-    let mut called: Vec<Called> = cues::called_for(event).collect();
-    for Called { guides, .. } in &mut called {
-        guides.retain(|guide| given.has(&guide.name));
-    }
+    let mut called = cues::called_for(event)?;
+    called.retain(|called| given.has(&called.guide.name));
     deliver(event, hand, called)
 }
 
 fn deliver(event: &Event, hand: &Hand<'_, ()>, called: Vec<Called>) -> anyhow::Result<Answer> {
-    if called.iter().all(|called| called.guides.is_empty()) {
+    if called.is_empty() {
         return Ok(Answer::Nothing);
     }
     let lock = locked(hand.state_dir())?;
@@ -88,25 +85,28 @@ fn deliver(event: &Event, hand: &Hand<'_, ()>, called: Vec<Called>) -> anyhow::R
     let mut had = context.delivered(hand.state_dir())?;
     let keeps_words = lane::forgotten_on_request(hand.state_dir(), &event.session).is_none();
     let mut bodies = Vec::new();
-    for Called { path, guides } in called {
-        for guide in guides {
-            if !had.insert(guide.name.clone()) {
-                continue;
-            }
-            tracing::info!(
-                name: DELIVERED,
-                unit = event.step.map(|step| step.unit.0),
-                attempt = event.step.map(|step| step.attempt),
-                effect = event.step.map(|step| step.effect),
-                session = context.session,
-                subagent = context.subagent,
-                compactions = (context.compactions > 0).then_some(context.compactions),
-                guide = guide.name,
-                path = keeps_words.then(|| path.display().to_string()),
-                "guide.delivered"
-            );
-            bodies.push(guide.body);
+    for Called { guide, by } in called {
+        if !had.insert(guide.name.clone()) {
+            continue;
         }
+        let (path, words) = match by {
+            By::Path(path) => (Some(path.display().to_string()), None),
+            By::Words(words) => (None, Some(words)),
+        };
+        tracing::info!(
+            name: DELIVERED,
+            unit = event.step.map(|step| step.unit.0),
+            attempt = event.step.map(|step| step.attempt),
+            effect = event.step.map(|step| step.effect),
+            session = context.session,
+            subagent = context.subagent,
+            compactions = (context.compactions > 0).then_some(context.compactions),
+            guide = guide.name,
+            path = path.filter(|_| keeps_words),
+            words = words.filter(|_| keeps_words),
+            "guide.delivered"
+        );
+        bodies.push(guide.body);
     }
     if bodies.is_empty() {
         return Ok(Answer::Nothing);

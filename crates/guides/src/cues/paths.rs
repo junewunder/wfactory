@@ -5,14 +5,15 @@ use together::Changed;
 use wf::first_look::{WorkTree, work_tree_holding};
 use wf::hook::{Ended, Event, Moment};
 
-use super::{Called, Kind};
+use super::{By, Called, Kind};
 use crate::checkout;
 use crate::guide::Guide;
 
 pub const KIND: Kind = Kind {
     key: "paths",
     fault,
-    called_for,
+    may_call: |event| !called_for(event).is_empty(),
+    called_for: |event| Ok(called_for(event)),
 };
 
 fn matcher(glob: &str) -> Result<GlobMatcher, globset::Error> {
@@ -56,7 +57,7 @@ fn called_for(event: &Event) -> Vec<Called> {
     };
     edited
         .into_iter()
-        .filter_map(|file| called_for_by_an_edit_of(event.folder.join(file), &own))
+        .flat_map(|file| called_for_by_an_edit_of(event.folder.join(file), &own))
         .collect()
 }
 
@@ -64,14 +65,16 @@ fn own_tree() -> Option<WorkTree> {
     WorkTree::around(&std::env::current_dir().ok()?)
 }
 
+pub(super) fn tree_of_ours_around(folder: &Path) -> Option<WorkTree> {
+    let own = own_tree()?;
+    WorkTree::around(folder).filter(|tree| tree.repository == own.repository)
+}
+
 pub fn called_for_by_changes(changed: &[Changed]) -> Vec<Called> {
     let Some(top) = changed.first().map(|changed| &changed.work_tree) else {
         return Vec::new();
     };
-    let is_ours = WorkTree::around(top)
-        .zip(own_tree())
-        .is_some_and(|(tree, own)| tree.repository == own.repository);
-    if !is_ours {
+    if tree_of_ours_around(top).is_none() {
         return Vec::new();
     }
     let paths = || changed.iter().map(|changed| changed.path.as_path());
@@ -81,24 +84,29 @@ pub fn called_for_by_changes(changed: &[Changed]) -> Vec<Called> {
             let is_about = what_it_is_about(&guide);
             let path = paths().find(|path| is_about(path))?.to_path_buf();
             Some(Called {
-                path,
-                guides: vec![guide],
+                guide,
+                by: By::Path(path),
             })
         })
         .collect()
 }
 
-fn called_for_by_an_edit_of(named: PathBuf, own: &WorkTree) -> Option<Called> {
+fn called_for_by_an_edit_of(named: PathBuf, own: &WorkTree) -> Vec<Called> {
     let file = named.canonicalize().unwrap_or(named);
-    let (tree, path) = work_tree_holding(&file)?;
+    let Some((tree, path)) = work_tree_holding(&file) else {
+        return Vec::new();
+    };
     if tree.repository != own.repository {
-        return None;
+        return Vec::new();
     }
-    let guides = checkout::above(tree.folder(), [path.as_path()])
+    checkout::above(tree.folder(), [path.as_path()])
         .into_iter()
         .filter(|guide| what_it_is_about(guide)(&path))
-        .collect();
-    Some(Called { path, guides })
+        .map(|guide| Called {
+            guide,
+            by: By::Path(path.clone()),
+        })
+        .collect()
 }
 
 fn what_it_is_about(guide: &Guide) -> impl Fn(&Path) -> bool + use<> {
