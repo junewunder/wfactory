@@ -1,0 +1,6 @@
+stateDiagram-v2
+    [*] --> awaited
+    awaited --> served: serve
+    awaited --> told_missing: miss
+    served --> told_missing: miss
+    told_missing --> served: serve
