@@ -27,7 +27,7 @@ impl Render for NeededChecks {
 fn tool() -> Value {
     json!({
         "name": NEEDED_CHECKS_TOOL,
-        "description": "Say which checks this checkout's change calls for, and whether each passed, failed or never ran on the files as they stand. Call it before run_check, to run what the change needs and nothing else. The change is every file that differs from where this branch left the default branch: committed, uncommitted and untracked ones, deleted ones, and both names of a renamed one. It names the changed files no check covers. It runs nothing.",
+        "description": "Say which checks this checkout's change calls for, and whether each passed, failed or never ran on the files as they stand. run_check with needed runs those that are left. The change is every file that differs from where this branch left the default branch: committed, uncommitted and untracked ones, deleted ones, and both names of a renamed one. It names the changed files no check covers. It runs nothing.",
         "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
     })
 }

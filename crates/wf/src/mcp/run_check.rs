@@ -1,4 +1,7 @@
-use lane::{DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, OwnerScope, RUN_CHECK_TOOL, RunAsk, SessionScope};
+use lane::{
+    ALL_NEEDED, AllNeededAsk, DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, NeededWait, OwnerCheckRun,
+    OwnerScope, RUN_CHECK_TOOL, RunAsk, SessionScope,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -31,6 +34,8 @@ struct RunCheckArgs {
     wait_seconds: Option<u64>,
     #[serde(default)]
     restart: bool,
+    #[serde(default)]
+    go_on: bool,
 }
 
 impl Server<'_> {
@@ -72,6 +77,9 @@ impl Server<'_> {
         };
         let scope = owner.scope.clone();
         let takes_units = owner.taking.is_some();
+        if arguments["check"] == ALL_NEEDED {
+            return self.run_all_needed(arguments);
+        }
         let names = scope.check_names();
         let ask = match run_ask(arguments, &names) {
             Ok(ask) => ask,
@@ -95,10 +103,10 @@ impl Server<'_> {
         match ran {
             Ok(run) => {
                 match &run {
-                    lane::OwnerCheckRun::Running { check, job, .. } => {
+                    OwnerCheckRun::Running { check, job, .. } => {
                         self.remember_started(check, *job);
                     }
-                    lane::OwnerCheckRun::Ended(finished) => {
+                    OwnerCheckRun::Ended(finished) => {
                         self.session_heard_the_end_of(finished.job);
                     }
                     _ => {}
@@ -108,6 +116,55 @@ impl Server<'_> {
             Err(error) => Answer::refused(error.to_string()),
         }
     }
+
+    fn run_all_needed(&mut self, arguments: Value) -> Answer {
+        let ask = match all_needed_ask(arguments) {
+            Ok(ask) => ask,
+            Err(text) => return Answer::refused(text),
+        };
+        let Served::Owner(owner) = &mut self.session else {
+            return Answer::refused(format!("run_check {NEEDS_A_UNIT}"));
+        };
+        let (scope, repo) = (owner.scope.clone(), owner.repo.clone());
+        let mut checks = std::mem::take(&mut owner.checks);
+        let mut unanswered = std::mem::take(&mut self.unanswered);
+        let ran =
+            scope.run_all_needed(&mut self.runner(), &repo, ask, &mut checks, &mut unanswered);
+        self.unanswered = unanswered;
+        if let Served::Owner(owner) = &mut self.session {
+            owner.checks = checks;
+        }
+        let ran = match ran {
+            Ok(ran) => ran,
+            Err(error) => return Answer::refused(error.to_string()),
+        };
+        if let Some(NeededWait::For(OwnerCheckRun::Running { check, job, .. })) = &ran.waits {
+            self.remember_started(check, *job);
+        }
+        let ended = ran.ended.iter().map(|finished| finished.job);
+        for job in ended.chain(ran.not_counted.iter().map(|run| run.job)) {
+            self.session_heard_the_end_of(job);
+        }
+        Answer::ok(ran.in_words())
+    }
+}
+
+fn all_needed_ask(arguments: Value) -> Result<AllNeededAsk, String> {
+    let shape = format!(
+        "run_check with {ALL_NEEDED} takes wait_seconds, from 0 to {}, and go_on, true or false",
+        MAX_CHECK_WAIT.as_secs()
+    );
+    let args: RunCheckArgs =
+        serde_json::from_value(arguments).map_err(|error| format!("{shape}: {error}"))?;
+    if args.restart {
+        return Err(format!(
+            "{shape}. To run a check again that passed or failed on these files, call run_check with its own name and restart"
+        ));
+    }
+    Ok(AllNeededAsk {
+        wait: crate::owner_take::waited(args.wait_seconds, &shape)?,
+        go_on: args.go_on,
+    })
 }
 
 fn run_ask(arguments: Value, names: &[&str]) -> Result<RunAsk, String> {
@@ -118,6 +175,11 @@ fn run_ask(arguments: Value, names: &[&str]) -> Result<RunAsk, String> {
     );
     let args: RunCheckArgs =
         serde_json::from_value(arguments).map_err(|error| format!("{shape}: {error}"))?;
+    if args.go_on {
+        return Err(format!(
+            "{shape}. go_on is for {ALL_NEEDED}, which only a session with no unit can ask for"
+        ));
+    }
     Ok(RunAsk {
         check: args.check,
         wait: crate::owner_take::waited(args.wait_seconds, &shape)?,
@@ -138,7 +200,7 @@ fn owner_checks_words(scope: &OwnerScope) -> String {
         .map(|check| lane::Run::from(&check.run))
         .collect();
     format!(
-        "Checks: {}. Each runs as a job of its own under its time limit, is stopped when this session ends, and answers passed, failed or no verdict. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the latest pass or fail of the check on the files as they stand, uncommitted ones included and ignored ones left out, by any session or unit, is a pass: then nothing starts and the answer names that run. Never poll with sleep in Bash.",
+        "Checks: {}. Each runs as a job of its own under its time limit, is stopped when this session ends, and answers passed, failed or no verdict. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the latest pass or fail of the check on the files as they stand, uncommitted ones included and ignored ones left out, by any session or unit, is a pass: then nothing starts and the answer names that run. In place of a name, {ALL_NEEDED} runs every check the change calls for, as needed_checks lists them: one at a time, the quickest first by its earlier passes, leaving out those with a verdict on these files, and stopping at the first that does not pass. Call it again to go on, also after an edit: it reads the files anew, and stops a run that started on others. Never poll with sleep in Bash.",
         listed_runs(&runs)
     )
 }
@@ -207,13 +269,15 @@ fn lanes_run_check_tool(scope: &SessionScope) -> Value {
 }
 
 fn owners_run_check_tool(scope: &OwnerScope) -> Value {
-    run_check_tool(
+    let mut names = scope.check_names();
+    names.push(ALL_NEEDED);
+    with_go_on(run_check_tool(
         &format!(
             "Run a named check on this checkout as it stands. {}",
             owner_checks_words(scope)
         ),
-        Some(scope.check_names()),
-    )
+        Some(names),
+    ))
 }
 
 fn taking_run_check_tool(scope: &OwnerScope) -> Value {
@@ -224,11 +288,24 @@ fn taking_run_check_tool(scope: &OwnerScope) -> Value {
             owner_checks_words(scope)
         ),
     };
-    run_check_tool(
+    let tool = run_check_tool(
         &format!(
             "{}{own_checks}",
             unit_checks_words("Use the check name from the prompt after take.")
         ),
         None,
-    )
+    );
+    match scope.may_run.is_empty() {
+        true => tool,
+        false => with_go_on(tool),
+    }
+}
+
+fn with_go_on(mut tool: Value) -> Value {
+    tool["inputSchema"]["properties"]["go_on"] = json!({
+        "type": "boolean",
+        "default": false,
+        "description": format!("With check {ALL_NEEDED} only: run the checks left also after one did not pass")
+    });
+    tool
 }

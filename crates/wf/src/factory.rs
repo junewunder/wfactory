@@ -701,6 +701,11 @@ impl Factory {
         }
         for (n, check) in self.owner_checks.iter().map(|check| &check.run).enumerate() {
             let name = &check.name;
+            if name == lane::ALL_NEEDED {
+                return Err(format!(
+                    "an owner's check is named {name:?}, the word that has run_check run every check a change calls for: rename the check"
+                ));
+            }
             if check.keyed.is_some() {
                 return Err(format!(
                     "the owner's check {name:?} sets keyed, and an owner's check runs in the session's checkout, not in a tree of its own: set keyed to None in the check given to owner_check"
@@ -1232,6 +1237,15 @@ mod tests {
         assert!(why.contains("add .owner_check(check)"), "{why}");
         let proves = proves.owner_check(plain.clone());
         assert_eq!(proves.refused_owner_checks(), Ok(()));
+        let named_as_the_word = lane::RunCheck {
+            name: String::from(lane::ALL_NEEDED),
+            ..plain.clone()
+        };
+        let why = refused(vec![named_as_the_word]).err().unwrap_or_default();
+        assert!(
+            why.contains("\"needed\"") && why.contains("rename the check"),
+            "{why}"
+        );
         for (checks, fix) in [
             (vec![keyed], "set keyed to None"),
             (vec![red_at_base], "set red_at_base to None"),

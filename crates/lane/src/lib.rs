@@ -320,7 +320,10 @@ pub use crate::open_failure::RUN_AGAIN_STEP;
 pub use crate::outage::{OUTAGE_FILE, github_outage, outage_file, unanswered_in};
 pub use crate::owner::{OwnerJobTag, OwnerScope};
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
-pub use crate::owner_check::{EarlierRun, OwnerCheckRun, OwnerChecks};
+pub use crate::owner_check::{
+    ALL_NEEDED, AllNeededAsk, AllNeededRun, EarlierRun, NeededWait, OwnerCheckRun, OwnerChecks,
+    RunNotCounted,
+};
 pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,
     PICTURES_STEP, keep_picture, picture_link,

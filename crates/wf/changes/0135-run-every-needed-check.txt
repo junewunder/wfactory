@@ -1,0 +1,2 @@
+What changed: In a session with no unit, run_check takes needed in place of a check's name. It runs the checks the change calls for that have no verdict on these files, one at a time and the quickest first by their earlier passes, and stops at the first that does not pass unless go_on is set. An owner's check may no longer be named needed.
+What to do: Rename a check given to Factory::owner_check that is named needed: the factory refuses to start with it.
