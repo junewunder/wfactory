@@ -341,7 +341,7 @@ pub use crate::stack_lander::{
     FAILED_LOOKS_BORNE, Gated, KEPT_STILL_AT_MOST, KEPT_STILL_DIR, MOST_TRIES_AT_A_CONFLICT,
     QUICK_CHECK_PASSED_ON, SOLVED_CONFLICTS_DIR, STACK_LANDER_CONFLICTS_TREE, STACK_LANDER_DIR,
     STACK_LANDER_STATUS, STACK_LANDER_TREE, Settling, StackGate, StackLanded, StackLander,
-    StackRound, ToGate, ToSettle, Turn, fence_around,
+    StackRound, ToGate, ToSettle, Turn, fence_around, remove_stack_lander_builds,
 };
 pub use crate::stack_toolchain::STACK_TOOLCHAIN_FILE;
 pub use crate::start::{

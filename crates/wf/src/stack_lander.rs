@@ -21,8 +21,10 @@ use crate::cli::StackLanderArgs;
 use crate::job::{Asking, ended_by_signal, interrupted_by, start_when_room};
 use crate::output::{Output, Render};
 
+mod gives_back;
 mod settler;
 
+pub use gives_back::{LeftBuilds, give_back_what_was_left, land_and_give_back};
 pub use settler::SettlesConflicts;
 
 pub const NOT_SET_UP: &str = "this factory lands no stacks: add .stack_lander(gate, status) with the check that gates a stack and the commit status that says a pull request's head passed it, and give its pull requests Merges::StackLander";
@@ -48,6 +50,11 @@ impl KeptBy {
         } else {
             None
         })
+    }
+
+    fn still_keeps_one(&self, store: &mut Store) -> anyhow::Result<bool> {
+        let run = Runs::new(store).get(self.run)?;
+        Ok(run.ended_at.is_none() && run.stack_lander)
     }
 
     fn started_before(&self, environment: Option<&RunEnvironment>) -> bool {
@@ -144,19 +151,8 @@ impl GateJobs<'_> {
     }
 
     fn stopped(&mut self, job: &Job, why: &str) -> anyhow::Result<()> {
-        let clock = self.clock;
-        let mut now = job.clone();
-        while !now.state.is_final() {
-            now = if now.state == machines::job::State::Stopping {
-                std::thread::sleep(self.poll.unsigned_abs());
-                self.jobs().observe(job.id, clock())?
-            } else {
-                self.jobs()
-                    .stop(job.id, STACK_LANDER_ACTOR, why, clock())?
-                    .job
-            };
-        }
-        Ok(())
+        let (poll, clock) = (self.poll, self.clock);
+        stop_the_job(&mut self.jobs(), job, why, poll, clock)
     }
 
     pub fn stop_every_gate(&mut self, why: &str) -> anyhow::Result<()> {
@@ -164,10 +160,8 @@ impl GateJobs<'_> {
     }
 
     fn stop_every_job_of(&mut self, tag: &str, why: &str) -> anyhow::Result<()> {
-        for job in self.jobs().tagged_from(tag)? {
-            self.stopped(&job, why)?;
-        }
-        Ok(())
+        let (poll, clock) = (self.poll, self.clock);
+        stop_every_job_of(&mut self.jobs(), tag, why, poll, clock)
     }
 
     fn let_go(&mut self) -> anyhow::Result<Option<&'static str>> {
@@ -236,11 +230,9 @@ impl GateJobs<'_> {
     fn forgets_failures_unless_started_again(&mut self) -> anyhow::Result<()> {
         if self.ended.is_none()
             && let Some(kept_by) = &self.kept_by
+            && kept_by.still_keeps_one(self.store)?
         {
-            let run = Runs::new(self.store).get(kept_by.run)?;
-            if run.ended_at.is_none() && run.stack_lander {
-                return Ok(());
-            }
+            return Ok(());
         }
         self.settles_failures(|open, now| open.lander_ended(now))
     }
@@ -479,6 +471,38 @@ impl GateJobs<'_> {
             },
         )
     }
+}
+
+fn stop_every_job_of(
+    jobs: &mut Jobs<'_>,
+    tag: &str,
+    why: &str,
+    poll: SignedDuration,
+    clock: &dyn Fn() -> Timestamp,
+) -> anyhow::Result<()> {
+    for job in jobs.tagged_from(tag)? {
+        stop_the_job(jobs, &job, why, poll, clock)?;
+    }
+    Ok(())
+}
+
+fn stop_the_job(
+    jobs: &mut Jobs<'_>,
+    job: &Job,
+    why: &str,
+    poll: SignedDuration,
+    clock: &dyn Fn() -> Timestamp,
+) -> anyhow::Result<()> {
+    let mut now = job.clone();
+    while !now.state.is_final() {
+        now = if now.state == machines::job::State::Stopping {
+            std::thread::sleep(poll.unsigned_abs());
+            jobs.observe(job.id, clock())?
+        } else {
+            jobs.stop(job.id, STACK_LANDER_ACTOR, why, clock())?.job
+        };
+    }
+    Ok(())
 }
 
 fn tests_named_in(output: &Path, failed: &FailureNames) -> anyhow::Result<Vec<String>> {

@@ -268,6 +268,8 @@ Everything it promises nothing about is the factory's own Rust.
   It moves to another wf build between gates, unless a store migration ends it at once.
   Between gates, while one waits for room included, and never during one, it removes the ignored files of its tree, such as a build folder, once they pass 40 GiB (`Factory::stack_lander_keeps_at_most` sets another size) or free disk falls below the floor `status` warns at.
   The next gate then builds from nothing, so a size below what one gate leaves costs a full build every time.
+  When its run closes or no longer keeps a stack lander, those files are removed whatever their size, once no process holds the stack lander's lock, and `stack_lander.gave_back_builds` in the log says how many bytes that freed.
+  A stack lander killed before that leaves them to the next keeper of a run that keeps none.
   Nothing in wf refuses a second machine the flag; `up` and `status` on a run without it say that nothing lands unless a stack lander runs somewhere.
   If finished pull requests then wait 45 minutes for one and none lands, that run's `status` says landing has stalled and its `news --wait` wakes once.
   The stall lasts until one lands or no late one is left, so one that goes back to a lane and waits again does not wake it twice.
