@@ -93,11 +93,11 @@ pub use clap;
 pub use jiff::{SignedDuration, Timestamp};
 pub use jobs::JobId;
 pub use lane::{
-    AnotherApproach, Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS, CachedInput,
-    CallRefused, Candidate, Check, Checked, ClaudeCode, Codex, Cx, Effort, FailedAt, FailureNames,
-    Findings, FixGate, FixRound, GITHUB_KEY_PREFIX, GateOrWhyNone, Gathered, Gh, HandedOff,
-    HoldsFn, HowItRan, Issue, IssueHold, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps,
-    Keyed, Landed, Lander, LanderOf, LaneKind, LatestCall, ListedIssues, MOVED_BASE_ROUNDS,
+    AnotherApproach, Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS, COULD_NOT_RUN,
+    CachedInput, CallRefused, Candidate, Check, Checked, ClaudeCode, Codex, Cx, Effort, FailedAt,
+    FailureNames, Findings, FixGate, FixRound, GITHUB_KEY_PREFIX, GateOrWhyNone, Gathered, Gh,
+    HandedOff, HoldsFn, HowItRan, Issue, IssueHold, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR,
+    Keeps, Keyed, Landed, Lander, LanderOf, LaneKind, LatestCall, ListedIssues, MOVED_BASE_ROUNDS,
     MayChange, Measured, MergeMethod, MergedFiles, Merges, NOT_THE_FACTORYS_WORDS,
     ONLY_MAY_RUN_DIFFERS, OpenPullRequest, Outcome, OwnerCheck, Pause, PermissionMode, Placed,
     Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal, Program, PullRequest, QUEUE_KIND,

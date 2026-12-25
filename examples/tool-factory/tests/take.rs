@@ -579,16 +579,18 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
     assert_eq!(Checkout::of(&checkout), before);
 }
 
-#[test]
-fn a_lanes_next_session_is_asked_with_the_line_the_failed_check_printed() {
-    let factory = Factory::new();
-    let id = factory.add_notes();
-    let scripted = factory.root.parent().unwrap().join("scripted");
-    std::fs::create_dir_all(&scripted).unwrap();
-    let worker = scripted.join("worker");
-    os::write_program(
-        &worker,
-        r#"#!/bin/bash
+struct Scripted {
+    dir: PathBuf,
+}
+
+impl Scripted {
+    fn beside(factory: &Factory) -> Scripted {
+        let dir = factory.root.parent().unwrap().join("scripted");
+        std::fs::create_dir_all(&dir).unwrap();
+        let scripted = Scripted { dir };
+        scripted.write(
+            "worker",
+            r#"#!/bin/bash
 set -eu
 root=$(dirname "$0")
 if [ -e "$root/first" ]; then
@@ -600,22 +602,93 @@ cp "$WF_PROMPT_FILE" "$root/$asked"
 echo "$wrote" > notes.txt
 eval "$WF_SUBMIT --outcome done --report 'wrote $wrote'"
 "#,
-    )
-    .unwrap();
+        );
+        scripted
+    }
 
-    let worked = factory
-        .command(&["lane", "--name", "a", "--until-empty"])
-        .env("TOOL_FACTORY_WORKER", &worker)
+    fn with_a_tool_to_wrap(self) -> Scripted {
+        self.write(
+            "tool",
+            r#"#!/bin/sh
+[ -e "$(dirname "$0")/needed" ] || { echo "a program this tool needs is missing"; exit 3; }
+grep -q done notes.txt || { echo "notes.txt does not say done, only: $(cat notes.txt)"; exit 1; }
+"#,
+        );
+        self
+    }
+
+    fn write(&self, name: &str, program: &str) {
+        os::write_program(self.dir.join(name), program).unwrap();
+    }
+
+    fn lane(&self, factory: &Factory, until: &str) -> Command {
+        let mut lane = factory.command(&["lane", "--name", "a", until]);
+        lane.env("TOOL_FACTORY_WORKER", self.dir.join("worker"));
+        lane
+    }
+
+    fn lane_wrapping_the_tool(&self, factory: &Factory, until: &str) -> Command {
+        let mut lane = self.lane(factory, until);
+        lane.env("TOOL_FACTORY_WRAPPED_TOOL", self.dir.join("tool"))
+            .env("TOOL_FACTORY_CHECKS_RUN_AGAIN", "0");
+        lane
+    }
+
+    #[track_caller]
+    fn lands_once_the_second_session_reads_what_the_check_printed(
+        &self,
+        factory: &Factory,
+        mut lane: Command,
+    ) {
+        let id = factory.add_notes();
+        let worked = lane.output().unwrap();
+        assert!(worked.status.success(), "{worked:?}");
+        assert_eq!(factory.unit(id)["state"], "done", "{worked:?}");
+        assert_eq!(factory.origin_notes(), "done");
+        let asked = |session: &str| std::fs::read_to_string(self.dir.join(session)).unwrap();
+        let printed = "\nnotes.txt does not say done, only: almost\n";
+        assert!(!asked("first").contains(printed), "{}", asked("first"));
+        assert!(asked("second").contains(printed), "{}", asked("second"));
+    }
+}
+
+#[test]
+fn a_lanes_next_session_is_asked_with_the_line_the_failed_check_printed() {
+    let factory = Factory::new();
+    let scripted = Scripted::beside(&factory);
+    let lane = scripted.lane(&factory, "--until-empty");
+    scripted.lands_once_the_second_session_reads_what_the_check_printed(&factory, lane);
+}
+
+#[test]
+fn a_wrapped_tools_exit_1_is_a_failure_whose_output_reaches_the_next_session() {
+    let factory = Factory::new();
+    let scripted = Scripted::beside(&factory).with_a_tool_to_wrap();
+    std::fs::write(scripted.dir.join("needed"), "").unwrap();
+    let lane = scripted.lane_wrapping_the_tool(&factory, "--until-empty");
+    scripted.lands_once_the_second_session_reads_what_the_check_printed(&factory, lane);
+}
+
+#[test]
+fn a_wrapped_tools_exit_for_a_broken_setup_is_no_verdict_and_starts_no_second_session() {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let scripted = Scripted::beside(&factory).with_a_tool_to_wrap();
+
+    let worked = scripted
+        .lane_wrapping_the_tool(&factory, "--once")
         .output()
         .unwrap();
 
     assert!(worked.status.success(), "{worked:?}");
-    assert_eq!(factory.unit(id)["state"], "done", "{worked:?}");
-    assert_eq!(factory.origin_notes(), "done");
-    let asked = |session: &str| std::fs::read_to_string(scripted.join(session)).unwrap();
-    let printed = "\nnotes.txt does not say done, only: almost\n";
-    assert!(!asked("first").contains(printed), "{}", asked("first"));
-    assert!(asked("second").contains(printed), "{}", asked("second"));
+    let said = String::from_utf8_lossy(&worked.stderr);
+    assert!(
+        said.contains("says_done gave no verdict: could not run: exit 75"),
+        "{worked:?}"
+    );
+    assert_eq!(factory.unit(id)["state"], "queued", "{worked:?}");
+    assert!(scripted.dir.join("first").exists(), "{worked:?}");
+    assert!(!scripted.dir.join("second").exists(), "{worked:?}");
 }
 
 fn job_started(started: &str) -> i64 {

@@ -10,6 +10,7 @@
 const ANSWER_LIMIT_BYTES: usize
 const CONFLICT_ROUNDS: u32
 const COPIED_KEY_FILE: &str
+const COULD_NOT_RUN: [i32; _]
 const DATABASE_FILE: &str
 const DEFAULT_MODEL: &str
 const Effort::ALL: [Effort; _], in impl Effort
