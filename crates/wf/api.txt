@@ -862,6 +862,7 @@ field guard::Pattern::Writes::0: Vec<String>
 field guard::WhatRan::happened: String
 field guard::WhatRan::next_time: String
 field guard::WhatRan::undo: String
+field hook::Answer::Ask::0: String
 field hook::Answer::ForAgent::0: String
 field hook::Answer::ForBoth::agent: String
 field hook::Answer::ForBoth::person: String
@@ -875,6 +876,7 @@ field hook::Ended::Failed::0: String
 field hook::Event::app: hook::App
 field hook::Event::folder: std::path::PathBuf
 field hook::Event::moment: hook::Moment
+field hook::Event::permission_mode: Option<String>
 field hook::Event::session: String
 field hook::Event::step: Option<hook::Step>
 field hook::Event::subagent: Option<String>
@@ -3157,6 +3159,7 @@ fn report::shell::PublicShell::path_inside(&self, &str) -> Option<String>, in im
 fn report::shell::PublicShell::starting_anywhere(Option<&std::path::Path>) -> report::shell::PublicShell, in impl report::shell::PublicShell
 fn report::shell::PublicShell::starting_in(&std::path::Path) -> report::shell::PublicShell, in impl report::shell::PublicShell
 fn report::shell::Ran::changes_directory_to(&self) -> Option<&str>, in impl report::shell::Ran
+fn report::shell::Ran::file_given_to_a_shell_and_its_args(&self) -> Option<(&str, &[String])>, in impl report::shell::Ran
 fn report::shell::Ran::reads(&self) -> Vec<String>, in impl report::shell::Ran
 fn report::shell::Ran::searches_in(&self) -> Vec<String>, in impl report::shell::Ran
 fn report::shell::Scope::enter(&mut self, &report::shell::Simple), in impl report::shell::Scope
@@ -6468,6 +6471,7 @@ variant first_look::ChangedBefore::No, open
 variant first_look::ChangedBefore::NotKnown, open
 variant guard::AfterTheCall::Looks(), open
 variant guard::AfterTheCall::Tells(), open
+variant guard::Answer::Ask, open
 variant guard::Answer::Refuse, open
 variant guard::Answer::RefuseOnce, open
 variant guard::Answer::Warn, open
@@ -6481,6 +6485,7 @@ variant guard::Pattern::Edits(), open
 variant guard::Pattern::Runs(), open
 variant guard::Pattern::Where(), open
 variant guard::Pattern::Writes(), open
+variant hook::Answer::Ask(), open
 variant hook::Answer::ForAgent(), open
 variant hook::Answer::ForBoth {}, open
 variant hook::Answer::ForPerson(), open

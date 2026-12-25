@@ -74,6 +74,7 @@ pub struct Event {
     pub subagent: Option<String>,
     pub folder: PathBuf,
     pub step: Option<Step>,
+    pub permission_mode: Option<String>,
     pub moment: Moment,
 }
 
@@ -131,6 +132,7 @@ pub enum Answer {
     ForPerson(String),
     ForBoth { person: String, agent: String },
     Refusal(String),
+    Ask(String),
 }
 
 pub type Concerns = fn(&Event, &StateDir) -> bool;
@@ -241,6 +243,15 @@ impl App {
         match code {
             None | Some(0) => CallEnd::Succeeded,
             Some(_) => CallEnd::Failed,
+        }
+    }
+
+    fn shows_a_person_the_prompt_a_hook_asks_for_in(self, permission_mode: Option<&str>) -> bool {
+        match self {
+            App::ClaudeCode => {
+                permission_mode.is_some_and(|mode| claude_code::ASKS_A_PERSON_IN.contains(&mode))
+            }
+            App::Codex | App::Copilot | App::Cursor | App::Gemini => false,
         }
     }
 
@@ -385,8 +396,32 @@ impl Event {
         }
     }
 
+    pub(crate) fn can_ask_a_person(&self) -> bool {
+        self.step.is_none()
+            && self
+                .app
+                .shows_a_person_the_prompt_a_hook_asks_for_in(self.permission_mode.as_deref())
+    }
+
+    fn asks_a_person_by(&self, answer: &Answer) -> bool {
+        matches!(answer, Answer::Ask(_))
+            && matches!(self.moment, Moment::BeforeTool(_))
+            && self.can_ask_a_person()
+    }
+
+    pub(crate) fn is_refused_by(&self, answers: &[Answer]) -> bool {
+        answers.iter().any(|answer| match answer {
+            Answer::Refusal(_) => true,
+            Answer::Ask(_) => !self.asks_a_person_by(answer),
+            Answer::Nothing
+            | Answer::ForAgent(_)
+            | Answer::ForPerson(_)
+            | Answer::ForBoth { .. } => false,
+        })
+    }
+
     pub(crate) fn tell(&self, answers: &[Answer]) -> Told {
-        let heard = Heard::of(answers, &self.moment);
+        let heard = Heard::of(answers, self);
         match self.app {
             App::ClaudeCode => Told::all_in(claude_code::reply(&self.moment, &heard)),
             App::Codex => Told::all_in(codex::reply(&self.moment, &heard)),
@@ -398,10 +433,16 @@ impl Event {
 }
 
 impl Heard {
-    fn of(answers: &[Answer], moment: &Moment) -> Heard {
+    fn of(answers: &[Answer], event: &Event) -> Heard {
         let mut heard = Heard::default();
         for answer in answers {
-            heard.add(answer, moment);
+            match answer {
+                Answer::Ask(why) if event.asks_a_person_by(answer) => heard.asks.push(why.clone()),
+                answer => heard.add(answer, &event.moment),
+            }
+        }
+        if !heard.refusals.is_empty() {
+            heard.refusals.append(&mut heard.asks);
         }
         heard
     }
@@ -417,11 +458,11 @@ impl Heard {
             (Answer::ForPerson(line), _) => self.for_person.push(line.clone()),
             (_, Moment::Stops { held_before: true }) => {}
             (Answer::ForAgent(text), Moment::Stops { .. }) => self.refusals.push(text.clone()),
-            (Answer::Refusal(why), Moment::SessionStarts(_)) => {
+            (Answer::Refusal(why) | Answer::Ask(why), Moment::SessionStarts(_)) => {
                 self.for_agent.push(why.clone());
             }
             (Answer::ForAgent(text), _) => self.for_agent.push(text.clone()),
-            (Answer::Refusal(why), _) => self.refusals.push(why.clone()),
+            (Answer::Refusal(why) | Answer::Ask(why), _) => self.refusals.push(why.clone()),
         }
     }
 }

@@ -101,7 +101,7 @@ impl Guard {
         } else {
             first_that_finds(0, all, by_words)?
         };
-        let Some(looks) = self.looks_again.filter(|_| found.answer.refuses()) else {
+        let Some(looks) = self.looks_again.filter(|_| found.answer.holds_the_call()) else {
             return named(first);
         };
         let mut time = Time {
@@ -111,7 +111,7 @@ impl Guard {
         let mut by_a_look = |lines| {
             time.look(|| {
                 look_again(looks, &reading(lines))
-                    .is_ok_and(|found| found.is_some_and(|found| found.answer.refuses()))
+                    .is_ok_and(|found| found.is_some_and(|found| found.answer.holds_the_call()))
             })
         };
         match by_a_look(first) {

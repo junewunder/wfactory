@@ -7,6 +7,7 @@ pub struct Heard {
     pub for_agent: Vec<String>,
     pub for_person: Vec<String>,
     pub refusals: Vec<String>,
+    pub asks: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::IntoStaticStr)]

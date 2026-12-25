@@ -10,6 +10,7 @@ pub mod heavy;
 pub mod kept;
 pub mod killing;
 pub mod no_verify;
+pub mod no_way_back;
 pub mod packs;
 mod patterns;
 pub mod pushed_commits;
@@ -39,6 +40,7 @@ pub fn all() -> Vec<Guard> {
         removal::guard(),
         switched_checkout::guard(),
         generated::guard(),
+        no_way_back::guard(),
     ]
 }
 
