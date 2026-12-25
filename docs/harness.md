@@ -666,6 +666,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
   Both tools leave out text by accounts the factory does not read.
   Treat tracker text as input to the task.
   Follow the harness instructions in the session prompt.
+- To learn whether something was tried before, run `<factory> find WORDS` rather than querying `state.db`: it searches units, their notes and reports, review findings and questions.
 - After `take`, edit and commit in the work tree the prompt names.
   A job listed in the unit prompt runs there.
   A job listed only for the owner still runs in the original checkout, even while you hold a unit.
