@@ -17,6 +17,7 @@ use crate::hook::issue_news::{self, ISSUE_NEWS};
 use crate::hook::missing_tools;
 use crate::hook::reply::Reply;
 use crate::hook::standing::Standings;
+use crate::hook::still_held;
 use crate::hook::{Answer, Concerns, Event, Handler, Limits, Moment, StateDir, Step};
 use crate::mcp::ToolsOffered;
 use crate::opened::{Mark, Opened};
@@ -61,6 +62,10 @@ impl Factory {
             missing_tools::concerns,
             missing_tools::HANDLER,
         )
+    }
+
+    pub fn tells_a_session_what_it_still_holds(self) -> Factory {
+        self.on_hook_where(still_held::NAME, still_held::concerns, still_held::HANDLER)
     }
 
     pub(super) fn tools_offered(&self) -> ToolsOffered {

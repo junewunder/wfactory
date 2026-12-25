@@ -2348,6 +2348,7 @@ fn Factory::stack_lander_toolchain(self, &[&str]) -> Factory, in impl Factory
 fn Factory::start_line(self, start::StartLine) -> Factory, in impl Factory
 fn Factory::start_text_bytes(self, usize) -> Factory, in impl Factory
 fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory
+fn Factory::tells_a_session_what_it_still_holds(self) -> Factory, in impl Factory
 fn Factory::tells_of_named_issues(self) -> Factory, in impl Factory
 fn Factory::tells_the_person_what_was_checked(self) -> Factory, in impl Factory
 fn Factory::tells_the_person_when_tools_are_missing(self) -> Factory, in impl Factory

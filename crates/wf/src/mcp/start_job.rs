@@ -171,6 +171,12 @@ impl Server<'_> {
         lane::background_wait(&wf, &running)
     }
 
+    fn session_heard(&self, id: jobs::JobId, now: &lane::JobNow) {
+        if let lane::JobNow::Ended { .. } = now {
+            self.session_heard_the_end_of(id);
+        }
+    }
+
     fn job(&mut self, arguments: Value) -> Answer {
         let shape = format!(
             "job takes id, the id start_job answered, and wait_seconds, from 0 to {}",
@@ -193,7 +199,10 @@ impl Server<'_> {
                 answered => {
                     self.unanswered = unanswered;
                     return match answered {
-                        Ok(now) => Answer::ok(now.in_taken_unit_words()),
+                        Ok(now) => {
+                            self.session_heard(id, &now);
+                            Answer::ok(now.in_taken_unit_words())
+                        }
                         Err(error) => Answer::refused(error.to_string()),
                     };
                 }
@@ -210,7 +219,10 @@ impl Server<'_> {
                 let scope = owner.scope.clone();
                 scope
                     .job(&mut self.runner(), id, wait, &mut unanswered)
-                    .map(|now| now.in_owner_words())
+                    .map(|now| {
+                        self.session_heard(id, &now);
+                        now.in_owner_words()
+                    })
             }
         };
         self.unanswered = unanswered;

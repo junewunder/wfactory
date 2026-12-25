@@ -21,6 +21,7 @@ pub const PROVES_NEW_TESTS_ENV: &str = "TOOL_FACTORY_PROVES_NEW_TESTS";
 pub const PULLS_ENV: &str = "TOOL_FACTORY_PULLS";
 pub const WRAPPED_TOOL_ENV: &str = "TOOL_FACTORY_WRAPPED_TOOL";
 pub const CHECKS_RUN_AGAIN_ENV: &str = "TOOL_FACTORY_CHECKS_RUN_AGAIN";
+pub const TELLS_HOLDINGS_ENV: &str = "TOOL_FACTORY_TELLS_HOLDINGS";
 pub const RUN_TESTS: &str = "run_tests";
 pub const STARTS_NOTHING: &str = "starts_nothing";
 pub const PREPARED: &str = "prepared.txt";
@@ -91,6 +92,10 @@ fn main() -> ExitCode {
     };
     let factory = match std::env::var_os(PROVES_NEW_TESTS_ENV) {
         Some(_) => proves_new_tests(factory),
+        None => factory,
+    };
+    let factory = match std::env::var_os(TELLS_HOLDINGS_ENV) {
+        Some(_) => factory.tells_a_session_what_it_still_holds(),
         None => factory,
     };
     let factory = match std::env::var_os(PULLS_ENV) {

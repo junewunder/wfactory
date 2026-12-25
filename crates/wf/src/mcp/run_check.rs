@@ -56,7 +56,12 @@ impl Server<'_> {
         let ran = scope.run_check(&mut self.runner(), &ask, &mut unanswered);
         self.unanswered = unanswered;
         match ran {
-            Ok(run) => Answer::ok(run.in_words()),
+            Ok(run) => {
+                if let lane::CheckRun::Ended(finished) = &run {
+                    self.session_heard_the_end_of(finished.job);
+                }
+                Answer::ok(run.in_words())
+            }
             Err(error) => Answer::refused(error.to_string()),
         }
     }
@@ -89,8 +94,14 @@ impl Server<'_> {
         }
         match ran {
             Ok(run) => {
-                if let lane::OwnerCheckRun::Running { check, job, .. } = &run {
-                    self.remember_started(check, *job);
+                match &run {
+                    lane::OwnerCheckRun::Running { check, job, .. } => {
+                        self.remember_started(check, *job);
+                    }
+                    lane::OwnerCheckRun::Ended(finished) => {
+                        self.session_heard_the_end_of(finished.job);
+                    }
+                    _ => {}
                 }
                 Answer::ok(run.in_words())
             }

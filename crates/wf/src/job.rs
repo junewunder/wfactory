@@ -15,6 +15,7 @@ use store::Transition;
 use crate::cli::JobCommand;
 use crate::commands::{open_store, table};
 use crate::job_run::{self, Asked, NotRun, first_run_need};
+use crate::jobs_heard::JobsHeard;
 use crate::output::{Output, Render};
 use crate::room::{NamesFactoriesWithin, RoomShown, named_elsewhere, queue_in_log};
 
@@ -212,6 +213,13 @@ fn executed(
             let ids: BTreeSet<JobId> = ids.iter().copied().map(JobId).collect();
             let waited = wait_for_the_first(&mut jobs, &ids, *timeout, *poll, clock)?;
             let code = waited.exit_code();
+            if std::env::var_os(lane::WF_UNIT).is_none()
+                && let Some(session) =
+                    lane::SessionIds::of(|name| std::env::var(name).ok()).holder()
+            {
+                JobsHeard::by(state_dir, &session)
+                    .add_or_log(waited.ended.iter().map(|job| job.id), clock());
+            }
             match ids.len() {
                 1 => {
                     for job in waited.ended.into_iter().chain(waited.running) {
