@@ -2,5 +2,9 @@ stateDiagram-v2
     [*] --> not_kept
     not_kept --> kept: keep
     kept --> kept: keep
-    kept --> not_kept: give_to_unit
+    kept --> on_unit: give_to_unit
     kept --> not_kept: issue_closed
+    not_kept --> on_unit: set_on_unit
+    on_unit --> on_unit: set_on_unit
+    on_unit --> kept: keep
+    on_unit --> not_kept: issue_closed
