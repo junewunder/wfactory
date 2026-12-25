@@ -128,6 +128,19 @@ impl Sending<'_> {
             Lacks::EveryRemote => Some(String::from("--remotes")),
             Lacks::Remote(name) => Some(format!("--remotes={name}")),
         };
+        let mut revisions: Vec<&str> = sources.iter().copied().collect();
+        if let Some(left_out) = &left_out {
+            revisions.extend(["--not", left_out]);
+        }
+        self.log_of(top, &revisions, is_sent)
+    }
+
+    pub(super) fn log_of(
+        &mut self,
+        top: &Path,
+        revisions: &[&str],
+        is_sent: &dyn Fn(&str) -> bool,
+    ) -> anyhow::Result<()> {
         let mut args = vec![
             "-c",
             "core.quotePath=false",
@@ -142,10 +155,7 @@ impl Sending<'_> {
             MARKS_A_COMMIT,
         ];
         args.extend(AS_THIS_READS_IT);
-        args.extend(sources);
-        if let Some(left_out) = &left_out {
-            args.extend(["--not", left_out]);
-        }
+        args.extend(revisions);
         args.push("--");
         let mut lines = AddedLines::of(self.take, &|_| true, is_sent);
         let how_far =
@@ -155,7 +165,7 @@ impl Sending<'_> {
         let not_shown = std::mem::take(&mut lines.not_shown);
         if how_far == HowFar::UntilTheTimeWasUp {
             self.leaves_out(&format!(
-                "the time was up after the newest {whole} of the commits it would push"
+                "the time was up after the newest {whole} of the commits to read"
             ));
         }
         for (commit, path) in not_shown {
@@ -228,7 +238,7 @@ enum Lacks {
     Remote(String),
 }
 
-fn remote_at(top: &Path, named: &str) -> anyhow::Result<Option<String>> {
+pub(super) fn remote_at(top: &Path, named: &str) -> anyhow::Result<Option<String>> {
     let urls = Git::new(top, &["config", "--get-regexp", URLS_OF_REMOTES])
         .bytes_or_none_at_exit_1()?
         .unwrap_or_default();

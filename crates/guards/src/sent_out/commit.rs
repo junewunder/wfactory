@@ -10,7 +10,7 @@ use super::flags::{Flags, Read};
 use super::tree::{
     Content, Covers, Tree, change_of, changed_names, or_nothing, parents_of, tracked_names,
 };
-use super::{Place, Sending, Text};
+use super::{Moment, Place, Sending, Text};
 use crate::git::{Git, HowFar};
 use crate::git_words::subcommand;
 
@@ -84,6 +84,7 @@ impl Sending<'_> {
             self.leaves_out("the repository it acts in is not known");
             return Ok(());
         };
+        let found_in = folder.to_owned();
         let before = &words[..words.len() - args.len()];
         let folder = before
             .windows(2)
@@ -102,10 +103,15 @@ impl Sending<'_> {
             name,
             args,
         };
-        match name {
-            "push" => self.push(&at, call.does, tree),
-            "commit" => self.commit(&at, call.does, tree),
-            _ => self.follows(&at, call.does, tree),
+        match (self.call.moment, name) {
+            (Moment::AfterItCommitted, _) => self.committed(&call.does, &found_in, tree),
+            (Moment::AfterItSent, _) => {
+                self.pushed(&call.does, tree)?;
+                self.push(&at, call.does, tree)
+            }
+            (Moment::BeforeItRuns, "push") => self.push(&at, call.does, tree),
+            (Moment::BeforeItRuns, "commit") => self.commit(&at, call.does, tree),
+            (Moment::BeforeItRuns, _) => self.follows(&at, call.does, tree),
         }
     }
 

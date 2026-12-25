@@ -87,7 +87,9 @@ impl World {
     fn call(&self, command: &str) -> Call {
         let folder = self.folder();
         Call {
+            moment: Moment::BeforeItRuns,
             command: command.to_owned(),
+            its_scripts: String::new(),
             ran: everything_ran_from(command, &folder),
             written: files_written(command, &folder)
                 .named

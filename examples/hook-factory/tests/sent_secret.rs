@@ -145,3 +145,19 @@ fn a_push_of_500_commits_is_answered_within_the_time_for_guards() {
         .unwrap_or_default();
     assert!(said.is_empty() || said.contains("not fully read"), "{said}");
 }
+
+#[test]
+fn a_token_that_a_script_of_the_call_writes_and_commits_is_refused() {
+    let world = World::new();
+    let script = format!("#!/bin/sh\necho {TOKEN} > late\ngit add late\ngit commit -m x\n");
+    std::fs::write(world.folder().join("a.sh"), script).unwrap();
+    let said = world.hears("sh a.sh", Some("60000"));
+    let said = &said["hookSpecificOutput"];
+    assert_eq!(said["permissionDecision"], "deny", "{said}");
+    let reason = said["permissionDecisionReason"].as_str().unwrap();
+    assert!(
+        reason.contains("in the scripts of this call, line 2"),
+        "{reason}"
+    );
+    shows_nothing_of_the_token(reason);
+}

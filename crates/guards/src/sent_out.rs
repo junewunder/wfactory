@@ -1,4 +1,5 @@
 mod added_lines;
+mod after;
 mod before;
 mod commit;
 mod flags;
@@ -39,6 +40,7 @@ pub enum Place {
     Flag(String),
     Input,
     TheCall,
+    ItsScripts,
 }
 
 impl fmt::Display for Place {
@@ -62,6 +64,7 @@ impl fmt::Display for Place {
             Place::Flag(flag) => write!(f, "the text of {flag}"),
             Place::Input => f.write_str("the text on standard input"),
             Place::TheCall => f.write_str("this call itself"),
+            Place::ItsScripts => f.write_str("the scripts of this call"),
         }
     }
 }
@@ -73,8 +76,17 @@ pub struct Text {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moment {
+    BeforeItRuns,
+    AfterItCommitted,
+    AfterItSent,
+}
+
 pub struct Call {
+    pub moment: Moment,
     pub command: String,
+    pub its_scripts: String,
     pub ran: Vec<RanIn>,
     pub written: Vec<PathBuf>,
     pub stops_by: Option<Instant>,
@@ -99,10 +111,20 @@ pub fn each_text_sent_out(call: &Call, take: &mut dyn FnMut(Text)) -> anyhow::Re
     for (nth, found) in call.ran.iter().enumerate() {
         let sends = |found: &RanIn| may_send_out(&found.ran.program, &found.ran.args);
         let is_before_one_that_sends = || call.ran[nth + 1..].iter().any(sends);
-        let changes = found.ran.program == "git"
+        let changes = call.moment == Moment::BeforeItRuns
+            && found.ran.program == "git"
             && subcommand(&found.ran.args)
                 .is_some_and(|(name, _)| CHANGES_WHAT_IS_SENT.contains(&name));
         if !sends(found) && !(changes && is_before_one_that_sends()) {
+            continue;
+        }
+        let subcommand_now = subcommand(&found.ran.args).map(|(name, _)| name);
+        let is_read_now = if found.ran.program == "gh" {
+            call.moment != Moment::AfterItCommitted
+        } else {
+            subcommand_now.is_some_and(|name| sending.reads_now(name))
+        };
+        if !is_read_now {
             continue;
         }
         let Some(folder) = &found.folder else {
@@ -159,6 +181,8 @@ impl Sending<'_> {
         if !std::mem::replace(&mut self.has_told_the_call, true) {
             let command = self.call.command.clone();
             self.tells(&Place::TheCall, &command);
+            let its_scripts = self.call.its_scripts.clone();
+            self.tells(&Place::ItsScripts, &its_scripts);
         }
     }
 
