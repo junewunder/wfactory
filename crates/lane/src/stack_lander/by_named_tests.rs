@@ -12,6 +12,28 @@ impl FailedTests {
     }
 }
 
+pub(super) struct FailedAlone {
+    base: String,
+    files: String,
+    tests: Vec<String>,
+    by: StackGate,
+}
+
+impl FailedAlone {
+    pub(super) fn new(stack: &Stack, tests: &[String], by: StackGate) -> FailedAlone {
+        FailedAlone {
+            base: stack.base.clone(),
+            files: stack.files.clone(),
+            tests: tests.to_vec(),
+            by,
+        }
+    }
+
+    fn is_of(&self, stack: &Stack, tests: &[String]) -> bool {
+        self.base == stack.base && self.files == stack.files && self.tests == tests
+    }
+}
+
 pub(super) enum Split {
     Sort(Option<FailedTests>),
     CheckWholeAgain,
@@ -163,6 +185,14 @@ impl StackLander {
             EarlierPasses::NotCounted,
             gate,
         )
+    }
+
+    pub(super) fn failed_alone_by(&self, stack: &Stack, tests: &[String]) -> Option<StackGate> {
+        let [one] = stack.on.as_slice() else {
+            return None;
+        };
+        let failed = self.failed_alone_in_the_sort.get(&one.key())?;
+        failed.is_of(stack, tests).then_some(failed.by)
     }
 
     pub(super) fn tests_that_left_out(&self, one: &Finished) -> Vec<String> {
