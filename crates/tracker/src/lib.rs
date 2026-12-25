@@ -13,6 +13,7 @@ mod carried;
 mod checks;
 mod children;
 mod conflicts_again;
+mod edits;
 mod effort;
 mod error;
 mod exemptions;
@@ -26,6 +27,7 @@ mod grants;
 mod held_watch;
 mod hours;
 mod incidents;
+mod keeper_watch;
 mod labels;
 mod lander_takes;
 mod landing_watch;
@@ -41,6 +43,7 @@ mod messages;
 mod needs;
 mod news;
 mod opened_sessions;
+mod out_of_work;
 mod outside;
 mod overload_watch;
 mod plan;
@@ -115,6 +118,7 @@ pub use crate::checks::{
 pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };
+pub use crate::edits::{EarlierText, Edited, NewText};
 pub use crate::effort::{Effort, UnknownEffort};
 pub use crate::error::Error;
 pub use crate::exemptions::{Exemption, exemptions};
@@ -134,6 +138,7 @@ pub use crate::grants::{Grant, Grantable, NotGranted, grants_used};
 pub use crate::held_watch::HELD_LONG;
 pub use crate::hours::{ClaimHours, Closed, Hours};
 pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
+pub use crate::keeper_watch::{KEEPER_PREFIX, KeeperTold, KeeperWatch};
 pub use crate::lander_takes::{HandedToALander, LanderTakes, handed_to_a_lander, scopes_to_land};
 pub use crate::landing_watch::{LandingWatch, StalledLanding, stalled_landing};
 pub use crate::landings::{LandingStep, landings, unanswered_pushes};
@@ -158,6 +163,7 @@ pub use crate::opened_sessions::{
     OpenedSession, OpenedSessionId, OpenedSessions, Reached, ReachedBy, SEEN_WRITTEN_EVERY,
     SILENT_AFTER, ServerWas, opened_session, opened_sessions,
 };
+pub use crate::out_of_work::{Look, OUT_OF_WORK_AFTER, why_it_stops};
 pub use crate::outside::{Outside, UnderKey, last_unit_under, under_key};
 pub use crate::overload_watch::{
     LOAD_READ_EVERY, LOAD_READINGS_KEPT, LOAD_SHOWN_OVER, Load, LoadOver, LoadReading, Overload,
@@ -205,7 +211,7 @@ pub use crate::session_settings::{
     session_settings, settings_in_force, started_with, worker_setting,
 };
 pub use crate::session_used::{SessionUsed, UnitUsed, keep_session_used, used_since_requeue};
-pub use crate::settled::{ItsLanding, last_tries_to_land};
+pub use crate::settled::{ItsLanding, SetAsideOpened, last_tries_to_land, set_aside_opened};
 pub use crate::take_unit::NotTaken;
 pub use crate::told_messages::{
     GivenIn, GivenTo, LONGEST_MESSAGE_BYTES, ToSession, ToldMessage, ToldMessages, check_message,
@@ -650,14 +656,18 @@ impl<'store> Tracker<'store> {
         reason: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
-        self.hand_back(
-            id,
-            attempt,
-            |_, _| Ok(Event::Release),
-            reason,
-            Cause::Unclassified,
-            now,
-        )
+        self.let_go_with_cause(id, attempt, reason, Cause::Unclassified, now)
+    }
+
+    pub fn let_go_with_cause(
+        &mut self,
+        id: UnitId,
+        attempt: u32,
+        reason: &str,
+        cause: Cause,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
+        self.hand_back(id, attempt, |_, _| Ok(Event::Release), reason, cause, now)
     }
 
     pub fn escalate(
@@ -688,6 +698,17 @@ impl<'store> Tracker<'store> {
         note: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
+        self.set_aside_with_cause(id, attempt, note, Cause::Unclassified, now)
+    }
+
+    pub fn set_aside_with_cause(
+        &mut self,
+        id: UnitId,
+        attempt: u32,
+        note: &str,
+        cause: Cause,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
         let (unit, holder) = fenced(change.sql(), id, attempt)?;
         let forgotten = crate::fences::forget_fence_pull_request(change.sql(), unit.id)?;
@@ -703,7 +724,7 @@ impl<'store> Tracker<'store> {
             &holder,
             note,
             now,
-            Keeps::Nothing,
+            Keeps::Cause(cause),
         )?;
         let unit = apply(
             &mut change,
@@ -794,11 +815,20 @@ impl<'store> Tracker<'store> {
         tip: Option<&str>,
         takes: &LanderTakes,
     ) -> Result<Option<Taken>, Error> {
+        Ok(self.take_or_wait(now, tip, takes)?.ok())
+    }
+
+    pub fn take_or_wait(
+        &mut self,
+        now: Timestamp,
+        tip: Option<&str>,
+        takes: &LanderTakes,
+    ) -> Result<Result<Taken, Wait>, Error> {
         let works_on = self.works_on.clone();
         let mut change = self.begin()?;
         if let Some(moves) = held_for_a_move(change.sql(), works_on.as_ref())? {
             tracing::info!(name: "lander.run_moves", waits = %moves, "lander.run_moves");
-            return Ok(None);
+            return Ok(Err(moves));
         }
         let takes = takes.params();
         let mut values = takes.named().to_vec();
@@ -818,7 +848,7 @@ impl<'store> Tracker<'store> {
             .optional()?;
         let Some((id, attempt, candidate)) = next else {
             change.commit()?;
-            return Ok(None);
+            return Ok(Err(Wait::Empty));
         };
         change.sql().execute(
             "UPDATE candidate SET steps_from = (
@@ -837,7 +867,7 @@ impl<'store> Tracker<'store> {
         )?;
         let candidate = load_candidate(change.sql(), CandidateId(candidate))?;
         change.commit()?;
-        Ok(Some(Taken { unit, candidate }))
+        Ok(Ok(Taken { unit, candidate }))
     }
 
     pub fn landing(&self, takes: &LanderTakes) -> Result<Vec<Taken>, Error> {
@@ -902,6 +932,18 @@ impl<'store> Tracker<'store> {
         note: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
+        self.refuse_with_cause(id, candidate, refusal, note, Cause::Unclassified, now)
+    }
+
+    pub fn refuse_with_cause(
+        &mut self,
+        id: UnitId,
+        candidate: CandidateId,
+        refusal: &Value,
+        note: &str,
+        cause: Cause,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
         let max_refusals = self.max_refusals;
         let mut change = self.begin()?;
         let unit = fence_candidate(change.sql(), id, candidate)?;
@@ -926,7 +968,7 @@ impl<'store> Tracker<'store> {
             LANDER_ACTOR,
             note,
             now,
-            Keeps::Nothing,
+            Keeps::Cause(cause),
         )?;
         change.commit()?;
         Ok(unit)
@@ -1079,7 +1121,7 @@ impl<'store> Tracker<'store> {
             LANDER_ACTOR,
             note,
             now,
-            Keeps::Nothing,
+            Keeps::Cause(Cause::broken_base()),
         )?;
         change.commit()?;
         Ok(unit)
@@ -2066,6 +2108,11 @@ fn typed_transition(unit: UnitId, row: store::Transition) -> Result<Transition, 
         attempt: count(unit, "transition.detail", attempt)?,
         actor: row.actor,
         note: row.note,
+        was: row
+            .detail
+            .get(edits::WAS)
+            .map(|was| serde_json::from_value(was.clone()))
+            .transpose()?,
     })
 }
 

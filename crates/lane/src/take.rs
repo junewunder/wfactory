@@ -282,13 +282,16 @@ impl<'a> Take<'a> {
             match took {
                 Ok(Some(took)) => return Ok(took),
                 Ok(None) => {}
-                Err(TakeFailed::Tracker(why) | TakeFailed::GithubCall(why)) => tracing::warn!(
-                    name: "take.queued_issue_passed_over",
-                    unit = unit.id.0,
-                    key = unit.key,
-                    why,
-                    "take.queued_issue_passed_over"
-                ),
+                Err(TakeFailed::Tracker(why) | TakeFailed::GithubCall(why)) => {
+                    crate::unread::some_left_unread();
+                    tracing::warn!(
+                        name: "take.queued_issue_passed_over",
+                        unit = unit.id.0,
+                        key = unit.key,
+                        why,
+                        "take.queued_issue_passed_over"
+                    );
+                }
                 Err(TakeFailed::RateLimited { until, why }) => {
                     tracing::info!(
                         name: "take.queued_issues_wait_out_github",

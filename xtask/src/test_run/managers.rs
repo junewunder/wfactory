@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{DirBuilder, File};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -8,11 +8,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use test_services::Counter;
 
 use super::silence::{Questions, Silence};
 
 const CGROUPS: &str = "/sys/fs/cgroup";
 const OWN_CGROUP: &str = "/proc/self/cgroup";
+const PATH: &str = "PATH";
+const COUNTER: &str = "counter";
 const RUNTIME_DIR: &str = "XDG_RUNTIME_DIR";
 const SESSION_BUS: &str = "DBUS_SESSION_BUS_ADDRESS";
 const UNITS: &str = "systemd/user";
@@ -108,7 +111,7 @@ impl Managers {
     pub fn told(&self) -> String {
         self.why_none.as_ref().map_or_else(String::new, |why| {
             format!(
-                "the jobs that tests start through systemd are not counted in any processor time below: no user manager could be started for them: {why}\n"
+                "the jobs that tests start through systemd are not counted below, neither their processor time nor how many services they are: no user manager could be started for them: {why}\n"
             )
         })
     }
@@ -137,6 +140,7 @@ pub struct Manager {
     runtime: PathBuf,
     group: PathBuf,
     programs: PathBuf,
+    counter: Counter,
     _held: File,
 }
 
@@ -173,16 +177,21 @@ impl Manager {
             std::fs::write(units.join(target), A_TARGET)?;
         }
         std::fs::write(runtime.join(CLEANS_UP), LEAVES_NOTHING)?;
+        let path = std::env::var_os(PATH).unwrap_or_default();
+        let counter = Counter::in_folder(&runtime.join(COUNTER), &path)
+            .context("cannot count the services that tests start")?;
         let held = File::create(runtime.join(HELD))?;
         held.lock()?;
         start_service(name, runtime, programs)?;
         let ready = runtime.join("systemd/private");
         for _ in 0..LOOKS_FOR_IT {
             if ready.exists() {
+                count_what_jobs_start(runtime, &counter)?;
                 return Ok(Manager {
                     group: cgroup_named_in(&runtime.join(GROUP))?,
                     runtime: runtime.to_path_buf(),
                     programs: programs.to_path_buf(),
+                    counter,
                     _held: held,
                 });
             }
@@ -191,7 +200,7 @@ impl Manager {
         bail!("the user manager started as {name} did not answer")
     }
 
-    pub fn holding(&self, command: &Command) -> Command {
+    pub fn holding(&self, command: &Command) -> anyhow::Result<Command> {
         let mut held = Command::new("sh");
         held.args(["-c", JOINS])
             .arg(self.programs.join("cgroup.procs"))
@@ -206,8 +215,22 @@ impl Manager {
                 None => held.env_remove(name),
             };
         }
+        let path = command
+            .get_envs()
+            .find(|(name, _)| *name == PATH)
+            .map_or_else(
+                || std::env::var_os(PATH),
+                |(_, path)| path.map(OsString::from),
+            );
+        held.env(PATH, self.counter.first_on(&path.unwrap_or_default())?);
         reach_the_manager_in(&self.runtime, &mut held);
-        held
+        Ok(held)
+    }
+
+    pub fn services_started(&self) -> anyhow::Result<usize> {
+        self.counter
+            .services_started()
+            .context("cannot read how many services were started")
     }
 
     pub fn used(&self) -> anyhow::Result<Duration> {
@@ -228,6 +251,30 @@ impl Manager {
 
 fn reach_the_manager_in(runtime: &Path, command: &mut Command) {
     command.env(RUNTIME_DIR, runtime).env_remove(SESSION_BUS);
+}
+
+fn count_what_jobs_start(runtime: &Path, counter: &Counter) -> anyhow::Result<()> {
+    let ask = |args: &[&OsStr]| -> anyhow::Result<String> {
+        let mut command = Command::new("systemctl");
+        command.arg("--user").args(args).stdin(Stdio::null());
+        reach_the_manager_in(runtime, &mut command);
+        let asked = command.output().context("cannot run systemctl")?;
+        if !asked.status.success() {
+            bail!(
+                "systemctl {args:?}: {}",
+                String::from_utf8_lossy(&asked.stderr).trim()
+            );
+        }
+        Ok(String::from_utf8_lossy(&asked.stdout).into_owned())
+    };
+    let environment = ask(&["show-environment".as_ref()])?;
+    let path = environment
+        .lines()
+        .find_map(|line| line.strip_prefix(PATH)?.strip_prefix('='))
+        .context("the user manager gives its jobs no PATH")?;
+    let mut counted = OsString::from(format!("{PATH}="));
+    counted.push(counter.first_on(path.as_ref())?);
+    ask(&["set-environment".as_ref(), &counted]).map(drop)
 }
 
 fn start_service(name: &str, runtime: &Path, programs: &Path) -> anyhow::Result<()> {
@@ -318,7 +365,14 @@ mod tests {
     fn sh(manager: &Manager, script: &str) {
         let mut command = Command::new("sh");
         command.args(["-c", script]);
-        assert!(manager.holding(&command).status().unwrap().success());
+        assert!(
+            manager
+                .holding(&command)
+                .unwrap()
+                .status()
+                .unwrap()
+                .success()
+        );
     }
 
     #[test]

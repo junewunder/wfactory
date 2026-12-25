@@ -1,5 +1,5 @@
 mod edit_guides;
-mod older_base;
+pub mod older_base;
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};

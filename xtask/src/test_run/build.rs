@@ -31,7 +31,7 @@ pub struct Part {
     pub is_program: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Built {
     pub tests: Vec<Executable>,
     pub parts: Vec<Part>,
@@ -50,6 +50,7 @@ pub struct Workspace {
     pub target_folder: PathBuf,
     pub needs: BTreeMap<PathBuf, Vec<Needed>>,
     pub tests: BTreeMap<PathBuf, Vec<String>>,
+    pub targets: BTreeMap<(String, Vec<String>), PathBuf>,
 }
 
 impl Executable {
@@ -159,6 +160,16 @@ impl Workspace {
                     targets.filter_map(|target| Some((target.src_path.clone(), target.words()?)))
                 })
                 .collect(),
+            targets: metadata
+                .packages
+                .iter()
+                .flat_map(|package| {
+                    package.targets.iter().filter_map(|target| {
+                        let named = (package.name.clone(), target.words()?);
+                        Some((named, target.src_path.clone()))
+                    })
+                })
+                .collect(),
             needs: metadata
                 .packages
                 .into_iter()
@@ -177,6 +188,7 @@ struct Metadata {
 
 #[derive(Deserialize)]
 struct Package {
+    name: String,
     targets: Vec<Target>,
     manifest_path: PathBuf,
     dependencies: Vec<Dependency>,

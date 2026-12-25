@@ -20,10 +20,10 @@ const CLD_EXITED: i64 = 1;
 const CLD_KILLED: i64 = 2;
 const CLD_DUMPED: i64 = 3;
 
-struct Props<'text>(BTreeMap<&'text str, &'text str>);
+pub(crate) struct Props<'text>(BTreeMap<&'text str, &'text str>);
 
 impl<'text> Props<'text> {
-    fn parse(text: &'text str) -> Props<'text> {
+    pub(crate) fn parse(text: &'text str) -> Props<'text> {
         Props(
             text.lines()
                 .filter_map(|line| line.split_once('='))
@@ -31,7 +31,7 @@ impl<'text> Props<'text> {
         )
     }
 
-    fn text(&self, key: &str) -> Result<&'text str, String> {
+    pub(crate) fn text(&self, key: &str) -> Result<&'text str, String> {
         self.0
             .get(key)
             .copied()
@@ -55,7 +55,15 @@ impl<'text> Props<'text> {
         held_in(self.0.get(CONTROL_GROUP_PROPERTY).copied(), stat_of)
     }
 
-    fn timestamp(&self, key: &str) -> Option<jiff::Timestamp> {
+    pub(crate) fn count(&self, key: &str) -> Option<u32> {
+        self.0.get(key)?.parse().ok()
+    }
+
+    pub(crate) fn span(&self, key: &str) -> Option<std::time::Duration> {
+        parse_span(self.0.get(key)?)
+    }
+
+    pub(crate) fn timestamp(&self, key: &str) -> Option<jiff::Timestamp> {
         let text = self.0.get(key)?;
         match text.strip_prefix('@') {
             Some(unix) => unix_timestamp(unix),
@@ -108,8 +116,10 @@ pub fn parse_cpu_used(text: &str) -> Option<std::time::Duration> {
 }
 
 pub fn parse_stop_timeout(text: &str) -> Option<std::time::Duration> {
-    let props = Props::parse(text);
-    let span = props.0.get(STOP_TIMEOUT_PROPERTY)?;
+    Props::parse(text).span(STOP_TIMEOUT_PROPERTY)
+}
+
+fn parse_span(span: &str) -> Option<std::time::Duration> {
     let mut total = std::time::Duration::ZERO;
     let mut any = false;
     for word in span.split_whitespace() {

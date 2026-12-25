@@ -16,6 +16,8 @@ pub(crate) struct About {
     commit: Option<String>,
     pull_requests: Vec<u64>,
     planned_command: Option<i64>,
+    #[serde(default)]
+    keeper: Option<String>,
 }
 
 impl About {
@@ -35,6 +37,7 @@ impl About {
             commit: item.commit.clone(),
             pull_requests: item.pull_requests.clone().unwrap_or_default(),
             planned_command: item.planned_command,
+            keeper: item.keeper.clone(),
         }
     }
 
@@ -102,6 +105,9 @@ impl About {
                     .iter()
                     .any(|wrong| Some(wrong.command.id) == self.planned_command)
             }
+            NewsKind::KeeperFailing => !crate::keeper_watch::keepers_still_failing(conn, 0, up_to)?
+                .iter()
+                .any(|failure| Some(&failure.keeper) == self.keeper.as_ref()),
             NewsKind::RunEnded
             | NewsKind::ConflictsAgain
             | NewsKind::Landed

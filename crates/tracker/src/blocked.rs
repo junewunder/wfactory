@@ -233,7 +233,7 @@ fn stuck_unit(
                 stuck.in_a_row = stuck.in_a_row.saturating_add(1);
                 stuck.tried.append(&mut after_this_stick);
             }
-            Event::Requeue | Event::Note => after_this_stick.push(Tried::from(moved)),
+            Event::Requeue | Event::Note | Event::Edit => after_this_stick.push(Tried::from(moved)),
             Event::HandOff | Event::Finish | Event::Land => break,
             _ => {}
         }

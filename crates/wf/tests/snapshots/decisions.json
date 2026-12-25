@@ -15,7 +15,9 @@
       "lanes_before": 2,
       "lanes_after": 3,
       "until_before": "none",
-      "until_after": "none"
+      "until_after": "none",
+      "until_empty_before": false,
+      "until_empty_after": false
     },
     {
       "at": "2023-11-14T22:17:00Z",

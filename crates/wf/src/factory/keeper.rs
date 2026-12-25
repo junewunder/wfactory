@@ -68,6 +68,7 @@ impl Factory {
             hook(&mut hand)
         };
         let file_build = |file: &Path| os::Build::of_program_to_start(file);
+        let reads_briefly = crate::up::systemd().with_read_limits(crate::status::SERVICE_READS);
         let mut keeper = lane::Keeper::new(
             &mut store,
             &os,
@@ -78,9 +79,22 @@ impl Factory {
         )
         .with_scopes(self.scoped.as_ref())
         .questions_take_defaults_after(*self.questions_take_defaults_after)
+        .looking_for_merges({
+            let state_dir = std::path::absolute(state_dir)?;
+            let (gh, repo) = (self.gh.clone(), self.repo(root.clone()));
+            move || {
+                let mut store = open_store(&state_dir, SystemClock.now())
+                    .map_err(|error| format!("{error:#}"))?;
+                lane::settle_merged(&mut store, &gh, &repo, &SystemClock)
+                    .map(drop)
+                    .map_err(|error| error.to_string())
+            }
+        })
         .passing_on(environment);
+        if os::job_runner().runner_name() == os::SERVICE_MANAGER {
+            keeper = keeper.watching_keepers_of(&reads_briefly);
+        }
         let service = crate::up::keeper_name(&down_store)?;
-        let reads_briefly = crate::up::systemd().with_read_limits(crate::status::SERVICE_READS);
         let mut courier = match &self.sends_messages_with {
             Some(sender) => Some(
                 crate::up::Courier::new(

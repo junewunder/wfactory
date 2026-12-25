@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use super::{Landers, NEWS_POLL, read_news, read_news_up_to, status, wait_for_news};
 
+mod failing_keepers;
 mod no_lander;
 mod page;
 mod sessions;
@@ -1122,6 +1123,57 @@ fn units_stuck_for_one_checks_missing_program_are_one_incident() {
 }
 
 #[test]
+fn units_whose_repair_changed_nothing_are_counted_together_whatever_their_reasons_name() {
+    let db = Db::new();
+    let mut store = db.store();
+    let cause = |name: &str| tracker::Cause::Named(String::from(name));
+    for (pull, by, second) in [
+        (937, cause("repair changed nothing"), 1),
+        (938, cause("repair changed nothing"), 7200),
+        (939, cause("merge refused"), 7201),
+        (940, tracker::Cause::Unclassified, 7202),
+        (941, tracker::Cause::Unclassified, 7203),
+    ] {
+        let unit = add(&mut store, &format!("change {pull}"), &[], second);
+        let claimed = claim(&mut store, second);
+        let why = format!("can't: pull request {pull}");
+        Tracker::new(&mut store)
+            .escalate_with_cause(unit, claimed.attempt, &why, by, at(second))
+            .unwrap();
+    }
+    let os = test_services::Scripted::new();
+    let shown = status(&mut store, &os, at(7204), None, &NO_SCOPES, None).unwrap();
+    let text = crate::output::Render::human(&shown);
+    let under: Vec<&str> = text
+        .lines()
+        .skip_while(|line| !line.starts_with("  cause "))
+        .take(3)
+        .collect();
+    assert!(
+        under[0].starts_with("  cause repair changed nothing: 2 units stuck since "),
+        "{text}"
+    );
+    assert!(under[1].ends_with("pull request 937"), "{text}");
+    assert!(under[2].ends_with("pull request 938"), "{text}");
+    let headings = text.lines().filter(|line| line.starts_with("  cause "));
+    assert_eq!(headings.count(), 1, "{text}");
+    assert!(text.contains("    cause merge refused\n"), "{text}");
+    let html = super::Page::of(
+        "toy",
+        &shown,
+        &mut store,
+        super::Shows::Everything,
+        jiff::tz::TimeZone::UTC,
+    )
+    .unwrap()
+    .html();
+    assert!(
+        html.contains("2 units stuck for cause repair changed nothing"),
+        "{html}"
+    );
+}
+
+#[test]
 fn an_incident_marks_the_unit_that_is_stuck_again_with_its_requeue() {
     let db = Db::new();
     let mut store = db.store();
@@ -1226,6 +1278,16 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
         }),
         (NewsKind::PlannedCommandMissed, |store| {
             ends_a_planned_down(store, machines::planned_command::Event::TooLate);
+        }),
+        (NewsKind::KeeperFailing, |store| {
+            let failing = tracker::KeeperTold {
+                number: 7,
+                since: at(2),
+                says: String::from("another factory's keeper keeps failing"),
+            };
+            tracker::KeeperWatch::new(store)
+                .see(&[failing], at(20))
+                .unwrap();
         }),
         (NewsKind::AllWaitOnTheOwner, |store| {
             let key = ask(store, "which", "Which way?", 20);
@@ -2791,7 +2853,11 @@ fn a_factorys_hold_that_leaves_a_lane_idle_for_ten_minutes_is_a_fault_until_it_l
     let seen = issues_not_read(vec![listed_issues(&[1, 7], 600)]);
     unread.with_queue(super::queue(&mut store, at(702), &seen).unwrap());
     assert_eq!(factory_hold(&unread), None);
-    assert!(unread.faults_not_judged.contains(&"factory_hold"));
+    assert!(
+        unread
+            .faults_not_judged
+            .contains(&String::from("factory_hold"))
+    );
 
     std::fs::remove_file(store.state_dir().join(crate::issue_needs::FACTORY_HOLDS)).unwrap();
     let shown = with_all_work_listed(&mut store, &[1, 7], 703);

@@ -495,6 +495,7 @@ impl Factory {
                 .transpose()
                 .map_err(anyhow::Error::msg)?
                 .unwrap_or_default(),
+            until_empty: args.until_empty,
             hours: args.hours.unwrap_or_default(),
             queue_cap: args.queue_cap.unwrap_or_default(),
             only,
@@ -684,6 +685,21 @@ pub(super) mod tests {
         assert_eq!(raised, expected);
         up_said(&os, dir.path(), &["--queue-cap", "factory"]).unwrap();
         assert_eq!(open_run(dir.path()).unwrap().queue_cap, None);
+    }
+
+    #[test]
+    fn up_until_empty_is_kept_by_the_open_run_and_said_until_it_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = Scripted::new();
+        let up = |words: &[&str]| {
+            let said = up_said(&os, dir.path(), words).unwrap();
+            let kept = open_run(dir.path()).unwrap().until_empty;
+            (kept, said.contains("until down or until it is out of work"))
+        };
+        assert_eq!(up(&["--lanes", "1"]), (false, false));
+        assert_eq!(up(&["--until-empty"]), (true, true));
+        assert_eq!(up(&["--lanes", "2"]), (true, true));
+        assert_eq!(up(&["--until-empty=false"]), (false, false));
     }
 
     #[test]

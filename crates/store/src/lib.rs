@@ -5,6 +5,7 @@ mod error;
 mod restored;
 mod revision;
 mod schema;
+mod untouched;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,7 @@ pub use crate::schema::{
 };
 #[cfg(feature = "older-stores")]
 pub use crate::schema::{copy_a_new_store_to, create_as_of, rewrite_as_of};
+pub use crate::untouched::Untouched;
 
 pub const OPEN_RETRIED_FOR: Duration = Duration::from_secs(5);
 
@@ -253,7 +255,7 @@ struct Recorded {
     to: String,
     actor: String,
     note: String,
-    detail: String,
+    detail: Value,
 }
 
 #[must_use = "a change that is not committed is rolled back and never logged"]
@@ -527,7 +529,6 @@ impl Change<'_> {
         now: Timestamp,
     ) -> Result<M, Error> {
         let to = step(from, event)?;
-        let detail = detail.to_string();
         self.tx.execute(
             "INSERT INTO transition (machine, subject, at, from_state, event, to_state, actor, note, detail)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -540,7 +541,7 @@ impl Change<'_> {
                 to.to_string(),
                 actor,
                 note,
-                detail
+                detail.to_string()
             ],
         )?;
         self.recorded.push(Recorded {
@@ -556,6 +557,16 @@ impl Change<'_> {
         Ok(to)
     }
 
+    pub fn keep_out_of_the_log(&mut self, field_of_the_last_detail: &str) {
+        if let Some(Recorded {
+            detail: Value::Object(detail),
+            ..
+        }) = self.recorded.last_mut()
+        {
+            detail.remove(field_of_the_last_detail);
+        }
+    }
+
     pub fn commit(self) -> Result<(), Error> {
         self.tx.commit()?;
         for recorded in self.recorded {
@@ -568,7 +579,7 @@ impl Change<'_> {
                 to = recorded.to,
                 actor = recorded.actor,
                 note = recorded.note,
-                detail = recorded.detail,
+                detail = recorded.detail.to_string(),
                 "transition"
             );
         }

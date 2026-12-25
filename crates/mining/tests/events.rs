@@ -126,6 +126,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "copy.tree_kept",
     "down.in_flight_unread",
     "down.keeper_not_started",
+    "factories_here.not_entered",
     "fence.not_closed",
     "fence.push_refused",
     "gather.picture_left_out",
@@ -171,8 +172,11 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "keeper.failed",
     "keeper.failed_starts_still_counted: the service manager still counts this keeper's earlier failed starts, so it may wait minutes before it starts the keeper again",
     "keeper.hand_hold_not_ended",
+    "keeper.keepers_not_told",
+    "keeper.keepers_unread",
     "keeper.landings_unread",
     "keeper.load_unread",
+    "keeper.merges_unread",
     "keeper.on_down_failed",
     "keeper.question_defaults_not_counted",
     "keeper.stopped",
@@ -237,6 +241,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "pull_request.after_review_failed",
     "pull_request.failed_base_unknown",
     "pull_request.head_ancestry_unknown",
+    "pull_request.merge_queue_unknown",
     "pull_request.merged_files_unknown",
     "pull_request.not_handed_over",
     "pull_request.not_written_again",
@@ -1146,6 +1151,53 @@ fn every_event_a_lane_logs_between_units_is_counted_as_a_reason_or_known_to_be_n
         unknown.is_empty(),
         "spent lanes would call a lane that logged one of these idle for no reason: {}. Add a reason to Idle in crates/mining/src/lanes_spent.rs and to {DECLARED_IN}, or name the event in NO_REASON_FOR_IDLING",
         unknown.join(", ")
+    );
+}
+
+fn literals_in_function(tokens: &[TokenTree], name: &str) -> Option<BTreeSet<String>> {
+    fn literals(tokens: impl IntoIterator<Item = TokenTree>, found: &mut BTreeSet<String>) {
+        for token in tokens {
+            match &token {
+                TokenTree::Group(group) => literals(group.stream(), found),
+                _ => found.extend(literal_name(&token)),
+            }
+        }
+    }
+    let at = tokens.windows(2).position(
+        |pair| matches!(pair, [TokenTree::Ident(kind), TokenTree::Ident(named)] if kind == "fn" && named == name),
+    )?;
+    let body = tokens[at..].iter().find_map(|token| match token {
+        TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => Some(group.stream()),
+        _ => None,
+    })?;
+    let mut found = BTreeSet::new();
+    literals(body, &mut found);
+    Some(found)
+}
+
+#[test]
+fn a_lane_on_a_terminal_says_it_idles_for_the_reasons_spent_lanes_counts_and_for_no_other() {
+    let steps = "crates/wf/src/steps.rs";
+    let said = literals_in_function(&tokens(&read(&root().join(steps))), "why_it_idles")
+        .unwrap_or_else(|| {
+            panic!("{steps} has no why_it_idles: name the function that replaced it here")
+        });
+    let false_reasons: Vec<&&str> = NO_REASON_FOR_IDLING
+        .iter()
+        .filter(|name| said.contains(**name))
+        .collect();
+    assert!(
+        false_reasons.is_empty(),
+        "a lane logs these without idling for them: take them out of why_it_idles in {steps}: {false_reasons:?}"
+    );
+    let untold: Vec<&str> = mining::Idle::iter()
+        .filter(|idle| idle.event().is_some())
+        .map(mining::Idle::name)
+        .filter(|name| !said.contains(*name))
+        .collect();
+    assert!(
+        untold.is_empty(),
+        "a lane on a terminal idles for these and says nothing: add them to why_it_idles in {steps}: {untold:?}"
     );
 }
 

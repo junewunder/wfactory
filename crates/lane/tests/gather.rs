@@ -162,12 +162,13 @@ fn a_failed_gather_stops_the_program_before_any_session_and_the_owner_hears_why(
     let Err(Stop::GatherFailed {
         name,
         why,
-        cause: tracker::Cause::Unclassified,
+        cause: tracker::Cause::Named(cause),
     }) = &settled.ended
     else {
         panic!("{settled:?}");
     };
     assert_eq!(name, "inputs.md");
+    assert_eq!(cause, "gathering failed");
     assert!(why.starts_with("reference.json: "), "{why}");
     assert!(
         matches!(&settled.settle, Settle::Escalate { reason } if reason.starts_with("gathering inputs.md failed: reference.json: ")),

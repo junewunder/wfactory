@@ -9,7 +9,7 @@ use wf::{
 
 use crate::approach::{self, After};
 use crate::arm::{self, Arm, Session, Task};
-use crate::chosen_tests::{self, CheckedBy, ChosenTests, Gate, RunAs};
+use crate::chosen_tests::{self, BESIDE, CheckedBy, ChosenTests, Gate, RunAs};
 use crate::intake::{
     ASSOCIATION_QUERY, Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS, marked,
     readiness,
@@ -19,8 +19,8 @@ use crate::providers::CodexShare;
 use crate::red_base::RedBase;
 use crate::second_arm::{self, Compared, SecondArm};
 use crate::{
-    READINESS, READY, check, corrections, experiment, failed_there, further_findings, lists, lock,
-    settings, trial, unit_usage,
+    GATE_STATUS, READINESS, READY, check, corrections, experiment, failed_there, further_findings,
+    lists, lock, settings, trial, unit_usage,
 };
 
 use rounds::{Rounds, rounds};
@@ -32,21 +32,7 @@ pub const NO_NEW_FAILURES: &str =
     "cargo xtask check passed, or every test it fails also fails at the merge base";
 
 pub fn post_status(repo: &str, description: &str) -> RunCheck {
-    let script = format!(
-        r#"set -e
-head=$(git rev-parse HEAD)
-git push -q origin "$head:refs/wf-checked/$head"
-gh api --silent -X POST "repos/$1/statuses/$head" -f state=success -f context=wfactory/xtask -f 'description={description}'"#
-    );
-    RunCheck {
-        name: "post-checks-status".into(),
-        command: ["sh", "-c", &script, "post-checks-status", repo]
-            .map(String::from)
-            .into(),
-        time_limit: SignedDuration::from_mins(3),
-        slots: Vec::new(),
-        ..check()
-    }
+    RunCheck::posts_status(repo, GATE_STATUS, description)
 }
 
 #[derive(Clone)]
@@ -167,7 +153,7 @@ pub fn maintain_under(
             Rounds::Passed(passed) => passed,
             Rounds::Ended(outcome) => return Ok(outcome),
         };
-        let mut fix = arm.ask(Session {
+        let fix = arm.ask(Session {
             unit: cx.unit(),
             attempt: cx.attempt(),
             task: Task::Fix { issue: &at.key() },
@@ -179,6 +165,7 @@ pub fn maintain_under(
             guides_called_for: passed.guides_called_for(),
             plans: passed.plans(),
         });
+        let mut fix = given.offers(fix, passed.offers_beside());
         fix.read_first.extend(passed.earlier_tries().cloned());
         let status = post_status(&at.repo, passed.gate_result());
         if let Some(ended) =
@@ -291,13 +278,33 @@ impl Given {
         Gate::whole(check, red_base)
     }
 
-    fn offers(&self, mut ask: Ask) -> Ask {
+    fn may_offer_beside(
+        &self,
+        cx: &mut Cx<'_>,
+        workspace: &Workspace,
+        by: CheckedBy,
+    ) -> Result<bool, Stop> {
+        if by.is_whole() || self.case_gate.is_some() {
+            return Ok(false);
+        }
+        cx.observe(workspace, BESIDE, |tree| {
+            Ok::<_, String>(chosen_tests::runs_beside_together(
+                &tree.path,
+                &self.chosen_run_as,
+            ))
+        })
+    }
+
+    fn offers(&self, mut ask: Ask, beside: bool) -> Ask {
         for stands_in in self.case_gate.iter().chain([&self.chosen_run_as.but_tests]) {
             for offered in &mut ask.may_run {
                 if offered.name == stands_in.name {
                     offered.clone_from(stands_in);
                 }
             }
+        }
+        if !beside {
+            ask.may_run.retain(|check| check.name != BESIDE);
         }
         ask
     }
@@ -390,7 +397,7 @@ mod tests {
     use std::process::Command;
 
     use super::*;
-    use crate::{GATE_STATUS, STACK_GATE_MEMORY, judge_changes, stack_gate, tell_owner};
+    use crate::{STACK_GATE_MEMORY, judge_changes, stack_gate, tell_owner};
 
     const MAIN: &str = include_str!("main.rs");
 

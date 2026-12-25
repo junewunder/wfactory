@@ -33,6 +33,14 @@ impl Db {
         Db { _dir: dir, path }
     }
 
+    fn in_a_folder_named(name: &str) -> Db {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("state.db");
+        Db { _dir: dir, path }
+    }
+
     fn count(&self, sql: &str) -> i64 {
         rusqlite::Connection::open(&self.path)
             .unwrap()
@@ -575,4 +583,91 @@ fn sqlite_counts_no_memory_so_threads_with_stores_of_their_own_never_wait_for_on
         counts_none,
         "set LIBSQLITE3_FLAGS = \"-DSQLITE_DEFAULT_MEMSTATUS=0\" under [env] in .cargo/config.toml: without it every allocation of SQLite takes one lock of the whole process, and the tests of wf take several times the processor time"
     );
+}
+
+fn files_in(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let modified = path.metadata().unwrap().modified().unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            (path, (bytes, modified))
+        })
+        .collect()
+}
+
+fn see(store: &Store, value: &str) {
+    store
+        .sql()
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('seen', ?1)",
+            [value],
+        )
+        .unwrap();
+}
+
+fn seen(live: &Path) -> (String, i64) {
+    let scratch = tempfile::tempdir().unwrap();
+    let untouched = Store::open_untouched(live, scratch.path()).unwrap();
+    let seen = untouched
+        .store
+        .sql()
+        .unwrap()
+        .query_row("SELECT value FROM meta WHERE key = 'seen'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    (seen, untouched.schema)
+}
+
+fn seen_untouched(live: &Path) -> (String, i64) {
+    let dir = live.parent().unwrap();
+    let before = files_in(dir);
+    let seen = seen(live);
+    assert!(files_in(dir) == before, "reading changed a file beside it");
+    seen
+}
+
+#[test]
+fn a_store_is_read_with_its_last_change_while_open_after_a_kill_and_once_closed() {
+    let live = Db::in_a_folder_named("50% of what? #1");
+    let writer = Store::open(&live.path, id(1)).unwrap();
+    see(&writer, "while open");
+    let open = (String::from("while open"), store::SCHEMA_VERSION);
+    assert_eq!(seen(&live.path), open);
+
+    let killed = Db::new();
+    for part in ["", "-wal"] {
+        let beside = |path: &Path| PathBuf::from(format!("{}{part}", path.display()));
+        std::fs::copy(beside(&live.path), beside(&killed.path)).unwrap();
+    }
+    assert_eq!(seen_untouched(&killed.path), open);
+
+    see(&writer, "closed");
+    drop(writer);
+    let closed = (String::from("closed"), store::SCHEMA_VERSION);
+    assert_eq!(seen_untouched(&live.path), closed);
+}
+
+#[test]
+fn an_older_store_is_read_as_a_migrated_copy_and_a_newer_one_is_refused_and_neither_changes() {
+    let live = Db::new();
+    see(&Store::open(&live.path, id(1)).unwrap(), "older");
+    store::rewrite_as_of(&live.path, "step_build").unwrap();
+    let (seen, schema) = seen_untouched(&live.path);
+    assert_eq!(seen, "older");
+    assert!(schema < store::SCHEMA_VERSION, "{schema}");
+
+    let newer = Db::new();
+    drop(Store::open(&newer.path, id(1)).unwrap());
+    newer.move_to(store::SCHEMA_VERSION + 1);
+    let before = files_in(newer.path.parent().unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        Store::open_untouched(&newer.path, scratch.path()),
+        Err(Error::SchemaTooNew { .. })
+    ));
+    assert!(files_in(newer.path.parent().unwrap()) == before);
 }

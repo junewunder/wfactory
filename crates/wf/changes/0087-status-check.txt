@@ -1,0 +1,2 @@
+What changed: RunCheck::posts_status makes the check that pushes the commit it runs on and then posts a success status for it on GitHub. github_repository gives the OWNER/REPO that a checkout's origin names. wf posts no status by itself, as before.
+What to do: Nothing must change. A factory with a script of its own that posts a status can use the first in its place, and one that reads the repository from origin can set IssueQueue::repository to the second.

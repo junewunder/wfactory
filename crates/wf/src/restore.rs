@@ -17,8 +17,8 @@ use crate::backup::{
     ABOUT_FILE, About, BRANCHES, BUNDLE_FILE, GIT_LIMIT, Refs, WF_REFS, one_a_line, refs_in,
     remove_if_there,
 };
-use crate::commands::{DATABASE_FILE, open_store};
-use crate::logging::LOG_FILE;
+use crate::commands::{DATABASE_FILE, open_store_being_restored};
+use crate::logging::{IGNORE_FILE, LOG_FILE};
 use crate::move_back::SET_ASIDE_DIR;
 use crate::output::Render;
 
@@ -334,7 +334,7 @@ impl Restore<'_> {
             ids,
         )
         .context("restored nothing: cannot copy the state of the backup")?;
-        let mut store = open_store(prepared.dir(), now)?;
+        let mut store = open_store_being_restored(prepared.dir(), now)?;
         let note = format!(
             "restored from the backup made at {}: what ran then does not go on",
             crate::up::local_time(about.made_at)
@@ -535,10 +535,10 @@ impl Restore<'_> {
     }
 
     fn set_aside_what_is_here(&self, now: Timestamp) -> anyhow::Result<Option<PathBuf>> {
-        const STAYS: [&str; 3] = [STAGING, LOCK_FILE, SET_ASIDE_DIR];
+        const STAYS: &[&str] = &[STAGING, LOCK_FILE, SET_ASIDE_DIR, IGNORE_FILE];
         let folder = self.state_dir.join(SET_ASIDE_DIR);
         let going = folder.join(BEING_SET_ASIDE);
-        let here = names_in(self.state_dir, &STAYS)?;
+        let here = names_in(self.state_dir, STAYS)?;
         if going.exists() && here.iter().any(|name| going.join(name).exists()) {
             fs::rename(
                 &going,
@@ -549,7 +549,7 @@ impl Restore<'_> {
             return Ok(None);
         }
         fs::create_dir_all(&going)?;
-        move_all(self.state_dir, &going, &STAYS)?;
+        move_all(self.state_dir, &going, STAYS)?;
         let aside = folder.join(folder_time(now));
         fs::rename(&going, &aside)
             .with_context(|| format!("cannot set the state here aside as {}", aside.display()))?;

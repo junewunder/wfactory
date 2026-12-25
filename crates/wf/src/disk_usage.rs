@@ -244,7 +244,52 @@ pub enum DiskUsage {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "reading", rename_all = "snake_case")]
+pub enum TotalKept {
+    Measured {
+        measured_at: Timestamp,
+        age_seconds: u64,
+        #[serde(flatten)]
+        used: DiskUse,
+    },
+    NotMeasured,
+    Unknown {
+        why: String,
+    },
+}
+
+impl TotalKept {
+    pub fn says(&self) -> String {
+        match self {
+            TotalKept::Measured {
+                age_seconds, used, ..
+            } => format!(
+                "disk {} as measured {}",
+                in_words(used),
+                age_in_words(*age_seconds)
+            ),
+            TotalKept::NotMeasured => String::from("disk not measured yet"),
+            TotalKept::Unknown { why } => format!("disk unknown ({why})"),
+        }
+    }
+}
+
 impl DiskUsage {
+    pub fn total(&self) -> TotalKept {
+        match self {
+            DiskUsage::Measured {
+                age_seconds, kept, ..
+            } => TotalKept::Measured {
+                measured_at: kept.measured_at,
+                age_seconds: *age_seconds,
+                used: kept.total.clone(),
+            },
+            DiskUsage::NotMeasured => TotalKept::NotMeasured,
+            DiskUsage::Unknown { why } => TotalKept::Unknown { why: why.clone() },
+        }
+    }
+
     pub fn last(state_dir: &Path, now: Timestamp) -> DiskUsage {
         match Reading::kept(state_dir) {
             Ok(Some(reading)) => DiskUsage::of(reading, state_dir, now),

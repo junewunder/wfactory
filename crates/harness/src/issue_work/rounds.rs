@@ -53,6 +53,7 @@ pub struct Passed {
     observed: Observed,
     reviewer: ReviewAsk,
     attempt: Attempt,
+    offers_beside: bool,
     began: Began,
     plans: Option<Plans>,
     earlier_tries: Option<Gathered>,
@@ -69,6 +70,10 @@ impl Passed {
 
     pub fn writer(&self) -> Option<WorkerChoice> {
         self.attempt.writer()
+    }
+
+    pub fn offers_beside(&self) -> bool {
+        self.offers_beside
     }
 
     pub fn gate_result(&self) -> &'static str {
@@ -228,6 +233,7 @@ fn one_try(
     if let Some(plan_first) = &arm.plan_first {
         plan_first.begin(cx, workspace)?;
     }
+    let offers_beside = given.may_offer_beside(cx, workspace, began.assignment.checked_by)?;
     let mut fixes = approach.fixes_asked();
     let mut rounds_left = ROUNDS;
     while rounds_left > 0 {
@@ -236,7 +242,7 @@ fn one_try(
             Some(plans) => plans.before_a_repair(&feedback),
             None => feedback.clone(),
         };
-        let mut ask = given.offers(arm.ask(Session {
+        let ask = arm.ask(Session {
             unit: cx.unit(),
             attempt: cx.attempt(),
             task: Task::Work {
@@ -250,7 +256,8 @@ fn one_try(
             previous: previous.take(),
             guides_called_for: &began.guides_called_for,
             plans: plans.as_ref(),
-        }));
+        });
+        let mut ask = given.offers(ask, offers_beside);
         ask.read_first.extend(approach.earlier_tries().cloned());
         let mut learned = Learned::default();
         let said = cx.session_until_settled(workspace, &ask, 2)?;
@@ -403,6 +410,7 @@ fn one_try(
             observed,
             reviewer,
             attempt,
+            offers_beside,
             began,
             plans,
             earlier_tries: approach.earlier_tries().cloned(),

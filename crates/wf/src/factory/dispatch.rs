@@ -9,6 +9,7 @@ use jiff::Timestamp;
 use super::Factory;
 use super::news::attend;
 use super::run_changes::{go_on, grant, hold, resize};
+use super::status::shows_every_factory;
 use crate::cli::{FactoryCli, FactoryCommand, Global};
 use crate::hand::Hand;
 use crate::output::{self, Output};
@@ -25,6 +26,7 @@ impl Factory {
                 return ExitCode::FAILURE;
             }
         };
+        crate::factories_here::name_this_factory(&self.name);
         lane::share_github_file(lane::github_file());
         let kinds: Vec<&str> = self.programs.kinds().collect();
         let about = format!(
@@ -224,6 +226,9 @@ impl Factory {
                 })
             }
             FactoryCommand::Restore(args) => self.restore(args, &cli.global),
+            FactoryCommand::Status(args) if cli.machine.as_deref() == Some("") => {
+                shows_every_factory(args, &cli.global)
+            }
             FactoryCommand::Status(args) => self.answers_status(args, &cli.global),
             FactoryCommand::Unapproved(args) => {
                 crate::run(&cli.global, "unapproved", |state_dir, clock, out| {
@@ -272,6 +277,10 @@ impl Factory {
                 crate::new_tests::IN_A_COPY,
                 |state_dir, _, _| crate::new_tests::prove_in_a_copy(state_dir, base, command),
             ),
+            FactoryCommand::StandIn { checkout, words } => self
+                .stands_in(checkout, words)
+                .and_then(|stands_in| Output::of(false).show(&stands_in))
+                .map(|()| ExitCode::SUCCESS),
             FactoryCommand::Hosts(command) => crate::run(&cli.global, "hosts", |_, _, out| {
                 crate::hosts::answer(command, &self.name, out)
             }),
@@ -309,6 +318,14 @@ impl Factory {
             || self.with_own_commands(built_again()),
             words,
         )
+    }
+
+    pub(super) fn is_its_own_command(&self, matches: &clap::ArgMatches) -> bool {
+        matches.subcommand_name().is_some_and(|name| {
+            self.commands
+                .iter()
+                .any(|own| own.command.get_name() == name)
+        })
     }
 
     fn with_own_commands(&self, command: clap::Command) -> clap::Command {

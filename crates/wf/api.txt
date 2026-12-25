@@ -146,6 +146,7 @@ enum os::promised::NotAdmitted, unnamed
 enum os::service::InstallError, unnamed
 enum os::service::Installed, unnamed
 enum os::service::Lingering, unnamed
+enum os::services::ServiceState, unnamed
 enum report::SessionKey, open
 enum report::Step, open
 enum report::shell::git::Act
@@ -155,6 +156,7 @@ enum report::shell::git::RefChange
 enum report::shell::git::Stash
 enum start::Says, open
 enum store::error::Error, unnamed
+enum tracker::edits::Edited, unnamed
 enum tracker::error::Error, unnamed
 enum tracker::find::Place, unnamed
 enum tracker::find::Subject, unnamed
@@ -265,6 +267,8 @@ field Codex::pins_model: bool
 field Codex::sessions: Option<std::path::PathBuf>
 field CommitTree::commit: &'c str
 field CommitTree::tree: &'c str
+field EarlierText::body: Option<String>
+field EarlierText::title: Option<String>
 field EndedAttempt::at: jiff::Timestamp
 field EndedAttempt::attempt: u32
 field EndedAttempt::event: UnitEvent
@@ -442,6 +446,7 @@ field PreviousAttempt::said: &'static str
 field PreviousAttempt::text: String
 field PreviousRefusal::refusal: Refusal
 field PreviousRefusal::refusals: u32
+field Probing::GoesOn::why: String
 field Probing::Met::detail: String
 field Probing::NotYet::why: String
 field PullRequest::after_review: Vec<Check>
@@ -574,6 +579,7 @@ field Stands::Defaulted::option: Option<QuestionOption>
 field Stands::Done::landed: Option<String>
 field Stands::Done::note: String
 field Stands::Dropped::note: String
+field Stands::GoesOnWithoutTheOwner::now: String
 field Stands::Going::now: String
 field Stands::JobEnded::ending: jobs::types::Ending
 field Stands::JobEnded::ms: i64
@@ -601,6 +607,7 @@ field Stop::Diverged::program: String
 field Stop::Diverged::seq: u32
 field Stop::Diverged::unit: UnitId
 field Stop::FenceLetGo::why: String
+field Stop::FenceLost::cause: Cause
 field Stop::FenceLost::why: String
 field Stop::FromAnotherBuild::began_by: String
 field Stop::FromAnotherBuild::build: os::build::Build
@@ -705,6 +712,7 @@ field Transition::id: i64
 field Transition::note: String
 field Transition::to: UnitState
 field Transition::unit: UnitId
+field Transition::was: Option<EarlierText>
 field Tried::actor: String
 field Tried::at: jiff::Timestamp
 field Tried::event: UnitEvent
@@ -1364,6 +1372,15 @@ field os::service::Service::dir: std::path::PathBuf
 field os::service::Service::env: std::collections::BTreeMap<String, String>
 field os::service::Service::name: os::name::JobName
 field os::service::Service::output: std::path::PathBuf
+field os::services::ServiceSeen::changed_at: Option<jiff::Timestamp>
+field os::services::ServiceSeen::command: Vec<String>
+field os::services::ServiceSeen::dir: std::path::PathBuf
+field os::services::ServiceSeen::name: os::name::JobName
+field os::services::ServiceSeen::output: Option<std::path::PathBuf>
+field os::services::ServiceSeen::restarts: u32
+field os::services::ServiceSeen::started_at: Option<jiff::Timestamp>
+field os::services::ServiceSeen::state: os::services::ServiceState
+field os::services::ServiceSeen::waited_to_restart: std::time::Duration
 field os::timer::TimedCommand::at: jiff::Timestamp
 field os::timer::TimedCommand::command: Vec<String>
 field os::timer::TimedCommand::description: String
@@ -1540,6 +1557,11 @@ field tracker::checks::VerdictRun::failures: Vec<String>
 field tracker::checks::VerdictRun::job: Option<i64>
 field tracker::checks::VerdictRun::unit: UnitId
 field tracker::checks::VerdictRun::verdict: CheckVerdict
+field tracker::edits::Edited::AlreadySo::0: Box<Unit>
+field tracker::edits::Edited::Changed::unit: Box<Unit>
+field tracker::edits::Edited::Changed::was: EarlierText
+field tracker::edits::NewText::body: Option<&'a str>
+field tracker::edits::NewText::title: Option<&'a str>
 field tracker::error::Error::ActingWithoutReason::0: String
 field tracker::error::Error::AlreadyExempt::by: String
 field tracker::error::Error::AlreadyExempt::key: String
@@ -1707,6 +1729,8 @@ field tracker::error::Error::Stale::state: UnitState
 field tracker::error::Error::StopTimePassedInTheWait::0: jiff::Timestamp
 field tracker::error::Error::Store::0: store::error::Error
 field tracker::error::Error::TakenSinceTheReplay::unit: UnitId
+field tracker::error::Error::TextInUse::id: UnitId
+field tracker::error::Error::TextInUse::state: UnitState
 field tracker::error::Error::TurnGone::id: tracker::branch_turns::TurnId
 field tracker::error::Error::WaitCycle::circle: String
 field tracker::error::Error::WaitCycle::id: UnitId
@@ -1844,11 +1868,13 @@ field tracker::runs::Run::lanes: u32
 field tracker::runs::Run::left_down: std::collections::BTreeMap<u32, tracker::runs::LeftDown>
 field tracker::runs::Run::moving: Option<tracker::run_move::RunMove>
 field tracker::runs::Run::only: Vec<String>
+field tracker::runs::Run::out_of_work_at: Option<jiff::Timestamp>
 field tracker::runs::Run::queue_cap: Option<std::num::NonZeroU32>
 field tracker::runs::Run::retrying: std::collections::BTreeMap<u32, tracker::seats::Retrying>
 field tracker::runs::Run::stack_lander: bool
 field tracker::runs::Run::started_at: jiff::Timestamp
 field tracker::runs::Run::until: Option<jiff::Timestamp>
+field tracker::runs::Run::until_empty: bool
 field tracker::runs::Run::upped_at: jiff::Timestamp
 field tracker::runs::RunBuild::build: os::build::Build
 field tracker::runs::RunBuild::schema: Option<i64>
@@ -1864,6 +1890,10 @@ field tracker::session_settings::SettingPlace::Unit::0: UnitId
 field tracker::settled::ItsLanding::commit: String
 field tracker::settled::ItsLanding::onto: Option<String>
 field tracker::settled::ItsLanding::pull_request: Option<u64>
+field tracker::settled::SetAsideOpened::attempt: u32
+field tracker::settled::SetAsideOpened::pull_request: u64
+field tracker::settled::SetAsideOpened::sent_back_at: Option<jiff::Timestamp>
+field tracker::settled::SetAsideOpened::unit: UnitId
 field tracker::take_unit::NotTaken::ClosingDraft::url: String
 field tracker::take_unit::NotTaken::HeldBy::holder: String
 field tracker::take_unit::NotTaken::HeldBy::until: Option<jiff::Timestamp>
@@ -2033,6 +2063,7 @@ fn CallRefused::as_logged(&str) -> std::collections::BTreeSet<CallRefused>, in i
 fn CallRefused::name(self) -> &'static str, in impl CallRefused
 fn Candidate::commit(&self) -> &str, in impl Candidate
 fn Cause::brings_back() -> Cause, in impl Cause
+fn Cause::broken_base() -> Cause, in impl Cause
 fn Cause::is_machine_wide(&self) -> bool, in impl Cause
 fn Check::may_change(impl IntoIterator<Item = impl Into<String>>) -> Result<Check, lane::error::Error>, in impl Check
 fn Check::name(&self) -> &str, in impl Check
@@ -2086,7 +2117,7 @@ fn Cx::rebase_onto_tip(&mut self, &Workspace) -> Result<Rebase, Stop>, in impl C
 fn Cx::repo(&self) -> &lane::Repo, in impl<'a> Cx<'a>
 fn Cx::review(&mut self, &Workspace, &Candidate, &ReviewAsk) -> Result<Reviewed, Stop>, in impl Cx<'_>
 fn Cx::run(&mut self, &Workspace, Run) -> Result<Ran, Stop>, in impl Cx<'_>
-fn Cx::run_again_what_failed(&mut self, impl Fn(&std::path::Path, &str) -> Vec<Check> + Send + Sync + 'static), in impl Cx<'_>
+fn Cx::run_again_what_failed(&mut self, impl Fn(&std::path::Path, &str, &[Check]) -> Vec<Check> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::run_leaving_out(&mut self, &Workspace, Run, &dyn Fn(jiff::Timestamp, jiff::Timestamp) -> jiff::SignedDuration) -> Result<Ran, Stop>, in impl Cx<'_>
 fn Cx::scope_gate(&self) -> Result<Vec<Check>, Stop>, in impl<'a> Cx<'a>
 fn Cx::session(&mut self, &Workspace, &Ask) -> Result<Said, Stop>, in impl<'a> Cx<'a>
@@ -2363,6 +2394,7 @@ fn Resolver::writes_again(impl Into<String>, impl Into<String>, impl Into<String
 fn Reviewed::name(&self) -> &'static str, in impl Reviewed
 fn Revision::names_this_program(self), in impl Revision
 fn Revision::of_wf(&'static str) -> Revision, in impl Revision, const
+fn RunCheck::posts_status(&str, &str, &str) -> RunCheck, in impl RunCheck
 fn RunCopy::holds(&self, &std::path::Path, &str) -> Holds, in impl RunCopy
 fn RunCopy::of_open_run(&mut store::Store, &std::path::Path) -> RunCopy, in impl RunCopy
 fn RunCopy::revision(&self) -> Result<&str, &str>, in impl RunCopy
@@ -2420,6 +2452,7 @@ fn Tracker::all_needs(&self, jiff::Timestamp) -> Result<Vec<tracker::types::Need
 fn Tracker::answer(&mut self, &QuestionRef, Option<&str>, &str, jiff::Timestamp) -> Result<tracker::types::Settled, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::answers(&self, UnitId) -> Result<Vec<Answer>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::any_waiting(&self) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::any_waiting_to_finish(&self, &tracker::runs::Run, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::broken_bases_waiting(&self, &tracker::lander_takes::LanderTakes) -> Result<Vec<String>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::candidates(&self, UnitId) -> Result<Vec<tracker::types::Candidate>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::check_exempt(&self, &str, &tracker::acting::Acting) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
@@ -2432,6 +2465,7 @@ fn Tracker::claimable(&self, jiff::Timestamp) -> Result<std::collections::BTreeS
 fn Tracker::count_towards_defaults(&mut self, jiff::SignedDuration, jiff::Timestamp) -> Result<Vec<tracker::types::Settled>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::drop_queued_by_factory(&mut self, UnitId, &std::collections::BTreeSet<UnitId>, &str, jiff::Timestamp) -> Result<tracker::queued_drops::QueuedDrop, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::drop_unit(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::edit(&mut self, UnitId, &tracker::edits::NewText<'_>, &str, jiff::Timestamp) -> Result<tracker::edits::Edited, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::end_kept_priorities(&mut self, &[tracker::priorities::ClosedIssue], jiff::Timestamp) -> Result<Vec<String>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::ensure(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::ensure_outside(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
@@ -2460,9 +2494,11 @@ fn Tracker::landing_queue_full(&self, jiff::Timestamp) -> Result<Option<TakeWait
 fn Tracker::latest_checks<'c>(&self, impl IntoIterator<Item = CommitTree<'c>>) -> Result<Vec<LatestCheck>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::left_running(&self) -> Result<Vec<tracker::left_running::LeftRunning>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::let_go(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::let_go_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::list(&self, Option<UnitState>) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::list_labelled(&self, Option<UnitState>, &[String]) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::lose(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::lose_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::made_from(&self, UnitId) -> Result<Vec<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::made_like(&self, UnitId) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::max_attempts(&self) -> u32, in impl<'store> Tracker<'store>
@@ -2494,6 +2530,7 @@ fn Tracker::queued_for_work_in_flight(&self, jiff::Timestamp) -> Result<Vec<Unit
 fn Tracker::queued_unfenced(&self, &str, jiff::Timestamp) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::recall(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::refuse(&mut self, UnitId, CandidateId, &serde_json::Value, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::refuse_with_cause(&mut self, UnitId, CandidateId, &serde_json::Value, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::release(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::release_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::renew(&mut self, UnitId, u32, jiff::SignedDuration, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -2502,11 +2539,14 @@ fn Tracker::requeue_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Resu
 fn Tracker::resume(&mut self, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<tracker::waits::Resume, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::runs_on_trees(&self, &str, &[String]) -> Result<Vec<tracker::checks::RunOnTree>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::set_aside(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::set_aside_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::settle(&mut self, UnitId, &tracker::settled::ItsLanding, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::settle_merged(&mut self, &tracker::settled::SetAsideOpened, &str, jiff::Timestamp) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::show(&self, UnitId) -> Result<(Unit, Vec<Transition>), tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::stop(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::suspend(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::take(&mut self, jiff::Timestamp, Option<&str>, &tracker::lander_takes::LanderTakes) -> Result<Option<tracker::types::Taken>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::take_or_wait(&mut self, jiff::Timestamp, Option<&str>, &tracker::lander_takes::LanderTakes) -> Result<Result<tracker::types::Taken, TakeWait>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::take_unit(&mut self, UnitId, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<Result<tracker::types::Claim, tracker::take_unit::NotTaken>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::time_left_before_a_default(&self) -> Result<Option<jiff::SignedDuration>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::told(&self, UnitId) -> Result<Vec<tracker::told_messages::ToldMessage>, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -2590,6 +2630,7 @@ fn first_look::anything_was_changed_before<S>(&Hand<'_, S>, hook::App, &str) -> 
 fn first_look::changed_before<S>(&Hand<'_, S>, hook::App, &str, &std::path::Path) -> anyhow::Result<first_look::ChangedBefore>
 fn first_look::changed_before_each<S, P: AsRef<std::path::Path>>(&Hand<'_, S>, hook::App, &str, &[P]) -> anyhow::Result<Vec<first_look::ChangedBefore>>
 fn first_look::work_tree_holding(&std::path::Path) -> Option<(first_look::WorkTree, std::path::PathBuf)>
+fn github_repository::github_repository(&std::path::Path) -> Result<String, String>
 fn guard::Asked::call(&self) -> &hook::Call, in impl<'a> guard::Asked<'a>
 fn guard::Asked::command(&self) -> Option<&str>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_file(&self) -> Option<&std::path::Path>, in impl<'a> guard::Asked<'a>
@@ -2665,6 +2706,7 @@ fn lane::usage::RateLimits::refused(&self) -> Option<lane::usage::WindowName>, i
 fn lane::usage::RateLimits::set(&mut self, lane::usage::WindowName, lane::usage::Window), in impl lane::usage::RateLimits
 fn lane::usage::RateLimits::update(&mut self, lane::usage::RateLimits), in impl lane::usage::RateLimits
 fn lane::usage::WindowName::name(self) -> &'static str, in impl lane::usage::WindowName
+fn lane::work::Watched::found_nothing(&self) -> bool, in impl lane::work::Watched
 fn log_path(&std::path::Path) -> std::path::PathBuf
 fn logdb::read::Reader::events(&self, &logdb::read::Filter) -> Result<Vec<logdb::read::EventRow>, logdb::error::Error>, in impl logdb::read::Reader
 fn logdb::read::Reader::query(&self, &str) -> Result<logdb::read::Table, logdb::error::Error>, in impl logdb::read::Reader
@@ -2703,6 +2745,7 @@ fn os::Os::remove_timer(&self, &os::name::JobName) -> Result<(), os::service::In
 fn os::Os::reserved(&self) -> Result<Vec<os::reservation::Reserved>, os::Unreachable>
 fn os::Os::runner_name(&self) -> &'static str
 fn os::Os::service_env(&self, &os::name::JobName) -> Result<Option<std::collections::BTreeMap<String, String>>, os::service::InstallError>
+fn os::Os::services(&self, &str) -> Result<Vec<os::services::ServiceSeen>, os::Unreachable>
 fn os::Os::set_timer(&self, &os::timer::TimedCommand) -> Result<(), os::service::InstallError>
 fn os::Os::start(&self, &os::JobSpec) -> Result<(), os::StartError>
 fn os::Os::start_service(&self, &os::name::JobName, bool) -> Result<(), os::Unreachable>
@@ -2790,6 +2833,7 @@ fn start::Start::folder(&self) -> &std::path::Path, in impl start::Start
 fn start::Start::git(&self, &[&str]) -> anyhow::Result<String>, in impl start::Start
 fn start::Start::now(&self) -> jiff::Timestamp, in impl start::Start
 fn store::Change::commit(self) -> Result<(), store::error::Error>, in impl store::Change<'_>
+fn store::Change::keep_out_of_the_log(&mut self, &str), in impl store::Change<'_>
 fn store::Change::sql(&self) -> &rusqlite::Connection, in impl store::Change<'_>
 fn store::Change::transition<M: machines::Machine>(&mut self, i64, M, M::Event, &str, &str, serde_json::Value, jiff::Timestamp) -> Result<M, store::error::Error>, in impl store::Change<'_>
 fn store::Moved::log_the_end(self), in impl store::Moved
@@ -2869,6 +2913,7 @@ impl Clone for Child
 impl Clone for ClaudeCode
 impl Clone for Codex
 impl Clone for CommitTree
+impl Clone for EarlierText
 impl Clone for Effort
 impl Clone for EndedAttempt
 impl Clone for Ensured
@@ -3114,6 +3159,8 @@ impl Clone for os::service::InstallError
 impl Clone for os::service::Installed
 impl Clone for os::service::Lingering
 impl Clone for os::service::Service
+impl Clone for os::services::ServiceSeen
+impl Clone for os::services::ServiceState
 impl Clone for os::timer::TimedCommand
 impl Clone for report::BeforeFirstEdit
 impl Clone for report::KindReport
@@ -3160,6 +3207,8 @@ impl Clone for tracker::branch_turns::TurnId
 impl Clone for tracker::checks::OnTree
 impl Clone for tracker::checks::RunOnTree
 impl Clone for tracker::checks::VerdictRun
+impl Clone for tracker::edits::Edited
+impl Clone for tracker::edits::NewText
 impl Clone for tracker::effort::UnknownEffort
 impl Clone for tracker::exemptions::Exemption
 impl Clone for tracker::fences::FencePullRequest
@@ -3197,6 +3246,7 @@ impl Clone for tracker::runs::StopsClaiming
 impl Clone for tracker::seats::Retrying
 impl Clone for tracker::session_settings::SettingPlace
 impl Clone for tracker::settled::ItsLanding
+impl Clone for tracker::settled::SetAsideOpened
 impl Clone for tracker::take_unit::NotTaken
 impl Clone for tracker::told_messages::GivenIn
 impl Clone for tracker::told_messages::GivenTo
@@ -3293,6 +3343,7 @@ impl Copy for os::held::EarlierPeak
 impl Copy for os::held::HeldPeak
 impl Copy for os::held::InUse
 impl Copy for os::service::Installed
+impl Copy for os::services::ServiceState
 impl Copy for report::LoggedEnd
 impl Copy for report::SessionKey
 impl Copy for report::Spread
@@ -3302,6 +3353,7 @@ impl Copy for start::StartLine
 impl Copy for store::Moved
 impl Copy for tracker::branch_turns::TurnId
 impl Copy for tracker::checks::OnTree
+impl Copy for tracker::edits::NewText
 impl Copy for tracker::find::Place
 impl Copy for tracker::grants::Grantable
 impl Copy for tracker::hours::Closed
@@ -3316,6 +3368,7 @@ impl Copy for wf::install::Found
 impl Copy for wf::install::Written
 impl Default for BaseMoved
 impl Default for Cause
+impl Default for EarlierText
 impl Default for LabelFilter
 impl Default for MergeMethod
 impl Default for NewUnit
@@ -3350,6 +3403,7 @@ impl Default for report::checkout::CheckoutFolders
 impl Default for report::shell::Simple
 impl Default for secrets::Secrets
 impl Default for tracker::acting::Acting
+impl Default for tracker::edits::NewText
 impl Default for tracker::types::NewQuestion
 impl Default for tracker::when::ClaimRules
 impl Drop for Writer
@@ -3374,6 +3428,7 @@ impl Eq for ChecksAt
 impl Eq for Child
 impl Eq for ClaudeCode
 impl Eq for CommitTree
+impl Eq for EarlierText
 impl Eq for Effort
 impl Eq for EndedAttempt
 impl Eq for Ensured
@@ -3598,6 +3653,8 @@ impl Eq for os::service::InstallError
 impl Eq for os::service::Installed
 impl Eq for os::service::Lingering
 impl Eq for os::service::Service
+impl Eq for os::services::ServiceSeen
+impl Eq for os::services::ServiceState
 impl Eq for os::timer::TimedCommand
 impl Eq for report::LoggedCall
 impl Eq for report::LoggedEnd
@@ -3632,6 +3689,7 @@ impl Eq for tracker::branch_turns::TurnId
 impl Eq for tracker::checks::OnTree
 impl Eq for tracker::checks::RunOnTree
 impl Eq for tracker::checks::VerdictRun
+impl Eq for tracker::edits::NewText
 impl Eq for tracker::effort::UnknownEffort
 impl Eq for tracker::exemptions::Exemption
 impl Eq for tracker::fences::FencePullRequest
@@ -3666,6 +3724,7 @@ impl Eq for tracker::runs::StopsClaiming
 impl Eq for tracker::seats::Retrying
 impl Eq for tracker::session_settings::SettingPlace
 impl Eq for tracker::settled::ItsLanding
+impl Eq for tracker::settled::SetAsideOpened
 impl Eq for tracker::take_unit::NotTaken
 impl Eq for tracker::told_messages::GivenIn
 impl Eq for tracker::told_messages::GivenTo
@@ -3788,6 +3847,7 @@ impl PartialEq for ChecksAt
 impl PartialEq for Child
 impl PartialEq for ClaudeCode
 impl PartialEq for CommitTree
+impl PartialEq for EarlierText
 impl PartialEq for Effort
 impl PartialEq for EndedAttempt
 impl PartialEq for Ensured
@@ -4020,6 +4080,8 @@ impl PartialEq for os::service::InstallError
 impl PartialEq for os::service::Installed
 impl PartialEq for os::service::Lingering
 impl PartialEq for os::service::Service
+impl PartialEq for os::services::ServiceSeen
+impl PartialEq for os::services::ServiceState
 impl PartialEq for os::timer::TimedCommand
 impl PartialEq for report::BeforeFirstEdit
 impl PartialEq for report::KindReport
@@ -4062,6 +4124,8 @@ impl PartialEq for tracker::branch_turns::TurnId
 impl PartialEq for tracker::checks::OnTree
 impl PartialEq for tracker::checks::RunOnTree
 impl PartialEq for tracker::checks::VerdictRun
+impl PartialEq for tracker::edits::Edited
+impl PartialEq for tracker::edits::NewText
 impl PartialEq for tracker::effort::UnknownEffort
 impl PartialEq for tracker::exemptions::Exemption
 impl PartialEq for tracker::fences::FencePullRequest
@@ -4099,6 +4163,7 @@ impl PartialEq for tracker::runs::StopsClaiming
 impl PartialEq for tracker::seats::Retrying
 impl PartialEq for tracker::session_settings::SettingPlace
 impl PartialEq for tracker::settled::ItsLanding
+impl PartialEq for tracker::settled::SetAsideOpened
 impl PartialEq for tracker::take_unit::NotTaken
 impl PartialEq for tracker::told_messages::GivenIn
 impl PartialEq for tracker::told_messages::GivenTo
@@ -4170,6 +4235,7 @@ impl serde::Deserialize for BaseMoved
 impl serde::Deserialize for Build
 impl serde::Deserialize for Cause
 impl serde::Deserialize for Check
+impl serde::Deserialize for EarlierText
 impl serde::Deserialize for Effort
 impl serde::Deserialize for FailureNames
 impl serde::Deserialize for Findings
@@ -4259,6 +4325,7 @@ impl serde::Serialize for CheckVerdict
 impl serde::Serialize for Checked
 impl serde::Serialize for ChecksAt
 impl serde::Serialize for Child
+impl serde::Serialize for EarlierText
 impl serde::Serialize for Effort
 impl serde::Serialize for EndedAttempt
 impl serde::Serialize for FailureNames
@@ -4474,6 +4541,7 @@ impl std::fmt::Debug for Child
 impl std::fmt::Debug for ClaudeCode
 impl std::fmt::Debug for Codex
 impl std::fmt::Debug for CommitTree
+impl std::fmt::Debug for EarlierText
 impl std::fmt::Debug for Effort
 impl std::fmt::Debug for EndedAttempt
 impl std::fmt::Debug for Ensured
@@ -4731,6 +4799,8 @@ impl std::fmt::Debug for os::service::InstallError
 impl std::fmt::Debug for os::service::Installed
 impl std::fmt::Debug for os::service::Lingering
 impl std::fmt::Debug for os::service::Service
+impl std::fmt::Debug for os::services::ServiceSeen
+impl std::fmt::Debug for os::services::ServiceState
 impl std::fmt::Debug for os::timer::TimedCommand
 impl std::fmt::Debug for report::BeforeFirstEdit
 impl std::fmt::Debug for report::KindReport
@@ -4778,6 +4848,8 @@ impl std::fmt::Debug for tracker::branch_turns::TurnId
 impl std::fmt::Debug for tracker::checks::OnTree
 impl std::fmt::Debug for tracker::checks::RunOnTree
 impl std::fmt::Debug for tracker::checks::VerdictRun
+impl std::fmt::Debug for tracker::edits::Edited
+impl std::fmt::Debug for tracker::edits::NewText
 impl std::fmt::Debug for tracker::effort::UnknownEffort
 impl std::fmt::Debug for tracker::error::Error
 impl std::fmt::Debug for tracker::error::KeyMisfit
@@ -4818,6 +4890,7 @@ impl std::fmt::Debug for tracker::runs::StopsClaiming
 impl std::fmt::Debug for tracker::seats::Retrying
 impl std::fmt::Debug for tracker::session_settings::SettingPlace
 impl std::fmt::Debug for tracker::settled::ItsLanding
+impl std::fmt::Debug for tracker::settled::SetAsideOpened
 impl std::fmt::Debug for tracker::take_unit::NotTaken
 impl std::fmt::Debug for tracker::told_messages::GivenIn
 impl std::fmt::Debug for tracker::told_messages::GivenTo
@@ -5032,6 +5105,7 @@ struct ClaudeCode, open
 struct Codex, open
 struct CommitTree<'c>, open
 struct Cx<'a>
+struct EarlierText, open
 struct EndedAttempt, open
 struct Factory
 struct FailedAt, open
@@ -5221,6 +5295,7 @@ struct os::promised::Promised, unnamed
 struct os::reservation::Reservation, unnamed
 struct os::reservation::Reserved, unnamed
 struct os::service::Service, unnamed
+struct os::services::ServiceSeen, unnamed
 struct os::timer::TimedCommand, unnamed
 struct report::BeforeFirstEdit, open
 struct report::KindReport, open
@@ -5261,6 +5336,7 @@ struct tracker::branch_turns::TurnId, unnamed
 struct tracker::checks::OnTree<'t>, unnamed
 struct tracker::checks::RunOnTree, unnamed
 struct tracker::checks::VerdictRun, unnamed
+struct tracker::edits::NewText<'a>, unnamed
 struct tracker::effort::UnknownEffort, unnamed
 struct tracker::error::KeyMisfit, unnamed
 struct tracker::exemptions::Exemption, unnamed
@@ -5289,6 +5365,7 @@ struct tracker::runs::RunEnvironment, unnamed
 struct tracker::runs::RunId, unnamed
 struct tracker::seats::Retrying, unnamed
 struct tracker::settled::ItsLanding, unnamed
+struct tracker::settled::SetAsideOpened, unnamed
 struct tracker::told_messages::GivenTo, unnamed
 struct tracker::told_messages::ToldMessage, unnamed
 struct tracker::types::AskedBy, unnamed
@@ -5454,6 +5531,7 @@ variant NewsKind::FlakyTest, open
 variant NewsKind::FolderWait, open
 variant NewsKind::HandedBack, open
 variant NewsKind::HeldLong, open
+variant NewsKind::KeeperFailing, open
 variant NewsKind::Landed, open
 variant NewsKind::LandingStalled, open
 variant NewsKind::LaneLeftDown, open
@@ -5489,6 +5567,7 @@ variant Placed::Files {}, open
 variant Placed::Refused {}, open
 variant Plan::Claude, open
 variant Plan::Codex, open
+variant Probing::GoesOn {}, open
 variant Probing::Met {}, open
 variant Probing::NotYet {}, open
 variant QuestionRef::Id(), open
@@ -5528,6 +5607,7 @@ variant Stands::Answered {}, open
 variant Stands::Defaulted {}, open
 variant Stands::Done {}, open
 variant Stands::Dropped {}, open
+variant Stands::GoesOnWithoutTheOwner {}, open
 variant Stands::Going {}, open
 variant Stands::JobEnded {}, open
 variant Stands::ProbeMet {}, open
@@ -5588,6 +5668,7 @@ variant Trust::HashedByWf, open
 variant Trust::PartlyStated, open
 variant UnitEvent::Claim, open
 variant UnitEvent::Drop, open
+variant UnitEvent::Edit, open
 variant UnitEvent::Escalate, open
 variant UnitEvent::Expire, open
 variant UnitEvent::Finish, open
@@ -5886,6 +5967,10 @@ variant os::service::Installed::Unchanged
 variant os::service::Lingering::Off
 variant os::service::Lingering::On
 variant os::service::Lingering::Unknown {}
+variant os::services::ServiceState::Down
+variant os::services::ServiceState::GivenUp
+variant os::services::ServiceState::Runs
+variant os::services::ServiceState::WaitsToRestart
 variant report::SessionKey::OfOwner {}, open
 variant report::SessionKey::OfTranscript {}, open
 variant report::SessionKey::OfUnit {}, open
@@ -5931,6 +6016,8 @@ variant store::error::Error::SchemaTooNew {}
 variant store::error::Error::Sqlite()
 variant store::error::Error::StillRead
 variant store::error::Error::SwapOfAnOpenStore
+variant tracker::edits::Edited::AlreadySo()
+variant tracker::edits::Edited::Changed {}
 variant tracker::error::Error::ActingWithoutReason()
 variant tracker::error::Error::AlreadyExempt {}
 variant tracker::error::Error::AlreadyNeeds {}
@@ -6035,6 +6122,7 @@ variant tracker::error::Error::Stale {}
 variant tracker::error::Error::StopTimePassedInTheWait()
 variant tracker::error::Error::Store()
 variant tracker::error::Error::TakenSinceTheReplay {}
+variant tracker::error::Error::TextInUse {}
 variant tracker::error::Error::TurnGone {}
 variant tracker::error::Error::WaitCycle {}
 variant tracker::error::Error::WaitsOnItself {}

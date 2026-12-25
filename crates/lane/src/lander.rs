@@ -235,6 +235,7 @@ pub fn land_queue(
     tracker::BranchTurns::new(setup.store)
         .remove_left_by_an_earlier_life(&setup.repo.branch, of.scope())?;
     let takes = of.takes(setup.scopes.as_ref());
+    setup.watched.found_nothing = false;
     let mut settled = Vec::new();
     let mut branch = BranchWatch::of(setup, &takes)?;
     loop {
@@ -273,17 +274,16 @@ pub fn land_queue(
             };
             let now = setup.clock.now();
             let works_on = setup.settings.build.build()?;
-            let taken = Tracker::new(setup.store).working_on(Some(works_on)).take(
-                now,
-                tip.as_deref(),
-                &takes,
-            )?;
+            let taken = Tracker::new(setup.store)
+                .working_on(Some(works_on))
+                .take_or_wait(now, tip.as_deref(), &takes)?;
             match taken {
-                Some(taken) => {
+                Ok(taken) => {
                     record_pause(setup, None);
                     (vec![taken], true)
                 }
-                None => {
+                Err(wait) => {
+                    setup.watched.found_nothing = matches!(wait, tracker::Wait::Empty);
                     give_back(setup);
                     match mode {
                         Mode::Once | Mode::WithoutWaiting => return Ok(settled),
@@ -537,11 +537,12 @@ fn settle_after_stopping(
                 serde_json::to_value(refusal)
                     .map_err(Error::from)
                     .and_then(|recorded| {
-                        let note = refusal.describe();
+                        let (note, cause) = (refusal.describe(), refusal.cause());
                         if refusal.is_verdict_on_the_work() {
-                            tracker.refuse(unit, candidate, &recorded, &note, now)
+                            tracker.refuse_with_cause(unit, candidate, &recorded, &note, cause, now)
                         } else {
-                            tracker.put_back(unit, candidate, &recorded, &note, now)
+                            tracker
+                                .put_back_with_cause(unit, candidate, &recorded, &note, cause, now)
                         }
                         .map(Some)
                         .map_err(Error::from)

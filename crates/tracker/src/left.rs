@@ -5,7 +5,9 @@ use machines::unit::State;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, RunId, UnitId};
+use crate::needs::{LEFT_RUNNING, needs_of};
+use crate::waits::last_note;
+use crate::{Error, Run, RunId, UnitId, load};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct LeftWaiting {
@@ -15,7 +17,16 @@ struct LeftWaiting {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct LeftForTheOwner {
+    unit: UnitId,
+    title: String,
+    stands: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Left {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    for_the_owner: Vec<LeftForTheOwner>,
     waiting: Vec<LeftWaiting>,
     ready_to_land: u32,
     stuck: u32,
@@ -52,6 +63,18 @@ impl Display for Left {
         for (n, waiting) in self.waiting.iter().enumerate() {
             write!(f, "{} {waiting}", if n == 0 { ":" } else { ";" })?;
         }
+        for (n, left) in self.for_the_owner.iter().enumerate() {
+            let before = if n == 0 {
+                ". Not waiting, but left for you:"
+            } else {
+                ";"
+            };
+            write!(
+                f,
+                "{before} {:?} (unit {}) {}",
+                left.title, left.unit, left.stands
+            )?;
+        }
         Ok(())
     }
 }
@@ -86,7 +109,78 @@ fn waits_on(conn: &Connection, unit: UnitId, now: Timestamp) -> Vec<String> {
     }
 }
 
-fn left_at(conn: &Connection, now: Timestamp) -> Result<Left, Error> {
+fn first_line(note: &str) -> &str {
+    note.lines().next().unwrap_or_default().trim()
+}
+
+fn why_queued(conn: &Connection, run: &Run, unit: UnitId, now: Timestamp) -> Result<String, Error> {
+    let unmet: Vec<String> = needs_of(conn, unit, now)?
+        .iter()
+        .filter(|need| !need.met)
+        .map(|need| need.on.to_string())
+        .collect();
+    if !unmet.is_empty() {
+        return Ok(format!("is queued and needs {}", unmet.join(" and ")));
+    }
+    let draft: Option<String> = conn
+        .query_row(
+            "SELECT url FROM draft_close WHERE unit = ?1",
+            params![unit.0],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(url) = draft {
+        return Ok(format!(
+            "is queued, and wf still closes the draft pull request of its earlier attempt, {url}"
+        ));
+    }
+    let left_running: bool = conn.query_row(
+        &format!("SELECT {LEFT_RUNNING} FROM unit WHERE id = ?1"),
+        params![unit.0],
+        |row| row.get(0),
+    )?;
+    Ok(String::from(if left_running {
+        "is queued, and a job of its earlier attempt still runs"
+    } else if run.takes(&load(conn, unit)?.labels) {
+        "is queued, and no lane claimed it before the run ended"
+    } else {
+        "is queued, and no lane of the run takes it"
+    }))
+}
+
+fn for_the_owner(
+    conn: &Connection,
+    run: &Run,
+    now: Timestamp,
+) -> Result<Vec<LeftForTheOwner>, Error> {
+    let left: Vec<(i64, String, String)> = conn
+        .prepare(
+            "SELECT id, title, state FROM unit
+             WHERE state IN ('stuck', 'parked', 'queued') ORDER BY id",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    left.into_iter()
+        .map(|(unit, title, state)| {
+            let unit = UnitId(unit);
+            let stands = if state == State::Queued.to_string() {
+                why_queued(conn, run, unit, now)?
+            } else {
+                match first_line(&last_note(conn, unit)?) {
+                    "" => format!("is {state}"),
+                    why => format!("is {state}: {why}"),
+                }
+            };
+            Ok(LeftForTheOwner {
+                unit,
+                title,
+                stands,
+            })
+        })
+        .collect()
+}
+
+fn left_at(conn: &Connection, run: &Run, now: Timestamp) -> Result<Left, Error> {
     let waiting: Vec<(i64, String)> = conn
         .prepare("SELECT id, title FROM unit WHERE state = ?1 ORDER BY id")?
         .query_map(params![State::Waiting.to_string()], |row| {
@@ -94,6 +188,10 @@ fn left_at(conn: &Connection, now: Timestamp) -> Result<Left, Error> {
         })?
         .collect::<Result<_, _>>()?;
     Ok(Left {
+        for_the_owner: match run.out_of_work_at {
+            Some(_) => for_the_owner(conn, run, now)?,
+            None => Vec::new(),
+        },
         waiting: waiting
             .into_iter()
             .map(|(unit, title)| LeftWaiting {
@@ -108,11 +206,11 @@ fn left_at(conn: &Connection, now: Timestamp) -> Result<Left, Error> {
     })
 }
 
-pub(crate) fn record(conn: &Connection, run: RunId, now: Timestamp) -> Result<(), Error> {
-    let left = left_at(conn, now)?;
+pub(crate) fn record(conn: &Connection, run: &Run, now: Timestamp) -> Result<(), Error> {
+    let left = left_at(conn, run, now)?;
     conn.execute(
         "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-        params![key(run), serde_json::to_string(&left)?],
+        params![key(run.id), serde_json::to_string(&left)?],
     )?;
     Ok(())
 }

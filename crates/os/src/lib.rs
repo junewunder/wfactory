@@ -34,6 +34,7 @@ mod reservation;
 mod run;
 mod runner;
 mod service;
+mod services;
 mod show;
 mod systemd;
 mod timer;
@@ -108,6 +109,7 @@ pub use crate::service::{
     RESTART_AT_MOST_AFTER_SECS, RESTART_STEPS, Service, WAIT_FOR_OWNER_EXIT, systemd_unit_env,
     systemd_unit_text,
 };
+pub use crate::services::{ServiceSeen, ServiceState};
 pub use crate::show::{
     CPU_PROPERTY, IN_USE_PROPERTIES, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_cpu_used,
     parse_held, parse_show, parse_stop_timeout,
@@ -292,6 +294,12 @@ pub trait Os {
             runner: self.runner_name(),
             why: format!("{SERVICES_UNSUPPORTED}: cannot read {name}"),
         }))
+    }
+    fn services(&self, _prefix: &str) -> Result<Vec<ServiceSeen>, Unreachable> {
+        Err(Unreachable {
+            runner: self.runner_name(),
+            why: String::from(SERVICES_UNSUPPORTED),
+        })
     }
     fn start_service(&self, name: &JobName, restart: bool) -> Result<(), Unreachable> {
         let verb = if restart { "restart" } else { "start" };

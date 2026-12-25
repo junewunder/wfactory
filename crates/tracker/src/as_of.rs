@@ -1,11 +1,12 @@
 use jiff::Timestamp;
 use machines::Machine;
-use machines::unit::{State, holds_a_candidate};
+use machines::unit::{Event, State, holds_a_candidate};
 use rusqlite::{Connection, params};
 use serde_json::json;
 use store::Store;
 use strum::IntoEnumIterator;
 
+use crate::edits::WAS;
 use crate::news::bases_that_put_back;
 use crate::{Cursor, Error};
 
@@ -27,6 +28,17 @@ pub(crate) fn as_of(store: &Store, at: Timestamp) -> Result<(Connection, Cursor)
             "(SELECT {column} FROM transition WHERE machine = '{}' AND subject = held.id
               ORDER BY transition.id DESC LIMIT 1)",
             State::NAME
+        )
+    };
+    let text = |column: &str| {
+        format!(
+            "coalesce((SELECT json_extract(detail, '$.{WAS}.{column}') FROM main.transition
+              WHERE machine = '{}' AND subject = held.id AND event = '{}' AND transition.id > {}
+                AND json_extract(detail, '$.{WAS}.{column}') IS NOT NULL
+              ORDER BY transition.id LIMIT 1), held.{column})",
+            State::NAME,
+            Event::Edit,
+            last.transition
         )
     };
     let with_a_candidate: Vec<String> = State::iter()
@@ -52,6 +64,8 @@ pub(crate) fn as_of(store: &Store, at: Timestamp) -> Result<(Connection, Cursor)
         Stood {
             table: "unit",
             columns: &[
+                ("title", text("title")),
+                ("body", text("body")),
                 (
                     "state",
                     format!("coalesce({}, '{}')", last_move("to_state"), State::INITIAL),
@@ -109,6 +123,7 @@ pub(crate) fn as_of(store: &Store, at: Timestamp) -> Result<(Connection, Cursor)
                 ("met_at", unless_later("met_at", "met_at")),
                 ("detail", unless_later("detail", "met_at")),
                 ("why", unless_later("why", "checked_at")),
+                ("goes_on", unless_later("goes_on", "checked_at")),
             ],
             kept: String::from("1"),
         },
@@ -186,12 +201,13 @@ fn shadow_views(conn: &Connection) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use jiff::Timestamp;
+    use jiff::{SignedDuration, Timestamp};
     use rusqlite::Connection;
     use store::Store;
     use uuid::Uuid;
 
     use super::as_of;
+    use crate::{HandOff, LanderTakes, NewText, Tracker};
 
     fn columns(conn: &Connection, table: &str) -> Vec<String> {
         conn.prepare(&format!("SELECT * FROM {table}"))
@@ -231,6 +247,68 @@ mod tests {
     }
 
     #[test]
+    fn the_broken_base_of_a_put_back_is_read_as_of_a_time_whichever_build_wrote_it() {
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let mut tracker = Tracker::new(&mut store);
+        let unit = tracker
+            .add("wait out the break", "", "unit", at(1))
+            .unwrap();
+        let claim = tracker
+            .claim("lane-1", SignedDuration::from_mins(5), at(1))
+            .unwrap()
+            .unwrap();
+        let handed = HandOff {
+            commit: String::from("c1"),
+            base: String::from("t0"),
+            checked: serde_json::json!({}),
+            checks: serde_json::json!([]),
+            scope: None,
+        };
+        let (_, candidate) = tracker
+            .hand_off(unit, claim.attempt, &handed, at(1))
+            .unwrap();
+        tracker
+            .take(at(2), None, &LanderTakes::Every)
+            .unwrap()
+            .unwrap();
+        store
+            .sql()
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+                   VALUES ({unit}, 1, 1, 'rebase', '{{}}', 3000),
+                          ({unit}, 1, 2, '{step}', '{{\"check\":\"tests\",\"commit\":\"t1\"}}', 3000);
+                 UPDATE effect SET ended_at = 3000, result = '{{\"rebase\":\"onto\",\"onto\":\"t1\"}}' WHERE seq = 1;
+                 UPDATE effect SET ended_at = 3000, result = '{{\"at_base\":\"fail\"}}' WHERE seq = 2;",
+                unit = unit,
+                step = crate::AT_BASE_STEP,
+            ))
+            .unwrap();
+        Tracker::new(&mut store)
+            .put_back_on_broken_base(unit, candidate, "t1", "broken at t1", at(4))
+            .unwrap();
+        let broken_base = |store: &Store| -> Option<String> {
+            let (conn, _) = as_of(store, at(5)).unwrap();
+            conn.query_row("SELECT broken_base FROM candidate", [], |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(broken_base(&store).as_deref(), Some("t1"));
+        for cause in ["'unclassified'", "json('{\"named\":\"merge refused\"}')"] {
+            store
+                .sql()
+                .unwrap()
+                .execute_batch(&format!(
+                    "UPDATE transition SET detail = json_set(detail, '$.cause', {cause}) WHERE event = 'put_back'"
+                ))
+                .unwrap();
+            let expected = (cause == "'unclassified'").then_some("t1");
+            assert_eq!(broken_base(&store).as_deref(), expected, "{cause}");
+        }
+    }
+
+    #[test]
     fn a_job_and_a_probe_that_ended_later_are_still_going_as_of_a_time_before() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("state.db"), Uuid::from_u128(1)).unwrap();
@@ -266,5 +344,32 @@ mod tests {
                 (released, Some(50_000))
             )
         );
+    }
+
+    #[test]
+    fn a_unit_has_the_text_it_had_as_of_a_time_before_its_edits() {
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let mut tracker = Tracker::new(&mut store);
+        let id = tracker.add("a", "one", "unit", at(10)).unwrap();
+        for (title, body, second) in [(None, "two", 20), (Some("b"), "three", 30)] {
+            let new = NewText {
+                title,
+                body: Some(body),
+            };
+            tracker.edit(id, &new, "", at(second)).unwrap();
+        }
+        let read = |second: i64| -> (String, String) {
+            let (conn, _) = as_of(&store, at(second)).unwrap();
+            conn.query_row("SELECT title, body FROM unit", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap()
+        };
+        let text = |title: &str, body: &str| (title.to_owned(), body.to_owned());
+        assert_eq!(read(15), text("a", "one"));
+        assert_eq!(read(25), text("a", "two"));
+        assert_eq!(read(35), text("b", "three"));
     }
 }

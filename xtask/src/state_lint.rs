@@ -15,10 +15,16 @@ struct Mirror {
     name: &'static str,
 }
 
-const MIRRORS: &[Mirror] = &[Mirror {
-    path: "crates/lane/src/fence.rs",
-    name: "PullState",
-}];
+const MIRRORS: &[Mirror] = &[
+    Mirror {
+        path: "crates/lane/src/fence.rs",
+        name: "PullState",
+    },
+    Mirror {
+        path: "crates/os/src/services.rs",
+        name: "ServiceState",
+    },
+];
 
 const MOVED_BY_OUR_CODE: &str = "enum DoorState {
     Open,

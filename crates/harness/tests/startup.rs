@@ -273,7 +273,7 @@ fn up_back_is_not_refused_in_a_shell_that_sets_an_old_effort_variable() {
 }
 
 #[test]
-fn the_command_up_names_is_one_it_takes_and_lanes_are_given_no_effort_variable() {
+fn the_command_up_names_is_one_it_takes_and_lanes_are_given_no_effort_variable_of_the_factory() {
     let checkout = Checkout::new();
     let seen = checkout.at().join("given-to-lanes");
     let tells = format!("#!/bin/sh\nexport -p > '{}'\n", seen.display());
@@ -290,11 +290,21 @@ fn the_command_up_names_is_one_it_takes_and_lanes_are_given_no_effort_variable()
         "--note",
         "WHY",
     ];
-    let up = checkout.says(&up, &[]);
+    let of_the_callers_own_session = ("CLAUDE_EFFORT", "low");
+    let up = checkout.says(&up, &[of_the_callers_own_session]);
     assert!(up.status.success(), "{up:?}");
     let given = std::fs::read_to_string(&seen).unwrap();
-    assert!(given.contains("WFACTORY_RED_BASE="), "{given}");
-    assert!(!given.contains("_EFFORT="), "{given}");
+    let of_the_factory: Vec<&str> = given
+        .lines()
+        .filter_map(|line| line.strip_prefix("export ")?.split_once('='))
+        .map(|(name, _)| name)
+        .filter(|name| name.starts_with("WF"))
+        .collect();
+    assert!(of_the_factory.contains(&"WFACTORY_RED_BASE"), "{given}");
+    assert!(
+        !of_the_factory.iter().any(|name| name.ends_with("_EFFORT")),
+        "{of_the_factory:?}"
+    );
 }
 
 #[test]

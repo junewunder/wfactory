@@ -1058,6 +1058,24 @@ pub fn open_with_no_shared_index(path: &Path) -> Result<(Connection, Uuid, bool)
     .map(|(id, migrated)| (conn, id, migrated))
 }
 
+pub fn too_new(conn: &Connection, found: i64, supported: i64) -> Error {
+    let recorded = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [SCHEMA_REV_KEY],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap_or_default();
+    let revision = recorded
+        .strip_prefix(&format!("{found}:"))
+        .unwrap_or_default();
+    Error::SchemaTooNew {
+        found,
+        supported,
+        install: crate::install_wf(revision),
+    }
+}
+
 fn set_up(
     conn: &mut Connection,
     id_if_new: Uuid,
@@ -1597,6 +1615,22 @@ END;
 ",
         then: None,
     },
+    Migration {
+        name: "run_until_empty",
+        sql: "
+ALTER TABLE run ADD COLUMN until_empty INTEGER NOT NULL DEFAULT 0 CHECK (until_empty IN (0, 1));
+ALTER TABLE run ADD COLUMN out_of_work_at INTEGER CHECK (out_of_work_at IS NULL OR out_of_work_at IS until);
+CREATE TABLE empty_look (
+  run INTEGER NOT NULL REFERENCES run(id),
+  seat INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  claimable TEXT NOT NULL,
+  PRIMARY KEY (run, seat)
+) STRICT;
+ALTER TABLE probe ADD COLUMN goes_on INTEGER NOT NULL DEFAULT 0 CHECK (goes_on IN (0, 1));
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -1811,21 +1845,7 @@ fn migrate_after(
         return Err(Error::MovingBack);
     }
     if found > supported {
-        let recorded = tx
-            .query_row(
-                "SELECT value FROM meta WHERE key = ?1",
-                [SCHEMA_REV_KEY],
-                |row| row.get::<_, String>(0),
-            )
-            .unwrap_or_default();
-        let revision = recorded
-            .strip_prefix(&format!("{found}:"))
-            .unwrap_or_default();
-        return Err(Error::SchemaTooNew {
-            found,
-            supported,
-            install: crate::install_wf(revision),
-        });
+        return Err(too_new(&tx, found, supported));
     }
     if found < supported && open_run == OpenRun::KeepsItsSchema {
         refuse_to_strand_the_open_run(&tx, found, supported)?;

@@ -706,7 +706,7 @@ pub struct Status {
     pub queue: Queue,
     pub faults: Vec<Fault>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub faults_not_judged: Vec<&'static str>,
+    pub faults_not_judged: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub faults_not_over: Vec<String>,
     #[serde(skip)]
@@ -1019,7 +1019,11 @@ fn above_lines(text: &mut String, above: &[Above], depth: usize) {
 }
 
 impl StuckLine {
-    fn human(&self, text: &mut String, depth: usize) {
+    fn human(&self, text: &mut String, under: Under) {
+        let depth = match under {
+            Under::NoHeading => 1,
+            Under::ItsCause => 2,
+        };
         text.push_str(&format!(
             "{}unit {} {:?} is stuck since {}: {}",
             "  ".repeat(depth),
@@ -1032,7 +1036,7 @@ impl StuckLine {
             text.push_str(&format!("; {} on it", units(self.waiting)));
         }
         text.push('\n');
-        self.tried_lines(text, depth + 1);
+        self.tried_lines(text, depth + 1, under);
         above_lines(text, &self.above, depth + 1);
     }
 
@@ -1045,11 +1049,11 @@ impl StuckLine {
         }
     }
 
-    fn tried_lines(&self, text: &mut String, depth: usize) {
+    fn tried_lines(&self, text: &mut String, depth: usize, under: Under) {
         let indent = "  ".repeat(depth);
-        let incident_heading_says_it = self.incident.is_some() && self.in_a_row <= 1;
+        let heading_says_it = under == Under::ItsCause && self.in_a_row <= 1;
         if let Some(cause) = self.cause_in_words()
-            && !incident_heading_says_it
+            && !heading_says_it
         {
             text.push_str(&format!("{indent}{cause}\n"));
         }
@@ -1069,12 +1073,54 @@ impl StuckLine {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Under {
+    NoHeading,
+    ItsCause,
+}
+
+fn shared_causes(stuck: &[StuckLine]) -> Vec<(&tracker::Cause, Vec<&StuckLine>)> {
+    let mut by_cause: Vec<(&tracker::Cause, Vec<&StuckLine>)> = Vec::new();
+    for line in stuck.iter().filter(|line| line.incident.is_none()) {
+        if matches!(
+            line.cause,
+            tracker::Cause::Unclassified | tracker::Cause::NeedsOwner
+        ) {
+            continue;
+        }
+        match by_cause.iter_mut().find(|(cause, _)| **cause == line.cause) {
+            Some((_, lines)) => lines.push(line),
+            None => by_cause.push((&line.cause, vec![line])),
+        }
+    }
+    by_cause.retain(|(_, lines)| lines.len() > 1);
+    by_cause
+}
+
 fn stuck_lines(text: &mut String, stuck: &[StuckLine]) {
+    let shared = shared_causes(stuck);
     let mut incidents: BTreeMap<i64, Vec<&StuckLine>> = BTreeMap::new();
     for line in stuck {
         match line.incident {
             Some(incident) => incidents.entry(incident).or_default().push(line),
-            None => line.human(text, 1),
+            None => match shared.iter().any(|(cause, _)| **cause == line.cause) {
+                true => {}
+                false => line.human(text, Under::NoHeading),
+            },
+        }
+    }
+    for (cause, lines) in shared {
+        let since = lines.iter().map(|line| line.since).min();
+        text.push_str(&format!(
+            "  cause {cause}: {} units stuck{}\n",
+            lines.len(),
+            since.map_or(String::new(), |since| format!(
+                " since {}",
+                clock_time(since)
+            ))
+        ));
+        for line in lines {
+            line.human(text, Under::ItsCause);
         }
     }
     for (incident, lines) in incidents {
@@ -1091,7 +1137,7 @@ fn stuck_lines(text: &mut String, stuck: &[StuckLine]) {
             clock_time(first.since)
         ));
         for line in lines {
-            line.human(text, 2);
+            line.human(text, Under::ItsCause);
         }
     }
 }

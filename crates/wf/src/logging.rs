@@ -1,4 +1,5 @@
-use std::io::IsTerminal;
+use std::io::{ErrorKind, IsTerminal, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
@@ -12,9 +13,12 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{Layer, fmt};
 
 use crate::checkout_files::SurelyFound;
+use crate::steps::Steps;
 
 pub const STATE_DIR_NAME: &str = ".wf";
 pub const LOG_FILE: &str = "log.db";
+pub const IGNORE_FILE: &str = ".gitignore";
+const READABLE_BY_ALL: u32 = 0o644;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Verbosity {
@@ -24,11 +28,15 @@ pub struct Verbosity {
 
 const COMMANDS_WHOSE_OUTPUT_FILE_IS_READ: [&str; 4] = ["lane", "lander", "stack-lander", "keep"];
 
+const COMMANDS_THAT_SHOW_STEPS_ON_A_TERMINAL: [&str; 2] = ["lane", "lander"];
+
 const EVENTS_THAT_SAY_WHY_A_COMMAND_WAITS: [&str; 3] = [
     jobs::WAITS_FOR_ROOM_EVENT,
     "up.waiting",
     "gh.waits_out_rate_limit",
 ];
+
+const WARNINGS_ONLY_THE_STEPS_SHOW: [&str; 1] = ["lane.take_failed"];
 
 impl Verbosity {
     pub fn stderr_level(self, command: &str) -> LevelFilter {
@@ -44,12 +52,35 @@ impl Verbosity {
         }
     }
 
+    fn shows_steps(self, command: &str, stderr_is_a_terminal: bool) -> bool {
+        stderr_is_a_terminal
+            && !self.quiet
+            && self.verbose == 0
+            && COMMANDS_THAT_SHOW_STEPS_ON_A_TERMINAL.contains(&command)
+    }
+
     fn stderr_filter<S>(self, command: &str) -> impl Filter<S> + use<S> {
         self.stderr_level(command).or(filter_fn(move |event| {
             !self.quiet
                 && *event.level() <= Level::INFO
                 && EVENTS_THAT_SAY_WHY_A_COMMAND_WAITS.contains(&event.name())
         }))
+    }
+
+    fn filter_beside_the_steps<S>(
+        self,
+        command: &str,
+        shows_steps: bool,
+    ) -> impl Filter<S> + use<S> {
+        let beside_the_steps = Verbosity {
+            quiet: self.quiet || shows_steps,
+            ..self
+        };
+        beside_the_steps
+            .stderr_filter(command)
+            .and(filter_fn(move |event| {
+                !shows_steps || !WARNINGS_ONLY_THE_STEPS_SHOW.contains(&event.name())
+            }))
     }
 }
 
@@ -61,7 +92,28 @@ pub fn resolve_state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> 
 
 pub fn create_state_dir(dir: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)
-        .with_context(|| format!("cannot create the state directory {}", dir.display()))
+        .with_context(|| format!("cannot create the state directory {}", dir.display()))?;
+    if let Err(error) = keep_out_of_git(dir) {
+        crate::output::state_dir_not_ignored(&dir.join(IGNORE_FILE), &error);
+    }
+    Ok(())
+}
+
+fn keep_out_of_git(dir: &Path) -> std::io::Result<()> {
+    let is_there = |name: &str| dir.join(name).symlink_metadata().is_ok();
+    let is_the_top_of_a_checkout = is_there(".git");
+    if is_the_top_of_a_checkout || is_there(IGNORE_FILE) {
+        return Ok(());
+    }
+    let mut whole = tempfile::Builder::new()
+        .prefix(IGNORE_FILE)
+        .permissions(std::fs::Permissions::from_mode(READABLE_BY_ALL))
+        .tempfile_in(dir)?;
+    whole.write_all(lane::IGNORES_ITSELF_AND_ALL_IT_HOLDS.as_bytes())?;
+    match whole.persist_noclobber(dir.join(IGNORE_FILE)) {
+        Err(error) if error.error.kind() != ErrorKind::AlreadyExists => Err(error.error),
+        _ => Ok(()),
+    }
 }
 
 pub fn state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> {
@@ -378,14 +430,24 @@ pub fn init(
         }
     };
 
+    let stderr_is_a_terminal = std::io::stderr().is_terminal();
+    let shows_steps = verbosity.shows_steps(command, stderr_is_a_terminal);
+    let steps_layer = shows_steps.then(|| {
+        Steps::new(
+            state_dir,
+            std::io::stdout().is_terminal(),
+            crate::output::step,
+        )
+    });
     let stderr_layer = fmt::layer()
         .compact()
-        .with_ansi(std::io::stderr().is_terminal())
+        .with_ansi(stderr_is_a_terminal)
         .with_writer(std::io::stderr)
-        .with_filter(verbosity.stderr_filter(command));
+        .with_filter(verbosity.filter_beside_the_steps(command, shows_steps));
 
     tracing_subscriber::registry()
         .with(database_layer)
+        .with(steps_layer)
         .with(stderr_layer)
         .try_init()
         .context("cannot install the log subscriber")?;
@@ -399,12 +461,14 @@ pub fn init(
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
     use std::sync::Mutex;
 
     use tracing_subscriber::filter::LevelFilter;
     use tracing_subscriber::{Layer, fmt};
 
     use super::Verbosity;
+    use crate::steps::Steps;
 
     fn shown_on_stderr(verbose: u8, quiet: bool, log: impl FnOnce()) -> String {
         let dir = tempfile::tempdir().unwrap();
@@ -438,6 +502,74 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_look_for_work_is_a_step_beside_the_steps_and_a_warning_without_them() {
+        let shown = |verbosity: Verbosity, terminal: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            let shown = dir.path().join("stderr");
+            let shows_steps = verbosity.shows_steps("lane", terminal);
+            let stderr = std::fs::File::create(&shown).unwrap();
+            let beside = stderr.try_clone().unwrap();
+            let steps = shows_steps.then(|| {
+                let write = move |line: &str| writeln!(&stderr, "{line}").unwrap();
+                Steps::new(dir.path(), true, write)
+            });
+            let layer = fmt::layer()
+                .with_ansi(false)
+                .without_time()
+                .with_target(false)
+                .with_writer(Mutex::new(beside))
+                .with_filter(verbosity.filter_beside_the_steps("lane", shows_steps));
+            test_log::captured_by(Layer::and_then(steps, layer), || {
+                for _ in 0..2 {
+                    tracing::warn!(name: "lane.take_failed", error = "signed out", "failed");
+                    tracing::warn!(name: "lane.probe_failed", "probe");
+                }
+            });
+            let shown = std::fs::read_to_string(shown).unwrap();
+            shown
+                .lines()
+                .map(|line| line.trim().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let plain = Verbosity {
+            verbose: 0,
+            quiet: false,
+        };
+        let warned = r#"WARN failed error="signed out""#;
+        assert_eq!(
+            shown(plain, true),
+            [
+                "idle: looking for work failed: signed out",
+                "WARN probe",
+                "WARN probe"
+            ]
+        );
+        for (verbosity, terminal) in [
+            (plain, false),
+            (
+                Verbosity {
+                    verbose: 1,
+                    ..plain
+                },
+                true,
+            ),
+            (
+                Verbosity {
+                    quiet: true,
+                    ..plain
+                },
+                true,
+            ),
+        ] {
+            assert_eq!(
+                shown(verbosity, terminal),
+                [warned, "WARN probe", warned, "WARN probe"],
+                "{verbosity:?}"
+            );
+        }
+    }
+
+    #[test]
     fn only_commands_whose_output_file_is_read_show_info_without_a_flag() {
         let level = |command, verbose, quiet| Verbosity { verbose, quiet }.stderr_level(command);
         for command in ["lane", "lander", "stack-lander", "keep"] {
@@ -455,12 +587,36 @@ mod tests {
     }
 
     #[test]
+    fn only_a_lane_and_a_lander_on_a_terminal_without_a_flag_show_steps() {
+        let shows = |command, verbose, quiet, terminal| {
+            Verbosity { verbose, quiet }.shows_steps(command, terminal)
+        };
+        for command in ["lane", "lander"] {
+            assert!(shows(command, 0, false, true), "{command}");
+            assert!(!shows(command, 0, false, false), "{command}");
+            assert!(!shows(command, 1, false, true), "{command}");
+            assert!(!shows(command, 0, true, true), "{command}");
+        }
+        for command in ["stack-lander", "keep", "status"] {
+            assert!(!shows(command, 0, false, true), "{command}");
+        }
+    }
+
+    #[test]
     fn a_given_state_dir_is_created() {
         let temp = tempfile::tempdir().unwrap();
         let wanted = temp.path().join("nested").join("state");
         let resolved = super::resolve_state_dir(Some(&wanted)).unwrap();
         assert_eq!(resolved, wanted);
         assert!(wanted.is_dir());
+    }
+
+    #[test]
+    fn a_state_dir_that_is_the_top_of_a_checkout_does_not_make_git_ignore_the_checkout() {
+        let temp = tempfile::tempdir().unwrap();
+        git(temp.path(), &["init", "-q"]);
+        super::create_state_dir(temp.path()).unwrap();
+        assert!(!temp.path().join(super::IGNORE_FILE).exists());
     }
 
     fn git(dir: &std::path::Path, args: &[&str]) {

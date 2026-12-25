@@ -39,7 +39,7 @@ fn requeue_if_due(
 fn due(transitions: &[Transition], now: Timestamp) -> Option<String> {
     let stuck = transitions
         .iter()
-        .rfind(|moved| moved.event != UnitEvent::Note)
+        .rfind(|moved| !machines::unit::leaves_the_unit_where_it_is(moved.event))
         .filter(|last| last.to == UnitState::Stuck)?;
     let fault = passing(&stuck.cause)?;
     let requeued = requeued_by_factory(transitions);

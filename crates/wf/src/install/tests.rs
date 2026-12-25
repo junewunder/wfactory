@@ -44,7 +44,7 @@ fn the_shim_runs_cargo_on_the_manifest_of_the_checkout_it_is_run_in() {
     std::fs::create_dir_all(&bin).unwrap();
     os::write_program(
         bin.join("cargo"),
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" \"built from $WF_BUILT_FROM\"\n",
+        "#!/bin/sh\n[ \"$1\" = run ] || exit 0\nprintf '%s\\n' \"$@\" \"built from $WF_BUILT_FROM\"\n",
     )
     .unwrap();
     let installed = gbaa().install_shim(&bin, None).unwrap();
@@ -77,6 +77,7 @@ fn the_shim_runs_cargo_on_the_manifest_of_the_checkout_it_is_run_in() {
 
 struct Typed {
     dir: tempfile::TempDir,
+    install: Install,
 }
 
 const LONG_BUILD: &str =
@@ -84,20 +85,26 @@ const LONG_BUILD: &str =
 
 impl Typed {
     fn with(cargo: &str, factory: &str) -> Typed {
+        Typed::of(gbaa(), cargo, factory)
+    }
+
+    fn of(install: Install, cargo: &str, factory: &str) -> Typed {
         let typed = Typed {
             dir: tempfile::tempdir().unwrap(),
+            install,
         };
         let at = |name: &str| typed.dir.path().join(name);
         std::fs::create_dir_all(at("bin")).unwrap();
         std::fs::create_dir_all(at("checkout")).unwrap();
         repo_with_manifest(&at("checkout"));
-        gbaa().install_shim(&at("bin"), None).unwrap();
-        os::write_program(at("gbaa-factory"), format!("#!/bin/sh\n{factory}\n")).unwrap();
+        typed.install.install_shim(&at("bin"), None).unwrap();
+        let built = at(&typed.install.bin);
+        os::write_program(&built, format!("#!/bin/sh\n{factory}\n")).unwrap();
         os::write_program(
             at("bin/cargo"),
             format!(
-                "#!/bin/sh\n{cargo}\nexec '{}'\n",
-                at("gbaa-factory").display()
+                "#!/bin/sh\nif [ \"$1\" = build ]; then\n{cargo}\nexit\nfi\nexec '{}'\n",
+                built.display()
             ),
         )
         .unwrap();
@@ -106,7 +113,7 @@ impl Typed {
 
     fn command(&self) -> Command {
         let bin = self.dir.path().join("bin");
-        let mut command = Command::new(bin.join("gbaa"));
+        let mut command = Command::new(bin.join(&self.install.name));
         command
             .args(["status", "--json"])
             .current_dir(self.dir.path().join("checkout"))
@@ -154,6 +161,34 @@ fn the_shim_calls_no_long_command_a_build() {
 }
 
 #[test]
+fn a_long_command_of_a_factory_named_as_its_binary_is_called_no_build_after_a_quick_one() {
+    let named_as_its_binary = || Install::new("gbaa", "harness/Cargo.toml", "gbaa").unwrap();
+    let built = Typed::of(named_as_its_binary(), "sleep 0.3", "sleep 4\necho '{}'");
+    assert_eq!(built.says(), (Some(0), String::from("{}\n"), String::new()));
+
+    let failed = Typed::of(
+        named_as_its_binary(),
+        "sleep 0.3\necho 'error: no such crate' >&2\nexit 101",
+        "",
+    );
+    let release = failed.dir.path().join("checkout/target/release");
+    std::fs::create_dir_all(&release).unwrap();
+    os::write_program(
+        release.join("gbaa"),
+        "#!/bin/sh\n[ \"$1\" != stand-in-for-a-failed-build ] || { echo 'an older build runs'; exit; }\nsleep 4\necho '{}'\n",
+    )
+    .unwrap();
+    assert_eq!(
+        failed.says(),
+        (
+            Some(0),
+            String::from("{}\n"),
+            String::from("an older build runs\n")
+        )
+    );
+}
+
+#[test]
 fn a_failed_build_gives_cargos_errors_and_status_and_nothing_waits_for_the_watch() {
     let quick = Typed::with("sleep 0.3\necho 'error: no such crate' >&2\nexit 101", "");
     assert_eq!(
@@ -176,14 +211,54 @@ fn a_failed_build_gives_cargos_errors_and_status_and_nothing_waits_for_the_watch
 }
 
 #[test]
+fn a_failed_build_leaves_the_words_to_the_newest_older_build_that_says_it_stands_in() {
+    let launched = Launched::new();
+    launched.set("fails");
+    let stands_in_for_status = "if [ \"$1\" = stand-in-for-a-failed-build ]; then\n\
+         [ \"$3 $4\" = '-- status' ] && echo \"$0 stands in for $2\"\nexit\nfi";
+    let from_before_it_could_be_asked =
+        "if [ \"$1\" = stand-in-for-a-failed-build ]; then echo 'no such command' >&2; exit 2; fi";
+    let main = launched.main().canonicalize().unwrap();
+    let compiler_said = "warning: \"made\" up\nerror: no \"such\\\" crate\n";
+
+    launched.built(RELEASE, from_before_it_could_be_asked, 0);
+    launched.built(CRATES_RELEASE, stands_in_for_status, 9);
+    launched.built(RUNS_COPY, stands_in_for_status, 5);
+    let (ran, said, why) = launched.types(&main, &["status", "a b"]);
+    assert!(ran, "{why}");
+    assert_eq!(said, format!("{RUNS_COPY} status a b heard \n"));
+    assert_eq!(
+        why,
+        format!(
+            "{} stands in for {}\n",
+            main.join(RUNS_COPY).display(),
+            main.display()
+        )
+    );
+
+    let (ran, said, why) = launched.types(&main, &["up"]);
+    assert!(!ran);
+    assert_eq!(said, "");
+    assert_eq!(why, compiler_said);
+    assert_eq!(launched.cargo_ran(), ["build", "build"]);
+}
+
+#[test]
 fn an_interrupt_ends_the_build_and_the_shim_and_nothing_is_said_after_it() {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
-    let typed = Typed::with("echo started\nsh -c 'sleep 3; echo survived'", "echo built");
-    let mut child = typed.command().process_group(0).spawn().unwrap();
-    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
-    let mut line = String::new();
-    std::io::BufRead::read_line(&mut stdout, &mut line).unwrap();
-    assert_eq!(line, "started\n");
+    let typed = Typed::with(
+        "echo started >\"$STARTED\"\nsh -c 'sleep 3; echo survived >&2'",
+        "echo built",
+    );
+    let started = typed.dir.path().join("started");
+    let mut child = typed
+        .command()
+        .env("STARTED", &started)
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    test_services::until("the build starts", || started.exists());
     let sent = Command::new("sh")
         .args(["-c", "kill -INT -- \"-$1\"", "sh", &child.id().to_string()])
         .status()

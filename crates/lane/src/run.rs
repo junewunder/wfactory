@@ -2,14 +2,13 @@ use machines::unit::State;
 use tracker::{Claim, Tracker, Unit, UnitId};
 
 use crate::commit_title::left_work_title;
-use crate::fence::{Held, Site};
+use crate::ending::{EndedBy, Endings};
+use crate::fence::{Hold, Site};
 use crate::git::Git;
 use crate::session::left_work_message;
 use crate::start::StopAndWait;
 use crate::workspace::{hold_trees, is_work_tree_root, remove_work_tree};
-use crate::{
-    Cx, Error, GaveUp, MissingCheckProgram, Outcome, Program, Setup, Stop, unit_branch, work_tree,
-};
+use crate::{Cx, Error, Outcome, Program, Setup, Stop, unit_branch, work_tree};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Settle {
@@ -55,7 +54,7 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
             note: format!("set aside: {note}"),
         },
         Err(Stop::ClaimLost | Stop::Recalled) => Settle::Nothing,
-        Err(Stop::FenceLost { why }) => Settle::Drop {
+        Err(Stop::FenceLost { why, .. }) => Settle::Drop {
             note: format!("dropped: {why}"),
         },
         Err(Stop::FenceLetGo { why }) => Settle::SetAside {
@@ -100,27 +99,6 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
         ) => Settle::Release {
             reason: stop.to_string(),
         },
-    }
-}
-
-fn cause_of(
-    outcome: &Outcome,
-    gave_up: Option<GaveUp>,
-    gate_never_launched: Option<MissingCheckProgram>,
-    named_cause: Option<String>,
-) -> tracker::Cause {
-    match outcome {
-        Outcome::Needs { .. } => tracker::Cause::NeedsOwner,
-        Outcome::Cant { .. } | Outcome::HandedBack { .. } => gave_up
-            .filter(|gave_up| gave_up.outcome == *outcome)
-            .map(|gave_up| gave_up.cause)
-            .or(gate_never_launched.map(|missing| missing.cause()))
-            .or(named_cause.map(tracker::Cause::Named))
-            .unwrap_or_default(),
-        Outcome::Landed(_)
-        | Outcome::HandedOff(_)
-        | Outcome::Finished { .. }
-        | Outcome::SetAside { .. } => tracker::Cause::Unclassified,
     }
 }
 
@@ -187,16 +165,15 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
     );
     let _entered = span.enter();
     let started = setup.clock.now();
-    let (mut gave_up, mut gate_never_launched, mut named_cause) = (None, None, None);
+    let (mut endings, mut gate_never_launched) = (Endings::default(), None);
     let ended = match hold_fence(setup, claim) {
-        Ok(Held::Held) => {
+        Ok(Hold::Held) => {
             let mut cx = Cx::new(setup, claim);
             let ended = cx
                 .prepare_trees_given_back()
                 .and_then(|()| program(&mut cx, unit));
-            gave_up = cx.gave_up.take();
+            endings = std::mem::take(&mut cx.endings);
             gate_never_launched = cx.gate_never_launched.take();
-            named_cause = cx.named_cause.take();
             let ended = match cx.used_up {
                 Some(used_up) => Err(used_up.stop()),
                 None => ended,
@@ -210,8 +187,11 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
                 (None, None, ended) => ended,
             }
         }
-        Ok(Held::Lost { why }) => Err(Stop::FenceLost { why }),
-        Ok(Held::LetGo { why }) => Ok(Outcome::SetAside { note: why }),
+        Ok(Hold::Lost { by, why }) => Err(Stop::FenceLost {
+            why,
+            cause: by.into(),
+        }),
+        Ok(Hold::LetGo { why }) => Ok(endings.aside(EndedBy::PullRequestClosed, why)),
         Err(error) => Err(Stop::Broken(error)),
     };
     match &ended {
@@ -271,7 +251,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         (Err(Stop::Broken(error)), _) if error.says_nothing_about_the_work() => error.cause(),
         (_, Err(error)) => error.cause(),
         (Err(stop), _) => stop.cause(),
-        (Ok(outcome), _) => cause_of(outcome, gave_up, gate_never_launched, named_cause),
+        (Ok(outcome), _) => endings.cause_of(outcome, gate_never_launched),
     };
     let settle = match &kept {
         Ok(()) => settle_of(&ended),
@@ -320,9 +300,11 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
             .escalate_with_cause(unit.id, claim.attempt, reason, cause, now)
             .map(Some),
         Settle::SetAside { note } => tracker
-            .set_aside(unit.id, claim.attempt, note, now)
+            .set_aside_with_cause(unit.id, claim.attempt, note, cause, now)
             .map(Some),
-        Settle::Drop { note } => tracker.lose(unit.id, claim.attempt, note, now).map(Some),
+        Settle::Drop { note } => tracker
+            .lose_with_cause(unit.id, claim.attempt, note, cause, now)
+            .map(Some),
         Settle::HandedOff { .. } | Settle::Suspended { .. } | Settle::Nothing => Ok(None),
     }
     .map_err(Error::from);
@@ -518,7 +500,7 @@ pub(crate) fn fence_site<'a>(
     }
 }
 
-fn hold_fence(setup: &mut Setup<'_>, claim: &Claim) -> Result<Held, Error> {
+fn hold_fence(setup: &mut Setup<'_>, claim: &Claim) -> Result<Hold, Error> {
     let now = setup.clock.now();
     fence_site(&setup.settings, &setup.repo, now).hold(setup.store, claim)
 }
@@ -593,41 +575,9 @@ fn keep_left_work(
 
 #[cfg(test)]
 mod tests {
-    use super::{Settle, cause_of, settle_of};
-    use crate::{Error, GaveUp, HandedOff, Landed, MissingCheckProgram, Outcome, Stop};
-    use tracker::{Cause, UnitId};
-
-    #[test]
-    fn wfs_own_cause_goes_with_the_outcome_wf_gave_and_no_other() {
-        let cant = |why: &str| Outcome::Cant { why: why.into() };
-        let gave_up = || {
-            Some(GaveUp {
-                outcome: cant("out of rounds"),
-                cause: Cause::FixRounds,
-            })
-        };
-        let name = || Some(String::from("gate failed"));
-        assert_eq!(
-            cause_of(&cant("out of rounds"), gave_up(), None, name()),
-            Cause::FixRounds
-        );
-        assert_eq!(
-            cause_of(&cant("tried another way"), gave_up(), None, name()),
-            Cause::Named(String::from("gate failed"))
-        );
-        assert_eq!(
-            cause_of(&cant("tried another way"), gave_up(), None, None),
-            Cause::Unclassified
-        );
-        let missing = || MissingCheckProgram {
-            check: String::from("tests"),
-            program: String::from("carg0"),
-        };
-        assert_eq!(
-            cause_of(&cant("no verdict"), None, Some(missing()), name()),
-            missing().cause()
-        );
-    }
+    use super::{Settle, settle_of};
+    use crate::{Error, HandedOff, Landed, Outcome, Stop};
+    use tracker::UnitId;
 
     #[test]
     fn every_ending_maps_to_one_tracker_call() {

@@ -215,6 +215,15 @@ impl Factory {
     }
 }
 
+pub(super) fn shows_every_factory(args: &StatusArgs, global: &Global) -> anyhow::Result<ExitCode> {
+    anyhow::ensure!(
+        args.since.is_none() && !args.disk && args.page.is_none(),
+        "status --machine without a name shows one line for every factory on this machine and takes no --since, --disk or --page: leave them out, or run status in one factory"
+    );
+    crate::factories_here::show(crate::now(), Output::of(global.json))?;
+    Ok(ExitCode::SUCCESS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::Factory;

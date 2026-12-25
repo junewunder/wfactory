@@ -1,0 +1,2 @@
+What changed: status --machine, with no name after it, shows one line for every factory on this machine, those that need their operator first. For it, a command that opens a factory's state writes one small file about that factory in ~/.local/state/wf/factories.
+What to do: Nothing. A factory is on the list once a command of this wf has opened its state.

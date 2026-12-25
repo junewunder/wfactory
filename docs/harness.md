@@ -48,6 +48,8 @@ A session reaches the harness in one of two ways, through the same server, `<fac
 
 - A **lane's session** runs a headless worker as one step of a unit's program.
   A factory can choose Claude Code, Codex CLI or its own worker for each step.
+  `examples/toy/src/bin/toy-worker.rs` is the example of a factory's own worker: a program that `Script` starts in the unit's work tree, with no model.
+  It reads its prompt from the file `WF_PROMPT_FILE` names, and hands in by running the shell command in `WF_SUBMIT` with `--outcome` and `--report`.
   A model alias such as `opus` lets the provider change the model between two sessions of one unit, so name a full model id when a change in quality or usage must have a commit behind it.
   `settings set` changes the model or effort for the open run, a kind of unit or one unit, over what the program and the worker name; each session reads it as it starts, and one that runs or has ended keeps its own.
   `up --model` and `up --effort` set the same for the run they open or change, before its first lane claims.
@@ -108,7 +110,7 @@ Everything it promises nothing about is the factory's own Rust.
   A check on the host counts by the latest run of each workflow's job.
   When that run was cancelled or waits for a person's approval, the pull request waits, no session starts to fix that check, and the wait names the check and which of the two it is.
   A stack lander does not wait for a check that still runs, unless it runs again after a run that failed, was cancelled or waited for approval.
-  To have a failed check of a pull request run again before the next head is handed over, give `cx.run_again_what_failed` a function that is told the work tree and what was found, and answers with the checks; it stays asked for, also in later attempts and when a conflict came too, until a head has passed them.
+  To have a failed check of a pull request run again before the next head is handed over, give `cx.run_again_what_failed` a function that is told the work tree, what was found and the checks the gate runs anyway, and answers with the checks to add; it stays asked for, also in later attempts and when a conflict came too, until a head has passed them.
   A failure of the stack lander then needs no session when merging the base alone passes them, unless the last such pass was followed by a failure with the same checks.
   A program that gates its candidate itself adds them with `cx.with_what_failed`.
   The merge itself is GitHub's, so the base can move in between, or an owner can merge a head no gate passed: `Landed::merged_files` and the `pull_request.merged` log line say whether the merge holds the files of the last head a gate of its unit passed on.
@@ -130,6 +132,9 @@ Everything it promises nothing about is the factory's own Rust.
   A review that gives no verdict hands the unit back.
   A merge of the base to which no session added anything is gated but not reviewed.
   With a review named, a check that tells others the commit passed, such as one that posts a commit status, belongs in `after_review`: that runs on a fix once the review passed it, and on every other head wf pushes right after the gate.
+  A factory that lands by pull request in a repository without CI needs one, or nothing it finishes can merge: `RunCheck::posts_status` makes it from the repository, the status name and a description.
+  It pushes the commit it runs on to `origin` under a ref of its own, since GitHub refuses a status for a commit it does not have, and then posts `success`.
+  wf posts nothing by itself: name the check in `after_review` for later heads, and run it with `cx.check_reviewed` on the candidate the unit first hands over.
   When such a check fails, that says nothing about the change: wf runs it again on the same commit a few times, then hands the unit back with the check's output, and starts no fix session.
   When its last run says GitHub did not answer, or ran past its time limit, the attempt does not count, so give it a limit only a stuck call reaches.
   The review covers fixes only, not commits someone else pushes to the pull request's branch, which wf gates when it merges a fix with them.
@@ -292,6 +297,11 @@ Everything it promises nothing about is the factory's own Rust.
 - A keeper that fails is started again after five seconds, and after each further failure the wait grows, up to five minutes.
   Ten minutes of running bring the wait back to five seconds, and `up` starts a waiting keeper at once.
   A systemd older than version 254 knows no growing wait and starts it every five seconds.
+- `status` shows each keeper on the machine that keeps failing, of any factory, as the standing fault `keeper_failing:` with its service's name: one started again 5 times or more without ten minutes of running since, or one the service manager has given up on.
+  The fault gives the folder, the last line of the keeper's output and the command to run there, and wf leaves the keeper itself alone.
+  It ends once that keeper ran for ten minutes, was started by `up` or was removed.
+  A factory whose jobs another job runner than the service manager runs looks for no such keeper.
+  The keeper of an open run looks every minute, and its `news --wait` wakes once for each such keeper until that one recovers.
 - A question waits for a person, however long that takes, unless the factory sets `Factory::questions_take_defaults_after` with the shortest time it accepts.
   `ask_owner` then takes `default_after_minutes`, only together with `default`, and a shorter time than the factory's becomes the factory's.
   When that time is over with no answer, the keeper settles the question with its default as an act of the factory: it ends as `defaulted`, never as answered, and `past_answers`, `tracker show` and `cx.answers()` tell the two apart.
@@ -299,6 +309,10 @@ Everything it promises nothing about is the factory's own Rust.
   A session that asks what an open question already asks waits on that one: the longer of their times holds, and the question waits for a person if this session gives no time or names another default.
   A run whose factory no longer sets it takes the time off its open questions, and they wait for a person again.
   A default settles nothing but its question: it gives no grant.
+- A stuck or parked unit whose pull request someone merged finishes by itself.
+  While a run is open, its keeper asks GitHub about every five minutes, in one request, about the last pull request of each such unit.
+  One merged into the factory's branch settles its unit as done with the merge commit: `news` tells it once as landed, and what needs the unit can start.
+  A merge from before a person last requeued or unparked the unit does not count, since they sent it back for more; `tracker done` settles that one.
 - What needs the operator is handed to the factory's sender until the sender takes it.
   `Factory::sends_messages_with` sets the sender: a function that carries one message and answers `Ok` once it is taken, or `Err` with why not.
   The run's keeper hands it each news that wakes, as `Factory::news_tier` sets it, also while every lane is in a long session, and the end of the run before the keeper ends.
@@ -391,6 +405,18 @@ Everything it promises nothing about is the factory's own Rust.
   Outside them it acts like `hold`: the run stays open, sessions running at the end go on, and everything started finishes and lands, but a unit that was never started stays queued also when one in flight waits for it.
   A time the clocks skip counts as reached when they jump over it, and of one that comes twice the first counts.
   `--until` and `down` end the run inside the hours and outside them.
+- An attempt has one title and body from its claim to its end.
+  `tracker edit UNIT` corrects them while the unit is queued, stuck or parked, and the unit's history keeps the text as it was.
+  A claimed or waiting unit is refused, since its program is replayed from that text.
+  The payload and the key never change, and the text of a unit made from a GitHub issue is edited on GitHub.
+- `up --until-empty` has the run end as after `down` once it is out of work, and `news` then says so and names each unit left to the owner.
+  That is when nothing waits to land, nothing moves without the owner, and every kind of lane has looked for work 5 minutes or more after the last change of any unit and found none.
+  A look counts for a unit only if the unit could be claimed when the look began, so one whose time came or whose question was answered since holds the run until a lane looks again.
+  A question that takes its default by itself, a pull request whose checks still run and one in GitHub's merge queue do not wait on the owner.
+  A unit put back because the base branch is broken still waits to land, so it holds the run until it lands or somebody drops it.
+  A look that failed, or that did not read every issue, does not count, so the run stays up while GitHub does not answer.
+  Lanes that may not claim do not look either: the run stays up during a hold, outside `--hours`, in a pause for the usage limit and while the landing queue is full.
+  `up --until-empty=false` has it stay up again.
 - `tracker tell UNIT TEXT` reaches the session or review running on a unit, once and only there.
   The text comes in front of the next answer any wf tool gives it, marked as from the person who runs the factory.
   It counts as given before that answer is sent, so calls answered at once give it once, and a tool server that dies right then takes it along.
@@ -401,7 +427,9 @@ Everything it promises nothing about is the factory's own Rust.
 - An attempt that ends without landing keeps a cause beside its note, and `status` counts how often a unit got stuck for the same one.
   A program names its own with `cx.name_cause` before it returns `Outcome::Cant` or `Outcome::HandedBack`.
   wf carries the name and never reads it, so keep it short and the same each time: details belong in the note.
-  A cause wf can tell itself wins over it.
+  A cause wf can tell itself wins over it, such as a store lock or rounds that ran out.
+  An ending that wf's own code returns always has a cause, such as `repair changed nothing`, `repair lost`, `issue closed` or `claimed elsewhere`, and there the program's name wins if it gave one.
+  Two or more units stuck for the same cause are listed together in `status`, under a line that counts them.
   Before a session starts, wf looks for the program of each check in its `may_run`, and when one is missing the unit gets stuck with no session spent, for a cause that names the check and the program.
   A program given by a path in the work tree is not looked for, since the session may be about to write it.
   A gate whose check could not be launched ends the attempt with the same cause.
@@ -437,6 +465,14 @@ Everything it promises nothing about is the factory's own Rust.
   A branch stays while an open pull request comes from it or uses it as its base, and one made for a GitHub issue stays until GitHub says that issue is closed.
   Branches of units in any other state, and those this factory has no unit for, are never touched.
   A round the remote or GitHub does not answer fails by itself and changes no landing; the next one tries again.
+- `status --machine`, with no name after it, changes no file of any factory it shows.
+  It reads this machine's list, one file for each factory in `~/.local/state/wf/factories`, which a command writes when it opens a factory's state.
+  A state in a temporary folder or inside another factory's state directory is not entered, and neither is that of a trial.
+  A test that sets `WF_ADMISSION_DIR` has a list of its own in that folder, and none when the folder is inside a git checkout, where the list would count as a change of the work.
+- Git ignores the state directory, wherever in the repository it is.
+  A command that opens one without a `.gitignore` writes one inside it that ignores everything there, and leaves one it finds as it is.
+  Where it cannot write the file, it warns and goes on.
+  Not covered: a state directory that is itself the top of a checkout, and `git clean -x`, which removes ignored files.
 - A backup has its name only once it is whole.
   `backup DIR` copies the state, the log and the commits of unfinished units into a new folder in DIR while lanes work, and `Factory::backs_up_every` has lanes do it and keep the newest few.
   Uncommitted work is in no backup.
@@ -444,7 +480,7 @@ Everything it promises nothing about is the factory's own Rust.
   `restore DIR` puts one back in the same checkout or in another, on this machine or another, for a wf at the backup's schema or a newer one.
   Units that were claimed or waited are queued again with the attempt not counted, and go on from their branches.
   The run is closed, planned commands are cancelled and the build cache starts empty; the log keeps the paths it was written with.
-  A state that is there already stays unless `--replace` is given, and is then set aside whole under `set-aside` in the state directory.
+  A state that is there already stays unless `--replace` is given, and is then set aside whole, but for its `.gitignore`, under `set-aside` in the state directory.
   `--replace` is refused while a run is open there, a unit is held or a job runs.
   With `--moved` the copy has an id of its own, so its services and jobs are not those of the original on one account.
   Not covered: the original itself.
@@ -687,6 +723,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Keep wf's queue, or name a kind of lane whose take function lists the owner's tracker (`Take::claim_first`, or `Issues::take_first` for GitHub issues).
    For lanes that take only some kinds of unit from wf's queue, use `Factory::queued_lane`.
    For a GitHub queue like this repo’s, use `Factory::issue_lane` and schedule `Hand::issue_needs` for status and local waits.
+   `github_repository` reads the queue's repository from the checkout's `origin`.
    Only an open issue with the configured label is eligible.
    The factory's command `unapproved` lists the open issues without it, newest first; an overseer asks it with `--since run` when the queue runs low.
    Its lanes take issues by their priority in this machine's store, highest first, then by number; `status` shows that order.

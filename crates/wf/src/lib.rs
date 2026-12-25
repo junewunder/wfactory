@@ -11,6 +11,7 @@ mod cli;
 mod commands;
 mod describe;
 mod disk_usage;
+mod factories_here;
 mod factory;
 pub mod first_look;
 pub mod guard;
@@ -41,12 +42,14 @@ mod restore;
 mod room;
 mod run_copy;
 mod run_image;
+mod said_once;
 mod schedule;
 mod session_input;
 mod session_shown;
 mod stack_lander;
 pub mod start;
 mod status;
+mod steps;
 mod takeover;
 mod tool_answer;
 mod unit_name;
@@ -101,7 +104,7 @@ pub use lane::{
     SessionEnv, SessionRef, SessionStart, SincePass, Standing, Stands, Started, Stop, Submitter,
     Take, TakeFailed, Took, ToolCall, ToolError, Transcript, Trusted, Try, Verdict, Wait,
     WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice, Workspace, as_one_list, fence_around,
-    issue_in_output, issue_key, parse_issue, sent_prompt_path, shell_join,
+    github_repository, issue_in_output, issue_key, parse_issue, sent_prompt_path, shell_join,
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;
@@ -109,10 +112,10 @@ pub use serde_json::{Value, json};
 pub use store::Revision;
 pub use tracker::Wait as TakeWait;
 pub use tracker::{
-    Answer, CandidateId, Cause, CheckVerdict, Child, CommitTree, Ensured, FACTORY_ACTOR, FlakyTest,
-    LabelFilter, LatestCheck, NewUnit, NoVerdictRun, On, Outside, Parent, PayloadMisfit,
-    QuestionId, QuestionOption, QuestionRef, QueueCap, QueueHeld, Reply, Tracker, Transition, Unit,
-    UnitId,
+    Answer, CandidateId, Cause, CheckVerdict, Child, CommitTree, EarlierText, Ensured,
+    FACTORY_ACTOR, FlakyTest, LabelFilter, LatestCheck, NewUnit, NoVerdictRun, On, Outside, Parent,
+    PayloadMisfit, QuestionId, QuestionOption, QuestionRef, QueueCap, QueueHeld, Reply, Tracker,
+    Transition, Unit, UnitId,
 };
 pub use tracker::{EndedAttempt, Tried};
 pub use tracker::{Hours, Message, MessageKind, MessageOption, NewsKind, QuietHours, Tier};
@@ -161,7 +164,7 @@ pub fn plain_main(revision: Revision) -> ExitCode {
 }
 
 pub fn add_unit(state_dir: &Path, title: &str, body: &str, kind: &str) -> anyhow::Result<i64> {
-    std::fs::create_dir_all(state_dir)?;
+    logging::create_state_dir(state_dir)?;
     let now = now();
     let mut store = commands::open_store(state_dir, now)?;
     Ok(tracker::Tracker::new(&mut store)
@@ -170,7 +173,7 @@ pub fn add_unit(state_dir: &Path, title: &str, body: &str, kind: &str) -> anyhow
 }
 
 pub fn ensure_unit(state_dir: &Path, key: &str, new: &NewUnit<'_>) -> anyhow::Result<Ensured> {
-    std::fs::create_dir_all(state_dir)?;
+    logging::create_state_dir(state_dir)?;
     let now = now();
     let mut store = commands::open_store(state_dir, now)?;
     Ok(tracker::Tracker::new(&mut store).ensure(key, new, now)?)

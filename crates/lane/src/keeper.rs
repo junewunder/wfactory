@@ -9,6 +9,8 @@ use os::Os;
 use store::Store;
 use tracker::{LaneWaits, Run, RunId, Runs, STACK_LANDER_SEAT, ScopeSeats, Tracker};
 
+use crate::failing_keepers::WatchesKeepers;
+use crate::merged_outside::MergeLooks;
 use crate::question_defaults::QuestionDefaults;
 use crate::scope::{SHARED_SCOPE, Scopes};
 use crate::work::{CheckRunTag, SessionCopyTag, SessionJobTag, StepTag};
@@ -207,6 +209,8 @@ pub struct Keeper<'a> {
     scopes: Option<&'a Scopes>,
     grace: GraceWatch,
     question_defaults: QuestionDefaults,
+    keepers: WatchesKeepers<'a>,
+    merge_looks: Option<MergeLooks>,
 }
 
 #[derive(Debug, Default)]
@@ -320,6 +324,8 @@ impl<'a> Keeper<'a> {
             scopes: None,
             grace: GraceWatch::default(),
             question_defaults: QuestionDefaults::default(),
+            keepers: WatchesKeepers::default(),
+            merge_looks: None,
         }
     }
 
@@ -330,6 +336,19 @@ impl<'a> Keeper<'a> {
 
     pub fn questions_take_defaults_after(mut self, shortest: Option<SignedDuration>) -> Keeper<'a> {
         self.question_defaults.shortest = shortest;
+        self
+    }
+
+    pub fn watching_keepers_of(mut self, manager: &'a dyn Os) -> Keeper<'a> {
+        self.keepers.manager = Some(manager);
+        self
+    }
+
+    pub fn looking_for_merges(
+        mut self,
+        look: impl Fn() -> Result<(), String> + Send + Sync + 'static,
+    ) -> Keeper<'a> {
+        self.merge_looks = Some(MergeLooks::new(look));
         self
     }
 
@@ -378,13 +397,18 @@ impl<'a> Keeper<'a> {
                 LaneWaits::new(self.store).end_all(&member.to_string(), || clock.now())?;
             }
         }
+        let run = match Runs::new(self.store).end_once_out_of_work(&run, || self.clock.now())? {
+            Some(ended) => ended,
+            None => run,
+        };
+        let now = now.max(run.out_of_work_at.unwrap_or(now));
         let held = self.held_by_lanes()?;
         let past_grace = self.grace.past(&run, self.clock);
         if past_grace {
             self.stop_overrunning(&held, now)?;
         }
         let finishers = if run.past_until(now) && !past_grace {
-            self.lanes_to_finish_waits(&run, &held, &seen)?
+            self.lanes_to_finish_waits(&run, &held, &seen, now)?
         } else {
             Vec::new()
         };
@@ -436,6 +460,12 @@ impl<'a> Keeper<'a> {
         }
         if let Err(why) = crate::overload_watch::watch_load(self.store, self.os, &run, now) {
             tracing::warn!(name: "keeper.load_unread", run = run.id.0, why = %why, "keeper.load_unread");
+        }
+        if let Err(why) = self.keepers.look(self.store, now) {
+            tracing::warn!(name: "keeper.keepers_not_told", run = run.id.0, why = %why, "keeper.keepers_not_told");
+        }
+        if let Some(merge_looks) = &mut self.merge_looks {
+            merge_looks.look_when_due(self.clock);
         }
         let anything_alive = stack_gate_left || seen.values().any(Seen::alive);
         if run.past_until(now) && !anything_alive && !lander_wanted && !scope_lander_wanted {
@@ -556,6 +586,7 @@ impl<'a> Keeper<'a> {
         run: &Run,
         held: &BTreeMap<u32, Vec<(tracker::UnitId, u32)>>,
         seen: &BTreeMap<Member, Seen>,
+        now: Timestamp,
     ) -> Result<Vec<u32>, Error> {
         let (for_a_goal, by_number): (Vec<u32>, Vec<u32>) = run
             .wanted_lanes()
@@ -568,7 +599,7 @@ impl<'a> Keeper<'a> {
         );
         let mut finishers = Vec::new();
         for (labels, lanes) in alike {
-            finishers.extend(self.lane_to_finish_waits(run, (labels, lanes), held, seen)?);
+            finishers.extend(self.lane_to_finish_waits(run, (labels, lanes), held, seen, now)?);
         }
         Ok(finishers)
     }
@@ -579,9 +610,10 @@ impl<'a> Keeper<'a> {
         (labels, lanes): (tracker::LabelFilter, Vec<u32>),
         held: &BTreeMap<u32, Vec<(tracker::UnitId, u32)>>,
         seen: &BTreeMap<Member, Seen>,
+        now: Timestamp,
     ) -> Result<Option<u32>, Error> {
         let tracker = Tracker::new(self.store).with_labels(labels);
-        if !tracker.any_waiting()? {
+        if !tracker.any_waiting_to_finish(run, now)? {
             return Ok(None);
         }
         let free: Vec<u32> = lanes

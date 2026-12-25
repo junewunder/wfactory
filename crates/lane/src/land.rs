@@ -1,9 +1,10 @@
 use machines::Machine;
 use machines::landing::{Event, State, after_rebase};
 use serde::{Deserialize, Serialize};
-use tracker::{BranchTurns, CandidateId, LANDING_PUSH_STEP, TurnAsked, TurnId, UnitId};
+use tracker::{BranchTurns, CandidateId, Cause, LANDING_PUSH_STEP, TurnAsked, TurnId, UnitId};
 
 use crate::check::{Check, Checked, Findings, Judging, Verdict};
+use crate::ending::EndedBy;
 use crate::fence::Spliced;
 use crate::git::failed;
 use crate::lander_of::{LanderOf, lander_seems_gone};
@@ -48,6 +49,18 @@ pub enum Refusal {
 impl Refusal {
     pub fn is_verdict_on_the_work(&self) -> bool {
         matches!(self, Refusal::Conflict { .. } | Refusal::Failed(_))
+    }
+
+    pub(crate) fn cause(&self) -> Cause {
+        match self {
+            Refusal::Conflict { .. } => EndedBy::LandingConflict.into(),
+            Refusal::Failed(_) => EndedBy::LandingCheckFailed.into(),
+            Refusal::NoVerdict { .. } => EndedBy::NoCheckVerdict.into(),
+            Refusal::KeptMoving { .. } => Cause::BaseKeptMoving,
+            Refusal::Broken { .. } => Cause::Harness,
+            Refusal::BranchBroken { .. } => Cause::broken_base(),
+            Refusal::BringsBack { .. } => Cause::brings_back(),
+        }
     }
 
     pub fn describe(&self) -> String {

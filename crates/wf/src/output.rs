@@ -1,6 +1,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use std::io::{self, BufWriter, ErrorKind, Write};
+use std::path::Path;
 
 use serde::Serialize;
 
@@ -67,6 +68,17 @@ pub fn hook_reply(reply: &serde_json::Value) {
 
 pub fn error(error: &anyhow::Error) {
     eprintln!("error: {error:#}");
+}
+
+pub fn step(line: &str) {
+    let _ = io::stderr().write_all(format!("{line}\n").as_bytes());
+}
+
+pub fn state_dir_not_ignored(file: &Path, error: &io::Error) {
+    eprintln!(
+        "warning: git may add or clean away the state directory: cannot write {}: {error}",
+        file.display()
+    );
 }
 
 pub fn log_dropped(path: &str, error: &logdb::Error) {

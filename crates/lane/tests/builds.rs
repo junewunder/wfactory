@@ -1509,6 +1509,7 @@ fn ends_with_a_job_that_will_not_stop(ended: fn() -> Stop) -> (Harness, Settled,
 fn a_job_that_will_not_end_leaves_the_tree_and_not_the_settle_the_stop_chose() {
     let (_, lost, _) = ends_with_a_job_that_will_not_stop(|| Stop::FenceLost {
         why: String::from("another took the issue"),
+        cause: tracker::Cause::Named(String::from("claimed elsewhere")),
     });
     assert!(matches!(lost.settle, Settle::Drop { .. }), "{lost:?}");
     assert!(lost.wrote.is_ok(), "{lost:?}");

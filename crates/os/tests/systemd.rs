@@ -1198,3 +1198,77 @@ fn a_fenced_job_named_by_a_relative_path_runs_the_script_in_its_own_tree() {
     assert_eq!(end.how, How::Exited { code: 0 }, "{said}");
     assert_eq!(said, format!("{} --all\n", script.display()));
 }
+
+struct FailingService {
+    os: Systemd,
+    service: os::Service,
+    units: std::path::PathBuf,
+}
+
+impl FailingService {
+    fn started(dir: &Path) -> FailingService {
+        let units = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap())
+            .join("systemd/user");
+        std::fs::create_dir_all(&units).unwrap();
+        let started = FailingService {
+            os: Systemd::new().with_runtime_systemd_unit_dir(&units),
+            service: os::Service {
+                name: JobName::new(format!("wf-test-{}-service", random_hex())).unwrap(),
+                description: String::from("a test's service that fails"),
+                command: ["/bin/sh", "-c", "echo cannot go on; exit 78"]
+                    .map(String::from)
+                    .to_vec(),
+                dir: dir.to_owned(),
+                env: BTreeMap::new(),
+                output: dir.join("out put"),
+            },
+            units,
+        };
+        started.os.install_service(&started.service).unwrap();
+        started
+            .os
+            .start_service(&started.service.name, false)
+            .unwrap();
+        started
+    }
+}
+
+impl Drop for FailingService {
+    fn drop(&mut self) {
+        let unit = self.service.name.systemd_unit();
+        for verb in [&["disable", "--runtime"][..], &["reset-failed"]] {
+            let _ = std::process::Command::new("systemctl")
+                .arg("--user")
+                .args(verb)
+                .arg(&unit)
+                .output();
+        }
+        let _ = std::fs::remove_file(self.units.join(unit));
+    }
+}
+
+#[test]
+fn a_service_the_manager_gave_up_on_is_listed_with_its_folder_command_and_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let failing = FailingService::started(dir.path());
+    let began = os::call_began();
+    let seen = loop {
+        let services = failing.os.services(failing.service.name.as_str()).unwrap();
+        match &services[..] {
+            [seen] if seen.state == os::ServiceState::GivenUp => break seen.clone(),
+            other => assert!(began.elapsed() < DEADLINE, "{other:?}"),
+        }
+        std::thread::sleep(POLL);
+    };
+    assert_eq!(seen.dir, dir.path());
+    assert_eq!(seen.command, failing.service.command);
+    assert_eq!(seen.output.as_deref(), Some(&*failing.service.output));
+    assert_eq!(seen.restarts, 0);
+    assert!(seen.started_at.is_some() && seen.changed_at >= seen.started_at);
+    let elsewhere = Systemd::new().with_runtime_systemd_unit_dir(dir.path());
+    assert_eq!(
+        elsewhere.services(failing.service.name.as_str()),
+        Ok(Vec::new()),
+        "a service of another folder is not its own"
+    );
+}

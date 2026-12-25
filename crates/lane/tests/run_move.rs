@@ -119,12 +119,17 @@ fn a_lane_goes_on_with_the_unit_it_holds_when_its_run_is_told_to_move() {
 }
 
 #[test]
-fn a_lander_on_the_build_a_run_leaves_takes_no_candidate() {
+fn a_lander_on_the_build_a_run_leaves_takes_no_candidate_and_does_not_call_the_queue_empty() {
     let harness = Harness::new();
     run_on_the_first_build(&harness);
     let unit = queued(&harness);
     let now = harness.clock.now();
     let mut store = harness.store();
+    let worker = lane::ClaudeCode::new("opus");
+    let every = lane::LanderOf::Branch;
+    let mut setup = harness.setup(&mut store, &worker);
+    lane::land_queue(&mut setup, lane::serial, &every, Mode::Once).unwrap();
+    assert!(setup.watched.found_nothing(), "nothing is handed off yet");
     let mut tracker = Tracker::new(&mut store);
     let claim = tracker.claim("lane-1", TTL, now).unwrap().unwrap();
     let hand_off = HandOff {
@@ -138,10 +143,12 @@ fn a_lander_on_the_build_a_run_leaves_takes_no_candidate() {
         .hand_off(unit, claim.attempt, &hand_off, now)
         .unwrap();
     told_to_move(&harness);
-    let worker = lane::ClaudeCode::new("opus");
     let mut setup = harness.setup(&mut store, &worker);
-    let every = lane::LanderOf::Branch;
     let settled = lane::land_queue(&mut setup, lane::serial, &every, Mode::Once).unwrap();
     assert!(settled.is_empty(), "{settled:?}");
+    assert!(
+        !setup.watched.found_nothing(),
+        "a candidate waits for the lander of the other build"
+    );
     assert_eq!(stands(&harness, unit).0, State::ReadyToLand);
 }

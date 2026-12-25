@@ -58,6 +58,10 @@ pub struct Run {
     pub kinds: Vec<String>,
     pub stack_lander: bool,
     pub until: Option<Timestamp>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub until_empty: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub out_of_work_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hours: Option<Hours>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -258,6 +262,7 @@ pub enum Only {
 pub struct Up {
     pub lanes: Option<u32>,
     pub until: StopTime,
+    pub until_empty: Option<bool>,
     pub hours: ClaimHours,
     pub queue_cap: NewQueueCap,
     pub only: Only,
@@ -272,6 +277,7 @@ struct Settings {
     lanes: u32,
     only: Vec<String>,
     until: Option<Timestamp>,
+    until_empty: bool,
     hours: Option<Hours>,
     queue_cap: Option<NonZeroU32>,
     grace: SignedDuration,
@@ -285,6 +291,7 @@ impl Up {
             lanes,
             only,
             until,
+            until_empty,
             hours,
             queue_cap,
             grace,
@@ -295,6 +302,8 @@ impl Up {
             lanes,
             only,
             until,
+            until_empty,
+            out_of_work_at: None,
             hours,
             queue_cap,
             grace,
@@ -315,6 +324,9 @@ impl Up {
             (StopTime::Clear, _) | (StopTime::Keep, None) => None,
             (StopTime::Keep, Some(run)) => run.until.filter(|_| !undoes_down),
         };
+        let until_empty = self
+            .until_empty
+            .unwrap_or_else(|| open.is_some_and(|run| run.until_empty));
         let hours = match self.hours {
             ClaimHours::Within(hours) => Some(hours),
             ClaimHours::AllDay => None,
@@ -352,6 +364,7 @@ impl Up {
             lanes,
             only,
             until,
+            until_empty,
             hours,
             queue_cap,
             grace,
@@ -365,7 +378,7 @@ impl Settings {
     fn grants_needed(&self, open: &Run) -> Vec<Grantable> {
         needed_to_change(
             open,
-            (self.until, self.hours),
+            (self.until, self.until_empty, self.hours),
             &self.only,
             &self.kinds,
             self.lanes,
@@ -549,8 +562,8 @@ impl<'store> Runs<'store> {
         let (id, new) = match &found {
             None => {
                 change.sql().execute(
-                    "INSERT INTO run (started_at, upped_at, lanes, only_labels, until, grace_ms, lane_kinds, stack_lander, hours, queue_cap)
-                     VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    "INSERT INTO run (started_at, upped_at, lanes, only_labels, until, grace_ms, lane_kinds, stack_lander, hours, queue_cap, until_empty)
+                     VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     params![
                         now.as_millisecond(),
                         settings.lanes,
@@ -560,7 +573,8 @@ impl<'store> Runs<'store> {
                         kinds,
                         settings.stack_lander,
                         hours,
-                        queue_cap
+                        queue_cap,
+                        settings.until_empty
                     ],
                 )?;
                 (RunId(change.sql().last_insert_rowid()), true)
@@ -568,7 +582,8 @@ impl<'store> Runs<'store> {
             Some(run) => {
                 change.sql().execute(
                     "UPDATE run SET upped_at = max(?2, started_at), lanes = ?3, only_labels = ?4,
-                       until = ?5, grace_ms = ?6, lane_kinds = ?7, stack_lander = ?8, hours = ?9, queue_cap = ?10 WHERE id = ?1",
+                       until = ?5, grace_ms = ?6, lane_kinds = ?7, stack_lander = ?8, hours = ?9, queue_cap = ?10,
+                       until_empty = ?11, out_of_work_at = NULL WHERE id = ?1",
                     params![
                         run.id.0,
                         now.as_millisecond(),
@@ -579,7 +594,8 @@ impl<'store> Runs<'store> {
                         kinds,
                         settings.stack_lander,
                         hours,
-                        queue_cap
+                        queue_cap,
+                        settings.until_empty
                     ],
                 )?;
                 if let Some(onto) = &self.onto {
@@ -612,6 +628,7 @@ impl<'store> Runs<'store> {
                 run = run.id.0,
                 lanes = run.lanes,
                 until,
+                until_empty = run.until_empty,
                 hours,
                 queue_cap = run.queue_cap.map(NonZeroU32::get),
                 grace_ms = grace_millis(run.grace),
@@ -626,6 +643,7 @@ impl<'store> Runs<'store> {
                 run = run.id.0,
                 lanes = run.lanes,
                 until,
+                until_empty = run.until_empty,
                 hours,
                 queue_cap = run.queue_cap.map(NonZeroU32::get),
                 grace_ms = grace_millis(run.grace),
@@ -690,7 +708,7 @@ impl<'store> Runs<'store> {
             ],
         )? == 1;
         if closed {
-            crate::left::record(change.sql(), seen.id, now)?;
+            crate::left::record(change.sql(), seen, now)?;
             crate::goal_lanes::end_with_their_run(&mut change, seen.id, now)?;
         }
         change.commit()?;
@@ -1015,7 +1033,7 @@ pub fn queued_kinds(conn: &Connection) -> Result<Vec<String>, Error> {
         .collect::<Result<_, _>>()?)
 }
 
-const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at, build_schema, stack_lander, environment, environment_at, hours, queue_cap, moving_to, moving_since";
+const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at, build_schema, stack_lander, environment, environment_at, hours, queue_cap, moving_to, moving_since, until_empty, out_of_work_at";
 
 pub fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
     let id: Option<i64> = conn
@@ -1076,6 +1094,8 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
     let queue_cap: Option<i64> = row.get(16)?;
     let moving_to: Option<String> = row.get(17)?;
     let moving_since: Option<i64> = row.get(18)?;
+    let until_empty: bool = row.get(19)?;
+    let out_of_work_at: Option<i64> = row.get(20)?;
     Ok((|| {
         Ok(Run {
             id,
@@ -1095,6 +1115,10 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
             stack_lander,
             until: until
                 .map(|until| corrupt_time(id, "until", until))
+                .transpose()?,
+            until_empty,
+            out_of_work_at: out_of_work_at
+                .map(|at| corrupt_time(id, "out_of_work_at", at))
                 .transpose()?,
             hours: hours
                 .map(|hours| {

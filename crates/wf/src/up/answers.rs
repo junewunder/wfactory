@@ -135,9 +135,15 @@ pub(crate) fn describe(run: &Run, unit_scopes: &[String]) -> String {
         Some(kinds) => format!("{lanes} ({kinds})"),
         None => lanes,
     };
-    let until = match run.until {
-        Some(until) => format!("until {}", local_time(until)),
-        None => String::from("until down"),
+    let until = match (run.until, run.out_of_work_at) {
+        (_, Some(at)) => format!("out of work since {}", local_time(at)),
+        (Some(until), None) => format!("until {}", local_time(until)),
+        (None, None) => String::from("until down"),
+    };
+    let until_empty = if run.until_empty && run.out_of_work_at.is_none() {
+        " or until it is out of work"
+    } else {
+        ""
     };
     let hours = run
         .hours
@@ -166,7 +172,7 @@ pub(crate) fn describe(run: &Run, unit_scopes: &[String]) -> String {
         ""
     };
     format!(
-        "{lanes}{landers} {until} (grace {:#}){hours}{queue_cap}{only}{stack_lander}",
+        "{lanes}{landers} {until}{until_empty} (grace {:#}){hours}{queue_cap}{only}{stack_lander}",
         run.grace
     )
 }

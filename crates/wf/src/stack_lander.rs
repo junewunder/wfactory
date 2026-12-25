@@ -435,10 +435,22 @@ impl GateJobs<'_> {
             self.stop_every_gate(LEFT_BY_A_FAILED_ROUND)?;
         }
         self.round_failed = true;
+        let look = tracker::Runs::new(self.store).begin_look((self.clock)())?;
         let round = lander.round(&mut |asked: &ToGate<'_>| self.gate(asked))?;
         self.round_failed = false;
         if let Some(still_to_land) = lander.still_to_land() {
             self.only_these_wait(still_to_land)?;
+            if round.no_verdict.is_none()
+                && still_to_land.is_empty()
+                && let Some(kept_by) = &self.kept_by
+                && tracker::Runs::new(self.store).get(kept_by.run)?.until_empty
+            {
+                tracker::Runs::new(self.store).found_nothing_to_do(
+                    kept_by.run,
+                    tracker::STACK_LANDER_SEAT,
+                    &look,
+                )?;
+            }
         }
         Ok(round)
     }

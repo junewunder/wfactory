@@ -25,6 +25,7 @@ mod session;
 mod session_settings;
 mod sign_in;
 mod stack_landing;
+mod stand_in;
 mod status;
 mod unapproved;
 mod up;

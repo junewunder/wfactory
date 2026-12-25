@@ -23,6 +23,15 @@ pub struct UpArgs {
     pub until: Option<crate::up::Until>,
     #[arg(
         long,
+        value_name = "true|false",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "End the run by itself once it is out of work, as down would: no unit is worked or waits to land, none waits on anything but you, and for 5 minutes no lane has found one to take. A look at GitHub that failed or did not read every issue does not count, and neither does one while new claims are held. Units left waiting on you do not keep it up, and news names them. With --until too, the first to come ends it. A new run stays up, an open run keeps its answer, and =false has it stay up again"
+    )]
+    pub until_empty: Option<bool>,
+    #[arg(
+        long,
         value_name = "START-END",
         value_parser = crate::up::parse_hours,
         help = "Lanes start new work only between these times of the day in this machine's time zone, such as 22:00-08:00, or none for all day. Outside them the run stays open: sessions running then go on, what was started finishes and lands, and lanes claim again when the hours begin. status says until when. --until still ends the run. A new run has none, an open run keeps its own"
@@ -110,7 +119,7 @@ pub struct UpArgs {
     pub worker: Option<String>,
     #[arg(
         long,
-        conflicts_with_all = ["lanes", "kind", "until", "hours", "queue_cap", "only", "grace", "hand_back", "when_quiet", "hold_claims", "change_setting", "keep_settings", "stack_lander", "model", "effort", "worker"],
+        conflicts_with_all = ["lanes", "kind", "until", "until_empty", "hours", "queue_cap", "only", "grace", "hand_back", "when_quiet", "hold_claims", "change_setting", "keep_settings", "stack_lander", "model", "effort", "worker"],
         help = "Move the open run back to the wf build it was on before its last move, and to the store as it stood then, which status names. It stops the lanes, landers and every session started since, brings the kept store up to date from the branches, pull requests, issues and the store it replaces, and starts the lanes on the kept wf build. A unit that landed since is done, and one with work on its branch or a pull request goes on from there or is left stuck for you with the reason. The run keeps the lanes, stop time and settings it has now. The store it replaces is set aside in set-aside in the state directory. Cut off partway, run it again to finish. With --dry-run it changes nothing and lists each unit that changed since and what becomes of it"
     )]
     pub back: bool,
@@ -327,6 +336,26 @@ mod tests {
             assert_eq!(up.stack_lander, told, "{words:?}");
         }
         assert!(FactoryCli::try_parse_from(["toy", "up", "--stack-lander", "false"]).is_err());
+    }
+
+    #[test]
+    fn up_ends_once_out_of_work_only_when_told_and_beside_a_stop_time_too() {
+        use clap::Parser;
+
+        use crate::cli::{FactoryCli, FactoryCommand};
+        for (words, told) in [
+            (&[][..], None),
+            (&["--until-empty", "--until", "8h"], Some(true)),
+            (&["--until-empty=true"], Some(true)),
+            (&["--until-empty=false"], Some(false)),
+        ] {
+            let cli = FactoryCli::try_parse_from(["toy", "up"].iter().chain(words)).unwrap();
+            let FactoryCommand::Up(up) = cli.command else {
+                panic!("{cli:?}");
+            };
+            assert_eq!(up.until_empty, told, "{words:?}");
+        }
+        assert!(FactoryCli::try_parse_from(["toy", "up", "--until-empty", "--back"]).is_err());
     }
 }
 

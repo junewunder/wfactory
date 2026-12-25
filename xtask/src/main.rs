@@ -8,6 +8,7 @@ mod code_words;
 mod comment_lint;
 mod counted_lists;
 mod docs_lint;
+mod ending_lint;
 mod endless_wait_lint;
 mod experiment_records;
 mod feature_lint;
@@ -72,6 +73,7 @@ const STEPS: &[Step] = &[
     Step::reads("fake program lint", program_lint::check),
     Step::reads("test world lint", world_lint::check),
     Step::reads("endless wait lint", endless_wait_lint::check),
+    Step::reads("ending cause lint", ending_lint::check),
     Step::reads("job runner lint", job_runner_lint::check),
     Step::reads("query name lint", query_lint::check),
     Step::reads("checked-out commit lint", revision_lint::check),
@@ -83,6 +85,7 @@ const STEPS: &[Step] = &[
     Step::reads("guidance citations", citation_lint::check),
     Step::reads_commits_too("pinned texts", pinned_texts::check),
     Step::reads_commits_too("test budgets", test_run::budgets::check),
+    Step::reads("services of tests", test_run::services::check),
     Step::reads("fault records", |root| {
         ledger::check(root, ledger::PROMISES)
     }),
@@ -312,7 +315,7 @@ fn workspace_root() -> anyhow::Result<PathBuf> {
 #[command(
     bin_name = "cargo xtask check",
     about = "The gate: every lint, clippy and the tests",
-    after_help = "Right after cargo xtask quick passed on the same files, the stack lander's check runs only the steps that one left out, and names each step it did not repeat and the pass it relies on. With another toolchain or another build of xtask every step runs, and so it does for a check anyone else starts.\n\nThe bridge's test runs beside Clippy and the tests, and its failure is told with theirs at the end.\n\nA test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The bridge's test is kept the same way, by the files of tools/wf-t3, its guide and the version of python3. The output lists each one, and each that runs every time because it may read files outside its package.\n\nWhile a test program runs, the check asks the service manager its jobs go to something small every few seconds. When tests failed and that manager gave no answer in time during the run, the check exits 75, no verdict, and says when the manager was silent and what failed. It still exits 1 when a test failed again alone while the manager answered, when a file is refused over its budget, and when another step failed. cargo xtask test and cargo xtask named-tests judge a silence in the same way.\n\nA test program still running after 10 minutes is ended, and the check fails: it names the tests that had not finished and goes on with the other programs.\n\nEach test file that ran is held to a budget of processor time, its own and that of every job it started: 15 seconds, or its number in xtask/test_budgets.toml. Where no user manager can be started for the tests, the jobs they start through systemd are not counted, and the output says so. A file that takes more than twice its budget fails only the check of a unit that changes the file's package, and only if it does so again when run once more alone. A file such a unit adds without a number is refused above 15 seconds. cargo xtask test, which runs each target a unit chose before the unit is handed over, refuses both in the same way: it runs the target with up to 6 threads, which can cost more, and a file over its budget is run again with the threads the full check gives it, and that run decides. The numbers may add up to no more than most_together in the same file, in every check, and no unit may raise that. Everywhere else, the merge included, the output says so and nothing fails. A file that takes less than half its number never fails: the output says what to write to keep the saving. The output ends its list of tests with the total and the ten costliest files."
+    after_help = "Right after cargo xtask quick passed on the same files, the stack lander's check runs only the steps that one left out, and names each step it did not repeat and the pass it relies on. With another toolchain or another build of xtask every step runs, and so it does for a check anyone else starts.\n\nThe bridge's test runs beside Clippy and the tests, and its failure is told with theirs at the end.\n\nA test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The bridge's test is kept the same way, by the files of tools/wf-t3, its guide and the version of python3. The output lists each one, and each that runs every time because it may read files outside its package. cargo xtask test -p PACKAGE --test NAME -p PACKAGE --lib and so on builds all targets it is given at once, and does not run one again that passed, there or in this check, within those six hours while no file of the checkout has changed since.\n\nWhile a test program runs, the check asks the service manager its jobs go to something small every few seconds. When tests failed and that manager gave no answer in time during the run, the check exits 75, no verdict, and says when the manager was silent and what failed. It still exits 1 when a test failed again alone while the manager answered, when a file is refused over its budget, and when another step failed. cargo xtask test and cargo xtask named-tests judge a silence in the same way.\n\nA test program still running after 10 minutes is ended, and the check fails: it names the tests that had not finished and goes on with the other programs.\n\nEach test file that ran is held to a budget of processor time, its own and that of every job it started: 15 seconds, or its number in xtask/test_budgets.toml. Where no user manager can be started for the tests, the jobs they start through systemd are not counted, and the output says so. A file that takes more than twice its budget fails only the check of a unit that changes the file's package, and only if it does so again when run once more alone. A file such a unit adds without a number is refused above 15 seconds. cargo xtask test, which runs all targets a unit chose before the unit is handed over, refuses both in the same way: it runs them with up to 6 threads together, which can cost more, and a file over its budget is run again with the threads the full check gives it, and that run decides. The numbers may add up to no more than most_together in the same file, in every check, and no unit may raise that. Everywhere else, the merge included, the output says so and nothing fails. A file that takes less than half its number never fails: the output says what to write to keep the saving. The output ends its list of tests with the total and the ten costliest files.\n\nThe check also counts the services that each test file starts, itself or through its jobs, one for each call of systemd-run or of systemctl start, also one that failed. It prints the total and the ten files that start the most. A file that starts over a quarter more than its number in xtask/test_services.toml fails every check, cargo xtask test included. A file with no line there gets 4."
 )]
 struct AskedToCheck {
     #[arg(long, help = "Run every test program, also those that passed before")]
@@ -356,7 +359,7 @@ fn before_the_tests() -> &'static [Step] {
 fn test(root: &Path) -> anyhow::Result<()> {
     let words: Vec<String> = std::env::args().skip(2).collect();
     println!("xtask {TEST}: {}", words.join(" "));
-    test_run::run_target(root, &words)?;
+    test_run::run_targets(root, &words)?;
     println!("xtask {TEST}: all passed");
     Ok(())
 }
@@ -758,15 +761,16 @@ mod tests {
     #[test]
     fn a_failure_beside_the_builds_is_named_with_theirs_and_hides_behind_no_listed_test() {
         fn lists_a_failed_test(_: &Path) -> anyhow::Result<()> {
-            bail!("1 failed:\nfailed test: one/tests/one.rs: a")
+            bail!("2 failed:\nfailed test: one/tests/one.rs: a\nrefused: two/tests/two.rs: b")
         }
         let alone = [Step::builds(TESTS, lists_a_failed_test)];
         let listed = |steps: &[Step]| {
             let told = told(&ran(steps).0.unwrap());
-            let listed = told.lines().any(|line| line.starts_with("failed test: "));
+            let listed = ["failed test: ", "refused: "]
+                .map(|tag| told.lines().any(|line| line.starts_with(tag)));
             (told, listed)
         };
-        assert!(listed(&alone).1);
+        assert_eq!(listed(&alone).1, [true, true]);
         let (told, listed) = listed(&[
             Step::tests_without_a_build("bridge test", fails_to_build),
             Step::builds("cargo clippy", passes),
@@ -775,8 +779,9 @@ mod tests {
         for named in ["bridge test: the build is broken", "one/tests/one.rs: a"] {
             assert!(told.contains(named), "{told}");
         }
-        assert!(
-            !listed,
+        assert_eq!(
+            listed,
+            [false, false],
             "WFACTORY_RED_BASE=compare lands a change whose listed tests all fail at its base too, so a failed bridge beside them must leave no list: {told}"
         );
     }
