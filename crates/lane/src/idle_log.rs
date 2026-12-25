@@ -1,23 +1,52 @@
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
 use machines::lane_idle::{Event, State};
-use tracker::{Claim, QueueCap, Wait};
+use tracker::{Claim, LabelFilter, QueueCap, RunId, StopsClaiming, Wait};
 
 use crate::Setup;
+use crate::claim_hold::ClaimHolds;
 
 pub(crate) const IDLE_LOG_EVERY: SignedDuration = SignedDuration::from_mins(10);
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Idles<'w> {
     NothingToTake,
-    EveryListedIssueHeldElsewhere { until: Timestamp },
+    EveryListedIssueHeldElsewhere {
+        until: Timestamp,
+    },
     QueueFull(&'w Wait),
     BlockedOnOwner(&'w Wait),
     Blocked(&'w Wait),
     LeftRunning(&'w Wait),
-    OnlyOtherLabels { queued: u32 },
+    OnlyOtherLabels {
+        queued: u32,
+    },
     Waiting(&'w Wait),
     NothingFits(&'w Wait),
+    StopsClaiming {
+        run: RunId,
+        why: StopsClaiming,
+    },
+    FinishesWaits,
+    RunMoves(&'w Wait),
+    ClaimsHeld(&'w ClaimHolds),
+    WaitsOutAnOutage {
+        until: Timestamp,
+        why: &'w str,
+    },
+    TakeWaitsOutGithub {
+        kind: &'w str,
+        until: Timestamp,
+        why: &'w str,
+    },
+    TakeFailed {
+        kind: &'w str,
+        error: &'w str,
+    },
+    TakeUnanswered {
+        kind: &'w str,
+        error: &'w str,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,13 +60,22 @@ enum Kind {
     OnlyOtherLabels,
     Waiting,
     NothingFits,
+    StopsClaiming,
+    FinishesWaits,
+    RunMoves,
+    ClaimsHeld,
+    WaitsOutAnOutage,
+    TakeWaitsOutGithub,
+    TakeFailed,
+    TakeUnanswered,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Reason {
     kind: Kind,
     cap: Option<QueueCap>,
     only_the_owner_ends_it: bool,
+    told: Option<String>,
 }
 
 impl Idles<'_> {
@@ -54,6 +92,14 @@ impl Idles<'_> {
             Idles::OnlyOtherLabels { .. } => (Kind::OnlyOtherLabels, None),
             Idles::Waiting(wait) => (Kind::Waiting, Some(wait)),
             Idles::NothingFits(wait) => (Kind::NothingFits, Some(wait)),
+            Idles::StopsClaiming { .. } => (Kind::StopsClaiming, None),
+            Idles::FinishesWaits => (Kind::FinishesWaits, None),
+            Idles::RunMoves(wait) => (Kind::RunMoves, Some(wait)),
+            Idles::ClaimsHeld(_) => (Kind::ClaimsHeld, None),
+            Idles::WaitsOutAnOutage { .. } => (Kind::WaitsOutAnOutage, None),
+            Idles::TakeWaitsOutGithub { .. } => (Kind::TakeWaitsOutGithub, None),
+            Idles::TakeFailed { .. } => (Kind::TakeFailed, None),
+            Idles::TakeUnanswered { .. } => (Kind::TakeUnanswered, None),
         };
         Reason {
             kind,
@@ -71,6 +117,15 @@ impl Idles<'_> {
                         | Wait::Waiting { moving: 0, .. }
                 )
             ),
+            told: match self {
+                Idles::StopsClaiming { why, .. } => Some(why.to_string()),
+                Idles::RunMoves(wait) => Some(wait.to_string()),
+                Idles::ClaimsHeld(holds) => {
+                    Some(format!("{} until {}", holds.why(), holds.until()))
+                }
+                Idles::TakeFailed { error, .. } => Some(error.to_owned()),
+                _ => None,
+            },
         }
     }
 
@@ -113,7 +168,76 @@ impl Idles<'_> {
             Idles::NothingFits(wait) => {
                 tracing::info!(name: "lane.nothing_fits", holder, idle_ms, waits = %wait, "lane.nothing_fits");
             }
+            Idles::StopsClaiming { run, why } => tracing::info!(
+                name: "lane.stops_claiming",
+                holder,
+                idle_ms,
+                run = run.0,
+                why = %why,
+                "lane.stops_claiming"
+            ),
+            Idles::FinishesWaits => tracing::info!(
+                name: "lane.finishes_waits",
+                holder,
+                idle_ms,
+                "lane.finishes_waits: the stop time passed, so it claims nothing and only resumes units whose wait ends within the grace period"
+            ),
+            Idles::RunMoves(wait) => {
+                tracing::info!(name: "lane.run_moves", holder, idle_ms, waits = %wait, "lane.run_moves");
+            }
+            Idles::ClaimsHeld(holds) => tracing::info!(
+                name: "lane.claims_held",
+                holder,
+                idle_ms,
+                why = holds.why(),
+                until = holds.until(),
+                "lane.claims_held"
+            ),
+            Idles::WaitsOutAnOutage { until, why } => tracing::info!(
+                name: "lane.waits_out_an_outage",
+                holder,
+                idle_ms,
+                until = %until,
+                why,
+                "lane.waits_out_an_outage"
+            ),
+            Idles::TakeWaitsOutGithub { kind, until, why } => tracing::info!(
+                name: "lane.take_waits_out_github",
+                holder,
+                idle_ms,
+                kind,
+                until = %until,
+                why,
+                "lane.take_waits_out_github"
+            ),
+            Idles::TakeFailed { kind, error } | Idles::TakeUnanswered { kind, error } => {
+                tracing::warn!(name: "lane.take_failed", holder, idle_ms, kind, error, "lane.take_failed");
+            }
         }
+    }
+}
+
+#[derive(Debug)]
+struct Beat<T> {
+    said: Option<(T, Timestamp)>,
+}
+
+impl<T> Default for Beat<T> {
+    fn default() -> Beat<T> {
+        Beat { said: None }
+    }
+}
+
+impl<T: PartialEq> Beat<T> {
+    fn is_due(&mut self, what: T, now: Timestamp) -> bool {
+        let said_lately = self
+            .said
+            .as_ref()
+            .is_some_and(|(said, at)| *said == what && now.duration_since(*at) < IDLE_LOG_EVERY);
+        if !said_lately {
+            self.said = Some((what, now));
+        }
+        !said_lately
     }
 }
 
@@ -121,7 +245,8 @@ impl Idles<'_> {
 pub(crate) struct IdleLog {
     state: State,
     began: Option<Timestamp>,
-    said: Option<(Reason, Timestamp)>,
+    reason: Beat<Reason>,
+    ready_elsewhere: Beat<(LabelFilter, u32)>,
 }
 
 impl IdleLog {
@@ -139,13 +264,9 @@ impl IdleLog {
     }
 
     fn is_due(&mut self, reason: Reason, now: Timestamp) -> bool {
-        let said_lately = self
-            .said
-            .is_some_and(|(said, at)| said == reason && now.duration_since(at) < IDLE_LOG_EVERY);
-        if !said_lately {
-            self.said = Some((reason, now));
-        }
-        !said_lately
+        let retries_in_an_outage = reason.kind == Kind::TakeUnanswered
+            && matches!(&self.reason.said, Some((said, _)) if said.kind == Kind::WaitsOutAnOutage);
+        !retries_in_an_outage && self.reason.is_due(reason, now)
     }
 }
 
@@ -159,10 +280,33 @@ pub(crate) fn idles(setup: &mut Setup<'_>, why: Idles<'_>) {
     }
 }
 
-pub(crate) fn idles_for_what_it_logged_itself(setup: &mut Setup<'_>) {
+pub(crate) fn idles_through_a_recorded_pause(setup: &mut Setup<'_>) {
     let now = setup.clock.now();
     setup.watched.idle.took_nothing(now);
-    setup.watched.idle.said = None;
+    setup.watched.idle.reason = Beat::default();
+}
+
+pub(crate) fn ready_under_other_labels(setup: &mut Setup<'_>, ready: u32) {
+    let now = setup.clock.now();
+    let labels = &setup.settings.labels;
+    if setup
+        .watched
+        .idle
+        .ready_elsewhere
+        .is_due((labels.clone(), ready), now)
+    {
+        tracing::info!(
+            name: "lane.ready_under_other_labels",
+            holder = setup.settings.holder,
+            labels = %labels,
+            ready,
+            "lane.ready_under_other_labels"
+        );
+    }
+}
+
+pub(crate) fn none_ready_under_other_labels(setup: &mut Setup<'_>) {
+    setup.watched.idle.ready_elsewhere = Beat::default();
 }
 
 pub(crate) fn took(setup: &mut Setup<'_>, claim: &Claim) {
@@ -171,10 +315,10 @@ pub(crate) fn took(setup: &mut Setup<'_>, claim: &Claim) {
         return;
     };
     let idle_ms = setup.watched.idle.idle_ms(now);
-    setup.watched.idle = IdleLog {
-        state: to,
-        ..IdleLog::default()
-    };
+    let log = &mut setup.watched.idle;
+    log.state = to;
+    log.began = None;
+    log.reason = Beat::default();
     tracing::info!(
         name: "lane.idle_ended",
         machine = State::NAME,

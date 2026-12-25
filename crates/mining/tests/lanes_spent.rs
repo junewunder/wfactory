@@ -497,15 +497,12 @@ fn a_reason_logged_once_holds_through_silent_polls_until_the_lane_logs_that_it_i
         let mut night = Night::new();
         night.unit("Say goodbye", -30);
         let lane = night.process("lane-1", 0, Some(NOW));
-        let holder = json!({"holder": "lane-1"});
         let idle = json!({"holder": "lane-1", "idle_ms": 0});
         night.logs_with(lane, held, 0, &idle);
         for minute in [20, 40, 60] {
             night.polls(lane, minute, None);
         }
-        let logs_at_each_look = over == "lane.claims_held";
-        let fields = if logs_at_each_look { &holder } else { &idle };
-        night.logs_with(lane, over, 60, fields);
+        night.logs_with(lane, over, 60, &idle);
         let spent = night.spent();
         assert_eq!(
             minutes(&spent.lanes[0].parts)

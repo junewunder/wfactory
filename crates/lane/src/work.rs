@@ -13,7 +13,10 @@ use tracker::{Claim, LaneWaits, QueueCap, Resume, Tracker, Unit, UnitId, Wait, W
 use crate::claim_hold::{ClaimHolds, claim_holds};
 use crate::ending::EndedBy;
 use crate::git::Git;
-use crate::idle_log::{IdleLog, Idles, idles, idles_for_what_it_logged_itself, took};
+use crate::idle_log::{
+    IdleLog, Idles, idles, idles_through_a_recorded_pause, none_ready_under_other_labels,
+    ready_under_other_labels, took,
+};
 use crate::issues::{Listed, PassedOver};
 use crate::left_behind::{
     Look, TreeKept, left_places, left_trees, open_sessions, remove_left_trees,
@@ -558,14 +561,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
         if let Some((run, why)) = stops
             && !only_finishes_waits
         {
-            tracing::info!(
-                name: "lane.stops_claiming",
-                holder = setup.settings.holder,
-                run = run.id.0,
-                why = %why,
-                "lane.stops_claiming"
-            );
-            idles_for_what_it_logged_itself(setup);
+            idles(setup, Idles::StopsClaiming { run: run.id, why });
             return Ok(settled);
         }
         let held = if only_finishes_waits {
@@ -605,14 +601,8 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 }
                 continue;
             }
-            Resume::ReadyUnderOtherLabels { ready } => tracing::info!(
-                name: "lane.ready_under_other_labels",
-                holder = setup.settings.holder,
-                labels = %setup.settings.labels,
-                ready,
-                "lane.ready_under_other_labels"
-            ),
-            Resume::NoneReady => {}
+            Resume::ReadyUnderOtherLabels { ready } => ready_under_other_labels(setup, ready),
+            Resume::NoneReady => none_ready_under_other_labels(setup),
             Resume::RunMoves { to } => {
                 if waits_to_be_replaced(setup, &Wait::RunMoves { to }, mode) {
                     continue;
@@ -621,12 +611,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
         }
         if only_finishes_waits {
-            tracing::info!(
-                name: "lane.finishes_waits",
-                holder = setup.settings.holder,
-                "lane.finishes_waits: the stop time passed, so it claims nothing and only resumes units whose wait ends within the grace period"
-            );
-            idles_for_what_it_logged_itself(setup);
+            idles(setup, Idles::FinishesWaits);
             match mode {
                 Mode::Once | Mode::WithoutWaiting => return Ok(settled),
                 Mode::Forever { idle } => poll_after(setup, idle),
@@ -635,6 +620,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             continue;
         }
         if let Some(held) = held.as_ref().filter(|held| held.claimable.is_empty()) {
+            idles(setup, Idles::ClaimsHeld(&held.holds));
             if waits_out_the_hold(setup, &held.holds, mode) {
                 continue;
             }
@@ -642,7 +628,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
         }
         let tries = pause.is_some() && tries_the_plan(setup, now)?;
         if let Some(pause) = pause.filter(|_| !tries) {
-            idles_for_what_it_logged_itself(setup);
+            idles_through_a_recorded_pause(setup);
             let wake = pause
                 .until
                 .duration_since(now)
@@ -654,10 +640,11 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 Mode::Once | Mode::WithoutWaiting | Mode::UntilEmpty => return Ok(settled),
             }
         }
-        if let Some(wait) = crate::outage::wait(setup, now) {
-            idles_for_what_it_logged_itself(setup);
+        if let Some(outage) = crate::outage::outage(setup, now) {
+            let (until, why) = (outage.until, outage.why.as_str());
+            idles(setup, Idles::WaitsOutAnOutage { until, why });
             give_back(setup);
-            poll_after(setup, wait);
+            poll_after(setup, outage.look_again_after);
             continue;
         }
         let too_long = match &run {
@@ -682,14 +669,14 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 let among = held.as_ref().map(|held| held.claimable.as_slice());
                 let (claimed, nothing_because) =
                     take_next(setup, &kind, (too_long, among, queue_cap), now)?;
-                setup.watched.quiet = match nothing_because {
+                setup.watched.quiet = match &nothing_because {
                     NothingBecause::HeldElsewhere { until } => Some(Quiet {
-                        until,
+                        until: *until,
                         in_line,
                         kind: kind.name().to_owned(),
                         labels: setup.settings.labels.clone(),
                     }),
-                    NothingBecause::LoggedAlready | NothingBecause::NothingListed => None,
+                    _ => None,
                 };
                 (claimed, nothing_because)
             }
@@ -707,19 +694,15 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             return Ok(settled);
         }
         if let (Err(_), Some(held)) = (&claimed, &held) {
+            let failed = nothing_because.failed(kind.name());
+            idles(setup, failed.unwrap_or(Idles::ClaimsHeld(&held.holds)));
             if waits_out_the_hold(setup, &held.holds, mode) {
                 continue;
             }
             return Ok(settled);
         }
         if let Err(Wait::Empty) = &claimed {
-            match nothing_because {
-                NothingBecause::HeldElsewhere { until } => {
-                    idles(setup, Idles::EveryListedIssueHeldElsewhere { until });
-                }
-                NothingBecause::NothingListed => idles(setup, Idles::NothingToTake),
-                NothingBecause::LoggedAlready => {}
-            }
+            idles(setup, nothing_because.idles(kind.name()));
         }
         match (claimed, mode) {
             (Ok(claim), Mode::Once | Mode::WithoutWaiting) => {
@@ -851,14 +834,6 @@ fn claimable_under_a_hold(
 }
 
 fn waits_out_the_hold(setup: &mut Setup<'_>, holds: &ClaimHolds, mode: Mode) -> bool {
-    tracing::info!(
-        name: "lane.claims_held",
-        holder = setup.settings.holder,
-        why = holds.why(),
-        until = holds.until(),
-        "lane.claims_held"
-    );
-    idles_for_what_it_logged_itself(setup);
     let wait = match mode {
         Mode::Once | Mode::WithoutWaiting => return false,
         Mode::UntilEmpty => setup.settings.poll,
@@ -876,13 +851,7 @@ fn build_of_a_kept_lane(setup: &Setup<'_>) -> Result<Option<os::Build>, Error> {
 }
 
 fn waits_to_be_replaced(setup: &mut Setup<'_>, moves: &Wait, mode: Mode) -> bool {
-    tracing::info!(
-        name: "lane.run_moves",
-        holder = setup.settings.holder,
-        waits = %moves,
-        "lane.run_moves"
-    );
-    idles_for_what_it_logged_itself(setup);
+    idles(setup, Idles::RunMoves(moves));
     let wait = match mode {
         Mode::Once | Mode::WithoutWaiting => return false,
         Mode::UntilEmpty => setup.settings.poll,
@@ -892,11 +861,37 @@ fn waits_to_be_replaced(setup: &mut Setup<'_>, moves: &Wait, mode: Mode) -> bool
     true
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 enum NothingBecause {
     HeldElsewhere { until: Timestamp },
-    LoggedAlready,
     NothingListed,
+    RateLimited { until: Timestamp, why: String },
+    Unanswered { why: String },
+    TakeFailed { error: String },
+}
+
+impl NothingBecause {
+    fn failed<'w>(&'w self, kind: &'w str) -> Option<Idles<'w>> {
+        Some(match self {
+            NothingBecause::HeldElsewhere { .. } | NothingBecause::NothingListed => return None,
+            NothingBecause::RateLimited { until, why } => Idles::TakeWaitsOutGithub {
+                kind,
+                until: *until,
+                why,
+            },
+            NothingBecause::Unanswered { why: error } => Idles::TakeUnanswered { kind, error },
+            NothingBecause::TakeFailed { error } => Idles::TakeFailed { kind, error },
+        })
+    }
+
+    fn idles<'w>(&'w self, kind: &'w str) -> Idles<'w> {
+        self.failed(kind).unwrap_or(match self {
+            NothingBecause::HeldElsewhere { until } => {
+                Idles::EveryListedIssueHeldElsewhere { until: *until }
+            }
+            _ => Idles::NothingToTake,
+        })
+    }
 }
 
 fn take_next(
@@ -957,42 +952,17 @@ fn take_next(
         Ok(Took::Nothing(wait)) => Err(wait),
         Err(TakeFailed::Store(error)) => return Err(Error::Tracker(error)),
         Err(TakeFailed::RateLimited { until, why }) => {
-            tracing::info!(
-                name: "lane.take_waits_out_github",
-                holder = setup.settings.holder,
-                kind = kind.name(),
-                until = %until,
-                why,
-                "lane.take_waits_out_github"
-            );
-            idles_for_what_it_logged_itself(setup);
-            return Ok((Err(Wait::Empty), NothingBecause::LoggedAlready));
+            return Ok((Err(Wait::Empty), NothingBecause::RateLimited { until, why }));
         }
         Err(TakeFailed::Unanswered { said, why }) => {
-            tracing::warn!(
-                name: "lane.take_failed",
-                holder = setup.settings.holder,
-                kind = kind.name(),
-                error = why,
-                "lane.take_failed"
-            );
             crate::looks::failed(setup, kind.name(), &why);
             let now = setup.clock.now();
             crate::outage::began(setup, &said, now);
-            idles_for_what_it_logged_itself(setup);
-            return Ok((Err(Wait::Empty), NothingBecause::LoggedAlready));
+            return Ok((Err(Wait::Empty), NothingBecause::Unanswered { why }));
         }
         Err(TakeFailed::Tracker(error) | TakeFailed::GithubCall(error)) => {
-            tracing::warn!(
-                name: "lane.take_failed",
-                holder = setup.settings.holder,
-                kind = kind.name(),
-                error,
-                "lane.take_failed"
-            );
             crate::looks::failed(setup, kind.name(), &error);
-            idles_for_what_it_logged_itself(setup);
-            return Ok((Err(Wait::Empty), NothingBecause::LoggedAlready));
+            return Ok((Err(Wait::Empty), NothingBecause::TakeFailed { error }));
         }
     };
     setup.watched.found_nothing =

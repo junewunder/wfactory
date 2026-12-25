@@ -382,12 +382,14 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
         std::fs::read_to_string(output).unwrap()
     }
 
-    fn times_logged_by_lane(&self, lane: &str, event: &str) -> i64 {
+    fn looks_since_it_said_claims_are_held(&self, lane: &str) -> i64 {
         let mut log = rusqlite::Connection::open(self.repo.join(".wf").join("log.db")).unwrap();
         log.busy_handler(Some(os::retry_while_busy)).unwrap();
         log.query_row(
-            "SELECT count(*) FROM event WHERE name = ?1 AND json_extract(fields, '$.holder') = ?2",
-            [event, lane],
+            "SELECT count(*) FROM span WHERE name = 'lane' AND json_extract(fields, '$.holder') = ?1
+             AND opened_at > (SELECT min(at) FROM event
+               WHERE name = 'lane.claims_held' AND json_extract(fields, '$.holder') = ?1)",
+            [lane],
             |row| row.get(0),
         )
         .unwrap()
@@ -1314,7 +1316,7 @@ fn up_hands_a_session_back_only_when_told_and_one_killed_while_it_holds_claims_l
             .any(|line| line.contains("up waits until ") && line.contains(" for unit 1"))
     });
     kept.json(&["tracker", "unpark", "2"]);
-    let looks_at_the_hold = || kept.times_logged_by_lane("lane-2", "lane.claims_held");
+    let looks_at_the_hold = || kept.looks_since_it_said_claims_are_held("lane-2");
     let looked = looks_at_the_hold();
     until(
         &kept,
@@ -1362,7 +1364,7 @@ fn a_session_runs_on_and_lands_during_a_hold_and_the_free_lane_claims_again_afte
     });
     let free = kept.running_member(free_seat);
     until(&kept, "the free lane looks twice at the hold", || {
-        kept.times_logged_by_lane(&format!("lane-{free_seat}"), "lane.claims_held") >= 2
+        kept.looks_since_it_said_claims_are_held(&format!("lane-{free_seat}")) >= 2
     });
     kept.release_only("slugify");
     until(&kept, "the unit in flight lands during the hold", || {
