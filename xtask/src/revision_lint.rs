@@ -8,6 +8,7 @@ use crate::files;
 
 const DEFINES_THE_MACRO: &str = "crates/wf/src/lib.rs";
 const NAMES_THE_COMMIT: [&str; 2] = ["revision", "commit"];
+const OPENS_A_CALL: [&str; 3] = ["(", "[", "{"];
 const OF_GIT: [&str; 6] = [
     "HEAD",
     ".git",
@@ -78,9 +79,9 @@ fn followed_by_the_script(source: &str) -> Option<&'static str> {
 }
 
 fn calls_the_macro(source: &str) -> bool {
-    code_words(source)
-        .windows(2)
-        .any(|pair| NAMES_THE_COMMIT.contains(&pair[0]) && pair[1] == "!")
+    code_words(source).windows(3).any(|words| {
+        NAMES_THE_COMMIT.contains(&words[0]) && words[1] == "!" && OPENS_A_CALL.contains(&words[2])
+    })
 }
 
 pub fn scan(
@@ -245,5 +246,35 @@ mod tests {
                 Path::new("crates/a/tests/version.rs")
             ]
         );
+    }
+
+    fn in_a_library(source: &str) -> Vec<Follows> {
+        found(&[
+            ("crates/a/Cargo.toml", "[package]\nname = \"a\"\n"),
+            ("crates/a/src/lib.rs", source),
+        ])
+    }
+
+    #[test]
+    fn a_comparison_with_a_revision_or_a_commit_is_no_call_of_the_macro() {
+        for source in [
+            "fn moved(a: &Pin, b: &str) -> bool { a.revision != b }",
+            "fn moved(a: &Pin, b: &str) -> bool { a.commit!=b }",
+            "fn moved(revision: &str, b: &str) -> bool { revision != (b) }",
+        ] {
+            assert_eq!(in_a_library(source), Vec::new(), "{source}");
+        }
+    }
+
+    #[test]
+    fn the_macro_is_found_with_any_bracket_and_space() {
+        for source in [
+            "fn at() { wf::revision!() }",
+            "fn at() { wf::revision! [] }",
+            "fn at() { revision ! {} }",
+            "fn at() { wf::commit!() }",
+        ] {
+            assert_eq!(in_a_library(source).len(), 1, "{source}");
+        }
     }
 }
