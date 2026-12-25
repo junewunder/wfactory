@@ -27,7 +27,7 @@ pub struct UpArgs {
         num_args = 0..=1,
         require_equals = true,
         default_missing_value = "true",
-        help = "End the run by itself once it is out of work, as down would: no unit is worked or waits to land, none waits on anything but you, and for 5 minutes no lane has found one to take. A look at GitHub that failed or did not read every issue does not count, and neither does one while new claims are held. Units left waiting on you do not keep it up, and news names them. With --until too, the first to come ends it. A new run stays up, an open run keeps its answer, and =false has it stay up again"
+        help = "End the run by itself once it is out of work, as down would: no unit is worked or waits to land, none waits on anything but you, and for 5 minutes no lane has found one to take. A look at GitHub that failed or did not read every issue does not count, and neither does one while new claims are held. Units left waiting on you do not keep it up, and neither does a pull request that only a person can move, such as one that waits for a review or for a cancelled check to be started again. News names them. With --until too, the first to come ends it. A new run stays up, an open run keeps its answer, and =false has it stay up again"
     )]
     pub until_empty: Option<bool>,
     #[arg(

@@ -267,7 +267,7 @@ pub const READ_EVENTS: &[ReadEvent] = &[
     },
     ReadEvent {
         name: "guard.fired",
-        fields: &["session", "guard"],
+        fields: &["session", "guard", "watching"],
         writer: Writer::PrivateCodeIn("crates/wf/src/guard.rs"),
         reader: FACTS,
     },

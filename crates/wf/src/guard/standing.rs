@@ -33,7 +33,7 @@ struct Kept {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct OfGuard {
-    #[serde(with = "by_name")]
+    #[serde(with = "super::by_name")]
     state: State,
     left_out_until: Option<Timestamp>,
     breaks: Breaks,
@@ -64,22 +64,6 @@ pub struct Broken {
 pub struct BrokenLately {
     pub guards: Vec<Broken>,
     pub inputs: Vec<Broken>,
-}
-
-mod by_name {
-    use std::str::FromStr;
-
-    use machines::guard_standing::State;
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S: Serializer>(state: &State, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(state)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<State, D::Error> {
-        let name = String::deserialize(deserializer)?;
-        State::from_str(&name).map_err(serde::de::Error::custom)
-    }
 }
 
 fn counted_from(at: Timestamp) -> Timestamp {

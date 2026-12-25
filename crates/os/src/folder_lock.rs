@@ -1,12 +1,10 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::locks::{READINGS_OF_LOCKS, flocks, read_job_of_process};
+use crate::locks::{HOLDS_A_LOCK, READINGS_OF_LOCKS, flocks, read_job_of_process};
 use crate::{JobName, PROC_LOCKS, read_flock_holders};
 
 pub const CARGO_LOCKS: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
-
-const HOLDS_A_LOCK: &str = "lock:";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderHolder {

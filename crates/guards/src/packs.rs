@@ -1,8 +1,8 @@
 use wf::guard::{Guard, Pack};
 
 use crate::{
-    earlier_edits, forced_push, killing, no_verify, sent_secret, shared_stash, switch_off,
-    switched_checkout, uncommitted, waiting,
+    earlier_edits, forced_push, generated, killing, no_verify, removal, sent_secret, shared_stash,
+    switch_off, switched_checkout, uncommitted, waiting,
 };
 
 pub fn everyday() -> Pack {
@@ -12,12 +12,14 @@ pub fn everyday() -> Pack {
             no_verify::guard(),
             uncommitted::guard(),
             killing::guard(),
+            removal::guard(),
             shared_stash::guard(),
             forced_push::guard(),
             waiting::guard(),
             switch_off::guard(),
             switched_checkout::guard(),
             sent_secret::guard(),
+            generated::guard(),
         ],
     )
 }
@@ -30,10 +32,12 @@ pub fn shared_checkout() -> Pack {
             earlier_edits::untouched(),
             earlier_edits::mixed(),
             killing::guard(),
+            removal::guard(),
             shared_stash::guard(),
             switch_off::guard(),
             switched_checkout::guard(),
             sent_secret::guard(),
+            generated::guard(),
         ],
     )
 }
@@ -48,6 +52,7 @@ pub fn pull_requests() -> Pack {
             earlier_edits::mixed(),
             switch_off::guard(),
             sent_secret::guard(),
+            generated::guard(),
         ],
     )
 }
@@ -67,7 +72,7 @@ mod tests {
     use super::*;
 
     const SAYS_IT_DID_NOT_RUN: &str = concat!("\"Not", " run");
-    const LEFT_TO_THE_REPOSITORY: [&str; 0] = [];
+    const LEFT_TO_THE_REPOSITORY: &[&str] = &[crate::heavy::NAME];
 
     #[test]
     fn every_ready_made_guard_is_in_a_pack_or_named_as_the_repositorys_own_choice() {

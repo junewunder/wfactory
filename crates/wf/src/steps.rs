@@ -31,7 +31,7 @@ pub struct Steps<W> {
 
 #[derive(Default)]
 struct Told {
-    reasons: BTreeSet<String>,
+    said: BTreeSet<String>,
     landed: Option<String>,
 }
 
@@ -151,6 +151,10 @@ impl<W: Fn(&str)> Steps<W> {
         Some(format!("unit {}: {ended}", fields.get("unit")?))
     }
 
+    fn said_once_until_a_unit_starts(&self, line: String) -> Option<String> {
+        self.told().said.insert(line.clone()).then_some(line)
+    }
+
     fn line_of(&self, event: &str, fields: &Fields, in_the_lander: bool) -> Option<String> {
         match event {
             "session.ended" => Some(format!(
@@ -171,12 +175,16 @@ impl<W: Fn(&str)> Steps<W> {
             "land.ended" => self.landing_step(fields, in_the_lander),
             "run.ended" => self.end_of_the_run(fields),
             "landing.ended" => self.end_of_the_landing(fields),
+            "take.queued_issue_passed_over" => self.said_once_until_a_unit_starts(format!(
+                "passed over a queued issue: {}",
+                error_in_short(fields.get("why").unwrap_or_default())
+            )),
+            "take.queued_issues_wait_out_github" => self.said_once_until_a_unit_starts(
+                String::from("passed over queued issues: GitHub limits calls"),
+            ),
             _ => {
                 let why = why_it_idles(event, fields)?;
-                self.told()
-                    .reasons
-                    .insert(why.clone())
-                    .then(|| format!("idle: {why}"))
+                self.said_once_until_a_unit_starts(format!("idle: {why}"))
             }
         }
     }
@@ -368,6 +376,31 @@ mod tests {
             [
                 "idle: looking for work failed: gh api graphql -f query=IssueR…: To get started with GitHub CLI, please run:  gh auth login",
                 "idle: looking for work failed: expected owner/repo",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_queued_issue_passed_over_is_said_once_for_each_error_and_not_as_idling() {
+        let said = shown(true, || {
+            for (unit, why) in [
+                (1, "run gh auth login"),
+                (2, "run gh auth login"),
+                (1, "no such issue"),
+                (1, "run gh auth login"),
+            ] {
+                tracing::warn!(name: "take.queued_issue_passed_over", unit, key = "github:o/r#1", why, "look");
+            }
+            for _ in 0..2 {
+                tracing::info!(name: "take.queued_issues_wait_out_github", unit = 1, why = "API rate limit exceeded", "look");
+            }
+        });
+        assert_eq!(
+            said,
+            [
+                "passed over a queued issue: run gh auth login",
+                "passed over a queued issue: no such issue",
+                "passed over queued issues: GitHub limits calls",
             ]
         );
     }

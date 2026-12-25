@@ -126,6 +126,39 @@ fn a_question_without_options_is_answered_with_a_note_alone() {
 }
 
 #[test]
+fn a_question_with_options_is_withdrawn_with_a_note_and_no_key() {
+    let (_dir, mut store) = store();
+    let mut tracker = Tracker::new(&mut store);
+    let options = keep_or_cut();
+    let unit = add(&mut tracker, "Move the callers", &[]);
+    tracker
+        .add_question(
+            &NewQuestion {
+                title: "Keep the old API?",
+                name: Some("old-api"),
+                options: &options,
+                default: Some("keep"),
+                blocks: &[unit],
+                ..NewQuestion::default()
+            },
+            at(0),
+        )
+        .unwrap();
+    assert_eq!(
+        refused(tracker.withdraw(&named("old-api"), "", at(1))),
+        "withdrawing a question needs a note saying why"
+    );
+    let settled = tracker
+        .withdraw(&named("old-api"), "never mind", at(1))
+        .unwrap();
+    assert_eq!(
+        settled.question.resolution_text().unwrap(),
+        format!("withdrawn at {}: never mind", at(1))
+    );
+    assert_eq!(settled.released[0].id, unit);
+}
+
+#[test]
 fn a_resolved_question_refuses_a_second_answer_and_quotes_the_first() {
     let (_dir, mut store) = store();
     let mut tracker = Tracker::new(&mut store);

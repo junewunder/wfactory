@@ -9,6 +9,9 @@ use crate::describe::{
     Printable, ResolverShown, ScopeShown, Setup, StackLanderShown, Time, ToolShown, Tools,
     Unprinted, WorkerShown, names_a_secret, wf_tools,
 };
+use crate::guard::Answer;
+use crate::guard::packs::{InForce, Way};
+use crate::guard::ways::Ways;
 use crate::schedule::Runs;
 
 const LANE_OF_ITS_OWN_TAKE: &str = "what its own function claims";
@@ -585,9 +588,16 @@ impl Factory {
                 .map(|hooked| unprinted.prose(&hooked.name))
                 .collect(),
             guards: self
-                .guards()
-                .iter()
-                .map(|guard| unprinted.prose(&format!("{} ({})", guard.name, guard.answer)))
+                .guards
+                .to_judge(&Ways::default())
+                .map(|InForce { guard, way }| {
+                    let answer = match way {
+                        Way::Strict => guard.answer.to_string(),
+                        Way::Softened => Answer::Warn.to_string(),
+                        Way::Watching => way.to_string(),
+                    };
+                    unprinted.prose(&format!("{} ({answer})", guard.name))
+                })
                 .collect(),
             start_lines: self
                 .start_lines

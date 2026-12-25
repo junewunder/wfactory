@@ -1,3 +1,4 @@
+const NAMES_ITS_JOB: &str = " Full output for job ";
 pub(crate) const NOT_COUNTED_STARTED_ON: &str = " started on ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +45,11 @@ impl CheckAnswer {
         } else {
             return None;
         })
+    }
+
+    pub fn job_in_words(said: &str) -> Option<&str> {
+        let (_, rest) = said.lines().next()?.split_once(NAMES_ITS_JOB)?;
+        rest.split_once(' ').map(|(job, _)| job)
     }
 
     pub fn not_counted_in_words(said: &str) -> Vec<&str> {
@@ -247,6 +253,49 @@ mod tests {
             assert!(read.is_some(), "{words}");
             assert_eq!(read, CheckAnswer::of_logged(verdict, job), "{words}");
         }
+    }
+
+    #[test]
+    fn an_answer_of_a_run_that_goes_on_or_ended_names_its_job() {
+        let printed = || String::from("Full output for job 9 is in /other.");
+        let mut goes_on_or_ended: Vec<String> = judged()
+            .into_iter()
+            .map(|judged| {
+                let mut finished = finished(judged, None);
+                finished.output_tail = printed();
+                finished.in_words()
+            })
+            .collect();
+        goes_on_or_ended.extend([
+            CheckRun::Running {
+                check: String::from("gate"),
+                job: JOB,
+                since: AT,
+                ran: RAN,
+                time_limit: RAN,
+                output: "/out".into(),
+                output_tail: printed(),
+            }
+            .in_words(),
+            OwnerCheckRun::Running {
+                check: String::from("gate"),
+                job: JOB,
+                since: AT,
+                ran: RAN,
+                time_limit: RAN,
+                output: "/out".into(),
+                output_tail: printed(),
+            }
+            .in_words(),
+        ]);
+        for said in goes_on_or_ended {
+            assert_eq!(CheckAnswer::job_in_words(&said), Some("7"), "{said}");
+        }
+        let names_none = format!(
+            "the check gate is still running: it started\n {}",
+            printed()
+        );
+        assert_eq!(CheckAnswer::job_in_words(&names_none), None);
     }
 
     #[test]

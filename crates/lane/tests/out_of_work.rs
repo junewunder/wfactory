@@ -276,6 +276,46 @@ fn a_pull_request_the_owner_merges_keeps_the_run_open_only_while_its_checks_run(
     assert_eq!(factory.state_of(id), State::Waiting);
 }
 
+const CANCELLED_TEST: &str =
+    r#"[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"CANCELLED"}]"#;
+const HELD_TEST: &str = r#"[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"ACTION_REQUIRED"}]"#;
+
+#[test]
+fn a_pull_request_the_factory_merges_does_not_hold_the_run_once_only_a_person_can_move_it() {
+    for (decision, checks, waits_for) in [
+        (
+            "REVIEW_REQUIRED",
+            PASSED_TEST,
+            "waits for an approving review by ada",
+        ),
+        ("", CANCELLED_TEST, "has to be started again"),
+        ("", HELD_TEST, "waits until a person approves it"),
+    ] {
+        let factory = Factory::up(Some(true));
+        std::fs::write(factory.gh.state.join("checks"), RUNNING_TEST).unwrap();
+        let id = add(&factory.harness, "factory");
+        factory.harness.plan(SessionPlan::done("hello, world"));
+        factory.lane_works();
+        factory.gh.decides_on_reviews(1, decision);
+        factory.gh.asks_for_reviews_by(1, "ada", "o/keepers");
+        assert!(!factory.closes_within(30), "a check runs: {waits_for}");
+        factory.gh.checks_on_head(1, checks);
+        std::fs::write(factory.gh.pr(1).join("mergeable"), "UNKNOWN").unwrap();
+        assert!(!factory.closes_within(30), "it may conflict: {waits_for}");
+        std::fs::write(factory.gh.pr(1).join("mergeable"), "MERGEABLE").unwrap();
+        assert!(factory.closes_within(15), "{waits_for}");
+        assert_eq!(factory.state_of(id), State::Waiting);
+        let says = factory.says_it_ended();
+        let names = format!("1 waiting: \"fix the greeting\" (unit {id}) waits on");
+        assert!(
+            says.contains("ran out of work and ended")
+                && says.contains(&names)
+                && says.contains(waits_for),
+            "{says}"
+        );
+    }
+}
+
 #[test]
 fn a_unit_left_waiting_on_the_owner_does_not_hold_the_run_and_news_names_it() {
     let factory = Factory::up(Some(true));

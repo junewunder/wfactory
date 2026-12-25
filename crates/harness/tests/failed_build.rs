@@ -5,7 +5,7 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use support::{World, git, has_a_running_lane, succeeds};
 use test_services::command_in_world;
 
@@ -111,6 +111,50 @@ impl Edited {
             text.push_str("\n[dependencies]\nstore = { path = \"../store\" }\n");
             std::fs::write(&manifest, text).unwrap();
         }
+    }
+
+    fn hears(&self, event: &str, fields: Value) -> String {
+        let launcher = self.world.repo().join("crates/harness/hook.sh");
+        std::fs::write(&launcher, include_str!("../hook.sh")).unwrap();
+        let mut input =
+            json!({"session_id": "s1", "cwd": self.world.repo(), "hook_event_name": event});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let mut hook = self
+            .starting(
+                Path::new("sh"),
+                &[launcher.to_str().unwrap(), "claude-code"],
+            )
+            .env_remove("WF_UNIT")
+            .env_remove("WF_ATTEMPT")
+            .env_remove("WF_EFFECT")
+            .env_remove("WF_SUBMIT")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(
+            &mut hook.stdin.take().unwrap(),
+            input.to_string().as_bytes(),
+        )
+        .unwrap();
+        let ended = hook.wait_with_output().unwrap();
+        assert!(ended.status.success(), "{ended:?}");
+        said(&ended).0
+    }
+
+    fn hears_of_a_command(&self) -> String {
+        let fields = json!({"tool_name": "Bash", "tool_input": {"command": "true"}});
+        self.hears("PreToolUse", fields)
+    }
+
+    fn state_is_at(&self, version: i64) {
+        rusqlite::Connection::open(self.database())
+            .unwrap()
+            .pragma_update(None, "user_version", version)
+            .unwrap();
     }
 
     fn database(&self) -> PathBuf {
@@ -311,4 +355,43 @@ fn a_wait_for_news_goes_on_when_its_build_is_replaced_meanwhile() {
     let (stdout, stderr) = said(&waited);
     assert!(waited.status.success(), "{stderr}");
     serde_json::from_str::<Value>(&stdout).unwrap();
+}
+
+#[test]
+fn a_hook_of_a_build_that_cannot_open_the_state_is_answered_by_the_open_runs_build() {
+    let edited = Edited::with_an_older_build_and_an_open_run();
+    edited.keeps_a_copy_for_its_run(b"#!/bin/sh\necho \"the run's build: $* $(cat)\"\n");
+    store::rewrite_as_of(&edited.database(), "run_stack_lander").unwrap();
+    for _ in 0..2 {
+        let heard = edited.hears_of_a_command();
+        assert!(
+            heard.starts_with("the run's build: hook claude-code {"),
+            "{heard}"
+        );
+        assert!(heard.contains("PreToolUse"), "{heard}");
+    }
+}
+
+#[test]
+fn a_session_whose_state_no_build_opens_hears_so_once_and_status_counts_it() {
+    let edited = Edited::with_an_older_build_and_an_open_run();
+    edited.state_is_at(store::SCHEMA_VERSION + 1);
+    let told = edited.hears_of_a_command();
+    let told: Value = serde_json::from_str(&told).unwrap_or_else(|_| panic!("{told:?}"));
+    let agent = told["hookSpecificOutput"]["additionalContext"].as_str();
+    assert!(
+        agent.is_some_and(|text| text.contains("need its state do not work in this session")),
+        "{told}"
+    );
+    assert_eq!(told["systemMessage"].as_str(), agent);
+    assert_eq!(edited.hears_of_a_command(), "");
+
+    edited.state_is_at(store::SCHEMA_VERSION);
+    let shown = succeeds(edited.world.usual(&["--json", "status"])).stdout;
+    let shown: Value = serde_json::from_slice(&shown).unwrap();
+    assert_eq!(
+        shown["opened_sessions"]["guards_without_state"], 1,
+        "{:#}",
+        shown["opened_sessions"]
+    );
 }

@@ -866,6 +866,84 @@ fn what_an_app_cannot_show_is_left_out_and_logged_once_a_session() {
 }
 
 #[test]
+fn a_state_no_build_opens_is_said_once_to_the_person_and_once_to_the_agent_in_every_app() {
+    const WARNING: &str = "need its state do not work in this session";
+    let calls = |tool: &str| json!({"tool_name": tool, "tool_input": {"command": "true"}});
+    let ran = |tool: &str| {
+        let mut call = calls(tool);
+        call["tool_response"] = json!({"output": "done"});
+        call["tool_output"] = json!("done");
+        call
+    };
+    let prompt = json!({"prompt": "hello"});
+    for (app, input, tool, [prompted, before, after], to_the_person) in [
+        (
+            "claude-code",
+            copilots as fn(&str, Value) -> Value,
+            "Bash",
+            ["UserPromptSubmit", "PreToolUse", "PostToolUse"],
+            Some("message"),
+        ),
+        (
+            "gemini",
+            at,
+            "run_shell_command",
+            ["BeforeAgent", "BeforeTool", "AfterTool"],
+            Some("systemMessage"),
+        ),
+        (
+            "cursor",
+            cursors,
+            "Shell",
+            ["beforeSubmitPrompt", "preToolUse", "postToolUse"],
+            None,
+        ),
+    ] {
+        let moments = [
+            input(before, calls(tool)),
+            input(before, calls(tool)),
+            input(prompted, prompt.clone()),
+            input(prompted, prompt.clone()),
+            input(before, calls(tool)),
+            input(after, ran(tool)),
+            input(after, ran(tool)),
+            input(before, calls(tool)),
+            input(prompted, prompt.clone()),
+        ];
+        let world = World::new();
+        let makes_a_state = world.command(&world.state_dir(), &["job", "sweep"]);
+        answer(makes_a_state, "");
+        rusqlite::Connection::open(world.state_dir().join("state.db"))
+            .unwrap()
+            .pragma_update(None, "user_version", 1_000_000)
+            .unwrap();
+        let replies: Vec<Value> = moments
+            .iter()
+            .flat_map(|input| {
+                let mut hook = world.command(&world.state_dir(), &["hook", app]);
+                hook.env_remove("HOOK_HANDLERS").env("HOOK_GUARDS", "1");
+                let said = String::from_utf8(answer(hook, &input.to_string()).stdout).unwrap();
+                said.lines()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect::<Vec<Value>>()
+            })
+            .collect();
+        let warnings = replies.iter().map(Value::to_string).collect::<String>();
+        let shown = to_the_person.map_or(0, |field| {
+            let is_shown = |reply: &&Value| {
+                reply[field]
+                    .as_str()
+                    .is_some_and(|text| text.contains(WARNING))
+            };
+            replies.iter().filter(is_shown).count()
+        });
+        assert_eq!(shown, usize::from(to_the_person.is_some()), "{replies:#?}");
+        let to_the_agent = warnings.matches(WARNING).count() - shown;
+        assert_eq!(to_the_agent, 1, "{app}: {replies:#?}");
+    }
+}
+
+#[test]
 fn an_event_cursor_sends_through_both_its_files_is_answered_through_its_own_alone() {
     let world = World::new();
     let input = cursors(

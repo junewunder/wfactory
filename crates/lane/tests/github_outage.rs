@@ -415,3 +415,47 @@ fn a_queued_issue_that_is_refused_for_itself_is_no_failed_look() {
     assert!(!log.named("take.queued_issue_passed_over").is_empty());
     assert_eq!(lane::looks(&state_dir), lane::Looks::default());
 }
+
+#[test]
+fn a_lane_that_passed_over_a_queued_issue_and_has_no_other_candidate_does_not_say_it_found_nothing()
+{
+    let harness = Harness::new();
+    let fake = github(&harness, 1);
+    let rate_limited = harness.dir.path().join("rate-limited-gh");
+    os::write_program(
+        &rate_limited,
+        "#!/bin/sh\necho 'HTTP 403: API rate limit exceeded for user ID 1.' >&2\nexit 1\n",
+    )
+    .unwrap();
+    let rate_limited = Gh {
+        program: rate_limited,
+        ..gh_of(&fake)
+    };
+    let finds_nothing = |gh: &Gh| {
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.settings.gh = gh.clone();
+        setup.kind = Some(LaneKind::new("queued first", |take| {
+            match take.queued(&LabelFilter::default())? {
+                Took::Nothing(_) => take.claim_first([]),
+                claimed => Ok(claimed),
+            }
+        }));
+        let programs = Programs::new().with(KIND, works);
+        let (settled, log) =
+            support::captured(|| lane::work(&mut setup, &programs, Mode::Once).unwrap());
+        assert!(settled.is_empty(), "{settled:?}");
+        (setup.watched.found_nothing(), log)
+    };
+    let signed_out = gh_signed_out_of(&harness, &fake);
+    assert!(finds_nothing(&signed_out).0, "the queue is empty");
+    queued_from_github(&harness, 1);
+    for (gh, event) in [
+        (signed_out, "take.queued_issue_passed_over"),
+        (rate_limited, "take.queued_issues_wait_out_github"),
+    ] {
+        let (found_nothing, log) = finds_nothing(&gh);
+        assert_eq!(log.named(event).len(), 1, "{event}");
+        assert!(!found_nothing, "{event}: an issue is queued");
+    }
+}

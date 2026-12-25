@@ -32,6 +32,7 @@ const first_look::HANDLER: hook::Handler
 const guard::HOOK_LAUNCHER: &str
 const guard::HOOK_LAUNCHER_MARK: &str
 const guard::REFUSALS_DIR: &str
+const guard::WAYS_DIR: &str
 const last_look::HANDLER: hook::Handler
 const report::BASH_TOOL: &str
 const report::EDIT_TOOLS: [&str; _]
@@ -175,6 +176,7 @@ enum report::shell::git::Force, open
 enum report::shell::git::RefChange
 enum report::shell::git::Stash
 enum start::Says, open
+enum store::Unlogged, unnamed
 enum store::error::Error, unnamed
 enum tracker::edits::Edited, unnamed
 enum tracker::error::Error, unnamed
@@ -489,6 +491,7 @@ field PreviousRefusal::refusal: Refusal
 field PreviousRefusal::refusals: u32
 field Probing::GoesOn::why: String
 field Probing::Met::detail: String
+field Probing::NeedsAPerson::why: String
 field Probing::NotYet::why: String
 field Probing::NothingReported::why: String
 field PullRequest::after_review: Vec<Check>
@@ -630,6 +633,7 @@ field Stands::JobEnded::ending: jobs::types::Ending
 field Stands::JobEnded::ms: i64
 field Stands::JobEnded::output: std::path::PathBuf
 field Stands::JobEnded::past_its_limit: Option<jiff::SignedDuration>
+field Stands::NeedsAPerson::now: String
 field Stands::ProbeMet::detail: String
 field Stands::Stalled::note: String
 field Stands::Stalled::state: tracker::waits::StalledIn
@@ -823,6 +827,8 @@ field first_look::WorkTree::repository: String
 field first_look::WorkTree::top: String
 field guard::Advice::instead: String
 field guard::Advice::reason: String
+field guard::ChangedFile::file: &'a std::path::Path
+field guard::ChangedFile::in_checkout: Option<&'a std::path::Path>
 field guard::CommandLine::arguments_in_order: Vec<String>
 field guard::CommandLine::program: String
 field guard::Example::Edits::0: std::path::PathBuf
@@ -1580,6 +1586,7 @@ field report::shell::Asks::is_negated: bool
 field report::shell::Called::ran: Option<report::shell::Ran>
 field report::shell::Called::substituted: Vec<Vec<report::shell::Asks>>
 field report::shell::FilesWritten::named: Vec<std::path::PathBuf>
+field report::shell::FilesWritten::only_removed: Vec<std::path::PathBuf>
 field report::shell::FilesWritten::something_not_named: bool
 field report::shell::InlineScript::code: String
 field report::shell::InlineScript::interpreter: String
@@ -2469,6 +2476,7 @@ fn Factory::tells_the_person_when_tools_are_missing(self) -> Factory, in impl Fa
 fn Factory::tool(self, SessionTool) -> Factory, in impl Factory
 fn Factory::undoes_with(self, &str) -> Factory, in impl Factory
 fn Factory::updates_with(self, &str) -> Factory, in impl Factory
+fn Factory::watches_guard(self, &str) -> Factory, in impl Factory
 fn Factory::worker(self, impl Worker + Send + Sync + 'static) -> Factory, in impl Factory
 fn FailureNames::named_in(&self, impl std::io::BufRead) -> std::io::Result<Vec<String>>, in impl FailureNames
 fn FailureNames::new(&str) -> Result<FailureNames, lane::error::Error>, in impl FailureNames
@@ -2684,6 +2692,7 @@ fn Scopes::unit_scope_names(&self) -> Vec<String>, in impl Scopes
 fn SessionRef::id(&self) -> &str, in impl SessionRef
 fn SessionStart::id(&self) -> &str, in impl SessionStart
 fn Standing::for_the_owner(&self) -> String, in impl Standing
+fn Standing::waits_on_the_owner(&self) -> bool, in impl Standing
 fn Stands::ended(&self) -> bool, in impl Stands
 fn Stands::stalled(&self) -> bool, in impl Stands
 fn Started::has_ended(&self, &Woke) -> bool, in impl Started
@@ -2921,6 +2930,7 @@ fn first_look::changed_before_each<S, P: AsRef<std::path::Path>>(&Hand<'_, S>, h
 fn first_look::work_tree_holding(&std::path::Path) -> Option<(first_look::WorkTree, std::path::PathBuf)>
 fn github_repository::github_repository(&std::path::Path) -> Result<String, String>
 fn guard::Asked::call(&self) -> &hook::Call, in impl<'a> guard::Asked<'a>
+fn guard::Asked::changed_files(&self) -> Vec<guard::ChangedFile<'_>>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::command(&self) -> Option<&str>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_files(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_paths_in_checkout(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
@@ -2928,6 +2938,7 @@ fn guard::Asked::event(&self) -> &hook::Event, in impl<'a> guard::Asked<'a>
 fn guard::Asked::loops(&self) -> Vec<report::shell::Loop>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran(&self) -> &[report::shell::Ran], in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl<'a> guard::Asked<'a>
+fn guard::Asked::ran_with_folders_as_named(&self) -> Vec<report::shell::RanIn>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::time_left(&self) -> Option<std::time::Duration>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::written_files(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::written_files_as_named(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
@@ -3162,6 +3173,7 @@ fn report::shell::SubmitCommand::runs(&self, &report::shell::Pipeline) -> bool, 
 fn report::shell::assigned_by(&str) -> Option<(&str, &str)>
 fn report::shell::everything_ran(&[report::shell::Pipeline], report::shell::Variables) -> Vec<report::shell::Ran>
 fn report::shell::everything_ran_from(&str, &std::path::Path) -> Vec<report::shell::RanIn>
+fn report::shell::everything_ran_with_folders_as_named(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::files_written(&str, &std::path::Path) -> report::shell::FilesWritten
 fn report::shell::git::GitWords::of(&[String]) -> report::shell::git::GitWords<'_>, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::GitWords::paths_named(&self) -> Vec<String>, in impl report::shell::git::GitWords<'_>
@@ -3192,7 +3204,7 @@ fn start::Start::folder(&self) -> &std::path::Path, in impl start::Start
 fn start::Start::git(&self, &[&str]) -> anyhow::Result<String>, in impl start::Start
 fn start::Start::now(&self) -> jiff::Timestamp, in impl start::Start
 fn store::Change::commit(self) -> Result<(), store::error::Error>, in impl store::Change<'_>
-fn store::Change::keep_out_of_the_log(&mut self, &str), in impl store::Change<'_>
+fn store::Change::keep_out_of_the_log(&mut self, store::Unlogged), in impl store::Change<'_>
 fn store::Change::sql(&self) -> &rusqlite::Connection, in impl store::Change<'_>
 fn store::Change::transition<M: machines::Machine>(&mut self, i64, M, M::Event, &str, &str, serde_json::Value, jiff::Timestamp) -> Result<M, store::error::Error>, in impl store::Change<'_>
 fn store::Moved::log_the_end(self), in impl store::Moved
@@ -3211,6 +3223,7 @@ fn store::Store::state_dir(&self) -> &std::path::Path, in impl store::Store
 fn store::Store::tell_build(&self, &os::build::Build) -> Result<(), store::error::Error>, in impl store::Store
 fn store::Store::transitions(&self, &str, i64) -> Result<Vec<store::Transition>, store::error::Error>, in impl store::Store
 fn store::Store::undo_an_unfinished_change(&self) -> Result<bool, store::error::Error>, in impl store::Store
+fn store::Unlogged::field(self) -> &'static str, in impl store::Unlogged, const
 fn table::table<R: AsRef<[String]>>(&[R]) -> String
 fn tracker::acting::Acting::is_owner(&self) -> bool, in impl tracker::acting::Acting
 fn tracker::acting::Acting::name(&self) -> &str, in impl tracker::acting::Acting
@@ -3419,6 +3432,7 @@ impl Clone for first_look::ChangedBefore
 impl Clone for first_look::WorkTree
 impl Clone for guard::Advice
 impl Clone for guard::Answer
+impl Clone for guard::ChangedFile
 impl Clone for guard::CheckoutsThen
 impl Clone for guard::CommandLine
 impl Clone for guard::Example
@@ -3614,6 +3628,7 @@ impl Clone for start::Start
 impl Clone for start::StartLine
 impl Clone for store::Moved
 impl Clone for store::Transition
+impl Clone for store::Unlogged
 impl Clone for tracker::acting::Acting
 impl Clone for tracker::branch_turns::TurnId
 impl Clone for tracker::checks::OnTree
@@ -3741,6 +3756,7 @@ impl Copy for UnitState
 impl Copy for WordsFrom
 impl Copy for first_look::ChangedBefore
 impl Copy for guard::Answer
+impl Copy for guard::ChangedFile
 impl Copy for guard::Followed
 impl Copy for guard::InThePast
 impl Copy for hook::App
@@ -3786,6 +3802,7 @@ impl Copy for report::shell::git::Force
 impl Copy for report::shell::git::GitWords
 impl Copy for start::StartLine
 impl Copy for store::Moved
+impl Copy for store::Unlogged
 impl Copy for tracker::branch_turns::TurnId
 impl Copy for tracker::checks::OnTree
 impl Copy for tracker::edits::NewText
@@ -4001,6 +4018,7 @@ impl Eq for first_look::ChangedBefore
 impl Eq for first_look::WorkTree
 impl Eq for guard::Advice
 impl Eq for guard::Answer
+impl Eq for guard::ChangedFile
 impl Eq for guard::CommandLine
 impl Eq for guard::Example
 impl Eq for guard::Examples
@@ -4166,6 +4184,7 @@ impl Eq for report::shell::git::Stash
 impl Eq for secrets::Secrets
 impl Eq for start::Says
 impl Eq for store::Moved
+impl Eq for store::Unlogged
 impl Eq for tracker::acting::Acting
 impl Eq for tracker::branch_turns::TurnId
 impl Eq for tracker::checks::OnTree
@@ -4474,6 +4493,7 @@ impl PartialEq for first_look::ChangedBefore
 impl PartialEq for first_look::WorkTree
 impl PartialEq for guard::Advice
 impl PartialEq for guard::Answer
+impl PartialEq for guard::ChangedFile
 impl PartialEq for guard::CommandLine
 impl PartialEq for guard::Example
 impl PartialEq for guard::Examples
@@ -4654,6 +4674,7 @@ impl PartialEq for secrets::Secrets
 impl PartialEq for start::Says
 impl PartialEq for store::Moved
 impl PartialEq for store::Transition
+impl PartialEq for store::Unlogged
 impl PartialEq for tracker::acting::Acting
 impl PartialEq for tracker::branch_turns::TurnId
 impl PartialEq for tracker::checks::OnTree
@@ -5260,6 +5281,7 @@ impl std::fmt::Debug for first_look::ChangedBefore
 impl std::fmt::Debug for first_look::WorkTree
 impl std::fmt::Debug for guard::Advice
 impl std::fmt::Debug for guard::Answer
+impl std::fmt::Debug for guard::ChangedFile
 impl std::fmt::Debug for guard::CheckoutsThen
 impl std::fmt::Debug for guard::CommandLine
 impl std::fmt::Debug for guard::Example
@@ -5464,6 +5486,7 @@ impl std::fmt::Debug for start::Start
 impl std::fmt::Debug for start::StartLine
 impl std::fmt::Debug for store::Moved
 impl std::fmt::Debug for store::Transition
+impl std::fmt::Debug for store::Unlogged
 impl std::fmt::Debug for store::error::Error
 impl std::fmt::Debug for tracker::acting::Acting
 impl std::fmt::Debug for tracker::branch_turns::TurnId
@@ -5720,6 +5743,7 @@ impl strum::EnumIter for machines::planned_command::Event
 impl strum::EnumIter for machines::planned_command::State
 impl strum::EnumIter for machines::told_message::Event
 impl strum::EnumIter for machines::told_message::State
+impl strum::EnumIter for store::Unlogged
 impl strum::EnumIter for tracker::find::Place
 impl strum::EnumIter for tracker::grants::Grantable
 impl strum::IntoStaticStr for UnitEvent
@@ -5855,6 +5879,7 @@ struct executable::ExecutableUnknown, open
 struct first_look::WorkTree, open
 struct guard::Advice, open
 struct guard::Asked<'a>
+struct guard::ChangedFile<'a>, open
 struct guard::CheckoutsThen
 struct guard::CommandLine, open
 struct guard::Examples, open
@@ -6265,6 +6290,7 @@ variant Plan::Claude, open
 variant Plan::Codex, open
 variant Probing::GoesOn {}, open
 variant Probing::Met {}, open
+variant Probing::NeedsAPerson {}, open
 variant Probing::NotYet {}, open
 variant Probing::NothingReported {}, open
 variant QuestionRef::Id(), open
@@ -6307,6 +6333,7 @@ variant Stands::Dropped {}, open
 variant Stands::GoesOnWithoutTheOwner {}, open
 variant Stands::Going {}, open
 variant Stands::JobEnded {}, open
+variant Stands::NeedsAPerson {}, open
 variant Stands::ProbeMet {}, open
 variant Stands::Stalled {}, open
 variant Stands::TakesDefaultLater {}, open
@@ -6747,6 +6774,8 @@ variant report::shell::git::Stash::Puts {}, open
 variant start::Says::InTheFirstLine(), open
 variant start::Says::Nothing, open
 variant start::Says::OnItsOwnLine(), open
+variant store::Unlogged::EarlierText
+variant store::Unlogged::EndValue
 variant store::error::Error::BeforeTheMove()
 variant store::error::Error::CannotCarry {}
 variant store::error::Error::Corrupt {}

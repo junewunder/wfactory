@@ -7,7 +7,7 @@ use machines::hook_handler::{Event as Change, State};
 use serde::{Deserialize, Serialize};
 
 use super::Event;
-use super::hearing::Said;
+use super::hearing::{Failure, Said};
 use super::kept::KeptForSession;
 
 const DIR: &str = "hook-handlers";
@@ -91,6 +91,7 @@ impl Standings {
         }
         let from = kept.state(self.moment);
         let change = match said.answer {
+            Err(Failure::StateNotOpened(_)) => return Ok(()),
             Err(_) => Change::Fail,
             Ok(_) if from == State::INITIAL => return Ok(()),
             Ok(_) => Change::Recover,
@@ -223,6 +224,16 @@ mod tests {
         note(&prompt, Err(Failure::OverTime));
         note(&before, Ok(Answer::Nothing));
         note(&before, Err(Failure::OverTime));
+        assert!(!is_left_out(&before));
+    }
+
+    #[test]
+    fn a_handler_whose_build_cannot_open_the_state_is_heard_again_as_soon_as_one_can() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = before(dir.path());
+        for _ in 0..4 {
+            note(&before, Err(Failure::StateNotOpened(String::from("newer"))));
+        }
         assert!(!is_left_out(&before));
     }
 

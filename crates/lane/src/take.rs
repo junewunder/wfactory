@@ -241,6 +241,7 @@ pub struct Take<'a> {
     pub(crate) passed_over: Option<(&'a mut PassedOver, &'a dyn crate::Clock)>,
     pub(crate) listed: Listed,
     pub(crate) passed_on_github: PassedOnGithub,
+    pub(crate) passed_over_a_queued_issue: bool,
 }
 
 impl<'a> Take<'a> {
@@ -291,6 +292,7 @@ impl<'a> Take<'a> {
                 Ok(None) => {}
                 Err(TakeFailed::Tracker(why) | TakeFailed::GithubCall(why)) => {
                     crate::unread::some_left_unread();
+                    self.passed_over_a_queued_issue = true;
                     tracing::warn!(
                         name: "take.queued_issue_passed_over",
                         unit = unit.id.0,
@@ -300,6 +302,7 @@ impl<'a> Take<'a> {
                     );
                 }
                 Err(TakeFailed::RateLimited { until, why }) => {
+                    self.passed_over_a_queued_issue = true;
                     tracing::info!(
                         name: "take.queued_issues_wait_out_github",
                         unit = unit.id.0,
@@ -503,6 +506,7 @@ pub fn take_by_key(
             passed_over: None,
             listed: Listed::default(),
             passed_on_github: PassedOnGithub::default(),
+            passed_over_a_queued_issue: false,
         };
         match kind.take(&mut take)? {
             Took::Claimed(claim) => return Ok(Took::Claimed(claim)),

@@ -377,6 +377,13 @@ fn a_command_in_parentheses_right_after_a_keyword_gets_its_copy() {
 }
 
 #[test]
+fn a_command_on_the_line_after_a_left_shift_gets_its_copy() {
+    let fixture = Fixture::dirty();
+    fixture.told("((n = 1 << 2))\ngit reset --hard");
+    assert_eq!(fixture.copies("a").len(), 1);
+}
+
+#[test]
 fn a_file_staged_or_unstaged_by_a_name_only_the_shell_knows_is_in_the_copy() {
     for command in [
         "git add \"$f\" && git reset --hard",

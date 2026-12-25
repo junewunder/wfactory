@@ -20,7 +20,7 @@ pub fn breaches(state_dir: &Path) -> anyhow::Result<Vec<Breach>> {
     let mut found = broken_histories(&histories(&state)?, &titles)?;
     found.extend(overlapping_attempts(&jobs, &titles)?);
     found.extend(unmatched(
-        &recorded(&state, Timestamp::from_millisecond)?,
+        &as_logged(recorded(&state, Timestamp::from_millisecond)?)?,
         &recorded(&log, Timestamp::from_microsecond)?,
         &jobs,
         &titles,
@@ -346,6 +346,19 @@ fn recorded(
         times.last = times.last.max(Some(dated(at)?));
     }
     Ok(times)
+}
+
+fn as_logged(stored: BTreeMap<Recorded, Times>) -> anyhow::Result<BTreeMap<Recorded, Times>> {
+    let mut logged: BTreeMap<Recorded, Times> = BTreeMap::new();
+    for (mut row, of_row) in stored {
+        let detail = serde_json::from_str(&row.detail)
+            .with_context(|| format!("a transition in {STATE} has the detail {}", row.detail))?;
+        row.detail = store::detail_as_logged(detail).to_string();
+        let times = logged.entry(row).or_default();
+        times.count += of_row.count;
+        times.last = times.last.max(of_row.last);
+    }
+    Ok(logged)
 }
 
 fn unmatched(

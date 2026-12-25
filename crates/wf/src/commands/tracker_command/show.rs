@@ -118,7 +118,10 @@ fn needed_locally(needed: &Needed, times: &mut LocalTimes) -> String {
 
 fn standing_locally(thing: &Standing, times: &mut LocalTimes) -> Standing {
     let mut thing = thing.clone();
-    if let Stands::Going { now } | Stands::GoesOnWithoutTheOwner { now } = &mut thing.stands {
+    if let Stands::Going { now }
+    | Stands::GoesOnWithoutTheOwner { now }
+    | Stands::NeedsAPerson { now } = &mut thing.stands
+    {
         *now = times.first_time_in(now);
     }
     thing

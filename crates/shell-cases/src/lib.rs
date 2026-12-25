@@ -402,6 +402,48 @@ pub const SHELL_CASES: &[ShellCase] = &[
         ..NOTHING
     },
     ShellCase {
+        command: "((n = 1 << 2))\ngh issue view 7",
+        runs: &[RUN],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "((n = 1<<2, m <<= 1))\ntail .wf/jobs/3.out",
+        runs: &["tail .wf/jobs/3.out"],
+        reads: &[FILE],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "((\n  n = (1 + 1) << 2,\n  m = 3\n))\ngh issue view 7",
+        runs: &[RUN],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "for ((i = 1; i < 1 << 4; i++)); do\n  gh issue view 7\ndone",
+        runs: &["for", RUN, "done"],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "n=$((\n  1 << 2\n))\ngh issue view 7",
+        runs: &[RUN],
+        sets: &[("n", Held::Items(&["$((\n  1 << 2\n))"]))],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "echo \"$(((n = 1 << 2))\ngh issue view 7)\"",
+        runs: &["echo $(((n = 1 << 2))\ngh issue view 7)", RUN],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "( (cat <<EOF\ngit status\nEOF\n) || gh issue view 7)",
+        runs: &["cat", RUN],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "((n = 1 << $(cat <<EOF\n2\nEOF\n)))\ngh issue view 7",
+        runs: &["cat", RUN],
+        ..NOTHING
+    },
+    ShellCase {
         command: "[[ -n a && gh issue view 7 ]]; echo a",
         runs: &["[[ -n a", "echo a"],
         ..NOTHING

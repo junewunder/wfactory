@@ -102,6 +102,15 @@ fn a_patch_that_adds_moves_and_deletes_names_every_file_it_touches() {
 }
 
 #[test]
+fn a_file_that_a_patch_deletes_and_adds_again_is_not_removed() {
+    let call = patch(
+        "*** Begin Patch\n*** Delete File: a\n*** Add File: a\n+x\n*** Delete File: b\n*** End Patch",
+    );
+    assert_eq!(App::Codex.edited_files(&call), ["a", "b"].map(Path::new));
+    assert_eq!(App::Codex.removed_files(&call), [Path::new("b")]);
+}
+
+#[test]
 fn a_line_of_a_files_text_that_looks_like_a_header_names_no_file() {
     let text = "<<'EOF'\n*** Begin Patch\r\n*** Add File: a b.md\r\n+*** Delete File: x\r\n  *** Update File: c.md  \n@@\n *** Delete File: y\n-*** Add File: z\n *** End Patch\n+*** Move to: w\n*** Move to: v\n*** End of File\n*** Delete File: d.md\n*** End Patch\n*** Add File: late.md\nEOF";
     let call = patch(text);

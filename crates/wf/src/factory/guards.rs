@@ -1,3 +1,5 @@
+mod watched;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
@@ -9,10 +11,11 @@ use serde::Serialize;
 use tracker::Acting;
 
 use super::Factory;
-use crate::cli::{AllowArgs, GuardsCommand};
+use crate::cli::{AllowArgs, GuardsCommand, WayArgs};
 use crate::describe::first_sentence;
-use crate::guard::packs::DeclaredGuard;
+use crate::guard::packs::{DeclaredGuard, Way};
 use crate::guard::refusals::{Allowance, AllowedBy, Refusal, allow};
+use crate::guard::ways::{self, MainsCode, Ways};
 use crate::guard::{ALLOWS_ITSELF, Answer, FIRED_EVENT, Guard};
 use crate::hook::App;
 use crate::log_path;
@@ -88,6 +91,23 @@ fn allow_one(
 }
 
 #[derive(Serialize)]
+struct SetHere<'a> {
+    guard: &'a str,
+    way: Way,
+    code_says: Option<Way>,
+    by: &'a str,
+    why: &'a str,
+    #[serde(skip)]
+    says: String,
+}
+
+impl Render for SetHere<'_> {
+    fn human(&self) -> String {
+        self.says.clone()
+    }
+}
+
+#[derive(Serialize)]
 struct GuardsShown {
     guards: Vec<GuardShown>,
     #[serde(skip)]
@@ -103,6 +123,8 @@ struct GuardShown {
     answer: String,
     dropped: bool,
     softened: bool,
+    watching: bool,
+    set_on_this_machine: bool,
     packs: Vec<String>,
     by_wf: bool,
     new_until: Option<Timestamp>,
@@ -129,6 +151,17 @@ impl GuardShown {
     fn answers(&self) -> String {
         if self.dropped {
             String::from("nothing, since the factory drops it")
+        } else if self.watching {
+            let by = if self.set_on_this_machine {
+                "guards watch on this machine"
+            } else {
+                "the factory"
+            };
+            format!(
+                "nothing, since {by} has it only watch: guards watched shows what it would have stopped"
+            )
+        } else if self.set_on_this_machine {
+            format!("{}, set by guards strict on this machine", self.answer)
         } else if self.softened {
             format!("{}, softened by the factory", self.answer)
         } else {
@@ -202,6 +235,9 @@ fn times_fired(state_dir: &Path, now: Timestamp) -> anyhow::Result<BTreeMap<Stri
         })
         .with_context(|| format!("cannot read the log at {}", log.display()))?;
     for event in events {
+        if event.fields["watching"] == true {
+            continue;
+        }
         if let Some(guard) = event.fields["guard"].as_str() {
             *fired.entry(guard.to_owned()).or_default() += 1;
         }
@@ -224,11 +260,66 @@ impl Factory {
                 out.show(&self.guards_shown(state_dir, now)?)?;
                 Ok(ExitCode::SUCCESS)
             }
+            GuardsCommand::Strict(args) => {
+                self.set_way(args, Way::Strict, acting, (state_dir, now), out)
+            }
+            GuardsCommand::Watch(args) => {
+                self.set_way(args, Way::Watching, acting, (state_dir, now), out)
+            }
+            GuardsCommand::Watched => {
+                let shown = self.guards_watched(state_dir, now)?;
+                out.show(&shown)?;
+                let told = &shown.ended_by_the_code;
+                if !told.is_empty()
+                    && let Some(code) = MainsCode::running(state_dir)
+                {
+                    ways::note_told(&code, told, state_dir, now)?;
+                }
+                Ok(ExitCode::SUCCESS)
+            }
         }
+    }
+
+    fn set_way(
+        &self,
+        WayArgs { guard, .. }: &WayArgs,
+        way: Way,
+        acting: &Acting,
+        (state_dir, now): (&Path, Timestamp),
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        let by = AllowedBy {
+            name: acting.name(),
+            why: acting.reason(),
+        };
+        let code = MainsCode::or_refused(state_dir)?;
+        ways::set(&code, &self.guards, guard, way, by, (state_dir, now))?;
+        let does = match way {
+            Way::Watching => "only watches",
+            Way::Strict | Way::Softened => "answers as it was declared to",
+        };
+        out.show(&SetHere {
+            guard,
+            way,
+            code_says: self.guards.way_of(guard),
+            by: by.name,
+            why: by.why,
+            says: format!(
+                "{guard} {does} on this machine from the next call on, until the main checkout's code changes how it sets {guard}"
+            ),
+        })?;
+        Ok(ExitCode::SUCCESS)
+    }
+
+    fn is_set_here(&self, guard: &Guard, here: &Ways) -> bool {
+        self.guards
+            .way_of(&guard.name)
+            .is_some_and(|code_says| here.way_here(&guard.name, code_says).is_some())
     }
 
     fn guards_shown(&self, state_dir: &Path, now: Timestamp) -> anyhow::Result<GuardsShown> {
         let fired = times_fired(state_dir, now)?;
+        let here = ways::looked_at(&self.guards, state_dir, now)?;
         let seen = self.guards.note_what_is_new(state_dir, now)?;
         let top = crate::logging::toplevel_by_files_or_git();
         let hooked = top
@@ -237,12 +328,17 @@ impl Factory {
             .unwrap_or_default();
         let shown = |guard: &Guard, answer: Answer, from: Option<&DeclaredGuard>| {
             let dropped = from.is_some_and(|declared| self.guards.is_dropped(declared));
+            let way = from.map_or(Way::Strict, |declared| {
+                self.guards.way_in_force(declared, &here)
+            });
             GuardShown {
                 guard: guard.name.clone(),
                 stops: first_sentence(&guard.advice.reason),
                 answer: answer.to_string(),
                 dropped,
-                softened: from.is_some_and(|declared| self.guards.is_softened(declared)),
+                softened: way == Way::Softened,
+                watching: way == Way::Watching && !dropped,
+                set_on_this_machine: !dropped && from.is_some() && self.is_set_here(guard, &here),
                 packs: from.map_or_else(Vec::new, |declared| declared.packs.clone()),
                 by_wf: from.is_none(),
                 new_until: from.and_then(|declared| seen.new_until(declared, now)),
@@ -259,7 +355,7 @@ impl Factory {
             .all()
             .iter()
             .map(|declared| {
-                let answer = if self.guards.is_softened(declared) {
+                let answer = if self.guards.way_in_force(declared, &here) == Way::Softened {
                     Answer::Warn
                 } else {
                     declared.guard.answer
@@ -267,7 +363,7 @@ impl Factory {
                 shown(&declared.guard, answer, Some(declared))
             })
             .collect();
-        let of_wf = self.guards_and_the_one_on_allowing();
+        let of_wf = self.guards_and_the_one_on_allowing(&here);
         guards.extend(
             of_wf
                 .iter()

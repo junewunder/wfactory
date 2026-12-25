@@ -1,14 +1,13 @@
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
 use anyhow::{Context, bail};
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
 use machines::guard_refusal::{Event as Change, State};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::json;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::hook::kept::KeptForSession;
@@ -29,18 +28,9 @@ pub struct Refusal {
     pub guards: BTreeSet<String>,
     call: String,
     pub words: Option<String>,
-    #[serde(serialize_with = "named", deserialize_with = "by_name")]
+    #[serde(with = "super::by_name")]
     state: State,
     pub until: Timestamp,
-}
-
-fn named<S: Serializer>(state: &State, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.collect_str(state)
-}
-
-fn by_name<'de, D: Deserializer<'de>>(deserializer: D) -> Result<State, D::Error> {
-    let name = String::deserialize(deserializer)?;
-    State::from_str(&name).map_err(serde::de::Error::custom)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,10 +113,17 @@ fn digest(event: &Event) -> Option<String> {
     let Moment::BeforeTool(call) = &event.moment else {
         return None;
     };
-    let mut call = event.app.what_makes_it_the_same_call(call);
-    call.sort_all_objects();
-    let whole = json!([event.app.to_string(), event.folder, call]);
-    Some(format!("{:x}", Sha256::digest(whole.to_string())))
+    let call = event.app.what_makes_it_the_same_call(call);
+    Some(digest_of(json!([
+        event.app.to_string(),
+        event.folder,
+        call
+    ])))
+}
+
+pub fn digest_of(mut whole: Value) -> String {
+    whole.sort_all_objects();
+    format!("{:x}", Sha256::digest(whole.to_string()))
 }
 
 fn kept_for(state_dir: &Path, session: &str) -> KeptForSession {

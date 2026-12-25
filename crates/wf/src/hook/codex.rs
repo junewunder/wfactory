@@ -9,6 +9,9 @@ pub const PATCH: &str = "apply_patch";
 const CHANGE_NO_FILE: [&str; 3] = ["spawn_agent", "update_plan", "view_image"];
 const ONLY_READ: [&str; 2] = ["update_plan", "view_image"];
 
+const EXIT_CODE: [&str; 2] = ["Exit code:", "Process exited with code"];
+const OUTPUT_BEGINS: &str = "Output:";
+
 const ADDS: &str = "*** Add File: ";
 const DELETES: &str = "*** Delete File: ";
 const UPDATES: &str = "*** Update File: ";
@@ -50,6 +53,18 @@ pub fn what_makes_it_the_same_call(call: &Call) -> Value {
     claude_code::what_makes_it_the_same_call(call)
 }
 
+pub fn exit_code(answer: &Value) -> Option<i64> {
+    answer
+        .as_str()?
+        .lines()
+        .take_while(|line| line.trim_end() != OUTPUT_BEGINS)
+        .find_map(|line| {
+            EXIT_CODE
+                .iter()
+                .find_map(|says| line.strip_prefix(says)?.trim().parse().ok())
+        })
+}
+
 pub fn only_reads(call: &Call) -> bool {
     ONLY_READ.contains(&call.tool.as_str())
 }
@@ -62,10 +77,6 @@ pub fn begins_a_patch(text: &str) -> bool {
     text.lines().any(|line| line.trim() == PATCH_BEGINS)
 }
 
-pub fn files_in_a_patch(text: &str) -> Vec<&Path> {
-    named_in(text).edited
-}
-
 pub fn edited_files(call: &Call) -> Vec<&Path> {
     named_in_the_patch_of(call).edited
 }
@@ -75,9 +86,9 @@ pub fn removed_files(call: &Call) -> Vec<&Path> {
 }
 
 #[derive(Default)]
-struct Named<'a> {
-    edited: Vec<&'a Path>,
-    removed: Vec<&'a Path>,
+pub struct Named<'a> {
+    pub edited: Vec<&'a Path>,
+    pub removed: Vec<&'a Path>,
 }
 
 fn named_in_the_patch_of(call: &Call) -> Named<'_> {
@@ -88,7 +99,7 @@ fn named_in_the_patch_of(call: &Call) -> Named<'_> {
     .unwrap_or_default()
 }
 
-fn named_in(patch: &str) -> Named<'_> {
+pub fn named_in(patch: &str) -> Named<'_> {
     let mut named = Named::default();
     let mut updated_until_here = None;
     let mut among_context_lines = false;
@@ -104,6 +115,7 @@ fn named_in(patch: &str) -> Named<'_> {
         }
         if let Some(file) = line.strip_prefix(ADDS) {
             put(&mut named.edited, file);
+            named.removed.retain(|removed| *removed != Path::new(file));
             among_context_lines = false;
         } else if let Some(file) = line.strip_prefix(DELETES) {
             put(&mut named.edited, file);
@@ -115,6 +127,7 @@ fn named_in(patch: &str) -> Named<'_> {
             among_context_lines = true;
         } else if let (Some(from), Some(to)) = (may_move, line.strip_prefix(MOVES_TO)) {
             put(&mut named.edited, to);
+            named.removed.retain(|removed| *removed != Path::new(to));
             if from != to {
                 put(&mut named.removed, from);
             }

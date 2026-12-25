@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
 
@@ -20,12 +21,15 @@ pub use places::{Placed, is_complete, placed, words_that_run};
 pub(crate) use public::normal;
 pub use public::{PublicCommand, PublicShell};
 pub use readers::only_reads;
+pub(crate) use reading::read_command_in_the_past;
 pub use reading::{
     Place, RanIn, Reading, Unread, WHERE_THE_CHECKOUT_BEGINS, WhyUnread, everything_ran,
-    everything_ran_from, in_the_checkout_around, read_command,
+    everything_ran_from, everything_ran_with_folders_as_named, in_the_checkout_around,
+    read_command,
 };
 pub(crate) use reading::{
-    everything_ran_in_the_past, everything_ran_in_the_past_from, read_command_in_the_past,
+    everything_ran_in_the_past, everything_ran_in_the_past_from,
+    everything_ran_in_the_past_with_folders_as_named,
 };
 use scope::Item;
 pub use scope::{Ran, Scope, Set, Variables, assigned_by, program_named};
@@ -112,10 +116,18 @@ struct Lexer {
     word: Option<Word>,
     pending: Vec<Pending>,
     data_since_paren: Option<usize>,
+    in_arithmetic: Option<Arithmetic>,
+    is_arithmetic_at: HashMap<usize, bool>,
     in_a_test: bool,
     cases: Vec<CasePart>,
     is_cut_off: bool,
     only_finds_its_end: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Arithmetic {
+    Throughout,
+    SinceParen(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +147,8 @@ impl Lexer {
             word: None,
             pending: Vec::new(),
             data_since_paren: None,
+            in_arithmetic: None,
+            is_arithmetic_at: HashMap::new(),
             in_a_test: false,
             cases: Vec::new(),
             is_cut_off: false,
@@ -142,11 +156,22 @@ impl Lexer {
         }
     }
 
-    fn finding_only_its_end(chars: Vec<char>, at: usize) -> Lexer {
+    fn lend_to_one_that_finds_its_end(
+        &mut self,
+        at: usize,
+        in_arithmetic: Option<Arithmetic>,
+    ) -> Lexer {
         Lexer {
             only_finds_its_end: true,
-            ..Lexer::new(chars, at)
+            in_arithmetic,
+            is_arithmetic_at: std::mem::take(&mut self.is_arithmetic_at),
+            ..Lexer::new(std::mem::take(&mut self.chars), at)
         }
+    }
+
+    fn take_back_from(&mut self, inside: &mut Lexer) {
+        self.chars = std::mem::take(&mut inside.chars);
+        self.is_arithmetic_at = std::mem::take(&mut inside.is_arithmetic_at);
     }
 
     fn peek(&self, ahead: usize) -> Option<char> {
@@ -220,10 +245,10 @@ impl Lexer {
     }
 
     fn array_ahead(&mut self) -> Vec<Word> {
-        let mut inside = Lexer::finding_only_its_end(std::mem::take(&mut self.chars), self.at + 1);
+        let mut inside = self.lend_to_one_that_finds_its_end(self.at + 1, None);
         inside.scan_to_closing_paren();
         inside.end_word();
-        self.chars = inside.chars;
+        self.take_back_from(&mut inside);
         inside
             .tokens
             .into_iter()
@@ -249,7 +274,12 @@ impl Lexer {
             word.is_data |= !is_assignment(word);
         }
         self.end_word();
-        if opens_an_array || opens_a_glob || self.opens_arithmetic() {
+        let opens_arithmetic = !opens_an_array && !opens_a_glob && self.opens_arithmetic();
+        if opens_arithmetic {
+            self.in_arithmetic
+                .get_or_insert(Arithmetic::SinceParen(already_open));
+        }
+        if opens_an_array || opens_a_glob || opens_arithmetic {
             self.data_since_paren.get_or_insert(already_open);
         }
     }
@@ -267,13 +297,21 @@ impl Lexer {
             .at
             .checked_sub(1)
             .is_some_and(|before| matches!(self.chars[before], '<' | '>' | '='));
-        if self.only_finds_its_end || self.peek(1) != Some('(') || follows_a_redirect {
+        !follows_a_redirect && self.is_arithmetic_at(self.at)
+    }
+
+    fn is_arithmetic_at(&mut self, at: usize) -> bool {
+        if self.chars.get(at..at + 2) != Some(&['(', '(']) {
             return false;
         }
-        let mut inside = Lexer::finding_only_its_end(std::mem::take(&mut self.chars), self.at + 2);
+        if let Some(known) = self.is_arithmetic_at.get(&at) {
+            return *known;
+        }
+        let mut inside = self.lend_to_one_that_finds_its_end(at + 2, Some(Arithmetic::Throughout));
         let is_closed = inside.scan_to_closing_paren();
         let closes_twice = is_closed && inside.peek(0) == Some(')');
-        self.chars = inside.chars;
+        self.take_back_from(&mut inside);
+        self.is_arithmetic_at.insert(at, closes_twice);
         closes_twice
     }
 
@@ -281,6 +319,9 @@ impl Lexer {
         self.end_word();
         if self.data_since_paren == Some(still_open) {
             self.data_since_paren = None;
+        }
+        if self.in_arithmetic == Some(Arithmetic::SinceParen(still_open)) {
+            self.in_arithmetic = None;
         }
     }
 
@@ -413,20 +454,21 @@ impl Lexer {
 
     fn take_substitution(&mut self) {
         let start = self.at + 2;
-        let mut inside = Lexer::finding_only_its_end(std::mem::take(&mut self.chars), start);
+        let is_arithmetic = self.is_arithmetic_at(self.at + 1);
+        let in_arithmetic = is_arithmetic.then_some(Arithmetic::Throughout);
+        let mut inside = self.lend_to_one_that_finds_its_end(start, in_arithmetic);
         let closed = inside.scan_to_closing_paren();
-        self.chars = inside.chars;
+        self.take_back_from(&mut inside);
         self.at = inside.at;
         self.is_cut_off |= inside.is_cut_off || !closed;
         let script_end = if closed { self.at - 1 } else { self.at };
         let script: String = self.chars[start..script_end].iter().collect();
-        let holds_commands = self.only_finds_its_end || !is_arithmetic(&script);
         let word = self.word();
         word.text.push_str("$(");
         word.text.push_str(&script);
         if closed {
             word.text.push(')');
-            if holds_commands {
+            if !is_arithmetic {
                 word.substitutions.push(script);
             }
         }
@@ -676,6 +718,10 @@ impl Lexer {
                     self.at += if self.peek(1) == Some('&') { 2 } else { 1 };
                     self.tokens.push(Token::Pipe);
                 }
+                '<' if self.in_arithmetic.is_some() && self.peek(1) == Some('<') => {
+                    self.at += 2;
+                    self.word().text.push_str("<<");
+                }
                 '<' | '>' => {
                     let fd = match &self.word {
                         Some(word)
@@ -854,14 +900,6 @@ fn shown(word: &Word) -> String {
     } else {
         word.text.clone()
     }
-}
-
-fn is_arithmetic(script: &str) -> bool {
-    if !script.starts_with('(') {
-        return false;
-    }
-    let mut inside = Lexer::finding_only_its_end(script.chars().collect(), 1);
-    inside.scan_to_closing_paren() && inside.at == inside.chars.len()
 }
 
 fn is_variable_name(name: &str) -> bool {
@@ -1873,7 +1911,7 @@ mod tests {
 
     #[test]
     fn parentheses_left_open_many_times_are_read_without_starting_over_at_each() {
-        for opens in ["((", "a=(", "$((", "(($(", "f("] {
+        for opens in ["((", "a=(", "$((", "(($(", "$(((", "$((($(", "f("] {
             let command = format!("{} git status", opens.repeat(60));
             assert!(!pipelines(&command).is_empty(), "{opens}");
         }

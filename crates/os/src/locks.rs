@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -7,6 +8,7 @@ use crate::name::JobName;
 
 pub const PROC_LOCKS: &str = "/proc/locks";
 pub(crate) const READINGS_OF_LOCKS: usize = 4;
+pub(crate) const HOLDS_A_LOCK: &str = "lock:";
 const BLOCKED_MARK: &str = "->";
 const SERVICE_SUFFIX: &str = ".service";
 
@@ -89,23 +91,57 @@ fn named_in_any_of(
 }
 
 pub fn read_flock_holders(path: &Path) -> std::io::Result<FlockHolders> {
+    let readings = std::iter::repeat_with(|| std::fs::read_to_string(PROC_LOCKS));
+    flock_holders(path, readings.take(READINGS_OF_LOCKS))
+}
+
+fn flock_holders(
+    path: &Path,
+    readings: impl Iterator<Item = std::io::Result<String>>,
+) -> std::io::Result<FlockHolders> {
     let inode = std::fs::metadata(path)?.ino();
     let path = std::fs::canonicalize(path)?;
-    let readings = std::iter::repeat_with(|| std::fs::read_to_string(PROC_LOCKS));
-    let found = named_in_any_of(readings.take(READINGS_OF_LOCKS), inode)?;
-    let opened = |pid: &u32| has_open(*pid, &path);
-    Ok(FlockHolders {
-        holding: found.holding.into_iter().filter(opened).collect(),
-        waiting: found.waiting.into_iter().filter(opened).collect(),
-    })
+    let mut found = named_in_any_of(readings, inode)?;
+    found.holding.retain(|pid| has_open(*pid, &path));
+    found.waiting.retain(|pid| has_open(*pid, &path));
+    if found.holding.is_empty() {
+        found.holding = holding_by_their_open_files(&path, inode)?;
+    }
+    Ok(found)
+}
+
+fn holding_by_their_open_files(path: &Path, inode: u64) -> std::io::Result<Vec<u32>> {
+    let mut holding: Vec<u32> = std::fs::read_dir("/proc")?
+        .filter_map(|process| process.ok()?.file_name().to_str()?.parse().ok())
+        .filter(|pid| {
+            opened_as(*pid, path).any(|fd| {
+                std::fs::read_to_string(Path::new(&format!("/proc/{pid}/fdinfo")).join(fd))
+                    .is_ok_and(|told| tells_of_a_flock_taken_by(&told, *pid, inode))
+            })
+        })
+        .collect();
+    holding.sort_unstable();
+    Ok(holding)
+}
+
+fn tells_of_a_flock_taken_by(fdinfo: &str, pid: u32, inode: u64) -> bool {
+    fdinfo
+        .lines()
+        .filter_map(|line| Flock::parse(line.strip_prefix(HOLDS_A_LOCK)?))
+        .any(|flock| (flock.pid, flock.inode) == (pid, inode))
+}
+
+fn opened_as(pid: u32, path: &Path) -> impl Iterator<Item = OsString> + '_ {
+    std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(move |fd| std::fs::read_link(fd.path()).is_ok_and(|target| target == path))
+        .map(|fd| fd.file_name())
 }
 
 fn has_open(pid: u32, path: &Path) -> bool {
-    let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
-        return false;
-    };
-    fds.filter_map(Result::ok)
-        .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|target| target == path))
+    opened_as(pid, path).next().is_some()
 }
 
 fn parse_job_of_cgroup(cgroup: &str) -> Option<JobName> {
@@ -122,7 +158,35 @@ pub(crate) fn read_job_of_process(pid: u32) -> Option<JobName> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FlockHolders, named_in_any_of, parse_flock_holders, parse_job_of_cgroup};
+    use std::fs::File;
+
+    use super::{
+        FlockHolders, flock_holders, named_in_any_of, parse_flock_holders, parse_job_of_cgroup,
+    };
+
+    #[test]
+    fn a_holder_the_kernel_skipped_in_every_reading_is_found_by_its_open_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.lock");
+        let held = File::create(&path).unwrap();
+        let _only_opened = File::open(&path).unwrap();
+        let holding_when_every_reading_skips_it = || {
+            let readings = (0..super::READINGS_OF_LOCKS).map(|_| Ok(String::new()));
+            flock_holders(&path, readings).unwrap().holding
+        };
+        assert!(
+            holding_when_every_reading_skips_it().is_empty(),
+            "a process that only has the file open holds no lock"
+        );
+        held.lock().unwrap();
+        assert_eq!(
+            holding_when_every_reading_skips_it(),
+            [std::process::id()],
+            "locks taken and let go meanwhile can hide a holder from every reading of /proc/locks: ask the open files of the processes before saying that nobody holds it"
+        );
+        held.unlock().unwrap();
+        assert!(holding_when_every_reading_skips_it().is_empty());
+    }
 
     #[test]
     fn a_holder_or_waiter_the_kernel_skipped_in_all_readings_but_one_is_still_named() {

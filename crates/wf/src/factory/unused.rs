@@ -162,6 +162,7 @@ impl Factory {
                 .hooks
                 .iter()
                 .any(|hooked| hooked.name == checked_line::NAME),
+            "watches_guard" => self.guards.watches_any(),
             _ => return None,
         })
     }
@@ -266,6 +267,7 @@ mod tests {
         }),
         ("refuses_up_when", |f| f.refuses_up_when(|| None)),
         ("softens_guard", |f| f.softens_guard("no-fold")),
+        ("watches_guard", |f| f.watches_guard("no-fold")),
         (
             "tells_a_session_what_it_still_holds",
             Factory::tells_a_session_what_it_still_holds,
