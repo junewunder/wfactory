@@ -1,4 +1,6 @@
 mod hooks;
+mod json_in_place;
+mod mcp_entry;
 mod whose;
 
 use std::path::{Component, Path, PathBuf};
@@ -9,7 +11,7 @@ use anyhow::Context;
 use machines::Machine;
 use machines::stand_in::{Event, State};
 use serde::Serialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use crate::mcp::{METHOD_NOT_FOUND, PROTOCOL_VERSIONS};
 use crate::output::Render;
@@ -277,16 +279,6 @@ impl Install {
         )
     }
 
-    pub fn mcp_entry(&self) -> Value {
-        let name = &self.name;
-        let launcher = self.launcher_path();
-        let start = format!(
-            "top=$(git rev-parse --show-toplevel 2>/dev/null) || {{ echo \"{name}: its harness did not start: git finds no checkout around this folder\" >&2; exit 1; }}; exec sh \"$top/{}\"",
-            launcher.display()
-        );
-        json!({ "command": "sh", "args": ["-c", start] })
-    }
-
     fn plan_launcher(&self, top: &Path, which: Which) -> anyhow::Result<Planned> {
         let (launcher, text, mark, called) = match which {
             Which::Mcp => (
@@ -364,58 +356,6 @@ impl Install {
                 launcher: self.hook_launcher_path(),
             },
             checked_line: None,
-        })
-    }
-
-    fn plan_mcp_json(&self, top: &Path) -> anyhow::Result<Planned> {
-        let path = top.join(MCP_JSON);
-        let entry = self.mcp_entry();
-        let mut file = read_json_object(&path, "{\"mcpServers\": {}}")?;
-        let servers = file
-            .entry("mcpServers")
-            .or_insert_with(|| Value::Object(Map::new()));
-        let Value::Object(servers) = servers else {
-            anyhow::bail!(
-                "{}'s mcpServers is not an object, so mcp --install leaves it: make it one",
-                path.display()
-            );
-        };
-        let done = match servers.get(MCP_SERVER) {
-            None => Written::Added,
-            Some(found) if *found == entry => Written::Unchanged,
-            Some(_) => Written::Updated,
-        };
-        servers.insert(String::from(MCP_SERVER), entry);
-        Planned::json(path, done, file)
-    }
-
-    pub fn mcp_json_drift(&self, top: &Path) -> Option<McpJsonDrift> {
-        self.checks_repo(top).ok()?;
-        let found = match std::fs::read_to_string(top.join(MCP_JSON)) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Found::NoFile,
-            Err(_) => Found::Unreadable,
-            Ok(text) => match serde_json::from_str::<Value>(&text) {
-                Err(_) => Found::NotJson,
-                Ok(file) => match file
-                    .get("mcpServers")
-                    .and_then(|servers| servers.get(MCP_SERVER))
-                {
-                    None => Found::NoEntry,
-                    Some(entry) if *entry == self.mcp_entry() => {
-                        if std::fs::read(top.join(self.launcher_path()))
-                            .is_ok_and(|held| held == self.launcher().as_bytes())
-                        {
-                            return None;
-                        }
-                        Found::OtherLauncher
-                    }
-                    Some(_) => Found::Differs,
-                },
-            },
-        };
-        Some(McpJsonDrift {
-            found,
-            run: format!("{} mcp --install", self.name),
         })
     }
 }
@@ -740,6 +680,8 @@ pub enum Found {
     Unreadable,
     NoEntry,
     Differs,
+    NotOurs,
+    Twice,
     OtherLauncher,
 }
 
@@ -759,6 +701,18 @@ impl McpJsonDrift {
             Found::Differs => format!(
                 "the repo's {MCP_JSON} has a {MCP_SERVER} server other than the one install writes"
             ),
+            Found::NotOurs => {
+                return format!(
+                    "the repo's {MCP_JSON} has a {MCP_SERVER} server that install did not write, so sessions you start here may not get wf's tools: rename or remove that server, then run `{}`",
+                    self.run
+                );
+            }
+            Found::Twice => {
+                return format!(
+                    "the repo's {MCP_JSON} holds mcpServers or its {MCP_SERVER} server twice, so sessions you start here may not get wf's tools: keep one of them, then run `{}`",
+                    self.run
+                );
+            }
             Found::OtherLauncher => format!(
                 "the launcher the repo's {MCP_JSON} starts is missing or is not the one install writes"
             ),
