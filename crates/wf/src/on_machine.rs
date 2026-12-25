@@ -13,6 +13,7 @@ pub const SENT_TO: &str = "sent-to-machine";
 const FLAG: &str = "--machine";
 const FLAG_WITH_VALUE: &[u8] = b"--machine=";
 const SSH: &str = "ssh";
+const STATUS: &str = "status";
 const SSH_FAILED: i32 = 255;
 const SSH_OPTIONS: [&str; 9] = [
     "-T",
@@ -76,14 +77,16 @@ pub fn run(
 }
 
 pub fn refuse_a_name_left_over(matches: &clap::ArgMatches) -> anyhow::Result<()> {
+    let shows_status = matches.subcommand_name() == Some(STATUS);
     let mut at = Some(matches);
     while let Some(matches) = at {
-        if matches
-            .try_get_one::<String>(SENT_TO)
-            .ok()
-            .flatten()
-            .is_some()
-        {
+        let name = matches.try_get_one::<String>(SENT_TO).ok().flatten();
+        if name.is_some_and(String::is_empty) {
+            anyhow::ensure!(
+                shows_status,
+                "a value is required for {FLAG}: only status takes it without a machine's name, to show every factory on this machine"
+            );
+        } else if name.is_some() {
             anyhow::bail!("give {FLAG} once, with one machine's name: nothing ran");
         }
         at = matches.subcommand().map(|(_, below)| below);

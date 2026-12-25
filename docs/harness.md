@@ -431,6 +431,9 @@ Everything it promises nothing about is the factory's own Rust.
   An ignored file that a program or session made and still needs after a wait is gone, so have `prepare` make it.
   Running jobs keep going.
   `clean`, for a factory that is not running, removes what lanes keep between units, so `prepare` runs again there too on the trees of waiting units.
+- `status --machine`, with no name after it, changes no file of any factory it shows.
+  It reads this machine's list, one file for each factory in `~/.local/state/wf/factories`, which a command writes when it opens a factory's state.
+  A state in a temporary folder or inside another factory's state directory is not entered, and neither is that of a trial, or of a test that sets `WF_ADMISSION_DIR`, which has a list in that folder.
 - A backup has its name only once it is whole.
   `backup DIR` copies the state, the log and the commits of unfinished units into a new folder in DIR while lanes work, and `Factory::backs_up_every` has lanes do it and keep the newest few.
   Uncommitted work is in no backup.

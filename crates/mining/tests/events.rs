@@ -126,6 +126,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "copy.tree_kept",
     "down.in_flight_unread",
     "down.keeper_not_started",
+    "factories_here.not_entered",
     "fence.not_closed",
     "fence.push_refused",
     "gather.picture_left_out",

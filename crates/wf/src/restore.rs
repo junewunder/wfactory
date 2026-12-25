@@ -17,7 +17,7 @@ use crate::backup::{
     ABOUT_FILE, About, BRANCHES, BUNDLE_FILE, GIT_LIMIT, Refs, WF_REFS, one_a_line, refs_in,
     remove_if_there,
 };
-use crate::commands::{DATABASE_FILE, open_store};
+use crate::commands::{DATABASE_FILE, open_store_being_restored};
 use crate::logging::LOG_FILE;
 use crate::move_back::SET_ASIDE_DIR;
 use crate::output::Render;
@@ -334,7 +334,7 @@ impl Restore<'_> {
             ids,
         )
         .context("restored nothing: cannot copy the state of the backup")?;
-        let mut store = open_store(prepared.dir(), now)?;
+        let mut store = open_store_being_restored(prepared.dir(), now)?;
         let note = format!(
             "restored from the backup made at {}: what ran then does not go on",
             crate::up::local_time(about.made_at)

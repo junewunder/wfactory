@@ -9,6 +9,7 @@ use jiff::Timestamp;
 use super::Factory;
 use super::news::attend;
 use super::run_changes::{go_on, grant, hold, resize};
+use super::status::shows_every_factory;
 use crate::cli::{FactoryCli, FactoryCommand, Global};
 use crate::hand::Hand;
 use crate::output::{self, Output};
@@ -25,6 +26,7 @@ impl Factory {
                 return ExitCode::FAILURE;
             }
         };
+        crate::factories_here::name_this_factory(&self.name);
         lane::share_github_file(lane::github_file());
         let kinds: Vec<&str> = self.programs.kinds().collect();
         let about = format!(
@@ -216,6 +218,9 @@ impl Factory {
                 })
             }
             FactoryCommand::Restore(args) => self.restore(args, &cli.global),
+            FactoryCommand::Status(args) if cli.machine.as_deref() == Some("") => {
+                shows_every_factory(args, &cli.global)
+            }
             FactoryCommand::Status(args) => self.answers_status(args, &cli.global),
             FactoryCommand::Unapproved(args) => {
                 crate::run(&cli.global, "unapproved", |state_dir, clock, out| {

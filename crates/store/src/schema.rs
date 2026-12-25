@@ -1058,6 +1058,24 @@ pub fn open_with_no_shared_index(path: &Path) -> Result<(Connection, Uuid, bool)
     .map(|(id, migrated)| (conn, id, migrated))
 }
 
+pub fn too_new(conn: &Connection, found: i64, supported: i64) -> Error {
+    let recorded = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [SCHEMA_REV_KEY],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap_or_default();
+    let revision = recorded
+        .strip_prefix(&format!("{found}:"))
+        .unwrap_or_default();
+    Error::SchemaTooNew {
+        found,
+        supported,
+        install: crate::install_wf(revision),
+    }
+}
+
 fn set_up(
     conn: &mut Connection,
     id_if_new: Uuid,
@@ -1811,21 +1829,7 @@ fn migrate_after(
         return Err(Error::MovingBack);
     }
     if found > supported {
-        let recorded = tx
-            .query_row(
-                "SELECT value FROM meta WHERE key = ?1",
-                [SCHEMA_REV_KEY],
-                |row| row.get::<_, String>(0),
-            )
-            .unwrap_or_default();
-        let revision = recorded
-            .strip_prefix(&format!("{found}:"))
-            .unwrap_or_default();
-        return Err(Error::SchemaTooNew {
-            found,
-            supported,
-            install: crate::install_wf(revision),
-        });
+        return Err(too_new(&tx, found, supported));
     }
     if found < supported && open_run == OpenRun::KeepsItsSchema {
         refuse_to_strand_the_open_run(&tx, found, supported)?;
