@@ -81,10 +81,8 @@ impl<'a> Asked<'a> {
         top: &Path,
         checkouts: &'a CheckoutsThen,
     ) -> Option<Asked<'a>> {
-        let edits = self
-            .edits()
-            .iter()
-            .map(|Edited { file, in_checkout }| {
+        let seen_from_there = |files: &[Edited]| -> Vec<Edited> {
+            let from_there = |Edited { file, in_checkout }: &Edited| {
                 if checkouts.others_possible(file).any(|other| other == top) {
                     Edited::inside(top, file.clone())
                 } else {
@@ -93,10 +91,14 @@ impl<'a> Asked<'a> {
                         in_checkout: in_checkout.clone(),
                     }
                 }
-            })
-            .collect::<Vec<_>>();
+            };
+            files.iter().map(from_there).collect()
+        };
+        let edits = seen_from_there(self.edits());
+        let written = seen_from_there(self.written());
         Asked::in_the_past(self.event, checkouts).map(|asked| Asked {
             edits: OnceCell::from(edits),
+            written: OnceCell::from(written),
             ..asked
         })
     }
@@ -134,7 +136,7 @@ impl Guard {
                 });
             }
             let others_possible: HashSet<&Path> = asked
-                .edited_files()
+                .written_files()
                 .into_iter()
                 .flat_map(|file| checkouts.others_possible(file))
                 .collect();

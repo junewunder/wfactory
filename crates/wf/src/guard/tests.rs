@@ -116,6 +116,30 @@ fn a_glob_is_read_from_the_top_of_the_checkout_and_an_absolute_one_from_the_root
 }
 
 #[test]
+fn a_file_is_written_by_an_edit_or_a_shell_call_and_found_through_a_link() {
+    let checkout = tempfile::tempdir().unwrap();
+    let top = checkout.path().canonicalize().unwrap();
+    for folder in [".git", "made", "deep"] {
+        std::fs::create_dir(top.join(folder)).unwrap();
+    }
+    std::os::unix::fs::symlink("made", top.join("linked")).unwrap();
+    let writes = Pattern::Writes(vec![String::from("made/**")]);
+    for (example, stopped) in [
+        (Example::runs("sed -i s/a/b/ ../made/a"), true),
+        (Example::runs("cd .. && echo a > linked/new"), true),
+        (Example::edits("../linked/new"), true),
+        (Example::runs("cat ../made/a"), false),
+        (Example::runs("cp ../made/a b"), false),
+        (Example::edits("made/a"), false),
+    ] {
+        let mut event = example.event();
+        event.folder = top.join("deep");
+        let asked = Asked::of(&event, None).unwrap();
+        assert_eq!(writes.matches(&asked).unwrap(), stopped, "{example:?}");
+    }
+}
+
+#[test]
 fn a_patch_that_edits_several_files_is_stopped_for_any_of_them_and_the_log_names_all() {
     let mut event = Example::edits("a.rs").event();
     event.app = hook::App::Codex;

@@ -7,6 +7,7 @@ pub mod kept;
 pub mod killing;
 pub mod no_verify;
 pub mod packs;
+pub mod switch_off;
 pub mod tried;
 pub mod uncommitted;
 
@@ -19,6 +20,7 @@ pub fn all() -> Vec<Guard> {
         earlier_edits::untouched(),
         earlier_edits::mixed(),
         killing::guard(),
+        switch_off::guard(),
     ]
 }
 
@@ -26,6 +28,8 @@ pub fn all() -> Vec<Guard> {
 mod tests {
     #[test]
     fn every_guard_here_is_whole_and_right_about_its_own_examples() {
-        assert_eq!(wf::guard::faults(&super::all()), [""; 0]);
+        let mut guards = super::all();
+        guards.push(super::switch_off::harness_source(&["harness/src/", "a.rs"]));
+        assert_eq!(wf::guard::faults(&guards), [""; 0]);
     }
 }

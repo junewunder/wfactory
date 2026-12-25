@@ -48,7 +48,7 @@ fn with_all_of(ours: &Value, held: &Value) -> Value {
     held.iter().chain(missing).cloned().collect()
 }
 
-fn where_it_is_or_would_be(path: &Path) -> PathBuf {
+pub fn where_it_is_or_would_be(path: &Path) -> PathBuf {
     followed(path, LINKS_FOLLOWED)
 }
 

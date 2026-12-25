@@ -27,6 +27,8 @@ const QUEUE_KIND: &str
 const SHARED_SCOPE: &str
 const Submitter::ALL: [Submitter; _], in impl Submitter
 const first_look::HANDLER: hook::Handler
+const guard::HOOK_LAUNCHER: &str
+const guard::HOOK_LAUNCHER_MARK: &str
 const guard::REFUSALS_DIR: &str
 const last_look::HANDLER: hook::Handler
 const report::BASH_TOOL: &str
@@ -821,6 +823,7 @@ field guard::Pack::name: String
 field guard::Pattern::Edits::0: Vec<String>
 field guard::Pattern::Runs::0: Vec<guard::CommandLine>
 field guard::Pattern::Where::0: fn(&guard::Asked<'_>) -> bool
+field guard::Pattern::Writes::0: Vec<String>
 field hook::Answer::ForAgent::0: String
 field hook::Answer::ForBoth::agent: String
 field hook::Answer::ForBoth::person: String
@@ -2865,6 +2868,7 @@ fn guard::Asked::event(&self) -> &hook::Event, in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran(&self) -> &[report::shell::Ran], in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::time_left(&self) -> Option<std::time::Duration>, in impl<'a> guard::Asked<'a>
+fn guard::Asked::written_files(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::CheckoutsThen::around<'p>(&self, &'p std::path::Path) -> Option<&'p std::path::Path>, in impl guard::CheckoutsThen
 fn guard::CheckoutsThen::new(impl IntoIterator<Item = std::path::PathBuf>, impl IntoIterator<Item = std::path::PathBuf>) -> guard::CheckoutsThen, in impl guard::CheckoutsThen
 fn guard::CommandLine::new(&str, &[&str]) -> guard::CommandLine, in impl guard::CommandLine
@@ -2875,6 +2879,7 @@ fn guard::Guard::on_a_past_call(&self, &hook::Event, &guard::CheckoutsThen) -> a
 fn guard::faults(&[guard::Guard]) -> Vec<String>
 fn guard::forget_refusals(&std::path::Path, impl Fn(&guard::KeptRefusals) -> anyhow::Result<bool>) -> anyhow::Result<()>
 fn guard::kept_refusals(&std::path::Path) -> anyhow::Result<Vec<guard::KeptRefusals>>
+fn guard::where_it_is_or_would_be(&std::path::Path) -> std::path::PathBuf
 fn harness_tools() -> impl Iterator<Item = &'static str>
 fn hook::App::edited_files(self, &hook::Call) -> Vec<&std::path::Path>, in impl hook::App
 fn hook::App::has_a_tool_that_changes_no_file(self, &hook::Call) -> bool, in impl hook::App
@@ -6265,6 +6270,7 @@ variant guard::InThePast::Stops, open
 variant guard::Pattern::Edits(), open
 variant guard::Pattern::Runs(), open
 variant guard::Pattern::Where(), open
+variant guard::Pattern::Writes(), open
 variant hook::Answer::ForAgent(), open
 variant hook::Answer::ForBoth {}, open
 variant hook::Answer::ForPerson(), open
