@@ -9,6 +9,7 @@ use os::Os;
 use store::Store;
 use tracker::{LaneWaits, Run, RunId, Runs, STACK_LANDER_SEAT, ScopeSeats, Tracker};
 
+use crate::failing_keepers::WatchesKeepers;
 use crate::question_defaults::QuestionDefaults;
 use crate::scope::{SHARED_SCOPE, Scopes};
 use crate::work::{CheckRunTag, SessionCopyTag, SessionJobTag, StepTag};
@@ -207,6 +208,7 @@ pub struct Keeper<'a> {
     scopes: Option<&'a Scopes>,
     grace: GraceWatch,
     question_defaults: QuestionDefaults,
+    keepers: WatchesKeepers<'a>,
 }
 
 #[derive(Debug, Default)]
@@ -320,6 +322,7 @@ impl<'a> Keeper<'a> {
             scopes: None,
             grace: GraceWatch::default(),
             question_defaults: QuestionDefaults::default(),
+            keepers: WatchesKeepers::default(),
         }
     }
 
@@ -330,6 +333,11 @@ impl<'a> Keeper<'a> {
 
     pub fn questions_take_defaults_after(mut self, shortest: Option<SignedDuration>) -> Keeper<'a> {
         self.question_defaults.shortest = shortest;
+        self
+    }
+
+    pub fn watching_keepers_of(mut self, manager: &'a dyn Os) -> Keeper<'a> {
+        self.keepers.manager = Some(manager);
         self
     }
 
@@ -436,6 +444,9 @@ impl<'a> Keeper<'a> {
         }
         if let Err(why) = crate::overload_watch::watch_load(self.store, self.os, &run, now) {
             tracing::warn!(name: "keeper.load_unread", run = run.id.0, why = %why, "keeper.load_unread");
+        }
+        if let Err(why) = self.keepers.look(self.store, now) {
+            tracing::warn!(name: "keeper.keepers_not_told", run = run.id.0, why = %why, "keeper.keepers_not_told");
         }
         let anything_alive = stack_gate_left || seen.values().any(Seen::alive);
         if run.past_until(now) && !anything_alive && !lander_wanted && !scope_lander_wanted {

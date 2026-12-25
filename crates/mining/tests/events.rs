@@ -171,6 +171,8 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "keeper.failed",
     "keeper.failed_starts_still_counted: the service manager still counts this keeper's earlier failed starts, so it may wait minutes before it starts the keeper again",
     "keeper.hand_hold_not_ended",
+    "keeper.keepers_not_told",
+    "keeper.keepers_unread",
     "keeper.landings_unread",
     "keeper.load_unread",
     "keeper.on_down_failed",

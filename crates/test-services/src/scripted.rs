@@ -7,8 +7,8 @@ use std::time::Duration;
 use os::{
     ADMISSION_WAIT, Admission, Admits, Cores, Disk, ForgetError, FoundProgram, Gate, HeldFolder,
     HeldPeak, InLine, InstallError, Installed, JobName, JobSpec, Lingering, Memory, NotAdmitted,
-    Observed, Os, Promised, Reserved, SERVICE_MANAGER, Service, StartError, TimedCommand,
-    Unreachable, WithFiles, fence_refusal, systemd_unit_env, systemd_unit_text,
+    Observed, Os, Promised, Reserved, SERVICE_MANAGER, Service, ServiceSeen, StartError,
+    TimedCommand, Unreachable, WithFiles, fence_refusal, systemd_unit_env, systemd_unit_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +25,7 @@ pub enum Call {
     CpuUsed(JobName),
     InstallService(Service),
     ServiceEnv(JobName),
+    Services(String),
     StartService { name: JobName, restart: bool },
     SetTimer(TimedCommand),
     RemoveTimer(JobName),
@@ -91,6 +92,7 @@ struct Script {
     started: BTreeMap<JobName, JobSpec>,
     hooks: Hooks,
     installed: BTreeMap<JobName, String>,
+    services: Vec<ServiceSeen>,
     timers: BTreeMap<JobName, TimedCommand>,
     lingering: Option<Lingering>,
     other_factories_unnamed: bool,
@@ -120,6 +122,7 @@ impl Default for Script {
             peaks: BTreeMap::new(),
             with_files: BTreeMap::new(),
             installed: BTreeMap::new(),
+            services: Vec::new(),
             timers: BTreeMap::new(),
             lingering: None,
             other_factories_unnamed: false,
@@ -306,6 +309,10 @@ impl Scripted {
         self.script()
             .held_unread
             .insert(name.clone(), why.to_owned());
+    }
+
+    pub fn set_services(&self, services: Vec<ServiceSeen>) {
+        self.script().services = services;
     }
 
     pub fn set_lingering(&self, lingering: Lingering) {
@@ -573,6 +580,13 @@ impl Os for Scripted {
             .installed
             .get(name)
             .map(|text| systemd_unit_env(text)))
+    }
+
+    fn services(&self, prefix: &str) -> Result<Vec<ServiceSeen>, Unreachable> {
+        let script = self.record(Call::Services(prefix.to_owned()))?;
+        let mut services = script.services.clone();
+        services.retain(|service| service.name.as_str().starts_with(prefix));
+        Ok(services)
     }
 
     fn start_service(&self, name: &JobName, restart: bool) -> Result<(), Unreachable> {

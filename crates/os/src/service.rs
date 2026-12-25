@@ -99,6 +99,29 @@ pub fn systemd_unit_env(text: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
+pub(crate) fn unit_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut within = false;
+    let mut escaped = false;
+    for ch in line.chars() {
+        if ch == ' ' && !within {
+            words.push(std::mem::take(&mut word));
+            continue;
+        }
+        word.push(ch);
+        if ch == '"' && !escaped {
+            within = !within;
+        }
+        escaped = ch == '\\' && !escaped;
+    }
+    words.push(word);
+    words
+        .iter()
+        .map(|word| unquoted(word).replace("$$", "$"))
+        .collect()
+}
+
 fn unquoted(word: &str) -> String {
     let inner = word
         .strip_prefix('"')

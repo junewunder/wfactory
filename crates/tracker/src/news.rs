@@ -19,6 +19,7 @@ use crate::failed_stacks::failures_told;
 use crate::flaky_tests::told_flaky;
 use crate::held_watch::holds_told;
 use crate::incidents::{Incident, IncidentUnit, incidents};
+use crate::keeper_watch::keepers_still_failing;
 use crate::landing_watch::stalls_not_over;
 use crate::lane_waits::{
     LaneWait, PROGRAM_MISSING_ENDED, paused_for_the_missing_program, pauses_started,
@@ -51,6 +52,7 @@ pub enum NewsKind {
     HeldLong,
     PlannedCommandFailed,
     PlannedCommandMissed,
+    KeeperFailing,
     ConflictsAgain,
     Landed,
     Finished,
@@ -87,6 +89,7 @@ impl NewsKind {
         NewsKind::HeldLong,
         NewsKind::PlannedCommandFailed,
         NewsKind::PlannedCommandMissed,
+        NewsKind::KeeperFailing,
         NewsKind::ConflictsAgain,
         NewsKind::Landed,
         NewsKind::Finished,
@@ -115,7 +118,8 @@ impl NewsKind {
             | NewsKind::AllWaitOnTheOwner
             | NewsKind::HeldLong
             | NewsKind::PlannedCommandFailed
-            | NewsKind::PlannedCommandMissed => Tier::Wake,
+            | NewsKind::PlannedCommandMissed
+            | NewsKind::KeeperFailing => Tier::Wake,
             NewsKind::ConflictsAgain
             | NewsKind::Landed
             | NewsKind::Finished
@@ -150,6 +154,7 @@ impl NewsKind {
             NewsKind::HeldLong => "held_long",
             NewsKind::PlannedCommandFailed => "planned_command_failed",
             NewsKind::PlannedCommandMissed => "planned_command_missed",
+            NewsKind::KeeperFailing => "keeper_failing",
             NewsKind::ConflictsAgain => "conflicts_again",
             NewsKind::Landed => "landed",
             NewsKind::Finished => "finished",
@@ -300,6 +305,8 @@ pub struct NewsItem {
     pub output: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub planned_command: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keeper: Option<String>,
     pub says: String,
 }
 
@@ -331,6 +338,7 @@ impl NewsItem {
             failures: None,
             output: None,
             planned_command: None,
+            keeper: None,
             says,
         }
     }
@@ -1095,6 +1103,15 @@ fn read(
         };
         let mut item = NewsItem::new(kind, wrong.at, wrong.says);
         item.planned_command = Some(wrong.command.id);
+        items.push(item);
+    }
+    for told in keepers_still_failing(conn, after.transition, cursor.transition)? {
+        let mut item = NewsItem::new(
+            NewsKind::KeeperFailing,
+            time("transition", "at", told.at)?,
+            told.says,
+        );
+        item.keeper = Some(told.keeper);
         items.push(item);
     }
     items.extend(usage_pauses(conn, &unserved, after, cursor)?);
