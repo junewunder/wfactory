@@ -25,7 +25,7 @@ use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 
 pub const CHECK_STEP: &str = "check";
-pub const OUTPUT_TAIL_BYTES: u64 = 4000;
+pub const OUTPUT_TAIL_BYTES: u64 = jobs::CUT_KEEPS_BYTES;
 pub const NOT_AT_CANDIDATE: &str = "the workspace is not at the candidate";
 pub const NO_CHECKS: &str = "no checks were given";
 

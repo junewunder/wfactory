@@ -523,6 +523,17 @@ fn waits_of_units(conn: &Connection) -> Result<BTreeMap<UnitId, Vec<UnitId>>, Er
     Ok(waits)
 }
 
+pub fn jobs_waited_for(conn: &Connection) -> Result<BTreeSet<jobs::JobId>, Error> {
+    Ok(open_waits(conn, "'claimed', 'waiting'")?
+        .into_iter()
+        .flat_map(|WaitRow { input, .. }| input.on)
+        .filter_map(|on| match on {
+            On::Job(id) => Some(id),
+            On::Unit(_) | On::Question(_) | On::Probe { .. } | On::Time(_) => None,
+        })
+        .collect())
+}
+
 fn needs_on_units(conn: &Connection) -> Result<BTreeMap<UnitId, Vec<UnitId>>, Error> {
     let mut needs: BTreeMap<UnitId, Vec<UnitId>> = BTreeMap::new();
     let rows: Vec<(i64, i64)> = conn

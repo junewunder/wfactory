@@ -353,6 +353,18 @@ impl Factory {
                 time,
             ),
             limit(
+                "job_outputs_whole_for",
+                "how long a job's output stays whole after the job ended",
+                &self.job_outputs_whole_for,
+                time,
+            ),
+            limit(
+                "job_outputs_at_most",
+                "size of all job outputs above which the oldest are cut to their end",
+                &self.job_outputs_at_most,
+                bytes,
+            ),
+            limit(
                 "stack_lander_keeps_at_most",
                 "ignored files the stack lander's tree keeps between gates",
                 &self.stack_lander_keeps,

@@ -76,6 +76,7 @@ pub struct Tidied {
     pub deleted_refs: Vec<String>,
     pub builds: crate::entries::Pruned,
     pub gave_back: Vec<PathBuf>,
+    pub outputs_cut: jobs::OutputsCut,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -395,6 +396,12 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     jobs.observe_all(now)?;
     jobs.sweep()?;
     drop(jobs);
+    tidied.outputs_cut = crate::old_outputs::cut_old_outputs(
+        setup.store,
+        &setup.state_dir,
+        &setup.settings.job_outputs_kept,
+        now,
+    )?;
     let mut places = left_places(&setup.state_dir, &units, &open_sessions)?;
     if !places.is_empty() {
         let look = Look::now(setup.store, setup.os)?;
