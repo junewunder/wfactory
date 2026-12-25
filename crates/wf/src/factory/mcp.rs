@@ -767,6 +767,7 @@ impl Factory {
                         branch: &branch,
                         scopes: scopes.as_ref(),
                         landing_limit,
+                        fetched_base: None,
                     };
                     let no_lander = no_lander_for_its_work(&mut store, &landers, &settled)
                         .map(|says| format!("{says} "))

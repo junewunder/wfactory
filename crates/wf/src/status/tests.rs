@@ -32,6 +32,7 @@ const NO_SCOPES: Landers<'static> = Landers {
     branch: "main",
     scopes: None,
     landing_limit: lane::LANDING_LIMIT,
+    fetched_base: None,
 };
 const TTL: SignedDuration = SignedDuration::from_hours(2);
 const WAIT: SignedDuration = SignedDuration::from_mins(5);
@@ -564,6 +565,7 @@ fn with_scopes_status_shows_the_shared_lander_each_scope_lander_with_work_or_lef
             branch: "main",
             scopes: Some(&scopes),
             landing_limit: lane::LANDING_LIMIT,
+            fetched_base: None,
         },
         None,
     )
@@ -728,6 +730,7 @@ fn status_shows_a_running_scope_lander_even_after_its_queue_empties() {
             branch: "main",
             scopes: Some(&zelda_and_link()),
             landing_limit: lane::LANDING_LIMIT,
+            fetched_base: None,
         },
         None,
     )
@@ -4270,19 +4273,27 @@ fn members_that_keep_running() -> test_services::Scripted {
 
 fn keeper_looks(db: &Db, os: &test_services::Scripted, second: i64) -> super::Status {
     let mut store = db.store();
-    keeper_keeps(&mut store, db, os, second);
+    keeper_keeps(&mut store, db, os, None, second);
     status(&mut store, os, at(second), None, &NO_SCOPES, None).unwrap()
 }
 
-fn keeper_keeps(store: &mut Store, db: &Db, os: &test_services::Scripted, second: i64) {
+fn keeper_keeps(
+    store: &mut Store,
+    db: &Db,
+    os: &test_services::Scripted,
+    lands_on: Option<&lane::Repo>,
+    second: i64,
+) {
     let output = db.path.with_file_name("jobs");
     let build = os::Build::of(b"the build this test runs");
     let clock = VirtualClock::new(at(second));
     let launch = |_: lane::Member, _: &tracker::Run| job_request("member", "/", &output);
     let installed = |_: &Path| Ok(build.clone());
-    lane::Keeper::new(store, os, &clock, &launch, build.clone(), &installed)
-        .keep(&mut || Ok(()))
-        .unwrap();
+    let mut keeper = lane::Keeper::new(store, os, &clock, &launch, build.clone(), &installed);
+    if let Some(base) = lands_on {
+        keeper = keeper.landings_move(base.clone());
+    }
+    keeper.keep(&mut || Ok(())).unwrap();
 }
 
 fn stalls_told(store: &Store, after: Cursor, second: i64) -> Vec<String> {
@@ -4524,6 +4535,128 @@ fn a_pull_request_that_waited_all_along_stalls_landing_though_an_older_one_was_j
         stalled.says.contains("the oldest #7 \"Update guide\""),
         "{}",
         stalled.says
+    );
+}
+
+struct Checkout {
+    dir: tempfile::TempDir,
+    repo: lane::Repo,
+}
+
+impl Checkout {
+    fn new() -> Checkout {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = lane::Repo::new(dir.path());
+        let checkout = Checkout { dir, repo };
+        checkout.git(&["init", "-q"], 0);
+        checkout
+    }
+
+    fn git(&self, args: &[&str], second: i64) -> String {
+        let date = format!("@{} +0000", at(second).as_second());
+        let ran = std::process::Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(self.dir.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_COMMITTER_DATE", date)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "git {args:?}: {ran:?}");
+        String::from_utf8(ran.stdout).unwrap().trim().to_owned()
+    }
+
+    fn fetches_a_landing(&self, second: i64) {
+        let message = format!("landed elsewhere at {second}");
+        self.git(&["commit", "-q", "--allow-empty", "-m", &message], second);
+        self.git(&["update-ref", "refs/remotes/origin/main", "HEAD"], second);
+    }
+
+    fn landers(&self) -> Landers<'_> {
+        Landers {
+            fetched_base: Some(super::FetchedBase {
+                repo: &self.repo,
+                read_within: std::time::Duration::from_secs(60),
+            }),
+            ..NO_SCOPES
+        }
+    }
+
+    fn status(&self, db: &Db, os: &test_services::Scripted, second: i64) -> super::Status {
+        status(&mut db.store(), os, at(second), None, &self.landers(), None).unwrap()
+    }
+}
+
+#[test]
+fn another_factorys_landing_keeps_every_alarm_of_stopped_landing_quiet_for_the_whole_limit() {
+    const MINUTE: i64 = 60;
+    let probe = lane::STACK_LANDER_PR_PROBE;
+    for own_landing in [Some(5 * MINUTE), None] {
+        let db = Db::new();
+        let mut store = db.store();
+        let os = members_that_keep_running();
+        let checkout = Checkout::new();
+        up(&mut store, 0);
+        checkout.fetches_a_landing(1);
+        let (unit, _) = passes_and_waits(&mut store, "Repair parser", probe, 10);
+        if let Some(second) = own_landing {
+            land(&mut store, "land its own", second);
+        }
+        let keeper_looks = |second: i64| {
+            asked_github(&db.store(), unit, probe, None, second);
+            keeper_keeps(&mut db.store(), &db, &os, Some(&checkout.repo), second);
+            checkout.status(&db, &os, second)
+        };
+        let is_quiet = |shown: &super::Status| {
+            assert_eq!(shown.landing_stalled, None);
+            assert_eq!(landing_keys(shown), ["finished_not_landing:7"]);
+            let reason = reason_of(shown, "finished_not_landing:7");
+            assert!(reason.ends_with("Other work has landed since."), "{reason}");
+            assert_eq!(shown.faults_not_over, Vec::<String>::new());
+        };
+
+        let elsewhere = 34 * MINUTE;
+        checkout.fetches_a_landing(elsewhere);
+        is_quiet(&keeper_looks(own_landing.unwrap_or(10) + LATE));
+        is_quiet(&keeper_looks(elsewhere + LATE - 1));
+
+        let stands_still = elsewhere + LATE;
+        asked_github(&store, unit, probe, None, stands_still);
+        let before_the_keeper = checkout.status(&db, &os, stands_still);
+        let stopped = |shown: &super::Status| {
+            let mut faults = shown.faults.iter();
+            faults
+                .find(|fault| fault.key == "landing_stopped")
+                .map(|fault| fault.since)
+        };
+        assert_eq!(stopped(&before_the_keeper), Some(at(elsewhere)));
+        let stalled = keeper_looks(stands_still);
+        assert_eq!(stalled.landing_stalled.unwrap().since, at(elsewhere));
+
+        let again = stands_still + MINUTE;
+        checkout.fetches_a_landing(again);
+        is_quiet(&keeper_looks(again + MINUTE));
+    }
+}
+
+#[test]
+fn landing_that_stopped_still_shows_when_the_fetched_base_cannot_be_read() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = members_that_keep_running();
+    let mut checkout = Checkout::new();
+    checkout.repo.branch = String::from("never-fetched");
+    up(&mut store, 0);
+    let probe = lane::STACK_LANDER_PR_PROBE;
+    let (unit, _) = passes_and_waits(&mut store, "Repair parser", probe, 10);
+    land(&mut store, "land its own", 20);
+    asked_github(&store, unit, probe, None, 20 + LATE);
+    let shown = checkout.status(&db, &os, 20 + LATE);
+    assert_eq!(
+        landing_keys(&shown),
+        ["finished_not_landing:7", "landing_stopped"]
     );
 }
 
@@ -6134,7 +6267,7 @@ fn looks_each_minute(
         .filter(|minute| {
             let second = u64::try_from(minute * 60).unwrap();
             os.set_cpu_used_by_all(std::time::Duration::from_secs(second * 24));
-            keeper_keeps(&mut store, db, os, minute * 60);
+            keeper_keeps(&mut store, db, os, None, minute * 60);
             tracker::overload(store.sql().unwrap(), run)
                 .unwrap()
                 .is_some()

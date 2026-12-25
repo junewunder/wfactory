@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
 use machines::unit::{Event, State};
@@ -111,9 +113,9 @@ fn last_landing(conn: &Connection) -> Result<Option<Timestamp>, Error> {
     Ok(merged.max(landed_unasked))
 }
 
-fn base_last_moved(base: &Repo) -> Result<Option<Timestamp>, Error> {
+pub fn base_last_moved(base: &Repo, limit: Duration) -> Result<Option<Timestamp>, Error> {
     let tracking = format!("refs/remotes/{}/{}", base.remote, base.branch);
-    let newest_move = Git::limited_to(DEFAULT_GIT_LIMIT).run(
+    let newest_move = Git::limited_to(limit).run(
         &base.root,
         &[
             "reflog",
@@ -203,6 +205,10 @@ pub(crate) fn watch_landings(
     }
     let waiting = waiting_for_the_stack_lander(store, now)?;
     let landed = last_landing(store.sql()?)?;
+    let base_moved = || match base {
+        Some(base) => base_last_moved(base, DEFAULT_GIT_LIMIT),
+        None => Ok(None),
+    };
     if let Some(stalled) = stalled {
         let is_new = |landed: Option<Timestamp>| landed.is_some_and(|at| at > stalled.since);
         if is_new(landed) {
@@ -210,7 +216,7 @@ pub(crate) fn watch_landings(
         } else if waiting.is_empty() && !a_late_one_is_left_for_the_stack_lander(store, limit, now)?
         {
             LandingWatch::new(store).resume(run.id, NOTHING_WAITS, now)?;
-        } else if is_new(base.map(base_last_moved).transpose()?.flatten()) {
+        } else if is_new(base_moved()?) {
             LandingWatch::new(store).resume(run.id, BASE_MOVED, now)?;
         }
         return Ok(());
@@ -229,7 +235,7 @@ pub(crate) fn watch_landings(
     if !known_not_landed(&waiting, since, limit) {
         return Ok(());
     }
-    let moved = base.map(base_last_moved).transpose()?.flatten();
+    let moved = base_moved()?;
     let since = moved.map_or(since, |moved| moved.max(since));
     if known_not_landed(&waiting, since, limit) {
         let says = says(&waiting, oldest, limit);

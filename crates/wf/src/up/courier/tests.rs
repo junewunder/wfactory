@@ -212,6 +212,7 @@ impl Factory {
             branch: "main",
             scopes: None,
             landing_limit: lane::LANDING_LIMIT,
+            fetched_base: None,
         };
         let now = self.clock.now();
         let mut shown =
