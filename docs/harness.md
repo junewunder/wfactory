@@ -114,6 +114,10 @@ Everything it promises nothing about is the factory's own Rust.
   When the review that uses the last of `rounds` was told to choose between the last fixes and another approach, and named fixes, one more session makes them.
   A failure the stack lander reports on a commit of the branch that the pull request does not hold yet uses neither: those repairs have their own limit, set with `cx.limit_moved_base_rounds`.
   When the pull request already holds that commit, nothing moved, and the failure uses one of `rounds`.
+  A fix session that is lost, because it could not be started or its process ended without an answer, is asked for again in the same attempt, twice at most, after pauses of 1 and 2 minutes, and uses none of these limits.
+  What it left in the work tree is committed first, and the next session is told to carry on from there.
+  When every try is lost, the attempt is handed back with how each one was.
+  A fix session that submitted nothing though its program ended well is not asked for again, nor is one someone stopped, and one refused for a usage limit waits for the plan like any other session.
   Choosing other checks for the same files counts as a correction too, so the fix is gated with them and reviewed again.
   A fix that failed the gate stays in the tree for the next session in the same way.
   If that session changes nothing and the gate now passes, the unit goes on to landing, unless something besides the gate is still asked of that head: a review or a check on the host, also one that spoke before someone else pushed that head, or a fix to make again because that push conflicted with it.

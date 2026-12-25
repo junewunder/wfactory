@@ -79,7 +79,6 @@ impl Cx<'_> {
         in_flight: InFlight,
     ) -> Result<(), Stop> {
         let pause = check_pause_after(paused_for.tries);
-        let paused = Stopwatch::since(self.clock, self.began_at(in_flight.effect)?);
         tracing::warn!(
             name: "check.runs_again",
             unit = self.unit.id.0,
@@ -92,6 +91,15 @@ impl Cx<'_> {
             resuming = in_flight.resuming,
             "check.runs_again"
         );
+        self.sit_out(pause, in_flight)
+    }
+
+    pub(crate) fn sit_out(
+        &mut self,
+        pause: SignedDuration,
+        in_flight: InFlight,
+    ) -> Result<(), Stop> {
+        let paused = Stopwatch::since(self.clock, self.began_at(in_flight.effect)?);
         loop {
             self.keep_lease(self.clock.now())?;
             refuse_unless_live(self.fence, self.store.sql()?, self.unit.id, self.attempt)?;
