@@ -53,10 +53,27 @@ pub struct Read {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LookedAfter {
+    pub call: String,
+    #[serde(with = "path_text")]
+    pub work_tree: PathBuf,
+    pub at: Timestamp,
+    pub had_ended: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
     pub session: Session,
     pub changed: Vec<Changed>,
     pub read: Vec<Read>,
+    #[serde(default)]
+    pub looked_after: Vec<LookedAfter>,
+}
+
+#[derive(Debug, Default)]
+pub struct Found {
+    pub changed: Vec<Changed>,
+    pub looked_after: Vec<LookedAfter>,
 }
 
 pub struct Notes {
@@ -75,7 +92,7 @@ impl Session {
         Session::new(event.app, &event.session)
     }
 
-    fn file(&self) -> String {
+    pub(crate) fn file(&self) -> String {
         format!(
             "{NOTES}/{}.{}.json",
             as_file_name(&self.app),
@@ -96,7 +113,14 @@ impl Note {
             session: session.clone(),
             changed: Vec::new(),
             read: Vec::new(),
+            looked_after: Vec::new(),
         }
+    }
+
+    fn add_looks(&mut self, added: Vec<LookedAfter>) {
+        self.looked_after
+            .retain(|known| !added.iter().any(|look| look.call == known.call));
+        self.looked_after.extend(added);
     }
 
     pub fn last_change_of(&self, file: &Path) -> Option<&Changed> {
@@ -171,13 +195,17 @@ pub fn read_or_empty(locked: &Locked<'_>, session: &Session) -> anyhow::Result<N
         .unwrap_or_else(|| Note::empty(session)))
 }
 
-pub fn add_changes(
+pub fn add_what_a_look_found(
     locked: &Locked<'_>,
     session: &Session,
-    added: Vec<Changed>,
+    found: Found,
 ) -> anyhow::Result<()> {
+    if locked.keeps_nothing_of(&session.id) {
+        return Ok(());
+    }
     let mut note = read_or_empty(locked, session)?;
-    note.add_changes(added);
+    note.add_changes(found.changed);
+    note.add_looks(found.looked_after);
     locked.write(&session.file(), &note)
 }
 
@@ -187,6 +215,9 @@ pub fn add_reads(
     files: Vec<PathBuf>,
     at: Timestamp,
 ) -> anyhow::Result<()> {
+    if locked.keeps_nothing_of(&session.id) {
+        return Ok(());
+    }
     let mut note = read_or_empty(locked, session)?;
     note.read.retain(|read| !files.contains(&read.file));
     note.read

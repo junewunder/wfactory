@@ -11,4 +11,5 @@ workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+same-features.workspace = true
 tempfile.workspace = true

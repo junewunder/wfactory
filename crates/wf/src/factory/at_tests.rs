@@ -242,6 +242,7 @@ fn one_cancelled_before_its_time_never_runs_even_when_its_timer_could_not_be_rem
     night.plan(&["1h", "--", "up", "--lanes", "1"]).unwrap();
     night.os.refuse_service_once_installed(|call| {
         matches!(call, Call::RemoveTimer(_)).then(|| Unreachable {
+            runner: os::SERVICE_MANAGER,
             why: String::from("jammed"),
         })
     });
@@ -386,6 +387,7 @@ fn a_command_whose_timer_could_not_be_set_is_refused_and_not_left_planned() {
     let night = Night::new();
     night.os.refuse_service_once_installed(|call| {
         matches!(call, Call::SetTimer(_)).then(|| Unreachable {
+            runner: os::SERVICE_MANAGER,
             why: String::from("jammed"),
         })
     });

@@ -35,7 +35,7 @@ impl Factory {
         let (scope, repo, mut store) = self.checks_of_this_checkout(state_dir, clock)?;
         out.show(&scope.needed_checks(
             &mut store,
-            &os::Systemd::new(),
+            &*os::job_runner(),
             clock(),
             &repo,
             &OwnerChecks::new(),

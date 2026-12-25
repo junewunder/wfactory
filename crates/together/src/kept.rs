@@ -9,11 +9,12 @@ use serde::de::DeserializeOwned;
 
 use crate::on_disk::changed_at;
 
-const DIR: &str = "together";
+pub const DIR: &str = "together";
 const LOCK: &str = "lock";
 const OWNER_ONLY: u32 = 0o700;
 
 pub struct Folder {
+    state_dir: PathBuf,
     dir: PathBuf,
 }
 
@@ -25,6 +26,7 @@ pub struct Locked<'folder> {
 impl Folder {
     pub fn of(state_dir: &Path) -> Folder {
         Folder {
+            state_dir: state_dir.to_path_buf(),
             dir: state_dir.join(DIR),
         }
     }
@@ -78,6 +80,10 @@ impl Locked<'_> {
             .persist(&path)
             .with_context(|| format!("cannot write {}", path.display()))?;
         Ok(())
+    }
+
+    pub fn keeps_nothing_of(&self, session: &str) -> bool {
+        lane::forgotten_on_request(&self.folder.state_dir, session).is_some()
     }
 
     pub fn remove(&self, name: &str) -> anyhow::Result<bool> {

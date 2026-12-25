@@ -3,7 +3,7 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use jiff::Timestamp;
-use os::{Os, Systemd};
+use os::Os;
 
 use super::Factory;
 use crate::cli::StackLanderArgs;
@@ -26,12 +26,12 @@ impl Factory {
         let kept_by = match args.run {
             Some(run) => {
                 let run = tracker::RunId(run);
-                let os = Systemd::new();
+                let os = os::job_runner();
                 let member = lane::Member::StackLander;
                 Some(crate::stack_lander::KeptBy {
                     run,
                     build: os::Build::running()?,
-                    started_at: lane::member_started_at(&mut store, &os, run, &member)?,
+                    started_at: lane::member_started_at(&mut store, &*os, run, &member)?,
                 })
             }
             None => None,
@@ -52,7 +52,7 @@ impl Factory {
             "a stack lander lands on the branch of the git checkout it runs in, and this directory is not in one",
         )?;
         let state_dir = std::path::absolute(state_dir)?;
-        let os = Systemd::new();
+        let os = os::job_runner();
         let mut lander = self
             .lander_of_stacks(root.clone(), &state_dir, gate_status)
             .most(args.most);
@@ -66,7 +66,7 @@ impl Factory {
         let ended_by = crate::job::ending_signals()?;
         let mut gate = crate::stack_lander::GateJobs {
             kept_by,
-            ..self.gate_jobs(&mut store, &os, check, &state_dir, clock, &ended_by)
+            ..self.gate_jobs(&mut store, &*os, check, &state_dir, clock, &ended_by)
         };
         crate::stack_lander::land_and_give_back(&held, &mut lander, beside, &mut gate, args, out)
     }
@@ -97,7 +97,7 @@ impl Factory {
         gate_status: &str,
     ) -> Option<crate::stack_lander::SettlesConflicts> {
         Some(crate::stack_lander::SettlesConflicts {
-            os: std::sync::Arc::new(Systemd::new()),
+            os: os::job_runner(),
             with: self.stack_lander_settles_with.clone()?,
             checks_reused_with: self.stack_lander_checks_reused_with.clone(),
             gh: self.gh.clone(),

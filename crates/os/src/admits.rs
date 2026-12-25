@@ -45,7 +45,10 @@ impl Admits {
         match self {
             Admits::WithTheMachine => Ok(runtime_dir().join(ADMISSION_LOCK)),
             Admits::ApartIn(dir) => Ok(PathBuf::from(dir).join(LOCK_IN_ITS_FOLDER)),
-            Admits::Nothing { why } => Err(Unreachable { why: why.clone() }),
+            Admits::Nothing { why } => Err(Unreachable {
+                runner: crate::A_JOB_RUNNER,
+                why: why.clone(),
+            }),
         }
     }
 }

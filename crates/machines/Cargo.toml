@@ -9,3 +9,6 @@ strum.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+same-features.workspace = true

@@ -18,7 +18,7 @@ const CLAUDE_PROCESS_VAR: &str = "CLAUDE_PID";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NotedCall {
-    id: Option<String>,
+    pub id: Option<String>,
     pub session: Session,
     pub subagent: Option<String>,
     process: Option<(u32, i64)>,
@@ -35,6 +35,25 @@ pub struct NotedCall {
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Calls(pub Vec<NotedCall>);
+
+#[derive(Debug, Clone, Copy)]
+pub enum Which {
+    Unfinished,
+    AwaitedByTheSessionItself,
+}
+
+impl Which {
+    fn has(self, call: &NotedCall, session: &Session) -> bool {
+        call.session == *session
+            && !call.state.is_final()
+            && match self {
+                Which::Unfinished => true,
+                Which::AwaitedByTheSessionItself => {
+                    call.subagent.is_none() && call.state.awaits_its_answer()
+                }
+            }
+    }
+}
 
 fn as_word<S: Serializer>(state: &State, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.collect_str(state)
@@ -71,6 +90,10 @@ impl NotedCall {
         self.session == Session::of(event) && self.subagent == event.subagent
     }
 
+    pub fn beginning_was_missed(&self) -> bool {
+        self.ended == Some(self.began)
+    }
+
     fn lost_its_process(&self) -> bool {
         self.process
             .is_some_and(|(pid, started)| !Process { pid, started }.still_runs())
@@ -85,6 +108,10 @@ fn process_of_the_app() -> Option<(u32, i64)> {
 impl Calls {
     pub fn read(locked: &Locked<'_>) -> anyhow::Result<Calls> {
         Ok(locked.read(CALLS)?.unwrap_or_default())
+    }
+
+    pub fn under_way(folder: &Folder) -> anyhow::Result<Vec<NotedCall>> {
+        Ok(folder.read::<Calls>(CALLS)?.unwrap_or_default().0)
     }
 
     pub fn write(&self, locked: &Locked<'_>) -> anyhow::Result<()> {
@@ -183,22 +210,28 @@ impl Calls {
         Ok(())
     }
 
+    pub fn has_some_to_give_up(
+        folder: &Folder,
+        session: &Session,
+        which: Which,
+    ) -> anyhow::Result<bool> {
+        let seen = Calls::under_way(folder)?;
+        Ok(seen.iter().any(|call| which.has(call, session)))
+    }
+
     pub fn give_up_those_of(
         folder: &Folder,
         session: &Session,
-        which: impl Fn(&NotedCall) -> bool,
+        which: Which,
     ) -> anyhow::Result<()> {
-        let is_one =
-            |call: &NotedCall| call.session == *session && !call.state.is_final() && which(call);
-        let seen: Calls = folder.read(CALLS)?.unwrap_or_default();
-        if !seen.0.iter().any(is_one) {
+        if !Calls::has_some_to_give_up(folder, session, which)? {
             return Ok(());
         }
         let locked = folder.lock()?;
         let mut calls = Calls::read(&locked)?;
         let at = locked.time_files_get_now()?;
         for call in &mut calls.0 {
-            if is_one(call) {
+            if which.has(call, session) {
                 call.moves(Change::GiveUp, at)?;
             }
         }

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use wait_timeout::ChildExt;
 
 use crate::logged::logged_call;
+use crate::{ForgetError, Unreachable};
 
 #[expect(
     clippy::disallowed_methods,
@@ -49,18 +50,19 @@ impl RunError {
     }
 }
 
-impl From<RunError> for crate::ForgetError {
-    fn from(error: RunError) -> crate::ForgetError {
-        match error {
-            RunError::NoAnswer(why) => crate::ForgetError::NoAnswer { why },
-            RunError::Failed(why) => crate::ForgetError::Failed { why },
+impl RunError {
+    pub(crate) fn not_forgotten_by(self, runner: &'static str) -> ForgetError {
+        match self {
+            RunError::NoAnswer(why) => ForgetError::NoAnswer { runner, why },
+            RunError::Failed(why) => ForgetError::Failed { runner, why },
         }
     }
-}
 
-impl From<RunError> for crate::Unreachable {
-    fn from(error: RunError) -> crate::Unreachable {
-        crate::Unreachable { why: error.why() }
+    pub(crate) fn unreachable(self, runner: &'static str) -> Unreachable {
+        Unreachable {
+            runner,
+            why: self.why(),
+        }
     }
 }
 

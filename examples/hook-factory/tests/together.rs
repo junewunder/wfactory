@@ -241,6 +241,39 @@ fn whatever_a_script_did_to_a_file_is_the_sessions() {
 }
 
 #[test]
+fn a_note_says_after_which_calls_the_work_tree_was_looked_at() {
+    let world = World::new();
+    let looked = |world: &World| -> Vec<(String, bool)> {
+        let note = world.note(ONE);
+        let looks = note["looked_after"].as_array().cloned();
+        looks
+            .unwrap_or_default()
+            .iter()
+            .map(|look| {
+                assert_eq!(look["work_tree"], json!(world.repo()));
+                let call = look["call"].as_str().unwrap().to_owned();
+                (call, look["had_ended"].as_bool().unwrap())
+            })
+            .collect()
+    };
+    let read = json!({"tool_name": "Read", "tool_use_id": "r", "tool_input": {"file_path": world.repo().join("one")}, "tool_response": {}});
+    world.after(ONE, &read);
+    assert_eq!(world.note(ONE)["read"].as_array().unwrap().len(), 1);
+    assert_eq!(looked(&world), []);
+
+    world.after(ONE, &shell("unheard", "make"));
+    assert_eq!(looked(&world), [], "there was nothing to compare with");
+
+    let in_the_background = json!({"tool_name": "Bash", "tool_use_id": "b", "tool_input": {"command": "make", "run_in_background": true}, "tool_response": {"backgroundTaskId": "b1"}});
+    world.before(ONE, &in_the_background);
+    world.after(ONE, &in_the_background);
+    world.before(ONE, &shell("s", "make"));
+    world.after(ONE, &shell("s", "make"));
+    let told = [("b", false), ("s", true)].map(|(call, ended)| (call.to_owned(), ended));
+    assert_eq!(looked(&world), told);
+}
+
+#[test]
 fn a_file_changed_before_the_session_is_not_its_own_until_it_changes_it() {
     let world = World::new();
     sh(
@@ -534,6 +567,36 @@ fn a_note_is_its_owners_alone_and_can_be_deleted() {
     assert_eq!(world.note(ONE), Value::Null);
     assert_eq!(world.whose(TWO), its(["two"]));
     assert_eq!(forgets(), "false");
+}
+
+#[test]
+fn the_state_is_opened_only_for_a_call_that_may_touch_files_or_one_still_awaited() {
+    let world = World::new();
+    let opens = |event: &str, fields: &Value| {
+        for file in ["log.db", "log.db-wal", "log.db-shm"] {
+            let _ = std::fs::remove_file(world.folder("state").join(file));
+        }
+        world.hook(ONE, event, fields);
+        world.folder("state/log.db").exists()
+    };
+    let prompt = json!({"prompt": "go on"});
+    let stop = json!({"stop_hook_active": false});
+    let make = shell("t", "make");
+    let lists = shell("l", "ls");
+    let reads = shell("r", "cat one");
+    world.starts(ONE);
+    assert!(!opens("UserPromptSubmit", &prompt));
+    assert!(!opens("PreToolUse", &lists));
+    assert!(!opens("PostToolUse", &lists));
+    assert!(!opens("PreToolUse", &reads));
+    assert!(opens("PostToolUse", &reads));
+    assert!(opens("PreToolUse", &make));
+    assert!(opens("PostToolUse", &make));
+    assert!(!opens("Stop", &stop));
+
+    assert!(opens("PreToolUse", &make));
+    assert!(opens("UserPromptSubmit", &prompt));
+    assert!(!opens("UserPromptSubmit", &prompt));
 }
 
 #[test]

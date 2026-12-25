@@ -98,6 +98,7 @@ pub(crate) fn write_held_peak(
 ) -> Result<(), Unreachable> {
     let path = dir.join(name.as_str());
     let failed = |error: std::io::Error| Unreachable {
+        runner: crate::A_JOB_RUNNER,
         why: format!(
             "cannot keep the peak of {name} at {}: {error}",
             path.display()

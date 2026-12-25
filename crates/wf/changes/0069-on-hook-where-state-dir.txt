@@ -1,0 +1,2 @@
+What changed: The function `Factory::on_hook_where` takes is now a `hook::Concerns`: it gets a `hook::StateDir` after the event, and `StateDir::find` answers with the state directory, so that a handler can look at a file of its own there before the hook opens the store or the log.
+What to do: Give the function a second parameter, as in `fn is_concerned(event: &Event, _: &StateDir) -> bool`.

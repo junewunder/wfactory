@@ -4,7 +4,6 @@ use std::process::ExitCode;
 use anyhow::Context;
 use jiff::Timestamp;
 use lane::{Clock, Settings, Setup};
-use os::Systemd;
 use tracker::ServerWas;
 
 use super::work_lane::SettledLine;
@@ -106,7 +105,7 @@ impl Factory {
         let serves_from = handed
             .as_ref()
             .map_or_else(|| clock.now(), |handed| handed.served_until);
-        let os = Systemd::new();
+        let os = os::job_runner();
         let holder = match &session {
             Served::Lane(scope) => format!("mcp of unit {}", scope.unit.id),
             Served::Owner(owner) => format!("mcp of the owner's session {}", owner.scope.server),
@@ -131,7 +130,7 @@ impl Factory {
             session,
             state_dir: state_dir.to_path_buf(),
             store,
-            os: &os,
+            os: &*os,
             clock: &clock,
             harness_tools: crate::mcp::HARNESS_TOOLS,
             tools: &self.tools,
@@ -462,7 +461,7 @@ impl Factory {
             .spawn(move || {
                 let _entered = span.enter();
                 let clock = SystemClock;
-                let os = Systemd::new();
+                let os = os::job_runner();
                 let mut store = match open_store(&state_dir, clock.now()) {
                     Ok(store) => store.reporting_moves(),
                     Err(error) => {
@@ -479,7 +478,7 @@ impl Factory {
                     let settled = loop {
                     let mut setup = Setup {
                         store: &mut store,
-                        os: &os,
+                        os: &*os,
                         clock: &clock,
                         worker: &*worker,
                         named_workers: named_workers.clone(),

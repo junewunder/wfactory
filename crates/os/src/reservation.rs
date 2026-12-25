@@ -94,6 +94,7 @@ pub(crate) fn read_reservations(dir: &Path) -> Result<Vec<Reserved>, Unreachable
             continue;
         };
         let read = parse(name, &found.text, found.keeper_gone).ok_or_else(|| Unreachable {
+            runner: crate::A_JOB_RUNNER,
             why: format!(
                 "the reservation {} says {:?}, which names no need this wf can count: remove it once no job of that name is starting",
                 found.path.display(),
@@ -107,6 +108,7 @@ pub(crate) fn read_reservations(dir: &Path) -> Result<Vec<Reserved>, Unreachable
 
 pub(crate) fn reserve_at(gate: &Arc<Gate>, spec: &JobSpec) -> Result<Reservation, Unreachable> {
     let reserved = parse(spec.name.clone(), &written(spec), false).ok_or_else(|| Unreachable {
+        runner: crate::A_JOB_RUNNER,
         why: format!("{} names no need to reserve", spec.name),
     })?;
     gate.reserved().insert(spec.name.clone(), reserved);

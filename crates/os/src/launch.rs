@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::time::Duration;
 
 use crate::run::{Ran, RunError, call_began, run};
-use crate::{JobName, Observed, Systemd, Unreachable};
+use crate::{JobName, Observed, SERVICE_MANAGER, Systemd, Unreachable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LaunchLimits {
@@ -124,6 +124,7 @@ impl Systemd {
             (_, Ok(true)) => Ok(Launch::FoundByName),
             (Ok(refused), _) => Ok(Launch::Refused(refused)),
             (Err(error), Ok(false)) => Err(Unreachable {
+                runner: SERVICE_MANAGER,
                 why: format!("tried twice, and {name} is not there: {}", error.why()),
             }),
             (Err(error), Err(look)) => Err(neither_answered(&error.why(), &look)),
@@ -133,7 +134,10 @@ impl Systemd {
     fn is_loaded(&self, name: &JobName) -> Result<bool, Unreachable> {
         match self.observe_in_one_try(name, self.launch_limits.look) {
             Observed::Absent => Ok(false),
-            Observed::Unknown { why } => Err(Unreachable { why }),
+            Observed::Unknown { why } => Err(Unreachable {
+                runner: SERVICE_MANAGER,
+                why,
+            }),
             Observed::NotStarted
             | Observed::Starting
             | Observed::Running { .. }
@@ -144,6 +148,7 @@ impl Systemd {
 
 fn neither_answered(launch: &str, look: &Unreachable) -> Unreachable {
     Unreachable {
+        runner: SERVICE_MANAGER,
         why: format!(
             "{launch}; then whether it had started could not be read: {}",
             look.why

@@ -398,6 +398,7 @@ fn a_transcript_becomes_typed_events() {
     let [
         What::Message {
             from: Sender::Person,
+            text: typed,
         },
         What::Tokens {
             reply: Some(reply),
@@ -415,11 +416,14 @@ fn a_transcript_becomes_typed_events() {
         What::Compaction,
         What::Message {
             from: Sender::Program,
+            text: notified,
         },
     ] = events.as_slice()
     else {
         panic!("{events:#?}");
     };
-    assert_eq!((reply.as_str(), id, call), ("r1", call, id));
+    assert_eq!(notified, "<task-notification>it ended</task-notification>");
+    assert_eq!((typed.as_str(), reply.as_str()), ("go on", "r1"));
+    assert_eq!(id, call);
     assert_eq!((used.input_tokens, used.output_tokens), (Some(3), Some(4)));
 }

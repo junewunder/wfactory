@@ -15,7 +15,7 @@ use crate::hook::checked_line;
 use crate::hook::hearing::{self, Ask, Failure, Hearing, Hooked, Said, Surroundings};
 use crate::hook::issue_news::{self, ISSUE_NEWS};
 use crate::hook::standing::Standings;
-use crate::hook::{Answer, Event, Handler, Limits, Moment, Step};
+use crate::hook::{Answer, Concerns, Event, Handler, Limits, Moment, StateDir, Step};
 use crate::opened::{Mark, Opened};
 use crate::output;
 use crate::start::{self, Asked, LINES_WAIT, LeftOut, START_TEXT, Start, StartLine, StartText};
@@ -30,21 +30,11 @@ impl Factory {
         self.add_hook(name, None, handler)
     }
 
-    pub fn on_hook_where(
-        self,
-        name: &str,
-        concerns: fn(&Event) -> bool,
-        handler: Handler,
-    ) -> Factory {
+    pub fn on_hook_where(self, name: &str, concerns: Concerns, handler: Handler) -> Factory {
         self.add_hook(name, Some(concerns), handler)
     }
 
-    fn add_hook(
-        mut self,
-        name: &str,
-        concerns: Option<fn(&Event) -> bool>,
-        handler: Handler,
-    ) -> Factory {
+    fn add_hook(mut self, name: &str, concerns: Option<Concerns>, handler: Handler) -> Factory {
         assert!(
             !self.hooks.iter().any(|hooked| hooked.name == name),
             "hook handler {name:?} is already registered, give each handler a different name"
@@ -131,10 +121,11 @@ impl Factory {
         let named = self.issues_to_tell_of(&event);
         let judging = self.judge(&event, global, limit);
         let judged = LazyCell::new(move || judging.judged());
+        let to_look_in = StateDir::given_as(global.state_dir.as_deref());
         let concerned: Vec<&Hooked> = self
             .hooks
             .iter()
-            .filter(|hooked| hooked.is_concerned_by(&event))
+            .filter(|hooked| hooked.is_concerned_by(&event, &to_look_in))
             .collect();
         let asks_no_other =
             concerned.is_empty() && named.is_empty() && !self.tells_the_start(&event.moment);
@@ -142,7 +133,7 @@ impl Factory {
         if asks_no_other && opened.is_none() && judged.has_nothing_to_log() {
             return Ok(());
         }
-        let state_dir = crate::logging::state_dir(global.state_dir.as_deref())?;
+        let state_dir = to_look_in.find()?;
         let mark = opened
             .as_ref()
             .filter(|_| !matches!(event.moment, Moment::SessionStarts(_) | Moment::SessionEnds))

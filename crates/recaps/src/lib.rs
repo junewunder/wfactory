@@ -1,0 +1,17 @@
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
+mod answers;
+mod command;
+mod evidence;
+mod hook;
+mod kept;
+mod make;
+mod recap;
+mod work;
+
+pub use crate::command::register;
+pub use crate::evidence::{CheckRun, Evidence, Verdict};
+pub use crate::hook::{HANDLER, NAME, register_hook};
+pub use crate::kept::{RECAPS, kept_of};
+pub use crate::make::{Asked, checks_to_know, recap_of};
+pub use crate::recap::{Cut, MOST_LINES, Made, Recap};
