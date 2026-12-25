@@ -9,8 +9,13 @@ use wf::report::{self, LoggedCall, SessionKey, Sources, Step, shell};
 
 use crate::checkout::in_checkout;
 use crate::given::DELIVERED;
+use crate::guide::INSTRUCTIONS;
 
-pub fn show(since: Option<SignedDuration>, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+pub fn show(
+    since: Option<SignedDuration>,
+    gives_instructions: bool,
+    hand: &mut Hand<'_>,
+) -> anyhow::Result<()> {
     let since_micros = wf::since_micros(hand.now(), since)?;
     let reader = logdb::Reader::open(&wf::log_path(hand.state_dir()), None)?;
     let events = |name: &str| {
@@ -38,6 +43,10 @@ pub fn show(since: Option<SignedDuration>, hand: &mut Hand<'_>) -> anyhow::Resul
     if let Ok(root) = hand.root() {
         let guides = in_checkout(root)?.guides;
         cues.extend(guides.into_iter().map(|it| (it.name, Some(it.cue))));
+        if gives_instructions {
+            let beside = instructions::beside_code(root)?.into_iter();
+            cues.extend(beside.map(|it| (it.path, Some(INSTRUCTIONS.to_owned()))));
+        }
     }
     let guides: Vec<_> = cues
         .into_iter()

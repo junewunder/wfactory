@@ -3,11 +3,13 @@ use std::collections::BTreeSet;
 use crate::ask;
 use anyhow::bail;
 use clap::{ArgMatches, Command, FromArgMatches, Subcommand};
+use instructions::{App, beside_code};
 use jiff::SignedDuration;
 use serde_json::json;
 use wf::{Factory, Hand};
 
 use crate::checkout::{InCheckout, in_checkout};
+use crate::given::ForUnits;
 use crate::guide::Guide;
 use crate::{NAME, used};
 
@@ -15,7 +17,7 @@ use crate::{NAME, used};
 enum GuideCommand {
     #[command(
         about = "List this checkout's guides, what calls for each and the questions nothing answered",
-        after_help = "A guide is guides/NAME.md in any folder of the repository. Its paths are globs relative to the folder that holds guides. It begins with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"] or finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] }, one or more of them, then another line +++ and a body of at most 200 words. A line reason = \"...\" beside the cue may say why no check can hold what the guide asks.\n\nInstead of a body, a line from = \"docs/a.md#a-heading\" beside the cue names a document, or with # and a heading's anchor as GitHub makes it, one section of it, relative to the folder that holds guides. A session gets that text as it stands in the checkout. Of a text over 200 words it gets the path, the first paragraph and the headings, and is told to read it before it goes on. One guide may give each of several areas its document: below the cue write [[areas]], paths = [\"src/**\"] and from = \"docs/a.md\" for each. Each area is listed, and given once, on its own.\n\nA session gets the body once in each context, after it first edits a file there under the paths. One a person opened also gets it after a shell command that changed such a file, and with a message the person typed that says one of the words. Words count whole and in their order, in any case, but not as part of a longer name such as target/release, nor in a code block, a quote or a pasted log. With finished, a session gets it when it is about to finish and changed a file under changed and none under untouched: one a person opened at its stop, which it holds once, and a lane's before its work is handed in, where the first submit with done is refused once. A lane's session that submits through the shell, or runs in Codex without hooks, is not reminded. A subagent has a context of its own, and a compaction starts a new one. A guide that is not whole is not listed: guides check says why.\n\nThe questions listed after the guides are those a session asked with the tool ask_guides, where the factory offers it, and no passage answered: they are the guides that are missing. One that a guide here would answer now is left out. ask_guides matches words, so a page under many headings answers better than a few long sections."
+        after_help = "A guide is guides/NAME.md in any folder of the repository. Its paths are globs relative to the folder that holds guides. It begins with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"] or finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] }, one or more of them, then another line +++ and a body of at most 200 words. A line reason = \"...\" beside the cue may say why no check can hold what the guide asks.\n\nInstead of a body, a line from = \"docs/a.md#a-heading\" beside the cue names a document, or with # and a heading's anchor as GitHub makes it, one section of it, relative to the folder that holds guides. A session gets that text as it stands in the checkout. Of a text over 200 words it gets the path, the first paragraph and the headings, and is told to read it before it goes on. One guide may give each of several areas its document: below the cue write [[areas]], paths = [\"src/**\"] and from = \"docs/a.md\" for each. Each area is listed, and given once, on its own.\n\nA session gets the body once in each context, after it first edits a file there under the paths. One a person opened also gets it after a shell command that changed such a file, and with a message the person typed that says one of the words. Words count whole and in their order, in any case, but not as part of a longer name such as target/release, nor in a code block, a quote or a pasted log. With finished, a session gets it when it is about to finish and changed a file under changed and none under untouched: one a person opened at its stop, which it holds once, and a lane's before its work is handed in, where the first submit with done is refused once. A lane's session that submits through the shell, or runs in Codex without hooks, is not reminded. A subagent has a context of its own, and a compaction starts a new one. A guide that is not whole is not listed: guides check says why.\n\nWhere the factory gives instructions kept beside the code, such as services/a/AGENTS.md or a rules file with paths, they are listed after the guides, each with the paths it is about and the apps it is written for. A session gets one, on the same terms as a guide with paths, only where its own app does not load it, the outermost first. The files at the top of the repository are never given, and a session in Copilot CLI or Gemini CLI gets none. A factory gives them by calling guides::register_for with guides::WithInstructions<U>, where U is what it would pass otherwise, such as guides::EveryGuide; they go to a unit's session whatever guides U chose for it.\n\nThe questions listed after the guides are those a session asked with the tool ask_guides, where the factory offers it, and no passage answered: they are the guides that are missing. One that a guide here would answer now is left out. ask_guides matches words, so a page under many headings answers better than a few long sections."
     )]
     List,
     #[command(
@@ -38,32 +40,53 @@ enum GuideCommand {
     },
 }
 
-pub fn register(factory: Factory) -> Factory {
+pub fn register<U: ForUnits>(factory: Factory) -> Factory {
     factory.command(
         GuideCommand::augment_subcommands(
             Command::new(NAME)
                 .about("List and check the repository's guides, and report on their use"),
         )
         .subcommand_required(true),
-        run,
+        run::<U>,
     )
 }
 
-fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+fn run<U: ForUnits>(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     match GuideCommand::from_arg_matches(matches)? {
-        GuideCommand::List => list(hand),
+        GuideCommand::List => list(U::GIVES_INSTRUCTIONS, hand),
         GuideCommand::Check => check(hand),
-        GuideCommand::Used { since } => used::show(since, hand),
+        GuideCommand::Used { since } => used::show(since, U::GIVES_INSTRUCTIONS, hand),
     }
 }
 
-fn list(hand: &Hand<'_>) -> anyhow::Result<()> {
-    let InCheckout { guides, faults } = in_checkout(hand.root()?)?;
+fn list(gives_instructions: bool, hand: &Hand<'_>) -> anyhow::Result<()> {
+    let root = hand.root()?;
+    let InCheckout { guides, faults } = in_checkout(root)?;
+    let beside_code = if gives_instructions {
+        beside_code(root)?
+    } else {
+        Vec::new()
+    };
     let mut human: Vec<String> = guides.iter().map(in_words).collect();
     if !faults.is_empty() {
         human.push(String::from(
             "Something is wrong with the guides here: guides check says what",
         ));
+    }
+    if !beside_code.is_empty() {
+        human.push(String::from(
+            "Instructions beside the code, given to a session whose app does not load them:",
+        ));
+        human.extend(beside_code.iter().map(|it| {
+            let apps: Vec<String> = it.read_by.iter().map(App::to_string).collect();
+            format!(
+                "  {} ({} words)\n    paths: {}\n    written for: {}",
+                it.path,
+                it.words,
+                it.about.join(", "),
+                apps.join(", ")
+            )
+        }));
     }
     let missing = ask::missing(hand.state_dir(), &guides)?;
     if !missing.is_empty() {
@@ -79,7 +102,7 @@ fn list(hand: &Hand<'_>) -> anyhow::Result<()> {
         .collect();
     hand.show(
         &human.join("\n"),
-        &json!({ "guides": shown, "faults": faults, "not_found": missing }),
+        &json!({ "guides": shown, "instructions": beside_code, "faults": faults, "not_found": missing }),
     )
 }
 

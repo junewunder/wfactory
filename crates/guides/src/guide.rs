@@ -8,6 +8,7 @@ use crate::cues::{KINDS, paths, words};
 use crate::document::Named;
 
 pub const BODY_MAX_WORDS: usize = 200;
+pub const INSTRUCTIONS: &str = "Instructions kept beside the code they are about.";
 pub const FENCE: &str = "+++";
 const FORM: &str = "begin it with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"] or finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] }, one or more of them, then another line +++ and the body, or from = \"docs/a.md#a-heading\" among them and no body";
 const AREAS_FORM: &str = "write [[areas]], then paths = [\"src/**\"] and from = \"docs/a.md#a-heading\", once for each area";
@@ -194,6 +195,19 @@ impl Guide {
             Ok((common, written))
         } else {
             Err(faults)
+        }
+    }
+
+    pub(crate) fn of_instructions(path: &str, body: String) -> Guide {
+        Guide {
+            name: path.to_owned(),
+            cue: String::from(INSTRUCTIONS),
+            reason: None,
+            called_for_by: BTreeMap::new(),
+            finished: None,
+            from: None,
+            body,
+            file: PathBuf::from(path),
         }
     }
 

@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::process::ExitCode;
 
-use guides::{ForUnits, Given};
+use guides::{EveryGuide, ForUnits, Given, WithInstructions};
 use together::{Notes, Session};
 use wf::clap::{Arg, ArgMatches, Command};
 use wf::first_look::{self, changed_before};
@@ -90,6 +90,7 @@ fn main() -> ExitCode {
     };
     let factory = match std::env::var("HOOK_GUIDES").as_deref() {
         Ok("one-for-units") => guides::register_for::<OneForUnits>(factory),
+        Ok("with-instructions") => guides::register_for::<WithInstructions<EveryGuide>>(factory),
         Ok(_) => guides::register(factory),
         Err(_) => factory,
     };
