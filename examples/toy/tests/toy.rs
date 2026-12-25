@@ -448,14 +448,14 @@ fn a_lanes_scheduled_function_files_both_functions_and_the_lane_lands_them_on_th
         "{printed}"
     );
     assert!(
-        printed.contains("unit 1 at attempt 1: handed_off: handed off candidate 1"),
+        printed.contains("unit 1 at attempt 1: handed off candidate 1"),
         "{printed}"
     );
     let lander = toy.lander();
     let printed = String::from_utf8(lander.stdout).unwrap();
     assert_eq!(printed.lines().count(), 2, "{printed}");
     assert!(
-        printed.contains("unit 1 at attempt 1, candidate 1: landed: landed "),
+        printed.contains("unit 1 at attempt 1, candidate 1: landed "),
         "{printed}"
     );
     let units = toy.units();
@@ -702,8 +702,14 @@ fn a_tip_whose_measuring_unit_ended_without_a_verdict_is_not_filed_again() {
 fn a_wrong_first_try_gets_the_findings_and_lands_on_the_second_session() {
     let toy = Toy::new(&WRONG);
     toy.json(&["tracker", "drop", "2"]);
-    toy.lane();
-    toy.lander();
+    for piped in [toy.lane(), toy.lander()] {
+        let log = String::from_utf8(piped.stderr).unwrap();
+        for event in ["job.launched", "check.ended"] {
+            let logged = |line: &str| line.contains(" INFO ") && line.contains(event);
+            assert!(log.lines().any(logged), "{event}: {log}");
+        }
+        assert!(!log.contains("  check "), "{log}");
+    }
     let unit = &toy.units()[0];
     assert_eq!(
         (&unit["state"], &unit["attempt"]),
@@ -765,6 +771,111 @@ fn a_wrong_first_try_gets_the_findings_and_lands_on_the_second_session() {
         "{later}"
     );
     assert!(services_left(&toy).is_empty());
+}
+
+const ON_A_TERMINAL: &str =
+    "import os, pty, sys\nsys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))";
+
+fn on_a_terminal(toy: &Toy, args: &[&str]) -> Command {
+    let plain = toy.toy(args);
+    let mut command = command_in_world("python3", &toy.root);
+    command
+        .args(["-c", ON_A_TERMINAL])
+        .arg(plain.get_program())
+        .args(plain.get_args())
+        .current_dir(&toy.repo)
+        .stdin(std::process::Stdio::null());
+    for (name, value) in plain.get_envs() {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+    command
+}
+
+fn steps_in(printed: &str) -> Vec<String> {
+    printed
+        .lines()
+        .map(|line| line.trim_end().to_owned())
+        .filter(|line| !line.contains("awake.not_held") && !line.starts_with("scheduled function"))
+        .collect()
+}
+
+#[test]
+fn on_a_terminal_a_unit_that_fails_once_and_lands_is_told_in_ten_lines_with_the_failed_checks_file()
+{
+    let toy = Toy::new(&WRONG);
+    toy.json(&["tracker", "drop", "2"]);
+    let mut steps = Vec::new();
+    for args in [
+        &["lane", "--name", "t", "--until-empty"][..],
+        &["lander", "--until-empty"],
+    ] {
+        let output = on_a_terminal(&toy, args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        steps.extend(steps_in(&String::from_utf8(output.stdout).unwrap()));
+    }
+    let title = toy.units()[0]["title"].as_str().unwrap().to_owned();
+    let failed = toy
+        .logged("check.ended")
+        .iter()
+        .find(|logged| logged["fields"]["verdict"] == "fail")
+        .map(|logged| logged["fields"]["job"].as_i64().unwrap())
+        .unwrap();
+    let output = format!(".wf/jobs/{failed}.out");
+    let commit = git(&toy.origin, &["rev-parse", "main"]);
+    let expected = [
+        (format!("unit 1 \"{title}\": started"), String::new()),
+        (String::from("  session: done, "), String::new()),
+        (
+            String::from("  check tests: fail, "),
+            format!(", output {output}"),
+        ),
+        (String::from("  session: done, "), String::new()),
+        (String::from("  check tests: pass, "), String::new()),
+        (
+            String::from("unit 1 at attempt 1: handed off candidate 1 at "),
+            String::new(),
+        ),
+        (format!("unit 1 \"{title}\": landing"), String::new()),
+        (String::from("  check written tests: pass, "), String::new()),
+        (
+            String::from("unit 1 at attempt 1, candidate 1: landed "),
+            format!("{commit}: unit now done"),
+        ),
+    ];
+    assert_eq!(steps.len(), expected.len(), "{steps:#?}");
+    for (step, (begins, ends)) in steps.iter().zip(&expected) {
+        assert!(
+            step.starts_with(begins.as_str()) && step.ends_with(ends.as_str()),
+            "{step:?} is not {begins:?} to {ends:?} in {steps:#?}"
+        );
+    }
+    let printed = std::fs::read_to_string(toy.repo.join(output)).unwrap();
+    assert!(printed.contains("test_slugify"), "{printed}");
+}
+
+#[test]
+fn on_a_terminal_an_idle_lane_says_so_once_and_not_at_every_look() {
+    let toy = Toy::new(&RIGHT);
+    for unit in ["1", "2"] {
+        toy.json(&["tracker", "drop", unit]);
+    }
+    let shown = toy.root.join("shown");
+    let mut lane = on_a_terminal(&toy, &["lane", "--name", "t", "--idle", "100ms"])
+        .stdout(std::fs::File::create(&shown).unwrap())
+        .spawn()
+        .unwrap();
+    wait_until("the lane says it idles", || {
+        std::fs::read_to_string(&shown).unwrap().contains("idle: ")
+    });
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    lane.kill().unwrap();
+    lane.wait().unwrap();
+    let steps = steps_in(&std::fs::read_to_string(&shown).unwrap());
+    assert_eq!(steps, ["idle: nothing to work now"]);
+    assert_eq!(toy.logged("lane.idles").len(), 1);
 }
 
 #[test]
@@ -1824,7 +1935,7 @@ fn an_owners_session_hears_at_the_hand_off_that_no_lander_runs() {
         &serde_json::json!({"outcome": "done", "report": "wrote slugify", "wait_seconds": 120}),
     );
     assert!(
-        ended.contains("unit 1 at attempt 1: handed_off")
+        ended.contains("unit 1 at attempt 1: handed off")
             && ended.contains("1 unit waits to land on main since ")
             && ended.contains("no lander runs to land it. Run `lander`, or `up --lanes 1`")
             && ended.contains("This session holds no unit now"),
@@ -1914,7 +2025,7 @@ fn a_lane_whose_store_moved_mid_session_ends_with_75_and_leaves_the_session_and_
     std::fs::write(&go, "").unwrap();
     let printed = String::from_utf8(toy.lane().stdout).unwrap();
     assert!(
-        printed.contains("unit 1 at attempt 1: handed_off"),
+        printed.contains("unit 1 at attempt 1: handed off"),
         "the lane after it picks up the same attempt and its session: {printed}"
     );
     assert!(services_left(&toy).is_empty(), "{:?}", services_left(&toy));

@@ -2622,6 +2622,7 @@ fn lane::usage::RateLimits::refused(&self) -> Option<lane::usage::WindowName>, i
 fn lane::usage::RateLimits::set(&mut self, lane::usage::WindowName, lane::usage::Window), in impl lane::usage::RateLimits
 fn lane::usage::RateLimits::update(&mut self, lane::usage::RateLimits), in impl lane::usage::RateLimits
 fn lane::usage::WindowName::name(self) -> &'static str, in impl lane::usage::WindowName
+fn lane::work::Watched::found_nothing(&self) -> bool, in impl lane::work::Watched
 fn log_path(&std::path::Path) -> std::path::PathBuf
 fn logdb::read::Reader::events(&self, &logdb::read::Filter) -> Result<Vec<logdb::read::EventRow>, logdb::error::Error>, in impl logdb::read::Reader
 fn logdb::read::Reader::query(&self, &str) -> Result<logdb::read::Table, logdb::error::Error>, in impl logdb::read::Reader

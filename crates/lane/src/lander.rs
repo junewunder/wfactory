@@ -235,6 +235,7 @@ pub fn land_queue(
     tracker::BranchTurns::new(setup.store)
         .remove_left_by_an_earlier_life(&setup.repo.branch, of.scope())?;
     let takes = of.takes(setup.scopes.as_ref());
+    setup.watched.found_nothing = false;
     let mut settled = Vec::new();
     let mut branch = BranchWatch::of(setup, &takes)?;
     loop {
@@ -284,6 +285,7 @@ pub fn land_queue(
                     (vec![taken], true)
                 }
                 None => {
+                    setup.watched.found_nothing = true;
                     give_back(setup);
                     match mode {
                         Mode::Once | Mode::WithoutWaiting => return Ok(settled),

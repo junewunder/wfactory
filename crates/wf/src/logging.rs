@@ -12,6 +12,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{Layer, fmt};
 
 use crate::checkout_files::SurelyFound;
+use crate::steps::Steps;
 
 pub const STATE_DIR_NAME: &str = ".wf";
 pub const LOG_FILE: &str = "log.db";
@@ -23,6 +24,8 @@ pub struct Verbosity {
 }
 
 const COMMANDS_WHOSE_OUTPUT_FILE_IS_READ: [&str; 4] = ["lane", "lander", "stack-lander", "keep"];
+
+const COMMANDS_THAT_SHOW_STEPS_ON_A_TERMINAL: [&str; 2] = ["lane", "lander"];
 
 const EVENTS_THAT_SAY_WHY_A_COMMAND_WAITS: [&str; 3] = [
     jobs::WAITS_FOR_ROOM_EVENT,
@@ -42,6 +45,13 @@ impl Verbosity {
             (false, 2) => LevelFilter::DEBUG,
             (false, _) => LevelFilter::TRACE,
         }
+    }
+
+    fn shows_steps(self, command: &str, stderr_is_a_terminal: bool) -> bool {
+        stderr_is_a_terminal
+            && !self.quiet
+            && self.verbose == 0
+            && COMMANDS_THAT_SHOW_STEPS_ON_A_TERMINAL.contains(&command)
     }
 
     fn stderr_filter<S>(self, command: &str) -> impl Filter<S> + use<S> {
@@ -378,14 +388,28 @@ pub fn init(
         }
     };
 
+    let stderr_is_a_terminal = std::io::stderr().is_terminal();
+    let shows_steps = verbosity.shows_steps(command, stderr_is_a_terminal);
+    let steps_layer = shows_steps.then(|| {
+        Steps::new(
+            state_dir,
+            std::io::stdout().is_terminal(),
+            crate::output::step,
+        )
+    });
+    let beside_the_steps = Verbosity {
+        quiet: verbosity.quiet || shows_steps,
+        ..verbosity
+    };
     let stderr_layer = fmt::layer()
         .compact()
-        .with_ansi(std::io::stderr().is_terminal())
+        .with_ansi(stderr_is_a_terminal)
         .with_writer(std::io::stderr)
-        .with_filter(verbosity.stderr_filter(command));
+        .with_filter(beside_the_steps.stderr_filter(command));
 
     tracing_subscriber::registry()
         .with(database_layer)
+        .with(steps_layer)
         .with(stderr_layer)
         .try_init()
         .context("cannot install the log subscriber")?;
@@ -451,6 +475,22 @@ mod tests {
             assert_eq!(level(command, 2, false), LevelFilter::DEBUG, "{command}");
             assert_eq!(level(command, 3, false), LevelFilter::TRACE, "{command}");
             assert_eq!(level(command, 0, true), LevelFilter::WARN, "{command}");
+        }
+    }
+
+    #[test]
+    fn only_a_lane_and_a_lander_on_a_terminal_without_a_flag_show_steps() {
+        let shows = |command, verbose, quiet, terminal| {
+            Verbosity { verbose, quiet }.shows_steps(command, terminal)
+        };
+        for command in ["lane", "lander"] {
+            assert!(shows(command, 0, false, true), "{command}");
+            assert!(!shows(command, 0, false, false), "{command}");
+            assert!(!shows(command, 1, false, true), "{command}");
+            assert!(!shows(command, 0, true, true), "{command}");
+        }
+        for command in ["stack-lander", "keep", "status"] {
+            assert!(!shows(command, 0, false, true), "{command}");
         }
     }
 
