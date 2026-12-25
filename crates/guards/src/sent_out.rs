@@ -1,8 +1,10 @@
 mod added_lines;
+mod before;
 mod commit;
 mod flags;
 mod github;
 mod push;
+mod tree;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -13,7 +15,8 @@ use std::time::Instant;
 use wf::report::shell::RanIn;
 use wf::report::shell::git::with_home;
 
-use self::commit::Tree;
+use self::before::CHANGES_WHAT_IS_SENT;
+use self::tree::Tree;
 use crate::git_words::subcommand;
 
 const LETTERS_OF_A_COMMIT_SHOWN: usize = 10;
@@ -24,9 +27,6 @@ const SHOWS_A_FILE: [&str; 7] = ["cat", "less", "bat", "nl", "head", "tail", "se
 const SUBSTITUTES: [&str; 2] = ["$(", "`"];
 const READS_A_FILE: &str = "$(<";
 const STANDARD_INPUT: &str = "-";
-const CHANGES_WHAT_IS_COMMITTED: [&str; 7] = [
-    "add", "stage", "reset", "restore", "rm", "checkout", "rebase",
-];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Place {
@@ -100,7 +100,7 @@ pub fn each_text_sent_out(call: &Call, take: &mut dyn FnMut(Text)) -> anyhow::Re
         let is_before_one_that_sends = || call.ran[nth + 1..].iter().any(sends);
         let changes = found.ran.program == "git"
             && subcommand(&found.ran.args)
-                .is_some_and(|(name, _)| CHANGES_WHAT_IS_COMMITTED.contains(&name));
+                .is_some_and(|(name, _)| CHANGES_WHAT_IS_SENT.contains(&name));
         if !sends(found) && !(changes && is_before_one_that_sends()) {
             continue;
         }
@@ -177,7 +177,13 @@ impl Sending<'_> {
             self.leaves_out(&format!("{place} is too large or cannot be read"));
         }
         let start = &bytes[..bytes.len().min(BYTES_THAT_TELL_A_BINARY)];
-        if !start.contains(&0) {
+        if start.contains(&0) {
+            (self.take)(Text {
+                place,
+                first_line: 1,
+                text: String::new(),
+            });
+        } else {
             self.tells(&place, &String::from_utf8_lossy(&bytes));
         }
     }

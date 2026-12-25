@@ -180,6 +180,7 @@ fn a_new_file_that_the_same_call_stages_or_writes_is_read() {
     let told = world.refuses(&format!("{writes}git add late && git commit -m x"));
     assert!(told.contains("in this call itself, line 2"), "{told}");
     world.passes(&format!("{writes}git add tracked && git commit -m x"));
+    world.refuses(&format!("{writes}git add -A && git commit -am x"));
     let ignored = writes.replace("late", "ignored");
     world.passes(&format!("{ignored}git add . && git commit -m x"));
 }
@@ -257,12 +258,358 @@ fn an_amended_commit_is_judged_as_it_will_be() {
 }
 
 #[test]
-fn commits_made_again_before_a_push_are_said_to_be_unread() {
+fn commits_made_again_before_a_push_are_read_or_said_to_be_unread() {
     let world = World::new();
     world.write("a", &format!("{}\n", token()));
     world.commits("adds");
-    let told = world.is_not_fully_read("git reset --soft HEAD~1 && git push");
-    assert!(told.contains("a push in a call of its own"), "{told}");
+    world.passes("git reset --soft HEAD~1 && git push");
+    for again in ["git rebase --root", "git filter-branch x"] {
+        let told = world.is_not_fully_read(&format!("{again} && git push"));
+        assert!(told.contains("a push in a call of its own"), "{told}");
+    }
+}
+
+#[test]
+fn a_commit_whose_message_ends_in_no_newline_is_read_like_any_other() {
+    let world = World::new();
+    let commit = |message: &str| {
+        world.write(".git/message", message);
+        world.git(&["add", "-A"]);
+        world.git(&[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "--cleanup=verbatim",
+            "-F",
+            ".git/message",
+        ]);
+        world.git(&["rev-parse", "HEAD"])[..10].to_owned()
+    };
+    world.write("a", "one\n");
+    commit("x");
+    let second = commit(&format!("y\n\n{}", token()));
+    let told = world.refuses("git push");
+    let place = format!("the message of commit {second}, line 3.");
+    assert!(told.contains(&place), "{told}");
+
+    world.git(&["reset", "-q", "--hard", "origin/main"]);
+    world.write("a", &format!("one\n{}\n", token()));
+    let first = commit("x");
+    world.write(".env", "MODE=fast\n");
+    let second = commit("y");
+    let told = world.refuses("git push");
+    let place = format!("a token in a in commit {first}, line 2.");
+    assert!(told.contains(&place), "{told}");
+    assert!(told.contains(&format!(".env in commit {second}")), "{told}");
+
+    world.git(&["push", "-q"]);
+    world.write("a", "one\n");
+    commit("x");
+    world.write("b", "b\n");
+    commit("y");
+    world.passes("git push");
+}
+
+#[test]
+fn a_push_after_the_call_changed_what_the_branch_holds_reads_what_would_go() {
+    let world = World::new();
+    world.git(&["checkout", "-q", "-b", "topic"]);
+    world.write("a", &format!("one\n{}\n", token()));
+    world.commits("adds");
+    let adds = world.git(&["rev-parse", "HEAD"])[..10].to_owned();
+    world.git(&["checkout", "-q", "main"]);
+    world.passes("git push");
+    for changes in [
+        "git merge topic && git push",
+        "git merge --no-ff -m x topic && git push",
+        "git merge --squash topic && git commit -m x",
+        "git cherry-pick topic && git push",
+        "git cherry-pick main..topic && git push origin HEAD",
+        "git cherry-pick -n topic && git commit -m x",
+        "git checkout topic && git push",
+        "git checkout topic && git push origin HEAD",
+        "git checkout topic && git push -u origin topic",
+        "git switch topic && git push",
+        "git switch -c other topic && git push -u origin other",
+        "git switch topic && git switch - && git merge topic && git push",
+        "git reset --hard topic && git push",
+        "git branch -f other topic && git push origin other",
+        "git switch topic && git commit --allow-empty -m x && git push",
+        "git switch topic && git commit --amend --no-edit",
+    ] {
+        let told = world.refuses(changes);
+        assert!(told.contains("a token in a"), "{changes}: {told}");
+        if changes.ends_with("push") && !changes.contains("amend") {
+            assert!(told.contains(&adds), "{changes}: {told}");
+        }
+    }
+    world.write("tracked", "one\ntwo\nmain\n");
+    world.commits("clean");
+    world.refuses("git merge topic && git push");
+    for passes in [
+        "git checkout -b new && git push -u origin new",
+        "git pull && git push",
+        "git pull --rebase origin main && git push",
+        "git switch topic && git switch main && git push",
+        "git switch topic && git push origin main",
+        "git merge main && git push",
+        "git branch -M trunk && git push -u origin trunk",
+    ] {
+        world.passes(passes);
+    }
+    for unread in [
+        "git am x.patch && git push",
+        "git merge nowhere && git push",
+        "git switch nowhere && git push",
+        "git pull ../elsewhere main && git push",
+    ] {
+        world.is_not_fully_read(unread);
+    }
+}
+
+#[test]
+fn a_revert_that_brings_a_token_back_is_read() {
+    let world = World::new();
+    world.write("a", &format!("{}\n", token()));
+    world.commits("adds");
+    world.write("a", "clean\n");
+    world.commits("removes");
+    world.git(&["push", "-q"]);
+    world.refuses("git revert --no-edit HEAD && git push");
+    world.refuses("git revert -n HEAD && git commit -m x");
+    world.passes("git revert --no-edit HEAD~1 && git push");
+}
+
+#[test]
+fn a_token_the_call_writes_into_a_tracked_file_is_found_however_it_is_committed() {
+    let world = World::new();
+    let line = format!("echo 'TOKEN={}' >> tracked", token());
+    let whole = format!("cat > tracked <<'EOF'\n{}\nEOF\n", token());
+    for commits in [
+        format!("{line} && git commit -am x"),
+        format!("{line} && git commit --all -m x"),
+        format!("{whole}git commit -am x"),
+        format!("{whole}git commit -m x tracked"),
+        format!("{whole}git commit -m x -- ."),
+        format!("{line}; git add -u && git commit -m x"),
+        format!("{line}; git add --update . && git commit -m x"),
+        format!("{line}; git add '*ed' && git commit -m x"),
+    ] {
+        let told = world.refuses(&commits);
+        assert!(told.contains("in this call itself"), "{commits}: {told}");
+    }
+    world.write("other", "one\n");
+    world.commits("other");
+    let new = line.replace("tracked", "new");
+    for passes in [
+        format!("{line}; git commit --allow-empty -m x"),
+        format!("{line}; git commit -m x other"),
+        format!("{line}; git add -u other && git commit -m x"),
+        format!("{new}; git commit -am x"),
+        format!("{new}; git add -u && git commit -m x"),
+    ] {
+        world.passes(&passes);
+    }
+}
+
+#[test]
+fn a_text_file_marked_as_not_to_be_shown_is_read_and_a_binary_one_is_not() {
+    for marks in ["*.json -diff\nid_ed25519 binary\n", "* binary\n"] {
+        let world = World::new();
+        world.write(".gitattributes", marks);
+        world.commits("marks");
+        world.git(&["push", "-q"]);
+        world.write("a.json", &format!("one\n{}\n", token()));
+        world.write("id_ed25519", "x\n");
+        world.git(&["add", "-A"]);
+        let told = world.refuses("git commit -m x");
+        assert!(told.contains("a token in a.json, line 2"), "{told}");
+        assert!(told.contains("id_ed25519, a file"), "{told}");
+        world.commits("adds");
+        let told = world.refuses("git push");
+        assert!(told.contains("a token in a.json in commit"), "{told}");
+        assert!(told.contains("id_ed25519 in commit"), "{told}");
+    }
+    let world = World::new();
+    world.write("a", &format!("\0\n{}\n", token()));
+    world.git(&["add", "-A"]);
+    world.passes("git commit -m x");
+    world.commits("adds");
+    world.passes("git push");
+    world.write(".env", "\0\n");
+    world.refuses("git add -A && git commit -m x");
+    world.commits("adds");
+    world.refuses("git push");
+}
+
+#[test]
+fn a_file_taken_out_in_the_same_call_is_not_read() {
+    let world = World::new();
+    world.write("a", "a\n");
+    world.commits("clean");
+    world.write(".env", &format!("TOKEN={}\n", token()));
+    world.passes("git add . && git restore --staged .env && git commit -m x");
+    world.passes("git add . && git reset .env && git commit -m x");
+    world.git(&["add", ".env"]);
+    world.refuses("git commit -m x");
+    for takes_out in [
+        "git rm --cached .env",
+        "git rm -f .env",
+        "git restore --staged .env",
+        "git reset -q .env",
+    ] {
+        world.passes(&format!("{takes_out} && git commit -m x"));
+        world.passes(&format!("{takes_out} && git commit -am x"));
+    }
+    world.refuses("git rm --cached .env && git add -A && git commit -m x");
+    world.commits("holds it");
+    world.refuses("git commit --amend --no-edit");
+    for takes_out in ["git rm --cached .env", "git rm -f .env"] {
+        world.passes(&format!("{takes_out} && git commit --amend --no-edit"));
+        world.passes(&format!("{takes_out} && git commit -a --amend --no-edit"));
+        world.passes(&format!(
+            "{takes_out} && git commit --amend --no-edit && git push"
+        ));
+    }
+    world.refuses("git rm --cached .env && git add -A && git commit --amend --no-edit");
+    world.is_not_fully_read(
+        "git rm --cached .env && echo .env >> .gitignore && git add -A && git commit --amend --no-edit",
+    );
+    world.write(".gitignore", ".env\n");
+    world.passes("git rm --cached .env && git add -A && git commit --amend --no-edit");
+    world.passes("git reset HEAD~1 && git add -A && git commit -m x && git push");
+}
+
+#[test]
+fn a_change_given_up_in_the_work_tree_leaves_what_is_staged() {
+    let world = World::new();
+    world.write("tracked", &format!("{}\n", token()));
+    world.passes("git checkout -- tracked && git add -A && git commit -m x");
+    world.passes("git restore tracked && git commit --allow-empty -am x");
+    world.git(&["add", "tracked"]);
+    world.write("tracked", "clean\n");
+    world.refuses("git restore tracked && git commit -m x");
+    world.passes("git checkout HEAD tracked && git commit --allow-empty -m x");
+    world.passes("git reset --hard && git commit --allow-empty -m x");
+}
+
+#[test]
+fn a_commit_after_a_reset_is_read_against_where_the_reset_went() {
+    let world = World::new();
+    world.write("a", &format!("one\n{}\n", token()));
+    world.commits("adds");
+    for again in [
+        "git reset --soft HEAD~1 && git commit -m x",
+        "git reset HEAD~1 && git add -A && git commit -m x",
+        "git reset HEAD~1 && git add a && git commit -m x",
+        "git reset --soft HEAD~1 && git commit -m x && git push",
+        "git commit --allow-empty -m x && git commit --allow-empty -m y && git push",
+    ] {
+        let told = world.refuses(again);
+        assert!(told.contains("a token in a"), "{again}: {told}");
+    }
+    world.passes("git reset HEAD~1 && git commit --allow-empty -m x && git push");
+    world.passes("git reset --hard HEAD~1 && git commit --allow-empty -m x && git push");
+    world.write("a", "one\n");
+    world.commits("removes");
+    world.refuses("git push");
+    for squashes in [
+        "git reset --soft HEAD~2 && git commit -m x && git push --force-with-lease",
+        "git reset --soft origin/main && git commit -m x && git push",
+        "git reset HEAD~2 && git add -A && git commit -m x && git push",
+        "git commit --allow-empty -m x && git reset --soft origin/main && git commit -m y && git push",
+    ] {
+        world.passes(squashes);
+    }
+}
+
+#[test]
+fn a_second_commit_after_an_amended_one_leaves_the_old_one_out_of_the_push() {
+    let world = World::new();
+    world.write("a", &format!("{}\n", token()));
+    world.commits("adds");
+    world.write("a", "clean\n");
+    world.passes(
+        "git commit -a --amend --no-edit && git commit --allow-empty -m x && git push --force-with-lease",
+    );
+    world.passes("git commit --amend --no-edit a && git commit --allow-empty -m x && git push");
+}
+
+#[test]
+fn a_message_that_a_commit_keeps_or_takes_from_another_is_read() {
+    let world = World::new();
+    let message = format!("x\n\n{}", token());
+    world.git(&["commit", "-q", "--allow-empty", "-m", &message]);
+    for keeps in [
+        "git commit --amend --no-edit",
+        "git commit --amend --no-edit && git push",
+        "git commit --amend --trailer 'a: b' && git push",
+        "git commit --allow-empty -C HEAD",
+        "git commit --allow-empty --reuse-message=HEAD",
+        "git commit --allow-empty --fixup=amend:HEAD",
+    ] {
+        let told = world.refuses(keeps);
+        assert!(told.contains("the message of commit"), "{keeps}: {told}");
+        assert!(told.contains("line 3"), "{keeps}: {told}");
+    }
+    world.passes("git commit --amend -m y && git push");
+    world.passes("git commit --amend -C HEAD~1 && git push");
+    world.passes("git commit --allow-empty --fixup HEAD");
+}
+
+#[test]
+fn what_an_amended_merge_keeps_of_its_own_is_read_and_its_other_side_still_goes() {
+    for marks in ["", "* -diff\n"] {
+        let world = World::new();
+        world.write(".gitattributes", marks);
+        world.commits("marks");
+        world.git(&["push", "-q"]);
+        let merge = |theirs: &str| {
+            world.git(&["checkout", "-q", "--force", "-B", "topic", "origin/main"]);
+            world.write("tracked", "one\ntopic\n");
+            world.write("theirs", theirs);
+            world.commits("theirs");
+            world.write("theirs", "clean\n");
+            world.commits("clean");
+            world.git(&["checkout", "-q", "-B", "main", "origin/main"]);
+            world.write("tracked", "one\nmain\n");
+            world.commits("ours");
+            world.git(&["merge", "-q", "-s", "ours", "--no-edit", "topic"]);
+        };
+        merge("fine\n");
+        world.passes("git commit --amend --no-edit && git push");
+        world.write("tracked", &format!("one\nmain\n{}\n", token()));
+        world.git(&["commit", "-qa", "--amend", "--no-edit"]);
+        for keeps in [
+            "git push",
+            "git commit --amend --no-edit",
+            "git commit --amend --no-edit && git push",
+            "git commit --amend -m x && git push",
+        ] {
+            let told = world.refuses(keeps);
+            assert!(told.contains("a token in tracked"), "{keeps}: {told}");
+            assert!(told.contains("line 3"), "{keeps}: {told}");
+        }
+        world.write("tracked", "one\nmain\n");
+        world.passes("git commit -a --amend --no-edit && git push");
+        merge(&format!("{}\n", token()));
+        world.passes("git commit --amend --no-edit");
+        let told = world.refuses("git commit --amend --no-edit && git push");
+        assert!(told.contains("a token in theirs in commit"), "{told}");
+    }
+}
+
+#[test]
+fn a_merge_under_way_is_read_with_both_its_sides() {
+    let world = World::new();
+    world.git(&["checkout", "-q", "-b", "topic"]);
+    world.write("theirs", &format!("{}\n", token()));
+    world.commits("theirs");
+    world.git(&["checkout", "-q", "main"]);
+    world.git(&["merge", "-q", "--no-ff", "--no-commit", "topic"]);
+    world.passes("git commit -m x");
+    let told = world.refuses("git commit -m x && git push");
+    assert!(told.contains("a token in theirs in commit"), "{told}");
 }
 
 #[test]

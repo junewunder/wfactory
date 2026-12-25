@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use super::{Place, Text};
+use super::{BYTES_THAT_TELL_A_BINARY, Place, Text};
 use crate::git::path_of;
 
-pub const AS_THIS_READS_IT: [&str; 13] = [
+pub const AS_THIS_READS_IT: [&str; 14] = [
     "--patch",
+    "--text",
     "--unified=0",
     "--inter-hunk-context=0",
     "--no-color",
@@ -18,9 +19,11 @@ pub const AS_THIS_READS_IT: [&str; 13] = [
     "--src-prefix=a/",
     "--dst-prefix=b/",
 ];
-pub const MARKS_A_COMMIT: &str = "--format=%x00%H%n%B%x00";
+pub const MARKS_A_COMMIT: &str = "--format=%x00%H%n%B%n%x00";
 const MARK: u8 = 0;
 const MOST_BYTES_AT_ONCE: usize = 64 * 1024;
+const COMBINES: [&[u8]; 2] = [b"diff --cc ", b"diff --combined "];
+const IS_NOT_SHOWN: &[u8] = b"Binary files ";
 
 enum At {
     BetweenHunks,
@@ -37,32 +40,49 @@ enum At {
 pub struct AddedLines<'a> {
     take: &'a mut dyn FnMut(Text),
     is_wanted: &'a dyn Fn(&Path) -> bool,
-    leaves_out_commit: Option<&'a str>,
+    is_sent: &'a dyn Fn(&str) -> bool,
     at: At,
     commit: Option<String>,
     path: Option<PathBuf>,
+    bytes_of_the_file: usize,
+    is_binary: bool,
     first_line: usize,
     text: String,
     pub commits: usize,
+    pub not_shown: Vec<(String, PathBuf)>,
 }
 
 impl<'a> AddedLines<'a> {
     pub fn of(
         take: &'a mut dyn FnMut(Text),
         is_wanted: &'a dyn Fn(&Path) -> bool,
-        leaves_out_commit: Option<&'a str>,
+        is_sent: &'a dyn Fn(&str) -> bool,
     ) -> AddedLines<'a> {
         AddedLines {
             take,
             is_wanted,
-            leaves_out_commit,
+            is_sent,
             at: At::BetweenHunks,
             commit: None,
             path: None,
+            bytes_of_the_file: 0,
+            is_binary: false,
             first_line: 1,
             text: String::new(),
             commits: 0,
+            not_shown: Vec::new(),
         }
+    }
+
+    pub fn in_commit(mut self, commit: Option<&str>) -> AddedLines<'a> {
+        self.commit = commit.map(str::to_owned);
+        self
+    }
+
+    fn enters(&mut self, path: Option<PathBuf>) {
+        self.path = path;
+        self.bytes_of_the_file = 0;
+        self.is_binary = false;
     }
 
     pub fn line(&mut self, line: &[u8]) {
@@ -102,7 +122,7 @@ impl<'a> AddedLines<'a> {
                 let is_over =
                     *left_of_the_new == 0 && left_of_each_old.iter().all(|left| *left == 0);
                 if marks.iter().all(|mark| *mark == b'+') {
-                    self.keep(nth, text);
+                    self.keep_of_a_file(nth, text);
                 } else {
                     self.tell();
                 }
@@ -119,14 +139,34 @@ impl<'a> AddedLines<'a> {
         if let Some(commit) = line.strip_prefix(&[MARK]) {
             self.commit = Some(String::from_utf8_lossy(commit).into_owned());
             self.commits += 1;
-            self.path = None;
+            self.enters(None);
             self.at = At::InAMessage { line: 1 };
         } else if line.starts_with(b"diff ") {
-            self.path = None;
+            let combined = COMBINES.iter().find_map(|opens| line.strip_prefix(*opens));
+            self.enters(combined.map(|path| path_of(unquoted(path))));
+        } else if line.starts_with(IS_NOT_SHOWN) {
+            if let (Some(commit), Some(path)) = (&self.commit, &self.path) {
+                self.not_shown.push((commit.clone(), path.clone()));
+            }
         } else if let Some(path) = line.strip_prefix(b"+++ ") {
-            self.path = path_named(path);
+            self.enters(path_named(path));
         } else if line.starts_with(b"@@") {
             self.at = hunk(&String::from_utf8_lossy(line)).unwrap_or(At::BetweenHunks);
+        }
+    }
+
+    fn keep_of_a_file(&mut self, nth: usize, line: &[u8]) {
+        if self.is_binary {
+            return;
+        }
+        let looked_at = BYTES_THAT_TELL_A_BINARY.saturating_sub(self.bytes_of_the_file);
+        self.bytes_of_the_file += line.len();
+        if line.iter().take(looked_at).any(|byte| *byte == 0) {
+            self.is_binary = true;
+            self.text.clear();
+            self.tells(String::new());
+        } else {
+            self.keep(nth, line);
         }
     }
 
@@ -146,7 +186,15 @@ impl<'a> AddedLines<'a> {
             return;
         }
         let text = std::mem::take(&mut self.text);
-        if self.commit.is_some() && self.commit.as_deref() == self.leaves_out_commit {
+        self.tells(text);
+    }
+
+    fn tells(&mut self, text: String) {
+        if self
+            .commit
+            .as_deref()
+            .is_some_and(|commit| !(self.is_sent)(commit))
+        {
             return;
         }
         let place = match (&self.at, &self.path) {
@@ -167,11 +215,14 @@ impl<'a> AddedLines<'a> {
 
 fn path_named(written: &[u8]) -> Option<PathBuf> {
     let written = written.strip_suffix(b"\t").unwrap_or(written);
-    let plain = written
+    unquoted(written).strip_prefix(b"b/").map(path_of)
+}
+
+fn unquoted(written: &[u8]) -> &[u8] {
+    written
         .strip_prefix(b"\"")
         .and_then(|inside| inside.strip_suffix(b"\""))
-        .unwrap_or(written);
-    plain.strip_prefix(b"b/").map(path_of)
+        .unwrap_or(written)
 }
 
 fn hunk(header: &str) -> Option<At> {
@@ -201,7 +252,7 @@ mod tests {
     fn told(diff: &str) -> Vec<(String, usize, String)> {
         let mut told = Vec::new();
         let mut take = |text: Text| told.push((text.place.to_string(), text.first_line, text.text));
-        let mut lines = AddedLines::of(&mut take, &|_| true, None);
+        let mut lines = AddedLines::of(&mut take, &|_| true, &|_| true);
         for line in diff.lines() {
             lines.line(line.as_bytes());
         }
