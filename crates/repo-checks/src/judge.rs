@@ -1,0 +1,300 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use globset::GlobBuilder;
+
+use crate::commands::{self, Call, Known, Reading, Where};
+use crate::sources::{Entry, Runner};
+use crate::{Called, Check, Does, Evidence, Kind, NotACheck, SaidBy, Script, names, paths};
+
+struct Index<'a> {
+    entries: &'a [Entry],
+    named: BTreeMap<(Runner, &'a str), Vec<usize>>,
+    homes: BTreeSet<(Runner, &'a str)>,
+}
+
+impl<'a> Index<'a> {
+    fn of(entries: &'a [Entry]) -> Index<'a> {
+        let mut index = Index {
+            entries,
+            named: BTreeMap::new(),
+            homes: BTreeSet::new(),
+        };
+        for (at, entry) in entries.iter().enumerate() {
+            index.homes.insert((entry.runner, &entry.directory));
+            for name in std::iter::once(&entry.declared.name).chain(&entry.declared.aliases) {
+                index
+                    .named
+                    .entry((entry.runner, name))
+                    .or_default()
+                    .push(at);
+            }
+        }
+        index
+    }
+
+    fn all_named(&self, runner: Runner, name: &str) -> Vec<usize> {
+        if !name.contains('*') {
+            return self.named.get(&(runner, name)).cloned().unwrap_or_default();
+        }
+        let glob = GlobBuilder::new(&name.replace(':', "/"))
+            .literal_separator(true)
+            .build();
+        let Ok(glob) = glob.map(|glob| glob.compile_matcher()) else {
+            return Vec::new();
+        };
+        self.named
+            .iter()
+            .filter(|((of, name), _)| *of == runner && glob.is_match(name.replace(':', "/")))
+            .flat_map(|(_, entries)| entries.iter().copied())
+            .collect()
+    }
+
+    fn in_directory(&self, named: Vec<usize>, directory: &str) -> Vec<usize> {
+        named
+            .into_iter()
+            .filter(|at| self.entries[*at].directory == directory)
+            .collect()
+    }
+
+    fn called(&self, call: &Call) -> Vec<usize> {
+        let named = self.all_named(call.runner, &call.name);
+        match &call.at {
+            Where::Here(directory) => self.in_directory(named, directory),
+            Where::Upward(from) => {
+                let stops_at_the_nearest = call.runner != Runner::Cargo;
+                for directory in paths::upward(from) {
+                    let found = self.in_directory(named.clone(), directory);
+                    let is_a_home = self.homes.contains(&(call.runner, directory));
+                    if !found.is_empty() || (is_a_home && stops_at_the_nearest) {
+                        return found;
+                    }
+                }
+                Vec::new()
+            }
+            Where::Everywhere => named,
+            Where::Package(wanted) => {
+                let as_path = wanted.trim_start_matches("./").trim_end_matches('/');
+                let is_it = |at: &usize| {
+                    let entry = &self.entries[*at];
+                    entry.package.as_ref() == Some(wanted) || entry.directory == as_path
+                };
+                match named.iter().copied().filter(is_it).collect::<Vec<_>>() {
+                    found if found.is_empty() && wanted.contains(['*', '.', '[']) => named,
+                    found => found,
+                }
+            }
+        }
+    }
+}
+
+impl Known for Index<'_> {
+    fn has(&self, call: &Call) -> bool {
+        !self.called(call).is_empty()
+    }
+
+    fn takes_arguments(&self, call: &Call) -> bool {
+        self.called(call)
+            .iter()
+            .any(|at| self.entries[*at].declared.takes_arguments)
+    }
+}
+
+struct Judged<'a> {
+    entry: &'a Entry,
+    reading: Reading,
+    calls: Vec<usize>,
+    called_before_or_after: usize,
+}
+
+struct Judge<'a> {
+    judged: Vec<Judged<'a>>,
+}
+
+pub fn sorted(entries: &[Entry]) -> (Vec<Check>, Vec<NotACheck>) {
+    let index = Index::of(entries);
+    let judged = entries
+        .iter()
+        .enumerate()
+        .map(|(own, entry)| {
+            let reading = commands::read(&entry.declared.runs, &entry.directory, &index);
+            let beside = entry.declared.calls.iter().map(|name| Call {
+                runner: entry.runner,
+                name: name.clone(),
+                at: Where::Here(entry.directory.clone()),
+            });
+            let mut seen = BTreeSet::from([own]);
+            let mut calls: Vec<usize> = beside
+                .flat_map(|call| index.called(&call))
+                .filter(|at| seen.insert(*at))
+                .collect();
+            let called_before_or_after = calls.len();
+            calls.extend(
+                reading
+                    .calls
+                    .iter()
+                    .flat_map(|call| index.called(call))
+                    .filter(|at| seen.insert(*at)),
+            );
+            Judged {
+                entry,
+                reading,
+                calls,
+                called_before_or_after,
+            }
+        })
+        .collect();
+    let judge = Judge { judged };
+    let mut checks = Vec::new();
+    let mut not_checks = Vec::new();
+    for (at, entry) in entries.iter().enumerate() {
+        if entry.declared.only_called {
+            continue;
+        }
+        let script = judge.script(at);
+        match judge.act(at) {
+            Some((does, from)) => not_checks.push(NotACheck { script, does, from }),
+            None => {
+                let (kind, from) = judge.kind(at);
+                checks.push(Check { script, kind, from });
+            }
+        }
+    }
+    (checks, not_checks)
+}
+
+impl Judge<'_> {
+    fn script(&self, at: usize) -> Script {
+        let Judged { entry, calls, .. } = &self.judged[at];
+        Script {
+            command: entry.declared.command.clone(),
+            directory: paths::shown(&entry.directory),
+            file: entry.file.clone(),
+            needs: entry.declared.needs.clone(),
+            calls: calls
+                .iter()
+                .map(|at| self.judged[*at].entry)
+                .filter(|called| !called.declared.only_called)
+                .map(|called| Called {
+                    command: called.declared.command.clone(),
+                    directory: paths::shown(&called.directory),
+                })
+                .collect(),
+        }
+    }
+
+    fn own_act(&self, at: usize) -> Option<(Does, Evidence)> {
+        let Judged {
+            entry,
+            reading,
+            calls,
+            ..
+        } = &self.judged[at];
+        if let Some((does, said)) = reading.acts.first() {
+            return Some((
+                *does,
+                Evidence {
+                    by: SaidBy::Tools,
+                    words: vec![said.clone()],
+                },
+            ));
+        }
+        let is_understood = !reading.ran_unknown && (reading.ran_known || !calls.is_empty());
+        if is_understood {
+            return None;
+        }
+        let (does, word) = names::act(&entry.declared.name)?;
+        Some((
+            does,
+            Evidence {
+                by: SaidBy::Name,
+                words: vec![word],
+            },
+        ))
+    }
+
+    fn act(&self, at: usize) -> Option<(Does, Evidence)> {
+        if let Some(own) = self.own_act(at) {
+            return Some(own);
+        }
+        let mut seen = BTreeSet::from([at]);
+        let mut to_look_at: Vec<usize> = self.judged[at].calls.iter().rev().copied().collect();
+        while let Some(called) = to_look_at.pop() {
+            if !seen.insert(called) {
+                continue;
+            }
+            if let Some((does, from)) = self.own_act(called) {
+                let mut words = vec![self.judged[called].entry.declared.command.clone()];
+                if from.by == SaidBy::Tools {
+                    words.extend(from.words);
+                }
+                return Some((
+                    does,
+                    Evidence {
+                        by: SaidBy::Calls,
+                        words,
+                    },
+                ));
+            }
+            to_look_at.extend(self.judged[called].calls.iter().rev());
+        }
+        None
+    }
+
+    fn kind(&self, at: usize) -> (Kind, Option<Evidence>) {
+        self.kind_unless_seen(at, &mut BTreeMap::new())
+    }
+
+    fn kind_unless_seen(
+        &self,
+        at: usize,
+        seen: &mut BTreeMap<usize, Kind>,
+    ) -> (Kind, Option<Evidence>) {
+        let Judged {
+            entry,
+            reading,
+            calls,
+            called_before_or_after,
+        } = &self.judged[at];
+        if let Some((kind, words)) = names::kind(&entry.declared.name) {
+            return (
+                kind,
+                Some(Evidence {
+                    by: SaidBy::Name,
+                    words,
+                }),
+            );
+        }
+        seen.insert(at, Kind::CannotTell);
+        let (around, inside) = calls.split_at(*called_before_or_after);
+        let mut said = reading.kinds.clone();
+        let decide = if !said.is_empty() || !inside.is_empty() {
+            inside
+        } else if reading.ran_unknown {
+            &[]
+        } else {
+            around
+        };
+        for called in decide {
+            let kind = match seen.get(called) {
+                Some(kind) => *kind,
+                None => {
+                    let (kind, _) = self.kind_unless_seen(*called, seen);
+                    seen.insert(*called, kind);
+                    kind
+                }
+            };
+            if kind != Kind::CannotTell {
+                said.push((kind, self.judged[*called].entry.declared.command.clone()));
+            }
+        }
+        let by = if reading.kinds.is_empty() {
+            SaidBy::Calls
+        } else {
+            SaidBy::Tools
+        };
+        match names::the_one_kind(said) {
+            None => (Kind::CannotTell, None),
+            Some((kind, words)) => (kind, Some(Evidence { by, words })),
+        }
+    }
+}

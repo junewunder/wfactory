@@ -596,6 +596,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    When you try the first units in step 4, check that the session can start without reconstructing its assignment or deciding whether the machine has room for a job.
    Compare later logs to see which steps disappeared and whether the checks still catch bad work.
 3. **Name the checks.**
+   `wf repo-checks` lists those the repo already has in its scripts, make, just, cargo and Python files, and runs none of them.
    Decide with the owner which commands say a unit is done.
    Done when each check runs from a clean work tree and fails on work known to be wrong.
 4. **Write one kind's program and work it by hand.**

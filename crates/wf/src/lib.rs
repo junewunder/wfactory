@@ -35,6 +35,7 @@ mod output;
 mod owner_take;
 #[cfg(test)]
 mod page_names;
+mod repo_checks_view;
 pub mod report;
 mod restore;
 mod room;
@@ -201,6 +202,10 @@ fn run_command(
     {
         let report = commands::tools_in_transcripts(global.state_dir.as_deref(), asked, now())?;
         Output::of(global.json).show(&report)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Command::RepoChecks(asked) = command {
+        Output::of(global.json).show(&repo_checks::list(&asked.folder)?)?;
         return Ok(ExitCode::SUCCESS);
     }
     run(global, command.name(), execute)

@@ -1,0 +1,78 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::Path;
+use std::process::Command;
+
+use serde_json::{Value, json};
+use test_services::command_in_world;
+
+fn listed(repo: &Path, world: &Path, args: &[&str]) -> Vec<u8> {
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), world)
+        .arg("repo-checks")
+        .args(args)
+        .current_dir(repo)
+        .env_remove("WF_STATE_DIR")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    output.stdout
+}
+
+#[test]
+fn plain_wf_lists_a_repositorys_checks_as_text_and_json_and_leaves_nothing_behind() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(repo.join("web")).unwrap();
+    let made = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).unwrap();
+    write(
+        "web/package.json",
+        r#"{"scripts": {"lint": "eslint .", "check:deploy": "npm run lint && git push"}}"#,
+    );
+    write(
+        "Makefile",
+        "verify:\n\tcd web && npm run lint\nother:\n\t./x\n",
+    );
+    write("justfile", "what is this\n");
+
+    let json: Value = serde_json::from_slice(&listed(&repo, temp.path(), &["--json"])).unwrap();
+    let lint = json!([{"command": "npm run lint", "directory": "web"}]);
+    assert_eq!(
+        json["checks"],
+        json!([
+            {"command": "npm run lint", "directory": "web", "file": "web/package.json", "calls": [], "kind": "lint", "from": {"by": "name", "words": ["lint"]}},
+            {"command": "make verify", "directory": ".", "file": "Makefile", "calls": lint, "kind": "lint", "from": {"by": "calls", "words": ["npm run lint"]}},
+            {"command": "make other", "directory": ".", "file": "Makefile", "calls": [], "kind": "cannot_tell", "from": null},
+        ])
+    );
+    assert_eq!(
+        json["not_checks"],
+        json!([{"command": "npm run check:deploy", "directory": "web", "file": "web/package.json", "calls": lint, "does": "publishes", "from": {"by": "tools", "words": ["git push"]}}])
+    );
+    assert_eq!(json["not_read"][0]["file"], "justfile");
+
+    let text = String::from_utf8(listed(&repo, temp.path(), &["web"])).unwrap();
+    let (_, table) = text.split_once('\n').unwrap();
+    assert_eq!(
+        table,
+        "\
+COMMAND       DIRECTORY  KIND         FROM                 FILE              CALLS
+npm run lint  web        lint         name: lint           web/package.json  -
+make verify   .          lint         calls: npm run lint  Makefile          npm run lint in web
+make other    .          cannot tell  -                    Makefile          -
+
+Not checks:
+COMMAND               DIRECTORY  DOES       FROM             FILE              CALLS
+npm run check:deploy  web        publishes  tools: git push  web/package.json  npm run lint
+
+Not read:
+justfile: line 1: neither a recipe, a setting nor an assignment
+"
+    );
+    assert!(!repo.join(".wf").exists());
+}

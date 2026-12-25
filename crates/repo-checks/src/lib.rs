@@ -1,0 +1,109 @@
+mod commands;
+mod files;
+mod judge;
+mod names;
+mod paths;
+mod shell;
+mod sources;
+mod tools;
+
+use std::path::Path;
+
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, strum::Display)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "lowercase")]
+pub enum Kind {
+    Format,
+    Lint,
+    Types,
+    Tests,
+    Build,
+    #[strum(to_string = "cannot tell")]
+    CannotTell,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, strum::Display)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "lowercase")]
+pub enum Does {
+    Deploys,
+    Publishes,
+    Installs,
+    #[strum(to_string = "starts a server")]
+    StartsAServer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, strum::Display)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "lowercase")]
+pub enum SaidBy {
+    Name,
+    Tools,
+    Calls,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Evidence {
+    pub by: SaidBy,
+    pub words: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Script {
+    pub command: String,
+    pub directory: String,
+    pub file: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
+    pub calls: Vec<Called>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Called {
+    pub command: String,
+    pub directory: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Check {
+    #[serde(flatten)]
+    pub script: Script,
+    pub kind: Kind,
+    pub from: Option<Evidence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NotACheck {
+    #[serde(flatten)]
+    pub script: Script,
+    pub does: Does,
+    pub from: Evidence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct NotRead {
+    pub file: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Listing {
+    pub top: String,
+    pub checks: Vec<Check>,
+    pub not_checks: Vec<NotACheck>,
+    pub not_read: Vec<NotRead>,
+}
+
+pub fn list(folder: &Path) -> anyhow::Result<Listing> {
+    let tracked = files::Files::of(folder)?;
+    let found = sources::read(&tracked);
+    let (checks, not_checks) = judge::sorted(&found.entries);
+    Ok(Listing {
+        top: tracked.top().display().to_string(),
+        checks,
+        not_checks,
+        not_read: found.not_read,
+    })
+}
