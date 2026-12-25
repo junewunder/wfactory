@@ -481,6 +481,43 @@ fn a_file_taken_out_in_the_same_call_is_not_read() {
 }
 
 #[test]
+fn a_new_file_is_read_unless_what_the_call_writes_into_a_gitignore_matches_it() {
+    let world = World::new();
+    let reads = [
+        "echo target >> .gitignore && git add a.rs .gitignore && git commit -m x",
+        "echo target >> .gitignore && git add -A && git commit -m 'Add a.rs'",
+        "echo '# not a.rs' >> .gitignore && git add -A && git commit -m x",
+        "echo target a.rs >> .gitignore && git add -A && git commit -m x",
+        "printf '%s\\n' target '!a.rs' >> .gitignore && git add . && git commit -m x",
+        "cat >> .gitignore <<'EOF'\ntarget\nb.rs\nEOF\ngit add -A && git commit -m 'Add a.rs'",
+        "mkdir -p sub && echo a.rs > sub/.gitignore && git add -A && git commit -m x",
+        "echo a.rs >> .gitignore; git add a.rs; git commit -m x",
+        "git add -A && echo a.rs >> .gitignore && git commit -m x",
+        "sed -i 's/ignored/target/' .gitignore && git add -A && git commit -m 'Add a.rs'",
+    ];
+    world.write("a.rs", "one\n");
+    for clean in reads {
+        world.passes(clean);
+    }
+    world.write("a.rs", &format!("one\n{}\n", token()));
+    for command in reads {
+        let told = world.refuses(command);
+        assert!(told.contains("a token in a.rs, line 2."), "{told}");
+    }
+    for ignores in [
+        "echo a.rs >> .gitignore",
+        "echo -e 'target\\n*.rs' >> .gitignore",
+        "printf 'target\\n/a.rs\\n' >> .gitignore",
+        "printf '%s\\n' target a.rs >> .gitignore",
+        "cat >> .gitignore <<'EOF'\ntarget\na.rs\nEOF\ntrue",
+        "tee -a .gitignore <<< a.rs",
+    ] {
+        let told = world.is_not_fully_read(&format!("{ignores} && git add -A && git commit -m x"));
+        assert!(told.contains("whether git ignores a.rs"), "{told}");
+    }
+}
+
+#[test]
 fn a_change_given_up_in_the_work_tree_leaves_what_is_staged() {
     let world = World::new();
     world.write("tracked", &format!("{}\n", token()));

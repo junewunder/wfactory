@@ -1,10 +1,12 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use wf::guard::where_it_is_or_would_be;
 use wf::report::shell::RanIn;
 use wf::report::shell::git::{Act, Does};
 
 use super::flags::{Flags, Read};
+use super::ignored::IgnoredByThen;
 use super::tree::{
     Added, BRANCHES, Change, Content, Covers, HEAD, Stand, Tree, change_of, changed_names,
     empty_tree, forked_from, holds, is_head, revision, tracked_names,
@@ -35,7 +37,6 @@ const ASKS_FOR_HELP: [&str; 2] = ["-h", "--help"];
 const PICKS_LINES: [&str; 6] = ["-p", "--patch", "-i", "--interactive", "-e", "--edit"];
 const PICKS_PATCHES: [&str; 2] = ["-p", "--patch"];
 const ENDS_THE_FLAGS: &str = "--";
-const IGNORES: &str = ".gitignore";
 
 const STAGES: Flags = Flags {
     text: &[],
@@ -188,24 +189,30 @@ impl Sending<'_> {
         }
     }
 
-    fn is_ignored_by_then(&mut self, tree: &Tree, file: &Path) -> anyhow::Result<bool> {
+    fn may_be_ignored(
+        &mut self,
+        tree: &Tree,
+        file: &Path,
+        by_then: Option<&IgnoredByThen>,
+        named: &[PathBuf],
+    ) -> anyhow::Result<bool> {
         if is_ignored(&tree.top, file)? {
             return Ok(true);
         }
-        let changes_what_is_ignored = self
-            .call
-            .written
-            .iter()
-            .any(|written| written.starts_with(&tree.top) && written.ends_with(IGNORES));
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
-        if changes_what_is_ignored && self.call.command.contains(&*name) {
+        if named.contains(&tree.top.join(file)) {
+            return Ok(false);
+        }
+        let may_be = match by_then {
+            Some(by_then) => by_then.holds(file)?,
+            None => false,
+        };
+        if may_be {
             self.leaves_out(&format!(
                 "whether git ignores {} is known only when it runs",
                 file.display()
             ));
-            return Ok(true);
         }
-        Ok(false)
+        Ok(may_be)
     }
 
     fn adds(&mut self, at: &At<'_>, does: Does, tree: &mut Tree) -> anyhow::Result<()> {
@@ -228,6 +235,17 @@ impl Sending<'_> {
             self.leaves_out("which files it stages is known only when it runs");
             return Ok(());
         };
+        let ran_before = self
+            .call
+            .ran
+            .iter()
+            .take_while(|found| !std::ptr::eq(*found, at.found));
+        let by_then = IgnoredByThen::after(&tree.top, ran_before)?;
+        let named: Vec<PathBuf> = read
+            .operands
+            .iter()
+            .map(|named| where_it_is_or_would_be(&at.folder.join(named)))
+            .collect();
         let mut staged = BTreeSet::new();
         for act in acts {
             if let Act::Stages {
@@ -237,7 +255,7 @@ impl Sending<'_> {
             } = act
             {
                 for file in &untracked {
-                    if forced || !self.is_ignored_by_then(tree, file)? {
+                    if forced || !self.may_be_ignored(tree, file, by_then.as_ref(), &named)? {
                         tree.untracked.insert(file.clone());
                     }
                 }
@@ -265,7 +283,7 @@ impl Sending<'_> {
         let back: Vec<PathBuf> = tree.let_go.intersection(&taken).cloned().collect();
         for file in back {
             if *tree.on_disk(&file) != Content::Nowhere
-                && (forced || !self.is_ignored_by_then(tree, &file)?)
+                && (forced || !self.may_be_ignored(tree, &file, by_then.as_ref(), &named)?)
             {
                 tree.stage(file);
             }

@@ -3,6 +3,7 @@ mod before;
 mod commit;
 mod flags;
 mod github;
+mod ignored;
 mod push;
 mod tree;
 
