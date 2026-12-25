@@ -1864,6 +1864,10 @@ field tracker::session_settings::SettingPlace::Unit::0: UnitId
 field tracker::settled::ItsLanding::commit: String
 field tracker::settled::ItsLanding::onto: Option<String>
 field tracker::settled::ItsLanding::pull_request: Option<u64>
+field tracker::settled::SetAsideOpened::attempt: u32
+field tracker::settled::SetAsideOpened::pull_request: u64
+field tracker::settled::SetAsideOpened::sent_back_at: Option<jiff::Timestamp>
+field tracker::settled::SetAsideOpened::unit: UnitId
 field tracker::take_unit::NotTaken::ClosingDraft::url: String
 field tracker::take_unit::NotTaken::HeldBy::holder: String
 field tracker::take_unit::NotTaken::HeldBy::until: Option<jiff::Timestamp>
@@ -2502,6 +2506,7 @@ fn Tracker::resume(&mut self, &str, jiff::SignedDuration, jiff::Timestamp) -> Re
 fn Tracker::runs_on_trees(&self, &str, &[String]) -> Result<Vec<tracker::checks::RunOnTree>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::set_aside(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::settle(&mut self, UnitId, &tracker::settled::ItsLanding, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::settle_merged(&mut self, &tracker::settled::SetAsideOpened, &str, jiff::Timestamp) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::show(&self, UnitId) -> Result<(Unit, Vec<Transition>), tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::stop(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::suspend(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
@@ -3196,6 +3201,7 @@ impl Clone for tracker::runs::StopsClaiming
 impl Clone for tracker::seats::Retrying
 impl Clone for tracker::session_settings::SettingPlace
 impl Clone for tracker::settled::ItsLanding
+impl Clone for tracker::settled::SetAsideOpened
 impl Clone for tracker::take_unit::NotTaken
 impl Clone for tracker::told_messages::GivenIn
 impl Clone for tracker::told_messages::GivenTo
@@ -3665,6 +3671,7 @@ impl Eq for tracker::runs::StopsClaiming
 impl Eq for tracker::seats::Retrying
 impl Eq for tracker::session_settings::SettingPlace
 impl Eq for tracker::settled::ItsLanding
+impl Eq for tracker::settled::SetAsideOpened
 impl Eq for tracker::take_unit::NotTaken
 impl Eq for tracker::told_messages::GivenIn
 impl Eq for tracker::told_messages::GivenTo
@@ -4098,6 +4105,7 @@ impl PartialEq for tracker::runs::StopsClaiming
 impl PartialEq for tracker::seats::Retrying
 impl PartialEq for tracker::session_settings::SettingPlace
 impl PartialEq for tracker::settled::ItsLanding
+impl PartialEq for tracker::settled::SetAsideOpened
 impl PartialEq for tracker::take_unit::NotTaken
 impl PartialEq for tracker::told_messages::GivenIn
 impl PartialEq for tracker::told_messages::GivenTo
@@ -4817,6 +4825,7 @@ impl std::fmt::Debug for tracker::runs::StopsClaiming
 impl std::fmt::Debug for tracker::seats::Retrying
 impl std::fmt::Debug for tracker::session_settings::SettingPlace
 impl std::fmt::Debug for tracker::settled::ItsLanding
+impl std::fmt::Debug for tracker::settled::SetAsideOpened
 impl std::fmt::Debug for tracker::take_unit::NotTaken
 impl std::fmt::Debug for tracker::told_messages::GivenIn
 impl std::fmt::Debug for tracker::told_messages::GivenTo
@@ -5288,6 +5297,7 @@ struct tracker::runs::RunEnvironment, unnamed
 struct tracker::runs::RunId, unnamed
 struct tracker::seats::Retrying, unnamed
 struct tracker::settled::ItsLanding, unnamed
+struct tracker::settled::SetAsideOpened, unnamed
 struct tracker::told_messages::GivenTo, unnamed
 struct tracker::told_messages::ToldMessage, unnamed
 struct tracker::types::AskedBy, unnamed

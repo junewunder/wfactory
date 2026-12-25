@@ -205,7 +205,7 @@ pub use crate::session_settings::{
     session_settings, settings_in_force, started_with, worker_setting,
 };
 pub use crate::session_used::{SessionUsed, UnitUsed, keep_session_used, used_since_requeue};
-pub use crate::settled::{ItsLanding, last_tries_to_land};
+pub use crate::settled::{ItsLanding, SetAsideOpened, last_tries_to_land, set_aside_opened};
 pub use crate::take_unit::NotTaken;
 pub use crate::told_messages::{
     GivenIn, GivenTo, LONGEST_MESSAGE_BYTES, ToSession, ToldMessage, ToldMessages, check_message,

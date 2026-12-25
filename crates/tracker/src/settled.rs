@@ -1,14 +1,15 @@
 use jiff::Timestamp;
-use machines::unit::Event;
+use machines::unit::{Event, State};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::json;
 
 use crate::acting::{Stood, UnitStood, log_owner_action};
+use crate::carried::last_sent_back_by_a_person;
 use crate::landings::LANDED;
 use crate::{
-    Error, Keeps, LANDING_PUSH_STEP, OwnerAction, PULL_REQUEST_LANDED_STEP, Tracker, Unit, UnitId,
-    apply,
+    Error, KEEPER_ACTOR, Keeps, LANDING_PUSH_STEP, OwnerAction, PULL_REQUEST_LANDED_STEP, Tracker,
+    Unit, UnitId, apply, load,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -82,6 +83,46 @@ pub fn last_tries_to_land(conn: &Connection, id: UnitId) -> Result<Vec<ItsLandin
         .collect())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetAsideOpened {
+    pub unit: UnitId,
+    pub attempt: u32,
+    pub pull_request: u64,
+    pub sent_back_at: Option<Timestamp>,
+}
+
+pub fn set_aside_opened(conn: &Connection) -> Result<Vec<SetAsideOpened>, Error> {
+    let units: Vec<UnitId> = conn
+        .prepare("SELECT id FROM unit WHERE state IN (?1, ?2) ORDER BY id")?
+        .query_map(
+            params![State::Stuck.to_string(), State::Parked.to_string()],
+            |row| row.get(0).map(UnitId),
+        )?
+        .collect::<Result<_, _>>()?;
+    let mut opened = Vec::new();
+    for unit in units {
+        opened.extend(opened_by_one_set_aside(conn, unit)?);
+    }
+    Ok(opened)
+}
+
+fn opened_by_one_set_aside(conn: &Connection, id: UnitId) -> Result<Option<SetAsideOpened>, Error> {
+    let unit = load(conn, id)?;
+    if !matches!(unit.state, State::Stuck | State::Parked) {
+        return Ok(None);
+    }
+    let latest = crate::recorded_pull_requests(conn, id)?.into_iter().max();
+    let Some(pull_request) = latest else {
+        return Ok(None);
+    };
+    Ok(Some(SetAsideOpened {
+        unit: id,
+        attempt: unit.attempt,
+        pull_request,
+        sent_back_at: last_sent_back_by_a_person(&crate::transitions_of(conn, id)?),
+    }))
+}
+
 fn record(
     conn: &Connection,
     unit: &Unit,
@@ -152,6 +193,35 @@ impl Tracker<'_> {
         now: Timestamp,
     ) -> Result<Unit, Error> {
         self.mark_done(id, Some(landing), note, now)
+    }
+
+    pub fn settle_merged(
+        &mut self,
+        seen: &SetAsideOpened,
+        merged_as: &str,
+        now: Timestamp,
+    ) -> Result<Option<Unit>, Error> {
+        let landing = ItsLanding {
+            commit: merged_as.to_owned(),
+            onto: None,
+            pull_request: Some(seen.pull_request),
+        };
+        let mut change = self.begin()?;
+        if opened_by_one_set_aside(change.sql(), seen.unit)?.as_ref() != Some(seen) {
+            return Ok(None);
+        }
+        let unit = apply(
+            &mut change,
+            seen.unit,
+            Event::Settle,
+            KEEPER_ACTOR,
+            &format!("{landing}, which the keeper found merged"),
+            now,
+            Keeps::Nothing,
+        )?;
+        record(change.sql(), &unit, &landing, now)?;
+        change.commit()?;
+        Ok(Some(unit))
     }
 
     pub fn vouch(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
