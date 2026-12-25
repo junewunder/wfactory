@@ -137,7 +137,7 @@ mod tests {
             ..tracker::Up::default()
         };
         let owner = tracker::Acting::default();
-        let allowed = up.allowed(None, (&owner, &[]), jiff::Timestamp::UNIX_EPOCH);
+        let allowed = up.allowed((None, None), (&owner, &[]), jiff::Timestamp::UNIX_EPOCH);
         AskedOfRun::Opens(RunToOpen {
             settings: allowed.unwrap().settings,
             unit_scopes: Vec::new(),

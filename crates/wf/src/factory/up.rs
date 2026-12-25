@@ -50,15 +50,20 @@ impl Factory {
         }
         let kept_before = std::env::var(crate::up::KEPT_SETTINGS_ENV)
             .ok()
-            .filter(|_| args.keep_settings);
+            .filter(|_| args.keep_settings || args.like_last);
         if let Some(refused) = self.refused_in_this_shell(kept_before.is_some()) {
             anyhow::bail!(refused);
         }
         let os = crate::up::systemd();
-        let ignored = if args.keep_settings {
+        let ignored = if args.keep_settings || args.like_last {
             let before = crate::up::ignored_before_up_started_again(kept_before)?;
             let named = &args.change_setting;
-            if let Some(kept) = self.settings_kept(&os, state_dir, named, before.as_deref())? {
+            let kept = if args.like_last {
+                self.last_runs_variables(state_dir, named, before.as_deref())?
+            } else {
+                self.settings_kept(&os, state_dir, named, before.as_deref())?
+            };
+            if let Some(kept) = kept {
                 return Err(kept.start_up_again_with_them());
             }
             before.unwrap_or_default()
@@ -111,15 +116,24 @@ impl Factory {
         ignored_before: Option<&[crate::up::SettingChange]>,
     ) -> anyhow::Result<Option<crate::up::KeptSettings>> {
         let was = crate::up::settings_to_keep(os, state_dir)?;
-        Ok(crate::up::KeptSettings::to_start_again_with(
+        Ok(self.to_start_again_with(&was, named, ignored_before))
+    }
+
+    pub(super) fn to_start_again_with(
+        &self,
+        by_the_run: &BTreeMap<String, String>,
+        named: &[String],
+        ignored_before: Option<&[crate::up::SettingChange]>,
+    ) -> Option<crate::up::KeptSettings> {
+        crate::up::KeptSettings::to_start_again_with(
             &crate::up::Passed {
-                by_the_run: &was,
+                by_the_run,
                 by_this_up: &self.passed_env(),
                 in_this_shell: &crate::up::variables_of_this_shell(),
             },
             named,
             ignored_before,
-        ))
+        )
     }
 
     pub(super) fn env_with_the_runs_settings(
@@ -187,8 +201,20 @@ impl Factory {
         std::fs::create_dir_all(state_dir)?;
         let state_dir = std::path::absolute(state_dir)?;
         let asked_at = clock.now();
-        let up = self.up_asked(args, asked_at)?;
+        let mut up = self.up_asked(args, asked_at)?;
         tracker::refuse_bad_settings(&up.session_settings, acting)?;
+        let last = args
+            .like_last
+            .then(|| self.last_run(&state_dir))
+            .transpose()?;
+        let taken_over = match &last {
+            Some(last) => {
+                up.like_last = Some(last.starts_from.id);
+                Some(self.what_it_takes_over(last, &up, args, &self.passed_env())?)
+            }
+            None => None,
+        };
+        let starts_from = last.as_ref().map(|last| &last.starts_from);
         let until = up.until;
         let build = os::Build::running()?;
         if args.keep_settings {
@@ -207,7 +233,8 @@ impl Factory {
             })
         };
         let allowed = |in_flight: &crate::up::InFlight, at| {
-            up.allowed(in_flight.run.as_ref(), (acting, &in_flight.grants), at)
+            let runs = (in_flight.run.as_ref(), starts_from);
+            up.allowed(runs, (acting, &in_flight.grants), at)
         };
         let look_or_hand_back = |changes: crate::up::EnvironmentChanges| match look(changes.clone())
         {
@@ -291,7 +318,9 @@ impl Factory {
                 None => crate::up::AskedOfRun::Opens(crate::up::RunToOpen {
                     unit_scopes: self.unit_scopes(),
                     no_stack_lander: self.lacks_a_stack_lander(settings.stack_lander),
-                    default_worker: self.default_worker_with(&up.session_settings),
+                    default_worker: self.default_worker_with(
+                        &super::last_run::settings_to_open_with(&up, last.as_ref()),
+                    ),
                     settings,
                 }),
             };
@@ -309,12 +338,15 @@ impl Factory {
         };
         if args.dry_run {
             let is_held_up = in_flight.may_be_held_up(&build) && in_flight.holds_up() > 0;
-            let line = foreseen(in_flight, clock.now())?;
+            let line = foreseen(in_flight, clock.now())?.telling_what_it_takes_over(taken_over);
             return Ok(if is_held_up {
                 Upped::HeldUp(line)
             } else {
                 Upped::Previewed(line)
             });
+        }
+        if let Some(taken_over) = &taken_over {
+            Output::ASIDE.show(taken_over)?;
         }
         let mut replays = 1;
         let (now, (opened, name, started, environment, mut store), (way_back, no_way_back)) = loop {
@@ -357,8 +389,10 @@ impl Factory {
                     leaving.may_have_left();
                     crate::up::warn_about_older_wf();
                 }
+                let env = self.passed_env();
                 let mut runs = tracker::Runs::new(&mut store)
                     .acting(acting)
+                    .passing(crate::up::variables_to_keep(&env))
                     .onto(tracker::Onto {
                         build: build.clone(),
                         replayed: in_flight.replayed,
@@ -368,7 +402,6 @@ impl Factory {
                     Some(waited) => runs.up_after_a_wait(&up, waited, || clock.now()),
                 }?;
                 let name = crate::up::keeper_name(&store)?;
-                let env = self.passed_env();
                 let environment = crate::up::environment_sha256(&env);
                 let keeper = crate::up::KeeperService {
                     factory: &self.name,
@@ -443,6 +476,7 @@ impl Factory {
             no_stack_lander: self.lacks_a_stack_lander(opened.run.stack_lander),
             run: opened.run,
             new: opened.new,
+            taken_over,
             keeper: name.to_string(),
             installed: crate::up::installed_name(started.installed),
             lingering,
@@ -504,6 +538,7 @@ impl Factory {
                 args.effort,
                 args.worker.as_deref(),
             )?,
+            like_last: None,
         })
     }
 

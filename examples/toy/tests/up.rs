@@ -1227,6 +1227,60 @@ fn up_keeping_settings_changes_only_the_stop_time_and_what_is_named_from_a_shell
 }
 
 #[test]
+fn up_like_the_last_run_from_an_empty_shell_has_its_kinds_labels_and_variables_and_no_stop_time() {
+    let kept = Kept::new(&["slugify"]);
+    let first = kept.json(&[
+        "up", "--kind", "queue=2", "--only", "night", "--grace", "7m", "--until", "2h",
+    ]);
+    let other_path = format!("{}:/another-place", std::env::var("PATH").unwrap());
+    let from_an_empty_shell = |words: &[&str]| {
+        kept.toy(&[&["--json", "up"], words].concat())
+            .env_remove(toy::POLL_MS_ENV)
+            .env_remove("TOY_WORKER")
+            .env(toy::IDLE_MS_ENV, "300")
+            .env("PATH", &other_path)
+            .output()
+            .unwrap()
+    };
+    let beside_an_open_run = from_an_empty_shell(&["--like-last"]);
+    let why = String::from_utf8(beside_an_open_run.stderr).unwrap();
+    assert!(why.contains("run 1 is open"), "{why}");
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
+
+    let output = from_an_empty_shell(&["--like-last"]);
+    assert!(output.status.success(), "{output:?}");
+    let said = String::from_utf8(output.stderr).unwrap();
+    for part in [
+        String::from("taken over from run 1"),
+        format!("{}: \"{LANES_POLL_MS}\"", toy::POLL_MS_ENV),
+        String::from("its stop time: this run has none"),
+        String::from("its PATH and HOME: this run passes on those of this shell"),
+    ] {
+        assert!(said.contains(&part), "{part} in {said}");
+    }
+    let second: Value = serde_json::from_slice(&output.stdout).unwrap();
+    for part in ["lanes", "kinds", "only", "grace"] {
+        assert_eq!(second["run"][part], first["run"][part], "{second}");
+    }
+    assert!(!first["run"]["until"].is_null(), "{first}");
+    assert!(second["run"]["until"].is_null(), "{second}");
+    assert_eq!(second["ignored_settings"][0]["name"], toy::IDLE_MS_ENV);
+    until(&kept, "lane-1 runs", || kept.member(1).is_some());
+    let environment = environment_of(&kept.running_member(1));
+    for (name, value) in [
+        ("PATH", other_path.as_str()),
+        (toy::IDLE_MS_ENV, "250"),
+        (toy::POLL_MS_ENV, LANES_POLL_MS),
+        ("TOY_WORKER", kept.root.join("worker.sh").to_str().unwrap()),
+    ] {
+        let part = format!("{name}={value}");
+        assert!(environment.contains(&part), "{part} in {environment}");
+    }
+    kept.json(&["down", "--now"]);
+}
+
+#[test]
 fn a_run_keeps_its_build_when_all_of_it_is_killed_moves_to_another_under_its_session_and_goes_back()
 {
     let kept = Kept::installed(&["slugify", "clamp"]);

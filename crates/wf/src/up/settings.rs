@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::keeper::{KEEPERS_OWN, open_runs_keeper};
 
 const COULD_NOT_READ: &str = "up changed nothing: it could not read the settings the open run has";
-const BESIDE_SETTINGS: [&str; 2] = ["PATH", "HOME"];
+pub(super) const BESIDE_SETTINGS: [&str; 2] = ["PATH", "HOME"];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnvironmentChanges {
@@ -46,7 +46,7 @@ pub(super) fn beside_settings_line(names: &[&str]) -> Option<String> {
     })
 }
 
-fn is_setting(name: &str) -> bool {
+pub(super) fn is_setting(name: &str) -> bool {
     !BESIDE_SETTINGS.contains(&name) && !KEEPERS_OWN.contains(&name)
 }
 
@@ -90,7 +90,7 @@ pub(super) fn setting_lines(changes: &[SettingChange]) -> String {
     lines_beside(changes, "now")
 }
 
-fn lines_beside(changes: &[SettingChange], beside: &str) -> String {
+pub(super) fn lines_beside(changes: &[SettingChange], beside: &str) -> String {
     let shown = |value: &Option<String>, hidden: bool| match value {
         Some(value) if hidden => value.clone(),
         Some(value) => format!("{value:?}"),
@@ -136,7 +136,7 @@ pub fn how_to_settle_what_was_not_kept(unnamed: &[SettingChange]) -> String {
     )
 }
 
-fn naming(unnamed: &[SettingChange]) -> String {
+pub(super) fn naming(unnamed: &[SettingChange]) -> String {
     let words: Vec<String> = unnamed
         .iter()
         .flat_map(|setting| [String::from("--change-setting"), setting.name.clone()])

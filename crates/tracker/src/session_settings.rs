@@ -136,6 +136,13 @@ impl Setting {
             && self.value.provider() == new.value.provider()
     }
 
+    pub(crate) fn gives_way_to(&self, new: &NewSetting) -> bool {
+        self.is_replaced_by(new)
+            || (new.worker.is_none()
+                && new.value.is_for_a_session()
+                && self.value.name() == new.value.name())
+    }
+
     fn key(&self) -> String {
         let whose = self.value.provider().or(self.worker.as_deref());
         let of = json!([self.place, self.value.name(), whose]);
@@ -246,7 +253,7 @@ fn is_in_force(conn: &Connection, place: &SettingPlace) -> Result<bool, Error> {
     })
 }
 
-pub fn settings_in_force(conn: &Connection) -> Result<Vec<Setting>, Error> {
+fn every_setting_kept(conn: &Connection) -> Result<Vec<Setting>, Error> {
     let rows: Vec<(String, String)> = conn
         .prepare("SELECT key, value FROM meta WHERE key GLOB ?1 OR key GLOB ?2 OR key GLOB ?3 ORDER BY key")?
         .query_map(
@@ -254,10 +261,25 @@ pub fn settings_in_force(conn: &Connection) -> Result<Vec<Setting>, Error> {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?
         .collect::<Result<_, _>>()?;
+    rows.into_iter()
+        .map(|(key, value)| {
+            serde_json::from_str(&value).map_err(|why| Error::CorruptSetting { key, value, why })
+        })
+        .collect()
+}
+
+pub(crate) fn kept_settings_at(
+    conn: &Connection,
+    place: &SettingPlace,
+) -> Result<Vec<Setting>, Error> {
+    let mut settings = every_setting_kept(conn)?;
+    settings.retain(|setting| setting.place == *place);
+    Ok(settings)
+}
+
+pub fn settings_in_force(conn: &Connection) -> Result<Vec<Setting>, Error> {
     let mut settings = Vec::new();
-    for (key, value) in rows {
-        let setting: Setting = serde_json::from_str(&value)
-            .map_err(|why| Error::CorruptSetting { key, value, why })?;
+    for setting in every_setting_kept(conn)? {
         if is_in_force(conn, &setting.place)? {
             settings.push(setting);
         }
@@ -404,6 +426,14 @@ pub fn refuse_bad_settings(new: &[NewSetting], acting: &Acting) -> Result<(), Er
     refuse_no_reason(acting)
 }
 
+pub(crate) fn keep_setting(conn: &Connection, setting: &Setting) -> Result<(), Error> {
+    conn.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+        params![setting.key(), serde_json::to_string(setting)?],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn write_settings(
     conn: &Connection,
     acting: &Acting,
@@ -422,10 +452,7 @@ pub(crate) fn write_settings(
             why: acting.reason().to_owned(),
             at: now,
         };
-        conn.execute(
-            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
-            params![setting.key(), serde_json::to_string(&setting)?],
-        )?;
+        keep_setting(conn, &setting)?;
     }
     Ok(SettingsChanged {
         place: place.clone(),

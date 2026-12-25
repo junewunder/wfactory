@@ -8,10 +8,14 @@ use store::Store;
 
 use crate::acting::{Stood, log_owner_action};
 use crate::grants::{grants, grants_used, needed_to_change};
-use crate::session_settings::{log_settings_changed, settings_at, write_settings};
+use crate::last_run::{ThisStore, keep_started_with, last_run};
+use crate::session_settings::{
+    SettingsChanged, keep_setting, log_settings_changed, settings_at, write_settings,
+};
 use crate::{
     Acting, ClaimHours, Error, GoalSeat, Grant, Grantable, Hours, LabelFilter, NewQueueCap,
-    NewSetting, Onto, OwnerAction, Retrying, RunMove, Setting, SettingPlace, UnitId,
+    NewSetting, Onto, OwnerAction, PassedVariables, Retrying, RunMove, Setting, SettingPlace,
+    UnitId,
 };
 
 pub const DEFAULT_GRACE: SignedDuration = SignedDuration::from_mins(20);
@@ -284,6 +288,7 @@ pub struct Up {
     pub grace: Option<SignedDuration>,
     pub stack_lander: Option<bool>,
     pub session_settings: Vec<NewSetting>,
+    pub like_last: Option<RunId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -340,7 +345,7 @@ impl Up {
 
     pub fn allowed(
         &self,
-        open: Option<&Run>,
+        (open, starts_from): (Option<&Run>, Option<&Run>),
         (acting, held): (&Acting, &[Grant]),
         now: Timestamp,
     ) -> Result<AllowedUp, Error> {
@@ -350,7 +355,7 @@ impl Up {
             return Err(Error::BadLabelName(label.clone()));
         }
         crate::refuse_bad_settings(&self.session_settings, acting)?;
-        let settings = self.settings(open, now)?;
+        let settings = self.settings(open.or(starts_from), now)?;
         let used = match open {
             Some(open) => grants_used(acting, open.id, &settings.grants_needed(open), held)?,
             None => Vec::new(),
@@ -453,6 +458,7 @@ pub struct Runs<'store> {
     pub(crate) store: &'store mut Store,
     pub(crate) acting: Acting,
     pub(crate) onto: Option<Onto>,
+    pub(crate) passing: Option<PassedVariables>,
 }
 
 impl<'store> Runs<'store> {
@@ -461,6 +467,7 @@ impl<'store> Runs<'store> {
             store,
             acting: Acting::default(),
             onto: None,
+            passing: None,
         }
     }
 
@@ -566,6 +573,7 @@ impl<'store> Runs<'store> {
         waited: Option<Waited>,
         stamp: impl FnOnce() -> Timestamp,
     ) -> Result<Opened, Error> {
+        let this_store = ThisStore::of(self.store);
         let mut change = self.store.change()?;
         let now = stamp();
         let found = open_run(change.sql())?;
@@ -578,9 +586,20 @@ impl<'store> Runs<'store> {
             }
         }
         let undid_down = found.as_ref().is_some_and(|run| run.past_until(now));
+        let last = match up.like_last {
+            None => None,
+            Some(read) => {
+                let last = last_run(change.sql(), &this_store)?;
+                if last.starts_from.id != read {
+                    return Err(Error::NoLongerTheLastRun(read));
+                }
+                Some(last)
+            }
+        };
+        let starts_from = last.as_ref().map(|last| &last.starts_from);
         let held = grants(change.sql())?;
         let AllowedUp { settings, used } =
-            up.allowed(found.as_ref(), (&self.acting, &held), now)?;
+            up.allowed((found.as_ref(), starts_from), (&self.acting, &held), now)?;
         let only = serde_json::json!(settings.only).to_string();
         let until = settings.until.map(Timestamp::as_millisecond);
         let hours = settings.hours.map(|hours| hours.to_string());
@@ -634,17 +653,29 @@ impl<'store> Runs<'store> {
             }
         };
         let place = SettingPlace::Run(id);
-        let settings_changed = (!up.session_settings.is_empty())
-            .then(|| {
-                write_settings(
-                    change.sql(),
-                    &self.acting,
-                    &place,
-                    &up.session_settings,
-                    now,
-                )
+        let taken_over: Vec<Setting> = last
+            .iter()
+            .flat_map(|last| last.settings_beside(&up.session_settings))
+            .map(|kept| Setting {
+                place: place.clone(),
+                at: now,
+                ..kept.clone()
+            })
+            .collect();
+        let settings_changed = (!up.session_settings.is_empty() || !taken_over.is_empty())
+            .then(|| -> Result<SettingsChanged, Error> {
+                let before = settings_at(change.sql(), &place)?;
+                for setting in &taken_over {
+                    keep_setting(change.sql(), setting)?;
+                }
+                let new = &up.session_settings;
+                let changed = write_settings(change.sql(), &self.acting, &place, new, now)?;
+                Ok(SettingsChanged { before, ..changed })
             })
             .transpose()?;
+        if let Some(variables) = &self.passing {
+            keep_started_with(change.sql(), id, variables, settings.grace, &this_store)?;
+        }
         let session_settings = settings_at(change.sql(), &place)?;
         let run = load(change.sql(), id)?.ok_or(Error::NoSuchRun(id))?;
         change.commit()?;
@@ -663,6 +694,7 @@ impl<'store> Runs<'store> {
                 only = ?run.only,
                 kinds = ?run.kinds,
                 stack_lander = run.stack_lander,
+                like = up.like_last.map(|last| last.0),
                 "run.opened"
             );
         } else {
@@ -948,7 +980,7 @@ pub(crate) fn log_not_counted(unit: UnitId, attempt: u32, why: &str) {
     );
 }
 
-fn grace_millis(grace: SignedDuration) -> i64 {
+pub(crate) fn grace_millis(grace: SignedDuration) -> i64 {
     i64::try_from(grace.as_millis()).unwrap_or(i64::MAX).max(0)
 }
 

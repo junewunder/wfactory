@@ -389,6 +389,10 @@ Everything it promises nothing about is the factory's own Rust.
   It lists the shell's values it ignored, and refuses when the run's cannot be read.
   A variable the run lacks and the factory's own code sets goes through, and is listed as changed.
   Once it goes ahead, the keeper starts each lane and lander again with the new value, and their sessions keep running.
+  With no run open, `up --like-last` starts one the way the last one here ran, from any shell: its lanes, kinds, labels, limits, session settings and variables, but never its stop time.
+  `PATH` and `HOME` are the exception among the variables: they come from the shell that runs `up`, and `up` says so.
+  The store keeps the variables each `up` passed on, and only the names of those that may be secret, so `up --like-last` asks for these when the shell lacks them.
+  It takes over the grace `up` gave, not one `down` gave, and leaves the stack lander out when the state was restored from a backup since.
   A changed `PATH` does the same without being named.
   It lists landings too, replayed through the factory's lander; one that would be put back stops the move only if its landing began a session or review, or if that put-back is counted and the last it may have, so it would go stuck.
   `up --when-quiet 2h` waits up to that long for none to be in the way, then moves the lanes; a unit that waits for the owner's answer is waited for like any other.

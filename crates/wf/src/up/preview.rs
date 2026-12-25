@@ -7,6 +7,7 @@ use tracker::Run;
 use super::answers::logout_warning;
 use super::asked::AskedOfRun;
 use super::fates::{in_flight_lines, in_the_way};
+use super::last_run::TakenOver;
 use super::session_settings::{
     SessionSettingChange, session_setting_change_lines, session_settings_to_open_with,
 };
@@ -25,6 +26,8 @@ pub struct InFlightLine {
     pub asked: AskedOfRun,
     pub build: os::Build,
     pub run_build: Option<os::Build>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taken_over: Option<TakenOver>,
     pub moves: bool,
     pub restarts: bool,
     pub settings: Vec<SettingChange>,
@@ -61,6 +64,10 @@ pub struct InFlight {
 impl InFlightLine {
     pub fn held_up(&self) -> usize {
         self.hands_back + self.diverges + self.cannot_tell
+    }
+
+    pub fn telling_what_it_takes_over(self, taken_over: Option<TakenOver>) -> InFlightLine {
+        InFlightLine { taken_over, ..self }
     }
 
     pub fn telling_session_settings(
@@ -122,6 +129,7 @@ impl InFlight {
             hands_back: self.hands_back(),
             diverges: self.diverges(),
             cannot_tell: self.holds_up() - self.hands_back() - self.diverges(),
+            taken_over: None,
             session_settings: Vec::new(),
             run_build: self
                 .run
@@ -291,6 +299,9 @@ impl Render for InFlightLine {
                 self.build
             )
         };
+        if let Some(taken_over) = &self.taken_over {
+            text.push_str(&format!("{}\n", taken_over.human()));
+        }
         text.push_str(&of_the_units);
         if opens || self.moves || self.restarts || !self.settings.is_empty() {
             text.push_str(&in_flight_lines(&self.in_flight, self.now));

@@ -13,6 +13,7 @@ mod in_the_lanes;
 mod install;
 mod keeper;
 mod landing;
+mod last_run;
 mod mcp;
 mod needed_checks;
 mod news;
@@ -873,6 +874,9 @@ impl Factory {
         Ok(os::executable()?.to_string_lossy().into_owned())
     }
 }
+
+#[cfg(test)]
+mod last_run_tests;
 
 #[cfg(test)]
 mod words_tests;
