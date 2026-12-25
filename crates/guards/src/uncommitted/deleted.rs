@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
 use wf::report::shell::git::{
     Act, Checkout, Does, PushedRef, RefChange, what_git_would_do, with_home,
 };
 use wf::report::shell::{Ran, in_the_checkout_around};
 
+use super::committed::{CommittedFirst, On};
 use super::on_the_default::{Default as DefaultBranch, told_of_changes_found_there};
 use super::{FILLED_IN_BY_THE_SHELL, Flags, is_one_of, may_have, readings};
 use crate::forced_push::clone::{BRANCHES, CloneHere, REMOTE_BRANCHES, USUAL_DEFAULTS};
@@ -15,9 +17,13 @@ use crate::kept::Branch;
 
 const GIVEN_WITH_D: &str = "dDrfqv";
 const PUT_IN_BY_XARGS_OR_FIND: &str = "{}";
+const HEAD: &str = "HEAD";
 const TAGS: &str = "refs/tags/";
+const GIT_FOLDER: &str = ".git";
+const LINKS_A_COMMIT: &[u8] = b"160000 ";
 const COMMIT: &str = "commit";
 const TAG: &str = "tag";
+const THE_BRANCH_BEFORE: &str = "@{-1}";
 const NAMES_AN_EARLIER_BRANCH: &str = "@{";
 const WHEN_THE_FOLDER_NAMES_NO_BRANCH: &str = "kept";
 const UNKNOWN_TREE: &str =
@@ -68,6 +74,10 @@ fn checks_that_it_is_merged(ran: &Ran) -> bool {
         })
 }
 
+fn of_remotes(ran: &Ran) -> bool {
+    may_have(ran, |flags| flags.short('r') || flags.long("--r"))
+}
+
 fn is_emptied(refspec: &str) -> bool {
     let plain = refspec.strip_prefix('+').unwrap_or(refspec);
     plain.len() > 1 && plain.starts_with(':')
@@ -81,7 +91,7 @@ fn names_of_removed_trees(args: &[String]) -> Option<Vec<&str>> {
     (words.next() == Some("remove")).then(|| words.collect())
 }
 
-fn folder_git_starts_in(ran: &Ran, folder: &Path) -> PathBuf {
+pub fn folder_git_starts_in(ran: &Ran, folder: &Path) -> PathBuf {
     let args = with_home(&ran.args, std::env::home_dir().as_deref());
     let mut there = folder.to_owned();
     let mut words = args.iter();
@@ -101,6 +111,24 @@ fn folder_git_starts_in(ran: &Ran, folder: &Path) -> PathBuf {
         }
     }
     there
+}
+
+#[derive(Default)]
+pub struct Taken {
+    pub refs: BTreeSet<String>,
+    pub any_branch_but: Option<Vec<String>>,
+    pub trees: BTreeSet<PathBuf>,
+    pub leaves_what_is_checked_out: bool,
+}
+
+impl Taken {
+    pub fn takes_a_branch(&self) -> bool {
+        self.any_branch_but.is_some() || self.refs.iter().any(|full| full.starts_with(BRANCHES))
+    }
+
+    pub fn may_take_a_commit(&self) -> bool {
+        self.takes_a_branch() || !self.trees.is_empty()
+    }
 }
 
 #[derive(Default)]
@@ -136,7 +164,9 @@ pub struct LostCommits {
 pub struct LostTree {
     pub path: PathBuf,
     pub files: Vec<PathBuf>,
-    pub not_copied: Vec<String>,
+    pub untracked: Vec<PathBuf>,
+    pub lost_with_it: Vec<String>,
+    pub ignored: Vec<String>,
     pub commits: Option<LostCommits>,
     pub made_again_with: String,
 }
@@ -155,20 +185,29 @@ impl LostHere {
 }
 
 impl Deleted {
-    pub fn add(&mut self, ran: &Ran, folder: &Path) -> anyhow::Result<bool> {
+    pub fn add(
+        &mut self,
+        ran: &Ran,
+        folder: &Path,
+        first: &CommittedFirst,
+    ) -> anyhow::Result<Option<Taken>> {
         let is_unclear = ran.args != ran.args_as_sh_splits_them
             || ran
                 .args
                 .iter()
                 .any(|arg| arg.contains(FILLED_IN_BY_THE_SHELL));
+        let mut taken = Taken {
+            leaves_what_is_checked_out: is_one_of(ran, &["branch"]),
+            ..Taken::default()
+        };
         let Some(call) = what_git_would_do(ran, folder)? else {
-            return Ok(true);
+            return Ok(Some(taken));
         };
         let Some(Checkout {
             git_dir, work_tree, ..
         }) = call.checkout
         else {
-            return Ok(!is_unclear);
+            return Ok((!is_unclear).then_some(taken));
         };
         let place = work_tree.unwrap_or(git_dir);
         let shared = git_folder_of(&place, "--git-common-dir")?;
@@ -177,12 +216,13 @@ impl Deleted {
             self.0.insert(shared.clone(), here);
         }
         let Some(here) = self.0.get_mut(&shared) else {
-            return Ok(true);
+            return Ok(Some(taken));
         };
         if is_one_of(ran, &["worktree"]) {
-            here.add_trees(ran, &folder_git_starts_in(ran, folder), is_unclear);
-            return Ok(true);
+            taken.trees = here.add_trees(ran, &folder_git_starts_in(ran, folder), is_unclear);
+            return Ok(Some(taken));
         }
+        let mut is_unknown = false;
         match call.does {
             Does::Acts(acts) => {
                 for act in acts {
@@ -190,16 +230,18 @@ impl Deleted {
                         Act::DeletesRefs { refs }
                             if refs.iter().any(|name| is_put_in_later(name)) =>
                         {
-                            here.add_unknown(ran);
+                            is_unknown = true;
                         }
-                        Act::DeletesRefs { refs } => here.add_refs(ran, &place, refs)?,
+                        Act::DeletesRefs { refs } => {
+                            taken.refs.extend(here.add_refs(ran, &place, refs, first)?);
+                        }
                         Act::Pushes(push)
                             if push
                                 .refs
                                 .iter()
                                 .any(|to| is_put_in_later(&to.on_the_remote)) =>
                         {
-                            here.add_unknown(ran);
+                            is_unknown = true;
                         }
                         Act::Pushes(push) => {
                             here.add_pushed(&place, &push.remote, &push.refs)?;
@@ -209,13 +251,26 @@ impl Deleted {
                 }
             }
             Does::OnlyReads => {}
-            _ => here.add_unknown(ran),
+            _ => is_unknown = true,
         }
-        Ok(true)
+        if is_unknown {
+            here.add_unknown(ran);
+            if is_one_of(ran, &["update-ref"]) || (is_one_of(ran, &["branch"]) && !of_remotes(ran))
+            {
+                taken.any_branch_but = Some(default_names(&CloneHere { folder: &place })?);
+            }
+        }
+        if checks_that_it_is_merged(ran) {
+            return Ok(Some(Taken::default()));
+        }
+        Ok(Some(taken))
     }
 
-    pub fn lost(self) -> impl Iterator<Item = anyhow::Result<LostHere>> {
-        self.0.into_values().map(DeletedHere::lost)
+    pub fn lost(
+        self,
+        copied_anyway: &BTreeSet<PathBuf>,
+    ) -> impl Iterator<Item = anyhow::Result<LostHere>> {
+        self.0.into_values().map(|here| here.lost(copied_anyway))
     }
 }
 
@@ -230,7 +285,8 @@ impl DeletedHere {
         })
     }
 
-    fn add_trees(&mut self, ran: &Ran, from: &Path, is_unclear: bool) {
+    fn add_trees(&mut self, ran: &Ran, from: &Path, is_unclear: bool) -> BTreeSet<PathBuf> {
+        let mut paths = BTreeSet::new();
         let named = subcommand(&ran.args)
             .and_then(|(_, args)| names_of_removed_trees(args))
             .unwrap_or_default();
@@ -238,8 +294,9 @@ impl DeletedHere {
             for at in 1..self.trees.len() {
                 self.removed.entry(at).or_insert(Removes::OnlyIfClean);
                 self.not_known.insert(UNKNOWN_TREE.to_owned());
+                paths.insert(self.trees[at].path.clone());
             }
-            return;
+            return paths;
         }
         let removes = if may_have(ran, |flags| flags.short('f') || flags.long("--f")) {
             Removes::WithItsFiles
@@ -250,8 +307,10 @@ impl DeletedHere {
             if let Some(at) = self.tree_called(name, from).filter(|at| *at > 0) {
                 let how = self.removed.entry(at).or_insert(removes);
                 *how = removes.max(*how);
+                paths.insert(self.trees[at].path.clone());
             }
         }
+        paths
     }
 
     fn tree_called(&self, name: &str, from: &Path) -> Option<usize> {
@@ -270,29 +329,48 @@ impl DeletedHere {
         if is_one_of(ran, &["tag"]) || checks_that_it_is_merged(ran) {
             return;
         }
-        let of_remotes = may_have(ran, |flags| flags.short('r') || flags.long("--r"));
-        if is_one_of(ran, &["branch"]) && !of_remotes {
+        if is_one_of(ran, &["branch"]) && !of_remotes(ran) {
             self.may_delete_any_branch = true;
         } else {
             self.not_known.insert(UNKNOWN_REF.to_owned());
         }
     }
 
-    fn add_refs(&mut self, ran: &Ran, place: &Path, refs: Vec<String>) -> anyhow::Result<()> {
+    fn add_refs(
+        &mut self,
+        ran: &Ran,
+        place: &Path,
+        refs: Vec<String>,
+        first: &CommittedFirst,
+    ) -> anyhow::Result<Vec<String>> {
         let is_checked_by_git = checks_that_it_is_merged(ran);
+        let follows_a_symbolic_name =
+            is_one_of(ran, &["update-ref"]) && !may_have(ran, |flags| flags.long("--no-d"));
         let clone = CloneHere { folder: place };
+        let mut added = Vec::new();
         for named in refs {
             let short = named.strip_prefix(BRANCHES).unwrap_or(&named);
-            let full = if short.contains(NAMES_AN_EARLIER_BRANCH) {
+            let full = if short == THE_BRANCH_BEFORE
+                && let Some(On::Branch(before)) = first.what_was_checked_out_before(place)
+            {
+                before.clone()
+            } else if short.contains(NAMES_AN_EARLIER_BRANCH) {
                 clone.ref_called(short).ok().flatten().unwrap_or(named)
+            } else if follows_a_symbolic_name {
+                match first.what_head_names(place).filter(|_| named == HEAD) {
+                    Some(On::Branch(now)) => now.clone(),
+                    Some(_) => named,
+                    None => stands_for(&clone, &named).unwrap_or(named),
+                }
             } else {
                 named
             };
             if !(is_checked_by_git && would_git_keep(&clone, &full)?) {
-                self.refs.insert(full);
+                self.refs.insert(full.clone());
+                added.push(full);
             }
         }
-        Ok(())
+        Ok(added)
     }
 
     fn add_pushed(&mut self, place: &Path, remote: &str, refs: &[PushedRef]) -> anyhow::Result<()> {
@@ -318,7 +396,7 @@ impl DeletedHere {
         Ok(())
     }
 
-    fn lost(mut self) -> anyhow::Result<LostHere> {
+    fn lost(mut self, copied_anyway: &BTreeSet<PathBuf>) -> anyhow::Result<LostHere> {
         let place = match self.trees.first() {
             Some(main) => main.path.clone(),
             None => anyhow::bail!("git lists no work tree"),
@@ -370,7 +448,7 @@ impl DeletedHere {
                 .head
                 .as_ref()
                 .filter(|head| only_here.commits.contains(*head));
-            if found.files.is_empty() {
+            if found.is_nothing() && !copied_anyway.contains(&tree.path) {
                 if let Some(head) = head
                     && !branches.iter().any(|branch| branch.commit == *head)
                 {
@@ -395,7 +473,9 @@ impl DeletedHere {
                     made_again_with: self.makes_again(tree, &place),
                     path: tree.path.clone(),
                     files: found.files,
-                    not_copied: found.not_copied,
+                    untracked: found.untracked,
+                    lost_with_it: found.lost_with_it,
+                    ignored: found.ignored,
                     commits,
                 })
             })
@@ -497,6 +577,11 @@ fn holds(clone: &CloneHere<'_>, tips: &[String], commit: &str) -> anyhow::Result
         }
     }
     Ok(false)
+}
+
+fn stands_for(clone: &CloneHere<'_>, named: &str) -> Option<String> {
+    let full = clone.git(&["symbolic-ref", "--quiet", named]).text().ok()?;
+    (!full.is_empty()).then_some(full)
 }
 
 fn would_git_keep(clone: &CloneHere<'_>, full: &str) -> anyhow::Result<bool> {
@@ -624,26 +709,104 @@ fn trees(place: &Path) -> anyhow::Result<Vec<Tree>> {
 #[derive(Default)]
 struct FilesIn {
     files: Vec<PathBuf>,
-    not_copied: Vec<String>,
+    untracked: Vec<PathBuf>,
+    lost_with_it: Vec<String>,
+    ignored: Vec<String>,
+}
+
+impl FilesIn {
+    fn is_nothing(&self) -> bool {
+        self.files.is_empty() && self.untracked.is_empty() && self.lost_with_it.is_empty()
+    }
+
+    fn add_a_repository(&mut self, top: &Path, path: PathBuf) -> anyhow::Result<()> {
+        let mut folders = vec![path];
+        while let Some(folder) = folders.pop() {
+            let whole = top.join(&folder);
+            let cannot_list = || format!("cannot list {}", whole.display());
+            for entry in whole.read_dir().with_context(cannot_list)? {
+                let entry = entry.with_context(cannot_list)?;
+                let path = folder.join(entry.file_name());
+                if entry.file_name().eq_ignore_ascii_case(GIT_FOLDER) {
+                    self.lost_with_it.push(format!("{}/", path.display()));
+                } else if entry.file_type().with_context(cannot_list)?.is_dir() {
+                    folders.push(path);
+                } else {
+                    self.untracked.push(path);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 fn files_in(top: &Path) -> anyhow::Result<FilesIn> {
-    let changed = super::uncommitted(top, "--untracked-files=all")?;
-    let is_a_folder = |path: &PathBuf| {
-        let there = top.join(path).symlink_metadata();
-        there.is_ok_and(|there| there.is_dir())
-    };
-    let (repositories, files): (Vec<PathBuf>, Vec<PathBuf>) =
-        changed.into_iter().partition(is_a_folder);
+    let mut found = FilesIn::default();
+    for path in super::uncommitted(top, "--untracked-files=all")? {
+        let there = top.join(&path).symlink_metadata();
+        if there.is_ok_and(|there| there.is_dir()) {
+            found.add_a_repository(top, path)?;
+        } else {
+            found.files.push(path);
+        }
+    }
+    found.lost_with_it.sort();
+    add_submodules(top, Path::new(""), &mut found.lost_with_it)?;
     let ignored = super::ignored_files(top)?;
-    let not_copied = repositories
-        .iter()
-        .map(|path| format!("{} (a repository of its own)", path.display()))
-        .chain(
-            ignored
-                .iter()
-                .map(|path| format!("{} (ignored)", path.display())),
-        )
+    let ignored = ignored.iter();
+    found.ignored = ignored
+        .map(|path| format!("{} (ignored)", path.display()))
         .collect();
-    Ok(FilesIn { files, not_copied })
+    Ok(found)
+}
+
+fn add_submodules(top: &Path, under: &Path, named: &mut Vec<String>) -> anyhow::Result<()> {
+    let listed = Git::new(top, &["ls-files", "--stage", "-z"]).bytes()?;
+    let links = fields(&listed).filter(|entry| entry.starts_with(LINKS_A_COMMIT));
+    let paths: BTreeSet<PathBuf> = links
+        .filter_map(|entry| Some(path_of(entry.splitn(2, |byte| *byte == b'\t').nth(1)?)))
+        .collect();
+    for path in paths {
+        let whole = top.join(&path);
+        let shown = under.join(&path);
+        if whole.join(GIT_FOLDER).symlink_metadata().is_err() {
+            continue;
+        }
+        let work = match work_only_in(&whole) {
+            Ok(work) => {
+                add_submodules(&whole, &shown, named)?;
+                work
+            }
+            Err(_) => Some(String::from("that git cannot read")),
+        };
+        if let Some(work) = work {
+            named.push(format!("{} (a submodule {work})", shown.display()));
+        }
+    }
+    Ok(())
+}
+
+fn work_only_in(submodule: &Path) -> anyhow::Result<Option<String>> {
+    let is_changed = !super::uncommitted(submodule, "--untracked-files=all")?.is_empty();
+    let on_no_remote = [
+        "rev-list",
+        "--count",
+        "--exclude=refs/tags/*",
+        "--all",
+        "--not",
+        "--remotes",
+    ];
+    let commits: usize = Git::new(submodule, &on_no_remote).text()?.parse()?;
+    let commits = (commits > 0).then(|| {
+        format!(
+            "with {} on no remote-tracking branch",
+            super::in_commits(commits)
+        )
+    });
+    Ok(match (is_changed, commits) {
+        (false, None) => None,
+        (true, None) => Some(String::from("with uncommitted changes")),
+        (false, Some(commits)) => Some(commits),
+        (true, Some(commits)) => Some(format!("with uncommitted changes and {commits}")),
+    })
 }

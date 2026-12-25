@@ -344,3 +344,230 @@ fn a_branch_of_a_bare_repository_is_kept_too() {
     let made = restore_branches(&fixture.top("far"), &copies[0]).unwrap();
     assert_eq!(made, [branch("x", &tip)]);
 }
+
+#[test]
+fn a_repository_that_is_all_a_removed_work_tree_holds_is_copied_and_its_git_folder_named() {
+    let fixture = Fixture::new();
+    fixture.tree("w", &["--detach"]);
+    fixture.write_in("w", "inner/deep/file", RAW);
+    fixture.write_in("w", "inner/run.log", b"ignored");
+    fixture.git_in("w", &["init", "-q", "inner"]);
+    let told = fixture.told("git worktree remove --force ../w");
+    assert!(told.contains("copied 1 uncommitted file in"), "{told}");
+    assert!(told.contains("Not in the copy: inner/.git/"), "{told}");
+    let copy = fixture.only_copy();
+    assert_eq!(copy.files, [Path::new("inner/deep/file")]);
+    fixture.git(&["worktree", "remove", "--force", "../w"]);
+    fixture.runs_what_it_was_told(&told);
+    restore(&fixture.top("w"), &copy, &[]).unwrap();
+    let file = fixture.top("w").join("inner/deep/file");
+    assert_eq!(std::fs::read(file).unwrap(), RAW);
+}
+
+#[test]
+fn a_repository_with_no_file_checked_out_is_told_to_be_in_no_copy() {
+    let fixture = Fixture::new();
+    fixture.tree("w", &["--detach"]);
+    let inner = fixture.top("w").join("inner").display().to_string();
+    fixture.git(&["clone", "-q", "--no-checkout", ".", &inner]);
+    let told = fixture.told("git worktree remove --force ../w");
+    assert!(told.contains("it deletes inner/.git/."), "{told}");
+    assert_eq!(fixture.copies("a"), []);
+}
+
+#[test]
+fn a_branch_deleted_by_a_symbolic_name_is_kept() {
+    let fixture = Fixture::new();
+    let tip = fixture.commits_on("x", "main", &["one", "two"]);
+    fixture.git(&["switch", "-q", "x"]);
+    assert_eq!(fixture.asks("git update-ref --no-deref -d HEAD"), None);
+    let told = fixture.told("git update-ref -d HEAD");
+    assert!(told.contains("kept 2 commits of x "), "{told}");
+    fixture.git(&["update-ref", "-d", "HEAD"]);
+    assert_eq!(fixture.branches_again(), [branch("x", &tip)]);
+}
+
+#[test]
+fn head_and_the_branch_before_are_those_the_same_call_switched_to() {
+    for command in [
+        "git switch x && git update-ref -d HEAD",
+        "git switch x && git switch main && git branch -D @{-1}",
+        "git checkout x; git checkout -; git branch -D @{-1}",
+    ] {
+        let fixture = Fixture::new();
+        fixture.commits_on("x", "main", &["one"]);
+        fixture.commits_on("y", "main", &["two"]);
+        let told = fixture.told(command);
+        assert!(told.contains("kept 1 commit of x "), "{command}: {told}");
+    }
+}
+
+#[test]
+fn head_of_another_work_tree_is_the_branch_checked_out_there() {
+    let fixture = Fixture::new();
+    fixture.tree("w", &["-b", "topic"]);
+    fixture.commits("w", "one");
+    let told = fixture.told("git -C ../w update-ref -d HEAD");
+    assert!(told.contains("kept 1 commit of topic "), "{told}");
+}
+
+#[test]
+fn what_a_call_commits_and_then_deletes_with_its_branch_is_copied_first() {
+    for command in [
+        "git switch -c tmp && git commit -am wip && git switch main && git branch -D tmp",
+        "git checkout -qb tmp; git commit -qam wip; git checkout -; git branch -D tmp",
+        "git switch --create=tmp && git commit -am \"$WHY\" && git switch - && git branch -D @{-1}",
+        "git branch tmp && git switch tmp && git add -A && git commit -m wip && git switch main && git branch -D tmp",
+        "git switch -c tmp && git commit -am wip && git switch main && git branch | grep tmp | xargs git branch -D",
+        "git switch -c \"$b\" && git commit -am wip && git switch main && git branch -D \"$b\"",
+        "git switch -c old && git commit -am wip && git branch -m tmp && git switch main && git branch -D tmp",
+        "git switch -c tmp && git commit -am wip && git switch main && git update-ref -d refs/heads/tmp",
+        "git switch -c tmp && git commit -am wip && git update-ref -d HEAD",
+        "for i in 1 2; do git branch -D tmp; git switch -c tmp; git commit -am wip; git switch main; done",
+        "git switch -c tmp && git commit -am wip && git branch two && git switch main && git branch -D tmp two",
+    ] {
+        let fixture = Fixture::dirty();
+        fixture.told(command);
+        let files = fixture.only_copy().files;
+        for file in ["both", "new/staged", "staged", "unstaged"] {
+            assert!(files.contains(&PathBuf::from(file)), "{command}: {files:?}");
+        }
+    }
+}
+
+#[test]
+fn a_commit_deleted_by_the_call_that_made_it_can_be_taken_back() {
+    let fixture = Fixture::dirty();
+    let (before, unstaged) = (fixture.status(), fixture.read("unstaged"));
+    fixture.told("git switch -c tmp && git commit -am wip && git switch main && git branch -D tmp");
+    fixture.git(&["switch", "-q", "-c", "tmp"]);
+    fixture.git(&["commit", "-q", "-am", "wip"]);
+    fixture.git(&["switch", "-q", "main"]);
+    fixture.git(&["branch", "-q", "-D", "tmp"]);
+    assert_eq!(fixture.status(), "");
+    fixture.restores(&[]).unwrap();
+    assert_eq!(fixture.status(), before);
+    assert_eq!(fixture.read("unstaged"), unstaged);
+}
+
+#[test]
+fn a_commit_on_a_branch_the_call_does_not_delete_is_passed_over_in_silence() {
+    for command in [
+        "git switch -c keep && git commit -am wip && git branch -D old",
+        "git commit -am wip && git branch -D old",
+        "git commit -am wip && git branch | grep old | xargs git branch -D",
+        "git switch -c tmp && git branch -D old && git commit -am wip",
+        "git switch -c tmp && git commit -am wip && git switch main && git branch -d tmp",
+        "git switch -c tmp && git commit -am wip && git branch keep && git switch main && git branch -D tmp",
+        "git switch -c tmp && git switch main && git commit -am wip && git branch -D tmp",
+        "git checkout -b tmp && git checkout main && git checkout both && git commit -m wip && git branch -D tmp",
+        "git switch -c tmp && git commit --dry-run -a && git switch main && git branch -D tmp",
+        "git commit -am wip && git push origin --delete main",
+        "git commit -am wip && git worktree remove ../w",
+        "git commit -am wip && git branch -D old && for i in 1 2; do echo $i; done",
+    ] {
+        let fixture = Fixture::with_a_remote("pushed");
+        fixture.git(&["branch", "old"]);
+        fixture.tree("w", &["--detach"]);
+        fixture.write("unstaged", RAW);
+        if command.contains("checkout both") {
+            fixture.git(&["add", "unstaged"]);
+        }
+        assert_eq!(fixture.asks(command), None, "{command}");
+        assert_eq!(fixture.copies("a"), [], "{command}");
+    }
+}
+
+#[test]
+fn a_commit_made_first_in_a_work_tree_with_no_branch_is_copied_before_the_tree_goes() {
+    for command in [
+        "git -C ../w commit -am wip && git worktree remove ../w",
+        "cd ../w && git add -A && git commit -m wip && cd ../a && git worktree remove ../w",
+        "git -C ../w commit -am wip; git worktree remove $TREE",
+    ] {
+        let fixture = Fixture::new();
+        fixture.tree("w", &["--detach"]);
+        fixture.write_in("w", "both", RAW);
+        let told = fixture.told(command);
+        assert!(
+            told.contains("copied 1 uncommitted file in"),
+            "{command}: {told}"
+        );
+        let copy = fixture.only_copy();
+        assert_eq!(copy.files, [Path::new("both")], "{command}");
+        fixture.git(&["worktree", "remove", "--force", "../w"]);
+        fixture.runs_what_it_was_told(&told);
+        restore(&fixture.top("w"), &copy, &[]).unwrap();
+        let both = std::fs::read(fixture.top("w").join("both")).unwrap();
+        assert_eq!(both, RAW, "{command}");
+    }
+}
+
+#[test]
+fn a_commit_on_the_branch_of_a_removed_work_tree_is_copied_only_if_the_branch_goes_too() {
+    let fixture = Fixture::new();
+    fixture.tree("w", &["-b", "topic"]);
+    fixture.write_in("w", "both", RAW);
+    let commits = "git -C ../w commit -am wip && git worktree remove ../w";
+    assert_eq!(fixture.asks(commits), None);
+    let told = fixture.told(&format!("{commits} && git branch -D topic"));
+    assert!(told.contains("worktree add"), "{told}");
+    assert_eq!(fixture.only_copy().files, [Path::new("both")]);
+}
+
+#[test]
+fn a_deleted_commit_of_files_the_call_writes_itself_is_told_to_be_in_no_copy() {
+    let fixture = Fixture::new();
+    for command in [
+        "git switch -c tmp && echo a > new && git add new && git commit -m wip && git switch main && git branch -D tmp",
+        "git worktree add --detach ../new && git -C ../new commit -m wip && git branch -D tmp",
+    ] {
+        let told = fixture.told(command);
+        assert!(
+            told.contains("it also deletes a commit it makes first"),
+            "{command}: {told}"
+        );
+    }
+    assert_eq!(fixture.copies("a"), []);
+}
+
+fn with_a_submodule_in_a_work_tree() -> Fixture {
+    let fixture = Fixture::new();
+    let from = fixture.top("b").display().to_string();
+    let may_clone = ["-c", "protocol.file.allow=always", "submodule", "-q"];
+    fixture.git(&[&may_clone[..], &["add", &from, "sub"]].concat());
+    fixture.git(&["commit", "-q", "-m", "sub"]);
+    fixture.tree("w", &["--detach"]);
+    fixture.git_in("w", &[&may_clone[..], &["update", "--init"]].concat());
+    fixture.git_in("w/sub", &["config", "user.name", "test"]);
+    fixture.git_in("w/sub", &["config", "user.email", "test@localhost"]);
+    fixture
+}
+
+#[test]
+fn work_only_a_submodule_of_a_removed_work_tree_holds_is_told_to_be_in_no_copy() {
+    let fixture = with_a_submodule_in_a_work_tree();
+    let command = "git worktree remove --force ../w";
+    assert_eq!(fixture.asks(command), None);
+    fixture.write_in("w", "sub/both", b"changed");
+    let told = fixture.told(command);
+    assert!(
+        told.contains("it deletes sub (a submodule with uncommitted changes)."),
+        "{told}"
+    );
+    fixture.git_in("w/sub", &["commit", "-q", "-am", "only here"]);
+    let told = fixture.told(command);
+    assert!(
+        told.contains("sub (a submodule with 1 commit on no remote-tracking branch)"),
+        "{told}"
+    );
+    assert_eq!(fixture.copies("a"), []);
+    fixture.write_in("w", "sub/loose", b"loose");
+    fixture.write_in("w", "loose", b"loose");
+    let told = fixture.told(command);
+    assert!(
+        told.contains("Not in the copy: sub (a submodule with uncommitted changes and with 1 commit on no remote-tracking branch)."),
+        "{told}"
+    );
+    assert_eq!(fixture.only_copy().files, [Path::new("loose")]);
+}

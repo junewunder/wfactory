@@ -131,7 +131,9 @@ fn the_command_a_session_is_told_brings_back_a_deleted_branch_and_a_removed_work
     let said = hook_says(&state, &repo, "git worktree remove --force '../a tree'").unwrap();
     git(&repo, &["worktree", "remove", "--force", shown]);
     let listed = kept(&state, &repo, &["list"]);
-    let copy = &listed[1];
+    let is_of_the_tree = |copy: &&Value| copy["made_again_with"].is_string();
+    let copy = listed.as_array().unwrap().iter().find(is_of_the_tree);
+    let copy = copy.unwrap();
     assert_eq!(copy["files"], json!(["loose"]));
     assert_eq!(copy["commits"], 1);
     let refused = wfactory(&state)

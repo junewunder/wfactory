@@ -1,3 +1,4 @@
+mod committed;
 mod counted;
 mod deleted;
 mod on_the_default;
@@ -15,6 +16,7 @@ use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern}
 use wf::report::shell::git::{Act, Does, what_git_would_do};
 use wf::report::shell::{Ran, WHERE_THE_CHECKOUT_BEGINS, in_the_checkout_around, pipelines};
 
+use self::committed::{Commit, CommittedFirst};
 use self::counted::Counted;
 use self::deleted::{Deleted, LostCommits, LostTree, deletes, deletes_a_tag};
 use crate::git::{Git, fields, path_of};
@@ -36,6 +38,7 @@ const RUNS_AGAIN_OR_LATER: [&str; 3] = ["done", "function", "trap"];
 const DEFINES_A_FUNCTION: &str = "()";
 const READS_NO_OTHER_TREE: [&str; 3] = ["HEAD", "@", "."];
 const IGNORED_IT_MAY_OVERWRITE: &str = "ignored files that the revision it names tracks";
+const A_COMMIT_IT_MAKES: &str = "it also deletes a commit it makes first, and wf cannot find the files of that commit before the call runs";
 const UNTRACKED_IT_MAY_OVERWRITE: &str = "untracked files that the revision it names tracks, as all untracked files are over the limit of";
 
 pub fn guard() -> Guard {
@@ -347,6 +350,7 @@ struct Lost {
     in_checkouts: BTreeMap<PathBuf, LostHere>,
     deleted: Deleted,
     somewhere_unknown: bool,
+    a_commit_it_makes: bool,
 }
 
 #[derive(Default)]
@@ -370,7 +374,13 @@ impl Call {
         let order_is_unknown = self.may_run_out_of_order();
         let mut told = Vec::new();
         let mut deleted = Vec::new();
-        for found in std::mem::take(&mut lost.deleted).lost() {
+        let copied_anyway: BTreeSet<PathBuf> = lost
+            .in_checkouts
+            .iter()
+            .filter(|(_, here)| !(here.discarded.is_empty() && here.untracked.is_empty()))
+            .map(|(top, _)| top.clone())
+            .collect();
+        for found in std::mem::take(&mut lost.deleted).lost(&copied_anyway) {
             let mut found = match found {
                 Ok(found) => found,
                 Err(error) => {
@@ -382,6 +392,7 @@ impl Call {
                 let here = lost.in_checkouts.entry(tree.path.clone()).or_default();
                 here.act_on();
                 here.discarded.extend(tree.files.iter().cloned());
+                here.untracked.extend(tree.untracked.iter().cloned());
                 here.with_its_tree = Some(tree);
             }
             deleted.push(found);
@@ -419,6 +430,9 @@ impl Call {
         if lost.somewhere_unknown {
             told.push(no_copy("its text does not say which checkout it acts in"));
         }
+        if lost.a_commit_it_makes {
+            told.push(no_copy(A_COMMIT_IT_MAKES));
+        }
         Ok(joined(told))
     }
 
@@ -426,11 +440,17 @@ impl Call {
         let mut files = here.discarded;
         files.extend(here.untracked);
         let uncopied = here.may_overwrite_uncopied;
-        let mut not_kept = [uncopied.clone(), here.ignored].concat();
+        let mut not_kept = uncopied.clone();
+        let mut lost_with_its_tree = Vec::new();
+        if let Some(tree) = &here.with_its_tree {
+            lost_with_its_tree.clone_from(&tree.lost_with_it);
+            not_kept.extend(tree.lost_with_it.iter().cloned());
+        }
+        not_kept.extend(here.ignored);
         let (made_again_with, commits) = match here.with_its_tree {
             Some(tree) => {
                 let named: Vec<String> = tree
-                    .not_copied
+                    .ignored
                     .into_iter()
                     .filter(|name| !not_kept.contains(name))
                     .collect();
@@ -453,8 +473,19 @@ impl Call {
         };
         let tips = commits.map(|commits| commits.tips).unwrap_or_default();
         let Some(copy) = kept::keep(top, &files, &tips, before, self.now)? else {
-            return Ok((!uncopied.is_empty())
-                .then(|| no_copy(&format!("it may overwrite {}", uncopied.join(", and ")))));
+            let mut why = Vec::new();
+            if !uncopied.is_empty() {
+                why.push(format!("it may overwrite {}", uncopied.join(", and ")));
+            }
+            if !lost_with_its_tree.is_empty() {
+                let named: Vec<&str> = lost_with_its_tree.iter().map(String::as_str).collect();
+                why.push(format!(
+                    "in {} it deletes {}",
+                    top.display(),
+                    some_of(&named)
+                ));
+            }
+            return Ok((!why.is_empty()).then(|| no_copy(&why.join(", and "))));
         };
         self.drop_old_copies(top);
         let mut command = restores(&copy.id, &copy.before.checkout)?;
@@ -475,16 +506,21 @@ impl Call {
             format!(" Not in the copy: {named}{more}.")
         };
         let count = copy.files.len();
+        let files = format!(
+            "{count} uncommitted file{}",
+            if count == 1 { "" } else { "s" }
+        );
+        let commits = format!("{} found nowhere else", in_commits(copy.before.commits));
+        let did = match (count, copy.before.commits) {
+            (_, 0) => format!("copied {files}"),
+            (0, _) => format!("kept {commits}"),
+            _ => format!("copied {files} and kept {commits}"),
+        };
         Ok(Some(Found {
             answer: Answer::Warn,
             advice: Advice {
                 reason: format!(
-                    "wf copied {count} uncommitted file{}{} in {} before this git command.",
-                    if count == 1 { "" } else { "s" },
-                    match copy.before.commits {
-                        0 => String::new(),
-                        commits => format!(" and kept {} found nowhere else", in_commits(commits)),
-                    },
+                    "wf {did} in {} before this git command.",
                     copy.before.checkout
                 ),
                 instead: format!("To get what it discards back, run: {command}{not_kept}"),
@@ -544,6 +580,8 @@ impl Call {
         let mut folders = Folders::from(&self.folder, self.leaves_a_folder_again());
         let mut refs_may_have_moved =
             self.may_run_out_of_order() && self.ran.iter().any(may_move_refs);
+        let deletes_something = self.ran.iter().any(deletes);
+        let mut first = CommittedFirst::default();
         for ran in &self.ran {
             refs_may_have_moved |= may_move_refs(ran);
             if matches!(ran.program.as_str(), "cd" | "pushd" | "popd") {
@@ -562,10 +600,21 @@ impl Call {
                 }
                 for ran in counted.each_time(ran) {
                     for folder in folders.git_may_run_in() {
-                        lost.somewhere_unknown |= !lost.deleted.add(&ran, folder)?;
+                        match lost.deleted.add(&ran, folder, &first)? {
+                            Some(taken) => lost.lose_commits(first.lose_to(taken)),
+                            None => lost.somewhere_unknown = true,
+                        }
                     }
                 }
                 continue;
+            }
+            if deletes_something
+                && is_one_of(ran, &["switch", "checkout", "branch", "commit"])
+                && (!folders.is_lost || folders.may_be_in_any)
+            {
+                for folder in folders.git_may_run_in() {
+                    first.follow(ran, folder, &lost.in_checkouts)?;
+                }
             }
             let discards = discards(ran);
             let changes_the_index = is_one_of(ran, &["add", "stage", "reset", "rm", "restore"]);
@@ -584,6 +633,11 @@ impl Call {
             }
             for folder in folders.git_may_run_in() {
                 lost.add(ran, folder, discards, is_filled_in, refs_may_have_moved)?;
+            }
+        }
+        if self.may_run_out_of_order() {
+            for commits in first.lose_to_all_again() {
+                lost.lose_commits(commits);
             }
         }
         Ok(lost)
@@ -620,6 +674,24 @@ impl Call {
 }
 
 impl Lost {
+    fn lose_commits(&mut self, lost: committed::Lost) {
+        self.a_commit_it_makes |= lost.one_is_somewhere_unknown;
+        for commit in lost.commits {
+            let Commit {
+                checkout,
+                files,
+                may_hold_ignored,
+                is_an_amend,
+                ..
+            } = commit;
+            self.a_commit_it_makes |= files.is_empty() && !may_hold_ignored && !is_an_amend;
+            let here = self.in_checkouts.entry(checkout).or_default();
+            here.is_acted_on = true;
+            here.may_lose_ignored |= may_hold_ignored;
+            here.discarded.extend(files);
+        }
+    }
+
     fn add(
         &mut self,
         ran: &Ran,
