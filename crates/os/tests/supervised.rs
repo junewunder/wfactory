@@ -8,7 +8,10 @@ use std::path::Path;
 use std::process::{Child, Stdio};
 use std::time::Duration;
 
-use os::{How, JobName, JobSpec, Observed, Os, Sandbox, StartError, Supervised};
+use os::{
+    Cores, How, JobName, JobSpec, MacPrograms, Memory, Observed, Os, Sandbox, StartError,
+    Supervised,
+};
 use rustix::process::{Pid, Signal, getpgid, getsid, kill_process, kill_process_group};
 use support::{Runner, until, until_output};
 use test_services::command_in_world;
@@ -447,4 +450,32 @@ fn what_a_daemon_leaves_by_forking_while_the_job_ends_is_gone_too() {
             assert!(!runs(left.parse().unwrap()), "{}: {left}", unit.name);
         }
     }
+}
+
+#[test]
+fn on_a_mac_memory_and_cores_come_from_its_programs_unless_the_folder_holds_a_meminfo() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = |name: &str, prints: &str| {
+        let path = dir.path().join(name);
+        os::write_program(&path, format!("#!/bin/sh\ncat <<'END'\n{prints}END\n")).unwrap();
+        path
+    };
+    let mac = Supervised::apart_in(dir.path()).on_a_mac_with(MacPrograms {
+        vm_stat: program(
+            "vm_stat",
+            "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 5.\nPages inactive: 2.\nPages speculative: 1.\n",
+        ),
+        sysctl: program("sysctl", "10\n{ 2.01 2.19 2.20 }\n"),
+    });
+    assert_eq!(mac.memory_available(), Memory::Known { bytes: 8 * 16384 });
+    assert_eq!(
+        mac.cores(),
+        Cores::Known {
+            count: 10,
+            load_one_minute: 2.01
+        }
+    );
+    let given = dir.path().join(os::MEMINFO_IN_ITS_FOLDER);
+    std::fs::write(given, "MemAvailable: 7 kB\n").unwrap();
+    assert_eq!(mac.memory_available(), Memory::Known { bytes: 7 * 1024 });
 }

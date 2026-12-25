@@ -77,6 +77,19 @@ impl RunError {
 }
 
 pub fn run(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, RunError> {
+    run_logged(program, args, limit, reads_only(args))
+}
+
+pub(crate) fn ask(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, RunError> {
+    run_logged(program, args, limit, true)
+}
+
+fn run_logged(
+    program: &Path,
+    args: &[OsString],
+    limit: Duration,
+    only_reads: bool,
+) -> Result<Ran, RunError> {
     let began = call_began();
     let ran = run_within(program, args, limit);
     let took = began.elapsed();
@@ -90,7 +103,7 @@ pub fn run(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, Ru
             failed = error.clone().why(),
             "os.run"
         ),
-        Ok(done) if !reads_only(args) || !done.succeeded() || took >= SLOW_READ => {
+        Ok(done) if !only_reads || !done.succeeded() || took >= SLOW_READ => {
             tracing::debug!(name: "os.run", command = command(), code = done.code, took_ms, "os.run");
         }
         Ok(_) => {}

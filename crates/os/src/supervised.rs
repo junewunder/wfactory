@@ -11,6 +11,8 @@ use crate::cores::{LOADAVG, ONLINE, read_cores};
 use crate::held::{held_peaks_beside, read_held_peak, write_held_peak};
 use crate::launch::{ANSWERED, log_launch};
 use crate::line::{line_beside, read_line};
+use crate::mac::MacPrograms;
+use crate::machine_folder::System;
 use crate::memory::{read_meminfo, read_total};
 use crate::promised::{ADMISSION_WAIT, PROMISE_ENV};
 use crate::reservation::{read_reservations, reservations_beside};
@@ -34,6 +36,7 @@ pub struct Supervised {
     admits: Admits,
     names_other_factories: bool,
     processes: Ps,
+    mac: Option<MacPrograms>,
 }
 
 impl Default for Supervised {
@@ -43,6 +46,7 @@ impl Default for Supervised {
             admits: Admits::asked(std::env::var_os(ADMISSION_DIR_ENV)),
             names_other_factories: std::env::var_os(OTHER_FACTORIES_ENV).is_none(),
             processes: Ps::default(),
+            mac: (System::HERE == System::MacOs).then(MacPrograms::default),
         }
     }
 }
@@ -66,6 +70,11 @@ impl Supervised {
 
     pub fn admitting_apart_in(mut self, dir: impl Into<PathBuf>) -> Supervised {
         self.admits = Admits::asked(Some(dir.into().into_os_string()));
+        self
+    }
+
+    pub fn on_a_mac_with(mut self, programs: MacPrograms) -> Supervised {
+        self.mac = Some(programs);
         self
     }
 
@@ -375,7 +384,10 @@ impl Os for Supervised {
     }
 
     fn memory_available(&self) -> Memory {
-        read_meminfo(&self.admits.meminfo(), DEFAULT_LIMIT)
+        match (&self.mac, self.admits.given_meminfo()) {
+            (Some(mac), None) => mac.memory_available(DEFAULT_LIMIT),
+            _ => read_meminfo(&self.admits.meminfo(), DEFAULT_LIMIT),
+        }
     }
 
     fn memory_total(&self) -> Memory {
@@ -383,7 +395,10 @@ impl Os for Supervised {
     }
 
     fn cores(&self) -> Cores {
-        read_cores(Path::new(ONLINE), Path::new(LOADAVG), DEFAULT_LIMIT)
+        match &self.mac {
+            Some(mac) => mac.cores(DEFAULT_LIMIT),
+            None => read_cores(Path::new(ONLINE), Path::new(LOADAVG), DEFAULT_LIMIT),
+        }
     }
 
     fn memory_held(&self, _name: &JobName) -> Memory {
