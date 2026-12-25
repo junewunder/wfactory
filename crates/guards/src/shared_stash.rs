@@ -136,6 +136,9 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(looks_at_the_entries),
         follows_commands: None,
+        undo: Some(String::from(
+            "git prints the id of an entry it pops or drops: git stash store ID puts it back. After git stash clear, git fsck --unreachable still finds the entries.",
+        )),
     }
 }
 

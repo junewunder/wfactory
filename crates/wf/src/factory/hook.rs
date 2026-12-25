@@ -25,6 +25,7 @@ use crate::hook::missing_tools;
 use crate::hook::reply::Reply;
 use crate::hook::standing::Standings;
 use crate::hook::still_held;
+use crate::hook::told_before;
 use crate::hook::unread::why_unread;
 use crate::hook::untold;
 use crate::hook::{Answer, App, Concerns, Event, Handler, Limits, Moment, StateDir, Step};
@@ -231,7 +232,15 @@ impl Factory {
         let event = Arc::new(event);
         let named = self.issues_to_tell_of(&event);
         let to_look_in = StateDir::given_as(global.state_dir.as_deref());
-        let input_of = event.input_before_a_tool();
+        let mut guards = self.guards_and_the_one_on_allowing();
+        let ran_already =
+            !guards.is_empty() && told_before::hears_of_a_call_only_after_it(&event, &to_look_in);
+        let judged_as = if ran_already {
+            Arc::new(event.as_if_before_the_call())
+        } else {
+            Arc::clone(&event)
+        };
+        let input_of = judged_as.input_before_a_tool();
         let guard_standings = match &input_of {
             Some(_) => to_look_in
                 .find()
@@ -239,9 +248,13 @@ impl Factory {
                 .unwrap_or_default(),
             None => GuardStandings::default(),
         };
-        let mut guards = self.guards_and_the_one_on_allowing();
+        let not_noted = if guards.is_empty() {
+            None
+        } else {
+            told_before::note_a_call_told_before_it(&event, &to_look_in, crate::now()).err()
+        };
         guards.retain(|held| !guard_standings.leaves_out(&held.guard.name, crate::now()));
-        let judging = self.judge(&guards, &event, global, limit);
+        let judging = self.judge(&guards, &judged_as, global, limit);
         let judged = LazyCell::new(move || judging.judged());
         let tried = LazyCell::new(|| judged.tried(input_of));
         let standings_stay = || guard_standings.has_nothing_to_learn_from(&tried, crate::now());
@@ -292,6 +305,9 @@ impl Factory {
             if let Err(error) = adopted {
                 tracing::warn!(name: "hook.orphans_not_adopted", %error, "hook.orphans_not_adopted");
             }
+            if let Some(error) = not_noted {
+                tracing::warn!(name: "hook.told_before_not_kept", error = format!("{error:#}"), "hook.told_before_not_kept");
+            }
             let standings = Standings::of(state_dir, &event);
             let left_out = standings.left_out();
             let asked: Vec<&Hooked> = concerned
@@ -321,12 +337,17 @@ impl Factory {
             let told_at_the_start = start_text
                 .iter()
                 .map(|told| Answer::ForAgent(told.text.clone()));
-            let settled = if somebody_may_be_there {
+            let settled = if somebody_may_be_there && !ran_already {
                 judged.settled(&event, state_dir, clock())
             } else {
                 Settled::default()
             };
-            let answers: Vec<Answer> = std::iter::once(judged.answer(&settled, &self.name))
+            let of_the_guards = if ran_already {
+                judged.told_after(&judged_as)
+            } else {
+                judged.answer(&settled, &self.name)
+            };
+            let answers: Vec<Answer> = std::iter::once(of_the_guards)
                 .chain(told_at_the_start)
                 .chain(hearing.answers())
                 .collect();
@@ -346,7 +367,7 @@ impl Factory {
             if let Some(start_text) = &start_text {
                 log_start_text(start_text);
             }
-            judged.log(&event, &settled, state_dir);
+            judged.log(&judged_as, &settled, ran_already, state_dir);
             if let Some((app, Err(why))) = &tried.input_of {
                 log_unread(*app, why);
             }

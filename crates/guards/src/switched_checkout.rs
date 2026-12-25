@@ -66,6 +66,9 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(refuses_after_a_switch_elsewhere),
         follows_commands: Some(notes_the_branch),
+        undo: Some(String::from(
+            "See which branch it acted on with git status and git log -1. A commit made on the wrong branch goes to the session's own with git cherry-pick. Tell the person what is left on the other.",
+        )),
     }
 }
 

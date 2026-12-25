@@ -10,7 +10,9 @@ use super::work_lane::SettledLine;
 use super::{Factory, SystemClock};
 use crate::cli::McpArgs;
 use crate::commands::open_store;
-use crate::mcp::{Ended, OwnerSession, OwnerText, Served, Server, check_tools, send, unanswered};
+use crate::mcp::{
+    Ended, GuardsHere, OwnerSession, OwnerText, Served, Server, check_tools, send, unanswered,
+};
 use crate::new_tests::Proving;
 use crate::opened::Opened;
 use crate::output::Render;
@@ -187,6 +189,7 @@ impl Factory {
             moves: self.moves_to_its_own_build(),
             proving: self.proving()?,
             panics: crate::mcp::ToolPanics::default(),
+            guards: GuardsHere::of(&self.name, self.install().ok(), self.guards()),
         };
         let Served::Owner(owner) = &server.session else {
             return self.serve_lane(&mut server, read_before(held.as_deref(), handed), handed);

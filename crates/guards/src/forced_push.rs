@@ -65,6 +65,9 @@ fn guard_that(reason: &str, looks_again: LooksAgain) -> Guard {
         },
         looks_again: Some(looks_again),
         follows_commands: None,
+        undo: Some(String::from(
+            "git reflog show origin/BRANCH may still list the commit the branch was at. Tell the person what was overwritten, and push that commit back only if they agree.",
+        )),
     }
 }
 

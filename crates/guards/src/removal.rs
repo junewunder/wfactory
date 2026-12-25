@@ -103,6 +103,9 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(names_what_it_would_remove),
         follows_commands: None,
+        undo: Some(String::from(
+            "git restore brings back files that were committed. Tell the person at once what else was in there, since git has no copy of it.",
+        )),
     }
 }
 

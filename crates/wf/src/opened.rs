@@ -161,6 +161,10 @@ impl Opened {
         Ok(())
     }
 
+    pub fn names(&self) -> (App, &str, Option<Process>) {
+        (self.app, &self.session, self.process)
+    }
+
     fn mark_path(&self, state_dir: &Path) -> PathBuf {
         Mark::path(state_dir, self.app, &self.session)
     }

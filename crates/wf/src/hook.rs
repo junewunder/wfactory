@@ -15,6 +15,7 @@ pub(crate) mod reply;
 pub(crate) mod standing;
 pub(crate) mod still_held;
 pub(crate) mod told;
+pub(crate) mod told_before;
 pub(crate) mod unread;
 pub(crate) mod untold;
 
@@ -336,6 +337,16 @@ impl Moment {
 }
 
 impl Event {
+    pub(crate) fn as_if_before_the_call(&self) -> Event {
+        Event {
+            moment: match &self.moment {
+                Moment::AfterTool { call, .. } => Moment::BeforeTool(call.clone()),
+                other => other.clone(),
+            },
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn is_about_a_command(&self) -> bool {
         self.moment
             .call()

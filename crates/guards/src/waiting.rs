@@ -64,6 +64,9 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(names_the_wait_that_works),
         follows_commands: None,
+        undo: Some(String::from(
+            "If the loop still runs, stop it by its process id.",
+        )),
     }
 }
 

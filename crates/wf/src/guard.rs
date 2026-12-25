@@ -35,6 +35,12 @@ pub use crate::install::{HOOK_LAUNCHER, HOOK_LAUNCHER_MARK, where_it_is_or_would
 pub(crate) const FIRED_EVENT: &str = "guard.fired";
 const SOFTENED: &str =
     "The call goes through: this guard would refuse it, but the factory has it only warn.";
+const RAN_ALREADY: &str =
+    "The app runs no hook of wf before a tool, so this is told after the call.";
+const UNDO_WHAT_CAN_BE: &str =
+    "Take back what it changed, as far as that can be done, and tell the person what cannot.";
+const TOLD_AFTER: &str = "told_after";
+const LETTERS_OF_A_CALL_SHOWN: usize = 100;
 const PASSES_AGAIN: &str = "Sent again, the same call passes.";
 pub(crate) const ALLOWS_ITSELF: &str = "allows-itself";
 const GIT_FOUND_NO_REPOSITORY: &str = "not a git repository";
@@ -61,6 +67,7 @@ pub struct Guard {
     pub examples: Examples,
     pub looks_again: Option<LooksAgain>,
     pub follows_commands: Option<FollowsCommands>,
+    pub undo: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -86,7 +93,7 @@ pub enum Answer {
 }
 
 impl Answer {
-    fn refuses(self) -> bool {
+    pub(crate) fn refuses(self) -> bool {
         match self {
             Answer::Refuse | Answer::RefuseOnce => true,
             Answer::Warn => false,
@@ -431,6 +438,13 @@ impl Fired<'_> {
         self.found.answer.refuses()
     }
 
+    fn words_after_the_call(&self) -> String {
+        let reason = &self.found.advice.reason;
+        let undo = self.guard.undo.as_deref().unwrap_or(UNDO_WHAT_CAN_BE);
+        let instead = &self.guard.advice.instead;
+        format!("{reason}\nTo undo it: {undo}\nNext time: {instead}")
+    }
+
     fn words(&self, call_goes_through: bool) -> String {
         let Advice { reason, instead } = &self.found.advice;
         if self.would_refuse_unsoftened && call_goes_through {
@@ -447,6 +461,16 @@ fn words_kept(event: &Event, state_dir: &Path) -> Option<String> {
     Asked::of(event, None)
         .and_then(|asked| asked.in_words())
         .filter(|_| lane::forgotten_on_request(state_dir, &event.session).is_none())
+}
+
+fn in_short(words: &str) -> String {
+    let mut lines = words.trim().lines();
+    let first = lines.next().unwrap_or_default();
+    let mut short: String = first.chars().take(LETTERS_OF_A_CALL_SHOWN).collect();
+    if short.len() < first.len() || lines.next().is_some() {
+        short.push('…');
+    }
+    short
 }
 
 fn how_a_person_allows(code: &str, factory: &str) -> String {
@@ -500,6 +524,9 @@ pub(crate) fn that_only_a_person_allows(programs: &[&str]) -> Guard {
         },
         looks_again: None,
         follows_commands: None,
+        undo: Some(String::from(
+            "Tell the person that the session let the call through by itself, and leave that call alone until they answer.",
+        )),
     }
 }
 
@@ -659,7 +686,31 @@ impl Judged<'_> {
         }
     }
 
-    pub(crate) fn log(&self, event: &Event, settled: &Settled, state_dir: &Path) {
+    pub(crate) fn told_after(&self, judged_as: &Event) -> hook::Answer {
+        if self.fired.is_empty() {
+            return hook::Answer::Nothing;
+        }
+        let ran = Asked::of(judged_as, None)
+            .map(|asked| {
+                asked
+                    .in_words()
+                    .unwrap_or_else(|| asked.call().tool.clone())
+            })
+            .unwrap_or_default();
+        let ran = format!("This ran: `{}`. {RAN_ALREADY}", in_short(&ran));
+        let words: Vec<String> = std::iter::once(ran)
+            .chain(self.fired.iter().map(Fired::words_after_the_call))
+            .collect();
+        hook::Answer::ForAgent(words.join("\n\n"))
+    }
+
+    pub(crate) fn log(
+        &self,
+        event: &Event,
+        settled: &Settled,
+        ran_already: bool,
+        state_dir: &Path,
+    ) {
         let keeps_words = lane::forgotten_on_request(state_dir, &event.session).is_none();
         let call = words_kept(event, state_dir);
         for Fired { guard, .. } in &self.fired {
@@ -673,7 +724,11 @@ impl Judged<'_> {
             }
         }
         for Fired { guard, found, .. } in self.heard(settled) {
-            let answer: &str = found.answer.into();
+            let answer: &str = if ran_already {
+                TOLD_AFTER
+            } else {
+                found.answer.into()
+            };
             tracing::info!(
                 name: "guard.fired",
                 guard = guard.name,
@@ -778,8 +833,13 @@ impl Guard {
                 "what works in place of the call, for a session that cannot allow it",
             ),
         ];
+        let undo = self
+            .undo
+            .as_ref()
+            .map(|undo| (undo, "undo", "how to take the call back, or None"));
         let blanks = blanks
             .into_iter()
+            .chain(undo)
             .filter(|(text, ..)| text.trim().is_empty())
             .map(|(_, field, says)| format!("the guard {name:?} has no {field}: give it {says}"));
         let Examples {

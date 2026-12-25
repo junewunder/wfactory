@@ -88,6 +88,9 @@ pub fn guard() -> Guard {
         },
         looks_again: None,
         follows_commands: None,
+        undo: Some(String::from(
+            "Run the hooks now, and mend what they name in a new commit.",
+        )),
     }
 }
 

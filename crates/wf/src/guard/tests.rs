@@ -19,6 +19,7 @@ fn guard(name: &str, answer: Answer, stops: Pattern) -> Guard {
         },
         looks_again: None,
         follows_commands: None,
+        undo: None,
     }
 }
 

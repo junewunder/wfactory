@@ -96,6 +96,7 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(names_what_it_changes),
         follows_commands: None,
+        undo: Some(String::from("Put back what it changed, from git diff or the words of the call, and tell the person.")),
     }
 }
 
@@ -134,6 +135,7 @@ pub fn harness_source(paths_in_the_checkout: &[&str]) -> Guard {
         },
         looks_again: None,
         follows_commands: None,
+        undo: Some(String::from("There is nothing to undo.")),
     }
 }
 

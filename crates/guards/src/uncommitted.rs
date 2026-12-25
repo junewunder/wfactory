@@ -87,6 +87,9 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(copies_what_is_lost),
         follows_commands: None,
+        undo: Some(String::from(
+            "What was once staged can still be found with git fsck --lost-found. Tell the person which other changes are gone.",
+        )),
     }
 }
 

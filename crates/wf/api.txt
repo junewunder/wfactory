@@ -846,6 +846,7 @@ field guard::Guard::follows_commands: Option<guard::FollowsCommands>
 field guard::Guard::looks_again: Option<guard::LooksAgain>
 field guard::Guard::name: String
 field guard::Guard::stops: guard::Pattern
+field guard::Guard::undo: Option<String>
 field guard::KeptRefusals::file: std::path::PathBuf
 field guard::KeptRefusals::session: String
 field guard::Pack::guards: Vec<guard::Guard>

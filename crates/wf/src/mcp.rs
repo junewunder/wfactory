@@ -15,6 +15,7 @@ mod start_job;
 mod submit;
 mod told;
 mod tool_panics;
+mod unguarded;
 mod without_tools;
 
 use std::collections::BTreeMap;
@@ -47,6 +48,7 @@ pub use self::moved::{CallAfterTheMove, CallForTheNewerBuild, Ended, unanswered}
 pub(crate) use self::served::Followed;
 pub use self::served::{NEEDS_A_UNIT, OwnerSession, Served, StartedHere};
 pub use self::tool_panics::ToolPanics;
+pub use self::unguarded::GuardsHere;
 pub(crate) use self::without_tools::ToolsOffered;
 
 pub const HARNESS_TOOLS: &[HarnessTool] = &[
@@ -101,6 +103,7 @@ pub struct Server<'a> {
     pub moves: Option<crate::own_build::Moves>,
     pub proving: Proving,
     pub panics: ToolPanics,
+    pub guards: GuardsHere,
 }
 
 struct RpcError {
@@ -389,6 +392,11 @@ impl Server<'_> {
         let mut content = vec![json!({ "type": "text", "text": answer.text })];
         if std::mem::take(&mut self.instructions_unheard) {
             content.push(json!({ "type": "text", "text": unheard(&self.instructions()) }));
+        }
+        if another.is_none()
+            && let Some(notice) = self.unguarded_notice(params)
+        {
+            content.push(json!({ "type": "text", "text": notice }));
         }
         Ok(json!({ "content": content, "isError": answer.refused }))
     }

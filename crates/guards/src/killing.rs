@@ -72,6 +72,9 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(names_what_it_would_hit),
         follows_commands: None,
+        undo: Some(String::from(
+            "A killed process does not come back. Find out what ended, start again what was the session's own, and tell the person of anything else.",
+        )),
     }
 }
 

@@ -76,6 +76,9 @@ pub fn guard<H: Heavy>() -> Guard {
         },
         looks_again: Some(weighs_it_by_earlier_runs::<H>),
         follows_commands: None,
+        undo: Some(String::from(
+            "If it still runs, stop it and run it again as a job.",
+        )),
     }
 }
 

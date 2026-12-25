@@ -106,6 +106,9 @@ pub fn guard_for<G: Generated>() -> Guard {
         },
         looks_again: Some(names_what_writes_it::<G>),
         follows_commands: None,
+        undo: Some(String::from(
+            "If the file held no other changes, git restore -- FILE takes the edit back. Then write the file with its command.",
+        )),
     }
 }
 

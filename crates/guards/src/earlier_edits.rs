@@ -79,6 +79,9 @@ fn guard(name: &str, answer: Answer, advice: Advice, looks_again: LooksAgain) ->
         },
         looks_again: Some(looks_again),
         follows_commands: None,
+        undo: Some(String::from(
+            "If it only staged them, take them out again with git restore --staged -- PATH. If it committed them and nothing is pushed, git reset --soft HEAD~1 takes the commit back and keeps every change.",
+        )),
     }
 }
 

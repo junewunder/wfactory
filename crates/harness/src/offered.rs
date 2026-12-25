@@ -12,8 +12,7 @@ use wf::{Hand, JobTarget, SignedDuration};
 use self::opened::Opened;
 use crate::{cargo_jobs, check, chosen_tests, test_target};
 
-const CANNOT_WAIT: &str =
-    "Nothing of this call has run: a heavy command in it cannot wait for memory in the shell.";
+const CANNOT_WAIT: &str = "A heavy command in this call cannot wait for memory in the shell.";
 pub const LONGEST_LOOK: SignedDuration = SignedDuration::from_secs(50);
 const ROOM_WAIT: &str = "8h";
 const FOR_GIT_AND_CARGO: u64 = 20;
@@ -68,6 +67,9 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(what_the_session_was_offered),
         follows_commands: None,
+        undo: Some(String::from(
+            "If it still runs, stop it and start it again with the tool.",
+        )),
     }
 }
 
@@ -300,14 +302,16 @@ impl Instead {
         match self.covers {
             Covers::TheSame => Advice {
                 reason: String::from(CANNOT_WAIT),
-                instead: format!("Instead, {call}, which runs this same command."),
+                instead: format!(
+                    "Nothing of this call has run. Instead, {call}, which runs this same command."
+                ),
             },
             Covers::AllButTheTests => Advice {
                 reason: String::from(
-                    "Nothing of this call has run: this unit is handed over after the tests you choose, and the whole check runs only at the merge.",
+                    "This unit is handed over after the tests you choose, and the whole check runs only at the merge.",
                 ),
                 instead: format!(
-                    "For the lints and Clippy, {call}. Run the tests your change can break with start_job, and name them with {}.",
+                    "Nothing of this call has run. For the lints and Clippy, {call}. Run the tests your change can break with start_job, and name them with {}.",
                     chosen_tests::TOOL
                 ),
             },
