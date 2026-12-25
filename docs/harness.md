@@ -372,7 +372,7 @@ Everything it promises nothing about is the factory's own Rust.
   In the work tree of an attempt an owner's session held, wf leaves the lock, since the session's own git may hold it, and keeps the tree until the lock is gone: if that git was killed, delete the lock by hand.
   The index lock of the owner's checkout is never touched.
   A session or review begun by another wf build stands, finished or running, under the input it began with when that build only added settings it began without; the new input applies from the next one.
-  A session stands too when the commands it is offered (`may_run`, `may_start`, `may_prove`), its prompt or what it reads first changed, but a review does not outlive another prompt or other things to read, since those say what was reviewed.
+  A session stands too when the commands it is offered (`may_run`, `may_start`, `may_prove`), the tools it is asked for before `done` (`asks_once_for`), its prompt or what it reads first changed, but a review does not outlive another prompt or other things to read, since those say what was reviewed.
   Either is handed back when a setting it began with is asked otherwise or no longer asked, when it is about another commit, or when the new build names a worker, a provider or a session to continue that it began without.
   Where an attempt went on past a merge conflict before a resolver for the file existed, it does not go back for one; a program does the same for a reading it adds, by asking `cx.went_on_without_observing` first.
   Any other step another build asks otherwise hands the attempt back.
@@ -556,6 +556,9 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Pictures uploaded to the issue come with `cx.gather_pictures`, given the texts the program trusts and `Gh::rendered_issue`; add what it returns to `Ask::read_first`.
      It also returns the pictures a unit was added with (`tracker add --picture`), and it fetches from GitHub's own picture hosts only: a link to any other host stays text.
    - a lookup requiring information the agent cannot get locally → consider `Factory::tool`, with `ToolFn::Anywhere` when it needs no unit and `ToolFn::OnWork` when no review should call it;
+   - a tool every session should call before it hands in, and few do → name it in `Ask::asks_once_for`.
+     The first `done` of a session that has not called it is not recorded, and the answer names the tool; the second is always taken.
+     Any other outcome is taken at once, and a review or a session that repairs a pull request is never asked;
    - sessions piecing together from several `gh` calls why a pull request is not merged → `pulls::register` of `crates/pulls`, which adds the command `pr` and one tool with the same verbs;
    - a command that judges work → a `RunCheck`, in the program's gate and in `Ask::may_run`, and in `Factory::owner_check` for an owner's session with no unit, as an `OwnerCheck` that names the paths it covers if only some changes call for it;
    - a heavy command → a `Run`, in `Ask::may_start` for a lane's session and `Factory::owner_job` for an owner's.

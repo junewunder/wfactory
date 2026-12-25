@@ -665,6 +665,7 @@ mod tests {
             worker: None,
             continues: None,
             silent_after: None,
+            asks_once_for: Vec::new(),
         };
         assert_eq!(
             serde_json::to_string(&crate::session::Selected::new(

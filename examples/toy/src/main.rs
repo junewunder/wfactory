@@ -257,6 +257,7 @@ fn add_a_check(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         worker: None,
         continues: None,
         silent_after: None,
+        asks_once_for: Vec::new(),
     };
     let candidate = match cx.session_until_settled(&workspace, &ask, 1)? {
         Said::Done { candidate, .. } => candidate,
@@ -338,6 +339,7 @@ fn a_session_starts_a_job(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop>
         worker: None,
         continues: None,
         silent_after: None,
+        asks_once_for: Vec::new(),
     };
     Ok(match cx.session_until_settled(&workspace, &ask, 1)? {
         Said::Done { report, .. } => Outcome::Finished {
@@ -458,6 +460,7 @@ fn solve_behind(
             worker: worker.clone(),
             continues: continues.take(),
             silent_after: None,
+            asks_once_for: Vec::new(),
         };
         let (candidate, session) = match cx.session_until_settled(&workspace, &ask, 2)? {
             Said::Done {
@@ -551,6 +554,7 @@ fn take_a_change_out(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         worker: None,
         continues: None,
         silent_after: None,
+        asks_once_for: Vec::new(),
     };
     let candidate = match cx.session_until_settled(&workspace, &ask, 2)? {
         Said::Done { candidate, .. } => candidate,
@@ -634,6 +638,7 @@ fn check_with_a_build(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         worker: None,
         continues: None,
         silent_after: None,
+        asks_once_for: Vec::new(),
     };
     let Said::Done { candidate, .. } = cx.session(&workspace, &ask)? else {
         return Ok(Outcome::HandedBack {
@@ -780,6 +785,7 @@ fn change_shared_code(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             worker: None,
             continues: None,
             silent_after: None,
+            asks_once_for: Vec::new(),
         };
         let candidate = match cx.session_until_settled(&workspace, &ask, 2)? {
             Said::Done { candidate, .. } => candidate,

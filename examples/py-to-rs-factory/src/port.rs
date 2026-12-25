@@ -885,6 +885,7 @@ fn port_checked(
             worker: None,
             continues: None,
             silent_after: None,
+            asks_once_for: Vec::new(),
         };
         let candidate = match cx.session_until_settled(&workspace, &ask, 2)? {
             Said::Done { candidate, .. } => candidate,

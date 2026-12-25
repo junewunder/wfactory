@@ -58,6 +58,7 @@ pub(crate) fn lane_session(submitter: Submitter, may_start: Vec<Run>) -> Served 
             worker: None,
             continues: None,
             silent_after: None,
+            asks_once_for: Vec::new(),
         },
         workspace: PathBuf::from("/work"),
     }))

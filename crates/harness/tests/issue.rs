@@ -645,3 +645,47 @@ fn a_picture_in_the_issue_is_handed_to_the_worker_and_the_reviewer_and_never_pub
     );
     assert_eq!(files, EDITED);
 }
+
+#[test]
+fn a_work_session_is_asked_once_for_what_the_owner_can_try_and_a_repair_or_a_review_is_not() {
+    let github = GitHub::with_a_ready_issue();
+    github.world.gate_needs_lines(2);
+    let heard = github.world.at("heard");
+    std::fs::write(&heard, "").unwrap();
+    github.world.workers_edit_by(&format!(
+        r#"echo hello >> {EDITED}
+if eval "$WF_SUBMIT --outcome done --report early" 2>> '{heard}'; then
+  echo taken >> '{heard}'
+else
+  wf=$(eval "set -- $WF_SUBMIT"; echo "$1")
+  echo '{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"tell_owner","arguments":{{"try":"greet --loud","shows":"It greets.","scope":"as_asked","picked":[]}}}}}}' | "$wf" mcp
+fi"#,
+        heard = heard.display()
+    ));
+    github.works_the_issue();
+    assert_eq!(
+        github.steps(),
+        [
+            "claim",
+            "work",
+            "gate",
+            "work",
+            "gate",
+            "review",
+            "status",
+            "pull request"
+        ]
+    );
+    let heard = std::fs::read_to_string(&heard).unwrap();
+    assert_eq!(
+        heard.matches("has not called tell_owner").count(),
+        1,
+        "{heard}"
+    );
+    assert!(heard.trim_end().ends_with("taken"), "{heard}");
+    let body = github.pull_request_body();
+    assert!(
+        body.contains("    greet --loud\n\nShows: It greets."),
+        "{body}"
+    );
+}

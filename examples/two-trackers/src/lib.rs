@@ -226,5 +226,6 @@ fn asks(prompt: &str) -> Ask {
         worker: None,
         continues: None,
         silent_after: None,
+        asks_once_for: Vec::new(),
     }
 }

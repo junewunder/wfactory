@@ -205,6 +205,7 @@ fn land_the_change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         worker: None,
         continues: None,
         silent_after: None,
+        asks_once_for: Vec::new(),
     };
     let workspace = cx.workspace()?;
     let mut failed = String::new();

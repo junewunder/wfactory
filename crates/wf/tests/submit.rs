@@ -159,3 +159,34 @@ fn a_review_submits_pass_or_fix_through_the_binary_and_is_refused_a_sessions_out
         ("fix", "1. the greeting is wrong\n\n2. it is late")
     );
 }
+
+#[test]
+fn a_session_that_submits_through_the_binary_is_asked_once_for_the_call_its_factory_wants() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("state.db");
+    let mut store = Store::open(&db, uuid::Uuid::from_u128(1)).unwrap();
+    let mut tracker = Tracker::new(&mut store);
+    tracker.add("fix it", "", "unit", wall_clock()).unwrap();
+    tracker
+        .claim("lane", SignedDuration::from_hours(1), wall_clock())
+        .unwrap()
+        .unwrap();
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 1, 'session', '{\"asks_once_for\":[\"tell_owner\"]}', 0)",
+            [],
+        )
+        .unwrap();
+    let env = [("WF_UNIT", "1"), ("WF_ATTEMPT", "1"), ("WF_EFFECT", "1")];
+    let done = ["--outcome", "done", "--report", "x"];
+    let asked = submit(temp.path(), &env, &done);
+    assert_eq!(asked.status.code(), Some(1));
+    let stderr = String::from_utf8(asked.stderr).unwrap();
+    assert!(
+        stderr.contains("has not called tell_owner") && stderr.contains("submit done again"),
+        "{stderr}"
+    );
+    let again = submit(temp.path(), &env, &done);
+    assert!(again.status.success(), "{again:?}");
+}

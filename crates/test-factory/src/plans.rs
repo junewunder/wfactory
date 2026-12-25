@@ -121,7 +121,13 @@ impl Plans {
             lane::submit_fix(&mut store, unit, attempt, effect, &session.finds, now).unwrap();
         }
         if let Some((outcome, report)) = &session.says {
-            lane::submit(&mut store, unit, attempt, effect, *outcome, report, now).unwrap();
+            let mut submits =
+                || lane::submit(&mut store, unit, attempt, effect, *outcome, report, now);
+            match submits() {
+                Err(lane::Error::AskedToCallFirst { .. }) => submits(),
+                other => other,
+            }
+            .unwrap();
         }
         Answer::passes()
     }

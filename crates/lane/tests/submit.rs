@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use jiff::SignedDuration;
-use lane::{Clock, Cx, Error, Said, Submitted};
+use lane::{Ask, Clock, Cx, Error, Said, Submitted};
 use os::Observed;
 use support::{Harness, SessionPlan, captured, exited};
 use tracker::UnitId;
@@ -220,4 +220,188 @@ fn a_second_submit_after_the_step_took_the_first_as_its_result_is_refused_naming
             .contains("the lane has acted on this submission"),
         "the store refuses it too"
     );
+}
+
+const TOOL: &str = "tell_owner";
+
+fn open_step_asking(harness: &Harness, seq: i64, kind: &str, ask: &Ask) -> i64 {
+    let effect = open_step(harness, 1, seq, kind);
+    harness
+        .sql()
+        .execute(
+            "UPDATE effect SET input = ?1 WHERE id = ?2",
+            rusqlite::params![serde_json::to_string(ask).unwrap(), effect],
+        )
+        .unwrap();
+    effect
+}
+
+fn asks_for(tools: &[&str]) -> Ask {
+    Ask {
+        asks_once_for: tools.iter().map(|tool| (*tool).to_owned()).collect(),
+        ..support::ask("fix it")
+    }
+}
+
+fn submits(harness: &Harness, effect: i64, outcome: Submitted) -> Result<(), String> {
+    lane::submit(
+        &mut harness.store(),
+        UnitId(1),
+        1,
+        effect,
+        outcome,
+        "wrote it",
+        harness.clock.now(),
+    )
+    .map(drop)
+    .map_err(|error| error.to_string())
+}
+
+fn calls(harness: &Harness, effect: i64, tool: &str) {
+    let mut store = harness.store();
+    lane::session_scope(&store, &harness.state_dir, UnitId(1), 1, effect)
+        .unwrap()
+        .called(&mut store, tool, harness.clock.now())
+        .unwrap();
+}
+
+fn moves(harness: &Harness) -> Vec<(String, String)> {
+    harness
+        .sql()
+        .prepare(
+            "SELECT json_extract(detail, '$.tool'), event FROM transition WHERE machine = 'wanted_call' ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn moved(events: &[(&str, &str)]) -> Vec<(String, String)> {
+    events
+        .iter()
+        .map(|(tool, event)| ((*tool).to_owned(), (*event).to_owned()))
+        .collect()
+}
+
+#[test]
+fn the_first_done_without_a_wanted_call_is_not_recorded_and_the_second_is_with_or_without_it() {
+    for calls_it in [true, false] {
+        let harness = Harness::new();
+        harness.claim("fix the greeting");
+        let effect = open_step_asking(&harness, 1, "session", &asks_for(&[TOOL]));
+        let ((), log) = captured(|| {
+            let asked = submits(&harness, effect, Submitted::Done).unwrap_err();
+            assert!(
+                asked.contains(TOOL) && asked.contains("submit done again"),
+                "{asked}"
+            );
+            assert_eq!(submission(&harness, effect), None);
+            if calls_it {
+                calls(&harness, effect, TOOL);
+            }
+            submits(&harness, effect, Submitted::Done).unwrap();
+        });
+        assert_eq!(
+            submission(&harness, effect),
+            Some((String::from("done"), String::from("wrote it")))
+        );
+        submits(&harness, effect, Submitted::Done).unwrap();
+        let then = if calls_it { "call" } else { "submit_again" };
+        assert_eq!(moves(&harness), moved(&[(TOOL, "ask"), (TOOL, then)]));
+        let logged: Vec<String> = log
+            .named("transition")
+            .into_iter()
+            .filter(|event| event["machine"] == "wanted_call")
+            .map(|event| event["event"].clone())
+            .collect();
+        assert_eq!(logged, ["ask", then]);
+    }
+}
+
+#[test]
+fn only_the_wanted_tools_not_called_yet_are_asked_for_and_all_at_once() {
+    let harness = Harness::new();
+    harness.claim("fix the greeting");
+    let effect = open_step_asking(&harness, 1, "session", &asks_for(&["a", "b", "c"]));
+    for tool in ["b", "b", "another"] {
+        calls(&harness, effect, tool);
+    }
+    let asked = submits(&harness, effect, Submitted::Done).unwrap_err();
+    assert!(asked.contains("has not called a and c,"), "{asked}");
+    calls(&harness, effect, "a");
+    submits(&harness, effect, Submitted::Done).unwrap();
+    assert_eq!(
+        moves(&harness),
+        moved(&[
+            ("b", "call"),
+            ("a", "ask"),
+            ("c", "ask"),
+            ("a", "call"),
+            ("c", "submit_again"),
+        ])
+    );
+}
+
+#[test]
+fn any_other_ending_a_call_made_before_and_an_ask_that_names_no_tool_are_taken_at_once() {
+    for outcome in [Submitted::Cant, Submitted::Needs, Submitted::HandsBack] {
+        let harness = Harness::new();
+        harness.claim("fix the greeting");
+        let effect = open_step_asking(&harness, 1, "session", &asks_for(&[TOOL]));
+        submits(&harness, effect, outcome).unwrap();
+        assert_eq!(moves(&harness), []);
+    }
+    let harness = Harness::new();
+    harness.claim("fix the greeting");
+    let names_none = open_step_asking(&harness, 1, "session", &asks_for(&[]));
+    submits(&harness, names_none, Submitted::Done).unwrap();
+    assert_eq!(moves(&harness), []);
+    let called = open_step_asking(&harness, 2, "session", &asks_for(&[TOOL]));
+    calls(&harness, called, TOOL);
+    submits(&harness, called, Submitted::Done).unwrap();
+    assert_eq!(moves(&harness), moved(&[(TOOL, "call")]));
+}
+
+#[test]
+fn a_session_that_goes_on_after_a_wait_is_not_asked_for_what_it_did_or_was_asked_before() {
+    for calls_it in [true, false] {
+        let harness = Harness::new();
+        harness.claim("fix the greeting");
+        let first = open_step_asking(&harness, 1, "session", &asks_for(&[TOOL]));
+        if calls_it {
+            calls(&harness, first, TOOL);
+        } else {
+            submits(&harness, first, Submitted::Done).unwrap_err();
+        }
+        let id = lane::fresh_session_id(harness.store().sessions_from(), first);
+        let goes_on = Ask {
+            continues: serde_json::from_value(serde_json::json!({ "id": id })).unwrap(),
+            ..asks_for(&[TOOL])
+        };
+        let second = open_step_asking(&harness, 2, "session", &goes_on);
+        harness
+            .sql()
+            .execute(
+                "UPDATE effect SET session_start = ?1 WHERE id = ?2",
+                rusqlite::params![
+                    serde_json::to_string(&lane::SessionStart::Continues { id }).unwrap(),
+                    second
+                ],
+            )
+            .unwrap();
+        submits(&harness, second, Submitted::Done).unwrap();
+        let another = open_step_asking(&harness, 3, "session", &asks_for(&[TOOL]));
+        submits(&harness, another, Submitted::Done).unwrap_err();
+    }
+}
+
+#[test]
+fn a_review_is_never_asked_for_a_call() {
+    let harness = Harness::new();
+    harness.claim("fix the greeting");
+    let effect = open_step_asking(&harness, 1, "review", &asks_for(&[TOOL]));
+    submits(&harness, effect, Submitted::Pass).unwrap();
+    assert_eq!(moves(&harness), []);
 }

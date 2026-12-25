@@ -115,5 +115,6 @@ fn hand_in() -> Ask {
         }),
         continues: None,
         silent_after: None,
+        asks_once_for: Vec::new(),
     }
 }

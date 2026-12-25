@@ -337,6 +337,9 @@ impl Server<'_> {
             None => self.factory_tool(&name, &arguments),
         }
         .within_limit();
+        if !answer.refused {
+            self.note_a_wanted_call(&name);
+        }
         match &self.session {
             Served::Lane(scope) => tracing::info!(
                 name: "tool.called",

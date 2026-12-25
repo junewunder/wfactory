@@ -34,6 +34,7 @@ fn asks_once(cx: &mut Cx<'_>, workspace: &Workspace, prompt: &str) -> Result<Out
         worker: None,
         continues: None,
         silent_after: None,
+        asks_once_for: Vec::new(),
     };
     Ok(match cx.session(workspace, &ask)? {
         Said::Done { report, .. } => Outcome::Finished { note: report },

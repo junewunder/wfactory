@@ -853,3 +853,44 @@ fn a_fix_is_gated_with_what_its_session_chose_and_one_that_chose_nothing_is_aske
         on_pull_request(&harness, id, OWNER_PR_PROBE, 1, &fixed)
     );
 }
+
+fn asks_every_session_for_a_call(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let ask = lane::Ask {
+        asks_once_for: vec![String::from("tell_owner")],
+        ..support::ask("fix the greeting")
+    };
+    let lane::Said::Done { candidate, .. } = cx.session(&workspace, &ask)? else {
+        panic!("the session was planned to be done");
+    };
+    let gate = support::greeting_checks();
+    let lane::Verdict::Pass(checked) = cx.check(&workspace, &candidate, &gate)? else {
+        panic!("the greeting was planned to pass");
+    };
+    let pull_request = lane::PullRequest {
+        fix: ask,
+        ..pull_requests::pull_request(Merges::Owner)
+    };
+    cx.land_by_pull_request(&workspace, checked, &pull_request)
+}
+
+#[test]
+fn a_repair_of_a_pull_request_is_never_asked_for_a_call_even_when_its_ask_names_one() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane {
+        owner_program: asks_every_session_for_a_call,
+        ..Lane::new(&harness, &gh)
+    };
+    fix_session_after(&harness, &gh, &lane, || gh.checks_on_head(1, FAILED_TEST));
+    let asked: Vec<i64> = harness
+        .sql()
+        .prepare("SELECT json_extract(detail, '$.effect') FROM transition WHERE machine = 'wanted_call' AND event = 'ask'")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let first = &starts_of(&harness, "claude")[0].env["WF_EFFECT"];
+    assert_eq!(asked, [first.parse::<i64>().unwrap()]);
+}

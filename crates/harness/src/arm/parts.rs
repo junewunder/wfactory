@@ -33,6 +33,7 @@ impl Arm {
             three_plans,
             checked_by: _,
             names_its_checks: _,
+            asks_once_for,
         } = self;
         let mut parts = each_that_differs(
             "job",
@@ -65,6 +66,11 @@ impl Arm {
             "tool",
             self.hidden_tool().map(|tool| (tool, ())).into_iter(),
             other.hidden_tool().map(|tool| (tool, ())).into_iter(),
+        ));
+        parts.extend(each_that_differs(
+            "ask before done for",
+            asks_once_for.iter().map(|tool| (*tool, ())),
+            other.asks_once_for.iter().map(|tool| (*tool, ())),
         ));
         parts.extend(
             [

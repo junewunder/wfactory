@@ -236,6 +236,7 @@ fn one_try(
     let offers_beside = given.may_offer_beside(cx, workspace, began.assignment.checked_by)?;
     let mut fixes = approach.fixes_asked();
     let mut rounds_left = ROUNDS;
+    let mut is_a_repair = false;
     while rounds_left > 0 {
         rounds_left -= 1;
         let told = match &mut plans {
@@ -259,6 +260,9 @@ fn one_try(
         });
         let mut ask = given.offers(ask, offers_beside);
         ask.read_first.extend(approach.earlier_tries().cloned());
+        if std::mem::replace(&mut is_a_repair, true) {
+            ask.asks_once_for.clear();
+        }
         let mut learned = Learned::default();
         let said = cx.session_until_settled(workspace, &ask, 2)?;
         if let Some(gh) = &given.files_pieces_with

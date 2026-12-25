@@ -1,0 +1,2 @@
+What changed: `Ask` has a new field `asks_once_for`: the names of tools a session is asked for once before its `done` is taken. The first `done` of a session that has not called one of them is not recorded and names the tool, also with the shell's `submit`. The second `done` is always taken.
+What to do: Add `asks_once_for: Vec::new()` where the factory writes out an `Ask`. To have a tool called, name it there. A test that calls `lane::submit` itself for such a session gets `Error::AskedToCallFirst` at its first `done`, and submits again.

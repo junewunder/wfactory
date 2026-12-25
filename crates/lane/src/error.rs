@@ -324,6 +324,10 @@ pub enum Error {
         "this session already submitted {first}, and the lane {acted}: a second submit is refused and nothing was recorded, so stop now"
     )]
     SubmittedAlready { first: String, acted: &'static str },
+    #[error(
+        "done is not recorded yet: this session has not called {tools}, which is asked for once before done. Call it now, then submit done again. Submitting done again without it ends the session all the same"
+    )]
+    AskedToCallFirst { tools: String },
     #[error("{outcome} is not how a {step} ends: submit one of {offered}")]
     NotThisStepsOutcome {
         outcome: &'static str,

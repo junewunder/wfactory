@@ -64,6 +64,7 @@ impl ReviewStep {
             worker: Some(self.choice()),
             continues: self.continues.clone(),
             silent_after: None,
+            asks_once_for: Vec::new(),
         }
     }
 

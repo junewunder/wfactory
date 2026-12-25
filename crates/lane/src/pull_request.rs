@@ -1609,6 +1609,7 @@ impl Cx<'_> {
                     true => pull_request.fix.may_prove.clone(),
                     false => Vec::new(),
                 },
+                asks_once_for: Vec::new(),
                 ..pull_request.fix.clone()
             };
             let said = self.repair_until_settled(workspace, &ask, pull_request.rounds)?;
