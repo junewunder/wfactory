@@ -219,6 +219,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "mcp.session_lock_not_held",
     "mcp.started_job_not_remembered",
     "mcp.take_over_failed",
+    "mcp.wanted_call_not_noted",
     "messages.failed",
     "missing_program.not_kept",
     "news.wait_unread",
