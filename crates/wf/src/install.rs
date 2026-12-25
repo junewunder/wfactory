@@ -104,6 +104,7 @@ impl Install {
             .replace("@MARK@", SHIM_MARK)
             .replace("@BUILT_FROM@", BUILT_FROM_ENV)
             .replace("@STAND_IN@", crate::cli::STAND_IN)
+            .replace("@FOR_ITS_RUN@", crate::cli::FOR_ITS_RUN)
     }
 
     fn filled(&self, script: &str) -> String {
@@ -113,6 +114,7 @@ impl Install {
             ("@OF_THIS@", &self.releases_under("top")),
             ("@OF_MAIN@", &self.releases_under("main")),
             ("@ON_PURPOSE@", whose::ON_PURPOSE),
+            ("@ANSWERS_ITSELF@", crate::factory::ANSWERS_ITSELF_ENV),
             ("@NO_STATE_EXIT@", &NO_STATE_EXIT.to_string()),
             ("@MANIFEST@", &self.manifest),
             ("@NAME@", &self.name),

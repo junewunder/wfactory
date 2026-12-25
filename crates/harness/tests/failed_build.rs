@@ -2,8 +2,8 @@
 
 mod support;
 
-use std::path::PathBuf;
-use std::process::Output;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 
 use serde_json::Value;
 use support::{World, git, has_a_running_lane, succeeds};
@@ -53,11 +53,14 @@ impl Edited {
     }
 
     fn types(&self, words: &[&str]) -> Output {
+        self.starting(&self.world.at("home/.local/bin/wfactory"), words)
+            .output()
+            .unwrap()
+    }
+
+    fn starting(&self, program: &Path, words: &[&str]) -> Command {
         let usual = self.world.usual(words);
-        let mut typed = command_in_world(
-            self.world.at("home/.local/bin/wfactory"),
-            &self.world.at(""),
-        );
+        let mut typed = command_in_world(program, &self.world.at(""));
         typed
             .args(words)
             .current_dir(self.world.repo())
@@ -69,12 +72,53 @@ impl Edited {
                 None => typed.env_remove(name),
             };
         }
-        typed.output().unwrap()
+        typed
+    }
+
+    fn keeps_a_copy_for_its_run(&self, program: &[u8]) -> PathBuf {
+        let build = os::Build::of(program);
+        let folder = self.world.at("state/run").join(build.hex());
+        std::fs::create_dir_all(&folder).unwrap();
+        let copy = folder.join("wfactory");
+        os::write_program(&copy, program).unwrap();
+        let run = self.run();
+        let mut store = store::Store::open(&self.database(), uuid::Uuid::from_u128(1)).unwrap();
+        let at = run.started_at;
+        tracker::Runs::new(&mut store)
+            .move_to_build(&run, &build, || at)
+            .unwrap();
+        copy
+    }
+
+    fn is_at_store_version(&self, version: i64) {
+        let store = self.world.repo().join("crates/store");
+        std::fs::create_dir_all(store.join("src")).unwrap();
+        std::fs::write(
+            store.join("Cargo.toml"),
+            "[package]\nname = \"store\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        std::fs::write(store.join("src/lib.rs"), "").unwrap();
+        let entries = "    Migration {\n    },\n".repeat(usize::try_from(version).unwrap());
+        std::fs::write(
+            store.join("src/schema.rs"),
+            format!("\nconst MIGRATIONS: &[Migration] = &[\n{entries}];\n"),
+        )
+        .unwrap();
+        let manifest = self.world.repo().join("crates/harness/Cargo.toml");
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        if !text.contains("../store") {
+            text.push_str("\n[dependencies]\nstore = { path = \"../store\" }\n");
+            std::fs::write(&manifest, text).unwrap();
+        }
+    }
+
+    fn database(&self) -> PathBuf {
+        self.world.at("state").join(wf::DATABASE_FILE)
     }
 
     fn run(&self) -> tracker::Run {
-        let database = self.world.at("state").join(wf::DATABASE_FILE);
-        let mut store = store::Store::open(&database, uuid::Uuid::from_u128(1)).unwrap();
+        let mut store = store::Store::open(&self.database(), uuid::Uuid::from_u128(1)).unwrap();
         tracker::Runs::new(&mut store).open_run().unwrap().unwrap()
     }
 }
@@ -133,4 +177,138 @@ fn while_the_checkout_does_not_compile_status_and_down_run_from_the_older_build_
     assert_eq!(stdout, "the checkout's own code\n");
     assert!(!stderr.contains("does not compile"), "{stderr}");
     assert!(!stderr.contains("older build"), "{stderr}");
+}
+
+#[test]
+fn a_run_on_an_older_store_version_is_answered_by_its_own_build_before_any_build_of_the_checkout() {
+    let edited = Edited::with_an_older_build_and_an_open_run();
+    let program = std::fs::read(env!("CARGO_BIN_EXE_wfactory")).unwrap();
+    let copy = edited.keeps_a_copy_for_its_run(&program);
+    edited.writes(COMPILES);
+    edited.is_at_store_version(store::SCHEMA_VERSION + 1);
+    let built = edited.world.repo().join("crates/harness/target");
+
+    let mut said_by = Vec::new();
+    for words in [
+        &["--json", "status"][..],
+        &["--json", "news"],
+        &["--json", "tracker", "add", "Say hello", "--kind", "culprit"],
+        &["--json", "hold", "--note", "a look"],
+        &["--json", "go-on"],
+        &["--json", "down", "--now"],
+    ] {
+        let answered = edited.types(words);
+        let (stdout, stderr) = said(&answered);
+        assert!(answered.status.success(), "{words:?}: {stderr}");
+        serde_json::from_str::<Value>(&stdout)
+            .unwrap_or_else(|error| panic!("{words:?}: {error}: {stdout}"));
+        let told: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.contains("the run's own build answers"))
+            .collect();
+        let [told] = told.as_slice() else {
+            panic!("{words:?}: not said on one line: {stderr}");
+        };
+        assert!(told.contains(copy.to_str().unwrap()), "{told}");
+        said_by.push((*told).to_owned());
+        assert!(!built.exists(), "{words:?} built the checkout");
+    }
+    let versions = format!(
+        "at store version {}, which a build of {} cannot open, being at {}",
+        store::SCHEMA_VERSION,
+        edited.world.repo().canonicalize().unwrap().display(),
+        store::SCHEMA_VERSION + 1
+    );
+    assert!(said_by[0].contains(&versions), "{}", said_by[0]);
+
+    let own = |words: &[&str]| {
+        let ran = edited.types(words);
+        let (stdout, stderr) = said(&ran);
+        assert_eq!(stdout, "the checkout's own code\n", "{words:?}: {stderr}");
+        assert!(!stderr.contains("own build answers"), "{stderr}");
+    };
+    own(&["up", "--lanes", "1"]);
+    edited.is_at_store_version(store::SCHEMA_VERSION);
+    own(&["status"]);
+}
+
+#[test]
+fn a_build_started_by_its_path_hands_over_what_it_cannot_open_to_the_runs_own_build() {
+    let edited = Edited::with_an_older_build_and_an_open_run();
+    let copy =
+        edited.keeps_a_copy_for_its_run(b"#!/bin/sh\nprintf '{\"heard\":\"%s\"}\\n' \"$*\"\n");
+    store::rewrite_as_of(&edited.database(), "run_stack_lander").unwrap();
+    let path = edited.older_build();
+    let ran = |words: &[&str]| edited.starting(&path, words).output().unwrap();
+
+    for words in [
+        &["--json", "news", "--wait", "30m", "--attended-by", "a"][..],
+        &["--json", "status"],
+        &["hold", "--note", "a look"],
+    ] {
+        let (stdout, stderr) = said(&ran(words));
+        let heard: Value = serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{stderr}"));
+        assert_eq!(heard["heard"], words.join(" "));
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(stderr.contains(copy.to_str().unwrap()), "{stderr}");
+    }
+
+    let up = said(&ran(&["up", "--dry-run", "--lanes", "1"]));
+    assert!(!up.0.contains("heard"), "{up:?}");
+    let probed = edited
+        .starting(&path, &["job", "list"])
+        .env("WF_ANSWERS_ITSELF", "1")
+        .output()
+        .unwrap();
+    assert!(
+        !probed.status.success(),
+        "a launcher that looks for a build that opens the state is told that this one does"
+    );
+}
+
+#[test]
+fn a_wait_for_news_goes_on_when_its_build_is_replaced_meanwhile() {
+    let edited = Edited::with_an_older_build_and_an_open_run();
+    let path = edited.older_build();
+    let attends = edited.starting(&path, &["attend", "a"]).output().unwrap();
+    assert!(attends.status.success(), "{attends:?}");
+    let after = said(
+        &edited
+            .starting(&path, &["--json", "news"])
+            .output()
+            .unwrap(),
+    )
+    .0;
+    let cursor = serde_json::from_str::<Value>(&after).unwrap()["cursor"].clone();
+    let cursor = cursor.as_str().unwrap();
+    let words = [
+        "--json",
+        "news",
+        "--after",
+        cursor,
+        "--wait",
+        "4s",
+        "--attended-by",
+        "a",
+    ];
+    let mut waits = edited
+        .starting(&path, &words)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ended = std::cell::RefCell::new(&mut waits);
+    let has_ended = || ended.borrow_mut().try_wait().unwrap().is_some();
+    test_services::until("the wait is recorded or has ended", || {
+        let shown = succeeds(edited.world.usual(&["--json", "status"])).stdout;
+        let shown: Value = serde_json::from_slice(&shown).unwrap();
+        !shown["attended"]["waiting_until"].is_null() || has_ended()
+    });
+    assert!(!has_ended(), "it ended too early");
+    std::fs::remove_file(&path).unwrap();
+    os::write_program(&path, "#!/bin/sh\nexit 1\n").unwrap();
+    let waited = waits.wait_with_output().unwrap();
+    let (stdout, stderr) = said(&waited);
+    assert!(waited.status.success(), "{stderr}");
+    serde_json::from_str::<Value>(&stdout).unwrap();
 }

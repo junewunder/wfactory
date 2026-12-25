@@ -32,7 +32,7 @@ no_state_is_there_yet() {
 }
 
 opens_the_state() {
-  "$1" job list </dev/null >/dev/null 2>&1 || no_state_is_there_yet
+  @ANSWERS_ITSELF@=1 "$1" job list </dev/null >/dev/null 2>&1 || no_state_is_there_yet
 }
 
 build() {
@@ -42,7 +42,7 @@ build() {
   if {
     export CARGO_TERM_COLOR=never
     @CARGO_BUILD@ -q &&
-      { @CARGO_RUN@ job list >/dev/null || no_state_is_there_yet; }
+      { @ANSWERS_ITSELF@=1 @CARGO_RUN@ job list >/dev/null || no_state_is_there_yet; }
   } </dev/null >"$kept/log" 2>&1 9>&-; then
     echo @BUILT@ >"$kept/outcome"
   else
