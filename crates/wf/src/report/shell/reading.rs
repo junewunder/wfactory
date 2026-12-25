@@ -155,6 +155,28 @@ pub(crate) fn everything_ran_in_the_past_from(command: &str, folder: &Path) -> V
     ran_here(read_command_in_the_past(command, folder))
 }
 
+pub fn everything_ran_with_folders_as_named(command: &str, folder: &Path) -> Vec<RanIn> {
+    with_folders_as_named(command, folder, Path::is_dir)
+}
+
+pub(crate) fn everything_ran_in_the_past_with_folders_as_named(
+    command: &str,
+    folder: &Path,
+) -> Vec<RanIn> {
+    with_folders_as_named(command, folder, was_there)
+}
+
+fn with_folders_as_named(command: &str, folder: &Path, is_there: IsThere) -> Vec<RanIn> {
+    let walk = Walk {
+        keeps_variables_in_folders: true,
+        ..Walk::of_a_shell_given(command, is_there)
+    };
+    let mut walked = Walked::default();
+    let folder = Some(folder.to_path_buf());
+    walk.text(command, Scope::default(), folder, &mut walked);
+    ran_here(walked.reading())
+}
+
 fn ran_here(reading: Reading) -> Vec<RanIn> {
     let mut ran = reading.ran;
     ran.retain(|found| found.place == Place::ThisMachine);
@@ -170,17 +192,7 @@ pub(crate) fn read_command_in_the_past(command: &str, folder: &Path) -> Reading 
 }
 
 fn read_where(command: &str, folder: &Path, is_there: IsThere) -> Reading {
-    let walked = walk(command, folder, is_there);
-    let ran: Vec<RanIn> = walked.found.into_iter().map(|found| found.ran_in).collect();
-    Reading {
-        loops: walked
-            .loops
-            .into_iter()
-            .map(|found| found.with_what_ran(&ran))
-            .collect(),
-        ran,
-        unread: walked.unread,
-    }
+    walk(command, folder, is_there).reading()
 }
 
 fn walk(command: &str, folder: &Path, is_there: IsThere) -> Walked {
@@ -229,6 +241,19 @@ struct InputLeft {
 }
 
 impl Walked {
+    fn reading(self) -> Reading {
+        let ran: Vec<RanIn> = self.found.into_iter().map(|found| found.ran_in).collect();
+        Reading {
+            loops: self
+                .loops
+                .into_iter()
+                .map(|found| found.with_what_ran(&ran))
+                .collect(),
+            ran,
+            unread: self.unread,
+        }
+    }
+
     fn take_a_script(&mut self) -> Option<String> {
         let InputLeft {
             text,
@@ -256,6 +281,7 @@ impl Walked {
 struct Walk {
     around: Around,
     is_there: IsThere,
+    keeps_variables_in_folders: bool,
     substituted_before: Vec<String>,
 }
 
@@ -268,6 +294,7 @@ impl Walk {
                 is_ended_by_timeout: false,
             },
             is_there,
+            keeps_variables_in_folders: false,
             substituted_before: Vec::new(),
         }
     }
@@ -282,6 +309,7 @@ impl Walk {
         Walk {
             around: self.around.clone(),
             is_there: self.is_there,
+            keeps_variables_in_folders: self.keeps_variables_in_folders,
             substituted_before: simple.substitutions_it_runs().cloned().collect(),
         }
     }
@@ -580,7 +608,9 @@ impl Walk {
     }
 
     fn in_its_checkout(&self, target: &str, folder: Option<&Path>) -> Option<PathBuf> {
-        let folder = folder.filter(|_| self.around.place == Place::ThisMachine)?;
+        let folder = folder.filter(|folder| {
+            self.around.place == Place::ThisMachine && !names_a_variable(folder)
+        })?;
         in_the_checkout_around(folder, target)
     }
 
@@ -597,13 +627,22 @@ impl Walk {
                 (None, "~") => self.home()?,
                 (None, target) => match target.strip_prefix('~') {
                     Some(rest) => self.home()?.join(rest.strip_prefix('/')?),
-                    None if Path::new(target).is_absolute() => PathBuf::from(target),
+                    None if Path::new(target).is_absolute()
+                        || (self.keeps_variables_in_folders && target.starts_with('$')) =>
+                    {
+                        PathBuf::from(target)
+                    }
                     None => folder?.join(target),
                 },
             },
         };
-        (self.is_there)(&there).then_some(there)
+        let is_named_by_a_variable = self.keeps_variables_in_folders && names_a_variable(&there);
+        (is_named_by_a_variable || (self.is_there)(&there)).then_some(there)
     }
+}
+
+fn names_a_variable(folder: &Path) -> bool {
+    folder.to_string_lossy().contains('$') && !folder.is_dir()
 }
 
 fn is_known_only_when_it_runs(typed: &str, program: &str) -> bool {
@@ -615,7 +654,9 @@ fn is_known_only_when_it_runs(typed: &str, program: &str) -> bool {
 mod tests {
     use std::path::Path;
 
-    use super::{WhyUnread, everything_ran_from, read_command};
+    use super::{
+        WhyUnread, everything_ran_from, everything_ran_with_folders_as_named, read_command,
+    };
 
     fn unread(command: &str) -> Vec<WhyUnread> {
         read_command(command, Path::new("/"))
@@ -744,6 +785,33 @@ mod tests {
             let ran = everything_ran_from(command, &top.join("a/b"));
             let here = ran.iter().find(|found| found.ran.program == "here");
             assert_eq!(here.unwrap().folder.as_ref(), Some(&folder), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_a_variable_names_is_told_as_named_only_where_it_is_asked_for() {
+        for (command, known, as_named) in [
+            ("cd $A && here", None, Some("$A")),
+            (
+                "cd \"${A}/b\" && cd ../c && here",
+                None,
+                Some("${A}/b/../c"),
+            ),
+            ("cd /usr/$A; here", None, Some("/usr/$A")),
+            ("cd $A; cd /usr; here", Some("/usr"), Some("/usr")),
+            ("(cd $A; ls); here", Some("/"), Some("/")),
+            ("A=/usr; cd $A; here", Some("/usr"), Some("/usr")),
+            ("cd /there-is-no-such-folder; here", None, None),
+        ] {
+            let folder = |ran: Vec<super::RanIn>| {
+                let here = ran.into_iter().find(|found| found.ran.program == "here");
+                here.unwrap().folder
+            };
+            let top = Path::new("/");
+            let told = folder(everything_ran_from(command, top));
+            assert_eq!(told.as_deref(), known.map(Path::new), "{command}");
+            let told = folder(everything_ran_with_folders_as_named(command, top));
+            assert_eq!(told.as_deref(), as_named.map(Path::new), "{command}");
         }
     }
 

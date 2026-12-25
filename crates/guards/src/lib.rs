@@ -8,6 +8,8 @@ pub mod kept;
 pub mod killing;
 pub mod no_verify;
 pub mod packs;
+mod patterns;
+pub mod removal;
 pub mod shared_stash;
 pub mod switch_off;
 pub mod switched_checkout;
@@ -28,6 +30,7 @@ pub fn all() -> Vec<Guard> {
         forced_push::guard(),
         waiting::guard(),
         switch_off::guard(),
+        removal::guard(),
         switched_checkout::guard(),
     ]
 }
