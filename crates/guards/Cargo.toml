@@ -29,3 +29,4 @@ wf.workspace = true
 [dev-dependencies]
 same-features.workspace = true
 store = { workspace = true, features = ["older-stores"] }
+uuid.workspace = true

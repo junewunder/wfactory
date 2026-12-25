@@ -54,7 +54,7 @@ impl NotToBeKilled {
     }
 }
 
-fn matches(selection: &Selection, name: &str, command_line: &str) -> bool {
+pub fn matches(selection: &Selection, name: &str, command_line: &str) -> bool {
     let text = if selection.full { command_line } else { name };
     selection.patterns.is_empty()
         || selection.patterns.iter().any(|pattern| {
@@ -71,7 +71,7 @@ fn matches(selection: &Selection, name: &str, command_line: &str) -> bool {
         })
 }
 
-fn name_of(program: &str) -> &str {
+pub fn name_of(program: &str) -> &str {
     program.rsplit('/').next().unwrap_or(program)
 }
 

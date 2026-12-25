@@ -1,7 +1,7 @@
 use wf::guard::{Guard, Pack};
 
 use crate::{
-    earlier_edits, forced_push, killing, no_verify, shared_stash, switch_off, uncommitted,
+    earlier_edits, forced_push, killing, no_verify, shared_stash, switch_off, uncommitted, waiting,
 };
 
 pub fn everyday() -> Pack {
@@ -13,6 +13,7 @@ pub fn everyday() -> Pack {
             killing::guard(),
             shared_stash::guard(),
             forced_push::guard(),
+            waiting::guard(),
             switch_off::guard(),
         ],
     )

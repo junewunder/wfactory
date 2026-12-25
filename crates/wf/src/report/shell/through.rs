@@ -5,6 +5,7 @@ use super::{Ran, SHELLS, Word};
 
 pub(super) const FILLED_IN_LATER: &str = "{}";
 const ENDS_THE_FLAGS: &str = "--";
+pub(super) const TIMEOUT: &str = "timeout";
 const XARGS: &str = "xargs";
 const FLOCK: &str = "flock";
 const SYSTEMD_RUN: &str = "systemd-run";
@@ -72,7 +73,7 @@ const fn told(program: &'static str, flags: Flags, operands: usize) -> Wrapper {
 }
 
 const WRAPPERS: [Wrapper; 13] = [
-    hidden("timeout", flags("ks", &["kill-after", "signal"]), 1),
+    hidden(TIMEOUT, flags("ks", &["kill-after", "signal"]), 1),
     hidden("nohup", flags("", &[]), 0),
     hidden("env", flags("uC", &["unset", "chdir"]), 0),
     hidden("command", flags("", &[]), 0),

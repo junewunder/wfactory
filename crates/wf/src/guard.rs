@@ -21,8 +21,9 @@ use crate::hook::hearing::{Ask, Asking, Failure};
 use crate::hook::{self, App, Call, Event, Moment};
 use crate::panics::caught;
 use crate::report::shell::{
-    Ran, RanIn, Variables, everything_ran, everything_ran_from, everything_ran_in_the_past,
-    everything_ran_in_the_past_from, files_written, pipelines,
+    Loop, Ran, RanIn, Variables, everything_ran, everything_ran_from, everything_ran_in_the_past,
+    everything_ran_in_the_past_from, files_written, pipelines, read_command,
+    read_command_in_the_past,
 };
 
 pub use self::packs::Pack;
@@ -222,6 +223,15 @@ impl<'a> Asked<'a> {
             .map_or_else(Vec::new, |command| match self.checkouts_then {
                 Some(_) => everything_ran_in_the_past_from(command, &self.event.folder),
                 None => everything_ran_from(command, &self.event.folder),
+            })
+    }
+
+    pub fn loops(&self) -> Vec<Loop> {
+        let folder = &self.event.folder;
+        self.command()
+            .map_or_else(Vec::new, |command| match self.checkouts_then {
+                Some(_) => read_command_in_the_past(command, folder).loops,
+                None => read_command(command, folder).loops,
             })
     }
 

@@ -162,6 +162,8 @@ enum os::service::Lingering, unnamed
 enum os::services::ServiceState, unnamed
 enum report::SessionKey, open
 enum report::Step, open
+enum report::shell::GoesOn
+enum report::shell::Joint, open
 enum report::shell::Place
 enum report::shell::WhyUnread
 enum report::shell::git::Act
@@ -1548,10 +1550,22 @@ field report::checkout::CheckoutFolders::worktrees_in_the_state_dir: Vec<String>
 field report::checkout::CheckoutFolders::worktrees_without_transcripts: Vec<String>
 field report::checkout::WorktreeFolder::folder: String
 field report::checkout::WorktreeFolder::worktree: String
+field report::shell::Asks::commands: Vec<report::shell::Called>
+field report::shell::Asks::follows: report::shell::Joint
+field report::shell::Asks::is_negated: bool
+field report::shell::Called::ran: Option<report::shell::Ran>
+field report::shell::Called::substituted: Vec<Vec<report::shell::Asks>>
 field report::shell::FilesWritten::named: Vec<std::path::PathBuf>
 field report::shell::FilesWritten::something_not_named: bool
 field report::shell::InlineScript::code: String
 field report::shell::InlineScript::interpreter: String
+field report::shell::Loop::condition: Vec<report::shell::Asks>
+field report::shell::Loop::goes_on: report::shell::GoesOn
+field report::shell::Loop::is_ended_by_timeout: bool
+field report::shell::Loop::place: report::shell::Place
+field report::shell::Loop::ran_in_body: Vec<report::shell::RanIn>
+field report::shell::Loop::ran_in_condition: Vec<report::shell::RanIn>
+field report::shell::Loop::shells_around_hold: Vec<String>
 field report::shell::Pipeline::commands: Vec<report::shell::Simple>
 field report::shell::Pipeline::text: String
 field report::shell::Place::Container::0: String
@@ -1571,6 +1585,7 @@ field report::shell::RanIn::folder: Option<std::path::PathBuf>
 field report::shell::RanIn::place: report::shell::Place
 field report::shell::RanIn::ran: report::shell::Ran
 field report::shell::RanIn::redirected_into: Vec<String>
+field report::shell::Reading::loops: Vec<report::shell::Loop>
 field report::shell::Reading::ran: Vec<report::shell::RanIn>
 field report::shell::Reading::unread: Vec<report::shell::Unread>
 field report::shell::Set::exported: bool
@@ -2879,6 +2894,7 @@ fn guard::Asked::command(&self) -> Option<&str>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_files(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_paths_in_checkout(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::event(&self) -> &hook::Event, in impl<'a> guard::Asked<'a>
+fn guard::Asked::loops(&self) -> Vec<report::shell::Loop>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran(&self) -> &[report::shell::Ran], in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::time_left(&self) -> Option<std::time::Duration>, in impl<'a> guard::Asked<'a>
@@ -3517,8 +3533,13 @@ impl Clone for report::ToolsReport
 impl Clone for report::checkout::CheckoutFolders
 impl Clone for report::checkout::WorktreeFolder
 impl Clone for report::decisions::Decisions
+impl Clone for report::shell::Asks
+impl Clone for report::shell::Called
 impl Clone for report::shell::FilesWritten
+impl Clone for report::shell::GoesOn
 impl Clone for report::shell::InlineScript
+impl Clone for report::shell::Joint
+impl Clone for report::shell::Loop
 impl Clone for report::shell::Pipeline
 impl Clone for report::shell::Place
 impl Clone for report::shell::Placed
@@ -3715,6 +3736,8 @@ impl Copy for report::LoggedEnd
 impl Copy for report::SessionKey
 impl Copy for report::Spread
 impl Copy for report::Step
+impl Copy for report::shell::GoesOn
+impl Copy for report::shell::Joint
 impl Copy for report::shell::WhyUnread
 impl Copy for report::shell::git::Force
 impl Copy for report::shell::git::GitWords
@@ -3777,6 +3800,7 @@ impl Default for logdb::read::Filter
 impl Default for report::Sources
 impl Default for report::checkout::CheckoutFolders
 impl Default for report::shell::FilesWritten
+impl Default for report::shell::Joint
 impl Default for report::shell::Reading
 impl Default for report::shell::Scope
 impl Default for report::shell::Simple
@@ -4062,8 +4086,13 @@ impl Eq for report::Step
 impl Eq for report::TheirSubagents
 impl Eq for report::checkout::CheckoutFolders
 impl Eq for report::checkout::WorktreeFolder
+impl Eq for report::shell::Asks
+impl Eq for report::shell::Called
 impl Eq for report::shell::FilesWritten
+impl Eq for report::shell::GoesOn
 impl Eq for report::shell::InlineScript
+impl Eq for report::shell::Joint
+impl Eq for report::shell::Loop
 impl Eq for report::shell::Pipeline
 impl Eq for report::shell::Place
 impl Eq for report::shell::Placed
@@ -4244,6 +4273,7 @@ impl Ord for os::build::Build
 impl Ord for os::name::JobName
 impl Ord for report::SessionKey
 impl Ord for report::Step
+impl Ord for report::shell::Joint
 impl Ord for tracker::branch_turns::TurnId
 impl Ord for tracker::find::Place
 impl Ord for tracker::grants::Grantable
@@ -4537,8 +4567,13 @@ impl PartialEq for report::ToolsReport
 impl PartialEq for report::checkout::CheckoutFolders
 impl PartialEq for report::checkout::WorktreeFolder
 impl PartialEq for report::decisions::Decisions
+impl PartialEq for report::shell::Asks
+impl PartialEq for report::shell::Called
 impl PartialEq for report::shell::FilesWritten
+impl PartialEq for report::shell::GoesOn
 impl PartialEq for report::shell::InlineScript
+impl PartialEq for report::shell::Joint
+impl PartialEq for report::shell::Loop
 impl PartialEq for report::shell::Pipeline
 impl PartialEq for report::shell::Place
 impl PartialEq for report::shell::Placed
@@ -4671,6 +4706,7 @@ impl PartialOrd for os::build::Build
 impl PartialOrd for os::name::JobName
 impl PartialOrd for report::SessionKey
 impl PartialOrd for report::Step
+impl PartialOrd for report::shell::Joint
 impl PartialOrd for tracker::branch_turns::TurnId
 impl PartialOrd for tracker::find::Place
 impl PartialOrd for tracker::grants::Grantable
@@ -5327,8 +5363,13 @@ impl std::fmt::Debug for report::ToolsReport
 impl std::fmt::Debug for report::checkout::CheckoutFolders
 impl std::fmt::Debug for report::checkout::WorktreeFolder
 impl std::fmt::Debug for report::decisions::Decisions
+impl std::fmt::Debug for report::shell::Asks
+impl std::fmt::Debug for report::shell::Called
 impl std::fmt::Debug for report::shell::FilesWritten
+impl std::fmt::Debug for report::shell::GoesOn
 impl std::fmt::Debug for report::shell::InlineScript
+impl std::fmt::Debug for report::shell::Joint
+impl std::fmt::Debug for report::shell::Loop
 impl std::fmt::Debug for report::shell::Pipeline
 impl std::fmt::Debug for report::shell::Place
 impl std::fmt::Debug for report::shell::Placed
@@ -5867,8 +5908,11 @@ struct report::ToolsReport, open
 struct report::checkout::CheckoutFolders, open
 struct report::checkout::WorktreeFolder, open
 struct report::decisions::Decisions
+struct report::shell::Asks
+struct report::shell::Called
 struct report::shell::FilesWritten
 struct report::shell::InlineScript, open
+struct report::shell::Loop
 struct report::shell::Pipeline, open
 struct report::shell::Placed, open
 struct report::shell::PublicCommand, open
@@ -6584,6 +6628,14 @@ variant report::SessionKey::OfTranscript {}, open
 variant report::SessionKey::OfUnit {}, open
 variant report::Step::Review, open
 variant report::Step::Session, open
+variant report::shell::GoesOn::ThroughAList, open
+variant report::shell::GoesOn::UntilItsConditionHolds, open
+variant report::shell::GoesOn::WhileItsConditionHolds, open
+variant report::shell::Joint::And, open
+variant report::shell::Joint::Background, open
+variant report::shell::Joint::Group, open
+variant report::shell::Joint::Or, open
+variant report::shell::Joint::Sequence, open
 variant report::shell::Place::Container(), open
 variant report::shell::Place::OtherMachine(), open
 variant report::shell::Place::ThisMachine, open

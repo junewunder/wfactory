@@ -342,7 +342,11 @@ fn selected_by_pkill(
     Some((named.or(first), selection))
 }
 
-fn selected_by_pgrep(args: &[String], system: System, folder: Option<&Path>) -> Option<Selection> {
+pub fn selected_by_pgrep(
+    args: &[String],
+    system: System,
+    folder: Option<&Path>,
+) -> Option<Selection> {
     let known = match system {
         System::Linux => [PKILL_AND_PGREP_ON_LINUX, ONLY_PGREP_ON_LINUX],
         System::MacOs => [PKILL_AND_PGREP_ON_MACOS, ONLY_PGREP_ON_MACOS],
@@ -415,7 +419,7 @@ fn selected_by_name(
     Some((signal, each.collect()))
 }
 
-fn is_filled_in_by_the_shell(word: &str) -> bool {
+pub fn is_filled_in_by_the_shell(word: &str) -> bool {
     let mut letters = word.chars().peekable();
     while let Some(letter) = letters.next() {
         let names_something =
@@ -441,7 +445,7 @@ fn with_the_folder(args: &[String], folder: Option<&Path>) -> Vec<String> {
         .collect()
 }
 
-fn substituted(word: &str) -> Option<&str> {
+pub fn substituted(word: &str) -> Option<&str> {
     let in_dollars = word
         .strip_prefix("$(")
         .and_then(|rest| rest.strip_suffix(')'));

@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use super::loops::{Around, FoundLoop, Loop, OpenLoops};
 use super::scope::{Input, Target};
 use super::sure::{Spot, Stand, Sure};
-use super::through::{self, EVAL, Elsewhere, ExitOfTheWrapper};
-use super::{Joint, Part, Pipeline, Ran, Scope, Simple, Variables, parts};
+use super::through::{self, EVAL, Elsewhere, ExitOfTheWrapper, TIMEOUT};
+use super::{Joint, Part, Pipeline, Ran, Scope, Simple, Variables, parts, program_named};
 use crate::first_look::WorkTree;
 
 pub const WHERE_THE_CHECKOUT_BEGINS: &str = "$(git rev-parse --show-toplevel)";
@@ -33,6 +34,7 @@ pub enum Place {
 #[non_exhaustive]
 pub struct Reading {
     pub ran: Vec<RanIn>,
+    pub loops: Vec<Loop>,
     pub unread: Vec<Unread>,
 }
 
@@ -150,7 +152,7 @@ pub fn everything_ran_from(command: &str, folder: &Path) -> Vec<RanIn> {
 }
 
 pub(crate) fn everything_ran_in_the_past_from(command: &str, folder: &Path) -> Vec<RanIn> {
-    ran_here(read_where(command, folder, was_there))
+    ran_here(read_command_in_the_past(command, folder))
 }
 
 fn ran_here(reading: Reading) -> Vec<RanIn> {
@@ -163,10 +165,20 @@ pub fn read_command(command: &str, folder: &Path) -> Reading {
     read_where(command, folder, Path::is_dir)
 }
 
+pub(crate) fn read_command_in_the_past(command: &str, folder: &Path) -> Reading {
+    read_where(command, folder, was_there)
+}
+
 fn read_where(command: &str, folder: &Path, is_there: IsThere) -> Reading {
     let walked = walk(command, folder, is_there);
+    let ran: Vec<RanIn> = walked.found.into_iter().map(|found| found.ran_in).collect();
     Reading {
-        ran: walked.found.into_iter().map(|found| found.ran_in).collect(),
+        loops: walked
+            .loops
+            .into_iter()
+            .map(|found| found.with_what_ran(&ran))
+            .collect(),
+        ran,
         unread: walked.unread,
     }
 }
@@ -183,7 +195,7 @@ pub(super) fn walk_telling_its_folder(command: &str, folder: &Path) -> Walked {
 fn walk_with(command: &str, scope: Scope, folder: &Path, is_there: IsThere) -> Walked {
     let mut walked = Walked::default();
     let folder = Some(folder.to_path_buf());
-    Walk::here(is_there).text(command, scope, folder, &mut walked);
+    Walk::of_a_shell_given(command, is_there).text(command, scope, folder, &mut walked);
     walked
 }
 
@@ -205,6 +217,7 @@ pub(super) fn ran_in_steps<'a>(
 pub(super) struct Walked {
     pub(super) found: Vec<Found>,
     pub(super) opened: Vec<Opened>,
+    loops: Vec<FoundLoop>,
     unread: Vec<Unread>,
     input: InputLeft,
 }
@@ -241,7 +254,7 @@ impl Walked {
 }
 
 struct Walk {
-    place: Place,
+    around: Around,
     is_there: IsThere,
     substituted_before: Vec<String>,
 }
@@ -249,15 +262,25 @@ struct Walk {
 impl Walk {
     fn here(is_there: IsThere) -> Walk {
         Walk {
-            place: Place::ThisMachine,
+            around: Around {
+                place: Place::ThisMachine,
+                shells_hold: Vec::new(),
+                is_ended_by_timeout: false,
+            },
             is_there,
             substituted_before: Vec::new(),
         }
     }
 
+    fn of_a_shell_given(command: &str, is_there: IsThere) -> Walk {
+        let mut walk = Walk::here(is_there);
+        walk.around.shells_hold.push(command.to_owned());
+        walk
+    }
+
     fn of_what_is_given_to(&self, simple: &Simple) -> Walk {
         Walk {
-            place: self.place.clone(),
+            around: self.around.clone(),
             is_there: self.is_there,
             substituted_before: simple.substitutions_it_runs().cloned().collect(),
         }
@@ -291,6 +314,7 @@ impl Walk {
             folder,
             before_the_command: walked.found.len(),
         };
+        let mut open_loops = OpenLoops::default();
         let mut open: &[usize] = &[];
         let mut folders_outside: Vec<Option<PathBuf>> = Vec::new();
         for (nth, step) in steps.into_iter().enumerate() {
@@ -328,6 +352,14 @@ impl Walk {
                         .unwrap_or_else(|| opening(scope.clone(), folder.clone(), walked));
                     self.opens(simple, &opened, stand, &sure, walked);
                 }
+                let begins_a_pipeline = (at == 0).then_some(step.follows);
+                walked.loops.extend(open_loops.reach(
+                    simple,
+                    begins_a_pipeline,
+                    &scope,
+                    &self.around,
+                    walked.found.len(),
+                ));
                 let (found_before, opened_before) = (walked.found.len(), walked.opened.len());
                 let next = self.simple(simple, nth, &scope, folder.as_deref(), walked);
                 if !sure.is_sure_of(simple) {
@@ -368,7 +400,7 @@ impl Walk {
             before_the_command: opening.before_the_command,
             targets,
             folder: opening.folder.clone(),
-            place: self.place.clone(),
+            place: self.around.place.clone(),
             text,
             filled_in_later: scope.filled_in_later.clone(),
             folder_is_in_doubt: scope.folder_is_in_doubt,
@@ -400,7 +432,7 @@ impl Walk {
                 ran_in: RanIn {
                     ran: ran.clone(),
                     folder: its_folder.clone(),
-                    place: self.place.clone(),
+                    place: self.around.place.clone(),
                     redirected_into: scope.redirected_into(simple),
                     filled_in_later: scope
                         .filled_in_later
@@ -490,8 +522,15 @@ impl Walk {
             walked.cannot_read(&words.join(" "), WhyUnread::ScriptsAreNestedTooDeep);
             return;
         }
-        let inside = self.of_what_is_given_to(simple);
+        let mut inside = self.of_what_is_given_to(simple);
+        inside.around.is_ended_by_timeout |= scope
+            .words_from_the_first_wrapper_to_the_program(simple)
+            .iter()
+            .any(|word| program_named(word) == TIMEOUT);
         if let Some(held) = script {
+            if !runs_its_input {
+                inside.around.shells_hold.push(held.script.clone());
+            }
             let folder = folder.filter(|_| !held.runs_in_another_folder);
             inside.text(&held.script, scope.given_to(simple), folder, walked);
         }
@@ -512,14 +551,20 @@ impl Walk {
             return;
         }
         let mut script = elsewhere.script;
+        let mut shells_hold = vec![script.clone()];
         if script.trim().is_empty() {
+            shells_hold.clear();
             if matches!(elsewhere.place, Place::Container(_)) {
                 walked.input.may_be_read_already = true;
             }
             script = walked.take_a_script().unwrap_or_default();
         }
         let there = Walk {
-            place: elsewhere.place,
+            around: Around {
+                place: elsewhere.place,
+                shells_hold,
+                is_ended_by_timeout: false,
+            },
             is_there: is_named_plainly,
             ..self
         };
@@ -527,7 +572,7 @@ impl Walk {
     }
 
     fn home(&self) -> Option<PathBuf> {
-        match self.place {
+        match self.around.place {
             Place::ThisMachine => std::env::home_dir(),
             Place::OtherMachine(_) => Some(PathBuf::new()),
             Place::Container(_) => None,
@@ -535,7 +580,7 @@ impl Walk {
     }
 
     fn in_its_checkout(&self, target: &str, folder: Option<&Path>) -> Option<PathBuf> {
-        let folder = folder.filter(|_| self.place == Place::ThisMachine)?;
+        let folder = folder.filter(|_| self.around.place == Place::ThisMachine)?;
         in_the_checkout_around(folder, target)
     }
 

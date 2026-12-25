@@ -14,6 +14,9 @@ use self::here::ThisMachine;
 use self::judged::{Session, judged, judged_over_ssh};
 use self::words::{kills_here, kills_over_ssh};
 
+pub(crate) use self::judged::{matches, name_of};
+pub(crate) use self::words::{is_filled_in_by_the_shell, selected_by_pgrep, substituted};
+
 const LONGEST_LOOK: Duration = Duration::from_secs(5);
 const SHELL_VAR: &str = "SHELL";
 const USUAL_SHELL: &str = "/bin/bash";
@@ -99,7 +102,7 @@ fn names_what_it_would_hit(
             _ => None,
         },
         asker: std::process::id(),
-        shell: std::env::var(SHELL_VAR).unwrap_or_else(|_| USUAL_SHELL.to_owned()),
+        shell: shell_of_the_session(),
         command: asked.command().unwrap_or_default().to_owned(),
         folder: event.folder.clone(),
         checkouts: [Some(event.folder.as_path()), hand.root().ok()]
@@ -113,6 +116,10 @@ fn names_what_it_would_hit(
         factory: wf::executable()?.to_string_lossy().into_owned(),
     };
     judged(&kills, &session, &machine)
+}
+
+pub(crate) fn shell_of_the_session() -> String {
+    std::env::var(SHELL_VAR).unwrap_or_else(|_| USUAL_SHELL.to_owned())
 }
 
 fn checkout_around(folder: &Path) -> Option<PathBuf> {

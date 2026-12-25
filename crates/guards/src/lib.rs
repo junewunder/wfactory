@@ -12,6 +12,7 @@ pub mod shared_stash;
 pub mod switch_off;
 pub mod tried;
 pub mod uncommitted;
+pub mod waiting;
 
 use wf::guard::Guard;
 
@@ -24,6 +25,7 @@ pub fn all() -> Vec<Guard> {
         killing::guard(),
         shared_stash::guard(),
         forced_push::guard(),
+        waiting::guard(),
         switch_off::guard(),
     ]
 }
