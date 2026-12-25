@@ -414,7 +414,7 @@ pub fn landed_commit(conn: &Connection, id: UnitId) -> Result<Option<String>, Er
     Ok(last_landing(conn, id)?.and_then(|landing| landing.commit))
 }
 
-fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Standing, Error> {
+pub(crate) fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Standing, Error> {
     match on {
         On::Unit(id) => {
             let unit = load(conn, *id)?;

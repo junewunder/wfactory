@@ -435,6 +435,25 @@ pub fn asked_in(conn: &Connection, effect: i64) -> Result<Vec<QuestionId>, Error
     Ok(ids.into_iter().map(QuestionId).collect())
 }
 
+pub(crate) fn open_questions_of(conn: &Connection, unit: UnitId) -> Result<Vec<Question>, Error> {
+    let rows: Vec<QuestionRow> = conn
+        .prepare_cached(&format!(
+            "SELECT {QUESTION_COLUMNS} FROM question
+             WHERE question.resolved_at IS NULL AND (
+                 question.asked_by_unit = ?1
+                 OR question.id IN (SELECT on_question FROM need WHERE unit = ?1)
+                 OR question.id IN (
+                     SELECT asked.question FROM effect JOIN asked ON asked.effect = effect.id
+                     WHERE effect.unit = ?1
+                 )
+             )
+             ORDER BY question.id"
+        ))?
+        .query_map(params![unit.0], QuestionRow::read)?
+        .collect::<Result<_, _>>()?;
+    rows.into_iter().map(QuestionRow::into_question).collect()
+}
+
 pub fn past_answers(conn: &Connection, words: &str) -> Result<Vec<Question>, Error> {
     let words: Vec<String> = words
         .split(|c: char| !c.is_alphanumeric())

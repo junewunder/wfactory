@@ -1,0 +1,2 @@
+What changed: tracker wait UNIT... waits until a unit is done, stuck, parked or dropped, or has a question open for the operator, and prints which, with the landed commit, the reason or the question and its options. --all waits for every unit named, and --for limits the wait. It exits 0 when done, 6 when somebody is needed and 7 when the time is over.
+What to do: Nothing must change. A script that loops around tracker show or status to learn how a unit ends can run this in its place.

@@ -101,7 +101,8 @@ impl TrackerCommand {
             TrackerCommand::List(_)
             | TrackerCommand::Show { .. }
             | TrackerCommand::Steps { .. }
-            | TrackerCommand::When { .. } => true,
+            | TrackerCommand::When { .. }
+            | TrackerCommand::Wait { .. } => true,
             TrackerCommand::Question(command) => match command {
                 QuestionCommand::List | QuestionCommand::Show { .. } => true,
                 QuestionCommand::Add { .. } => false,

@@ -121,6 +121,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "An attempt has one title and body from its claim to its end",
     },
     Promise {
+        name: "a-wait-for-a-unit-ends-however-it-ends",
+        opening: "`tracker wait UNIT...` ends when one of the units",
+    },
+    Promise {
         name: "a-message-to-a-session-is-given-once",
         opening: "`tracker tell UNIT TEXT` reaches the session or review running on a unit",
     },

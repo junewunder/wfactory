@@ -809,6 +809,7 @@ impl Factory {
             | TrackerCommand::Show { .. }
             | TrackerCommand::Steps { .. }
             | TrackerCommand::When { .. }
+            | TrackerCommand::Wait { .. }
             | TrackerCommand::Claim { .. }
             | TrackerCommand::Renew { .. }
             | TrackerCommand::Finish { .. }
