@@ -508,13 +508,18 @@ impl ConflictSettler {
         );
         let kept_still = self.conflicts.board().kept_still.clone();
         let onto = under.0.clone();
+        let branch_fails = kept_still.branch_fails_at_one_of(&holds);
         for one in &finished {
             let head = one.key();
             if self.conflicts.left_to_its_lane(&head) || !self.can_be_merged(&tree, one)? {
                 continue;
             }
-            let held = kept_still.held_back(&self.plans.git, &tree, &onto, (head.0, &head.1));
-            if held.is_some() {
+            let is_held_back = || {
+                let git = &self.plans.git;
+                let held = kept_still.held_back(git, &tree, &onto, (head.0, &head.1));
+                held.is_some()
+            };
+            if !branch_fails && is_held_back() {
                 continue;
             }
             let git = self.plans.git;

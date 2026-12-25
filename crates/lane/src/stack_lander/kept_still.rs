@@ -6,10 +6,10 @@ use machines::kept_still::{Event, State};
 use machines::{Machine, step};
 use serde::{Deserialize, Serialize};
 
-use super::{Finished, LISTED_AT_MOST, StackLander};
-use crate::Error;
+use super::{Base, Finished, Gated, LISTED_AT_MOST, StackGate, StackLander, pass_by};
 use crate::git::Git;
 use crate::usage::{read_kept, write_kept};
+use crate::{Error, ToGate};
 
 pub const KEPT_STILL_AT_MOST: SignedDuration = SignedDuration::from_mins(60);
 pub const KEPT_STILL_DIR: &str = "kept-still";
@@ -68,6 +68,8 @@ pub(super) struct KeptStill {
     first_kept_first: Vec<Conflicting>,
     #[serde(skip)]
     said: BTreeSet<(u64, u64, Timestamp)>,
+    #[serde(skip)]
+    branch_fails: Option<(String, StackGate)>,
 }
 
 impl KeptStill {
@@ -90,6 +92,11 @@ impl KeptStill {
         self.first_kept_first
             .iter()
             .all(|one| one.state() != State::KeptStill)
+    }
+
+    pub(super) fn branch_fails_at_one_of(&self, commits: &[String]) -> bool {
+        let fails = self.branch_fails.as_ref();
+        fails.is_some_and(|(tip, _)| commits.contains(tip))
     }
 
     fn conflicts(&mut self, (number, head): (u64, String), files: Vec<String>, now: Timestamp) {
@@ -176,6 +183,47 @@ impl StackLander {
         if let Some(conflicts) = &self.conflicts {
             conflicts.keeps_still(self.kept_still.clone());
         }
+    }
+
+    fn change_how_the_branch_fails(&mut self, fails: Option<(String, StackGate)>) {
+        if self.kept_still.branch_fails == fails {
+            return;
+        }
+        self.kept_still.branch_fails = fails;
+        if let Some(conflicts) = &self.conflicts {
+            conflicts.keeps_still(self.kept_still.clone());
+        }
+    }
+
+    pub(super) fn holds_nothing_back_while_the_branch_fails(&mut self, tip: &str, by: StackGate) {
+        self.change_how_the_branch_fails(Some((tip.to_owned(), by)));
+    }
+
+    pub(super) fn holds_back_again_once_the_branch_passes(&mut self, tip: &str, by: StackGate) {
+        let failed = self.kept_still.branch_fails.as_ref();
+        if failed.is_some_and(|(at, failed)| at == tip && by >= *failed) {
+            self.forgets_that_the_branch_fails();
+        }
+    }
+
+    pub(super) fn forgets_that_the_branch_fails(&mut self) {
+        self.change_how_the_branch_fails(None);
+    }
+
+    pub(super) fn branch_under_what_is_held_back<E: From<Error>>(
+        &mut self,
+        asked: &[Finished],
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<Base, E> {
+        if self.kept_still.keeps_nothing() {
+            return Ok(Base::Passes);
+        }
+        let (tree, base) = self.at_the_branch()?;
+        let known_to_pass = pass_by(&self.passed, &base, StackGate::Full).is_some();
+        if known_to_pass || !asked.iter().any(|one| self.is_held_back(&tree, &base, one)) {
+            return Ok(Base::Passes);
+        }
+        self.passes_alone(&base, StackGate::Full, gate)
     }
 
     pub(super) fn conflicts_at_this_head(&mut self, one: &Finished, conflicted: &[String]) {
@@ -267,7 +315,8 @@ impl StackLander {
     }
 
     pub(super) fn is_held_back(&mut self, tree: &Path, base: &str, one: &Finished) -> bool {
-        if self.kept_still.keeps_nothing() {
+        let on = [base.to_owned()];
+        if self.kept_still.keeps_nothing() || self.kept_still.branch_fails_at_one_of(&on) {
             return false;
         }
         let (number, head) = (one.number(), one.head());
