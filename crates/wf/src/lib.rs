@@ -223,7 +223,11 @@ fn run_in(
     os::read_executable_at_start();
     let now = now();
     let invocation = uuid_v7(now).to_string();
-    let _log = logging::init(state_dir, global.verbosity(), &invocation)?;
+    let _log = logging::init(
+        state_dir,
+        global.verbosity().stderr_level(command),
+        &invocation,
+    )?;
     let span = tracing::info_span!("cmd", command);
     let result = span.in_scope(|| {
         let out = Output::of(global.json);

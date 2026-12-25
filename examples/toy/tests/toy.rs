@@ -27,6 +27,18 @@ fn job_room_and_status_show_free_disk_on_the_state_directory_filesystem() {
 }
 
 #[test]
+fn status_in_a_fresh_state_directory_prints_nothing_on_stderr_and_logs_what_it_observed() {
+    let toy = Toy::unfiled(&RIGHT);
+    let quiet = toy.toy(&["status"]).output().unwrap();
+    assert!(quiet.status.success(), "{quiet:?}");
+    assert_eq!(String::from_utf8(quiet.stderr).unwrap(), "");
+    assert_eq!(toy.logged("status.observed").len(), 1);
+    let shown = toy.toy(&["-v", "status"]).output().unwrap();
+    let said = String::from_utf8(shown.stderr).unwrap();
+    assert!(said.contains("status.observed"), "{said}");
+}
+
+#[test]
 fn status_shows_the_disk_the_factory_keeps_only_as_last_measured_even_while_a_cache_key_is_held() {
     let toy = Toy::new(&RIGHT);
     let state = toy.repo.join(".wf");

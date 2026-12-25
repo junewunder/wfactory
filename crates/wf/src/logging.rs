@@ -21,12 +21,18 @@ pub struct Verbosity {
     pub quiet: bool,
 }
 
+const COMMANDS_WHOSE_OUTPUT_FILE_IS_READ: [&str; 4] = ["lane", "lander", "stack-lander", "keep"];
+
 impl Verbosity {
-    pub fn stderr_level(self) -> LevelFilter {
+    pub fn stderr_level(self, command: &str) -> LevelFilter {
         match (self.quiet, self.verbose) {
             (true, _) => LevelFilter::WARN,
-            (false, 0) => LevelFilter::INFO,
-            (false, 1) => LevelFilter::DEBUG,
+            (false, 0) if COMMANDS_WHOSE_OUTPUT_FILE_IS_READ.contains(&command) => {
+                LevelFilter::INFO
+            }
+            (false, 0) => LevelFilter::WARN,
+            (false, 1) => LevelFilter::INFO,
+            (false, 2) => LevelFilter::DEBUG,
             (false, _) => LevelFilter::TRACE,
         }
     }
@@ -340,7 +346,11 @@ impl Drop for LogGuard {
     }
 }
 
-pub fn init(state_dir: &Path, verbosity: Verbosity, invocation: &str) -> anyhow::Result<LogGuard> {
+pub fn init(
+    state_dir: &Path,
+    stderr_level: LevelFilter,
+    invocation: &str,
+) -> anyhow::Result<LogGuard> {
     let path = log_path(state_dir);
     let shown = path.display().to_string();
     let (database_layer, database) = match logdb::open(&path, invocation.to_owned(), move |error| {
@@ -357,7 +367,7 @@ pub fn init(state_dir: &Path, verbosity: Verbosity, invocation: &str) -> anyhow:
         .compact()
         .with_ansi(std::io::stderr().is_terminal())
         .with_writer(std::io::stderr)
-        .with_filter(verbosity.stderr_level());
+        .with_filter(stderr_level);
 
     tracing_subscriber::registry()
         .with(database_layer)
@@ -379,12 +389,20 @@ mod tests {
     use super::Verbosity;
 
     #[test]
-    fn verbosity_picks_the_stderr_level() {
-        let level = |verbose, quiet| Verbosity { verbose, quiet }.stderr_level();
-        assert_eq!(level(0, false), LevelFilter::INFO);
-        assert_eq!(level(1, false), LevelFilter::DEBUG);
-        assert_eq!(level(2, false), LevelFilter::TRACE);
-        assert_eq!(level(0, true), LevelFilter::WARN);
+    fn only_commands_whose_output_file_is_read_show_info_without_a_flag() {
+        let level = |command, verbose, quiet| Verbosity { verbose, quiet }.stderr_level(command);
+        for command in ["lane", "lander", "stack-lander", "keep"] {
+            assert_eq!(level(command, 0, false), LevelFilter::INFO, "{command}");
+        }
+        for command in ["status", "tracker add", "up", "goal-lane", "factory"] {
+            assert_eq!(level(command, 0, false), LevelFilter::WARN, "{command}");
+        }
+        for command in ["lane", "status"] {
+            assert_eq!(level(command, 1, false), LevelFilter::INFO, "{command}");
+            assert_eq!(level(command, 2, false), LevelFilter::DEBUG, "{command}");
+            assert_eq!(level(command, 3, false), LevelFilter::TRACE, "{command}");
+            assert_eq!(level(command, 0, true), LevelFilter::WARN, "{command}");
+        }
     }
 
     #[test]

@@ -1313,6 +1313,18 @@ fn a_session_runs_on_and_lands_during_a_hold_and_the_free_lane_claims_again_afte
     until(&kept, "the unit in flight lands during the hold", || {
         kept.is_done(1)
     });
+    for (seat, event) in [(1, "run.ended"), (THE_LANDERS_SEAT, "land.ended")] {
+        let member = kept.running_member(seat);
+        until(
+            &kept,
+            &format!("{member} writes {event} to its output file"),
+            || {
+                kept.output_of(&member)
+                    .lines()
+                    .any(|line| line.contains("INFO") && line.contains(event))
+            },
+        );
+    }
     assert_eq!((kept.sessions_of(1), kept.attempt_of(1)), (1, 1));
     assert_eq!(kept.state_of(2), "queued", "{}", kept.outputs());
     assert_eq!(kept.status()["held_by_hand"]["why"], "a game");
