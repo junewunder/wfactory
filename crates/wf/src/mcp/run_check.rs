@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use lane::{
     ALL_NEEDED, AllNeededAsk, DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, NeededWait, OwnerCheckRun,
     OwnerScope, RUN_CHECK_TOOL, RunAsk, SessionScope,
@@ -26,6 +28,8 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     call: |server, arguments| server.run_check(arguments),
 };
 
+const NO_DIRECTORY_FOR_A_UNIT: &str = "run_check's directory is for a session with no unit: a unit's checks run on the unit's own work tree, so leave directory out";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RunCheckArgs {
@@ -36,6 +40,8 @@ struct RunCheckArgs {
     restart: bool,
     #[serde(default)]
     go_on: bool,
+    #[serde(default)]
+    directory: Option<PathBuf>,
 }
 
 impl Server<'_> {
@@ -54,7 +60,8 @@ impl Server<'_> {
             Err(text) => return Answer::refused(format!("run_check {text}")),
         };
         let ask = match run_ask(arguments, &scope.check_names()) {
-            Ok(ask) => ask,
+            Ok((ask, None)) => ask,
+            Ok((_, Some(_))) => return Answer::refused(String::from(NO_DIRECTORY_FOR_A_UNIT)),
             Err(text) => return Answer::refused(text),
         };
         let ran = self.lending_what_it_follows(|server, followed| {
@@ -83,7 +90,7 @@ impl Server<'_> {
             return self.run_all_needed(arguments);
         }
         let names = scope.check_names();
-        let ask = match run_ask(arguments, &names) {
+        let (ask, directory) = match run_ask(arguments, &names) {
             Ok(ask) => ask,
             Err(text) => return Answer::refused(text),
         };
@@ -95,6 +102,10 @@ impl Server<'_> {
                 self.no_unit_words()
             ));
         }
+        let (scope, tree) = match scope.in_the_tree(&self.state_dir, directory.as_deref()) {
+            Ok(asked) => asked,
+            Err(error) => return Answer::refused(error.to_string()),
+        };
         let ran = self.lending_what_it_follows(|server, followed| {
             let Followed {
                 checks, unanswered, ..
@@ -114,14 +125,14 @@ impl Server<'_> {
                     }
                     _ => {}
                 }
-                Answer::ok(run.in_words()).with_failed(scope.checkout, failed)
+                Answer::ok(tree.before(&run.in_words())).with_failed(scope.checkout, failed)
             }
-            Err(error) => Answer::refused(error.to_string()),
+            Err(error) => Answer::refused(tree.before(&error.to_string())),
         }
     }
 
     fn run_all_needed(&mut self, arguments: Value) -> Answer {
-        let ask = match all_needed_ask(arguments) {
+        let (ask, directory) = match all_needed_ask(arguments) {
             Ok(ask) => ask,
             Err(text) => return Answer::refused(text),
         };
@@ -129,6 +140,10 @@ impl Server<'_> {
             return Answer::refused(format!("run_check {NEEDS_A_UNIT}"));
         };
         let (scope, repo) = (owner.scope.clone(), owner.repo.clone());
+        let (scope, tree) = match scope.in_the_tree(&self.state_dir, directory.as_deref()) {
+            Ok(asked) => asked,
+            Err(error) => return Answer::refused(error.to_string()),
+        };
         let ran = self.lending_what_it_follows(|server, followed| {
             let Followed {
                 checks, unanswered, ..
@@ -137,7 +152,7 @@ impl Server<'_> {
         });
         let ran = match ran {
             Ok(ran) => ran,
-            Err(error) => return Answer::refused(error.to_string()),
+            Err(error) => return Answer::refused(tree.before(&error.to_string())),
         };
         if let Some(NeededWait::For(OwnerCheckRun::Running { check, job, .. })) = &ran.waits {
             self.remember_started(check, *job);
@@ -147,13 +162,13 @@ impl Server<'_> {
             self.session_heard_the_end_of(job);
         }
         let failed = ran.ended.iter().filter_map(FailedRun::of_check);
-        Answer::ok(ran.in_words()).with_failed(scope.checkout, failed)
+        Answer::ok(tree.before(&ran.in_words())).with_failed(scope.checkout, failed)
     }
 }
 
-fn all_needed_ask(arguments: Value) -> Result<AllNeededAsk, String> {
+fn all_needed_ask(arguments: Value) -> Result<(AllNeededAsk, Option<PathBuf>), String> {
     let shape = format!(
-        "run_check with {ALL_NEEDED} takes wait_seconds, from 0 to {}, and go_on, true or false",
+        "run_check with {ALL_NEEDED} takes wait_seconds, from 0 to {}, go_on, true or false, and directory, a work tree",
         MAX_CHECK_WAIT.as_secs()
     );
     let args: RunCheckArgs =
@@ -163,13 +178,14 @@ fn all_needed_ask(arguments: Value) -> Result<AllNeededAsk, String> {
             "{shape}. To run a check again that passed or failed on these files, call run_check with its own name and restart"
         ));
     }
-    Ok(AllNeededAsk {
+    let ask = AllNeededAsk {
         wait: crate::owner_take::waited(args.wait_seconds, &shape)?,
         go_on: args.go_on,
-    })
+    };
+    Ok((ask, args.directory))
 }
 
-fn run_ask(arguments: Value, names: &[&str]) -> Result<RunAsk, String> {
+fn run_ask(arguments: Value, names: &[&str]) -> Result<(RunAsk, Option<PathBuf>), String> {
     let shape = format!(
         "run_check takes check, one of: {}; wait_seconds, from 0 to {}; and restart, true or false",
         names.join(", "),
@@ -182,11 +198,12 @@ fn run_ask(arguments: Value, names: &[&str]) -> Result<RunAsk, String> {
             "{shape}. go_on is for {ALL_NEEDED}, which only a session with no unit can ask for"
         ));
     }
-    Ok(RunAsk {
+    let ask = RunAsk {
         check: args.check,
         wait: crate::owner_take::waited(args.wait_seconds, &shape)?,
         restart: args.restart,
-    })
+    };
+    Ok((ask, args.directory))
 }
 
 fn unit_checks_words(checks: &str) -> String {
@@ -273,7 +290,7 @@ fn lanes_run_check_tool(scope: &SessionScope) -> Value {
 fn owners_run_check_tool(scope: &OwnerScope) -> Value {
     let mut names = scope.check_names();
     names.push(ALL_NEEDED);
-    with_go_on(run_check_tool(
+    with_what_owners_add(run_check_tool(
         &format!(
             "Run a named check on this checkout as it stands. {}",
             owner_checks_words(scope)
@@ -299,15 +316,19 @@ fn taking_run_check_tool(scope: &OwnerScope) -> Value {
     );
     match scope.may_run.is_empty() {
         true => tool,
-        false => with_go_on(tool),
+        false => with_what_owners_add(tool),
     }
 }
 
-fn with_go_on(mut tool: Value) -> Value {
+fn with_what_owners_add(mut tool: Value) -> Value {
     tool["inputSchema"]["properties"]["go_on"] = json!({
         "type": "boolean",
         "default": false,
         "description": format!("With check {ALL_NEEDED} only: run the checks left also after one did not pass")
+    });
+    tool["inputSchema"]["properties"]["directory"] = json!({
+        "type": "string",
+        "description": "With no unit only: the top of the work tree to check, when the change is in another work tree of this repository than this session's checkout. Give it again to go on with a run there. Any other place is refused with the ones that can be given"
     });
     tool
 }

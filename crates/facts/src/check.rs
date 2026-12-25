@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use lane::CheckAnswer;
+use lane::{CheckAnswer, CheckInTree, UnfinishedChecks};
 use serde::Serialize;
 use wf::report::shell::{Ran, told_by_exit};
 
@@ -34,10 +34,10 @@ pub struct InShell {
     other_means_it_failed: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Tally {
     ended: Checks,
-    still_running: BTreeSet<String>,
+    pub(crate) still_running: UnfinishedChecks<Option<CheckAnswer>>,
 }
 
 fn base_name(program: &str) -> &str {
@@ -105,23 +105,23 @@ impl Tally {
         } += 1;
     }
 
-    pub(crate) fn asked(&mut self, check: &str, answer: Option<CheckAnswer>) {
+    pub(crate) fn asked(&mut self, of: CheckInTree, answer: Option<CheckAnswer>) {
         let outcome = match answer {
             Some(CheckAnswer::AlreadyPassed | CheckAnswer::NotStarted) => return,
             Some(CheckAnswer::Running) | None => {
-                self.still_running.insert(check.to_owned());
+                self.still_running.runs.insert(of, answer);
                 return;
             }
             Some(CheckAnswer::Passed) => Outcome::Passed,
             Some(CheckAnswer::Failed) => Outcome::Failed,
             Some(CheckAnswer::NoVerdict) => Outcome::Unknown,
         };
-        self.still_running.remove(check);
+        self.still_running.runs.remove(&of);
         self.ended(outcome);
     }
 
     pub(crate) fn checks(mut self) -> Checks {
-        for _ in std::mem::take(&mut self.still_running) {
+        for _ in std::mem::take(&mut self.still_running.runs) {
             self.ended(Outcome::Unknown);
         }
         self.ended

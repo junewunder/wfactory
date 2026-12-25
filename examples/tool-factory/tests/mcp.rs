@@ -700,6 +700,12 @@ fn run_check_refuses_a_name_the_session_may_not_run() {
         assert!(refused, "{arguments}: {text}");
         assert!(text.contains("passes, fails, slow"), "{arguments}: {text}");
     }
+    let elsewhere = json!({"check": "passes", "directory": session.work_tree});
+    let (refused, text) = mcp.call("run_check", elsewhere);
+    assert!(
+        refused && text.contains("is for a session with no unit"),
+        "{text}"
+    );
 }
 
 #[test]

@@ -20,6 +20,7 @@ use crate::needed_checks::{FilesOfRun, OnTheseFiles};
 use crate::owner::{EarlierRuns, OwnerScope};
 use crate::session_jobs::{JobNow, follow_job};
 use crate::tools::{Budget, CheckRunner, RunAsk, Unanswered};
+use crate::tree_asked::tree_mark;
 use crate::what_failed::what_failed;
 
 pub use all_needed::{ALL_NEEDED, AllNeededAsk, AllNeededRun, NeededWait, RunNotCounted};
@@ -61,9 +62,15 @@ impl CheckedFiles {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OfferedIn {
+    offered: usize,
+    tree: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnerChecks {
-    unreported: BTreeMap<JobId, usize>,
+    unreported: BTreeMap<JobId, OfferedIn>,
     set_aside: BTreeMap<CheckedFiles, JobId>,
 }
 
@@ -115,10 +122,10 @@ impl OwnerChecks {
         Ok(())
     }
 
-    fn unreported_run_of(&self, offered: usize) -> Option<JobId> {
+    fn unreported_run_of(&self, asked: &OfferedIn) -> Option<JobId> {
         self.unreported
             .iter()
-            .find(|(_, of)| **of == offered)
+            .find(|(_, of)| *of == asked)
             .map(|(job, _)| *job)
     }
 }
@@ -286,8 +293,15 @@ impl OwnerScope {
     ) -> Result<RunsSoFar, Error> {
         Ok(RunsSoFar {
             earlier: self.earlier_runs(jobs, now, offered, &Run::from(check))?,
-            unreported: checks.unreported_run_of(offered),
+            unreported: checks.unreported_run_of(&self.offered_here(offered)),
         })
+    }
+
+    fn offered_here(&self, offered: usize) -> OfferedIn {
+        OfferedIn {
+            offered,
+            tree: tree_mark(&self.checkout),
+        }
     }
 
     fn answer_check(
@@ -339,7 +353,9 @@ impl OwnerScope {
         )? {
             Ok(job) => {
                 self.keep_start(runner, check, job.id, started_on.as_deref())?;
-                checks.unreported.insert(job.id, asked.offered);
+                checks
+                    .unreported
+                    .insert(job.id, self.offered_here(asked.offered));
                 (asked.started)(&job);
                 self.follow_check(runner, asked, job.id, checks, unanswered)
             }
@@ -376,7 +392,9 @@ impl OwnerScope {
                     output,
                     output_tail,
                 } => {
-                    checks.unreported.insert(id, asked.offered);
+                    checks
+                        .unreported
+                        .insert(id, self.offered_here(asked.offered));
                     return Ok(OwnerCheckRun::Running {
                         check: name,
                         job,

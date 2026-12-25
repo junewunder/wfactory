@@ -2,6 +2,7 @@
 
 mod support;
 
+use std::path::Path;
 use std::process::Command;
 
 use wf::{Value, json};
@@ -33,6 +34,11 @@ fn text(result: &Value) -> &str {
     result["content"][0]["text"]
         .as_str()
         .unwrap_or_else(|| panic!("{result}"))
+}
+
+fn after_naming<'a>(tree: &Path, said: &'a str) -> &'a str {
+    said.strip_prefix(&format!("About the work tree {}.\n", tree.display()))
+        .unwrap_or_else(|| panic!("{said}"))
 }
 
 #[test]
@@ -83,7 +89,7 @@ fn an_owners_session_with_no_unit_hears_the_gate_fail_then_pass_and_a_pass_is_no
 
     std::fs::write(&greeting, "").unwrap();
     let failed = results(world.usual(&["mcp"]), std::slice::from_ref(&gate));
-    let said = text(&failed[0]);
+    let said = after_naming(&world.repo(), text(&failed[0]));
     assert!(
         said.starts_with(&format!("the check {GATE} failed: exit 1."))
             && said.contains(support::GATE_FINDING),
@@ -92,7 +98,7 @@ fn an_owners_session_with_no_unit_hears_the_gate_fail_then_pass_and_a_pass_is_no
 
     std::fs::write(&greeting, "hello\n").unwrap();
     let passed = results(world.usual(&["mcp"]), &[gate.clone(), gate]);
-    let [first, again] = [text(&passed[0]), text(&passed[1])];
+    let [first, again] = [&passed[0], &passed[1]].map(|it| after_naming(&world.repo(), text(it)));
     assert!(
         first.starts_with(&format!("the check {GATE} passed.")),
         "{first}"

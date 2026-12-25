@@ -265,6 +265,22 @@ fn names(mcp: &mut Mcp) -> Vec<String> {
         .collect()
 }
 
+fn after_naming(tree: &Path, text: &str) -> String {
+    text.strip_prefix(&format!("About the work tree {}.\n", tree.display()))
+        .unwrap_or_else(|| panic!("{text}"))
+        .to_owned()
+}
+
+fn after_asking_to_give_again(tree: &Path, checkout: &Path, text: &str) -> String {
+    text.strip_prefix(&format!(
+        "About the work tree {}. Give this directory again in each call of run_check that this answer asks for: a call with no directory is about {}.\n",
+        tree.display(),
+        checkout.display()
+    ))
+    .unwrap_or_else(|| panic!("{text}"))
+    .to_owned()
+}
+
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     for _ in 0..300 {
         if done() {
@@ -475,7 +491,7 @@ fn a_session_with_no_unit_gets_a_verdict_on_its_checkout_and_a_pass_stands_until
     let mut has_notes = || {
         let (refused, text) = mcp.call("run_check", json!({"check": "has_notes"}));
         assert!(!refused, "{text}");
-        text
+        after_naming(&checkout.root, &text)
     };
     let ids = || -> Vec<u64> {
         let mut ids: Vec<u64> = checkout
@@ -542,6 +558,7 @@ fn a_check_asked_for_two_folders_down_runs_at_the_checkouts_top() {
     let mut mcp = mcp_from(command, &below, None);
     let (refused, text) = mcp.call("run_check", json!({"check": "has_notes"}));
     assert!(!refused, "{text}");
+    let text = after_naming(&checkout.root, &text);
     assert!(text.starts_with("the check has_notes passed."), "{text}");
     assert!(text.trim_end().ends_with("four five six"), "{text}");
 }
@@ -1447,6 +1464,40 @@ fn an_owners_session_in_a_worktree_works_its_own_checkout_with_the_main_checkout
         format!("notes.txt has 2 words, in {}", worktree.display())
     );
     assert!(!worktree.join(".wf").exists());
+
+    let mut in_the_main_one = checkout.mcp();
+    let mut asks = |check: &str, directory: Option<&Path>| {
+        let mut arguments = json!({"check": check});
+        if let Some(directory) = directory {
+            arguments["directory"] = json!(directory);
+        }
+        in_the_main_one.call("run_check", arguments)
+    };
+    std::fs::write(worktree.join("notes.txt"), "none\n").unwrap();
+    let (refused, failed) = asks("has_notes", Some(&worktree));
+    assert!(!refused, "{failed}");
+    let failed = after_asking_to_give_again(&worktree, &checkout.root, &failed);
+    assert!(failed.starts_with("the check has_notes failed: exit 1."));
+    let (refused, needed) = asks("needed", Some(&worktree));
+    assert!(!refused, "{needed}");
+    after_asking_to_give_again(&worktree, &checkout.root, &needed);
+    let (refused, passed) = asks("has_notes", None);
+    let (tree, passed) = passed.split_once('\n').unwrap();
+    assert!(!refused && passed.starts_with("the check has_notes passed."));
+    assert!(
+        tree.starts_with(&format!(
+            "About the work tree {}. ",
+            checkout.root.display()
+        )) && tree.contains(&format!("in {}. ", worktree.display())),
+        "{tree}"
+    );
+    for check in ["has_notes", "needed"] {
+        let (refused, text) = asks(check, Some(Path::new("/")));
+        assert!(
+            refused && text.contains("/ is not one: give one of "),
+            "{text}"
+        );
+    }
 }
 
 #[test]
@@ -1532,7 +1583,7 @@ fn the_tool_and_the_command_name_the_checks_the_change_calls_for_in_the_same_wor
     let (refused, told) = mcp.call("run_check", json!({"check": "needed"}));
     assert!(
         !refused
-            && told.starts_with("Checks this change calls for: 1. ")
+            && after_naming(&checkout.root, &told).starts_with("Checks this change calls for: 1. ")
             && told.contains("- the check has_notes was not run again: it already failed"),
         "{told}"
     );
