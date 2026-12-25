@@ -367,7 +367,7 @@ pub(super) fn wrapped_by(program: &str, words: &[Word]) -> Wrapped {
         runs_in_another_folder: runs_in_another_folder(program, &given),
         takes_the_input: program == XARGS,
         filled_in_later: given
-            .value(&["I"])
+            .value(&["I", "i", "replace"])
             .filter(|_| program == XARGS)
             .map(str::to_owned),
         exit: exit_of(program, &given),

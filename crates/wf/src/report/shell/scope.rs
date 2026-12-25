@@ -1,11 +1,13 @@
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::path::Path;
 
 use super::through::{ExitOfTheWrapper, HeldScript, Wrapped, script_held_by, wrapped_by};
 use super::{InlineScript, SEARCHES, Simple, Word, git, is_keyword, is_variable_name, paths_among};
 
 const SH_SPLITS_AT: [char; 3] = [' ', '\t', '\n'];
+const FOLDER_OF_THE_SHELL: &str = "PWD";
 const EXPORT: &str = "export";
 const DECLARES: [&str; 5] = [EXPORT, "declare", "local", "readonly", "typeset"];
 const SETS_THE_FIRST_IT_NAMES: [&str; 2] = ["for", "select"];
@@ -100,6 +102,16 @@ pub struct Scope {
     held: Held,
     outside: Vec<Outside>,
     scripts_around: usize,
+    tells_its_folder: bool,
+    pub(super) doubtful: BTreeSet<String>,
+    pub(super) folder_is_in_doubt: bool,
+    pub(super) filled_in_later: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Target {
+    pub(super) word: String,
+    pub(super) keeps_what_was_there: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -212,19 +224,46 @@ impl Scope {
         }
     }
 
+    pub(super) fn that_tells_its_folder() -> Scope {
+        Scope {
+            tells_its_folder: true,
+            ..Scope::default()
+        }
+    }
+
+    pub(super) fn stands_in(&mut self, folder: Option<&Path>, is_in_doubt: bool) {
+        self.folder_is_in_doubt = is_in_doubt;
+        if !self.tells_its_folder {
+            return;
+        }
+        let name = FOLDER_OF_THE_SHELL.to_owned();
+        match folder.filter(|_| !is_in_doubt) {
+            Some(folder) => {
+                let text = folder.to_string_lossy().into_owned();
+                self.held.insert(name, vec![Value { text, quoted: true }]);
+            }
+            None => {
+                self.held.remove(&name);
+            }
+        }
+    }
+
     pub fn inside(&self) -> Scope {
         Scope {
-            held: self.held.clone(),
             outside: Vec::new(),
-            scripts_around: self.scripts_around,
+            ..self.clone()
         }
     }
 
     pub fn given_to(&self, simple: &Simple) -> Scope {
-        Scope {
-            held: self.read(simple).held,
-            ..self.elsewhere()
-        }
+        let read = self.read(simple);
+        let mut inside = Scope {
+            held: read.held,
+            scripts_around: self.scripts_around + 1,
+            ..self.inside()
+        };
+        inside.filled_in_later.extend(read.filled_in_later);
+        inside
     }
 
     pub(super) fn elsewhere(&self) -> Scope {
@@ -274,7 +313,7 @@ impl Scope {
         )
     }
 
-    pub(super) fn opened_to_write(&self, simple: &Simple) -> Vec<String> {
+    pub(super) fn opened_to_write(&self, simple: &Simple) -> Vec<Target> {
         simple
             .redirects
             .iter()
@@ -288,6 +327,10 @@ impl Scope {
                     .into_iter()
                     .map(|word| word.text)
                     .filter(move |text| !may_be_a_stream || !names_a_stream(text))
+                    .map(|word| Target {
+                        word,
+                        keeps_what_was_there: op.contains(">>"),
+                    })
             })
             .collect()
     }

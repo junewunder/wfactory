@@ -100,6 +100,9 @@ fn each_program_that_changes_files_names_them() {
         ("sed -i '' s/a/b/ x", vec!["x"]),
         ("sed -E --in-place s/a/b/ x", vec!["x"]),
         ("sed -i.bak s/a/b/ x", vec!["x", "x.bak"]),
+        ("sed --in-place --zero-terminated s/a/b/ x", vec!["x"]),
+        ("sed -Ei s/a/b/ x", vec!["x"]),
+        ("sed --not-known -e s/i/j/ x", vec![]),
         ("perl -pi -e s/a/b/ x y", vec!["x", "y"]),
         ("perl -0777 -i -pe s/a/b/ x", vec!["x"]),
         ("perl -0pi.old -e s/a/b/ x", vec!["x", "x.old"]),
@@ -134,6 +137,11 @@ fn a_copy_names_the_files_it_makes_and_a_move_also_those_that_go() {
         ("cp --parents x/a dir/", vec!["dir/x/a"]),
         ("mkdir -p dir && cp a dir", vec!["dir/a"]),
         ("cp \"$d/a\" dir/", vec!["dir/a"]),
+        ("mkdir -p out/sub && cp a out", vec!["out/a"]),
+        ("install -d out/sub && cp a out/sub", vec!["out/sub/a"]),
+        ("install -d out/sub && cp a out", vec!["out/a"]),
+        ("cp --no-preserve=mode a b", vec!["b"]),
+        ("cp --preserve=mode a b", vec!["b"]),
         ("cp a /dev/null", vec![]),
         ("install -Dm 644 a dir/b", vec!["dir/b"]),
         ("mv a b", vec!["a", "b"]),
@@ -175,9 +183,167 @@ fn what_cannot_be_named_is_told_beside_the_files_that_can() {
         ("apply_patch \"$p\"", vec![]),
         ("docker run -v .:/w box rm /w/a", vec![]),
         ("rm --not-known a", vec![]),
+        ("ls | xargs -I % sh -c 'sed -i s/a/b/ %'", vec![]),
+        ("ls | xargs -I F sh -c 'mv F F.bak'", vec![]),
+        ("ls | xargs -I % sh -c 'echo x > %'", vec![]),
+        ("ls | xargs -I % sh -c 'cd % && rm a'", vec![]),
+        ("ls | xargs -I % sh -c 'bash -c \"rm %\"'", vec![]),
+        ("ls | xargs --replace=% rm %", vec![]),
+        ("ls | xargs -I % python3 -c \"open('%', 'w')\"", vec![]),
+        ("sed --in-place --not-known s/a/b/ x", vec![]),
+        ("sed --in-pl --not-known s/a/b/ x", vec![]),
+        ("sed -Ei --not-known s/a/b/ x", vec![]),
+        ("sed -ni --not-known s/a/b/p x", vec![]),
+        ("perl -pi --not-known -e s/a/b/ x", vec![]),
     ] {
         names_some_of(command, &files);
     }
+}
+
+#[test]
+fn doubt_about_a_variable_reaches_what_a_command_holds() {
+    for (command, files) in [
+        ("f=a; x && f=b; bash -c \"echo x > $f\"", vec!["b"]),
+        ("f=a; x && f=b; bash -c \"rm $f\"", vec!["b"]),
+        ("f=a; x && f=b; r=$(rm $f)", vec!["b"]),
+        ("f=a; x && f=b; r=$(echo x > $f)", vec!["b"]),
+        ("f=a; r=$(x && f=b; rm $f)", vec!["b"]),
+        ("f=a; x && { y; f=b; }; rm $f", vec!["b"]),
+        ("p=a; while x; do p=$p/b; r=$(touch $p); done", vec!["a/b"]),
+        (
+            "p=a; while x; do r=$q; q=$p; p=$p/b; done; touch $q",
+            vec!["a"],
+        ),
+    ] {
+        names_some_of(command, &files);
+    }
+    names("f=a; r=$(rm $f)", &["a"]);
+}
+
+#[test]
+fn a_folder_the_shell_may_not_be_in_leaves_a_relative_path_unsure() {
+    for (command, files) in [
+        ("cd sub || cd other; rm a", vec!["sub/other/a"]),
+        ("cd sub || rm a", vec!["sub/a"]),
+        ("[ -d sub ] && cd sub; rm a", vec!["sub/a"]),
+        ("x && { cd sub; }; rm a", vec!["sub/a"]),
+        ("if x; then cd sub; fi; rm a", vec!["sub/a"]),
+        ("if x; then cd sub; else rm a; fi", vec!["sub/a"]),
+        ("while x; do rm a; cd sub; done", vec!["a"]),
+        ("until cd sub; do rm a; done", vec!["sub/a"]),
+        ("for i in 1 2; do cd sub; done; rm a", vec!["sub/a"]),
+        ("case $x in a) cd sub;; b) rm a;; esac", vec!["sub/a"]),
+        ("f() { cd sub; }; rm a", vec!["sub/a"]),
+        ("ls | { cd sub; rm a; }", vec!["a"]),
+        ("{ cd sub; } | cat; rm a", vec!["sub/a"]),
+        ("x && cd sub; r=$(rm a)", vec!["sub/a"]),
+        ("x && cd sub; bash -c 'rm a'", vec!["sub/a"]),
+        ("x && cd sub; echo x > a", vec!["sub/a"]),
+        ("x && cd sub; git -C in rm a", vec!["sub/in/a"]),
+        ("x && cd sub; rm \"$PWD/a\"", vec![]),
+    ] {
+        names_some_of(command, &files);
+    }
+    for (command, files) in [
+        ("[ -d sub ] && cd sub && rm a", vec!["sub/a"]),
+        ("[ -d sub ] &&\n cd sub &&\n rm a", vec!["sub/a"]),
+        ("cd sub || exit 1; rm a", vec!["sub/a"]),
+        ("cd sub && make; rm a", vec!["sub/a"]),
+        ("if cd sub; then rm a; fi", vec!["sub/a"]),
+        ("if x; then cd sub; rm a; fi", vec!["sub/a"]),
+        ("x && { cd sub; rm a; }", vec!["sub/a"]),
+        ("x && (cd sub; rm a); rm b", vec!["sub/a", "b"]),
+        (
+            "for i in 1 2; do (cd sub; rm a); done; rm b",
+            vec!["sub/a", "b"],
+        ),
+        ("x && cd sub; rm /a", vec!["/a"]),
+        ("x && cd sub; cd /in; rm a", vec!["/in/a"]),
+        ("x && cd sub; git -C /in rm a", vec!["/in/a"]),
+        ("cd sub; rm a; cd ..; rm b", vec!["sub/a", "b"]),
+    ] {
+        names(command, &files);
+    }
+}
+
+#[test]
+fn a_redirect_on_a_group_is_opened_before_the_group_runs() {
+    for command in [
+        "{ cd sub && make; } > a",
+        "for i in 1; do cd sub; done > a",
+        "if x; then cd sub; fi > a",
+        "case x in x) cd sub;; esac > a",
+        "f=a; { f=b; echo x; } > $f",
+        "f=a; { { f=b; }; f=c; } > $f",
+        "cd in; { cd /sub; } > ../a",
+    ] {
+        names(command, &["a"]);
+    }
+    names_some_of("x && cd sub; { cd /in; } > a", &["sub/a"]);
+}
+
+#[test]
+fn the_folder_kept_in_a_variable_is_the_one_it_was_set_in() {
+    for command in [
+        "out=$PWD/log; cd sub && make > \"$out\"",
+        "out=${PWD}/log; cd sub && rm \"$out\"",
+        "here=$PWD; cd sub; out=$here/log; cd in; touch $out",
+        "here=$PWD; cd sub; cd $here; touch log",
+        "here=$PWD; cd sub; bash -c \"touch $here/log\"",
+    ] {
+        names(command, &["log"]);
+    }
+    names("cd sub; out=$PWD/log; cd in; touch $out", &["sub/log"]);
+    names_some_of("cd \"$d\"; rm $PWD/a", &[]);
+}
+
+#[test]
+fn a_patch_file_written_more_than_once_is_read_as_it_was_when_applied() {
+    let patch = |file: &str| format!("--- a/{file}\n+++ b/{file}\n@@ -1 +1 @@\n-x\n+y");
+    let (a, b) = (patch("a"), patch("b"));
+    let write = |op: &str, patch: &str| format!("cat {op} /tmp/p <<'EOF'\n{patch}\nEOF\n");
+    let (writes_a, writes_b, adds_b) = (write(">", &a), write(">", &b), write(">>", &b));
+    let apply = "git apply /tmp/p\n";
+    names(
+        &format!("{writes_a}{apply}{writes_b}{apply}"),
+        &["/tmp/p", "a", "b"],
+    );
+    names(&format!("{writes_a}{writes_b}{apply}"), &["/tmp/p", "b"]);
+    names(&format!("{writes_a}{adds_b}{apply}"), &["/tmp/p", "a", "b"]);
+    names(
+        &format!("{writes_a}x && {writes_b}{apply}"),
+        &["/tmp/p", "a", "b"],
+    );
+    names_some_of(&format!("{adds_b}{apply}"), &["/tmp/p", "b"]);
+    for changes_it in [
+        "git diff > /tmp/p",
+        "echo x >> /tmp/p",
+        "sed -i s/a/b/ /tmp/p",
+        "echo x | tee /tmp/p",
+    ] {
+        names_some_of(&format!("{writes_a}{changes_it}\n{apply}"), &["/tmp/p"]);
+    }
+}
+
+#[test]
+fn a_script_that_reaches_its_interpreter_on_its_input_is_read() {
+    let writes = "open('a', 'w')";
+    for command in [
+        format!("cat <<'EOF' | python3 -\n{writes}\nEOF"),
+        format!("cat <<'EOF' | python3\n{writes}\nEOF"),
+        "cat <<'EOF' | node\nfs.writeFileSync(\"a\", \"x\")\nEOF".to_owned(),
+        "cat <<'EOF' | node -\nfs.writeFileSync(\"a\", \"x\")\nEOF".to_owned(),
+    ] {
+        names(&command, &["a"]);
+    }
+    names(
+        &format!("cat > b <<'EOF'\n{writes}\nEOF\npython3 - < b"),
+        &["b", "a"],
+    );
+    names_some_of("echo \"$code\" | python3 -", &[]);
+    names(&format!("cat <<'EOF' | python3 x.py\n{writes}\nEOF"), &[]);
+    names("ls | python3 -c 'print(1)'", &[]);
+    names("ls | python3 -m json.tool", &[]);
 }
 
 #[test]
@@ -315,6 +481,76 @@ fn a_script_that_builds_a_path_says_that_something_is_not_named() {
     ] {
         names_some_of(&format!("node -e '{code}'"), &[]);
     }
+}
+
+#[test]
+fn a_path_changed_after_the_write_in_a_block_that_runs_again_is_not_the_only_one() {
+    for (code, files) in [
+        (
+            "p = 'a'\nfor n in ns:\n    open(p, 'w')\n    p = p + n",
+            vec!["a"],
+        ),
+        (
+            "p = 'a'\nwhile x:\n    if y:\n        open(p, 'w')\n\n    p += 'b'",
+            vec!["a"],
+        ),
+        ("p = 'a'\nfor n in ns: open(p, 'w'); p = n", vec!["a"]),
+        (
+            "p = 'a'\nwhile x:\n    q = p + '.t'\n    open(q, 'w')\n    p = n",
+            vec!["a.t"],
+        ),
+        (
+            "p = 'a'\nfor n in ns:\n    shutil.copy('b', p)\n    p = n",
+            vec!["a"],
+        ),
+        (
+            "p = 'a'\ndef f():\n    open(p, 'w')\np = 'b'\nf()",
+            vec!["a"],
+        ),
+        ("p = 'a'; [open(p, 'w') for p in ps]", vec![]),
+        ("p = 'a'; list(open(p, 'w') for p in ps)", vec![]),
+    ] {
+        names_some_of(&python(code), &files);
+    }
+    for (code, files) in [
+        (
+            "for n in ns:\n    p = 'a'\n    open(p, 'w')\n    p = 'b'",
+            vec!["a"],
+        ),
+        (
+            "def f():\n    p = 'a'\n    open(p, 'w')\n    p = 'b'",
+            vec!["a"],
+        ),
+        (
+            "p = 'a'\ndef f():\n    open(p, 'w')\ndef g():\n    p = 'b'",
+            vec!["a"],
+        ),
+        (
+            "p = 'a'\nfor n in ns:\n    open(p, 'w')\np = 'b'\nopen(p, 'w')",
+            vec!["a", "b"],
+        ),
+    ] {
+        names(&python(code), &files);
+    }
+    for code in [
+        "let p = \"a\"; while (x) { fs.writeFileSync(p, \"x\"); p = p + \"b\"; }",
+        "let p = \"a\"; do { fs.writeFileSync(p, \"x\"); p += \"b\"; } while (x)",
+        "let p = \"a\"; ns.forEach(n => { fs.writeFileSync(p, \"x\"); p = n; })",
+        "let p = \"a\"; function f() { fs.writeFileSync(p, \"x\"); } p = \"b\"; f()",
+        "let p = \"a\"; for (const n of ns) fs.writeFileSync(p, \"x\"), p = n;",
+    ] {
+        names_some_of(&format!("node -e '{code}'"), &["a"]);
+    }
+    for code in [
+        "let p = \"a\"; for (; x; p = p + \"b\") { fs.writeFileSync(p, \"x\") }",
+        "let p = \"a\"; while ((p = n())) fs.writeFileSync(p, \"x\")",
+    ] {
+        names_some_of(&format!("node -e '{code}'"), &[]);
+    }
+    names(
+        "node -e 'for (const n of ns) { let p = \"a\"; fs.writeFileSync(p, n); p = \"b\"; }'",
+        &["a"],
+    );
 }
 
 #[test]

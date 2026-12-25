@@ -1,8 +1,12 @@
+mod block;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::super::{OPEN_WRITE_MODES, SCRIPT_WRITES, script_writes};
+use block::Block;
 
+const PYTHON: &str = "python";
 const NODE: &str = "node";
 const PHP: &str = "php";
 const RUBY: &str = "ruby";
@@ -41,7 +45,7 @@ enum Token {
     Name(String),
     Text(Option<String>),
     Mark(String),
-    NewLine { is_indented: bool },
+    NewLine { indent: usize },
 }
 
 pub(super) fn written_by(code: &str, interpreter: &str) -> Written {
@@ -54,7 +58,11 @@ pub(super) fn written_by(code: &str, interpreter: &str) -> Written {
     };
     lexer.scan();
     let lost_its_place = lexer.lost_its_place;
-    let mut script = Script::of(lexer.tokens, interpreter == NODE);
+    let mut script = Script::of(lexer.tokens, interpreter);
+    script.follow();
+    script.known.clear();
+    script.written = Written::default();
+    script.has_seen_every_change = true;
     script.follow();
     script.written.something_not_named |= lost_its_place && script_writes(code);
     script.written
@@ -89,8 +97,10 @@ impl Lexer<'_> {
             match c {
                 '\n' => {
                     self.at += 1;
-                    let is_indented = matches!(self.peek(0), Some(' ' | '\t'));
-                    self.tokens.push(Token::NewLine { is_indented });
+                    let indent = (0..)
+                        .take_while(|ahead| matches!(self.peek(*ahead), Some(' ' | '\t')))
+                        .count();
+                    self.tokens.push(Token::NewLine { indent });
                 }
                 '\\' if self.peek(1) == Some('\n') => self.at += 2,
                 c if c.is_whitespace() => self.at += 1,
@@ -236,12 +246,30 @@ struct Script {
     partner: Vec<Option<usize>>,
     opened_by: Vec<Option<usize>>,
     is_node: bool,
-    known: BTreeMap<String, String>,
+    is_python: bool,
+    blocks: Vec<Block>,
+    changes: Vec<Change>,
+    has_seen_every_change: bool,
+    known: BTreeMap<String, Value>,
     written: Written,
 }
 
+#[derive(Debug, Clone)]
+struct Value {
+    text: String,
+    is_sure: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Change {
+    name: String,
+    at: usize,
+    is_always_made: bool,
+    is_declared: bool,
+}
+
 impl Script {
-    fn of(tokens: Vec<Token>, is_node: bool) -> Script {
+    fn of(tokens: Vec<Token>, interpreter: &str) -> Script {
         let mut partner = vec![None; tokens.len()];
         let mut opened_by = vec![None; tokens.len()];
         let mut open: Vec<usize> = Vec::new();
@@ -261,14 +289,20 @@ impl Script {
                 open.push(at);
             }
         }
-        Script {
+        let mut script = Script {
             tokens,
             partner,
             opened_by,
-            is_node,
+            is_node: interpreter == NODE,
+            is_python: interpreter == PYTHON,
+            blocks: Vec::new(),
+            changes: Vec::new(),
+            has_seen_every_change: false,
             known: BTreeMap::new(),
             written: Written::default(),
-        }
+        };
+        script.blocks = block::blocks_of(&script);
+        script
     }
 
     fn is_mark(&self, at: usize, mark: &str) -> bool {
@@ -292,6 +326,9 @@ impl Script {
             if self.is_mark(at, "=>") {
                 self.forgets_what_an_arrow_takes(at);
             }
+            if self.is_python && self.partner[at].is_some_and(|end| end > at) {
+                self.forgets_what_a_comprehension_takes(at);
+            }
             let Some(name) = self.name_at(at).map(str::to_owned) else {
                 continue;
             };
@@ -312,6 +349,73 @@ impl Script {
                 self.known.remove(&name);
             }
         }
+    }
+
+    fn changed(&mut self, at: usize, name: &str, is_always_made: bool, is_declared: bool) {
+        if !self.has_seen_every_change {
+            self.changes.push(Change {
+                name: name.to_owned(),
+                at,
+                is_always_made,
+                is_declared,
+            });
+        }
+    }
+
+    fn changes_all(&mut self, names: std::ops::Range<usize>) {
+        for at in names.clone() {
+            if let Some(name) = self.name_at(at).map(str::to_owned) {
+                self.changed(at, &name, true, self.is_node);
+            }
+        }
+        self.forgets(names);
+    }
+
+    fn forgets_what_a_comprehension_takes(&mut self, opener: usize) {
+        let end = self.partner[opener].unwrap_or(opener);
+        for at in opener..end {
+            if self.opened_by[at] == Some(opener) && self.name_at(at) == Some("for") {
+                let named = (at..end)
+                    .find(|at| self.name_at(*at) == Some("in"))
+                    .unwrap_or(end);
+                self.forgets(at..named);
+            }
+        }
+    }
+
+    fn is_the_same_whenever_it_is_read(&self, name: &str, read_at: usize) -> bool {
+        let changes = || self.changes.iter().filter(|change| change.name == name);
+        let innermost = |at: usize| {
+            self.blocks
+                .iter()
+                .filter(|block| block.range.contains(&at))
+                .min_by_key(|block| block.range.len())
+        };
+        let is_of_another_function = |change: &Change| {
+            (self.is_python || change.is_declared)
+                && self.blocks.iter().any(|block| {
+                    block.runs_when_called
+                        && block.range.contains(&change.at)
+                        && !block.range.contains(&read_at)
+                })
+        };
+        !self
+            .blocks
+            .iter()
+            .filter(|block| block.may_run_again && block.range.contains(&read_at))
+            .any(|block| {
+                let is_set_on_each_run = changes().any(|change| {
+                    change.is_always_made
+                        && (block.range.start..read_at).contains(&change.at)
+                        && innermost(change.at) == Some(block)
+                });
+                let is_changed_later = changes().any(|change| {
+                    change.at > read_at
+                        && (block.range.contains(&change.at)
+                            || (block.runs_when_called && !is_of_another_function(change)))
+                });
+                is_changed_later && !(block.sets_anew && is_set_on_each_run)
+            })
     }
 
     fn forgets_what_an_arrow_takes(&mut self, arrow: usize) {
@@ -348,9 +452,12 @@ impl Script {
                 let end = self.until(at, |script, at| {
                     matches!(script.name_at(at), Some("in" | "of")) || script.is_mark(at, "=")
                 });
-                self.forgets(at..end);
+                let is_a_comprehension = self.is_python && self.opened_by[at].is_some();
+                if !is_a_comprehension {
+                    self.changes_all(at + 1..end);
+                }
             }
-            "as" => self.forgets(at + 1..at + 2),
+            "as" => self.changes_all(at + 1..at + 2),
             _ if self.is_mark(at + 1, "=") => self.assigns(at, name),
             _ => {
                 let changes = matches!(
@@ -360,6 +467,7 @@ impl Script {
                         && !matches!(mark.as_str(), "==" | "===" | "!=" | "!==" | "<=" | ">=")
                 );
                 if changes {
+                    self.changed(at, name, true, false);
                     self.known.remove(name);
                 }
             }
@@ -372,6 +480,10 @@ impl Script {
             Some(opener) => self.is_node && self.is_mark(opener, "{"),
         };
         if !is_a_statement {
+            if !self.is_python {
+                self.changed(at, name, false, false);
+                self.known.remove(name);
+            }
             return;
         }
         let mut end = at + 2;
@@ -389,9 +501,13 @@ impl Script {
         }
         let begins = self.begins_its_statement(at);
         if !self.is_node && self.is_before(at, ",") {
-            self.forgets(begins..at + 1);
+            self.changes_all(begins..at + 1);
             return;
         }
+        let is_declared =
+            self.is_node && matches!(self.name_at(begins), Some("const" | "let" | "var"));
+        let is_always_made = !self.is_node || is_declared || begins == at;
+        self.changed(at, name, is_always_made, is_declared);
         let value = self.value(at + 2..end);
         let is_only_sometimes = self.known.contains_key(name) && self.may_be_skipped(at, begins);
         match value.filter(|_| !is_only_sometimes) {
@@ -419,8 +535,9 @@ impl Script {
         let line = (0..at)
             .rev()
             .find(|before| matches!(self.tokens[*before], Token::NewLine { .. }));
-        let is_indented = line
-            .is_some_and(|line| matches!(self.tokens[line], Token::NewLine { is_indented: true }));
+        let is_indented = line.is_some_and(
+            |line| matches!(self.tokens[line], Token::NewLine { indent } if indent > 0),
+        );
         let line_begins = line.map_or(0, |line| line + 1);
         let follows_a_colon = (line_begins..at)
             .any(|before| self.opened_by[before].is_none() && self.is_mark(before, ":"));
@@ -452,7 +569,14 @@ impl Script {
             let to = given.nth(1).or(given.called(&["dst"]));
             let from = from.and_then(|from| self.value(from));
             match to.and_then(|to| self.value(to)) {
-                Some(to) => self.written.targets.push(Target::Copy { from, to }),
+                Some(to) => {
+                    let is_sure = to.is_sure && from.as_ref().is_none_or(|from| from.is_sure);
+                    self.written.something_not_named |= !is_sure;
+                    let from = from.map(|from| from.text);
+                    self.written
+                        .targets
+                        .push(Target::Copy { from, to: to.text });
+                }
                 None => self.written.something_not_named = true,
             }
         } else {
@@ -484,15 +608,18 @@ impl Script {
     fn is_a_write_mode(&self, at: usize) -> bool {
         let text = match &self.tokens[at] {
             Token::Text(text) => text.as_ref(),
-            Token::Name(name) => self.known.get(name),
+            Token::Name(name) => self.known.get(name).map(|value| &value.text),
             _ => None,
         };
         text.is_some_and(|text| OPEN_WRITE_MODES.contains(&text.as_str()))
     }
 
-    fn writes(&mut self, path: Option<String>) {
+    fn writes(&mut self, path: Option<Value>) {
         match path {
-            Some(path) => self.written.targets.push(Target::File(path)),
+            Some(path) => {
+                self.written.something_not_named |= !path.is_sure;
+                self.written.targets.push(Target::File(path.text));
+            }
             None => self.written.something_not_named = true,
         }
     }
@@ -545,20 +672,26 @@ impl Script {
         text
     }
 
-    fn value(&self, range: std::ops::Range<usize>) -> Option<String> {
-        let tokens: Vec<&Token> = self
+    fn value(&self, range: std::ops::Range<usize>) -> Option<Value> {
+        let from = range.start;
+        let (places, tokens): (Vec<usize>, Vec<&Token>) = self
             .tokens
             .get(range)?
             .iter()
-            .filter(|token| !matches!(token, Token::NewLine { .. }))
-            .collect();
+            .enumerate()
+            .filter(|(_, token)| !matches!(token, Token::NewLine { .. }))
+            .map(|(nth, token)| (from + nth, token))
+            .unzip();
         let mut expression = Expression {
             tokens: &tokens,
+            places: &places,
             at: 0,
-            known: &self.known,
+            script: self,
+            is_sure: true,
         };
-        let value = expression.sum()?;
-        (expression.at == tokens.len()).then_some(value)
+        let text = expression.sum()?;
+        let is_sure = expression.is_sure;
+        (expression.at == tokens.len()).then_some(Value { text, is_sure })
     }
 }
 
@@ -610,8 +743,10 @@ impl Given {
 
 struct Expression<'a> {
     tokens: &'a [&'a Token],
+    places: &'a [usize],
     at: usize,
-    known: &'a BTreeMap<String, String>,
+    script: &'a Script,
+    is_sure: bool,
 }
 
 impl Expression<'_> {
@@ -659,6 +794,7 @@ impl Expression<'_> {
     }
 
     fn named(&mut self, first: &str) -> Option<String> {
+        let read_at = self.places[self.at - 1];
         let mut name = first.to_owned();
         while self.takes(".") {
             let Some(Token::Name(next)) = self.tokens.get(self.at) else {
@@ -668,7 +804,10 @@ impl Expression<'_> {
             name = format!("{name}.{next}");
         }
         if !self.takes("(") {
-            return self.known.get(&name).cloned();
+            let value = self.script.known.get(&name)?;
+            self.is_sure &=
+                value.is_sure && self.script.is_the_same_whenever_it_is_read(&name, read_at);
+            return Some(value.text.clone());
         }
         let mut values = vec![self.sum()?];
         while self.takes(",") {

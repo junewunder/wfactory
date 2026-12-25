@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 
 use super::git::{GIT, GitWords};
 use super::options::{Options, Words, the_shell_changes};
-use super::reading::{Found, Opened, Place, Walked, is_named_plainly, walk};
+use super::reading::{Found, Opened, Place, Walked, walk_telling_its_folder};
 use super::scope::Input;
 use super::through::{FILLED_IN_LATER, only_passes_its_input_on};
-use super::{Ran, normal};
+use super::{Ran, interpreter_of_its_input, normal};
 use crate::hook::codex;
 use diff::Strip;
 use script::Target;
@@ -20,7 +20,8 @@ const NO_FILE: &str = "/dev/null";
 const STANDARD_INPUT: [&str; 2] = ["-", "/dev/stdin"];
 const ONLY_TELLS: [&str; 2] = ["--help", "--version"];
 const APPLIES_AN_ENVELOPE: [&str; 2] = [codex::PATCH, "applypatch"];
-const FOLDER_OF_THE_SHELL: [&str; 2] = ["$PWD", "${PWD}"];
+const WHERE_THE_CALL_STARTS: &str = "/\u{1}";
+const IN_PLACE: &str = "in-place";
 const HOME: [&str; 3] = ["~", "$HOME", "${HOME}"];
 
 const TEE: Options = Options(&["append/a", "ignore-interrupts/i", "/p", "output-error?"]);
@@ -127,6 +128,7 @@ const SED: Options = Options(&[
     "sandbox",
     "unbuffered/u",
     "null-data/z",
+    "zero-terminated",
     "follow-symlinks",
     "binary/b",
 ]);
@@ -234,18 +236,25 @@ pub struct FilesWritten {
 }
 
 pub fn files_written(command: &str, folder: &Path) -> FilesWritten {
-    let Walked { found, opened, .. } = walk(command, Path::new(""), is_named_plainly);
+    let Walked {
+        found, mut opened, ..
+    } = walk_telling_its_folder(command, Path::new(WHERE_THE_CALL_STARTS));
+    opened.sort_by_key(|opened| opened.before_the_command);
+    let mut opened = opened.iter().peekable();
     let mut here = Writes::from(folder);
     let mut in_a_container = Writes::from(folder);
-    for opened in &opened {
+    let open = |opened: &Opened, here: &mut Writes<'_>, in_a_container: &mut Writes<'_>| {
         match opened.place {
             Place::ThisMachine => here.opened(opened),
             Place::Container(_) => in_a_container.opened(opened),
             Place::OtherMachine(_) => {}
         }
-    }
+    };
     let mut passed_on = None;
-    for found in &found {
+    for (nth, found) in found.iter().enumerate() {
+        while let Some(opened) = opened.next_if(|opened| opened.before_the_command <= nth) {
+            open(opened, &mut here, &mut in_a_container);
+        }
         let input = match &found.input {
             Input::Text(text) => Some(text.clone()),
             Input::FromAPipe => passed_on.take(),
@@ -260,6 +269,9 @@ pub fn files_written(command: &str, folder: &Path) -> FilesWritten {
             Place::OtherMachine(_) => {}
         }
     }
+    for opened in opened {
+        open(opened, &mut here, &mut in_a_container);
+    }
     let mut files = here.files;
     files.something_not_named |=
         in_a_container.files.something_not_named || !in_a_container.files.named.is_empty();
@@ -270,17 +282,62 @@ struct Writes<'a> {
     base: &'a Path,
     files: FilesWritten,
     folders_made: BTreeSet<PathBuf>,
-    texts: BTreeMap<PathBuf, String>,
+    texts: BTreeMap<PathBuf, Text>,
 }
 
-#[derive(Clone, Copy)]
-struct At<'a> {
-    folder: Option<&'a Path>,
+struct Text {
+    text: String,
+    is_all_there_is: bool,
+}
+
+#[derive(Clone)]
+struct At {
+    folder: Option<PathBuf>,
+    folder_is_in_doubt: bool,
     is_sure: bool,
 }
 
+impl At {
+    fn new(folder: Option<&Path>, filled_in_later: &[String], is_in_doubt: bool) -> At {
+        let is_known = |folder: &&Path| {
+            let folder = folder.to_string_lossy();
+            !with_what_is_filled_in(&folder, filled_in_later).contains(FILLED_IN_LATER)
+        };
+        At {
+            folder: folder.filter(is_known).map(Path::to_path_buf),
+            folder_is_in_doubt: is_in_doubt,
+            is_sure: true,
+        }
+    }
+
+    fn unknown() -> At {
+        At::new(None, &[], false)
+    }
+}
+
+fn with_what_is_filled_in(text: &str, later: &[String]) -> String {
+    later
+        .iter()
+        .filter(|later| !later.is_empty())
+        .fold(text.to_owned(), |text, later| {
+            text.replace(later, FILLED_IN_LATER)
+        })
+}
+
+fn may_have_the_letter(args: &[String], letter: char, takes_the_rest: &str) -> bool {
+    args.iter()
+        .filter_map(|arg| arg.strip_prefix('-'))
+        .filter(|letters| !letters.starts_with('-'))
+        .any(|letters| {
+            letters
+                .split(|c| takes_the_rest.contains(c))
+                .next()
+                .is_some_and(|letters| letters.contains(letter))
+        })
+}
+
 enum Named {
-    File(PathBuf),
+    File { path: PathBuf, is_sure: bool },
     NoFile,
     Unknown,
 }
@@ -297,15 +354,36 @@ impl<'a> Writes<'a> {
 
     fn opened(&mut self, opened: &Opened) {
         let at = At {
-            folder: opened.folder.as_deref(),
             is_sure: opened.is_sure,
+            ..At::new(
+                opened.folder.as_deref(),
+                &opened.filled_in_later,
+                opened.folder_is_in_doubt,
+            )
         };
         for target in &opened.targets {
-            let named = self.name(target, at);
-            if let (Named::File(path), Some(text)) = (&named, &opened.text) {
-                self.texts.insert(path.clone(), text.clone());
-            }
-            self.put(named, at);
+            let word = with_what_is_filled_in(&target.word, &opened.filled_in_later);
+            let named = self.name(&word, &at);
+            let holds = match &named {
+                Named::File { path, .. } => {
+                    let before = self.texts.remove(path);
+                    let may_keep_it = target.keeps_what_was_there || opened.is_only_sometimes;
+                    let text = opened.text.as_ref().map(|text| match before {
+                        Some(before) if may_keep_it => Text {
+                            text: format!("{}\n{text}", before.text),
+                            ..before
+                        },
+                        _ => Text {
+                            text: text.clone(),
+                            is_all_there_is: !target.keeps_what_was_there,
+                        },
+                    });
+                    text.map(|text| (path.clone(), text))
+                }
+                _ => None,
+            };
+            self.put(named, &at);
+            self.texts.extend(holds);
         }
     }
 
@@ -318,29 +396,29 @@ impl<'a> Writes<'a> {
             ..
         } = &found.ran_in.ran;
         let at = At {
-            folder: found.ran_in.folder.as_deref(),
             is_sure: found.is_sure,
+            ..At::new(
+                found.ran_in.folder.as_deref(),
+                &found.filled_in_later,
+                found.folder_is_in_doubt,
+            )
         };
+        let at = &at;
         if args.iter().all(|arg| ONLY_TELLS.contains(&arg.as_str())) && !args.is_empty() {
             return;
         }
-        let args: Vec<String> = match &found.filled_in_later {
-            Some(later) if !later.is_empty() => args
-                .iter()
-                .map(|arg| arg.replace(later, FILLED_IN_LATER))
-                .collect(),
-            _ => args.clone(),
+        let filled_in = |text: &String| with_what_is_filled_in(text, &found.filled_in_later);
+        let args: Vec<String> = args.iter().map(filled_in).collect();
+        let input = |writes: &mut Writes<'_>| {
+            input.or_else(|| writes.text_of(&filled_in(read_from.last()?), at))
         };
-        let input = || input.or_else(|| self.text_of(read_from.last()?, at));
         match program.as_str() {
             "tee" => self.each_operand(TEE, &args, at),
             "rm" => self.each_operand(RM, &args, at),
             "touch" => self.each_operand(TOUCH, &args, at),
             "mkdir" => {
                 for arg in &args {
-                    if let Named::File(made) = self.name(arg, at) {
-                        self.folders_made.insert(made);
-                    }
+                    self.makes_the_folder(arg, at);
                 }
             }
             "cp" => self.copies(COPIES, &args, Sources::Stay, at),
@@ -348,21 +426,32 @@ impl<'a> Writes<'a> {
             "install" => self.copies(INSTALL, &args, Sources::Stay, at),
             "sed" => self.sed(&args, at),
             "patch" => {
-                let input = input();
+                let input = input(self);
                 self.patch(&args, input, at);
             }
             GIT => {
-                let input = input();
+                let input = input(self);
                 self.git(&args, input, at);
             }
             program if APPLIES_AN_ENVELOPE.contains(&program) => {
-                let input = input();
+                let input = input(self);
                 self.envelope(args.first().or(input.as_ref()), at);
             }
             "perl" if self.perl(&args, at) => {}
             _ => {
                 if let Some(code) = code {
-                    self.script(&code.code, &code.interpreter, at);
+                    self.script(&filled_in(&code.code), &code.interpreter, at);
+                    return;
+                }
+                let words: Vec<&str> = args.iter().map(String::as_str).collect();
+                let Some(interpreter) = interpreter_of_its_input(program, &words) else {
+                    return;
+                };
+                let has_only_short_options = words.iter().all(|word| word.len() <= 2);
+                if let Some(code) = input(self) {
+                    self.script(&code, interpreter, at);
+                } else if found.input == Input::FromAPipe && has_only_short_options {
+                    self.cannot_name();
                 }
             }
         }
@@ -372,11 +461,13 @@ impl<'a> Writes<'a> {
         self.files.something_not_named = true;
     }
 
-    fn put(&mut self, named: Named, at: At<'_>) {
+    fn put(&mut self, named: Named, at: &At) {
         match named {
             Named::NoFile => return,
             Named::Unknown => self.cannot_name(),
-            Named::File(path) => {
+            Named::File { path, is_sure } => {
+                self.files.something_not_named |= !is_sure;
+                self.texts.remove(&path);
                 if !self.files.named.contains(&path) {
                     self.files.named.push(path);
                 }
@@ -385,13 +476,13 @@ impl<'a> Writes<'a> {
         self.files.something_not_named |= !at.is_sure;
     }
 
-    fn write(&mut self, word: &str, at: At<'_>) {
+    fn write(&mut self, word: &str, at: &At) {
         let named = self.name(word, at);
         self.put(named, at);
         self.files.something_not_named |= word.contains('[');
     }
 
-    fn name(&self, word: &str, at: At<'_>) -> Named {
+    fn name(&self, word: &str, at: &At) -> Named {
         if word.is_empty() {
             return Named::NoFile;
         }
@@ -403,11 +494,13 @@ impl<'a> Writes<'a> {
                 .map(|rest| rest.trim_start_matches('/'))
         };
         let (from, rest) = if let Some(rest) = below(&HOME) {
-            (std::env::home_dir(), rest)
-        } else if let Some(rest) = below(&FOLDER_OF_THE_SHELL) {
-            (at.folder.map(Path::to_path_buf), rest)
+            let home = At {
+                folder: std::env::home_dir(),
+                ..At::unknown()
+            };
+            (home, rest)
         } else {
-            (at.folder.map(Path::to_path_buf), word)
+            (at.clone(), word)
         };
         let is_known_only_when_it_runs = the_shell_changes(rest)
             || rest.contains(['*', '?'])
@@ -416,26 +509,58 @@ impl<'a> Writes<'a> {
         if is_known_only_when_it_runs {
             return Named::Unknown;
         }
-        self.literally(rest, from.as_deref())
+        self.literally(rest, &from)
     }
 
-    fn literally(&self, path: &str, from: Option<&Path>) -> Named {
+    fn whole_path_of(&self, path: &Path) -> PathBuf {
+        normal(&match path.strip_prefix(WHERE_THE_CALL_STARTS) {
+            Ok(below) => self.base.join(below),
+            Err(_) => path.to_path_buf(),
+        })
+    }
+
+    fn literally(&self, path: &str, at: &At) -> Named {
         if path.starts_with(DEVICES) && !path.starts_with(MEMORY_THAT_HOLDS_FILES) {
             return Named::NoFile;
         }
         let path = Path::new(path);
-        match from {
-            _ if path.is_absolute() => Named::File(normal(path)),
-            Some(from) => Named::File(normal(&self.base.join(from).join(path))),
+        match &at.folder {
+            _ if path.is_absolute() => Named::File {
+                path: self.whole_path_of(path),
+                is_sure: true,
+            },
+            Some(folder) => Named::File {
+                path: self.whole_path_of(&folder.join(path)),
+                is_sure: !at.folder_is_in_doubt,
+            },
             None => Named::Unknown,
         }
     }
 
-    fn text_of(&self, word: &str, at: At<'_>) -> Option<String> {
-        match self.name(word, at) {
-            Named::File(path) => self.texts.get(&path).cloned(),
-            _ => None,
+    fn text_of(&mut self, word: &str, at: &At) -> Option<String> {
+        let Named::File { path, .. } = self.name(word, at) else {
+            return None;
+        };
+        let Text {
+            text,
+            is_all_there_is,
+        } = self.texts.get(&path)?;
+        self.files.something_not_named |= !is_all_there_is;
+        Some(text.clone())
+    }
+
+    fn makes_the_folder(&mut self, word: &str, at: &At) {
+        if let Named::File { path, .. } = self.name(word, at) {
+            let made = path.ancestors().map(Path::to_path_buf);
+            self.folders_made.extend(made);
         }
+    }
+
+    fn holds_files(&self, named: &Named) -> bool {
+        matches!(
+            named,
+            Named::File { path, .. } if path.is_dir() || self.folders_made.contains(path)
+        )
     }
 
     fn read(&mut self, options: Options, args: &[String]) -> Option<Words> {
@@ -446,7 +571,7 @@ impl<'a> Writes<'a> {
         words
     }
 
-    fn each_operand(&mut self, options: Options, args: &[String], at: At<'_>) {
+    fn each_operand(&mut self, options: Options, args: &[String], at: &At) {
         if let Some(words) = self.read(options, args) {
             for operand in words.operands() {
                 self.write(operand, at);
@@ -454,11 +579,14 @@ impl<'a> Writes<'a> {
         }
     }
 
-    fn copies(&mut self, options: Options, args: &[String], sources: Sources, at: At<'_>) {
+    fn copies(&mut self, options: Options, args: &[String], sources: Sources, at: &At) {
         let Some(words) = self.read(options, args) else {
             return;
         };
         if words.has("directory") {
+            for folder in words.operands() {
+                self.makes_the_folder(folder, at);
+            }
             return;
         }
         let operands = words.operands();
@@ -495,7 +623,7 @@ impl<'a> Writes<'a> {
         }
     }
 
-    fn write_into(&mut self, source: &str, folder: &str, at: At<'_>) {
+    fn write_into(&mut self, source: &str, folder: &str, at: &At) {
         match source.trim_end_matches('/').rsplit('/').next() {
             Some("" | "." | "..") | None => {
                 self.write(folder, at);
@@ -505,17 +633,13 @@ impl<'a> Writes<'a> {
         }
     }
 
-    fn is_a_folder(&self, word: &str, at: At<'_>) -> bool {
+    fn is_a_folder(&self, word: &str, at: &At) -> bool {
         let is_written_as_one =
             word.ends_with('/') || matches!(word.rsplit('/').next(), Some("." | ".." | "~"));
-        is_written_as_one
-            || matches!(
-                self.name(word, at),
-                Named::File(path) if path.is_dir() || self.folders_made.contains(&path)
-            )
+        is_written_as_one || self.holds_files(&self.name(word, at))
     }
 
-    fn edited_in_place(&mut self, files: &[String], kept_as: Option<&str>, at: At<'_>) {
+    fn edited_in_place(&mut self, files: &[String], kept_as: Option<&str>, at: &At) {
         for file in files {
             self.write(file, at);
             match kept_as {
@@ -526,9 +650,13 @@ impl<'a> Writes<'a> {
         }
     }
 
-    fn sed(&mut self, args: &[String], at: At<'_>) {
+    fn sed(&mut self, args: &[String], at: &At) {
         let Some(words) = SED.read_as_written(args) else {
-            if args.iter().any(|arg| arg.starts_with("-i")) {
+            let may_be_long = args
+                .iter()
+                .filter_map(|arg| arg.strip_prefix("--")?.split('=').next())
+                .any(|name| !name.is_empty() && IN_PLACE.starts_with(name));
+            if may_be_long || may_have_the_letter(args, 'i', "efl") {
                 self.cannot_name();
             }
             return;
@@ -548,10 +676,16 @@ impl<'a> Writes<'a> {
         self.edited_in_place(files, words.value("in-place"), at);
     }
 
-    fn perl(&mut self, args: &[String], at: At<'_>) -> bool {
-        let Some(words) = PERL.read_as_written(args).filter(|words| words.has("i")) else {
+    fn perl(&mut self, args: &[String], at: &At) -> bool {
+        let Some(words) = PERL.read_as_written(args) else {
+            if may_have_the_letter(args, 'i', "eEIMmFdDxCV") {
+                self.cannot_name();
+            }
             return false;
         };
+        if !words.has("i") {
+            return false;
+        }
         let mut files = words.operands();
         if !words.has_any(&["e", "E"]) {
             files = files.get(1..).unwrap_or_default();
@@ -560,18 +694,18 @@ impl<'a> Writes<'a> {
         true
     }
 
-    fn envelope(&mut self, patch: Option<&String>, at: At<'_>) {
+    fn envelope(&mut self, patch: Option<&String>, at: &At) {
         let files = patch.map_or_else(Vec::new, |patch| codex::files_in_a_patch(patch));
         if files.is_empty() {
             self.cannot_name();
         }
         for file in files {
-            let named = self.literally(&file.to_string_lossy(), at.folder);
+            let named = self.literally(&file.to_string_lossy(), at);
             self.put(named, at);
         }
     }
 
-    fn patch(&mut self, args: &[String], input: Option<String>, at: At<'_>) {
+    fn patch(&mut self, args: &[String], input: Option<String>, at: &At) {
         let Some(words) = self.read(PATCH, args) else {
             return;
         };
@@ -587,13 +721,9 @@ impl<'a> Writes<'a> {
             Some(file) => self.text_of(file, at),
             None => input,
         };
-        let folder = match words.value("directory") {
-            Some(folder) => self.folder_below(at.folder, folder),
-            None => at.folder.map(Path::to_path_buf),
-        };
-        let at = At {
-            folder: folder.as_deref(),
-            ..at
+        let at = &match words.value("directory") {
+            Some(folder) => self.below(at, folder),
+            None => at.clone(),
         };
         if words.has_any(&["backup", "reject-file", "prefix", "suffix"]) {
             self.cannot_name();
@@ -615,53 +745,45 @@ impl<'a> Writes<'a> {
         self.changed_by_a_diff(text.as_deref(), strip, at, at);
     }
 
-    fn changed_by_a_diff(
-        &mut self,
-        text: Option<&str>,
-        strip: Strip,
-        at: At<'_>,
-        at_for_git: At<'_>,
-    ) {
+    fn changed_by_a_diff(&mut self, text: Option<&str>, strip: Strip, at: &At, at_for_git: &At) {
         let read = diff::read(text.unwrap_or_default(), strip);
         if read.files.is_empty() || read.something_not_named {
             self.cannot_name();
         }
         for file in read.files {
             let at = if file.is_from_git { at_for_git } else { at };
-            let named = self.literally(&file.path, at.folder);
+            let named = self.literally(&file.path, at);
             self.put(named, at);
         }
     }
 
-    fn folder_below(&self, folder: Option<&Path>, word: &str) -> Option<PathBuf> {
-        let at = At {
-            folder,
-            is_sure: true,
+    fn below(&self, at: &At, word: &str) -> At {
+        let (folder, folder_is_in_doubt) = match self.name(word, at) {
+            Named::File { path, is_sure } => (Some(path), !is_sure),
+            _ => (None, false),
         };
-        match self.name(word, at) {
-            Named::File(path) => Some(path),
-            _ => None,
+        At {
+            folder,
+            folder_is_in_doubt,
+            is_sure: at.is_sure,
         }
     }
 
-    fn git(&mut self, args: &[String], input: Option<String>, at: At<'_>) {
+    fn git(&mut self, args: &[String], input: Option<String>, at: &At) {
         let words = GitWords::of(args);
         if !matches!(words.name, "mv" | "rm" | "apply") {
             return;
         }
-        let mut folder = at.folder.map(Path::to_path_buf);
+        let mut at = at.clone();
         let mut before = words.before.iter();
         while let Some(word) = before.next() {
             if word == "-C" {
-                folder = before
+                at = before
                     .next()
-                    .and_then(|below| self.folder_below(folder.as_deref(), below));
+                    .map_or_else(At::unknown, |below| self.below(&at, below));
             }
         }
-        let at = At {
-            folder: folder.as_deref(),
-            ..at
-        };
+        let at = &at;
         match words.name {
             "mv" => {
                 let shows_only = GIT_MV
@@ -676,7 +798,7 @@ impl<'a> Writes<'a> {
         }
     }
 
-    fn git_rm(&mut self, args: &[String], at: At<'_>) {
+    fn git_rm(&mut self, args: &[String], at: &At) {
         let Some(words) = self.read(GIT_RM, args) else {
             return;
         };
@@ -695,7 +817,7 @@ impl<'a> Writes<'a> {
         }
     }
 
-    fn git_apply(&mut self, args: &[String], input: Option<String>, at: At<'_>) {
+    fn git_apply(&mut self, args: &[String], input: Option<String>, at: &At) {
         let Some(words) = self.read(GIT_APPLY, args) else {
             return;
         };
@@ -711,10 +833,16 @@ impl<'a> Writes<'a> {
             Some(Ok(count)) => Strip::Leading(count),
             Some(Err(_)) => return self.cannot_name(),
         };
-        let mut top = at.folder.map(|folder| self.top_of_the_checkout(folder));
-        let mut folder = at.folder.map(Path::to_path_buf);
+        let mut top = At {
+            folder: at
+                .folder
+                .as_deref()
+                .map(|folder| self.top_of_the_checkout(folder)),
+            ..at.clone()
+        };
+        let mut folder = at.clone();
         if let Some(below) = words.value("directory") {
-            top = self.folder_below(top.as_deref(), below);
+            top = self.below(&top, below);
             folder.clone_from(&top);
         }
         let texts: Vec<Option<String>> = if words.operands().is_empty() {
@@ -733,23 +861,12 @@ impl<'a> Writes<'a> {
                 .collect()
         };
         for text in texts {
-            self.changed_by_a_diff(
-                text.as_deref(),
-                strip,
-                At {
-                    folder: folder.as_deref(),
-                    ..at
-                },
-                At {
-                    folder: top.as_deref(),
-                    ..at
-                },
-            );
+            self.changed_by_a_diff(text.as_deref(), strip, &folder, &top);
         }
     }
 
     fn top_of_the_checkout(&self, folder: &Path) -> PathBuf {
-        let folder = normal(&self.base.join(folder));
+        let folder = self.whole_path_of(folder);
         folder
             .ancestors()
             .find(|above| above.join(".git").exists())
@@ -757,24 +874,20 @@ impl<'a> Writes<'a> {
             .to_path_buf()
     }
 
-    fn script(&mut self, code: &str, interpreter: &str, at: At<'_>) {
+    fn script(&mut self, code: &str, interpreter: &str, at: &At) {
         let written = script::written_by(code, interpreter);
         if written.something_not_named {
             self.cannot_name();
         }
-        let at = At {
-            folder: at.folder.filter(|_| !written.moves_to_another_folder),
-            ..at
-        };
+        let mut at = at.clone();
+        at.folder.take_if(|_| written.moves_to_another_folder);
+        let at = &at;
         for target in written.targets {
             match target {
                 Target::File(path) => self.write_from_a_script(&path, at),
                 Target::Copy { from, to } => {
-                    let is_a_folder = to.ends_with('/')
-                        || matches!(
-                            self.literally(&to, at.folder),
-                            Named::File(path) if path.is_dir() || self.folders_made.contains(&path)
-                        );
+                    let is_a_folder =
+                        to.ends_with('/') || self.holds_files(&self.literally(&to, at));
                     match from {
                         _ if !is_a_folder => self.write_from_a_script(&to, at),
                         Some(from) => match Path::new(&from).file_name() {
@@ -791,14 +904,14 @@ impl<'a> Writes<'a> {
         }
     }
 
-    fn write_from_a_script(&mut self, path: &str, at: At<'_>) {
+    fn write_from_a_script(&mut self, path: &str, at: &At) {
         let the_shell_may_have_changed_it = the_shell_changes(&path.replace('{', ""));
         let named = if path.is_empty() {
             Named::NoFile
-        } else if the_shell_may_have_changed_it {
+        } else if the_shell_may_have_changed_it || path.contains(FILLED_IN_LATER) {
             Named::Unknown
         } else {
-            self.literally(path, at.folder)
+            self.literally(path, at)
         };
         self.put(named, at);
     }

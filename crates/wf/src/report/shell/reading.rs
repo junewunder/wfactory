@@ -1,11 +1,12 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::scope::Input;
-use super::sure::Sure;
+use super::scope::{Input, Target};
+use super::sure::{Spot, Stand, Sure};
 use super::through::{self, EVAL, Elsewhere, ExitOfTheWrapper};
 use super::{Joint, Part, Pipeline, Ran, Scope, Simple, Variables, parts};
 
-const MOVES_THE_SHELL: [&str; 3] = ["cd", "pushd", "popd"];
+pub(super) const MOVES_THE_SHELL: [&str; 3] = ["cd", "pushd", "popd"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -60,25 +61,36 @@ pub(super) struct Found {
     pub(super) itself_in_step: Option<usize>,
     pub(super) exit: ExitOfTheWrapper,
     pub(super) input: Input,
-    pub(super) filled_in_later: Option<String>,
+    pub(super) filled_in_later: Vec<String>,
+    pub(super) folder_is_in_doubt: bool,
     pub(super) is_sure: bool,
 }
 
 pub(super) struct Opened {
-    pub(super) targets: Vec<String>,
+    pub(super) before_the_command: usize,
+    pub(super) targets: Vec<Target>,
     pub(super) folder: Option<PathBuf>,
     pub(super) place: Place,
     pub(super) text: Option<String>,
+    pub(super) filled_in_later: Vec<String>,
+    pub(super) folder_is_in_doubt: bool,
+    pub(super) is_only_sometimes: bool,
     pub(super) is_sure: bool,
+}
+
+struct Opening {
+    scope: Scope,
+    folder: Option<PathBuf>,
+    before_the_command: usize,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Step<'a> {
     pub(super) commands: &'a [Simple],
-    redirects_alone: &'a [Simple],
-    subshells: &'a [usize],
-    can_move_the_shell: bool,
-    pub(super) decides_the_next: bool,
+    pub(super) redirects_alone: &'a [Simple],
+    pub(super) subshells: &'a [usize],
+    pub(super) can_move_the_shell: bool,
+    pub(super) follows: Joint,
 }
 
 impl<'a> Step<'a> {
@@ -88,7 +100,7 @@ impl<'a> Step<'a> {
             redirects_alone: &part.redirects_alone,
             subshells: &part.subshells,
             can_move_the_shell: !part.piped && part.then != Joint::Background,
-            decides_the_next: matches!(part.then, Joint::And | Joint::Or),
+            follows: part.follows,
         }
     }
 }
@@ -111,7 +123,7 @@ fn ran_in_pipelines(pipelines: &[Pipeline], variables: Variables, is_there: IsTh
         redirects_alone: &[],
         subshells: &[],
         can_move_the_shell: false,
-        decides_the_next: false,
+        follows: Joint::Sequence,
     });
     ran_in_steps(steps, Scope::from(variables), None, is_there)
         .into_iter()
@@ -145,14 +157,19 @@ fn read_where(command: &str, folder: &Path, is_there: IsThere) -> Reading {
     }
 }
 
-pub(super) fn walk(command: &str, folder: &Path, is_there: IsThere) -> Walked {
+fn walk(command: &str, folder: &Path, is_there: IsThere) -> Walked {
+    walk_with(command, Scope::default(), folder, is_there)
+}
+
+pub(super) fn walk_telling_its_folder(command: &str, folder: &Path) -> Walked {
+    let scope = Scope::that_tells_its_folder();
+    walk_with(command, scope, folder, is_named_plainly)
+}
+
+fn walk_with(command: &str, scope: Scope, folder: &Path, is_there: IsThere) -> Walked {
     let mut walked = Walked::default();
-    Walk::here(is_there).text(
-        command,
-        Scope::default(),
-        Some(folder.to_path_buf()),
-        &mut walked,
-    );
+    let folder = Some(folder.to_path_buf());
+    Walk::here(is_there).text(command, scope, folder, &mut walked);
     walked
 }
 
@@ -252,7 +269,14 @@ impl Walk {
         walked: &mut Walked,
     ) {
         let steps: Vec<Step<'a>> = steps.collect();
-        let sure = Sure::of(&steps);
+        let sure = Sure::of(&steps, &scope);
+        scope.doubtful.clone_from(sure.not_of());
+        let mut openings: BTreeMap<Spot, Opening> = BTreeMap::new();
+        let opening = |scope: Scope, folder: Option<PathBuf>, walked: &Walked| Opening {
+            scope,
+            folder,
+            before_the_command: walked.found.len(),
+        };
         let mut open: &[usize] = &[];
         let mut folders_outside: Vec<Option<PathBuf>> = Vec::new();
         for (nth, step) in steps.into_iter().enumerate() {
@@ -268,16 +292,36 @@ impl Walk {
             open = step.subshells;
             for simple in step.redirects_alone {
                 scope.enter(simple);
-                self.opens(simple, &scope, folder.as_deref(), &sure, walked);
+                let stand = sure.of_redirects_alone(nth);
+                scope.stands_in(folder.as_deref(), stand.folder_is_in_doubt);
+                let opened = opening(scope.clone(), folder.clone(), walked);
+                self.opens(simple, &opened, stand, &sure, walked);
             }
-            for simple in step.commands {
+            for (at, simple) in step.commands.iter().enumerate() {
                 scope.enter(simple);
-                self.opens(simple, &scope, folder.as_deref(), &sure, walked);
-                let found_before = walked.found.len();
+                let spot = (nth, at);
+                let stand = sure.of_the_command(spot);
+                scope.stands_in(folder.as_deref(), stand.folder_is_in_doubt);
+                if sure.opens_a_group_that_redirects(spot) {
+                    let mut around_it = scope.clone();
+                    around_it.stands_in(folder.as_deref(), stand.folder_is_in_doubt_around_it);
+                    openings.insert(spot, opening(around_it, folder.clone(), walked));
+                }
+                if !simple.redirects.is_empty() {
+                    let opened = stand
+                        .closes_what_opened_at
+                        .and_then(|opened| openings.remove(&opened))
+                        .unwrap_or_else(|| opening(scope.clone(), folder.clone(), walked));
+                    self.opens(simple, &opened, stand, &sure, walked);
+                }
+                let (found_before, opened_before) = (walked.found.len(), walked.opened.len());
                 let next = self.simple(simple, nth, &scope, folder.as_deref(), walked);
                 if !sure.is_sure_of(simple) {
                     for found in &mut walked.found[found_before..] {
                         found.is_sure = false;
+                    }
+                    for opened in &mut walked.opened[opened_before..] {
+                        opened.is_sure = false;
                     }
                 }
                 if step.can_move_the_shell {
@@ -291,11 +335,12 @@ impl Walk {
     fn opens(
         &self,
         simple: &Simple,
-        scope: &Scope,
-        folder: Option<&Path>,
+        opening: &Opening,
+        stand: Stand,
         sure: &Sure,
         walked: &mut Walked,
     ) {
+        let scope = &opening.scope;
         let targets = scope.opened_to_write(simple);
         if targets.is_empty() {
             return;
@@ -306,10 +351,14 @@ impl Walk {
             _ => None,
         };
         walked.opened.push(Opened {
+            before_the_command: opening.before_the_command,
             targets,
-            folder: folder.map(Path::to_path_buf),
+            folder: opening.folder.clone(),
             place: self.place.clone(),
             text,
+            filled_in_later: scope.filled_in_later.clone(),
+            folder_is_in_doubt: scope.folder_is_in_doubt,
+            is_only_sometimes: stand.is_only_sometimes,
             is_sure: sure.is_sure_of(simple),
         });
     }
@@ -342,7 +391,13 @@ impl Walk {
                 itself_in_step: Some(nth),
                 exit: read.exit,
                 input: read.input.clone(),
-                filled_in_later: read.filled_in_later,
+                filled_in_later: scope
+                    .filled_in_later
+                    .iter()
+                    .cloned()
+                    .chain(read.filled_in_later)
+                    .collect(),
+                folder_is_in_doubt: scope.folder_is_in_doubt,
                 is_sure: true,
             });
         }

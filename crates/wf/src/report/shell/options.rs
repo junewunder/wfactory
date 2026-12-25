@@ -92,7 +92,12 @@ impl Options {
                 ]
             })
             .collect();
-        if let Some((_, option, on)) = spelled.iter().find(|(whole, ..)| whole == name) {
+        let is_whole = |on: bool| {
+            spelled
+                .iter()
+                .find(move |(whole, _, is_on)| whole == name && *is_on == on)
+        };
+        if let Some((_, option, on)) = is_whole(true).or_else(|| is_whole(false)) {
             return Some((*option, *on));
         }
         let mut shortened = spelled.iter().filter(|(whole, ..)| whole.starts_with(name));
@@ -281,6 +286,15 @@ mod tests {
         assert!(read("--no-verify").unwrap().has("no-verify"));
         assert!(!read("-n --verify").unwrap().has("no-verify"));
         assert_eq!(read("--forc"), None);
+    }
+
+    #[test]
+    fn an_option_the_table_spells_out_wins_over_another_one_turned_off() {
+        for table in [["keep?", "no-keep="], ["no-keep=", "keep?"]] {
+            let read = |arg: &str| Options(Vec::leak(table.to_vec())).read(&[arg.to_owned()]);
+            assert_eq!(read("--no-keep=x").unwrap().value("no-keep"), Some("x"));
+            assert_eq!(read("--keep=x").unwrap().value("keep"), Some("x"));
+        }
     }
 
     #[test]
