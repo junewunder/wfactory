@@ -257,12 +257,14 @@ mod tests {
         assert!(!tree.exists());
     }
 
+    #[cfg(target_os = "linux")]
     fn costing(milliseconds: u32) -> String {
         format!(
             "#[test]\nfn costs() {{ let used = || std::fs::read_to_string(\"/proc/thread-self/schedstat\").unwrap().split(' ').next().unwrap().parse::<u64>().unwrap(); while used() < {milliseconds}_000_000 {{ for n in 0..100_000 {{ std::hint::black_box(n); }} }} }}\n"
         )
     }
 
+    #[cfg(target_os = "linux")]
     fn checked_as_a_unit(checkout: &Checkout) -> (Result<(), String>, String) {
         let refused_in = || {
             Ok(RefusedIn::PackagesOf {

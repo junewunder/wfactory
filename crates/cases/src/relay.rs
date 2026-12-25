@@ -5,14 +5,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, anyhow};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::io::Errno;
-use rustix::pipe::fcntl_getpipe_size;
+use rustix::io::{Errno, ioctl_fionread};
 
 const LOOKS_FOR_THE_END_EVERY: Timespec = Timespec {
     tv_sec: 0,
     tv_nsec: 50_000_000,
 };
 const READS_AT_ONCE: usize = 64 * 1024;
+const LEFT_FOR_PROCESSES_THAT_OUTLIVE_THE_COMMAND: usize = 64 * 1024;
 
 pub(crate) fn keeping_output<T>(
     mut asked: Command,
@@ -40,7 +40,8 @@ fn relay(mut from: PipeReader, kept: &mut File, ended: &AtomicBool) -> std::io::
     let mut left_after_the_end = None;
     loop {
         if left_after_the_end.is_none() && ended.load(Ordering::Acquire) {
-            left_after_the_end = Some(fcntl_getpipe_size(&from)?);
+            let unread = usize::try_from(ioctl_fionread(&from)?).map_err(std::io::Error::other)?;
+            left_after_the_end = Some(unread + LEFT_FOR_PROCESSES_THAT_OUTLIVE_THE_COMMAND);
         }
         let at_most = left_after_the_end.map_or(READS_AT_ONCE, |left| left.min(READS_AT_ONCE));
         if at_most == 0 {
@@ -102,5 +103,11 @@ mod tests {
         let began = os::call_began();
         assert_eq!(kept_of("setsid sleep 30 & echo said"), "said\n");
         assert!(began.elapsed().as_secs() < 20);
+    }
+
+    #[test]
+    fn a_process_that_never_stops_writing_does_not_keep_the_relay_reading() {
+        let output = kept_of("echo said; setsid yes &");
+        assert!(output.starts_with("said\n"));
     }
 }

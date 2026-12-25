@@ -1,0 +1,21 @@
+#!/bin/sh
+output=
+object=
+before=
+for argument in "$@"; do
+    case $before in
+    -o) output=$argument ;;
+    esac
+    case $argument in
+    -E) echo '"clang"' ;;
+    *.o) object=${object:-$argument} ;;
+    esac
+    before=$argument
+done
+if [ -z "$output" ]; then
+    exit 0
+elif [ "$object" = "$output" ] || [ -z "$object" ]; then
+    : > "$output"
+else
+    cp "$object" "$output"
+fi
