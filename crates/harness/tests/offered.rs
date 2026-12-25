@@ -94,7 +94,8 @@ fn refused(state: &Path, step: [&str; 3], command: &str) -> String {
 fn refused_in(state: &Path, step: Option<[&str; 3]>, command: &str) -> String {
     let answers = answers(state, step, &typed(command));
     let [answer] = answers.as_slice() else {
-        panic!("not one answer to {command:?}: {answers:#?}");
+        let broke = logged(state, "guard.broke");
+        panic!("not one answer to {command:?}: {answers:#?}, and these guards broke: {broke:#?}");
     };
     let answer = &answer["hookSpecificOutput"];
     assert_eq!(answer["permissionDecision"], "deny", "{answer}");
@@ -459,6 +460,23 @@ fn with_no_tool_server_the_answer_is_a_shell_command_that_starts_the_job_and_is_
         shown.to_string().contains("pull_request_lands"),
         "{started:?}: {shown}"
     );
+}
+
+#[test]
+fn a_command_is_refused_while_another_process_still_makes_the_state_database() {
+    let world = support::World::new();
+    let state = world.at("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let making = state_sql(&state);
+    making
+        .execute_batch("PRAGMA journal_mode = WAL; BEGIN IMMEDIATE; CREATE TABLE unit (id INTEGER)")
+        .unwrap();
+    let said = refused_in(&state, None, "cargo xtask check");
+    assert!(
+        said.contains("--slot full-check -- cargo xtask check`"),
+        "{said}"
+    );
+    assert_eq!(logged(&state, "guard.broke"), [Value::Null; 0]);
 }
 
 #[test]

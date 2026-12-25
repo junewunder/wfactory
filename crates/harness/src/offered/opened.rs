@@ -25,11 +25,7 @@ struct Held {
 impl Opened {
     pub fn by(event: &Event, hand: &Hand<'_, ()>, checkout: &Path) -> anyhow::Result<Opened> {
         let state_dir = hand.state_dir();
-        let state = state_dir
-            .join(wf::DATABASE_FILE)
-            .exists()
-            .then(|| state(state_dir))
-            .transpose()?;
+        let state = state_once_made(state_dir)?;
         let ids = match &state {
             Some(state) => SessionIds::on_record(state, &event.app.to_string(), &event.session)?,
             None => SessionIds::of(|name| std::env::var(name).ok())
@@ -112,6 +108,16 @@ impl Held {
                 .flat_map(|asked| &asked.may_start)
                 .any(|job| job.name == found.runs.name)
     }
+}
+
+fn state_once_made(state_dir: &Path) -> anyhow::Result<Option<Connection>> {
+    if !state_dir.join(wf::DATABASE_FILE).exists() {
+        return Ok(None);
+    }
+    let state = state(state_dir)?;
+    let schema: i64 = state.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let has_its_tables = schema != 0;
+    Ok(has_its_tables.then_some(state))
 }
 
 fn holders(
