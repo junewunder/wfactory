@@ -1,0 +1,2 @@
+What changed: `report instructions --checkout DIR` lists every instruction file of a repository, which of Claude Code, Codex and Cursor reads it and when, its words, the copies among them, and the words every session of each app carries. --json gives the same facts. It needs no factory and changes no file.
+What to do: Nothing. Run it before you move or trim a repository's AGENTS.md, CLAUDE.md, rules or skills.

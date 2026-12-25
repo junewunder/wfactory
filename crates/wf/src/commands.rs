@@ -165,6 +165,9 @@ pub fn execute(
         Command::Report(ReportCommand::Decisions(asked)) => {
             show_decisions(asked, state_dir, now, out)
         }
+        Command::Report(ReportCommand::Instructions(asked)) => {
+            out.show(&instructions::list(&asked.checkout)?)
+        }
         Command::StateDir => out.show(&StateDir {
             state_dir: state_dir.to_path_buf(),
         }),

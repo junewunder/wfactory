@@ -13,6 +13,7 @@ anyhow.workspace = true
 change-notes.workspace = true
 checked-out.workspace = true
 globset.workspace = true
+instructions.workspace = true
 machines.workspace = true
 clap = { workspace = true, features = ["string"] }
 jiff.workspace = true

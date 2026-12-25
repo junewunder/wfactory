@@ -17,6 +17,22 @@ pub enum ReportCommand {
         after_help = "Reads the owner.acted events in log.db, which every owner's command logs, and the runs in state.db. A run's list goes on until the next run starts, so what was decided after it ended is in it. What was decided before the first run is in no list. Titles are as they stood when the decision was made. --json gives each event whole, with what stood at the time: a unit's state and latest note, or a run's lanes and stop time before and after. For an owner's commands in every run, see log --name owner.acted."
     )]
     Decisions(DecisionsAsked),
+    #[command(
+        about = "List every instruction file in a repository: its words, which agent app reads it and when, and what every session of each app carries",
+        after_help = "It covers Claude Code, Codex and Cursor, changes no file, needs no factory and leaves no state directory behind. It lists AGENTS.md, CLAUDE.md and what they import, rules, skills and commands, from the files git tracks and the new ones git does not ignore. The apps also read what git ignores, so a file with a fixed name, such as CLAUDE.md, CLAUDE.local.md, AGENTS.md or AGENTS.override.md, is listed when git ignores it too, at the top and in every folder with a file git does not ignore, there or further down. Rules, skills and commands that git ignores are left out.\n\nWHEN is for a session started at the top of the repository. In every session: the app hands it over at the start. Working in a folder: once the session touches a file there. Started in a folder: only a session started there gets it. For certain paths: once the session touches a file that matches. When the model picks it: the session has seen its description, or for Codex its name and path, and opens the rest itself. READS is the words that app takes from the file then, so it leaves out front matter, for Claude Code also block comments, and for Codex what is past the first 32 KiB.\n\nThe rules are those each app has without settings: claudeMdExcludes, Codex's project_doc_fallback_filenames and the like are not read. Files above the repository or in the home directory, subagents and plugins are not listed. Copies are files with the same text at different paths; a link is not a copy, and is named under READ AS."
+    )]
+    Instructions(InstructionsAsked),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct InstructionsAsked {
+    #[arg(
+        long,
+        value_name = "DIR",
+        default_value = ".",
+        help = "A directory in the repository to list, which is listed whole from its top"
+    )]
+    pub checkout: PathBuf,
 }
 
 #[derive(Debug, clap::Args)]
@@ -77,6 +93,7 @@ impl ReportCommand {
         match self {
             ReportCommand::Tools(_) => "report tools",
             ReportCommand::Decisions(_) => "report decisions",
+            ReportCommand::Instructions(_) => "report instructions",
         }
     }
 }

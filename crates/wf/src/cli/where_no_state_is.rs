@@ -29,7 +29,10 @@ impl Command {
         }
         let answers_without_state = matches!(
             self,
-            Command::RepoChecks(_) | Command::StateDir | Command::Machine(MachineCommand::Show)
+            Command::RepoChecks(_)
+                | Command::Report(ReportCommand::Instructions(_))
+                | Command::StateDir
+                | Command::Machine(MachineCommand::Show)
         );
         fails_if(self.only_reads_what_is_recorded() && !answers_without_state)
     }

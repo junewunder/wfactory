@@ -21,6 +21,7 @@ mod hand;
 pub mod hook;
 mod hosts;
 mod install;
+mod instructions_view;
 mod issue_needs;
 mod job;
 mod job_run;
@@ -225,6 +226,10 @@ fn run_command(
     }
     if let Command::RepoChecks(asked) = command {
         Output::of(global.json).show(&repo_checks::list(&asked.folder)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Command::Report(ReportCommand::Instructions(asked)) = command {
+        Output::of(global.json).show(&instructions::list(&asked.checkout)?)?;
         return Ok(ExitCode::SUCCESS);
     }
     run_where(command.where_no_state_is(), global, command.name(), execute)
