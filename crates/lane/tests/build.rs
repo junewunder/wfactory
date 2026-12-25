@@ -377,7 +377,7 @@ fn crash_after_launch(harness: &Harness, claim: &Claim) {
     assert!(crashed.is_err());
 }
 
-fn starts_of_os(os: &os::Scripted) -> Vec<JobSpec> {
+fn starts_of_os(os: &test_services::Scripted) -> Vec<JobSpec> {
     os.starts()
         .into_iter()
         .filter(|spec| spec.command.first().map(String::as_str) == Some(COMMAND))

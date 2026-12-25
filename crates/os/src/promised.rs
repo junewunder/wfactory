@@ -145,7 +145,7 @@ impl JobSpec {
         self.memory_needed.is_some() || !self.slots.is_empty() || self.tells_when_launched()
     }
 
-    pub(crate) fn tells_when_launched(&self) -> bool {
+    pub fn tells_when_launched(&self) -> bool {
         self.memory_needed.is_some() || !self.until_stopped
     }
 
@@ -357,7 +357,11 @@ impl Gate {
         self.line.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn everyone_in_line(&self) -> Vec<InLine> {
+    pub fn everyone_reserved(&self) -> Vec<Reserved> {
+        self.reserved().values().cloned().collect()
+    }
+
+    pub fn everyone_in_line(&self) -> Vec<InLine> {
         self.line()
             .values()
             .map(|ticket| InLine {

@@ -10,8 +10,9 @@ use jobs::Request;
 use lane::{Clock, Cx, Keeper, Kept, Member, Mode, Outcome, Programs, Stop};
 use machines::Machine;
 use machines::unit::State;
-use os::{AnotherLooksFirst, How, Observed, Os};
+use os::{How, Observed, Os};
 use support::{Harness, SessionPlan, ask, ended, exited, outcome_of};
+use test_services::AnotherLooksFirst;
 use tracker::{Run, RunId, Runs, StopTime, Tracker, Unit, Up};
 
 const LANE: &str = "lane-1";
@@ -1755,7 +1756,12 @@ fn a_run_stops_the_gate_its_stack_lander_left_when_no_other_takes_over_and_only_
     );
 }
 
-fn records_first(harness: &Harness, os: &os::Scripted, name: &os::JobName, other_stops_it: bool) {
+fn records_first(
+    harness: &Harness,
+    os: &test_services::Scripted,
+    name: &os::JobName,
+    other_stops_it: bool,
+) {
     let mut store = harness.store();
     let mut jobs = jobs::Jobs::new(&mut store, os);
     let job = jobs.by_name(name).unwrap().unwrap();

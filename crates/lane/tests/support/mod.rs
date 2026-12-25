@@ -19,8 +19,9 @@ use lane::{
     SessionEnv, Settings, Setup, Stop, Submitted, Transcript, Verdict, VirtualClock, Worker,
     Workspace,
 };
-use os::{End, How, JobSpec, Observed, Scripted};
+use os::{End, How, JobSpec, Observed};
 use store::Store;
+use test_services::Scripted;
 use tracing::field::{Field, Visit};
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context;

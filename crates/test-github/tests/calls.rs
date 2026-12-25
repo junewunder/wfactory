@@ -198,3 +198,45 @@ fn the_issue_api_keeps_any_text_as_it_was_and_refuses_a_call_it_does_not_know() 
         );
     }
 }
+
+#[test]
+fn an_issue_the_state_folder_holds_is_listed_by_its_label_until_it_is_closed() {
+    let fake = Fake::new();
+    let held = fake.state().join("issue");
+    std::fs::create_dir(&held).unwrap();
+    for (number, label) in [("101", "ready"), ("102", "someday")] {
+        let issue = format!(
+            r#"{{"number":{number},"title":"Greet","body":"","state":"OPEN","labels":[{{"name":"{label}"}}]}}"#
+        );
+        std::fs::write(held.join(number), issue).unwrap();
+    }
+    let listed = || {
+        let search = ["issue", "list", "--repo", "o/r", "--search", "label:ready"];
+        text(&fake.answers(&search).stdout).to_owned()
+    };
+    let shows = |state: &str| {
+        let answer = fake.answers(&["issue", "view", "101", "--repo", "o/r"]);
+        assert!(text(&answer.stdout).contains(state), "{answer:?}");
+    };
+    assert!(listed().contains("\"number\": 101"), "{}", listed());
+    assert!(!listed().contains("102"), "{}", listed());
+    shows("\"stateReason\": null");
+
+    let close = [
+        "issue",
+        "close",
+        "101",
+        "--repo",
+        "o/r",
+        "--comment",
+        "done",
+    ];
+    let closed = fake.answers(&close);
+    assert!(closed.status.success(), "{closed:?}");
+    assert_eq!(listed(), "[]\n");
+    shows("\"stateReason\": \"COMPLETED\"");
+    let said = std::fs::read_to_string(fake.state().join("issue_comments-101")).unwrap();
+    assert_eq!(said, "\"done\"\n");
+    let unknown = fake.answers(&["issue", "close", "7"]);
+    assert_eq!(unknown.status.code(), Some(1), "{unknown:?}");
+}

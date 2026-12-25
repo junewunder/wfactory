@@ -1,9 +1,12 @@
 #[cfg(false)]
 #[path = "../program/main.rs"]
 mod compiled_by_the_build_script;
+mod fake_gh;
 
 use std::io::{Error, Result};
 use std::path::Path;
+
+pub use fake_gh::{FakeGh, Place, fork_opens_from, state_in};
 
 const COMPILED: &str = concat!(env!("OUT_DIR"), "/gh");
 const LONGEST_FIRST_LINE: usize = 255;

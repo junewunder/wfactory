@@ -311,7 +311,7 @@ mod tests {
 
     #[test]
     fn a_service_manager_that_used_up_its_time_is_asked_no_more_and_named_once() {
-        let os = os::Scripted::new();
+        let os = test_services::Scripted::new();
         let brief = AsksBriefly::within(&os, os::Disk::read, Duration::ZERO);
         let name = os::JobName::new("wf-1-1").unwrap();
         assert!(!brief.has_time_left());
@@ -326,7 +326,7 @@ mod tests {
 
     #[test]
     fn processor_time_the_service_manager_does_not_tell_is_named_as_not_read() {
-        let os = os::Scripted::new();
+        let os = test_services::Scripted::new();
         let brief = AsksBriefly::within(&os, os::Disk::read, Duration::from_secs(60));
         let name = os::JobName::new("wf-1-1").unwrap();
         os.set_cpu_used(&name, Duration::from_millis(130));
@@ -346,7 +346,7 @@ mod tests {
             std::thread::sleep(Duration::from_secs(120));
             Err(String::from("too late"))
         }
-        let os = os::Scripted::new();
+        let os = test_services::Scripted::new();
         let brief = AsksBriefly::within(&os, hangs, Duration::from_secs(60));
         let why = brief.disk(std::path::Path::new("/")).unwrap_err();
         assert_eq!(why, "the disk gave no answer within 1s");

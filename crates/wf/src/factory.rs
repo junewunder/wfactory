@@ -14,6 +14,7 @@ mod landing;
 mod mcp;
 mod needed_checks;
 mod news;
+mod rehearsed;
 mod run_changes;
 mod schedule;
 mod session_settings;
@@ -42,6 +43,7 @@ use crate::start::{DEFAULT_START_TEXT_BYTES, StartLine};
 
 pub use chosen::{Chosen, ChosenBy};
 pub use clock::SystemClock;
+pub use rehearsed::{Rehearsed, Stage};
 
 pub const DEFAULT_MODEL: &str = "opus";
 const DEFAULT_IDLE: SignedDuration = SignedDuration::from_secs(5);

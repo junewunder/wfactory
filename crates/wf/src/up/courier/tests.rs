@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex};
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{Clock, Keeper, Kept, VirtualClock};
-use os::{Observed, Scripted};
+use os::Observed;
 use store::Store;
+use test_services::Scripted;
 use tracker::{
     AskedBy, Cause, LONGEST_MESSAGE_PAUSE, Message, MessageOption, NewQuestion, NewsKind,
     QuestionOption, Runs, StopTime, Tracker, UnitId, Up,

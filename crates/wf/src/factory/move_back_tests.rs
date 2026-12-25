@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use clap::Parser;
 use jiff::{SignedDuration, Timestamp};
-use os::{Build, Call, End, How, JobName, Observed, Scripted, Unreachable};
+use os::{Build, End, How, JobName, Observed, Unreachable};
 use rusqlite::{Connection, OpenFlags};
+use test_services::{Call, Scripted};
 use tracker::{HandOff, LanderTakes, Runs, Tracker, UnitId};
 
 use super::Factory;

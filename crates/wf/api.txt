@@ -524,6 +524,11 @@ field SessionTool::input_schema: serde_json::Value
 field SessionTool::name: String
 field SincePass::oldest_first: Vec<String>
 field SincePass::passed: String
+field Stage::clock: &'a dyn lane::clock::Clock
+field Stage::os: &'a dyn os::Os
+field Stage::root: &'a std::path::Path
+field Stage::state_dir: &'a std::path::Path
+field Stage::worker: std::sync::Arc<dyn Worker + Send + Sync>
 field Standing::on: On
 field Standing::stands: Stands
 field Standing::title: String
@@ -1982,6 +1987,7 @@ fn Factory::proves_new_tests(self) -> Factory, in impl Factory
 fn Factory::pull_requests(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::queue_cap(self, u32) -> Factory, in impl Factory
 fn Factory::queued_lane(self, &str, &[&str]) -> Factory, in impl Factory
+fn Factory::rehearsed(self) -> Result<Rehearsed, String>, in impl Factory
 fn Factory::remote(self, &str, &str) -> Factory, in impl Factory
 fn Factory::requires(self, &str) -> Factory, in impl Factory
 fn Factory::scope(self, Scope) -> Factory, in impl Factory
@@ -2156,6 +2162,12 @@ fn RedAtBase::describe(&self) -> String, in impl RedAtBase
 fn Refusal::describe(&self) -> String, in impl Refusal
 fn Refusal::is_verdict_on_the_work(&self) -> bool, in impl Refusal
 fn Refusal::name(&self) -> &'static str, in impl Refusal
+fn Rehearsed::asks_probes(&self, &Stage<'_>) -> anyhow::Result<()>, in impl Rehearsed
+fn Rehearsed::branch(&self) -> (&str, &str), in impl Rehearsed
+fn Rehearsed::lands_once(&self, &Stage<'_>) -> anyhow::Result<Vec<String>>, in impl Rehearsed
+fn Rehearsed::lane_kinds(&self) -> Vec<String>, in impl Rehearsed
+fn Rehearsed::program_kinds(&self) -> Vec<String>, in impl Rehearsed
+fn Rehearsed::works_once(&self, &str, &Stage<'_>) -> anyhow::Result<Vec<String>>, in impl Rehearsed
 fn Resolver::name(&self) -> &str, in impl Resolver
 fn Resolver::new(impl Into<String>, impl IntoIterator<Item = impl Into<String>>, ResolveFn) -> Result<Resolver, lane::error::Error>, in impl Resolver
 fn Resolver::numbers(impl Into<String>, impl AsRef<str>) -> Resolver, in impl Resolver
@@ -2453,6 +2465,7 @@ fn machines::Machine::on(self, Self::Event) -> Option<Self>
 fn os::JobSpec::command_in_dir(&self) -> Vec<std::ffi::OsString>, in impl os::JobSpec
 fn os::JobSpec::promise_env(&self) -> Vec<(String, String)>, in impl os::JobSpec
 fn os::JobSpec::promises(&self) -> bool, in impl os::JobSpec
+fn os::JobSpec::tells_when_launched(&self) -> bool, in impl os::JobSpec
 fn os::Os::admission(&self) -> Result<os::promised::Admission, os::promised::NotAdmitted>
 fn os::Os::cores(&self) -> os::cores::Cores
 fn os::Os::cpu_used(&self, &os::name::JobName) -> Result<Option<std::time::Duration>, os::Unreachable>
@@ -4600,6 +4613,7 @@ struct QueueHeld, open
 struct Ran, open
 struct RedAtBase, open
 struct RefusedTry, open
+struct Rehearsed
 struct Resolver
 struct ReviewAsk, open
 struct Revision
@@ -4613,6 +4627,7 @@ struct SessionEnv, open
 struct SessionRef
 struct SessionTool, open
 struct SincePass, open
+struct Stage<'a>, open
 struct Standing, open
 struct Started, open
 struct SystemClock, open

@@ -9,8 +9,8 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex, Weak};
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{Clock, VirtualClock};
-use os::Scripted;
 use rusqlite::OptionalExtension;
+use test_services::Scripted;
 
 use super::left_behind::LeftBehind;
 use super::{Harness, PanicAt};

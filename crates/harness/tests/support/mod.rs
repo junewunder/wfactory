@@ -456,7 +456,7 @@ pub fn has_a_running_lane(state: &Path, launched_at: jiff::Timestamp) {
         ),
         sandbox: None,
     };
-    jobs::Jobs::new(&mut store, &os::Scripted::new())
+    jobs::Jobs::new(&mut store, &test_services::Scripted::new())
         .launch(&lane, "keeper", launched_at)
         .unwrap();
 }

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use crate::{
+use os::{
     ADMISSION_WAIT, Admission, Cores, Disk, ForgetError, Gate, HeldFolder, HeldPeak, InLine,
     InstallError, Installed, JobName, JobSpec, Lingering, Memory, NotAdmitted, Observed, Os,
     Promised, Reserved, Service, StartError, TimedCommand, Unreachable, WithFiles, fence_refusal,
@@ -619,7 +619,7 @@ impl Os for Scripted {
     }
 
     fn reserved(&self) -> Result<Vec<Reserved>, Unreachable> {
-        Ok(self.gate.reserved().values().cloned().collect())
+        Ok(self.gate.everyone_reserved())
     }
 
     fn line(&self) -> Result<Vec<InLine>, Unreachable> {
@@ -639,7 +639,7 @@ mod tests {
     use std::time::Duration;
 
     use super::{Call, Scripted};
-    use crate::{
+    use os::{
         Cores, ForgetError, JobName, JobSpec, Memory, Observed, Os, Sandbox, StartError,
         Unreachable,
     };

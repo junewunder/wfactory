@@ -118,7 +118,7 @@ pub(super) struct SettingsThatChange {
 mod tests {
     use std::path::Path;
 
-    use os::Scripted;
+    use test_services::Scripted;
 
     use crate::factory::up::tests::{
         Sleeps, asks_no_worker, open_run, up_acting, up_of, up_said, up_sleeping,
@@ -413,7 +413,7 @@ mod tests {
                 assert!(
                     !os.calls()
                         .iter()
-                        .any(|call| matches!(call, os::Call::StartService { .. })),
+                        .any(|call| matches!(call, test_services::Call::StartService { .. })),
                     "{case}: no keeper starts"
                 );
             }

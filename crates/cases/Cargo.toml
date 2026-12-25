@@ -31,4 +31,5 @@ wf.workspace = true
 [dev-dependencies]
 store.workspace = true
 test-log.workspace = true
+test-services.workspace = true
 uuid.workspace = true

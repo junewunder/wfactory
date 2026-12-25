@@ -579,6 +579,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Decide with the owner which commands say a unit is done.
    Done when each check runs from a clean work tree and fails on work known to be wrong.
 4. **Write one kind's program and work it by hand.**
+   Give the factory a test of the program first: name the crate `test-factory` as a dev-dependency, make the `Factory` in a function of the package's library, and hand that to `test_factory::rehearse`, as `examples/two-trackers/tests/change.rs` does.
+   The test says what each session does and how each check ends, runs the lanes and the lander until nothing moves, and reads what landed, what each session was told and each unit's state.
+   It runs in a process of its own whose PATH holds only git and a stand-in for `gh`, so the program meets no systemd, no network and no agent app; a command the test gave no answer for fails it, and so does a program that never ends, each with the step it was on.
+   Scheduled functions and the stack lander do not run there.
    Add a few units and `take` each in an owner's session, so the program, its gate and its landing run before any lane does.
    Done when units have landed this way with no fix to the factory between them.
 5. **Say where work comes from.**

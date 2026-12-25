@@ -390,7 +390,8 @@ pub(super) mod tests {
     use std::path::Path;
 
     use clap::Parser;
-    use os::{Lingering, Scripted};
+    use os::Lingering;
+    use test_services::Scripted;
 
     use super::Factory;
     use crate::cli::{FactoryCli, FactoryCommand};

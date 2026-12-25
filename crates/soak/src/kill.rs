@@ -137,8 +137,8 @@ mod tests {
     use std::time::Instant;
 
     use jiff::Timestamp;
-    use os::Scripted;
     use store::Store;
+    use test_services::Scripted;
 
     use super::*;
     use crate::fault::{Inject, Run, named};

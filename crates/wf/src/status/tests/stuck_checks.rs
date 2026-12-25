@@ -87,7 +87,15 @@ fn pass() -> Value {
 }
 
 fn under_the_stuck_unit(store: &mut Store) -> Vec<String> {
-    let shown = status(store, &os::Scripted::new(), at(9), None, &NO_SCOPES, None).unwrap();
+    let shown = status(
+        store,
+        &test_services::Scripted::new(),
+        at(9),
+        None,
+        &NO_SCOPES,
+        None,
+    )
+    .unwrap();
     let json = serde_json::to_value(&shown).unwrap();
     assert_eq!(json["needs_the_owner"]["stuck"][0]["cause"], "unclassified");
     let text = shown.human();

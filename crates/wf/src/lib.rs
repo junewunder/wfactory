@@ -65,7 +65,7 @@ use crate::output::Output;
 pub use crate::checks::{ChecksAt, LatestStackGate};
 pub use crate::cli::parse_report_window;
 pub use crate::commands::{DATABASE_FILE, PLAIN_WF_RUNS_NO_PROBES, since_micros, table};
-pub use crate::factory::{DEFAULT_MODEL, Factory, SystemClock};
+pub use crate::factory::{DEFAULT_MODEL, Factory, Rehearsed, Stage, SystemClock};
 pub use crate::hand::Hand;
 pub use crate::install::Install;
 pub use crate::logging::log_path;

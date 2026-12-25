@@ -118,7 +118,7 @@ fn start_job_refuses_low_disk_even_without_a_memory_need_or_slot() {
         harness
             .os
             .calls()
-            .contains(&os::Call::Disk(harness.state_dir.clone()))
+            .contains(&test_services::Call::Disk(harness.state_dir.clone()))
     );
 }
 

@@ -8,8 +8,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+jiff.workspace = true
 os.workspace = true
 
 [dev-dependencies]
-jiff.workspace = true
 tempfile.workspace = true

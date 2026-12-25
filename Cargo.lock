@@ -147,6 +147,7 @@ dependencies = [
  "store",
  "tempfile",
  "test-log",
+ "test-services",
  "toml",
  "tracing",
  "tracker",
@@ -615,6 +616,7 @@ dependencies = [
  "strum",
  "tempfile",
  "test-log",
+ "test-services",
  "thiserror",
  "toml",
  "toml_edit",
@@ -1311,10 +1313,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "test-factory"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "lane",
+ "machines",
+ "os",
+ "rusqlite",
+ "serde_json",
+ "store",
+ "tempfile",
+ "test-github",
+ "test-services",
+ "tracing-subscriber",
+ "tracker",
+ "uuid",
+ "wf",
+]
+
+[[package]]
 name = "test-github"
 version = "0.1.0"
 dependencies = [
+ "jiff",
+ "lane",
  "os",
+ "serde_json",
  "tempfile",
 ]
 
@@ -1551,6 +1576,7 @@ dependencies = [
  "strum",
  "tempfile",
  "test-log",
+ "test-services",
  "thiserror",
  "tracing",
  "tracing-subscriber",
@@ -1565,6 +1591,7 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "tempfile",
+ "test-factory",
  "test-services",
  "wf",
 ]

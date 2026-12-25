@@ -2,10 +2,12 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use crate::{
+use os::{
     Admission, Cores, Disk, ForgetError, HeldFolder, HeldPeak, InLine, JobName, JobSpec, Memory,
-    NotAdmitted, Observed, Os, Promised, Reserved, Scripted, StartError, Unreachable,
+    NotAdmitted, Observed, Os, Promised, Reserved, StartError, Unreachable,
 };
+
+use crate::Scripted;
 
 type Meanwhile<'a> = Box<dyn FnOnce(&Scripted) + 'a>;
 
