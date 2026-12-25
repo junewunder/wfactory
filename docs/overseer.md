@@ -76,7 +76,7 @@ The owner wants you to start threads and lanes for such problems, so you need no
 ## The loop
 
 1. **Orient.**
-   Read the project notes, which override this guide where they differ, then `status` and `news` on each machine.
+   Read the project notes, which override this guide, then each machine's `status` and `news`, by `--machine` (`hosts list`).
    On a takeover, read the previous overseer's last messages for what it promised.
 2. **Report once, short.**
    Say what needs the owner, or that nothing does, then what runs, what is stuck and what you are doing about it.
