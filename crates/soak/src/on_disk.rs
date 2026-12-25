@@ -183,7 +183,7 @@ mod tests {
                     second: None,
                 })
                 .collect();
-            let os = os::Scripted::new();
+            let os = test_services::Scripted::new();
             let kills = Kills {
                 jobs: "wf-00000001-",
                 os: &os,

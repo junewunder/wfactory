@@ -50,6 +50,13 @@ impl Words {
         }
     }
 
+    pub fn every(&self, name: &str) -> impl Iterator<Item = &str> {
+        self.iter()
+            .zip(self.iter().skip(1))
+            .filter(move |(before, _)| *before == name)
+            .map(|(_, value)| value)
+    }
+
     pub fn field(&self, name: &str) -> &str {
         self.fields(name).next().unwrap_or_default()
     }

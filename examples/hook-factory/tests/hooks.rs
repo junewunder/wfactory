@@ -193,6 +193,11 @@ fn a_failing_function_leaves_its_error_in_the_list_and_the_lane_goes_on_to_its_u
     );
     let by_hand = checkout.run(&["schedule", "run", "fails"]);
     assert!(!by_hand.status.success(), "{by_hand:?}");
+    let (_, warned) = text(&by_hand);
+    assert!(
+        warned.contains("WARN") && warned.contains("schedule.failed"),
+        "a warning shows without a flag: {warned}"
+    );
     assert_eq!(checkout.listed("fails")["last"]["run"], 2);
 }
 

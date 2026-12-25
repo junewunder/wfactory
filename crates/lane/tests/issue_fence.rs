@@ -3092,7 +3092,7 @@ fn a_lane_for_queued_units_with_nothing_queued_stops_beside_a_full_landing_queue
 #[test]
 fn a_lane_that_loses_the_last_place_during_its_look_claims_nothing() {
     let harness = std::rc::Rc::new(Harness::new());
-    let fake = FakeGh::new(&harness);
+    let fake = FakeGh::new(&*harness);
     list_on_github(&fake, &[1, 2]);
     harness.plan(SessionPlan::done("hello, world"));
     let gh = fake.gh();

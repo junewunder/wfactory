@@ -77,7 +77,7 @@ impl Factory {
 }
 
 #[derive(Debug, Serialize)]
-struct LandingLine {
+pub(super) struct LandingLine {
     unit: i64,
     attempt: u32,
     candidate: i64,

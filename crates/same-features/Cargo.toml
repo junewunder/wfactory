@@ -16,11 +16,12 @@ clap = { workspace = true, features = ["string"] }
 hashbrown = { version = "0.17", default-features = false, features = ["default-hasher"] }
 indexmap = "2"
 libc = "0.2"
+log = { version = "0.4", features = ["std"] }
 memchr = "2"
 once_cell = "1"
 proc-macro2 = { workspace = true, features = ["default"] }
 regex.workspace = true
-regex-automata = "0.4"
+regex-automata = { version = "0.4", features = ["default"] }
 rusqlite = { workspace = true, features = ["hooks"] }
 rustix = { workspace = true, features = ["event", "pipe", "process", "system"] }
 serde.workspace = true

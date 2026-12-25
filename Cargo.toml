@@ -34,6 +34,7 @@ follow-ups = { path = "crates/follow-ups" }
 globset = "0.4.18"
 goals = { path = "crates/goals" }
 guards = { path = "crates/guards" }
+guides = { path = "crates/guides" }
 jiff = { version = "1.1.0", features = ["serde"] }
 logdb = { path = "crates/logdb" }
 machines = { path = "crates/machines" }
@@ -62,6 +63,7 @@ strum = { version = "0.28.0", features = ["derive"] }
 syn = { version = "3.0.10", default-features = false, features = ["full", "parsing"] }
 tempfile = "3.27.0"
 synthetic = { path = "crates/synthetic" }
+test-factory = { path = "crates/test-factory" }
 test-github = { path = "crates/test-github" }
 test-log = { path = "crates/test-log" }
 test-services = { path = "crates/test-services" }

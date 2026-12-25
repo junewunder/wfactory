@@ -104,7 +104,7 @@ fn busy() -> (Db, Store) {
 }
 
 fn shown_since(store: &mut Store, shows: Shows, since: Timestamp) -> String {
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     let shown = status(store, &os, at(NOW), Some(since), &NO_SCOPES, None).unwrap();
     Page::of("toy", &shown, store, shows, TimeZone::UTC)
         .unwrap()
@@ -206,7 +206,7 @@ fn the_page_names_the_cause_of_each_unit_in_an_incident_and_leaves_out_an_unclas
     loses_the_network(&mut store, "fetch the parser", 9);
     loses_the_network(&mut store, "fetch the lexer", 9);
     stick(&mut store, "spell the greeting", 10);
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     let shown = status(&mut store, &os, at(NOW), None, &NO_SCOPES, None).unwrap();
     let in_an_incident_once = shown
         .needs_the_owner
@@ -311,7 +311,7 @@ fn the_page_says_when_a_plan_no_lane_waits_for_is_tried_next() {
     };
     lane::take_reading(lane::Plan::Claude, &file, &limits, at(NOW), at(NOW)).unwrap();
     let why = lane::read_usage(&file).pause(at(NOW), 8).unwrap().why;
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     let mut shown = status(&mut store, &os, at(NOW), None, &NO_SCOPES, None).unwrap();
     shown.with_plans(
         at_8_percent(&[lane::Plan::Claude, lane::Plan::Codex]),
@@ -413,7 +413,7 @@ fn a_page_is_replaced_whole_and_keeps_who_may_read_it() {
     use std::os::unix::fs::PermissionsExt;
 
     let (_db, mut store) = busy();
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     let shown = status(&mut store, &os, at(NOW), None, &NO_SCOPES, None).unwrap();
     let page = Page::of("toy", &shown, &mut store, Shows::Everything, TimeZone::UTC).unwrap();
     let folder = tempfile::tempdir().unwrap();
@@ -444,7 +444,7 @@ fn a_lane_whose_job_waits_for_a_build_folder_shows_who_holds_it() {
         .into_iter()
         .find(|unit| unit.title == "print the greeting")
         .unwrap();
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     let output = tempfile::tempdir().unwrap();
     let mut request = super::job_request("cargo test", "/tree", output.path());
     request.tag = Some(format!("t{}.a{}.e1.c0.r1", unit.id, unit.attempt));

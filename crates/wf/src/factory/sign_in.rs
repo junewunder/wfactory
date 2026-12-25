@@ -140,7 +140,7 @@ impl Factory {
 
 #[cfg(test)]
 mod tests {
-    use os::Scripted;
+    use test_services::Scripted;
 
     use super::Factory;
     use crate::factory::up::tests::up_of;

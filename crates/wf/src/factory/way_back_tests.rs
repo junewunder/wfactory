@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use clap::Parser;
 use jiff::Timestamp;
-use os::{Build, Call, End, How, JobName, Observed, Scripted, Unreachable};
+use os::{Build, End, How, JobName, Observed, Unreachable};
 use rusqlite::{Connection, TransactionBehavior};
+use test_services::{Call, Scripted};
 use tracker::{Runs, Tracker};
 
 use super::Factory;

@@ -67,7 +67,7 @@ use crate::output::Output;
 pub use crate::checks::{ChecksAt, LatestStackGate};
 pub use crate::cli::parse_report_window;
 pub use crate::commands::{DATABASE_FILE, PLAIN_WF_RUNS_NO_PROBES, since_micros, table};
-pub use crate::factory::{DEFAULT_MODEL, Factory, SystemClock};
+pub use crate::factory::{DEFAULT_MODEL, Factory, Rehearsed, Stage, SystemClock};
 pub use crate::hand::Hand;
 pub use crate::install::Install;
 pub use crate::logging::log_path;
@@ -224,7 +224,7 @@ fn run_in(
     os::read_executable_at_start();
     let now = now();
     let invocation = uuid_v7(now).to_string();
-    let _log = logging::init(state_dir, global.verbosity(), &invocation)?;
+    let _log = logging::init(state_dir, (global.verbosity(), command), &invocation)?;
     let span = tracing::info_span!("cmd", command);
     let result = span.in_scope(|| {
         let out = Output::of(global.json);

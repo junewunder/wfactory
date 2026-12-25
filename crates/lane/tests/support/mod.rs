@@ -19,8 +19,9 @@ use lane::{
     SessionEnv, Settings, Setup, Stop, Submitted, Transcript, Verdict, VirtualClock, Worker,
     Workspace,
 };
-use os::{End, How, JobSpec, Observed, Scripted};
+use os::{End, How, JobSpec, Observed};
 use store::Store;
+use test_services::Scripted;
 use tracing::field::{Field, Visit};
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context;
@@ -1004,6 +1005,24 @@ pub fn commits_straight_to(
     file: &str,
     content: &str,
 ) -> String {
+    let change = changed_to(file, content);
+    imports_commit(repository, branch, from, file, &change)
+}
+
+fn changed_to(file: &str, content: &str) -> String {
+    format!(
+        "M 100644 inline {file}\ndata {}\n{content}\n",
+        content.len()
+    )
+}
+
+fn imports_commit(
+    repository: &Path,
+    branch: &str,
+    from: &str,
+    message: &str,
+    change: &str,
+) -> String {
     let mut import = Command::new("git")
         .args(["fast-import", "--quiet", "--force"])
         .current_dir(repository)
@@ -1012,10 +1031,9 @@ pub fn commits_straight_to(
         .spawn()
         .unwrap();
     let commit = format!(
-        "commit refs/heads/{branch}\nmark :1\ncommitter test <test@localhost> {} +0000\ndata {}\n{file}\nfrom {from}\nM 100644 inline {file}\ndata {}\n{content}\nget-mark :1\n",
+        "commit refs/heads/{branch}\nmark :1\ncommitter test <test@localhost> {} +0000\ndata {}\n{message}\nfrom {from}\n{change}get-mark :1\n",
         start().as_second(),
-        file.len(),
-        content.len(),
+        message.len(),
     );
     let mut stdin = import.stdin.take().unwrap();
     stdin.write_all(commit.as_bytes()).unwrap();
@@ -1026,30 +1044,28 @@ pub fn commits_straight_to(
 }
 
 pub fn push_elsewhere(origin: &Path, file: &str, content: &str) {
-    push_change_elsewhere(origin, file, |path| std::fs::write(path, content).unwrap());
+    push_change_elsewhere(origin, file, &changed_to(file, content));
 }
 
 pub fn push_deletion_elsewhere(origin: &Path, file: &str) {
-    push_change_elsewhere(origin, file, |path| std::fs::remove_file(path).unwrap());
+    push_change_elsewhere(origin, file, &format!("D {file}\n"));
 }
 
-fn push_change_elsewhere(origin: &Path, file: &str, change: impl Fn(&Path)) {
-    let other = origin.with_file_name("elsewhere");
-    if other.exists() {
-        git(&other, &["pull", "-q", "--rebase"]);
-    } else {
+pub fn cloned_elsewhere(origin: &Path) -> PathBuf {
+    let clone = origin.with_file_name("elsewhere");
+    if !clone.exists() {
+        let from = origin.to_str().unwrap();
         git(
             origin.parent().unwrap(),
-            &["clone", "-q", origin.to_str().unwrap(), "elsewhere"],
+            &["clone", "-q", from, "elsewhere"],
         );
     }
-    change(&other.join(file));
-    git(&other, &["add", "-A"]);
-    git(
-        &other,
-        &["commit", "-q", "-m", &format!("elsewhere: {file}")],
-    );
-    git(&other, &["push", "-q", "origin", "main"]);
+    clone
+}
+
+fn push_change_elsewhere(origin: &Path, file: &str, change: &str) {
+    let message = format!("elsewhere: {file}");
+    imports_commit(origin, "main", "refs/heads/main^0", &message, change);
 }
 
 pub struct PanicAt {

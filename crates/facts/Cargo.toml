@@ -10,13 +10,18 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+guides.workspace = true
 jiff.workspace = true
 jobs.workspace = true
 lane.workspace = true
 logdb.workspace = true
+machines.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+store.workspace = true
 tracing.workspace = true
+tracker.workspace = true
+uuid.workspace = true
 wf.workspace = true
 
 [dev-dependencies]

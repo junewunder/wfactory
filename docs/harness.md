@@ -511,6 +511,12 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A hook writes it while the handlers run and within the same limit, so a session's first handlers may run before it is there.
      The log's `hook` and `mcp.owner_session_started` lines carry its id as `opened_session`, so key what you keep about such a session by that id: a server's own id changes when the server is replaced.
      A session is `unknown` once it went silent and its process is gone, which is noticed when another session is recorded, so an `open` one with an old `seen_at` may be over.
+     When it is about few events, register it with `Factory::on_hook_where` and a function that says from the event alone whether it is concerned: for any other event the hook then opens neither store nor log on its account.
+   - what a session needs to know when it changes certain files → a guide, which `guides::register(factory)` of `crates/guides` gives any session, a lane's or one someone opened, once after its first edit under the guide's paths.
+     A guide is `guides/NAME.md` in any folder of the repository, and its paths are globs relative to the folder that holds `guides`; `guides list --help` shows the form.
+     Run `guides check` in the gate: it fails on a malformed guide, which the hook passes over while it gives the others.
+     To choose the guides of a unit's session, call `guides::register_for` with a type that implements `guides::ForUnits`.
+     Only an edit made with an edit tool is seen, not one made in the shell, and a conversation that was compacted is not given its guides again.
    - which uncommitted changes were there before a session someone opened did anything → give `wf::first_look::HANDLER` to `Factory::on_hook`, and ask `wf::first_look::changed_before` with the session and a file's absolute path, or `changed_before_each` for many files at the price of a few git runs.
      It looks once in each work tree of the repository: at a new session's start, and before the first tool call that reaches another tree by its folder, the file it edits or a path in its command.
      A tree first seen only after a shell call, such as one a script went to or one the call itself made, is never recorded, clean or not: the call may have stashed or committed earlier edits, so the answer there stays `NotKnown`.
@@ -599,6 +605,14 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Decide with the owner which commands say a unit is done.
    Done when each check runs from a clean work tree and fails on work known to be wrong.
 4. **Write one kind's program and work it by hand.**
+   Give the factory a test of the program first: name the crate `test-factory` as a dev-dependency, make the `Factory` in a function of the package's library, and hand that to `test_factory::rehearse`, as `examples/two-trackers/tests/change.rs` does.
+   The test says what each session does and how each check ends, runs the lanes and the lander until nothing moves, and reads what landed, what each session was told and each unit's state.
+   It runs in a process of its own whose PATH holds only git and a stand-in for `gh`, so the program meets no systemd, no network and no agent app; a command the test gave no answer for fails it, and so does a program that never ends, each with the step it was on.
+   Answers given to `world.check` are taken in turn: one stands for as long as the files it judged are the same, and the next is taken for other files, for each command of `cx.run`, and after an answer that gave no verdict.
+   At the base of a change such a check passes, unless `world.check_at_base` says what it answers there; a function given to `world.check_judges` is handed the base's tree like any other.
+   Time there is made up: once nothing else can move, it goes on to the next look at a probe, at most ten looks at each, and to a time that a unit waits for or needs, and nothing else besides.
+   A unit whose probe is still not met then rests in `Waiting`, so the test can change the world, or let a wait's limit pass with `world.time_passes`, and run the lanes again.
+   Scheduled functions and the stack lander do not run there.
    Add a few units and `take` each in an owner's session, so the program, its gate and its landing run before any lane does.
    A program that ends with `cx.hand_off` leaves its work to a lander: until `lander` or `up` runs one, nothing lands.
    The answer to `submit` says so, as `status` does under what waits on the owner.

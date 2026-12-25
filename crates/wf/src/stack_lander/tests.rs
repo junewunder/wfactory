@@ -16,8 +16,9 @@ use lane::{
     ToGate, ToSettle, stack_gate_tag,
 };
 use machines::job::State;
-use os::{AnotherLooksFirst, End, How, Memory, Observed, Scripted};
+use os::{End, How, Memory, Observed};
 use store::Store;
+use test_services::{AnotherLooksFirst, Scripted};
 use tracker::{RunId, Runs, Up};
 use uuid::Uuid;
 

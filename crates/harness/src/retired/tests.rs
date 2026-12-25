@@ -2,14 +2,16 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use experiments::{NewRetirement, Retirements, Retires, Scope};
+use guides::Guide;
 use wf::Run;
 
 use super::*;
 use crate::arm::{CURRENT, Catalog, MINIMAL};
 use crate::check;
-use crate::guide::{Guide, Guides, Moment};
+use crate::guide::{Guides, Moment};
 use crate::rules::{HeldBy, Rule, Rules};
 
 const LIST: &str = "RETIRED in crates/harness/src/retired.rs";
@@ -67,22 +69,17 @@ const RULES: &[Rule] = &[
     },
 ];
 
-const GUIDES: &[Guide] = &[
-    Guide {
-        name: "greet",
-        cue: "This may greet.",
-        words: &["greeting card"],
-        paths: &["greetings/"],
-        body: "Greet the reader.",
-    },
-    Guide {
-        name: "part",
-        cue: "This may part.",
-        words: &["farewell card"],
-        paths: &["farewells/"],
-        body: "Part from the reader.",
-    },
-];
+static GUIDES: LazyLock<Vec<Guide>> = LazyLock::new(|| {
+    [
+        ("greet", "Greet the reader."),
+        ("part", "Part from the reader."),
+    ]
+    .map(|(name, body)| {
+        let text = format!("+++\ncue = \"This may {name}.\"\nwords = [\"{name}\"]\n+++\n{body}");
+        Guide::read(Path::new(&format!("guides/{name}.md")), &text).unwrap()
+    })
+    .into()
+});
 
 const FIXTURES: [Retired; 3] = [
     Retired {
@@ -117,7 +114,7 @@ fn made_up() -> Catalog {
     Catalog {
         jobs: vec![job("fast"), job("slow")],
         rules: Rules::of(RULES),
-        guides: Guides::of(GUIDES, Moment::Never),
+        guides: Guides::of(&GUIDES, Moment::Never),
         retired: &[],
     }
 }

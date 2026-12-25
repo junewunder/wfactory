@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use jiff::{SignedDuration, Timestamp};
-use os::{Observed, Scripted};
+use os::Observed;
+use test_services::Scripted;
 use tracker::{Acting, Run, RunId, Runs, Tracker, Up};
 
 use super::Factory;

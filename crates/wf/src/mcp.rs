@@ -407,7 +407,7 @@ mod tests {
     #[test]
     fn every_harness_tool_is_described_in_each_kind_of_session_that_offers_it() {
         let state = tempfile::tempdir().unwrap();
-        let os = os::Scripted::new();
+        let os = test_services::Scripted::new();
         let mut never_offered: Vec<&str> = harness_tools().collect();
         let mut served: Vec<(&str, String)> = Vec::new();
         for (kind, session) in [

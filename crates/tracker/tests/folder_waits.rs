@@ -5,8 +5,9 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use jobs::{Job, Jobs, Request};
-use os::{FolderHolder, HeldFolder, Observed, Scripted};
+use os::{FolderHolder, HeldFolder, Observed};
 use store::Store;
+use test_services::Scripted;
 use tracker::{Cursor, LONG_FOLDER_WAIT, NewsItem, NewsKind, Tier, news, news_up_to};
 use uuid::Uuid;
 

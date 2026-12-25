@@ -9,10 +9,12 @@ workspace = true
 
 [dependencies]
 guards.workspace = true
+guides.workspace = true
 together.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
+logdb.workspace = true
 os.workspace = true
 rusqlite.workspace = true
 same-features.workspace = true

@@ -4,10 +4,10 @@ use std::path::Path;
 use jiff::SignedDuration;
 use lane::{Clock, Handing, Prompted, Submitter, WF_EFFECT};
 use machines::told_message::State;
-use os::Scripted;
 use rusqlite::params;
 use serde_json::{Value, json};
 use store::Store;
+use test_services::Scripted;
 use tracker::{Acting, GivenIn, LONGEST_MESSAGE_BYTES, ToldMessage, ToldMessages, Tracker, UnitId};
 
 use super::super::for_tests::{job, lane_session, owner_session, serving};
