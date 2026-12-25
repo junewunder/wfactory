@@ -9,3 +9,14 @@ stateDiagram-v2
     retrying --> kept: outlived
     retrying --> kept: up
     down_until_up --> kept: up
+    kept --> restarting: restart
+    down_until_retry --> restarting: restart
+    retrying --> restarting: restart
+    down_until_up --> restarting: restart
+    restarting --> restarting: restart
+    returning --> restarting: restart
+    restarting --> returning: start
+    restarting --> down_until_up: build_unread
+    returning --> kept: looked
+    returning --> down_until_retry: died_fast
+    returning --> down_until_up: build_unread
