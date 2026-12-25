@@ -68,13 +68,23 @@ pub fn write_program_with_mode(
     mode: u32,
 ) -> std::io::Result<()> {
     let path = path.as_ref();
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(|error| {
+            std::io::Error::new(
+                error.kind(),
+                format!(
+                    "cannot make the folder of the program {}: {error}",
+                    path.display()
+                ),
+            )
+        })?;
+    }
     let source = tempfile::Builder::new()
         .prefix("wf-program-")
         .tempfile()?
         .into_temp_path();
     std::fs::write(&source, contents)?;
     let installed = Command::new("install")
-        .arg("-D")
         .arg("-m")
         .arg(format!("{mode:o}"))
         .arg("--")

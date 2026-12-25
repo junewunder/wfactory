@@ -1,18 +1,24 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
-use test_services::command_in_world;
+use test_services::{command_in_world, write_install_of_a_mac};
+
+const PATH: &str = "/usr/bin:/bin";
 
 fn toy(dir: &Path, home: &Path, args: &[&str]) -> Output {
+    toy_on(PATH, dir, home, args)
+}
+
+fn toy_on(path: &str, dir: &Path, home: &Path, args: &[&str]) -> Output {
     command_in_world(env!("CARGO_BIN_EXE_toy"), home)
         .args(args)
         .current_dir(dir)
         .env("HOME", home)
         .env_remove("CODEX_HOME")
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", path)
         .env("WF_STATE_DIR", home.join("state"))
         .env_remove("WF_UNIT")
         .env_remove("WF_ATTEMPT")
@@ -117,6 +123,41 @@ fn status_names_mcp_install_until_it_has_written_the_wf_entry() {
         "{}",
         said(&unchanged)
     );
+}
+
+#[test]
+fn mcp_install_writes_launchers_that_start_with_the_install_of_a_mac() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    checkout(&repo);
+    let bin = home.path().join("bin");
+    write_install_of_a_mac(&bin).unwrap();
+    os::write_program(
+        repo.join("target/release/toy"),
+        "#!/bin/sh\necho \"the build got $*\"\n",
+    )
+    .unwrap();
+    let path = format!("{}:{PATH}", bin.display());
+    let installed = toy_on(&path, &repo, home.path(), &["mcp", "--install"]);
+    assert!(installed.status.success(), "{}", said(&installed));
+    for (launcher, starts) in [
+        ("mcp.sh", "the build got mcp"),
+        ("hook.sh", "the build got hook"),
+    ] {
+        let launched = command_in_world(repo.join("examples/toy").join(launcher), home.path())
+            .current_dir(&repo)
+            .env("HOME", home.path())
+            .env("PATH", PATH)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            launched.status.success() && said(&launched).starts_with(starts),
+            "{launcher}: {}",
+            said(&launched)
+        );
+    }
 }
 
 #[test]
