@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "supervise-job-of-jobs"
+path = "../os/src/bin/supervise-job.rs"
+test = false
+
 [lints]
 workspace = true
 

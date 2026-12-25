@@ -4,11 +4,14 @@ mod support;
 
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::Duration;
 
-use os::{How, InUse, JobName, JobSpec, Memory, Observed, Os, Sandbox, StartError, Supervised};
+use os::{
+    Curve, EarlierPeak, How, InUse, JobName, JobSpec, Memory, Observed, Os, Sandbox, StartError,
+    Supervised,
+};
 use rustix::process::{Pid, Signal, getpgid, getsid, kill_process, kill_process_group};
 use support::{Runner, until, until_output};
 use test_services::command_in_world;
@@ -17,8 +20,10 @@ type Unit = support::Unit<Supervised>;
 
 const STARTS_A_JOB_IN: &str = "WF_TEST_STARTS_A_JOB_IN";
 const STARTS_IT_NAMED: &str = "WF_TEST_STARTS_A_JOB_NAMED";
+const STARTS_IT_BY: &str = "WF_TEST_STARTS_A_JOB_BY";
 const STARTS_THE_SCRIPT: &str = "WF_TEST_STARTS_THE_SCRIPT";
 const STARTED: &str = "the job was started";
+const SUPERVISOR: &str = env!("CARGO_BIN_EXE_supervise-job");
 const COUNTS: &str = "n=0; while :; do n=$((n+1)); echo tick-$n; sleep 0.1; done";
 
 #[test]
@@ -27,7 +32,8 @@ fn a_process_made_only_to_start_a_job_for_the_test_that_kills_it() {
         return;
     };
     let unit = std::mem::ManuallyDrop::new(Unit {
-        os: Supervised::apart_in(Path::new(&dir)),
+        os: Supervised::apart_in(Path::new(&dir))
+            .by_the_program(std::env::var_os(STARTS_IT_BY).unwrap()),
         name: JobName::new(std::env::var(STARTS_IT_NAMED).unwrap()).unwrap(),
         dir: tempfile::tempdir_in(&dir).unwrap(),
     });
@@ -35,15 +41,15 @@ fn a_process_made_only_to_start_a_job_for_the_test_that_kills_it() {
     let spec = JobSpec {
         dir: dir.clone().into(),
         output: Path::new(&dir).join("job.out"),
-        ..unit.spec(&["sh", "-c", &script])
+        ..promising(&unit, &["sh", "-c", &script])
     };
     unit.os.start(&spec).unwrap();
     println!("\n{STARTED}");
     std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
 }
 
-fn started_by_another_process(unit: &Unit) -> Child {
-    let mut starter = command_in_world(std::env::args_os().next().unwrap(), unit.dir.path())
+fn another_process_starting(unit: &Unit, by_the_program: &Path) -> Child {
+    command_in_world(std::env::args_os().next().unwrap(), unit.dir.path())
         .args([
             "--exact",
             "a_process_made_only_to_start_a_job_for_the_test_that_kills_it",
@@ -51,11 +57,16 @@ fn started_by_another_process(unit: &Unit) -> Child {
         ])
         .env(STARTS_A_JOB_IN, unit.dir.path())
         .env(STARTS_IT_NAMED, unit.name.as_str())
+        .env(STARTS_IT_BY, by_the_program)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .process_group(0)
         .spawn()
-        .unwrap();
+        .unwrap()
+}
+
+fn started_by_another_process(unit: &Unit) -> Child {
+    let mut starter = another_process_starting(unit, Path::new(SUPERVISOR));
     let mut lines = BufReader::new(starter.stdout.take().unwrap()).lines();
     assert!(lines.any(|line| line.unwrap() == STARTED));
     starter
@@ -133,21 +144,6 @@ fn what_a_later_change_adds_and_a_service_are_refused_and_nothing_is_started() {
         matches!(&refused, StartError::SandboxRefused { message, .. } if message.contains("fence")),
         "{refused:?}"
     );
-    let declared = JobSpec {
-        memory_needed: Some(1 << 30),
-        ..asked()
-    };
-    let slotted = JobSpec {
-        slots: vec![String::from("heavy")],
-        ..asked()
-    };
-    for (spec, says) in [(declared, "memory a job declared"), (slotted, "slot")] {
-        let refused = unit.os.start(&spec).unwrap_err();
-        assert!(
-            matches!(&refused, StartError::Refused { message, .. } if message.contains(says)),
-            "{refused:?}"
-        );
-    }
     assert_eq!(unit.os.names("").unwrap(), []);
     assert!(!unit.output().exists());
 
@@ -182,8 +178,183 @@ fn a_program_that_supervises_nothing_is_an_error_of_start_and_frees_the_name() {
     assert_eq!(unit.ended().how, How::Exited { code: 0 });
 }
 
-fn left_by_its_supervisor(unit: &Unit) -> (Pid, Observed) {
-    unit.start(&["sleep", "60"]);
+fn promising(unit: &Unit, command: &[&str]) -> JobSpec {
+    JobSpec {
+        memory_needed: Some(3 << 30),
+        memory_earlier_peak: Some(EarlierPeak {
+            bytes: 2 << 30,
+            counts_files: false,
+        }),
+        memory_earlier_curve: Curve::parse("0:2048,3:1024"),
+        slots: vec![String::from("heavy"), String::from("gpu")],
+        launched_at: jiff::Timestamp::from_second(1_800_000_000).unwrap(),
+        ..unit.spec(command)
+    }
+}
+
+struct StallingSupervisor {
+    program: PathBuf,
+    asked: PathBuf,
+    may_go_on: PathBuf,
+}
+
+impl StallingSupervisor {
+    fn of(unit: &Unit) -> StallingSupervisor {
+        let dir = unit.dir.path();
+        let stalling = StallingSupervisor {
+            program: dir.join("stalling-supervisor"),
+            asked: dir.join("asked"),
+            may_go_on: dir.join("may-go-on"),
+        };
+        let script = format!(
+            "#!/bin/sh\ntouch {asked}\nwhile [ ! -e {may_go_on} ]; do [ -e {asked} ] || exit 1; sleep 0.05; done\nexec {SUPERVISOR} \"$@\"\n",
+            asked = stalling.asked.display(),
+            may_go_on = stalling.may_go_on.display(),
+        );
+        os::write_program(&stalling.program, script).unwrap();
+        stalling
+    }
+
+    fn until_asked(&self) {
+        test_services::until("the supervisor to be asked for the job", || {
+            self.asked.exists()
+        });
+    }
+}
+
+fn assert_holds_as_a_starting_job(unit: &Unit) {
+    let spec = promising(unit, &[]);
+    let promised = unit.os.promised().unwrap();
+    let [held] = promised.as_slice() else {
+        panic!("{promised:?}");
+    };
+    assert_eq!(held.name, unit.name);
+    assert!(!held.started);
+    assert_eq!(held.memory_needed, spec.memory_needed);
+    assert_eq!(held.slots, spec.slots);
+    assert_eq!(held.launched_at, Some(spec.launched_at));
+}
+
+#[test]
+fn a_job_holds_what_it_promised_before_its_supervisor_has_answered() {
+    let unit = Unit::new("startingholds");
+    let stalling = StallingSupervisor::of(&unit);
+    let os = unit.os.clone().by_the_program(&stalling.program);
+    let spec = promising(&unit, &["sleep", "60"]);
+    std::thread::scope(|scope| {
+        let start = scope.spawn(move || os.start(&spec));
+        stalling.until_asked();
+        assert_eq!(unit.observe(), Observed::Starting);
+        assert_holds_as_a_starting_job(&unit);
+        std::fs::write(&stalling.may_go_on, "").unwrap();
+        start.join().unwrap().unwrap();
+    });
+    let promised = unit.os.promised().unwrap();
+    assert!(
+        matches!(promised.as_slice(), [held] if held.started),
+        "{promised:?}"
+    );
+}
+
+#[test]
+fn a_starting_job_whose_launcher_is_gone_holds_nothing() {
+    let unit = Unit::new("launchergone");
+    let stalling = StallingSupervisor::of(&unit);
+    let mut starter = another_process_starting(&unit, &stalling.program);
+    stalling.until_asked();
+    assert_holds_as_a_starting_job(&unit);
+    starter.kill().unwrap();
+    starter.wait().unwrap();
+    assert_eq!(unit.os.promised(), Ok(Vec::new()));
+    let record = std::fs::read_to_string(record_of(&unit)).unwrap();
+    assert!(record.contains("\"starting\""), "{record}");
+}
+
+#[test]
+fn a_job_holds_what_it_promised_while_it_runs_and_while_it_is_stopped_and_nothing_once_it_ended() {
+    let unit = Unit::new("promises");
+    let ignores_term = "trap '' TERM; echo trapped; exec sleep 60";
+    let mut spec = promising(&unit, &["sh", "-c", ignores_term]);
+    spec.stop_timeout = Duration::from_secs(60);
+    unit.os.start(&spec).unwrap();
+    until_output(&unit, "trapped");
+    let job = pid_of(&unit.observe());
+    test_services::until("what the job holds to be read", || {
+        unit.os.memory_held(&unit.name).known() > Some(0)
+    });
+    let assert_holds = || {
+        let promised = unit.os.promised().unwrap();
+        let [held] = promised.as_slice() else {
+            panic!("{promised:?}");
+        };
+        assert_eq!(held.name, unit.name);
+        assert!(held.started);
+        assert_eq!(held.memory_needed, spec.memory_needed);
+        assert_eq!(held.earlier_peak, spec.memory_earlier_peak);
+        assert_eq!(held.earlier_curve, spec.memory_earlier_curve);
+        assert_eq!(held.slots, spec.slots);
+        assert_eq!(held.launched_at, Some(spec.launched_at));
+        let now = held.held.known().unwrap();
+        assert!(now > 0 && held.peak.unwrap().bytes >= now, "{held:?}");
+    };
+    assert_holds();
+
+    unit.os.stop(&unit.name).unwrap();
+    let record = record_of(&unit);
+    test_services::until("the job to be stopping", || {
+        std::fs::read_to_string(&record)
+            .unwrap()
+            .contains("stopping")
+    });
+    assert_holds();
+    kill_process(job, Signal::KILL).unwrap();
+    unit.ended();
+    test_services::until("the ended job to hold nothing", || {
+        unit.os.promised().unwrap().is_empty()
+    });
+}
+
+#[test]
+fn a_job_whose_supervisor_died_holds_what_it_promised_until_its_last_process_is_gone() {
+    let unit = Unit::new("orphanholds");
+    let command = ["sh", "-c", "sleep 60 & echo left-$!; wait"];
+    let (job, _) = left_by_its_supervisor(&unit, &promising(&unit, &command));
+    until_output(&unit, "left-");
+    let output = std::fs::read_to_string(unit.output()).unwrap();
+    let child: i32 = output
+        .trim()
+        .strip_prefix("left-")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let holds = || {
+        let promised = unit.os.promised().unwrap();
+        promised
+            .iter()
+            .any(|promised| promised.name == unit.name && promised.held.known().is_none())
+    };
+    assert!(holds());
+    kill_process(job, Signal::KILL).unwrap();
+    test_services::until("the command to be gone", || {
+        os::Processes::process(&os::Ps::default(), job.as_raw_pid().cast_unsigned())
+            .unwrap()
+            .is_none_or(|listed| listed.ended)
+    });
+    assert!(holds());
+    kill_process(Pid::from_raw(child).unwrap(), Signal::KILL).unwrap();
+    test_services::until("the job to hold nothing", || !holds());
+}
+
+fn record_of(unit: &Unit) -> PathBuf {
+    unit.dir
+        .path()
+        .join("supervised-jobs")
+        .join(unit.name.as_str())
+        .join("record.json")
+}
+
+fn left_by_its_supervisor(unit: &Unit, spec: &JobSpec) -> (Pid, Observed) {
+    unit.os.start(spec).unwrap();
     let job = pid_of(&unit.observe());
     let listed = os::Processes::list(&os::Ps::default()).unwrap();
     let of_the_job = listed
@@ -201,7 +372,7 @@ fn left_by_its_supervisor(unit: &Unit) -> (Pid, Observed) {
 #[test]
 fn a_job_whose_supervisor_is_gone_is_unknown_and_never_said_to_run_or_to_be_stopped() {
     let unit = Unit::new("orphan");
-    let (job, seen) = left_by_its_supervisor(&unit);
+    let (job, seen) = left_by_its_supervisor(&unit, &unit.spec(&["sleep", "60"]));
     assert!(
         matches!(&seen, Observed::Unknown { why } if why.contains("did not write how the job ended")),
         "{seen:?}"
@@ -215,16 +386,11 @@ fn a_job_whose_supervisor_is_gone_is_unknown_and_never_said_to_run_or_to_be_stop
 #[test]
 fn a_process_that_got_the_pid_of_a_command_seen_long_before_it_started_is_of_no_job() {
     let unit = Unit::new("reused");
-    let (leader, _) = left_by_its_supervisor(&unit);
+    let (leader, _) = left_by_its_supervisor(&unit, &unit.spec(&["sleep", "60"]));
     let pid = leader.as_raw_pid().cast_unsigned();
     assert_eq!(unit.os.job_of_process(pid), Some(unit.name.clone()));
 
-    let path = unit
-        .dir
-        .path()
-        .join("supervised-jobs")
-        .join(unit.name.as_str())
-        .join("record.json");
+    let path = record_of(&unit);
     let mut record: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(record["command"]["pid"], pid);
@@ -372,6 +538,7 @@ fn a_job_started_inside_goes_on_after(end: impl Fn(&Unit), then: &str) {
     for (name, value) in [
         (STARTS_A_JOB_IN, outer.dir.path().to_str().unwrap()),
         (STARTS_IT_NAMED, inner.name.as_str()),
+        (STARTS_IT_BY, SUPERVISOR),
         (STARTS_THE_SCRIPT, leaves_one),
     ] {
         spec.env.insert(name.to_owned(), value.to_owned());

@@ -1405,6 +1405,6 @@ fn a_command_run_without_systemd_is_next_admitted_by_the_peak_its_supervisor_rea
     };
     assert_eq!(no_room.expected.unwrap().size, peak);
     request.command.push(String::from("never-ran"));
-    let let_in = jobs.launch(&request, "test", now());
-    assert!(!matches!(let_in, Err(jobs::Error::NoRoom(_))), "{let_in:?}");
+    let let_in = jobs.launch(&request, "test", now()).unwrap();
+    os.forget(&let_in.name, None).unwrap();
 }
