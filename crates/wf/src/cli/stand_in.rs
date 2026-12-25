@@ -57,6 +57,7 @@ impl FactoryCommand {
             | FactoryCommand::FetchBranch
             | FactoryCommand::RunCheck(_)
             | FactoryCommand::NewTestsInACopy { .. }
+            | FactoryCommand::BuildItself
             | FactoryCommand::StandIn { .. } => false,
         }
     }

@@ -97,6 +97,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A run keeps its own copy of the factory",
     },
     Promise {
+        name: "a-factory-keeps-its-build-current",
+        opening: "A factory can keep the main checkout's build current by itself",
+    },
+    Promise {
         name: "a-crash-loses-nothing",
         opening: "A crash loses nothing",
     },

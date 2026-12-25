@@ -1,0 +1,3 @@
+What it gives: wf builds the main checkout's committed code when a tool server starts on an older build, and open owner's sessions move to it.
+Worth it for: factories whose own code changes often while people work in sessions.
+Shortest call: .keeps_its_build_current(KeepsCurrent { memory_needed: 4 << 30, time_limit: SignedDuration::from_mins(30) })

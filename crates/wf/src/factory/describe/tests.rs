@@ -129,6 +129,12 @@ const EXAMPLES: &[(&str, Sets)] = &[
         f.scope_of(|_| String::from(lane::SHARED_SCOPE))
     }),
     ("built_from", |f| f.built_from("fold/Cargo.toml", "fold")),
+    ("keeps_its_build_current", |f| {
+        f.keeps_its_build_current(crate::own_build::KeepsCurrent {
+            memory_needed: 92 << 30,
+            time_limit: SignedDuration::from_mins(93),
+        })
+    }),
     ("requires", |f| f.requires("folder")),
     ("needs_github_sign_in", Factory::needs_github_sign_in),
     ("stack_lander", |f| f.stack_lander(check("stacked"), "gate")),

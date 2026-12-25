@@ -186,6 +186,16 @@ impl Factory {
         shown.wf_behind = part("wf_behind", || {
             self.wf_behind(look.checkout(), state_dir, now)
         });
+        shown.own_build_failed = part("own_build", || {
+            if self.keeps_its_build_current.is_none() {
+                return Ok(None);
+            }
+            crate::own_build::FailedBuild::standing(&mut store, &os, state_dir, now)
+        })
+        .unwrap_or_else(|error| {
+            tracing::warn!(name: "status.own_build_unread", why = format!("{error:#}"), "status.own_build_unread");
+            None
+        });
         let (mut seen, not_read) = self.queue_seen(look, state_dir, now);
         seen.held_by_level = self.held_by_level(&store, now)?;
         shown.not_read = not_read;

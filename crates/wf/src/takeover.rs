@@ -72,6 +72,36 @@ fn takes_over(state_dir: &Path, handed: &Path) -> Vec<OsString> {
     ]
 }
 
+fn starts(build: &Path, state_dir: &Path, handed: &Path, limit: Duration) -> Result<(), String> {
+    let mut only_starts = takes_over(state_dir, handed);
+    only_starts.push("--start-only".into());
+    match os::run(build, &only_starts, limit) {
+        Ok(ran) if ran.succeeded() => Ok(()),
+        Ok(ran) => Err(ran.stderr.trim().to_owned()),
+        Err(error) => Err(error.why()),
+    }
+}
+
+pub fn answers(
+    build: &Path,
+    state_dir: &Path,
+    limit: Duration,
+    now: Timestamp,
+) -> Result<(), String> {
+    let nothing = HandedOver {
+        servers: Vec::new(),
+        started: Vec::new(),
+        served_until: now,
+        refusal_if_not_served: Value::Null,
+        instructions_unheard: false,
+        input: Vec::new(),
+    };
+    let handed = nothing
+        .write(state_dir)
+        .map_err(|error| format!("{error:#}"))?;
+    starts(build, state_dir, &handed, limit)
+}
+
 pub struct NextServer {
     pub build: PathBuf,
     state_dir: PathBuf,
@@ -88,19 +118,13 @@ impl NextServer {
             return Ok(None);
         }
         let handed = handed.write(state_dir)?;
-        let mut only_starts = takes_over(state_dir, &handed);
-        only_starts.push("--start-only".into());
         for build in builds {
-            let why = match os::run(build, &only_starts, START_LIMIT) {
-                Ok(ran) if ran.succeeded() => {
-                    return Ok(Some(NextServer {
-                        build: build.clone(),
-                        state_dir: state_dir.to_path_buf(),
-                        handed,
-                    }));
-                }
-                Ok(ran) => ran.stderr.trim().to_owned(),
-                Err(error) => error.why(),
+            let Err(why) = starts(build, state_dir, &handed, START_LIMIT) else {
+                return Ok(Some(NextServer {
+                    build: build.clone(),
+                    state_dir: state_dir.to_path_buf(),
+                    handed,
+                }));
             };
             tracing::info!(
                 name: "mcp.build_passed_over",

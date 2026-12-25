@@ -662,6 +662,8 @@ pub struct Status {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wf_behind: Option<crate::update::LastChecked>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub own_build_failed: Option<crate::own_build::FailedBuild>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub github: Option<GithubLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github_outage: Option<GithubLine>,
@@ -1268,6 +1270,9 @@ impl Render for Status {
         }
         if let Some(behind) = &self.wf_behind {
             text.push_str(&behind.line());
+        }
+        if let Some(failed) = &self.own_build_failed {
+            text.push_str(&failed.line());
         }
         match self.broken_branch.first() {
             None => text.push_str("the branch is not known to be broken\n"),
@@ -1973,6 +1978,7 @@ pub fn status(
         branch_asks_for: None,
         way_back: crate::way_back::newest(store.state_dir())?,
         wf_behind: None,
+        own_build_failed: None,
         github: None,
         github_outage: None,
         failed_looks: Vec::new(),

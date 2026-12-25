@@ -114,6 +114,13 @@ impl Handover {
             .clone()
     }
 
+    pub fn can_change_servers(&self) -> bool {
+        matches!(
+            self.now(),
+            Handing::Nothing | Handing::Ended { heard: true, .. }
+        )
+    }
+
     pub fn wait_while(&self, still: impl Fn(&Handing) -> bool, at_most: Duration) -> Handing {
         let now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
         let (now, _) = self

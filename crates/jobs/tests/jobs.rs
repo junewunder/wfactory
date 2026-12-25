@@ -3891,6 +3891,24 @@ fn only_a_merge_check_is_launched_with_a_weight_and_the_machine_file_sets_it_or_
 }
 
 #[test]
+fn a_job_that_gives_way_weighs_less_than_others_and_a_merge_check_keeps_its_own_weight() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os).with_policy(jobs::Policy {
+        cpu_weight: Some(jobs::CPU_WEIGHT_THAT_GIVES_WAY),
+        ..jobs::Policy::default()
+    });
+    let merge_check = Request {
+        merge_check: true,
+        ..fixture.request()
+    };
+    let gives_way = jobs.launch(&fixture.request(), "own_build", at(0)).unwrap();
+    let merges = jobs.launch(&merge_check, "lander", at(1)).unwrap();
+    assert_eq!(gives_way.spec.cpu_weight, Some(20));
+    assert_eq!(merges.spec.cpu_weight, Some(400));
+}
+
+#[test]
 fn a_bad_machine_file_refuses_only_jobs_that_need_admission() {
     let fixture = Fixture::new();
     let machine_file = fixture.dir.path().join("machine.toml");

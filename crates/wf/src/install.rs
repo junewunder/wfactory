@@ -18,6 +18,7 @@ use serde_json::{Map, Value};
 use crate::mcp::{METHOD_NOT_FOUND, PROTOCOL_VERSIONS};
 use crate::no_state::NO_STATE_EXIT;
 use crate::output::Render;
+use crate::own_build::FailedBuild;
 pub use codex_entry::{CODEX_FOLDER, CodexDrift, CodexInstalled};
 pub(crate) use whose::{withheld_from_a_session, without_a_sign_in};
 
@@ -179,6 +180,13 @@ impl Install {
         releases
     }
 
+    pub(crate) fn releases_in(&self, checkout: &Path) -> Vec<PathBuf> {
+        self.releases()
+            .into_iter()
+            .map(|release| checkout.join(release))
+            .collect()
+    }
+
     pub(crate) fn builds_in_the_launchers_order(
         &self,
         checkout: Option<&Path>,
@@ -186,11 +194,11 @@ impl Install {
         state_dir: &Path,
     ) -> Vec<PathBuf> {
         let releases_of = |checkout: Option<&Path>| {
-            newest_first(checkout.into_iter().flat_map(|checkout| {
-                self.releases()
+            newest_first(
+                checkout
                     .into_iter()
-                    .map(|release| checkout.join(release))
-            }))
+                    .flat_map(|checkout| self.releases_in(checkout)),
+            )
         };
         let checkout = checkout.filter(|checkout| self.strangers(checkout).is_none());
         let own_main = main.filter(|main| self.strangers(main).is_none());
@@ -440,36 +448,75 @@ const BUILT_OF: [&str; 3] = ["*.rs", "*.toml", "Cargo.lock"];
 
 impl Install {
     pub fn other_code_than(&self, checkout: &Path, revision: &str, exe: &Path) -> Option<String> {
-        let built_here = exe.starts_with(checkout);
-        let what = match differs_from(checkout, revision) {
-            Some(false) => return None,
-            Some(true) => format!(
-                "This server was built from commit {}, and the code in this checkout differs from it",
-                revision.get(..12).unwrap_or(revision)
-            ),
-            None if !built_here && differs_from(checkout, "main-worktree/HEAD") == Some(true) => {
-                String::from(
-                    "This server was not built in this checkout, whose code differs from the main checkout's",
-                )
-            }
-            None => {
-                let built_in = if built_here {
-                    checkout.to_owned()
-                } else {
-                    main_of(checkout)?
-                };
-                let built_at = exe.metadata().ok()?.modified().ok()?;
-                if code_changed_at(&built_in)? <= built_at {
-                    return None;
-                }
-                String::from("The code was written after this server was built")
-            }
-        };
+        let what = what_differs(checkout, revision, exe)?;
         Some(format!(
             "{what}, so its tools and commands may lack what changed. A session started after `{}` gets this checkout's, if that build can open the state.",
             self.cargo_build()
         ))
     }
+}
+
+pub(crate) fn other_code_that_wf_builds(
+    checkout: &Path,
+    revision: &str,
+    exe: &Path,
+    failed: Option<&FailedBuild>,
+) -> Option<String> {
+    let what = what_differs(checkout, revision, exe)?;
+    let its_build = match failed {
+        None => String::from(
+            "and this server moves to that build between two calls once it is there and this session holds no unit, so build nothing for it.",
+        ),
+        Some(failed) => format!(
+            "but its build at {} failed: {}. This server stays on the build it has, and no other build is started until the code changes. The whole output is in {} (job {}).",
+            crate::checks::short(&failed.commit),
+            failed.why,
+            failed.output.display(),
+            failed.job
+        ),
+    };
+    Some(format!(
+        "{what}, so its tools and commands may lack what changed. This factory builds the code committed here by itself, {its_build}"
+    ))
+}
+
+fn what_differs(checkout: &Path, revision: &str, exe: &Path) -> Option<String> {
+    let built_here = exe.starts_with(checkout);
+    let what = match differs_from(checkout, revision) {
+        Some(false) => return None,
+        Some(true) => format!(
+            "This server was built from commit {}, and the code in this checkout differs from it",
+            revision.get(..12).unwrap_or(revision)
+        ),
+        None if !built_here && differs_from(checkout, "main-worktree/HEAD") == Some(true) => {
+            String::from(
+                "This server was not built in this checkout, whose code differs from the main checkout's",
+            )
+        }
+        None => {
+            let built_in = if built_here {
+                checkout.to_owned()
+            } else {
+                main_of(checkout)?
+            };
+            let built_at = exe.metadata().ok()?.modified().ok()?;
+            if code_changed_at(&built_in)? <= built_at {
+                return None;
+            }
+            String::from("The code was written after this server was built")
+        }
+    };
+    Some(what)
+}
+
+pub(crate) fn is_the_same_code(checkout: &Path, one: &str, other: &str) -> bool {
+    Command::new("git")
+        .args(["diff", "--quiet", one, other, "--"])
+        .args(BUILT_OF)
+        .current_dir(checkout)
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|compared| compared.success())
 }
 
 fn differs_from(checkout: &Path, revision: &str) -> Option<bool> {
@@ -498,7 +545,7 @@ fn main_of(checkout: &Path) -> Option<PathBuf> {
     Path::new(git_dir.trim_end()).parent().map(Path::to_owned)
 }
 
-fn code_changed_at(checkout: &Path) -> Option<SystemTime> {
+pub(crate) fn code_changed_at(checkout: &Path) -> Option<SystemTime> {
     let listed = Command::new("git")
         .args(["ls-files", "-z", "--"])
         .args(BUILT_OF)

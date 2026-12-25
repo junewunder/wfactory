@@ -46,8 +46,8 @@ pub use crate::line::{
     FIRST_IN_LINE_POLL, PLACE_IN_LINE_EVENT, PLACE_LASTS_UNHEARD, PlaceFor, Standing,
 };
 pub use crate::machine::{
-    BadMachineFile, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE, USUAL_CPU_WEIGHT, config_dir,
-    is_slot_name, machine_file, parse_size,
+    BadMachineFile, CPU_WEIGHT_THAT_GIVES_WAY, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE,
+    USUAL_CPU_WEIGHT, config_dir, is_slot_name, machine_file, parse_size,
 };
 pub use crate::machine_change::{
     Change, LastChange, Limit, NewLimit, NotChanged, change_limit, last_changes,
@@ -452,7 +452,7 @@ impl<'a> Jobs<'a> {
                 .in_effect
                 .cpu_weight_of_a_merge_check()
         } else {
-            None
+            self.policy.cpu_weight
         };
         let mut earlier = match request.memory_needed {
             Some(_) => earlier_runs(self.store.sql()?, &request.command)?,

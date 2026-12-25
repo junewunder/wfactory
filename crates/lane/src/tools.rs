@@ -346,6 +346,10 @@ impl Unanswered {
     pub fn new() -> Unanswered {
         Unanswered::default()
     }
+
+    pub fn has_a_check_under_way(&self) -> bool {
+        !self.open.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
