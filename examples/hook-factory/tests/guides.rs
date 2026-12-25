@@ -488,3 +488,106 @@ fn guides_beside_the_notes_start_no_more_git_than_the_notes_alone() {
     assert_eq!(git_calls_of_a_shell_call(&[notes, guides], "Share."), alone);
     assert_eq!(git_calls_of_a_shell_call(&[guides], "Share."), alone);
 }
+
+const RELEASES: &str = "+++\ncue = \"Cutting a release.\"\nwords = [\"release\", \"ship it\"]\npaths = [\"dist/**\"]\n+++\nTag first.\n";
+
+impl World {
+    fn with_a_guide_on_releases() -> World {
+        let world = World::new();
+        world.put("apps/a/guides/releases.md", RELEASES);
+        world
+    }
+
+    fn starts_on_a_prompt(&self, mut hook: Command, session: &str, prompt: &str) -> Child {
+        let input = json!({
+            "session_id": session, "cwd": self.repo(), "hook_event_name": "UserPromptSubmit",
+            "prompt": prompt,
+        });
+        let mut child = hook.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        child
+    }
+
+    fn types_with(&self, hook: Command, session: &str, prompt: &str) -> String {
+        printed(self.starts_on_a_prompt(hook, session, prompt))
+    }
+
+    fn types(&self, session: &str, prompt: &str) -> String {
+        self.types_with(self.hook(), session, prompt)
+    }
+}
+
+fn beside_the_prompt(printed: &str) -> String {
+    let answer: Value = serde_json::from_str(printed).unwrap_or_else(|_| panic!("{printed:?}"));
+    let told = &answer["hookSpecificOutput"];
+    assert_eq!(told["hookEventName"], "UserPromptSubmit");
+    told["additionalContext"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_prompt_with_a_guides_words_brings_its_body_once_and_the_log_keeps_only_those_words() {
+    let world = World::with_a_guide_on_releases();
+    let told = world.types("s", "Kindly SHIP it, marmalade.");
+    assert_eq!(beside_the_prompt(&told), "Tag first.");
+    assert_eq!(world.types("s", "Another release, marmalade."), "");
+    assert_eq!(world.edits("s", "apps/a/dist/x"), "");
+    assert_eq!(
+        world.logged("guide.delivered"),
+        [json!({"session": "s", "guide": "releases", "words": "ship it"})]
+    );
+    let log = logdb::Reader::open(&world.log(), None).unwrap();
+    let rows = log
+        .query("SELECT name, fields FROM event UNION ALL SELECT name, fields FROM span")
+        .unwrap()
+        .rows;
+    let rows = serde_json::to_string(&rows).unwrap().to_lowercase();
+    assert!(rows.contains("ship it"), "{rows}");
+    for word in ["kindly", "marmalade", "another"] {
+        assert!(!rows.contains(word), "{word}: {rows}");
+    }
+}
+
+#[test]
+fn a_codex_prompt_brings_the_guide_too() {
+    let world = World::with_a_guide_on_releases();
+    let hook = world.command(&["hook", "codex"]);
+    let told = world.types_with(hook, "s", "Cut a release");
+    assert_eq!(beside_the_prompt(&told), "Tag first.");
+}
+
+#[test]
+fn part_of_a_name_a_pasted_log_and_what_no_person_typed_bring_nothing() {
+    let world = World::with_a_guide_on_releases();
+    for prompt in [
+        "It was released into target/release",
+        "Why?\n\n```\nship it: release\n```",
+        "<task-notification>release</task-notification>",
+    ] {
+        assert_eq!(world.types("s", prompt), "", "{prompt}");
+    }
+    let in_a_lane = world.types_with(world.hook_in_a_lane(EVERY), "lane", "Cut a release");
+    assert_eq!(in_a_lane, "");
+    assert!(world.logged("guide.delivered").is_empty());
+    assert!(world.logged("hook.failed").is_empty());
+}
+
+#[test]
+fn a_look_for_guides_that_hangs_ends_at_the_hooks_limit_and_is_logged() {
+    let world = World::with_a_guide_on_releases();
+    std::fs::create_dir(world.at("bin")).unwrap();
+    os::write_program(world.at("bin/git"), "#!/bin/sh\nexec sleep 60\n").unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let mut hook = world.hook();
+    hook.env("PATH", format!("{}:{path}", world.at("bin").display()))
+        .env("HOOK_LIMIT_MS", "2000");
+    let child = world.starts_on_a_prompt(hook, "s", "Nothing of note");
+    let ended = child.wait_with_output().unwrap();
+    assert!(
+        ended.status.success() && ended.stdout.is_empty(),
+        "{ended:?}"
+    );
+    let late = world.logged("hook.over_time");
+    assert_eq!(late.len(), 1, "{late:?}");
+    assert_eq!(late[0]["handler"], "guides");
+}
