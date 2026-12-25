@@ -169,17 +169,30 @@ can see no change since. `cargo xtask check --every-test` skips none.
 ## Try the toy factory
 
 `examples/toy` is a small factory that writes five functions to pass their
-tests. Its sessions use Claude Code with Haiku, and its checks need
-`python3`.
+tests. Try it first with no model and no sign-in: `toy-worker`, a small
+program, stands in for the model. The checks need `python3`.
 
 ```bash
-cargo install --path examples/toy   # puts toy and toy-seed on the PATH
-toy-seed /tmp/toy                   # a bare origin, and a clone to work in
+cargo install --path examples/toy         # puts toy, toy-seed and toy-worker on the PATH
+toy-seed /tmp/toy                         # a bare origin, and a clone to work in
 cd /tmp/toy/repo
-toy lane --name a                   # in one terminal
-toy lander                          # in another, also in /tmp/toy/repo
-toy status                          # units claimed, queued, done
+TOY_WORKER=toy-worker toy lane --name a   # in one terminal
+toy lander                                # in another, also in /tmp/toy/repo
+toy status                                # units claimed, queued, done
+toy tracker show 1                        # one unit's history: a failed check, the repair, the landing
 ```
+
+The lane's scheduled function files a unit for each unwritten function.
+`toy-worker` writes each function wrong the first time, on purpose. The check
+fails, the lane asks again with what the check printed, and the second try is
+right. In under a minute all five have landed on the origin's `main`. Lane and
+lander run until stopped (Ctrl-C); `toy up --lanes 1` runs them as a
+service instead, with the worker `TOY_WORKER` names in the shell you run it from.
+
+Then watch a model do it. Sign in to Claude Code, seed a second directory with
+`toy-seed /tmp/toy-live`, and in `/tmp/toy-live/repo` start the lane without
+`TOY_WORKER`: `toy lane --name a`. Its sessions use Claude Code with Haiku and
+take a few minutes, and a model may be right the first time.
 
 The [reviewed toy program](examples/toy/src/main.rs) can use both CLIs.
 Set `TOY_CODEX_MODEL` to a model on your plan for a `reviewed` unit. Codex
@@ -193,13 +206,10 @@ has Claude review right and wrong implementations of each function, written by
 a script, and prints where its first verdict and a stricter check disagree.
 Set `TOY_AUDIT_JSON` to the absolute path that gets the table as JSON.
 
-The lane's scheduled function files a unit for each unwritten function,
-and in a few minutes all five have landed on the origin's `main`. Lane and
-lander run until stopped (Ctrl-C); `toy up --lanes 1` runs them as a
-service instead. With `TOY_SCOPES=1` set, each function is a scope of
-its own beside a shared one, and `toy up` starts a function's lander
-only while it has something to land. Every command has `--help`. The reason for
-each change is in its commit message.
+With `TOY_SCOPES=1` set, each function is a scope of its own beside a
+shared one, and `toy up` starts a function's lander only while it has
+something to land. Every command has `--help`. The reason for each change
+is in its commit message.
 
 ## License
 
