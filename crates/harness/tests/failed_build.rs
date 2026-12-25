@@ -99,7 +99,8 @@ fn while_the_checkout_does_not_compile_status_and_down_run_from_the_older_build_
         .collect();
     let version = succeeds(edited.world.usual(&["--version"]));
     let (version, _) = said(&version);
-    let commit = version.split_whitespace().nth(2).unwrap();
+    let (before_the_schema, _) = version.split_once(" (store schema ").unwrap();
+    let commit = before_the_schema.split_whitespace().next_back().unwrap();
     let [told] = told.as_slice() else {
         panic!("not said on one line: {stderr}");
     };

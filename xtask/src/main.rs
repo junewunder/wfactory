@@ -20,6 +20,7 @@ mod machine_diagrams;
 mod machine_first;
 mod machine_list;
 mod migration_lint;
+mod pack;
 mod pinned_texts;
 mod program_lint;
 mod query_lint;
@@ -63,6 +64,7 @@ const VERBS: &[Verb] = &[
     Verb::new(QUICK, quick),
     Verb::new("worth", worth::run),
     Verb::new("repeat", test_run::repeat::run),
+    Verb::new("pack", pack::run),
     Verb::new("named-tests", test_run::named::run),
 ];
 

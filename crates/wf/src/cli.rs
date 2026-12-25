@@ -60,7 +60,8 @@ pub use self::worker_args::*;
 
 fn version() -> String {
     format!(
-        "wfactory {} (store schema {}), change note {}",
+        "wfactory {} {} (store schema {}), change note {}",
+        env!("CARGO_PKG_VERSION"),
         store::wfactory_rev(),
         store::SCHEMA_VERSION,
         crate::changes::latest()
