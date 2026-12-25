@@ -1981,6 +1981,7 @@ dependencies = [
  "os",
  "proof",
  "public-api",
+ "pulldown-cmark",
  "repo-checks",
  "rusqlite",
  "same-features",
