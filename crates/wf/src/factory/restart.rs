@@ -87,15 +87,20 @@ impl Factory {
             .open_run()?
             .ok_or(tracker::Error::NoOpenRun)?;
         refuse_a_run_on_another_build(&run, state_dir)?;
-        let there =
-            lane::members_to_restart(&mut store, machine.jobs, self.scoped.as_ref(), &run, now)?;
+        let there = lane::members_to_restart(
+            &mut store,
+            machine.jobs,
+            self.scoped.as_ref(),
+            &run,
+            machine.clock,
+        )?;
         let mut members = Vec::new();
         for name in &args.names {
             let found = named(&mut store, &run, name)?.filter(|member| there.contains(member));
             let Some(member) = found else {
                 let names: Vec<String> = there.iter().map(|member| shown(&run, member)).collect();
                 anyhow::bail!(
-                    "nothing is restarted: run {} has no {name}. It has {}",
+                    "nothing is restarted: run {} has no {name} to start again. It has {}",
                     run.id,
                     if names.is_empty() {
                         String::from("no lane or lander left, as it is stopping")

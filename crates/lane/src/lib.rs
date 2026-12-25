@@ -157,6 +157,7 @@ mod verified;
 mod wait;
 mod wait_on;
 mod wanted_calls;
+mod wanted_members;
 mod what_else;
 mod what_failed;
 mod words;

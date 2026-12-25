@@ -2271,3 +2271,38 @@ fn a_restarted_lane_and_lander_with_nothing_to_do_say_they_looked() {
     said.sort_by_key(by_job);
     assert_eq!(said, back);
 }
+
+fn may_restart(harness: &Harness, run: RunId) -> Vec<String> {
+    let mut store = harness.store();
+    let run = Runs::new(&mut store).get(run).unwrap();
+    lane::members_to_restart(&mut store, &*harness.os, None, &run, &*harness.clock)
+        .unwrap()
+        .iter()
+        .map(Member::to_string)
+        .collect()
+}
+
+#[test]
+fn in_the_grace_period_a_free_lane_is_restarted_only_while_a_unit_waits_to_be_finished() {
+    let at_stop = WaitedAtTheStopTime::new(SignedDuration::from_hours(10));
+    let (harness, run) = (&at_stop.harness, at_stop.run.id);
+    assert_eq!(may_restart(harness, run), [LANE, "lane-2", "lander"]);
+    ask_to_restart(harness, run, &["lane-2"]);
+    for _ in 0..2 {
+        keep_once(harness, &mut || Ok(()));
+    }
+    assert_eq!(at_stop.starts(), [1, 2], "the lane asked for is started");
+    harness.clock.advance(GRACE);
+    assert!(may_restart(harness, run).is_empty());
+
+    let harness = Harness::new();
+    members_run(&harness);
+    let until = harness.clock.now() + SignedDuration::from_mins(5);
+    let run = a_run_of_one_lane(&harness, StopTime::At(until)).id;
+    harness.clock.advance(SignedDuration::from_mins(5));
+    assert_eq!(
+        may_restart(&harness, run),
+        ["lander"],
+        "a lane with nothing left to finish would not be started again"
+    );
+}

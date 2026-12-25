@@ -106,6 +106,20 @@ impl Fleet {
         .unwrap();
     }
 
+    fn dies(&self, seat: u32) {
+        let job = self.jobs_of(seat).pop().unwrap();
+        self.os.set(
+            &job.name,
+            Observed::Ended(End {
+                how: How::Signaled { signal: 9 },
+                ended_at: None,
+                memory_peak: None,
+                cpu_ns: None,
+                timed_out: false,
+            }),
+        );
+    }
+
     fn looks(&self, seat: u32, now: Timestamp) {
         let run = self.run().id;
         let mut store = self.store();
@@ -246,7 +260,7 @@ fn an_unknown_name_restarts_nothing_and_lists_the_lanes_there_are() {
             .restarts(&["1", unknown], &|_| panic!("it waited"))
             .unwrap_err();
         assert!(
-            refused.contains(&format!("has no {unknown}. It has")),
+            refused.contains(&format!("has no {unknown} to start again. It has")),
             "{refused}"
         );
         for there in ["lander", "lane-1", "lane-2", "lane-3"] {
@@ -316,5 +330,69 @@ fn a_run_on_another_wf_build_is_restarted_only_by_its_own() {
         .unwrap_err();
     let runs_own = format!("run {} restart", copy.display());
     assert!(refused.contains(&runs_own), "{refused}");
+    assert_eq!(fleet.run(), before);
+}
+
+#[test]
+fn a_lander_left_down_is_restarted_past_the_stop_time_while_the_keeper_would_start_it() {
+    let fleet = Fleet::of_three_lanes();
+    let half_an_hour = SignedDuration::from_mins(30);
+    let mut store = fleet.store();
+    tracker::Tracker::new(&mut store)
+        .add("write a draft", "Write a draft.", "unit", BEGAN)
+        .unwrap();
+    tracker::Tracker::new(&mut store)
+        .claim("lane-1", half_an_hour, BEGAN)
+        .unwrap()
+        .unwrap();
+    Runs::new(&mut store)
+        .down(Some(half_an_hour), BEGAN)
+        .unwrap();
+    for lane in [2, 3] {
+        fleet.dies(lane);
+    }
+    for _ in 0..2 {
+        fleet.dies(lane::LANDER_SEAT);
+        fleet.keeper_looks(BEGAN);
+    }
+    assert!(fleet.run().left_down.contains_key(&lane::LANDER_SEAT));
+    let starts = fleet.jobs_of(lane::LANDER_SEAT).len();
+    let refused = fleet
+        .restarts(&["lander", "2"], &|_| panic!("it waited"))
+        .unwrap_err();
+    assert!(
+        refused.ends_with("has no 2 to start again. It has lane-1, lander"),
+        "{refused}"
+    );
+    let line = fleet
+        .restarts(&["lander"], &|now| {
+            fleet.keeper_looks(now);
+            assert_eq!(fleet.jobs_of(lane::LANDER_SEAT).len(), starts + 1);
+            fleet.looks(lane::LANDER_SEAT, now);
+        })
+        .unwrap();
+    assert_eq!(line.exit_code(), ExitCode::SUCCESS, "{line:?}");
+}
+
+#[test]
+fn a_lane_left_down_that_the_run_no_longer_has_is_refused_and_stays_as_it_was() {
+    let fleet = Fleet::of_three_lanes();
+    for _ in 0..2 {
+        fleet.dies(3);
+        fleet.keeper_looks(BEGAN);
+    }
+    let id = fleet.run().id;
+    Runs::new(&mut fleet.store())
+        .resize(id, 3, 2, BEGAN)
+        .unwrap();
+    let before = fleet.run();
+    assert!(before.left_down.contains_key(&3));
+    let refused = fleet
+        .restarts(&["3"], &|_| panic!("it waited"))
+        .unwrap_err();
+    assert!(
+        refused.ends_with("has no 3 to start again. It has lane-1, lane-2, lander"),
+        "{refused}"
+    );
     assert_eq!(fleet.run(), before);
 }

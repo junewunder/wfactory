@@ -1,15 +1,16 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use jobs::{Ended, Job, Jobs};
 use machines::Machine;
 use os::Os;
 use store::Store;
-use tracker::{Acting, Run, Runs, Tracker};
+use tracker::{Acting, Run, Runs, STACK_LANDER_SEAT};
 
-use crate::keeper::{LANDER_SEAT, Member, MemberTag};
+use crate::keeper::{GraceWatch, LANDER_SEAT, Member, MemberTag};
 use crate::scope::Scopes;
-use crate::{Error, Setup, output_tail, unit_scopes_to_land};
+use crate::wanted_members::{WantedMembers, held_by_lanes};
+use crate::{Clock, Error, Setup, output_tail};
 
 const LAST_LINES: usize = 5;
 
@@ -18,36 +19,61 @@ pub fn members_to_restart(
     os: &dyn Os,
     scopes: Option<&Scopes>,
     run: &Run,
-    now: Timestamp,
+    clock: &dyn Clock,
 ) -> Result<Vec<Member>, Error> {
-    let mut seats: Vec<u32> = Jobs::new(store, os)
-        .tagged_from(&MemberTag::of_run(run.id))?
+    let now = clock.now();
+    let held = held_by_lanes(store)?;
+    let mut lanes_alive: BTreeSet<u32> = member_jobs(store, os, run.id)?
         .into_iter()
-        .filter(|job| !job.state.is_final())
-        .filter_map(|job| Some(MemberTag::parse(job.tag.as_deref()?)?.seat))
+        .filter(|(_, job)| !job.state.is_final())
+        .map(|(tag, _)| tag.seat)
+        .filter(|seat| *seat != LANDER_SEAT && *seat < STACK_LANDER_SEAT)
         .collect();
-    let held = Tracker::new(store).held()?;
-    seats.extend(
-        held.iter()
-            .filter_map(|unit| tracker::lane_of_holder(unit.holder.as_deref()?)),
-    );
-    if !run.past_until(now) {
-        seats.extend(run.wanted_lanes());
-        seats.extend(run.left_down.keys());
-        seats.push(LANDER_SEAT);
-        if run.stack_lander {
-            seats.push(tracker::STACK_LANDER_SEAT);
-        }
-        for scope in unit_scopes_to_land(store, scopes)? {
-            seats.push(Member::of_scope(store, &scope)?.seat());
-        }
+    let past_grace = GraceWatch::default().past(run, clock);
+    let as_it_is = WantedMembers {
+        run,
+        held: &held,
+        lanes_alive: &lanes_alive,
+        past_grace,
+        now,
+    };
+    let started_next = as_it_is.lanes(store)?;
+    lanes_alive.extend(started_next);
+    let restarted = with_every_seat_restarted(run, now);
+    let wanted = WantedMembers {
+        run: &restarted,
+        held: &held,
+        lanes_alive: &lanes_alive,
+        past_grace,
+        now,
+    };
+    let mut members: BTreeSet<Member> =
+        wanted.lanes(store)?.into_iter().map(Member::Lane).collect();
+    if wanted.lander(store)? {
+        members.insert(Member::Lander);
     }
-    seats.sort_unstable();
-    seats.dedup();
-    seats
-        .into_iter()
-        .map(|seat| Member::in_seat(store, seat))
-        .collect()
+    if wanted.stack_lander() {
+        members.insert(Member::StackLander);
+    }
+    members.extend(wanted.scope_landers(store, scopes)?);
+    Ok(members.into_iter().collect())
+}
+
+fn with_every_seat_restarted(run: &Run, now: Timestamp) -> Run {
+    let restart = tracker::Restart {
+        asked_at: now,
+        by: String::new(),
+        why: String::new(),
+        old_process_ends_first: true,
+    };
+    Run {
+        left_down: BTreeMap::new(),
+        restarts: run
+            .wanted_lanes()
+            .map(|lane| (lane, restart.clone()))
+            .collect(),
+        ..run.clone()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
