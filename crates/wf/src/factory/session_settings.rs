@@ -210,7 +210,7 @@ impl Factory {
         })
     }
 
-    fn new_settings(
+    pub(super) fn new_settings(
         &self,
         model: Option<&str>,
         effort: Option<tracker::Effort>,

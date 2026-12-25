@@ -1,9 +1,10 @@
-use clap::Args;
+use clap::{ArgGroup, Args};
 use jiff::SignedDuration;
 
 use super::parsers::{parse_grantable, parse_kind_count, parse_only_label};
 
 #[derive(Debug, Args)]
+#[command(group = ArgGroup::new("session_setting").multiple(true).args(["model", "effort"]))]
 pub struct UpArgs {
     #[arg(
         long,
@@ -83,7 +84,26 @@ pub struct UpArgs {
     pub stack_lander: Option<bool>,
     #[arg(
         long,
-        conflicts_with_all = ["lanes", "kind", "until", "hours", "only", "grace", "hand_back", "when_quiet", "hold_claims", "change_setting", "keep_settings", "stack_lander"],
+        value_name = "MODEL",
+        help = "The model the run's sessions start with, as settings set --model takes it: it is there before a lane claims, ends with the run, and needs --note, and --worker in a factory with more than one worker. An open run keeps what is not named, and a session that runs keeps what it started with"
+    )]
+    pub model: Option<String>,
+    #[arg(
+        long,
+        value_name = "EFFORT",
+        help = "How hard the model thinks in the run's sessions: low, medium, high, xhigh or max. It is set as --model is, for every worker unless --worker names one"
+    )]
+    pub effort: Option<tracker::Effort>,
+    #[arg(
+        long,
+        value_name = "WORKER",
+        requires = "session_setting",
+        help = "Set --model and --effort only for sessions of this worker, by the name the factory gave it, or default for the one with no name"
+    )]
+    pub worker: Option<String>,
+    #[arg(
+        long,
+        conflicts_with_all = ["lanes", "kind", "until", "hours", "only", "grace", "hand_back", "when_quiet", "hold_claims", "change_setting", "keep_settings", "stack_lander", "model", "effort", "worker"],
         help = "Move the open run back to the wf build it was on before its last move, and to the store as it stood then, which status names. It stops the lanes, landers and every session started since, brings the kept store up to date from the branches, pull requests, issues and the store it replaces, and starts the lanes on the kept wf build. A unit that landed since is done, and one with work on its branch or a pull request goes on from there or is left stuck for you with the reason. The run keeps the lanes, stop time and settings it has now. The store it replaces is set aside in set-aside in the state directory. Cut off partway, run it again to finish. With --dry-run it changes nothing and lists each unit that changed since and what becomes of it"
     )]
     pub back: bool,
@@ -91,7 +111,7 @@ pub struct UpArgs {
         long,
         alias = "why",
         default_value = "",
-        help = "Why the run starts or changes"
+        help = "Why the run starts or changes; needed with --model or --effort"
     )]
     pub note: String,
 }

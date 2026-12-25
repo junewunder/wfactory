@@ -1,5 +1,5 @@
 use serde::Serialize;
-use tracker::{Setting, SettingPlace};
+use tracker::{NewSetting, Setting, SettingPlace};
 
 use super::sign_ins::local_time;
 use crate::commands::table;
@@ -25,6 +25,90 @@ pub struct SettingsNow {
     pub settings: Vec<SettingShown>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionSettingChange {
+    pub setting: &'static str,
+    pub worker: Option<String>,
+    pub was: Option<String>,
+    pub now: String,
+}
+
+impl SessionSettingChange {
+    pub fn between(set: &[Setting], new: &NewSetting) -> SessionSettingChange {
+        SessionSettingChange {
+            setting: new.value.name(),
+            worker: new.worker.clone(),
+            was: set
+                .iter()
+                .find(|setting| setting.is_replaced_by(new))
+                .map(|setting| setting.value.shown()),
+            now: new.value.shown(),
+        }
+    }
+}
+
+fn for_worker(worker: Option<&str>) -> String {
+    worker.map_or_else(
+        || String::from("every worker"),
+        |worker| format!("worker {worker}"),
+    )
+}
+
+pub(super) fn session_setting_change_lines(changes: &[SessionSettingChange]) -> String {
+    if changes.is_empty() {
+        return String::new();
+    }
+    let lines = changes.iter().map(|change| {
+        format!(
+            "\n  {} for {}: {} in the run, {} with this up",
+            change.setting,
+            for_worker(change.worker.as_deref()),
+            change.was.as_deref().unwrap_or("not set"),
+            change.now
+        )
+    });
+    std::iter::once(String::from(
+        "\nwhat the run's sessions start with changes:",
+    ))
+    .chain(lines)
+    .collect()
+}
+
+pub(super) fn session_settings_line(settings: &[SettingShown]) -> Option<String> {
+    if settings.is_empty() {
+        return None;
+    }
+    let set: Vec<String> = settings
+        .iter()
+        .map(|SettingShown { setting, .. }| {
+            format!(
+                "{} {} for {}",
+                setting.value.name(),
+                setting.value.shown(),
+                for_worker(setting.worker.as_deref())
+            )
+        })
+        .collect();
+    Some(format!(
+        "\nset for the run's sessions: {}{}",
+        set.join(", "),
+        no_longer_applies(settings)
+    ))
+}
+
+fn no_longer_applies(settings: &[SettingShown]) -> String {
+    let ignored = settings.iter().filter_map(|shown| {
+        let why = shown.no_longer_applies.as_ref()?;
+        let Setting { place, value, .. } = &shown.setting;
+        Some(format!(
+            "\n{} {} for {place} no longer applies: {why}.",
+            value.name(),
+            value.shown()
+        ))
+    });
+    ignored.collect()
+}
+
 fn rows(settings: &[SettingShown]) -> String {
     let mut rows =
         vec![["FOR", "WORKER", "SETTING", "VALUE", "WHO", "SINCE", "WHY"].map(String::from)];
@@ -45,16 +129,7 @@ fn rows(settings: &[SettingShown]) -> String {
             setting.why.replace('\n', " ⏎ "),
         ]
     }));
-    let ignored = settings.iter().filter_map(|shown| {
-        let why = shown.no_longer_applies.as_ref()?;
-        let Setting { place, value, .. } = &shown.setting;
-        Some(format!(
-            "\n{} {} for {place} no longer applies: {why}.",
-            value.name(),
-            value.shown()
-        ))
-    });
-    std::iter::once(table(&rows)).chain(ignored).collect()
+    format!("{}{}", table(&rows), no_longer_applies(settings))
 }
 
 impl Render for SettingsListed {

@@ -149,6 +149,9 @@ impl Factory {
             let kind = self.kind_named(Some(name))?;
             kinds.extend((0..*lanes).map(|_| kind.name().to_owned()));
         }
+        let session_settings =
+            self.new_settings(args.model.as_deref(), args.effort, args.worker.as_deref())?;
+        tracker::refuse_bad_settings(&session_settings, acting)?;
         let by_kind = !args.kind.is_empty();
         let up = tracker::Up {
             lanes: if by_kind {
@@ -162,6 +165,7 @@ impl Factory {
             only,
             grace: args.grace,
             stack_lander: args.stack_lander,
+            session_settings,
         };
         let build = os::Build::running()?;
         if args.keep_settings {
@@ -208,7 +212,7 @@ impl Factory {
             Err(error) => return Err(error.context(crate::up::PREVIEW_FAILED)),
         };
         let claims = std::cell::RefCell::new(None);
-        let (in_flight, waited) = match args.when_quiet {
+        let (mut in_flight, waited) = match args.when_quiet {
             None => (first, None),
             Some(limit) => {
                 let limit_ends = asked_at.saturating_add(limit)?;
@@ -258,6 +262,7 @@ impl Factory {
             tracker::StopTime::Keep => in_flight.run.as_ref().and_then(|run| run.until),
         };
         if args.dry_run {
+            let was_set = std::mem::take(&mut in_flight.session_settings);
             return Ok(Upped::Previewed(
                 in_flight
                     .line(
@@ -267,7 +272,8 @@ impl Factory {
                         sign_ins_until(stop),
                         now,
                     )
-                    .telling_how_to_settle(settings.how_to_settle),
+                    .telling_how_to_settle(settings.how_to_settle)
+                    .telling_session_settings(&up.session_settings, &was_set),
             ));
         }
         if let Some(run) = waited.and_then(|waited| waited.stopped(in_flight.run.as_ref(), now)) {
@@ -355,6 +361,8 @@ impl Factory {
             drop(claims);
         }
         let sign_ins = sign_ins_until(opened.run.until);
+        let mut session_settings = opened.session_settings;
+        session_settings.retain(|setting| setting.value.is_for_a_session());
         Ok(Upped::Opened(Box::new(crate::up::UpLine {
             moves: !opened.new && !opened.run.on_build(&build),
             restarts: opened.run.on_build(&build) && !opened.run.passes_on(&environment),
@@ -367,6 +375,7 @@ impl Factory {
             sign_in_lost_at_reboot,
             build,
             unit_scopes: self.unit_scopes(),
+            session_settings: self.settings_shown(session_settings),
             settings: in_flight.changes.settings,
             beside_settings: in_flight.changes.beside_settings,
             ignored_settings: Vec::new(),

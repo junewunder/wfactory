@@ -7,9 +7,10 @@ use store::Store;
 
 use crate::acting::{Stood, log_owner_action};
 use crate::grants::{grants, grants_used, needed_to_change};
+use crate::session_settings::{log_settings_changed, settings_at, write_settings};
 use crate::{
-    Acting, ClaimHours, Error, GoalSeat, Grantable, Hours, LabelFilter, OwnerAction, Retrying,
-    UnitId,
+    Acting, ClaimHours, Error, GoalSeat, Grantable, Hours, LabelFilter, NewSetting, OwnerAction,
+    Retrying, Setting, SettingPlace, UnitId,
 };
 
 pub const DEFAULT_GRACE: SignedDuration = SignedDuration::from_mins(20);
@@ -257,6 +258,7 @@ pub struct Up {
     pub kinds: Option<Vec<String>>,
     pub grace: Option<SignedDuration>,
     pub stack_lander: Option<bool>,
+    pub session_settings: Vec<NewSetting>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -353,6 +355,7 @@ impl RunSpan {
 pub struct Opened {
     pub run: Run,
     pub new: bool,
+    pub session_settings: Vec<Setting>,
 }
 
 pub struct Runs<'store> {
@@ -475,6 +478,7 @@ impl<'store> Runs<'store> {
         {
             return Err(Error::BadLabelName(label.clone()));
         }
+        crate::refuse_bad_settings(&up.session_settings, &self.acting)?;
         let mut change = self.store.change()?;
         let now = stamp();
         let found = open_run(change.sql())?;
@@ -540,6 +544,19 @@ impl<'store> Runs<'store> {
                 (run.id, false)
             }
         };
+        let place = SettingPlace::Run(id);
+        let settings_changed = (!up.session_settings.is_empty())
+            .then(|| {
+                write_settings(
+                    change.sql(),
+                    &self.acting,
+                    &place,
+                    &up.session_settings,
+                    now,
+                )
+            })
+            .transpose()?;
+        let session_settings = settings_at(change.sql(), &place)?;
         let run = load(change.sql(), id)?.ok_or(Error::NoSuchRun(id))?;
         change.commit()?;
         let until = run.until.map(|until| until.to_string());
@@ -573,7 +590,14 @@ impl<'store> Runs<'store> {
             );
         }
         self.log(OwnerAction::Up, &used, found.as_ref(), &run);
-        Ok(Opened { run, new })
+        if let Some(changed) = &settings_changed {
+            log_settings_changed(&self.acting, OwnerAction::SetSettings, changed);
+        }
+        Ok(Opened {
+            run,
+            new,
+            session_settings,
+        })
     }
 
     pub fn down(&mut self, grace: Option<SignedDuration>, now: Timestamp) -> Result<Run, Error> {
