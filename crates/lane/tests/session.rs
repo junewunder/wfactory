@@ -443,10 +443,6 @@ fn each_later_commit_of_a_unit_is_titled_by_its_session_and_the_start_of_its_rep
     }
 }
 
-const DIES_BEFORE_THE_RESULT: &str =
-    "CREATE TRIGGER dies_before_the_result BEFORE UPDATE OF result ON effect
-     BEGIN SELECT RAISE(ABORT, 'died before the result'); END";
-
 #[test]
 fn a_commit_step_that_runs_again_gives_the_same_title_and_no_second_commit() {
     for (sessions, title) in [
@@ -467,13 +463,10 @@ fn a_commit_step_that_runs_again_gives_the_same_title_and_no_second_commit() {
                 cx.session(&workspace, &ask("fix it")).unwrap();
             }
             harness.plan(wrote("last", Submitted::Done, "Wrote it."));
-            harness.sql().execute_batch(DIES_BEFORE_THE_RESULT).unwrap();
-            let died = cx.session(&workspace, &ask("fix it"));
+            let died = support::dying_before_the_result(&harness, || {
+                cx.session(&workspace, &ask("fix it"))
+            });
             assert!(died.is_err(), "{died:?}");
-            harness
-                .sql()
-                .execute_batch("DROP TRIGGER dies_before_the_result")
-                .unwrap();
             let head = on_the_branch(&["rev-parse", &branch]);
             assert_eq!(title_of(&harness, &branch), title);
             if commit_was_lost {
@@ -526,6 +519,95 @@ fn a_later_attempt_names_itself_in_the_title_even_after_work_no_session_recorded
     assert_eq!(
         title_of(&harness, candidate.commit()),
         "unit 1, attempt 2, session 1: Wrote a"
+    );
+}
+
+fn done_then_left(harness: &Harness, store: &mut store::Store, claim: &tracker::Claim, file: &str) {
+    let mut setup = harness.setup(store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, claim);
+    let workspace = cx.workspace().unwrap();
+    harness.plan(wrote(file, Submitted::Done, "Wrote it."));
+    cx.session(&workspace, &ask("fix it")).unwrap();
+    support::open_session(harness, claim, &ask("fix the review's findings"));
+    std::fs::write(workspace.path.join(format!("{file}-half")), "half").unwrap();
+}
+
+fn titles_of_the_unit(harness: &Harness) -> Vec<String> {
+    let made = format!("origin/main..{}", harness.branch(1));
+    support::git(&harness.root, &["log", "--reverse", "--format=%s", &made])
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+#[test]
+fn work_left_after_an_earlier_commit_is_titled_by_the_attempt_and_session_that_left_it() {
+    let harness = Harness::new();
+    let first = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    done_then_left(&harness, &mut store, &first, "a");
+    harness.clock.advance(SignedDuration::from_mins(31));
+    harness.expire();
+    lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
+    let mut titles = vec![
+        "unit 1: fix the greeting",
+        "unit 1, attempt 1, session 2: fix the greeting",
+    ];
+    assert_eq!(titles_of_the_unit(&harness), titles, "tidy keeps it");
+
+    let second = harness.claim_next("lane");
+    done_then_left(&harness, &mut store, &second, "b");
+    harness.clock.advance(SignedDuration::from_mins(31));
+    harness.expire();
+    let third = harness.claim_next("lane");
+    let path = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        Cx::new(&mut setup, &third).workspace().unwrap().path
+    };
+    titles.extend([
+        "unit 1, attempt 2, session 1: Wrote it",
+        "unit 1, attempt 2, session 2: fix the greeting",
+    ]);
+    assert_eq!(
+        titles_of_the_unit(&harness),
+        titles,
+        "the next attempt keeps it"
+    );
+
+    std::fs::write(path.join("c-half"), "half").unwrap();
+    harness.clock.advance(SignedDuration::from_mins(31));
+    harness.expire();
+    lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
+    titles.push("unit 1, attempt 3: fix the greeting");
+    assert_eq!(
+        titles_of_the_unit(&harness),
+        titles,
+        "an attempt with no session names none"
+    );
+}
+
+#[test]
+fn work_a_program_left_after_its_sessions_commit_is_titled_apart_from_it() {
+    fn fix_then_leave(cx: &mut Cx<'_>, _: &tracker::Unit) -> Result<lane::Outcome, lane::Stop> {
+        let workspace = cx.workspace()?;
+        cx.session(&workspace, &ask("fix it"))?;
+        std::fs::write(workspace.path.join("half"), "half").unwrap();
+        Ok(lane::Outcome::Cant {
+            why: String::from("the server is down"),
+        })
+    }
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(wrote("a", Submitted::Done, "Wrote a."));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    lane::run(&mut setup, fix_then_leave, &claim);
+    assert_eq!(
+        titles_of_the_unit(&harness),
+        [
+            "unit 1: fix the greeting",
+            "unit 1, attempt 1, session 1: fix the greeting"
+        ]
     );
 }
 

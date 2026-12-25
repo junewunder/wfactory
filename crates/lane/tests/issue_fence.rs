@@ -2245,6 +2245,40 @@ fn local_work_that_conflicts_with_the_claims_branch_is_kept_in_history_only() {
 }
 
 #[test]
+fn keeping_a_branch_that_holds_the_units_commits_is_titled_apart_from_them() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let handed = unfenced_unit_handed_back(&harness, 62);
+    support::open_session(&harness, &handed, &support::ask("fix it"));
+    let unit = handed.unit.id;
+    let branch = harness.branch(unit.0);
+    let first = format!("unit {unit}: {}", handed.unit.title);
+    let local = commit_on(&harness.root, "origin/main", "local.txt", &first);
+    support::git(&harness.root, &["branch", &branch, &local]);
+    harness.clock.advance(YOUNG_CLAIM * 2);
+    fake.now(harness.clock.now());
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.gh(), 62, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    let (settled, capture) = support::captured(|| run_as(&machine, &harness, &fake, &claim));
+    assert!(
+        matches!(&settled.ended, Ok(Outcome::Finished { .. })),
+        "{settled:?}"
+    );
+    let kept = capture.named("workspace.work_kept");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        support::git(
+            &harness.root,
+            &["log", "-1", "--format=%s", &kept[0]["commit"]]
+        ),
+        format!("unit {unit}, attempt 1, session 1: Keep the work left on {branch}")
+    );
+}
+
+#[test]
 fn a_fenced_unit_whose_kept_work_conflicted_lands_by_a_push_on_the_first_round() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);

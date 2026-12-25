@@ -8,7 +8,7 @@ use os::Os;
 use store::Store;
 use tracker::{Tracker, Unit, UnitId};
 
-use crate::commit_title::first_title;
+use crate::commit_title::left_work_title;
 use crate::files_copy::FilesCopy;
 use crate::git::Git;
 use crate::keyed::{KEYED_DIR, KEYED_TREE, TreeLock, hold_tree};
@@ -169,7 +169,7 @@ pub(crate) fn remove_left_trees(
     let mut swept = Swept::default();
     for left in left_trees(state_dir, &look.units)? {
         let git = git.in_trees_of(store, left.unit, left.attempt);
-        match remove_left_tree(&look, &git, root, trees, &left) {
+        match remove_left_tree(&look, store, &git, root, trees, &left) {
             Ok(()) => {
                 left.log_removed();
                 swept.removed.push(left.path);
@@ -212,6 +212,7 @@ impl LeftTree {
 
 fn remove_left_tree(
     look: &Look,
+    store: &Store,
     git: &Git<'_>,
     root: &Path,
     trees: &TreesHeld,
@@ -223,23 +224,28 @@ fn remove_left_tree(
     if let Some(out_of_reach) = look.work_out_of_reach(git, left) {
         return Err(Because::ForNow(out_of_reach));
     }
-    if look.still_needs_the_work_in(left) && is_work_tree_root(git, &left.path) {
-        commit_left_work(look, git, left)?;
+    if look.still_needs_the_work_in(left)
+        && is_work_tree_root(git, &left.path)
+        && let Some(unit) = look.unit(left.unit)
+    {
+        commit_left_work(store, git, unit, left)?;
     }
     remove_work_tree(trees, git, root, &left.path).map_err(Because::Failed)
 }
 
-fn commit_left_work(look: &Look, git: &Git<'_>, left: &LeftTree) -> Result<(), Because> {
+fn commit_left_work(
+    store: &Store,
+    git: &Git<'_>,
+    unit: &Unit,
+    left: &LeftTree,
+) -> Result<(), Because> {
     let failed = |error: crate::git::ToolError| Because::Failed(error.into());
     if git.is_clean(&left.path).map_err(failed)? {
         return Ok(());
     }
-    let title = look.unit(left.unit).map_or("", |unit| unit.title.as_str());
-    let message = left_work_message(
-        &first_title(left.unit, title),
-        left.attempt,
-        "whose claim ended",
-    );
+    let title =
+        left_work_title(store, git, &left.path, unit, left.attempt).map_err(Because::Failed)?;
+    let message = left_work_message(&title, left.attempt, "whose claim ended");
     git.commit_all(&left.path, &message).map_err(|error| {
         if error.is_a_lock_another_git_holds() {
             Because::ForNow(error.into())

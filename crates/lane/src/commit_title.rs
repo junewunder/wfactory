@@ -1,14 +1,19 @@
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-use rusqlite::params;
-use tracker::UnitId;
+use std::path::Path;
 
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use rusqlite::{OptionalExtension, params};
+use store::Store;
+use tracker::{Unit, UnitId};
+
+use crate::git::Git;
 use crate::session::SESSION_STEP;
+use crate::workspace::{TIP_STEP, WORKSPACE_STEP};
 use crate::{Cx, Error, Workspace};
 
 const REPORT_CHARS: usize = 80;
 const CUT: char = '…';
 
-pub(crate) fn first_title(unit: UnitId, title: &str) -> String {
+fn first_title(unit: UnitId, title: &str) -> String {
     format!("unit {unit}: {title}")
 }
 
@@ -16,6 +21,101 @@ fn is_a_title_of(unit: UnitId, subject: &str) -> bool {
     subject
         .strip_prefix(&format!("unit {unit}"))
         .is_some_and(|rest| rest.starts_with([':', ',']))
+}
+
+pub(crate) fn later_title(
+    store: &Store,
+    unit: UnitId,
+    attempt: u32,
+    up_to_seq: Option<u32>,
+    said: &str,
+) -> Result<String, Error> {
+    let session: u32 = store.sql()?.query_row(
+        "SELECT count(*) FROM effect
+         WHERE unit = ?1 AND attempt = ?2 AND kind = ?3 AND (?4 IS NULL OR seq <= ?4)",
+        params![unit.0, attempt, SESSION_STEP, up_to_seq],
+        |row| row.get(0),
+    )?;
+    Ok(match session {
+        0 => format!("unit {unit}, attempt {attempt}: {said}"),
+        _ => format!("unit {unit}, attempt {attempt}, session {session}: {said}"),
+    })
+}
+
+pub(crate) fn left_work_title(
+    store: &Store,
+    git: &Git<'_>,
+    tree: &Path,
+    unit: &Unit,
+    attempt: u32,
+) -> Result<String, Error> {
+    let base: Option<String> = store
+        .sql()?
+        .query_row(
+            "SELECT json_extract(result, '$.base') FROM effect
+             WHERE unit = ?1 AND attempt <= ?2 AND kind IN (?3, ?4) AND result IS NOT NULL
+             ORDER BY attempt DESC, seq DESC LIMIT 1",
+            params![unit.id.0, attempt, WORKSPACE_STEP, TIP_STEP],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let on_the_tree = match base {
+        Some(base) => has_a_title_in(git, tree, unit.id, &["HEAD", &format!("^{base}")])?,
+        None => false,
+    };
+    if on_the_tree || a_session_committed(store, git, tree, unit.id, attempt, None)? {
+        later_title(store, unit.id, attempt, None, &unit.title)
+    } else {
+        Ok(first_title(unit.id, &unit.title))
+    }
+}
+
+pub(crate) fn has_a_title_in(
+    git: &Git<'_>,
+    dir: &Path,
+    unit: UnitId,
+    commits: &[&str],
+) -> Result<bool, Error> {
+    let mut args = vec![
+        "log",
+        "--no-show-signature",
+        "--format=%s",
+        "--ignore-missing",
+    ];
+    args.extend(commits);
+    let subjects = git.run(dir, &args)?;
+    Ok(subjects.lines().any(|subject| is_a_title_of(unit, subject)))
+}
+
+fn a_session_committed(
+    store: &Store,
+    git: &Git<'_>,
+    dir: &Path,
+    unit: UnitId,
+    attempt: u32,
+    before_seq: Option<u32>,
+) -> Result<bool, Error> {
+    let made: Vec<String> = store
+        .sql()?
+        .prepare(
+            "SELECT DISTINCT coalesce(json_extract(result, '$.commit'),
+                                      json_extract(result, '$.kept')) AS made
+             FROM effect
+             WHERE unit = ?1
+               AND (attempt < ?2 OR (attempt = ?2 AND (?3 IS NULL OR seq < ?3)))
+               AND kind = ?4 AND made IS NOT NULL",
+        )?
+        .query_map(params![unit.0, attempt, before_seq, SESSION_STEP], |row| {
+            row.get(0)
+        })?
+        .collect::<Result<_, _>>()?;
+    if made.is_empty() {
+        return Ok(false);
+    }
+    let mut look = vec!["--no-walk"];
+    look.extend(made.iter().map(String::as_str));
+    has_a_title_in(git, dir, unit, &look)
 }
 
 impl Cx<'_> {
@@ -28,59 +128,56 @@ impl Cx<'_> {
         if self.has_a_commit_before(workspace, seq)? {
             self.later_commit_title(seq, report)
         } else {
-            Ok(self.commit_subject())
+            Ok(first_title(self.unit.id, &self.unit.title))
         }
     }
 
     pub(crate) fn later_commit_title(&self, seq: u32, report: &str) -> Result<String, Error> {
-        let session: u32 = self.store.sql()?.query_row(
-            "SELECT count(*) FROM effect
-             WHERE unit = ?1 AND attempt = ?2 AND kind = ?3 AND seq <= ?4",
-            params![self.unit.id.0, self.attempt, SESSION_STEP, seq],
+        let said = start_of_report(report).unwrap_or_else(|| self.unit.title.clone());
+        later_title(self.store, self.unit.id, self.attempt, Some(seq), &said)
+    }
+
+    pub(crate) fn kept_branch_title(
+        &self,
+        branch: &str,
+        base: &str,
+        tips: [&str; 2],
+    ) -> Result<String, Error> {
+        let unit = self.unit.id;
+        let not_base = format!("^{base}");
+        let commits = [tips[0], tips[1], &not_base];
+        if !has_a_title_in(&self.git(), &self.repo.root, unit, &commits)? {
+            return Ok(first_title(unit, &self.unit.title));
+        }
+        let left_by: Option<u32> = self.store.sql()?.query_row(
+            "SELECT max(attempt) FROM effect WHERE unit = ?1 AND attempt < ?2 AND kind = ?3",
+            params![unit.0, self.attempt, SESSION_STEP],
             |row| row.get(0),
         )?;
-        let said = start_of_report(report).unwrap_or_else(|| self.unit.title.clone());
-        Ok(format!(
-            "unit {}, attempt {}, session {session}: {said}",
-            self.unit.id, self.attempt
-        ))
+        let said = format!("Keep the work left on {branch}");
+        later_title(
+            self.store,
+            unit,
+            left_by.unwrap_or(self.attempt),
+            None,
+            &said,
+        )
     }
 
     fn has_a_commit_before(&self, workspace: &Workspace, seq: u32) -> Result<bool, Error> {
-        let earlier: Vec<String> = self
-            .store
-            .sql()?
-            .prepare(
-                "SELECT DISTINCT coalesce(json_extract(result, '$.commit'),
-                                          json_extract(result, '$.kept')) AS made
-                 FROM effect
-                 WHERE unit = ?1 AND (attempt < ?2 OR (attempt = ?2 AND seq < ?3))
-                   AND kind = ?4 AND made IS NOT NULL",
-            )?
-            .query_map(
-                params![self.unit.id.0, self.attempt, seq, SESSION_STEP],
-                |row| row.get(0),
-            )?
-            .collect::<Result<_, _>>()?;
+        let (git, unit) = (self.git(), self.unit.id);
         let before_the_attempt = format!("{}..{}", workspace.base, workspace.head);
-        let mut looks = vec![vec![before_the_attempt.as_str()]];
-        if !earlier.is_empty() {
-            let mut look = vec!["--ignore-missing", "--no-walk"];
-            look.extend(earlier.iter().map(String::as_str));
-            looks.push(look);
-        }
-        for look in looks {
-            let mut args = vec!["log", "--no-show-signature", "--format=%s"];
-            args.extend(look);
-            let subjects = self.git().run(&workspace.path, &args)?;
-            if subjects
-                .lines()
-                .any(|subject| is_a_title_of(self.unit.id, subject))
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        Ok(
+            has_a_title_in(&git, &workspace.path, unit, &[&before_the_attempt])?
+                || a_session_committed(
+                    self.store,
+                    &git,
+                    &workspace.path,
+                    unit,
+                    self.attempt,
+                    Some(seq),
+                )?,
+        )
     }
 }
 

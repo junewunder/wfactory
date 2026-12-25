@@ -1,6 +1,7 @@
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
+use crate::commit_title::later_title;
 use crate::journal::read_journaled;
 use crate::pull_request::PULL_REQUEST_FINDINGS_STEP;
 use crate::review::{REVIEW_STEP, ReviewRecord, Reviewed};
@@ -10,6 +11,8 @@ use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 
 pub const START_OVER_STEP: &str = "start_over";
+
+const WORK_LEFT: &str = "Work left before a new try";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Try {
@@ -182,10 +185,13 @@ impl Cx<'_> {
         let input = StartOverInput {
             refused: &refused.commit,
         };
-        let StartedOver { head } = self.step(START_OVER_STEP, &input, |cx, _| {
+        let StartedOver { head } = self.step(START_OVER_STEP, &input, |cx, in_flight| {
+            let titled = |said| {
+                later_title(cx.store, cx.unit.id, cx.attempt, Some(in_flight.seq), said)
+            };
             let trees = cx.hold_tree_while_claimed()?;
             let git = cx.git();
-            let left = format!("{}\n\nWork left before a new try.", cx.commit_subject());
+            let left = format!("{}\n\n{WORK_LEFT}.", titled(WORK_LEFT)?);
             git.commit_all(path, &left).map_err(Error::from)?;
             let head = git.head(path).map_err(Error::from)?;
             let start = cx.own_changes_start(&workspace.base, &head)?;
@@ -193,7 +199,7 @@ impl Cx<'_> {
                 .map_err(Error::from)?;
             let message = format!(
                 "{}\n\nStart over from the base branch at {start}: a review asked for another approach. The earlier try is kept at {}.",
-                cx.commit_subject(),
+                titled("Start over from the base branch")?,
                 refused.commit
             );
             git.commit_all(path, &message).map_err(Error::from)?;

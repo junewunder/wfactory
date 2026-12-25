@@ -12,7 +12,6 @@ use crate::call_refused::CallRefused;
 use crate::check::RunCheck;
 use crate::claude::{BASH_COMMAND_CHARS, PermissionMode, SHELL_TOOL, TOOL_INPUT_CHARS};
 use crate::command::Run;
-use crate::commit_title::first_title;
 use crate::env_files::secrets_near;
 use crate::findings::Finding;
 use crate::gather::{Gathered, read_first_section};
@@ -1706,10 +1705,6 @@ impl<'a> Cx<'a> {
         native
             .map_err(String::from)
             .and_then(|id| ask.worker.can_continue(id, dir).map(|()| id))
-    }
-
-    pub(crate) fn commit_subject(&self) -> String {
-        first_title(self.unit.id, &self.unit.title)
     }
 
     fn keep_left_work(
