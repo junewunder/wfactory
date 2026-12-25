@@ -3,11 +3,14 @@ use std::path::Path;
 
 mod exit;
 pub mod git;
+mod options;
 mod places;
 mod public;
 mod reading;
 mod scope;
+mod sure;
 mod through;
+mod written;
 
 pub use exit::{ToldByExit, told_by_exit};
 pub use places::{Placed, is_complete, placed, words_that_run};
@@ -19,6 +22,7 @@ pub use reading::{
 pub(crate) use reading::{everything_ran_in_the_past, everything_ran_in_the_past_from};
 use scope::Item;
 pub use scope::{Ran, Scope, Set, Variables, assigned_by, program_named};
+pub use written::{FilesWritten, files_written};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
@@ -30,8 +34,9 @@ enum Token {
     Heredoc(usize),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum Joint {
+    #[default]
     Sequence,
     And,
     Or,
@@ -693,7 +698,9 @@ impl Lexer {
 
 struct Part {
     pipeline: Pipeline,
+    redirects_alone: Vec<Simple>,
     piped: bool,
+    follows: Joint,
     then: Joint,
     subshells: Vec<usize>,
 }
@@ -701,6 +708,7 @@ struct Part {
 #[derive(Default)]
 struct Parts {
     parts: Vec<Part>,
+    follows: Joint,
     grouped: bool,
     subshells_open: Vec<usize>,
     subshells_seen: usize,
@@ -710,23 +718,32 @@ struct Parts {
 impl Parts {
     fn end_one(&mut self, commands: &mut Vec<Simple>, text: &mut Vec<String>, then: Joint) {
         let piped = commands.len() > 1;
-        let taken: Vec<Simple> = std::mem::take(commands)
+        let (taken, mut redirects_alone): (Vec<Simple>, Vec<Simple>) = std::mem::take(commands)
             .into_iter()
-            .filter(|simple| !simple.words.is_empty())
-            .collect();
+            .partition(|simple| !simple.words.is_empty());
+        redirects_alone.retain(|simple| !simple.redirects.is_empty());
         self.grouped |= then == Joint::Group;
-        if !taken.is_empty() {
+        if !taken.is_empty() || !redirects_alone.is_empty() {
             self.parts.push(Part {
                 pipeline: Pipeline {
                     text: text.join(" "),
                     commands: taken,
                 },
+                redirects_alone,
                 piped,
+                follows: std::mem::replace(&mut self.follows, then),
                 then,
                 subshells: self.subshells_open.clone(),
             });
-        } else if let Some(last) = self.parts.last_mut() {
-            last.then = last.then.max(then);
+        } else {
+            let goes_on_in_the_next_line = matches!(self.follows, Joint::And | Joint::Or)
+                && matches!(then, Joint::Sequence | Joint::Background);
+            if then != Joint::Group && !goes_on_in_the_next_line {
+                self.follows = then;
+            }
+            if let Some(last) = self.parts.last_mut() {
+                last.then = last.then.max(then);
+            }
         }
         text.clear();
         commands.push(Simple::default());
@@ -738,6 +755,7 @@ pub fn pipelines(command: &str) -> Vec<Pipeline> {
         .parts
         .into_iter()
         .map(|part| part.pipeline)
+        .filter(|pipeline| !pipeline.commands.is_empty())
         .collect()
 }
 
@@ -776,6 +794,7 @@ fn parts(command: &str) -> Parts {
                     }
                     Paren::Closes => {
                         found.subshells_open.pop();
+                        found.follows = Joint::Group;
                     }
                 }
             }
@@ -807,6 +826,7 @@ fn parts(command: &str) -> Parts {
                     Some(word) => format!("{op}{}", shown(word)),
                     None => op.clone(),
                 });
+                simple.subshells.clone_from(&found.subshells_open);
                 if op == "<<<" {
                     simple.here_string = target;
                 } else {
@@ -974,21 +994,7 @@ impl Simple {
     }
 
     fn code_given_to(&self, program: &str, args: &[&str]) -> Option<InlineScript> {
-        let (interpreter, code_flags): (&str, &[&str]) = if program.starts_with("python")
-            && program["python".len()..]
-                .chars()
-                .all(|c| c.is_ascii_digit() || c == '.')
-        {
-            ("python", &["-c"])
-        } else {
-            match program {
-                "node" | "nodejs" => ("node", &["-e", "-p", "--eval", "--print"]),
-                "ruby" => ("ruby", &["-e"]),
-                "perl" => ("perl", &["-e", "-E"]),
-                "php" => ("php", &["-r"]),
-                _ => return None,
-            }
-        };
+        let (interpreter, code_flags) = interpreter_run_by(program)?;
         let script = |code: String| InlineScript {
             interpreter: interpreter.to_owned(),
             code,
@@ -996,17 +1002,36 @@ impl Simple {
         if let Some(flag) = args.iter().position(|arg| code_flags.contains(arg)) {
             return args.get(flag + 1).map(|code| script((*code).to_owned()));
         }
-        let first_operand = args
-            .iter()
-            .find(|arg| !arg.starts_with('-') || **arg == "-");
-        if first_operand.is_some_and(|operand| *operand != "-") {
-            return None;
-        }
+        interpreter_of_its_input(program, args)?;
         self.heredoc
             .clone()
             .or_else(|| self.here_string.as_ref().map(|word| word.text.clone()))
             .map(script)
     }
+}
+
+fn interpreter_run_by(program: &str) -> Option<(&'static str, &'static [&'static str])> {
+    if let Some(version) = program.strip_prefix("python") {
+        let is_python = version.chars().all(|c| c.is_ascii_digit() || c == '.');
+        return is_python.then_some(("python", &["-c"]));
+    }
+    Some(match program {
+        "node" | "nodejs" => ("node", &["-e", "-p", "--eval", "--print"]),
+        "ruby" => ("ruby", &["-e"]),
+        "perl" => ("perl", &["-e", "-E"]),
+        "php" => ("php", &["-r"]),
+        _ => return None,
+    })
+}
+
+fn interpreter_of_its_input(program: &str, args: &[&str]) -> Option<&'static str> {
+    let (interpreter, code_flags) = interpreter_run_by(program)?;
+    let is_given_code = args.iter().any(|arg| code_flags.contains(arg));
+    let first_operand = args
+        .iter()
+        .find(|arg| !arg.starts_with('-') || **arg == "-");
+    let names_a_file = first_operand.is_some_and(|operand| *operand != "-");
+    (!is_given_code && !names_a_file).then_some(interpreter)
 }
 
 pub const SEARCHES: [&str; 6] = ["grep", "egrep", "fgrep", "zgrep", "rg", "ag"];

@@ -1,6 +1,6 @@
 use super::look::{BRANCHES, Look, REMOTE_BRANCHES, TAGS};
-use super::options::{Options, Words};
 use super::{Act, Acts};
+use crate::report::shell::options::{Options, Words};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

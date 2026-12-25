@@ -1,7 +1,7 @@
 pub(crate) mod branch_news;
 pub(crate) mod checked_line;
 mod claude_code;
-mod codex;
+pub(crate) mod codex;
 mod copilot;
 mod cursor;
 mod gemini;
