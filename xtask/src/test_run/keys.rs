@@ -140,11 +140,7 @@ pub fn of_the_whole_checkout<'a>(
         return Ok(BTreeMap::new());
     }
     let files = files_of_the_checkout(root)?;
-    let programs = executables.iter().flat_map(|executable| {
-        let handed = executable.programs.iter().map(|(_, path)| path);
-        handed.chain([&executable.path])
-    });
-    digests.read(programs.chain(&files).cloned().collect());
+    digests.read(files.iter().cloned().collect());
     let mut in_the_checkout = Sha256::new();
     for file in &files {
         let Some(digest) = digests.of(file) else {
@@ -155,10 +151,14 @@ pub fn of_the_whole_checkout<'a>(
     let in_the_checkout = format!("{:x}", in_the_checkout.finalize());
     Ok(executables
         .into_iter()
-        .filter_map(|executable| {
-            let mut sees = begun(root, executable, digests)?;
-            sees.update(format!("checkout {in_the_checkout}\n"));
-            Some((executable.path.clone(), format!("{:x}", sees.finalize())))
+        .map(|executable| {
+            let its_name_tells_the_compiler_and_features = &executable.path;
+            let mut sees = Sha256::new();
+            sees.update(format!(
+                "tree {root:?}\ntest {:?} {its_name_tells_the_compiler_and_features:?}\ncheckout {in_the_checkout}\n",
+                executable.source
+            ));
+            (executable.path.clone(), format!("{:x}", sees.finalize()))
         })
         .collect())
 }

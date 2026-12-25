@@ -1,3 +1,4 @@
+mod as_cargo_test;
 pub mod budgets;
 pub mod build;
 pub mod keys;
@@ -41,7 +42,7 @@ pub const PASSED_BEFORE: &str = "     Passed before, at ";
 const BUILT_FROM: &str = "     Built from ";
 const RUNS_EVERY_TIME: &str = "     Runs every time: ";
 const PACKAGE: &str = "-p";
-const NAME_TARGETS: &str = "name each target as -p PACKAGE --test NAME, -p PACKAGE --lib or -p PACKAGE --bin NAME, and after it at most one word, to run only the tests with that word in their name";
+const NAME_TARGETS: &str = "name each target as -p PACKAGE --test NAME, -p PACKAGE --lib or -p PACKAGE --bin NAME, and after it at most one word, to run only the tests with that word in their name. The form cargo test takes works too: every -p PACKAGE first, then every --lib, --test NAME and --bin NAME, and --no-fail-fast, which changes nothing here";
 
 pub fn run_what_changed(root: &Path) -> anyhow::Result<()> {
     run(root, false)
@@ -760,6 +761,12 @@ mod tests {
             "-p lane --lib a b",
             "-p lane --lib a -p os --lib a b",
             "-p lane --lib --ignored",
+            "-p lane -p os",
+            "--no-fail-fast",
+            "--no-fail-fast --lib",
+            "-p lane -p os --lib --test",
+            "-p lane -p os --lib -- --ignored",
+            "-p lane --lib --test check_runs -p os --lib",
         ] {
             let words: Vec<String> = line.split_whitespace().map(String::from).collect();
             let why = run_targets(Path::new("/nowhere"), &words).unwrap_err();
@@ -2038,6 +2045,57 @@ mod tests {
         let (judged, ran, said) = checkout.targets(&format!("{asked} -p low --test by_a_script"));
         judged.unwrap();
         assert!(ran.is_empty(), "the whole check ran them all: {said}");
+    }
+
+    #[test]
+    fn what_a_session_ran_in_the_words_of_cargo_test_is_not_run_again_by_the_gate_after_its_commit()
+    {
+        let checkout = Checkout::of_packages_that_depend_on_each_other();
+        let commits = |to: &str| {
+            checkout.write(".git/committed", to);
+        };
+        checkout.write(
+            "high/src/main.rs",
+            "fn main() { println!(\"{}{}\", low::word(), include_str!(\"../../.git/committed\")) }\n",
+        );
+        commits("one");
+        let session = "--no-fail-fast -p low -p high -p apart --lib --test starts --test reads";
+        let gate = "-p low --lib -p high --lib -p high --test starts -p apart --test reads";
+        let all = [
+            "apart/tests/reads.rs",
+            "high/src/lib.rs",
+            "high/tests/starts.rs",
+            "low/src/lib.rs",
+        ];
+        let (judged, ran, said) = checkout.targets(session);
+        judged.unwrap();
+        assert_eq!(ran, all, "{said}");
+
+        commits("two");
+        let (judged, ran, said) = checkout.targets(gate);
+        judged.unwrap();
+        assert!(ran.is_empty(), "no file of the checkout changed: {said}");
+        assert_eq!(passed_before(&said).len(), all.len(), "{said}");
+
+        checkout.write("README.md", "broken\n");
+        let failed = "1 failed:\nfailed test: apart/tests/reads.rs: reads";
+        let (judged, ran, said) = checkout.targets(session);
+        assert_eq!(
+            (judged.unwrap_err().as_str(), ran.len()),
+            (failed, 4),
+            "{said}"
+        );
+        let (judged, ran, said) = checkout.targets(gate);
+        assert_eq!(judged.unwrap_err(), failed, "{said}");
+        assert_eq!(ran, ["apart/tests/reads.rs"], "{said}");
+
+        let (judged, ran, said) = checkout.targets("-p high -p low --lib --test gone no_such");
+        assert!(ran.is_empty(), "whole passes count for a word: {said}");
+        let why = judged.unwrap_err();
+        assert!(
+            why.ends_with("has no target -p high -p low --test gone"),
+            "{why}"
+        );
     }
 
     #[test]

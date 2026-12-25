@@ -74,14 +74,17 @@ fn may_be_offered(asked: &Asked<'_>) -> bool {
     let jobs = cargo_jobs();
     let whole: Vec<Vec<String>> = [check().command, chosen_tests::but_tests().command]
         .iter()
-        .chain(jobs.iter().map(|job| &job.command))
         .map(|command| words_that_run(command))
+        .chain(
+            jobs.iter()
+                .map(|job| test_target::as_typed(&job.name, &job.command)),
+        )
         .collect();
     let takes = test_target::job_target();
     let with_a_target: Vec<Vec<String>> = jobs
         .iter()
         .filter(|job| job.name == takes.job)
-        .map(|job| words_that_run(&job.command))
+        .map(|job| test_target::as_typed(&job.name, &job.command))
         .collect();
     typed(asked).iter().any(|command| {
         whole.contains(&command.words)
@@ -341,7 +344,7 @@ pub fn session(state_dir: &Path, effect: i64) -> anyhow::Result<Option<Session>>
 }
 
 fn instead(offered: &Offered, typed: &[String], takes: &JobTarget, root: &Path) -> Option<Instead> {
-    let runs = |run: &Named| words_that_run(&run.command) == typed;
+    let runs = |run: &Named| test_target::as_typed(&run.name, &run.command) == typed;
     let whole = |tool, run: &Named| Instead {
         tool,
         runs: run.clone(),
@@ -375,7 +378,7 @@ fn instead(offered: &Offered, typed: &[String], takes: &JobTarget, root: &Path) 
     }
     let job = offered.may_start.iter().find(takes_a_target)?;
     let target = typed
-        .strip_prefix(words_that_run(&job.command).as_slice())?
+        .strip_prefix(test_target::as_typed(&job.name, &job.command).as_slice())?
         .join(" ");
     let target = test_target::as_the_job_takes_them(root, &target).ok()?;
     Some(Instead {

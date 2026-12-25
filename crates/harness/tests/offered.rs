@@ -441,7 +441,8 @@ fn with_no_tool_server_the_answer_is_a_shell_command_that_starts_the_job_and_is_
     assert!(!said.contains("mcp__wf__"), "{said}");
     let start = said.split('`').nth(1).unwrap();
     assert!(
-        start.contains(" job start --wait 8h ") && start.ends_with(&format!(" -- {TYPED}")),
+        start.contains(" job start --wait 8h ")
+            && start.ends_with(" test -p lane --test pull_request_lands"),
         "{said}"
     );
     passes(&state, None, &typed(start));

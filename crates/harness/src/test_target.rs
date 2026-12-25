@@ -4,11 +4,14 @@ use std::process::Command;
 
 use serde::Deserialize;
 use wf::JobTarget;
+use wf::report::shell::words_that_run;
 
 use crate::chosen_tests;
 
 pub const TEST_JOB: &str = "test";
 pub const ONE_TARGET: &str = "one Cargo target in this workspace, as -p PACKAGE --test NAME, -p PACKAGE --lib or -p PACKAGE --bin NAME";
+const RUNS_THEM: [&str; 2] = ["cargo", "test"];
+const KEEPS_WHAT_PASSED: &str = include_str!("test_target/keeps_what_passed.sh");
 const STARTS_A_TARGET: &str = "-p";
 const PICKS_A_TARGET: [&str; 3] = ["--lib", "--test", "--bin"];
 const GOES_ON_TO_THE_NEXT_TARGET: &str = "--no-fail-fast";
@@ -79,6 +82,20 @@ pub fn job_target() -> JobTarget {
             "{ONE_TARGET}, or several of these one after another for one job to run"
         ),
         args,
+    }
+}
+
+pub fn keeps_what_passed() -> Vec<String> {
+    ["sh", "-c", KEEPS_WHAT_PASSED.trim_end(), TEST_JOB]
+        .map(String::from)
+        .into()
+}
+
+pub fn as_typed(job: &str, command: &[String]) -> Vec<String> {
+    if job == TEST_JOB {
+        RUNS_THEM.map(String::from).into()
+    } else {
+        words_that_run(command)
     }
 }
 
@@ -401,6 +418,45 @@ mod tests {
             let why = choose_together(&packages, target).err().unwrap_or_default();
             assert!(why.contains(named), "{target:?} gives {why:?}");
         }
+        Ok(())
+    }
+
+    fn started_in(tree: &Path, target: &str) -> wf::anyhow::Result<String> {
+        let cargo = tree.join("cargo");
+        os::write_program(&cargo, "#!/bin/sh\necho \"$*\"\nexit 7\n")?;
+        let path = std::env::var("PATH")?;
+        let command = keeps_what_passed();
+        let ran = Command::new(&command[0])
+            .args(&command[1..])
+            .args(target.split(' '))
+            .current_dir(tree)
+            .env("PATH", format!("{}:{path}", tree.display()))
+            .output()?;
+        assert_eq!(ran.status.code(), Some(7), "the job ends as its tests do");
+        Ok(String::from_utf8(ran.stdout)?)
+    }
+
+    #[test]
+    fn the_job_keeps_what_passed_where_xtask_takes_its_words_and_else_still_runs()
+    -> wf::anyhow::Result<()> {
+        let words = "--no-fail-fast -p lane -p tracker --test check_runs --test news";
+        let tree = tempfile::tempdir()?;
+        assert_eq!(started_in(tree.path(), words)?, format!("test {words}\n"));
+        let reads_them = KEEPS_WHAT_PASSED
+            .split_whitespace()
+            .find(|word| word.ends_with(".rs"))
+            .unwrap_or_default();
+        assert!(
+            here().join("../..").join(reads_them).is_file(),
+            "name in keeps_what_passed.sh the file of xtask that reads the words of cargo test, or the gate runs again what passed in a session's job"
+        );
+        let file = tree.path().join(reads_them);
+        std::fs::create_dir_all(file.parent().unwrap_or(tree.path()))?;
+        std::fs::write(file, "")?;
+        assert_eq!(
+            started_in(tree.path(), words)?,
+            format!("run --quiet --package xtask -- test {words}\n")
+        );
         Ok(())
     }
 
