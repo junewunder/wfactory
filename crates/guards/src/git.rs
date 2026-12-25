@@ -1,8 +1,10 @@
 use std::ffi::OsStr;
-use std::io::{Seek, Write};
+use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::Instant;
 
 use anyhow::{Context, bail};
 
@@ -18,6 +20,15 @@ const PLAINLY: [&str; 10] = [
     "-c",
     "i18n.logOutputEncoding=UTF-8",
 ];
+
+const BYTES_HANDED_OVER_AT_ONCE: usize = 64 * 1024;
+const HANDED_OVER_AHEAD: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HowFar {
+    ToTheEnd,
+    UntilTheTimeWasUp,
+}
 
 pub struct Git<'a> {
     folder: &'a Path,
@@ -87,6 +98,36 @@ impl<'a> Git<'a> {
         }
     }
 
+    pub fn each_line(
+        mut self,
+        until: Option<Instant>,
+        mut take: impl FnMut(&[u8]),
+    ) -> anyhow::Result<HowFar> {
+        let asked = self.asked();
+        let folder = self.folder.display().to_string();
+        let mut said = tempfile::tempfile().context("cannot make a file for git's errors")?;
+        let mut child = self
+            .command
+            .stdout(Stdio::piped())
+            .stderr(said.try_clone()?)
+            .spawn()
+            .with_context(|| format!("cannot run git {asked} in {folder}"))?;
+        let answer = child.stdout.take().context("git has no output to read")?;
+        let how_far = each_line_of(handed_over(answer)?, until, &mut take);
+        if how_far == HowFar::UntilTheTimeWasUp {
+            child.kill()?;
+        }
+        let code = child.wait()?.code();
+        tracing::debug!(name: "git.run", args = asked, dir = folder, code, "git.run");
+        if how_far == HowFar::ToTheEnd && code != Some(0) {
+            let mut stderr = String::new();
+            said.rewind()?;
+            said.read_to_string(&mut stderr)?;
+            bail!("git {asked} in {folder} failed: {}", stderr.trim());
+        }
+        Ok(how_far)
+    }
+
     fn asked(&self) -> String {
         self.command
             .get_args()
@@ -106,6 +147,53 @@ impl<'a> Git<'a> {
         tracing::debug!(name: "git.run", args = asked, dir = %self.folder.display(), code, "git.run");
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         Ok((code, output.stdout, stderr))
+    }
+}
+
+fn handed_over(answer: impl Read + Send + 'static) -> anyhow::Result<Receiver<Vec<u8>>> {
+    let (sender, blocks) = mpsc::sync_channel(HANDED_OVER_AHEAD);
+    std::thread::Builder::new()
+        .name(String::from("git's answer"))
+        .spawn(move || {
+            let mut answer = BufReader::new(answer);
+            loop {
+                let mut block = Vec::new();
+                while block.len() < BYTES_HANDED_OVER_AT_ONCE
+                    && answer
+                        .read_until(b'\n', &mut block)
+                        .is_ok_and(|read| read > 0)
+                {}
+                if block.is_empty() || sender.send(block).is_err() {
+                    return;
+                }
+            }
+        })
+        .context("cannot start the thread that reads git's answer")?;
+    Ok(blocks)
+}
+
+fn each_line_of(
+    blocks: Receiver<Vec<u8>>,
+    until: Option<Instant>,
+    take: &mut impl FnMut(&[u8]),
+) -> HowFar {
+    let is_up = || until.is_some_and(|until| os::call_began() >= until);
+    loop {
+        let block = match until {
+            Some(until) => blocks.recv_timeout(until.saturating_duration_since(os::call_began())),
+            None => blocks.recv().map_err(RecvTimeoutError::from),
+        };
+        let block = match block {
+            Ok(block) => block,
+            Err(RecvTimeoutError::Disconnected) => return HowFar::ToTheEnd,
+            Err(RecvTimeoutError::Timeout) => return HowFar::UntilTheTimeWasUp,
+        };
+        for line in block.split_inclusive(|byte| *byte == b'\n') {
+            if is_up() {
+                return HowFar::UntilTheTimeWasUp;
+            }
+            take(line.strip_suffix(b"\n").unwrap_or(line));
+        }
     }
 }
 

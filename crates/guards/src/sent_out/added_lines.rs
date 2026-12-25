@@ -1,0 +1,252 @@
+use std::path::{Path, PathBuf};
+
+use super::{Place, Text};
+use crate::git::path_of;
+
+pub const AS_THIS_READS_IT: [&str; 13] = [
+    "--patch",
+    "--unified=0",
+    "--inter-hunk-context=0",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--no-relative",
+    "--ita-visible-in-index",
+    "--submodule=short",
+    "--ignore-submodules=dirty",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+pub const MARKS_A_COMMIT: &str = "--format=%x00%H%n%B%x00";
+const MARK: u8 = 0;
+const MOST_BYTES_AT_ONCE: usize = 64 * 1024;
+
+enum At {
+    BetweenHunks,
+    InAMessage {
+        line: usize,
+    },
+    InAHunk {
+        left_of_each_old: Vec<usize>,
+        left_of_the_new: usize,
+        line: usize,
+    },
+}
+
+pub struct AddedLines<'a> {
+    take: &'a mut dyn FnMut(Text),
+    is_wanted: &'a dyn Fn(&Path) -> bool,
+    leaves_out_commit: Option<&'a str>,
+    at: At,
+    commit: Option<String>,
+    path: Option<PathBuf>,
+    first_line: usize,
+    text: String,
+    pub commits: usize,
+}
+
+impl<'a> AddedLines<'a> {
+    pub fn of(
+        take: &'a mut dyn FnMut(Text),
+        is_wanted: &'a dyn Fn(&Path) -> bool,
+        leaves_out_commit: Option<&'a str>,
+    ) -> AddedLines<'a> {
+        AddedLines {
+            take,
+            is_wanted,
+            leaves_out_commit,
+            at: At::BetweenHunks,
+            commit: None,
+            path: None,
+            first_line: 1,
+            text: String::new(),
+            commits: 0,
+        }
+    }
+
+    pub fn line(&mut self, line: &[u8]) {
+        match &mut self.at {
+            At::InAMessage { line: number } => {
+                let nth = *number;
+                *number += 1;
+                if line.first() == Some(&MARK) {
+                    self.tell();
+                    self.at = At::BetweenHunks;
+                } else {
+                    self.keep(nth, line);
+                }
+            }
+            At::InAHunk {
+                left_of_each_old,
+                left_of_the_new,
+                line: number,
+            } => {
+                let columns = left_of_each_old.len().min(line.len());
+                let (marks, text) = line.split_at(columns);
+                if marks.first() == Some(&b'\\') {
+                    return;
+                }
+                let is_removed = marks.contains(&b'-');
+                let is_in_old = if is_removed { b'-' } else { b' ' };
+                for (mark, left) in marks.iter().zip(left_of_each_old.iter_mut()) {
+                    if *mark == is_in_old {
+                        *left = left.saturating_sub(1);
+                    }
+                }
+                let nth = *number;
+                if !is_removed {
+                    *number += 1;
+                    *left_of_the_new = left_of_the_new.saturating_sub(1);
+                }
+                let is_over =
+                    *left_of_the_new == 0 && left_of_each_old.iter().all(|left| *left == 0);
+                if marks.iter().all(|mark| *mark == b'+') {
+                    self.keep(nth, text);
+                } else {
+                    self.tell();
+                }
+                if is_over {
+                    self.tell();
+                    self.at = At::BetweenHunks;
+                }
+            }
+            At::BetweenHunks => self.between_hunks(line),
+        }
+    }
+
+    fn between_hunks(&mut self, line: &[u8]) {
+        if let Some(commit) = line.strip_prefix(&[MARK]) {
+            self.commit = Some(String::from_utf8_lossy(commit).into_owned());
+            self.commits += 1;
+            self.path = None;
+            self.at = At::InAMessage { line: 1 };
+        } else if line.starts_with(b"diff ") {
+            self.path = None;
+        } else if let Some(path) = line.strip_prefix(b"+++ ") {
+            self.path = path_named(path);
+        } else if line.starts_with(b"@@") {
+            self.at = hunk(&String::from_utf8_lossy(line)).unwrap_or(At::BetweenHunks);
+        }
+    }
+
+    fn keep(&mut self, nth: usize, line: &[u8]) {
+        if self.text.len() > MOST_BYTES_AT_ONCE {
+            self.tell();
+        }
+        if self.text.is_empty() {
+            self.first_line = nth;
+        }
+        self.text.push_str(&String::from_utf8_lossy(line));
+        self.text.push('\n');
+    }
+
+    pub fn tell(&mut self) {
+        if self.text.is_empty() {
+            return;
+        }
+        let text = std::mem::take(&mut self.text);
+        if self.commit.is_some() && self.commit.as_deref() == self.leaves_out_commit {
+            return;
+        }
+        let place = match (&self.at, &self.path) {
+            (At::InAMessage { .. }, _) => Place::MessageOfACommit(self.commit.clone()),
+            (_, Some(path)) if (self.is_wanted)(path) => Place::File {
+                path: path.clone(),
+                commit: self.commit.clone(),
+            },
+            _ => return,
+        };
+        (self.take)(Text {
+            place,
+            first_line: self.first_line,
+            text,
+        });
+    }
+}
+
+fn path_named(written: &[u8]) -> Option<PathBuf> {
+    let written = written.strip_suffix(b"\t").unwrap_or(written);
+    let plain = written
+        .strip_prefix(b"\"")
+        .and_then(|inside| inside.strip_suffix(b"\""))
+        .unwrap_or(written);
+    plain.strip_prefix(b"b/").map(path_of)
+}
+
+fn hunk(header: &str) -> Option<At> {
+    let mut words = header.split(' ');
+    let sides = words.next()?.len();
+    let mut ranges = words.take(sides).map(|range| {
+        let range = range.get(1..)?;
+        let (from, lines) = range.split_once(',').unwrap_or((range, "1"));
+        Some((from.parse::<usize>().ok()?, lines.parse::<usize>().ok()?))
+    });
+    let mut left_of_each_old = Vec::new();
+    for _ in 1..sides {
+        left_of_each_old.push(ranges.next()??.1);
+    }
+    let (line, left_of_the_new) = ranges.next()??;
+    Some(At::InAHunk {
+        left_of_each_old,
+        left_of_the_new,
+        line,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn told(diff: &str) -> Vec<(String, usize, String)> {
+        let mut told = Vec::new();
+        let mut take = |text: Text| told.push((text.place.to_string(), text.first_line, text.text));
+        let mut lines = AddedLines::of(&mut take, &|_| true, None);
+        for line in diff.lines() {
+            lines.line(line.as_bytes());
+        }
+        lines.tell();
+        told
+    }
+
+    #[test]
+    fn an_added_line_that_looks_like_a_header_is_read_as_a_line() {
+        let diff = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -3 +3,3 @@ fn a\n--- b/old\n+++ b/c\n+@@ -1 +1 @@\n+x\n@@ -9,0 +12 @@\n+y\n";
+        assert_eq!(
+            told(diff),
+            [
+                (
+                    String::from("a"),
+                    3,
+                    String::from("++ b/c\n@@ -1 +1 @@\nx\n")
+                ),
+                (String::from("a"), 12, String::from("y\n")),
+            ]
+        );
+    }
+
+    #[test]
+    fn of_a_merge_only_the_lines_no_parent_has_are_told() {
+        let diff = "\0abcdef0123456789\nMerge\n\n\0\n\ndiff --cc a\nindex 1,2..3\n--- a/a\n+++ b/a\n@@@ -1,1 -1,1 +1,3 @@@\n- one\n -two\n++both\n+ theirs\n++last\n";
+        assert_eq!(
+            told(diff),
+            [
+                (
+                    String::from("the message of commit abcdef0123"),
+                    1,
+                    String::from("Merge\n\n")
+                ),
+                (
+                    String::from("a in commit abcdef0123"),
+                    1,
+                    String::from("both\n")
+                ),
+                (
+                    String::from("a in commit abcdef0123"),
+                    3,
+                    String::from("last\n")
+                ),
+            ]
+        );
+    }
+}

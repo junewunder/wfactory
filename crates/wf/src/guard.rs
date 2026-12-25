@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use globset::GlobBuilder;
 use jiff::Timestamp;
+use secrets::Secrets;
 
 use self::packs::InForce;
 use self::refusals::{RefusedCall, Settled};
@@ -412,6 +413,7 @@ fn words_kept(event: &Event, state_dir: &Path) -> Option<String> {
     Asked::of(event, None)
         .and_then(|asked| asked.in_words())
         .filter(|_| lane::forgotten_on_request(state_dir, &event.session).is_none())
+        .map(|words| Secrets::default().hide(&words))
 }
 
 fn how_a_person_allows(code: &str, factory: &str) -> String {

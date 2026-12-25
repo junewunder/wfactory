@@ -4,10 +4,13 @@ pub mod earlier_edits;
 pub mod forced_push;
 mod git;
 mod git_words;
+mod in_time;
 pub mod kept;
 pub mod killing;
 pub mod no_verify;
 pub mod packs;
+pub mod sent_out;
+pub mod sent_secret;
 pub mod shared_stash;
 pub mod switch_off;
 pub mod switched_checkout;
@@ -29,6 +32,7 @@ pub fn all() -> Vec<Guard> {
         waiting::guard(),
         switch_off::guard(),
         switched_checkout::guard(),
+        sent_secret::guard(),
     ]
 }
 

@@ -1606,6 +1606,7 @@ field report::shell::Ran::program: String
 field report::shell::Ran::read_from: Vec<String>
 field report::shell::RanIn::filled_in_later: Vec<String>
 field report::shell::RanIn::folder: Option<std::path::PathBuf>
+field report::shell::RanIn::given_on_its_input: Option<String>
 field report::shell::RanIn::place: report::shell::Place
 field report::shell::RanIn::ran: report::shell::Ran
 field report::shell::RanIn::redirected_into: Vec<String>

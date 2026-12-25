@@ -6,7 +6,7 @@ use crate::assignment::names_a_secret;
 use crate::quotes::Quote;
 use crate::shape::{Holds, passwords_in_urls, pattern};
 
-const SHORTEST_NAMED_A_SECRET: usize = 6;
+pub(crate) const SHORTEST_NAMED_A_SECRET: usize = 6;
 const SHORTEST_OTHER: usize = 8;
 const ORDINARY_WORDS: [&str; 15] = [
     "changeme",
@@ -34,7 +34,7 @@ static ADDRESS: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^[A-Za-z][A-Za-z0-9+.-]*://[^/?#@]*/?$"));
 static PATH: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:~|\.{1,2})?/[^+=]*$"));
 
-fn says_something_ordinary(value: &str) -> bool {
+pub(crate) fn says_something_ordinary(value: &str) -> bool {
     ORDINARY_WORDS.contains(&value.to_ascii_lowercase().as_str())
 }
 

@@ -1,0 +1,252 @@
+mod added_lines;
+mod commit;
+mod flags;
+mod github;
+mod push;
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use wf::report::shell::RanIn;
+use wf::report::shell::git::with_home;
+
+use self::commit::Tree;
+use crate::git_words::subcommand;
+
+const LETTERS_OF_A_COMMIT_SHOWN: usize = 10;
+const LARGEST_FILE_READ: u64 = 20_000_000;
+const BYTES_THAT_TELL_A_BINARY: usize = 8000;
+const LINES_AT_ONCE: usize = 1000;
+const SHOWS_A_FILE: [&str; 7] = ["cat", "less", "bat", "nl", "head", "tail", "sed"];
+const SUBSTITUTES: [&str; 2] = ["$(", "`"];
+const READS_A_FILE: &str = "$(<";
+const STANDARD_INPUT: &str = "-";
+const CHANGES_WHAT_IS_COMMITTED: [&str; 7] = [
+    "add", "stage", "reset", "restore", "rm", "checkout", "rebase",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    File {
+        path: PathBuf,
+        commit: Option<String>,
+    },
+    MessageOfACommit(Option<String>),
+    Flag(String),
+    Input,
+    TheCall,
+}
+
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let short = |commit: &str| {
+            commit
+                .get(..LETTERS_OF_A_COMMIT_SHOWN)
+                .unwrap_or(commit)
+                .to_owned()
+        };
+        match self {
+            Place::File { path, commit: None } => write!(f, "{}", path.display()),
+            Place::File {
+                path,
+                commit: Some(commit),
+            } => write!(f, "{} in commit {}", path.display(), short(commit)),
+            Place::MessageOfACommit(None) => f.write_str("the commit message"),
+            Place::MessageOfACommit(Some(commit)) => {
+                write!(f, "the message of commit {}", short(commit))
+            }
+            Place::Flag(flag) => write!(f, "the text of {flag}"),
+            Place::Input => f.write_str("the text on standard input"),
+            Place::TheCall => f.write_str("this call itself"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Text {
+    pub place: Place,
+    pub first_line: usize,
+    pub text: String,
+}
+
+pub struct Call {
+    pub command: String,
+    pub ran: Vec<RanIn>,
+    pub written: Vec<PathBuf>,
+    pub stops_by: Option<Instant>,
+}
+
+pub fn may_send_out(program: &str, args: &[String]) -> bool {
+    match program {
+        "git" => subcommand(args).is_some_and(|(name, _)| matches!(name, "commit" | "push")),
+        "gh" => github::sends(args),
+        _ => false,
+    }
+}
+
+pub fn each_text_sent_out(call: &Call, take: &mut dyn FnMut(Text)) -> anyhow::Result<Vec<String>> {
+    let mut sending = Sending {
+        call,
+        take,
+        not_read: Vec::new(),
+        has_told_the_call: false,
+    };
+    let mut trees: BTreeMap<PathBuf, Tree> = BTreeMap::new();
+    for (nth, found) in call.ran.iter().enumerate() {
+        let sends = |found: &RanIn| may_send_out(&found.ran.program, &found.ran.args);
+        let is_before_one_that_sends = || call.ran[nth + 1..].iter().any(sends);
+        let changes = found.ran.program == "git"
+            && subcommand(&found.ran.args)
+                .is_some_and(|(name, _)| CHANGES_WHAT_IS_COMMITTED.contains(&name));
+        if !sends(found) && !(changes && is_before_one_that_sends()) {
+            continue;
+        }
+        let Some(folder) = &found.folder else {
+            sending.leaves_out("the folder it runs in is known only to the shell");
+            continue;
+        };
+        if found.ran.program == "gh" {
+            sending.github(found, folder);
+        } else {
+            sending.git(found, folder, &mut trees)?;
+        }
+    }
+    Ok(sending.not_read)
+}
+
+struct Sending<'a> {
+    call: &'a Call,
+    take: &'a mut dyn FnMut(Text),
+    not_read: Vec<String>,
+    has_told_the_call: bool,
+}
+
+impl Sending<'_> {
+    fn leaves_out(&mut self, why: &str) {
+        if !self.not_read.iter().any(|told| told == why) {
+            self.not_read.push(why.to_owned());
+        }
+    }
+
+    fn time_is_up(&self) -> bool {
+        self.call
+            .stops_by
+            .is_some_and(|stops_by| os::call_began() >= stops_by)
+    }
+
+    fn tells(&mut self, place: &Place, text: &str) {
+        let mut first_line = 1;
+        let lines: Vec<&str> = text.split_inclusive('\n').collect();
+        for some in lines.chunks(LINES_AT_ONCE) {
+            if self.time_is_up() {
+                self.leaves_out(&format!("the time was up before the end of {place}"));
+                return;
+            }
+            (self.take)(Text {
+                place: place.clone(),
+                first_line,
+                text: some.concat(),
+            });
+            first_line += some.len();
+        }
+    }
+
+    fn tells_the_call(&mut self) {
+        if !std::mem::replace(&mut self.has_told_the_call, true) {
+            let command = self.call.command.clone();
+            self.tells(&Place::TheCall, &command);
+        }
+    }
+
+    fn tells_a_file(&mut self, file: &Path, called: PathBuf) {
+        let place = Place::File {
+            path: called,
+            commit: None,
+        };
+        if !file.is_file() {
+            return;
+        }
+        let mut bytes = Vec::new();
+        let is_whole = std::fs::File::open(file)
+            .and_then(|file| file.take(LARGEST_FILE_READ).read_to_end(&mut bytes))
+            .is_ok_and(|read| u64::try_from(read).is_ok_and(|read| read < LARGEST_FILE_READ));
+        if !is_whole {
+            self.leaves_out(&format!("{place} is too large or cannot be read"));
+        }
+        let start = &bytes[..bytes.len().min(BYTES_THAT_TELL_A_BINARY)];
+        if !start.contains(&0) {
+            self.tells(&place, &String::from_utf8_lossy(&bytes));
+        }
+    }
+
+    fn tells_a_file_named(&mut self, named: &str, folder: &Path) {
+        let there = with_home(&[named.to_owned()], std::env::home_dir().as_deref());
+        let file = folder.join(there.concat());
+        let is_written_first = file
+            .canonicalize()
+            .map_or_else(|_| self.is_written(&file), |file| self.is_written(&file));
+        if is_written_first {
+            self.tells_the_call();
+        }
+        self.tells_a_file(&file, PathBuf::from(named));
+    }
+
+    fn is_written(&self, file: &Path) -> bool {
+        let file = wf::guard::where_it_is_or_would_be(file);
+        self.call.written.contains(&file)
+    }
+
+    fn tells_a_file_or_the_input(&mut self, named: &str, found: &RanIn, folder: &Path) {
+        if named != STANDARD_INPUT {
+            self.tells_a_file_named(named, folder);
+            return;
+        }
+        if let Some(given) = &found.given_on_its_input {
+            self.tells_a_word(&Place::Input, given, folder);
+            return;
+        }
+        for file in &found.ran.read_from {
+            self.tells_a_file_named(file, folder);
+        }
+        if found.ran.read_from.is_empty() {
+            self.tells_the_call();
+            self.tells_files_shown(|_| true);
+        }
+    }
+
+    fn tells_a_word(&mut self, place: &Place, word: &str, folder: &Path) {
+        self.tells(place, word);
+        if !SUBSTITUTES.iter().any(|opens| word.contains(opens)) {
+            return;
+        }
+        for (at, opens) in word.match_indices(READS_A_FILE) {
+            let named = word[at + opens.len()..].split(')').next();
+            let named = named.unwrap_or_default().trim().trim_matches(['"', '\'']);
+            if !named.starts_with('<') {
+                self.tells_a_file_named(named, folder);
+            }
+        }
+        let holds_a_variable = word.replace("$(", "").contains('$');
+        self.tells_files_shown(|named| holds_a_variable || word.contains(named));
+    }
+
+    fn tells_files_shown(&mut self, is_meant: impl Fn(&str) -> bool) {
+        let call = self.call;
+        for shown in &call.ran {
+            let Some(folder) = &shown.folder else {
+                continue;
+            };
+            if !SHOWS_A_FILE.contains(&shown.ran.program.as_str()) {
+                continue;
+            }
+            for named in shown.ran.paths_named.iter().chain(&shown.ran.read_from) {
+                if is_meant(named) {
+                    self.tells_a_file_named(named, folder);
+                }
+            }
+        }
+    }
+}
