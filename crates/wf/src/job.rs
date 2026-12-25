@@ -8,7 +8,7 @@ use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, JobId, Jobs, Policy, Request, WaitForRoom};
 use machines::Machine;
-use os::JobName;
+use os::{JobName, Ps};
 use serde::Serialize;
 use store::Transition;
 
@@ -16,7 +16,7 @@ use crate::cli::JobCommand;
 use crate::commands::{open_store, table};
 use crate::job_run::{self, Asked, NotRun, first_run_need};
 use crate::output::{Output, Render};
-use crate::room::{NamesFactoriesWithin, RoomShown, named_elsewhere, process_runs, queue_in_log};
+use crate::room::{NamesFactoriesWithin, RoomShown, named_elsewhere, queue_in_log};
 
 mod listed;
 
@@ -215,7 +215,7 @@ fn executed(
                     room,
                     os.cores(),
                     os.admits(),
-                    queue_in_log(state_dir, &process_runs, now),
+                    queue_in_log(state_dir, &Ps::default(), now),
                     jobs.prefix(),
                     now,
                 )
