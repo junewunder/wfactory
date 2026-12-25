@@ -81,6 +81,7 @@ fn guard(name: &str, answer: Answer, advice: Advice, looks_again: LooksAgain) ->
             .into(),
         },
         looks_again: Some(looks_again),
+        follows_commands: None,
     }
 }
 

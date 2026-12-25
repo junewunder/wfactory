@@ -26,6 +26,7 @@ use tracker::UnitId;
 
 use crate::hand::Hand;
 
+pub use self::kept::KeptForSession;
 pub use self::limits::Limits;
 use self::told::{Heard, Told};
 
@@ -335,6 +336,12 @@ impl Moment {
 }
 
 impl Event {
+    pub(crate) fn is_about_a_command(&self) -> bool {
+        self.moment
+            .call()
+            .is_some_and(|call| self.app.shell_command(call).is_some())
+    }
+
     pub(crate) fn read(asked_as: App, input: &[u8], step: Option<Step>) -> Option<Event> {
         match asked_as.that_sent(input) {
             App::ClaudeCode => claude_code::event(input, step),

@@ -8,6 +8,7 @@ pub mod kept;
 pub mod killing;
 pub mod no_verify;
 pub mod packs;
+pub mod switched_checkout;
 pub mod tried;
 pub mod uncommitted;
 
@@ -21,6 +22,7 @@ pub fn all() -> Vec<Guard> {
         earlier_edits::mixed(),
         killing::guard(),
         forced_push::guard(),
+        switched_checkout::guard(),
     ]
 }
 

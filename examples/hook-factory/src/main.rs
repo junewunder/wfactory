@@ -338,6 +338,7 @@ fn declared_guards() -> [Guard; 5] {
                 let_through: vec![Example::runs("shred draft")],
             },
             looks_again: None,
+            follows_commands: None,
         },
         Guard {
             name: String::from("generated"),
@@ -352,6 +353,7 @@ fn declared_guards() -> [Guard; 5] {
                 let_through: vec![Example::edits("src/generated.rs")],
             },
             looks_again: None,
+            follows_commands: None,
         },
         Guard {
             name: String::from("jams"),
@@ -373,6 +375,7 @@ fn declared_guards() -> [Guard; 5] {
                 let_through: vec![Example::runs("ls")],
             },
             looks_again: None,
+            follows_commands: None,
         },
         Guard {
             name: String::from("no-burn"),
@@ -387,6 +390,7 @@ fn declared_guards() -> [Guard; 5] {
                 let_through: vec![Example::runs("ls")],
             },
             looks_again: None,
+            follows_commands: None,
         },
         Guard {
             name: String::from("asks-git"),
@@ -401,6 +405,7 @@ fn declared_guards() -> [Guard; 5] {
                 let_through: vec![Example::runs("file draft")],
             },
             looks_again: Some(asks_git),
+            follows_commands: None,
         },
     ]
 }

@@ -598,6 +598,7 @@ dependencies = [
  "jobs",
  "lane",
  "logdb",
+ "machines",
  "os",
  "proof",
  "regex",

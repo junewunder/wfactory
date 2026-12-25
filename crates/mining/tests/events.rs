@@ -150,6 +150,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "goals.list_unread",
     "guard.broke",
     "guard.left_out",
+    "guard.not_followed",
     "guard.packs_not_noted",
     "guard.standing_not_kept",
     "guard.standing_unread",

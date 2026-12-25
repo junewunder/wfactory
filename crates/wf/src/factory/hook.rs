@@ -16,7 +16,7 @@ use crate::first_look::work_tree::WorkTree;
 use crate::guard::packs::InForce;
 use crate::guard::refusals::Settled;
 use crate::guard::standing::{self, Standings as GuardStandings, Tried};
-use crate::guard::{self, Asked as AskedOf, Guard, Judging, LooksAgain, Pack};
+use crate::guard::{self, Asked as AskedOf, Guard, Judging, LooksAgain, Pack, ToLog};
 use crate::hook::branch_news::{self, BRANCH_NEWS, Work};
 use crate::hook::checked_line;
 use crate::hook::hearing::{self, Ask, Failure, Hearing, Hooked, Said, Surroundings};
@@ -252,13 +252,17 @@ impl Factory {
             .filter(|hooked| hooked.is_concerned_by(&event, &to_look_in))
             .collect();
         let branch_work = self.branch_work(&event, &to_look_in);
+        let is_followed = event.is_about_a_command()
+            && guards
+                .iter()
+                .any(|held| held.guard.follows_commands.is_some());
         let asks_no_other = concerned.is_empty()
             && named.is_empty()
             && branch_work.is_none()
             && !self.tells_the_start(&event.moment);
         let opened = Opened::by_a_hook(&event);
         let somebody_may_be_there = opened.is_some();
-        if asks_no_other && opened.is_none() && judged_nothing() {
+        if asks_no_other && opened.is_none() && !is_followed && judged_nothing() {
             return Ok(());
         }
         let state_dir = to_look_in.find()?;
@@ -266,8 +270,13 @@ impl Factory {
             .as_ref()
             .filter(|_| !matches!(event.moment, Moment::SessionStarts(_) | Moment::SessionEnds))
             .and_then(|opened| opened.fresh_mark(&state_dir, crate::now()));
-        if asks_no_other && mark.is_some() && judged_nothing() {
-            return Ok(());
+        if asks_no_other && (opened.is_none() || mark.is_some()) && judged_nothing() {
+            if !is_followed {
+                return Ok(());
+            }
+            let surroundings = self.surroundings()(state_dir.clone());
+            let to_log = guard::follow_commands(&guards, &judged, &event, &surroundings.hand());
+            return log_only(to_log, &event, mark, global, &state_dir);
         }
         if let Err(error) = crate::logging::create_state_dir(&state_dir) {
             output::error(&error);
@@ -322,6 +331,9 @@ impl Factory {
                 .collect();
             let told = event.tell(&answers);
             reply.give_once(&told.lines());
+            for log in guard::follow_commands(&guards, &judged, &event, &surroundings.hand()) {
+                log();
+            }
             untold::log_once(&told.untold, &event, state_dir, clock());
             if let Some(id) = recording.and_then(|recording| recording.within(limit)) {
                 span.record(OPENED_SESSION, id.0);
@@ -510,6 +522,28 @@ impl Factory {
         }));
         Some(start::ask(&self.start_lines, &start, wait))
     }
+}
+
+fn log_only(
+    to_log: Vec<ToLog>,
+    event: &Event,
+    mark: Option<Mark>,
+    global: &Global,
+    state_dir: &Path,
+) -> anyhow::Result<()> {
+    if to_log.is_empty() {
+        return Ok(());
+    }
+    let told_in_the_log = Global {
+        quiet: true,
+        ..global.clone()
+    };
+    crate::run_in(state_dir, &told_in_the_log, "hook", |_, _, _| {
+        let _entered = span_of(event, mark).entered();
+        to_log.into_iter().for_each(|log| log());
+        Ok(ExitCode::SUCCESS)
+    })
+    .map(|_: ExitCode| ())
 }
 
 fn ask_branch_news(

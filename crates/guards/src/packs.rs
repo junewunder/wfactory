@@ -1,6 +1,6 @@
 use wf::guard::{Guard, Pack};
 
-use crate::{earlier_edits, forced_push, killing, no_verify, uncommitted};
+use crate::{earlier_edits, forced_push, killing, no_verify, switched_checkout, uncommitted};
 
 pub fn everyday() -> Pack {
     pack(
@@ -10,6 +10,7 @@ pub fn everyday() -> Pack {
             uncommitted::guard(),
             killing::guard(),
             forced_push::guard(),
+            switched_checkout::guard(),
         ],
     )
 }
@@ -22,6 +23,7 @@ pub fn shared_checkout() -> Pack {
             earlier_edits::untouched(),
             earlier_edits::mixed(),
             killing::guard(),
+            switched_checkout::guard(),
         ],
     )
 }

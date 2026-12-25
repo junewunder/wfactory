@@ -67,6 +67,7 @@ pub fn guard() -> Guard {
             .into(),
         },
         looks_again: Some(what_the_session_was_offered),
+        follows_commands: None,
     }
 }
 

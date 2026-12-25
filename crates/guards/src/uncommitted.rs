@@ -87,6 +87,7 @@ pub fn guard() -> Guard {
             .into(),
         },
         looks_again: Some(copies_what_is_lost),
+        follows_commands: None,
     }
 }
 

@@ -320,6 +320,7 @@ mod tests {
             },
             examples: Examples::default(),
             looks_again: None,
+            follows_commands: None,
         }
     }
 
