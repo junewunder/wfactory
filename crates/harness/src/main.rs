@@ -56,7 +56,7 @@ mod unit_usage;
 mod worker;
 
 use std::collections::BTreeMap;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 use wf::hook::Limits;
 use wf::start::{BRANCH, DISTANCE, StartLine, UNCOMMITTED};
@@ -308,33 +308,10 @@ fn github() -> Gh {
     }
 }
 
-fn github_repo(origin: &str) -> Option<&str> {
-    let path = [
-        "git@github.com:",
-        "https://github.com/",
-        "ssh://git@github.com/",
-    ]
-    .into_iter()
-    .find_map(|prefix| origin.trim().strip_prefix(prefix))?
-    .trim_end_matches('/');
-    let repo = path.strip_suffix(".git").unwrap_or(path);
-    let (owner, name) = repo.split_once('/')?;
-    (!owner.is_empty() && !name.is_empty() && !name.contains('/')).then_some(repo)
-}
-
 const QUEUE: IssueQueue = IssueQueue {
     label: READY,
     kind: KIND,
-    repository: |root| {
-        let origin = Command::new("git")
-            .current_dir(root)
-            .args(["remote", "get-url", "origin"])
-            .output()
-            .map_err(|e| e.to_string())?;
-        github_repo(&String::from_utf8_lossy(&origin.stdout))
-            .map(str::to_owned)
-            .ok_or_else(|| "Set origin to this checkout's GitHub SSH or HTTPS URL".to_owned())
-    },
+    repository: wf::github_repository,
     prerequisites: None,
     holds: Some(holds),
 };
@@ -403,24 +380,6 @@ mod tests {
         assert!(!factory.guards().is_empty());
         assert_eq!(wf::guard::faults(factory.guards()), [""; 0]);
         Ok(())
-    }
-
-    #[test]
-    fn claims_follow_the_checkout_even_in_a_fork() {
-        for origin in [
-            "git@github.com:fork/repo.git\n",
-            "https://github.com/fork/repo/",
-            "ssh://git@github.com/fork/repo.git",
-        ] {
-            assert_eq!(github_repo(origin), Some("fork/repo"));
-        }
-        for origin in [
-            "file:///fork/repo",
-            "https://github.com/owner",
-            "https://github.com/owner/repo/other",
-        ] {
-            assert_eq!(github_repo(origin), None);
-        }
     }
 
     #[test]

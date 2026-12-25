@@ -2374,6 +2374,7 @@ fn Resolver::writes_again(impl Into<String>, impl Into<String>, impl Into<String
 fn Reviewed::name(&self) -> &'static str, in impl Reviewed
 fn Revision::names_this_program(self), in impl Revision
 fn Revision::of_wf(&'static str) -> Revision, in impl Revision, const
+fn RunCheck::posts_status(&str, &str, &str) -> RunCheck, in impl RunCheck
 fn RunCopy::holds(&self, &std::path::Path, &str) -> Holds, in impl RunCopy
 fn RunCopy::of_open_run(&mut store::Store, &std::path::Path) -> RunCopy, in impl RunCopy
 fn RunCopy::revision(&self) -> Result<&str, &str>, in impl RunCopy
@@ -2602,6 +2603,7 @@ fn first_look::anything_was_changed_before<S>(&Hand<'_, S>, hook::App, &str) -> 
 fn first_look::changed_before<S>(&Hand<'_, S>, hook::App, &str, &std::path::Path) -> anyhow::Result<first_look::ChangedBefore>
 fn first_look::changed_before_each<S, P: AsRef<std::path::Path>>(&Hand<'_, S>, hook::App, &str, &[P]) -> anyhow::Result<Vec<first_look::ChangedBefore>>
 fn first_look::work_tree_holding(&std::path::Path) -> Option<(first_look::WorkTree, std::path::PathBuf)>
+fn github_repository::github_repository(&std::path::Path) -> Result<String, String>
 fn guard::Asked::call(&self) -> &hook::Call, in impl<'a> guard::Asked<'a>
 fn guard::Asked::command(&self) -> Option<&str>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_file(&self) -> Option<&std::path::Path>, in impl<'a> guard::Asked<'a>

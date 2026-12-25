@@ -130,6 +130,9 @@ Everything it promises nothing about is the factory's own Rust.
   A review that gives no verdict hands the unit back.
   A merge of the base to which no session added anything is gated but not reviewed.
   With a review named, a check that tells others the commit passed, such as one that posts a commit status, belongs in `after_review`: that runs on a fix once the review passed it, and on every other head wf pushes right after the gate.
+  A factory that lands by pull request in a repository without CI needs one, or nothing it finishes can merge: `RunCheck::posts_status` makes it from the repository, the status name and a description.
+  It pushes the commit it runs on to `origin` under a ref of its own, since GitHub refuses a status for a commit it does not have, and then posts `success`.
+  wf posts nothing by itself: name the check in `after_review` for later heads, and run it with `cx.check_reviewed` on the candidate the unit first hands over.
   When such a check fails, that says nothing about the change: wf runs it again on the same commit a few times, then hands the unit back with the check's output, and starts no fix session.
   When its last run says GitHub did not answer, or ran past its time limit, the attempt does not count, so give it a limit only a stuck call reaches.
   The review covers fixes only, not commits someone else pushes to the pull request's branch, which wf gates when it merges a fix with them.
@@ -691,6 +694,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Keep wf's queue, or name a kind of lane whose take function lists the owner's tracker (`Take::claim_first`, or `Issues::take_first` for GitHub issues).
    For lanes that take only some kinds of unit from wf's queue, use `Factory::queued_lane`.
    For a GitHub queue like this repo’s, use `Factory::issue_lane` and schedule `Hand::issue_needs` for status and local waits.
+   `github_repository` reads the queue's repository from the checkout's `origin`.
    Only an open issue with the configured label is eligible.
    The factory's command `unapproved` lists the open issues without it, newest first; an overseer asks it with `--since run` when the queue runs low.
    Its lanes take issues by their priority in this machine's store, highest first, then by number; `status` shows that order.
