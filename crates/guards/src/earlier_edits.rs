@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use wf::Hand;
 use wf::anyhow;
 use wf::first_look::{ChangedBefore, anything_was_changed_before, changed_before_each};
 use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, LooksAgain, Pattern};
 use wf::report::shell::git::{Act, Does, Stash, what_git_would_do};
-use wf::{Hand, shell_join};
 
-use crate::git_words::subcommand;
+use crate::git_words::{NAMED_AT_MOST, OFFERED_AT_MOST, line_naming, named, subcommand};
 
 const STAGES: [&str; 2] = ["add", "stage"];
 const COMMITS: &str = "commit";
@@ -16,11 +16,8 @@ const PICKS_LINES_IN_ADD: [&str; 4] = ["-p", "-i", "-e", "--edit"];
 const PICKS_LINES_IN_COMMIT: &str = "-p";
 const MARKS_NEW_FILES: [&str; 2] = ["-N", "--intent-to-add"];
 const ENDS_THE_FLAGS: &str = "--";
-const NAMED_AT_MOST: usize = 10;
-const OFFERED_AT_MOST: usize = 40;
 const HOW_TO_COMMIT_THEM: &str =
     "with your message before the `--` and without `-a`, which leaves out what else is staged";
-const READ_AS_A_PATTERN: [char; 4] = ['*', '?', '[', '\\'];
 
 pub fn untouched() -> Guard {
     guard(
@@ -395,24 +392,8 @@ fn warns_of_the_mixed(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<
 
 impl Sorted<'_> {
     fn git(&self, does: &[&str], files: &[&Path]) -> String {
-        let mut words = vec![String::from("git")];
-        if !self.is_where_the_session_is {
-            words.extend([String::from("-C"), self.tree.display().to_string()]);
-        }
-        let names: Vec<String> = files
-            .iter()
-            .map(|file| file.display().to_string())
-            .collect();
-        if names
-            .iter()
-            .any(|name| name.starts_with(':') || name.contains(READ_AS_A_PATTERN))
-        {
-            words.push(String::from("--literal-pathspecs"));
-        }
-        words.extend(does.iter().map(|word| (*word).to_owned()));
-        words.push(String::from(ENDS_THE_FLAGS));
-        words.extend(names);
-        shell_join(&words)
+        let elsewhere = (!self.is_where_the_session_is).then_some(self.tree);
+        line_naming(elsewhere, does, files)
     }
 
     fn how_to_look_at_the_mixed(&self) -> String {
@@ -509,16 +490,4 @@ impl Sorted<'_> {
             format!("Take only your own: `{adds}`, then {commits}.")
         }
     }
-}
-
-fn named(files: &[&Path]) -> String {
-    let mut names: Vec<String> = files
-        .iter()
-        .take(NAMED_AT_MOST)
-        .map(|file| file.display().to_string())
-        .collect();
-    if files.len() > NAMED_AT_MOST {
-        names.push(format!("and {} more", files.len() - NAMED_AT_MOST));
-    }
-    names.join(", ")
 }

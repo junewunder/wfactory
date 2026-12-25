@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 pub use push::{Force, Push, PushedRef, RefChange};
 pub use words::GitWords;
 
-use super::Ran;
+use super::{Ran, in_the_checkout_around};
 use look::{Look, Refused};
 
 pub(super) const GIT: &str = "git";
@@ -137,7 +137,13 @@ pub fn is_read_only(args: &[String]) -> bool {
 }
 
 fn call(args: &[String], folder: &Path) -> anyhow::Result<GitCall> {
-    let args = with_home(args, std::env::home_dir().as_deref());
+    let args: Vec<String> = with_home(args, std::env::home_dir().as_deref())
+        .into_iter()
+        .map(|arg| match in_the_checkout_around(folder, &arg) {
+            Some(there) => there.display().to_string(),
+            None => arg,
+        })
+        .collect();
     let Some((for_git, words)) = before_the_subcommand(&args) else {
         return Ok(GitCall {
             checkout: None,

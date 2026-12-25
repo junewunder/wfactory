@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use test_services::command_in_world;
 
 const SESSION: &str = "0193b3c4-earlier";
+const READY: &str = "ready=earlier-edits-untouched+earlier-edits-mixed";
 
 struct World {
     dir: tempfile::TempDir,
@@ -75,10 +76,11 @@ impl World {
             .env("HOME", self.dir.path())
             .env("WF_STATE_DIR", self.dir.path().join("state"))
             .env("HOOK_HANDLERS", "looks-first")
-            .env("HOOK_READY_GUARDS", "1")
+            .env("HOOK_PACKS", READY)
             .env("HOOK_LIMIT_MS", "60000")
             .env_remove("CLAUDE_PID")
             .env_remove("HOOK_GUARDS")
+            .env_remove("HOOK_READY_GUARDS")
             .env_remove("HOOK_START_LINES")
             .env_remove("WF_UNIT")
             .env_remove("WF_ATTEMPT")

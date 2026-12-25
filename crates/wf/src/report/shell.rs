@@ -6,6 +6,7 @@ pub mod git;
 mod options;
 mod places;
 mod public;
+mod readers;
 mod reading;
 mod scope;
 mod sure;
@@ -16,8 +17,10 @@ pub use exit::{ToldByExit, told_by_exit};
 pub use places::{Placed, is_complete, placed, words_that_run};
 pub(crate) use public::normal;
 pub use public::{PublicCommand, PublicShell};
+pub use readers::only_reads;
 pub use reading::{
-    Place, RanIn, Reading, Unread, WhyUnread, everything_ran, everything_ran_from, read_command,
+    Place, RanIn, Reading, Unread, WHERE_THE_CHECKOUT_BEGINS, WhyUnread, everything_ran,
+    everything_ran_from, in_the_checkout_around, read_command,
 };
 pub(crate) use reading::{everything_ran_in_the_past, everything_ran_in_the_past_from};
 use scope::Item;

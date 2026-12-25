@@ -335,6 +335,17 @@ impl Scope {
             .collect()
     }
 
+    pub(super) fn redirected_into(&self, simple: &Simple) -> Vec<String> {
+        simple
+            .redirects
+            .iter()
+            .filter(|(op, _)| op.contains('>'))
+            .filter_map(|(_, target)| target.as_ref())
+            .flat_map(|target| target.given(&self.held, Unquoted::Whole))
+            .map(|target| target.text)
+            .collect()
+    }
+
     pub(super) fn starts_elsewhere(&self, simple: &Simple) -> bool {
         let read = self.read(simple);
         read.ran.is_some() && read.runs_in_another_folder

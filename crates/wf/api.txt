@@ -46,6 +46,7 @@ const report::UNKNOWN_KIND: &str
 const report::shell::OPEN_WRITE_MODES: [&str; _]
 const report::shell::SCRIPT_WRITES: [&str; _]
 const report::shell::SEARCHES: [&str; _]
+const report::shell::WHERE_THE_CHECKOUT_BEGINS: &str
 const start::BRANCH: start::StartLine
 const start::DEFAULT_START_TEXT_BYTES: usize
 const start::DISTANCE: start::StartLine
@@ -1563,6 +1564,7 @@ field report::shell::Ran::read_from: Vec<String>
 field report::shell::RanIn::folder: Option<std::path::PathBuf>
 field report::shell::RanIn::place: report::shell::Place
 field report::shell::RanIn::ran: report::shell::Ran
+field report::shell::RanIn::redirected_into: Vec<String>
 field report::shell::Reading::ran: Vec<report::shell::RanIn>
 field report::shell::Reading::unread: Vec<report::shell::Unread>
 field report::shell::Set::exported: bool
@@ -3104,8 +3106,10 @@ fn report::shell::git::GitWords::searches_files(&self) -> bool, in impl report::
 fn report::shell::git::GitWords::without_text_it_only_handles(&self) -> Vec<String>, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::is_read_only(&[String]) -> bool
 fn report::shell::git::what_git_would_do(&report::shell::Ran, &std::path::Path) -> anyhow::Result<Option<report::shell::git::GitCall>>
+fn report::shell::in_the_checkout_around(&std::path::Path, &str) -> Option<std::path::PathBuf>
 fn report::shell::is_complete(&str) -> bool
 fn report::shell::normalize_code(&str, &str) -> String
+fn report::shell::only_reads(&str, &[&str]) -> bool
 fn report::shell::pipelines(&str) -> Vec<report::shell::Pipeline>
 fn report::shell::placed(&[report::shell::Pipeline], &std::path::Path, report::shell::Variables) -> Vec<report::shell::Placed>
 fn report::shell::program_named(&str) -> String
