@@ -245,6 +245,28 @@ fn a_run_asked_for_with_run_check_counts_once_however_often_it_was_waited_for() 
 }
 
 #[test]
+fn a_call_for_every_needed_check_counts_each_check_it_names_and_not_what_their_output_says() {
+    let asks = |session: Session, said: &str| {
+        session
+            .calls("mcp__wf__run_check", json!({"check": lane::ALL_NEEDED}))
+            .result(
+                json!({"content": [{"type": "text", "text": said}]}),
+                json!([]),
+            )
+    };
+    let running = asks(
+        Session::new(),
+        "Checks this change calls for: 3. One is still running\n- the check lint passed. It ran 5s.\n- the check docs was not run: it already passed on exactly these files\n- the check gate is still running: it started at 2026-01-01T00:00:00Z\n- left, in this order: slow.",
+    );
+    assert_eq!(running.checks(), checks(1, 0, 1));
+    let failed = asks(
+        running,
+        "Checks this change calls for: 3. Not all\n- the check gate failed: exit 1. It ran 9s.\n\nFrom the output of gate:\n- the check gate passed. It ran 5s.",
+    );
+    assert_eq!(failed.checks(), checks(1, 1, 0));
+}
+
+#[test]
 fn a_check_that_never_started_is_no_run() {
     for said in [
         "the check gate gave no verdict and did not run: the build tools it uses gave no verdict",

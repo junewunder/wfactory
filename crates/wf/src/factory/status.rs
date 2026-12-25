@@ -10,7 +10,9 @@ use crate::cli::{Global, StatusArgs};
 use crate::commands::open_store_to_show;
 use crate::no_state::WhereNoStateIs;
 use crate::output::Output;
-use crate::status::{AsksBriefly, LOG_LIMIT, Look, NotWritten, OUTSIDE_LIMIT, part};
+use crate::status::{
+    AsksBriefly, Fixes, LOG_LIMIT, Look, NotWritten, OUTSIDE_LIMIT, OpenedSessions, part,
+};
 
 impl Factory {
     pub(super) fn answers_status(
@@ -147,6 +149,18 @@ impl Factory {
         }
         shown.mcp_json = part("mcp_json", || self.mcp_json_drift(look.checkout()));
         shown.codex_config = part("codex_config", || self.codex_drift(look.checkout()));
+        shown.opened_sessions = part("opened_sessions", || {
+            let fixes = Fixes::of(self.install().ok().as_ref(), look.checkout());
+            OpenedSessions::read(state_dir, now, &fixes)
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        name: "status.opened_sessions_not_read",
+                        error = format!("{error:#}"),
+                        "status.opened_sessions_not_read"
+                    );
+                })
+                .ok()
+        });
         if shown.run.is_some()
             && let Some(root) = look.checkout()
         {
@@ -171,6 +185,16 @@ impl Factory {
         }
         shown.wf_behind = part("wf_behind", || {
             self.wf_behind(look.checkout(), state_dir, now)
+        });
+        shown.own_build_failed = part("own_build", || {
+            if self.keeps_its_build_current.is_none() {
+                return Ok(None);
+            }
+            crate::own_build::FailedBuild::standing(&mut store, &os, state_dir, now)
+        })
+        .unwrap_or_else(|error| {
+            tracing::warn!(name: "status.own_build_unread", why = format!("{error:#}"), "status.own_build_unread");
+            None
         });
         let (mut seen, not_read) = self.queue_seen(look, state_dir, now);
         seen.held_by_level = self.held_by_level(&store, now)?;

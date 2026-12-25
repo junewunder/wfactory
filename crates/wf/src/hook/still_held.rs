@@ -71,17 +71,18 @@ fn served_as(event: &Event, hand: &Hand<'_>) -> anyhow::Result<ServedAs> {
         Some(app) => ServedAs::to_the_app(app, hand.state_dir)?,
         None => None,
     };
-    Ok(by_its_server.unwrap_or_else(|| {
-        let ids = SessionIds::of(|name| std::env::var(name).ok());
-        let session = match event.app {
-            App::ClaudeCode => Some(event.session.clone()),
-            App::Codex => None,
-        };
-        ServedAs {
-            servers: Vec::new(),
-            holder: SessionIds { session, ..ids }.holder(),
-        }
-    }))
+    if let Some(by_its_server) = by_its_server {
+        return Ok(by_its_server);
+    }
+    let ids = SessionIds::on_record(hand.store.sql()?, &event.app.to_string(), &event.session)?;
+    let session = match event.app {
+        App::ClaudeCode => Some(event.session.clone()),
+        App::Codex => None,
+    };
+    Ok(ServedAs {
+        servers: Vec::new(),
+        holder: SessionIds { session, ..ids }.holder(),
+    })
 }
 
 fn held_line(held: &Claim, hand: &Hand<'_>) -> String {

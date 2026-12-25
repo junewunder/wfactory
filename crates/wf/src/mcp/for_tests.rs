@@ -67,6 +67,7 @@ pub(crate) fn lane_session(submitter: Submitter, may_start: Vec<Run>) -> Served 
 
 pub(crate) fn owner_session(takes: bool) -> Served {
     Served::Owner(Box::new(OwnerSession {
+        ids: lane::SessionIds::of(|_| None),
         scope: OwnerScope::new(PathBuf::from("/repo"), vec![job()], None).with_checks(vec![gate()]),
         instructions: super::OwnerText::default(),
         taking: takes.then(|| Taking {
@@ -143,6 +144,7 @@ pub(crate) fn serving<'a>(
         prepare: None,
         instructions_unheard: false,
         copies: lane::FilesCopies::new(),
+        moves: None,
         proving: Proving {
             in_owners_sessions: true,
             ..Proving::default()

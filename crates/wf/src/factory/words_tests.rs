@@ -114,6 +114,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
         gh: factory.gh.impatient(),
         factory: &factory.name,
         session: Served::Owner(Box::new(OwnerSession {
+            ids: lane::SessionIds::of(|_| None),
             scope: lane::OwnerScope::new(dir.to_path_buf(), Vec::new(), None),
             instructions: crate::mcp::OwnerText::default(),
             taking: None,
@@ -143,6 +144,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
         prepare: None,
         instructions_unheard: false,
         copies: lane::FilesCopies::new(),
+        moves: None,
         proving: crate::new_tests::Proving::default(),
     };
     let asked = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call});

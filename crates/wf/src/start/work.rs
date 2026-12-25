@@ -114,7 +114,7 @@ fn known_work(start: &Start, on: &str) -> anyhow::Result<Option<Known>> {
         Some(issue) => format!("issue #{} \"{title}\" (unit {id})", issue.number),
         None => format!("unit {id} \"{title}\""),
     };
-    let stands = if start.asking.works_on(&unit) {
+    let stands = if start.asking.works_on(&store, &unit)? {
         UnitStands::open(String::from("this session works on it"))
     } else {
         unit_stands::of(&store, &unit, &history, start.now)?

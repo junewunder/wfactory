@@ -1,0 +1,434 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use jiff::SignedDuration;
+use jobs::{Job, JobId, load_job};
+use machines::Machine;
+use machines::job::State;
+use rusqlite::params;
+use store::Store;
+use tracker::{CheckVerdict, Tracker};
+
+use super::{OwnerCheckRun, OwnerChecks, files_of, whole_seconds};
+use crate::check::{Judged, RunCheck};
+use crate::check_answer::NOT_COUNTED_STARTED_ON;
+use crate::finished_check::FinishedCheck;
+use crate::needed_checks::{FilesOfRun, NeededChecks, OnTheseFiles};
+use crate::owner::OwnerScope;
+use crate::tools::{Budget, CheckRunner, RunAsk, SESSION_ACTOR, Unanswered};
+use crate::what_failed::failures_then_tail;
+use crate::{Error, Repo};
+
+pub const ALL_NEEDED: &str = "needed";
+const PASSES_TIMED: usize = 5;
+const STARTED_ON_OTHER_FILES: &str = "the files changed since it started, and the checks they call for are run on them as they stand";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AllNeededAsk {
+    pub wait: SignedDuration,
+    pub go_on: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunNotCounted {
+    pub check: String,
+    pub job: JobId,
+    pub started_on: FilesOfRun,
+}
+
+impl RunNotCounted {
+    fn in_words(&self) -> String {
+        let files = match self.started_on {
+            FilesOfRun::AsTheyStand => "these files and was told to stop",
+            FilesOfRun::ChangedSince => "other files than these",
+            FilesOfRun::Unknown => "files that are not on record",
+        };
+        format!(
+            "job {} of the check {}{NOT_COUNTED_STARTED_ON}{files}: it does not count, and was stopped if it still ran.",
+            self.job, self.check
+        )
+    }
+
+    fn while_it_stops(&self) -> String {
+        let why = match self.started_on {
+            FilesOfRun::AsTheyStand => "was told to stop",
+            FilesOfRun::ChangedSince => "started on other files",
+            FilesOfRun::Unknown => "started on files that are not on record",
+        };
+        format!("job {} of {}, which {why},", self.job, self.check)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NeededWait {
+    For(OwnerCheckRun),
+    ToStop(RunNotCounted),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllNeededRun {
+    pub needed: NeededChecks,
+    pub ended: Vec<FinishedCheck>,
+    pub not_counted: Vec<RunNotCounted>,
+    pub waits: Option<NeededWait>,
+    pub left: Vec<String>,
+}
+
+impl AllNeededRun {
+    pub fn all_passed(&self) -> bool {
+        self.needed
+            .checks
+            .iter()
+            .all(|needed| matches!(needed.on_these_files, OnTheseFiles::Passed(_)))
+    }
+
+    fn stands(&self) -> String {
+        let again = format!("call run_check with {ALL_NEEDED}");
+        match &self.waits {
+            Some(NeededWait::For(OwnerCheckRun::WaitingForRoom { check, .. })) => {
+                return format!("{check} waits for room: {again} to try again.");
+            }
+            Some(NeededWait::For(_)) => {
+                return format!(
+                    "One is still running: {again} to go on from there; do not poll it with sleep in Bash."
+                );
+            }
+            Some(NeededWait::ToStop(run)) => {
+                return format!(
+                    "The next starts once {} has stopped: {again} to go on.",
+                    run.while_it_stops()
+                );
+            }
+            None => {}
+        }
+        let failed = self
+            .needed
+            .checks
+            .iter()
+            .any(|needed| matches!(needed.on_these_files, OnTheseFiles::Failed(_)));
+        let not_passed = failed || self.ended.iter().any(|run| run.judged != Judged::Pass);
+        match (not_passed, self.left.is_empty()) {
+            (false, true) => String::from("All of them passed on the files as they stand."),
+            (true, true) => String::from("Each has run, and not all of them passed."),
+            (true, false) => format!(
+                "Not all of them passed, and some are left: {again} once that is fixed, or with go_on to run those left anyway."
+            ),
+            (false, false) => {
+                format!("The files changed while they ran: {again} to check them as they are now.")
+            }
+        }
+    }
+
+    fn lines(&self) -> Vec<String> {
+        let mut lines: Vec<String> = self
+            .ended
+            .iter()
+            .map(FinishedCheck::verdict_in_words)
+            .collect();
+        for needed in &self.needed.checks {
+            let check = &needed.check;
+            if self.ended.iter().any(|run| run.check == *check) {
+                continue;
+            }
+            match &needed.on_these_files {
+                OnTheseFiles::Passed(run) => lines.push(format!(
+                    "the check {check} was not run: {}. Its full output is in {}.",
+                    run.in_words(),
+                    run.output.display()
+                )),
+                OnTheseFiles::Failed(run) => lines.push(format!(
+                    "the check {check} was not run again: it already failed on exactly these files, as job {} at {}. Its full output is in {}. To run it again on them, call run_check with {check}.",
+                    run.job,
+                    run.at,
+                    run.output.display()
+                )),
+                _ => {}
+            }
+        }
+        lines.extend(self.not_counted.iter().map(RunNotCounted::in_words));
+        match &self.waits {
+            Some(NeededWait::For(OwnerCheckRun::Running {
+                check,
+                job,
+                since,
+                ran,
+                time_limit,
+                output,
+                ..
+            })) => lines.push(format!(
+                "the check {check} is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}, or when this session ends. Full output for job {job} is in {}.",
+                whole_seconds(*ran),
+                output.display()
+            )),
+            Some(NeededWait::For(OwnerCheckRun::WaitingForRoom { check, no_room })) => {
+                lines.push(format!("the check {check} has not started: {no_room}."));
+            }
+            _ => {}
+        }
+        if !self.left.is_empty() {
+            lines.push(format!("left, in this order: {}.", self.left.join(", ")));
+        }
+        lines
+    }
+
+    pub fn in_words(&self) -> String {
+        let mut told = vec![match self.needed.checks.len() {
+            0 => self.needed.in_words(),
+            called_for => format!(
+                "Checks this change calls for: {called_for}. {}",
+                self.stands()
+            ),
+        }];
+        told.extend(self.lines().into_iter().map(|line| format!("- {line}")));
+        let uncovered = &self.needed.covered_by_no_check;
+        if !self.needed.checks.is_empty() && !uncovered.is_empty() {
+            told.push(format!("No check covers: {}.", uncovered.join(", ")));
+        }
+        for run in self.ended.iter().filter(|run| run.judged != Judged::Pass) {
+            told.push(format!(
+                "\nFrom the output of {}:\n{}",
+                run.check,
+                failures_then_tail(run.what_failed.as_ref(), &run.output_tail)
+            ));
+        }
+        told.join("\n")
+    }
+}
+
+enum InTheWay {
+    Nothing,
+    Cleared,
+    RunsOnTheseFiles(String),
+    Stopping(RunNotCounted),
+}
+
+type Took = BTreeMap<String, SignedDuration>;
+
+impl OwnerScope {
+    pub fn run_all_needed(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        repo: &Repo,
+        ask: AllNeededAsk,
+        checks: &mut OwnerChecks,
+        unanswered: &mut Unanswered,
+    ) -> Result<AllNeededRun, Error> {
+        let span = tracing::info_span!("owner_needed_checks", owner_session = self.server);
+        let _entered = span.enter();
+        let budget = Budget::start(runner.clock, ask.wait);
+        let took = self.times_of_passes(runner.store)?;
+        let mut ended: Vec<FinishedCheck> = Vec::new();
+        let mut not_counted = Vec::new();
+        let mut tried = BTreeSet::new();
+        loop {
+            let now = runner.clock.now();
+            let (needed, files) =
+                self.needed_on_files(runner.store, runner.os, now, repo, checks)?;
+            let mut left = self.left_the_quickest_first(&needed, &took);
+            let going = match self.clear_the_way(
+                runner,
+                &files,
+                budget,
+                (&mut *checks, &mut *unanswered),
+                &mut not_counted,
+            )? {
+                InTheWay::Cleared => continue,
+                InTheWay::Nothing => None,
+                InTheWay::RunsOnTheseFiles(check) => Some(check),
+                InTheWay::Stopping(run) => {
+                    return Ok(AllNeededRun {
+                        needed,
+                        ended,
+                        not_counted,
+                        waits: Some(NeededWait::ToStop(run)),
+                        left,
+                    });
+                }
+            };
+            let one_did_not_pass = ended.iter().any(|run| run.judged != Judged::Pass)
+                || needed
+                    .checks
+                    .iter()
+                    .any(|needed| matches!(needed.on_these_files, OnTheseFiles::Failed(_)));
+            let next = going.or_else(|| {
+                left.iter()
+                    .find(|check| !tried.contains(*check))
+                    .filter(|_| ask.go_on || !one_did_not_pass)
+                    .cloned()
+            });
+            let Some(next) = next else {
+                return Ok(AllNeededRun {
+                    needed,
+                    ended,
+                    not_counted,
+                    waits: None,
+                    left,
+                });
+            };
+            let one = RunAsk {
+                check: next.clone(),
+                wait: budget.left(runner.clock),
+                restart: false,
+            };
+            match self.run_check(runner, &one, checks, unanswered)? {
+                OwnerCheckRun::Ended(finished) => ended.push(finished),
+                OwnerCheckRun::AlreadyPassed { .. } => {}
+                waits @ (OwnerCheckRun::Running { .. } | OwnerCheckRun::WaitingForRoom { .. }) => {
+                    left.retain(|check| *check != next);
+                    return Ok(AllNeededRun {
+                        needed,
+                        ended,
+                        not_counted,
+                        waits: Some(NeededWait::For(waits)),
+                        left,
+                    });
+                }
+            }
+            tried.insert(next);
+        }
+    }
+
+    fn left_the_quickest_first(&self, needed: &NeededChecks, took: &Took) -> Vec<String> {
+        let mut left: Vec<_> = needed
+            .checks
+            .iter()
+            .filter(|needed| {
+                !matches!(
+                    needed.on_these_files,
+                    OnTheseFiles::Passed(_) | OnTheseFiles::Failed(_)
+                )
+            })
+            .collect();
+        left.sort_by_key(|needed| {
+            let to_hear = matches!(needed.on_these_files, OnTheseFiles::NotHeardYet { .. });
+            let took = took.get(&needed.check);
+            (!to_hear, took.is_none(), took)
+        });
+        left.into_iter()
+            .map(|needed| needed.check.clone())
+            .collect()
+    }
+
+    fn times_of_passes(&self, store: &mut Store) -> Result<Took, Error> {
+        let mut took = Took::new();
+        for check in &self.may_run {
+            if let Some(time) = usual_time_of_a_pass(store, &check.run)? {
+                took.insert(check.run.name.clone(), time);
+            }
+        }
+        Ok(took)
+    }
+
+    fn check_run_as(&self, job: &Job) -> Option<&RunCheck> {
+        let tag = job.tag.as_deref().and_then(crate::OwnerJobTag::parse)?;
+        let (offered, _) = self.offer_of(&tag, job)?;
+        let index = offered.checked_sub(self.offer_of_check(0))?;
+        self.may_run.get(index).map(|check| &check.run)
+    }
+
+    fn clear_the_way(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        files: &str,
+        budget: Budget,
+        (checks, unanswered): (&mut OwnerChecks, &mut Unanswered),
+        not_counted: &mut Vec<RunNotCounted>,
+    ) -> Result<InTheWay, Error> {
+        let mut going = None;
+        let mut cleared = false;
+        for (_, job) in self.started(&runner.jobs())? {
+            let Some(check) = self.check_run_as(&job) else {
+                continue;
+            };
+            let to_hear = checks.unreported.contains_key(&job.id);
+            if job.state.is_final() && !to_hear {
+                continue;
+            }
+            let now = runner.clock.now();
+            let job = runner.jobs().observe(job.id, now)?;
+            let run = RunNotCounted {
+                check: check.name.clone(),
+                job: job.id,
+                started_on: files_of(runner.store, job.id, files)?,
+            };
+            let live = OwnerScope::live(&job);
+            let given_up = job.state == State::Stopping && !to_hear;
+            if run.started_on == FilesOfRun::AsTheyStand && !given_up {
+                if !job.state.is_final() {
+                    going = Some(run.check);
+                }
+                continue;
+            }
+            if live {
+                let now = runner.clock.now();
+                runner
+                    .jobs()
+                    .stop(job.id, SESSION_ACTOR, STARTED_ON_OTHER_FILES, now)?;
+            }
+            if to_hear || live {
+                not_counted.push(run.clone());
+            }
+            checks.unreported.remove(&job.id);
+            unanswered.ran.remove(&job.id);
+            cleared = true;
+            if !has_stopped(runner, job.id, budget)? {
+                return Ok(InTheWay::Stopping(run));
+            }
+        }
+        Ok(match going {
+            _ if cleared => InTheWay::Cleared,
+            Some(check) => InTheWay::RunsOnTheseFiles(check),
+            None => InTheWay::Nothing,
+        })
+    }
+}
+
+fn has_stopped(runner: &mut CheckRunner<'_>, job: JobId, budget: Budget) -> Result<bool, Error> {
+    loop {
+        let now = runner.clock.now();
+        if runner.jobs().observe(job, now)?.state.is_final() {
+            return Ok(true);
+        }
+        let left = budget.left(runner.clock);
+        if left.is_zero() {
+            return Ok(false);
+        }
+        runner.clock.sleep(runner.poll.min(left));
+    }
+}
+
+fn usual_time_of_a_pass(
+    store: &mut Store,
+    check: &RunCheck,
+) -> Result<Option<SignedDuration>, Error> {
+    let mut passes: BTreeSet<JobId> = store
+        .sql()?
+        .prepare(
+            "SELECT job FROM owner_check_run
+             WHERE check_name = ?1 AND command = ?2 AND verdict = 'pass'
+             UNION
+             SELECT job FROM session_check_tree
+             WHERE check_name = ?1 AND command = ?2 AND passed_on IS NOT NULL",
+        )?
+        .query_map(
+            params![check.name, serde_json::to_string(&check.command)?],
+            |row| row.get(0).map(JobId),
+        )?
+        .collect::<Result<_, _>>()?;
+    passes.extend(
+        Tracker::new(store)
+            .runs_on_trees(&check.name, &check.command)?
+            .into_iter()
+            .filter(|run| run.verdict == Some(CheckVerdict::Pass))
+            .filter_map(|run| run.job.map(JobId)),
+    );
+    let mut times = Vec::new();
+    for id in passes.into_iter().rev().take(PASSES_TIMED) {
+        let job = load_job(store.sql()?, id)?;
+        times.extend(
+            job.ended_at
+                .map(|ended| ended.duration_since(job.launched_at)),
+        );
+    }
+    times.sort_unstable();
+    Ok(times.get(times.len() / 2).copied())
+}

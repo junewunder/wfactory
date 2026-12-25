@@ -8,6 +8,7 @@ use crate::LimitsNow;
 
 pub const MACHINE_FILE: &str = "wf/machine.toml";
 pub const USUAL_CPU_WEIGHT: u32 = 100;
+pub const CPU_WEIGHT_THAT_GIVES_WAY: u32 = USUAL_CPU_WEIGHT / 5;
 pub const DEFAULT_MERGE_CHECK_CPU_WEIGHT: u32 = 4 * USUAL_CPU_WEIGHT;
 pub const MOST_CPU_WEIGHT: u32 = 10_000;
 

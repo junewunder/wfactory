@@ -84,6 +84,7 @@ macro_rules! machines {
 machines! {
     pub mod unit;
     pub mod job;
+    pub mod supervised_job;
     pub mod entry;
     pub mod landing;
     pub mod landing_watch;
@@ -117,6 +118,7 @@ machines! {
     pub mod hand_hold;
     pub mod goal_lane;
     pub mod stand_in;
+    pub mod own_build;
     pub mod hook_handler;
     pub mod guard_refusal;
     pub mod opened_session;

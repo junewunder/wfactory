@@ -400,6 +400,16 @@ Everything it promises nothing about is the factory's own Rust.
   Cut off partway, the run is still on the wf build it was on, or no command opens the store until `up --back` runs again and finishes.
   If a migration lay between, the newer wf build no longer opens the store: use the binary the command names.
   Going back uses the kept pair up, and with none kept the command changes nothing and says so.
+- A factory can keep the main checkout's build current by itself → `Factory::keeps_its_build_current`, with the memory the build needs and its time limit.
+  It needs `built_from`.
+  When an owner's tool server starts and the main checkout's code is newer than its build, wf builds the commit checked out there as one job, however many servers start, and gives it little of the processor.
+  A change made while servers run is built when the next one starts, after the build under way if there is one.
+  An uncommitted edit to a tracked file there puts the build off until it is committed or undone: `log --name own_build.put_off` says why.
+  It builds in `own-build` in the state directory, in a work tree and a cargo target folder of its own that stay for the next build, so allow for the disk space of a second release build.
+  The new build must open the state and answer before it takes the old one's place.
+  A build that fails is not tried again until the code changes, and `status` and the first words to a new session in the main checkout name its output.
+  An open owner's session moves to the new build at its next tool call, on the same connection, and only once it has heard the verdict of every check it started and how the unit it took ended, since a newer build may not be able to go on with a unit.
+  A worktree with a build of its own keeps to that one, and lanes and `up` are not moved by this.
 - A crash loses nothing: programs replay from the journal, and a work tree is committed to its unit's branch before it is removed.
   A lock file a killed git left is removed when it blocks a git command wf retries: at once in the work tree of an attempt that only lanes held and that has no running job, and once older than the git time limit in the shared repository.
   In the work tree of an attempt an owner's session held, wf leaves the lock, since the session's own git may hold it, and keeps the tree until the lock is gone: if that git was killed, delete the lock by hand.
@@ -565,6 +575,9 @@ Everything it promises nothing about is the factory's own Rust.
   A command that acts for the owner also logs `owner.acted`: who ran it (`--by`), why, what stood at the time, and the owner's `grant` it used, if any.
 - A cache entry is what one writer committed under a key wf hashed from the inputs the factory's code declared, and it never changes.
   It promises nothing about an input left undeclared; only a fenced check or build, which wf starts itself, reads nothing else.
+- The `wf.sh` that `wf write-launcher` writes runs only a `wf` whose archive had the checksum the script holds, whatever the release page says.
+  Started as a server it fetches nothing.
+  It does not look again at a program already in the user's cache.
 
 ## When a harness is worth it
 
@@ -649,9 +662,12 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      While another process holds the database locked, each handler waits for it at most 0.3 seconds in all; after that one that needs the store fails.
      A guard's `looks_again` waits as long as `hook_limits` lets it.
      These hooks and the tool server keep one record per session someone opened, in the table `opened_session`; a lane's session has none.
+     Its `parent` is the id of the session that started it, if one did.
      A hook writes it while the handlers run and within the same limit, so a session's first handlers may run before it is there.
      The log's `hook` and `mcp.owner_session_started` lines carry its id as `opened_session`, so key what you keep about such a session by that id: a server's own id changes when the server is replaced.
      A session is `unknown` once it went silent and its process is gone, which is noticed when another session is recorded, so an `open` one with an old `seen_at` may be over.
+     When some of the last 7 days' sessions had no tools, `status` says how many of how many, the commonest reason and its fix; `status --json` has the figures as `opened_sessions` either way.
+     It leaves out sessions shorter than a minute, and counts under `tools_not_known` those of Codex, whose server cannot say which session it serves, unless `.codex/config.toml` names no such server.
      When it is about few events, register it with `Factory::on_hook_where` and a function that says whether it is concerned, from the event and, when that does not settle it, a cheap look at a file of its own in the state directory it can ask for: for any other event the hook then opens neither store nor log on its account.
    - what a session needs to know when it changes certain files → a guide, which `guides::register(factory)` of `crates/guides` gives any session, a lane's or one someone opened, once in each context, after it first changes a file there under the guide's paths.
      A guide is `guides/NAME.md` in any folder of the repository, and its paths are globs relative to the folder that holds `guides`; `guides list --help` shows the form.
@@ -1046,6 +1062,10 @@ Today it does not, in these ways:
   With no unit, `run_check` runs the checks the factory names with `Factory::owner_check`, in the session's checkout, and answers pass, fail or no verdict.
   The command `run-check` does the same from a shell, for a person or a script.
   `needed_checks`, and the command `needed-checks`, say which of them the change calls for by the paths given to `OwnerCheck::covers`, and whether each passed or failed on these files.
+  `run_check` with `needed` in place of a name runs those with no verdict on these files, one at a time and the quickest first by its earlier passes; a check that never passed goes last.
+  It stops at the first that does not pass, unless called with `go_on`, and each call works out anew from the files what is left, so call it again after an edit or when its wait ended.
+  A run that started on other files is stopped, and does not count.
+  The command `run-check` does not take the word.
   `verified`, a tool and a command too, says what that leaves verified: what passed on exactly these files, what failed, and what was not checked and why.
   A new kind of line in it, such as a review's findings, is a `VerifiedPart` in a file of its own, named in `VERIFIED_PARTS`.
   The store keeps each run: its limits, its verdict, and the files, uncommitted ones included and ignored ones left out, at its start and when a session saw it end.
@@ -1078,8 +1098,16 @@ Today it does not, in these ways:
   A `take` of the unit then gives a prompt that says how the job ended.
   A lane may take the unit first, and starts a fresh session with the same news: the command then says that a lane has it.
   An owner's other jobs stop at its submit or its end.
-  A server that replaces one for the same session reaches them, but a `claude -p` inside a thread does not, and neither does a server started anew for a session with no id.
+  A server that replaces one for the same session reaches them, but one started anew for a session with no id does not.
   When the state moves to a newer wf build, that build takes over the session's server, jobs and unit by itself, so nobody reconnects.
+- **A session it starts is its child.**
+  A `claude -p` run from its shell inherits the thread's id, yet works under its own session id: its jobs end with it, it cannot reach its parent's, and `take` is refused, since units belong to the parent.
+  It may run checks.
+  wf knows it by a recorded session of the same thread above it in the process tree, by another id in `CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS`, or by another session of the thread that was on record first and still runs in another process.
+  That variable also names the session itself, and hooks do not get it.
+  A server with no session id, as in Codex, goes by the process tree and what its app's hooks recorded: started under a recorded session of its thread it holds nothing in the thread's name, and its jobs end with that server.
+  Such a child that left its parent's process tree is not known, and works as the thread.
+  A thread whose conversation gets a new id, as after clearing it, keeps its jobs and its unit.
 - **No limits or pauses.**
   A lane's session has a time limit, is stopped after long silence, and is held back when the plan's usage runs low.
   An owner's has none of these, except that a factory can set `Factory::holds_takes_while_paused` (off by default) to refuse a `take` that would claim a unit while the default worker's plan is paused by the rule lanes use, in a mixed factory too.

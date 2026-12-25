@@ -223,12 +223,18 @@ fn a_state_with_no_units_answers_as_an_idle_factory() {
 fn what_needs_no_state_still_answers_without_one() {
     let world = World::new();
     let repository = world.repository();
+    let released = format!(
+        "{}  wf-0.2.0-x86_64-unknown-linux-musl.tar.gz\n",
+        "a".repeat(64)
+    );
+    std::fs::write(repository.join("SHA256SUMS"), released).unwrap();
     for args in [
         &["state-dir"][..],
         &["machine", "show"],
         &["hosts", "list"],
         &["repo-checks"],
         &["report", "instructions"],
+        &["write-launcher", "SHA256SUMS"],
     ] {
         let ran = world.runs(&repository, args);
         assert!(ran.status.success(), "{args:?}: {ran:?}");

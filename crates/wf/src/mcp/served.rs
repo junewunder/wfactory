@@ -16,6 +16,7 @@ pub enum Served {
 }
 
 pub struct OwnerSession {
+    pub ids: lane::SessionIds,
     pub scope: OwnerScope,
     pub instructions: OwnerText,
     pub taking: Option<Taking>,

@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use test_services::command_in_world;
+
 #[test]
 fn a_program_written_while_other_threads_spawn_always_runs() {
     let dir = tempfile::tempdir().unwrap();
@@ -12,7 +14,7 @@ fn a_program_written_while_other_threads_spawn_always_runs() {
                         .filter(|round| {
                             let program = dir.join(format!("p{worker}-{round}"));
                             os::write_program(&program, "#!/bin/sh\nexit 0\n").unwrap();
-                            match std::process::Command::new(&program).status() {
+                            match command_in_world(&program, dir).status() {
                                 Ok(status) => {
                                     assert!(status.success());
                                     false
@@ -48,6 +50,6 @@ fn a_program_written_is_runnable_by_its_owner_and_holds_its_contents() {
         0o755
     );
     os::write_program(&program, "#!/bin/sh\necho again\n").unwrap();
-    let output = std::process::Command::new(&program).output().unwrap();
+    let output = command_in_world(&program, dir.path()).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stdout), "again\n");
 }

@@ -497,3 +497,31 @@ fn neither_a_prompt_nor_what_a_tool_was_given_is_kept() {
         }
     }
 }
+
+#[test]
+fn a_session_started_from_anothers_shell_is_recorded_as_its_child_by_the_hooks_alone() {
+    let world = World::new();
+    world.starts("the-parent", "startup");
+    let mut child_app = Command::new("sleep").arg("60").spawn().unwrap();
+    let mut hook = world.command(&["hook", "claude-code"]);
+    hook.env("CLAUDE_PID", child_app.id().to_string());
+    let output = heard(
+        hook,
+        "the-child",
+        "SessionStart",
+        json!({"source": "startup"}),
+    );
+    child_app.kill().unwrap();
+    child_app.wait().unwrap();
+    assert_quiet(&output);
+    let parents: Vec<Option<String>> =
+        rusqlite::Connection::open(world.state_dir().join("state.db"))
+            .unwrap()
+            .prepare("SELECT parent FROM opened_session ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+    assert_eq!(parents, [None, Some(String::from("the-parent"))]);
+}

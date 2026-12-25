@@ -7,6 +7,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
+use os::Os;
 use rusqlite::Connection;
 use serde_json::Value;
 use store::Store;
@@ -1298,4 +1299,42 @@ fn a_run_outlives_its_killed_shell_and_is_joined_there_and_started_anew_elsewher
         );
     }
     assert_eq!(listed().as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn the_wf_program_supervises_a_job_on_a_machine_without_systemd() {
+    let dir = tempfile::tempdir().unwrap();
+    let os = os::Supervised::new()
+        .by_the_program(env!("CARGO_BIN_EXE_wf"))
+        .admitting_apart_in(dir.path());
+    let spec = os::JobSpec {
+        name: os::JobName::new("wf-1").unwrap(),
+        command: ["sh", "-c", "echo ran; exit 3"].map(String::from).to_vec(),
+        dir: dir.path().to_owned(),
+        env: std::collections::BTreeMap::new(),
+        output: dir.path().join("job.out"),
+        memory_max: None,
+        memory_needed: None,
+        memory_earlier_peak: None,
+        memory_earlier_curve: None,
+        cpu_weight: None,
+        launched_at: jiff::Timestamp::UNIX_EPOCH,
+        slots: Vec::new(),
+        stop_timeout: std::time::Duration::from_secs(5),
+        time_limit: None,
+        until_stopped: false,
+        sandbox: None,
+    };
+    os.start(&spec).unwrap();
+    test_services::until("the job to end", || {
+        matches!(
+            os.observe(&spec.name),
+            os::Observed::Ended(os::End {
+                how: os::How::Exited { code: 3 },
+                ..
+            })
+        )
+    });
+    assert_eq!(std::fs::read_to_string(&spec.output).unwrap(), "ran\n");
+    os.forget(&spec.name, None).unwrap();
 }

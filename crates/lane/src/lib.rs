@@ -320,7 +320,10 @@ pub use crate::open_failure::RUN_AGAIN_STEP;
 pub use crate::outage::{OUTAGE_FILE, github_outage, outage_file, unanswered_in};
 pub use crate::owner::{OwnerJobTag, OwnerScope};
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
-pub use crate::owner_check::{EarlierRun, OwnerCheckRun, OwnerChecks};
+pub use crate::owner_check::{
+    ALL_NEEDED, AllNeededAsk, AllNeededRun, EarlierRun, NeededWait, OwnerCheckRun, OwnerChecks,
+    RunNotCounted,
+};
 pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,
     PICTURES_STEP, keep_picture, picture_link,
@@ -418,9 +421,9 @@ pub use crate::t3::{
 pub use crate::take::{ByKey, LaneKind, QUEUE_KIND, Take, TakeFailed, TakeFn, Took, take_by_key};
 pub use crate::taken_by::{
     CLAUDE_HOLDER_PREFIX, CLAUDE_SESSION_VAR, DEFAULT_OWNER_LEASE, Handing, Handover,
-    OWNERS_FOOTER, Prompted, SessionIds, T3_HOLDER_PREFIX, T3_THREAD_VAR, TAKE_TOOL, TakenBy,
-    held_by_a_session, prompt_for_owners_session, step_in_flight, unit_with_key,
-    units_of_issue_number,
+    LAUNCHED_BY_VAR, OWNERS_FOOTER, Prompted, SessionIds, T3_HOLDER_PREFIX, T3_THREAD_VAR,
+    TAKE_TOOL, TakenBy, held_by_a_session, launched_by, prompt_for_owners_session, step_in_flight,
+    unit_with_key, units_of_issue_number,
 };
 pub use crate::text_as_of::{PullRequestAsOf, Stood, TextAsOf};
 pub use crate::tools::{

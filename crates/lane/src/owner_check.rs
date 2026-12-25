@@ -1,3 +1,5 @@
+mod all_needed;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +21,8 @@ use crate::owner::{EarlierRuns, OwnerScope};
 use crate::session_jobs::{JobNow, follow_job};
 use crate::tools::{Budget, CheckRunner, RESTARTED, RunAsk, SESSION_ACTOR, Unanswered, ended_job};
 use crate::what_failed::what_failed;
+
+pub use all_needed::{ALL_NEEDED, AllNeededAsk, AllNeededRun, NeededWait, RunNotCounted};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EarlierRun {
@@ -66,6 +70,10 @@ pub struct OwnerChecks {
 impl OwnerChecks {
     pub fn new() -> OwnerChecks {
         OwnerChecks::default()
+    }
+
+    pub fn has_one_not_heard_to_its_end(&self) -> bool {
+        !self.unreported.is_empty()
     }
 
     pub(crate) fn verdict_on(

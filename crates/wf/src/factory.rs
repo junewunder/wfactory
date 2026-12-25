@@ -115,6 +115,7 @@ pub struct Factory {
     scope_of: Option<lane::ScopeOf>,
     scoped: Option<lane::Scopes>,
     built_from: Option<(String, String)>,
+    keeps_its_build_current: Chosen<Option<crate::own_build::KeepsCurrent>>,
     requires: Vec<String>,
     refuses_up_when: Vec<fn() -> Option<String>>,
     needs_github_sign_in: bool,
@@ -194,6 +195,7 @@ impl Factory {
             scope_of: None,
             scoped: None,
             built_from: None,
+            keeps_its_build_current: Chosen::by_wf(None),
             requires: Vec::new(),
             refuses_up_when: Vec::new(),
             needs_github_sign_in: false,
@@ -242,6 +244,20 @@ impl Factory {
     pub fn built_from(mut self, manifest: &str, bin: &str) -> Factory {
         self.built_from = Some((manifest.to_owned(), bin.to_owned()));
         self
+    }
+
+    pub fn keeps_its_build_current(mut self, build: crate::own_build::KeepsCurrent) -> Factory {
+        self.keeps_its_build_current = Chosen::by_factory(Some(build));
+        self
+    }
+
+    fn checked_own_build(&self) -> Result<(), String> {
+        if self.keeps_its_build_current.is_some() && self.built_from.is_none() {
+            return Err(String::from(
+                "the factory sets keeps_its_build_current and does not say how it is built: add .built_from(manifest, env!(\"CARGO_BIN_NAME\")) with its Cargo.toml relative to the repo's top, or drop keeps_its_build_current",
+            ));
+        }
+        Ok(())
     }
 
     pub fn scope(mut self, scope: lane::Scope) -> Factory {
@@ -685,6 +701,11 @@ impl Factory {
         }
         for (n, check) in self.owner_checks.iter().map(|check| &check.run).enumerate() {
             let name = &check.name;
+            if name == lane::ALL_NEEDED {
+                return Err(format!(
+                    "an owner's check is named {name:?}, the word that has run_check run every check a change calls for: rename the check"
+                ));
+            }
             if check.keyed.is_some() {
                 return Err(format!(
                     "the owner's check {name:?} sets keyed, and an owner's check runs in the session's checkout, not in a tree of its own: set keyed to None in the check given to owner_check"
@@ -1216,6 +1237,15 @@ mod tests {
         assert!(why.contains("add .owner_check(check)"), "{why}");
         let proves = proves.owner_check(plain.clone());
         assert_eq!(proves.refused_owner_checks(), Ok(()));
+        let named_as_the_word = lane::RunCheck {
+            name: String::from(lane::ALL_NEEDED),
+            ..plain.clone()
+        };
+        let why = refused(vec![named_as_the_word]).err().unwrap_or_default();
+        assert!(
+            why.contains("\"needed\"") && why.contains("rename the check"),
+            "{why}"
+        );
         for (checks, fix) in [
             (vec![keyed], "set keyed to None"),
             (vec![red_at_base], "set red_at_base to None"),

@@ -1,0 +1,11 @@
+stateDiagram-v2
+    [*] --> starting
+    starting --> running: run
+    starting --> gone: cannot_run
+    running --> stopping: stop
+    running --> past_its_limit: pass_limit
+    running --> ended: end
+    stopping --> ended: end
+    past_its_limit --> ended: end
+    ended --> gone: forget
+    gone --> [*]

@@ -92,6 +92,18 @@ mod tests {
     }
 
     #[test]
+    fn a_factory_that_builds_itself_has_to_say_how_it_is_built() {
+        let builds_itself = Factory::new("x").keeps_its_build_current(crate::KeepsCurrent {
+            memory_needed: 1 << 30,
+            time_limit: jiff::SignedDuration::from_mins(20),
+        });
+        let refused = builds_itself.checked_own_build().unwrap_err();
+        assert!(refused.contains("add .built_from(manifest"), "{refused}");
+        let says_how = builds_itself.built_from("f/Cargo.toml", "x-factory");
+        assert_eq!(says_how.checked_own_build(), Ok(()));
+    }
+
+    #[test]
     fn a_factorys_scripts_know_which_remote_is_the_projects_and_no_sign_in_to_it() {
         let line_for = |remote: &str| {
             let install = Factory::new("x")

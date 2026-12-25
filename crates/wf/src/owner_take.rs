@@ -395,11 +395,11 @@ impl Server<'_> {
         let Some(taking) = self.taking() else {
             return Answer::refused(format!("take {TAKE_A_UNIT_FIRST}"));
         };
-        if taking.holder.is_none() {
-            return Answer::refused(String::from(NO_SESSION_ID));
-        }
         if let Some(why) = &taking.no_program {
             return Answer::refused(format!("this session's server cannot take a unit: {why}"));
+        }
+        if taking.holder.is_none() {
+            return Answer::refused(String::from(NO_SESSION_ID));
         }
         let held = match self.hold() {
             Ok(held) => held,

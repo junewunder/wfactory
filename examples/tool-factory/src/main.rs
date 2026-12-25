@@ -4,8 +4,8 @@ mod wrapped_tool;
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Check, Checkout, Cx, Factory, JobTarget, Outcome, Run, RunCheck, Said, Script,
-    SessionTool, SignedDuration, Stop, ToolFn, ToolScope, Unit, Value, Verdict, json,
+    Ask, Check, Checkout, Cx, Factory, JobTarget, KeepsCurrent, Outcome, Run, RunCheck, Said,
+    Script, SessionTool, SignedDuration, Stop, ToolFn, ToolScope, Unit, Value, Verdict, json,
 };
 
 pub const SERVES_TOOLS_ONLY: &str =
@@ -22,6 +22,8 @@ pub const PROVES_NEW_TESTS_ENV: &str = "TOOL_FACTORY_PROVES_NEW_TESTS";
 pub const PULLS_ENV: &str = "TOOL_FACTORY_PULLS";
 pub const WRAPPED_TOOL_ENV: &str = "TOOL_FACTORY_WRAPPED_TOOL";
 pub const CHECKS_RUN_AGAIN_ENV: &str = "TOOL_FACTORY_CHECKS_RUN_AGAIN";
+pub const BUILDS_ITSELF_ENV: &str = "TOOL_FACTORY_BUILDS_ITSELF";
+pub const WAITS_FOR_GO: &str = "waits_for_go";
 pub const MORE_GROUND_RULES_ENV: &str = "TOOL_FACTORY_MORE_GROUND_RULES";
 pub const TELLS_HOLDINGS_ENV: &str = "TOOL_FACTORY_TELLS_HOLDINGS";
 pub const CHECKS_ONLY_ENV: &str = "TOOL_FACTORY_CHECKS_ONLY";
@@ -41,7 +43,7 @@ fn main() -> ExitCode {
     }
     let factory = factory
         .program("unit", works_nothing)
-        .program(NOTES, write_notes)
+        .program(NOTES, write_notes_naming_the_build)
         .program(NOTES_WITHOUT_JOBS, write_notes)
         .ground_rules(GROUND_RULES)
         .holds_takes_while_paused(std::env::var_os(HOLDS_TAKES_ENV).is_some())
@@ -106,6 +108,18 @@ fn main() -> ExitCode {
     };
     let factory = match std::env::var_os(PROVES_NEW_TESTS_ENV) {
         Some(_) => proves_new_tests(factory),
+        None => factory,
+    };
+    let factory = match std::env::var_os(BUILDS_ITSELF_ENV) {
+        Some(_) => factory
+            .keeps_its_build_current(KeepsCurrent {
+                memory_needed: 1 << 20,
+                time_limit: SignedDuration::from_mins(5),
+            })
+            .owner_check(shell_check(
+                WAITS_FOR_GO,
+                "for tenth in $(seq 500); do [ -e go ] && exit 0; sleep 0.1; done; exit 1",
+            )),
         None => factory,
     };
     let factory = match std::env::var_os(TELLS_HOLDINGS_ENV) {
@@ -202,6 +216,18 @@ fn shell_check(name: &str, script: &str) -> RunCheck {
         keyed: None,
         red_at_base: None,
     }
+}
+
+fn write_notes_naming_the_build(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let named = std::env::var_os(BUILDS_ITSELF_ENV)
+        .and_then(|_| std::fs::metadata("/proc/self/exe").ok())
+        .map(|build| format!("\n\nAsked by a build of {} bytes.", build.len()))
+        .unwrap_or_default();
+    let unit = Unit {
+        body: format!("{}{named}", unit.body),
+        ..unit.clone()
+    };
+    write_notes(cx, &unit)
 }
 
 fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {

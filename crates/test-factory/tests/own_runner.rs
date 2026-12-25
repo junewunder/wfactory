@@ -4,6 +4,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
+use os::Os;
 use serde_json::{Value, json};
 use test_services::command_in_world;
 
@@ -169,4 +170,42 @@ fn a_kill_of_a_jobs_process_is_refused_by_what_the_machines_one_job_runner_says(
     assert!(refused.contains("job stop 1"), "{refused}");
     assert!(of_no_job.stdout.is_empty(), "{of_no_job:?}");
     assert_eq!(world.systemd_calls(), "");
+}
+
+#[test]
+fn a_factorys_own_program_supervises_a_job_on_a_machine_without_systemd() {
+    let dir = tempfile::tempdir().unwrap();
+    let os = os::Supervised::new()
+        .by_the_program(env!("CARGO_BIN_EXE_own-runner"))
+        .admitting_apart_in(dir.path());
+    let spec = os::JobSpec {
+        name: os::JobName::new("wf-1").unwrap(),
+        command: ["sh", "-c", "echo ran; exit 3"].map(String::from).to_vec(),
+        dir: dir.path().to_owned(),
+        env: std::collections::BTreeMap::new(),
+        output: dir.path().join("job.out"),
+        memory_max: None,
+        memory_needed: None,
+        memory_earlier_peak: None,
+        memory_earlier_curve: None,
+        cpu_weight: None,
+        launched_at: jiff::Timestamp::UNIX_EPOCH,
+        slots: Vec::new(),
+        stop_timeout: std::time::Duration::from_secs(5),
+        time_limit: None,
+        until_stopped: false,
+        sandbox: None,
+    };
+    os.start(&spec).unwrap();
+    test_services::until("the job to end", || {
+        matches!(
+            os.observe(&spec.name),
+            os::Observed::Ended(os::End {
+                how: os::How::Exited { code: 3 },
+                ..
+            })
+        )
+    });
+    assert_eq!(std::fs::read_to_string(&spec.output).unwrap(), "ran\n");
+    os.forget(&spec.name, None).unwrap();
 }
