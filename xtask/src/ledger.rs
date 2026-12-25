@@ -85,6 +85,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "`up --hours 22:00-08:00` has the run's lanes start new units only between those",
     },
     Promise {
+        name: "an-attempt-keeps-the-text-it-began-with",
+        opening: "An attempt has one title and body from its claim to its end",
+    },
+    Promise {
         name: "a-message-to-a-session-is-given-once",
         opening: "`tracker tell UNIT TEXT` reaches the session or review running on a unit",
     },

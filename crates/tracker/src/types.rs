@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
-use crate::QueueCap;
+use crate::{EarlierText, QueueCap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -307,6 +307,8 @@ pub struct Transition {
     pub attempt: u32,
     pub actor: String,
     pub note: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was: Option<EarlierText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -590,6 +590,13 @@ impl Factory {
         match command {
             TrackerCommand::Requeue { id, .. } => self.move_then(id, UnitEvent::Requeue, look),
             TrackerCommand::Note { id, .. } => self.move_then(id, UnitEvent::Note, look),
+            TrackerCommand::Edit { id, payload, .. } => {
+                if let Some((unit, _)) = self.unit_then(id, look)? {
+                    let (unit, _) = Tracker::new(&mut look.store).show(unit)?;
+                    crate::commands::refuse_what_is_fixed(&unit, payload.as_deref())?;
+                }
+                self.move_then(id, UnitEvent::Edit, look)
+            }
             TrackerCommand::Unpark { id, .. } => self.move_then(id, UnitEvent::Unpark, look),
             TrackerCommand::Recall { id, .. } => self.move_then(id, UnitEvent::Recall, look),
             TrackerCommand::Park { id, .. } => self.move_then(id, UnitEvent::Park, look),

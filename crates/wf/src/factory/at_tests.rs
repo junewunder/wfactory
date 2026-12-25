@@ -720,6 +720,16 @@ fn a_command_on_a_unit_says_the_state_it_assumed_and_is_refused_once_that_unit_i
         assumed(&["tracker", "park", "1"]).unwrap(),
         Vec::<String>::new()
     );
+    assert!(
+        assumed(&["tracker", "edit", "1", "--title", "say hello twice"])
+            .unwrap()
+            .is_empty()
+    );
+    let fixed = format!(
+        "{:#}",
+        assumed(&["tracker", "edit", "1", "--payload", "5"]).unwrap_err()
+    );
+    assert!(fixed.contains("--like 1"), "{fixed}");
     let requeue = assumed(&["tracker", "requeue", "1"]).unwrap();
     assert!(requeue[0].contains("it is queued now"), "{requeue:?}");
     let done = assumed(&["tracker", "done", "1"]).unwrap().join("\n");

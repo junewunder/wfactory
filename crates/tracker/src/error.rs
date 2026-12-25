@@ -97,6 +97,11 @@ pub enum Error {
         "the store has no branch tag, which names its units' branches: open it with this version of wf, which adds one when it migrates the store"
     )]
     NoBranchTag,
+    #[error(
+        "unit {id} is {state}, so its title and body stay as they are and nothing was changed: {}",
+        crate::edits::instead_of_an_edit(*id, *state)
+    )]
+    TextInUse { id: UnitId, state: State },
     #[error(transparent)]
     Illegal(#[from] Illegal),
     #[error("unit {id}: attempt {attempt} no longer holds it (now at attempt {current}, {state})")]
