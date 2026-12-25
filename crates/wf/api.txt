@@ -331,6 +331,7 @@ field Install::bin: String
 field Install::codex_homes: Vec<std::path::PathBuf>
 field Install::manifest: String
 field Install::name: String
+field Install::own_app_folders: Vec<std::path::PathBuf>
 field Install::remote: String
 field Issue::assignees: Vec<lane::issues::Assignee>
 field Issue::body: String
@@ -2184,6 +2185,7 @@ field wf::install::CodexHooksInstalled::path: std::path::PathBuf
 field wf::install::HooksInstalled::done: wf::install::Written
 field wf::install::HooksInstalled::launcher: std::path::PathBuf
 field wf::install::HooksInstalled::path: std::path::PathBuf
+field wf::install::McpInstalled::apps: Vec<wf::install::apps::AppInstalled>
 field wf::install::McpInstalled::checked_line: Option<String>
 field wf::install::McpInstalled::codex: Option<wf::install::codex_entry::CodexInstalled>
 field wf::install::McpInstalled::codex_hooks: Option<wf::install::CodexHooksInstalled>
@@ -2196,6 +2198,11 @@ field wf::install::McpJsonDrift::run: String
 field wf::install::ShimInstalled::changed: bool
 field wf::install::ShimInstalled::on_path: bool
 field wf::install::ShimInstalled::path: std::path::PathBuf
+field wf::install::apps::AppInstalled::app: &'static str
+field wf::install::apps::AppInstalled::done: wf::install::Written
+field wf::install::apps::AppInstalled::path: std::path::PathBuf
+field wf::install::apps::AppInstalled::to_know: &'static str
+field wf::install::apps::AppInstalled::tried_in_a_real_session: bool
 field wf::install::codex_entry::CodexDrift::found: wf::install::Found
 field wf::install::codex_entry::CodexDrift::run: String
 field wf::install::codex_entry::CodexInstalled::done: wf::install::Written
@@ -4871,6 +4878,7 @@ impl serde::Serialize for wf::install::McpInstalled
 impl serde::Serialize for wf::install::McpJsonDrift
 impl serde::Serialize for wf::install::ShimInstalled
 impl serde::Serialize for wf::install::Written
+impl serde::Serialize for wf::install::apps::AppInstalled
 impl serde::Serialize for wf::install::codex_entry::CodexDrift
 impl serde::Serialize for wf::install::codex_entry::CodexInstalled
 impl std::error::Error for CacheError
@@ -5343,6 +5351,7 @@ impl std::fmt::Debug for wf::install::McpInstalled
 impl std::fmt::Debug for wf::install::McpJsonDrift
 impl std::fmt::Debug for wf::install::ShimInstalled
 impl std::fmt::Debug for wf::install::Written
+impl std::fmt::Debug for wf::install::apps::AppInstalled
 impl std::fmt::Debug for wf::install::codex_entry::CodexDrift
 impl std::fmt::Debug for wf::install::codex_entry::CodexInstalled
 impl std::fmt::Display for CacheError
@@ -5839,6 +5848,7 @@ struct wf::install::HooksInstalled, unnamed
 struct wf::install::McpInstalled, unnamed
 struct wf::install::McpJsonDrift, unnamed
 struct wf::install::ShimInstalled, unnamed
+struct wf::install::apps::AppInstalled, unnamed
 struct wf::install::codex_entry::CodexDrift, unnamed
 struct wf::install::codex_entry::CodexInstalled, unnamed
 trait Worker
@@ -6695,6 +6705,9 @@ variant tracker::when::Foreseen::NotBeforeTheRunStops {}
 variant tracker::when::Foreseen::TooLittleToGoBy {}
 variant tracker::when::Foreseen::WaitsOn {}
 variant wf::install::App::Codex
+variant wf::install::App::Cursor
+variant wf::install::App::Gemini
+variant wf::install::App::OpenCode
 variant wf::install::Found::Differs
 variant wf::install::Found::NoEntry
 variant wf::install::Found::NoFile

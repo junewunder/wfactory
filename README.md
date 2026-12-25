@@ -132,6 +132,10 @@ repo wf's tools, and `myfactory status` says when `.mcp.json` lacks them.
 Where the repo has a `.codex` folder with more in it than wf's hooks, or
 with `--app codex`, it also writes `.codex/config.toml`, which gives Codex
 sessions the same tools once you trust the project there.
+Where the repo has files of Cursor, OpenCode or Gemini CLI, or with
+`--app cursor`, `--app opencode` or `--app gemini`, it adds the server to
+that app's project settings too. Nobody has run these three in a real
+session yet.
 It also sets the Claude Code and Codex hooks that call what the factory
 registers with `on_hook` and `guard`, tell each session the lines it adds
 with `start_line`, and with `tells_of_named_issues` say where an issue

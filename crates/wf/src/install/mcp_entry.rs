@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::Context;
 use serde_json::{Value, json};
 
-use super::json_in_place::{self, Unfit};
+use super::json_in_place::{Form, Unfit};
 use super::{
     Found, Install, LAUNCHER, LAUNCHER_MARK, MCP_JSON, MCP_SERVER, McpJsonDrift, Planned, Written,
     plain,
@@ -71,48 +71,36 @@ impl Install {
         }
     }
 
+    pub(super) fn not_ours(&self, path: &Path, command: Option<&str>) -> anyhow::Error {
+        let runs = command.map_or_else(
+            || String::from("starts no command"),
+            |command| format!("runs {command:?}"),
+        );
+        anyhow::anyhow!(
+            "{} has a server named {MCP_SERVER:?} that {runs} and that mcp --install did not write, so it leaves it: rename or remove that server, then run `{} mcp --install` again",
+            path.display(),
+            self.name
+        )
+    }
+
     pub(super) fn plan_mcp_json(&self, top: &Path) -> anyhow::Result<Planned> {
         let path = top.join(MCP_JSON);
-        let at = path.display();
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(error).with_context(|| format!("cannot read {at}")),
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", path.display()));
+            }
         };
-        let refused = |unfit: Unfit| {
-            let said = match &unfit {
-                Unfit::NotJson(_) => format!(
-                    "{at} is not JSON, so mcp --install leaves it: mend it or move it away, then run it again"
-                ),
-                Unfit::NotAnObject { at: key } if key.is_empty() => format!(
-                    "{at} holds no object at its top, so mcp --install leaves it: make it {{\"mcpServers\": {{}}}}"
-                ),
-                Unfit::NotAnObject { at: key } => format!(
-                    "{at}'s {key} is not an object, so mcp --install leaves it: make it one"
-                ),
-                Unfit::Twice { key } => format!(
-                    "{at} holds the key {key:?} twice in one object, so mcp --install leaves it: keep one of them, then run it again"
-                ),
-            };
-            anyhow::Error::new(unfit).context(said)
-        };
+        let refused = |unfit| refused(&path, ENTRY[0], unfit);
         let entry = self.mcp_entry();
-        let done = match json_in_place::value_at(&text, &ENTRY).map_err(refused)? {
+        let done = match Form::Json.value_at(&text, &ENTRY).map_err(refused)? {
             None => Written::Added,
             Some(found) if found == entry => Written::Unchanged,
             Some(found) if self.wrote(top, &found) => Written::Updated,
-            Some(found) => {
-                let runs = found["command"].as_str().map_or_else(
-                    || String::from("starts no command"),
-                    |command| format!("runs {command:?}"),
-                );
-                anyhow::bail!(
-                    "{at} has a server named {MCP_SERVER:?} that {runs} and that mcp --install did not write, so it leaves it: rename or remove that server, then run `{} mcp --install` again",
-                    self.name
-                );
-            }
+            Some(found) => return Err(self.not_ours(&path, found["command"].as_str())),
         };
-        let text = json_in_place::with(&text, &ENTRY, &entry).map_err(refused)?;
+        let text = Form::Json.with(&text, &ENTRY, &entry).map_err(refused)?;
         Ok(Planned {
             path,
             done,
@@ -124,7 +112,8 @@ impl Install {
     pub fn has_its_mcp_entry(&self, top: &Path) -> bool {
         self.checks_repo(top).is_ok()
             && std::fs::read_to_string(top.join(MCP_JSON)).is_ok_and(|text| {
-                json_in_place::value_at(&text, &ENTRY)
+                Form::Json
+                    .value_at(&text, &ENTRY)
                     .ok()
                     .flatten()
                     .is_some_and(|entry| entry == self.mcp_entry() || self.wrote(top, &entry))
@@ -136,7 +125,7 @@ impl Install {
         let found = match std::fs::read_to_string(top.join(MCP_JSON)) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Found::NoFile,
             Err(_) => Found::Unreadable,
-            Ok(text) => match json_in_place::value_at(&text, &ENTRY) {
+            Ok(text) => match Form::Json.value_at(&text, &ENTRY) {
                 Err(Unfit::NotJson(_)) => Found::NotJson,
                 Err(Unfit::Twice { .. }) => Found::Twice,
                 Err(Unfit::NotAnObject { .. }) | Ok(None) => Found::NoEntry,
@@ -157,6 +146,25 @@ impl Install {
             run: format!("{} mcp --install", self.name),
         })
     }
+}
+
+pub(super) fn refused(path: &Path, servers: &str, unfit: Unfit) -> anyhow::Error {
+    let at = path.display();
+    let said = match &unfit {
+        Unfit::NotJson(_) => format!(
+            "{at} is not JSON, so mcp --install leaves it: mend it or move it away, then run it again"
+        ),
+        Unfit::NotAnObject { at: key } if key.is_empty() => format!(
+            "{at} holds no object at its top, so mcp --install leaves it: make it {{\"{servers}\": {{}}}}"
+        ),
+        Unfit::NotAnObject { at: key } => {
+            format!("{at}'s {key} is not an object, so mcp --install leaves it: make it one")
+        }
+        Unfit::Twice { key } => format!(
+            "{at} holds the key {key:?} twice in one object, so mcp --install leaves it: keep one of them, then run it again"
+        ),
+    };
+    anyhow::Error::new(unfit).context(said)
 }
 
 fn has_the_launchers_mark(path: &Path) -> bool {

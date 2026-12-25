@@ -187,6 +187,40 @@ fn codex_gets_its_entry_when_named_and_status_says_when_it_differs_but_never_a_p
 }
 
 #[test]
+fn cursor_opencode_and_gemini_get_their_entries_when_named_but_a_persons_own_settings_never() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    checkout(&repo);
+    make_an_empty_state(home.path());
+    checkout(home.path());
+    for (app, file) in [
+        ("cursor", ".cursor/mcp.json"),
+        ("opencode", "opencode.json"),
+        ("gemini", ".gemini/settings.json"),
+    ] {
+        assert!(!repo.join(file).exists());
+        let install = ["mcp", "--install", "--app", app];
+        let named = toy(&repo, home.path(), &install);
+        assert!(
+            said(&named).contains("Nobody has run this entry in a real "),
+            "{}",
+            said(&named)
+        );
+        assert!(repo.join(file).exists());
+        if app != "opencode" {
+            let own = toy(home.path(), home.path(), &install);
+            assert!(
+                !own.status.success() && said(&own).contains("is your own "),
+                "{}",
+                said(&own)
+            );
+            assert!(!home.path().join(file).exists());
+        }
+    }
+}
+
+#[test]
 fn status_outside_the_factorys_repo_says_nothing_of_mcp_json() {
     let home = tempfile::tempdir().unwrap();
     let repo = home.path().join("world");

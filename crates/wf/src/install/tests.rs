@@ -1,3 +1,4 @@
+mod apps;
 mod codex_config;
 mod mcp_json;
 mod strangers;

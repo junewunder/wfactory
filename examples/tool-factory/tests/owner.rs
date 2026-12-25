@@ -550,9 +550,7 @@ const CODEX_ALWAYS_PASSES: [&str; 6] = ["HOME", "PATH", "SHELL", "USER", "LANG",
 fn codex_entry(checkout: &Checkout) -> Value {
     std::fs::create_dir_all(checkout.root.join(".codex")).unwrap();
     installs_its_mcp_files(checkout);
-    let release = checkout.root.join("target/release/tool-factory");
-    std::fs::create_dir_all(release.parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink(FACTORY, &release).unwrap();
+    is_built_in(checkout);
     let config = std::fs::read_to_string(checkout.root.join(".codex/config.toml")).unwrap();
     toml::from_str::<Value>(&config).unwrap()["mcp_servers"]["wf"].clone()
 }
@@ -619,6 +617,10 @@ fn a_session_opened_in_codex_starts_a_job_and_finds_it_again_through_the_variabl
 fn codex_waits_for_a_tool_longer_than_the_longest_wait_any_tool_accepts() {
     let checkout = Checkout::new();
     let limit = codex_entry(&checkout)["tool_timeout_sec"].as_u64().unwrap();
+    assert_longer_than_every_wait(&checkout, "Codex", limit);
+}
+
+fn assert_longer_than_every_wait(checkout: &Checkout, app: &str, limit: u64) {
     let offered = checkout.mcp().request("tools/list", json!({}));
     let waits: Vec<(&str, u64)> = offered["result"]["tools"]
         .as_array()
@@ -636,9 +638,60 @@ fn codex_waits_for_a_tool_longer_than_the_longest_wait_any_tool_accepts() {
     for (tool, wait) in waits {
         assert!(
             limit > wait,
-            "{tool} may wait {wait} seconds, Codex {limit}"
+            "{tool} may wait {wait} seconds, {app} {limit}"
         );
     }
+}
+
+fn is_built_in(checkout: &Checkout) {
+    let release = checkout.root.join("target/release/tool-factory");
+    std::fs::create_dir_all(release.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(FACTORY, &release).unwrap();
+}
+
+#[test]
+fn cursor_opencode_and_gemini_cli_each_start_the_server_from_the_entry_in_their_own_file() {
+    let checkout = Checkout::new();
+    installs_its_mcp_files(&checkout);
+    is_built_in(&checkout);
+    let every_app = ["--app", "cursor", "--app", "opencode", "--app", "gemini"];
+    let installed = checkout.factory(&[&["mcp", "--install"], every_app.as_slice()].concat());
+    assert!(installed.status.success(), "{installed:?}");
+    let settings = |file: &str| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(checkout.root.join(file)).unwrap()).unwrap()
+    };
+    let below = checkout.root.join("packages/one");
+    std::fs::create_dir_all(&below).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+
+    let cursor = &settings(".cursor/mcp.json")["mcpServers"]["wf"];
+    let top = checkout.root.to_str().unwrap();
+    let mut command = command_in_world(cursor["command"].as_str().unwrap(), &checkout.root);
+    command.args(
+        words(&cursor["args"])
+            .iter()
+            .map(|word| word.replace("${workspaceFolder}", top)),
+    );
+    mcp_from(command, elsewhere.path(), None).end_session();
+
+    let opencode = &settings("opencode.json")["mcp"]["servers"]["wf"];
+    let start = words(&opencode["command"]);
+    let mut command = command_in_world(start[0], &checkout.root);
+    command.args(&start[1..]);
+    mcp_from(command, &below, None).end_session();
+    let limit = opencode["timeout"]["execution"].as_u64().unwrap() / 1000;
+    assert_longer_than_every_wait(&checkout, "OpenCode", limit);
+
+    let gemini = &settings(".gemini/settings.json")["mcpServers"]["wf"];
+    let mut command = command_in_world(gemini["command"].as_str().unwrap(), &checkout.root);
+    command.args(words(&gemini["args"]));
+    for (name, value) in gemini["env"].as_object().unwrap() {
+        assert_eq!(value, &json!(format!("${name}")));
+        command.env(name, std::env::var(name).unwrap_or_default());
+    }
+    mcp_from(command, &checkout.root, None).end_session();
+    let limit = gemini["timeout"].as_u64().unwrap() / 1000;
+    assert_longer_than_every_wait(&checkout, "Gemini CLI", limit);
 }
 
 #[test]

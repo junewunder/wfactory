@@ -23,6 +23,7 @@ impl Factory {
             .chain(set("HOME").map(|home| home.join(CODEX_FOLDER)))
             .filter(|home| home.is_absolute())
             .collect();
+        install.own_app_folders = crate::install::a_persons_own_folders(&set);
         Ok(install)
     }
 
