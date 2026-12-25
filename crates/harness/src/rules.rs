@@ -116,7 +116,7 @@ pub const LIST: &[Rule] = &[
         id: "wf-pushes-and-merges",
         sentence: "Leave pushes, issue and PR updates and merging to wf.",
         held_by: HeldBy::Nothing {
-            why: "No check of ours can. The worker's settings deny the usual spellings with no message that names the fix, and gh api or a script gets around them with the owner's sign-in. Only a branch rule on the host refuses every push.",
+            why: "No check of ours can. The guard left-to-wf refuses the spellings it can read in a call and names wf's part, and the worker's settings deny the usual ones behind it, but a script gets around both with the owner's sign-in. Only a branch rule on the host refuses every push.",
         },
     },
 ];

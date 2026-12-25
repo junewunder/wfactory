@@ -10,7 +10,7 @@ use crate::intake::Assignment;
 use crate::intake::split::{CheckedSplit, Split};
 use crate::issue_work::ASSIGNMENT;
 
-const TOOL: &str = "split";
+pub const TOOL: &str = "split";
 pub const OBSERVED: &str = "declared_split";
 const DECLARED: &str = "split.json";
 const FILED: &str = "filed-pieces.json";

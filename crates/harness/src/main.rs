@@ -26,6 +26,7 @@ mod intake;
 mod issue_work;
 mod judge_changes;
 mod landings;
+mod left_to_wf;
 mod lists;
 mod lock;
 mod migration;
@@ -153,7 +154,8 @@ fn guarded(factory: Factory) -> Factory {
         after_tool: LONGEST_LOOK_FOR_GUIDES,
         ..Limits::default()
     });
-    let factory = std::iter::once(offered::guard())
+    let factory = [offered::guard(), left_to_wf::guard()]
+        .into_iter()
         .chain(guards::all())
         .fold(factory, Factory::guard);
     guards::tried::register(guards::kept::register(factory))

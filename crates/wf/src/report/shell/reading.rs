@@ -159,7 +159,7 @@ pub fn everything_ran_with_folders_as_named(command: &str, folder: &Path) -> Vec
     with_folders_as_named(command, folder, Path::is_dir)
 }
 
-pub(crate) fn everything_ran_in_the_past_with_folders_as_named(
+pub fn everything_ran_in_the_past_with_folders_as_named(
     command: &str,
     folder: &Path,
 ) -> Vec<RanIn> {
