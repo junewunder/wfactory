@@ -165,6 +165,7 @@ enum tracker::find::Place, unnamed
 enum tracker::find::Subject, unnamed
 enum tracker::grants::Grantable, unnamed
 enum tracker::lander_takes::LanderTakes, unnamed
+enum tracker::parked_issues::UnitOrParkedIssue, unnamed
 enum tracker::plan::PlanFault, unnamed
 enum tracker::plan::PlanNeed, unnamed
 enum tracker::priorities::NewPriority, unnamed
@@ -1686,6 +1687,8 @@ field tracker::error::Error::Illegal::0: machines::Illegal
 field tracker::error::Error::InPlan::fault: Box<tracker::plan::PlanFault>
 field tracker::error::Error::InPlan::line: usize
 field tracker::error::Error::IncompleteOption::0: String
+field tracker::error::Error::IssueNotParked::key: String
+field tracker::error::Error::IssueNotParked::parked: String
 field tracker::error::Error::Jobs::0: jobs::error::Error
 field tracker::error::Error::KeyNotOffered::key: String
 field tracker::error::Error::KeyNotOffered::offered: String
@@ -1768,6 +1771,7 @@ field tracker::error::Error::TakenSinceTheReplay::unit: UnitId
 field tracker::error::Error::TextInUse::id: UnitId
 field tracker::error::Error::TextInUse::state: UnitState
 field tracker::error::Error::TurnGone::id: tracker::branch_turns::TurnId
+field tracker::error::Error::UnitParkedForALength::0: UnitId
 field tracker::error::Error::WaitCycle::circle: String
 field tracker::error::Error::WaitCycle::id: UnitId
 field tracker::error::Error::WaitCycle::on: UnitId
@@ -1830,6 +1834,13 @@ field tracker::left_running::LeftRunning::attempt: u32
 field tracker::left_running::LeftRunning::job: JobId
 field tracker::left_running::LeftRunning::title: String
 field tracker::left_running::LeftRunning::unit: UnitId
+field tracker::parked_issues::ParkedIssue::at: jiff::Timestamp
+field tracker::parked_issues::ParkedIssue::by: String
+field tracker::parked_issues::ParkedIssue::key: String
+field tracker::parked_issues::ParkedIssue::until: Option<jiff::Timestamp>
+field tracker::parked_issues::ParkedIssue::why: String
+field tracker::parked_issues::UnitOrParkedIssue::Issue::0: tracker::parked_issues::ParkedIssue
+field tracker::parked_issues::UnitOrParkedIssue::Unit::0: Box<Unit>
 field tracker::plan::PlanEntry::body: String
 field tracker::plan::PlanEntry::key: Option<String>
 field tracker::plan::PlanEntry::kind: String
@@ -2512,6 +2523,7 @@ fn Tracker::broken_bases_waiting(&self, &tracker::lander_takes::LanderTakes) -> 
 fn Tracker::candidates(&self, UnitId) -> Result<Vec<tracker::types::Candidate>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::check_exempt(&self, &str, &tracker::acting::Acting) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::check_unexempt(&self, &str) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::check_unpark_issue(&self, &str, jiff::Timestamp) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::children(&self, UnitId) -> Result<Vec<Child>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::claim(&mut self, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::claim_outside(&mut self, &str, jiff::SignedDuration, jiff::Timestamp, &[Outside]) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>, in impl Tracker<'_>
@@ -2524,6 +2536,7 @@ fn Tracker::drop_queued_by_factory(&mut self, UnitId, &std::collections::BTreeSe
 fn Tracker::drop_unit(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::edit(&mut self, UnitId, &tracker::edits::NewText<'_>, &str, jiff::Timestamp) -> Result<tracker::edits::Edited, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::end_kept_priorities(&mut self, &[tracker::priorities::ClosedIssue], jiff::Timestamp) -> Result<Vec<String>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::end_parks_whose_time_is_up(&mut self, jiff::Timestamp) -> Result<Vec<String>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::ensure(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::ensure_outside(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::escalate(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -2570,6 +2583,8 @@ fn Tracker::on_its_way(&self, jiff::Timestamp) -> Result<u32, tracker::error::Er
 fn Tracker::parent_of(&self, UnitId) -> Result<Option<Parent>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::park(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::park_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::park_issue(&mut self, &str, Option<jiff::Timestamp>, jiff::Timestamp) -> Result<tracker::parked_issues::UnitOrParkedIssue, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::parked_issues(&self, jiff::Timestamp) -> Result<Vec<tracker::parked_issues::ParkedIssue>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::passing_outputs_not_read(&self, &[Vec<String>]) -> Result<Vec<tracker::flaky_tests::PassingOutput>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::preview_plan(&mut self, &[tracker::plan::PlanEntry], jiff::Timestamp) -> Result<Vec<tracker::plan::PlannedUnit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::prioritize(&mut self, UnitId, i64, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
@@ -2614,6 +2629,7 @@ fn Tracker::unit_named(&self, &str) -> Result<Option<Unit>, tracker::error::Erro
 fn Tracker::unneed(&mut self, UnitId, &On, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::unpark(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::unpark_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::unpark_issue(&mut self, &str, jiff::Timestamp) -> Result<tracker::parked_issues::UnitOrParkedIssue, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::verdict_at(&self, &str, &[String], CommitTree<'_>, Option<UnitId>) -> Result<Option<CheckVerdict>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::verdict_on_tree(&self, &str, &[String], tracker::checks::OnTree<'_>) -> Result<Option<tracker::checks::VerdictRun>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::verdict_step_at(&self, &str, &[String], CommitTree<'_>, Option<UnitId>) -> Result<Option<i64>, tracker::error::Error>, in impl Tracker<'_>
@@ -2630,6 +2646,7 @@ fn Tracker::with_max_put_backs(self, u32) -> Tracker<'store>, in impl<'store> Tr
 fn Tracker::with_max_refusals(self, u32) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_only_kinds(self, Option<&[String]>) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_only_units(self, Option<&[UnitId]>) -> Tracker<'store>, in impl<'store> Tracker<'store>
+fn Tracker::with_parked_issues(self, bool) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_queue_cap(self, impl Into<QueueCap>) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_too_long(self, Vec<String>) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::withdraw(&mut self, &QuestionRef, &str, jiff::Timestamp) -> Result<tracker::types::Settled, tracker::error::Error>, in impl Tracker<'_>
@@ -3317,6 +3334,8 @@ impl Clone for tracker::grants::NotGranted
 impl Clone for tracker::hours::Closed
 impl Clone for tracker::lander_takes::LanderTakes
 impl Clone for tracker::left_running::LeftRunning
+impl Clone for tracker::parked_issues::ParkedIssue
+impl Clone for tracker::parked_issues::UnitOrParkedIssue
 impl Clone for tracker::plan::PlanEntry
 impl Clone for tracker::plan::PlanNeed
 impl Clone for tracker::plan::PlannedNeed
@@ -3808,6 +3827,7 @@ impl Eq for tracker::grants::NotGranted
 impl Eq for tracker::hours::Closed
 impl Eq for tracker::lander_takes::LanderTakes
 impl Eq for tracker::left_running::LeftRunning
+impl Eq for tracker::parked_issues::ParkedIssue
 impl Eq for tracker::plan::PlanNeed
 impl Eq for tracker::plan::PlannedNeed
 impl Eq for tracker::plan::PlannedUnit
@@ -4253,6 +4273,8 @@ impl PartialEq for tracker::grants::NotGranted
 impl PartialEq for tracker::hours::Closed
 impl PartialEq for tracker::lander_takes::LanderTakes
 impl PartialEq for tracker::left_running::LeftRunning
+impl PartialEq for tracker::parked_issues::ParkedIssue
+impl PartialEq for tracker::parked_issues::UnitOrParkedIssue
 impl PartialEq for tracker::plan::PlanEntry
 impl PartialEq for tracker::plan::PlanNeed
 impl PartialEq for tracker::plan::PlannedNeed
@@ -4568,6 +4590,7 @@ impl serde::Serialize for tracker::find::Subject
 impl serde::Serialize for tracker::find::Where
 impl serde::Serialize for tracker::grants::Grantable
 impl serde::Serialize for tracker::left_running::LeftRunning
+impl serde::Serialize for tracker::parked_issues::ParkedIssue
 impl serde::Serialize for tracker::plan::PlannedNeed
 impl serde::Serialize for tracker::plan::PlannedUnit
 impl serde::Serialize for tracker::priorities::KeptPriority
@@ -4996,6 +5019,8 @@ impl std::fmt::Debug for tracker::grants::NotGranted
 impl std::fmt::Debug for tracker::hours::Closed
 impl std::fmt::Debug for tracker::lander_takes::LanderTakes
 impl std::fmt::Debug for tracker::left_running::LeftRunning
+impl std::fmt::Debug for tracker::parked_issues::ParkedIssue
+impl std::fmt::Debug for tracker::parked_issues::UnitOrParkedIssue
 impl std::fmt::Debug for tracker::plan::PlanEntry
 impl std::fmt::Debug for tracker::plan::PlanFault
 impl std::fmt::Debug for tracker::plan::PlanNeed
@@ -5487,6 +5512,7 @@ struct tracker::goal_lanes::GoalSeat, unnamed
 struct tracker::grants::NotGranted, unnamed
 struct tracker::hours::Closed, unnamed
 struct tracker::left_running::LeftRunning, unnamed
+struct tracker::parked_issues::ParkedIssue, unnamed
 struct tracker::plan::PlanEntry, unnamed
 struct tracker::plan::PlannedNeed, unnamed
 struct tracker::plan::PlannedUnit, unnamed
@@ -6219,6 +6245,7 @@ variant tracker::error::Error::GrantWithoutReason
 variant tracker::error::Error::Illegal()
 variant tracker::error::Error::InPlan {}
 variant tracker::error::Error::IncompleteOption()
+variant tracker::error::Error::IssueNotParked {}
 variant tracker::error::Error::Jobs()
 variant tracker::error::Error::KeyNotOffered {}
 variant tracker::error::Error::KeyWithoutOptions {}
@@ -6272,6 +6299,7 @@ variant tracker::error::Error::Store()
 variant tracker::error::Error::TakenSinceTheReplay {}
 variant tracker::error::Error::TextInUse {}
 variant tracker::error::Error::TurnGone {}
+variant tracker::error::Error::UnitParkedForALength()
 variant tracker::error::Error::WaitCycle {}
 variant tracker::error::Error::WaitsOnItself {}
 variant tracker::find::Place::Body
@@ -6289,6 +6317,8 @@ variant tracker::grants::Grantable::WiderRun
 variant tracker::lander_takes::LanderTakes::Every
 variant tracker::lander_takes::LanderTakes::Scope()
 variant tracker::lander_takes::LanderTakes::Shared {}
+variant tracker::parked_issues::UnitOrParkedIssue::Issue()
+variant tracker::parked_issues::UnitOrParkedIssue::Unit()
 variant tracker::plan::PlanFault::BadName()
 variant tracker::plan::PlanFault::Circle()
 variant tracker::plan::PlanFault::KeyTwice {}

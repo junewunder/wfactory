@@ -253,6 +253,12 @@ impl Hand<'_> {
         let now = self.now();
         let mut tracker = self.tracker();
         tracker.end_kept_priorities(&closed_before, now)?;
+        tracker.end_parks_whose_time_is_up(now)?;
+        let parked: BTreeSet<String> = tracker
+            .parked_issues(now)?
+            .into_iter()
+            .map(|parked| parked.key)
+            .collect();
         let mut pending: BTreeSet<_> = graph
             .values()
             .flatten()
@@ -322,6 +328,7 @@ impl Hand<'_> {
             for issue in &open {
                 let n = issue.number;
                 if holds.contains_key(&n)
+                    || parked.contains(&crate::issue_key(issues.repo(), n))
                     || !pending.contains(&n)
                     || !graph[&n].iter().all(|p| ids.contains_key(p))
                 {
@@ -512,6 +519,59 @@ mod tests {
             "release the GitHub wait and preserve the owner's hold"
         );
         assert_eq!(needs[0].on.on(), manual);
+        Ok(())
+    }
+
+    #[test]
+    fn a_parked_issue_that_blocks_another_gets_no_unit_until_it_is_unparked() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let mut store = store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1))?;
+        let now = crate::Timestamp::from_second(1_800_000_000)?;
+        let mut hand = Hand {
+            store: &mut store,
+            state_dir: dir.path(),
+            clock: &|| now,
+            root: None,
+            gh: Gh::on(lane::VirtualClock::new(now)),
+            scopes: None,
+            owner_checks: Vec::new(),
+            issue_queues: Vec::new(),
+            default_branch: crate::hand::DefaultBranch::default(),
+            memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
+            answer_by: None,
+            owner_jobs: Vec::new(),
+            out: crate::output::Output::of(false),
+        };
+        let queue = IssueQueue {
+            repository: |_| Ok("o/r".into()),
+            label: "ready",
+            kind: "issue",
+            prerequisites: None,
+            holds: None,
+        };
+        let issues = Issues::new(&Gh::on(lane::VirtualClock::new(now)), dir.path(), "o/r");
+        let listing = || lane::IssueListing {
+            open: (1..=2)
+                .map(|n| {
+                    let shown = format!(r#"{{"number":{n},"state":"OPEN","title":"task"}}"#);
+                    crate::parse_issue("test", &shown).unwrap()
+                })
+                .collect(),
+            graph: BTreeMap::from([(1, BTreeSet::from([2])), (2, BTreeSet::new())]),
+            complete: true,
+            ..lane::IssueListing::default()
+        };
+        let key = crate::issue_key("o/r", 2);
+        hand.tracker().park_issue(&key, None, now)?;
+        hand.reconcile(queue, &issues, listing())?;
+        assert!(hand.tracker().list(None)?.is_empty());
+        assert_eq!(hand.tracker().parked_issues(now)?.len(), 1);
+        assert_eq!(issue_waits(dir.path())?, ["o/r#1 waits on #2 (open)"]);
+
+        hand.tracker().unpark_issue(&key, now)?;
+        hand.reconcile(queue, &issues, listing())?;
+        assert_eq!(hand.tracker().list(None)?.len(), 2);
         Ok(())
     }
 

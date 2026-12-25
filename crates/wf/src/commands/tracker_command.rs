@@ -155,8 +155,13 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
         }
         TrackerCommand::Tell { id, text, .. } => tell(call.unit(id)?, text, call),
         TrackerCommand::Recall { id, note } => recall(call.unit(id)?, note, call),
-        TrackerCommand::Park { id, note, wait } => park(call.unit(id)?, note, *wait, call),
-        TrackerCommand::Unpark { id, note } => unpark(call.unit(id)?, note, call),
+        TrackerCommand::Park {
+            id,
+            length,
+            note,
+            wait,
+        } => park(id, *length, note, *wait, call),
+        TrackerCommand::Unpark { id, note } => unpark(id, note, call),
         TrackerCommand::Undo { id, note } => undo(call.unit(id)?, note, call),
         TrackerCommand::Done {
             id,

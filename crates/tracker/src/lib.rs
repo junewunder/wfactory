@@ -48,6 +48,7 @@ mod opened_sessions;
 mod out_of_work;
 mod outside;
 mod overload_watch;
+mod parked_issues;
 mod plan;
 mod planned_commands;
 mod play;
@@ -174,6 +175,7 @@ pub use crate::overload_watch::{
     LOAD_READ_EVERY, LOAD_READINGS_KEPT, LOAD_SHOWN_OVER, Load, LoadOver, LoadReading, Overload,
     OverloadWatch, load_over, load_readings, overload,
 };
+pub use crate::parked_issues::{ParkedIssue, UnitOrParkedIssue, parked_issues};
 pub use crate::plan::{
     DEFAULT_KIND, PLAN_NAME_RULE, PlanEntry, PlanFault, PlanNeed, PlannedNeed, PlannedUnit,
 };
@@ -270,6 +272,7 @@ pub struct Tracker<'store> {
     only_kinds: Option<String>,
     only_units: Option<Vec<UnitId>>,
     works_on: Option<os::Build>,
+    takes_parked_issues: bool,
     acting: Acting,
 }
 
@@ -299,6 +302,7 @@ impl<'store> Tracker<'store> {
             only_kinds: None,
             only_units: None,
             works_on: None,
+            takes_parked_issues: false,
             acting: Acting::default(),
         }
     }
@@ -325,6 +329,11 @@ impl<'store> Tracker<'store> {
 
     pub fn working_on(mut self, build: Option<os::Build>) -> Tracker<'store> {
         self.works_on = build;
+        self
+    }
+
+    pub fn with_parked_issues(mut self, takes_them: bool) -> Tracker<'store> {
+        self.takes_parked_issues = takes_them;
         self
     }
 

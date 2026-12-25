@@ -1096,6 +1096,27 @@ fn an_issue_in_another_accounts_words_says_that_and_one_of_no_lane_says_which_ki
 }
 
 #[test]
+fn a_parked_issue_is_held_by_that_until_its_time_is_up() {
+    let world = World::with_issues();
+    world.up(Up::default());
+    let issue = world.issue("Fold", "", &[READY]);
+    let key = lane::issue_key(REPO, issue.rsplit_once('#').unwrap().1.parse().unwrap());
+    let park = |until| {
+        Tracker::new(&mut world.store())
+            .park_issue(&key, until, start())
+            .unwrap();
+    };
+    park(None);
+    let why = world.why(&issue);
+    assert_eq!(told(&why), [Parked], "{why:#?}");
+    assert!(why.held_by[0].ends_when.contains("`tracker unpark"));
+    park(Some(minutes(30)));
+    assert_eq!(world.why(&issue).held_by[0].until, Some(minutes(30)));
+    world.clock.advance(SignedDuration::from_mins(30));
+    assert_eq!(told(&world.why(&issue)), []);
+}
+
+#[test]
 fn a_factory_hold_kept_from_an_earlier_look_does_not_hide_what_blocks_the_issue_since() {
     let world = World::with_issues();
     world.up(Up::default());

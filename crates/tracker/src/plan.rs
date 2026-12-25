@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::added::{insert_unit, log_added, log_ensured, open_under_key, refuse_unfit};
 use crate::branches::NamedBy;
 use crate::needs::{insert_need, needs_of};
-use crate::priorities::give_kept_priority;
+use crate::parked_issues::give_what_its_issue_kept;
 use crate::questions::question_id;
 use crate::{Error, NewUnit, On, Tracker, Unit, UnitId, load};
 
@@ -202,7 +202,7 @@ impl Tracker<'_> {
         let mut written = write_plan(change.sql(), plan, &order, now)?;
         for Written { unit, entry, .. } in &mut written {
             if let (true, Some(id), Some(key)) = (unit.added, unit.id, &plan[*entry].key)
-                && let Some(given) = give_kept_priority(&mut change, key, id, now)?
+                && let Some(given) = give_what_its_issue_kept(&mut change, key, id, now)?
             {
                 unit.priority = given;
             }

@@ -1314,6 +1314,9 @@ fn exempt_unexempt_and_prioritize_take_an_issue_with_no_unit_and_refuse_what_no_
             .contains("unit 5 is there then")
     );
 
+    assert_eq!(plan(&["park", "o/r#7", "--for", "12h"]).unwrap(), "");
+    assert!(plan(&["unpark", "o/r#7"]).unwrap().contains("not parked"));
+
     let now = night.clock.now();
     let mut store = crate::commands::open_store(&night.state_dir(), now).unwrap();
     let owner = Acting::new("owner", "it cannot wait").unwrap();
@@ -1327,7 +1330,11 @@ fn exempt_unexempt_and_prioritize_take_an_issue_with_no_unit_and_refuse_what_no_
         kind: "unit",
         ..tracker::NewUnit::default()
     };
+    tracker.park_issue(&key, None, now).unwrap();
+    assert_eq!(plan(&["unpark", "o/r#7"]).unwrap(), "");
     let unit = tracker.ensure_outside(&key, &new, now).unwrap().id();
+    let refused = plan(&["park", "o/r#7", "--for", "12h"]).unwrap_err();
+    assert!(refused.contains("without --for"), "{refused}");
     let claim = tracker.claim("lane-1", AN_HOUR, now).unwrap().unwrap();
     tracker.finish(unit, claim.attempt, "done", now).unwrap();
     for name in ["o/r#7", "1"] {

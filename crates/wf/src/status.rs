@@ -46,6 +46,7 @@ pub use planned::WentWrong;
 
 #[cfg(test)]
 pub use queue::HeldSeen;
+pub(crate) use queue::said_of_parked;
 pub use queue::{InLine, Listed, Queue, QueueSeen, RunsDry, held_in_log, queue};
 
 pub use sessions::{SessionLine, sessions};

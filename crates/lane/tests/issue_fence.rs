@@ -4736,6 +4736,78 @@ fn the_highest_of_ten_listed_issues_is_taken_next_once_it_is_put_first() {
     assert_eq!(machine.unit_under(79).unwrap().priority, first);
 }
 
+fn park_issue(harness: &Harness, number: u64, length: Option<SignedDuration>) {
+    let now = harness.clock.now();
+    let until = length.map(|length| now + length);
+    let mut store = harness.store();
+    let parked = Tracker::new(&mut store).park_issue(&key(number), until, now);
+    let parked = parked.unwrap();
+    assert!(
+        matches!(parked, tracker::UnitOrParkedIssue::Issue(_)),
+        "{parked:?}"
+    );
+}
+
+#[test]
+fn a_parked_issue_is_passed_over_for_a_later_one_and_taken_in_its_place_once_unparked() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    ready_on_github(&fake, &[71, 72, 73, 74, 75, 76], &[], &[]);
+    park_issue(&harness, 71, None);
+    assert_eq!(
+        taken_in_order(&harness, &fake.gh()),
+        [key(72), key(73), key(74)]
+    );
+    assert!(Machine::first(&harness).unit_under(71).is_none());
+    assert_eq!(remote_tip(&harness, &issue_branch(71)), None);
+    Tracker::new(&mut harness.store())
+        .unpark_issue(&key(71), harness.clock.now())
+        .unwrap();
+    assert_eq!(
+        taken_in_order(&harness, &fake.gh()),
+        [key(71), key(75), key(76)]
+    );
+}
+
+#[test]
+fn an_issue_parked_for_a_length_is_taken_once_it_has_passed_with_nobody_there() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    ready_on_github(&fake, &[71], &[], &[]);
+    let length = SignedDuration::from_hours(12);
+    park_issue(&harness, 71, Some(length));
+    harness.clock.advance(length - SignedDuration::from_secs(1));
+    assert!(taken_in_order(&harness, &fake.gh()).is_empty());
+    harness.clock.advance(SignedDuration::from_secs(1));
+    assert_eq!(taken_in_order(&harness, &fake.gh()), [key(71)]);
+}
+
+#[test]
+fn a_lane_waiting_out_held_issues_looks_again_once_a_parked_issue_comes_back() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    hand_run_pull_request(&harness, &fake, 71);
+    ready_on_github(&fake, &[71, 72], &[], &[]);
+    park_issue(&harness, 72, Some(IDLE * 2));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = fake.gh();
+    setup.kind = Some(LaneKind::issues("issues", READY_QUEUE));
+    let mut takes_after_a_poll = || {
+        let taken = lane::work(&mut setup, &just_works(), Mode::Once).unwrap();
+        harness.clock.advance(IDLE);
+        (taken.len(), fake.called("issue list"))
+    };
+    assert_eq!(
+        [
+            takes_after_a_poll(),
+            takes_after_a_poll(),
+            takes_after_a_poll()
+        ],
+        [(0, 1), (0, 1), (1, 2)]
+    );
+}
+
 #[test]
 fn a_priority_set_before_its_issue_was_closed_does_not_come_back_when_it_is_opened_again() {
     for (closed_after, order, priority) in [
