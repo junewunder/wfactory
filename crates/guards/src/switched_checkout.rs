@@ -2,7 +2,7 @@ mod calls;
 mod known;
 mod sight;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use wf::first_look::WorkTree;
@@ -12,7 +12,7 @@ use wf::report::shell::{RanIn, everything_ran_from};
 use wf::{Hand, shell_join};
 
 use self::calls::{Acting, acting, acts_on_the_branch, may_switch, touches_git, tree_of};
-use self::known::{Caller, Ended, Known, Sights};
+use self::known::{Begun, Caller, Ended, Known, Sights};
 use self::sight::{Head, MayAskGit, Place, Sight};
 use crate::git::Git;
 
@@ -99,6 +99,9 @@ fn switched_elsewhere<'a>(
     hand: &Hand<'_, ()>,
 ) -> Vec<Switched<'a>> {
     let by = caller(event);
+    let own = kept(event, hand.state_dir());
+    let switched_by_another =
+        |top: &str, written: &str| another_session_switched(&own, top, written);
     let mut found: Vec<Switched<'a>> = Vec::new();
     for acting in acting(ran) {
         if found.iter().any(|found| found.acting.tree == acting.tree) {
@@ -108,7 +111,12 @@ fn switched_elsewhere<'a>(
             continue;
         };
         let top = &acting.tree.top;
-        let left_on = known.left_on_before_a_switch_elsewhere(top, &sight, &by, hand.now());
+        let left_on = known.left_on_before_a_switch_elsewhere(
+            top,
+            &sight,
+            (&by, hand.now()),
+            &switched_by_another,
+        );
         if let (Some(left_on), Some(now_on)) = (left_on, &sight.place)
             && !acting.follows_a_switch_of_the_same_call()
         {
@@ -165,24 +173,35 @@ fn notes_the_branch(followed: &Followed<'_>, hand: &Hand<'_, ()>) -> anyhow::Res
         return Ok(Vec::new());
     }
     let by = caller(event);
+    let switched_by_another =
+        |top: &str, written: &str| another_session_switched(&kept, top, written);
+    let may_switch: BTreeSet<String> = sights
+        .keys()
+        .filter(|top| may_switch(&ran, top))
+        .cloned()
+        .collect();
     if let Moment::AfterTool { ended, .. } = &event.moment {
         let ended = Ended {
-            may_have_switched: may_switch(&ran),
+            may_have_switched: may_switch,
             still_runs: event.app.leaves_its_command_running(call, ended),
         };
-        known.ends(&by, &sights, ended, |top, written| {
-            another_session_switched(&kept, top, written)
-        });
+        known.ends(&by, &sights, &ended, &switched_by_another);
     } else {
-        let told: Vec<String> = if followed.has_spoken {
+        let told: BTreeSet<String> = if followed.has_spoken {
             switched_elsewhere(&known, &ran, event, hand)
                 .into_iter()
                 .map(|switched| switched.acting.tree.top)
                 .collect()
         } else {
-            Vec::new()
+            BTreeSet::new()
         };
-        known.begins(by, &sights, &told, hand.now());
+        let begun = Begun {
+            by,
+            may_switch,
+            told,
+            is_refused: followed.is_refused,
+        };
+        known.begins(begun, &sights, hand.now(), &switched_by_another);
     }
     kept.write(&known, hand.now())?;
     Ok(known

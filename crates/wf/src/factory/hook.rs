@@ -275,7 +275,8 @@ impl Factory {
                 return Ok(());
             }
             let surroundings = self.surroundings()(state_dir.clone());
-            let to_log = guard::follow_commands(&guards, &judged, &event, &surroundings.hand());
+            let followed = (&*event, false);
+            let to_log = guard::follow_commands(&guards, &judged, followed, &surroundings.hand());
             return log_only(to_log, &event, mark, global, &state_dir);
         }
         if let Err(error) = crate::logging::create_state_dir(&state_dir) {
@@ -331,7 +332,11 @@ impl Factory {
                 .collect();
             let told = event.tell(&answers);
             reply.give_once(&told.lines());
-            for log in guard::follow_commands(&guards, &judged, &event, &surroundings.hand()) {
+            let is_refused = answers
+                .iter()
+                .any(|answer| matches!(answer, Answer::Refusal(_)));
+            let followed = (&*event, is_refused);
+            for log in guard::follow_commands(&guards, &judged, followed, &surroundings.hand()) {
                 log();
             }
             untold::log_once(&told.untold, &event, state_dir, clock());

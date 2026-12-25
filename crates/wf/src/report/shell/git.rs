@@ -177,7 +177,7 @@ fn does(look: Option<&Look>, name: &str, args: &[String]) -> anyhow::Result<Does
     }
 }
 
-fn with_home(args: &[String], home: Option<&Path>) -> Vec<String> {
+pub fn with_home(args: &[String], home: Option<&Path>) -> Vec<String> {
     args.iter()
         .map(|arg| match (arg.strip_prefix('~'), home) {
             (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {

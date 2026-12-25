@@ -44,6 +44,7 @@ pub type ToLog = Box<dyn FnOnce()>;
 pub struct Followed<'a> {
     pub event: &'a Event,
     pub has_spoken: bool,
+    pub is_refused: bool,
 }
 
 pub type LooksAgain = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<Found>>;
@@ -617,7 +618,7 @@ impl Judged<'_> {
 pub(crate) fn follow_commands(
     guards: &[InForce],
     judged: &Judged<'_>,
-    event: &Event,
+    (event, is_refused): (&Event, bool),
     hand: &Hand<'_, ()>,
 ) -> Vec<ToLog> {
     let mut to_log = Vec::new();
@@ -632,7 +633,11 @@ pub(crate) fn follow_commands(
             .fired
             .iter()
             .any(|fired| fired.guard.name == guard.name);
-        let followed = Followed { event, has_spoken };
+        let followed = Followed {
+            event,
+            has_spoken,
+            is_refused,
+        };
         match unless_it_panics(|| follows(&followed, hand)) {
             Ok(more) => to_log.extend(more),
             Err(error) => {

@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::cell::Cell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -12,6 +13,13 @@ const GUARD: &str = "guards=switched-checkout";
 
 struct World {
     dir: tempfile::TempDir,
+    calls: Cell<usize>,
+}
+
+struct Sent<'a> {
+    call: String,
+    command: &'a str,
+    in_the_background: bool,
 }
 
 struct Session<'a> {
@@ -19,6 +27,7 @@ struct Session<'a> {
     id: &'a str,
     subagent: Option<&'a str>,
     folder: PathBuf,
+    guards: &'a str,
 }
 
 fn git(folder: &Path, args: &[&str]) {
@@ -36,7 +45,10 @@ impl World {
     fn new() -> World {
         let dir = tempfile::tempdir().unwrap();
         git(dir.path(), &["init", "-q", "-b", "main", "checkout"]);
-        let world = World { dir };
+        let world = World {
+            dir,
+            calls: Cell::new(0),
+        };
         let checkout = world.checkout();
         git(&checkout, &["commit", "-q", "--allow-empty", "-m", "Start"]);
         git(&checkout, &["switch", "-q", "-c", "topic"]);
@@ -62,6 +74,7 @@ impl World {
             id,
             subagent: None,
             folder: self.checkout(),
+            guards: GUARD,
         }
     }
 
@@ -93,15 +106,20 @@ impl World {
 }
 
 impl Session<'_> {
-    fn hears(&self, event: &str, command: &str, run: &mut Command) -> Option<Value> {
+    fn hears(&self, event: &str, sent: &Sent<'_>, run: &mut Command) -> Option<Value> {
+        let Sent {
+            call,
+            command,
+            in_the_background,
+        } = sent;
         let input = json!({
             "session_id": self.id,
             "agent_id": self.subagent,
             "cwd": self.folder,
             "hook_event_name": event,
             "tool_name": "Bash",
-            "tool_use_id": command,
-            "tool_input": {"command": command},
+            "tool_use_id": call,
+            "tool_input": {"command": command, "run_in_background": in_the_background},
             "tool_response": {"stdout": ""},
         });
         let mut hook = run
@@ -119,25 +137,53 @@ impl Session<'_> {
     }
 
     fn hook(&self) -> Command {
-        self.world.command(&["hook", "claude-code"], GUARD)
+        self.world.command(&["hook", "claude-code"], self.guards)
+    }
+
+    fn sends<'c>(&self, command: &'c str) -> Sent<'c> {
+        let nth = self.world.calls.get();
+        self.world.calls.set(nth + 1);
+        Sent {
+            call: format!("call-{nth}"),
+            command,
+            in_the_background: false,
+        }
     }
 
     fn before(&self, command: &str) -> Option<String> {
-        let said = self.hears("PreToolUse", command, &mut self.hook())?;
+        self.is_refused(&self.sends(command))
+    }
+
+    fn is_refused(&self, sent: &Sent<'_>) -> Option<String> {
+        let said = self.hears("PreToolUse", sent, &mut self.hook())?;
         let said = &said["hookSpecificOutput"];
         assert_eq!(said["permissionDecision"], "deny", "{said}");
         Some(said["permissionDecisionReason"].as_str()?.to_owned())
     }
 
-    fn after(&self, command: &str) {
-        let said = self.hears("PostToolUse", command, &mut self.hook());
-        assert_eq!(said, None, "{command}");
+    fn runs(&self, command: &str, does: impl FnOnce()) {
+        self.goes_through(&self.sends(command), does);
     }
 
-    fn runs(&self, command: &str, does: impl FnOnce()) {
-        assert_eq!(self.before(command), None, "{command}");
+    fn switches_to(&self, branch: &str) {
+        self.runs(&format!("git switch {branch}"), || {
+            git(&self.folder, &["switch", "-q", branch]);
+        });
+    }
+
+    fn starts_in_the_background(&self, command: &str) {
+        let sent = Sent {
+            in_the_background: true,
+            ..self.sends(command)
+        };
+        self.goes_through(&sent, || {});
+    }
+
+    fn goes_through(&self, sent: &Sent<'_>, does: impl FnOnce()) {
+        assert_eq!(self.is_refused(sent), None, "{}", sent.command);
         does();
-        self.after(command);
+        let said = self.hears("PostToolUse", sent, &mut self.hook());
+        assert_eq!(said, None, "{}", sent.command);
     }
 }
 
@@ -283,15 +329,103 @@ fn a_branch_that_is_gone_is_made_again_at_the_commit_the_session_left_it_on() {
 fn a_switch_another_session_made_during_a_long_call_is_told_too() {
     let world = World::new();
     let checkout = world.checkout();
-    let (mine, other) = (world.session("mine"), world.session("other"));
-    mine.runs("cargo test", || {
-        other.runs("git switch topic", || {
-            git(&checkout, &["switch", "-q", "topic"]);
-        });
+    for (nth, long) in ["cargo test", "git add . && cargo test"]
+        .into_iter()
+        .enumerate()
+    {
+        let ids = [format!("mine{nth}"), format!("other{nth}")];
+        let [mine, other] = ids.each_ref().map(|id| world.session(id));
+        mine.runs(long, || other.switches_to("topic"));
+        other.runs(COMMIT, || {});
+        let said = mine.before(COMMIT).unwrap();
+        assert!(said.contains("main to the branch topic"), "{long}: {said}");
+        git(&checkout, &["switch", "-q", "main"]);
+    }
+    world.holds_without_a_fault();
+}
+
+#[test]
+fn a_switch_another_session_made_beside_a_running_subagent_is_told_too() {
+    let world = World::new();
+    let theirs = world.at("theirs");
+    let add = ["worktree", "add", "-q", "-b", "helper", "../theirs"];
+    git(&world.checkout(), &add);
+    let (parent, other) = (world.session("mine"), world.session("other"));
+    let subagent = Session {
+        subagent: Some("helper"),
+        folder: theirs,
+        ..world.session("mine")
+    };
+    parent.runs("ls", || {});
+    subagent.runs("cargo test", || {
+        other.switches_to("topic");
+        parent.runs("ls", || {});
+        let said = parent.before(COMMIT).unwrap();
+        assert!(said.contains("main to the branch topic"), "{said}");
+        parent.runs(COMMIT, || {});
     });
-    other.runs(COMMIT, || {});
-    let said = mine.before(COMMIT).unwrap();
+    world.holds_without_a_fault();
+}
+
+#[test]
+fn a_call_refused_by_any_guard_is_not_taken_to_run_on() {
+    let world = World::new();
+    let checkout = world.checkout();
+    for (id, switched_first, refused) in [
+        ("by this guard", "topic", COMMIT),
+        ("by another", "main", "shred --all"),
+    ] {
+        let parent = Session {
+            guards: "guards=switched-checkout+no-shred",
+            ..world.session(id)
+        };
+        let subagent = Session {
+            subagent: Some("helper"),
+            guards: parent.guards,
+            ..world.session(id)
+        };
+        parent.runs("ls", || {});
+        git(&checkout, &["switch", "-q", switched_first]);
+        assert!(subagent.before(refused).is_some(), "{id}");
+        git(&checkout, &["switch", "-q", "--detach"]);
+        let said = parent.before(COMMIT).unwrap();
+        assert!(said.contains("to a detached head at "), "{id}: {said}");
+        git(&checkout, &["switch", "-q", "main"]);
+    }
+    world.holds_without_a_fault();
+}
+
+#[test]
+fn a_background_script_may_switch_but_hides_no_switch_of_another_session() {
+    let world = World::new();
+    let checkout = world.checkout();
+    let session = world.session("script");
+    session.starts_in_the_background("./release.sh");
+    git(&checkout, &["switch", "-q", "topic"]);
+    session.runs(COMMIT, || {});
+    git(&checkout, &["switch", "-q", "main"]);
+    let session = world.session("server");
+    session.starts_in_the_background("./serve.sh");
+    world.session("other").switches_to("topic");
+    let said = session.before(COMMIT).unwrap();
     assert!(said.contains("main to the branch topic"), "{said}");
+    world.holds_without_a_fault();
+}
+
+#[test]
+fn a_commit_in_a_checkout_named_from_the_home_folder_is_refused_too() {
+    let world = World::new();
+    let session = world.session("one");
+    session.runs("ls", || {});
+    git(&world.checkout(), &["switch", "-q", "topic"]);
+    let mut hook = session.hook();
+    hook.env("HOME", world.at(""));
+    let sent = session.sends("git -C ~/checkout commit -m x");
+    let said = session.hears("PreToolUse", &sent, &mut hook).unwrap();
+    assert!(
+        said.to_string().contains("main to the branch topic"),
+        "{said}"
+    );
     world.holds_without_a_fault();
 }
 
@@ -318,9 +452,10 @@ fn a_call_that_touches_no_git_runs_no_more_git_for_this_guard() {
     .unwrap();
     let git_runs = |command: &str| {
         let session = world.session("one");
+        let sent = session.sends(command);
         for event in ["PreToolUse", "PostToolUse"] {
             let mut hook = session.hook();
-            session.hears(event, command, hook.env("PATH", &path));
+            session.hears(event, &sent, hook.env("PATH", &path));
         }
         let runs = std::fs::read_to_string(&asked).unwrap_or_default();
         let _ = std::fs::remove_file(&asked);

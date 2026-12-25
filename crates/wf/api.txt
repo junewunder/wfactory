@@ -808,6 +808,7 @@ field guard::Examples::let_through: Vec<guard::Example>
 field guard::Examples::stopped: Vec<guard::Example>
 field guard::Followed::event: &'a hook::Event
 field guard::Followed::has_spoken: bool
+field guard::Followed::is_refused: bool
 field guard::Found::advice: guard::Advice
 field guard::Found::answer: guard::Answer
 field guard::Guard::advice: guard::Advice
@@ -3114,6 +3115,7 @@ fn report::shell::git::GitWords::searches_files(&self) -> bool, in impl report::
 fn report::shell::git::GitWords::without_text_it_only_handles(&self) -> Vec<String>, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::is_read_only(&[String]) -> bool
 fn report::shell::git::what_git_would_do(&report::shell::Ran, &std::path::Path) -> anyhow::Result<Option<report::shell::git::GitCall>>
+fn report::shell::git::with_home(&[String], Option<&std::path::Path>) -> Vec<String>
 fn report::shell::is_complete(&str) -> bool
 fn report::shell::normalize_code(&str, &str) -> String
 fn report::shell::pipelines(&str) -> Vec<report::shell::Pipeline>

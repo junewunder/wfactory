@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
@@ -11,6 +11,7 @@ const MAY_STILL_RUN_FOR: SignedDuration = SignedDuration::from_hours(1);
 const FORGOTTEN_AFTER: SignedDuration = SignedDuration::from_hours(24);
 
 pub type Sights = BTreeMap<String, Sight>;
+pub type SwitchedByAnother<'a> = &'a dyn Fn(&str, &str) -> bool;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Known {
@@ -51,8 +52,17 @@ struct Tree {
 struct Running {
     of: Caller,
     since: Timestamp,
-    in_the_background: bool,
+    stands: Stands,
+    may_switch: BTreeSet<String>,
     written_then: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Stands {
+    InFront,
+    FollowedByAnother,
+    InTheBackground,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,24 +71,44 @@ pub struct Caller {
     pub subagent: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Begun {
+    pub by: Caller,
+    pub may_switch: BTreeSet<String>,
+    pub told: BTreeSet<String>,
+    pub is_refused: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ended {
-    pub may_have_switched: bool,
+    pub may_have_switched: BTreeSet<String>,
     pub still_runs: bool,
 }
 
 impl Running {
-    fn may_have_written(&self, top: &str, sight: &Sight, by: &Caller, now: Timestamp) -> bool {
+    fn may_have_switched(
+        &self,
+        top: &str,
+        sight: &Sight,
+        (by, now): (&Caller, Timestamp),
+        switched_by_another: SwitchedByAnother<'_>,
+    ) -> bool {
+        let is_written_since = self
+            .written_then
+            .get(top)
+            .is_some_and(|then| *then != sight.written);
         self.is_beside(by, now)
-            && self
-                .written_then
-                .get(top)
-                .is_some_and(|then| *then != sight.written)
+            && is_written_since
+            && (self.may_switch.contains(top) || !switched_by_another(top, &sight.written))
     }
 
     fn is_beside(&self, by: &Caller, now: Timestamp) -> bool {
-        (self.in_the_background || self.of.subagent != by.subagent)
-            && now.duration_since(self.since) < MAY_STILL_RUN_FOR
+        let may_run_beside = match self.stands {
+            Stands::InFront => self.of.subagent != by.subagent,
+            Stands::FollowedByAnother => false,
+            Stands::InTheBackground => true,
+        };
+        may_run_beside && now.duration_since(self.since) < MAY_STILL_RUN_FOR
     }
 }
 
@@ -144,35 +174,53 @@ impl Known {
         &self,
         top: &str,
         sight: &Sight,
-        by: &Caller,
-        now: Timestamp,
+        at: (&Caller, Timestamp),
+        switched_by_another: SwitchedByAnother<'_>,
     ) -> Option<&Place> {
         let left_on = &self.trees.get(top)?.left_on;
         let is_switched = sight.place.as_ref()?.head != left_on.head;
-        (is_switched && !self.may_be_its_own(top, sight, by, now)).then_some(left_on)
+        let may_be_its_own = || {
+            self.running
+                .iter()
+                .any(|running| running.may_have_switched(top, sight, at, switched_by_another))
+        };
+        (is_switched && !may_be_its_own()).then_some(left_on)
     }
 
-    fn may_be_its_own(&self, top: &str, sight: &Sight, by: &Caller, now: Timestamp) -> bool {
-        self.running
-            .iter()
-            .any(|running| running.may_have_written(top, sight, by, now))
-    }
-
-    pub fn begins(&mut self, by: Caller, sights: &Sights, told: &[String], now: Timestamp) {
+    pub fn begins(
+        &mut self,
+        begun: Begun,
+        sights: &Sights,
+        now: Timestamp,
+        switched_by_another: SwitchedByAnother<'_>,
+    ) {
+        let Begun {
+            by,
+            may_switch,
+            told,
+            is_refused,
+        } = begun;
         self.running.retain(|running| {
             running.of != by && now.duration_since(running.since) < FORGOTTEN_AFTER
         });
+        for running in &mut self.running {
+            if running.stands == Stands::InFront && running.of.subagent == by.subagent {
+                running.stands = Stands::FollowedByAnother;
+            }
+        }
         self.trees.retain(|top, _| sights.contains_key(top));
         for (top, sight) in sights {
             let Some(place) = &sight.place else {
                 continue;
             };
-            let is_its_own = self.may_be_its_own(top, sight, &by, now);
+            let is_elsewhere = self
+                .left_on_before_a_switch_elsewhere(top, sight, (&by, now), switched_by_another)
+                .is_some();
             let tree = self
                 .trees
                 .entry(top.clone())
                 .or_insert_with(|| Tree::first_seen(place.clone()));
-            if is_its_own {
+            if !is_elsewhere && tree.left_on.head != place.head {
                 self.moves
                     .extend(tree.is_now_on(top, place, Change::SwitchItself));
                 continue;
@@ -182,10 +230,14 @@ impl Known {
                 self.moves.extend(tree.is_now_on(top, place, Change::Tell));
             }
         }
+        if is_refused {
+            return;
+        }
         self.running.push(Running {
             of: by,
             since: now,
-            in_the_background: false,
+            stands: Stands::InFront,
+            may_switch,
             written_then: sights
                 .iter()
                 .map(|(top, sight)| (top.clone(), sight.written.clone()))
@@ -197,16 +249,16 @@ impl Known {
         &mut self,
         by: &Caller,
         sights: &Sights,
-        ended: Ended,
-        switched_by_another: impl Fn(&str, &str) -> bool,
+        ended: &Ended,
+        switched_by_another: SwitchedByAnother<'_>,
     ) {
         let began = self
             .running
             .iter()
-            .position(|running| running.of == *by && !running.in_the_background);
+            .position(|running| running.of == *by && running.stands != Stands::InTheBackground);
         let written_then = match began {
-            Some(nth) if ended.still_runs && ended.may_have_switched => {
-                self.running[nth].in_the_background = true;
+            Some(nth) if ended.still_runs => {
+                self.running[nth].stands = Stands::InTheBackground;
                 self.running[nth].written_then.clone()
             }
             Some(nth) => self.running.remove(nth).written_then,
@@ -214,6 +266,7 @@ impl Known {
         };
         self.trees.retain(|top, _| sights.contains_key(top));
         for (top, sight) in sights {
+            let may_have_switched = ended.may_have_switched.contains(top);
             let is_as_it_was = written_then.get(top) == Some(&sight.written);
             let Some(place) = &sight.place else {
                 if !is_as_it_was {
@@ -229,12 +282,14 @@ impl Known {
                 if tree.left_on.head == place.head {
                     tree.left_on = place.clone();
                 }
-            } else if !ended.may_have_switched && switched_by_another(top, &sight.written) {
+            } else if !may_have_switched && switched_by_another(top, &sight.written) {
                 self.moves.extend(tree.is_found_on(top, place));
             } else {
                 self.moves
                     .extend(tree.is_now_on(top, place, Change::SwitchItself));
-                tree.switched_by_its_git = ended.may_have_switched.then(|| sight.written.clone());
+                if may_have_switched {
+                    tree.switched_by_its_git = Some(sight.written.clone());
+                }
             }
         }
     }
