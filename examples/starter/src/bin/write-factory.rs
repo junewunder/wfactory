@@ -11,13 +11,14 @@ const STARTER_NAME: &str = "\"starter\"";
 const STARTER_MANIFEST: &str = "\"examples/starter/Cargo.toml\"";
 const CRATE: &str = "harness";
 const MANIFEST: &str = "harness/Cargo.toml";
+const IGNORED: &str = "/target\n";
 const FETCHED_ANYWHERE: [&str; 3] = ["https://", "http://", "ssh://"];
 
 #[derive(Parser)]
 #[command(
     name = "write-factory",
-    about = "Write the starter factory into a repository, as harness/Cargo.toml and harness/src/main.rs",
-    after_help = "The crate and its binary are named harness, and NAME is the command that install puts in ~/.local/bin. Nothing is built or fetched. A repository that already has a harness is left as it is."
+    about = "Write the starter factory into a repository, as harness/Cargo.toml, harness/src/main.rs and harness/.gitignore",
+    after_help = "The crate and its binary are named harness, and NAME is the command that install puts in ~/.local/bin. The crate is a workspace of its own, so a Cargo workspace around it is neither changed nor used. Its build folder is ignored, and its Cargo.lock is there to commit. Nothing is built or fetched. A repository that already has a harness is left as it is."
 )]
 struct Args {
     #[arg(help = "The top of the repository's checkout")]
@@ -73,7 +74,7 @@ fn write_factory(args: &Args) -> anyhow::Result<String> {
     }
     write_crate(&args.repo.join(CRATE), &manifest, &source)?;
     Ok(format!(
-        "wrote {MANIFEST} and {CRATE}/src/main.rs in {repo}\nrun next, in {repo}:\n  {} install\n  {} mcp --install\n",
+        "wrote {MANIFEST}, {CRATE}/src/main.rs and {CRATE}/.gitignore in {repo}\nrun next, in {repo}:\n  {} install\n  {} mcp --install\n",
         install.cargo_run(),
         install.name,
         repo = args.repo.display(),
@@ -129,7 +130,7 @@ fn quoted(text: &str) -> String {
 
 fn manifest(wf: &str) -> String {
     format!(
-        "[package]\nname = \"{CRATE}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[dependencies]\nwf = {wf}\n"
+        "[package]\nname = \"{CRATE}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[dependencies]\nwf = {wf}\n\n[workspace]\n"
     )
 }
 
@@ -157,6 +158,7 @@ fn write_crate(dir: &Path, manifest: &str, source: &str) -> anyhow::Result<()> {
         _ => anyhow::anyhow!("cannot make {}: {error}", dir.display()),
     })?;
     let written = std::fs::write(dir.join("Cargo.toml"), manifest)
+        .and_then(|()| std::fs::write(dir.join(".gitignore"), IGNORED))
         .and_then(|()| std::fs::create_dir(dir.join("src")))
         .and_then(|()| std::fs::write(dir.join("src/main.rs"), source));
     if written.is_err() {
