@@ -1,6 +1,7 @@
 use std::io::Write;
 use std::process::ExitCode;
 
+use ::guards::default_branch::{self, HeldBranches};
 use ::guards::generated::{Generated, GeneratedFiles, Made};
 use guides::{EveryGuide, ForUnits, Given, WithInstructions};
 use together::{Notes, Session};
@@ -150,6 +151,11 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = if std::env::var_os("HOOK_HELD_BRANCHES").is_some() {
+        factory.guard(default_branch::guard_for::<Releases>())
+    } else {
+        factory
+    };
     let factory = match std::env::var("HOOK_PACKS") {
         Ok(packs) => with_packs(factory, &packs),
         Err(_) => factory,
@@ -231,6 +237,13 @@ impl Generated for WrittenHere {
             },
         },
     ];
+}
+
+struct Releases;
+
+impl HeldBranches for Releases {
+    const BESIDE_THE_DEFAULT: &'static [&'static str] = &["release/*"];
+    const COMMITTED_DIRECTLY: &'static [&'static str] = &["docs/**"];
 }
 
 struct Handbook;

@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+pub mod default_branch;
 pub mod earlier_edits;
 pub mod forced_push;
 pub mod generated;
@@ -45,6 +46,7 @@ mod tests {
     fn every_guard_here_is_whole_and_right_about_its_own_examples() {
         let mut guards = super::all();
         guards.push(super::switch_off::harness_source(&["harness/src/", "a.rs"]));
+        guards.push(super::default_branch::guard());
         assert_eq!(wf::guard::faults(&guards), [""; 0]);
     }
 }

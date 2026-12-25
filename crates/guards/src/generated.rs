@@ -289,7 +289,7 @@ fn without_the_command(call: &str, command: &str) -> anyhow::Result<Option<Strin
     Ok((kept_to > 0).then(|| rest + &call[kept_to..]))
 }
 
-fn matcher(glob: &str) -> anyhow::Result<GlobMatcher> {
+pub(crate) fn matcher(glob: &str) -> anyhow::Result<GlobMatcher> {
     Ok(GlobBuilder::new(glob)
         .literal_separator(true)
         .build()

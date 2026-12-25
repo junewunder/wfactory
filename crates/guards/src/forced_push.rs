@@ -1,4 +1,4 @@
-mod clone;
+pub(crate) mod clone;
 mod fetched;
 mod judged;
 mod words;

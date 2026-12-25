@@ -1,19 +1,27 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use crate::git::Git;
+use crate::git::{Git, fields, path_of};
 
 pub const BRANCHES: &str = "refs/heads/";
-const REMOTE_BRANCHES: &str = "refs/remotes/";
+pub const REMOTE_BRANCHES: &str = "refs/remotes/";
 const HEAD: &str = "HEAD";
 pub const USUAL_DEFAULTS: [&str; 2] = ["main", "master"];
 const PUSHED_FROM_HERE: &str = "update by push";
 const IN_FIELDS: &str = "--format=%h%x1f%an%x1f%s";
 const BETWEEN_FIELDS: char = '\u{1f}';
 const NO_PROTOCOL: &str = "none";
+const USED_FOR: [&str; 2] = [" (fetch)", " (push)"];
+const IN_THE_FILE_SYSTEM: &str = "file://";
 const NO_LAZY_FETCH_ENV: &str = "GIT_NO_LAZY_FETCH";
 
 pub struct CloneHere<'a> {
     pub folder: &'a Path,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultOf {
+    pub remote: String,
+    pub branch: String,
 }
 
 pub struct Tracked {
@@ -54,30 +62,137 @@ impl CloneHere<'_> {
     }
 
     pub fn default_branches(&self, remote: &str) -> anyhow::Result<Vec<String>> {
-        let own = format!("{REMOTE_BRANCHES}{remote}/{HEAD}");
-        let every = format!("{REMOTE_BRANCHES}*/{HEAD}");
-        let heads = self.lines(&[
-            "for-each-ref",
-            "--format=%(refname) %(symref)",
-            &own,
-            &every,
-        ])?;
-        let told: Vec<(&str, &str)> = heads
-            .iter()
-            .filter_map(|line| {
-                let (head, to) = line.split_once(' ')?;
-                Some((head, to.strip_prefix(head.strip_suffix(HEAD)?)?))
-            })
-            .collect();
-        if let Some((_, branch)) = told.iter().find(|(head, _)| *head == own) {
-            return Ok(vec![(*branch).to_owned()]);
+        let told = self.default_of_each_remote()?;
+        if let Some(own) = told.iter().find(|default| default.remote == remote) {
+            return Ok(vec![own.branch.clone()]);
         }
         Ok(told
             .into_iter()
-            .map(|(_, branch)| branch)
-            .chain(USUAL_DEFAULTS)
-            .map(str::to_owned)
+            .map(|default| default.branch)
+            .chain(USUAL_DEFAULTS.map(str::to_owned))
             .collect())
+    }
+
+    pub fn default_of_each_remote(&self) -> anyhow::Result<Vec<DefaultOf>> {
+        let every = format!("{REMOTE_BRANCHES}**/{HEAD}");
+        let heads = self.lines(&["for-each-ref", "--format=%(refname) %(symref)", &every])?;
+        Ok(heads
+            .iter()
+            .filter_map(|line| {
+                let (head, to) = line.split_once(' ')?;
+                let of_the_remote = head.strip_suffix(HEAD)?;
+                Some(DefaultOf {
+                    remote: of_the_remote
+                        .strip_prefix(REMOTE_BRANCHES)?
+                        .strip_suffix('/')?
+                        .to_owned(),
+                    branch: to.strip_prefix(of_the_remote)?.to_owned(),
+                })
+            })
+            .collect())
+    }
+
+    pub fn has_a_remote(&self) -> anyhow::Result<bool> {
+        Ok(!self.lines(&["remote"])?.is_empty())
+    }
+
+    pub fn remotes_at(&self, named: &str) -> anyhow::Result<Vec<String>> {
+        let remotes = self.lines(&["remote"])?;
+        if remotes.iter().any(|remote| remote == named) {
+            return Ok(vec![named.to_owned()]);
+        }
+        let as_git_reads_it = self.lines(&["ls-remote", "--get-url", named])?;
+        let wanted: Vec<String> = as_git_reads_it
+            .iter()
+            .map(String::as_str)
+            .chain([named])
+            .map(|address| self.place_at(address))
+            .collect();
+        let mut found = Vec::new();
+        for line in self.lines(&["remote", "-v"])? {
+            let Some((remote, address)) = line.split_once('\t') else {
+                continue;
+            };
+            let address = USED_FOR
+                .iter()
+                .find_map(|used| address.rsplit_once(used))
+                .map_or(address, |(address, _)| address);
+            if wanted.contains(&self.place_at(address)) && !found.iter().any(|had| had == remote) {
+                found.push(remote.to_owned());
+            }
+        }
+        Ok(found)
+    }
+
+    fn place_at(&self, address: &str) -> String {
+        let path = address.strip_prefix(IN_THE_FILE_SYSTEM).unwrap_or(address);
+        if let Ok(folder) = self.folder.join(path).canonicalize() {
+            return folder.display().to_string();
+        }
+        let (address, is_a_url) = match address.split_once("://") {
+            Some((_, address)) => (address, true),
+            None => (address, false),
+        };
+        let (host, path) = match address.split_once(if is_a_url { '/' } else { ':' }) {
+            Some((host, path)) if !host.contains('/') => (host, path),
+            _ => return without_the_ending(address).to_owned(),
+        };
+        let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+        format!("{host}/{}", without_the_ending(path))
+    }
+
+    pub fn tracked_by_a_remote(&self, branch: &str) -> anyhow::Result<Option<String>> {
+        let mut found = Vec::new();
+        for remote in self.lines(&["remote"])? {
+            if self
+                .commit(&format!("{REMOTE_BRANCHES}{remote}/{branch}"))?
+                .is_some()
+            {
+                found.push(remote);
+            }
+        }
+        if found.len() > 1 {
+            let preferred = self.setting("checkout.defaultRemote")?;
+            found.retain(|remote| Some(remote) == preferred.as_ref());
+        }
+        Ok(found.pop().map(|remote| format!("{remote}/{branch}")))
+    }
+
+    pub fn alias(&self, name: &str) -> anyhow::Result<Option<String>> {
+        self.setting(&format!("alias.{name}"))
+    }
+
+    fn setting(&self, key: &str) -> anyhow::Result<Option<String>> {
+        let answer = self
+            .git(&["config", "--get", key])
+            .bytes_or_none_at_exit_1()?;
+        Ok(answer.and_then(|answer| lines_of(&answer).pop()))
+    }
+
+    pub fn branch(&self) -> anyhow::Result<Option<String>> {
+        let head = self
+            .git(&["symbolic-ref", "--quiet", HEAD])
+            .bytes_or_none_at_exit_1()?;
+        Ok(head
+            .and_then(|head| lines_of(&head).pop())
+            .and_then(|head| head.strip_prefix(BRANCHES).map(str::to_owned)))
+    }
+
+    pub fn files_changed_between(&self, tip: &str, source: &str) -> anyhow::Result<Vec<PathBuf>> {
+        let range = format!("{tip}..{source}");
+        let args = [
+            "log",
+            "--no-show-signature",
+            "--format=",
+            "--name-only",
+            "--no-renames",
+            "--no-relative",
+            "-m",
+            "-z",
+            &range,
+            "--",
+        ];
+        Ok(fields(&self.git(&args).bytes()?).map(path_of).collect())
     }
 
     pub fn tracked(&self, remote: &str, full_name: &str) -> anyhow::Result<Option<Tracked>> {
@@ -178,6 +293,11 @@ fn lines_of(answer: &[u8]) -> Vec<String> {
         .lines()
         .map(str::to_owned)
         .collect()
+}
+
+fn without_the_ending(path: &str) -> &str {
+    let path = path.trim_matches('/');
+    path.strip_suffix(".git").unwrap_or(path)
 }
 
 fn mapped_by(refspec: &str, full_name: &str) -> Option<String> {
