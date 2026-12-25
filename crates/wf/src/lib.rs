@@ -230,6 +230,10 @@ fn run_command(
         Output::of(global.json).show(&repo_checks::list(&asked.folder)?)?;
         return Ok(ExitCode::SUCCESS);
     }
+    if let Command::WriteLauncher(asked) = command {
+        Output::of(global.json).show(&install::write_pinned_launcher(asked)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Command::SuperviseJob { folder, detached } = command {
         os::supervise_job(folder, *detached)?;
         return Ok(ExitCode::SUCCESS);

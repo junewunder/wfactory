@@ -575,6 +575,9 @@ Everything it promises nothing about is the factory's own Rust.
   A command that acts for the owner also logs `owner.acted`: who ran it (`--by`), why, what stood at the time, and the owner's `grant` it used, if any.
 - A cache entry is what one writer committed under a key wf hashed from the inputs the factory's code declared, and it never changes.
   It promises nothing about an input left undeclared; only a fenced check or build, which wf starts itself, reads nothing else.
+- The `wf.sh` that `wf write-launcher` writes runs only a `wf` whose archive had the checksum the script holds, whatever the release page says.
+  Started as a server it fetches nothing.
+  It does not look again at a program already in the user's cache.
 
 ## When a harness is worth it
 

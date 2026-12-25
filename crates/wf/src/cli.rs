@@ -25,6 +25,7 @@ mod tracker_command;
 mod view_args;
 mod where_no_state_is;
 mod worker_args;
+mod write_launcher_command;
 
 use clap::{Parser, Subcommand};
 use jiff::SignedDuration;
@@ -57,6 +58,7 @@ pub use self::submit_outcome::*;
 pub use self::tracker_command::*;
 pub use self::view_args::*;
 pub use self::worker_args::*;
+pub use self::write_launcher_command::*;
 
 fn version() -> String {
     format!(
@@ -604,6 +606,11 @@ pub enum Command {
     )]
     RepoChecks(RepoChecksAsked),
     #[command(
+        about = "Write wf.sh at the top of this checkout: a script to commit that fetches the wf this repository pins, checks it and runs it",
+        after_help = "It pins the release whose SHA256SUMS it is given: its version, and the checksum of its archive for each system. Commit wf.sh, and `sh wf.sh COMMAND` runs that wf for everyone who clones the repository, on Linux and macOS, with nothing installed by hand.\n\nThe first run on a machine fetches the archive from the project's releases into ~/.cache/wf, or wf in $XDG_CACHE_HOME, and later runs fetch nothing. An archive with another checksum than the one in wf.sh is refused, and nothing of it is unpacked or started. `sh wf.sh get` only fetches. Started as an agent app's server, `sh wf.sh mcp`, it fetches nothing: without the program it answers the app itself, and names `sh wf.sh get`.\n\nGiven another release, it writes its own wf.sh again. A wf.sh it did not write is left. It needs no factory and leaves no state directory behind."
+    )]
+    WriteLauncher(WriteLauncherAsked),
+    #[command(
         about = "Keep the result of a slow step whose output depends only on its inputs, and see what the cache holds",
         after_help = "For a step that takes minutes and gives the same output for the same inputs: an analysis, a generated dataset, a model's output. A factory's own code calls it: Cache::open on the state directory, then a key from what the step reads (file for content wf hashes, value for what the code states, depends_on for another entry's key, depends_on_copy for a folder holding a copy of one, sees for a path by name), then entry, which is a hit to copy_to a folder or a miss whose writer runs the step and commits the folder. get_or_build does both in one call. The folder is the cache's: copy_to and get_or_build empty it and leave exactly the entry there, with a .wf-cache-entry file naming its key, and refuse a folder holding other files. wf makes the key itself, and an entry promises only what was declared. One process writes a key at a time and the others wait; a writer that dies hands the key and its scratch folder to the next. The example factory examples/cache-factory in the wfactory repository shows it. status shows the keys being written and who waits on them, and names commands started as jobs that succeeded several times in a day, long, with one command line, which are worth caching.",
         subcommand
@@ -670,6 +677,7 @@ impl Command {
             Command::Submit { .. } => "submit",
             Command::Checks(_) => "checks",
             Command::RepoChecks(_) => "repo-checks",
+            Command::WriteLauncher(_) => "write-launcher",
             Command::Cache(CacheCommand::List) => "cache list",
             Command::Cache(CacheCommand::Why { .. }) => "cache why",
             Command::Changes { .. } => "changes",

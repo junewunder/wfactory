@@ -79,6 +79,7 @@ impl Command {
             Command::Submit { .. }
             | Command::Changes { .. }
             | Command::Machines
+            | Command::WriteLauncher(_)
             | Command::SuperviseJob { .. } => false,
         }
     }

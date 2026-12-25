@@ -1,0 +1,2 @@
+What changed: `write-launcher SHA256SUMS` writes wf.sh at the top of a checkout: a script to commit that pins one release of the plain wf, fetches it once for each machine, refuses an archive whose checksum is not the one in the script, and runs it. A crate's launcher stays as it is. A factory command of your own named write-launcher is refused now.
+What to do: Rename a command of your own named write-launcher. Otherwise nothing.
