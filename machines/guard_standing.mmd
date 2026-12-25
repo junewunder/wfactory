@@ -1,0 +1,14 @@
+stateDiagram-v2
+    [*] --> working
+    working --> broke_once: break
+    broke_once --> broke_twice: break
+    broke_once --> working: work
+    broke_twice --> broke_three_times: break
+    broke_twice --> working: work
+    broke_three_times --> broke_four_times: break
+    broke_three_times --> working: work
+    broke_four_times --> left_out: break
+    broke_four_times --> working: work
+    left_out --> tried_again: time_is_up
+    tried_again --> left_out: break
+    tried_again --> working: work
