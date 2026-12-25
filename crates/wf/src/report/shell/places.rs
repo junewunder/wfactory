@@ -96,13 +96,13 @@ fn walk(
                 words: scope.words_run(simple).unwrap_or_default(),
                 folder: its_folder.clone(),
             });
-            if let Some(script) = simple
-                .shell_script(&ran)
-                .filter(|script| is_complete(script))
+            if let Some(held) = scope
+                .held_by(simple, &ran)
+                .filter(|held| is_complete(&held.script))
             {
                 walk(
-                    &self::pipelines(&script),
-                    its_folder,
+                    &self::pipelines(&held.script),
+                    its_folder.filter(|_| !held.runs_in_another_folder),
                     scope.given_to(simple),
                     found,
                 );

@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use super::{
-    Joint, Part, Ran, Scope, Simple, Step, is_named_plainly, parts, program_of, ran_in_steps,
-};
+use super::reading::{Step, is_named_plainly, ran_in_steps};
+use super::through::ExitOfTheWrapper;
+use super::{Joint, Part, Ran, Scope, Simple, parts, program_of};
 
 const STEERS: [&str; 14] = [
     "if", "then", "else", "elif", "while", "until", "for", "do", "case", "select", "function",
@@ -51,8 +51,10 @@ pub fn told_by_exit(command: &str, folder: Option<&Path>) -> Vec<ToldByExit> {
     .map(|found| ToldByExit {
         ran: found.ran_in.ran,
         folder: found.ran_in.folder,
-        zero_means_it_passed: found.itself_in_step.is_some_and(zero_means_it_passed),
-        other_means_it_failed: found.itself_in_step.is_some_and(other_means_it_failed),
+        zero_means_it_passed: found.exit != ExitOfTheWrapper::SaysNothingOfIt
+            && found.itself_in_step.is_some_and(zero_means_it_passed),
+        other_means_it_failed: found.exit == ExitOfTheWrapper::IsItsOwn
+            && found.itself_in_step.is_some_and(other_means_it_failed),
     })
     .collect()
 }
@@ -150,6 +152,9 @@ mod tests {
             "cd sub && make check",
             "A=1 make check",
             "timeout 600 make check",
+            "flock build.lock make check",
+            "sudo make check",
+            "systemd-run --user --wait make check",
             "ls | wc -l; make check",
             "ls || true; make check",
             "server & make check",
@@ -180,6 +185,7 @@ mod tests {
             "ls && make check",
             "A=$(ls) && make check",
             "set -e; ls; make check",
+            "flock -n build.lock make check",
         ] {
             assert_eq!(of_make(command), ONLY_A_PASS, "{command}");
         }
@@ -204,6 +210,9 @@ mod tests {
             "for n in 1 2; do make check; done",
             "make check > >(tee out.txt)",
             "test -f out && exit 0; make check",
+            "systemd-run --user make check",
+            "setsid -f make check",
+            "xargs make check",
         ] {
             assert_eq!(of_make(command), NOTHING, "{command}");
         }

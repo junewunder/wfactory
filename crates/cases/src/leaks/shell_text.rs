@@ -386,9 +386,11 @@ impl<'a> ShellText<'a> {
             .iter()
             .position(|arg| arg.starts_with('-') && !arg.starts_with("--") && arg.ends_with('c'))
             .and_then(|flag| args.get(flag + 1))
-            .filter(|_| is_shell(program));
+            .filter(|_| is_shell(program))
+            .cloned()
+            .or_else(|| self.scope.script_of(simple).filter(|_| !is_shell(program)));
         if let Some(script) = script {
-            self.walk_script(script);
+            self.walk_script(&script);
             return;
         }
         let git = (program == GIT).then(|| GitWords::of(&args));

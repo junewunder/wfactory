@@ -2,10 +2,11 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use super::{
-    LEADING_KEYWORDS, SHELLS, Simple, WRAPPERS, Word, is_assignment, is_duration, is_number,
-    pipelines, placeholder, program_of,
+    LEADING_KEYWORDS, SHELLS, Simple, Word, is_assignment, is_duration, is_number, pipelines,
+    placeholder, program_of,
 };
 
+const WRAPPERS: [&str; 6] = ["timeout", "nohup", "env", "command", "exec", "nice"];
 const OUTSIDE: &str = "<outside>";
 const UNCLEAR_PATH: &str = "<path>";
 const UNKNOWN_PROGRAM: &str = "<program>";
