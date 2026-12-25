@@ -6,7 +6,7 @@ use std::process::Output;
 use test_services::{OwnedServices, RUNTIME_DIR_ENV, StandIn, command_in_world, own_services};
 
 const LEAVES_IT_OUT: &str = "";
-const SCRIPT: &str = "/no/such/worker";
+const FAILS_AT_ONCE: &str = "#!/bin/sh\nexit 1\n";
 const LEAVES_THE_FACTORY_AS_IT_WAS: &str = "";
 const FIRST_UP: [&str; 3] = ["up", "--lanes", "1"];
 const DRY_RUN: [&str; 2] = ["up", "--dry-run"];
@@ -31,7 +31,8 @@ impl World {
             .repo;
         let bin = dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
-        os::write_program(bin.join("claude"), "#!/bin/sh\nexit 1\n").unwrap();
+        os::write_program(bin.join("claude"), FAILS_AT_ONCE).unwrap();
+        os::write_program(dir.path().join("worker"), FAILS_AT_ONCE).unwrap();
         World {
             _owned: None,
             stand_in: None,
@@ -63,6 +64,11 @@ impl World {
             ],
         ));
         world
+    }
+
+    fn script(&self) -> String {
+        let script = self.dir.path().join("worker");
+        script.into_os_string().into_string().unwrap()
     }
 
     fn toy(&self, variant: &str, worker: Option<&str>, args: &[&str]) -> Output {
@@ -135,7 +141,7 @@ fn up_its_dry_run_and_a_planned_up_refuse_a_worker_the_lanes_would_not_have_and_
         &FIRST_UP,
         &["at", "8h", "--", "up", "--lanes", "1"],
     ] {
-        let said = world.refuses(LEAVES_IT_OUT, SCRIPT, args);
+        let said = world.refuses(LEAVES_IT_OUT, &world.script(), args);
         for part in [
             "default worker: script in this shell, claude with model haiku in the lanes",
             "Factory::env",
@@ -147,13 +153,15 @@ fn up_its_dry_run_and_a_planned_up_refuse_a_worker_the_lanes_would_not_have_and_
 
 #[test]
 fn up_starts_when_the_variable_is_passed_or_changes_nothing() {
-    for (variant, worker) in [
-        (toy::PASSES_THE_WORKER, SCRIPT),
-        (LEAVES_IT_OUT, LEAVES_THE_FACTORY_AS_IT_WAS),
-    ] {
+    for (variant, names_a_script) in [(toy::PASSES_THE_WORKER, true), (LEAVES_IT_OUT, false)] {
         let world = World::where_services_start();
+        let worker = if names_a_script {
+            world.script()
+        } else {
+            LEAVES_THE_FACTORY_AS_IT_WAS.to_owned()
+        };
         for (args, runs) in [(&DRY_RUN[..], 0), (&FIRST_UP, 1), (&["down", "--now"], 1)] {
-            let output = world.toy(variant, Some(worker), args);
+            let output = world.toy(variant, Some(&worker), args);
             assert!(output.status.success(), "{variant:?} {args:?}: {output:?}");
             assert_eq!(world.runs(), runs, "{variant:?} {args:?}");
         }
@@ -164,7 +172,7 @@ fn up_starts_when_the_variable_is_passed_or_changes_nothing() {
 fn up_refuses_with_the_error_of_a_factory_that_fails_without_this_shells_variable() {
     let world = World::where_no_service_can_start();
     for args in [&DRY_RUN[..], &FIRST_UP] {
-        let said = world.refuses(toy::NEEDS_THE_WORKER, SCRIPT, args);
+        let said = world.refuses(toy::NEEDS_THE_WORKER, &world.script(), args);
         let why = format!("error: {} is not set", toy::VARIANT_WORKER_ENV);
         assert!(said.contains(&why), "{args:?}: {said}");
     }
@@ -180,7 +188,7 @@ fn a_command_at_does_not_take_or_cannot_read_is_not_said_to_be_refused() {
         (&["--by", "someone", "up"], "give --by before the --"),
     ] {
         let args = [&["at", "8h", "--"], planned].concat();
-        let said = world.refuses(LEAVES_IT_OUT, SCRIPT, &args);
+        let said = world.refuses(LEAVES_IT_OUT, &world.script(), &args);
         assert!(said.contains(why), "{args:?}: {said}");
         assert!(!said.contains("would be refused"), "{args:?}: {said}");
         let times = said.matches("nothing is planned").count();
