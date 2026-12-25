@@ -549,10 +549,18 @@ fn check_the_lander(status: &Status) -> &'static str {
 }
 
 fn add_the_missing_check(unit: &lane::Unlanded) -> Option<String> {
-    let since = unit.no_check_since?;
+    let no_check = unit.no_check.as_ref()?;
+    let what_ends_it = match no_check.merges {
+        lane::Merges::StackLander => {
+            "which the stack lander takes only once the gate's status passes. To end this, give the factory a last check that posts the status name given to the stack lander. A CI workflow alone is not enough."
+        }
+        lane::Merges::Factory | lane::Merges::Owner => {
+            "which lands only once one passes. To end this, add a CI workflow that runs on pull requests, or give the factory a last check that posts a commit status."
+        }
+    };
     Some(format!(
-        "wf has asked GitHub since {}, and no check has reported on #{}, which lands only once one passes. To end this, add a CI workflow that runs on pull requests, or give the factory a last check that posts a commit status.",
-        crate::up::local_time(since),
+        "wf has asked GitHub since {}, and no check has reported on #{}, {what_ends_it}",
+        crate::up::local_time(no_check.since),
         unit.pull_request
     ))
 }
@@ -594,15 +602,16 @@ fn landing_stopped(status: &Status) -> Option<Fault> {
     let evidence = &status.evidence;
     let run = status.run.as_ref()?;
     let landed = evidence.last_landing?;
-    if status.landing_stalled.is_some()
-        || late(evidence).any(|unit| !landed_since_it_passed(evidence, unit))
-    {
+    let its_own_fault_says_check_the_lander =
+        |unit: &lane::Unlanded| unit.no_check.is_none() && !landed_since_it_passed(evidence, unit);
+    if status.landing_stalled.is_some() || late(evidence).any(its_own_fault_says_check_the_lander) {
         return None;
     }
     let (since, unit) = late(evidence)
+        .filter(|unit| landed_since_it_passed(evidence, unit))
         .map(|unit| (landed.max(unit.waits_since).max(run.started_at), unit))
         .filter(|(since, unit)| unit.seen_unlanded_at.duration_since(*since) >= lane::LANDING_LIMIT)
-        .min_by_key(|(since, _)| *since)?;
+        .min_by_key(|(since, unit)| (unit.no_check.is_some(), *since))?;
     Some(Fault {
         key: LANDING_STOPPED.into(),
         since,

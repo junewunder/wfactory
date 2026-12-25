@@ -3361,9 +3361,12 @@ fn no_check() -> tracker::Probing {
     }
 }
 
-fn names_the_missing_check(second: i64) -> String {
+const LANDS_BY_ITSELF: &str = "which lands only once one passes. To end this, add a CI workflow that runs on pull requests, or give the factory a last check that posts a commit status.";
+const THE_STACK_LANDER_TAKES_IT: &str = "which the stack lander takes only once the gate's status passes. To end this, give the factory a last check that posts the status name given to the stack lander. A CI workflow alone is not enough.";
+
+fn names_the_missing_check(second: i64, what_ends_it: &str) -> String {
     format!(
-        "wf has asked GitHub since {}, and no check has reported on #7, which lands only once one passes. To end this, add a CI workflow that runs on pull requests, or give the factory a last check that posts a commit status.",
+        "wf has asked GitHub since {}, and no check has reported on #7, {what_ends_it}",
         crate::up::local_time(at(second))
     )
 }
@@ -3372,7 +3375,10 @@ const LOOK_AT_THE_LANDER: &str = "This factory has seen nothing else land since.
 
 #[test]
 fn a_late_pull_request_no_check_reports_on_names_the_missing_check_and_what_ends_it() {
-    for probe in [lane::PR_PROBE, lane::STACK_LANDER_PR_PROBE] {
+    for (probe, what_ends_it) in [
+        (lane::PR_PROBE, LANDS_BY_ITSELF),
+        (lane::STACK_LANDER_PR_PROBE, THE_STACK_LANDER_TAKES_IT),
+    ] {
         let db = Db::new();
         let mut store = db.store();
         up(&mut store, 0);
@@ -3389,7 +3395,7 @@ fn a_late_pull_request_no_check_reports_on_names_the_missing_check_and_what_ends
             fault.reason,
             format!(
                 "#7 \"Repair parser\" (unit {unit}) has not landed 45 minutes after first passing the gate. It was never sent back. This factory has seen nothing else land since. {}",
-                names_the_missing_check(20)
+                names_the_missing_check(20, what_ends_it)
             )
         );
 
@@ -3402,15 +3408,68 @@ fn a_late_pull_request_no_check_reports_on_names_the_missing_check_and_what_ends
         );
         for key in landing_keys(&shown) {
             let reason = reason_of(&shown, key);
-            assert!(reason.ends_with(&names_the_missing_check(20)), "{reason}");
+            assert!(
+                reason.ends_with(&names_the_missing_check(20, what_ends_it)),
+                "{reason}"
+            );
         }
 
         github_says(&mut store, probe, "test still runs", 12 + 2 * LATE);
         github_answers(&mut store, probe, no_check(), 13 + 2 * LATE);
         let again = not_landing(&mut store, 13 + 2 * LATE).unwrap().reason;
         assert!(
-            again.ends_with(&names_the_missing_check(13 + 2 * LATE)),
+            again.ends_with(&names_the_missing_check(13 + 2 * LATE, what_ends_it)),
             "the time counts from the last answer that named a check: {again}"
+        );
+    }
+}
+
+fn github_reports_a_check_on(store: &mut Store, checked: &[UnitId], second: i64) {
+    let ends: Vec<String> = checked.iter().map(|unit| format!("/t{unit}")).collect();
+    let says = tracker::Probe::new(lane::PR_PROBE, SignedDuration::ZERO, move |arg| {
+        Ok(match ends.iter().any(|end| arg.ends_with(end)) {
+            true => tracker::Probing::NotYet {
+                why: String::from("its checks passed"),
+            },
+            false => no_check(),
+        })
+    });
+    let ran = tracker::Probes::new(store).run_due(&[says], &|| at(second));
+    assert_eq!(ran.unwrap().len(), 2);
+}
+
+#[test]
+fn landing_stopped_points_at_the_lander_while_a_late_pull_request_has_a_check() {
+    for (landed, checked_first) in [(30, false), (30, true), (15, true)] {
+        let db = Db::new();
+        let mut store = db.store();
+        up(&mut store, 0);
+        let (first, _) = passes_and_waits(&mut store, "Repair parser", lane::PR_PROBE, 10);
+        if landed < 20 {
+            land(&mut store, "land meanwhile", landed);
+        }
+        let (second, _) = passes_and_waits(&mut store, "Update guide", lane::PR_PROBE, 20);
+        if landed > 20 {
+            land(&mut store, "land meanwhile", landed);
+        }
+        let (checked, title) = match checked_first {
+            true => (first, "Repair parser"),
+            false => (second, "Update guide"),
+        };
+        github_reports_a_check_on(&mut store, &[checked], 30 + LATE);
+        let shown = running_lanes(&mut store, 30 + LATE);
+        let reason = reason_of(&shown, "landing_stopped");
+        assert!(
+            reason.contains(title) && reason.ends_with("runs and is not stuck."),
+            "landed at {landed}: {reason}"
+        );
+
+        github_reports_a_check_on(&mut store, &[], 31 + LATE);
+        let shown = running_lanes(&mut store, 31 + LATE);
+        let reason = reason_of(&shown, "landing_stopped");
+        assert!(
+            reason.contains("Repair parser") && reason.ends_with(LANDS_BY_ITSELF),
+            "landed at {landed}: {reason}"
         );
     }
 }

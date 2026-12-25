@@ -1069,7 +1069,7 @@ fn a_factory_merged_pull_request_no_check_reported_on_says_so_beside_its_wait() 
     let no_check_since = || {
         let unlanded = lane::unlanded(&harness.store(), harness.clock.now()).unwrap();
         assert_eq!(unlanded.len(), 1);
-        unlanded[0].no_check_since
+        unlanded[0].no_check.as_ref().map(|no_check| no_check.since)
     };
     assert_eq!(no_check_since(), Some(first_asked));
     gh.checks_on_head(1, RUNNING_TEST);

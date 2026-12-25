@@ -418,7 +418,7 @@ pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, 
 pub use crate::unit_time::{
     Piece, Stretch, TimedStep, UnitTime, WaitedFor, covers, is_over, timed_steps,
 };
-pub use crate::unlanded::{LANDING_LIMIT, NotOver, Unlanded, not_over, unlanded};
+pub use crate::unlanded::{LANDING_LIMIT, NoCheck, NotOver, Unlanded, not_over, unlanded};
 pub use crate::usage::{
     DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LONGEST_OUTAGE_WAIT, LimitHit, Outage, PROVIDER_OUTAGE_ENDED,
     Pause, PauseLevel, Plan, PlanWithLevel, RateLimits, Reading, SIGN_IN_REFUSED_ENDED, SessionRan,

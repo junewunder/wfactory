@@ -28,7 +28,6 @@ The person the factory works for is its **owner**.
   A **stack lander** lands such pull requests together: it merges the finished ones onto the branch, gates the stack once and pushes it.
   A pull request whose branch requires a review waits, however it lands, until GitHub's `reviewDecision` is `APPROVED`, and `status` names the people and teams asked for one.
   The 45 minutes after which `status` calls a finished pull request late count from the end of that wait.
-  wf merges a pull request only once a check passed on it, so a repository without CI needs a last gate check that posts a commit status, such as `RunCheck::posts_status`.
   A push that makes the approval stale starts that wait again, and wf asks for no review and gives none.
   The stack lander leaves out one that conflicts, unless the resolvers named with `Factory::stack_lander_resolves_with` settle every conflicted file.
   The command named with `Factory::stack_lander_settles_conflicts_with` settles the rest beside the check, for the next stack: it runs in a work tree of its own with the merge under way, onto the stack being checked, and leaves both sides kept and staged.

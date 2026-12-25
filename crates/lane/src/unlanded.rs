@@ -11,7 +11,7 @@ use tracker::{
 
 use crate::Error;
 use crate::pull_request::{
-    AWAITS_A_REVIEW, PR_PROBE, PULL_REQUEST_PUSH_STEP, PrSaid, STACK_LANDER_PR_PROBE,
+    AWAITS_A_REVIEW, Merges, PR_PROBE, PULL_REQUEST_PUSH_STEP, PrSaid, STACK_LANDER_PR_PROBE,
 };
 use crate::sent_back::{SentBack, sent_back};
 
@@ -27,7 +27,13 @@ pub struct Unlanded {
     pub waits_since: Timestamp,
     pub seen_unlanded_at: Timestamp,
     pub sent_back: SentBack,
-    pub no_check_since: Option<Timestamp>,
+    pub no_check: Option<NoCheck>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoCheck {
+    pub since: Timestamp,
+    pub merges: Merges,
 }
 
 impl Unlanded {
@@ -156,7 +162,7 @@ pub fn unlanded(store: &Store, now: Timestamp) -> Result<Vec<Unlanded>, Error> {
                 waits_since: time(effect, "ended_at", waits_since)?,
                 seen_unlanded_at: seen.at,
                 sent_back: sent_back(conn, unit, pull_request)?,
-                no_check_since: seen.no_check_since,
+                no_check: seen.no_check,
             });
         }
     }
@@ -211,7 +217,7 @@ pub fn not_over(store: &Store) -> Result<Vec<NotOver>, Error> {
 
 struct SeenUnlanded {
     at: Timestamp,
-    no_check_since: Option<Timestamp>,
+    no_check: Option<NoCheck>,
 }
 
 fn seen_unlanded(
@@ -221,7 +227,7 @@ fn seen_unlanded(
 ) -> Result<Option<SeenUnlanded>, Error> {
     let mut seen = SeenUnlanded {
         at: now,
-        no_check_since: None,
+        no_check: None,
     };
     let Some(waiting) = tracker::wait_of(conn, unit, now)? else {
         return Ok(Some(seen));
@@ -233,9 +239,11 @@ fn seen_unlanded(
         let On::Probe { name, arg } = &thing.on else {
             continue;
         };
-        if name != PR_PROBE && name != STACK_LANDER_PR_PROBE {
-            continue;
-        }
+        let merges = match name.as_str() {
+            PR_PROBE => Merges::Factory,
+            STACK_LANDER_PR_PROBE => Merges::StackLander,
+            _ => continue,
+        };
         match &thing.stands {
             Stands::ProbeMet { detail } => match said_in(unit, detail) {
                 None | Some(PrSaid::ChecksPassed | PrSaid::Moved { .. }) => {}
@@ -258,7 +266,8 @@ fn seen_unlanded(
                     }
                     None => waiting.since,
                 };
-                seen.no_check_since = tracker::nothing_reported_since(conn, name, arg)?;
+                seen.no_check = tracker::nothing_reported_since(conn, name, arg)?
+                    .map(|since| NoCheck { since, merges });
             }
         }
     }
