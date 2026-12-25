@@ -14,25 +14,45 @@ pub(super) enum Unfit {
     Twice { key: String },
 }
 
-pub(super) fn value_at(text: &str, path: &[&str]) -> Result<Option<Value>, Unfit> {
-    let text = filled(text);
-    let spot = Spot::of(&text, path)?;
-    spot.member()
-        .map(|member| parsed(&text[member.value.clone()]))
-        .transpose()
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Form {
+    Json,
+    JsonWithComments,
 }
 
-pub(super) fn with(text: &str, path: &[&str], value: &Value) -> Result<String, Unfit> {
-    let mut text = filled(text);
-    let spot = Spot::of(&text, path)?;
-    let (place, written) = if let Some(member) = spot.member() {
-        let style = spot.style_beside(&text, member);
-        (member.value.clone(), style.write(value))
-    } else {
-        spot.addition(&text, path, value)
-    };
-    text.replace_range(place, &written);
-    Ok(text)
+impl Form {
+    pub(super) fn value(self, text: &str) -> Result<Value, Unfit> {
+        parsed(&self.seen(&filled(text)))
+    }
+
+    pub(super) fn value_at(self, text: &str, path: &[&str]) -> Result<Option<Value>, Unfit> {
+        let seen = self.seen(&filled(text));
+        let spot = Spot::of(&seen, path)?;
+        spot.member()
+            .map(|member| parsed(&seen[member.value.clone()]))
+            .transpose()
+    }
+
+    pub(super) fn with(self, text: &str, path: &[&str], value: &Value) -> Result<String, Unfit> {
+        let mut text = filled(text);
+        let seen = self.seen(&text);
+        let spot = Spot::of(&seen, path)?;
+        let (place, written) = if let Some(member) = spot.member() {
+            let style = spot.style_beside(&seen, member);
+            (member.value.clone(), style.write(value))
+        } else {
+            spot.addition(&text, &seen, path, value)
+        };
+        text.replace_range(place, &written);
+        Ok(text)
+    }
+
+    fn seen(self, text: &str) -> String {
+        match self {
+            Form::Json => text.to_owned(),
+            Form::JsonWithComments => without_last_commas(&without_comments(text)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -50,6 +70,60 @@ pub(super) fn without(text: &str, path: &[&str]) -> Result<String, Unfit> {
     };
     text.replace_range(gone, "");
     Ok(text)
+}
+
+fn string_end(text: &str, start: usize) -> usize {
+    let mut escaped = false;
+    for (offset, byte) in text.as_bytes()[start..].iter().enumerate().skip(1) {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'"' => return start + offset + 1,
+            _ => {}
+        }
+    }
+    text.len()
+}
+
+fn without_comments(text: &str) -> String {
+    let mut seen = String::with_capacity(text.len());
+    while let Some(rest) = text.get(seen.len()..).filter(|rest| !rest.is_empty()) {
+        let at = seen.len();
+        let comment = if rest.starts_with("//") {
+            rest.find('\n').unwrap_or(rest.len())
+        } else if let Some(inside) = rest.strip_prefix("/*") {
+            inside.find("*/").map_or(0, |end| end + 4)
+        } else {
+            0
+        };
+        if comment > 0 {
+            seen.extend(rest[..comment].bytes().map(|byte| match byte {
+                b'\r' | b'\n' => char::from(byte),
+                _ => ' ',
+            }));
+        } else if rest.starts_with('"') {
+            seen.push_str(&text[at..string_end(text, at)]);
+        } else {
+            seen.extend(rest.chars().next());
+        }
+    }
+    seen
+}
+
+fn without_last_commas(text: &str) -> String {
+    let mut seen = String::with_capacity(text.len());
+    while let Some(next) = text[seen.len()..].chars().next() {
+        let at = seen.len();
+        let follows_a_value = !seen.trim_end().ends_with(['{', '[', ',', ':']);
+        match next {
+            '"' => seen.push_str(&text[at..string_end(text, at)]),
+            ',' if follows_a_value && text[after_space(text, at + 1)..].starts_with(['}', ']']) => {
+                seen.push(' ');
+            }
+            _ => seen.push(next),
+        }
+    }
+    seen
 }
 
 fn filled(text: &str) -> String {
@@ -192,7 +266,13 @@ impl Spot {
         }
     }
 
-    fn addition(&self, text: &str, path: &[&str], value: &Value) -> (Range<usize>, String) {
+    fn addition(
+        &self,
+        text: &str,
+        seen: &str,
+        path: &[&str],
+        value: &Value,
+    ) -> (Range<usize>, String) {
         let value = path[self.depth + 1..]
             .iter()
             .rev()
@@ -200,21 +280,41 @@ impl Spot {
                 Value::Object([((*key).to_owned(), inner)].into_iter().collect())
             });
         let key = path[self.depth];
+        let after_the_last = self
+            .object
+            .members
+            .last()
+            .map_or(self.object.open + 1, |last| last.value.end);
+        let written_to = text[..self.object.close].trim_end_matches(is_space).len();
+        let kept = &text[after_the_last..written_to];
+        let bare = &without_comments(text)[after_the_last..written_to];
+        let has_comments = bare != kept;
+        let closing = line_indent(seen, self.object.open);
         if let Some(last) = self.object.members.last() {
-            let style = self.style_beside(text, last);
+            let style = self.style_beside(seen, last);
             let lead = match &style.lines {
                 Some(lines) => format!("{}{}", lines.newline, lines.indent),
+                None if has_comments => {
+                    format!("{}{closing}{DEFAULT_UNIT}", newline_of(text))
+                }
                 None if self.object.members.len() > 1 => {
-                    space_before(text, last.key_start).to_owned()
+                    space_before(seen, last.key_start).to_owned()
                 }
                 None => self.gap.clone(),
             };
-            let end = last.value.end;
-            return (end..end, format!(",{lead}{}", style.member(key, &value)));
+            let (before, after) = if bare.contains(',') {
+                ("", ",")
+            } else {
+                (",", "")
+            };
+            let member = style.member(key, &value);
+            return (
+                after_the_last..written_to,
+                format!("{before}{kept}{lead}{member}{after}"),
+            );
         }
-        let closing = line_indent(text, self.object.open);
-        let lines = (!self.on_one_line).then(|| {
-            let unit = self.unit_of_the_file(text);
+        let lines = (!self.on_one_line || has_comments).then(|| {
+            let unit = self.unit_of_the_file(seen);
             Lines {
                 newline: newline_of(text),
                 indent: format!("{closing}{unit}"),
@@ -229,7 +329,14 @@ impl Spot {
         let written = match &style.lines {
             Some(Lines {
                 newline, indent, ..
-            }) => format!("{newline}{indent}{member}{newline}{closing}"),
+            }) => {
+                let kept = if has_comments {
+                    &text[after_the_last..written_to]
+                } else {
+                    ""
+                };
+                format!("{kept}{newline}{indent}{member}{newline}{closing}")
+            }
             None => member,
         };
         (self.object.inside(), written)
@@ -369,7 +476,15 @@ fn value_end(text: &str, start: usize) -> usize {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{Unfit, value_at, with, without};
+    use super::{Form, Unfit, without};
+
+    fn with(text: &str, path: &[&str], value: &Value) -> Result<String, Unfit> {
+        Form::Json.with(text, path, value)
+    }
+
+    fn value_at(text: &str, path: &[&str]) -> Result<Option<Value>, Unfit> {
+        Form::Json.value_at(text, path)
+    }
 
     const PATH: [&str; 2] = ["servers", "own"];
 
@@ -478,5 +593,42 @@ mod tests {
         assert_eq!(refused("{} {}"), "it is not JSON");
         assert_eq!(refused("[]"), "its top is not an object");
         assert_eq!(refused(r#"{"servers": [1]}"#), "servers is not an object");
+    }
+
+    #[test]
+    fn comments_and_last_commas_stay_where_they_are_around_an_added_entry() {
+        for (before, after) in [
+            (
+                "// top, {\n{\n  \"servers\": {\n    // it's \"a\"\n    \"a\": \"//no\", // why\n    /* \"b\": 2, é */\n  },\n}\n",
+                "// top, {\n{\n  \"servers\": {\n    // it's \"a\"\n    \"a\": \"//no\", // why\n    /* \"b\": 2, é */\n    \"own\": 1,\n  },\n}\n",
+            ),
+            (
+                "{\n  \"servers\": {\n    \"a\": [1, 2,] // why\n  }\n}",
+                "{\n  \"servers\": {\n    \"a\": [1, 2,], // why\n    \"own\": 1\n  }\n}",
+            ),
+            (
+                "{\r\n  \"servers\": {\r\n    // none yet\r\n  }\r\n}",
+                "{\r\n  \"servers\": {\r\n    // none yet\r\n    \"own\": 1\r\n  }\r\n}",
+            ),
+            (
+                "{ \"servers\": { \"a\": 1 // why\n} }",
+                "{ \"servers\": { \"a\": 1, // why\n  \"own\": 1\n} }",
+            ),
+        ] {
+            let form = Form::JsonWithComments;
+            let written = form.with(before, &PATH, &json!(1)).unwrap();
+            assert_eq!(written, after);
+            assert_eq!(form.value_at(&written, &PATH).unwrap(), Some(json!(1)));
+            assert_eq!(form.with(&written, &PATH, &json!(1)).unwrap(), written);
+            assert!(matches!(value_at(before, &PATH), Err(Unfit::NotJson(_))));
+        }
+    }
+
+    #[test]
+    fn a_comma_without_a_value_or_an_open_comment_is_not_json_with_comments_either() {
+        for text in ["{,}", "{\"a\": 1,,}", "{\"a\":,}", "{} /* open", "// only"] {
+            let refused = Form::JsonWithComments.with(text, &PATH, &json!(1));
+            assert!(matches!(refused, Err(Unfit::NotJson(_))), "{text}");
+        }
     }
 }

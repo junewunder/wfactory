@@ -855,7 +855,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      The same session hears of an issue again only when the line on it changed, and never of a unit it holds itself.
      A lane's own session is told nothing, since its unit brought it the issue.
 
-   `mcp --install` sets the hooks for Claude Code and for Codex, and the same handlers, guards and start lines answer both; other apps get none yet.
+   `mcp --install` sets the hooks for Claude Code and for Codex, and the same handlers, guards and start lines answer both; other apps get no hooks yet.
    A Claude Code session started in a folder below the checkout's top gets none, since Claude Code reads no settings from above it; one that moves there later keeps them.
    Codex runs them only after a person trusted the project, which it asks about when it starts there, and then each hook, with `/hooks` in that session.
    It keeps that trust by the text of `.codex/hooks.json` and asks everybody again when it changes, so do not edit wf's entries there.
@@ -863,6 +863,9 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    A lane's Codex session starts with hooks off, and `recaps::register_hook` writes recaps of Claude Code sessions only, since it reads their transcript.
    A session opened in Codex gets the tools from the `.codex/config.toml` that `mcp --install` writes where the repo's `.codex` folder holds more than wf's hooks or `--app codex` asks for it.
    A check or tool of the factory's own that reads a variable needs its name added to `env_vars` there, since Codex starts a server without the variables that list leaves out; a later install keeps it.
+   Sessions opened in Cursor, OpenCode or Gemini CLI get the tools from the settings file of that app, which `mcp --install` writes where the repo has files of the app or `--app` names it.
+   Cursor may cut a call that waits long and has no setting for it: there, give `run_check` a short `wait_seconds` and call it again.
+   Gemini CLI keeps variables named like a secret, such as `MY_TOKEN`, from a server unless the entry's `env` names them; a later install keeps those you add.
 
    Check the jobs and tools in a fresh session.
    When you try the first units in step 4, check that the session can start without reconstructing its assignment or deciding whether the machine has room for a job.

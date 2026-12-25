@@ -1,3 +1,4 @@
+mod apps;
 mod codex_entry;
 mod hooks;
 mod json_in_place;
@@ -20,6 +21,8 @@ use crate::mcp::{METHOD_NOT_FOUND, PROTOCOL_VERSIONS};
 use crate::no_state::NO_STATE_EXIT;
 use crate::output::Render;
 use crate::own_build::FailedBuild;
+pub use apps::AppInstalled;
+pub(crate) use apps::a_persons_own_folders;
 pub use codex_entry::{CODEX_FOLDER, CodexDrift, CodexInstalled};
 pub(crate) use pinned::write_pinned_launcher;
 pub(crate) use whose::{withheld_from_a_session, without_a_sign_in};
@@ -43,11 +46,16 @@ pub struct Install {
     pub bin: String,
     pub remote: String,
     pub codex_homes: Vec<PathBuf>,
+    pub own_app_folders: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum App {
     Codex,
+    Cursor,
+    #[value(name = "opencode")]
+    OpenCode,
+    Gemini,
 }
 
 fn plain(word: &str) -> bool {
@@ -87,6 +95,7 @@ impl Install {
             bin: bin.to_owned(),
             remote: String::from("origin"),
             codex_homes: Vec::new(),
+            own_app_folders: Vec::new(),
         })
     }
 
@@ -384,11 +393,13 @@ impl Install {
         ];
         let codex = self.plan_codex_config(top, named.contains(&App::Codex))?;
         let codex_hooks = self.plan_codex_hooks(top)?;
+        let apps = self.plan_apps(top, named)?;
         for planned in server
             .iter()
             .chain(&hooks)
             .chain(&codex)
             .chain(&codex_hooks)
+            .chain(apps.iter().map(|app| &app.file))
         {
             planned.write()?;
         }
@@ -410,6 +421,7 @@ impl Install {
                 path: planned.path,
                 done: planned.done,
             }),
+            apps: apps.into_iter().map(apps::PlannedFor::installed).collect(),
             checked_line: None,
         })
     }
@@ -743,6 +755,8 @@ pub struct McpInstalled {
     pub codex_hooks: Option<CodexHooksInstalled>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codex: Option<CodexInstalled>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<AppInstalled>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked_line: Option<String>,
 }
@@ -760,6 +774,8 @@ pub struct CodexHooksInstalled {
     pub done: Written,
     pub launcher: PathBuf,
 }
+
+const CLAUDE_CODE_HAS_RUN_IT: &str = "This entry has run in real Claude Code sessions; nobody has tried it in Copilot CLI, which by its documentation reads the same file\n";
 
 const CODEX_ASKS_FIRST: &str = "Codex runs these hooks only after you trust the project and the hooks: start codex in the checkout, trust the folder when it asks, then type /hooks there and trust each of wf's; until then it passes over them, and it asks again only when that file changes";
 
@@ -817,9 +833,11 @@ impl Render for McpInstalled {
         let codex = self.codex.as_ref().map(CodexInstalled::line);
         let codex_hooks = self.codex_hooks.as_ref().map(CodexHooksInstalled::line);
         server
+            + CLAUDE_CODE_HAS_RUN_IT
             + &self.hooks.line()
             + &codex.unwrap_or_default()
             + &codex_hooks.unwrap_or_default()
+            + &self.apps.iter().map(AppInstalled::line).collect::<String>()
             + self.checked_line.as_deref().unwrap_or_default()
     }
 }

@@ -14,7 +14,6 @@ pub const CODEX_CONFIG: &str = ".codex/config.toml";
 const ENTRY: [&str; 2] = ["mcp_servers", MCP_SERVER];
 const COMMAND: &str = "command";
 const ENV_VARS: &str = "env_vars";
-const LONGER_THAN_ANY_WAIT: jiff::SignedDuration = jiff::SignedDuration::from_secs(60);
 const PROGRAMS_WF_STARTS_READ: [&str; 4] = [
     "SSH_AUTH_SOCK",
     "CARGO_HOME",
@@ -25,7 +24,7 @@ const PROGRAMS_WF_STARTS_READ: [&str; 4] = [
 const CODEX_ALWAYS_PASSES: [&str; 6] = ["HOME", "PATH", "SHELL", "USER", "LANG", "LOGNAME"];
 const LINKS_FOLLOWED: u8 = 40;
 
-fn passed_on() -> Vec<&'static str> {
+pub(super) fn passed_on() -> Vec<&'static str> {
     let mut names: Vec<&str> = lane::CODEX_SERVER_ENV
         .into_iter()
         .chain([lane::T3_THREAD_VAR, lane::T3_HOME_VAR])
@@ -66,15 +65,28 @@ fn followed(path: &Path, links_left: u8) -> PathBuf {
     }
 }
 
+pub(super) fn is_in_or_linked_from(file: &Path, own_folders: &[PathBuf]) -> bool {
+    let there = where_it_is_or_would_be(file);
+    own_folders.iter().any(|folder| {
+        there.starts_with(where_it_is_or_would_be(folder))
+            || file
+                .file_name()
+                .is_some_and(|name| there == where_it_is_or_would_be(&folder.join(name)))
+    })
+}
+
+pub(super) fn longer_than_any_wait() -> jiff::SignedDuration {
+    lane::MAX_CHECK_WAIT + jiff::SignedDuration::from_mins(1)
+}
+
 impl Install {
     fn codex_entry(&self) -> Vec<(&'static str, Value)> {
         let start = self.mcp_entry();
-        let limit = lane::MAX_CHECK_WAIT + LONGER_THAN_ANY_WAIT;
         vec![
             (COMMAND, start["command"].clone()),
             ("args", start["args"].clone()),
             (ENV_VARS, json!(passed_on())),
-            ("tool_timeout_sec", json!(limit.as_secs())),
+            ("tool_timeout_sec", json!(longer_than_any_wait().as_secs())),
         ]
     }
 
@@ -90,13 +102,7 @@ impl Install {
     }
 
     fn is_a_persons_own(&self, file: &Path) -> bool {
-        let there = where_it_is_or_would_be(file);
-        self.codex_homes.iter().any(|home| {
-            there.starts_with(where_it_is_or_would_be(home))
-                || file
-                    .file_name()
-                    .is_some_and(|name| there == where_it_is_or_would_be(&home.join(name)))
-        })
+        is_in_or_linked_from(file, &self.codex_homes)
     }
 
     fn has_a_codex_folder_for_more_than_wfs_hooks(&self, top: &Path) -> bool {
@@ -258,7 +264,7 @@ impl CodexInstalled {
             }
         };
         format!(
-            "{did}\nCodex asks each person once whether to trust the project, and reads this file only after a yes\n"
+            "{did}\nCodex asks each person once whether to trust the project, and reads this file only after a yes\nNobody has run this entry in a whole Codex session yet: Codex CLI 0.180.0 started the server from it, with no model\n"
         )
     }
 }
