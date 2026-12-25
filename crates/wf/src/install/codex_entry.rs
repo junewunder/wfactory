@@ -264,7 +264,7 @@ impl CodexInstalled {
             }
         };
         format!(
-            "{did}\nCodex asks each person once whether to trust the project, and reads this file only after a yes\nNobody has run this entry in a whole Codex session yet: Codex CLI 0.180.0 started the server from it, with no model\n"
+            "{did}\nNobody has run this entry in a whole Codex session yet: Codex CLI 0.180.0 started the server from it, with no model\n"
         )
     }
 }

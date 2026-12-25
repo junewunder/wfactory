@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use super::super::asks::{self, Asks};
 use super::super::hooks::HookFile;
 use super::{AgentApp, App, Install, Shape, Variable};
 
@@ -69,5 +70,9 @@ impl AgentApp for Cursor {
 
     fn tried_in_a_real_session(&self) -> bool {
         false
+    }
+
+    fn asks(&self) -> Asks {
+        asks::CURSOR
     }
 }

@@ -2194,6 +2194,7 @@ field wf::install::HooksInstalled::done: wf::install::Written
 field wf::install::HooksInstalled::launcher: std::path::PathBuf
 field wf::install::HooksInstalled::path: std::path::PathBuf
 field wf::install::McpInstalled::apps: Vec<wf::install::apps::AppInstalled>
+field wf::install::McpInstalled::asks: Vec<wf::install::asks::Asks>
 field wf::install::McpInstalled::checked_line: Option<String>
 field wf::install::McpInstalled::codex: Option<wf::install::codex_entry::CodexInstalled>
 field wf::install::McpInstalled::codex_hooks: Option<wf::install::CodexHooksInstalled>
@@ -2213,6 +2214,16 @@ field wf::install::apps::AppInstalled::path: std::path::PathBuf
 field wf::install::apps::AppInstalled::to_know: &'static str
 field wf::install::apps::AppInstalled::to_know_of_its_hooks: &'static str
 field wf::install::apps::AppInstalled::tried_in_a_real_session: bool
+field wf::install::asks::Asks::after_a_no: &'static str
+field wf::install::asks::Asks::app: &'static str
+field wf::install::asks::Asks::first: &'static str
+field wf::install::asks::Asks::headless: &'static str
+field wf::install::asks::Asks::new_worktree: &'static str
+field wf::install::asks::Asks::seen_in_version: Option<&'static str>
+field wf::install::asks::Asks::shown_by: Option<wf::install::asks::ShownBy>
+field wf::install::asks::Asks::when_the_hooks_change: &'static str
+field wf::install::asks::ShownBy::command: &'static str
+field wf::install::asks::ShownBy::says: &'static str
 field wf::install::codex_entry::CodexDrift::found: wf::install::Found
 field wf::install::codex_entry::CodexDrift::run: String
 field wf::install::codex_entry::CodexInstalled::done: wf::install::Written
@@ -3591,6 +3602,8 @@ impl Clone for wf::install::App
 impl Clone for wf::install::Found
 impl Clone for wf::install::McpJsonDrift
 impl Clone for wf::install::Written
+impl Clone for wf::install::asks::Asks
+impl Clone for wf::install::asks::ShownBy
 impl Clone for wf::install::codex_entry::CodexDrift
 impl Copy for AnotherApproach
 impl Copy for BaseMoved
@@ -3689,6 +3702,8 @@ impl Copy for tracker::waits::StalledIn
 impl Copy for wf::install::App
 impl Copy for wf::install::Found
 impl Copy for wf::install::Written
+impl Copy for wf::install::asks::Asks
+impl Copy for wf::install::asks::ShownBy
 impl Default for BaseMoved
 impl Default for Cause
 impl Default for EarlierText
@@ -4112,6 +4127,8 @@ impl Eq for wf::install::App
 impl Eq for wf::install::Found
 impl Eq for wf::install::McpJsonDrift
 impl Eq for wf::install::Written
+impl Eq for wf::install::asks::Asks
+impl Eq for wf::install::asks::ShownBy
 impl Eq for wf::install::codex_entry::CodexDrift
 impl From<&Build> for Run
 impl From<&RunCheck> for Run
@@ -4590,6 +4607,8 @@ impl PartialEq for wf::install::App
 impl PartialEq for wf::install::Found
 impl PartialEq for wf::install::McpJsonDrift
 impl PartialEq for wf::install::Written
+impl PartialEq for wf::install::asks::Asks
+impl PartialEq for wf::install::asks::ShownBy
 impl PartialEq for wf::install::codex_entry::CodexDrift
 impl PartialOrd for CallRefused
 impl PartialOrd for CandidateId
@@ -4912,6 +4931,8 @@ impl serde::Serialize for wf::install::McpJsonDrift
 impl serde::Serialize for wf::install::ShimInstalled
 impl serde::Serialize for wf::install::Written
 impl serde::Serialize for wf::install::apps::AppInstalled
+impl serde::Serialize for wf::install::asks::Asks
+impl serde::Serialize for wf::install::asks::ShownBy
 impl serde::Serialize for wf::install::codex_entry::CodexDrift
 impl serde::Serialize for wf::install::codex_entry::CodexInstalled
 impl std::error::Error for CacheError
@@ -5387,6 +5408,8 @@ impl std::fmt::Debug for wf::install::McpJsonDrift
 impl std::fmt::Debug for wf::install::ShimInstalled
 impl std::fmt::Debug for wf::install::Written
 impl std::fmt::Debug for wf::install::apps::AppInstalled
+impl std::fmt::Debug for wf::install::asks::Asks
+impl std::fmt::Debug for wf::install::asks::ShownBy
 impl std::fmt::Debug for wf::install::codex_entry::CodexDrift
 impl std::fmt::Debug for wf::install::codex_entry::CodexInstalled
 impl std::fmt::Display for CacheError
@@ -5886,6 +5909,8 @@ struct wf::install::McpInstalled, unnamed
 struct wf::install::McpJsonDrift, unnamed
 struct wf::install::ShimInstalled, unnamed
 struct wf::install::apps::AppInstalled, unnamed
+struct wf::install::asks::Asks, unnamed
+struct wf::install::asks::ShownBy, unnamed
 struct wf::install::codex_entry::CodexDrift, unnamed
 struct wf::install::codex_entry::CodexInstalled, unnamed
 trait Worker

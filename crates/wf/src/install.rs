@@ -1,4 +1,5 @@
 mod apps;
+pub(crate) mod asks;
 mod codex_entry;
 mod hooks;
 mod json_in_place;
@@ -23,6 +24,7 @@ use crate::output::Render;
 use crate::own_build::FailedBuild;
 pub use apps::AppInstalled;
 pub(crate) use apps::a_persons_own_folders;
+pub use asks::Asks;
 pub use codex_entry::{CODEX_FOLDER, CodexDrift, CodexInstalled};
 pub(crate) use pinned::write_pinned_launcher;
 pub(crate) use whose::{withheld_from_a_session, without_a_sign_in};
@@ -403,6 +405,10 @@ impl Install {
         {
             planned.write()?;
         }
+        let asks = std::iter::once(asks::CLAUDE_CODE)
+            .chain((codex.is_some() || codex_hooks.is_some()).then_some(asks::CODEX))
+            .chain(apps.iter().map(apps::PlannedFor::asks))
+            .collect();
         Ok(McpInstalled {
             path: server[0].path.clone(),
             done: done_with(&server),
@@ -422,6 +428,7 @@ impl Install {
                 done: planned.done,
             }),
             apps: apps.into_iter().map(apps::PlannedFor::installed).collect(),
+            asks,
             checked_line: None,
         })
     }
@@ -757,6 +764,7 @@ pub struct McpInstalled {
     pub codex: Option<CodexInstalled>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub apps: Vec<AppInstalled>,
+    pub asks: Vec<Asks>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked_line: Option<String>,
 }
@@ -779,8 +787,6 @@ const CLAUDE_CODE_HAS_RUN_IT: &str = "This entry has run in real Claude Code ses
 
 const COPILOT_READS_THEM_TOO: &str = "Copilot CLI, by its documentation, runs the hooks of that same file, so it gets none of its own: wf knows its events and answers in its form, which nobody has seen in a real session yet\n";
 
-const CODEX_ASKS_FIRST: &str = "Codex runs these hooks only after you trust the project and the hooks: start codex in the checkout, trust the folder when it asks, then type /hooks there and trust each of wf's; until then it passes over them, and it asks again only when that file changes";
-
 impl CodexHooksInstalled {
     fn line(&self) -> String {
         let path = self.path.display();
@@ -796,7 +802,7 @@ impl CodexHooksInstalled {
                 format!("{path} already has wf's hooks for Codex: nothing changed")
             }
         };
-        format!("{did}\n{CODEX_ASKS_FIRST}\n")
+        format!("{did}\n")
     }
 }
 
@@ -841,6 +847,7 @@ impl Render for McpInstalled {
             + &codex.unwrap_or_default()
             + &codex_hooks.unwrap_or_default()
             + &self.apps.iter().map(AppInstalled::line).collect::<String>()
+            + &self.asks.iter().map(Asks::part).collect::<String>()
             + self.checked_line.as_deref().unwrap_or_default()
     }
 }
