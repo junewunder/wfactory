@@ -9,7 +9,7 @@ use super::loops::{Around, FoundLoop, Loop, OpenLoops};
 use super::scope::{Input, Target};
 use super::sure::{Spot, Stand, Sure};
 use super::through::{self, EVAL, Elsewhere, ExitOfTheWrapper, TIMEOUT};
-use super::written::WHERE_THE_CALL_STARTS;
+use super::written::{HOME, WHERE_THE_CALL_STARTS};
 use super::{Joint, Part, Pipeline, Ran, Scope, Simple, Variables, parts, program_named};
 use crate::first_look::WorkTree;
 
@@ -27,6 +27,7 @@ pub struct RanIn {
     pub place: Place,
     pub redirected_into: Vec<String>,
     pub filled_in_later: Vec<String>,
+    pub variables: Variables,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -510,7 +511,9 @@ impl<'s> Walk<'s> {
         let folder_before = || folder.map(Path::to_path_buf);
         let read = scope.read(simple);
         let its_folder = folder_before().filter(|_| !read.runs_in_another_folder);
+        let home = read.home_the_call_sets().map(str::to_owned);
         if let Some(ran) = &read.ran {
+            let variables = read.variables();
             if is_known_only_when_it_runs(&read.typed, &ran.program) {
                 let words: Vec<&str> = std::iter::once(&read.typed)
                     .chain(&ran.args)
@@ -530,6 +533,7 @@ impl<'s> Walk<'s> {
                         .cloned()
                         .chain(read.filled_in_later)
                         .collect(),
+                    variables,
                 },
                 itself_in_step: Some(nth),
                 exit: read.exit,
@@ -578,7 +582,7 @@ impl<'s> Walk<'s> {
                     .any(|found| MOVES_THE_SHELL.contains(&found.ran_in.ran.program.as_str()));
             return folder_before().filter(|_| !may_have_moved);
         }
-        self.leaves_the_shell_in(&ran, folder)
+        self.leaves_the_shell_in(&ran, folder, home.as_deref())
     }
 
     fn held_with_its_input(
@@ -824,17 +828,28 @@ impl<'s> Walk<'s> {
         in_the_checkout_around(folder, target)
     }
 
-    fn leaves_the_shell_in(&self, ran: &Ran, folder: Option<&Path>) -> Option<PathBuf> {
+    fn leaves_the_shell_in(
+        &self,
+        ran: &Ran,
+        folder: Option<&Path>,
+        home_the_call_sets: Option<&str>,
+    ) -> Option<PathBuf> {
         if !MOVES_THE_SHELL.contains(&ran.program.as_str()) {
             return folder.map(Path::to_path_buf);
         }
-        let target = ran.directory_named().map(String::as_str);
+        let named = ran.directory_named().map(String::as_str);
+        let target = match ran.program.as_str() {
+            "cd" => named.or(home_the_call_sets).or(Some("~")),
+            _ => named,
+        };
         let there = match (ran.program.as_str(), target) {
-            ("cd", None) => self.home()?,
             (_, None) | ("popd", _) => return None,
             (_, Some(target)) => match (self.in_its_checkout(target, folder), target) {
                 (Some(there), _) => there,
                 (None, "~") => self.home()?,
+                (None, home) if HOME.contains(&home) && !self.sight.keeps_variables_in_folders => {
+                    self.home()?
+                }
                 (None, target) => match target.strip_prefix('~') {
                     Some(rest) => self.home()?.join(rest.strip_prefix('/')?),
                     None if Path::new(target).is_absolute()
@@ -996,6 +1011,32 @@ mod tests {
             let ran = everything_ran_from(command, &top.join("a/b"));
             let here = ran.iter().find(|found| found.ran.program == "here");
             assert_eq!(here.unwrap().folder.as_ref(), Some(&folder), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_cd_to_the_home_folder_leads_to_the_one_the_call_sets() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = dir.path().canonicalize().unwrap();
+        let home = std::env::home_dir();
+        let set = format!("export HOME={}", scratch.display());
+        for (command, folder) in [
+            (format!("{set}; cd; here"), Some(&scratch)),
+            (format!("{set}; cd ~; here"), Some(&scratch)),
+            (format!("{set}; cd $HOME; here"), Some(&scratch)),
+            (
+                format!("HOME={} cd; here", scratch.display()),
+                Some(&scratch),
+            ),
+            ("cd; here".to_owned(), home.as_ref()),
+            ("cd $HOME; here".to_owned(), home.as_ref()),
+            ("HOME=$HOME; cd; here".to_owned(), home.as_ref()),
+            ("export HOME=$(mktemp -d); cd; here".to_owned(), None),
+            ("export HOME=$(mktemp -d); cd ~; here".to_owned(), None),
+        ] {
+            let ran = everything_ran_from(&command, Path::new("/"));
+            let here = ran.iter().find(|found| found.ran.program == "here");
+            assert_eq!(here.unwrap().folder.as_ref(), folder, "{command}");
         }
     }
 

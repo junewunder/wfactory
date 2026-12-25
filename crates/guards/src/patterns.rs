@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use regex::Regex;
 
@@ -6,6 +6,20 @@ pub const READ_AS_A_PATTERN: [char; 4] = ['*', '?', '[', '{'];
 const MOST_ENTRIES_READ: usize = 10_000;
 const MOST_WORDS_FROM_BRACES: usize = 1_000;
 const BETWEEN_THE_ENDS_OF_A_RANGE: &str = "..";
+
+pub fn without_dots(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                plain.pop();
+            }
+            part => plain.push(part),
+        }
+    }
+    plain
+}
 
 pub fn matching(folder: &Path, pattern: &str) -> Vec<PathBuf> {
     with_braces_filled_in(pattern)

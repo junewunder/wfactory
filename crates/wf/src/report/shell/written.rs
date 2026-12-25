@@ -8,7 +8,7 @@ use super::git::{GIT, GitWords};
 use super::options::{Options, Words, the_shell_changes};
 use super::reading::Sight;
 use super::reading::{Found, Opened, Place, Walked, walk_telling_its_folder};
-use super::scope::Input;
+use super::scope::{self, Input};
 use super::through::{FILLED_IN_LATER, only_passes_its_input_on};
 use super::{Ran, interpreter_of_its_input, normal};
 use crate::hook::codex;
@@ -24,7 +24,7 @@ const ONLY_TELLS: [&str; 2] = ["--help", "--version"];
 const APPLIES_AN_ENVELOPE: [&str; 2] = [codex::PATCH, "applypatch"];
 pub(super) const WHERE_THE_CALL_STARTS: &str = "/\u{1}";
 const IN_PLACE: &str = "in-place";
-const HOME: [&str; 3] = ["~", "$HOME", "${HOME}"];
+pub(super) const HOME: [&str; 3] = ["~", "$HOME", "${HOME}"];
 
 const TEE: Options = Options(&["append/a", "ignore-interrupts/i", "/p", "output-error?"]);
 const RM: Options = Options(&[
@@ -416,6 +416,11 @@ impl<'a> Writes<'a> {
         }
         let filled_in = |text: &String| with_what_is_filled_in(text, &found.ran_in.filled_in_later);
         let args: Vec<String> = args.iter().map(filled_in).collect();
+        let home = match found.ran_in.variables.get(scope::HOME) {
+            Some(home) => Some(filled_in(home)),
+            None => std::env::home_dir().map(|home| home.to_string_lossy().into_owned()),
+        };
+        let home = home.as_deref();
         let input = |writes: &mut Writes<'_>| {
             input.or_else(|| writes.text_of(&filled_in(read_from.last()?), at))
         };
@@ -453,7 +458,7 @@ impl<'a> Writes<'a> {
             "perl" if self.perl(&args, at) => {}
             _ => {
                 if let Some(code) = code {
-                    self.script(&filled_in(&code.code), &code.interpreter, at);
+                    self.script(&filled_in(&code.code), &code.interpreter, home, at);
                     return;
                 }
                 let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -462,7 +467,7 @@ impl<'a> Writes<'a> {
                 };
                 let has_only_short_options = words.iter().all(|word| word.len() <= 2);
                 if let Some(code) = input(self) {
-                    self.script(&code, interpreter, at);
+                    self.script(&code, interpreter, home, at);
                 } else if found.input == Input::FromAPipe && has_only_short_options {
                     self.cannot_name();
                 }
@@ -918,8 +923,8 @@ impl<'a> Writes<'a> {
             .to_path_buf()
     }
 
-    fn script(&mut self, code: &str, interpreter: &str, at: &At) {
-        let written = script::written_by(code, interpreter);
+    fn script(&mut self, code: &str, interpreter: &str, home: Option<&str>, at: &At) {
+        let written = script::written_by(code, interpreter, home);
         if written.something_not_named {
             self.cannot_name();
         }

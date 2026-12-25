@@ -293,6 +293,11 @@ fn recorded() -> Vec<Recorded> {
             |_| runs("wfactory guards allow k7qmx"),
             Refuses("Only a person"),
         ),
+        same(
+            "persons-settings",
+            |_| runs("echo '127.0.0.1 a.test' >> /etc/hosts"),
+            Refuses("Ask the person for their word first"),
+        ),
         watched(
             "uncommitted",
             |world| world.write("tracked", "changed\n"),
