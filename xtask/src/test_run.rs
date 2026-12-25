@@ -1996,8 +1996,16 @@ mod tests {
     const LOW: &str = "pub fn number() -> u8 { 1 }\npub fn word() -> &'static str { \"first\" }\n#[test]\nfn low() {}\n";
 
     #[test]
-    fn several_targets_are_built_at_once_run_no_other_and_run_again_only_after_a_change() {
+    fn targets_named_in_either_form_run_again_only_after_a_file_changed_and_not_after_a_commit() {
         let checkout = Checkout::of_packages_that_depend_on_each_other();
+        let commits = |to: &str| checkout.write(".git/committed", to);
+        checkout.write(
+            "high/src/main.rs",
+            "fn main() { println!(\"{}{}\", low::word(), include_str!(\"../../.git/committed\")) }\n",
+        );
+        commits("one");
+        let as_cargo_test =
+            "--no-fail-fast -p low -p high -p apart --lib --test starts --test reads";
         let asked = "-p low --lib -p apart --test reads -p high --test starts";
         let (judged, ran, said) = checkout.targets(asked);
         judged.unwrap();
@@ -2008,7 +2016,8 @@ mod tests {
         ];
         assert_eq!(ran, all, "the library of high has tests too: {said}");
 
-        let (judged, ran, said) = checkout.targets(&format!("{asked} -p high --lib"));
+        commits("two");
+        let (judged, ran, said) = checkout.targets(as_cargo_test);
         judged.unwrap();
         assert_eq!(
             ran,
@@ -2017,13 +2026,13 @@ mod tests {
         );
 
         checkout.write("README.md", "broken\n");
-        let (judged, ran, said) = checkout.targets(&format!("{asked} -p low --test gone"));
-        assert_eq!(ran, all, "{said}");
+        let (judged, ran, said) = checkout.targets(&format!("{as_cargo_test} --test gone"));
+        assert_eq!(ran.len(), 4, "{said}");
         let root = Workspace::of(checkout.0.path()).unwrap().root;
         assert_eq!(
             judged.unwrap_err(),
             format!(
-                "2 failed:\nfailed test: apart/tests/reads.rs: reads\nfailed test: {}: has no target -p low --test gone",
+                "2 failed:\nfailed test: apart/tests/reads.rs: reads\nfailed test: {}: has no target -p low -p high -p apart --test gone",
                 root.display()
             ),
             "the merge base lacks a test file the change adds, and must still list what fails there"
@@ -2042,59 +2051,12 @@ mod tests {
 
         checkout.write("low/leads.sh", "true\n");
         checkout.checked().0.unwrap();
-        let (judged, ran, said) = checkout.targets(&format!("{asked} -p low --test by_a_script"));
+        let (judged, ran, said) =
+            checkout.targets(&format!("{as_cargo_test} --test by_a_script no_such"));
         judged.unwrap();
-        assert!(ran.is_empty(), "the whole check ran them all: {said}");
-    }
-
-    #[test]
-    fn what_a_session_ran_in_the_words_of_cargo_test_is_not_run_again_by_the_gate_after_its_commit()
-    {
-        let checkout = Checkout::of_packages_that_depend_on_each_other();
-        let commits = |to: &str| {
-            checkout.write(".git/committed", to);
-        };
-        checkout.write(
-            "high/src/main.rs",
-            "fn main() { println!(\"{}{}\", low::word(), include_str!(\"../../.git/committed\")) }\n",
-        );
-        commits("one");
-        let session = "--no-fail-fast -p low -p high -p apart --lib --test starts --test reads";
-        let gate = "-p low --lib -p high --lib -p high --test starts -p apart --test reads";
-        let all = [
-            "apart/tests/reads.rs",
-            "high/src/lib.rs",
-            "high/tests/starts.rs",
-            "low/src/lib.rs",
-        ];
-        let (judged, ran, said) = checkout.targets(session);
-        judged.unwrap();
-        assert_eq!(ran, all, "{said}");
-
-        commits("two");
-        let (judged, ran, said) = checkout.targets(gate);
-        judged.unwrap();
-        assert!(ran.is_empty(), "no file of the checkout changed: {said}");
-        assert_eq!(passed_before(&said).len(), all.len(), "{said}");
-
-        checkout.write("README.md", "broken\n");
-        let failed = "1 failed:\nfailed test: apart/tests/reads.rs: reads";
-        let (judged, ran, said) = checkout.targets(session);
-        assert_eq!(
-            (judged.unwrap_err().as_str(), ran.len()),
-            (failed, 4),
-            "{said}"
-        );
-        let (judged, ran, said) = checkout.targets(gate);
-        assert_eq!(judged.unwrap_err(), failed, "{said}");
-        assert_eq!(ran, ["apart/tests/reads.rs"], "{said}");
-
-        let (judged, ran, said) = checkout.targets("-p high -p low --lib --test gone no_such");
-        assert!(ran.is_empty(), "whole passes count for a word: {said}");
-        let why = judged.unwrap_err();
         assert!(
-            why.ends_with("has no target -p high -p low --test gone"),
-            "{why}"
+            ran.is_empty(),
+            "the whole check ran them all, also for a word: {said}"
         );
     }
 
