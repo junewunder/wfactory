@@ -1024,7 +1024,12 @@ fn a_hold_set_by_hand_stops_no_member_and_its_length_ends_it_across_a_new_keeper
     let keeps = || {
         harness.clock.advance(SignedDuration::from_mins(1));
         assert_eq!(keep_once(&harness, &mut || Ok(())), Kept::Keeping(run.id));
-        let holds = lane::claim_holds(&harness.state_dir, Some(run.id), harness.clock.now());
+        let holds = lane::claim_holds(
+            &harness.state_dir,
+            Some(&run),
+            harness.clock.now(),
+            &harness.clock.zone(),
+        );
         holds.any()
     };
     assert!(!keeps());
@@ -1949,4 +1954,42 @@ fn an_ended_goal_lane_is_kept_up_while_it_holds_a_unit_and_is_gone_once_it_holds
         goal_lane_state(&harness, run.id),
         machines::goal_lane::State::Ended
     );
+}
+
+#[test]
+fn the_end_of_the_hours_stops_no_member_and_a_stop_time_within_them_closes_the_run() {
+    let ten: jiff::Timestamp = "2026-12-01T22:00:00Z".parse().unwrap();
+    let harness = Harness::at(ten);
+    members_run(&harness);
+    let up = |until| Up {
+        lanes: Some(2),
+        hours: tracker::ClaimHours::Within("22:00-08:00".parse().unwrap()),
+        until,
+        ..Up::default()
+    };
+    let run = open_run(&harness, up(StopTime::Keep));
+    for _ in 0..24 {
+        assert_eq!(keep_once(&harness, &mut || Ok(())), Kept::Keeping(run.id));
+        harness.clock.advance(SignedDuration::from_hours(1));
+    }
+    assert_eq!((started(&harness), stopped(&harness)), (vec![1, 1, 1], 0));
+    open_run(
+        &harness,
+        up(StopTime::At(
+            harness.clock.now() + SignedDuration::from_hours(1),
+        )),
+    );
+    harness.clock.advance(SignedDuration::from_hours(1));
+    for lane in ["lane-1", "lane-2"] {
+        let job = member_jobs(&harness, lane).pop().unwrap();
+        harness.os.set(&job.name, exited(0));
+    }
+    assert_eq!(
+        keep_once(&harness, &mut || Ok(())),
+        Kept::Keeping(run.id),
+        "the lander is told to stop first"
+    );
+    let lander = member_jobs(&harness, "lander").pop().unwrap();
+    harness.os.set(&lander.name, exited(0));
+    assert_eq!(keep_once(&harness, &mut || Ok(())), Kept::Closed(run.id));
 }

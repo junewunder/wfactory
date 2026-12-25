@@ -1338,3 +1338,36 @@ fn a_pull_request_that_waits_for_a_review_is_not_counted_as_finished_and_not_lan
     assert!(approved[0].passed_at < harness.clock.now());
     assert_eq!(approved[0].could_land_since(), harness.clock.now());
 }
+
+#[test]
+fn a_pull_request_that_turns_green_at_noon_lands_at_noon_though_the_run_claims_only_at_night() {
+    let seven = "2026-12-01T07:00:00Z".parse().unwrap();
+    let harness = Harness::at(seven);
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let up = tracker::Up {
+        lanes: Some(1),
+        hours: tracker::ClaimHours::Within("22:00-08:00".parse().unwrap()),
+        ..tracker::Up::default()
+    };
+    tracker::Runs::new(&mut harness.store())
+        .up(&up, seven)
+        .unwrap();
+    let waiting = add(&harness, "factory");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    assert_eq!(unit(&harness, waiting).state, State::Waiting);
+    let queued = add(&harness, "factory");
+    let noon: jiff::Timestamp = "2026-12-01T12:00:00Z".parse().unwrap();
+    harness
+        .clock
+        .advance(noon.duration_since(harness.clock.now()));
+    gh.checks_on_head(1, PASSED_TEST);
+    lane.ask_github();
+    lane.work(Mode::Once);
+    assert_eq!(unit(&harness, waiting).state, State::Done);
+    let took = harness.clock.now().duration_since(noon);
+    assert!(took < SignedDuration::from_mins(5), "{took:#} after noon");
+    assert!(lane.work(Mode::Once).is_empty(), "nothing new is claimed");
+    assert_eq!(unit(&harness, queued).state, State::Queued);
+}

@@ -135,6 +135,10 @@ pub(crate) fn describe(run: &Run, unit_scopes: &[String]) -> String {
         Some(until) => format!("until {}", local_time(until)),
         None => String::from("until down"),
     };
+    let hours = run
+        .hours
+        .map(|hours| format!(", claiming only in the hours {hours}"))
+        .unwrap_or_default();
     let only = if run.only.is_empty() {
         String::new()
     } else {
@@ -154,7 +158,7 @@ pub(crate) fn describe(run: &Run, unit_scopes: &[String]) -> String {
         ""
     };
     format!(
-        "{lanes}{landers} {until} (grace {:#}){only}{stack_lander}",
+        "{lanes}{landers} {until} (grace {:#}){hours}{only}{stack_lander}",
         run.grace
     )
 }
@@ -229,22 +233,36 @@ pub fn until_go_on(held: &lane::HeldByHand) -> String {
     )
 }
 
+pub fn outside_hours_line(outside: &lane::OutsideHours) -> String {
+    format!(
+        "its lanes claim nothing new until {}, when the hours {} begin; up --hours none drops the hours",
+        local_time(outside.until),
+        outside.hours
+    )
+}
+
 #[derive(Debug, Serialize)]
 pub struct GoneOn {
     pub ended: lane::HeldByHand,
     pub still_held: Option<lane::ClaimsHeld>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outside_hours: Option<lane::OutsideHours>,
 }
 
 impl Render for GoneOn {
     fn human(&self) -> String {
         let run = self.ended.run;
-        match &self.still_held {
-            Some(held) => format!(
+        match (&self.still_held, &self.outside_hours) {
+            (Some(held), _) => format!(
                 "the hold set by hand on run {run} is over, but its lanes claim nothing new until {} at the latest: {}",
                 local_time(held.until),
                 held.why
             ),
-            None => format!("lanes of run {run} claim again"),
+            (None, Some(outside)) => format!(
+                "the hold set by hand on run {run} is over, but {}",
+                outside_hours_line(outside)
+            ),
+            (None, None) => format!("lanes of run {run} claim again"),
         }
     }
 }

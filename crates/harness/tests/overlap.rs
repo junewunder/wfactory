@@ -391,6 +391,50 @@ fn status_says_which_unit_and_files_a_held_issue_waits_on_only_while_holding_is_
 }
 
 #[test]
+fn an_issue_put_first_leads_the_order_at_once_and_an_unlisted_one_is_kept_with_a_warning() {
+    let world = World::new(&[
+        listed(1, "Rename the part", ""),
+        listed(2, "Mend the guide", ""),
+        listed(3, "Split the part", ""),
+    ]);
+    let said = world.says(&["tracker", "prioritize", "issue:3", "--first"]);
+    assert_eq!(
+        said.trim_end(),
+        "github:o/r#3 priority: 1, kept for the unit it gets when a lane takes it"
+    );
+    world.says(&["tracker", "prioritize", "o/r#2", "--first"]);
+    let status = world.says(&["status"]);
+    let order: Vec<&str> = status
+        .lines()
+        .skip_while(|line| !line.ends_with("in this order:"))
+        .skip(1)
+        .take(3)
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "#2 \"Mend the guide\" (priority 2)",
+            "#3 \"Split the part\" (priority 1)",
+            "#1 \"Rename the part\""
+        ],
+        "{status}"
+    );
+    let unlisted = world.says(&["tracker", "prioritize", "issue:9", "7"]);
+    assert!(
+        unlisted.starts_with("github:o/r#9 priority: 7")
+            && unlisted.contains("no lane will take it until it is listed"),
+        "{unlisted}"
+    );
+    assert!(
+        Tracker::new(&mut world.store())
+            .list(None)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn an_exemption_is_shown_with_who_and_why_and_a_unit_held_first_in_line_for_an_hour_is_news() {
     let world = World::new(&[
         listed(1, "Rename the part", "Change `src/a.rs`."),
@@ -457,7 +501,7 @@ fn an_exemption_is_shown_with_who_and_why_and_a_unit_held_first_in_line_for_an_h
             .ensure_outside(&wf::issue_key("o/r", 1), &new, now())
             .unwrap()
             .id();
-        tracker.prioritize(unit, 5).unwrap();
+        tracker.prioritize(unit, 5, now()).unwrap();
         unit
     };
     let news = || {

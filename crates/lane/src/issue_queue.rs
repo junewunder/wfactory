@@ -7,7 +7,7 @@ use machines::unit::State;
 use rusqlite::Connection;
 use serde::Deserialize;
 use store::Store;
-use tracker::{LabelFilter, Outside, Tracker, UnderKey, Unit, Wait};
+use tracker::{ClosedIssue, LabelFilter, Outside, Tracker, UnderKey, Unit, Wait};
 
 use crate::issue_titles::Titles;
 use crate::issues::{KEEP_LISTING, issue_key, issue_of_key};
@@ -52,13 +52,16 @@ pub fn in_lane_order(units: Vec<Unit>, issue_kinds: &[String]) -> Vec<Unit> {
         .collect()
 }
 
-fn queued_priorities(store: &mut Store, repo: &str) -> Result<BTreeMap<u64, i64>, tracker::Error> {
-    Ok(Tracker::new(store)
-        .list(Some(State::Queued))?
-        .into_iter()
-        .filter_map(|unit| {
-            let at = issue_of_key(unit.key.as_deref()?)?;
-            (at.repo == repo).then_some((at.number, unit.priority))
+fn priorities_in_line(store: &mut Store, repo: &str) -> Result<BTreeMap<u64, i64>, tracker::Error> {
+    let tracker = Tracker::new(store);
+    let kept = tracker.kept_priorities()?.into_iter();
+    let queued = tracker.list(Some(State::Queued))?.into_iter();
+    Ok(kept
+        .map(|kept| (Some(kept.key), kept.priority))
+        .chain(queued.map(|unit| (unit.key, unit.priority)))
+        .filter_map(|(key, priority)| {
+            let at = issue_of_key(key.as_deref()?)?;
+            (at.repo == repo).then_some((at.number, priority))
         })
         .collect())
 }
@@ -118,6 +121,7 @@ pub struct IssueListing {
     pub factory_holds: BTreeMap<u64, IssueHold>,
     pub holds_failed: bool,
     pub complete: bool,
+    pub closed_before: Vec<ClosedIssue>,
 }
 
 impl IssueListing {
@@ -136,7 +140,9 @@ impl IssueListing {
             factory_holds,
             holds_failed: _,
             complete: _,
+            closed_before,
         } = more;
+        self.closed_before.extend(closed_before);
         self.open.extend(open);
         self.pull_requests.extend(pull_requests);
         self.graph.extend(graph);
@@ -190,12 +196,25 @@ impl ClosingPullRequest {
     }
 }
 
+#[derive(Default, Deserialize)]
+struct Closings {
+    nodes: Vec<Option<ClosedEvent>>,
+}
+
+#[derive(Deserialize)]
+struct ClosedEvent {
+    #[serde(rename = "createdAt")]
+    at: Timestamp,
+}
+
 #[derive(Deserialize)]
 pub(crate) struct Record {
     #[serde(flatten)]
     pub(crate) issue: Issue,
     #[serde(default, rename = "closedByPullRequestsReferences")]
     closing: Closing,
+    #[serde(default, rename = "timelineItems")]
+    closings: Closings,
     #[serde(rename = "blockedBy")]
     links: Links,
     #[serde(skip)]
@@ -242,6 +261,7 @@ pub(crate) fn records(
     let fields: String = batch.iter().map(|n| format!(
         "i{n}:issue(number:{n}){{number title body state labels(first:100){{nodes{{name}}}} {WRITTEN_FIELDS} \
         blockedBy(first:100){{totalCount nodes{{number state stateReason repository{{nameWithOwner}}}}}} \
+        timelineItems(itemTypes:[CLOSED_EVENT],last:1){{nodes{{... on ClosedEvent{{createdAt}}}}}} \
         closedByPullRequestsReferences(first:20){{nodes{{number state headRefName isCrossRepository repository{{nameWithOwner}}}}}}}} "
     )).collect();
     let query = format!(
@@ -425,10 +445,23 @@ impl IssueQueue {
                 let Record {
                     issue,
                     closing,
+                    closings,
                     links,
                     trusted,
                 } = record;
                 let n = issue.number;
+                listing
+                    .closed_before
+                    .extend(
+                        closings
+                            .nodes
+                            .into_iter()
+                            .flatten()
+                            .map(|closed| ClosedIssue {
+                                key: issue_key(issues.repo(), n),
+                                at: closed.at,
+                            }),
+                    );
                 if !self.admits(&issue) {
                     if fresh {
                         return Err(
@@ -527,16 +560,18 @@ impl IssueQueue {
     }
 
     pub fn verify(&self, issues: &Issues, n: u64) -> Result<Issue, TakeFailed> {
-        let mut listing = self.read(issues, &[n], true)?;
-        let mut reasons = listing.holds.remove(&n).unwrap_or_default();
-        reasons.extend(listing.graph[&n].iter().map(|p| format!("#{p} (open)")));
-        if !reasons.is_empty() {
-            return Err(format!("#{n} waits on {}", reasons.join(", ")).into());
-        }
-        listing
-            .open
-            .pop()
-            .ok_or_else(|| format!("cannot verify #{n}").into())
+        waits_on_nothing_else(self.read(issues, &[n], true)?, n)
+    }
+
+    pub(crate) fn verify_to_take(
+        &self,
+        take: &mut Take<'_>,
+        issues: &Issues,
+        n: u64,
+    ) -> Result<Issue, TakeFailed> {
+        let listing = self.read(issues, &[n], true)?;
+        Tracker::new(take.store).end_kept_priorities(&listing.closed_before, take.now)?;
+        waits_on_nothing_else(listing, n)
     }
 
     pub(crate) fn take(&self, take: &mut Take<'_>) -> Result<Took, TakeFailed> {
@@ -546,12 +581,12 @@ impl IssueQueue {
             let Some(at) = issue_of_key(key).filter(|at| at.repo == repo) else {
                 return Ok(Took::Nothing(Wait::Empty));
             };
-            let asked = [self.verify(&issues, at.number)?];
+            let asked = [self.verify_to_take(take, &issues, at.number)?];
             let mut under_other_labels = 0;
             let took = self.take_among(take, &issues, &asked, &mut under_other_labels)?;
             return Ok(or_only_other_labels(took, under_other_labels));
         }
-        let priorities = queued_priorities(take.store, &repo)?;
+        let mut priorities = priorities_in_line(take.store, &repo)?;
         let mut pages = issues.oldest_first(&self.search(), KEEP_LISTING);
         let mut listing = IssueListing::default();
         let mut untried = BTreeSet::new();
@@ -568,6 +603,11 @@ impl IssueQueue {
                     .map(|(number, _)| *number)
                     .collect();
                 self.read_each_it_can(&issues, &past_the_page, &mut more)?;
+            }
+            let (closed_before, now) = (&more.closed_before, take.now);
+            let mut tracker = Tracker::new(take.store);
+            if !tracker.end_kept_priorities(closed_before, now)?.is_empty() {
+                priorities = priorities_in_line(take.store, &repo)?;
             }
             untried.extend(self.takeable(&issues, take.store, &more, take.labels, take.now)?);
             listing.extend(more);
@@ -644,6 +684,18 @@ impl IssueQueue {
         }
         Ok((offered, under_other_labels))
     }
+}
+
+fn waits_on_nothing_else(mut listing: IssueListing, n: u64) -> Result<Issue, TakeFailed> {
+    let mut reasons = listing.holds.remove(&n).unwrap_or_default();
+    reasons.extend(listing.graph[&n].iter().map(|p| format!("#{p} (open)")));
+    if !reasons.is_empty() {
+        return Err(format!("#{n} waits on {}", reasons.join(", ")).into());
+    }
+    listing
+        .open
+        .pop()
+        .ok_or_else(|| format!("cannot verify #{n}").into())
 }
 
 fn numbers_in_order(issues: &[Issue]) -> Vec<u64> {

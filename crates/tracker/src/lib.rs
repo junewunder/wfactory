@@ -24,6 +24,7 @@ mod flaky_tests;
 mod goal_lanes;
 mod grants;
 mod held_watch;
+mod hours;
 mod incidents;
 mod labels;
 mod lander_takes;
@@ -44,6 +45,7 @@ mod overload_watch;
 mod plan;
 mod planned_commands;
 mod play;
+mod priorities;
 mod probes;
 mod questions;
 mod requeues;
@@ -121,6 +123,7 @@ pub use crate::goal_lanes::{
 };
 pub use crate::grants::{Grant, Grantable, NotGranted, grants_used};
 pub use crate::held_watch::HELD_LONG;
+pub use crate::hours::{ClaimHours, Closed, Hours};
 pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
 pub use crate::lander_takes::{HandedToALander, LanderTakes, handed_to_a_lander, scopes_to_land};
 pub use crate::landing_watch::{LandingWatch, StalledLanding, stalled_landing};
@@ -156,6 +159,7 @@ pub use crate::plan::{
 pub use crate::planned_commands::{
     PlannedCommand, PlannedCommands, RUNS_LATE_BY_LESS_THAN, too_late,
 };
+pub use crate::priorities::{ClosedIssue, KeptPriority, NewPriority, Prioritized, kept_priorities};
 pub use crate::probes::{
     NextLook, OWNER_PROBE_PREFIX, Probe, ProbeCheck, ProbeFn, ProbeRan, Probes, Probing,
     STILL_BEING_ASKED, refuse_unregistered, waits_on_the_owner,

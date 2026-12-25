@@ -99,7 +99,7 @@ fn a_conflict_session_is_told_the_newest_base_commits_up_to_the_bound_and_how_ma
     harness.plan(SessionPlan::done("hello, world"));
     lane.work(Mode::UntilEmpty);
     support::push_elsewhere(&harness.origin, "other.txt", "from main");
-    let elsewhere = harness.origin.with_file_name("elsewhere");
+    let elsewhere = support::cloned_elsewhere(&harness.origin);
     for n in 1..=PUSHED {
         std::fs::write(elsewhere.join(GREETING), format!("hi {n}")).unwrap();
         let subject = format!("greet in way {n}.");
@@ -175,13 +175,7 @@ fn base_moves_into_a_conflict_at_each_merge(harness: &Harness, gh: &FakeGh, laps
 }
 
 fn base_moves_into_a_conflict_in(harness: &Harness, gh: &FakeGh, file: &str, laps: u32) {
-    let elsewhere = harness.origin.with_file_name("elsewhere");
-    if !elsewhere.exists() {
-        support::git(
-            harness.origin.parent().unwrap(),
-            &["clone", "-q", harness.origin.to_str().unwrap(), "elsewhere"],
-        );
-    }
+    let elsewhere = support::cloned_elsewhere(&harness.origin);
     let counted = gh.state.join("base-moves");
     gh.hook_before(
         "pr-merge",
@@ -830,8 +824,6 @@ fn lane_that_numbers<'h>(harness: &'h Harness, gh: &'h FakeGh) -> Lane<'h> {
 
 fn starts_the_notes(harness: &Harness) {
     support::push_elsewhere(&harness.origin, "other.txt", "other");
-    let elsewhere = harness.origin.with_file_name("elsewhere");
-    std::fs::create_dir(elsewhere.join(NOTES)).unwrap();
     support::push_elsewhere(&harness.origin, "notes/0001-first.txt", "first");
 }
 

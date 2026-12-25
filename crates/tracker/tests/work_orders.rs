@@ -249,13 +249,13 @@ fn claiming_takes_the_highest_priority_first_then_the_oldest() {
     let fix = tracker
         .add_unit(&unit("the fix that unblocks"), at(3))
         .unwrap();
-    assert_eq!(tracker.prioritize(fix, 9).unwrap().priority, 9);
+    assert_eq!(tracker.prioritize(fix, 9, at(3)).unwrap().priority, 9);
     let order: Vec<UnitId> = (0..4)
         .map(|_| tracker.claim("lane", TTL, at(4)).unwrap().unwrap().unit.id)
         .collect();
     assert_eq!(order, vec![fix, urgent, old, newer]);
     assert!(matches!(
-        tracker.prioritize(UnitId(99), 1),
+        tracker.prioritize(UnitId(99), 1, at(4)),
         Err(Error::NoSuchUnit(_))
     ));
 }

@@ -354,6 +354,10 @@ Everything it promises nothing about is the factory's own Rust.
 - `hold` keeps lanes from claiming a unit none has started, until `go-on` or for the length given with `--for`, and everything started goes on and lands.
   Unlike `--hold-claims`, it leaves a unit that was never started in the queue also when one in flight waits for it.
   Lanes claim once neither hold stands, and a hold ends with its run.
+- `up --hours 22:00-08:00` has the run's lanes start new units only between those times of the day, in the time zone of the machine they run on, until `up --hours none`.
+  Outside them it acts like `hold`: the run stays open, sessions running at the end go on, and everything started finishes and lands, but a unit that was never started stays queued also when one in flight waits for it.
+  A time the clocks skip counts as reached when they jump over it, and of one that comes twice the first counts.
+  `--until` and `down` end the run inside the hours and outside them.
 - `tracker tell UNIT TEXT` reaches the session or review running on a unit, once and only there.
   The text comes in front of the next answer any wf tool gives it, marked as from the person who runs the factory.
   It counts as given before that answer is sent, so calls answered at once give it once, and a tool server that dies right then takes it along.
@@ -609,7 +613,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    For a GitHub queue like this repo’s, use `Factory::issue_lane` and schedule `Hand::issue_needs` for status and local waits.
    Only an open issue with the configured label is eligible.
    The factory's command `unapproved` lists the open issues without it, newest first; an overseer asks it with `--since run` when the queue runs low.
-   Its lanes take issues by the priority of their unit in this machine's store, highest first, then by number; `status` shows that order.
+   Its lanes take issues by their priority in this machine's store, highest first, then by number; `status` shows that order.
+   `tracker prioritize` sets it, also for an issue that has no unit yet.
    A lane lists a hundred issues at a time, oldest first, and reads the next page only when the pages so far gave it nothing to take, up to `ISSUE_PAGES_LIMIT` pages.
    A listing that stops there logs `issues.listing_cut_short`, and `status` says it is not complete.
    Anyone or anything able to apply that label can admit work, so leave it off public issue forms.

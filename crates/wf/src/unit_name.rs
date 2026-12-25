@@ -4,6 +4,7 @@ use std::str::FromStr;
 
 use anyhow::Context;
 use lane::{IssueQueue, IssueRef};
+use machines::unit::State;
 use tracker::{On, Tracker, UnitId};
 
 pub const SPELLINGS: &str = "its id, its key, OWNER/REPO#N or issue:N";
@@ -25,6 +26,12 @@ enum Spelled {
 pub enum Needed {
     Unit(UnitName),
     Thing(On),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UnitOrIssue {
+    Unit(UnitId),
+    Issue(String),
 }
 
 #[derive(Clone, Copy)]
@@ -200,6 +207,30 @@ impl UnitName {
                 issue.repo, issue.number
             )
         })
+    }
+
+    pub(crate) fn unit_or_issue(
+        &self,
+        tracker: &Tracker<'_>,
+        repositories: Repositories<'_>,
+    ) -> anyhow::Result<UnitOrIssue> {
+        let unit = self.unit(tracker, repositories);
+        if matches!(self.0, Spelled::Id(_) | Spelled::Key(_)) {
+            return unit.map(UnitOrIssue::Unit);
+        }
+        if let Ok(id) = unit
+            && tracker.show(id)?.0.state != State::Dropped
+        {
+            return Ok(UnitOrIssue::Unit(id));
+        }
+        if repositories.readable().is_empty() {
+            repositories.every()?;
+            anyhow::bail!(
+                "{self} has no unit, and no lane known to this command lists GitHub issues: use the factory's own command"
+            );
+        }
+        self.issue_key(tracker, repositories)
+            .map(UnitOrIssue::Issue)
     }
 
     pub(crate) fn issue_key(

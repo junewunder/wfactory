@@ -10,7 +10,7 @@ use rusqlite::{OptionalExtension, params};
 use store::Store;
 use tracker::{Claim, LaneWaits, Resume, Tracker, Unit, UnitId, Wait, WaitsOn};
 
-use crate::claim_hold::{ClaimHolds, HELD_RELOOK, claim_holds};
+use crate::claim_hold::{ClaimHolds, claim_holds};
 use crate::git::Git;
 use crate::issues::{Listed, PassedOver};
 use crate::left_behind::{
@@ -24,7 +24,7 @@ use crate::session::SESSION_STEP;
 use crate::session_build::SessionBuildTag;
 use crate::session_jobs::kept_by_waits_anywhere;
 use crate::start::stop_started_jobs_past_their_limit;
-use crate::take::{LaneKind, PassedOnGithub, Take, TakeFailed, Took, queued_units};
+use crate::take::{InLine, LaneKind, PassedOnGithub, Take, TakeFailed, Took, in_line};
 use crate::tools::SESSION_ENDED;
 use crate::usage::{Pause, PlanWithLevel, USAGE_RECHECK};
 use crate::workspace::hold_trees;
@@ -502,7 +502,7 @@ pub struct Watched {
 #[derive(Debug)]
 struct Quiet {
     until: Timestamp,
-    queued: Vec<(i64, i64)>,
+    in_line: InLine,
     kind: String,
     labels: tracker::LabelFilter,
 }
@@ -640,13 +640,13 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             Some(run) => too_long_kinds(setup, programs, run, now)?,
             None => Vec::new(),
         };
-        let queued = queued_units(setup.store)?;
+        let in_line = in_line(setup.store)?;
         let kind = setup.kind.clone().unwrap_or_else(LaneKind::queue);
         let claimed = match &setup.watched.quiet {
             Some(quiet)
                 if quiet.until > now
                     && held.is_none()
-                    && quiet.queued == queued
+                    && quiet.in_line == in_line
                     && quiet.kind == kind.name()
                     && quiet.labels == setup.settings.labels =>
             {
@@ -672,7 +672,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 }
                 setup.watched.quiet = held_elsewhere_until.map(|until| Quiet {
                     until,
-                    queued,
+                    in_line,
                     kind: kind.name().to_owned(),
                     labels: setup.settings.labels.clone(),
                 });
@@ -818,7 +818,12 @@ fn claimable_under_a_hold(
     now: Timestamp,
 ) -> Result<Option<UnderAHold>, Error> {
     let open_run = tracker::Runs::new(setup.store).open_run()?;
-    let holds = claim_holds(&setup.state_dir, open_run.map(|run| run.id), now);
+    let holds = claim_holds(
+        &setup.state_dir,
+        open_run.as_ref(),
+        now,
+        &setup.clock.zone(),
+    );
     if !holds.any() {
         return Ok(None);
     }
@@ -828,7 +833,7 @@ fn claimable_under_a_hold(
         let awaited = tracker.queued_for_work_in_flight(now)?;
         claimable.retain(|unit| awaited.contains(unit));
     }
-    if holds.by_hand.is_some() {
+    if holds.by_hand.is_some() || holds.by_hours.is_some() {
         let started = tracker.queued_and_started_before(now)?;
         claimable.retain(|unit| started.contains(unit));
     }
@@ -849,7 +854,7 @@ fn waits_out_the_hold(setup: &mut Setup<'_>, holds: &ClaimHolds, mode: Mode) -> 
     let wait = match mode {
         Mode::Once | Mode::WithoutWaiting => return false,
         Mode::UntilEmpty => setup.settings.poll,
-        Mode::Forever { idle } => idle.min(HELD_RELOOK),
+        Mode::Forever { idle } => holds.look_again_after(idle, setup.clock.now()),
     };
     poll_after(setup, wait);
     true

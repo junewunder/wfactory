@@ -680,7 +680,7 @@ impl Issues {
         if let Some(queue) = queue
             && !take.by_key()
         {
-            let verified = queue.verify(self, at.number);
+            let verified = queue.verify_to_take(take, self, at.number);
             if let Err(failed) = &verified {
                 take.passed_on_github.over(failed);
             }

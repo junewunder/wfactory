@@ -120,11 +120,10 @@ impl Factory {
                     out.show(&SettledLine::of_a_lane(one))?;
                 }
                 let open_run = tracker::Runs::new(setup.store).open_run()?;
-                if settled.is_empty()
-                    && !ran_scheduled
-                    && lane::claim_holds(state_dir, open_run.map(|run| run.id), clock.now()).any()
-                {
-                    clock.sleep(args.idle.unwrap_or(*self.idle).min(lane::HELD_RELOOK));
+                let now = clock.now();
+                let holds = lane::claim_holds(state_dir, open_run.as_ref(), now, &clock.zone());
+                if settled.is_empty() && !ran_scheduled && holds.any() {
+                    clock.sleep(holds.look_again_after(args.idle.unwrap_or(*self.idle), now));
                     continue;
                 }
                 if args.once || (settled.is_empty() && !ran_scheduled && args.until_empty) {

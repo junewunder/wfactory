@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -61,12 +60,8 @@ fn outputs(state_dir: &Path) -> anyhow::Result<Vec<(PathBuf, Vec<Held>)>> {
     let mut outputs = Vec::new();
     for member in members_that_ended(&opened)? {
         let path = jobs::output_in(&folder, jobs::JobId(member.job));
-        let mut bytes = match std::fs::metadata(&path) {
-            Ok(about) => about.len(),
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot look at {}", path.display()));
-            }
+        let Some(file) = Held::of_file(&path, Vec::new(), None)? else {
+            continue;
         };
         let held: Vec<Held> = whose
             .jobs
@@ -77,7 +72,7 @@ fn outputs(state_dir: &Path) -> anyhow::Result<Vec<(PathBuf, Vec<Held>)>> {
                 unit: session.attempt.map(|(unit, _)| unit),
                 first: Some(session.first),
                 last: Some(session.last),
-                bytes: std::mem::take(&mut bytes),
+                ..file.clone()
             })
             .collect();
         outputs.push((path, held));

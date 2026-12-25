@@ -90,7 +90,12 @@ impl Evidence {
             )?;
             quiet_since = Some(run.upped_at)
                 .max(latest.map(Timestamp::from_millisecond).transpose()?)
-                .max(lane::claims_last_held_at(store.state_dir(), run.id, now));
+                .max(lane::claims_last_held_at(
+                    store.state_dir(),
+                    run,
+                    now,
+                    &jiff::tz::TimeZone::system(),
+                ));
             unlanded = lane::unlanded(store, now)?;
             unlanded.retain(|unit| unit.seen_unlanded_at >= run.started_at);
             left_the_queue = left_the_queue_since(store, run)?;

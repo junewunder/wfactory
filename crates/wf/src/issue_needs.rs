@@ -168,9 +168,11 @@ impl Hand<'_> {
             factory_holds,
             holds_failed,
             complete: _,
+            closed_before,
         } = listing;
         let now = self.now();
         let mut tracker = self.tracker();
+        tracker.end_kept_priorities(&closed_before, now)?;
         let mut pending: BTreeSet<_> = graph
             .values()
             .flatten()
@@ -406,6 +408,7 @@ mod tests {
             factory_holds: BTreeMap::new(),
             holds_failed: false,
             complete: true,
+            closed_before: Vec::new(),
         };
         hand.reconcile(queue, &issues, listing(&[3]))?;
         assert!(
@@ -726,6 +729,7 @@ mod tests {
                 factory_holds: BTreeMap::new(),
                 holds_failed: false,
                 complete: true,
+                closed_before: Vec::new(),
             },
         )?;
         assert_eq!(
