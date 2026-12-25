@@ -354,6 +354,8 @@ field JobTarget::job: String
 field Judged::Fail::exit: Option<i32>
 field Judged::Fail::why: String
 field Judged::NoVerdict::why: String
+field KeepsCurrent::memory_needed: u64
+field KeepsCurrent::time_limit: jiff::SignedDuration
 field LabelFilter::not: Vec<String>
 field LabelFilter::only: Vec<String>
 field LanderOf::UnitScope::0: String
@@ -2295,6 +2297,7 @@ fn Factory::issue_lane(self, &str, IssueQueue) -> Factory, in impl Factory
 fn Factory::job_outputs_at_most(self, u64) -> Factory, in impl Factory
 fn Factory::job_outputs_whole_for(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::job_target(self, JobTarget) -> Factory, in impl Factory
+fn Factory::keeps_its_build_current(self, KeepsCurrent) -> Factory, in impl Factory
 fn Factory::keeps_the_choice_of_worker(self, &str) -> Factory, in impl Factory
 fn Factory::lander(self, Lander) -> Factory, in impl Factory
 fn Factory::lane(self, &str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + 'static) -> Factory, in impl Factory
@@ -2878,6 +2881,7 @@ fn lane::owner_calls::UnitsSpans::never_copied(&self), in impl lane::owner_calls
 fn lane::owner_calls::UnitsSpans::prompted(&self, jiff::Timestamp), in impl lane::owner_calls::UnitsSpans
 fn lane::owner_calls::UnitsSpans::so_far(&self) -> Vec<lane::owner_calls::UnitsSpan>, in impl lane::owner_calls::UnitsSpans
 fn lane::submit::Submitted::stored(self) -> &'static str, in impl lane::submit::Submitted
+fn lane::taken_by::Handover::can_change_servers(&self) -> bool, in impl lane::taken_by::Handover
 fn lane::taken_by::Handover::hear_ending(&self, UnitId, u32) -> Option<String>, in impl lane::taken_by::Handover
 fn lane::taken_by::Handover::now(&self) -> lane::taken_by::Handing, in impl lane::taken_by::Handover
 fn lane::taken_by::Handover::set(&self, lane::taken_by::Handing), in impl lane::taken_by::Handover
@@ -3170,6 +3174,7 @@ impl Clone for JobId
 impl Clone for JobTarget
 impl Clone for Judged
 impl Clone for Keeps
+impl Clone for KeepsCurrent
 impl Clone for Key
 impl Clone for Keyed
 impl Clone for LabelFilter
@@ -3553,6 +3558,7 @@ impl Copy for Hours
 impl Copy for InputKind
 impl Copy for IssueQueue
 impl Copy for JobId
+impl Copy for KeepsCurrent
 impl Copy for MergeMethod
 impl Copy for MergedFiles
 impl Copy for Merges
@@ -3730,6 +3736,7 @@ impl Eq for IssueRef
 impl Eq for JobId
 impl Eq for Judged
 impl Eq for Keeps
+impl Eq for KeepsCurrent
 impl Eq for Key
 impl Eq for Keyed
 impl Eq for LabelFilter
@@ -4182,6 +4189,7 @@ impl PartialEq for IssueRef
 impl PartialEq for JobId
 impl PartialEq for Judged
 impl PartialEq for Keeps
+impl PartialEq for KeepsCurrent
 impl PartialEq for Key
 impl PartialEq for Keyed
 impl PartialEq for LabelFilter
@@ -4928,6 +4936,7 @@ impl std::fmt::Debug for JobId
 impl std::fmt::Debug for JobTarget
 impl std::fmt::Debug for Judged
 impl std::fmt::Debug for Keeps
+impl std::fmt::Debug for KeepsCurrent
 impl std::fmt::Debug for Key
 impl std::fmt::Debug for Keyed
 impl std::fmt::Debug for LabelFilter
@@ -5527,6 +5536,7 @@ struct Issues
 struct JobId, open
 struct JobTarget, open
 struct Keeps
+struct KeepsCurrent, open
 struct Key
 struct KeyBuilder<'c>
 struct Keyed

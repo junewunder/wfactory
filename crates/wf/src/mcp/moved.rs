@@ -1,12 +1,14 @@
 use lane::TOOL_SERVER_ENDS;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{Served, Server, StartedHere};
+use crate::own_build::Placed;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ended {
     InputClosed,
     StoreMoved(CallAfterTheMove),
+    NewerBuild(CallForTheNewerBuild),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,13 +18,32 @@ pub struct CallAfterTheMove {
     pub refusal: Value,
 }
 
-impl CallAfterTheMove {
-    pub fn unanswered_before(&self, read_ahead: Vec<u8>) -> Vec<u8> {
-        let mut unanswered = self.line.clone().into_bytes();
-        unanswered.push(b'\n');
-        unanswered.extend(read_ahead);
-        unanswered
-    }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallForTheNewerBuild {
+    pub placed: Placed,
+    pub line: String,
+    pub refusal: Value,
+}
+
+pub fn unanswered(line: &str, read_ahead: Vec<u8>) -> Vec<u8> {
+    let mut unanswered = line.as_bytes().to_vec();
+    unanswered.push(b'\n');
+    unanswered.extend(read_ahead);
+    unanswered
+}
+
+pub(super) fn newer_build_failed_answer(call: &Value, placed: &Placed) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": call.get("id").cloned().unwrap_or(Value::Null),
+        "result": {
+            "content": [{ "type": "text", "text": format!(
+                "Nothing was done: this server moved to the factory's newer build {}, which failed as it took over, so this session has no server now. Tell the person: the tools come back once the server is started again.",
+                placed.path.display()
+            ) }],
+            "isError": true,
+        },
+    })
 }
 
 pub fn store_moved_answer(
@@ -58,6 +79,24 @@ pub fn lanes_store_moved_answer(moved: store::Moved) -> String {
 }
 
 impl Server<'_> {
+    pub(super) fn newer_build(&mut self) -> Option<Placed> {
+        let Served::Owner(owner) = &self.session else {
+            return None;
+        };
+        let moves = self.moves.as_mut()?;
+        let something_waits = owner.checks.has_one_not_heard_to_its_end()
+            || self.unanswered.has_a_check_under_way()
+            || !self.copies.is_empty()
+            || owner
+                .taking
+                .as_ref()
+                .is_some_and(|taking| !taking.handover.can_change_servers());
+        if something_waits {
+            return None;
+        }
+        moves.newer(&self.state_dir)
+    }
+
     pub(super) fn or_moved_meanwhile(&self, mut reply: Value) -> Value {
         let refused = reply.pointer("/result/isError") == Some(&Value::Bool(true));
         if refused

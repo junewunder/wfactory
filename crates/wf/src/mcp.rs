@@ -38,7 +38,8 @@ pub use self::instructions::{
 };
 pub use self::job_target::JobTarget;
 pub(crate) use self::job_target::{TargetOf, target_args};
-pub use self::moved::{CallAfterTheMove, Ended};
+use self::moved::newer_build_failed_answer;
+pub use self::moved::{CallAfterTheMove, CallForTheNewerBuild, Ended, unanswered};
 pub use self::served::{NEEDS_A_UNIT, OwnerSession, Served, StartedHere};
 pub(crate) use self::without_tools::ToolsOffered;
 
@@ -91,6 +92,7 @@ pub struct Server<'a> {
     pub prepare: Option<Prepare>,
     pub instructions_unheard: bool,
     pub copies: FilesCopies,
+    pub moves: Option<crate::own_build::Moves>,
     pub proving: Proving,
 }
 
@@ -163,6 +165,13 @@ impl Server<'_> {
                             moved,
                             line,
                             refusal,
+                        }));
+                    }
+                    Ok(None) | Err(_) if let Some(placed) = self.newer_build() => {
+                        return Ok(Ended::NewerBuild(CallForTheNewerBuild {
+                            refusal: newer_build_failed_answer(&message, &placed),
+                            placed,
+                            line,
                         }));
                     }
                     Ok(None) | Err(_) => self

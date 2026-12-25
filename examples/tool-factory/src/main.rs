@@ -3,8 +3,8 @@ mod wrapped_tool;
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Check, Checkout, Cx, Factory, JobTarget, Outcome, Run, RunCheck, Said, Script,
-    SessionTool, SignedDuration, Stop, ToolFn, ToolScope, Unit, Value, Verdict, json,
+    Ask, Check, Checkout, Cx, Factory, JobTarget, KeepsCurrent, Outcome, Run, RunCheck, Said,
+    Script, SessionTool, SignedDuration, Stop, ToolFn, ToolScope, Unit, Value, Verdict, json,
 };
 
 pub const SERVES_TOOLS_ONLY: &str =
@@ -21,6 +21,8 @@ pub const PROVES_NEW_TESTS_ENV: &str = "TOOL_FACTORY_PROVES_NEW_TESTS";
 pub const PULLS_ENV: &str = "TOOL_FACTORY_PULLS";
 pub const WRAPPED_TOOL_ENV: &str = "TOOL_FACTORY_WRAPPED_TOOL";
 pub const CHECKS_RUN_AGAIN_ENV: &str = "TOOL_FACTORY_CHECKS_RUN_AGAIN";
+pub const BUILDS_ITSELF_ENV: &str = "TOOL_FACTORY_BUILDS_ITSELF";
+pub const WAITS_FOR_GO: &str = "waits_for_go";
 pub const RUN_TESTS: &str = "run_tests";
 pub const STARTS_NOTHING: &str = "starts_nothing";
 pub const PREPARED: &str = "prepared.txt";
@@ -91,6 +93,18 @@ fn main() -> ExitCode {
     };
     let factory = match std::env::var_os(PROVES_NEW_TESTS_ENV) {
         Some(_) => proves_new_tests(factory),
+        None => factory,
+    };
+    let factory = match std::env::var_os(BUILDS_ITSELF_ENV) {
+        Some(_) => factory
+            .keeps_its_build_current(KeepsCurrent {
+                memory_needed: 1 << 20,
+                time_limit: SignedDuration::from_mins(5),
+            })
+            .owner_check(shell_check(
+                WAITS_FOR_GO,
+                "for tenth in $(seq 500); do [ -e go ] && exit 0; sleep 0.1; done; exit 1",
+            )),
         None => factory,
     };
     let factory = match std::env::var_os(PULLS_ENV) {

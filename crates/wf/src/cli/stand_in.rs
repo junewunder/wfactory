@@ -56,6 +56,7 @@ impl FactoryCommand {
             | FactoryCommand::Hook(_)
             | FactoryCommand::RunCheck(_)
             | FactoryCommand::NewTestsInACopy { .. }
+            | FactoryCommand::BuildItself
             | FactoryCommand::StandIn { .. } => false,
         }
     }

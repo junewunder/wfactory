@@ -36,6 +36,7 @@ mod no_state;
 mod on_machine;
 mod opened;
 mod output;
+mod own_build;
 mod owner_take;
 #[cfg(test)]
 mod page_names;
@@ -83,6 +84,7 @@ pub use crate::hand::Hand;
 pub use crate::install::Install;
 pub use crate::logging::log_path;
 pub use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn, ToolScope, harness_tools};
+pub use crate::own_build::KeepsCurrent;
 pub use crate::run_copy::{Holds, RunCopy};
 pub use crate::schedule::{CommandFn, EveryFn, ExitCodeFn, Handler, PROBES_FUNCTION};
 pub use crate::tool_answer::ANSWER_LIMIT_BYTES;

@@ -334,6 +334,15 @@ impl Factory {
                 crate::new_tests::IN_A_COPY,
                 |state_dir, _, _| crate::new_tests::prove_in_a_copy(state_dir, base, command),
             ),
+            FactoryCommand::BuildItself => crate::run(
+                &cli.global,
+                crate::own_build::COMMAND,
+                |state_dir, clock, _| {
+                    let main = crate::logging::main_checkout()?;
+                    crate::own_build::build_itself(&self.install()?, &main, state_dir, clock)?;
+                    Ok(ExitCode::SUCCESS)
+                },
+            ),
             FactoryCommand::StandIn { checkout, words } => self
                 .stands_in(checkout, words)
                 .and_then(|stands_in| Output::of(false).show(&stands_in))
@@ -356,6 +365,7 @@ impl Factory {
         crate::schedule::check_own_help(&self.commands)?;
         self.scoped = self.checked_scopes()?;
         self.refused_owner_checks()?;
+        self.checked_own_build()?;
         self.probes = self.all_probes();
         self.pull_requests_every = None;
         crate::schedule::check_probes(&self.probes, &self.scheduled)?;

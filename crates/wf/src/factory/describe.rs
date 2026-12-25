@@ -399,6 +399,16 @@ impl Factory {
                 bytes,
             ),
             limit(
+                "keeps_its_build_current",
+                "memory the build of the factory's own code waits for, when tool servers start one",
+                &self.keeps_its_build_current,
+                |build| {
+                    build.map_or(Amount::Whether(false), |build| {
+                        Amount::Bytes(build.memory_needed)
+                    })
+                },
+            ),
+            limit(
                 "stack_lander_keeps_at_most",
                 "ignored files the stack lander's tree keeps between gates",
                 &self.stack_lander_keeps,

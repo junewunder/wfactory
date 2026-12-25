@@ -143,6 +143,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
         prepare: None,
         instructions_unheard: false,
         copies: lane::FilesCopies::new(),
+        moves: None,
         proving: crate::new_tests::Proving::default(),
     };
     let asked = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call});

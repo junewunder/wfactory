@@ -233,6 +233,10 @@ impl FilesCopies {
         FilesCopies::default()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     fn made_for(&self, asked: &str) -> Option<JobId> {
         self.0
             .iter()

@@ -176,6 +176,7 @@ pub struct Policy {
     pub memory_settle: SignedDuration,
     pub slots: BTreeMap<String, u32>,
     pub machine_file: Option<PathBuf>,
+    pub cpu_weight: Option<u32>,
 }
 
 pub const DEFAULT_LAUNCH_TIMEOUT: SignedDuration = SignedDuration::from_secs(30);
@@ -198,6 +199,7 @@ impl Default for Policy {
             memory_settle: DEFAULT_MEMORY_SETTLE,
             slots: BTreeMap::new(),
             machine_file: None,
+            cpu_weight: None,
         }
     }
 }

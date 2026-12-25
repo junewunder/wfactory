@@ -13,6 +13,7 @@ fn describe(group: &str) -> Value {
         .env_remove("WF_STATE_DIR")
         .env_remove("TOOL_NO_DESCRIPTION")
         .env("TOOL_FACTORY_PROVES_NEW_TESTS", "1")
+        .env("TOOL_FACTORY_BUILDS_ITSELF", "1")
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");

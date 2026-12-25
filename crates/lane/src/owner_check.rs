@@ -68,6 +68,10 @@ impl OwnerChecks {
         OwnerChecks::default()
     }
 
+    pub fn has_one_not_heard_to_its_end(&self) -> bool {
+        !self.unreported.is_empty()
+    }
+
     pub(crate) fn verdict_on(
         &self,
         store: &mut Store,

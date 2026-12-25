@@ -143,6 +143,7 @@ pub(crate) fn serving<'a>(
         prepare: None,
         instructions_unheard: false,
         copies: lane::FilesCopies::new(),
+        moves: None,
         proving: Proving {
             in_owners_sessions: true,
             ..Proving::default()

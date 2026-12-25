@@ -110,6 +110,7 @@ impl Factory {
                 .any(|function| function.name == REMOTE_BRANCHES_FUNCTION),
             "holds_messages_in" => self.quiet_hours.is_some(),
             "job_outputs_at_most" => by_factory(&self.job_outputs_at_most),
+            "keeps_its_build_current" => by_factory(&self.keeps_its_build_current),
             "keeps_the_choice_of_worker" => by_factory(&self.keeps_the_choice_of_worker),
             "max_session_time" => by_factory(&self.max_session_time),
             "max_sessions" => by_factory(&self.max_sessions),
@@ -195,6 +196,12 @@ mod tests {
         }),
         ("holds_messages_in", |f| f.holds_messages_in(|| None)),
         ("job_outputs_at_most", |f| f.job_outputs_at_most(1)),
+        ("keeps_its_build_current", |f| {
+            f.keeps_its_build_current(crate::KeepsCurrent {
+                memory_needed: 1,
+                time_limit: SignedDuration::from_hours(1),
+            })
+        }),
         ("keeps_the_choice_of_worker", |f| {
             f.keeps_the_choice_of_worker("ask")
         }),
