@@ -5,6 +5,7 @@ pub mod forced_push;
 pub mod generated;
 mod git;
 mod git_words;
+pub mod heavy;
 pub mod kept;
 pub mod killing;
 pub mod no_verify;
@@ -27,6 +28,7 @@ pub fn all() -> Vec<Guard> {
         earlier_edits::untouched(),
         earlier_edits::mixed(),
         killing::guard(),
+        heavy::guard::<heavy::NoneListed>(),
         shared_stash::guard(),
         forced_push::guard(),
         waiting::guard(),

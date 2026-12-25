@@ -69,7 +69,7 @@ mod tests {
     use super::*;
 
     const SAYS_IT_DID_NOT_RUN: &str = concat!("\"Not", " run");
-    const LEFT_TO_THE_REPOSITORY: [&str; 0] = [];
+    const LEFT_TO_THE_REPOSITORY: &[&str] = &[crate::heavy::NAME];
 
     #[test]
     fn every_ready_made_guard_is_in_a_pack_or_named_as_the_repositorys_own_choice() {
