@@ -113,6 +113,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A cache entry is what one writer committed under a key",
     },
     Promise {
+        name: "only-landed-remote-branches-go",
+        opening: "A branch on the remote is deleted only where the factory asked for it",
+    },
+    Promise {
         name: "a-named-backup-is-whole",
         opening: "A backup has its name only once it is whole",
     },
