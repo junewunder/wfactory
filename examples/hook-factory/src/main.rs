@@ -98,6 +98,11 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = if std::env::var_os("HOOK_QUESTIONS").is_some() {
+        guides::answers_questions::<Handbook>(factory)
+    } else {
+        factory
+    };
     let factory = if std::env::var_os("HOOK_START_LINES").is_some() {
         START_LINES.into_iter().fold(factory, Factory::start_line)
     } else {
@@ -160,6 +165,12 @@ fn main() -> ExitCode {
     } else {
         factory.main(wf::revision!())
     }
+}
+
+struct Handbook;
+
+impl guides::Docs for Handbook {
+    const FILES: &'static [&'static str] = &["handbook/**/*.md"];
 }
 
 struct OneForUnits;

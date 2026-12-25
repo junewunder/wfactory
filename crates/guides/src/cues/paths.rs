@@ -65,7 +65,7 @@ fn own_tree() -> Option<WorkTree> {
     WorkTree::around(&std::env::current_dir().ok()?)
 }
 
-pub(super) fn tree_of_ours_around(folder: &Path) -> Option<WorkTree> {
+pub fn tree_of_ours_around(folder: &Path) -> Option<WorkTree> {
     let own = own_tree()?;
     WorkTree::around(folder).filter(|tree| tree.repository == own.repository)
 }
@@ -130,6 +130,15 @@ pub fn that_match_none_of<'a>(globs: &'a [String], files: &[PathBuf]) -> Vec<&'a
         })
         .map(String::as_str)
         .collect()
+}
+
+pub fn that_match_one_of(globs: &[&str], files: Vec<PathBuf>) -> anyhow::Result<Vec<PathBuf>> {
+    let matchers = globs
+        .iter()
+        .map(|glob| matcher(glob))
+        .collect::<Result<Vec<GlobMatcher>, _>>()?;
+    let is_named = |file: &PathBuf| matchers.iter().any(|matcher| matcher.is_match(file));
+    Ok(files.into_iter().filter(is_named).collect())
 }
 
 #[cfg(test)]

@@ -114,7 +114,7 @@ fn whole_ones_in(top: &Path, folder: &Path) -> Vec<Guide> {
         .collect()
 }
 
-fn is_a_guides_file(file: &Path) -> bool {
+pub fn is_a_guides_file(file: &Path) -> bool {
     file.extension().is_some_and(|found| found == EXTENSION)
         && file
             .parent()

@@ -1677,3 +1677,30 @@ fn the_recap_of_a_forgotten_session_is_gone_and_is_not_made_again() {
         .collect();
     assert_eq!(kept, [format!("claude-code.{OTHER}.json")]);
 }
+
+#[test]
+fn a_question_no_guide_answered_leaves_with_the_session_that_asked_it() {
+    let checkout = Checkout::new();
+    let asks = |mark: &str| {
+        tracing::info!(name: "guide.not_found", question = format!("how to {mark}?"), "guide.not_found");
+    };
+    checkout.log(|| {
+        let holder = format!("{}{OWNERS}", lane::CLAUDE_HOLDER_PREFIX);
+        tracing::info!(name: "mcp.owner_session_started", owner_session = "0193abc", holder, "mcp.owner_session_started");
+        tracing::info_span!("tool", owner_session = "0193abc", tool = "ask_guides")
+            .in_scope(|| asks(MARK));
+        let (unit, attempt) = (LANES_UNIT, 1);
+        tracing::info!(name: "session.ended", unit, attempt, job = LANES_JOB, session = LANES, "session.ended");
+        tracing::info_span!("tool", unit, attempt, tool = "ask_guides")
+            .in_scope(|| asks(OTHERS_MARK));
+    });
+
+    checkout.forget(&["--session", OWNERS]);
+
+    assert_eq!(checkout.files_with(MARK), [""; 0]);
+    assert!(!checkout.files_with(OTHERS_MARK).is_empty());
+
+    checkout.forget(&["--session", LANES]);
+
+    assert_eq!(checkout.files_with(OTHERS_MARK), [""; 0]);
+}

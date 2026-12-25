@@ -1,21 +1,26 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod ask;
 mod checkout;
 mod command;
 mod correction;
 mod cues;
 mod given;
 mod guide;
+mod passages;
+mod ranking;
 mod used;
 
 use wf::Factory;
 use wf::hook::Handler;
 
+pub use crate::ask::Docs;
 pub use crate::checkout::{InCheckout, in_checkout};
 pub use crate::given::{EveryGuide, ForUnits, Given};
 pub use crate::guide::{BODY_MAX_WORDS, Guide};
 
 pub const NAME: &str = facts::GUIDES;
+const ASKED_FOR: &str = "guides-asked-for";
 
 pub fn register(factory: Factory) -> Factory {
     register_for::<EveryGuide>(factory)
@@ -23,6 +28,14 @@ pub fn register(factory: Factory) -> Factory {
 
 pub fn takes_corrections(factory: Factory) -> Factory {
     factory.tool(correction::tool())
+}
+
+pub fn answers_questions<D: Docs>(factory: Factory) -> Factory {
+    factory.tool(ask::tool::<D>()).on_hook_where(
+        ASKED_FOR,
+        given::were_perhaps_asked_for,
+        Handler::WithoutStore(given::note_those_asked_for),
+    )
 }
 
 pub fn register_for<U: ForUnits>(factory: Factory) -> Factory {

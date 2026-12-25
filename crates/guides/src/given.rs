@@ -8,6 +8,7 @@ use logdb::EventRow;
 use wf::Hand;
 use wf::hook::{Answer, Event, Moment, StartedBy, StateDir, Step};
 
+use crate::ask;
 use crate::cues::{self, By, Called};
 
 pub const DELIVERED: &str = "guide.delivered";
@@ -76,9 +77,35 @@ pub fn give<U: ForUnits>(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<A
     deliver(event, hand, called)
 }
 
+pub fn were_perhaps_asked_for(event: &Event, _: &StateDir) -> bool {
+    !event.session.is_empty() && ask::was_answered(event)
+}
+
+pub fn note_those_asked_for(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
+    let returned = ask::guides_in_the_answer(event)?.into_iter();
+    let called = returned.map(|guide| Called {
+        guide,
+        by: By::Question,
+    });
+    note_new_ones(event, hand, called.collect())?;
+    Ok(Answer::Nothing)
+}
+
 fn deliver(event: &Event, hand: &Hand<'_, ()>, called: Vec<Called>) -> anyhow::Result<Answer> {
-    if called.is_empty() {
+    let bodies = note_new_ones(event, hand, called)?;
+    if bodies.is_empty() {
         return Ok(Answer::Nothing);
+    }
+    Ok(Answer::ForAgent(bodies.join("\n\n")))
+}
+
+fn note_new_ones(
+    event: &Event,
+    hand: &Hand<'_, ()>,
+    called: Vec<Called>,
+) -> anyhow::Result<Vec<String>> {
+    if called.is_empty() {
+        return Ok(Vec::new());
     }
     let lock = locked(hand.state_dir())?;
     let context = Context::of(event, hand.state_dir())?;
@@ -92,6 +119,7 @@ fn deliver(event: &Event, hand: &Hand<'_, ()>, called: Vec<Called>) -> anyhow::R
         let (path, words) = match by {
             By::Path(path) => (Some(path.display().to_string()), None),
             By::Words(words) => (None, Some(words)),
+            By::Question => (None, None),
         };
         tracing::info!(
             name: DELIVERED,
@@ -108,11 +136,10 @@ fn deliver(event: &Event, hand: &Hand<'_, ()>, called: Vec<Called>) -> anyhow::R
         );
         bodies.push(guide.body);
     }
-    if bodies.is_empty() {
-        return Ok(Answer::Nothing);
+    if !bodies.is_empty() {
+        hold_until_the_hook_ends(lock);
     }
-    hold_until_the_hook_ends(lock);
-    Ok(Answer::ForAgent(bodies.join("\n\n")))
+    Ok(bodies)
 }
 
 fn note_the_compaction(event: &Event, state_dir: &Path) -> anyhow::Result<Answer> {

@@ -589,13 +589,21 @@ fn guides_beside_the_notes_start_no_more_git_than_the_notes_alone() {
 
 impl World {
     fn asks_a_server(&self, takes_corrections: bool, method: &str, params: &Value) -> Value {
+        let offers = takes_corrections.then_some("HOOK_CORRECTIONS");
+        self.asks_a_server_that_offers(offers, method, params)
+    }
+
+    fn asks_a_server_that_offers(
+        &self,
+        offers: Option<&str>,
+        method: &str,
+        params: &Value,
+    ) -> Value {
         let mut command = self.command(&["mcp"]);
         command
             .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("T3CODE_THREAD_ID");
-        if takes_corrections {
-            command.env("HOOK_CORRECTIONS", "1");
-        }
+            .env_remove("T3CODE_THREAD_ID")
+            .envs(offers.map(|name| (name, "1")));
         let mut server = command.spawn().unwrap();
         let asked = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
         writeln!(server.stdin.take().unwrap(), "{asked}").unwrap();
@@ -859,4 +867,153 @@ fn a_look_for_guides_that_hangs_ends_at_the_hooks_limit_and_is_logged() {
     let late = world.logged("hook.over_time");
     assert_eq!(late.len(), 1, "{late:?}");
     assert_eq!(late[0]["handler"], "guides");
+}
+
+const PASSAGE_ENDS: &str = "\n\n---\n\n";
+const ANSWER_LIMIT_BYTES: usize = 32 * 1024;
+
+impl World {
+    fn is_asked(&self, question: &str) -> (bool, String) {
+        let call = json!({"name": "ask_guides", "arguments": {"question": question}});
+        let answered = self.asks_a_server_that_offers(Some("HOOK_QUESTIONS"), "tools/call", &call);
+        (
+            answered["isError"] == true,
+            answered["content"][0]["text"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    fn answers(&self, question: &str) -> String {
+        let (refused, text) = self.is_asked(question);
+        assert!(!refused, "{text}");
+        text
+    }
+
+    fn hears_the_answer(&self, subagent: Option<&str>, answer: &str) -> String {
+        let mut hook = self.hook();
+        hook.env("HOOK_QUESTIONS", "1");
+        let mut input = json!({
+            "session_id": "s", "cwd": self.repo(), "hook_event_name": "PostToolUse",
+            "tool_name": "mcp__wf__ask_guides", "tool_input": {"question": "q"},
+            "tool_response": [{"type": "text", "text": answer}],
+        });
+        if let Some(subagent) = subagent {
+            input["agent_id"] = json!(subagent);
+        }
+        let mut child = hook.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        printed(child)
+    }
+
+    fn lists_as_not_found(&self) -> Value {
+        let listed: Value = serde_json::from_slice(&self.asks("list").stdout).unwrap();
+        listed["not_found"].clone()
+    }
+}
+
+#[test]
+fn of_forty_sections_the_one_that_shares_only_the_rarest_word_is_among_the_three() {
+    let world = World::new();
+    let sections: Vec<String> = (0..40)
+        .map(|n| match n {
+            27 => String::from("## Part 27\n\nTrim the lantern at dusk.\n"),
+            _ => format!("## Part {n}\n\nA reader greets the clerk, then folds a card.\n"),
+        })
+        .collect();
+    world.put("handbook/parts/all.md", &sections.join("\n"));
+    let answer = world.answers("Which reader greets the clerk who folds a card by the lantern?");
+    let passages: Vec<&str> = answer.split(PASSAGE_ENDS).collect();
+    assert_eq!(passages.len(), 3, "{answer}");
+    assert_eq!(
+        passages[0],
+        "handbook/parts/all.md, line 109: Part 27\n\nTrim the lantern at dusk."
+    );
+}
+
+#[test]
+fn a_question_nothing_answers_says_what_was_searched_and_is_listed_until_a_guide_answers_it() {
+    let world = World::new();
+    world.put("handbook/a.md", "# Cards\n\nFold them.\n");
+    world.put("elsewhere/b.md", "# Lanterns\n\nTrim them.\n");
+    let question = "How do I trim\na lantern?";
+    let told = world.answers(question);
+    assert_eq!(world.answers(question), told);
+    let searched = "apps/a/guides/of-a.md, guides/top.md, handbook/a.md.";
+    assert!(told.starts_with("Nothing was found"), "{told}");
+    assert!(told.contains(searched), "{told}");
+    assert_eq!(world.logged("guide.not_found").len(), 2);
+    let missing = json!([{"question": "How do I trim a lantern?", "asked": 2}]);
+    assert_eq!(world.lists_as_not_found(), missing);
+    let shown = world.command(&["guides", "list"]).output().unwrap().stdout;
+    let shown = String::from_utf8(shown).unwrap();
+    assert!(
+        shown.contains("How do I trim a lantern? (asked 2 times)"),
+        "{shown}"
+    );
+    world.put("guides/lanterns.md", &guide("shared/**", "Trim at dusk."));
+    assert_eq!(world.lists_as_not_found(), json!([]));
+    let (refused, why) = world.is_asked("What is it about?");
+    assert!(refused && why.contains("names a subject"), "{why}");
+    assert_eq!(world.logged("guide.not_found").len(), 2);
+}
+
+#[test]
+fn a_section_over_the_limit_gives_its_beginning_and_the_line_to_read_on_from() {
+    let world = World::new();
+    let mut lines: Vec<String> = (0..4000).map(|n| format!("Card number {n}.")).collect();
+    lines[3000] = String::from("Trim the lantern.");
+    let page = format!("# Cards\n\n{}\n", lines.join("\n"));
+    world.put("handbook/a.md", &page);
+    world.put("handbook/b.md", "# Lantern\n\nIt is lit.\n");
+    let answer = world.answers("lantern");
+    assert!(
+        answer.len() <= ANSWER_LIMIT_BYTES && answer.len() > ANSWER_LIMIT_BYTES - 1000,
+        "{} bytes",
+        answer.len()
+    );
+    let [short, long] = answer.split(PASSAGE_ENDS).collect::<Vec<_>>()[..] else {
+        panic!("{answer}");
+    };
+    assert_eq!(short, "handbook/b.md, line 1: Lantern\n\nIt is lit.");
+    assert!(
+        long.starts_with("handbook/a.md, line 1: Cards\n\nCard number 0.\n"),
+        "{long}"
+    );
+    let (kept, ending) = long.rsplit_once("\n\n").unwrap();
+    let next = kept.lines().count() + 1;
+    assert_eq!(
+        ending,
+        format!(
+            "Cut here: read on from line {next} of handbook/a.md. Of the rest, line 3003 matches the question best:\nTrim the lantern."
+        )
+    );
+}
+
+#[test]
+fn a_guide_an_answer_holds_counts_as_given_to_the_one_that_asked() {
+    let world = World::new();
+    let answer = world.answers("How do I share?");
+    assert_eq!(answer, "guides/top.md, a guide: When it applies.\n\nShare.");
+    assert_eq!(world.hears_the_answer(SUBAGENT, &answer), "");
+    assert_eq!(world.hears_the_answer(SUBAGENT, &answer), "");
+    assert_eq!(
+        world.logged("guide.delivered"),
+        [json!({"session": "s", "subagent": "a1", "guide": "top"})]
+    );
+    assert_eq!(world.edits_as(SUBAGENT, "shared/x.rs"), "");
+    assert_eq!(context(&world.edits_as(PARENT, "shared/x.rs")), "Share.");
+    world.hears_the_answer(PARENT, "Nothing was found: guides/of-a.md");
+    assert_eq!(world.logged("guide.delivered").len(), 2);
+}
+
+#[test]
+fn the_tool_for_questions_is_served_only_where_the_factory_asks_for_it() {
+    let world = World::new();
+    let is_served = |offers| {
+        let listed = world.asks_a_server_that_offers(offers, "tools/list", &json!({}));
+        let tools = listed["tools"].as_array().unwrap();
+        tools.iter().any(|tool| tool["name"] == "ask_guides")
+    };
+    assert_eq!([Some("HOOK_QUESTIONS"), None].map(is_served), [true, false]);
 }
