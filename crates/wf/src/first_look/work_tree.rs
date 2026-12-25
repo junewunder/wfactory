@@ -9,7 +9,7 @@ use std::process::Stdio;
 use anyhow::{Context, bail};
 use jiff::Timestamp;
 
-use super::content::path_in;
+use super::content::{Listed, path_in};
 use super::record::path_of;
 use crate::start::git::changes_nothing_in;
 
@@ -20,6 +20,8 @@ const LINKED: &str = "worktrees";
 const INDEX: &str = "index";
 const HEAD: &str = "HEAD";
 const LOG_OF_HEAD: &str = "logs/HEAD";
+const MOVES_TO_ANOTHER: [&str; 5] = ["checkout", "clone", "reset", "switch", "branch"];
+const FAST_FORWARD: &str = "Fast-forward";
 const NOT_THERE: i32 = 1;
 const IGNORED: &[u8] = b"!!";
 const NEW_BLOB_FIELD: usize = 3;
@@ -34,6 +36,37 @@ pub struct WorkTree {
 pub(super) enum Committed {
     Blob(String),
     Deletion,
+}
+
+pub(crate) struct Made<'a> {
+    pub since: Timestamp,
+    pub until: Timestamp,
+    pub after: Option<&'a str>,
+    pub head_then: Option<&'a str>,
+}
+
+impl Made<'_> {
+    fn here(&self, log_of_head: &str) -> BTreeSet<String> {
+        let within = self.since.as_second()..=self.until.as_second();
+        log_of_head
+            .lines()
+            .filter_map(|line| {
+                let (moved, why) = line.split_once('\t')?;
+                let second: i64 = moved.rsplit(' ').nth(1)?.parse().ok()?;
+                let commit = moved.split(' ').nth(1)?;
+                (within.contains(&second) && makes_a_commit(why)).then(|| commit.to_owned())
+            })
+            .collect()
+    }
+}
+
+fn makes_a_commit(why: &str) -> bool {
+    let (act, about) = why.split_once(": ").unwrap_or((why, ""));
+    let verb = act.split(' ').next().unwrap_or_default();
+    let only_begins_or_ends = ["(start)", "(finish)", "(abort)"]
+        .iter()
+        .any(|part| act.ends_with(part));
+    !MOVES_TO_ANOTHER.contains(&verb) && !only_begins_or_ends && about != FAST_FORWARD
 }
 
 #[derive(Debug, Default)]
@@ -200,7 +233,7 @@ impl WorkTree {
         Ok(output.stdout)
     }
 
-    pub(super) fn head(&self) -> anyhow::Result<Option<String>> {
+    pub(crate) fn head(&self) -> anyhow::Result<Option<String>> {
         let output = changes_nothing_in(self.folder())
             .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
             .stdin(Stdio::null())
@@ -221,8 +254,56 @@ impl WorkTree {
         ))
     }
 
-    pub(super) fn status(&self) -> anyhow::Result<Vec<Vec<u8>>> {
-        self.status_with(&[], None)
+    pub(super) fn status(&self, listed: Listed) -> anyhow::Result<Vec<Vec<u8>>> {
+        match listed {
+            Listed::UntrackedFolders => self.status_with(&[], None),
+            Listed::EachFile => self.status_with(&["--untracked-files=all"], None),
+        }
+    }
+
+    pub(crate) fn paths_uncommitted(&self, listed: Listed) -> anyhow::Result<BTreeSet<PathBuf>> {
+        self.status(listed)?
+            .iter()
+            .map(|entry| path_in(entry).map(path_of))
+            .collect()
+    }
+
+    pub(crate) fn commits_on_no_remote(&self, made: &Made<'_>) -> anyhow::Result<usize> {
+        if self.head()?.is_none() || self.git(&["remote"], None, None)?.is_empty() {
+            return Ok(0);
+        }
+        let log = self.log_of_head()?;
+        let since = format!("--max-age={}", made.since.as_second());
+        let mut asked = vec!["rev-list", "--ignore-missing", &since];
+        match (&log, made.head_then) {
+            (Some(_), _) => asked.extend(["HEAD", "--branches"]),
+            (None, Some(head_then)) => asked.push(head_then),
+            (None, None) => return Ok(0),
+        }
+        asked.push("--not");
+        asked.extend(made.after);
+        asked.push("--remotes");
+        let answer = self.git(&asked, None, None)?;
+        let answer = String::from_utf8_lossy(&answer);
+        let unpushed: BTreeSet<&str> = answer.lines().collect();
+        Ok(match log {
+            None => unpushed.len(),
+            Some(log) => made
+                .here(&String::from_utf8_lossy(&log))
+                .iter()
+                .filter(|commit| unpushed.contains(commit.as_str()))
+                .count(),
+        })
+    }
+
+    fn log_of_head(&self) -> anyhow::Result<Option<Vec<u8>>> {
+        let file = self.git_folder()?.join(LOG_OF_HEAD);
+        match std::fs::read(&file) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            read => read
+                .map(Some)
+                .with_context(|| format!("cannot read {}", file.display())),
+        }
     }
 
     pub(super) fn uncommitted(&self, only: Option<&Path>) -> anyhow::Result<Uncommitted> {
@@ -315,5 +396,36 @@ impl WorkTree {
 
     pub(super) fn place(&self, path: &[u8]) -> PathBuf {
         self.folder().join(OsStr::from_bytes(path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+
+    use super::Made;
+
+    #[test]
+    fn only_a_commit_made_within_the_time_is_read_from_the_log_of_head() {
+        let log = "0 a A B <a@b> 99 +0000\tcommit (initial): before\n\
+                   a b A B <a@b> 100 +0100\tcommit: first: again\n\
+                   b c A B <a@b> 101 +0000\tcheckout: moving from main to side\n\
+                   c d A B <a@b> 102 +0000\trebase (start): checkout origin/main\n\
+                   d e A B <a@b> 103 +0000\trebase (pick): moved\n\
+                   e f A B <a@b> 104 +0000\trebase (finish): returning to refs/heads/side\n\
+                   f g A B <a@b> 105 +0000\tpull: Fast-forward\n\
+                   g h A B <a@b> 106 +0000\tcommit (merge): Fast-forward the clock\n\
+                   h i A B <a@b> 107 +0000\tcommit: after\n";
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let made = Made {
+            since: at(100),
+            until: at(106),
+            after: None,
+            head_then: None,
+        };
+        assert_eq!(
+            made.here(log).into_iter().collect::<Vec<_>>(),
+            ["b", "e", "h"]
+        );
     }
 }

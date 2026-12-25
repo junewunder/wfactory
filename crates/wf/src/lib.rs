@@ -23,6 +23,7 @@ mod install;
 mod issue_needs;
 mod job;
 mod job_run;
+pub mod last_look;
 mod like;
 mod logging;
 mod machine_limits;

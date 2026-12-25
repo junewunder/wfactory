@@ -1,5 +1,5 @@
 use std::cell::LazyCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,6 +17,7 @@ use crate::hook::issue_news::{self, ISSUE_NEWS};
 use crate::hook::missing_tools;
 use crate::hook::standing::Standings;
 use crate::hook::{Answer, Concerns, Event, Handler, Limits, Moment, StateDir, Step};
+use crate::last_look::AskedBy;
 use crate::mcp::ToolsOffered;
 use crate::opened::{Mark, Opened};
 use crate::output;
@@ -188,7 +189,7 @@ impl Factory {
                 let top = surroundings.root.clone();
                 opened.record_beside(&event, top, state_dir, clock())
             });
-            let start_lines = self.ask_start_lines(&event, clock(), limit);
+            let start_lines = self.ask_start_lines(&event, state_dir, clock(), limit);
             let issue_news =
                 tells_of_issues.then(|| self.ask_issue_news(named, &event, &surroundings));
             let hearing = hearing::hear(&asked, issue_news, &event, &surroundings, limit);
@@ -281,7 +282,13 @@ impl Factory {
         !self.start_lines.is_empty() && matches!(moment, Moment::SessionStarts(_))
     }
 
-    fn ask_start_lines(&self, event: &Event, now: Timestamp, limit: Duration) -> Option<Asked> {
+    fn ask_start_lines(
+        &self,
+        event: &Event,
+        state_dir: &Path,
+        now: Timestamp,
+        limit: Duration,
+    ) -> Option<Asked> {
         if !self.tells_the_start(&event.moment) {
             return None;
         }
@@ -291,7 +298,12 @@ impl Factory {
             (&self.remote, &self.branch),
             now,
             wait,
-        );
+        )
+        .asked_by(Opened::by_a_hook(event).map(|_| AskedBy {
+            app: event.app,
+            session: event.session.clone(),
+            state_dir: state_dir.to_path_buf(),
+        }));
         Some(start::ask(&self.start_lines, &start, wait))
     }
 }

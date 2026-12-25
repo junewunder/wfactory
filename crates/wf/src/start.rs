@@ -1,5 +1,6 @@
 mod checkout;
 pub(crate) mod git;
+mod left;
 #[cfg(test)]
 mod tests;
 
@@ -10,7 +11,9 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 
 pub use checkout::{BRANCH, DISTANCE, UNCOMMITTED};
+pub use left::LEFT;
 
+use crate::last_look::AskedBy;
 use git::{GitTime, OutOfTime};
 
 pub const DEFAULT_START_TEXT_BYTES: usize = 600;
@@ -39,6 +42,7 @@ pub struct Start {
     branch: String,
     now: Timestamp,
     git_time: GitTime,
+    asked_by: Option<AskedBy>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display, strum::IntoStaticStr)]
@@ -81,7 +85,12 @@ impl Start {
             branch: branch.to_owned(),
             now,
             git_time: GitTime::of(wait.saturating_sub(LEFT_TO_ANSWER_AFTER_GIT)),
+            asked_by: None,
         }
+    }
+
+    pub(crate) fn asked_by(self, asked_by: Option<AskedBy>) -> Start {
+        Start { asked_by, ..self }
     }
 
     pub fn folder(&self) -> &std::path::Path {
