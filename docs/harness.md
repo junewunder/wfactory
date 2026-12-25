@@ -719,8 +719,11 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 
 ## Working inside a harness
 
-- To move a factory to a newer wf, read the change note number at the end of what the old build's `--version` prints, move the pin, and run `<factory> changes --after 1` on the new build with that number.
+- To move a factory to a newer wf, run `<factory> update`, or `update --to REV` for one revision.
+  It moves the pin in a work tree of its own, prints the change notes in between, and commits on a branch only what builds and passes the harness crate's own tests.
   Each note says what changed and what to do.
+  Land that branch as you land any change: it pushes nothing and moves no run.
+  When it fails, mend and commit in the work tree it names.
   `<factory> update --check` says how far the pin is behind, and `status` repeats its last answer while the pin stays behind.
   Once the new pin is on the branch, `status` on every machine that has fetched it names the command that moves its run, until the run is on it.
   If the factory no longer compiles, run plain `wf` from the newer revision instead: it prints the same notes.

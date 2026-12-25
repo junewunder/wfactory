@@ -1,0 +1,2 @@
+What changed: Every factory's command `update` without --check moves its dependencies on wf to the newest commit, or to --to REV, in a work tree of its own, prints the change notes in between, and commits on a branch what builds and passes the harness crate's own tests.
+What to do: Nothing must change. Move the next wf with `update` in place of editing the pin by hand; the factory names its manifest with built_from.

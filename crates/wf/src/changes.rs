@@ -21,10 +21,37 @@ pub struct Changes {
 }
 
 #[derive(Debug, Serialize)]
-struct Change {
+pub struct Change {
     number: u32,
-    changed: &'static str,
-    to_do: &'static str,
+    changed: String,
+    to_do: String,
+}
+
+impl Change {
+    pub fn all_after(notes: &[Note<'_>], after: u32) -> Vec<Change> {
+        notes
+            .iter()
+            .filter(|note| note.number > after)
+            .map(|note| Change {
+                number: note.number,
+                changed: note.changed.to_owned(),
+                to_do: note.to_do.to_owned(),
+            })
+            .collect()
+    }
+
+    pub fn all_in_words(changes: &[Change]) -> String {
+        changes
+            .iter()
+            .map(|change| {
+                format!(
+                    "Change note {}\n{CHANGED} {}\n{TO_DO} {}\n",
+                    change.number, change.changed, change.to_do
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 }
 
 impl Changes {
@@ -32,15 +59,7 @@ impl Changes {
         Changes {
             after,
             latest: notes.last().map_or(0, |note| note.number),
-            notes: notes
-                .iter()
-                .filter(|note| note.number > after)
-                .map(|note| Change {
-                    number: note.number,
-                    changed: note.changed,
-                    to_do: note.to_do,
-                })
-                .collect(),
+            notes: Change::all_after(notes, after),
         }
     }
 }
@@ -53,16 +72,7 @@ impl Render for Changes {
                 self.after, self.latest
             );
         }
-        self.notes
-            .iter()
-            .map(|note| {
-                format!(
-                    "Change note {}\n{CHANGED} {}\n{TO_DO} {}\n",
-                    note.number, note.changed, note.to_do
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        Change::all_in_words(&self.notes)
     }
 }
 

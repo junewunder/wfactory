@@ -266,10 +266,21 @@ impl Install {
     }
 
     fn cargo_build(&self) -> String {
-        format!(
-            "cargo build --release --manifest-path {} --bin {}",
-            self.manifest, self.bin
-        )
+        self.build_words().join(" ")
+    }
+
+    pub(crate) fn build_words(&self) -> Vec<String> {
+        [
+            "cargo",
+            "build",
+            "--release",
+            "--manifest-path",
+            &self.manifest,
+            "--bin",
+            &self.bin,
+        ]
+        .map(String::from)
+        .to_vec()
     }
 
     pub fn cargo_run(&self) -> String {

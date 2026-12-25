@@ -81,10 +81,16 @@ pub struct SessionArgs {
 pub struct UpdateArgs {
     #[arg(
         long,
-        required = true,
-        help = "Only look: ask wf's repository and print the answer"
+        conflicts_with = "to",
+        help = "Only look: ask wf's repository how far the pin is behind and print the answer"
     )]
     pub check: bool,
+    #[arg(
+        long,
+        value_name = "REV",
+        help = "Move to this commit, tag or branch of wf's repository, not to the newest commit of its default branch"
+    )]
+    pub to: Option<String>,
 }
 
 #[derive(Debug, Args)]

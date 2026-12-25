@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use super::Factory;
 use crate::asked_for::{Asks, AsksForAnother};
 use crate::output::Output;
-use crate::update::{Answer, LastChecked};
+use crate::update::{Answer, Interrupted, LastChecked, Moving};
 
 impl Factory {
     pub(super) fn checks_for_a_newer_wf(
@@ -23,6 +23,51 @@ impl Factory {
         )?;
         out.show(&Answer::asked_now(&top, &manifest, state_dir, clock)?)?;
         Ok(ExitCode::SUCCESS)
+    }
+
+    pub(super) fn moves_to_another_wf(
+        &self,
+        to: Option<&str>,
+        state_dir: &Path,
+        clock: &dyn Fn() -> Timestamp,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        let install = self.install()?;
+        let root = crate::logging::main_checkout().context(
+            "update makes a work tree from the factory's branch, so run it inside the factory's git checkout",
+        )?;
+        let mut store = crate::commands::open_store(state_dir, clock())?;
+        let os = os::job_runner();
+        let mut jobs = jobs::Jobs::new(&mut store, &*os).with_policy(jobs::Policy {
+            memory_reserve: *self.memory_reserve,
+            machine_file: Some(jobs::machine_file()),
+            ..jobs::Policy::default()
+        });
+        let ended = Moving {
+            install: &install,
+            branch: &self.branch,
+            root: &root,
+            state_dir,
+            ended_by: &crate::job::ending_signals()?,
+            clock,
+        }
+        .to(to, &mut jobs);
+        let outcome = match ended {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let Some(Interrupted(signal)) = error.downcast_ref() else {
+                    return Err(error);
+                };
+                crate::output::error(&error);
+                return Ok(crate::job::ended_by_signal(*signal));
+            }
+        };
+        out.show(&outcome)?;
+        Ok(if outcome.failed() {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        })
     }
 
     pub(super) fn wf_behind(
