@@ -10,7 +10,7 @@ impl FactoryCommand {
         matches!(self, FactoryCommand::Down(_)) || self.only_reads_what_is_recorded()
     }
 
-    fn only_reads_what_is_recorded(&self) -> bool {
+    pub(super) fn only_reads_what_is_recorded(&self) -> bool {
         match self {
             FactoryCommand::Status(_)
             | FactoryCommand::News(_)
@@ -55,7 +55,7 @@ impl FactoryCommand {
 }
 
 impl Command {
-    fn only_reads_what_is_recorded(&self) -> bool {
+    pub(super) fn only_reads_what_is_recorded(&self) -> bool {
         match self {
             Command::Find { .. }
             | Command::Log { .. }

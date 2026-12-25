@@ -8,6 +8,7 @@ use super::Factory;
 use super::at::settle_or_warn;
 use crate::cli::{Global, StatusArgs};
 use crate::commands::open_store_to_show;
+use crate::no_state::WhereNoStateIs;
 use crate::output::Output;
 use crate::status::{AsksBriefly, LOG_LIMIT, Look, NotWritten, OUTSIDE_LIMIT, part};
 
@@ -18,16 +19,22 @@ impl Factory {
         global: &Global,
     ) -> anyhow::Result<ExitCode> {
         let began = os::call_began();
-        let state_dir = crate::logging::state_dir_in_time(global.state_dir.as_deref())?;
+        let found = crate::logging::find_state_dir_in_time(global.state_dir.as_deref())?;
         let found_in = began.elapsed();
-        crate::run_in(&state_dir, global, "status", |state_dir, clock, out| {
-            tracing::debug!(
-                name: "status.state_dir_found",
-                took_ms = u64::try_from(found_in.as_millis()).unwrap_or(u64::MAX),
-                "status.state_dir_found"
-            );
-            self.status(args, began, state_dir, clock, out)
-        })
+        crate::run_at(
+            &found,
+            WhereNoStateIs::Fails,
+            global,
+            "status",
+            |state_dir, clock, out| {
+                tracing::debug!(
+                    name: "status.state_dir_found",
+                    took_ms = u64::try_from(found_in.as_millis()).unwrap_or(u64::MAX),
+                    "status.state_dir_found"
+                );
+                self.status(args, began, state_dir, clock, out)
+            },
+        )
     }
 
     fn status(

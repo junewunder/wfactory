@@ -4,7 +4,8 @@ use std::process::Command;
 use serde_json::json;
 
 use super::{
-    CRATES_RELEASE, Client, HAS_HOOKS, Launched, OPENS, RELEASE, RUNS_COPY, a_worktrees_build, gbaa,
+    CRATES_RELEASE, Client, FINDS_NO_STATE, HAS_HOOKS, Launched, OPENS, RELEASE, RUNS_COPY,
+    a_worktrees_build, gbaa,
 };
 
 const FORK: &str = "https://github.com/somebody/gbaa.git";
@@ -174,6 +175,15 @@ fn a_forks_work_tree_gets_the_main_checkouts_build_and_never_its_own() {
         launched.hooked(&tree, &tree, None),
         format!("{RELEASE} hook claude-code heard hello\n")
     );
+}
+
+#[test]
+fn the_shim_in_a_forks_work_tree_runs_the_main_checkouts_build_with_no_state_yet() {
+    let launched = Launched::of_a_project_with_a_pull_request("harness/Cargo.toml");
+    let tree = launched.a_tree_of_the_pull_request();
+    launched.built(RELEASE, FINDS_NO_STATE, 0);
+    let (_, said, why) = launched.types(&tree, &["say", "a b"]);
+    assert_eq!(said, format!("{RELEASE} say a b heard \n"), "{why}");
 }
 
 #[test]

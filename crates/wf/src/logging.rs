@@ -13,6 +13,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{Layer, fmt};
 
 use crate::checkout_files::SurelyFound;
+use crate::no_state::{ChosenBy, StateDirFound};
 use crate::steps::Steps;
 
 pub const STATE_DIR_NAME: &str = ".wf";
@@ -84,12 +85,6 @@ impl Verbosity {
     }
 }
 
-pub fn resolve_state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> {
-    let dir = state_dir(flag_or_env)?;
-    create_state_dir(&dir)?;
-    Ok(dir)
-}
-
 pub fn create_state_dir(dir: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("cannot create the state directory {}", dir.display()))?;
@@ -117,42 +112,55 @@ fn keep_out_of_git(dir: &Path) -> std::io::Result<()> {
 }
 
 pub fn state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> {
-    if flag_or_env.is_none()
-        && let Some(dir) = SurelyFound::here().and_then(|found| found.state_dir())
-    {
-        return Ok(dir);
+    find_state_dir(flag_or_env).map(|found| found.dir)
+}
+
+pub fn find_state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<StateDirFound> {
+    if let Some(dir) = flag_or_env {
+        let variable = std::env::var_os(lane::WF_STATE_DIR);
+        return Ok(StateDirFound {
+            dir: dir.to_path_buf(),
+            chosen_by: ChosenBy::who_gave(dir, variable.as_deref()),
+        });
     }
-    Ok(match flag_or_env {
-        Some(dir) => dir.to_path_buf(),
-        None => match main_checkout() {
-            Ok(top) => top.join(STATE_DIR_NAME),
-            Err(NoMainCheckout::NotInCheckout) => std::env::current_dir()
+    let in_main = |dir| StateDirFound {
+        dir,
+        chosen_by: ChosenBy::MainCheckout,
+    };
+    if let Some(dir) = SurelyFound::here().and_then(|found| found.state_dir()) {
+        return Ok(in_main(dir));
+    }
+    match main_checkout() {
+        Ok(top) => Ok(in_main(top.join(STATE_DIR_NAME))),
+        Err(NoMainCheckout::NotInCheckout) => Ok(StateDirFound {
+            dir: std::env::current_dir()
                 .context("cannot read the current directory")?
                 .join(STATE_DIR_NAME),
-            Err(unrecorded) => {
-                return Err(unrecorded).context("cannot find the state directory, which defaults to .wf at the top of the main checkout: pass --state-dir to name it");
-            }
-        },
-    })
+            chosen_by: ChosenBy::CurrentDirectory,
+        }),
+        Err(unrecorded) => Err(unrecorded).context("cannot find the state directory, which defaults to .wf at the top of the main checkout: pass --state-dir to name it"),
+    }
 }
 
 const STATE_DIR_LIMIT: Duration = Duration::from_secs(2);
 
-pub fn state_dir_in_time(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> {
+pub fn find_state_dir_in_time(flag_or_env: Option<&Path>) -> anyhow::Result<StateDirFound> {
     let given = flag_or_env.map(Path::to_path_buf);
-    let asked = crate::status::within(STATE_DIR_LIMIT, move || state_dir(given.as_deref()));
-    let dir = match asked {
-        Some(found) => found?,
+    let asked = crate::status::within(STATE_DIR_LIMIT, move || find_state_dir(given.as_deref()));
+    match asked {
+        Some(found) => found,
         None => std::env::current_dir()
             .ok()
             .filter(|_| std::env::var_os("GIT_DIR").is_none())
             .and_then(|from| state_dir_without_git(&from))
+            .map(|dir| StateDirFound {
+                dir,
+                chosen_by: ChosenBy::MainCheckout,
+            })
             .with_context(|| {
                 format!("git gave no answer within {STATE_DIR_LIMIT:?}, and no checkout around this directory holds a state directory: pass --state-dir to name it")
-            })?,
-    };
-    create_state_dir(&dir)?;
-    Ok(dir)
+            }),
+    }
 }
 
 fn state_dir_without_git(from: &Path) -> Option<PathBuf> {
@@ -606,8 +614,10 @@ mod tests {
     fn a_given_state_dir_is_created() {
         let temp = tempfile::tempdir().unwrap();
         let wanted = temp.path().join("nested").join("state");
-        let resolved = super::resolve_state_dir(Some(&wanted)).unwrap();
-        assert_eq!(resolved, wanted);
+        let found = super::find_state_dir(Some(&wanted)).unwrap();
+        assert_eq!(found.dir, wanted);
+        assert!(!wanted.exists());
+        super::create_state_dir(&found.dir).unwrap();
         assert!(wanted.is_dir());
     }
 

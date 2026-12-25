@@ -9,7 +9,7 @@ use test_services::command_in_world;
 
 #[test]
 fn job_room_and_status_show_free_disk_on_the_state_directory_filesystem() {
-    let toy = Toy::unfiled(&RIGHT);
+    let toy = Toy::with_an_empty_state(&RIGHT);
     for command in [&["job", "room"][..], &["status"]] {
         let human = String::from_utf8(toy.toy(command).output().unwrap().stdout).unwrap();
         assert!(
@@ -27,8 +27,8 @@ fn job_room_and_status_show_free_disk_on_the_state_directory_filesystem() {
 }
 
 #[test]
-fn status_in_a_fresh_state_directory_prints_nothing_on_stderr_and_logs_what_it_observed() {
-    let toy = Toy::unfiled(&RIGHT);
+fn status_of_a_state_with_no_units_prints_nothing_on_stderr_and_logs_what_it_observed() {
+    let toy = Toy::with_an_empty_state(&RIGHT);
     let quiet = toy.toy(&["status"]).output().unwrap();
     assert!(quiet.status.success(), "{quiet:?}");
     assert_eq!(String::from_utf8(quiet.stderr).unwrap(), "");
@@ -239,6 +239,14 @@ impl Toy {
         toy
     }
 
+    fn with_an_empty_state(first_try: &[(&str, &str)]) -> Toy {
+        let toy = Toy::unfiled(first_try);
+        let state = toy.repo.join(".wf");
+        std::fs::create_dir(&state).unwrap();
+        drop(store::Store::open(&state.join("state.db"), uuid::Uuid::now_v7()).unwrap());
+        toy
+    }
+
     fn unfiled(first_try: &[(&str, &str)]) -> Toy {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
@@ -434,7 +442,7 @@ fn a_lane_and_a_lander_warn_and_keep_working_when_the_login_manager_refuses_slee
 
 #[test]
 fn a_lanes_scheduled_function_files_both_functions_and_the_lane_lands_them_on_the_remote() {
-    let toy = Toy::unfiled(&RIGHT);
+    let toy = Toy::with_an_empty_state(&RIGHT);
     assert!(toy.units().is_empty());
     let lane = toy.lane();
     let printed = String::from_utf8(lane.stdout).unwrap();

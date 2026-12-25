@@ -184,6 +184,9 @@ result unrelated
     }
 
     fn jobs(&self) -> Vec<Value> {
+        if !self.root.join(".wf/state.db").exists() {
+            return Vec::new();
+        }
         let listed = self.factory(&["--json", "job", "list"]);
         assert!(listed.status.success(), "{listed:?}");
         serde_json::from_slice(&listed.stdout).unwrap()

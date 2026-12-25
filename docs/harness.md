@@ -475,6 +475,12 @@ Everything it promises nothing about is the factory's own Rust.
   It reads this machine's list, one file for each factory in `~/.local/state/wf/factories`, which a command writes when it opens a factory's state.
   A state in a temporary folder or inside another factory's state directory is not entered, and neither is that of a trial.
   A test that sets `WF_ADMISSION_DIR` has a list of its own in that folder, and none when the folder is inside a git checkout, where the list would count as a change of the work.
+- A command that answers from the state, such as `status`, `news` or `job list`, makes nothing where there is no `state.db`.
+  It exits with 4 and names the directory it looked in, why it was that one and the commands that make the state; with `--json` it also prints an object with the field `no_state`.
+  `log` and `report tools` answer from the log, so they do the same only where there is no `log.db` either.
+  `mcp --install` makes an empty state where there is none, so a factory just set up answers.
+  A command that only reads and can answer without the state, such as `machine show` or `state-dir`, still answers and makes no `state.db`, though it makes the directory and its log.
+  Not covered: a command that writes, which makes the state wherever it is run, and a factory's own commands.
 - Git ignores the state directory, wherever in the repository it is.
   A command that opens one without a `.gitignore` writes one inside it that ignores everything there, and leaves one it finds as it is.
   Where it cannot write the file, it warns and goes on.

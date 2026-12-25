@@ -652,6 +652,7 @@ fn a_reviewers_calls_are_counted_apart_from_the_sessions_of_its_kind() {
 #[test]
 fn a_log_with_no_tool_calls_says_so() {
     let temp = tempfile::tempdir().unwrap();
+    drop(store::Store::open(&temp.path().join("state.db"), uuid::Uuid::now_v7()).unwrap());
     let output = command_in_world(env!("CARGO_BIN_EXE_wf"), temp.path())
         .args(["report", "tools"])
         .env("WF_STATE_DIR", temp.path())

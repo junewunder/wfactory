@@ -339,6 +339,6 @@ fn a_search_of_no_runs_is_refused() {
         .output()
         .unwrap();
     assert!(!refused.status.success(), "{refused:?}");
-    let listed: Value = answers(branch.world.usual(&["--json", "tracker", "list"]));
-    assert!(!listed.to_string().contains("culprit"), "{listed}");
+    let database = branch.world.at("state").join(wf::DATABASE_FILE);
+    assert!(!database.exists(), "no unit was filed");
 }

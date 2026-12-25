@@ -674,6 +674,7 @@ struct Launched {
 
 const OPENS: &str = "[ \"$1\" = job ] && exit 0";
 const CANNOT_OPEN: &str = "[ \"$1\" = job ] && exit 1";
+const FINDS_NO_STATE: &str = "[ \"$1\" = job ] && exit 4";
 
 impl Launched {
     fn new() -> Launched {
@@ -693,7 +694,7 @@ impl Launched {
                 "#!/bin/sh\n\
                  dir='{}'\n\
                  echo \"$*\" >>\"$dir/cargo-ran\"\n\
-                 [ \"$1\" = build ] || {{ [ -e \"$dir/cannot-open\" ] || exit 0; echo 'the state is newer' >&2; exit 1; }}\n\
+                 [ \"$1\" = build ] || {{ [ -e \"$dir/no-state\" ] && exit 4; [ -e \"$dir/cannot-open\" ] || exit 0; echo 'the state is newer' >&2; exit 1; }}\n\
                  for tenth in $(seq 300); do [ -e \"$dir/may-end\" ] && break; sleep 0.1; done\n\
                  [ -e \"$dir/fails\" ] && {{ printf 'warning: \"made\" up\\nerror: no \"such\\\\\" crate\\n\\n' >&2; exit 101; }}\n\
                  mkdir -p target/release && cp \"$dir/server\" {RELEASE}\n",
@@ -1003,6 +1004,28 @@ fn the_launcher_passes_over_a_build_that_cannot_open_the_state() {
     launched.built(RUNS_COPY, OPENS, 1);
     let (said, _) = launched.starts(&launched.main());
     assert_eq!(said, format!("{RUNS_COPY} mcp heard hello\n"));
+}
+
+#[test]
+fn the_launcher_starts_a_build_in_a_repository_with_no_state_yet() {
+    assert!(FINDS_NO_STATE.ends_with(&format!("exit {}", crate::no_state::NO_STATE_EXIT)));
+    let launched = Launched::new();
+    launched.built(RELEASE, FINDS_NO_STATE, 0);
+    let (said, _) = launched.starts(&launched.main());
+    assert_eq!(said, format!("{RELEASE} mcp heard hello\n"));
+}
+
+#[test]
+fn a_first_session_with_no_state_yet_gets_the_tools_of_the_build_made_for_it() {
+    let launched = Launched::new();
+    launched.set("no-state");
+    launched.set("may-end");
+    let mut client = launched.client();
+    client.initialize();
+    client.hears_that_the_tools_changed();
+    let listed = request(1, "tools/list", json!({}));
+    client.send(std::slice::from_ref(&listed));
+    assert_eq!(client.hear(), listed);
 }
 
 #[test]

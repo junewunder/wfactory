@@ -3,6 +3,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -15,6 +16,21 @@ const SINCE: &str = "and_since";
 const NOT_KNOWN: &str = "not_known";
 
 type Found = (String, bool, bool, bool, bool);
+
+static HOLDS_THE_DIGEST_OF_THE_FACTORY: LazyLock<PathBuf> = LazyLock::new(|| {
+    let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join("first_look_cache");
+    let aside = tempfile::tempdir().unwrap();
+    let made = command_in_world(env!("CARGO_BIN_EXE_hook-factory"), aside.path())
+        .args(["job", "sweep"])
+        .current_dir(aside.path())
+        .env("HOME", aside.path())
+        .env("WF_STATE_DIR", aside.path().join("state"))
+        .env("XDG_CACHE_HOME", &cache)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    cache
+});
 
 struct World {
     dir: tempfile::TempDir,
@@ -64,8 +80,8 @@ impl World {
         }
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "first"]);
-        let listed = world.command(&["tracker", "list"]).output().unwrap();
-        assert!(listed.status.success(), "{listed:?}");
+        let made = world.command(&["job", "sweep"]).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
         world
     }
 
@@ -92,6 +108,7 @@ impl World {
             .current_dir(self.repo())
             .env("HOME", self.folder(""))
             .env("WF_STATE_DIR", self.folder("state"))
+            .env("XDG_CACHE_HOME", &*HOLDS_THE_DIGEST_OF_THE_FACTORY)
             .env("HOOK_HANDLERS", "looks-first")
             .env("HOOK_LIMIT_MS", "60000")
             .env_remove("CLAUDE_PID")

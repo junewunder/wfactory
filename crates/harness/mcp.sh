@@ -177,8 +177,13 @@ own_builds() {
   ls -t "$top"/target/release/wfactory "$top"/crates/harness/target/release/wfactory 2>/dev/null
 }
 
+# A build that finds no state to open will make one.
+no_state_is_there_yet() {
+  [ $? -eq 4 ]
+}
+
 opens_the_state() {
-  "$1" job list </dev/null >/dev/null 2>&1
+  "$1" job list </dev/null >/dev/null 2>&1 || no_state_is_there_yet
 }
 
 build() {
@@ -188,7 +193,7 @@ build() {
   if {
     export CARGO_TERM_COLOR=never
     cargo build --release --manifest-path crates/harness/Cargo.toml --bin wfactory -q &&
-      cargo run -q --release --manifest-path crates/harness/Cargo.toml --bin wfactory -- job list >/dev/null
+      { cargo run -q --release --manifest-path crates/harness/Cargo.toml --bin wfactory -- job list >/dev/null || no_state_is_there_yet; }
   } </dev/null >"$kept/log" 2>&1 9>&-; then
     echo built >"$kept/outcome"
   else

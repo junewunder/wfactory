@@ -49,7 +49,7 @@ impl World {
 
     fn where_services_start() -> World {
         let mut world = World::new();
-        let made = world.toy(LEAVES_IT_OUT, None, &["tracker", "list"]);
+        let made = world.toy(LEAVES_IT_OUT, None, &["job", "sweep"]);
         assert!(made.status.success(), "{made:?}");
         let id: String = world.read("SELECT value FROM meta WHERE key = 'store_id'");
         let hex: String = id.chars().filter(char::is_ascii_hexdigit).collect();

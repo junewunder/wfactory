@@ -24,6 +24,19 @@ pub fn open_store_to_show(state_dir: &Path, now: Timestamp) -> anyhow::Result<St
     )
 }
 
+pub fn with_the_store_or_an_empty_one_aside<T>(
+    state_dir: &Path,
+    now: Timestamp,
+    read: impl FnOnce(&mut Store) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    if state_dir.join(DATABASE_FILE).try_exists()? {
+        return read(&mut open_store(state_dir, now)?);
+    }
+    let aside = tempfile::tempdir().context("cannot make a temporary directory")?;
+    let mut empty = open_store_with(aside.path(), now, Store::open)?;
+    read(&mut empty)
+}
+
 pub fn open_store_being_restored(staging: &Path, now: Timestamp) -> anyhow::Result<Store> {
     open_store_with(staging, now, Store::open)
 }
