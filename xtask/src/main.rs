@@ -11,6 +11,7 @@ mod docs_lint;
 mod endless_wait_lint;
 mod experiment_records;
 mod files;
+mod job_runner_lint;
 mod ledger;
 mod machine_diagrams;
 mod machine_first;
@@ -70,6 +71,7 @@ const STEPS: &[Step] = &[
     Step::reads("fake program lint", program_lint::check),
     Step::reads("test world lint", world_lint::check),
     Step::reads("endless wait lint", endless_wait_lint::check),
+    Step::reads("job runner lint", job_runner_lint::check),
     Step::reads("query name lint", query_lint::check),
     Step::reads("checked-out commit lint", revision_lint::check),
     Step::reads_commits_too("store migration lint", migration_lint::check),

@@ -215,7 +215,7 @@ fn machine(asked: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     let since = since(asked, now)?;
     let limits = jobs::MachineLimits::read(&jobs::machine_file())?;
     let memory = MachineMemory::of(
-        os::Systemd::new().memory_total(),
+        os::job_runner().memory_total(),
         limits.memory_reserve.unwrap_or(hand.memory_reserve()),
     );
     let store = Store::open_to_read(&hand.state_dir().join(wf::DATABASE_FILE))?;

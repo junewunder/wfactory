@@ -92,6 +92,17 @@ pub(super) fn go_on(
 }
 
 impl Factory {
+    pub(super) fn answers_down(
+        &self,
+        args: &DownArgs,
+        acting: &Acting,
+        state_dir: &Path,
+        clock: &dyn Fn() -> Timestamp,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        self.down(&crate::up::systemd(), args, acting, state_dir, clock, out)
+    }
+
     pub(super) fn down(
         &self,
         os: &dyn Os,

@@ -13,6 +13,7 @@ use crate::held::{
 use crate::jobs_slice::{JOBS_SLICE, JobsSlice};
 use crate::launch::{LAUNCH_LIMITS, Launch, LaunchLimits, Placed};
 use crate::line::{line_beside, read_line};
+use crate::locks::read_job_of_process;
 use crate::memory::{read_meminfo, read_total, read_within};
 use crate::promised::{
     ADMISSION_WAIT, ADMITTED_IN_ENV, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
@@ -27,8 +28,8 @@ use crate::show::{
 use crate::{
     ADMISSION_DIR_ENV, Admission, Admits, ForgetError, HeldFolder, InLine, InstallError, Installed,
     JobName, JobSpec, Lingering, Memory, NotAdmitted, OTHER_FACTORIES_ENV, Observed, Os, Promised,
-    Reserved, Service, StartError, TimedCommand, Unreachable, systemd_unit_env, systemd_unit_text,
-    timed_service_text, timer_unit, timer_unit_text,
+    Reserved, SERVICE_MANAGER, Service, StartError, TimedCommand, Unreachable, systemd_unit_env,
+    systemd_unit_text, timed_service_text, timer_unit, timer_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
@@ -118,10 +119,6 @@ impl Systemd {
         self
     }
 
-    pub fn memory_total(&self) -> Memory {
-        read_total(&self.meminfo(), self.limit)
-    }
-
     fn meminfo(&self) -> PathBuf {
         self.meminfo
             .clone()
@@ -192,10 +189,6 @@ impl Systemd {
         self
     }
 
-    pub fn admits(&self) -> &Admits {
-        &self.admits
-    }
-
     pub fn with_limit(mut self, limit: Duration) -> Systemd {
         self.limit = limit;
         self.with_read_limits(ReadLimits::each(limit))
@@ -237,7 +230,8 @@ impl Systemd {
     }
 
     fn systemctl(&self, args: &[&str], unit: &str) -> Result<Ran, Unreachable> {
-        Ok(self.systemctl_within(args, unit, self.limit)?)
+        self.systemctl_within(args, unit, self.limit)
+            .map_err(unanswered)
     }
 
     pub(crate) fn systemctl_within(
@@ -260,11 +254,14 @@ impl Systemd {
         limit: Duration,
     ) -> Result<(), ForgetError> {
         let unit = name.systemd_unit();
-        let ran = self.systemctl_within(args, &unit, limit)?;
+        let ran = self
+            .systemctl_within(args, &unit, limit)
+            .map_err(not_forgotten)?;
         if ran.succeeded() || ran.stderr.contains(NOT_LOADED) {
             Ok(())
         } else {
             Err(ForgetError::Failed {
+                runner: SERVICE_MANAGER,
                 why: refusal(&format!("systemctl {} {unit}", args.join(" ")), &ran),
             })
         }
@@ -272,9 +269,12 @@ impl Systemd {
 
     fn stop_timeout_of(&self, name: &JobName) -> Result<Duration, ForgetError> {
         let unit = name.systemd_unit();
-        let ran = self.systemctl_reads(&["show", "-p", STOP_TIMEOUT_PROPERTY], &unit)?;
+        let ran = self
+            .systemctl_reads(&["show", "-p", STOP_TIMEOUT_PROPERTY], &unit)
+            .map_err(not_forgotten)?;
         if !ran.succeeded() {
             return Err(ForgetError::Failed {
+                runner: SERVICE_MANAGER,
                 why: refusal(&format!("systemctl show {unit}"), &ran),
             });
         }
@@ -288,6 +288,7 @@ impl Systemd {
             Ok(())
         } else {
             Err(Unreachable {
+                runner: SERVICE_MANAGER,
                 why: refusal(&format!("systemctl {} {unit}", args.join(" ")), &ran),
             })
         }
@@ -319,6 +320,7 @@ impl Systemd {
             return Ok(());
         }
         Err(Unreachable {
+            runner: SERVICE_MANAGER,
             why: refusal(&format!("systemctl {} {unit}", args.join(" ")), &ran),
         })
     }
@@ -337,6 +339,7 @@ impl Systemd {
             Ok(())
         } else {
             Err(Unreachable {
+                runner: SERVICE_MANAGER,
                 why: refusal("systemctl daemon-reload", &ran),
             })
         }
@@ -344,9 +347,12 @@ impl Systemd {
 
     fn loaded_an_earlier_file(&self, name: &JobName) -> Result<bool, Unreachable> {
         let unit = name.systemd_unit();
-        let ran = self.systemctl_reads(&["show", "-p", LOADED_AN_EARLIER_FILE], &unit)?;
+        let ran = self
+            .systemctl_reads(&["show", "-p", LOADED_AN_EARLIER_FILE], &unit)
+            .map_err(unanswered)?;
         if !ran.succeeded() {
             return Err(Unreachable {
+                runner: SERVICE_MANAGER,
                 why: refusal(&format!("systemctl show {unit}"), &ran),
             });
         }
@@ -362,9 +368,12 @@ impl Systemd {
         let mut looks_left = UNLOAD_LOOKS;
         let mut failure_kept = true;
         loop {
-            let ran = self.systemctl_reads(&["show", "-p", LEFT_LOADED_PROPERTIES], &unit)?;
+            let ran = self
+                .systemctl_reads(&["show", "-p", LEFT_LOADED_PROPERTIES], &unit)
+                .map_err(not_forgotten)?;
             if !ran.succeeded() {
                 return Err(ForgetError::Failed {
+                    runner: SERVICE_MANAGER,
                     why: refusal(&format!("systemctl show {unit}"), &ran),
                 });
             }
@@ -379,6 +388,7 @@ impl Systemd {
             }
             if looks_left == 0 {
                 return Err(ForgetError::Failed {
+                    runner: SERVICE_MANAGER,
                     why: format!(
                         "{unit} stopped but was still loaded after {UNLOAD_LOOKS} more looks {UNLOAD_POLL:?} apart: {}",
                         ran.stdout.trim().replace('\n', " ")
@@ -508,7 +518,31 @@ fn prefixed(prefix: &str, path: &Path) -> OsString {
     joined
 }
 
+fn unanswered(error: RunError) -> Unreachable {
+    error.unreachable(SERVICE_MANAGER)
+}
+
+fn not_forgotten(error: RunError) -> ForgetError {
+    error.not_forgotten_by(SERVICE_MANAGER)
+}
+
 impl Os for Systemd {
+    fn runner_name(&self) -> &'static str {
+        SERVICE_MANAGER
+    }
+
+    fn job_of_process(&self, pid: u32) -> Option<JobName> {
+        read_job_of_process(pid)
+    }
+
+    fn admits(&self) -> &Admits {
+        &self.admits
+    }
+
+    fn memory_total(&self) -> Memory {
+        read_total(&self.meminfo(), self.limit)
+    }
+
     fn names_other_factories(&self) -> bool {
         self.names_other_factories
     }
@@ -519,12 +553,14 @@ impl Os for Systemd {
         }
         if let Some(why) = fence_refusal(spec) {
             return Err(StartError::SandboxRefused {
+                runner: SERVICE_MANAGER,
                 name: spec.name.clone(),
                 message: why,
             });
         }
         let host = match spec.sandbox {
             Some(_) => Host::here().map_err(|why| StartError::SandboxRefused {
+                runner: SERVICE_MANAGER,
                 name: spec.name.clone(),
                 message: why,
             })?,
@@ -536,6 +572,7 @@ impl Os for Systemd {
             Launch::Refused(ran) => refusal("systemd-run", &ran),
             Launch::NotAsked(message) => {
                 return Err(StartError::NotAsked {
+                    runner: SERVICE_MANAGER,
                     name: spec.name.clone(),
                     message,
                 });
@@ -543,11 +580,13 @@ impl Os for Systemd {
         };
         if spec.sandbox.is_some() {
             Err(StartError::SandboxRefused {
+                runner: SERVICE_MANAGER,
                 name: spec.name.clone(),
                 message: refused,
             })
         } else {
             Err(StartError::Refused {
+                runner: SERVICE_MANAGER,
                 name: spec.name.clone(),
                 message: refused,
             })
@@ -588,10 +627,12 @@ impl Os for Systemd {
 
     fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
         let pattern = format!("{prefix}*.service");
-        let ran =
-            self.systemctl_reads(&["list-units", "--all", "--plain", "--no-legend"], &pattern)?;
+        let ran = self
+            .systemctl_reads(&["list-units", "--all", "--plain", "--no-legend"], &pattern)
+            .map_err(unanswered)?;
         if !ran.succeeded() {
             return Err(Unreachable {
+                runner: SERVICE_MANAGER,
                 why: refusal(&format!("systemctl list-units {pattern}"), &ran),
             });
         }
@@ -636,9 +677,12 @@ impl Os for Systemd {
 
     fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable> {
         let unit = name.systemd_unit();
-        let ran = self.systemctl_reads(&["show", "-p", CPU_PROPERTY], &unit)?;
+        let ran = self
+            .systemctl_reads(&["show", "-p", CPU_PROPERTY], &unit)
+            .map_err(unanswered)?;
         if !ran.succeeded() {
             return Err(Unreachable {
+                runner: SERVICE_MANAGER,
                 why: refusal(&format!("systemctl show {unit}"), &ran),
             });
         }
@@ -653,9 +697,12 @@ impl Os for Systemd {
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
         self.admits.lock()?;
         let pattern = format!("{JOB_PREFIX}*.service");
-        let ran = self.systemctl_reads(&["show", "-p", PROMISED_PROPERTIES], &pattern)?;
+        let ran = self
+            .systemctl_reads(&["show", "-p", PROMISED_PROPERTIES], &pattern)
+            .map_err(unanswered)?;
         if !ran.succeeded() {
             return Err(Unreachable {
+                runner: SERVICE_MANAGER,
                 why: refusal(&format!("systemctl show {pattern}"), &ran),
             });
         }
@@ -734,6 +781,7 @@ impl Os for Systemd {
             Ok(())
         } else {
             Err(Unreachable {
+                runner: SERVICE_MANAGER,
                 why: refusal(&format!("systemctl {verb} {unit}"), &ran),
             })
         }
@@ -779,9 +827,12 @@ impl Os for Systemd {
     }
 
     fn manager_answers(&self) -> Result<(), Unreachable> {
-        let ran = self.systemctl_reads(&["show", "--property"], MANAGER_VERSION)?;
+        let ran = self
+            .systemctl_reads(&["show", "--property"], MANAGER_VERSION)
+            .map_err(unanswered)?;
         if !ran.succeeded() {
             return Err(Unreachable {
+                runner: SERVICE_MANAGER,
                 why: refusal("systemctl --user show", &ran),
             });
         }
@@ -793,15 +844,19 @@ impl Os for Systemd {
         match version {
             Some(version) if !version.is_empty() => Ok(()),
             _ => Err(Unreachable {
+                runner: SERVICE_MANAGER,
                 why: format!("systemctl --user show gave no {MANAGER_VERSION}"),
             }),
         }
     }
 
     fn environment(&self) -> Result<BTreeMap<String, String>, Unreachable> {
-        let ran = self.systemctl_reads(&[], "show-environment")?;
+        let ran = self
+            .systemctl_reads(&[], "show-environment")
+            .map_err(unanswered)?;
         if !ran.succeeded() {
             return Err(Unreachable {
+                runner: SERVICE_MANAGER,
                 why: refusal("systemctl show-environment", &ran),
             });
         }

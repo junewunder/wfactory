@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail, ensure};
 use machines::unit::State;
-use os::Systemd;
+use os::JobRunner;
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
@@ -63,7 +63,7 @@ struct Status {
 pub struct Rig<'a> {
     _services: OwnedServices,
     jobs: String,
-    os: Systemd,
+    os: JobRunner,
     toy: Toy,
     clock: Clock<'a>,
 }
@@ -105,7 +105,7 @@ impl<'a> Rig<'a> {
         Ok(Rig {
             _services: toy.own_its_services(&jobs)?,
             jobs,
-            os: Systemd::new(),
+            os: os::job_runner(),
             toy,
             clock,
         })
@@ -118,7 +118,7 @@ impl<'a> Rig<'a> {
     pub fn kills(&self) -> Kills<'_> {
         Kills {
             jobs: &self.jobs,
-            os: &self.os,
+            os: &*self.os,
             run: &|command| said_by(command).map(drop),
         }
     }
@@ -198,7 +198,7 @@ impl<'a> Rig<'a> {
         let units = self.toy.units()?;
         let mut left = Leftovers::default();
         until(self.clock.elapsing, CLEARS_WITHIN, || {
-            left = world.left(&units, &self.os)?;
+            left = world.left(&units, &*self.os)?;
             Ok((!left.is_empty()).then_some(POLL))
         })?;
         Ok(left)
@@ -208,7 +208,7 @@ impl<'a> Rig<'a> {
         let on_default_branch = |function: &str| self.toy.is_on_the_default_branch(function);
         let mut world = World {
             store: self.toy.store_to_read()?,
-            os: &self.os,
+            os: &*self.os,
             repo: &self.toy.repo,
             on_default_branch: &on_default_branch,
             removed: &|commit| remote.was_removed(commit),

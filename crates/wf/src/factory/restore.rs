@@ -1,7 +1,6 @@
 use std::process::ExitCode;
 
 use anyhow::Context;
-use os::Os;
 
 use super::Factory;
 use crate::cli::{Global, RestoreArgs};
@@ -9,12 +8,7 @@ use crate::output::Output;
 use crate::restore::Restore;
 
 impl Factory {
-    pub(super) fn restore(
-        &self,
-        os: &dyn Os,
-        args: &RestoreArgs,
-        global: &Global,
-    ) -> anyhow::Result<ExitCode> {
+    pub(super) fn restore(&self, args: &RestoreArgs, global: &Global) -> anyhow::Result<ExitCode> {
         let root = crate::logging::main_checkout().context(
             "restore brings the branches of the backup into a checkout, so run it inside the factory's git checkout",
         )?;
@@ -22,7 +16,7 @@ impl Factory {
             std::path::absolute(crate::logging::state_dir(global.state_dir.as_deref())?)?;
         let restore = Restore {
             factory: &self.name,
-            os,
+            os: &crate::up::systemd(),
             backup: &std::path::absolute(&args.dir)?,
             state_dir: &state_dir,
             root: &root,

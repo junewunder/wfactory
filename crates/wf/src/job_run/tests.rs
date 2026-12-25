@@ -110,6 +110,7 @@ fn a_run_exits_as_its_command_did_and_above_125_with_the_reason_when_it_gave_no_
 fn a_command_that_could_not_start_exits_126_and_says_why() {
     let os = machine_with(64 * GIB);
     os.fail_start(StartError::Unreachable(os::Unreachable {
+        runner: os::SERVICE_MANAGER,
         why: String::from("no bus"),
     }));
     let (exit, _, said) = Shell::typing(&["make"]).runs(&os);
@@ -149,6 +150,7 @@ fn a_launch_refused_for_its_program_exits_127_when_there_is_none_and_126_when_it
     let refused = |shell: &Shell| {
         let os = machine_with(64 * GIB);
         os.fail_start(StartError::Refused {
+            runner: os::SERVICE_MANAGER,
             name: JobName::new("wf-refused-1").unwrap(),
             message: String::from("no"),
         });

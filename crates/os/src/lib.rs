@@ -29,6 +29,7 @@ mod promised;
 mod read;
 mod reservation;
 mod run;
+mod runner;
 mod service;
 mod show;
 mod systemd;
@@ -70,10 +71,7 @@ pub use crate::held::{
 pub use crate::jobs_slice::JOBS_SLICE;
 pub use crate::launch::{LAUNCH_LIMITS, LaunchLimits, Placed, STALL_A_CALL_OUTLASTS};
 pub use crate::line::{InLine, MemoryHeld, Place, SaidInLine, Ticket};
-pub use crate::locks::{
-    FlockHolders, PROC_LOCKS, parse_flock_holders, parse_job_of_cgroup, read_flock_holders,
-    read_job_of_process,
-};
+pub use crate::locks::{FlockHolders, PROC_LOCKS, parse_flock_holders, read_flock_holders};
 pub use crate::logged::{LOGGED_START_BYTES, LOGGED_WHOLE_BYTES, logged_argv};
 pub use crate::machine_name::machine_name;
 pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
@@ -92,6 +90,10 @@ pub use crate::promised::{
 pub use crate::read::{READ_LIMITS, ReadLimits};
 pub use crate::reservation::{Reservation, Reserved};
 pub use crate::run::{call_began, run, version_of, version_on_path};
+pub use crate::runner::{
+    A_JOB_RUNNER, JobRunner, SERVICE_MANAGER, job_runner, job_runner_read_within,
+    stand_in_for_the_job_runner,
+};
 pub use crate::service::{
     InstallError, Installed, LOOK_AGAIN_EXIT, Lingering, RESTART_AFTER_SECS,
     RESTART_AT_MOST_AFTER_SECS, RESTART_STEPS, Service, WAIT_FOR_OWNER_EXIT, systemd_unit_env,
@@ -187,42 +189,58 @@ pub enum How {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("the service manager could not be asked: {why}")]
+#[error("{runner} could not be asked: {why}")]
 pub struct Unreachable {
+    pub runner: &'static str,
     pub why: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ForgetError {
-    #[error("the service manager gave no answer: {why}")]
-    NoAnswer { why: String },
-    #[error("the service manager did not forget it: {why}")]
-    Failed { why: String },
+    #[error("{runner} gave no answer: {why}")]
+    NoAnswer { runner: &'static str, why: String },
+    #[error("{runner} did not forget it: {why}")]
+    Failed { runner: &'static str, why: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StartError {
     #[error("a job needs a command to run, and {0} has none")]
     EmptyCommand(JobName),
-    #[error("the service manager refused to start {name}: {message}")]
-    Refused { name: JobName, message: String },
-    #[error(
-        "the service manager could not start {name} inside the fence outside its tree: {message}"
-    )]
-    SandboxRefused { name: JobName, message: String },
-    #[error("the service manager was not asked to start {name}: {message}")]
-    NotAsked { name: JobName, message: String },
+    #[error("{runner} refused to start {name}: {message}")]
+    Refused {
+        runner: &'static str,
+        name: JobName,
+        message: String,
+    },
+    #[error("{runner} could not start {name} inside the fence outside its tree: {message}")]
+    SandboxRefused {
+        runner: &'static str,
+        name: JobName,
+        message: String,
+    },
+    #[error("{runner} was not asked to start {name}: {message}")]
+    NotAsked {
+        runner: &'static str,
+        name: JobName,
+        message: String,
+    },
     #[error(transparent)]
     Unreachable(#[from] Unreachable),
 }
 
 pub trait Os {
+    fn runner_name(&self) -> &'static str;
     fn start(&self, spec: &JobSpec) -> Result<(), StartError>;
     fn observe(&self, name: &JobName) -> Observed;
     fn stop(&self, name: &JobName) -> Result<(), Unreachable>;
     fn forget(&self, name: &JobName, stop_timeout: Option<Duration>) -> Result<(), ForgetError>;
     fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable>;
+    fn job_of_process(&self, pid: u32) -> Option<JobName>;
+    fn environment(&self) -> Result<BTreeMap<String, String>, Unreachable>;
+    fn admits(&self) -> &Admits;
     fn memory_available(&self) -> Memory;
+    fn memory_total(&self) -> Memory;
     fn disk(&self, dir: &Path) -> Result<Disk, String> {
         Disk::read(dir)
     }
@@ -244,16 +262,13 @@ pub trait Os {
     }
     fn manager_answers(&self) -> Result<(), Unreachable> {
         Err(Unreachable {
-            why: String::from(SERVICES_UNSUPPORTED),
-        })
-    }
-    fn environment(&self) -> Result<BTreeMap<String, String>, Unreachable> {
-        Err(Unreachable {
+            runner: self.runner_name(),
             why: String::from(SERVICES_UNSUPPORTED),
         })
     }
     fn install_service(&self, service: &Service) -> Result<Installed, InstallError> {
         Err(InstallError::Unreachable(Unreachable {
+            runner: self.runner_name(),
             why: format!("{SERVICES_UNSUPPORTED}: cannot install {}", service.name),
         }))
     }
@@ -262,17 +277,20 @@ pub trait Os {
         name: &JobName,
     ) -> Result<Option<BTreeMap<String, String>>, InstallError> {
         Err(InstallError::Unreachable(Unreachable {
+            runner: self.runner_name(),
             why: format!("{SERVICES_UNSUPPORTED}: cannot read {name}"),
         }))
     }
     fn start_service(&self, name: &JobName, restart: bool) -> Result<(), Unreachable> {
         let verb = if restart { "restart" } else { "start" };
         Err(Unreachable {
+            runner: self.runner_name(),
             why: format!("{SERVICES_UNSUPPORTED}: cannot {verb} {name}"),
         })
     }
     fn set_timer(&self, timed: &TimedCommand) -> Result<(), InstallError> {
         Err(InstallError::Unreachable(Unreachable {
+            runner: self.runner_name(),
             why: format!(
                 "{SERVICES_UNSUPPORTED}: cannot set the timer {}",
                 timed.name
@@ -281,6 +299,7 @@ pub trait Os {
     }
     fn remove_timer(&self, name: &JobName) -> Result<(), InstallError> {
         Err(InstallError::Unreachable(Unreachable {
+            runner: self.runner_name(),
             why: format!("{SERVICES_UNSUPPORTED}: cannot remove the timer {name}"),
         }))
     }

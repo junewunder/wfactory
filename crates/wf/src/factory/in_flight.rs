@@ -2,7 +2,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use lane::{Settings, Setup};
-use os::{Os, Systemd};
+use os::Os;
 
 use super::{Factory, SystemClock};
 use crate::cli::UpArgs;
@@ -61,11 +61,11 @@ impl Factory {
                 ..crate::up::InFlight::default()
             });
         }
-        let os = Systemd::new();
+        let os = os::job_runner();
         let clock = SystemClock;
         let mut setup = Setup {
             store: &mut store,
-            os: &os,
+            os: &*os,
             clock: &clock,
             worker: &**self.worker,
             named_workers: self.named_workers.clone(),
