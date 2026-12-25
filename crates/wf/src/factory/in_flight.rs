@@ -50,6 +50,10 @@ impl Factory {
         let runs = tracker::Runs::new(&mut store);
         let run = runs.open_run()?;
         let grants = runs.grants()?;
+        let session_settings = match &run {
+            Some(run) => runs.settings_of(run.id)?,
+            None => Vec::new(),
+        };
         let passed_env = self.passed_env();
         let on_build = run.as_ref().filter(|run| run.on_build(build));
         let environment_sha256 = crate::up::environment_sha256(&passed_env);
@@ -89,6 +93,7 @@ impl Factory {
             restarts,
             units,
             grants,
+            session_settings,
             ..crate::up::InFlight::default()
         })
     }

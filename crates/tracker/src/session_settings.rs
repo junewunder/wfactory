@@ -8,7 +8,7 @@ use serde_json::json;
 
 use crate::acting::{Stood, log_owner_action};
 use crate::runs::open_run;
-use crate::{Effort, Error, OwnerAction, RunId, Runs, Unit, UnitId, load};
+use crate::{Acting, Effort, Error, OwnerAction, RunId, Runs, Unit, UnitId, load};
 
 pub const DEFAULT_WORKER: &str = "default";
 
@@ -98,6 +98,10 @@ impl SettingValue {
         }
     }
 
+    pub fn is_for_a_session(&self) -> bool {
+        matches!(self, SettingValue::Model(_) | SettingValue::Effort(_))
+    }
+
     fn kept_under(&self) -> &'static str {
         match self {
             SettingValue::Model(_) | SettingValue::Effort(_) => SETTING,
@@ -126,6 +130,12 @@ pub struct Setting {
 }
 
 impl Setting {
+    pub fn is_replaced_by(&self, new: &NewSetting) -> bool {
+        self.worker == new.worker
+            && self.value.name() == new.value.name()
+            && self.value.provider() == new.value.provider()
+    }
+
     fn key(&self) -> String {
         let whose = self.value.provider().or(self.worker.as_deref());
         let of = json!([self.place, self.value.name(), whose]);
@@ -256,7 +266,7 @@ pub fn settings_in_force(conn: &Connection) -> Result<Vec<Setting>, Error> {
     Ok(settings)
 }
 
-fn settings_at(conn: &Connection, place: &SettingPlace) -> Result<Vec<Setting>, Error> {
+pub(crate) fn settings_at(conn: &Connection, place: &SettingPlace) -> Result<Vec<Setting>, Error> {
     let mut settings = settings_in_force(conn)?;
     settings.retain(|setting| setting.place == *place);
     Ok(settings)
@@ -360,9 +370,74 @@ fn refuse_no_model_name(value: &SettingValue) -> Result<(), Error> {
     }
 }
 
+fn refuse_no_reason(acting: &Acting) -> Result<(), Error> {
+    if acting.reason().trim().is_empty() {
+        return Err(Error::SettingWithoutReason);
+    }
+    Ok(())
+}
+
+pub fn refuse_bad_settings(new: &[NewSetting], acting: &Acting) -> Result<(), Error> {
+    for setting in new {
+        refuse_no_model_name(&setting.value)?;
+    }
+    if new.is_empty() {
+        return Ok(());
+    }
+    refuse_no_reason(acting)
+}
+
+pub(crate) fn write_settings(
+    conn: &Connection,
+    acting: &Acting,
+    place: &SettingPlace,
+    new: &[NewSetting],
+    now: Timestamp,
+) -> Result<SettingsChanged, Error> {
+    refuse_bad_settings(new, acting)?;
+    let before = settings_at(conn, place)?;
+    for NewSetting { worker, value } in new {
+        let setting = Setting {
+            place: place.clone(),
+            worker: worker.clone(),
+            value: value.clone(),
+            by: acting.name().to_owned(),
+            why: acting.reason().to_owned(),
+            at: now,
+        };
+        conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+            params![setting.key(), serde_json::to_string(&setting)?],
+        )?;
+    }
+    Ok(SettingsChanged {
+        place: place.clone(),
+        before,
+        after: settings_at(conn, place)?,
+    })
+}
+
+pub(crate) fn log_settings_changed(
+    acting: &Acting,
+    action: OwnerAction,
+    changed: &SettingsChanged,
+) {
+    log_owner_action(
+        acting.name(),
+        action,
+        acting.reason(),
+        &[],
+        &Stood::Settings(changed),
+    );
+}
+
 impl Runs<'_> {
     pub fn settings(&self) -> Result<Vec<Setting>, Error> {
         settings_in_force(self.store.sql()?)
+    }
+
+    pub fn settings_of(&self, run: RunId) -> Result<Vec<Setting>, Error> {
+        settings_at(self.store.sql()?, &SettingPlace::Run(run))
     }
 
     pub fn set(
@@ -371,9 +446,7 @@ impl Runs<'_> {
         new: &[NewSetting],
         now: Timestamp,
     ) -> Result<SettingsChanged, Error> {
-        for setting in new {
-            refuse_no_model_name(&setting.value)?;
-        }
+        refuse_bad_settings(new, &self.acting)?;
         self.change_settings(set_for, OwnerAction::SetSettings, |conn, acting, place| {
             if let SettingPlace::Unit(id) = place {
                 let unit = load(conn, *id)?;
@@ -384,21 +457,7 @@ impl Runs<'_> {
                     });
                 }
             }
-            for NewSetting { worker, value } in new {
-                let setting = Setting {
-                    place: place.clone(),
-                    worker: worker.clone(),
-                    value: value.clone(),
-                    by: acting.name().to_owned(),
-                    why: acting.reason().to_owned(),
-                    at: now,
-                };
-                conn.execute(
-                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
-                    params![setting.key(), serde_json::to_string(&setting)?],
-                )?;
-            }
-            Ok(())
+            write_settings(conn, acting, place, new, now)
         })
     }
 
@@ -408,19 +467,23 @@ impl Runs<'_> {
         cleared: ClearedSettings<'_>,
     ) -> Result<SettingsChanged, Error> {
         self.change_settings(set_for, OwnerAction::ClearSettings, |conn, _, place| {
-            let mut settings = settings_at(conn, place)?;
-            let set = in_words(&settings);
+            let before = settings_at(conn, place)?;
+            let mut settings = before.clone();
             settings.retain(|setting| cleared.covers(setting));
             if settings.is_empty() {
                 return Err(Error::NothingSet {
                     place: place.clone(),
-                    set: set.unwrap_or_else(|| String::from("nothing")),
+                    set: in_words(&before).unwrap_or_else(|| String::from("nothing")),
                 });
             }
             for setting in settings {
                 conn.execute("DELETE FROM meta WHERE key = ?1", [setting.key()])?;
             }
-            Ok(())
+            Ok(SettingsChanged {
+                place: place.clone(),
+                before,
+                after: settings_at(conn, place)?,
+            })
         })
     }
 
@@ -428,29 +491,14 @@ impl Runs<'_> {
         &mut self,
         set_for: SetFor<'_>,
         action: OwnerAction,
-        change_them: impl FnOnce(&Connection, &crate::Acting, &SettingPlace) -> Result<(), Error>,
+        change_them: impl FnOnce(&Connection, &Acting, &SettingPlace) -> Result<SettingsChanged, Error>,
     ) -> Result<SettingsChanged, Error> {
-        if self.acting.reason().trim().is_empty() {
-            return Err(Error::SettingWithoutReason);
-        }
+        refuse_no_reason(&self.acting)?;
         let change = self.store.change()?;
         let place = set_for.place(change.sql())?;
-        let before = settings_at(change.sql(), &place)?;
-        change_them(change.sql(), &self.acting, &place)?;
-        let after = settings_at(change.sql(), &place)?;
+        let changed = change_them(change.sql(), &self.acting, &place)?;
         change.commit()?;
-        let changed = SettingsChanged {
-            place,
-            before,
-            after,
-        };
-        log_owner_action(
-            self.acting.name(),
-            action,
-            self.acting.reason(),
-            &[],
-            &Stood::Settings(&changed),
-        );
+        log_settings_changed(&self.acting, action, &changed);
         Ok(changed)
     }
 }

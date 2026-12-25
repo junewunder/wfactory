@@ -6,6 +6,7 @@ use tracker::Run;
 
 use super::fates::in_flight_lines;
 use super::preview::InFlightLine;
+use super::session_settings::{SettingShown, session_settings_line};
 use super::settings::{SettingChange, beside_settings_line, ignored_settings_lines, setting_lines};
 use super::sign_ins::{SignInLine, SignInLostAtReboot, local_time, sign_in_lines};
 use crate::output::Render;
@@ -24,6 +25,8 @@ pub struct UpLine {
     pub restarts: bool,
     pub unit_scopes: Vec<String>,
     pub no_stack_lander: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub session_settings: Vec<SettingShown>,
     pub settings: Vec<SettingChange>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub beside_settings: Vec<&'static str>,
@@ -72,6 +75,7 @@ impl Render for UpLine {
             self.keeper,
             self.build
         );
+        text.extend(session_settings_line(&self.session_settings));
         if self.moves {
             text.push_str(&format!(
                 "\nthe keeper starts again on wf build {} and moves the lanes and lander onto it from {}; sessions keep running",

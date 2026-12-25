@@ -1,11 +1,14 @@
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use clap::Parser;
 use jiff::Timestamp;
 use lane::{ClaudeCode, Codex};
-use tracker::{Runs, Setting, SettingPlace, Tracker, UnitId, Up};
+use test_services::Scripted;
+use tracker::{Acting, Runs, Setting, SettingPlace, Tracker, UnitId, Up};
 
 use super::Factory;
+use super::up::tests::{open_run, up_acting, up_of};
 use crate::cli::{FactoryCli, FactoryCommand};
 use crate::commands::open_store;
 use crate::output::{Output, Render};
@@ -369,5 +372,165 @@ fn a_factory_that_keeps_the_choice_refuses_a_worker_in_its_own_words_and_takes_a
         assert_eq!(listed(dir.path()), []);
         settings(&set_at(place, &["--model", "other", "--worker", "codex"])).unwrap();
         settings(&[&["clear", "--note", "x"], place].concat()).unwrap();
+    }
+}
+
+fn up(factory: &Factory, os: &Scripted, dir: &Path, words: &[&str]) -> Result<String, String> {
+    let acting = Acting::new("overseer-1", "a hard night").unwrap();
+    up_acting(factory, os, dir, (&acting, words), &|_| {
+        panic!("up waited unasked")
+    })
+}
+
+fn set_in(dir: &Path) -> Vec<(Option<String>, String)> {
+    listed(&dir.join("state"))
+        .into_iter()
+        .map(|setting| (setting.worker, setting.value.shown()))
+        .collect()
+}
+
+fn every_worker(value: &str) -> (Option<String>, String) {
+    (None, String::from(value))
+}
+
+fn has_a_unit(dir: &Path) {
+    std::fs::create_dir_all(dir.join("state")).unwrap();
+    let mut store = open_store(&dir.join("state"), now()).unwrap();
+    Tracker::new(&mut store)
+        .add("say hello", "", "issue", now())
+        .unwrap();
+}
+
+#[test]
+fn a_lane_that_claims_as_soon_as_the_keeper_starts_reads_the_effort_up_was_given() {
+    let dir = tempfile::tempdir().unwrap();
+    has_a_unit(dir.path());
+    let os = Scripted::new();
+    let (state, read) = (dir.path().join("state"), Arc::new(Mutex::new(Vec::new())));
+    let first_session = Arc::clone(&read);
+    os.refuse_service_once_installed(move |_| {
+        let mut store = open_store(&state, now()).unwrap();
+        let day = jiff::SignedDuration::from_hours(24);
+        if let Ok(claim) = Tracker::new(&mut store)
+            .claim("lane-1", day, now())
+            .unwrap()
+        {
+            let conn = store.sql().unwrap();
+            let settings = tracker::session_settings(conn, &claim.unit, "default").unwrap();
+            first_session.lock().unwrap().push(settings.effort());
+        }
+        None
+    });
+    let words = ["--lanes", "1", "--effort", "high"];
+    let said = up(&one_worker(), &os, dir.path(), &words).unwrap();
+    assert_eq!(*read.lock().unwrap(), [Some(tracker::Effort::High)]);
+    assert!(said.contains("effort high for every worker"), "{said}");
+    let set = &listed(&dir.path().join("state"))[0];
+    assert_eq!(
+        (set.by.as_str(), set.why.as_str()),
+        ("overseer-1", "a hard night")
+    );
+}
+
+#[test]
+fn up_with_only_an_effort_leaves_the_rest_of_an_open_run_and_its_unit_in_flight() {
+    let dir = tempfile::tempdir().unwrap();
+    has_a_unit(dir.path());
+    let (factory, os) = (one_worker(), Scripted::new());
+    let first = [
+        "--lanes", "2", "--until", "8h", "--only", "docs", "--model", "opus", "--effort", "low",
+    ];
+    up(&factory, &os, dir.path(), &first).unwrap();
+    let stands = || {
+        let run = open_run(dir.path()).unwrap();
+        (run.id, run.lanes, run.until, run.only, run.grace)
+    };
+    let flight = || {
+        let mut store = open_store(&dir.path().join("state"), now()).unwrap();
+        let (unit, _) = Tracker::new(&mut store).show(UnitId(1)).unwrap();
+        (unit.state, unit.attempt)
+    };
+    let mut store = open_store(&dir.path().join("state"), now()).unwrap();
+    let day = jiff::SignedDuration::from_hours(24);
+    Tracker::new(&mut store)
+        .claim("lane-1", day, now())
+        .unwrap()
+        .unwrap();
+    let before = (stands(), flight());
+
+    let said = up(&factory, &os, dir.path(), &["--effort", "high"]).unwrap();
+    assert!(said.starts_with("changed run 1"), "{said}");
+    assert_eq!((stands(), flight()), before);
+    let opus = (Some(String::from("default")), String::from("opus"));
+    assert_eq!(set_in(dir.path()), [every_worker("high"), opus.clone()]);
+    assert!(said.contains("effort high for every worker"), "{said}");
+    assert!(said.contains("model opus for worker default"), "{said}");
+
+    let said = up(&factory, &os, dir.path(), &["--lanes", "1"]).unwrap();
+    assert!(said.contains("effort high for every worker"), "{said}");
+    assert_eq!(set_in(dir.path()), [every_worker("high"), opus]);
+}
+
+#[test]
+fn up_dry_run_with_an_effort_shows_what_was_set_beside_it_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (factory, os) = (one_worker(), Scripted::new());
+    let dry = ["--dry-run", "--effort", "high"];
+    let said = up(&factory, &os, dir.path(), &dry).unwrap();
+    assert!(
+        said.contains("effort for every worker: not set in the run, high with this up"),
+        "{said}"
+    );
+    assert_eq!(open_run(dir.path()), None);
+
+    let first = ["--lanes", "1", "--effort", "low"];
+    up(&factory, &os, dir.path(), &first).unwrap();
+    let said = up(&factory, &os, dir.path(), &dry).unwrap();
+    assert!(
+        said.contains("effort for every worker: low in the run, high with this up"),
+        "{said}"
+    );
+    assert_eq!(set_in(dir.path()), [every_worker("low")]);
+}
+
+#[test]
+fn up_refuses_what_the_settings_command_refuses_and_opens_no_run() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("state")).unwrap();
+    let os = Scripted::new();
+    for (factory, words, says) in [
+        (two_workers(), &["--model", "opus"][..], "default, codex"),
+        (
+            default_pinned(),
+            &["--model", "opus", "--worker", "default"],
+            "pull request",
+        ),
+        (
+            two_workers(),
+            &["--effort", "low", "--worker", "cdx"],
+            "default, codex",
+        ),
+        (one_worker(), &["--model", "two words"], "no model's name"),
+    ] {
+        for first in [&["--lanes", "1"][..], &["--dry-run"]] {
+            let words = [first, words].concat();
+            let refused = up(&factory, &os, dir.path(), &words).unwrap_err();
+            assert!(refused.contains(says), "{words:?}: {refused}");
+            assert_eq!(open_run(dir.path()), None, "{words:?}");
+        }
+    }
+    let words = ["--lanes", "1", "--effort", "low"];
+    let refused = up_of(&one_worker(), &os, dir.path(), &words).unwrap_err();
+    assert!(refused.contains("--note"), "{refused}");
+    assert_eq!(open_run(dir.path()), None);
+
+    for (words, says) in [
+        (&["--effort", "hihg"][..], "xhigh"),
+        (&["--worker", "codex"], "--model"),
+        (&["--back", "--effort", "low"], "--back"),
+    ] {
+        let parsed = FactoryCli::try_parse_from(["f", "up"].iter().chain(words));
+        let refused = parsed.unwrap_err().to_string();
+        assert!(refused.contains(says), "{words:?}: {refused}");
     }
 }

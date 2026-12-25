@@ -184,3 +184,38 @@ fn a_pause_level_and_a_worker_are_kept_where_a_wf_from_before_them_does_not_look
         .unwrap();
     assert_eq!(read_by_it, 0);
 }
+
+#[test]
+fn up_sets_what_it_names_for_its_own_run_and_a_refused_value_opens_none() {
+    let (_dir, mut store, _) = store();
+    let up = |settings: &[NewSetting]| Up {
+        session_settings: settings.to_vec(),
+        ..one_lane()
+    };
+    let bad = NewSetting {
+        worker: None,
+        value: SettingValue::Model(String::from("two words")),
+    };
+    let low = effort(None, Effort::Low);
+    let refused = runs(&mut store).up(&up(&[low.clone(), bad]), now());
+    assert!(
+        matches!(refused, Err(Error::BadModelName(_))),
+        "{refused:?}"
+    );
+    let refused = Runs::new(&mut store).up(&up(std::slice::from_ref(&low)), now());
+    assert!(
+        matches!(refused, Err(Error::SettingWithoutReason)),
+        "{refused:?}"
+    );
+    assert_eq!(runs(&mut store).open_run().unwrap(), None);
+
+    let opened = runs(&mut store).up(&up(&[low]), now()).unwrap();
+    assert_eq!(opened.session_settings[0].value.shown(), "low");
+    let codex = effort(Some("codex"), Effort::Max);
+    let changed = runs(&mut store).up(&up(&[codex]), now()).unwrap();
+    assert_eq!((changed.new, changed.session_settings.len()), (false, 2));
+
+    assert!(runs(&mut store).close(&changed.run, now).unwrap());
+    let next = Runs::new(&mut store).up(&one_lane(), now()).unwrap();
+    assert_eq!(next.session_settings, []);
+}
