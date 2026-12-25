@@ -142,7 +142,7 @@ fn has_an_idle_lane(red_tip: &RedTip) {
         tag: Some(tag.to_string()),
         sandbox: None,
     };
-    jobs::Jobs::new(&mut store, &os::Scripted::new())
+    jobs::Jobs::new(&mut store, &test_services::Scripted::new())
         .launch(&lane, "keeper", now())
         .unwrap();
     red_tip.world.installs("systemctl", "exit 1");

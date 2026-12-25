@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use jobs::{Job, Jobs, Policy, Request};
-use os::{End, How, Memory, Observed, Scripted};
+use os::{End, How, Memory, Observed};
+use test_services::Scripted;
 use wf::{RunCheck, Timestamp};
 
 use crate::issue_work::{gate, post_status};

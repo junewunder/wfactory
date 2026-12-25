@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use jiff::tz::TimeZone;
 use store::Store;
+use test_services::Scripted;
 use tracker::{LanderTakes, Runs, Tracker, UnitId};
 
 use super::{Db, Landers, NO_SCOPES, at, ready_to_land, status, up, zelda_and_link};
@@ -12,7 +13,7 @@ use crate::status::{Page, Shows, Status, no_lander_for};
 const LOOKS: usize = 50;
 
 fn shown(store: &mut Store, landers: &Landers<'_>) -> Status {
-    status(store, &os::Scripted::new(), at(60), None, landers, None).unwrap()
+    status(store, &Scripted::new(), at(60), None, landers, None).unwrap()
 }
 
 fn waiting(shown: &Status) -> Vec<(Option<&str>, Vec<UnitId>)> {

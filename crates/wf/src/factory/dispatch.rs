@@ -18,14 +18,13 @@ impl Factory {
     pub fn main(mut self, revision: store::Revision) -> ExitCode {
         revision.names_this_program();
         self = self.with_planned_variables(|name| std::env::var(name).ok());
-        if let Err(refused) = self.checked_queue_cap() {
-            output::error(&anyhow::anyhow!(refused));
-            return ExitCode::FAILURE;
-        }
-        if let Err(refused) = self.checked_undoes_with() {
-            output::error(&anyhow::anyhow!(refused));
-            return ExitCode::FAILURE;
-        }
+        self = match self.checked() {
+            Ok(factory) => factory,
+            Err(refused) => {
+                output::error(&anyhow::anyhow!(refused));
+                return ExitCode::FAILURE;
+            }
+        };
         lane::share_github_file(lane::github_file());
         let kinds: Vec<&str> = self.programs.kinds().collect();
         let about = format!(
@@ -39,32 +38,6 @@ impl Factory {
                 .about(about.clone())
         };
         let command = named();
-        if let Err(refused) =
-            crate::schedule::check_own_names(&command, &self.commands, &self.scheduled)
-                .and_then(|()| crate::schedule::check_own_help(&self.commands))
-        {
-            output::error(&anyhow::anyhow!(refused));
-            return ExitCode::FAILURE;
-        }
-        match self.checked_scopes() {
-            Ok(scoped) => self.scoped = scoped,
-            Err(refused) => {
-                output::error(&anyhow::anyhow!(refused));
-                return ExitCode::FAILURE;
-            }
-        }
-        if let Err(refused) = self.refused_owner_checks() {
-            output::error(&anyhow::anyhow!(refused));
-            return ExitCode::FAILURE;
-        }
-        self.probes = self.all_probes();
-        self.pull_requests_every = None;
-        if let Err(clash) = crate::schedule::check_probes(&self.probes, &self.scheduled) {
-            output::error(&anyhow::anyhow!(clash));
-            return ExitCode::FAILURE;
-        }
-        self.scheduled
-            .extend(crate::schedule::probes_function(&self.probes));
         let words = std::env::args_os().collect();
         let words =
             match crate::on_machine::run(&self.name, || self.with_own_commands(named()), words) {
@@ -286,6 +259,21 @@ impl Factory {
             }),
         };
         crate::exit_code(ran)
+    }
+
+    pub(super) fn checked(mut self) -> Result<Factory, String> {
+        self.checked_queue_cap()?;
+        self.checked_undoes_with()?;
+        crate::schedule::check_own_names(&FactoryCli::command(), &self.commands, &self.scheduled)?;
+        crate::schedule::check_own_help(&self.commands)?;
+        self.scoped = self.checked_scopes()?;
+        self.refused_owner_checks()?;
+        self.probes = self.all_probes();
+        self.pull_requests_every = None;
+        crate::schedule::check_probes(&self.probes, &self.scheduled)?;
+        self.scheduled
+            .extend(crate::schedule::probes_function(&self.probes));
+        Ok(self)
     }
 
     pub(super) fn asked(

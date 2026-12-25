@@ -45,7 +45,7 @@ fn listed(server: &mut Server<'_>) -> Vec<String> {
 fn a_tool_is_listed_offered_and_answered_by_its_entry_in_the_one_list() {
     let tools: Vec<HarnessTool> = HARNESS_TOOLS.iter().copied().chain([TOOL]).collect();
     let state = tempfile::tempdir().unwrap();
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     let call = json!({ "name": "made_up", "arguments": { "word": "hello" } });
 
     let session = lane_session(Submitter::Session, Vec::new());

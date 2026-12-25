@@ -265,7 +265,8 @@ mod tests {
 
     use jiff::{SignedDuration, Timestamp};
     use lane::{Clock, Keeper, VirtualClock};
-    use os::{Call, Installed, Scripted};
+    use os::Installed;
+    use test_services::{Call, Scripted};
     use tracker::{RunId, Runs, Up};
 
     use super::{

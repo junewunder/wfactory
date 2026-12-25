@@ -408,7 +408,7 @@ fn status_json_keeps_its_documented_shape() {
     loses_the_network(&mut store, "fetch the parser", 9);
     loses_the_network(&mut store, "fetch the lexer", 9);
     ask_turn(&mut store, None, landing, 9);
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     os.set_lingering(os::Lingering::On);
     os.set_disk(Ok(os::Disk {
         free: 14 << 30,
@@ -492,7 +492,7 @@ fn status_json_keeps_its_documented_shape() {
 fn status_repeats_while_a_run_is_open_that_it_ends_at_the_last_logout_unless_lingering_is_on() {
     let db = Db::new();
     let mut store = db.store();
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     os.set_lingering(os::Lingering::Off);
     let show = |store: &mut Store| {
         let shown = status(store, &os, at(1), None, &NO_SCOPES, None).unwrap();
@@ -554,7 +554,7 @@ fn with_scopes_status_shows_the_shared_lander_each_scope_lander_with_work_or_lef
     let scopes = zelda_and_link();
     let shown = status(
         &mut store,
-        &os::Scripted::new(),
+        &test_services::Scripted::new(),
         at(6),
         None,
         &Landers {
@@ -602,7 +602,7 @@ fn with_scopes_status_shows_the_shared_lander_each_scope_lander_with_work_or_lef
 fn status_shows_the_stack_lander_a_run_keeps_or_still_has_and_never_as_a_lane() {
     let db = Db::new();
     let mut store = db.store();
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     let run = up(&mut store, 0);
     let show = |store: &mut Store| status(store, &os, at(6), None, &NO_SCOPES, None).unwrap();
     assert_eq!(show(&mut store).stack_lander.map(|line| line.lane), None);
@@ -656,7 +656,7 @@ fn status_gives_a_seats_next_try_and_none_when_the_run_stops_first_or_only_up_br
     let show = |store: &mut Store, second| {
         status(
             store,
-            &os::Scripted::new(),
+            &test_services::Scripted::new(),
             at(second),
             None,
             &NO_SCOPES,
@@ -694,7 +694,7 @@ fn status_gives_a_seats_next_try_and_none_when_the_run_stops_first_or_only_up_br
 fn status_shows_a_running_scope_lander_even_after_its_queue_empties() {
     let db = Db::new();
     let mut store = db.store();
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     let tag = lane::MemberTag {
         run: up(&mut store, 0).id,
         seat: tracker::ScopeSeats::new(&mut store)
@@ -742,7 +742,7 @@ fn status_leads_with_the_installed_build_while_the_run_is_on_another() {
     let shown = |store: &mut Store, installed: Option<&os::Build>| {
         let shown = status(
             store,
-            &os::Scripted::new(),
+            &test_services::Scripted::new(),
             at(9),
             None,
             &NO_SCOPES,
@@ -814,7 +814,7 @@ fn a_lane_waiting_for_another_steps_build_is_shown_with_its_unit_and_why() {
         .unwrap();
     let shown = status(
         &mut store,
-        &os::Scripted::new(),
+        &test_services::Scripted::new(),
         at(3),
         None,
         &NO_SCOPES,
@@ -881,7 +881,13 @@ fn status_shows_a_key_a_process_writes_the_processes_waiting_on_it_and_a_key_who
     let me = std::process::id();
     let mut keys = Vec::new();
     for _ in 0..200 {
-        keys = super::keys_written(&mut store, &os::Scripted::new(), &state_dir, at(2)).unwrap();
+        keys = super::keys_written(
+            &mut store,
+            &test_services::Scripted::new(),
+            &state_dir,
+            at(2),
+        )
+        .unwrap();
         if keys
             .iter()
             .any(|line| line.key == key.hex() && !line.waiting.is_empty())
@@ -921,7 +927,13 @@ fn status_shows_a_key_a_process_writes_the_processes_waiting_on_it_and_a_key_who
     std::fs::create_dir_all(&out).unwrap();
     writer.commit(&out).unwrap();
     assert!(waiter.join().unwrap());
-    let keys = super::keys_written(&mut store, &os::Scripted::new(), &state_dir, at(3)).unwrap();
+    let keys = super::keys_written(
+        &mut store,
+        &test_services::Scripted::new(),
+        &state_dir,
+        at(3),
+    )
+    .unwrap();
     assert!(keys.iter().all(|line| line.key != key.hex()));
 }
 
@@ -950,7 +962,7 @@ fn status_calls_the_binary_a_wf_build_and_names_a_kept_build() {
         .unwrap();
     let shown = status(
         &mut store,
-        &os::Scripted::new(),
+        &test_services::Scripted::new(),
         at(3),
         None,
         &NO_SCOPES,
@@ -1264,13 +1276,20 @@ fn job_request(command: &str, dir: &str, output: &Path) -> jobs::Request {
     }
 }
 
-fn ran_for(store: &mut Store, os: &os::Scripted, command: &str, dir: &str, from: i64, to: i64) {
+fn ran_for(
+    store: &mut Store,
+    os: &test_services::Scripted,
+    command: &str,
+    dir: &str,
+    from: i64,
+    to: i64,
+) {
     ran_as(store, os, command, dir, (from, to), 0, BTreeMap::new());
 }
 
 fn ran_as(
     store: &mut Store,
-    os: &os::Scripted,
+    os: &test_services::Scripted,
     command: &str,
     dir: &str,
     (from, to): (i64, i64),
@@ -1299,7 +1318,7 @@ fn ran_as(
 fn status_names_a_long_command_run_again_and_again_with_one_command_line_as_worth_caching() {
     let db = Db::new();
     let mut store = db.store();
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     for run in 0..3 {
         ran_for(
             &mut store,
@@ -1440,7 +1459,7 @@ fn a_run_left_on_a_wf_build_older_than_the_migrated_schema_waits_on_the_owner_fi
     let shown = |store: &mut Store| {
         let shown = status(
             store,
-            &os::Scripted::new(),
+            &test_services::Scripted::new(),
             at(9),
             None,
             &NO_SCOPES,
@@ -1562,7 +1581,7 @@ fn a_run_left_on_a_wf_build_older_than_the_migrated_schema_waits_on_the_owner_fi
 fn only_low_disk_asks_the_owner_to_free_space() {
     let db = Db::new();
     let mut store = db.store();
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     let mut show = |disk| {
         os.set_disk(disk);
         let shown = status(&mut store, &os, at(0), None, &NO_SCOPES, None).unwrap();
@@ -1606,7 +1625,7 @@ fn only_low_disk_asks_the_owner_to_free_space() {
     );
     assert!(
         os.calls()
-            .contains(&os::Call::Disk(db._dir.path().to_owned()))
+            .contains(&test_services::Call::Disk(db._dir.path().to_owned()))
     );
 }
 
@@ -1714,7 +1733,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
     let held = issue_unit(&mut store, 4, &[], 3);
     let waiting = issue_unit(&mut store, 3, &[On::Unit(held)], 4);
     let stale_waiting = issue_unit(&mut store, 8, &[On::Unit(stale)], 5);
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     let mut shown = status(&mut store, &os, at(9), None, &NO_SCOPES, None).unwrap();
     assert_eq!(
         (
@@ -2052,7 +2071,7 @@ fn an_issue_held_back_by_its_blockers_is_not_called_takeable_and_leaves_a_lane_n
 }
 
 fn status_with_listed(store: &mut Store, numbers: &[u64]) -> super::Status {
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     let mut shown = status(store, &os, at(9), None, &NO_SCOPES, None).unwrap();
     let seen = super::QueueSeen {
         listed: vec![listed_issues(numbers, 8)],
@@ -2439,7 +2458,7 @@ fn lanes_that_wait_for_one_missing_program_name_it_once_whether_or_not_they_hold
 }
 
 fn running_lanes(store: &mut Store, second: i64) -> super::Status {
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     os.set_disk(Ok(os::Disk {
         free: 100,
         total: 100,
@@ -2893,7 +2912,7 @@ fn low_disk_keeps_its_first_observation_until_recovery_independently_of_a_lane_l
     Runs::new(&mut store)
         .leave_down(run.id, 1, "failed", || at(1))
         .unwrap();
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     let mut look = |second, disk| {
         os.set_disk(disk);
         let (layer, _guard) = logdb::open(
@@ -2941,7 +2960,7 @@ const HOUR: i64 = 3600;
 
 fn start_member(
     store: &mut Store,
-    os: &os::Scripted,
+    os: &test_services::Scripted,
     run: tracker::RunId,
     (seat, start): (u32, u32),
     second: i64,
@@ -2984,7 +3003,12 @@ fn asked_to_stay_awake(
     assert_eq!(logged, 1);
 }
 
-fn status_with_sleep(db: &Db, store: &mut Store, os: &os::Scripted, masked: bool) -> super::Status {
+fn status_with_sleep(
+    db: &Db,
+    store: &mut Store,
+    os: &test_services::Scripted,
+    masked: bool,
+) -> super::Status {
     let mut shown = status(store, os, at(HOUR + 1), None, &NO_SCOPES, None).unwrap();
     shown.may_sleep =
         crate::awake::may_sleep(db.path.parent().unwrap(), shown.members(), || masked).unwrap();
@@ -2996,7 +3020,7 @@ fn status_names_each_running_member_whose_latest_start_could_not_keep_the_machin
     let refused = || Err(std::io::Error::other("the login manager refused"));
     let db = Db::new();
     let mut store = db.store();
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     let run = up(&mut store, 0).id;
     let lane = start_member(&mut store, &os, run, (1, 1), 0);
     let lander = start_member(&mut store, &os, run, (tracker::LANDER_SEAT, 1), 0);
@@ -3784,8 +3808,8 @@ fn finished_work_is_late_with_a_word_on_whether_this_run_keeps_the_stack_lander(
 
 const MERGED: &str = r#"{"pr":"merged","commit":"abc123"}"#;
 
-fn members_that_keep_running() -> os::Scripted {
-    let os = os::Scripted::new();
+fn members_that_keep_running() -> test_services::Scripted {
+    let os = test_services::Scripted::new();
     os.on_start(|_| {
         vec![os::Observed::Running {
             pid: 7,
@@ -3795,7 +3819,7 @@ fn members_that_keep_running() -> os::Scripted {
     os
 }
 
-fn keeper_looks(db: &Db, os: &os::Scripted, second: i64) -> super::Status {
+fn keeper_looks(db: &Db, os: &test_services::Scripted, second: i64) -> super::Status {
     let mut store = db.store();
     let output = db.path.with_file_name("jobs");
     let build = os::Build::of(b"the build this test runs");
@@ -4267,7 +4291,7 @@ fn waits_as(store: &mut Store, name: &str, clock: &VirtualClock) -> super::NewsS
 fn attended_at(store: &mut Store, second: i64) -> (serde_json::Value, String) {
     let shown = status(
         store,
-        &os::Scripted::new(),
+        &test_services::Scripted::new(),
         at(second),
         None,
         &NO_SCOPES,
@@ -4466,7 +4490,7 @@ fn attending_and_waiting_do_not_tell_again_that_all_waits_on_the_owner() {
 const GATE: &str = "cargo xtask check";
 const LAUNCHED: i64 = 10_000;
 
-fn ran_for_minutes(store: &mut Store, os: &os::Scripted, minutes: &[i64], code: i32) {
+fn ran_for_minutes(store: &mut Store, os: &test_services::Scripted, minutes: &[i64], code: i32) {
     for (run, minutes) in (0..).zip(minutes) {
         let from = run * 1000;
         ran_as(
@@ -4481,7 +4505,11 @@ fn ran_for_minutes(store: &mut Store, os: &os::Scripted, minutes: &[i64], code: 
     }
 }
 
-fn runs_the_gate(store: &mut Store, os: &os::Scripted, tag: Option<String>) -> jobs::Job {
+fn runs_the_gate(
+    store: &mut Store,
+    os: &test_services::Scripted,
+    tag: Option<String>,
+) -> jobs::Job {
     let output = tempfile::tempdir().unwrap();
     let mut request = job_request(GATE, "/tree-now", output.path());
     request.tag = tag;
@@ -4517,7 +4545,7 @@ fn outlasting(store: &mut Store, os: &dyn os::Os, minutes: i64) -> Vec<super::Fa
 fn a_job_is_a_fault_once_it_runs_over_twice_the_longest_of_its_commands_last_five_good_runs() {
     let db = Db::new();
     let mut store = db.store();
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
     ran_for_minutes(&mut store, &os, &[15, 9, 14, 10, 12, 11], 0);
     let job = runs_the_gate(
@@ -4563,7 +4591,7 @@ fn a_job_is_a_fault_once_it_runs_over_twice_the_longest_of_its_commands_last_fiv
 fn two_good_runs_and_any_number_of_failed_ones_do_not_show_how_long_a_command_takes() {
     let db = Db::new();
     let mut store = db.store();
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
     ran_for_minutes(&mut store, &os, &[9, 14], 0);
     ran_for_minutes(&mut store, &os, &[1, 1, 1, 1, 1], 2);
@@ -4595,7 +4623,7 @@ fn only_a_units_job_that_no_silence_limit_ends_is_called_outlasting() {
     ] {
         let db = Db::new();
         let mut store = db.store();
-        let os = os::Scripted::new();
+        let os = test_services::Scripted::new();
         let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
         ran_for_minutes(&mut store, &os, &[9, 10, 14], 0);
         if let Some(kind) = kind {
@@ -4628,7 +4656,7 @@ fn held_by(job: Option<&os::JobName>) -> Option<os::HeldFolder> {
 fn time_spent_waiting_for_a_build_folder_is_no_running_time_of_this_job_or_of_earlier_ones() {
     let db = Db::new();
     let mut store = db.store();
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
     ran_for_minutes(&mut store, &os, &[9, 14], 0);
     let command: Vec<String> = GATE.split(' ').map(String::from).collect();
@@ -4739,7 +4767,7 @@ fn time_spent_waiting_for_a_build_folder_is_no_running_time_of_this_job_or_of_ea
 fn a_job_that_outlasts_its_command_says_so_when_it_has_used_next_to_no_processor_time() {
     let db = Db::new();
     let mut store = db.store();
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
     ran_for_minutes(&mut store, &os, &[9, 10, 14], 0);
     let job = runs_the_gate(
@@ -4814,7 +4842,7 @@ fn of_two_jobs_on_one_build_folder_the_second_is_a_fault_when_it_hangs_and_not_w
     let mut hangs = command(&["sh", "-c", "flock \"$0\" true; exec sleep 600", &lock]);
 
     let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
-    let before = os::Scripted::new();
+    let before = test_services::Scripted::new();
     for minutes in [10, 12, 14] {
         let mut jobs = jobs::Jobs::new(&mut store, &before);
         let job = jobs.launch(&hangs, "lane", at(0)).unwrap();
@@ -5026,7 +5054,7 @@ fn status_names_a_hold_set_by_hand_who_set_it_and_why_and_reports_no_idle_lane_f
 fn status_shows_a_goal_lane_apart_with_its_goal_its_readings_and_who_started_it() {
     let db = Db::new();
     let mut store = db.store();
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     let run = up(&mut store, 0);
     let overseer = tracker::Acting::new("overseer-1", "slow checks").unwrap();
     let mut runs = Runs::new(&mut store).acting(&overseer);
@@ -5230,7 +5258,7 @@ fn status_says_how_many_pull_requests_and_candidates_hold_the_lanes_at_the_cap()
 
 const THREADS: usize = 24;
 
-fn load_is(os: &os::Scripted, load: f64) {
+fn load_is(os: &test_services::Scripted, load: f64) {
     os.set_cores(os::Cores::Known {
         count: THREADS,
         load_one_minute: load,
@@ -5246,7 +5274,7 @@ fn overload_told(status: &super::Status) -> Option<&super::Fault> {
 
 fn looks_each_minute(
     db: &Db,
-    os: &os::Scripted,
+    os: &test_services::Scripted,
     minutes: std::ops::RangeInclusive<i64>,
 ) -> Vec<i64> {
     minutes
@@ -5270,7 +5298,12 @@ fn times_overloaded(store: &Store) -> i64 {
         .unwrap()
 }
 
-fn runs_with_tag(store: &mut Store, os: &os::Scripted, tag: String, from: i64) -> jobs::Job {
+fn runs_with_tag(
+    store: &mut Store,
+    os: &test_services::Scripted,
+    tag: String,
+    from: i64,
+) -> jobs::Job {
     let output = tempfile::tempdir().unwrap();
     let mut request = job_request("work", "/", output.path());
     request.tag = Some(tag);

@@ -510,7 +510,7 @@ mod tests {
 
     use jiff::SignedDuration;
     use jobs::Request;
-    use os::Scripted;
+    use test_services::Scripted;
     use tracker::{Claim, NewUnit, Up, WAIT_STEP};
 
     use super::*;

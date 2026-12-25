@@ -1,5 +1,6 @@
 mod api;
 mod github;
+mod held_issues;
 mod issue_api;
 mod issues;
 mod json;
@@ -110,6 +111,7 @@ fn the_repository_answers(github: &GitHub, words: Words) -> Answer {
         ("issue", "create") => issues::create(github, &rest),
         ("issue", "comment") => issues::comment(github, &rest, lock),
         ("issue", "view") => issues::view(github, &rest),
+        ("issue", "close") => held_issues::close(github, &rest),
         ("run", "view") => {
             github.refuses_as_told_in("refuse-log")?;
             github.shows_if_there("log")

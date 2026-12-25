@@ -3,6 +3,7 @@ use std::fs::File;
 use std::time::{Duration, Instant};
 
 use crate::github::GitHub;
+use crate::held_issues;
 use crate::words::{Words, last_part, quoted};
 use crate::{Answer, Refused, says};
 
@@ -13,6 +14,9 @@ const BETWEEN_LOOKS: Duration = Duration::from_millis(50);
 const PATIENCE: Duration = Duration::from_secs(300);
 
 pub fn list(github: &GitHub, words: &Words) -> Answer {
+    if held_issues::are_held(github) {
+        return held_issues::list(github, words);
+    }
     let Some(rows) = github.text("issues-by-second")? else {
         return says(github.text_or("issues", "[]")?);
     };
@@ -45,6 +49,9 @@ pub fn list(github: &GitHub, words: &Words) -> Answer {
 }
 
 pub fn create(github: &GitHub, words: &Words) -> Answer {
+    if held_issues::are_held(github) {
+        return held_issues::create(github, words);
+    }
     let last = github.text_or(LAST_CREATED, BEFORE_THE_FIRST_CREATED)?;
     let last: u64 = last.parse().map_err(|error| {
         Refused::because(format!(
@@ -54,10 +61,8 @@ pub fn create(github: &GitHub, words: &Words) -> Answer {
     let number = last + 1;
     github.write(LAST_CREATED, &format!("{number}\n"))?;
     let labels: Vec<String> = words
-        .iter()
-        .zip(words.iter().skip(1))
-        .filter(|(before, _)| *before == "--label")
-        .map(|(_, label)| format!(r#"{{"name":{}}}"#, quoted(label)))
+        .every("--label")
+        .map(|label| format!(r#"{{"name":{}}}"#, quoted(label)))
         .collect();
     let text = |flag| -> Answer<String> {
         let given = words.flag(flag)?.unwrap_or_default();
@@ -110,6 +115,9 @@ pub fn view(github: &GitHub, words: &Words) -> Answer {
                 return github.shows(told);
             }
         }
+    }
+    if let Some(held) = held_issues::numbered(github, last_part(issue))? {
+        return held_issues::view(github, words, held);
     }
     let repo = words.flag("--repo")?.unwrap_or_default();
     let closes = format!("Closes {repo}#{issue}");

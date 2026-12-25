@@ -172,7 +172,7 @@ impl Factory {
 
 #[cfg(test)]
 mod tests {
-    use os::Scripted;
+    use test_services::Scripted;
 
     use super::Factory;
     use crate::factory::up::tests::{asks_no_worker, open_run, up_of};
@@ -288,7 +288,7 @@ mod tests {
         let gate = factory
             .gate_jobs(
                 &mut store,
-                &os::Scripted::new(),
+                &test_services::Scripted::new(),
                 check,
                 dir.path(),
                 &|| jiff::Timestamp::UNIX_EPOCH,

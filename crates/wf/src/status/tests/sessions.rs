@@ -20,7 +20,7 @@ struct Session {
     _dirs: [tempfile::TempDir; 2],
     db: Db,
     store: Store,
-    os: os::Scripted,
+    os: test_services::Scripted,
     output: PathBuf,
 }
 
@@ -60,7 +60,7 @@ impl Session {
                 ],
             )
             .unwrap();
-        let os = os::Scripted::new();
+        let os = test_services::Scripted::new();
         let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
         let tree = dirs[1].path().to_str().unwrap();
         let mut request = job_request("agent", tree, dirs[0].path());

@@ -75,6 +75,13 @@ pub struct ProbeRan {
     pub probed: Probed,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NextLook {
+    pub name: String,
+    pub arg: String,
+    pub at: Timestamp,
+}
+
 pub fn refuse_unregistered(on: &[On], registered: &[String]) -> Result<(), Error> {
     for thing in on {
         if let On::Probe { name, .. } = thing
@@ -317,6 +324,20 @@ impl<'store> Probes<'store> {
             }
         }
         Ok(wanted.into_iter().collect())
+    }
+
+    pub fn next_looks(&self, probes: &[Probe]) -> Result<Vec<NextLook>, Error> {
+        let mut next = Vec::new();
+        for (name, arg) in self.wanted()? {
+            let Some(probe) = probes.iter().find(|probe| probe.name == name) else {
+                continue;
+            };
+            let asked = last_asked(&probed(self.store.sql()?, &name, &arg)?);
+            if let Some(at) = asked.and_then(|asked| asked.checked_add(probe.every).ok()) {
+                next.push(NextLook { name, arg, at });
+            }
+        }
+        Ok(next)
     }
 
     pub fn run_due(

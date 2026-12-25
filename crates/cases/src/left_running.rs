@@ -103,7 +103,8 @@ pub(crate) fn stop_left_running(
 
 #[cfg(test)]
 mod tests {
-    use os::{Call, Observed, Scripted};
+    use os::Observed;
+    use test_services::{Call, Scripted};
 
     use super::*;
 

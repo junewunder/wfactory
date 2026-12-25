@@ -138,7 +138,8 @@ mod tests {
     use std::path::Path;
 
     use jiff::{SignedDuration, Timestamp};
-    use os::{DiskWalk, Scripted};
+    use os::DiskWalk;
+    use test_services::Scripted;
     use tracker::Tracker;
 
     use super::CleanShown;

@@ -1,4 +1,5 @@
 use crate::github::GitHub;
+use crate::held_issues;
 use crate::pull_request::PullRequest;
 use crate::words::{Words, last_part, quoted};
 use crate::{Answer, Refused, says};
@@ -61,6 +62,9 @@ fn permission(github: &GitHub, login: &str) -> Answer {
 fn graphql(github: &GitHub, words: &Words) -> Answer {
     let asked = words.joined();
     let viewer = github.viewer()?;
+    if held_issues::are_held(github) && asked.contains(held_issues::ASKS_FOR_RECORDS) {
+        return held_issues::records(github, words, &viewer);
+    }
     if asked.contains("nodes(ids") {
         let mut nodes = Vec::new();
         for id in words.fields("ids[]") {

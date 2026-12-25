@@ -166,7 +166,7 @@ impl Fixture {
     }
 
     fn works_in_sessions(&self, claim: &Claim, gathers: &[(&str, &str)], asks: &[Ask]) {
-        let (os, clock) = (os::Scripted::new(), VirtualClock::new(now()));
+        let (os, clock) = (test_services::Scripted::new(), VirtualClock::new(now()));
         os.on_start(|_| {
             vec![Observed::Ended(End {
                 how: How::Exited { code: 0 },
