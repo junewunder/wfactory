@@ -23,7 +23,7 @@ const TOOL: HarnessTool = HarnessTool {
     call: |_, arguments| Answer::ok(format!("heard {}", arguments["word"])),
 };
 
-fn asked(server: &mut Server<'_>, method: &str, params: Value) -> Value {
+pub(super) fn asked(server: &mut Server<'_>, method: &str, params: Value) -> Value {
     let request = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
     let mut answer = Vec::new();
     server

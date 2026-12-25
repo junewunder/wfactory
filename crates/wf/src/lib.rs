@@ -44,6 +44,7 @@ mod own_build;
 mod owner_take;
 #[cfg(test)]
 mod page_names;
+mod panics;
 mod repo_checks_view;
 pub mod report;
 mod restore;

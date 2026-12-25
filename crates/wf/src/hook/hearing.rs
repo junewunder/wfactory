@@ -1,5 +1,3 @@
-use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -10,6 +8,7 @@ use crate::hand::{DefaultBranch, Hand};
 use crate::mcp::ToolsOffered;
 use crate::opened::WAITS_FOR_THE_STORE;
 use crate::output::Output;
+use crate::panics::caught;
 
 #[derive(Clone)]
 pub struct Hooked {
@@ -20,9 +19,8 @@ pub struct Hooked {
 
 impl Hooked {
     pub fn is_concerned_by(&self, event: &Event, state_dir: &StateDir) -> bool {
-        self.concerns.is_none_or(|concerns| {
-            catch_unwind(AssertUnwindSafe(|| concerns(event, state_dir))).unwrap_or(true)
-        })
+        self.concerns
+            .is_none_or(|concerns| caught(|| concerns(event, state_dir)).unwrap_or(true))
     }
 }
 
@@ -92,19 +90,6 @@ impl Hearing {
             .filter_map(|said| said.answer.as_ref().ok().cloned())
             .collect()
     }
-}
-
-thread_local! {
-    static PANICKED_AT: RefCell<Option<String>> = const { RefCell::new(None) };
-}
-
-pub fn note_where_a_handler_panics() {
-    let shows_it = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |panicked| {
-        let at = panicked.location().map(ToString::to_string);
-        PANICKED_AT.with_borrow_mut(|noted| *noted = at);
-        shows_it(panicked);
-    }));
 }
 
 pub fn hear(
@@ -199,13 +184,9 @@ impl<T: Send + 'static> Asking<T> {
 }
 
 fn answer<T>(ask: Ask<T>) -> Result<T, Failure> {
-    match catch_unwind(AssertUnwindSafe(ask)) {
+    match caught(ask) {
         Ok(Ok(answer)) => Ok(answer),
         Ok(Err(error)) => Err(Failure::Error(format!("{error:#}"))),
-        Err(_) => Err(Failure::Panicked {
-            at: PANICKED_AT
-                .take()
-                .unwrap_or_else(|| String::from("an unknown place")),
-        }),
+        Err(panicked) => Err(Failure::Panicked { at: panicked.at }),
     }
 }

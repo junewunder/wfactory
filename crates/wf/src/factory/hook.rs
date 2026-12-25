@@ -205,7 +205,6 @@ impl Factory {
         let limit = self.hook_limits.at(&event.moment).unsigned_abs();
         end_after(limit.saturating_add(AROUND_THE_HANDLERS), Arc::clone(reply))?;
         let adopted = os::adopt_orphans();
-        hearing::note_where_a_handler_panics();
         let event = Arc::new(event);
         let named = self.issues_to_tell_of(&event);
         let guards = self.guards_and_the_one_on_allowing();

@@ -798,10 +798,10 @@ impl Server<'_> {
     fn why_no_waits(&mut self, scope: &SessionScope, named: Option<&Value>) -> String {
         let here = format!("for unit {} at attempt {}", scope.unit.id, scope.attempt);
         if let Some(job) = named.and_then(job_named) {
-            let mut unanswered = std::mem::take(&mut self.unanswered);
-            let now =
-                scope.how_a_job_of_any_prompt_stands(&mut self.runner(), job, &mut unanswered);
-            self.unanswered = unanswered;
+            let now = self.lending_what_it_follows(|server, followed| {
+                let runner = &mut server.runner();
+                scope.how_a_job_of_any_prompt_stands(runner, job, &mut followed.unanswered)
+            });
             let earlier = format!(
                 "{WAITS_REFUSED}: job {job} was started at an earlier prompt of the unit, and waits takes one started since the last prompt"
             );

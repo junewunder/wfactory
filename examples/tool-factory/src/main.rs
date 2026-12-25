@@ -1,3 +1,4 @@
+mod crashing_tool;
 mod opened_tool;
 mod wrapped_tool;
 
@@ -98,6 +99,7 @@ fn main() -> ExitCode {
     };
     let factory = wrapped_tool::register(factory);
     let factory = opened_tool::register(factory);
+    let factory = crashing_tool::register(factory);
     let factory = match std::env::var(MORE_GROUND_RULES_ENV) {
         Ok(rules) => factory.ground_rules(&rules),
         Err(_) => factory,

@@ -1,10 +1,8 @@
 mod past;
 pub(crate) mod refusals;
 
-use std::any::Any;
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,6 +15,7 @@ use self::refusals::{RefusedCall, Settled};
 use crate::hand::Hand;
 use crate::hook::hearing::{Ask, Asking, Failure};
 use crate::hook::{self, App, Call, Event, Moment};
+use crate::panics::caught;
 use crate::report::shell::{
     Ran, RanIn, Variables, everything_ran, everything_ran_from, everything_ran_in_the_past,
     everything_ran_in_the_past_from, pipelines,
@@ -288,16 +287,7 @@ impl Pattern {
 }
 
 fn unless_it_panics<T>(run: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
-    catch_unwind(AssertUnwindSafe(run))
-        .unwrap_or_else(|panic| Err(anyhow::anyhow!("it panicked: {}", panic_words(&*panic))))
-}
-
-fn panic_words(panic: &(dyn Any + Send)) -> &str {
-    panic
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| panic.downcast_ref::<&str>().copied())
-        .unwrap_or("it gave no words")
+    caught(run).unwrap_or_else(|panicked| Err(anyhow::anyhow!("it panicked: {}", panicked.words)))
 }
 
 struct Fired<'g> {

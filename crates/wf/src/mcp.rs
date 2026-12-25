@@ -13,6 +13,7 @@ mod served;
 mod start_job;
 mod submit;
 mod told;
+mod tool_panics;
 mod without_tools;
 
 use std::collections::BTreeMap;
@@ -41,7 +42,9 @@ pub use self::job_target::JobTarget;
 pub(crate) use self::job_target::{TargetOf, target_args};
 use self::moved::newer_build_failed_answer;
 pub use self::moved::{CallAfterTheMove, CallForTheNewerBuild, Ended, unanswered};
+pub(crate) use self::served::Followed;
 pub use self::served::{NEEDS_A_UNIT, OwnerSession, Served, StartedHere};
+pub use self::tool_panics::ToolPanics;
 pub(crate) use self::without_tools::ToolsOffered;
 
 pub const HARNESS_TOOLS: &[HarnessTool] = &[
@@ -95,6 +98,7 @@ pub struct Server<'a> {
     pub copies: FilesCopies,
     pub moves: Option<crate::own_build::Moves>,
     pub proving: Proving,
+    pub panics: ToolPanics,
 }
 
 struct RpcError {
@@ -343,12 +347,7 @@ impl Server<'_> {
         };
         let _entered = span.enter();
         self.opened_session_was(ServerWas::Called);
-        let harness_tool = self.harness_tools.iter().find(|tool| tool.name == name);
-        let answer = match harness_tool {
-            Some(tool) => (tool.call)(self, arguments),
-            None => self.factory_tool(&name, &arguments),
-        }
-        .within_limit();
+        let answer = self.answer_of(&name, arguments).within_limit();
         if !answer.refused {
             self.note_a_wanted_call(&name);
         }

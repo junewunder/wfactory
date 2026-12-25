@@ -632,7 +632,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Pictures uploaded to the issue come with `cx.gather_pictures`, given the texts the program trusts and `Gh::rendered_issue`; add what it returns to `Ask::read_first`.
      It also returns the pictures a unit was added with (`tracker add --picture`), and it fetches from GitHub's own picture hosts only: a link to any other host stays text.
    - a lookup requiring information the agent cannot get locally → consider `Factory::tool`, with `ToolFn::Anywhere` when it needs no unit, `ToolFn::OnWork` when no review should call it, and `ToolFn::InOpenedSessions` when no lane's session should;
-     the last is called with the work tree of the unit the session holds, if it holds one;
+     the last is called with the work tree of the unit the session holds, if it holds one.
+     A tool that panics answers with the panic, and the session keeps its other tools; after its third panic it is out of use in that session;
    - a tool every session should call before it hands in, and few do → name it in `Ask::asks_once_for`.
      The first `done` of a session that has not called it is not recorded, and the answer names the tool; the second is always taken.
      Any other outcome is taken at once, and a review or a session that repairs a pull request is never asked;

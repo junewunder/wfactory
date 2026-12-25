@@ -678,9 +678,12 @@ fn an_owners_session_logs_the_tools_it_was_offered_under_its_own_id() {
 }
 
 #[test]
-fn an_owners_session_starts_a_job_in_its_checkout_and_the_job_ends_with_the_session() {
+fn an_owners_session_starts_a_job_in_its_checkout_and_the_job_outlives_a_crashing_tool_and_ends_with_the_session()
+ {
     let checkout = Checkout::new();
-    let mut mcp = checkout.mcp();
+    let mut command = checkout.command(&["mcp"]);
+    command.env("TOOL_FACTORY_CRASHING_TOOL", "1");
+    let mut mcp = initialized(command, &checkout.root);
     let counted = mcp.started_job("count_notes");
     let (refused, text) = mcp.call("job", json!({"id": counted, "wait_seconds": 20}));
     assert!(!refused, "{text}");
@@ -692,6 +695,11 @@ fn an_owners_session_starts_a_job_in_its_checkout_and_the_job_ends_with_the_sess
     );
     assert!(text.trim_end().ends_with('3'), "{text}");
     let slow = mcp.started_job("count_slowly");
+    let (refused, text) = mcp.call("letter_at", json!({"index": 3}));
+    assert!(
+        refused && text.contains("the len is 3 but the index is 3"),
+        "{text}"
+    );
     let (refused, text) = mcp.call("start_job", json!({"name": "count_slowly"}));
     assert!(!refused, "{text}");
     assert!(
