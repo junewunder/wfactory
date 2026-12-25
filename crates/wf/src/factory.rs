@@ -50,7 +50,7 @@ use lane::{
     ClaudeCode, DEFAULT_LEASE_TTL, Lander, Prepare, Program, Programs, Repo, Settings, Worker,
 };
 
-use crate::mcp::{JobTarget, SessionTool};
+use crate::mcp::{ExplainsFailures, JobTarget, SessionTool};
 use crate::schedule::{
     CommandFn, EveryFn, ExitCodeFn, Handler, OwnCommand, OwnRun, Runs, Scheduled,
 };
@@ -86,6 +86,7 @@ pub struct Factory {
     lander: Chosen<Lander>,
     session_tools: Chosen<bool>,
     tools: Vec<SessionTool>,
+    explains_failures: Vec<ExplainsFailures>,
     ground_rules: Vec<String>,
     owner_jobs: Vec<lane::Run>,
     owner_checks: Vec<lane::OwnerCheck>,
@@ -167,6 +168,7 @@ impl Factory {
             lander: Chosen::by_wf(lane::serial),
             session_tools: Chosen::by_wf(true),
             tools: Vec::new(),
+            explains_failures: Vec::new(),
             ground_rules: Vec::new(),
             owner_jobs: Vec::new(),
             owner_checks: Vec::new(),
@@ -671,6 +673,11 @@ impl Factory {
 
     pub fn tool(mut self, tool: SessionTool) -> Factory {
         self.tools.push(tool);
+        self
+    }
+
+    pub fn explains_failures(mut self, explains: ExplainsFailures) -> Factory {
+        self.explains_failures.push(explains);
         self
     }
 

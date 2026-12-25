@@ -12,7 +12,8 @@ use crate::cli::McpArgs;
 use crate::commands::open_store;
 use crate::guard::ways::Ways;
 use crate::mcp::{
-    Ended, GuardsHere, OwnerSession, OwnerText, Served, Server, check_tools, send, unanswered,
+    Ended, Explainers, GuardsHere, OwnerSession, OwnerText, Served, Server, check_tools, send,
+    unanswered,
 };
 use crate::new_tests::Proving;
 use crate::opened::Opened;
@@ -204,6 +205,10 @@ impl Factory {
                     .collect::<Vec<_>>(),
                 hooks_count_from,
             ),
+            explainers: Explainers {
+                each: self.explains_failures.clone(),
+                surroundings: Some(self.surroundings()(state_dir.to_path_buf())),
+            },
         };
         let Served::Owner(owner) = &server.session else {
             return self.serve_lane(&mut server, read_before(held.as_deref(), handed), handed);

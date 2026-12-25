@@ -3,21 +3,24 @@ use std::fs::File;
 use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use anyhow::Context as _;
 use logdb::EventRow;
-use wf::Hand;
 use wf::hook::{Answer, Event, Moment, StartedBy, StateDir, Step};
+use wf::{FailedHere, Hand};
 
 use crate::ask;
 use crate::checkout;
-use crate::cues::{self, By, Called, finished};
+use crate::cues::{self, By, Called, failed, finished};
 use crate::nested;
 
 pub const DELIVERED: &str = "guide.delivered";
 const COMPACTED: &str = "guide.context_compacted";
 const LOCK: &str = "guides.lock";
 const NOT_HANDED_IN: &str = "Your work is not handed in yet: this is said once, before it is. Do what applies, or nothing if nothing does, then submit again.";
+
+const THE_LOG_IS_WRITTEN_WITHIN: Duration = Duration::from_secs(5);
 
 static HELD_UNTIL_THE_HOOK_ENDS: Mutex<Option<File>> = Mutex::new(None);
 
@@ -109,10 +112,7 @@ pub fn give<U: ForUnits>(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<A
     if is_after_a_compaction(event) {
         return note_the_compaction(event, hand.state_dir());
     }
-    let given = match &event.step {
-        Some(step) => U::given_in(step, hand)?,
-        None => Given::Every,
-    };
+    let given = given_to::<U>(event.step.as_ref(), hand)?;
     let mut called = cues::called_for(event)?;
     called.extend(finished::called_for(event, hand.state_dir())?);
     called.retain(|called| given.has(&called.guide.name));
@@ -127,6 +127,35 @@ pub fn give<U: ForUnits>(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<A
     })
 }
 
+fn given_to<U: ForUnits>(step: Option<&Step>, hand: &Hand<'_, ()>) -> anyhow::Result<Given> {
+    step.map_or(Ok(Given::Every), |step| U::given_in(step, hand))
+}
+
+pub fn explain<U: ForUnits>(
+    failed: &FailedHere,
+    hand: &Hand<'_, ()>,
+) -> anyhow::Result<Option<String>> {
+    let mut called = failed::called_for(failed)?;
+    if called.is_empty() {
+        return Ok(None);
+    }
+    let given = given_to::<U>(failed.step.as_ref(), hand)?;
+    called.retain(|called| given.has(&called.guide.name));
+    let lock = locked(hand.state_dir())?;
+    let to = Reader {
+        session: &failed.session,
+        subagent: None,
+        step: failed.step,
+    };
+    let bodies = note_new_ones(to, hand, called)?;
+    if bodies.is_empty() {
+        return Ok(None);
+    }
+    wf::wait_until_logged(THE_LOG_IS_WRITTEN_WITHIN);
+    drop(lock);
+    Ok(Some(bodies.join("\n\n")))
+}
+
 pub fn were_perhaps_asked_for(event: &Event, _: &StateDir) -> bool {
     !event.session.is_empty() && ask::was_answered(event)
 }
@@ -137,19 +166,19 @@ pub fn note_those_asked_for(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Resul
         guide,
         by: By::Question,
     });
-    note_new_ones(event, hand, called.collect())?;
+    note_until_the_hook_ends(event, hand, called.collect())?;
     Ok(Answer::Nothing)
 }
 
 fn deliver(event: &Event, hand: &Hand<'_, ()>, called: Vec<Called>) -> anyhow::Result<Answer> {
-    let bodies = note_new_ones(event, hand, called)?;
+    let bodies = note_until_the_hook_ends(event, hand, called)?;
     if bodies.is_empty() {
         return Ok(Answer::Nothing);
     }
     Ok(Answer::ForAgent(bodies.join("\n\n")))
 }
 
-fn note_new_ones(
+fn note_until_the_hook_ends(
     event: &Event,
     hand: &Hand<'_, ()>,
     called: Vec<Called>,
@@ -158,24 +187,43 @@ fn note_new_ones(
         return Ok(Vec::new());
     }
     let lock = locked(hand.state_dir())?;
-    let context = Context::of(event, hand.state_dir())?;
+    let to = Reader {
+        session: &event.session,
+        subagent: event.subagent.as_deref(),
+        step: event.step,
+    };
+    let bodies = note_new_ones(to, hand, called)?;
+    if !bodies.is_empty() {
+        hold_until_the_hook_ends(lock);
+    }
+    Ok(bodies)
+}
+
+fn note_new_ones(
+    to: Reader<'_>,
+    hand: &Hand<'_, ()>,
+    called: Vec<Called>,
+) -> anyhow::Result<Vec<String>> {
+    let step = to.step;
+    let context = Context::of(to, hand.state_dir())?;
     let mut had = context.delivered(hand.state_dir())?;
-    let keeps_words = lane::forgotten_on_request(hand.state_dir(), &event.session).is_none();
+    let keeps_words = lane::forgotten_on_request(hand.state_dir(), context.session).is_none();
     let mut bodies = Vec::new();
     for Called { guide, by } in called {
         if !had.insert((guide.name.clone(), guide.from.clone())) {
             continue;
         }
-        let (path, words) = match by {
-            By::Path(path) => (Some(path.display().to_string()), None),
-            By::Words(words) => (None, Some(words)),
-            By::Question => (None, None),
+        let (path, words, failed) = match by {
+            By::Path(path) => (Some(path.display().to_string()), None, None),
+            By::Words(words) => (None, Some(words), None),
+            By::Failure(name) => (None, None, Some(name)),
+            By::Question => (None, None, None),
         };
         tracing::info!(
             name: DELIVERED,
-            unit = event.step.map(|step| step.unit.0),
-            attempt = event.step.map(|step| step.attempt),
-            effect = event.step.map(|step| step.effect),
+            unit = step.map(|step| step.unit.0),
+            attempt = step.map(|step| step.attempt),
+            effect = step.map(|step| step.effect),
             session = context.session,
             subagent = context.subagent,
             compactions = (context.compactions > 0).then_some(context.compactions),
@@ -183,12 +231,10 @@ fn note_new_ones(
             from = guide.from,
             path = path.filter(|_| keeps_words),
             words = words.filter(|_| keeps_words),
+            failed,
             "guide.delivered"
         );
         bodies.push(guide.body);
-    }
-    if !bodies.is_empty() {
-        hold_until_the_hook_ends(lock);
     }
     Ok(bodies)
 }
@@ -227,6 +273,12 @@ fn locked(state_dir: &Path) -> anyhow::Result<File> {
     Ok(lock)
 }
 
+struct Reader<'e> {
+    session: &'e str,
+    subagent: Option<&'e str>,
+    step: Option<Step>,
+}
+
 struct Context<'e> {
     session: &'e str,
     subagent: Option<&'e str>,
@@ -234,10 +286,10 @@ struct Context<'e> {
 }
 
 impl<'e> Context<'e> {
-    fn of(event: &'e Event, state_dir: &Path) -> anyhow::Result<Context<'e>> {
+    fn of(to: Reader<'e>, state_dir: &Path) -> anyhow::Result<Context<'e>> {
         let mut context = Context {
-            session: &event.session,
-            subagent: event.subagent.as_deref(),
+            session: to.session,
+            subagent: to.subagent,
             compactions: 0,
         };
         for row in logged(state_dir, COMPACTED)? {

@@ -308,6 +308,13 @@ field Entry::Miss::0: Writer<'c>
 field FailedAt::commit: String
 field FailedAt::failures: Vec<String>
 field FailedAt::unit: UnitId
+field FailedHere::checkout: std::path::PathBuf
+field FailedHere::runs: Vec<FailedRun>
+field FailedHere::session: String
+field FailedHere::step: Option<hook::Step>
+field FailedRun::job: JobId
+field FailedRun::name: String
+field FailedRun::output: std::path::PathBuf
 field Findings::check: String
 field Findings::exit: Option<i32>
 field Findings::output_tail: String
@@ -2402,6 +2409,7 @@ fn Factory::drops_guard(self, &str) -> Factory, in impl Factory
 fn Factory::env(self, &str, &str) -> Factory, in impl Factory
 fn Factory::every(self, &str, jiff::SignedDuration, EveryFn) -> Factory, in impl Factory
 fn Factory::expects(self, &str, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::explains_failures(self, ExplainsFailures) -> Factory, in impl Factory
 fn Factory::fetches_the_branch_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::gh(self, Gh) -> Factory, in impl Factory
 fn Factory::ground_rules(self, &str) -> Factory, in impl Factory
@@ -3287,6 +3295,7 @@ fn tracker::types::TakesDefault::left(&self) -> jiff::SignedDuration, in impl tr
 fn tracker::waits::Waiting::only_the_owner_moves(&self) -> Option<Vec<&Standing>>, in impl tracker::waits::Waiting
 fn tracker::waits::Waiting::woke(&self) -> Woke, in impl tracker::waits::Waiting
 fn uuid_v7(jiff::Timestamp) -> uuid::Uuid
+fn wait_until_logged(std::time::Duration)
 fn wf::install::McpJsonDrift::line(&self) -> String, in impl wf::install::McpJsonDrift
 fn wf::install::codex_entry::CodexDrift::line(&self) -> String, in impl wf::install::codex_entry::CodexDrift
 impl Clone for AnotherApproach
@@ -3316,6 +3325,8 @@ impl Clone for EndValue
 impl Clone for EndedAttempt
 impl Clone for Ensured
 impl Clone for FailedAt
+impl Clone for FailedHere
+impl Clone for FailedRun
 impl Clone for FailureNames
 impl Clone for Findings
 impl Clone for FixGate
@@ -3913,6 +3924,8 @@ impl Eq for EndValue
 impl Eq for EndedAttempt
 impl Eq for Ensured
 impl Eq for FailedAt
+impl Eq for FailedHere
+impl Eq for FailedRun
 impl Eq for FailureNames
 impl Eq for Findings
 impl Eq for FixGate
@@ -4388,6 +4401,8 @@ impl PartialEq for EndValue
 impl PartialEq for EndedAttempt
 impl PartialEq for Ensured
 impl PartialEq for FailedAt
+impl PartialEq for FailedHere
+impl PartialEq for FailedRun
 impl PartialEq for FailureNames
 impl PartialEq for Findings
 impl PartialEq for FixGate
@@ -5166,6 +5181,8 @@ impl std::fmt::Debug for EndValue
 impl std::fmt::Debug for EndedAttempt
 impl std::fmt::Debug for Ensured
 impl std::fmt::Debug for FailedAt
+impl std::fmt::Debug for FailedHere
+impl std::fmt::Debug for FailedRun
 impl std::fmt::Debug for FailureNames
 impl std::fmt::Debug for Findings
 impl std::fmt::Debug for FixGate
@@ -5797,6 +5814,8 @@ struct EndValue
 struct EndedAttempt, open
 struct Factory
 struct FailedAt, open
+struct FailedHere, open
+struct FailedRun, open
 struct FailureNames
 struct Findings, open
 struct FixGate, open
@@ -6147,6 +6166,7 @@ type <tracker::types::LabelChange as std::str::FromStr>::Err = String
 type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>
 type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>
 type ExitCodeFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<std::process::ExitCode>
+type ExplainsFailures = fn(&FailedHere, &Hand<'_, ()>) -> anyhow::Result<Option<String>>
 type GateOrWhyNone = Result<FixGate, String>
 type HoldsFn = fn(&ListedIssues<'_>) -> Result<std::collections::BTreeMap<u64, IssueHold>, String>
 type Lander = fn(&mut lane::lander::Desk<'_, '_>, &[lane::lander::Entry]) -> Vec<lane::lander::Landing>

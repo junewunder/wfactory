@@ -151,6 +151,7 @@ pub(crate) fn serving<'a>(
         },
         panics: super::ToolPanics::default(),
         guards: super::GuardsHere::default(),
+        explainers: super::Explainers::default(),
     }
 }
 
