@@ -20,6 +20,8 @@ use crate::intake::reading::{ANSWER_FORMAT, Reading, Reference};
 use crate::issue_work::{ASSIGNMENT, assignment, gathered_in};
 use crate::settings;
 
+pub use self::kept::READINGS;
+
 pub const KIND: &str = "reading";
 pub const LANE: &str = "readings";
 const COMMAND: &str = "reading";

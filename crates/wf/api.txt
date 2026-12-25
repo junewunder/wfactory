@@ -5374,6 +5374,7 @@ variant logdb::error::Error::SchemaTooNew {}
 variant logdb::error::Error::SchemaUnknown {}
 variant logdb::error::Error::Spawn()
 variant logdb::error::Error::Sqlite()
+variant logdb::error::Error::StillRead
 variant machines::planned_command::Event::Cancel
 variant machines::planned_command::Event::CannotStart
 variant machines::planned_command::Event::CutOff

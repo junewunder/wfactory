@@ -39,11 +39,14 @@ impl Build {
             why: error.to_string(),
         };
         let mut file = std::fs::File::open(path).map_err(unread)?;
+        if is_the_running_image(file.metadata()) {
+            return Build::running();
+        }
         Build::read_whole(&mut file).map_err(unread)
     }
 
     pub fn of_program_to_start(path: &Path) -> Result<Build, BuildUnread> {
-        if is_the_running_image(path) {
+        if is_the_running_image(std::fs::metadata(path)) {
             Build::running()
         } else {
             Build::of_file(path)
@@ -117,13 +120,12 @@ impl std::fmt::Display for Build {
     }
 }
 
-fn is_the_running_image(path: &Path) -> bool {
-    let file = |path: &Path| {
-        std::fs::metadata(path)
-            .ok()
-            .map(|file| (file.dev(), file.ino()))
-    };
-    file(Path::new(RUNNING_IMAGE)).is_some_and(|running| file(path) == Some(running))
+fn is_the_running_image(found: std::io::Result<std::fs::Metadata>) -> bool {
+    let which = |found: std::fs::Metadata| (found.dev(), found.ino());
+    match (found, std::fs::metadata(RUNNING_IMAGE)) {
+        (Ok(found), Ok(running)) => which(found) == which(running),
+        _ => false,
+    }
 }
 
 fn read_running() -> Result<Build, BuildUnread> {
@@ -163,6 +165,21 @@ mod tests {
     }
 
     #[test]
+    fn only_the_very_file_that_runs_is_taken_for_the_running_image() {
+        let running = crate::executable().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("copy");
+        std::fs::copy(&running, &copy).unwrap();
+        let is_it = |path| is_the_running_image(std::fs::metadata(path));
+        assert!(is_it(&running));
+        assert!(!is_it(&copy));
+        assert_eq!(
+            Build::of_file(&running).unwrap(),
+            Build::of_file(&copy).unwrap()
+        );
+    }
+
+    #[test]
     fn the_running_build_is_worked_out_once_from_the_running_image() {
         let first = Build::running().unwrap();
         assert_eq!(Build::running().unwrap(), first);
@@ -176,7 +193,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn a_program_to_start_is_read_again_only_when_it_is_not_the_running_image() {
         let running = std::fs::read_link(super::RUNNING_IMAGE).unwrap();
-        assert!(is_the_running_image(&running));
+        assert!(is_the_running_image(std::fs::metadata(&running)));
         assert_eq!(
             Build::of_program_to_start(&running).unwrap(),
             Build::running().unwrap()
@@ -185,7 +202,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let installed = dir.path().join("factory");
         std::fs::write(&installed, "another build").unwrap();
-        assert!(!is_the_running_image(&installed));
+        assert!(!is_the_running_image(std::fs::metadata(&installed)));
         assert_eq!(
             Build::of_program_to_start(&installed).unwrap(),
             Build::of(b"another build")

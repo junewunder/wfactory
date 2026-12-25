@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::Context;
-use lane::{Clock, Mode, Settings, Settled, Setup};
+use lane::{Clock, Mode, Outcome, Settings, Settled, Setup, Stop};
 use os::Systemd;
 use serde::Serialize;
 use tracker::Tracker;
@@ -117,7 +117,7 @@ impl Factory {
                 setup.kind = Some(kind.clone());
                 let settled = lane::work(&mut setup, &self.programs, Mode::Once)?;
                 for one in &settled {
-                    out.show(&SettledLine::from(one))?;
+                    out.show(&SettledLine::of_a_lane(one))?;
                 }
                 let open_run = tracker::Runs::new(setup.store).open_run()?;
                 if settled.is_empty()
@@ -149,6 +149,27 @@ pub(super) struct SettledLine {
     attempt: u32,
     outcome: &'static str,
     note: String,
+}
+
+impl SettledLine {
+    fn of_a_lane(settled: &Settled) -> SettledLine {
+        let line = SettledLine::from(settled);
+        let quotes_no_session = matches!(
+            &settled.ended,
+            Ok(Outcome::Landed(_) | Outcome::HandedOff(_))
+                | Err(Stop::ClaimLost
+                    | Stop::Recalled
+                    | Stop::NoProgram { .. }
+                    | Stop::SessionsUsedUp(_))
+        );
+        let says_only_how_it_ended = settled.settle == lane::settle_of(&settled.ended);
+        if settled.wrote.is_err() || (quotes_no_session && says_only_how_it_ended) {
+            line
+        } else {
+            let note = format!("tracker show {} says why", line.unit);
+            SettledLine { note, ..line }
+        }
+    }
 }
 
 impl From<&Settled> for SettledLine {
@@ -184,6 +205,83 @@ impl Render for SettledLine {
 
 #[cfg(test)]
 mod tests {
+    fn printed(settled: &lane::Settled) -> String {
+        crate::output::Render::human(&super::SettledLine::of_a_lane(settled))
+    }
+
+    #[test]
+    fn a_lane_prints_no_words_of_a_session_since_its_output_is_kept() {
+        let prompt = || String::from("session with prompt = \"no greeting fits\"");
+        for ended in [
+            Err(lane::Stop::FromAnotherBuild {
+                seq: 1,
+                began_by: format!("wf build {}", os::Build::of(b"before")),
+                build: os::Build::of(b"after"),
+                journal: prompt(),
+                program: prompt(),
+            }),
+            Err(lane::Stop::Diverged {
+                seq: 1,
+                unit: tracker::UnitId(4),
+                attempt: 2,
+                effect: 31,
+                journal: prompt(),
+                program: prompt(),
+                hint: String::new(),
+            }),
+            Err(lane::Stop::CalledOff { why: prompt() }),
+            Ok(lane::Outcome::Cant {
+                why: String::from("no greeting fits"),
+            }),
+            Ok(lane::Outcome::HandedBack {
+                why: String::from("no greeting fits"),
+            }),
+            Err(lane::Stop::Suspended {
+                on: String::from("no greeting fits"),
+            }),
+        ] {
+            let settled = lane::Settled {
+                unit: tracker::UnitId(4),
+                attempt: 2,
+                settle: lane::settle_of(&ended),
+                ended,
+                wrote: Ok(None),
+            };
+            let outcome = settled.outcome_name();
+            assert_eq!(
+                printed(&settled),
+                format!("unit 4 at attempt 2: {outcome}: tracker show 4 says why")
+            );
+        }
+    }
+
+    #[test]
+    fn a_lane_prints_why_only_while_the_settle_says_no_more_than_how_the_program_ended() {
+        let no_program = || {
+            Err(lane::Stop::NoProgram {
+                kind: String::from("chore"),
+            })
+        };
+        let settled = |settle| lane::Settled {
+            unit: tracker::UnitId(4),
+            attempt: 2,
+            settle,
+            ended: no_program(),
+            wrote: Ok(None),
+        };
+        assert_eq!(
+            printed(&settled(lane::settle_of(&no_program()))),
+            "unit 4 at attempt 2: no_program: no program for kind chore"
+        );
+        let called_off = lane::Settle::Release {
+            reason: String::from("this attempt was called off: no greeting fits"),
+        };
+        assert_eq!(
+            printed(&settled(called_off)),
+            "unit 4 at attempt 2: no_program: tracker show 4 says why"
+        );
+    }
+
     #[test]
     fn an_owners_session_whose_unit_another_build_handed_back_hears_why_at_its_next_call() {
         let stop = || lane::Stop::FromAnotherBuild {

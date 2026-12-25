@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -10,6 +10,7 @@ use test_services::command_in_world;
 use test_services::{OwnedServices, own_services};
 
 const WAIT: Duration = Duration::from_secs(120);
+const LANES_POLL_MS: &str = "250";
 const POLL: Duration = Duration::from_millis(100);
 const A_ROUND_OF_THE_KEEPER: Duration = Duration::from_secs(2);
 const THE_LANDERS_SEAT: u32 = 0;
@@ -51,30 +52,6 @@ fn runtime_service_dir() -> PathBuf {
     PathBuf::from(runtime).join("systemd").join("user")
 }
 
-fn toy_without_the_symbols_each_start_would_hash() -> PathBuf {
-    static STRIPPED: OnceLock<PathBuf> = OnceLock::new();
-    STRIPPED
-        .get_or_init(|| {
-            let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("up");
-            std::fs::create_dir_all(&dir).unwrap();
-            let made = tempfile::tempdir_in(&dir).unwrap();
-            let partial = made.path().join("toy");
-            let stripped = Command::new("strip")
-                .arg("-o")
-                .args([&partial, &PathBuf::from(env!("CARGO_BIN_EXE_toy"))])
-                .output()
-                .unwrap();
-            assert!(stripped.status.success(), "{stripped:?}");
-            let beside = made.path().join("toy-landing-tests");
-            std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_toy-landing-tests"), &beside).unwrap();
-            std::fs::rename(&beside, dir.join("toy-landing-tests")).unwrap();
-            let toy = dir.join("toy");
-            std::fs::rename(&partial, &toy).unwrap();
-            toy
-        })
-        .clone()
-}
-
 const MOST_PLANNED: i64 = 4;
 
 fn planned_files(tail: &str, id: i64) -> [PathBuf; 3] {
@@ -85,6 +62,36 @@ fn planned_files(tail: &str, id: i64) -> [PathBuf; 3] {
         dir.join("timers.target.wants").join(&timer),
         dir.join(format!("wf-at-{tail}-{id}.service")),
     ]
+}
+
+fn toy_without_symbols() -> &'static Path {
+    static STRIPPED: OnceLock<PathBuf> = OnceLock::new();
+    STRIPPED.get_or_init(|| {
+        let built = Path::new(env!("CARGO_BIN_EXE_toy"));
+        let shared = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        let bin = shared.join("toy-without-symbols");
+        let made = bin.join("toy");
+        let modified = |file: &Path| std::fs::metadata(file).and_then(|found| found.modified());
+        if modified(&made).is_ok_and(|at| at == modified(built).unwrap()) {
+            return made;
+        }
+        std::fs::create_dir_all(&bin).unwrap();
+        let partial = tempfile::tempdir_in(shared).unwrap();
+        let [stripped, landing_tests] =
+            ["toy", "toy-landing-tests"].map(|name| partial.path().join(name));
+        let strip = Command::new("strip")
+            .args(["--preserve-dates", "-o"])
+            .arg(&stripped)
+            .arg(built)
+            .output()
+            .unwrap();
+        assert!(strip.status.success(), "{strip:?}");
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_toy-landing-tests"), &landing_tests)
+            .unwrap();
+        std::fs::rename(&landing_tests, bin.join("toy-landing-tests")).unwrap();
+        std::fs::rename(&stripped, &made).unwrap();
+        made
+    })
 }
 
 impl Kept {
@@ -122,7 +129,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             _dir: dir,
             root,
             repo: seeded.repo,
-            exe: toy_without_the_symbols_each_start_would_hash(),
+            exe: toy_without_symbols().to_path_buf(),
             scoped: false,
         };
         kept.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
@@ -206,7 +213,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             _dir: dir,
             root,
             repo: seeded.repo,
-            exe: toy_without_the_symbols_each_start_would_hash(),
+            exe: toy_without_symbols().to_path_buf(),
             scoped: true,
         };
         let payload = format!(r#"{{"function":"{strays}"}}"#);
@@ -241,7 +248,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
     }
 
     fn install(&self, marked: &[u8]) {
-        let mut image = std::fs::read(toy_without_the_symbols_each_start_would_hash()).unwrap();
+        let mut image = std::fs::read(toy_without_symbols()).unwrap();
         image.extend_from_slice(marked);
         let partial = self.exe.with_file_name(".toy.partial");
         os::write_program(&partial, image).unwrap();
@@ -263,7 +270,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             .env("WF_SERVICE_DIR", runtime_service_dir())
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("WF_GITHUB_FILE", self.root.join("github.json"))
-            .env(toy::POLL_MS_ENV, "100")
+            .env(toy::POLL_MS_ENV, LANES_POLL_MS)
             .env(toy::IDLE_MS_ENV, "250")
             .env("TOY_WORKER", self.root.join("worker.sh"))
             .env_remove(toy::REQUIRES_ENV)
@@ -368,11 +375,15 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
         self.member(seat).is_some_and(|job| job != before)
     }
 
-    fn output_of(&self, job: &str) -> String {
-        let output: String = self.read(&format!(
-            "SELECT json_extract(spec, '$.output') FROM job WHERE name = '{job}'"
-        ));
-        std::fs::read_to_string(output).unwrap()
+    fn times_logged_by_lane(&self, lane: &str, event: &str) -> i64 {
+        let mut log = rusqlite::Connection::open(self.repo.join(".wf").join("log.db")).unwrap();
+        log.busy_handler(Some(os::retry_while_busy)).unwrap();
+        log.query_row(
+            "SELECT count(*) FROM event WHERE name = ?1 AND json_extract(fields, '$.holder') = ?2",
+            [event, lane],
+            |row| row.get(0),
+        )
+        .unwrap()
     }
 
     fn id_of(&self, function: &str) -> i64 {
@@ -838,7 +849,7 @@ fn a_changed_setting_or_path_starts_the_lanes_again_though_an_up_was_killed_and_
         assert!(output.status.success(), "{output:?}");
         serde_json::from_slice(&output.stdout).unwrap()
     };
-    let first = read(up("100", &path, &["--lanes", "1"]));
+    let first = read(up("250", &path, &["--lanes", "1"]));
     works_its_first_session(&kept, &first);
     let session = kept.session_job();
     let started_again_with = |before: &str, passed: &str| {
@@ -852,12 +863,12 @@ fn a_changed_setting_or_path_starts_the_lanes_again_though_an_up_was_killed_and_
 
     let before = kept.running_member(1);
     std::fs::write(&kills, "").unwrap();
-    let killed = up("150", &path, &["--change-setting", toy::POLL_MS_ENV]);
+    let killed = up("300", &path, &["--change-setting", toy::POLL_MS_ENV]);
     assert!(!killed.status.success() && !kills.exists(), "{killed:?}");
     assert_eq!(kept.member(1).as_ref(), Some(&before));
-    let new_poll = format!("{}=150", toy::POLL_MS_ENV);
+    let new_poll = format!("{}=300", toy::POLL_MS_ENV);
     assert!(!environment_of(&before).contains(&new_poll));
-    let finished = read(up("150", &path, &[]));
+    let finished = read(up("300", &path, &[]));
     assert_eq!(
         (
             &finished["installed"],
@@ -871,7 +882,7 @@ fn a_changed_setting_or_path_starts_the_lanes_again_though_an_up_was_killed_and_
 
     let before = kept.running_member(1);
     let new_path = format!("{}:{path}", kept.root.join("another-bin").display());
-    let changed = read(up("150", &new_path, &[]));
+    let changed = read(up("300", &new_path, &[]));
     assert_eq!(
         (
             &changed["installed"],
@@ -884,7 +895,7 @@ fn a_changed_setting_or_path_starts_the_lanes_again_though_an_up_was_killed_and_
     started_again_with(&before, &format!("PATH={new_path}"));
 
     let last = kept.running_member(1);
-    let same = read(up("150", &new_path, &["--lanes", "2"]));
+    let same = read(up("300", &new_path, &["--lanes", "2"]));
     assert_eq!(
         (&same["restarts"], &same["installed"]),
         (&false.into(), &"unchanged".into()),
@@ -998,7 +1009,7 @@ fn up_keeping_settings_changes_only_the_stop_time_and_what_is_named_from_a_shell
     let environment = environment_of(&kept.running_member(1));
     for part in [
         format!("{}=300", toy::IDLE_MS_ENV),
-        format!("{}=100", toy::POLL_MS_ENV),
+        format!("{}={LANES_POLL_MS}", toy::POLL_MS_ENV),
         String::from("TOY_WORKER="),
     ] {
         assert!(environment.contains(&part), "{part} in {environment}");
@@ -1288,8 +1299,7 @@ fn up_hands_a_session_back_only_when_told_and_one_killed_while_it_holds_claims_l
         kept.status()["claims_held"]["until"].is_string()
     });
     kept.json(&["tracker", "unpark", "2"]);
-    let free = kept.running_member(2);
-    let looks_at_the_hold = || kept.output_of(&free).matches("lane.claims_held").count();
+    let looks_at_the_hold = || kept.times_logged_by_lane("lane-2", "lane.claims_held");
     let looked = looks_at_the_hold();
     until(
         &kept,
@@ -1321,8 +1331,9 @@ fn up_hands_a_session_back_only_when_told_and_one_killed_while_it_holds_claims_l
 fn a_session_runs_on_and_lands_during_a_hold_and_the_free_lane_claims_again_after_go_on() {
     let kept = Kept::new(&["slugify", "clamp"]);
     kept.json(&["tracker", "park", "2"]);
-    let first = kept.json(&["up", "--lanes", "2"]);
+    let first = kept.json(&["up", "--lanes", "1"]);
     works_its_first_session(&kept, &first);
+    kept.json(&["up", "--lanes", "2"]);
     let held = kept.json(&["hold", "--for", "1h", "--note", "a game"]);
     assert_eq!(
         (&held["by"], &held["why"]),
@@ -1336,7 +1347,7 @@ fn a_session_runs_on_and_lands_during_a_hold_and_the_free_lane_claims_again_afte
     });
     let free = kept.running_member(free_seat);
     until(&kept, "the free lane looks twice at the hold", || {
-        kept.output_of(&free).matches("lane.claims_held").count() >= 2
+        kept.times_logged_by_lane(&format!("lane-{free_seat}"), "lane.claims_held") >= 2
     });
     kept.release_only("slugify");
     until(&kept, "the unit in flight lands during the hold", || {

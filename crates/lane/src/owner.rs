@@ -213,11 +213,7 @@ impl OwnerScope {
             });
         };
         let run = run.with_args(more_args);
-        let span = tracing::info_span!(
-            "start_job",
-            owner_session = self.server,
-            job_name = run.name
-        );
+        let span = tracing::info_span!("start_job", owner_session = self.server, job_name = name);
         let _entered = span.enter();
         let now = runner.clock.now();
         let earlier = self.earlier_runs(&mut runner.jobs(), now, offered, &run)?;
@@ -229,7 +225,7 @@ impl OwnerScope {
             });
         }
         let budget = Budget::start(runner.clock, wait_for_room);
-        let launched = self.begin(runner, offered, &run, earlier.last_run + 1, budget)?;
+        let launched = self.begin(runner, (offered, name), &run, earlier.last_run + 1, budget)?;
         Ok(JobStart::of_launch(run.name, launched))
     }
 
@@ -265,12 +261,18 @@ impl OwnerScope {
     pub(crate) fn begin(
         &self,
         runner: &mut CheckRunner<'_>,
-        offered: usize,
+        (offered, called): (usize, &str),
         run: &Run,
         nth: u32,
         budget: Budget,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
-        self.begin_in(runner, &self.checkout, (offered, nth), run, budget)
+        self.begin_in(
+            runner,
+            &self.checkout,
+            (offered, nth),
+            (called, run),
+            budget,
+        )
     }
 
     pub(crate) fn begin_in(
@@ -278,7 +280,7 @@ impl OwnerScope {
         runner: &mut CheckRunner<'_>,
         dir: &Path,
         (offered, nth): (usize, u32),
-        run: &Run,
+        (called, run): (&str, &Run),
         budget: Budget,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         let tag = OwnerJobTag {
@@ -295,7 +297,7 @@ impl OwnerScope {
             tracing::info!(
                 name: "job.started_by_owner_session",
                 owner_session = self.server,
-                run = run.name,
+                run = called,
                 job = job.id.0,
                 "job.started_by_owner_session"
             );

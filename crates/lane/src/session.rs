@@ -851,6 +851,12 @@ pub fn sent_prompt_path(
         .join(format!("{}.txt", crate::step_tag(unit, attempt, seq)))
 }
 
+pub fn unit_of_sent_prompt(path: &Path) -> Option<tracker::UnitId> {
+    let step = path.file_stem()?.to_str()?.strip_prefix('t')?;
+    let (unit, _) = step.split_once(".a")?;
+    unit.parse().ok().map(tracker::UnitId)
+}
+
 impl Ask {
     pub fn prompt_as_sent(&self) -> String {
         prompt_with_tools_footer(&self.asked(), self)
@@ -1591,6 +1597,15 @@ mod tests {
     use super::{Ask, prompt_with_footer, prompt_with_tools_footer, shell_join};
     use crate::check::RunCheck;
     use crate::command::Run;
+
+    #[test]
+    fn a_sent_prompts_file_names_its_unit() {
+        let unit = tracker::UnitId(14);
+        let path = super::sent_prompt_path(std::path::Path::new("state"), unit, 2, 31);
+        assert_eq!(super::unit_of_sent_prompt(&path), Some(unit));
+        let other = std::path::Path::new("state/prompts/notes.txt");
+        assert_eq!(super::unit_of_sent_prompt(other), None);
+    }
 
     #[test]
     fn the_tools_footer_names_the_submit_tool_each_outcome_and_the_checks_by_name() {

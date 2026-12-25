@@ -348,8 +348,11 @@ impl Judged<'_> {
         }
     }
 
-    pub(crate) fn log(&self, event: &Event) {
-        let call = Asked::of(event, None).and_then(|asked| asked.in_words());
+    pub(crate) fn log(&self, event: &Event, state_dir: &Path) {
+        let keeps_words = lane::forgotten_on_request(state_dir, &event.session).is_none();
+        let call = Asked::of(event, None)
+            .and_then(|asked| asked.in_words())
+            .filter(|_| keeps_words);
         for Fired { guard, found } in &self.fired {
             let answer: &str = found.answer.into();
             tracing::info!(
@@ -362,7 +365,7 @@ impl Judged<'_> {
                 attempt = event.step.map(|step| step.attempt),
                 effect = event.step.map(|step| step.effect),
                 call,
-                instead = found.advice.instead,
+                instead = keeps_words.then_some(found.advice.instead.as_str()),
                 "guard.fired"
             );
         }

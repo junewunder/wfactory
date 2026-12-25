@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::call_refused::CallRefused;
-use crate::git::ran_with_limit;
+use crate::git::{Tool, ran_with_limit};
 use crate::latest_call::{CallsMade, LatestCall, events_at_the_end};
 use crate::lost_tools;
 use crate::session::{
@@ -216,7 +216,13 @@ impl Worker for ClaudeCode {
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_str()))
             .collect();
-        let ran = ran_with_limit(Path::new("env"), dir, &args, SIGN_IN_ANSWER_LIMIT, &env);
+        let ran = ran_with_limit(
+            Tool::given_no_words(Path::new("env")),
+            dir,
+            &args,
+            SIGN_IN_ANSWER_LIMIT,
+            &env,
+        );
         let sign_in = ran
             .as_ref()
             .ok()

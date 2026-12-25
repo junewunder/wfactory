@@ -139,6 +139,7 @@ fn an_owners_sessions_calls_are_logged_without_their_secrets() {
             },
             session_lock: Ok(()),
             checkout: &repo,
+            state_dir: held.path(),
             ran: CallsWanted::between(at, at),
         }
         .log_its_end();

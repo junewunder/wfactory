@@ -11,7 +11,7 @@ use store::Store;
 use tracker::Cause;
 
 use crate::gather::{Gathered, ToolFailures, write_gathered};
-use crate::git::ran_bytes;
+use crate::git::{Tool, ran_bytes};
 use crate::issues::IssueRef;
 use crate::picture_links::{
     KEPT_SCHEME, Linked, addresses_in_html, is_served_by_github, pictures_linked_in, upload_id,
@@ -322,7 +322,7 @@ impl Download {
         let asked = format!("url = \"{address}\"\n");
         let limit = self.limit.saturating_add(ENDS_ITSELF_WITHIN);
         let ran = ran_bytes(
-            &self.program,
+            Tool::given_no_words(&self.program),
             dir,
             &args,
             limit,

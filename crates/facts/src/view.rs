@@ -2,11 +2,14 @@ use std::process::ExitCode;
 
 use clap::{ArgMatches, Command};
 use wf::Handler::WithoutStore;
-use wf::{Factory, Hand};
+use wf::{Factory, Hand, SignedDuration};
 
-use crate::views::VIEWS;
+use crate::kept::Keeping;
+use crate::views::{forget_the_old, views};
 
 const FAILED: u8 = 1;
+const FORGET_THE_OLD: &str = "forget-old-sessions";
+const LOOKS_FOR_THE_OLD_EVERY: SignedDuration = SignedDuration::from_hours(24);
 
 #[derive(Clone, Copy)]
 pub struct View {
@@ -14,19 +17,24 @@ pub struct View {
     pub run: fn(&ArgMatches, &Hand<'_, ()>) -> anyhow::Result<ExitCode>,
 }
 
-pub fn register(factory: Factory) -> Factory {
-    register_with(factory, &[])
+pub fn register<K: Keeping>(factory: Factory) -> Factory {
+    register_with::<K>(factory, &[])
 }
 
-pub fn register_with(factory: Factory, added: &[View]) -> Factory {
-    factory.subcommands(
+pub fn register_with<K: Keeping>(factory: Factory, added: &[View]) -> Factory {
+    let views = views::<K>();
+    let factory = factory.subcommands(
         Command::new("facts")
-            .about("What each session did, what it checked and how it ended, whoever started it")
-            .after_help("Reads Claude Code's transcripts of this checkout and its worktrees, and the log. Each fact is worked out when asked for and kept nowhere, and none holds a prompt, a command, its output or the content of a file."),
+            .about("What each session did, what it checked and how it ended, whoever started it, and what is kept of it")
+            .after_help("Reads Claude Code's transcripts of this checkout and its worktrees, and the log. Each fact is worked out when asked for and kept nowhere, and none holds a prompt, a command, its output or the content of a file. facts kept lists what else holds something of a session, and facts forget removes it."),
         FAILED,
-        VIEWS
+        views
             .iter()
             .chain(added)
             .map(|view| ((view.declare)(), WithoutStore(view.run))),
-    )
+    );
+    match K::FORGET_AFTER {
+        Some(_) => factory.every(FORGET_THE_OLD, LOOKS_FOR_THE_OLD_EVERY, forget_the_old::<K>),
+        None => factory,
+    }
 }

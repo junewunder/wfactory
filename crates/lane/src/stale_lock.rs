@@ -97,7 +97,7 @@ impl Git<'_> {
                         name: "git.stale_lock_removed",
                         path = %lock.display(),
                         why = stale.why(),
-                        args = args.join(" "),
+                        args = crate::git::shown(args),
                         dir = %dir.display(),
                         "git.stale_lock_removed"
                     );

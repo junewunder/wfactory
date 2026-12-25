@@ -413,7 +413,7 @@ pub(crate) fn stop_session_jobs(
 }
 
 impl SessionScope {
-    pub(crate) fn log_if_started(&self, run: &Run, launched: &Result<Job, Box<NoRoom>>) {
+    pub(crate) fn log_if_started(&self, called: &str, launched: &Result<Job, Box<NoRoom>>) {
         let Ok(job) = launched else {
             return;
         };
@@ -425,7 +425,7 @@ impl SessionScope {
             unit = self.unit.id.0,
             attempt = self.attempt,
             effect = self.effect,
-            run = run.name,
+            run = called,
             job = job.id.0,
             "job.started_by_session"
         );
@@ -530,7 +530,7 @@ impl SessionScope {
             unit = self.unit.id.0,
             attempt = self.attempt,
             effect = self.effect,
-            job_name = run.name
+            job_name = name
         );
         let _entered = span.enter();
         self.still_open(runner.store)?;
@@ -564,7 +564,7 @@ impl SessionScope {
         };
         let budget = Budget::start(runner.clock, wait_for_room);
         let launched = self.start_run(runner, &run, tag.to_string(), budget, RunIn::WorkTree)?;
-        self.log_if_started(&run, &launched);
+        self.log_if_started(name, &launched);
         Ok(JobStart::of_launch(run.name, launched))
     }
 

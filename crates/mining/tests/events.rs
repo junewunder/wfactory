@@ -9,8 +9,8 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use strum::IntoEnumIterator;
 use tracker::UnitId;
 
-const EVENT_MACROS: [&str; 6] = ["trace", "debug", "info", "warn", "error", "event"];
-const SPAN_MACROS: [&str; 6] = [
+const EVENT_MACROS: &[&str] = &["trace", "debug", "info", "warn", "error", "event"];
+const SPAN_MACROS: &[&str] = &[
     "trace_span",
     "debug_span",
     "info_span",
@@ -21,10 +21,513 @@ const SPAN_MACROS: [&str; 6] = [
 const DECLARED_IN: &str = "READ_EVENTS in crates/mining/src/events.rs";
 const SPANS_DECLARED_IN: &str = "READ_SPANS in crates/mining/src/events.rs";
 
+const NAMES_A_SESSION: &[&str] = &["session", "thread", "owner_session", "subagent"];
+const HOLDS_WORDS: &[&str] = &[
+    "answer",
+    "args",
+    "argv",
+    "call",
+    "command",
+    "detail",
+    "died",
+    "input",
+    "instead",
+    "job_name",
+    "latest_note",
+    "note",
+    "plan",
+    "prompt",
+    "question",
+    "report",
+    "run",
+    "targets",
+    "text",
+    "typed",
+];
+const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
+    "case.leaks",
+    "check.call_not_ended",
+    "check.checkout_tree_unread",
+    "check.kept_for_every_session",
+    "check.tried_by_owner_session",
+    "conflict.session_ended",
+    "copy.made",
+    "job.looked_in_on",
+    "job.stopped_left_by_owner_session",
+    "job.taken_over_by_owner_session",
+    "mcp.handed_over",
+    "mcp.not_handed_over",
+    "mcp.owner_session_signalled",
+    "mcp.owner_session_started",
+    "mcp.took_over",
+    "opened_session.not_recorded",
+    "opened_session.opened",
+    "owner_session.calls_not_copied",
+    "owner_session.calls_not_understood",
+    "owner_session.ended",
+    "session.asked",
+    "session.calls_not_copied",
+    "session.calls_not_understood",
+    "session.ended",
+    "session.forgotten",
+    "session.fresh_instead",
+    "session.lost_its_tools",
+    "together.call",
+    "tool.called",
+    "tools.offered",
+    "trial.leaks",
+    "worker.selected",
+];
+
+const HOLD_WORDS_OF_NO_SESSION: &[&str] = &[
+    "case.cut",
+    "case.opened",
+    "claims.hand_hold",
+    "job.started_by_program",
+    "need.added",
+    "need.removed",
+    "overlap.hold_switched",
+    "run.granted",
+    "run.moved_back",
+    "run.step_ended",
+    "unit.added",
+];
+
+const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
+    "at.timer_left: it finds its command ended and runs nothing",
+    "awake.not_held",
+    "awake.not_needed",
+    "branch.lander_probe_failed",
+    "branch.turn_kept",
+    "build.prune_skipped",
+    "build.tree_kept",
+    "cache.assembled_kept",
+    "cache.marker_kept",
+    "cache.not_failed",
+    "cache.scratch_kept",
+    "check.runs_again",
+    "check.tree_kept",
+    "check.tree_unread",
+    "claims.hold",
+    "claims.hold_not_ended",
+    "claims.hold_not_written",
+    "claims.hold_unread",
+    "claude.sign_in_unread",
+    "clean.kept",
+    "cmd.end",
+    "conflict.goes_to_its_lane",
+    "conflict.illegal",
+    "conflict.solution_not_forgotten",
+    "conflict.solution_not_kept",
+    "copy.not_removed",
+    "copy.tree_kept",
+    "down.in_flight_unread",
+    "down.keeper_not_started",
+    "fence.not_closed",
+    "fence.push_refused",
+    "gather.picture_left_out",
+    "git.stale_lock_kept",
+    "github.illegal",
+    "github.not_recorded",
+    "github.unanswered",
+    "github.unreadable",
+    "goals.experiments_unread",
+    "goals.list_unread",
+    "guard.failed",
+    "hook.failed",
+    "hook.orphans_not_adopted",
+    "hook.standing_not_kept",
+    "hook.standing_unread",
+    "hook.start_line_left_out",
+    "issue.branch_held_elsewhere",
+    "issue.deferred",
+    "issue.fence_lost",
+    "issue.hold_not_shared",
+    "issue.holds_failed",
+    "issue.prioritized_unread",
+    "issue.settled_at_take",
+    "issue.unverified",
+    "issue_news.told_not_kept",
+    "issue_news.told_unread",
+    "issues.not_shared",
+    "issues.titles_not_shared",
+    "issues.unapproved_cut_short",
+    "issues.writers_unknown",
+    "job.folder_wait_unread",
+    "job.forget_failed",
+    "job.no_builds_given_back",
+    "job.outputs_not_cut",
+    "job.place_in_line_not_kept",
+    "job.read_unrecorded",
+    "job.reservation_not_cleared",
+    "job.stop_failed",
+    "job.stopped_with_its_program",
+    "job.sweep_gave_up: the service manager gave no answer, so this sweep asks it nothing more",
+    "job.unknown",
+    "keeper.failed",
+    "keeper.failed_starts_still_counted: the service manager still counts this keeper's earlier failed starts, so it may wait minutes before it starts the keeper again",
+    "keeper.hand_hold_not_ended",
+    "keeper.landings_unread",
+    "keeper.load_unread",
+    "keeper.on_down_failed",
+    "keeper.stopped",
+    "keeper.tidy_failed",
+    "kept.dropped",
+    "kept.not_dropped",
+    "kept_still.changes_not_read",
+    "kept_still.conflicts_not_read",
+    "kept_still.illegal",
+    "kept_still.not_kept",
+    "lander.fetch_failed",
+    "landing.ref_kept",
+    "landing.usage_unread",
+    "landing.work_tree_kept",
+    "lane.build_wait_not_ended",
+    "lane.build_wait_not_recorded",
+    "lane.build_wait_started",
+    "lane.claims_held",
+    "lane.pause_not_ended",
+    "lane.pause_not_recorded",
+    "lane.paused_for_usage",
+    "lane.probe_failed",
+    "lane.room_wait_not_ended",
+    "lane.room_wait_not_recorded",
+    "lane.room_wait_started",
+    "lane.stops_claiming",
+    "lane.take_failed",
+    "lane.take_waits_out_github",
+    "lane.waits_out_an_outage",
+    "look.moved",
+    "look.not_kept",
+    "mcp.build_passed_over",
+    "mcp.copies_not_removed",
+    "mcp.lander_unread",
+    "mcp.left_jobs_not_stopped",
+    "mcp.outputs_not_cut",
+    "mcp.owner_take_held",
+    "mcp.program_not_started",
+    "mcp.running_jobs_not_listed",
+    "mcp.session_lock_not_held",
+    "mcp.started_job_not_remembered",
+    "mcp.take_over_failed",
+    "messages.failed",
+    "missing_program.not_kept",
+    "news.wait_unread",
+    "opened_session.gone_not_given_up",
+    "opened_session.mark_not_removed",
+    "opened_session.not_marked",
+    "os.held_peak_left",
+    "os.jobs_slice_refused",
+    "os.place_in_line_left",
+    "os.reservation_left",
+    "os.timer_stamp_left",
+    "overlap.pull_request_unread",
+    "overlap.unit_unread",
+    "plan_try.not_kept",
+    "probe.could_not_tell",
+    "probe.not_yet",
+    "provider.illegal",
+    "provider.moved",
+    "pull_request.after_review_failed",
+    "pull_request.failed_base_unknown",
+    "pull_request.head_ancestry_unknown",
+    "pull_request.merged_files_unknown",
+    "pull_request.not_handed_over",
+    "pull_request.not_written_again",
+    "readiness.refused",
+    "restore.timer_left: it finds its command ended and runs nothing",
+    "run.branch_kept",
+    "run.lane_left_down",
+    "run.left_wait_unread",
+    "run.not_marked_not_counted",
+    "run.started_jobs_not_stopped",
+    "run.work_tree_kept",
+    "schedule.abandoned",
+    "schedule.between_polls_failed",
+    "schedule.end_dropped: the run had already ended or was taken again",
+    "schedule.failed",
+    "secrets.env_files_not_read",
+    "settle_command.illegal",
+    "settle_command.moved",
+    "settle_command.not_kept",
+    "stack_check.illegal",
+    "stack_check.moved",
+    "stack_check.not_kept",
+    "stack_lander.builds_left_to_their_holder",
+    "stack_lander.builds_not_given_back",
+    "stack_lander.did_not_say_it_runs",
+    "stack_lander.did_not_say_what_is_checked",
+    "stack_lander.dropped_tip_not_fetched",
+    "stack_lander.failures_not_forgotten",
+    "stack_lander.gated",
+    "stack_lander.gates_it_not_written_again",
+    "stack_lander.ignored_files_not_removed",
+    "stack_lander.let_go",
+    "stack_lander.look_at_conflicts_failed",
+    "stack_lander.move_not_read",
+    "stack_lander.not_written_again",
+    "stack_lander.resolvers_failed",
+    "stack_lander.round_failed",
+    "stack_lander.runs_again",
+    "stack_lander.set_apart",
+    "stack_lander.settled_conflict_no_longer_fits",
+    "stack_lander.settles_no_conflicts",
+    "stack_lander.started_over",
+    "stack_lander.still_says_it_runs",
+    "stack_lander.toolchain_not_kept",
+    "stack_lander.toolchain_unknown",
+    "stack_lander.waits_for_another",
+    "status.claim_hold_unread",
+    "status.disk_reading_not_kept",
+    "status.lander_unread",
+    "status.listings_not_kept",
+    "status.listings_unread",
+    "status.locks_unread",
+    "status.may_sleep_unknown",
+    "status.not_read",
+    "status.observation_unread",
+    "status.pinned_since_unknown",
+    "status.sign_in_after_a_reboot_unknown",
+    "status.wf_behind_unknown",
+    "step.unread_from_another_build",
+    "store.moved",
+    "store.not_written",
+    "store.rows_not_carried",
+    "take.queued_issue_passed_over",
+    "take.queued_issues_wait_out_github",
+    "tidy.left_for_later",
+    "tidy.not_given_back",
+    "tidy.stopped",
+    "trial.candidate_log_unread",
+    "trial.cannot_resume",
+    "trial.friction_uncounted",
+    "trial.leaks_unread",
+    "trial.log_unread",
+    "trial.not_tidied",
+    "trial.room_waits_unread",
+    "trial.service_not_stopped",
+    "undo.made",
+    "unlanded.answer_unread",
+    "up.in_flight_unknown",
+    "up.keeper_not_started_again: up --back stopped the run's keeper and could not start it again, so nothing brings the lanes back until up runs again",
+    "up.keeper_not_started_again: up stopped the run's keeper and could not start it again, so nothing brings the lanes back until up runs again",
+    "up.lanes_not_seen_moved: a lane started before this up may claim before it is stopped",
+    "up.last_way_back_not_removed",
+    "up.look_failed",
+    "up.no_way_back",
+    "up.unit_carried",
+    "up.way_back_not_retracted",
+    "usage.not_kept",
+    "usage.unreadable",
+    "wait.unread_from_another_build",
+];
+const SPANS_WITH_NO_WORDS_OF_A_SESSION: &[&str] = &["cmd", "soak.kill"];
+
+const RUN_IS_THE_NUMBER_OF_A_RUN: &[&str] = &[
+    "goals.run_summarized",
+    "schedule",
+    "schedule.abandoned",
+    "schedule.dated_ahead: the run before was dated ahead of the clock, so the function counted as due",
+    "schedule.end_dropped: the run had already ended or was taken again",
+    "schedule.ended",
+    "schedule.failed",
+    "schedule.taken",
+    "up.move_back",
+    "up_goes_back",
+    "up_leaves",
+];
+
+const SAYS_WHY: &[&str] = &["error", "why"];
+
+const SAY_WHAT_A_TRIALS_SESSION_SAID_IN_A_WORLD_OF_ITS_OWN: &[&str] = &[
+    "plan.accepted",
+    "plan.refused",
+    "trial.asked",
+    "trial.ended",
+];
+
+const HOLDS_NO_WORDS_IN: &[(&str, &str)] = &[
+    ("git.stale_lock_removed", "why"),
+    ("job.left_without_room", "why"),
+    ("job.refused", "why"),
+    ("job.waits_for_room", "why"),
+    ("owner.acted", "question"),
+    ("owner.acted", "run"),
+    ("question.added", "question"),
+    ("question.resolved", "question"),
+];
+
+const SAYS_WHAT_A_SESSION_SAID: &[&str] = &[
+    "Said",
+    "SaidRecord",
+    "Submission",
+    "answer",
+    "prompt",
+    "report",
+    "transcript",
+];
+const WRITES_A_FILE: &[&str] = &["File", "OpenOptions", "fs", "write_github"];
+
+enum Words {
+    KeptIn(&'static str),
+    NotKept(&'static str),
+}
+
+const WRITERS: &[(&str, Words)] = &[
+    (
+        "crates/cases/src/check.rs",
+        Words::NotKept("a sealed check's verdict on a case"),
+    ),
+    (
+        "crates/cases/src/given.rs",
+        Words::NotKept("the inputs written into a case someone asks for, under cases/"),
+    ),
+    (
+        "crates/cases/src/manifest.rs",
+        Words::NotKept("a case someone asks for, under cases/"),
+    ),
+    (
+        "crates/cases/src/trial.rs",
+        Words::NotKept("the assignment a trial begins with, in the trial's own world"),
+    ),
+    ("crates/follow-ups/src/kept.rs", Words::KeptIn("follow-ups")),
+    (
+        "crates/goals/src/listing.rs",
+        Words::NotKept("GitHub's list of goals"),
+    ),
+    (
+        "crates/guards/src/kept/restore.rs",
+        Words::NotKept("files of the checkout, put back where they were"),
+    ),
+    (
+        "crates/harness/src/chosen_tests.rs",
+        Words::NotKept("the git directory of the work tree, which goes with the tree"),
+    ),
+    (
+        "crates/harness/src/defect_reports.rs",
+        Words::NotKept("an empty lock file"),
+    ),
+    (
+        "crates/harness/src/propose.rs",
+        Words::NotKept("an empty lock file"),
+    ),
+    (
+        "crates/harness/src/readings/kept.rs",
+        Words::KeptIn("readings"),
+    ),
+    (
+        "crates/harness/src/splitting.rs",
+        Words::NotKept("the git directory of the work tree, which goes with the tree"),
+    ),
+    (
+        "crates/harness/src/tell_owner.rs",
+        Words::NotKept("the git directory of the work tree, which goes with the tree"),
+    ),
+    (
+        "crates/lane/src/files_copy.rs",
+        Words::NotKept("a tool's answer beside a copy of the files, removed with the copy"),
+    ),
+    (
+        "crates/lane/src/files_here.rs",
+        Words::NotKept("a copy of git's index"),
+    ),
+    (
+        "crates/lane/src/issue_titles.rs",
+        Words::NotKept("titles of GitHub's issues"),
+    ),
+    (
+        "crates/lane/src/issues.rs",
+        Words::NotKept("GitHub's lists of issues"),
+    ),
+    (
+        "crates/lane/src/kept_texts.rs",
+        Words::NotKept("texts of GitHub's issues, for a trial"),
+    ),
+    (
+        "crates/lane/src/pictures.rs",
+        Words::NotKept("pictures of GitHub's issues"),
+    ),
+    (
+        "crates/lane/src/review.rs",
+        Words::NotKept("the paths a review changed"),
+    ),
+    ("crates/lane/src/session.rs", Words::KeptIn("prompts")),
+    (
+        "crates/os/src/systemd.rs",
+        Words::NotKept("the unit file of a service"),
+    ),
+    (
+        "crates/proof/src/base_tests.rs",
+        Words::NotKept("tests put into a tree of the base commit"),
+    ),
+    (
+        "crates/soak/src/rig.rs",
+        Words::NotKept("the soak test's own files"),
+    ),
+    (
+        "crates/wf/src/factory/unapproved_tests.rs",
+        Words::NotKept("a test's own files"),
+    ),
+    (
+        "crates/wf/src/factory/words_tests.rs",
+        Words::NotKept("a test's own files"),
+    ),
+];
+
+const READS_TRANSCRIPTS: &[&str] = &[
+    "calls_in_thread",
+    "calls_in_transcript",
+    "default_projects_dir",
+    "parse_kept_transcript",
+    "session_calls",
+    "thread_calls",
+    "transcript_files",
+];
+const READS_THROUGH_FACTS: &[&str] = &[
+    "Event", "Facts", "Sessions", "What", "facts_of", "line", "read",
+];
+
+const READERS: &[(&str, Option<&facts::Place>)] = &[
+    ("crates/facts/src/lib.rs", None),
+    ("crates/facts/src/sessions.rs", None),
+    ("crates/facts/src/views.rs", None),
+    ("crates/facts/src/views/forget.rs", None),
+    ("crates/facts/src/views/list.rs", None),
+    ("crates/facts/src/views/show.rs", None),
+    (
+        "crates/follow-ups/src/collect.rs",
+        Some(&follow_ups::FOLLOW_UPS),
+    ),
+    (
+        "crates/follow-ups/src/transcript.rs",
+        Some(&follow_ups::FOLLOW_UPS),
+    ),
+    ("crates/lane/src/claude.rs", None),
+    ("crates/lane/src/claude_calls.rs", None),
+    ("crates/lane/src/lib.rs", None),
+    ("crates/lane/src/owner_calls.rs", Some(&facts::COPIED_CALLS)),
+    ("crates/lane/src/t3.rs", None),
+    ("crates/lane/src/taken_by.rs", Some(&facts::COPIED_CALLS)),
+    ("crates/together/src/asked.rs", None),
+    ("crates/wf/src/commands/reports.rs", None),
+    ("crates/wf/src/report.rs", None),
+    ("crates/wf/src/report/checkout.rs", None),
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Written {
     name: Option<String>,
     fields: BTreeSet<String>,
+    ids: BTreeSet<String>,
+}
+
+impl Written {
+    fn may_hold_words_in(&self, field: &str) -> bool {
+        self.fields.contains(field)
+            && !self.ids.contains(field)
+            && !(field == "run"
+                && RUN_IS_THE_NUMBER_OF_A_RUN.contains(&self.name.as_deref().unwrap_or_default()))
+    }
 }
 
 fn root() -> PathBuf {
@@ -71,11 +574,11 @@ fn without_tests(tokens: &[TokenTree]) -> Vec<TokenTree> {
 }
 
 fn written(tokens: &[TokenTree]) -> Vec<Written> {
-    calls_of(&EVENT_MACROS, event_in, tokens)
+    calls_of(EVENT_MACROS, event_in, tokens)
 }
 
 fn opened(tokens: &[TokenTree]) -> Vec<Written> {
-    calls_of(&SPAN_MACROS, span_in, tokens)
+    calls_of(SPAN_MACROS, span_in, tokens)
 }
 
 fn calls_of(
@@ -101,10 +604,16 @@ fn calls_of(
     found
 }
 
+fn is_an_id(argument: &[TokenTree]) -> bool {
+    matches!(argument, [.., TokenTree::Punct(dot), TokenTree::Literal(first)]
+        if dot.as_char() == '.' && first.to_string() == "0")
+}
+
 fn event_in(arguments: &[TokenTree]) -> Written {
     let mut event = Written {
         name: None,
         fields: BTreeSet::new(),
+        ids: BTreeSet::new(),
     };
     for argument in arguments.split(|token| is_punct(Some(token), ',')) {
         match argument {
@@ -123,7 +632,12 @@ fn event_in(arguments: &[TokenTree]) -> Written {
                 Some(field) if field == "message" => {
                     event.name = argument.last().and_then(literal_name);
                 }
-                field => event.fields.extend(field),
+                field => {
+                    event
+                        .ids
+                        .extend(field.clone().filter(|_| is_an_id(argument)));
+                    event.fields.extend(field);
+                }
             },
         }
     }
@@ -136,9 +650,15 @@ fn span_in(arguments: &[TokenTree]) -> Written {
         [name @ TokenTree::Literal(_)] => Some(literal_name(name)),
         _ => None,
     });
+    let arguments: Vec<&[TokenTree]> = arguments.collect();
+    let ids = arguments.iter().filter(|argument| is_an_id(argument));
     Written {
         name: name.flatten(),
-        fields: arguments.filter_map(field_in).collect(),
+        ids: ids.filter_map(|argument| field_in(argument)).collect(),
+        fields: arguments
+            .iter()
+            .filter_map(|argument| field_in(argument))
+            .collect(),
     }
 }
 
@@ -307,6 +827,7 @@ fn rows_in(state: &Path) -> Vec<Written> {
         .map(|row| Written {
             name: Some(row.name),
             fields: row.fields.as_object().unwrap().keys().cloned().collect(),
+            ids: BTreeSet::new(),
         })
         .collect()
 }
@@ -552,11 +1073,12 @@ fn a_source_is_read_for_every_form_of_field_and_not_for_its_tests() {
             fields: ["unit", "check", "why", "how", "at.path"]
                 .map(String::from)
                 .into(),
+            ids: [String::from("unit")].into(),
         }]
     );
 }
 
-const NO_REASON_FOR_IDLING: [&str; 6] = [
+const NO_REASON_FOR_IDLING: &[&str] = &[
     "lane.handed_back_outside_labels",
     "lane.kind_wont_fit",
     "lane.pause_not_recorded",
@@ -593,4 +1115,313 @@ fn every_reason_spent_lanes_counts_is_declared() {
         "add these to {DECLARED_IN}: {}",
         undeclared.join(", ")
     );
+}
+
+fn sources() -> Vec<(String, Vec<TokenTree>)> {
+    let mut found = Vec::new();
+    let mut folders: Vec<PathBuf> = std::fs::read_dir(root().join("crates"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("src"))
+        .collect();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let is_tests = path.file_stem().is_some_and(|name| name == "tests");
+            if is_tests {
+                continue;
+            } else if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let relative = path.strip_prefix(root()).unwrap().display().to_string();
+                found.push((relative, without_tests(&tokens(&read(&path)))));
+            }
+        }
+    }
+    found.sort_by(|(one, _), (other, _)| one.cmp(other));
+    found
+}
+
+fn fields_that_hold_words() -> BTreeSet<&'static str> {
+    let cut = facts::WORDS_IN_EVENTS
+        .iter()
+        .flat_map(|(_, fields)| fields.iter().copied());
+    HOLDS_WORDS.iter().copied().chain(cut).collect()
+}
+
+fn cuts_the_words_of(event: &Written, name: &str) -> bool {
+    let cut = facts::WORDS_IN_EVENTS
+        .iter()
+        .find(|(cut, _)| *cut == name)
+        .map(|(_, fields)| *fields);
+    cut.is_some_and(|cut| {
+        fields_that_hold_words()
+            .iter()
+            .filter(|field| event.may_hold_words_in(field))
+            .all(|field| cut.contains(field) || HOLDS_NO_WORDS_IN.contains(&(name, *field)))
+    })
+}
+
+fn says_only_why(event: &Written) -> bool {
+    fields_that_hold_words()
+        .into_iter()
+        .chain(NAMES_A_SESSION.iter().copied())
+        .filter(|field| event.may_hold_words_in(field))
+        .all(|field| SAYS_WHY.contains(&field))
+}
+
+fn cuts_the_words_of_span(span: &Written, name: &str) -> bool {
+    let cut = facts::WORDS_IN_SPANS.iter().find(|(cut, _)| *cut == name);
+    cut.is_some_and(|(_, cut)| {
+        fields_that_hold_words()
+            .iter()
+            .filter(|field| span.may_hold_words_in(field))
+            .all(|field| cut.contains(field))
+    })
+}
+
+fn spans_not_listed_as_kept(path: &str, source: &[TokenTree]) -> Vec<String> {
+    let words = fields_that_hold_words();
+    opened(source)
+        .into_iter()
+        .filter(|span| words.iter().any(|field| span.may_hold_words_in(field)))
+        .filter(|span| {
+            !span.name.as_deref().is_some_and(|name| {
+                cuts_the_words_of_span(span, name) || SPANS_WITH_NO_WORDS_OF_A_SESSION.contains(&name)
+            })
+        })
+        .map(|span| {
+            format!(
+                "{path} opens the span {:?} with the fields {:?}, so the log may keep words of a session that facts forget does not remove: add the span with each such field to WORDS_IN_SPANS in crates/facts/src/kept/logged_words.rs, or, if it can hold no command, path or text of a session, to SPANS_WITH_NO_WORDS_OF_A_SESSION in crates/mining/tests/events.rs",
+                span.name.unwrap_or_default(),
+                span.fields
+            )
+        })
+        .collect()
+}
+
+fn not_listed_as_kept(path: &str, source: &[TokenTree]) -> Vec<String> {
+    let named = || {
+        let words = fields_that_hold_words();
+        words.into_iter().chain(NAMES_A_SESSION.iter().copied())
+    };
+    written(source)
+        .into_iter()
+        .filter(|event| named().any(|field| event.may_hold_words_in(field)))
+        .filter(|event| {
+            !event.name.as_deref().is_some_and(|name| {
+                facts::COPIED_EVENTS.contains(&name)
+                    || cuts_the_words_of(event, name)
+                    || SAY_WHAT_A_TRIALS_SESSION_SAID_IN_A_WORLD_OF_ITS_OWN.contains(&name)
+                    || HOLD_NO_WORDS_OF_A_SESSION.contains(&name)
+                    || HOLD_WORDS_OF_NO_SESSION.contains(&name)
+                    || says_only_why(event) && SAY_WHY_IN_WORDS_OF_WF.contains(&name)
+            })
+        })
+        .map(|event| {
+            format!(
+                "{path} logs {:?} with the fields {:?}, so the log may keep words of a session that facts forget does not remove: add the event to COPIED_EVENTS in crates/facts/src/kept/copied.rs, or, if the rest of the row has to stay, the event with each such field to WORDS_IN_EVENTS in crates/facts/src/kept/logged_words.rs, or, if it can hold no command, path or text of a session, to HOLD_NO_WORDS_OF_A_SESSION in crates/mining/tests/events.rs, or, if all it holds is an error or a reason that wf itself words, to SAY_WHY_IN_WORDS_OF_WF there",
+                event.name.unwrap_or_default(),
+                event.fields
+            )
+        })
+        .collect()
+}
+
+fn names_in(tokens: &[TokenTree]) -> BTreeSet<String> {
+    tokens
+        .iter()
+        .flat_map(|token| match token {
+            TokenTree::Ident(ident) => BTreeSet::from([ident.to_string()]),
+            TokenTree::Group(group) => names_in(&group.stream().into_iter().collect::<Vec<_>>()),
+            TokenTree::Punct(_) | TokenTree::Literal(_) => BTreeSet::new(),
+        })
+        .collect()
+}
+
+fn taken_from_facts(tokens: &[TokenTree]) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for (at, token) in tokens.iter().enumerate() {
+        match token {
+            TokenTree::Ident(ident)
+                if ident == "facts"
+                    && is_punct(tokens.get(at + 1), ':')
+                    && is_punct(tokens.get(at + 2), ':') =>
+            {
+                found.extend(names_in(&tokens[at + 3..tokens.len().min(at + 4)]));
+            }
+            TokenTree::Group(group) => {
+                let inside: Vec<TokenTree> = group.stream().into_iter().collect();
+                found.extend(taken_from_facts(&inside));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+fn reads_transcripts(path: &str, source: &[TokenTree]) -> bool {
+    let names = names_in(source);
+    let has =
+        |names: &BTreeSet<String>, wanted: &[&str]| wanted.iter().any(|name| names.contains(*name));
+    has(&names, READS_TRANSCRIPTS)
+        || if path.starts_with("crates/facts/") {
+            names.contains("Sessions")
+        } else {
+            has(&taken_from_facts(source), READS_THROUGH_FACTS)
+        }
+}
+
+fn readers_not_listed(sources: &[(String, Vec<TokenTree>)]) -> Vec<String> {
+    sources
+        .iter()
+        .filter(|(path, source)| reads_transcripts(path, source))
+        .filter(|(path, _)| !READERS.iter().any(|(reader, _)| reader == path))
+        .map(|(path, _)| {
+            format!(
+                "{path} reads transcripts and nobody says what it keeps of them: list it in READERS in crates/mining/tests/events.rs, with the facts::Place that counts and removes what it keeps, or with None if it writes nothing of them to a file. The factory takes the place from facts::Keeping::ADDED"
+            )
+        })
+        .collect()
+}
+
+fn writes_a_file(source: &[TokenTree]) -> bool {
+    source.iter().enumerate().any(|(at, token)| match token {
+        TokenTree::Ident(ident) if WRITES_A_FILE.iter().any(|name| ident == name) => {
+            let next: Vec<String> = source[at + 1..]
+                .iter()
+                .take(3)
+                .map(ToString::to_string)
+                .collect();
+            ident == "OpenOptions"
+                || ident == "write_github"
+                || matches!(next.as_slice(), [one, two, called]
+                    if one == ":" && two == ":"
+                        && ["write", "create", "create_new", "options", "copy", "OpenOptions"]
+                            .contains(&called.as_str()))
+        }
+        TokenTree::Group(group) => writes_a_file(&group.stream().into_iter().collect::<Vec<_>>()),
+        _ => false,
+    })
+}
+
+fn writes_what_was_said(source: &[TokenTree]) -> bool {
+    let names = names_in(source);
+    SAYS_WHAT_A_SESSION_SAID
+        .iter()
+        .any(|name| names.contains(*name))
+        && writes_a_file(source)
+}
+
+fn writers_not_listed(sources: &[(String, Vec<TokenTree>)]) -> Vec<String> {
+    sources
+        .iter()
+        .filter(|(_, source)| {
+            let names = names_in(source);
+            SAYS_WHAT_A_SESSION_SAID.iter().any(|name| names.contains(*name)) && writes_a_file(source)
+        })
+        .filter(|(path, _)| !WRITERS.iter().any(|(writer, _)| writer == path))
+        .map(|(path, _)| {
+            format!(
+                "{path} handles what a session was asked or said and writes files, and nobody says whether it keeps those words: list it in WRITERS in crates/mining/tests/events.rs, as KeptIn the facts::Place that counts and removes them, or as NotKept with what it writes instead"
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn every_place_that_keeps_something_of_a_session_is_in_the_list_facts_forget_clears() {
+    let sources = sources();
+    let mut found = readers_not_listed(&sources);
+    found.extend(writers_not_listed(&sources));
+    found.extend(
+        sources
+            .iter()
+            .flat_map(|(path, source)| not_listed_as_kept(path, source)),
+    );
+    found.extend(
+        sources
+            .iter()
+            .flat_map(|(path, source)| spans_not_listed_as_kept(path, source)),
+    );
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn every_writer_listed_still_writes_what_a_session_said_and_its_place_is_registered() {
+    let sources = sources();
+    let factory = read(&root().join("crates/harness/src/main.rs"));
+    let own = [facts::LOGGED_WORDS, facts::PRINTED, facts::PROMPTS];
+    for (path, words) in WRITERS {
+        let source = sources.iter().find(|(source, _)| source == path);
+        let (_, source) = source.unwrap_or_else(|| panic!("{path} is gone: take it off WRITERS"));
+        assert!(
+            writes_what_was_said(source),
+            "{path} writes nothing a session said any more: take it off WRITERS"
+        );
+        match words {
+            Words::NotKept(what) => assert!(!what.is_empty(), "{path}: say what it writes"),
+            Words::KeptIn(place) => assert!(
+                own.iter().any(|own| own.name == *place)
+                    || factory.contains(&place.replace('-', "_").to_uppercase()),
+                "{path} keeps words in {place}, and no factory registers that facts::Place"
+            ),
+        }
+    }
+}
+
+#[test]
+fn a_new_place_that_keeps_something_of_a_session_is_found() {
+    let recaps = "use facts::{Sessions, Place}; fn write(sessions: &Sessions) {}";
+    let beside_the_views = "use crate::sessions::Sessions;";
+    for (path, source) in [
+        ("crates/recaps/src/lib.rs", recaps),
+        ("crates/facts/src/kept_facts.rs", beside_the_views),
+    ] {
+        let found = readers_not_listed(&[(path.to_owned(), tokens(source))]);
+        assert_eq!(found.len(), 1, "{path}");
+        for said in [path, "facts::Place"] {
+            assert!(found[0].contains(said), "{found:#?}");
+        }
+    }
+    for (path, source) in [
+        (
+            "crates/recaps/src/kept.rs",
+            "fn keep(said: &Said, to: &Path) { std::fs::write(to, said.report()) }",
+        ),
+        (
+            "crates/lane/src/sent.rs",
+            "fn write(prompt: &str) { File::create(PATH)?.write_all(prompt) }",
+        ),
+    ] {
+        let found = writers_not_listed(&[(path.to_owned(), tokens(source))]);
+        assert_eq!(found.len(), 1, "{path}");
+        for said in [path, "facts::Place"] {
+            assert!(found[0].contains(said), "{found:#?}");
+        }
+    }
+    for event in [
+        r#"tracing::info!(name: "recap.written", session, "recap.written")"#,
+        r#"tracing::debug!(unit, input = call.input, "call.seen")"#,
+        r#"tracing::info!(id, argv = format!("{:?}", request.command), "job.begun")"#,
+        r#"tracing::debug!(args = args.join(" "), "git.asked")"#,
+        r#"tracing::debug!(name: "git.run", args, input, "git.run")"#,
+        r#"tracing::warn!(unit, why, "recap.failed")"#,
+        r#"tracing::warn!(why, title, "keeper.failed")"#,
+        r#"tracing::info!(plan = %arguments, "recap.planned")"#,
+        r#"tracing::info!(unit, reason, "recap.asked_for")"#,
+        r#"tracing::info!(unit, detail, "recap.moved")"#,
+        r#"tracing::info!(unit, run = run.name, "recap.started")"#,
+    ] {
+        let found = not_listed_as_kept("crates/recaps/src/lib.rs", &tokens(event));
+        assert_eq!(found.len(), 1, "{event}");
+        assert!(found[0].contains("COPIED_EVENTS"), "{found:#?}");
+    }
+    for span in [
+        r#"tracing::info_span!("recap", unit, command = asked.command)"#,
+        r#"tracing::info_span!("start_job", unit, job_name = run.name, input)"#,
+    ] {
+        let found = spans_not_listed_as_kept("crates/recaps/src/lib.rs", &tokens(span));
+        assert_eq!(found.len(), 1, "{span}");
+        assert!(found[0].contains("WORDS_IN_SPANS"), "{found:#?}");
+    }
 }

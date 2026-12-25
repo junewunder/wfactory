@@ -36,6 +36,7 @@ mod files_here;
 mod findings;
 mod finished_check;
 mod fixes_asked;
+mod forgotten;
 mod further_findings;
 mod gather;
 mod gh_log;
@@ -215,6 +216,7 @@ pub use crate::files_copy::{
 pub use crate::findings::{Finding, FindingKind, STILL_OPEN, as_one_list};
 pub use crate::finished_check::{FinishedCheck, GATE_TAKES_THIS_PASS, Reuse};
 pub use crate::fixes_asked::{FixAsked, fixes_asked};
+pub use crate::forgotten::{FORGOTTEN_DIR, Forgetting, Forgotten, forgotten_on_request};
 pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
     read_first_section,
@@ -277,7 +279,7 @@ pub use crate::old_outputs::cut_old_outputs;
 pub use crate::on_no_branch::sessions_work_on_no_branch;
 pub use crate::open_failure::RUN_AGAIN_STEP;
 pub use crate::outage::{OUTAGE_FILE, outage_file, unanswered_in};
-pub use crate::owner::OwnerScope;
+pub use crate::owner::{OwnerJobTag, OwnerScope};
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{EarlierRun, OwnerCheckRun, OwnerChecks};
 pub use crate::pictures::{
@@ -299,7 +301,7 @@ pub use crate::pull_request::{
     PullRequest, RED_AT_BASE_COMMENT, REFUSED_FIX_FINDINGS, STACK_FINDINGS, STACK_LANDER_PR_PROBE,
     STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed, ask_github, base_kept_moving,
     failed_on_each_moved_base, parse_pr_arg, pr_arg, pr_asker, pr_ref, pr_said,
-    pull_request_probes, still_reports_earlier_head,
+    pull_request_probes, still_reports_earlier_head, unit_of_pr_arg,
 };
 pub use crate::pull_request::{IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
 pub use crate::recorded::{NotSure, WhyNotSure};
@@ -322,7 +324,7 @@ pub use crate::session::{
     SessionEnded, SessionEnv, SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript,
     WF_ATTEMPT, WF_EFFECT, WF_PROMPT_FILE, WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice,
     fresh_session_id, log_session_ended, prompt_with_footer, prompt_with_tools_footer,
-    sent_prompt_path, shell_join,
+    sent_prompt_path, shell_join, unit_of_sent_prompt,
 };
 pub use crate::session_build::WrittenBy;
 pub use crate::session_entries::{CANNOT_READ_ITS_SESSIONS, SaidOrDid, SessionEntry};
