@@ -149,6 +149,10 @@ fn a_settled_conflict_is_left_staged_once_it_compiles_and_a_fresh_review_passes_
     assert_eq!(merging.sessions(), ["settle", "review"]);
     let settles = merging.call_of("settle");
     assert!(settles.contains("- list.txt"), "{settles}");
+    assert!(
+        settles.contains("when --help, a name, an error message or a test says the same"),
+        "A paragraph added to docs/harness.md must not come back through a conflict: {settles}"
+    );
     assert!(settles.contains(r#""Bash(cargo:*)""#), "{settles}");
     let review = merging.call_of("review");
     assert!(!review.contains("--resume"), "{review}");

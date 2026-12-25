@@ -1,0 +1,15 @@
+id = "A-003"
+title = "What wf does stands at its source, not in docs/harness.md"
+replaces = "A line that said docs/harness.md holds what wf does, for agents, so sessions added a paragraph with each change"
+evidence = []
+issue = "junewunder/wfactory#2173"
+reopen_when = "Agents setting up a harness miss something that no help, name, message or test says"
+
+[[scope]]
+path = "AGENTS.md"
+text = "What wf does stands in `--help`, names, messages and tests; `docs/harness.md` holds only what those cannot say."
+
+[[rewords]]
+text = "agents-md"
+fingerprint_before = "1a36387394d01a1a"
+fingerprint_after = "84339ac1edefaa60"

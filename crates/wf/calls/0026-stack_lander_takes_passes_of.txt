@@ -1,0 +1,3 @@
+What it gives: A pass of another check lets a pull request alone on the branch land without a new gate.
+Worth it for: factories whose units are gated by a check of another name. Name only one as strict as the gate, a stale lock file included: wf takes your word.
+Shortest call: .stack_lander_takes_passes_of(unit_check())

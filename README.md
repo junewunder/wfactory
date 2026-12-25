@@ -96,7 +96,7 @@ own Rust.
 ## Start a harness
 
 Point an agent at [`docs/harness.md`](docs/harness.md). It says what wf
-does and promises, and the order to build a harness in: read what sessions
+promises, and the order to build a harness in: read what sessions
 in the repo already spend their calls on, remove repeated setup and
 coordination, name the checks, work a few units by hand, then start lanes.
 It also says [when a harness is worth

@@ -12,7 +12,7 @@ const EVERY: SignedDuration = SignedDuration::from_hours(1);
 enum Kept {
     #[command(
         about = "List the copies, oldest first, each with when it was made, its checkout, session, command and files",
-        after_help = "Every work tree of one repository lists the same copies. A line under not kept names what the command removed and no copy holds, such as files git ignores. With --json it prints an array of objects with the fields id, at, checkout, session, command, not_kept and files."
+        after_help = "Every work tree of one repository lists the same copies. A line under not kept names what the command removed and no copy holds, such as files git ignores. The guard reads the command's own text, so what a script or an alias discards is in no copy. With --json it prints an array of objects with the fields id, at, checkout, session, command, not_kept and files."
     )]
     List {
         #[arg(

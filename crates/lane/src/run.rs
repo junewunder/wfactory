@@ -22,8 +22,7 @@ pub enum Settle {
     Nothing,
 }
 
-pub const LEFT_WORK_NOT_COMMITTED: &str =
-    "the work the program left could not be committed, so its tree is kept for tidy";
+pub const LEFT_WORK_NOT_COMMITTED: &str = "the work the program left could not be committed, so its tree is kept for tidy. If only the lock of a killed git stands in the way, delete that lock by hand";
 pub const DIVERGED: &str = "the program diverged from its journal";
 
 pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
@@ -706,7 +705,7 @@ mod tests {
                 }),
                 Settle::Release {
                     reason: format!(
-                        "step 1 was begun by wf build 000000000000 and does not replay on wf build {}, so it is handed back without counting: the journal has session {{}}, this wf build asks for check {{}}",
+                        "step 1 was begun by wf build 000000000000 and does not replay on wf build {}, so it is handed back without counting: the journal has session {{}}, this wf build asks for check {{}}. A program that adds a reading takes it with cx.observe_unless_begun_without, and attempts begun without it go on",
                         os::Build::of(b"next")
                     ),
                 },

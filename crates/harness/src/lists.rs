@@ -31,7 +31,7 @@ const LISTS_OF_LINES: &[&str] = &[
 const STORE_MIGRATIONS: &str = "crates/store/src/schema.rs";
 const FRICTION_SUBCOMMANDS: &str = "crates/mining/src/subcommands.rs";
 const LISTS_OF_NAMES: &str = "**/*.rs";
-const GUIDES: [&str; 2] = ["docs/harness.md", "docs/overseer.md"];
+const OVERSEERS_GUIDE: &str = "docs/overseer.md";
 const REASONS_NOW_IN_COMMIT_MESSAGES: &str = "docs/decisions.md";
 
 pub fn resolver() -> Result<Resolver, Stop> {
@@ -39,7 +39,7 @@ pub fn resolver() -> Result<Resolver, Stop> {
         "lists",
         manifest::IN_WORKSPACE
             .into_iter()
-            .chain(GUIDES)
+            .chain([OVERSEERS_GUIDE])
             .chain(budgets::FILES)
             .chain([REASONS_NOW_IN_COMMIT_MESSAGES, LISTS_OF_NAMES]),
         resolve,
@@ -72,7 +72,7 @@ fn settle(tree: &Path, file: &str) -> io::Result<()> {
     if path.extension().is_some_and(|extension| extension == "rs") {
         return settle_code(tree, file, sides);
     }
-    let settled = if GUIDES.contains(&file) {
+    let settled = if file == OVERSEERS_GUIDE {
         prose::merged(tree, sides)?
     } else if budgets::FILES.contains(&file) {
         merged_by_entry(sides, |sides| {
@@ -1267,6 +1267,7 @@ mod tests {
                 "other/Cargo.toml",
                 "crates/any/fixture/Cargo.toml",
                 "docs/other.md",
+                "docs/harness.md",
             ]
             .iter()
             .all(|file| !resolver.settles(file))

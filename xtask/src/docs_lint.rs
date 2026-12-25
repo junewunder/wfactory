@@ -2,18 +2,24 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 
+use crate::machine_first::{asked, commits_this_work_started_from};
+use crate::test_run::budgets::is_a_units_check;
 use crate::{files, sentence_lines};
 
 pub const ALLOWED: &[&str] = &[
     "AGENTS.md",
     "CLAUDE.md",
     "README.md",
-    "docs/harness.md",
+    HARNESS_PAGE,
     "docs/overseer.md",
 ];
+const HARNESS_PAGE: &str = "docs/harness.md";
 pub const DELETED_DECISIONS: &str = "docs/decisions.md";
 pub const AGENTS_MAX_WORDS: usize = 250;
 pub const OVERSEER_MAX_WORDS: usize = 1600;
+const HARNESS_MAX_WORDS: usize = 3300;
+const HOLDS_THE_HARNESS_LIMIT: &str = "xtask/src/docs_lint.rs";
+const HARNESS_LIMIT_IS: &str = "const HARNESS_MAX_WORDS: usize = ";
 
 fn words(text: &str) -> usize {
     text.split_whitespace().count()
@@ -37,6 +43,37 @@ pub fn overseer_over_limit(guide: &str) -> Option<String> {
     })
 }
 
+fn harness_over_limit(page: &str) -> Option<String> {
+    let count = words(page);
+    (count > HARNESS_MAX_WORDS).then(|| {
+        format!(
+            "{HARNESS_PAGE} is {count} words, over the {HARNESS_MAX_WORDS} it may hold: it says only what code cannot. Put what this change adds at its source instead: a command's --help, the name of a type, a function or a test, an error message, or a note in crates/wf/calls. In a merge, drop an added paragraph whose source says the same. If no source can say it, take out at least {} words here. No unit may raise the number.",
+            count - HARNESS_MAX_WORDS
+        )
+    })
+}
+
+fn harness_limit_in(source: &str) -> Option<usize> {
+    let (_, after) = source.split_once(HARNESS_LIMIT_IS)?;
+    after.split_once(';')?.0.parse().ok()
+}
+
+fn harness_limit_raised(root: &Path, limit: usize) -> anyhow::Result<Option<String>> {
+    let mut before = None;
+    for commit in commits_this_work_started_from(root)? {
+        let source = asked(
+            root,
+            &["show", &format!("{commit}:{HOLDS_THE_HARNESS_LIMIT}")],
+        )?;
+        before = before.max(source.as_deref().and_then(harness_limit_in));
+    }
+    Ok(before.filter(|before| limit > *before).map(|before| {
+        format!(
+            "HARNESS_MAX_WORDS in {HOLDS_THE_HARNESS_LIMIT} is {limit}, and the default branch has {before}: write {before} there again, and make room in {HARNESS_PAGE} by taking out as much as this change adds. Only a person raises it, outside a unit"
+        )
+    }))
+}
+
 pub fn message(path: &Path) -> String {
     if path == Path::new(DELETED_DECISIONS) {
         return format!(
@@ -44,7 +81,7 @@ pub fn message(path: &Path) -> String {
         );
     }
     format!(
-        "{}: docs hold only what has no other source. Put the reason for a change in its commit message and what an agent starting a harness needs in docs/harness.md, and what a session needs when it edits certain files in a guide, guides/NAME.md; let code, --help, a diagram or the log say the rest.",
+        "{}: docs hold only what has no other source. Put what a command, a check or a call does at its source: --help, the name of a type, a function or a test, or an error message. Put the reason for a change in its commit message, and what a session needs when it edits certain files in a guide, guides/NAME.md.",
         path.display()
     )
 }
@@ -69,6 +106,10 @@ fn is_allowed(relative: &Path) -> bool {
 }
 
 pub fn check(root: &Path) -> anyhow::Result<()> {
+    check_of(is_a_units_check(), root)
+}
+
+fn check_of(a_unit: bool, root: &Path) -> anyhow::Result<()> {
     let files = files::with_extension(root, "md")?;
     let disallowed = disallowed(root, &files);
     if !disallowed.is_empty() {
@@ -82,7 +123,11 @@ pub fn check(root: &Path) -> anyhow::Result<()> {
     let mut faults: Vec<String> = agents_over_limit(&read("AGENTS.md")?)
         .into_iter()
         .chain(overseer_over_limit(&read("docs/overseer.md")?))
+        .chain(harness_over_limit(&read(HARNESS_PAGE)?))
         .collect();
+    if a_unit {
+        faults.extend(harness_limit_raised(root, HARNESS_MAX_WORDS)?);
+    }
     for guide in sentence_lines::ONE_SENTENCE_A_LINE {
         faults.extend(sentence_lines::sharing_a_line(guide, &read(guide)?));
     }
@@ -98,9 +143,11 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        AGENTS_MAX_WORDS, DELETED_DECISIONS, OVERSEER_MAX_WORDS, agents_over_limit, check,
-        disallowed, overseer_over_limit,
+        AGENTS_MAX_WORDS, DELETED_DECISIONS, HARNESS_LIMIT_IS, HARNESS_MAX_WORDS, HARNESS_PAGE,
+        HOLDS_THE_HARNESS_LIMIT, OVERSEER_MAX_WORDS, agents_over_limit, check, disallowed,
+        harness_limit_in, harness_limit_raised, message, overseer_over_limit,
     };
+    use crate::files::tests::Checkout;
 
     fn words(count: usize) -> String {
         vec!["word"; count].join(" ")
@@ -190,6 +237,51 @@ mod tests {
             refused.contains("docs/overseer.md is 1601 words"),
             "{refused}"
         );
+    }
+
+    #[test]
+    fn a_paragraph_that_takes_the_harness_page_over_its_limit_is_sent_to_its_source_or_paid_for() {
+        let root = with_docs("One stands.\n");
+        let page = |words: usize| {
+            std::fs::write(root.path().join(HARNESS_PAGE), "word ".repeat(words)).unwrap();
+            check(root.path())
+        };
+        page(HARNESS_MAX_WORDS).unwrap();
+        let refused = page(HARNESS_MAX_WORDS + 7).unwrap_err().to_string();
+        for part in [
+            "docs/harness.md is 3307 words, over the 3300 it may hold",
+            "Put what this change adds at its source instead: a command's --help",
+            "In a merge, drop an added paragraph whose source says the same",
+            "take out at least 7 words here",
+        ] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+    }
+
+    #[test]
+    fn a_unit_may_lower_the_harness_pages_limit_and_never_raise_it() {
+        let own = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join(HOLDS_THE_HARNESS_LIMIT),
+        )
+        .unwrap();
+        assert_eq!(harness_limit_in(&own), Some(HARNESS_MAX_WORDS));
+        let on_main = format!("{HARNESS_LIMIT_IS}50;\n");
+        let checkout = Checkout::on_main(&[(HOLDS_THE_HARNESS_LIMIT, &on_main)]);
+        checkout.git(&["switch", "-qc", "unit"]);
+        for lower in [49, 50] {
+            assert_eq!(harness_limit_raised(checkout.root(), lower).unwrap(), None);
+        }
+        let refused = harness_limit_raised(checkout.root(), 51).unwrap().unwrap();
+        assert!(refused.contains("write 50 there again"), "{refused}");
+    }
+
+    #[test]
+    fn a_new_page_is_refused_with_the_sources_and_not_sent_to_another_page() {
+        let refused = message(Path::new("docs/lanes.md"));
+        assert!(refused.contains("at its source: --help"), "{refused}");
+        assert!(!refused.contains(HARNESS_PAGE), "{refused}");
     }
 
     #[test]

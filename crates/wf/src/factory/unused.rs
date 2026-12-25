@@ -3,9 +3,9 @@ use change_notes::calls::{CallNote, GIVES, SHORTEST_CALL, WORTH_IT_FOR, is_liste
 use serde::Serialize;
 
 use super::remote_branches::REMOTE_BRANCHES_FUNCTION;
-use super::{Chosen, ChosenBy, Factory};
+use super::{Chosen, ChosenBy, Factory, OwnRun};
 use crate::checks::short;
-use crate::hook::{missing_tools, still_held};
+use crate::hook::{checked_line, missing_tools, still_held};
 use crate::output::Render;
 use crate::update::Earlier;
 
@@ -132,6 +132,28 @@ impl Factory {
                 .iter()
                 .any(|hooked| hooked.name == missing_tools::NAME),
             "updates_with" => self.updates_with.is_some(),
+            "checks_run_again" => by_factory(&self.checks_run_again),
+            "command_with_exit_code" => self
+                .commands
+                .iter()
+                .any(|own| matches!(own.run, OwnRun::Exits { .. })),
+            "guard" => !self.guards.is_empty(),
+            "hook_limits" => by_factory(&self.hook_limits),
+            "prepare" => self.prepare.is_some(),
+            "proves_new_tests" => self.proves_new_tests,
+            "sends_messages_with" => self.sends_messages_with.is_some(),
+            "stack_lander_checks_reused_conflicts_with" => {
+                self.stack_lander_checks_reused_with.is_some()
+            }
+            "stack_lander_keeps_at_most" => by_factory(&self.stack_lander_keeps),
+            "stack_lander_quick_check" => self.stack_lander_quick_check.is_some(),
+            "stack_lander_takes_passes_of" => !self.stack_lander_same_check.is_empty(),
+            "start_line" => !self.start_lines.is_empty(),
+            "tells_of_named_issues" => self.tells_of_named_issues,
+            "tells_the_person_what_was_checked" => self
+                .hooks
+                .iter()
+                .any(|hooked| hooked.name == checked_line::NAME),
             _ => return None,
         })
     }
@@ -237,7 +259,63 @@ mod tests {
             Factory::tells_the_person_when_tools_are_missing,
         ),
         ("updates_with", |f| f.updates_with("mend")),
+        ("checks_run_again", |f| f.checks_run_again(1)),
+        ("command_with_exit_code", |f| {
+            f.command_with_exit_code(clap::Command::new("lamp"), 75, |_, _| {
+                Ok(std::process::ExitCode::SUCCESS)
+            })
+        }),
+        ("guard", |f| {
+            f.guard(crate::guard::Guard {
+                name: String::from("lamp"),
+                stops: crate::guard::Pattern::Runs(Vec::new()),
+                answer: crate::guard::Answer::Refuse,
+                advice: crate::guard::Advice {
+                    reason: String::new(),
+                    instead: String::new(),
+                },
+                examples: crate::guard::Examples::default(),
+                looks_again: None,
+            })
+        }),
+        ("hook_limits", |f| {
+            f.hook_limits(crate::hook::Limits::default())
+        }),
+        ("prepare", |f| f.prepare(|_| Ok(()))),
+        ("proves_new_tests", Factory::proves_new_tests),
+        ("sends_messages_with", |f| f.sends_messages_with(|_| Ok(()))),
+        ("stack_lander_checks_reused_conflicts_with", |f| {
+            f.stack_lander_checks_reused_conflicts_with(check())
+        }),
+        ("stack_lander_keeps_at_most", |f| {
+            f.stack_lander_keeps_at_most(1)
+        }),
+        ("stack_lander_quick_check", |f| {
+            f.stack_lander_quick_check(check())
+        }),
+        ("stack_lander_takes_passes_of", |f| {
+            f.stack_lander_takes_passes_of(check())
+        }),
+        ("start_line", |f| f.start_line(crate::start::BRANCH)),
+        ("tells_of_named_issues", Factory::tells_of_named_issues),
+        (
+            "tells_the_person_what_was_checked",
+            Factory::tells_the_person_what_was_checked,
+        ),
     ];
+
+    fn check() -> lane::RunCheck {
+        lane::RunCheck {
+            name: String::from("lamp"),
+            command: vec![String::from("true")],
+            time_limit: SignedDuration::from_mins(1),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            keyed: None,
+            red_at_base: None,
+        }
+    }
 
     const LEAVES_NO_TRACE: &[&str] = &["has_hook", "rehearsed"];
 

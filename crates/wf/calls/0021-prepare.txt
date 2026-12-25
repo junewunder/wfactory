@@ -1,0 +1,3 @@
+What it gives: Ignored files in each work tree, made again after a wait, when they may be gone. link is for data nobody writes, copy for the rest.
+Worth it for: projects that need such files. link misses entries added later to a folder ignored as data/. A fenced check does not rerun for these.
+Shortest call: .prepare(|tree| tree.copy(&["settings.local"]))

@@ -1,0 +1,3 @@
+What it gives: How often a check that gave no verdict runs again on the same commit: 3 unless set, 0 for never.
+Worth it for: checks whose trouble rarely passes by itself. The lander pauses too, 7 minutes in all, so a landing check that can never run holds up what waits behind it.
+Shortest call: .checks_run_again(1)
