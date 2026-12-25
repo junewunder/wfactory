@@ -7,8 +7,9 @@ use jiff::Timestamp;
 
 use super::Factory;
 use crate::asked_for::{Asks, AsksForAnother};
+use crate::cli::UpdateArgs;
 use crate::output::Output;
-use crate::update::{Answer, Interrupted, LastChecked, Moving};
+use crate::update::{Answer, Interrupted, LastChecked, Moving, Queue};
 
 impl Factory {
     pub(super) fn checks_for_a_newer_wf(
@@ -27,11 +28,12 @@ impl Factory {
 
     pub(super) fn moves_to_another_wf(
         &self,
-        to: Option<&str>,
+        args: &UpdateArgs,
         state_dir: &Path,
         clock: &dyn Fn() -> Timestamp,
         out: Output,
     ) -> anyhow::Result<ExitCode> {
+        let queue = args.queue.then(|| self.queue_for_updates()).transpose()?;
         let install = self.install()?;
         let root = crate::logging::main_checkout().context(
             "update makes a work tree from the factory's branch, so run it inside the factory's git checkout",
@@ -48,10 +50,11 @@ impl Factory {
             branch: &self.branch,
             root: &root,
             state_dir,
+            queue,
             ended_by: &crate::job::ending_signals()?,
             clock,
         }
-        .to(to, &mut jobs);
+        .to(args.to.as_deref(), &mut jobs);
         let outcome = match ended {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -68,6 +71,16 @@ impl Factory {
         } else {
             ExitCode::SUCCESS
         })
+    }
+
+    fn queue_for_updates(&self) -> anyhow::Result<Queue<'_>> {
+        let kind = self.updates_with.as_deref().with_context(|| {
+            format!(
+                "update --queue adds a unit when the newer wf breaks the build, and {} does not say which kind of unit may edit its harness: write .updates_with(\"KIND\") on its Factory, where KIND is one its .program(\"KIND\", ...) works from the unit's body. Nothing was moved and nothing was added",
+                self.name
+            )
+        })?;
+        Ok(Queue { kind })
     }
 
     pub(super) fn wf_behind(
@@ -108,5 +121,19 @@ impl Factory {
                 "git and the run's copy gave no answer in the time status waits",
             )))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Factory;
+
+    #[test]
+    fn queueing_an_update_without_a_kind_for_it_is_refused_with_what_to_write() {
+        let refused = Factory::new("f").queue_for_updates().err().unwrap();
+        let said = refused.to_string();
+        assert!(said.contains(".updates_with(\"KIND\")"), "{said}");
+        let factory = Factory::new("f").updates_with("mend");
+        assert_eq!(factory.queue_for_updates().unwrap().kind, "mend");
     }
 }

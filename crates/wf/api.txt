@@ -2326,6 +2326,7 @@ fn Factory::tells_of_named_issues(self) -> Factory, in impl Factory
 fn Factory::tells_the_person_what_was_checked(self) -> Factory, in impl Factory
 fn Factory::tool(self, SessionTool) -> Factory, in impl Factory
 fn Factory::undoes_with(self, &str) -> Factory, in impl Factory
+fn Factory::updates_with(self, &str) -> Factory, in impl Factory
 fn Factory::worker(self, impl Worker + Send + Sync + 'static) -> Factory, in impl Factory
 fn FailureNames::named_in(&self, impl std::io::BufRead) -> std::io::Result<Vec<String>>, in impl FailureNames
 fn FailureNames::new(&str) -> Result<FailureNames, lane::error::Error>, in impl FailureNames
@@ -2590,6 +2591,7 @@ fn Tracker::end_kept_priorities(&mut self, &[tracker::priorities::ClosedIssue], 
 fn Tracker::end_parks_whose_time_is_up(&mut self, jiff::Timestamp) -> Result<Vec<String>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::ended_since(&self, jiff::Timestamp) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::ensure(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::ensure_only_one(&mut self, &str, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::ensure_outside(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::escalate(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::escalate_landing(&mut self, UnitId, CandidateId, &serde_json::Value, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -2634,6 +2636,7 @@ fn Tracker::needs(&self, UnitId, jiff::Timestamp) -> Result<Vec<tracker::types::
 fn Tracker::new(&'store mut store::Store) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::note(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::on_its_way(&self, jiff::Timestamp) -> Result<u32, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::open_under_prefix(&self, &str) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::outputs_not_read_for_budgets(&self, &[Vec<String>], jiff::Timestamp) -> Result<Vec<tracker::over_budget::BudgetOutput>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::parent_of(&self, UnitId) -> Result<Option<Parent>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::park(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -2890,6 +2893,7 @@ fn os::Os::promised(&self) -> Result<Vec<os::promised::Promised>, os::Unreachabl
 fn os::Os::remove_timer(&self, &os::name::JobName) -> Result<(), os::service::InstallError>
 fn os::Os::reserved(&self) -> Result<Vec<os::reservation::Reserved>, os::Unreachable>
 fn os::Os::runner_name(&self) -> &'static str
+fn os::Os::running_image(&self) -> &std::path::Path
 fn os::Os::service_env(&self, &os::name::JobName) -> Result<Option<std::collections::BTreeMap<String, String>>, os::service::InstallError>
 fn os::Os::services(&self, &str) -> Result<Vec<os::services::ServiceSeen>, os::Unreachable>
 fn os::Os::set_timer(&self, &os::timer::TimedCommand) -> Result<(), os::service::InstallError>

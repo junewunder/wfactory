@@ -5,8 +5,7 @@ use std::process::{Command, Output};
 
 use serde_json::Value;
 use test_services::{StandIn, command_in_world};
-
-const MANIFEST: &str = "examples/toy/Cargo.toml";
+use toy::MANIFEST;
 
 struct World {
     dir: tempfile::TempDir,
@@ -84,17 +83,21 @@ impl World {
     }
 
     fn runs(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
         let mut path = vec![self.at("bin"), self.at("services")];
         path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-        command_in_world(env!("CARGO_BIN_EXE_toy"), self.dir.path())
+        let mut command = command_in_world(env!("CARGO_BIN_EXE_toy"), self.dir.path());
+        command
             .args(args)
             .current_dir(self.at("factory"))
             .env("PATH", std::env::join_paths(path).unwrap())
             .env("TZ", "UTC")
             .env("CARGO_HOME", self.at("cargo"))
-            .env_remove(toy::SCOPES_ENV)
-            .output()
-            .unwrap()
+            .env_remove(toy::SCOPES_ENV);
+        command
     }
 
     fn json(&self, args: &[&str]) -> Value {
@@ -597,7 +600,9 @@ impl Movable {
             0,
             &["init", "-q", "--bare", "origin"],
         );
-        git(&factory, 0, &["remote", "add", "origin", "../origin"]);
+        let origin = self.world.at("origin");
+        let origin = origin.to_str().unwrap();
+        git(&factory, 0, &["remote", "add", "origin", origin]);
         self.commit("factory");
         git(&factory, 0, &["push", "-q", "origin", "trunk:main"]);
         self
@@ -881,4 +886,151 @@ fn a_dependency_that_names_the_new_commit_differently_fails_the_update_as_a_seco
     }
     movable.committed_nothing(&newest);
     assert_eq!(movable.services.started(), Vec::<String>::new());
+}
+
+const EDIT: &str = "s/wf::lamp()/wf::lantern()/";
+
+impl Movable {
+    fn lane_and_lander(&self) {
+        let cargo = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join("cargo"))
+            .find(|cargo| cargo.is_file())
+            .unwrap();
+        let home = self.world.at("cargo");
+        os::write_program(
+            self.world.at("bin/cargo"),
+            format!(
+                "#!/bin/sh\nCARGO_HOME='{}' exec '{}' \"$@\"\n",
+                home.display(),
+                cargo.display()
+            ),
+        )
+        .unwrap();
+        let worker = self.world.at("bin/worker");
+        os::write_program(
+            &worker,
+            format!(
+                "#!/bin/sh\nset -eu\ngrep -q 'a door is new' \"$WF_PROMPT_FILE\"\nsed -i '{EDIT}' {HARNESS}\neval \"$WF_SUBMIT --outcome done --report 'uses the lantern'\"\n"
+            ),
+        )
+        .unwrap();
+        for args in [
+            &["lane", "--name", "t", "--until-empty"][..],
+            &["lander", "--until-empty"],
+        ] {
+            let output = self
+                .world
+                .command(args)
+                .env("TOY_WORKER", &worker)
+                .env("WF_USAGE_FILE", self.world.at("usage.json"))
+                .env("WF_GITHUB_FILE", self.world.at("github.json"))
+                .env(toy::POLL_MS_ENV, "100")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        }
+    }
+
+    fn units(&self) -> Vec<Value> {
+        let listed = self.world.json(&["tracker", "list"]);
+        listed.as_array().unwrap().clone()
+    }
+
+    fn at_the_origin(&self, file: &str) -> String {
+        git(
+            &self.world.at("origin"),
+            0,
+            &["show", &format!("main:{file}")],
+        )
+    }
+}
+
+#[test]
+fn an_update_that_breaks_the_build_is_queued_once_and_lands_with_the_edit_a_session_makes() {
+    let movable = Movable::new();
+    movable.note(2, "a door");
+    let broken = movable.releases(&LAMP.replace("lamp()", "lantern()"));
+    let before = movable.factory_git(&["worktree", "list"]);
+
+    let queued = movable.world.json(&["update", "--queue"]);
+    assert_eq!(queued["answer"], "queued", "{queued:#}");
+    assert_eq!(queued["step"], "build", "{queued:#}");
+    assert_eq!(movable.factory_git(&["worktree", "list"]), before);
+    let branches = ["branch", "--list", "wf-update/*"];
+    assert_eq!(movable.factory_git(&branches), "");
+    let units = movable.units();
+    assert_eq!(units.len(), 1, "{units:?}");
+    let unit = &units[0];
+    assert_eq!(unit["state"], "queued", "no unit is taken: {unit:#}");
+    assert_eq!(unit["kind"], toy::UPDATES);
+    assert!(unit["key"].as_str().unwrap().contains(&broken), "{unit:#}");
+    let start = unit["starts_from"].as_str().unwrap();
+    assert_eq!(
+        movable.factory_git(&["rev-parse", queued["ref"].as_str().unwrap()]),
+        start
+    );
+    assert_eq!(
+        movable.factory_git(&["diff", "--name-only", "origin/main", start]),
+        format!("{LOCK_FILE}\n{MANIFEST}")
+    );
+    let body = unit["body"].as_str().unwrap();
+    for told in [
+        &movable.pinned,
+        &broken,
+        "a door is new",
+        "cannot find function `lamp`",
+        "src/main.rs:1",
+    ] {
+        assert!(body.contains(told), "{told}: {body}");
+    }
+    let world = movable.world.dir.path().canonicalize().unwrap();
+    let home = std::env::home_dir().unwrap();
+    for path in [movable.world.dir.path(), &world, &home] {
+        let path = path.to_str().unwrap();
+        assert!(!body.contains(path), "{path}: {body}");
+    }
+
+    let jobs = movable.services.started().len();
+    let again = movable.world.json(&["update", "--queue"]);
+    assert_eq!(again["answer"], "already_open", "{again:#}");
+    assert_eq!(again["unit"], unit["id"], "{again:#}");
+    movable.write("wf/later.txt", "later");
+    let newer = movable.commit("wf");
+    let said = movable.world.says(&["update", "--queue"]);
+    for words in [
+        "the newest wf is now",
+        &newer[..12],
+        &broken[..12],
+        "tracker drop 1",
+    ] {
+        assert!(said.contains(words), "{words}: {said}");
+    }
+    assert_eq!(movable.units().len(), 1);
+    assert_eq!(movable.services.started().len(), jobs, "nothing is built");
+
+    movable.lane_and_lander();
+    let worked = movable.world.json(&["tracker", "show", "1"]);
+    assert_eq!(worked["unit"]["state"], "done", "{worked:#}");
+    assert!(movable.at_the_origin(HARNESS).contains("wf::lantern()"));
+    for file in [MANIFEST, LOCK_FILE] {
+        let landed = movable.at_the_origin(file);
+        assert!(
+            landed.contains(&broken) && !landed.contains(&movable.pinned),
+            "{landed}"
+        );
+    }
+}
+
+#[test]
+fn a_failure_before_the_build_is_not_queued_and_says_why() {
+    let movable = Movable::new();
+    movable.other_asks_for(&movable.source("wf", &movable.pinned));
+    let newest = movable.releases(&format!("{LAMP}pub fn colour() {{}}\n"));
+    let said = movable.fails(&["update", "--queue"]);
+    assert!(
+        said.contains("No unit was added") && said.contains("two copies of the library"),
+        "{said}"
+    );
+    movable.committed_nothing(&newest);
+    assert_eq!(movable.units(), Vec::<Value>::new());
 }

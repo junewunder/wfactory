@@ -1,0 +1,3 @@
+What changed: `update --queue` turns an update whose build or tests fail into a unit that starts from the moved pin and holds the change notes and the first errors. The factory names the kind for such units with Factory::updates_with; without it, --queue is refused.
+
+What to do: Nothing must change. To use it, set .updates_with(KIND) to a kind whose program works from the unit's body, may change the harness and checks that it builds.

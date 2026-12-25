@@ -15,13 +15,17 @@ pub struct RunImage {
 }
 
 #[cfg(not(test))]
-pub fn copy(state_dir: &Path, build: &Build, exe: &Path) -> anyhow::Result<RunImage> {
-    copy_of(state_dir, build, exe, Path::new(os::RUNNING_IMAGE))
+pub fn copy(state_dir: &Path, build: &Build, exe: &Path, image: &Path) -> anyhow::Result<RunImage> {
+    copy_of(state_dir, build, exe, image)
 }
 
 #[cfg(test)]
-pub fn copy(state_dir: &Path, build: &Build, exe: &Path) -> anyhow::Result<RunImage> {
-    let image = os::executable()?;
+pub fn copy(state_dir: &Path, build: &Build, exe: &Path, image: &Path) -> anyhow::Result<RunImage> {
+    let image = if image == Path::new(os::RUNNING_IMAGE) {
+        os::executable()?
+    } else {
+        image.to_path_buf()
+    };
     placed(state_dir, build, exe, |partial| {
         std::os::unix::fs::symlink(image, partial)
     })
@@ -248,7 +252,7 @@ mod tests {
         );
         let os = os::Systemd::new().with_runtime_systemd_unit_dir(state);
         let service = state.join(crate::up::keeper_name(&store).unwrap().systemd_unit());
-        let build = Build::of_file(std::path::Path::new("/bin/sleep")).unwrap();
+        let build = Build::of_file(Path::new("/bin/sleep")).unwrap();
         let folder = state.join("run").join(build.hex());
         fs::create_dir_all(&folder).unwrap();
         let old = folder.join("factory");

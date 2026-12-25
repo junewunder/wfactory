@@ -1,6 +1,7 @@
 mod earlier;
 mod moving;
 mod pins;
+mod queued;
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,7 @@ use crate::output::Render;
 use crate::wf_source::{Manifests, PACKAGE, Pin, Source};
 pub use earlier::Earlier;
 pub use moving::{Interrupted, Moving};
+pub use queued::Queue;
 
 const KEPT_FILE: &str = "wf-behind.json";
 const ASKING_LIMIT: Duration = Duration::from_secs(300);

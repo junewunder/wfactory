@@ -69,6 +69,10 @@ impl Os for AnotherLooksFirst<'_> {
         self.os.runner_name()
     }
 
+    fn running_image(&self) -> &Path {
+        self.os.running_image()
+    }
+
     fn job_of_process(&self, pid: u32) -> Option<JobName> {
         self.os.job_of_process(pid)
     }

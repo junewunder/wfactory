@@ -115,7 +115,9 @@ impl Factory {
             "max_tokens" => by_factory(&self.max_tokens),
             "on_hook_where" => self.hooks.iter().any(|hooked| hooked.concerns.is_some()),
             "questions_take_defaults_after" => by_factory(&self.questions_take_defaults_after),
+            "reads_replies_with" => self.reads_replies_with.is_some(),
             "refuses_up_when" => !self.refuses_up_when.is_empty(),
+            "updates_with" => self.updates_with.is_some(),
             _ => return None,
         })
     }
@@ -199,7 +201,11 @@ mod tests {
         ("questions_take_defaults_after", |f| {
             f.questions_take_defaults_after(SignedDuration::from_hours(1))
         }),
+        ("reads_replies_with", |f| {
+            f.reads_replies_with(|_| Ok(tracker::Replies::default()))
+        }),
         ("refuses_up_when", |f| f.refuses_up_when(|| None)),
+        ("updates_with", |f| f.updates_with("mend")),
     ];
 
     const LEAVES_NO_TRACE: [&str; 1] = ["rehearsed"];

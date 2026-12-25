@@ -1,4 +1,4 @@
-use std::io::Seek;
+use std::io::{BufRead, BufReader, BufWriter, Seek, Write};
 use std::path::Path;
 
 use failures::{Failure, WhatFailed};
@@ -102,6 +102,31 @@ pub(crate) fn failures_shown(judged: &Judged, output: &Path) -> Result<Option<Bo
 pub fn output_of_a_failure(output: &Path) -> Result<String, Error> {
     let shown = read_from(output)?.as_ref().and_then(in_short);
     Ok(shown_then_tail(shown.as_deref(), &output_tail(output)?))
+}
+
+pub fn output_of_a_failure_with_each_line(
+    output: &Path,
+    rewritten: impl Fn(&str) -> String,
+) -> Result<String, Error> {
+    let io = |source| Error::Io {
+        what: "rewrite the lines of",
+        path: output.to_path_buf(),
+        source,
+    };
+    let printed = match std::fs::File::open(output) {
+        Ok(printed) => printed,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(error) => return Err(io(error)),
+    };
+    let copy = tempfile::NamedTempFile::new().map_err(io)?;
+    let mut lines = BufWriter::new(copy.as_file());
+    for raw in BufReader::new(printed).split(b'\n') {
+        for line in failures::lines_in(&raw.map_err(io)?) {
+            writeln!(lines, "{}", rewritten(&line)).map_err(io)?;
+        }
+    }
+    lines.flush().map_err(io)?;
+    output_of_a_failure(copy.path())
 }
 
 pub(crate) fn failures_then_tail(what_failed: Option<&WhatFailed>, output_tail: &str) -> String {

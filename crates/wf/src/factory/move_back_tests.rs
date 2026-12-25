@@ -116,7 +116,12 @@ pub fn moves_to_this_build(state: &Path) {
     let root = state.parent().unwrap();
     makes_a_checkout(root);
     is_on(state, BUILD_A);
-    up(&Factory::new("f"), &Scripted::new(), root, state);
+    up(
+        &Factory::new("f"),
+        &Scripted::new().with_the_real_running_image(),
+        root,
+        state,
+    );
 }
 
 struct World {
@@ -136,7 +141,7 @@ impl World {
     fn new() -> World {
         let world = World {
             dir: tempfile::tempdir().unwrap(),
-            os: Arc::new(Scripted::new()),
+            os: Arc::new(Scripted::new().with_the_real_running_image()),
             older: 0,
         };
         std::fs::create_dir_all(world.state()).unwrap();
@@ -189,7 +194,7 @@ impl World {
         static WITH_FOUR_UNITS: MadeOnce = MadeOnce::new();
         let mut world = World {
             dir: tempfile::tempdir().unwrap(),
-            os: Arc::new(Scripted::new()),
+            os: Arc::new(Scripted::new().with_the_real_running_image()),
             older: 0,
         };
         WITH_FOUR_UNITS

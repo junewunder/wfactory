@@ -350,7 +350,7 @@ mod tests {
         keeper_exit, keeper_name, start_keeper,
     };
 
-    const RUN_ENDS_AFTER: SignedDuration = SignedDuration::from_mins(21);
+    const LONG_ENOUGH_TO_ASK_THREE_TIMES: SignedDuration = SignedDuration::from_mins(31);
 
     fn one_lane() -> Up {
         Up {
@@ -372,7 +372,7 @@ mod tests {
         let clock = VirtualClock::new(began);
         Runs::new(&mut store).up(&one_lane(), began).unwrap();
         clock.on_sleep(move |now| {
-            if now.duration_since(began) >= RUN_ENDS_AFTER {
+            if now.duration_since(began) >= LONG_ENOUGH_TO_ASK_THREE_TIMES {
                 let mut store =
                     crate::commands::open_a_store_of_a_test(&path, uuid::Uuid::from_u128(1));
                 let mut runs = Runs::new(&mut store);

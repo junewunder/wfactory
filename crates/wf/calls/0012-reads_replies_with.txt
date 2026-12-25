@@ -1,0 +1,3 @@
+What it gives: A question sent to the operator can be answered from the message: the run's keeper reads the replies with your function.
+Worth it for: factories with a message sender of their own; `ntfy::register` already makes this call.
+Shortest call: .reads_replies_with(|after| my_sender::replies(after))

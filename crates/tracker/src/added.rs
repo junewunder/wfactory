@@ -49,6 +49,35 @@ impl Tracker<'_> {
         self.ensure_named(Some(key), new, now, NamedBy::OutsideKey(key), None)
     }
 
+    pub fn open_under_prefix(&self, prefix: &str) -> Result<Option<Unit>, Error> {
+        let conn = self.store.sql()?;
+        open_under_prefix(conn, prefix)?
+            .map(|id| load(conn, id))
+            .transpose()
+    }
+
+    pub fn ensure_only_one(
+        &mut self,
+        prefix: &str,
+        rest: &str,
+        new: &NewUnit<'_>,
+        now: Timestamp,
+    ) -> Result<Ensured, Error> {
+        let key = format!("{prefix}{rest}");
+        refuse_unfit(new, Some(&key))?;
+        let change = self.begin()?;
+        if let Some(id) = open_under_prefix(change.sql(), prefix)? {
+            let unit = load(change.sql(), id)?;
+            change.commit()?;
+            log_ensured(&unit, &key);
+            return Ok(Ensured::Exists(Box::new(unit)));
+        }
+        let id = insert_unit(change.sql(), new, Some(&key), NamedBy::Store, now)?;
+        change.commit()?;
+        log_added(id, new, Some(&key));
+        Ok(Ensured::Added(id))
+    }
+
     pub fn name_by_key(&mut self, id: UnitId) -> Result<bool, Error> {
         let change = self.begin()?;
         let named = name_by_key(change.sql(), id)?;
@@ -98,6 +127,16 @@ pub(crate) fn open_under_key(conn: &Connection, key: &str) -> Result<Option<Unit
         .query_row(
             "SELECT id FROM unit WHERE key = ?1 AND state NOT IN ('done', 'dropped') ORDER BY id DESC LIMIT 1",
             params![key],
+            |row| row.get(0).map(UnitId),
+        )
+        .optional()?)
+}
+
+fn open_under_prefix(conn: &Connection, prefix: &str) -> Result<Option<UnitId>, Error> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM unit WHERE substr(key, 1, length(?1)) = ?1 AND state NOT IN ('done', 'dropped') ORDER BY id DESC LIMIT 1",
+            params![prefix],
             |row| row.get(0).map(UnitId),
         )
         .optional()?)

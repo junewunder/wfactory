@@ -12,7 +12,7 @@ const LANDING_TESTS_ENV: &str = "TOY_LANDING_TESTS";
 fn main() -> ExitCode {
     let factory = Factory::new("toy")
         .env(LANDING_TESTS_ENV, &landing_tests_bin())
-        .built_from("examples/toy/Cargo.toml", env!("CARGO_BIN_NAME"))
+        .built_from(toy::MANIFEST, env!("CARGO_BIN_NAME"))
         .requires("python3")
         .program("unit", solve)
         .program(toy::REVIEWED, solve_reviewed)
@@ -28,6 +28,8 @@ fn main() -> ExitCode {
         .program(toy::BUILT, check_with_a_build)
         .program(toy::UNDOES, take_a_change_out)
         .undoes_with(toy::UNDOES)
+        .program(toy::UPDATES, move_to_a_newer_wf)
+        .updates_with(toy::UPDATES)
         .every(
             toy::FILE_UNWRITTEN,
             SignedDuration::from_secs(30),
@@ -541,9 +543,26 @@ fn take_a_change_out(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         command: vec![landing_tests_bin()],
         ..check("written tests", "")
     })];
+    work_from_the_body(cx, unit, "Take a landed change out again.", &gate)
+}
+
+fn move_to_a_newer_wf(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let gate = [Check::Run(check(
+        "harness tests",
+        &format!("cargo test --locked --manifest-path {}", toy::MANIFEST),
+    ))];
+    work_from_the_body(cx, unit, "Move the harness to a newer wf.", &gate)
+}
+
+fn work_from_the_body(
+    cx: &mut Cx<'_>,
+    unit: &Unit,
+    asks: &str,
+    gate: &[Check],
+) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let ask = Ask {
-        prompt: format!("Take a landed change out again.\n\n{}", unit.body),
+        prompt: format!("{asks}\n\n{}", unit.body),
         time_limit: SignedDuration::from_mins(15),
         memory_max: None,
         memory_needed: None,
@@ -570,8 +589,8 @@ fn take_a_change_out(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             });
         }
     };
-    Ok(match cx.check(&workspace, &candidate, &gate)? {
-        Verdict::Pass(checked) => Outcome::HandedOff(cx.hand_off(&workspace, checked, &gate)?),
+    Ok(match cx.check(&workspace, &candidate, gate)? {
+        Verdict::Pass(checked) => Outcome::HandedOff(cx.hand_off(&workspace, checked, gate)?),
         Verdict::Fail(findings) => Outcome::HandedBack {
             why: failed(&findings),
         },

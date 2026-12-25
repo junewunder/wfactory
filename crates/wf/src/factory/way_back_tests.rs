@@ -63,7 +63,7 @@ impl World {
     fn new() -> World {
         let world = World {
             dir: tempfile::tempdir().unwrap(),
-            os: Arc::new(Scripted::new()),
+            os: Arc::new(Scripted::new().with_the_real_running_image()),
         };
         std::fs::create_dir_all(world.state()).unwrap();
         let mut store = open_store(&world.state(), now()).unwrap();

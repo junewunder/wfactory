@@ -31,6 +31,7 @@ use super::Call;
 use crate::cli::TrackerCommand;
 use crate::like::Given;
 use add::add;
+pub(crate) use add::{Start, pin_start};
 use claim::{claim, escalate, finish, release, renew};
 use done::done;
 use drop::drop_unit;
