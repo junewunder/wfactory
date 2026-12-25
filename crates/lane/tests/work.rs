@@ -476,6 +476,74 @@ fn tidy_commits_the_work_a_lapsed_attempt_left_once_its_jobs_are_gone_then_remov
     );
 }
 
+fn edit_only_a_submodule(tree: &std::path::Path) {
+    support::commit_nested_submodules(tree, tree.parent().unwrap());
+    let edited = tree
+        .join(support::SUBMODULE)
+        .join(support::IN_EACH_SUBMODULE);
+    std::fs::write(edited, "an edit no commit holds").unwrap();
+}
+
+fn assert_only_the_submodule_edit_was_left_out(harness: &Harness, capture: &support::Capture) {
+    assert_eq!(
+        support::git(
+            &harness.root,
+            &["log", "-1", "--format=%s", &harness.branch(1)]
+        ),
+        "hold submodules",
+        "nothing was committed after the submodule was"
+    );
+    assert!(
+        !capture
+            .named("git.submodule_edits_not_committed")
+            .is_empty(),
+        "an edit that goes with its tree is logged"
+    );
+    for kept in ["run.kept_left_work", "tidy.kept_left_work"] {
+        assert!(capture.named(kept).is_empty(), "{kept}");
+    }
+}
+
+#[test]
+fn a_unit_whose_tree_differs_only_inside_a_submodule_ends_as_its_program_said() {
+    let harness = Harness::new();
+    add(&harness, "a", "unit");
+    let claim = harness.claim_next("lane");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let program: lane::Program = |cx, _| {
+        edit_only_a_submodule(&cx.workspace()?.path);
+        Ok(Outcome::HandedBack {
+            why: String::from("later"),
+        })
+    };
+    let (settled, capture) = support::captured(|| lane::run(&mut setup, program, &claim));
+    assert_eq!(
+        settled.settle,
+        lane::Settle::Release {
+            reason: String::from("later")
+        }
+    );
+    assert_only_the_submodule_edit_was_left_out(&harness, &capture);
+}
+
+#[test]
+fn tidy_removes_a_lapsed_tree_that_differs_only_inside_a_submodule() {
+    let harness = Harness::new();
+    add(&harness, "a", "unit");
+    let mut store = harness.store();
+    let lapsed = harness.claim_next("lane");
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let tree = Cx::new(&mut setup, &lapsed).workspace().unwrap().path;
+    edit_only_a_submodule(&tree);
+    harness.clock.advance(SignedDuration::from_mins(31));
+    harness.expire();
+    let (tidied, capture) = support::captured(|| lane::tidy(&mut setup).unwrap());
+    assert_eq!(tidied.removed, vec![tree.clone()]);
+    assert!(!tree.exists());
+    assert_only_the_submodule_edit_was_left_out(&harness, &capture);
+}
+
 #[test]
 fn a_new_attempt_that_takes_the_branch_from_a_lapsed_tree_keeps_the_work_left_in_it() {
     let harness = Harness::new();

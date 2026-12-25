@@ -142,6 +142,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "fence.push_refused",
     "gather.picture_left_out",
     "git.stale_lock_kept",
+    "git.submodule_edits_not_committed",
     "github.illegal",
     "github.not_recorded",
     "github.unanswered",
