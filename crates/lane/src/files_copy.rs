@@ -14,10 +14,7 @@ use crate::git::{AUTHOR, Git};
 use crate::owner::{OwnerScope, fresh_server_id};
 use crate::session_build::prepare_tree;
 use crate::session_jobs::{JobNow, follow_job};
-use crate::tools::{
-    Budget, CheckRunner, NEW_TESTS_TOOL, RESTARTED, RunIn, SESSION_ACTOR, SessionScope, Unanswered,
-    resolve,
-};
+use crate::tools::{Budget, CheckRunner, NEW_TESTS_TOOL, RunIn, SessionScope, Unanswered, resolve};
 use crate::work::{NameGuard, SessionCopyTag, hold, name_free, name_lock};
 use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{DEFAULT_GIT_LIMIT, Error};
@@ -423,8 +420,7 @@ impl CopiedFor {
         job: JobId,
         unanswered: &mut Unanswered,
     ) -> Result<(), Error> {
-        let now = runner.clock.now();
-        runner.jobs().stop(job, SESSION_ACTOR, RESTARTED, now)?;
+        runner.stop_to_restart(job)?;
         copies.0.remove(&job);
         unanswered.ran.remove(&job);
         Ok(())

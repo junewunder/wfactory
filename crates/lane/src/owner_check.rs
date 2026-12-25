@@ -19,7 +19,7 @@ use crate::finished_check::{FinishedCheck, Reuse};
 use crate::needed_checks::{FilesOfRun, OnTheseFiles};
 use crate::owner::{EarlierRuns, OwnerScope};
 use crate::session_jobs::{JobNow, follow_job};
-use crate::tools::{Budget, CheckRunner, RESTARTED, RunAsk, SESSION_ACTOR, Unanswered, ended_job};
+use crate::tools::{Budget, CheckRunner, RunAsk, Unanswered, ended_job};
 use crate::what_failed::what_failed;
 
 pub use all_needed::{ALL_NEEDED, AllNeededAsk, AllNeededRun, NeededWait, RunNotCounted};
@@ -304,8 +304,7 @@ impl OwnerScope {
         let so_far = self.runs_so_far(&mut runner.jobs(), now, asked.offered, check, checks)?;
         if restart {
             if let Some(job) = so_far.earlier.live {
-                let now = runner.clock.now();
-                runner.jobs().stop(job, SESSION_ACTOR, RESTARTED, now)?;
+                runner.stop_to_restart(job)?;
             }
             for job in [so_far.earlier.live, so_far.unreported]
                 .into_iter()

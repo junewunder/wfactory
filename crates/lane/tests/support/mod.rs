@@ -610,6 +610,19 @@ pub fn runner<'a>(
     }
 }
 
+pub fn left_running_under_systemd(harness: &Harness, job: jobs::JobId, refused: &str) {
+    for part in [
+        &format!("job {job}"),
+        "started under the job runner systemd",
+        "Set job_runner = \"systemd\"",
+    ] {
+        assert!(refused.contains(part), "{part}: {refused}");
+    }
+    let job = jobs::load_job(&harness.sql(), job).unwrap();
+    assert_eq!(job.state, machines::job::State::Running);
+    assert!(harness.os.stops().is_empty());
+}
+
 pub fn started_jobs(
     store: &mut Store,
     os: &Scripted,

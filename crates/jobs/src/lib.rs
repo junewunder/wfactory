@@ -859,6 +859,17 @@ impl<'a> Jobs<'a> {
         Ok(true)
     }
 
+    pub fn stop_within_reach(
+        &mut self,
+        id: JobId,
+        actor: &str,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<AfterStop, Error> {
+        self.refuse_one_under_another_runner(&load_job(self.store.sql()?, id)?)?;
+        self.stop(id, actor, note, now)
+    }
+
     pub fn stop_or_refuse(
         &mut self,
         id: JobId,
@@ -866,8 +877,7 @@ impl<'a> Jobs<'a> {
         note: &str,
         now: Timestamp,
     ) -> Result<Job, Error> {
-        self.refuse_one_under_another_runner(&load_job(self.store.sql()?, id)?)?;
-        let AfterStop { job, asked } = self.stop(id, actor, note, now)?;
+        let AfterStop { job, asked } = self.stop_within_reach(id, actor, note, now)?;
         match job.ending {
             _ if asked => Ok(job),
             Some(ending) => Err(Error::AlreadyEnded {
