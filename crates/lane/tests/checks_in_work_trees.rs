@@ -170,6 +170,38 @@ fn every_needed_check_of_one_tree_leaves_the_run_on_the_other_alone() {
 }
 
 #[test]
+fn an_answer_about_another_work_tree_says_to_give_it_again_and_one_about_the_checkout_does_not() {
+    let harness = Harness::new();
+    harness.check_ends(GATE, vec![RUNNING]);
+    let second = another_work_tree(&harness, "second");
+    std::fs::write(second.join(NOTES), "changed there\n").unwrap();
+    let mut session = OwnerSession::of(&harness);
+    let root = harness.root.clone();
+    let named = asks(&mut session, &second, SignedDuration::ZERO).in_words();
+    assert!(named.contains("Call run_check with the same check to keep waiting"));
+    let needed = asks_for_all(&mut session, &second).in_words();
+    assert!(
+        needed.contains("call run_check with needed to go on"),
+        "{needed}"
+    );
+    for answer in [named, needed] {
+        let words = |tree| in_the_tree(&session, Some(tree)).unwrap().1.before(&answer);
+        assert_eq!(
+            words(&second),
+            format!(
+                "About the work tree {}. Give this directory again in each call of run_check that this answer asks for: a call with no directory is about {}.\n{answer}",
+                second.display(),
+                root.display()
+            )
+        );
+        assert_eq!(
+            words(&root),
+            format!("About the work tree {}.\n{answer}", root.display())
+        );
+    }
+}
+
+#[test]
 fn only_a_work_tree_of_this_repository_that_no_unit_works_in_is_taken() {
     let harness = Harness::new();
     let second = another_work_tree(&harness, "second");

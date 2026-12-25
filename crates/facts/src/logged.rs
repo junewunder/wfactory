@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use jiff::Timestamp;
-use lane::CheckAnswer;
+use lane::{CheckAnswer, CheckInTree};
 use logdb::{EventRow, Filter, Reader};
 use serde::Deserialize;
 use serde_json::Value;
@@ -513,7 +513,11 @@ fn facts_in_log(
         steps.dedup();
         let mut tally = Tally::default();
         for (check, answer) in steps.iter().filter_map(|step| answers.get(step)).flatten() {
-            tally.asked(check, *answer);
+            let of = CheckInTree {
+                check: check.clone(),
+                tree: None,
+            };
+            tally.asked(of, *answer);
         }
         for _ in 0..in_shell {
             tally.ended(Outcome::Unknown);

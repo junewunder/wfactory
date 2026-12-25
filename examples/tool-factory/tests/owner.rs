@@ -271,6 +271,16 @@ fn after_naming(tree: &Path, text: &str) -> String {
         .to_owned()
 }
 
+fn after_asking_to_give_again(tree: &Path, checkout: &Path, text: &str) -> String {
+    text.strip_prefix(&format!(
+        "About the work tree {}. Give this directory again in each call of run_check that this answer asks for: a call with no directory is about {}.\n",
+        tree.display(),
+        checkout.display()
+    ))
+    .unwrap_or_else(|| panic!("{text}"))
+    .to_owned()
+}
+
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     for _ in 0..300 {
         if done() {
@@ -1466,11 +1476,11 @@ fn an_owners_session_in_a_worktree_works_its_own_checkout_with_the_main_checkout
     std::fs::write(worktree.join("notes.txt"), "none\n").unwrap();
     let (refused, failed) = asks("has_notes", Some(&worktree));
     assert!(!refused, "{failed}");
-    let failed = after_naming(&worktree, &failed);
+    let failed = after_asking_to_give_again(&worktree, &checkout.root, &failed);
     assert!(failed.starts_with("the check has_notes failed: exit 1."));
     let (refused, needed) = asks("needed", Some(&worktree));
     assert!(!refused, "{needed}");
-    after_naming(&worktree, &needed);
+    after_asking_to_give_again(&worktree, &checkout.root, &needed);
     let (refused, passed) = asks("has_notes", None);
     let (tree, passed) = passed.split_once('\n').unwrap();
     assert!(!refused && passed.starts_with("the check has_notes passed."));

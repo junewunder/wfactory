@@ -1,6 +1,11 @@
+use std::path::Path;
+
 const NAMES_ITS_JOB: &str = " Full output for job ";
 pub(crate) const NOT_COUNTED_STARTED_ON: &str = " started on ";
 pub(crate) const ABOUT_THE_TREE: &str = "About the work tree ";
+pub(crate) const MAY_NOT_BE_MEANT: &str = ". It may not be the one you meant: ";
+pub(crate) const GIVE_IT_AGAIN: &str =
+    ". Give this directory again in each call of run_check that this answer asks for: ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckAnswer {
@@ -50,6 +55,16 @@ impl CheckAnswer {
         })
     }
 
+    pub fn tree_in_words(said: &str) -> Option<&Path> {
+        let (first, _) = said.split_once('\n')?;
+        let named = first.strip_prefix(ABOUT_THE_TREE)?;
+        let tree = [MAY_NOT_BE_MEANT, GIVE_IT_AGAIN]
+            .iter()
+            .find_map(|more| Some(named.split_once(more)?.0))
+            .or_else(|| named.strip_suffix('.'))?;
+        Some(Path::new(tree))
+    }
+
     pub fn job_in_words(said: &str) -> Option<&str> {
         let (_, rest) = after_the_tree(said)
             .lines()
@@ -88,6 +103,8 @@ fn lines_of_all_needed(said: &str) -> impl Iterator<Item = &str> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use jiff::{SignedDuration, Timestamp};
     use jobs::{DiskSpace, JobId, NoRoom, Room, Standing};
     use tracker::UnitId;
@@ -105,12 +122,21 @@ mod tests {
     const RAN: SignedDuration = SignedDuration::from_secs(5);
     const AT: Timestamp = Timestamp::UNIX_EPOCH;
 
-    fn about_a_tree(answer: &str) -> String {
-        TreeAsked {
-            tree: "/repo".into(),
-            maybe_meant: vec!["/tree".into()],
-        }
-        .before(answer)
+    fn about_a_tree(answer: &str) -> [String; 3] {
+        let plain = TreeAsked {
+            tree: "/a tree. Mine".into(),
+            maybe_meant: Vec::new(),
+            in_place_of: None,
+        };
+        let maybe_another = TreeAsked {
+            maybe_meant: vec!["/other".into()],
+            ..plain.clone()
+        };
+        let not_the_checkout = TreeAsked {
+            in_place_of: Some("/repo".into()),
+            ..plain.clone()
+        };
+        [plain, maybe_another, not_the_checkout].map(|asked| asked.before(answer))
     }
 
     fn judged() -> [Judged; 3] {
@@ -274,8 +300,12 @@ mod tests {
             let read = CheckAnswer::in_words(&words);
             assert!(read.is_some(), "{words}");
             assert_eq!(read, CheckAnswer::of_logged(verdict, job), "{words}");
-            let named = about_a_tree(&words);
-            assert_eq!(CheckAnswer::in_words(&named), read, "{named}");
+            assert_eq!(CheckAnswer::tree_in_words(&words), None, "{words}");
+            for named in about_a_tree(&words) {
+                assert_eq!(CheckAnswer::in_words(&named), read, "{named}");
+                let tree = CheckAnswer::tree_in_words(&named);
+                assert_eq!(tree, Some(Path::new("/a tree. Mine")), "{named}");
+            }
         }
     }
 
@@ -314,8 +344,9 @@ mod tests {
         ]);
         for said in goes_on_or_ended {
             assert_eq!(CheckAnswer::job_in_words(&said), Some("7"), "{said}");
-            let named = about_a_tree(&said);
-            assert_eq!(CheckAnswer::job_in_words(&named), Some("7"), "{named}");
+            for named in about_a_tree(&said) {
+                assert_eq!(CheckAnswer::job_in_words(&named), Some("7"), "{named}");
+            }
         }
         let names_none = format!(
             "the check gate is still running: it started\n {}",

@@ -99,6 +99,13 @@ impl Session {
             )
     }
 
+    fn asks_in(self, tree: &str, input: Value, said: &str) -> Session {
+        self.calls("mcp__wf__run_check", input).result(
+            json!({"content": [{"type": "text", "text": format!("About the work tree {tree}.\n{said}")}]}),
+            json!([]),
+        )
+    }
+
     fn text(&self) -> String {
         self.lines.iter().map(|line| format!("{line}\n")).collect()
     }
@@ -242,6 +249,35 @@ fn a_run_asked_for_with_run_check_counts_once_however_often_it_was_waited_for() 
         .run_check("the check gate gave no verdict: could not run: exit 75. It ran 5s.");
     assert_eq!(session.checks(), checks(1, 1, 1));
     assert_eq!(session.run_check(running).checks(), checks(1, 1, 2));
+}
+
+#[test]
+fn runs_of_one_check_on_two_work_trees_are_counted_apart() {
+    let running = "the check gate is still running: it started at 2026-01-01T00:00:00Z";
+    let passed = "the check gate passed. It ran 5s.";
+    let here = || json!({"check": "gate"});
+    let there = || json!({"check": "gate", "directory": "/second"});
+    let both = || {
+        Session::new()
+            .asks_in("/first", here(), running)
+            .asks_in("/second", there(), running)
+    };
+    let one = both().asks_in("/first", here(), passed);
+    assert_eq!(one.checks(), checks(1, 0, 1));
+    let needed_there = json!({"check": lane::ALL_NEEDED, "directory": "/second"});
+    let failed = "Checks this change calls for: 1. Not all\n- the check gate failed: exit 1.";
+    let two = one.asks_in("/second", needed_there, failed);
+    assert_eq!(two.checks(), checks(1, 1, 0));
+
+    let unanswered = both()
+        .calls("mcp__wf__run_check", there())
+        .calls("mcp__wf__run_check", here());
+    assert_eq!(unanswered.checks(), checks(0, 0, 2));
+    let first_unanswered =
+        Session::new()
+            .calls("mcp__wf__run_check", here())
+            .asks_in("/first", here(), passed);
+    assert_eq!(first_unanswered.checks(), checks(1, 0, 0));
 }
 
 #[test]

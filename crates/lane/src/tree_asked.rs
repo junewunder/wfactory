@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
 
-use crate::check_answer::ABOUT_THE_TREE;
+use crate::check_answer::{ABOUT_THE_TREE, GIVE_IT_AGAIN, MAY_NOT_BE_MEANT};
 use crate::git::Git;
 use crate::owner::OwnerScope;
 use crate::workspace::hold_trees;
@@ -29,21 +29,23 @@ fn real(path: &Path) -> PathBuf {
 pub struct TreeAsked {
     pub tree: PathBuf,
     pub maybe_meant: Vec<PathBuf>,
+    pub in_place_of: Option<PathBuf>,
 }
 
 impl TreeAsked {
     pub fn before(&self, answer: &str) -> String {
-        let maybe_meant = match self.maybe_meant.as_slice() {
-            [] => String::new(),
-            trees => format!(
-                " It may not be the one you meant: files are newer than its last change in {}. To check another work tree, call run_check with its path as directory.",
+        let more = match (&self.in_place_of, self.maybe_meant.as_slice()) {
+            (Some(checkout), _) => format!(
+                "{GIVE_IT_AGAIN}a call with no directory is about {}.",
+                checkout.display()
+            ),
+            (None, []) => String::from("."),
+            (None, trees) => format!(
+                "{MAY_NOT_BE_MEANT}files are newer than its last change in {}. To check another work tree, call run_check with its path as directory.",
                 listed(trees)
             ),
         };
-        format!(
-            "{ABOUT_THE_TREE}{}.{maybe_meant}\n{answer}",
-            self.tree.display()
-        )
+        format!("{ABOUT_THE_TREE}{}{more}\n{answer}", self.tree.display())
     }
 }
 
@@ -96,7 +98,13 @@ impl OwnerScope {
             checkout: tree.clone(),
             ..self.clone()
         };
-        (scope, TreeAsked { tree, maybe_meant })
+        let in_place_of = (tree != self.checkout).then(|| self.checkout.clone());
+        let asked = TreeAsked {
+            tree,
+            maybe_meant,
+            in_place_of,
+        };
+        (scope, asked)
     }
 
     fn other_trees(&self, state_dir: &Path) -> Result<Vec<PathBuf>, Error> {
