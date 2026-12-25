@@ -10,26 +10,34 @@ mod look;
 mod note;
 mod on_disk;
 mod path_text;
+mod place;
 mod whose;
 
 use std::sync::{Mutex, PoisonError};
 
-use wf::hook::{Answer, Call, Ended, Event, Handler, Moment, StartedBy};
+use wf::hook::{Answer, App, Call, Ended, Event, Handler, Moment, StartedBy};
 use wf::{Factory, Hand};
 
 use crate::calls::Calls;
 use crate::kept::Folder;
 use crate::look::Looker;
 
-pub use crate::asked::first_asked;
+pub use crate::asked::{first_asked, transcript_of};
+pub use crate::git::{Commit, commits_made, uncommitted};
+pub use crate::kept::as_file_name;
 pub use crate::note::{Changed, Content, Note, Notes, Read, Session, Whose};
 pub use crate::on_disk::content_of;
+pub use crate::place::CHANGED_FILES;
 
 pub const NAME: &str = "together";
 pub const HANDLER: Handler = Handler::WithoutStore(note);
 
 pub fn register(factory: Factory) -> Factory {
     factory.on_hook(NAME, HANDLER)
+}
+
+pub fn may_change_files(app: App, call: &Call) -> bool {
+    command::may_change_files(app, call)
 }
 
 fn note(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {

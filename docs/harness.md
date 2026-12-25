@@ -536,6 +536,13 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      `together::first_asked` reads the start of what a session was first asked from its transcript, and nothing keeps it.
      `together::Notes::forget` deletes a session's note.
      The look has to fit in the half second a handler gets after a tool call: give `after_tool` more time with `Factory::hook_limits` where `git status` is slow.
+   - a session that ends, or is killed, with nobody left who knows what it did → `recaps::register` of `crates/recaps`, which adds `sessions show`, and `recaps::register_hook`, which writes a recap after each stop of a session someone opened.
+     The recap holds what the person typed, the files and commits made, the last run of each check with how many files changed since, and what is open.
+     It is taken from the transcript, git and the note `together` keeps, never from what the agent said, and says "not known" where nothing was observed.
+     Without `together::register` it cannot tell what a shell command changed.
+     Its writer runs as a unit of the service manager, since a hook stops every process its handlers started, so a stop does not wait for it.
+     Checks are known by the commands of `Factory::owner_check` and `Factory::owner_job`, and by a short list of common test commands.
+     Register the hook only where `lane::WF_UNIT` is not set, and add `recaps::RECAPS` and `together::CHANGED_FILES` to `facts::Keeping`.
    - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
      `crates/guards` holds ready-made ones.
      Its two in `earlier_edits` stop a `git add` or `git commit` that takes in changes older than the session, and warn when a file holds both older changes and the session's.

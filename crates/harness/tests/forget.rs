@@ -57,6 +57,9 @@ impl Checkout {
         checkout.makes_a_call_a_guard_answers(OWNERS, MARK);
         checkout.run_the_lanes_session();
         checkout.collect();
+        for session in [OWNERS, OTHER] {
+            checkout.writes_a_recap(session);
+        }
         checkout
     }
 
@@ -184,6 +187,10 @@ impl Checkout {
         let mut command = self.wfactory(&["follow-ups", "collect", "--json", "--transcripts"]);
         command.arg(self.projects());
         answers(command)
+    }
+
+    fn writes_a_recap(&self, session: &str) {
+        succeeds(self.wfactory(&["sessions", "write", session]));
     }
 
     fn wfactory(&self, args: &[&str]) -> Command {
@@ -534,7 +541,9 @@ fn what_is_kept_is_listed_by_place_goes_by_itself_nowhere_and_an_unknown_session
             ("lane-output", 0, true),
             ("prompts", 0, true),
             ("follow-ups", 2, true),
-            ("readings", 0, false)
+            ("readings", 0, false),
+            ("recaps", 2, true),
+            ("changed-files", 1, false)
         ]
     );
     assert_eq!(kept["forget_after_seconds"], Value::Null);
@@ -1409,4 +1418,26 @@ fn what_jobs_of_a_persons_session_and_gates_of_a_stack_printed_goes_with_whose_t
     assert_eq!(checkout.files_with(OTHERS_MARK), [""; 0]);
     checkout.forget(&["--all"]);
     assert!(!checkout.files_with("a-lane-of-up").is_empty());
+}
+
+#[test]
+fn the_recap_of_a_forgotten_session_is_gone_and_is_not_made_again() {
+    let checkout = Checkout::with_everything_kept();
+    let shown = |session: &str| {
+        let mut show = checkout.wfactory(&["sessions", "show", session]);
+        let output = show.output().unwrap();
+        (output.status.success(), format!("{output:?}"))
+    };
+    assert!(shown(OWNERS).0);
+    checkout.forget(&["--session", OWNERS]);
+    checkout.writes_a_recap(OWNERS);
+
+    let (found, said) = shown(OWNERS);
+    assert!(!found && said.contains("forgotten on request"), "{said}");
+    let recaps = checkout.state().join("recaps");
+    let kept: Vec<String> = std::fs::read_dir(recaps)
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(kept, [format!("claude-code.{OTHER}.json")]);
 }

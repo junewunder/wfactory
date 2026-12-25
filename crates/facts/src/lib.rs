@@ -12,7 +12,7 @@ mod sessions;
 mod view;
 mod views;
 
-pub use crate::check::{Checks, NamedChecks};
+pub use crate::check::{Checks, InShell, NamedChecks, Outcome};
 pub use crate::event::{Event, What};
 pub use crate::facts::{Ended, Facts, Source, StartedBy};
 pub use crate::kept::{

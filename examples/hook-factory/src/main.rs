@@ -68,6 +68,12 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = recaps::register(factory);
+    let factory = if std::env::var_os("HOOK_RECAPS").is_some() {
+        recaps::register_hook(factory)
+    } else {
+        factory
+    };
     let factory = if std::env::var_os("HOOK_START_LINES").is_some() {
         START_LINES.into_iter().fold(factory, Factory::start_line)
     } else {

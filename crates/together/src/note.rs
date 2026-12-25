@@ -75,7 +75,7 @@ impl Session {
         Session::new(event.app, &event.session)
     }
 
-    fn file(&self) -> String {
+    pub(crate) fn file(&self) -> String {
         format!(
             "{NOTES}/{}.{}.json",
             as_file_name(&self.app),
@@ -176,6 +176,9 @@ pub fn add_changes(
     session: &Session,
     added: Vec<Changed>,
 ) -> anyhow::Result<()> {
+    if locked.keeps_nothing_of(&session.id) {
+        return Ok(());
+    }
     let mut note = read_or_empty(locked, session)?;
     note.add_changes(added);
     locked.write(&session.file(), &note)
@@ -187,6 +190,9 @@ pub fn add_reads(
     files: Vec<PathBuf>,
     at: Timestamp,
 ) -> anyhow::Result<()> {
+    if locked.keeps_nothing_of(&session.id) {
+        return Ok(());
+    }
     let mut note = read_or_empty(locked, session)?;
     note.read.retain(|read| !files.contains(&read.file));
     note.read

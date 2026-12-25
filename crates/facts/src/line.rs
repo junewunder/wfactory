@@ -269,6 +269,7 @@ pub struct Answered {
     pub failed: bool,
     pub refused: bool,
     pub exit: Option<i32>,
+    pub left_running: Option<String>,
     pub said: String,
 }
 
@@ -299,6 +300,7 @@ impl User {
                     failed,
                     refused: failed && starts_with_any(&said, &NEVER_RAN),
                     exit,
+                    left_running: self.left_running(),
                     said,
                 })
             }
@@ -316,6 +318,18 @@ impl User {
                 exit_meaning: None,
             }))
         )
+    }
+
+    fn left_running(&self) -> Option<String> {
+        match &self.tool_use_result {
+            Some(AboutResult::Shell(ran)) => ran.background_task_id.clone(),
+            _ => None,
+        }
+    }
+
+    pub fn words(&self) -> String {
+        self.typed()
+            .unwrap_or_else(|| self.message.content.message())
     }
 
     pub fn sender(&self) -> Option<Sender> {
@@ -365,6 +379,15 @@ impl Attached {
         } else {
             Sender::Program
         })
+    }
+
+    pub fn words(&self) -> String {
+        match &self.attachment {
+            Attachment::QueuedCommand(queued) => {
+                self.typed().unwrap_or_else(|| queued.prompt.message())
+            }
+            Attachment::Other => String::new(),
+        }
     }
 
     pub fn typed(&self) -> Option<String> {

@@ -87,6 +87,10 @@ impl Calls {
         Ok(locked.read(CALLS)?.unwrap_or_default())
     }
 
+    pub fn under_way(folder: &Folder) -> anyhow::Result<Vec<NotedCall>> {
+        Ok(folder.read::<Calls>(CALLS)?.unwrap_or_default().0)
+    }
+
     pub fn write(&self, locked: &Locked<'_>) -> anyhow::Result<()> {
         locked.write(CALLS, self)
     }

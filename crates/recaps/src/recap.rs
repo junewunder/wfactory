@@ -1,0 +1,353 @@
+use std::fmt;
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::evidence::Verdict;
+
+pub const MOST_LINES: usize = 60;
+pub(crate) const MOST_TYPED: usize = 10;
+pub(crate) const MOST_FILES: usize = 8;
+pub(crate) const MOST_COMMITS: usize = 5;
+pub(crate) const MOST_CHECKS: usize = 8;
+pub(crate) const MOST_UNCOMMITTED: usize = 4;
+pub(crate) const MOST_RUNNING: usize = 3;
+const ITEM: &str = "- ";
+const HEADER_LINES: usize = 3;
+const HEADING_AND_CUT: usize = 2;
+const HEADING_CUT_AND_NOT_KNOWN: usize = 3;
+const OTHERS_LINE: usize = 1;
+const OPEN_HEADING: usize = 1;
+const FAILED_LINE: usize = 1;
+const QUESTION_LINE: usize = 1;
+const LONGEST_RECAP: usize = HEADER_LINES
+    + MOST_TYPED
+    + HEADING_AND_CUT
+    + MOST_FILES
+    + HEADING_CUT_AND_NOT_KNOWN
+    + MOST_COMMITS
+    + HEADING_CUT_AND_NOT_KNOWN
+    + MOST_CHECKS
+    + HEADING_AND_CUT
+    + OPEN_HEADING
+    + FAILED_LINE
+    + MOST_UNCOMMITTED
+    + HEADING_AND_CUT
+    + OTHERS_LINE
+    + MOST_RUNNING
+    + HEADING_AND_CUT
+    + QUESTION_LINE;
+const _: () = assert!(
+    LONGEST_RECAP <= MOST_LINES,
+    "Lower one of the MOST_ limits: a recap may not be longer than MOST_LINES"
+);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cut<T> {
+    pub shown: Vec<T>,
+    pub left_out: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Made {
+    AtAStop,
+    FromItsTranscript,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    Changed,
+    Deleted,
+    PerhapsChanged,
+    ChangedByItOrAnother,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Typed {
+    pub at: Timestamp,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct File {
+    pub path: String,
+    pub how: How,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Commit {
+    pub id: String,
+    pub subject: String,
+    pub surely_its: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Check {
+    pub name: String,
+    pub runs: u64,
+    pub ended: Option<Timestamp>,
+    pub verdict: Verdict,
+    pub changed_while_it_ran: u64,
+    pub changed_since: u64,
+    pub more_may_have_changed_since: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Uncommitted {
+    pub its: Cut<String>,
+    pub others: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Open {
+    pub failed_checks: u64,
+    pub uncommitted: Option<Uncommitted>,
+    pub end_not_seen: Cut<String>,
+    pub question_put_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recap {
+    pub app: String,
+    pub session: String,
+    pub folder: Option<String>,
+    pub first: Option<Timestamp>,
+    pub last: Option<Timestamp>,
+    pub written_at: Timestamp,
+    pub made: Made,
+    pub unread_lines: u64,
+    pub typed: Cut<Typed>,
+    pub files: Cut<File>,
+    pub more_files_may_have_changed: bool,
+    pub commits: Cut<Commit>,
+    pub some_commits_unread: bool,
+    pub checks: Cut<Check>,
+    pub open: Open,
+}
+
+impl<T> Cut<T> {
+    pub fn to(every: Vec<T>, at_most: usize) -> Cut<T> {
+        let left_out = every.len().saturating_sub(at_most) as u64;
+        let mut shown = every;
+        shown.truncate(at_most);
+        Cut { shown, left_out }
+    }
+
+    pub fn to_the_first_and_the_last(mut every: Vec<T>, at_most: usize) -> Cut<T> {
+        let left_out = every.len().saturating_sub(at_most);
+        if left_out > 0 {
+            every.drain(1..=left_out);
+        }
+        Cut {
+            shown: every,
+            left_out: left_out as u64,
+        }
+    }
+
+    fn count(&self) -> u64 {
+        self.shown.len() as u64 + self.left_out
+    }
+}
+
+impl How {
+    pub fn is_surely_its(self) -> bool {
+        matches!(self, How::Changed | How::Deleted)
+    }
+}
+
+pub(crate) fn counted(count: u64, one: &str) -> String {
+    match count {
+        1 => format!("1 {one}"),
+        _ => format!("{count} {one}s"),
+    }
+}
+
+fn minute(at: Timestamp) -> String {
+    at.strftime("%Y-%m-%d %H:%M UTC").to_string()
+}
+
+impl fmt::Display for File {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let how = match self.how {
+            How::Changed => "",
+            How::Deleted => " (deleted)",
+            How::PerhapsChanged => " (perhaps by this session)",
+            How::ChangedByItOrAnother => " (by this session or another)",
+        };
+        write!(f, "{}{how}", self.path)
+    }
+}
+
+impl fmt::Display for Commit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let perhaps = match self.surely_its {
+            true => "",
+            false => " (perhaps by this session)",
+        };
+        write!(f, "{} {}{perhaps}", self.id, self.subject)
+    }
+}
+
+impl fmt::Display for Check {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let verdict = match self.verdict {
+            Verdict::Passed => "passed",
+            Verdict::Failed => "failed",
+            Verdict::NotKnown => "ended, its verdict is not known",
+            Verdict::EndNotSeen => "started, its end was not seen",
+        };
+        write!(f, "{}: {verdict}", self.name)?;
+        if self.changed_while_it_ran > 0 {
+            let files = counted(self.changed_while_it_ran, "file");
+            write!(f, " with {files} changed while it ran")?;
+        }
+        if self.ended.is_some() {
+            match (self.changed_since, self.more_may_have_changed_since) {
+                (0, false) => write!(f, ", and no change was seen since")?,
+                (0, true) => write!(f, ", and whether files changed since is not known")?,
+                (files, false) => write!(f, ", then {} changed", counted(files, "file"))?,
+                (files, true) => write!(f, ", then at least {} changed", counted(files, "file"))?,
+            }
+        }
+        if self.runs > 1 {
+            write!(f, " (the last of {} runs)", self.runs)?;
+        }
+        Ok(())
+    }
+}
+
+fn listed<T: fmt::Display>(lines: &mut Vec<String>, heading: &str, cut: &Cut<T>) {
+    lines.push(format!("{heading} ({})", cut.count()));
+    let indent = match heading.starts_with(ITEM) {
+        true => "  - ",
+        false => ITEM,
+    };
+    lines.extend(cut.shown.iter().map(|shown| format!("{indent}{shown}")));
+    if cut.left_out > 0 {
+        lines.push(format!("{indent}and {} more not shown", cut.left_out));
+    }
+}
+
+impl Recap {
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = self.header();
+        self.say_what_was_typed(&mut lines);
+        self.say_what_changed(&mut lines);
+        self.say_what_was_checked(&mut lines);
+        self.say_what_is_open(&mut lines);
+        lines
+    }
+
+    fn header(&self) -> Vec<String> {
+        let mut lines = vec![format!("Recap of the session {}", self.session)];
+        let folder = self.folder.as_deref().unwrap_or("a folder not known");
+        let when = match (self.first, self.last) {
+            (Some(first), Some(last)) => format!("{} to {}", minute(first), minute(last)),
+            _ => String::from("at a time not known"),
+        };
+        lines.push(format!("{folder}, {when}"));
+        let written = minute(self.written_at);
+        let mut made = match self.made {
+            Made::AtAStop => format!("Written after its stop, {written}."),
+            Made::FromItsTranscript => format!("Made from its transcript, {written}."),
+        };
+        if self.unread_lines > 0 {
+            let unread = counted(self.unread_lines, "line");
+            made = format!("{made} {unread} of the transcript could not be read.");
+        }
+        lines.push(made);
+        lines
+    }
+
+    fn say_what_was_typed(&self, lines: &mut Vec<String>) {
+        if self.typed.shown.is_empty() {
+            lines.push(String::from("Asked: no message typed by a person was seen"));
+            return;
+        }
+        lines.push(format!("Asked ({})", self.typed.count()));
+        for (nth, typed) in self.typed.shown.iter().enumerate() {
+            lines.push(format!("- {}", typed.text));
+            if nth == 0 && self.typed.left_out > 0 {
+                let left_out = counted(self.typed.left_out, "message");
+                lines.push(format!("- {left_out} not shown here"));
+            }
+        }
+    }
+
+    fn say_what_changed(&self, lines: &mut Vec<String>) {
+        if self.files.shown.is_empty() {
+            lines.push(String::from("Changed files: no change was seen"));
+        } else {
+            listed(lines, "Changed files", &self.files);
+        }
+        if self.more_files_may_have_changed {
+            lines.push(String::from(
+                "- what its commands and subagents changed is not known",
+            ));
+        }
+        if !self.commits.shown.is_empty() {
+            listed(lines, "Commits", &self.commits);
+        } else if !self.some_commits_unread {
+            lines.push(String::from("Commits: no commit was seen"));
+        }
+        if self.some_commits_unread {
+            lines.push(String::from(match self.commits.shown.is_empty() {
+                true => "Commits: not known",
+                false => "- whether there are more is not known",
+            }));
+        }
+    }
+
+    fn say_what_was_checked(&self, lines: &mut Vec<String>) {
+        if self.checks.shown.is_empty() {
+            lines.push(String::from("Checks: no run of a known check was seen"));
+        } else {
+            listed(lines, "Checks", &self.checks);
+        }
+    }
+
+    fn say_what_is_open(&self, lines: &mut Vec<String>) {
+        lines.push(String::from("Open"));
+        let open = &self.open;
+        if open.failed_checks > 0 {
+            let failed = counted(open.failed_checks, "check");
+            lines.push(format!("- {failed} failed when last run"));
+        }
+        match (&open.uncommitted, self.made) {
+            (None, Made::AtAStop) => {
+                lines.push(String::from("- which files are uncommitted is not known"));
+            }
+            (None, Made::FromItsTranscript) => lines.push(String::from(
+                "- which files it left uncommitted is not known: a transcript does not say",
+            )),
+            (Some(uncommitted), _) => {
+                if uncommitted.its.shown.is_empty() {
+                    let what = "- no uncommitted file was seen that this session changed";
+                    lines.push(String::from(what));
+                } else {
+                    listed(lines, "- uncommitted", &uncommitted.its);
+                }
+                if uncommitted.others > 0 {
+                    let others = counted(uncommitted.others, "other uncommitted file");
+                    lines.push(format!("- {others}, not seen changed by this session"));
+                }
+            }
+        }
+        if !open.end_not_seen.shown.is_empty() {
+            let what = "- started, and their end was not seen";
+            listed(lines, what, &open.end_not_seen);
+        }
+        if let Some(at) = open.question_put_at {
+            let at = minute(at);
+            lines.push(format!("- a question put at {at} has no answer"));
+        }
+    }
+}
+
+impl fmt::Display for Recap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.lines().join("\n"))
+    }
+}

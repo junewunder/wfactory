@@ -19,14 +19,15 @@ pub struct Checks {
 pub struct NamedChecks(Vec<Vec<String>>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Outcome {
+pub enum Outcome {
     Passed,
     Failed,
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct InShell {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InShell {
+    pub command: Vec<String>,
     zero_means_it_passed: bool,
     other_means_it_failed: bool,
 }
@@ -58,11 +59,14 @@ impl NamedChecks {
         })
     }
 
-    pub(crate) fn run_by(&self, command: &str) -> Vec<InShell> {
+    pub fn run_by(&self, command: &str) -> Vec<InShell> {
         told_by_exit(command)
             .into_iter()
             .filter(|told| self.name(&told.ran))
             .map(|told| InShell {
+                command: std::iter::once(told.ran.program)
+                    .chain(told.ran.args)
+                    .collect(),
                 zero_means_it_passed: told.zero_means_it_passed,
                 other_means_it_failed: told.other_means_it_failed,
             })
@@ -71,7 +75,7 @@ impl NamedChecks {
 }
 
 impl InShell {
-    pub(crate) fn outcome(self, exit: Option<i32>) -> Outcome {
+    pub fn outcome(&self, exit: Option<i32>) -> Outcome {
         match exit {
             Some(0) if self.zero_means_it_passed => Outcome::Passed,
             Some(code)

@@ -41,7 +41,7 @@ fn first_asked_in(
     }
 }
 
-fn transcript_of(projects: &Path, session: &str) -> anyhow::Result<Option<PathBuf>> {
+pub fn transcript_of(projects: &Path, session: &str) -> anyhow::Result<Option<PathBuf>> {
     if session.contains('/') || !projects.is_dir() {
         return Ok(None);
     }

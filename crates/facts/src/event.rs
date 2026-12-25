@@ -10,6 +10,7 @@ pub struct Event {
     pub at: Timestamp,
     pub by_subagent: bool,
     pub headless: Option<bool>,
+    pub folder: Option<PathBuf>,
     pub what: What,
 }
 
@@ -17,6 +18,7 @@ pub struct Event {
 pub enum What {
     Message {
         from: Sender,
+        text: String,
     },
     Answer {
         ends_the_turn: bool,
@@ -32,6 +34,7 @@ pub enum What {
         failed: bool,
         refused: bool,
         exit: Option<i32>,
+        left_running: Option<String>,
         said: String,
     },
     Tokens {
@@ -54,18 +57,25 @@ pub(crate) fn events_of(line: Line) -> Vec<Event> {
                     failed: answered.failed,
                     refused: answered.refused,
                     exit: answered.exit,
+                    left_running: answered.left_running,
                     said: answered.said,
                 })
                 .collect();
             if user.interrupts() {
                 what.push(What::Interruption);
             } else {
-                what.extend(user.sender().map(|from| What::Message { from }));
+                what.extend(user.sender().map(|from| What::Message {
+                    from,
+                    text: user.words(),
+                }));
             }
             (user.head, what)
         }
         Line::Attachment(attached) => {
-            let what = attached.sender().map(|from| What::Message { from });
+            let what = attached.sender().map(|from| What::Message {
+                from,
+                text: attached.words(),
+            });
             (attached.head, what.into_iter().collect())
         }
         Line::System(system) => {
@@ -107,6 +117,7 @@ pub(crate) fn events_of(line: Line) -> Vec<Event> {
             at: head.timestamp,
             by_subagent: head.is_sidechain,
             headless: head.headless(),
+            folder: head.cwd.clone(),
             what,
         })
         .collect()
