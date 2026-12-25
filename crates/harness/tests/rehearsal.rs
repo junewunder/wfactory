@@ -422,7 +422,7 @@ fn the_first_due_run_proposes_one_experiment_and_a_second_on_the_same_day_none()
     };
     assert_eq!(
         first["labels"],
-        json!([{"name": "proposed"}]),
+        json!([]),
         "Only the owner admits work, so a proposal gets no wf-ready or wf-experiment"
     );
 

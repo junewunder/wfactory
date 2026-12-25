@@ -41,7 +41,7 @@ fn a_second_review_with_only_further_findings_lands_the_unit_and_one_issue_holds
     let [issue] = issues.as_array().unwrap().as_slice() else {
         panic!("{issues:#}");
     };
-    assert_eq!(issue["labels"], json!([{"name": "proposed"}]));
+    assert_eq!(issue["labels"], json!([]));
     let body = issue["body"].as_str().unwrap();
     assert!(
         body.contains(LATER) && body.contains("~/notes") && !body.contains(FIRST),

@@ -11,7 +11,6 @@ use crate::experiment::LABEL;
 use crate::intake::issues::fake::{Fake, someones_issue};
 use crate::intake::voice::{Voice, marked_as};
 use crate::intake::{marked, marked_by};
-use crate::propose::PROPOSED;
 use crate::{DEFECT, READY};
 
 const TITLE: &str = "`greet --reader Ada`: greet: 2 names missing in /tmp/.tmpA1b2C3/names.txt";
@@ -114,7 +113,7 @@ fn greeting_in_other_words() -> Value {
 }
 
 #[test]
-fn a_first_report_files_one_proposed_bug_that_carries_the_mark_and_is_not_approved() {
+fn a_first_report_files_one_bug_that_carries_the_mark_and_is_not_approved() {
     let world = World::new();
     assert_eq!(
         world.reports(0, &greeting()).unwrap(),
@@ -124,10 +123,7 @@ fn a_first_report_files_one_proposed_bug_that_carries_the_mark_and_is_not_approv
         panic!("{:#?}", world.issues());
     };
     assert_eq!(issue["title"], TITLE);
-    assert_eq!(
-        issue["labels"],
-        json!([{"name": PROPOSED}, {"name": DEFECT}])
-    );
+    assert_eq!(issue["labels"], json!([{"name": DEFECT}]));
     let checked = serde_json::from_value::<Defect>(greeting())
         .unwrap()
         .check()
@@ -197,6 +193,17 @@ fn two_units_that_report_at_once_file_one_issue_between_them() {
     });
     assert_eq!(world.issues().len(), 1);
     assert_eq!(world.comments().len(), 1);
+}
+
+#[test]
+fn a_defect_filed_with_the_old_label_is_still_found_by_its_mark() {
+    let world = World::new();
+    let first = world.reports(0, &greeting()).unwrap();
+    let mut issues = world.github.held("issues");
+    issues[0]["labels"] = json!([{"name": "proposed"}, {"name": DEFECT}]);
+    world.github.holds("issues", &issues);
+    assert_eq!(world.reports(1, &greeting()).unwrap(), first);
+    assert_eq!(world.issues().len(), 1);
 }
 
 #[test]

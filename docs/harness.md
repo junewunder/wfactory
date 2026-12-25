@@ -60,7 +60,7 @@ A session reaches the harness in one of two ways, through the same server, `<fac
   A review that ends with `fix` gives its findings one by one, each as new, asked for or further, and says whether an earlier review asked for it already.
   With `cx.file_further_findings`, a further finding of any later review in the attempt no longer holds the change back, unless an earlier review asked for it.
   Once a review passes, the function you give files what was set aside since the last one that did; without it every finding holds.
-  This repo's factory files them as one proposed issue under the unit's own.
+  This repo's factory files them as one issue without `wf-ready` under the unit's own, and `unapproved` lists it until the owner approves it.
   The log counts them: `review.sorted` by kind and round, and `further_findings` on `pull_request.merged` and `land.ended` says how many a landed attempt filed.
   With `ReviewAsk::another_approach`, a reviewer may also answer that the design is wrong, saying why repairing the code will not do and what a new try has to do differently.
   Once reviews have sent the same try back `must_choose_after_fixes` times, the reviewer is told to choose: name the last fixes that finish the work, or ask for another approach.
@@ -646,7 +646,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    A blocker must be closed as completed or its link removed.
    wf never spreads approval, neither to prerequisites nor to sub-issues.
    A factory's own program may approve what it files.
-   This repo's does so when a session splits an approved issue: once the blockers between the pieces are in place, each piece with no question for the owner gets the label if the split issue still has it, and a piece with a question stays `proposed`.
+   This repo's does so when a session splits an approved issue: once the blockers between the pieces are in place, each piece with no question for the owner gets the label if the split issue still has it, and a piece with a question stays without it, where `unapproved` lists it.
    A piece may be split again by the same rule, and one whose approval the owner removed is not approved again.
    The lane checks again before a new claim, including a retry.
    Removing approval does not cancel a running attempt.
@@ -700,7 +700,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Check the next batch for both use of the new job and disappearance of the detour: `friction compare NAME --tool JOB` counts both on each side of a date or a wf build, and says when too few sessions were judged to tell.
    To put the calls around a friction in an issue or an experiment, write them with `friction sample NAME --to FILE` and read the file before you publish it: logged calls and `friction show` hold paths, prompts and tokens.
    `friction draft NAME --to FILE` writes a whole issue the same way and files nothing: replace its marked **Done when** line with what the work must do.
-   The scheduled function `propose-experiments` files such a draft each day, labelled `proposed`, for the most widespread friction that has neither an experiment nor an issue.
+   The scheduled function `propose-experiments` files such a draft each day for the most widespread friction that has neither an experiment nor an issue.
+   The draft gets no `wf-ready`: `unapproved` lists the issues nobody has approved.
 
 ## Working inside a harness
 

@@ -10,8 +10,8 @@ use support::github::{GitHub, tools_in};
 use support::runner::Runner;
 use support::{EDITED, succeeds};
 
-const APPROVED: [&str; 2] = ["proposed", "wf-ready"];
-const NOT_APPROVED: [&str; 1] = ["proposed"];
+const APPROVED: &[&str] = &["wf-ready"];
+const NOT_APPROVED: &[&str] = &[];
 const PIECES: [&str; 3] = [
     "Read the greeting from a file (#100)",
     "Greet before the page loads (#101)",
@@ -204,11 +204,7 @@ fn the_factory_as_it_ships_files_a_split_approves_the_pieces_with_no_question_an
         let (tools, called) = rehearsal.answers();
         assert!(tools.iter().any(|tool| tool == "split"), "{tools:?}");
         assert_eq!(called["result"]["isError"], false, "{called:#}");
-        rehearsal.filed_each_piece_once_and_finished_as_split([
-            &APPROVED,
-            &APPROVED,
-            &NOT_APPROVED,
-        ]);
+        rehearsal.filed_each_piece_once_and_finished_as_split([APPROVED, APPROVED, NOT_APPROVED]);
     }
 }
 
@@ -216,7 +212,7 @@ fn the_factory_as_it_ships_files_a_split_approves_the_pieces_with_no_question_an
 fn the_split_issue_stays_open_and_approved_and_no_lane_takes_it_again() {
     let rehearsal = Rehearsal::of(&split(), "");
     rehearsal.works().works();
-    rehearsal.filed_each_piece_once_and_finished_as_split([&APPROVED, &APPROVED, &NOT_APPROVED]);
+    rehearsal.filed_each_piece_once_and_finished_as_split([APPROVED, APPROVED, NOT_APPROVED]);
 }
 
 #[test]
@@ -236,7 +232,7 @@ fn a_lane_killed_between_filing_and_approving_and_started_again_finishes_with_no
     );
     std::fs::remove_file(pieces.join("holds")).unwrap();
     rehearsal.works();
-    rehearsal.filed_each_piece_once_and_finished_as_split([&APPROVED, &APPROVED, &NOT_APPROVED]);
+    rehearsal.filed_each_piece_once_and_finished_as_split([APPROVED, APPROVED, NOT_APPROVED]);
 }
 
 #[test]
@@ -244,7 +240,7 @@ fn a_split_issue_that_lost_its_approval_during_the_session_approves_no_piece() {
     let rehearsal = Rehearsal::of(&split(), "");
     rehearsal.loses_its_approval_during_the_session();
     rehearsal.works();
-    rehearsal.filed_each_piece_once_and_finished_as_split([&NOT_APPROVED; 3]);
+    rehearsal.filed_each_piece_once_and_finished_as_split([NOT_APPROVED; 3]);
 }
 
 #[test]

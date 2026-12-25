@@ -7,7 +7,6 @@ use wf::anyhow::{Context, Result};
 use wf::{Gh, UnitId};
 
 use super::voice::{Named, marked, marked_as, named_in_mark};
-use crate::propose::PROPOSED;
 
 #[derive(Debug, Deserialize)]
 pub struct Filed {
@@ -94,12 +93,11 @@ impl Issues<'_> {
         &self,
         title: &str,
         body: &str,
-        more_labels: &[&str],
+        labels: &[&str],
         unit: UnitId,
         named: Named<'_>,
     ) -> Result<Filed> {
-        let labels = [&[PROPOSED], more_labels].concat();
-        let issue = self.create(title, &marked_as(body, unit, named), &labels)?;
+        let issue = self.create(title, &marked_as(body, unit, named), labels)?;
         tracing::info!(
             name: "issue.proposed",
             repo = self.repo,

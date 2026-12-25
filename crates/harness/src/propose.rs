@@ -12,7 +12,6 @@ use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches};
 use wf::{Factory, Gh, Hand, Issue, Timestamp, json};
 
 const NAME: &str = "propose";
-pub const PROPOSED: &str = "proposed";
 const SOURCE_LINE: &str = "Proposed by wfactory from the source key: ";
 const LOCK_FILE: &str = "propose.lock";
 const MOST_ISSUES: usize = 5000;
@@ -75,8 +74,8 @@ pub fn register(factory: Factory) -> Factory {
 fn command() -> Command {
     Propose::augment_args(
         Command::new(NAME)
-            .about("File one drafted issue labelled proposed, for the owner to admit or close")
-            .after_help("Refuses a draft that asks for any other label, one whose source key is on an issue already, open or closed, one whose title is close to an open issue's unless each title holds the source key of its own proposal, and any draft once the day's cap is reached. A day is a UTC day, and a defect report does not count toward its cap. Two titles are close when at least four fifths of their distinct words are shared, whatever the order or case."),
+            .about("File one drafted issue without wf-ready, for the owner to approve or close")
+            .after_help("The command unapproved lists the issues nobody has approved yet. Refuses a draft that asks for a label, one whose source key is on an issue already, open or closed, one whose title is close to an open issue's unless each title holds the source key of its own proposal, and any draft once the day's cap is reached. A day is a UTC day, and a defect report does not count toward its cap. Two titles are close when at least four fifths of their distinct words are shared, whatever the order or case."),
     )
 }
 
@@ -123,9 +122,9 @@ impl Draft {
     }
 
     fn check(&self) -> Result<()> {
-        if let Some(label) = self.labels.iter().find(|label| *label != PROPOSED) {
+        if let Some(label) = self.labels.first() {
             bail!(
-                "the draft asks for the label {label}: a proposal gets {PROPOSED} and no other, and only the owner admits work, so remove it from the draft's labels"
+                "the draft asks for the label {label}: a proposal is filed with none, and only the owner approves work, so remove it from the draft's labels"
             );
         }
         ensure!(
@@ -198,8 +197,6 @@ impl Draft {
                 &self.title,
                 "--body",
                 &self.body(),
-                "--label",
-                PROPOSED,
             ],
         )?;
         tracing::info!(
@@ -214,7 +211,7 @@ impl Draft {
 
 impl Existing {
     fn is_a_filed_draft(&self) -> bool {
-        self.issue.has_label(PROPOSED) && source_keys(&self.issue.body).next().is_some()
+        source_keys(&self.issue.body).next().is_some()
     }
 }
 

@@ -9,7 +9,7 @@ use wf::json;
 const PROPOSE: [&str; 3] = ["propose", "--from", "draft.json"];
 
 #[test]
-fn the_command_files_a_draft_labelled_proposed_and_refuses_its_source_a_second_time() {
+fn the_command_files_a_draft_with_no_label_and_refuses_its_source_a_second_time() {
     let github = GitHub::with_a_ready_issue();
     let draft = json!({"title": "Sweep the hall", "body": "Dust.", "source_key": "dust"});
     std::fs::write(github.world.repo().join("draft.json"), draft.to_string()).unwrap();
@@ -28,5 +28,5 @@ fn the_command_files_a_draft_labelled_proposed_and_refuses_its_source_a_second_t
         panic!("{issues:#?}");
     };
     assert_eq!(issue["title"], "Sweep the hall");
-    assert_eq!(issue["labels"], json!([{"name": "proposed"}]));
+    assert_eq!(issue["labels"], json!([]));
 }

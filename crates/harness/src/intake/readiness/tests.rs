@@ -13,7 +13,6 @@ use super::{
 };
 use crate::intake::Assignment;
 use crate::intake::tests::{from_raw, raw_answer};
-use crate::propose::PROPOSED;
 use crate::providers::Provider;
 
 const ISSUE: &str = "https://github.test/o/r/issues/42";
@@ -597,7 +596,6 @@ fn names_of_this_repo_in(questions: &[Question]) -> Vec<String> {
         crate::check().command.join(" "),
         crate::READY.to_owned(),
         crate::DEFECT.to_owned(),
-        PROPOSED.to_owned(),
         Provider::Claude.label(),
         Provider::Codex.label(),
     ]
