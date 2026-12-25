@@ -267,7 +267,7 @@ fn earlier_edits_that_a_call_staged_or_committed_are_named() {
         (
             "git add -A",
             [
-                "Staged now",
+                "may have staged",
                 "never touched: a.",
                 "git restore --staged -- a",
             ],
@@ -289,6 +289,119 @@ fn earlier_edits_that_a_call_staged_or_committed_are_named() {
         let said = world.runs(command);
         has(said.as_ref(), &words);
     }
+}
+
+#[test]
+fn an_add_is_told_only_of_the_files_its_own_paths_cover() {
+    let world = World::guarded_by("earlier-edits-untouched+earlier-edits-mixed");
+    for name in ["a", "Cargo.lock"] {
+        world.write("mine", name, "theirs\n");
+        world.git("mine", &["add", name]);
+    }
+    world.starts();
+    world.write("mine", "Cargo.lock", "theirs and mine\n");
+    world.git("mine", &["add", "Cargo.lock"]);
+    world.write("mine", "b", "mine\n");
+    for command in ["git add b", "git add -n -A", "git add -N ."] {
+        assert_eq!(world.runs(command), None, "{command}");
+    }
+    let said = world.runs("git add -A");
+    has(
+        said.as_ref(),
+        &[
+            "never touched: a.",
+            "the session's own: Cargo.lock.",
+            "wf cannot tell whether they were staged before this call",
+        ],
+    );
+}
+
+#[test]
+fn a_dry_run_of_a_commit_is_not_told_of_the_commit_before_it() {
+    let world = World::guarded_by("earlier-edits-untouched");
+    world.write("mine", "a", "theirs\n");
+    world.starts();
+    world.git("mine", &["commit", "-q", "-m", "theirs", "a"]);
+    world.write("mine", "b", "mine\n");
+    assert_eq!(world.runs("git add b && git commit --dry-run"), None);
+}
+
+#[test]
+fn a_stash_is_told_only_of_earlier_changes_it_put_away() {
+    let world = World::guarded_by("shared-stash").with_another_tree();
+    world.write("mine", "a", "theirs\n");
+    world.write("mine", "new", "theirs\n");
+    world.starts();
+    assert_eq!(world.runs("git stash push -- b"), None);
+    for command in ["git stash push -- b", "git stash push -q -- b"] {
+        world.write("mine", "b", "mine\n");
+        assert_eq!(world.runs(command), None, "{command}");
+    }
+    assert_eq!(world.runs("git stash && git stash pop"), None);
+    let said = world.runs("git stash");
+    has(
+        said.as_ref(),
+        &["put away", "began: a.", "git stash pop 'stash@{0}'"],
+    );
+    assert_eq!(
+        world.runs("git stash"),
+        None,
+        "nothing was left to put away"
+    );
+    let untracked = world.runs("git stash push -u -m 'with \"new\"'");
+    has(untracked.as_ref(), &["put away", "began: new."]);
+    world.git("mine", &["stash", "pop", "stash@{1}"]);
+    let quiet = world.runs("git stash -q");
+    has(quiet.as_ref(), &["may have put away", "began: a."]);
+    world.git("mine", &["stash", "pop"]);
+    assert_eq!(
+        std::fs::read_to_string(world.at("mine").join("a")).unwrap(),
+        "theirs\n"
+    );
+}
+
+#[test]
+fn an_earlier_new_file_is_told_of_when_its_folder_went_into_the_stash_with_it() {
+    let world = World::guarded_by("shared-stash");
+    std::fs::create_dir(world.at("mine").join("notes")).unwrap();
+    world.write("mine", "notes/new", "theirs\n");
+    world.starts();
+    let said = world.runs("git stash -u");
+    assert!(!world.at("mine").join("notes").exists());
+    has(said.as_ref(), &["put away", "began: notes/new."]);
+}
+
+#[test]
+fn a_stash_that_leaves_an_earlier_change_in_place_is_not_told_of() {
+    let world = World::guarded_by("shared-stash");
+    world.write("mine", "a", "theirs\n");
+    world.git("mine", &["add", "a"]);
+    world.starts();
+    world.write("mine", "b", "mine\n");
+    assert_eq!(world.runs("git stash push --keep-index"), None);
+}
+
+#[test]
+fn a_checkout_of_files_is_told_wherever_git_acts_and_however_they_are_named() {
+    let world = World::guarded_by("uncommitted").with_another_tree();
+    world.write("theirs", "only-there", "first\n");
+    world.git("theirs", &["add", "only-there"]);
+    world.git("theirs", &["commit", "-q", "-m", "second"]);
+    for command in [
+        "git -C ../theirs checkout only-there",
+        "git -C ../theirs checkout '*-there'",
+        "git -C ../theirs checkout :/only-there",
+        "git checkout '*.lock'",
+    ] {
+        world.write("theirs", "only-there", "changed\n");
+        world.write("mine", "Cargo.lock", "changed\n");
+        let said = world.runs(command);
+        has(said.as_ref(), &["may have discarded"]);
+    }
+    world.git("theirs", &["checkout", "-q", "--", "."]);
+    world.git("mine", &["branch", "topic"]);
+    world.write("mine", "topic", "a file named as the branch is\n");
+    assert_eq!(world.runs("git -C ../theirs checkout -q topic"), None);
 }
 
 #[test]

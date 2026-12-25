@@ -15,7 +15,6 @@ use wf::report::shell::git::{Act, Does, Stash, what_git_would_do};
 
 use crate::git::{Git, fields, path_of};
 use crate::git_words::{NAMED_AT_MOST, OFFERED_AT_MOST, line_naming, named, subcommand};
-use crate::switched_checkout::tree_of;
 
 const STAGES: [&str; 2] = ["add", "stage"];
 const COMMITS: &str = "commit";
@@ -337,14 +336,50 @@ fn taken_by_tree(asked: &Asked<'_>) -> anyhow::Result<BTreeMap<PathBuf, Taken>> 
     Ok(trees)
 }
 
-fn git_calls_that_take(asked: &Asked<'_>, wanted: fn(&str) -> bool) -> BTreeSet<PathBuf> {
-    asked
-        .ran_in_folders()
-        .iter()
-        .filter(|found| found.ran.program == "git" && takes_whole_files(&found.ran.args))
-        .filter(|found| subcommand(&found.ran.args).is_some_and(|(name, _)| wanted(name)))
-        .filter_map(|found| Some(tree_of(found)?.folder().to_path_buf()))
-        .collect()
+fn git_calls_that_take(
+    asked: &Asked<'_>,
+    wanted: fn(&str) -> bool,
+) -> anyhow::Result<Vec<(PathBuf, Does)>> {
+    let mut calls = Vec::new();
+    for found in asked.ran_in_folders() {
+        let git_arguments = &found.ran.args;
+        let is_wanted = found.ran.program == "git"
+            && takes_whole_files(git_arguments)
+            && !only_marks_new_files(git_arguments)
+            && subcommand(git_arguments).is_some_and(|(name, _)| wanted(name));
+        let Some(folder) = found.folder.filter(|_| is_wanted) else {
+            continue;
+        };
+        let Some(call) = what_git_would_do(&found.ran, &folder)? else {
+            continue;
+        };
+        let tree = call.checkout.and_then(|checkout| checkout.work_tree);
+        if let Some(tree) = tree.filter(|_| call.does != Does::OnlyReads) {
+            calls.push((tree, call.does));
+        }
+    }
+    Ok(calls)
+}
+
+fn covered_by_adds(asked: &Asked<'_>) -> anyhow::Result<BTreeMap<PathBuf, BTreeSet<PathBuf>>> {
+    let mut trees: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
+    for (tree, does) in git_calls_that_take(asked, |name| STAGES.contains(&name))? {
+        let Does::Acts(acts) = does else {
+            continue;
+        };
+        let covered = trees.entry(tree).or_default();
+        for act in acts {
+            if let Act::Stages {
+                files,
+                already_staged,
+                ..
+            } = act
+            {
+                covered.extend(files.into_iter().chain(already_staged));
+            }
+        }
+    }
+    Ok(trees)
 }
 
 fn names_in(tree: &Path, git_arguments: &[&str]) -> anyhow::Result<Vec<PathBuf>> {
@@ -352,15 +387,16 @@ fn names_in(tree: &Path, git_arguments: &[&str]) -> anyhow::Result<Vec<PathBuf>>
     Ok(fields(&names).map(path_of).collect())
 }
 
-fn staged_now(
+fn may_have_staged(
     asked: &Asked<'_>,
     hand: &Hand<'_, ()>,
     wanted: ChangedBefore,
 ) -> anyhow::Result<Vec<(PathBuf, Vec<PathBuf>)>> {
     let event = asked.event();
     let mut staged = Vec::new();
-    for tree in git_calls_that_take(asked, |name| STAGES.contains(&name)) {
-        let files = names_in(&tree, &STAGED_FILES)?;
+    for (tree, covered) in covered_by_adds(asked)? {
+        let mut files = names_in(&tree, &STAGED_FILES)?;
+        files.retain(|file| covered.contains(file));
         let whole: Vec<PathBuf> = files.iter().map(|file| tree.join(file)).collect();
         let told = changed_before_each(hand, event.app, &event.session, &whole)?;
         let files: Vec<PathBuf> = files
@@ -382,7 +418,11 @@ fn in_the_last_commit(
 ) -> anyhow::Result<Vec<(PathBuf, Vec<PathBuf>)>> {
     let event = asked.event();
     let mut committed = Vec::new();
-    for tree in git_calls_that_take(asked, |name| name == COMMITS) {
+    let trees: BTreeSet<PathBuf> = git_calls_that_take(asked, |name| name == COMMITS)?
+        .into_iter()
+        .map(|(tree, _)| tree)
+        .collect();
+    for tree in trees {
         let files = names_in(&tree, &FILES_OF_THE_LAST_COMMIT)?;
         let whole: Vec<PathBuf> = files.iter().map(|file| tree.join(file)).collect();
         let was_changed =
@@ -423,7 +463,7 @@ fn how_to_unstage(found: &[(PathBuf, Vec<PathBuf>)], asked: &Asked<'_>) -> Strin
         })
         .collect();
     format!(
-        "`{}` takes them out of what is staged and leaves the files as they are.",
+        "wf cannot tell whether they were staged before this call. If git status or git diff --cached showed them as staged before it, leave them. If not, `{}` takes them out of what is staged and leaves the files as they are.",
         lines.join(" && ")
     )
 }
@@ -436,13 +476,13 @@ fn says_what_untouched_it_took(
     if !anything_was_changed_before(hand, event.app, &event.session)? {
         return Ok(None);
     }
-    let staged = staged_now(asked, hand, ChangedBefore::AndUntouchedSince)?;
+    let staged = may_have_staged(asked, hand, ChangedBefore::AndUntouchedSince)?;
     let committed = in_the_last_commit(asked, hand)?;
     let mut happened = Vec::new();
     let mut undo = Vec::new();
     if !staged.is_empty() {
         happened.push(format!(
-            "Staged now is what was changed before this session began and what the session never touched: {}.",
+            "This may have staged what was changed before this session began and what the session never touched: {}.",
             all_named(&staged)
         ));
         undo.push(how_to_unstage(&staged, asked));
@@ -473,10 +513,10 @@ fn says_what_mixed_it_staged(
     if !anything_was_changed_before(hand, event.app, &event.session)? {
         return Ok(None);
     }
-    let staged = staged_now(asked, hand, ChangedBefore::AndSince)?;
+    let staged = may_have_staged(asked, hand, ChangedBefore::AndSince)?;
     Ok((!staged.is_empty()).then(|| WhatRan {
         happened: format!(
-            "Staged now are files that hold changes from before this session began beside the session's own: {}.",
+            "This may have staged files that hold changes from before this session began beside the session's own: {}.",
             all_named(&staged)
         ),
         undo: how_to_unstage(&staged, asked),

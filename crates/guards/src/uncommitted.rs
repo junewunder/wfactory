@@ -269,15 +269,15 @@ fn says_what_it_may_have_discarded(
     asked: &Asked<'_>,
     _: &Hand<'_, ()>,
 ) -> anyhow::Result<Option<WhatRan>> {
-    let may_have_discarded = asked
-        .ran_in_folders()
-        .iter()
-        .filter(|found| found.ran.program == "git")
-        .any(|found| match discards(&found.ran) {
-            Discards::Never => false,
-            Discards::Always => true,
-            Discards::Perhaps => names_a_file(found),
-        });
+    let mut may_have_discarded = false;
+    for found in asked.ran_in_folders() {
+        may_have_discarded |= found.ran.program == "git"
+            && match discards(&found.ran) {
+                Discards::Never => false,
+                Discards::Always => true,
+                Discards::Perhaps => was_about_files(&found)?,
+            };
+    }
     Ok(may_have_discarded.then(|| WhatRan {
         happened: String::from(
             "This git command may have discarded uncommitted work, and wf made no copy of it.",
@@ -291,14 +291,23 @@ fn says_what_it_may_have_discarded(
     }))
 }
 
-fn names_a_file(found: &RanIn) -> bool {
+fn was_about_files(found: &RanIn) -> anyhow::Result<bool> {
     let Some(folder) = &found.folder else {
-        return true;
+        return Ok(true);
     };
-    subcommand(&found.ran.args).is_some_and(|(_, args)| {
-        args.iter()
-            .filter(|arg| !arg.starts_with('-'))
-            .any(|arg| arg.contains(FILLED_IN_BY_THE_SHELL) || folder.join(arg).exists())
+    let only_the_shell_knows = found
+        .ran
+        .args
+        .iter()
+        .any(|arg| arg.contains(FILLED_IN_BY_THE_SHELL));
+    if only_the_shell_knows || may_have(&found.ran, |flags| flags.long("--pathspec-from")) {
+        return Ok(true);
+    }
+    let does = what_git_would_do(&found.ran, folder)?.map(|call| call.does);
+    Ok(match does {
+        Some(Does::Acts(acts)) => acts.iter().any(|act| matches!(act, Act::Discards { .. })),
+        Some(Does::Unknown) => found.ran.args != found.ran.args_as_sh_splits_them,
+        _ => false,
     })
 }
 
