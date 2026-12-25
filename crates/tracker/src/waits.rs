@@ -9,8 +9,8 @@ use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde::{Deserialize, Serialize};
 
 use crate::landings::LANDED;
-use crate::needs::{IN_FLIGHT, NEEDS_MET, WAITING_ON_BROKEN_BASE};
-use crate::probes::OWNER_PROBE;
+use crate::needs::{IN_FLIGHT, NEEDS_MET, TAKES_ITS_DEFAULT, WAITING_ON_BROKEN_BASE};
+use crate::probes::{ONLY_THE_OWNER_MEETS, goes_on_without_the_owner};
 use crate::questions::load_question;
 use crate::run_move::held_for_a_move;
 use crate::wait_input::{WaitRow, open_waits, read_wait_input};
@@ -87,6 +87,9 @@ pub enum Stands {
     Going {
         now: String,
     },
+    GoesOnWithoutTheOwner {
+        now: String,
+    },
     TakesDefaultLater {
         when: String,
     },
@@ -96,7 +99,10 @@ impl Stands {
     pub fn ended(&self) -> bool {
         !matches!(
             self,
-            Stands::Stalled { .. } | Stands::Going { .. } | Stands::TakesDefaultLater { .. }
+            Stands::Stalled { .. }
+                | Stands::Going { .. }
+                | Stands::GoesOnWithoutTheOwner { .. }
+                | Stands::TakesDefaultLater { .. }
         )
     }
 
@@ -162,7 +168,9 @@ impl Display for Stands {
             Stands::ProbeMet { detail } => write!(f, "met{}", said(detail)),
             Stands::TimeCame => write!(f, "its time came"),
             Stands::Stalled { state, note } => write!(f, "{state}{}", said(note)),
-            Stands::Going { now } => write!(f, "still going ({now})"),
+            Stands::Going { now } | Stands::GoesOnWithoutTheOwner { now } => {
+                write!(f, "still going ({now})")
+            }
             Stands::TakesDefaultLater { when } => write!(f, "open, {when}"),
         }
     }
@@ -368,7 +376,7 @@ pub fn wait_of(conn: &Connection, id: UnitId, now: Timestamp) -> Result<Option<W
     }))
 }
 
-fn last_note(conn: &Connection, id: UnitId) -> Result<String, Error> {
+pub(crate) fn last_note(conn: &Connection, id: UnitId) -> Result<String, Error> {
     Ok(conn
         .query_row(
             "SELECT note FROM transition WHERE machine = ?1 AND subject = ?2 AND event NOT IN ('note', 'edit') ORDER BY id DESC LIMIT 1",
@@ -501,6 +509,11 @@ fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Standing, Erro
         On::Probe { name, arg } => {
             let stands = match crate::probes::probed(conn, name, arg)? {
                 Probed::Met { detail, .. } => Stands::ProbeMet { detail },
+                going if on.waits_on_the_owner() && goes_on_without_the_owner(conn, name, arg)? => {
+                    Stands::GoesOnWithoutTheOwner {
+                        now: going.to_string(),
+                    }
+                }
                 going => Stands::Going {
                     now: going.to_string(),
                 },
@@ -673,8 +686,12 @@ pub(crate) fn moving_without_the_owner(
     let mut moving: BTreeSet<UnitId> = ids(
         &format!(
             "SELECT id FROM unit WHERE (({NEEDS_MET}) OR {IN_FLIGHT}) AND NOT {WAITING_ON_BROKEN_BASE}
-             UNION SELECT id FROM unit WHERE state = 'queued' AND id IN (SELECT unit FROM need WHERE after > :now OR on_probe IN (SELECT id FROM probe WHERE met_at IS NULL AND NOT {OWNER_PROBE}))
-               AND id NOT IN (SELECT unit FROM unmet_need WHERE on_probe IS NULL)"
+             UNION SELECT id FROM unit WHERE state = 'queued' AND id IN (SELECT unit FROM need WHERE after > :now
+                 OR on_probe IN (SELECT id FROM probe WHERE met_at IS NULL AND NOT {ONLY_THE_OWNER_MEETS})
+                 OR on_question IN ({TAKES_ITS_DEFAULT}))
+               AND id NOT IN (SELECT unit FROM unmet_need WHERE on_unit IS NOT NULL
+                 OR (on_question IS NOT NULL AND on_question NOT IN ({TAKES_ITS_DEFAULT}))
+                 OR on_probe IN (SELECT id FROM probe WHERE {ONLY_THE_OWNER_MEETS}))"
         ),
         Some(at),
     )?
@@ -707,7 +724,10 @@ pub(crate) fn moving_without_the_owner(
                         (thing_on, Stands::Going { .. }) if thing_on.waits_on_the_owner() => false,
                         (On::Job(_) | On::Probe { .. } | On::Time(_), Stands::Going { .. }) => true,
                         (On::Unit(id), Stands::Going { .. }) => moving.contains(id),
-                        (_, Stands::TakesDefaultLater { .. }) => true,
+                        (
+                            _,
+                            Stands::TakesDefaultLater { .. } | Stands::GoesOnWithoutTheOwner { .. },
+                        ) => true,
                         _ => false,
                     });
             if moves {

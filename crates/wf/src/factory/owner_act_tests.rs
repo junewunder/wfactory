@@ -129,6 +129,7 @@ fn stood(action: OwnerAction) -> Value {
         json!({
             "run": 1, "lanes_before": 2, "lanes_after": lanes_after,
             "until_before": "none", "until_after": until_after,
+            "until_empty_before": false, "until_empty_after": false,
         })
     };
     let goal_lane = |before: Option<&str>, after: &str, reading: Option<f64>| {

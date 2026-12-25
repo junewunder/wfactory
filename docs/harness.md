@@ -409,6 +409,14 @@ Everything it promises nothing about is the factory's own Rust.
   `tracker edit UNIT` corrects them while the unit is queued, stuck or parked, and the unit's history keeps the text as it was.
   A claimed or waiting unit is refused, since its program is replayed from that text.
   The payload and the key never change, and the text of a unit made from a GitHub issue is edited on GitHub.
+- `up --until-empty` has the run end as after `down` once it is out of work, and `news` then says so and names each unit left to the owner.
+  That is when nothing waits to land, nothing moves without the owner, and every kind of lane has looked for work 5 minutes or more after the last change of any unit and found none.
+  A look counts for a unit only if the unit could be claimed when the look began, so one whose time came or whose question was answered since holds the run until a lane looks again.
+  A question that takes its default by itself, a pull request whose checks still run and one in GitHub's merge queue do not wait on the owner.
+  A unit put back because the base branch is broken still waits to land, so it holds the run until it lands or somebody drops it.
+  A look that failed, or that did not read every issue, does not count, so the run stays up while GitHub does not answer.
+  Lanes that may not claim do not look either: the run stays up during a hold, outside `--hours`, in a pause for the usage limit and while the landing queue is full.
+  `up --until-empty=false` has it stay up again.
 - `tracker tell UNIT TEXT` reaches the session or review running on a unit, once and only there.
   The text comes in front of the next answer any wf tool gives it, marked as from the person who runs the factory.
   It counts as given before that answer is sent, so calls answered at once give it once, and a tool server that dies right then takes it along.

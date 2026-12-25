@@ -846,6 +846,36 @@ fn once_makes_one_round_and_says_what_failed_it() {
 }
 
 #[test]
+fn a_round_with_nothing_to_land_lets_its_run_run_out_of_work_and_a_failed_one_does_not() {
+    let later = || now() + SignedDuration::from_hours(1);
+    for (gh_says, ends) in [("[]", true), ("no pull requests here", false)] {
+        let mut fixture = Fixture::new();
+        let mut store = fixture.store();
+        let kept_by = kept_on(&mut store, &build('a'));
+        let told = Up {
+            until_empty: Some(true),
+            ..Up::default()
+        };
+        let mut runs = Runs::new(&mut store);
+        let run = runs.up(&told, now()).unwrap().run;
+        for lane in run.wanted_lanes() {
+            let look = runs.begin_look(later()).unwrap();
+            runs.found_nothing_to_do(run.id, lane, &look).unwrap();
+        }
+        assert_eq!(runs.end_once_out_of_work(&run, later).unwrap(), None);
+        fixture.kept_by = Some(kept_by);
+        let round = fixture
+            .jobs(&mut store, &later)
+            .round(&mut fixture.lander(gh_says));
+        assert_eq!(round.is_ok(), ends, "{round:?}");
+        let ended = Runs::new(&mut store)
+            .end_once_out_of_work(&run, later)
+            .unwrap();
+        assert_eq!(ended.is_some(), ends, "{gh_says}");
+    }
+}
+
+#[test]
 fn a_round_that_failed_leaves_the_lander_running_until_a_signal_ends_it() {
     let fixture = Fixture::new();
     fixture.signals.send(TERM).unwrap();

@@ -97,6 +97,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "`up --hours 22:00-08:00` has the run's lanes start new units only between those",
     },
     Promise {
+        name: "a-run-ends-once-out-of-work-when-told-to",
+        opening: "`up --until-empty` has the run end as after `down` once it is out of work",
+    },
+    Promise {
         name: "an-attempt-keeps-the-text-it-began-with",
         opening: "An attempt has one title and body from its claim to its end",
     },

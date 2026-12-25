@@ -241,6 +241,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "pull_request.after_review_failed",
     "pull_request.failed_base_unknown",
     "pull_request.head_ancestry_unknown",
+    "pull_request.merge_queue_unknown",
     "pull_request.merged_files_unknown",
     "pull_request.not_handed_over",
     "pull_request.not_written_again",
