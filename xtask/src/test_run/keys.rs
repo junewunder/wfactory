@@ -17,12 +17,16 @@ const NOT_THERE: &str = "not there";
 #[derive(Default)]
 pub struct Digests(BTreeMap<PathBuf, Digested>);
 
+#[derive(PartialEq, Eq)]
+pub struct Checkout(BTreeMap<PathBuf, Digested>);
+
+#[derive(Clone, PartialEq, Eq)]
 struct Digested {
     of: Stamp,
     digest: String,
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct Stamp {
     inode: (u64, u64),
     length: u64,
@@ -61,6 +65,30 @@ impl Digests {
 
     fn of(&self, path: &Path) -> Option<&str> {
         Some(self.0.get(path)?.digest.as_str())
+    }
+}
+
+impl Checkout {
+    pub fn read(root: &Path, digests: &mut Digests) -> anyhow::Result<Checkout> {
+        let files = files_of_the_checkout(root)?;
+        digests.read(files.iter().cloned().collect());
+        let digested = files.into_iter().map(|file| match digests.0.get(&file) {
+            Some(digested) => Ok((file, digested.clone())),
+            None => bail!("cannot read {}", file.display()),
+        });
+        Ok(Checkout(digested.collect::<anyhow::Result<_>>()?))
+    }
+
+    pub fn digests(&self) -> Digests {
+        Digests(self.0.clone())
+    }
+
+    fn contents(&self) -> String {
+        let mut contents = Sha256::new();
+        for (file, digested) in &self.0 {
+            contents.update(format!("file {file:?} {}\n", digested.digest));
+        }
+        format!("{:x}", contents.finalize())
     }
 }
 
@@ -140,16 +168,7 @@ pub fn of_the_whole_checkout<'a>(
     if executables.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let files = files_of_the_checkout(root)?;
-    digests.read(files.iter().cloned().collect());
-    let mut in_the_checkout = Sha256::new();
-    for file in &files {
-        let Some(digest) = digests.of(file) else {
-            bail!("cannot read {}", file.display());
-        };
-        in_the_checkout.update(format!("file {file:?} {digest}\n"));
-    }
-    let in_the_checkout = format!("{:x}", in_the_checkout.finalize());
+    let in_the_checkout = Checkout::read(root, digests)?.contents();
     Ok(executables
         .into_iter()
         .map(|executable| {

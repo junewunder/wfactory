@@ -28,7 +28,7 @@ use jiff::tz::TimeZone;
 use at_base::Base;
 use budgets::{Budgets, RefusedIn};
 use build::{Built, Executable, Workspace};
-use keys::Digests;
+use keys::{Checkout, Digests};
 use managers::Managers;
 use outside::Seen;
 use passes::Passes;
@@ -44,6 +44,7 @@ const REFUSED: &str = "refused: ";
 pub const PASSED_BEFORE: &str = "     Passed before, at ";
 const BUILT_FROM: &str = "     Built from ";
 const RUNS_EVERY_TIME: &str = "     Runs every time: ";
+const CHANGED_WHILE_BUILDING: &str = "a file of the checkout changed while the tests were built, so what passes now is no pass for the files as they are\n";
 const PACKAGE: &str = "-p";
 const NAME_TARGETS: &str = "name each target as -p PACKAGE --test NAME, -p PACKAGE --lib or -p PACKAGE --bin NAME, and after it at most one word, to run only the tests with that word in their name. The form cargo test takes works too: every -p PACKAGE first, then every --lib, --test NAME and --bin NAME, and --no-fail-fast, which changes nothing here";
 
@@ -79,7 +80,7 @@ pub fn in_words(at: Timestamp) -> String {
 
 struct Keys {
     of_what_it_sees: Option<String>,
-    on_these_files: String,
+    on_these_files: Option<String>,
 }
 
 struct Kept {
@@ -90,6 +91,7 @@ struct Kept {
     budgets: Budgets,
     managers: Managers,
     targets: Option<Targets>,
+    before_the_build: Option<Checkout>,
 }
 
 pub fn run_targets(root: &Path, words: &[String]) -> anyhow::Result<()> {
@@ -115,6 +117,7 @@ fn run_targets_in(
     let root = &workspace.root;
     let budgets = Budgets::of(root, refused_in()?)?;
     let (targets, which) = Targets::of(&workspace, &asked, Shape::of(cores));
+    let before_the_build = Checkout::read(root, &mut Digests::default()).ok();
     let mut built = if which.is_empty() {
         Built::default()
     } else {
@@ -131,6 +134,7 @@ fn run_targets_in(
         budgets,
         managers,
         targets: Some(targets),
+        before_the_build,
     };
     let no_docs = || Docs {
         passed: true,
@@ -211,6 +215,7 @@ fn run_in(
     let workspace = Workspace::of(root)?;
     let root = &workspace.root;
     let budgets = Budgets::of(root, refused_in)?;
+    let before_the_build = Checkout::read(root, &mut Digests::default()).ok();
     let built = build::built(root, &[String::from("--workspace")])?;
     say(&format!(
         "{} test executables, {} at a time with {} thread(s) each\n",
@@ -234,6 +239,7 @@ fn run_in(
         budgets,
         managers,
         targets: None,
+        before_the_build,
     };
     run_them(root, built.tests, &kept, &docs, shape, say)
 }
@@ -251,7 +257,10 @@ fn run_them(
         let file = in_the_workspace(root, executable);
         say(&format!("{BUILT_FROM}{file}: {}\n", executable.title));
     }
-    let mut digests = Digests::default();
+    let mut digests = kept
+        .before_the_build
+        .as_ref()
+        .map_or_else(Digests::default, Checkout::digests);
     let keys = kept.keys(root, &executables, &mut digests, say);
     let (passed_before, to_run) = kept.passed_before(root, executables, &keys, say);
     let times = Times::of_the_last_run(root, &kept.folder);
@@ -329,13 +338,25 @@ impl Kept {
         digests: &mut Digests,
         say: &mut dyn FnMut(&str),
     ) -> BTreeMap<PathBuf, Keys> {
-        self.keys_of(root, executables, digests)
+        let mut keys = self
+            .keys_of(root, executables, digests)
             .unwrap_or_else(|error| {
                 say(&format!(
                     "every test runs, and no pass is kept for the next run: {error}\n"
                 ));
                 BTreeMap::new()
-            })
+            });
+        if !keys.is_empty() && !self.built_from_the_files_as_they_are(root, digests) {
+            say(CHANGED_WHILE_BUILDING);
+            for keys in keys.values_mut() {
+                keys.on_these_files = None;
+            }
+        }
+        keys
+    }
+
+    fn built_from_the_files_as_they_are(&self, root: &Path, digests: &mut Digests) -> bool {
+        Checkout::read(root, digests).is_ok_and(|now| self.before_the_build == Some(now))
     }
 
     fn keys_of<'e>(
@@ -356,7 +377,7 @@ impl Kept {
             .map(|(path, on_these_files)| {
                 let keys = Keys {
                     of_what_it_sees: of_what_it_sees.remove(&path),
-                    on_these_files,
+                    on_these_files: Some(on_these_files),
                 };
                 (path, keys)
             })
@@ -385,7 +406,7 @@ impl Kept {
                 if self.targets.is_none() {
                     return counts(keys.of_what_it_sees.as_ref()?);
                 }
-                let whole = &keys.on_these_files;
+                let whole = keys.on_these_files.as_ref()?;
                 counts(whole).or_else(|| counts(&self.key_of_what_runs(executable, whole)))
             });
             if let Some(at) = passed_at {
@@ -413,8 +434,10 @@ impl Kept {
                 passes.remove_all_of(&test);
             } else if let (Some(before), Some(after)) = (keys, afterwards.get(&ran.executable.path))
             {
-                let on_these_files =
-                    |keys: &Keys| Some(self.key_of_what_runs(ran.executable, &keys.on_these_files));
+                let on_these_files = |keys: &Keys| {
+                    let whole = keys.on_these_files.as_ref()?;
+                    Some(self.key_of_what_runs(ran.executable, whole))
+                };
                 for (before, after) in [
                     (
                         before.of_what_it_sees.clone(),
@@ -702,6 +725,8 @@ mod tests {
                 budgets: self.budgets(),
                 managers: self.managers(),
                 targets,
+                before_the_build: keys::Checkout::read(self.root.path(), &mut Digests::default())
+                    .ok(),
             }
         }
 
@@ -1912,6 +1937,9 @@ mod tests {
             ] {
                 checkout.write(path, contents);
             }
+            let locks = ["generate-lockfile", "--offline"];
+            let locked = crate::cargo(checkout.0.path(), &locks).output().unwrap();
+            assert!(locked.status.success(), "{locked:?}");
             checkout
         }
 
@@ -2081,6 +2109,51 @@ mod tests {
             ran.is_empty(),
             "the whole check ran them all, also for a word: {said}"
         );
+    }
+
+    #[test]
+    fn what_changed_while_it_was_built_keeps_no_pass_for_the_files_as_they_are() {
+        const TARGET: &str = "-p apart --test by_a_build_script";
+        let checkout = Checkout::of_packages_that_depend_on_each_other();
+        let out_of_reach_of_the_doc_tests_build_beside_it = "pub fn key() -> &'static str { include_str!(concat!(env!(\"OUT_DIR\"), \"/key.txt\")) }\n";
+        checkout.write(
+            "made/src/lib.rs",
+            out_of_reach_of_the_doc_tests_build_beside_it,
+        );
+        let turns_the_key_while_building_into = |key: &str| {
+            checkout.write("made/key.txt", "one\n");
+            checkout.write(
+                "made/build.rs",
+                &format!(
+                    "fn main() {{ println!(\"cargo::rerun-if-changed=key.txt\"); let out = std::env::var(\"OUT_DIR\").unwrap(); std::fs::copy(\"key.txt\", out + \"/key.txt\").unwrap(); std::fs::write(\"key.txt\", {key:?}).unwrap(); }}\n"
+                ),
+            );
+        };
+        let runs = || {
+            let (judged, ran, said) = checkout.targets(TARGET);
+            assert_eq!(ran, ["apart/tests/by_a_build_script.rs"], "{said}");
+            (judged, said)
+        };
+
+        turns_the_key_while_building_into("broken\n");
+        let (judged, said) = runs();
+        judged.unwrap();
+        assert!(said.contains(CHANGED_WHILE_BUILDING), "{said}");
+        runs().0.unwrap_err();
+
+        turns_the_key_while_building_into("broken\n");
+        checkout.checked().0.unwrap();
+        runs().0.unwrap_err();
+
+        turns_the_key_while_building_into("one\n");
+        for _ in 0..2 {
+            let (judged, said) = runs();
+            judged.unwrap();
+            assert!(
+                said.contains(CHANGED_WHILE_BUILDING),
+                "what was compiled can be an edit that was undone before the build ended: {said}"
+            );
+        }
     }
 
     #[test]
