@@ -1,6 +1,22 @@
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use ra_ap_rustc_lexer::{DocStyle, FrontmatterAllowed, TokenKind, strip_shebang, tokenize};
+
+const LOGS: [&str; 12] = [
+    "trace",
+    "debug",
+    "info",
+    "warn",
+    "error",
+    "event",
+    "trace_span",
+    "debug_span",
+    "info_span",
+    "warn_span",
+    "error_span",
+    "span",
+];
 
 #[derive(Clone, Copy)]
 struct Word<'a> {
@@ -216,6 +232,25 @@ pub fn differ_only_in_tests(one: &str, other: &str) -> bool {
     code(one) == code(other)
 }
 
+pub fn logs_something_new(before: &str, after: &str) -> bool {
+    !said_in_logs(after).is_subset(&said_in_logs(before))
+}
+
+fn said_in_logs(source: &str) -> BTreeSet<String> {
+    let code = without(source, &test_modules(source));
+    let words = words(&code);
+    let calls = words.windows(3).enumerate().filter(|(_, call)| {
+        LOGS.contains(&call[0].text)
+            && call[1].text == "!"
+            && ["(", "[", "{"].contains(&call[2].text)
+    });
+    calls
+        .flat_map(|(at, _)| &words[at + 2..after_group(&words, at + 2)])
+        .filter(|word| word.text.starts_with('"'))
+        .map(|word| word.text.to_owned())
+        .collect()
+}
+
 pub fn builds_only_for_tests(module: &str, declared_in: &str) -> bool {
     test_modules(declared_in)
         .into_iter()
@@ -340,7 +375,8 @@ pub fn test_functions(source: &str) -> Vec<TestFunction> {
 #[cfg(test)]
 mod tests {
     use super::{
-        TakenBack, builds_only_for_tests, differ_only_in_tests, taken_back, test_functions,
+        TakenBack, builds_only_for_tests, differ_only_in_tests, logs_something_new, taken_back,
+        test_functions,
     };
 
     #[test]
@@ -413,5 +449,33 @@ mod tests {
         ] {
             assert!(!builds_only_for_tests(module, source), "{module}");
         }
+    }
+
+    #[test]
+    fn a_new_or_renamed_event_or_span_is_something_new_and_other_code_is_not() {
+        let before = "fn a() { tracing::info!(name: \"a.b\", unit = 1, \"a.b\"); }\n";
+        for added in [
+            "fn b() { tracing::warn!(\n    name: \"c.d\",\n    \"c.d\"\n); }\n",
+            "fn b() { match c { D => info!(why = f(d), \"c.d\"), } }\n",
+            "fn b() { let _span = tracing::info_span!(\"c\", unit); }\n",
+        ] {
+            assert!(
+                logs_something_new(before, &format!("{before}{added}")),
+                "{added}"
+            );
+        }
+        assert!(logs_something_new(before, &before.replace("a.b", "a.c")));
+        for same in [
+            "",
+            "fn b() { println!(\"c.d\"); }\n",
+            "fn b() { tracing::info!(\"a.b\"); }\n",
+            "#[cfg(test)]\nmod tests { fn b() { tracing::info!(\"c.d\"); } }\n",
+        ] {
+            assert!(
+                !logs_something_new(before, &format!("{before}{same}")),
+                "{same}"
+            );
+        }
+        assert!(!logs_something_new(before, ""));
     }
 }
