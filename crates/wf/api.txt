@@ -156,6 +156,7 @@ enum report::shell::git::RefChange
 enum report::shell::git::Stash
 enum start::Says, open
 enum store::error::Error, unnamed
+enum tracker::edits::Edited, unnamed
 enum tracker::error::Error, unnamed
 enum tracker::find::Place, unnamed
 enum tracker::find::Subject, unnamed
@@ -266,6 +267,8 @@ field Codex::pins_model: bool
 field Codex::sessions: Option<std::path::PathBuf>
 field CommitTree::commit: &'c str
 field CommitTree::tree: &'c str
+field EarlierText::body: Option<String>
+field EarlierText::title: Option<String>
 field EndedAttempt::at: jiff::Timestamp
 field EndedAttempt::attempt: u32
 field EndedAttempt::event: UnitEvent
@@ -706,6 +709,7 @@ field Transition::id: i64
 field Transition::note: String
 field Transition::to: UnitState
 field Transition::unit: UnitId
+field Transition::was: Option<EarlierText>
 field Tried::actor: String
 field Tried::at: jiff::Timestamp
 field Tried::event: UnitEvent
@@ -1550,6 +1554,11 @@ field tracker::checks::VerdictRun::failures: Vec<String>
 field tracker::checks::VerdictRun::job: Option<i64>
 field tracker::checks::VerdictRun::unit: UnitId
 field tracker::checks::VerdictRun::verdict: CheckVerdict
+field tracker::edits::Edited::AlreadySo::0: Box<Unit>
+field tracker::edits::Edited::Changed::unit: Box<Unit>
+field tracker::edits::Edited::Changed::was: EarlierText
+field tracker::edits::NewText::body: Option<&'a str>
+field tracker::edits::NewText::title: Option<&'a str>
 field tracker::error::Error::ActingWithoutReason::0: String
 field tracker::error::Error::AlreadyExempt::by: String
 field tracker::error::Error::AlreadyExempt::key: String
@@ -1717,6 +1726,8 @@ field tracker::error::Error::Stale::state: UnitState
 field tracker::error::Error::StopTimePassedInTheWait::0: jiff::Timestamp
 field tracker::error::Error::Store::0: store::error::Error
 field tracker::error::Error::TakenSinceTheReplay::unit: UnitId
+field tracker::error::Error::TextInUse::id: UnitId
+field tracker::error::Error::TextInUse::state: UnitState
 field tracker::error::Error::TurnGone::id: tracker::branch_turns::TurnId
 field tracker::error::Error::WaitCycle::circle: String
 field tracker::error::Error::WaitCycle::id: UnitId
@@ -2123,6 +2134,7 @@ fn Factory::built_from(self, &str, &str) -> Factory, in impl Factory
 fn Factory::checks_run_again(self, u32) -> Factory, in impl Factory
 fn Factory::command(self, clap::Command, CommandFn) -> Factory, in impl Factory
 fn Factory::command_with_exit_code(self, clap::Command, u8, ExitCodeFn) -> Factory, in impl Factory
+fn Factory::deletes_landed_remote_branches_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::env(self, &str, &str) -> Factory, in impl Factory
 fn Factory::every(self, &str, jiff::SignedDuration, EveryFn) -> Factory, in impl Factory
 fn Factory::expects(self, &str, jiff::SignedDuration) -> Factory, in impl Factory
@@ -2441,6 +2453,7 @@ fn Tracker::claimable(&self, jiff::Timestamp) -> Result<std::collections::BTreeS
 fn Tracker::count_towards_defaults(&mut self, jiff::SignedDuration, jiff::Timestamp) -> Result<Vec<tracker::types::Settled>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::drop_queued_by_factory(&mut self, UnitId, &std::collections::BTreeSet<UnitId>, &str, jiff::Timestamp) -> Result<tracker::queued_drops::QueuedDrop, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::drop_unit(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::edit(&mut self, UnitId, &tracker::edits::NewText<'_>, &str, jiff::Timestamp) -> Result<tracker::edits::Edited, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::end_kept_priorities(&mut self, &[tracker::priorities::ClosedIssue], jiff::Timestamp) -> Result<Vec<String>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::ensure(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::ensure_outside(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
@@ -2800,6 +2813,7 @@ fn start::Start::folder(&self) -> &std::path::Path, in impl start::Start
 fn start::Start::git(&self, &[&str]) -> anyhow::Result<String>, in impl start::Start
 fn start::Start::now(&self) -> jiff::Timestamp, in impl start::Start
 fn store::Change::commit(self) -> Result<(), store::error::Error>, in impl store::Change<'_>
+fn store::Change::keep_out_of_the_log(&mut self, &str), in impl store::Change<'_>
 fn store::Change::sql(&self) -> &rusqlite::Connection, in impl store::Change<'_>
 fn store::Change::transition<M: machines::Machine>(&mut self, i64, M, M::Event, &str, &str, serde_json::Value, jiff::Timestamp) -> Result<M, store::error::Error>, in impl store::Change<'_>
 fn store::Moved::log_the_end(self), in impl store::Moved
@@ -2879,6 +2893,7 @@ impl Clone for Child
 impl Clone for ClaudeCode
 impl Clone for Codex
 impl Clone for CommitTree
+impl Clone for EarlierText
 impl Clone for Effort
 impl Clone for EndedAttempt
 impl Clone for Ensured
@@ -3172,6 +3187,8 @@ impl Clone for tracker::branch_turns::TurnId
 impl Clone for tracker::checks::OnTree
 impl Clone for tracker::checks::RunOnTree
 impl Clone for tracker::checks::VerdictRun
+impl Clone for tracker::edits::Edited
+impl Clone for tracker::edits::NewText
 impl Clone for tracker::effort::UnknownEffort
 impl Clone for tracker::exemptions::Exemption
 impl Clone for tracker::fences::FencePullRequest
@@ -3315,6 +3332,7 @@ impl Copy for start::StartLine
 impl Copy for store::Moved
 impl Copy for tracker::branch_turns::TurnId
 impl Copy for tracker::checks::OnTree
+impl Copy for tracker::edits::NewText
 impl Copy for tracker::find::Place
 impl Copy for tracker::grants::Grantable
 impl Copy for tracker::hours::Closed
@@ -3329,6 +3347,7 @@ impl Copy for wf::install::Found
 impl Copy for wf::install::Written
 impl Default for BaseMoved
 impl Default for Cause
+impl Default for EarlierText
 impl Default for LabelFilter
 impl Default for MergeMethod
 impl Default for NewUnit
@@ -3363,6 +3382,7 @@ impl Default for report::checkout::CheckoutFolders
 impl Default for report::shell::Simple
 impl Default for secrets::Secrets
 impl Default for tracker::acting::Acting
+impl Default for tracker::edits::NewText
 impl Default for tracker::types::NewQuestion
 impl Default for tracker::when::ClaimRules
 impl Drop for Writer
@@ -3387,6 +3407,7 @@ impl Eq for ChecksAt
 impl Eq for Child
 impl Eq for ClaudeCode
 impl Eq for CommitTree
+impl Eq for EarlierText
 impl Eq for Effort
 impl Eq for EndedAttempt
 impl Eq for Ensured
@@ -3647,6 +3668,7 @@ impl Eq for tracker::branch_turns::TurnId
 impl Eq for tracker::checks::OnTree
 impl Eq for tracker::checks::RunOnTree
 impl Eq for tracker::checks::VerdictRun
+impl Eq for tracker::edits::NewText
 impl Eq for tracker::effort::UnknownEffort
 impl Eq for tracker::exemptions::Exemption
 impl Eq for tracker::fences::FencePullRequest
@@ -3803,6 +3825,7 @@ impl PartialEq for ChecksAt
 impl PartialEq for Child
 impl PartialEq for ClaudeCode
 impl PartialEq for CommitTree
+impl PartialEq for EarlierText
 impl PartialEq for Effort
 impl PartialEq for EndedAttempt
 impl PartialEq for Ensured
@@ -4079,6 +4102,8 @@ impl PartialEq for tracker::branch_turns::TurnId
 impl PartialEq for tracker::checks::OnTree
 impl PartialEq for tracker::checks::RunOnTree
 impl PartialEq for tracker::checks::VerdictRun
+impl PartialEq for tracker::edits::Edited
+impl PartialEq for tracker::edits::NewText
 impl PartialEq for tracker::effort::UnknownEffort
 impl PartialEq for tracker::exemptions::Exemption
 impl PartialEq for tracker::fences::FencePullRequest
@@ -4187,6 +4212,7 @@ impl serde::Deserialize for BaseMoved
 impl serde::Deserialize for Build
 impl serde::Deserialize for Cause
 impl serde::Deserialize for Check
+impl serde::Deserialize for EarlierText
 impl serde::Deserialize for Effort
 impl serde::Deserialize for FailureNames
 impl serde::Deserialize for Findings
@@ -4276,6 +4302,7 @@ impl serde::Serialize for CheckVerdict
 impl serde::Serialize for Checked
 impl serde::Serialize for ChecksAt
 impl serde::Serialize for Child
+impl serde::Serialize for EarlierText
 impl serde::Serialize for Effort
 impl serde::Serialize for EndedAttempt
 impl serde::Serialize for FailureNames
@@ -4491,6 +4518,7 @@ impl std::fmt::Debug for Child
 impl std::fmt::Debug for ClaudeCode
 impl std::fmt::Debug for Codex
 impl std::fmt::Debug for CommitTree
+impl std::fmt::Debug for EarlierText
 impl std::fmt::Debug for Effort
 impl std::fmt::Debug for EndedAttempt
 impl std::fmt::Debug for Ensured
@@ -4797,6 +4825,8 @@ impl std::fmt::Debug for tracker::branch_turns::TurnId
 impl std::fmt::Debug for tracker::checks::OnTree
 impl std::fmt::Debug for tracker::checks::RunOnTree
 impl std::fmt::Debug for tracker::checks::VerdictRun
+impl std::fmt::Debug for tracker::edits::Edited
+impl std::fmt::Debug for tracker::edits::NewText
 impl std::fmt::Debug for tracker::effort::UnknownEffort
 impl std::fmt::Debug for tracker::error::Error
 impl std::fmt::Debug for tracker::error::KeyMisfit
@@ -5051,6 +5081,7 @@ struct ClaudeCode, open
 struct Codex, open
 struct CommitTree<'c>, open
 struct Cx<'a>
+struct EarlierText, open
 struct EndedAttempt, open
 struct Factory
 struct FailedAt, open
@@ -5281,6 +5312,7 @@ struct tracker::branch_turns::TurnId, unnamed
 struct tracker::checks::OnTree<'t>, unnamed
 struct tracker::checks::RunOnTree, unnamed
 struct tracker::checks::VerdictRun, unnamed
+struct tracker::edits::NewText<'a>, unnamed
 struct tracker::effort::UnknownEffort, unnamed
 struct tracker::error::KeyMisfit, unnamed
 struct tracker::exemptions::Exemption, unnamed
@@ -5609,6 +5641,7 @@ variant Trust::HashedByWf, open
 variant Trust::PartlyStated, open
 variant UnitEvent::Claim, open
 variant UnitEvent::Drop, open
+variant UnitEvent::Edit, open
 variant UnitEvent::Escalate, open
 variant UnitEvent::Expire, open
 variant UnitEvent::Finish, open
@@ -5956,6 +5989,8 @@ variant store::error::Error::SchemaTooNew {}
 variant store::error::Error::Sqlite()
 variant store::error::Error::StillRead
 variant store::error::Error::SwapOfAnOpenStore
+variant tracker::edits::Edited::AlreadySo()
+variant tracker::edits::Edited::Changed {}
 variant tracker::error::Error::ActingWithoutReason()
 variant tracker::error::Error::AlreadyExempt {}
 variant tracker::error::Error::AlreadyNeeds {}
@@ -6060,6 +6095,7 @@ variant tracker::error::Error::Stale {}
 variant tracker::error::Error::StopTimePassedInTheWait()
 variant tracker::error::Error::Store()
 variant tracker::error::Error::TakenSinceTheReplay {}
+variant tracker::error::Error::TextInUse {}
 variant tracker::error::Error::TurnGone {}
 variant tracker::error::Error::WaitCycle {}
 variant tracker::error::Error::WaitsOnItself {}

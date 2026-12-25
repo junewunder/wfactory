@@ -1,11 +1,12 @@
 use jiff::Timestamp;
 use machines::Machine;
-use machines::unit::{State, holds_a_candidate};
+use machines::unit::{Event, State, holds_a_candidate};
 use rusqlite::{Connection, params};
 use serde_json::json;
 use store::Store;
 use strum::IntoEnumIterator;
 
+use crate::edits::WAS;
 use crate::news::bases_that_put_back;
 use crate::{Cursor, Error};
 
@@ -27,6 +28,17 @@ pub(crate) fn as_of(store: &Store, at: Timestamp) -> Result<(Connection, Cursor)
             "(SELECT {column} FROM transition WHERE machine = '{}' AND subject = held.id
               ORDER BY transition.id DESC LIMIT 1)",
             State::NAME
+        )
+    };
+    let text = |column: &str| {
+        format!(
+            "coalesce((SELECT json_extract(detail, '$.{WAS}.{column}') FROM main.transition
+              WHERE machine = '{}' AND subject = held.id AND event = '{}' AND transition.id > {}
+                AND json_extract(detail, '$.{WAS}.{column}') IS NOT NULL
+              ORDER BY transition.id LIMIT 1), held.{column})",
+            State::NAME,
+            Event::Edit,
+            last.transition
         )
     };
     let with_a_candidate: Vec<String> = State::iter()
@@ -52,6 +64,8 @@ pub(crate) fn as_of(store: &Store, at: Timestamp) -> Result<(Connection, Cursor)
         Stood {
             table: "unit",
             columns: &[
+                ("title", text("title")),
+                ("body", text("body")),
                 (
                     "state",
                     format!("coalesce({}, '{}')", last_move("to_state"), State::INITIAL),
@@ -192,6 +206,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::as_of;
+    use crate::{NewText, Tracker};
 
     fn columns(conn: &Connection, table: &str) -> Vec<String> {
         conn.prepare(&format!("SELECT * FROM {table}"))
@@ -266,5 +281,32 @@ mod tests {
                 (released, Some(50_000))
             )
         );
+    }
+
+    #[test]
+    fn a_unit_has_the_text_it_had_as_of_a_time_before_its_edits() {
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let mut tracker = Tracker::new(&mut store);
+        let id = tracker.add("a", "one", "unit", at(10)).unwrap();
+        for (title, body, second) in [(None, "two", 20), (Some("b"), "three", 30)] {
+            let new = NewText {
+                title,
+                body: Some(body),
+            };
+            tracker.edit(id, &new, "", at(second)).unwrap();
+        }
+        let read = |second: i64| -> (String, String) {
+            let (conn, _) = as_of(&store, at(second)).unwrap();
+            conn.query_row("SELECT title, body FROM unit", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap()
+        };
+        let text = |title: &str, body: &str| (title.to_owned(), body.to_owned());
+        assert_eq!(read(15), text("a", "one"));
+        assert_eq!(read(25), text("a", "two"));
+        assert_eq!(read(35), text("b", "three"));
     }
 }

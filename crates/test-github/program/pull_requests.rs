@@ -28,13 +28,14 @@ fn open(github: &GitHub) -> Answer<Vec<String>> {
         }
         let head = pull_request.head()?;
         listed.push(format!(
-            r#"{{"number":{},"url":"{}","title":"{}","state":"OPEN","isDraft":{},"isCrossRepository":{},"headRefName":"{}","headRefOid":"{head}","mergeable":"{}","statusCheckRollup":{},"reviewDecision":"{}","reviews":{}}}"#,
+            r#"{{"number":{},"url":"{}","title":"{}","state":"OPEN","isDraft":{},"isCrossRepository":{},"headRefName":"{}","baseRefName":"{}","headRefOid":"{head}","mergeable":"{}","statusCheckRollup":{},"reviewDecision":"{}","reviews":{}}}"#,
             pull_request.number,
             pull_request.url()?,
             github.first_line(&pull_request.file("title"))?,
             pull_request.has("draft"),
             pull_request.has("fork"),
             pull_request.branch()?,
+            github.text_or(&pull_request.file("base"), "main")?,
             pull_request.mergeable()?,
             pull_request.checks(&head)?,
             pull_request.review_decision()?,

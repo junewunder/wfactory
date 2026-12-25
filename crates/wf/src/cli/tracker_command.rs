@@ -360,6 +360,47 @@ pub enum TrackerCommand {
         note: String,
     },
     #[command(
+        about = "Owner: correct the title or body of a queued, stuck or parked unit; its history keeps the old text",
+        after_help = "The next attempt works from the new text, and tracker show has the text as it was under the unit's history. A unit an attempt works on or waits in is refused, since its program goes on from the text it was claimed with, and the message says what to do instead. The payload and the key are fixed once a unit is added. A unit made from a GitHub issue is refused: its text is read from the issue when an attempt starts, so edit the issue."
+    )]
+    Edit {
+        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        id: UnitName,
+        #[arg(
+            long,
+            required_unless_present_any = ["body", "body_file", "payload"],
+            help = "The new title; left as it is without this"
+        )]
+        title: Option<String>,
+        #[arg(
+            long,
+            help = "The new body, in full; left as it is without this or --body-file"
+        )]
+        body: Option<String>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with = "body",
+            help = "Read the new body, in full, from this file"
+        )]
+        body_file: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "JSON",
+            hide = true,
+            allow_hyphen_values = true,
+            help = "Refused: a payload is fixed once its unit is added"
+        )]
+        payload: Option<String>,
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why it is edited: Cx::previous_attempt gives it to the next attempt's program"
+        )]
+        note: String,
+    },
+    #[command(
         about = "Owner: tell the session running on a unit something, in the next answer a wf tool gives it",
         after_help = "The text comes in front of that answer, whatever tool it is, marked as from the person who runs the factory, and is given once. A review running on the unit is told in the same way. If the session ends without another call, or has just submitted, the unit's next session or review gets the text in its prompt. tracker show tells when it was given. A unit with no session running is refused: use tracker note for that."
     )]
@@ -487,6 +528,7 @@ impl TrackerCommand {
         let (action, note) = match self {
             TrackerCommand::Requeue { note, .. } => (OwnerAction::Requeue, note),
             TrackerCommand::Note { note, .. } => (OwnerAction::Note, note),
+            TrackerCommand::Edit { note, .. } => (OwnerAction::Edit, note),
             TrackerCommand::Tell { note, .. } => (OwnerAction::Tell, note),
             TrackerCommand::Park { note, .. } => (OwnerAction::Park, note),
             TrackerCommand::Unpark { note, .. } => (OwnerAction::Unpark, note),
@@ -517,6 +559,7 @@ impl TrackerCommand {
             TrackerCommand::Escalate { .. } => "tracker escalate",
             TrackerCommand::Requeue { .. } => "tracker requeue",
             TrackerCommand::Note { .. } => "tracker note",
+            TrackerCommand::Edit { .. } => "tracker edit",
             TrackerCommand::Tell { .. } => "tracker tell",
             TrackerCommand::Park { .. } => "tracker park",
             TrackerCommand::Recall { .. } => "tracker recall",
