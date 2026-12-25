@@ -556,7 +556,8 @@ fn a_source_is_read_for_every_form_of_field_and_not_for_its_tests() {
     );
 }
 
-const NO_REASON_FOR_IDLING: [&str; 6] = [
+const NO_REASON_FOR_IDLING: &[&str] = &[
+    "lane.claims_nothing_now",
     "lane.handed_back_outside_labels",
     "lane.kind_wont_fit",
     "lane.pause_not_recorded",
