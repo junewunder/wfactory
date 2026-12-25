@@ -458,7 +458,7 @@ fn a_job_ended_when_it_ran_out_and_not_when_the_agent_asked_about_it() {
 fn a_check_first_answered_as_still_running_ended_when_it_ran_out() {
     let check = || json!({"check": "gate"});
     let runs = format!(
-        "the check gate is still running: it started at {}, 1s ago, and is stopped at its limit of 30m. Its output so far ends:\n",
+        "the check gate is still running: it started at {}, 1s ago, and is stopped at its limit of 30m. Full output for job 3 is in /out. Its output so far ends:\n",
         at(0)
     );
     let passed = "the check gate passed. It ran 10s. Full output for job 3 is in /out.\nok";
@@ -489,6 +489,40 @@ fn a_check_first_answered_as_still_running_ended_when_it_ran_out() {
             .later(),
         "- gate: passed, and no change was seen since",
     );
+}
+
+#[test]
+fn a_verdict_of_another_job_is_not_joined_to_the_run_answered_as_still_running() {
+    let ask =
+        |session: Transcript, said: &str| session.wf("run_check", json!({"check": "gate"}), said);
+    let runs = |job: u32, since: usize| {
+        format!(
+            "the check gate is still running: it started at {}, 1s ago, and is stopped at its limit of 30m. Full output for job {job} is in /out. Its output so far ends:\n",
+            at(since)
+        )
+    };
+    let edited = |session: Transcript| session.until(20).edits("a.rs").edits("b.rs").until(40);
+    for (verdict, told) in [("passed.", "passed"), ("failed: exit 1.", "failed")] {
+        let ended =
+            format!("the check gate {verdict} It ran 10s. Full output for job 8 is in /out.\nok");
+        let first = || ask(Transcript::new(), &runs(3, 0));
+        has(
+            &ask(edited(first()), &ended).later(),
+            &format!("- gate: {told}, and no change was seen since"),
+        );
+        has(
+            &ask(
+                ask(edited(first()), &runs(8, 40)).until(60).edits("c.rs"),
+                &ended,
+            )
+            .later(),
+            &format!("- gate: {told}, then 1 file changed"),
+        );
+        has(
+            &ask(edited(ask(first(), "Connection closed")), &ended).later(),
+            &format!("- gate: {told}, and whether files changed since is not known"),
+        );
+    }
 }
 
 #[test]
