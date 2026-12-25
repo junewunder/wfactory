@@ -161,7 +161,7 @@ fn a_query_given_after_its_variables_or_without_a_name_still_leaves_its_text_out
 }
 
 #[test]
-fn a_body_is_logged_as_its_size_and_the_rest_of_its_call_as_it_is() {
+fn a_title_and_a_body_are_logged_as_their_sizes_and_the_rest_of_its_call_as_it_is() {
     let world = World::new();
     let long = "a title ".repeat(40);
     let titled = format!("title={long}");
@@ -181,7 +181,7 @@ fn a_body_is_logged_as_its_size_and_the_rest_of_its_call_as_it_is() {
             vec!["pr", "review", "12", "--comment", "--body", "fine"],
         ),
         (
-            "pr edit 12 --title t --body=(4 bytes)",
+            "pr edit 12 --title (1 bytes) --body=(4 bytes)",
             vec!["pr", "edit", "12", "--title", "t", "--body=text"],
         ),
         (
@@ -198,6 +198,14 @@ fn a_body_is_logged_as_its_size_and_the_rest_of_its_call_as_it_is() {
                 "-f",
                 "labels[]=ready",
             ],
+        ),
+        (
+            "api repos/o/r/issues --raw-field=title=(5 bytes)",
+            vec!["api", "repos/o/r/issues", "--raw-field=title=short"],
+        ),
+        (
+            "pr create --title=(5 bytes) --base main",
+            vec!["pr", "create", "--title=short", "--base", "main"],
         ),
     ]);
     for (expected, args) in cases {

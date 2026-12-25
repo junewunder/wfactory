@@ -561,7 +561,94 @@ pub fn log_review_ended(ended: &ReviewEnded<'_>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReviewChoice, change_section, review_prompt};
+    use jiff::Timestamp;
+    use tracker::{Place, Tracker};
+
+    use super::{ReviewChoice, ReviewRecord, Reviewed, change_section, review_prompt};
+    use crate::session::SaidRecord;
+
+    #[test]
+    fn find_reads_what_a_session_or_review_handed_in_and_nothing_wf_wrote_of_its_end() {
+        let text = |text: &str| text.to_owned();
+        let session = |said: SaidRecord| ("session", serde_json::to_string(&said).unwrap());
+        let review = |reviewed: Reviewed, set_aside: &[&str]| {
+            let record = ReviewRecord {
+                set_aside: set_aside.iter().map(|one| text(one)).collect(),
+                ..ReviewRecord::without_a_reviewer(reviewed)
+            };
+            ("review", serde_json::to_string(&record).unwrap())
+        };
+        let steps = [
+            session(SaidRecord::Done {
+                commit: text("c0ffee"),
+                report: text("quokka one"),
+            }),
+            session(SaidRecord::Cant {
+                why: text("quokka two"),
+            }),
+            session(SaidRecord::Needs {
+                question: text("quokka three"),
+                asked: Vec::new(),
+            }),
+            session(SaidRecord::HandsBack {
+                why: text("quokka four"),
+            }),
+            session(SaidRecord::Lost {
+                how: text("numbat"),
+            }),
+            review(
+                Reviewed::Pass {
+                    report: text("quokka five"),
+                },
+                &[],
+            ),
+            review(
+                Reviewed::AnotherApproach {
+                    why: text("quokka six"),
+                },
+                &[],
+            ),
+            review(
+                Reviewed::Fix {
+                    findings: text("bilby"),
+                },
+                &["bilby", "bilby"],
+            ),
+            review(
+                Reviewed::NoVerdict {
+                    why: text("numbat"),
+                },
+                &[],
+            ),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        Tracker::new(&mut store)
+            .add("mend it", "", "unit", Timestamp::UNIX_EPOCH)
+            .unwrap();
+        for (seq, (kind, result)) in (0_i64..).zip(&steps) {
+            let sql = store.sql().unwrap();
+            sql.execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, ?1, ?2, '{}', 0)",
+                rusqlite::params![seq, kind],
+            )
+            .unwrap();
+            sql.execute(
+                "UPDATE effect SET result = ?1, ended_at = 1 WHERE seq = ?2",
+                rusqlite::params![result, seq],
+            )
+            .unwrap();
+        }
+        let tracker = Tracker::new(&mut store);
+        let texts = |word: &str, place: Place| {
+            let found = tracker.find(word, Some(place)).unwrap().found;
+            found.first().map_or(0, |found| found.texts)
+        };
+        assert_eq!(texts("quokka", Place::Report), 6);
+        assert_eq!(texts("bilby", Place::Finding), 3);
+        assert_eq!(tracker.find("numbat", None).unwrap().found, []);
+    }
 
     #[test]
     fn the_review_prompt_offers_only_pass_and_fix_and_says_it_only_reads() {

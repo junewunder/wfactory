@@ -80,6 +80,7 @@ enum Refusal, open
 enum Reply, open
 enum Reviewed, open
 enum Said, open
+enum SaidOrDid, open
 enum SessionStart, open
 enum Stands, open
 enum Stop, open
@@ -146,6 +147,8 @@ enum report::shell::git::Stash
 enum start::Says, open
 enum store::error::Error, unnamed
 enum tracker::error::Error, unnamed
+enum tracker::find::Place, unnamed
+enum tracker::find::Subject, unnamed
 enum tracker::grants::Grantable, unnamed
 enum tracker::lander_takes::LanderTakes, unnamed
 enum tracker::plan::PlanFault, unnamed
@@ -509,7 +512,16 @@ field Said::Needs::session: SessionRef
 field Said::Waits::job: Started
 field Said::Waits::report: String
 field Said::Waits::session: SessionRef
+field SaidOrDid::Answered::answer: String
+field SaidOrDid::Answered::failed: bool
+field SaidOrDid::Answered::id: Option<String>
+field SaidOrDid::Called::call: ToolCall
+field SaidOrDid::Called::id: Option<String>
+field SaidOrDid::Said::0: String
+field SaidOrDid::Thought::0: String
 field Script::command: Vec<String>
+field SessionEntry::by_subagent: bool
+field SessionEntry::what: SaidOrDid
 field SessionEnv::choice: WorkerChoice
 field SessionEnv::may_run: Vec<RunCheck>
 field SessionEnv::session: SessionStart
@@ -1139,6 +1151,10 @@ field lane::unapproved::UnapprovedIssue::filed_at: jiff::Timestamp
 field lane::unapproved::UnapprovedIssue::labels: Vec<String>
 field lane::unapproved::UnapprovedIssue::number: u64
 field lane::unapproved::UnapprovedIssue::title: String
+field lane::usage::PauseLevel::from: String
+field lane::usage::PauseLevel::percent: u32
+field lane::usage::PlanWithLevel::level: lane::usage::PauseLevel
+field lane::usage::PlanWithLevel::plan: Plan
 field lane::usage::RateLimits::five_hour: Option<lane::usage::Window>
 field lane::usage::RateLimits::seven_day: Option<lane::usage::Window>
 field lane::usage::Window::refused: bool
@@ -1591,6 +1607,7 @@ field tracker::error::Error::NoSuchProbe::registered: String
 field tracker::error::Error::NoSuchQuestion::0: QuestionRef
 field tracker::error::Error::NoSuchRun::0: tracker::runs::RunId
 field tracker::error::Error::NoSuchUnit::0: UnitId
+field tracker::error::Error::NoWordToFind::0: String
 field tracker::error::Error::NobodyAttends::name: String
 field tracker::error::Error::NobodyAttends::run: tracker::runs::RunId
 field tracker::error::Error::NotACommitId::0: String
@@ -1652,6 +1669,24 @@ field tracker::fences::FencePullRequest::url: String
 field tracker::fences::NewFence::claim: String
 field tracker::fences::NewFence::issue: u64
 field tracker::fences::NewFence::repo: String
+field tracker::find::Found::created_at: jiff::Timestamp
+field tracker::find::Found::shown: tracker::find::Where
+field tracker::find::Found::state: String
+field tracker::find::Found::subject: tracker::find::Subject
+field tracker::find::Found::text: String
+field tracker::find::Found::texts: usize
+field tracker::find::Found::title: String
+field tracker::find::Found::words: Vec<String>
+field tracker::find::Search::found: Vec<tracker::find::Found>
+field tracker::find::Search::places: Vec<tracker::find::Place>
+field tracker::find::Search::questions: usize
+field tracker::find::Search::units: usize
+field tracker::find::Search::words: Vec<String>
+field tracker::find::Subject::Question::0: QuestionRef
+field tracker::find::Subject::Unit::0: UnitId
+field tracker::find::Where::attempt: Option<u32>
+field tracker::find::Where::of: Option<String>
+field tracker::find::Where::place: tracker::find::Place
 field tracker::flaky_tests::PassingOutput::job: JobId
 field tracker::flaky_tests::PassingOutput::path: std::path::PathBuf
 field tracker::flaky_tests::PassingOutput::tag: Option<String>
@@ -2160,8 +2195,7 @@ fn Plan::file(self, &std::path::Path) -> std::path::PathBuf, in impl Plan
 fn Plan::how_to_sign_in(self) -> String, in impl Plan
 fn Plan::name(self) -> &'static str, in impl Plan
 fn Plan::named_in(&str) -> Option<(Plan, &str)>, in impl Plan
-fn Plan::pause(self, &lane::Settings, jiff::Timestamp) -> Option<Pause>, in impl Plan
-fn Plan::pause_in(self, &std::path::Path, u32, jiff::Timestamp) -> Option<Pause>, in impl Plan
+fn Plan::with_level(self, &store::Store, u32) -> Result<lane::usage::PlanWithLevel, tracker::error::Error>, in impl Plan
 fn Ran::output_tail(&self) -> Result<String, lane::error::Error>, in impl Ran
 fn Ran::succeeded(&self) -> bool, in impl Ran
 fn RedAtBase::describe(&self) -> String, in impl RedAtBase
@@ -2225,6 +2259,7 @@ fn Take::holder(&self) -> &str, in impl<'a> Take<'a>
 fn Take::now(&self) -> jiff::Timestamp, in impl<'a> Take<'a>
 fn Take::queued(&mut self, &LabelFilter) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
 fn Take::queued_of_kinds(&mut self, &[String]) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
+fn ToolCall::input_hiding(&self, &secrets::Secrets) -> String, in impl ToolCall
 fn ToolCall::input_shown(&self) -> String, in impl ToolCall
 fn ToolError::says_nothing_about_the_work(&self) -> bool, in impl ToolError
 fn ToolError::unanswered(&self) -> Option<String>, in impl ToolError
@@ -2259,6 +2294,7 @@ fn Tracker::expire(&mut self, jiff::Timestamp, &dyn Fn(&str) -> bool) -> Result<
 fn Tracker::failure_on_tree(&self, &str, &[String], tracker::checks::OnTree<'_>) -> Result<Option<tracker::checks::VerdictRun>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::fence_opened(&mut self, UnitId, u32, &tracker::fences::FencePullRequest) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::fence_reclaimed(&mut self, UnitId, u32, &str) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::find(&self, &str, Option<tracker::find::Place>) -> Result<tracker::find::Search, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::finish(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::flaky_tests(&self) -> Result<Vec<FlakyTest>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::hand_off(&mut self, UnitId, u32, &tracker::types::HandOff, jiff::Timestamp) -> Result<(Unit, CandidateId), tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -2358,6 +2394,7 @@ fn Worker::asked_permission_mode(&self, &WorkerChoice) -> Option<PermissionMode>
 fn Worker::assigns_native_id(&self) -> bool
 fn Worker::can_continue(&self, &str, &std::path::Path) -> Result<(), String>
 fn Worker::command(&self, &str, &SessionEnv) -> Vec<String>, required
+fn Worker::entries_on(&self, &str) -> Result<Vec<SessionEntry>, String>
 fn Worker::follows_tool_calls(&self) -> bool
 fn Worker::hear(&self, &str, &mut std::collections::BTreeSet<String>)
 fn Worker::latest_call(&self, &std::path::Path) -> Option<LatestCall>
@@ -2459,6 +2496,8 @@ fn lane::taken_by::Handover::set(&self, lane::taken_by::Handing), in impl lane::
 fn lane::taken_by::Handover::unheard_ending(&self, std::time::Duration) -> Option<String>, in impl lane::taken_by::Handover
 fn lane::taken_by::Handover::wait_while(&self, impl Fn(&lane::taken_by::Handing) -> bool, std::time::Duration) -> lane::taken_by::Handing, in impl lane::taken_by::Handover
 fn lane::taken_by::SessionIds::holder(&self) -> Option<String>, in impl lane::taken_by::SessionIds
+fn lane::usage::PlanWithLevel::pause(&self, &lane::Settings, jiff::Timestamp) -> Option<Pause>, in impl lane::usage::PlanWithLevel
+fn lane::usage::PlanWithLevel::pause_in(&self, &std::path::Path, jiff::Timestamp) -> Option<Pause>, in impl lane::usage::PlanWithLevel
 fn lane::usage::RateLimits::is_empty(&self) -> bool, in impl lane::usage::RateLimits
 fn lane::usage::RateLimits::refused(&self) -> Option<lane::usage::WindowName>, in impl lane::usage::RateLimits
 fn lane::usage::RateLimits::set(&mut self, lane::usage::WindowName, lane::usage::Window), in impl lane::usage::RateLimits
@@ -2571,6 +2610,8 @@ fn report::shell::told_by_exit(&str) -> Vec<report::shell::ToldByExit>
 fn report::shell::words_that_run(&[String]) -> Vec<String>
 fn report::shell::writes_file(&str, Option<&std::path::Path>) -> bool
 fn report::tools_report(&report::Sources, Option<&str>, usize) -> report::ToolsReport
+fn secrets::Secrets::hide(&self, &str) -> String, in impl secrets::Secrets
+fn secrets::Secrets::hide_in(&self, &mut serde_json::Value), in impl secrets::Secrets
 fn sent_prompt_path(&std::path::Path, UnitId, u32, u32) -> std::path::PathBuf
 fn shell_join(&[String]) -> String
 fn since_micros(jiff::Timestamp, Option<jiff::SignedDuration>) -> anyhow::Result<Option<i64>>
@@ -2589,6 +2630,7 @@ fn store::Store::moved(&self) -> Result<Option<store::Moved>, store::error::Erro
 fn store::Store::not_written(&self) -> Option<&str>, in impl store::Store
 fn store::Store::read_only(&self) -> Result<rusqlite::Connection, store::error::Error>, in impl store::Store
 fn store::Store::reporting_moves(self) -> store::Store, in impl store::Store
+fn store::Store::sessions_from(&self) -> uuid::Uuid, in impl store::Store
 fn store::Store::sql(&self) -> Result<&rusqlite::Connection, store::error::Error>, in impl store::Store
 fn store::Store::state_dir(&self) -> &std::path::Path, in impl store::Store
 fn store::Store::tell_build(&self, &os::build::Build) -> Result<(), store::error::Error>, in impl store::Store
@@ -2597,6 +2639,7 @@ fn table::table<R: AsRef<[String]>>(&[R]) -> String
 fn tracker::acting::Acting::is_owner(&self) -> bool, in impl tracker::acting::Acting
 fn tracker::acting::Acting::name(&self) -> &str, in impl tracker::acting::Acting
 fn tracker::acting::Acting::reason(&self) -> &str, in impl tracker::acting::Acting
+fn tracker::find::Place::plural(self) -> &'static str, in impl tracker::find::Place
 fn tracker::grants::Grantable::allows(self) -> &'static str, in impl tracker::grants::Grantable
 fn tracker::left_running::LeftRunning::line(&self) -> String, in impl tracker::left_running::LeftRunning
 fn tracker::told_messages::ToldMessage::for_the_session(&self) -> String, in impl tracker::told_messages::ToldMessage
@@ -2714,9 +2757,11 @@ impl Clone for Run
 impl Clone for RunCheck
 impl Clone for RunCopy
 impl Clone for Said
+impl Clone for SaidOrDid
 impl Clone for Scope
 impl Clone for Scopes
 impl Clone for Script
+impl Clone for SessionEntry
 impl Clone for SessionEnv
 impl Clone for SessionRef
 impl Clone for SessionStart
@@ -2818,6 +2863,8 @@ impl Clone for lane::text_as_of::Stood
 impl Clone for lane::text_as_of::TextAsOf
 impl Clone for lane::unapproved::Unapproved
 impl Clone for lane::unapproved::UnapprovedIssue
+impl Clone for lane::usage::PauseLevel
+impl Clone for lane::usage::PlanWithLevel
 impl Clone for lane::usage::RateLimits
 impl Clone for lane::usage::Window
 impl Clone for lane::usage::WindowName
@@ -2898,6 +2945,7 @@ impl Clone for report::shell::git::Push
 impl Clone for report::shell::git::PushedRef
 impl Clone for report::shell::git::RefChange
 impl Clone for report::shell::git::Stash
+impl Clone for secrets::Secrets
 impl Clone for start::Says
 impl Clone for start::Start
 impl Clone for start::StartLine
@@ -2912,6 +2960,11 @@ impl Clone for tracker::effort::UnknownEffort
 impl Clone for tracker::exemptions::Exemption
 impl Clone for tracker::fences::FencePullRequest
 impl Clone for tracker::fences::NewFence
+impl Clone for tracker::find::Found
+impl Clone for tracker::find::Place
+impl Clone for tracker::find::Search
+impl Clone for tracker::find::Subject
+impl Clone for tracker::find::Where
 impl Clone for tracker::flaky_tests::PassingOutput
 impl Clone for tracker::grants::Grantable
 impl Clone for tracker::grants::NotGranted
@@ -3021,6 +3074,7 @@ impl Copy for start::StartLine
 impl Copy for store::Moved
 impl Copy for tracker::branch_turns::TurnId
 impl Copy for tracker::checks::OnTree
+impl Copy for tracker::find::Place
 impl Copy for tracker::grants::Grantable
 impl Copy for tracker::runs::RunId
 impl Copy for tracker::types::AskedBy
@@ -3062,6 +3116,7 @@ impl Default for logdb::read::Filter
 impl Default for report::Sources
 impl Default for report::checkout::CheckoutFolders
 impl Default for report::shell::Simple
+impl Default for secrets::Secrets
 impl Default for tracker::acting::Acting
 impl Default for tracker::types::NewQuestion
 impl Default for tracker::when::ClaimRules
@@ -3160,8 +3215,10 @@ impl Eq for Run
 impl Eq for RunCheck
 impl Eq for RunCopy
 impl Eq for Said
+impl Eq for SaidOrDid
 impl Eq for Scope
 impl Eq for Script
+impl Eq for SessionEntry
 impl Eq for SessionEnv
 impl Eq for SessionRef
 impl Eq for SessionStart
@@ -3252,6 +3309,8 @@ impl Eq for lane::text_as_of::Stood
 impl Eq for lane::text_as_of::TextAsOf
 impl Eq for lane::unapproved::Unapproved
 impl Eq for lane::unapproved::UnapprovedIssue
+impl Eq for lane::usage::PauseLevel
+impl Eq for lane::usage::PlanWithLevel
 impl Eq for lane::usage::RateLimits
 impl Eq for lane::usage::Window
 impl Eq for lane::usage::WindowName
@@ -3319,6 +3378,7 @@ impl Eq for report::shell::git::Push
 impl Eq for report::shell::git::PushedRef
 impl Eq for report::shell::git::RefChange
 impl Eq for report::shell::git::Stash
+impl Eq for secrets::Secrets
 impl Eq for start::Says
 impl Eq for store::Moved
 impl Eq for tracker::acting::Acting
@@ -3330,6 +3390,11 @@ impl Eq for tracker::effort::UnknownEffort
 impl Eq for tracker::exemptions::Exemption
 impl Eq for tracker::fences::FencePullRequest
 impl Eq for tracker::fences::NewFence
+impl Eq for tracker::find::Found
+impl Eq for tracker::find::Place
+impl Eq for tracker::find::Search
+impl Eq for tracker::find::Subject
+impl Eq for tracker::find::Where
 impl Eq for tracker::flaky_tests::PassingOutput
 impl Eq for tracker::grants::Grantable
 impl Eq for tracker::grants::NotGranted
@@ -3421,6 +3486,7 @@ impl From<store::error::Error> for tracker::error::Error
 impl From<tracker::error::Error> for TakeFailed
 impl From<tracker::error::Error> for lane::error::Error
 impl From<tracker::grants::NotGranted> for tracker::error::Error
+impl From<u32> for lane::usage::PauseLevel
 impl Ord for CallRefused
 impl Ord for CandidateId
 impl Ord for Effort
@@ -3438,6 +3504,7 @@ impl Ord for os::name::JobName
 impl Ord for report::SessionKey
 impl Ord for report::Step
 impl Ord for tracker::branch_turns::TurnId
+impl Ord for tracker::find::Place
 impl Ord for tracker::grants::Grantable
 impl Ord for tracker::runs::RunId
 impl Ord for tracker::session_settings::SettingPlace
@@ -3534,8 +3601,10 @@ impl PartialEq for Run
 impl PartialEq for RunCheck
 impl PartialEq for RunCopy
 impl PartialEq for Said
+impl PartialEq for SaidOrDid
 impl PartialEq for Scope
 impl PartialEq for Script
+impl PartialEq for SessionEntry
 impl PartialEq for SessionEnv
 impl PartialEq for SessionRef
 impl PartialEq for SessionStart
@@ -3630,6 +3699,8 @@ impl PartialEq for lane::text_as_of::Stood
 impl PartialEq for lane::text_as_of::TextAsOf
 impl PartialEq for lane::unapproved::Unapproved
 impl PartialEq for lane::unapproved::UnapprovedIssue
+impl PartialEq for lane::usage::PauseLevel
+impl PartialEq for lane::usage::PlanWithLevel
 impl PartialEq for lane::usage::RateLimits
 impl PartialEq for lane::usage::Window
 impl PartialEq for lane::usage::WindowName
@@ -3707,6 +3778,7 @@ impl PartialEq for report::shell::git::Push
 impl PartialEq for report::shell::git::PushedRef
 impl PartialEq for report::shell::git::RefChange
 impl PartialEq for report::shell::git::Stash
+impl PartialEq for secrets::Secrets
 impl PartialEq for start::Says
 impl PartialEq for store::Moved
 impl PartialEq for store::Transition
@@ -3719,6 +3791,11 @@ impl PartialEq for tracker::effort::UnknownEffort
 impl PartialEq for tracker::exemptions::Exemption
 impl PartialEq for tracker::fences::FencePullRequest
 impl PartialEq for tracker::fences::NewFence
+impl PartialEq for tracker::find::Found
+impl PartialEq for tracker::find::Place
+impl PartialEq for tracker::find::Search
+impl PartialEq for tracker::find::Subject
+impl PartialEq for tracker::find::Where
 impl PartialEq for tracker::flaky_tests::PassingOutput
 impl PartialEq for tracker::grants::Grantable
 impl PartialEq for tracker::grants::NotGranted
@@ -3778,6 +3855,7 @@ impl PartialOrd for os::name::JobName
 impl PartialOrd for report::SessionKey
 impl PartialOrd for report::Step
 impl PartialOrd for tracker::branch_turns::TurnId
+impl PartialOrd for tracker::find::Place
 impl PartialOrd for tracker::grants::Grantable
 impl PartialOrd for tracker::runs::RunId
 impl PartialOrd for tracker::session_settings::SettingPlace
@@ -4001,6 +4079,11 @@ impl serde::Serialize for report::decisions::Decisions
 impl serde::Serialize for store::Transition
 impl serde::Serialize for tracker::branch_turns::TurnId
 impl serde::Serialize for tracker::exemptions::Exemption
+impl serde::Serialize for tracker::find::Found
+impl serde::Serialize for tracker::find::Place
+impl serde::Serialize for tracker::find::Search
+impl serde::Serialize for tracker::find::Subject
+impl serde::Serialize for tracker::find::Where
 impl serde::Serialize for tracker::grants::Grantable
 impl serde::Serialize for tracker::left_running::LeftRunning
 impl serde::Serialize for tracker::plan::PlannedNeed
@@ -4161,9 +4244,11 @@ impl std::fmt::Debug for Run
 impl std::fmt::Debug for RunCheck
 impl std::fmt::Debug for RunCopy
 impl std::fmt::Debug for Said
+impl std::fmt::Debug for SaidOrDid
 impl std::fmt::Debug for Scope
 impl std::fmt::Debug for Scopes
 impl std::fmt::Debug for Script
+impl std::fmt::Debug for SessionEntry
 impl std::fmt::Debug for SessionEnv
 impl std::fmt::Debug for SessionRef
 impl std::fmt::Debug for SessionStart
@@ -4272,6 +4357,8 @@ impl std::fmt::Debug for lane::text_as_of::Stood
 impl std::fmt::Debug for lane::text_as_of::TextAsOf
 impl std::fmt::Debug for lane::unapproved::Unapproved
 impl std::fmt::Debug for lane::unapproved::UnapprovedIssue
+impl std::fmt::Debug for lane::usage::PauseLevel
+impl std::fmt::Debug for lane::usage::PlanWithLevel
 impl std::fmt::Debug for lane::usage::RateLimits
 impl std::fmt::Debug for lane::usage::Window
 impl std::fmt::Debug for lane::usage::WindowName
@@ -4357,6 +4444,7 @@ impl std::fmt::Debug for report::shell::git::Push
 impl std::fmt::Debug for report::shell::git::PushedRef
 impl std::fmt::Debug for report::shell::git::RefChange
 impl std::fmt::Debug for report::shell::git::Stash
+impl std::fmt::Debug for secrets::Secrets
 impl std::fmt::Debug for start::Says
 impl std::fmt::Debug for start::Start
 impl std::fmt::Debug for start::StartLine
@@ -4374,6 +4462,11 @@ impl std::fmt::Debug for tracker::error::KeyMisfit
 impl std::fmt::Debug for tracker::exemptions::Exemption
 impl std::fmt::Debug for tracker::fences::FencePullRequest
 impl std::fmt::Debug for tracker::fences::NewFence
+impl std::fmt::Debug for tracker::find::Found
+impl std::fmt::Debug for tracker::find::Place
+impl std::fmt::Debug for tracker::find::Search
+impl std::fmt::Debug for tracker::find::Subject
+impl std::fmt::Debug for tracker::find::Where
 impl std::fmt::Debug for tracker::flaky_tests::PassingOutput
 impl std::fmt::Debug for tracker::grants::Grantable
 impl std::fmt::Debug for tracker::grants::NotGranted
@@ -4464,6 +4557,7 @@ impl std::fmt::Display for jobs::wait::Lacks
 impl std::fmt::Display for lane::clean::InTheWay
 impl std::fmt::Display for lane::error::Error
 impl std::fmt::Display for lane::journal::SessionsUsedUp
+impl std::fmt::Display for lane::usage::PauseLevel
 impl std::fmt::Display for lane::usage::WindowName
 impl std::fmt::Display for logdb::error::Error
 impl std::fmt::Display for machines::Illegal
@@ -4487,6 +4581,9 @@ impl std::fmt::Display for tracker::branch_turns::TurnId
 impl std::fmt::Display for tracker::effort::UnknownEffort
 impl std::fmt::Display for tracker::error::Error
 impl std::fmt::Display for tracker::error::KeyMisfit
+impl std::fmt::Display for tracker::find::Place
+impl std::fmt::Display for tracker::find::Subject
+impl std::fmt::Display for tracker::find::Where
 impl std::fmt::Display for tracker::grants::Grantable
 impl std::fmt::Display for tracker::grants::NotGranted
 impl std::fmt::Display for tracker::left_running::LeftRunning
@@ -4537,6 +4634,7 @@ impl std::str::FromStr for machines::planned_command::Event
 impl std::str::FromStr for machines::planned_command::State
 impl std::str::FromStr for machines::told_message::Event
 impl std::str::FromStr for machines::told_message::State
+impl std::str::FromStr for tracker::find::Place
 impl std::str::FromStr for tracker::grants::Grantable
 impl std::str::FromStr for tracker::types::LabelChange
 impl strum::EnumCount for NewsKind
@@ -4547,6 +4645,7 @@ impl strum::EnumIter for machines::planned_command::Event
 impl strum::EnumIter for machines::planned_command::State
 impl strum::EnumIter for machines::told_message::Event
 impl strum::EnumIter for machines::told_message::State
+impl strum::EnumIter for tracker::find::Place
 impl strum::EnumIter for tracker::grants::Grantable
 impl strum::IntoStaticStr for UnitEvent
 impl strum::IntoStaticStr for UnitState
@@ -4639,6 +4738,7 @@ struct RunCopy
 struct Scope
 struct Scopes
 struct Script, open
+struct SessionEntry, open
 struct SessionEnv, open
 struct SessionRef
 struct SessionTool, open
@@ -4720,6 +4820,8 @@ struct lane::text_as_of::PullRequestAsOf, unnamed
 struct lane::text_as_of::Stood, unnamed
 struct lane::unapproved::Unapproved, unnamed
 struct lane::unapproved::UnapprovedIssue, unnamed
+struct lane::usage::PauseLevel, unnamed
+struct lane::usage::PlanWithLevel, unnamed
 struct lane::usage::RateLimits, unnamed
 struct lane::usage::Window, unnamed
 struct lane::work::Watched, unnamed
@@ -4782,6 +4884,7 @@ struct report::shell::git::GitCall
 struct report::shell::git::KnownCommit
 struct report::shell::git::Push
 struct report::shell::git::PushedRef
+struct secrets::Secrets, unnamed
 struct start::Start
 struct start::StartLine, open
 struct store::Change<'store>, unnamed
@@ -4798,6 +4901,9 @@ struct tracker::error::KeyMisfit, unnamed
 struct tracker::exemptions::Exemption, unnamed
 struct tracker::fences::FencePullRequest, unnamed
 struct tracker::fences::NewFence, unnamed
+struct tracker::find::Found, unnamed
+struct tracker::find::Search, unnamed
+struct tracker::find::Where, unnamed
 struct tracker::flaky_tests::PassingOutput, unnamed
 struct tracker::grants::NotGranted, unnamed
 struct tracker::left_running::LeftRunning, unnamed
@@ -5022,6 +5128,10 @@ variant Said::Lost {}, open
 variant Said::Needs {}, open
 variant Said::Silent, open
 variant Said::Waits {}, open
+variant SaidOrDid::Answered {}, open
+variant SaidOrDid::Called {}, open
+variant SaidOrDid::Said(), open
+variant SaidOrDid::Thought(), open
 variant SessionStart::Continues {}, open
 variant SessionStart::Fresh {}, open
 variant Stands::Answered {}, open
@@ -5297,6 +5407,7 @@ variant logdb::error::Error::SchemaTooNew {}
 variant logdb::error::Error::SchemaUnknown {}
 variant logdb::error::Error::Spawn()
 variant logdb::error::Error::Sqlite()
+variant logdb::error::Error::StillRead
 variant machines::planned_command::Event::Cancel
 variant machines::planned_command::Event::CannotStart
 variant machines::planned_command::Event::CutOff
@@ -5474,6 +5585,7 @@ variant tracker::error::Error::NoSuchProbe {}
 variant tracker::error::Error::NoSuchQuestion()
 variant tracker::error::Error::NoSuchRun()
 variant tracker::error::Error::NoSuchUnit()
+variant tracker::error::Error::NoWordToFind()
 variant tracker::error::Error::NobodyAttends {}
 variant tracker::error::Error::NotACommitId()
 variant tracker::error::Error::NotACursor()
@@ -5500,6 +5612,15 @@ variant tracker::error::Error::Store()
 variant tracker::error::Error::TurnGone {}
 variant tracker::error::Error::WaitCycle {}
 variant tracker::error::Error::WaitsOnItself {}
+variant tracker::find::Place::Body
+variant tracker::find::Place::Finding
+variant tracker::find::Place::Key
+variant tracker::find::Place::Note
+variant tracker::find::Place::Question
+variant tracker::find::Place::Report
+variant tracker::find::Place::Title
+variant tracker::find::Subject::Question()
+variant tracker::find::Subject::Unit()
 variant tracker::grants::Grantable::Drop
 variant tracker::grants::Grantable::LaterStop
 variant tracker::grants::Grantable::WiderRun

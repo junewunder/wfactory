@@ -8,6 +8,7 @@ use store::Store;
 use crate::Error;
 use crate::files::{ASSEMBLING_DIR, ENTRIES_DIR, Entries, Lock, SCRATCH_DIR, io, remove_dir};
 use crate::row::{EntryChange, change_entry, state_of};
+use crate::seen::entries_in;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pruned {
@@ -70,6 +71,29 @@ pub fn unused(store: &Store, state_dir: &Path, unused_since: Timestamp) -> Resul
         left,
         scratch,
     })
+}
+
+pub fn forget_every_entry(
+    store: &mut Store,
+    actor: &str,
+    why: &str,
+    now: Timestamp,
+) -> Result<usize, Error> {
+    let mut forgotten = 0;
+    for row in entries_in(store.sql()?, None)? {
+        let asked = match (row.state, row.builder) {
+            (State::Published, _) => EntryChange::Prune {
+                unused_since: Timestamp::MAX,
+            },
+            (State::Building, Some(of)) => EntryChange::BuilderLost { of },
+            _ => continue,
+        };
+        let mut change = store.change()?;
+        change_entry(&mut change, &row.key, asked, actor, why, now)?;
+        change.commit()?;
+        forgotten += 1;
+    }
+    Ok(forgotten)
 }
 
 fn is_unwritten_since(folder: &Path, unused_since: Timestamp) -> Result<bool, Error> {

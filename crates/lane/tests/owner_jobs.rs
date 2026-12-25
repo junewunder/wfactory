@@ -278,7 +278,12 @@ fn a_job_on_a_target_is_known_by_the_server_that_takes_it_over_and_another_targe
                 .unwrap()
         })
     };
-    let docs = start_on(&server(&harness, true), "docs").job().unwrap();
+    let (docs, log) = support::captured(|| start_on(&server(&harness, true), "docs"));
+    let docs = docs.job().unwrap();
+    let logged = log.named("job.started_by_owner_session");
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0]["run"], "serve", "the log leaves the target out");
+    assert_eq!(logged[0]["span.job_name"], "serve");
     let replaced = server(&harness, true);
     assert_eq!(
         start_on(&replaced, "docs"),

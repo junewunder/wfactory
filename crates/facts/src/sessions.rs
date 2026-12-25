@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use jiff::Timestamp;
+use lane::Forgotten;
 use wf::Hand;
 use wf::report::checkout::folders_of;
 
@@ -25,6 +26,7 @@ pub struct Sessions {
     transcripts: BTreeMap<String, Transcript>,
     log: Log,
     named: NamedChecks,
+    forgotten: Forgotten,
 }
 
 impl Sessions {
@@ -40,6 +42,7 @@ impl Sessions {
             transcripts: BTreeMap::new(),
             log,
             named,
+            forgotten: Forgotten::read(hand.state_dir())?,
         };
         for folder in folders {
             found.add_folder(folder)?;
@@ -112,7 +115,31 @@ impl Sessions {
         self.log.lane_sessions_without_an_id
     }
 
+    pub fn forgotten_since(&self, session: &str) -> Option<Timestamp> {
+        self.forgotten.since(session)
+    }
+
+    pub fn left_out_on_request(&self) -> usize {
+        self.forgotten
+            .sessions()
+            .filter(|session| self.knows(session))
+            .count()
+    }
+
+    pub(crate) fn knows(&self, session: &str) -> bool {
+        self.transcript_of(session).is_some() || self.log.has_a_lane_session(session)
+    }
+
+    pub(crate) fn transcript_of(&self, session: &str) -> Option<&Path> {
+        self.transcripts
+            .get(session)
+            .map(|transcript| transcript.path.as_path())
+    }
+
     pub fn facts(&self, session: &str) -> anyhow::Result<Option<Facts>> {
+        if self.forgotten.has(session) {
+            return Ok(None);
+        }
         match self.transcripts.get(session) {
             Some(transcript) => self.read(session, &transcript.path).map(Some),
             None => Ok(self.log.facts_of(&[session], &self.named)?.pop()),
@@ -122,6 +149,9 @@ impl Sessions {
     pub fn since(&self, since: Option<Timestamp>) -> anyhow::Result<Vec<Facts>> {
         let mut every = Vec::new();
         for (session, transcript) in &self.transcripts {
+            if self.forgotten.has(session) {
+                continue;
+            }
             if since.is_none_or(|since| transcript.written >= since) {
                 every.push(self.read(session, &transcript.path)?);
             }
@@ -130,7 +160,9 @@ impl Sessions {
             .log
             .lane_sessions()
             .map(|(session, _)| session)
-            .filter(|session| !self.transcripts.contains_key(*session))
+            .filter(|session| {
+                !self.transcripts.contains_key(*session) && !self.forgotten.has(session)
+            })
             .collect();
         every.extend(self.log.facts_of(&only_logged, &self.named)?);
         let seen_last = |facts: &Facts| facts.last_event.or(facts.first_event);

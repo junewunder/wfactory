@@ -14,9 +14,17 @@ use uuid::Uuid;
 
 use super::{Landers, NEWS_POLL, read_news, read_news_up_to, status, wait_for_news};
 
+mod no_lander;
 mod page;
 mod sessions;
 mod stuck_checks;
+
+fn at_8_percent(plans: &[lane::Plan]) -> impl Iterator<Item = lane::PlanWithLevel> {
+    plans.iter().map(|plan| lane::PlanWithLevel {
+        plan: *plan,
+        level: 8.into(),
+    })
+}
 
 const NO_SCOPES: Landers<'static> = Landers {
     branch: "main",
@@ -2226,7 +2234,7 @@ fn status_says_when_the_next_try_of_a_plan_that_refuses_sessions_is_whether_or_n
     let until = super::clock_time(resets_at);
     let shown_for = |store: &mut Store, plans: &[lane::Plan]| {
         let mut shown = running_lanes(store, 10);
-        shown.with_plans(plans.iter().copied(), Some(&file), 8);
+        shown.with_plans(at_8_percent(plans), Some(&file));
         let text = crate::output::Render::human(&shown);
         assert_eq!(text.matches(&says).count(), 1, "{text}");
         assert!(!text.contains("claude is free"), "{text}");
@@ -2281,7 +2289,7 @@ fn status_gives_each_provider_its_own_end_and_names_the_unit_a_paused_lane_holds
         .paused_for_usage("lane-2", at(7200), "claude: 5% is left", || at(9))
         .unwrap();
     let mut shown = running_lanes(&mut store, 10);
-    shown.with_plans([lane::Plan::Claude, lane::Plan::Codex], None, 8);
+    shown.with_plans(at_8_percent(&[lane::Plan::Claude, lane::Plan::Codex]), None);
     let text = crate::output::Render::human(&shown);
     let expected = format!(
         "providers:\n  claude is waited for until {}: 5% is left\n    lane-2 takes no new claim until then\n  codex is waited for until {}: at capacity\n    lane-1 holds Repair parser ({unit}) and starts no session on it until then\n",
@@ -2315,7 +2323,7 @@ fn lanes_on_one_provider_that_wait_until_different_times_each_show_their_own() {
             .unwrap();
     }
     let mut shown = running_lanes(&mut store, 10);
-    shown.with_plans([lane::Plan::Claude, lane::Plan::Codex], None, 8);
+    shown.with_plans(at_8_percent(&[lane::Plan::Claude, lane::Plan::Codex]), None);
     let text = crate::output::Render::human(&shown);
     let expected = format!(
         "providers:\n  claude is free\n  codex is waited for until {}: at capacity\n    lane-1 takes no new claim until {}\n    lane-2 takes no new claim until then\n",
@@ -2334,7 +2342,7 @@ fn a_factory_on_one_plan_shows_no_providers_and_a_lane_that_holds_a_unit_is_not_
     claim(&mut store, 2);
     let show = |store: &mut Store| {
         let mut shown = running_lanes(store, 10);
-        shown.with_plans([lane::Plan::Claude], None, 8);
+        shown.with_plans(at_8_percent(&[lane::Plan::Claude]), None);
         crate::output::Render::human(&shown)
     };
     let calm = show(&mut store);

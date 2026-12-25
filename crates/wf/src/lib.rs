@@ -36,11 +36,13 @@ mod owner_take;
 #[cfg(test)]
 mod page_names;
 pub mod report;
+mod restore;
 mod room;
 mod run_copy;
 mod run_image;
 mod schedule;
 mod session_input;
+mod session_shown;
 mod stack_lander;
 pub mod start;
 mod status;
@@ -94,11 +96,11 @@ pub use lane::{
     OpenPullRequest, Outcome, OwnerCheck, Pause, PermissionMode, Placed, Plan, Prepare,
     PrepareTree, PreviousAttempt, PreviousRefusal, Program, PullRequest, QUEUE_KIND, Ran, Rebase,
     RedAtBase, Refusal, RefusedTry, ResolveFn, Resolver, ReviewAsk, Reviewed, Run, RunCheck,
-    SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script, SessionEnv, SessionRef, SessionStart,
-    SincePass, Standing, Stands, Started, Stop, Submitter, Take, TakeFailed, Took, ToolCall,
-    ToolError, Transcript, Trusted, Try, Verdict, Wait, WhenRedAtBase, Woke, WordsFrom, Worker,
-    WorkerChoice, Workspace, as_one_list, fence_around, issue_in_output, issue_key, parse_issue,
-    sent_prompt_path, shell_join,
+    SHARED_SCOPE, Said, SaidOrDid, Scope, ScopeOf, Scopes, Script, SessionEntry, SessionEnv,
+    SessionRef, SessionStart, SincePass, Standing, Stands, Started, Stop, Submitter, Take,
+    TakeFailed, Took, ToolCall, ToolError, Transcript, Trusted, Try, Verdict, Wait, WhenRedAtBase,
+    Woke, WordsFrom, Worker, WorkerChoice, Workspace, as_one_list, fence_around, issue_in_output,
+    issue_key, parse_issue, sent_prompt_path, shell_join,
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;

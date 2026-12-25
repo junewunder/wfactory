@@ -3,7 +3,7 @@ use jiff::tz::TimeZone;
 use store::Store;
 use tracker::{NewQuestion, NewUnit, On, QuestionOption, QuestionRef, Runs, Tracker, UnitId, Up};
 
-use super::{Db, NO_SCOPES, TTL, add, at, claim, land, loses_the_network, stick};
+use super::{Db, NO_SCOPES, TTL, add, at, at_8_percent, claim, land, loses_the_network, stick};
 use crate::status::{LANDED_ON_THE_PAGE, Page, Shows, status, write_page};
 
 const NOW: i64 = 9000;
@@ -313,7 +313,10 @@ fn the_page_says_when_a_plan_no_lane_waits_for_is_tried_next() {
     let why = lane::read_usage(&file).pause(at(NOW), 8).unwrap().why;
     let os = test_services::Scripted::new();
     let mut shown = status(&mut store, &os, at(NOW), None, &NO_SCOPES, None).unwrap();
-    shown.with_plans([lane::Plan::Claude, lane::Plan::Codex], Some(&file), 8);
+    shown.with_plans(
+        at_8_percent(&[lane::Plan::Claude, lane::Plan::Codex]),
+        Some(&file),
+    );
     let next = (at(NOW) + lane::PLAN_TRY_EVERY).to_zoned_datetime(TimeZone::UTC);
     let next = crate::usage::next_try(&next.strftime("%H:%M").to_string());
     for (shows, says_why) in [(Shows::Everything, true), (Shows::TitlesOnly, false)] {

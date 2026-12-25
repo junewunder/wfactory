@@ -242,9 +242,10 @@ pub fn land_queue(
         let resumed = Tracker::new(setup.store).landing(&takes)?;
         let (batch, fresh) = if resumed.is_empty() {
             let now = setup.clock.now();
-            let pause = usage_pause(setup, now);
+            let pause = usage_pause(setup, now)?;
             record_pause(setup, pause.as_ref());
-            if let Some(pause) = pause.filter(|_| !tries_the_plan(setup, now)) {
+            let tries = pause.is_some() && tries_the_plan(setup, now)?;
+            if let Some(pause) = pause.filter(|_| !tries) {
                 let wake = pause
                     .until
                     .duration_since(now)

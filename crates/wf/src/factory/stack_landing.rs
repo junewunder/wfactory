@@ -36,7 +36,7 @@ impl Factory {
             }
             None => None,
         };
-        let _held = match crate::stack_lander::hold(
+        let held = match crate::stack_lander::hold(
             state_dir,
             &self.branch,
             kept_by.as_ref(),
@@ -68,7 +68,7 @@ impl Factory {
             kept_by,
             ..self.gate_jobs(&mut store, &os, check, &state_dir, clock, &ended_by)
         };
-        crate::stack_lander::land(&mut lander, &mut gate, args, out)
+        crate::stack_lander::land_and_give_back(&held, &mut lander, beside, &mut gate, args, out)
     }
 
     pub(crate) fn hand_over(

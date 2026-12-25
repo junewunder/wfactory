@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -1294,6 +1295,10 @@ fn usage_shows_the_machines_reading_and_that_lanes_are_paused_for_it() {
     let human = String::from_utf8(human.stdout).unwrap();
     assert!(human.contains("5-hour window: 95% used"), "{human}");
     assert!(human.contains("lanes are paused until"), "{human}");
+    assert!(
+        human.contains("lanes pause below 8% of the 5-hour window left: the factory's default"),
+        "{human}"
+    );
 }
 
 #[test]
@@ -1680,6 +1685,124 @@ fn wait_until(what: &str, done: impl Fn() -> bool) {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     panic!("{what} did not happen within two minutes");
+}
+
+#[test]
+fn status_says_that_no_lander_runs_until_one_does_even_one_busy_on_another_unit() {
+    let toy = Toy::new(&RIGHT);
+    toy.lane();
+    let waiting = || toy.json(&["status"])["needs_the_owner"]["no_lander"].take();
+    assert_eq!(waiting()[0]["units"], serde_json::json!([1, 2]));
+    let said = String::from_utf8(toy.toy(&["status"]).output().unwrap().stdout).unwrap();
+    assert!(
+        said.contains("2 units wait to land on main since ")
+            && said.contains("no lander runs to land them. Run `lander`, or `up --lanes 1`"),
+        "{said}"
+    );
+
+    let (pushing, go) = (toy.root.join("pushing"), toy.root.join("go"));
+    os::write_program(
+        toy.origin.join("hooks/pre-receive"),
+        format!(
+            "#!/bin/bash\nset -eu\ntouch \"{pushing}\"\ngo=\"{go}\"\n{waits}\n",
+            pushing = pushing.display(),
+            go = go.display(),
+            waits = test_services::wait_in_sh!(until r#"[ -e "$go" ]"#, "the test to let the push through"),
+        ),
+    )
+    .unwrap();
+    let busy = std::thread::scope(|both| {
+        let lander = both.spawn(|| toy.lander());
+        wait_until("the first landing's push", || pushing.exists());
+        let shown = toy.toy(&["--json", "status"]).output();
+        std::fs::write(&go, "").unwrap();
+        lander.join().unwrap();
+        serde_json::from_slice::<Value>(&shown.unwrap().stdout).unwrap()
+    });
+    assert_eq!(
+        (&busy["counts"]["landing"], &busy["counts"]["ready_to_land"]),
+        (&1.into(), &1.into()),
+        "{busy}"
+    );
+    assert!(busy["needs_the_owner"]["no_lander"].is_null(), "{busy}");
+    assert!(waiting().is_null());
+    assert!(services_left(&toy).is_empty());
+}
+
+struct OwnersSession {
+    server: std::process::Child,
+    answers: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl OwnersSession {
+    fn open(toy: &Toy) -> OwnersSession {
+        let mut server = toy
+            .toy(&["mcp"])
+            .env_remove("WF_UNIT")
+            .env_remove("WF_ATTEMPT")
+            .env_remove("WF_EFFECT")
+            .env_remove("T3CODE_THREAD_ID")
+            .env_remove("T3CODE_HOME")
+            .env("CLAUDE_CONFIG_DIR", toy.root.join("no-claude"))
+            .env("CLAUDE_CODE_SESSION_ID", "an-owners-session")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let answers = std::io::BufReader::new(server.stdout.take().unwrap());
+        let mut session = OwnersSession { server, answers };
+        session.request(
+            "initialize",
+            &serde_json::json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
+        );
+        session
+    }
+
+    fn request(&mut self, method: &str, params: &Value) -> Value {
+        let request =
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        writeln!(self.server.stdin.as_mut().unwrap(), "{request}").unwrap();
+        let mut line = String::new();
+        self.answers.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"))
+    }
+
+    fn answered(&mut self, tool: &str, arguments: &Value) -> String {
+        let params = serde_json::json!({"name": tool, "arguments": arguments});
+        let result = self.request("tools/call", &params)["result"].take();
+        assert_eq!(result["isError"], false, "{tool}: {result}");
+        result["content"][0]["text"].as_str().unwrap().to_owned()
+    }
+}
+
+impl Drop for OwnersSession {
+    fn drop(&mut self) {
+        let _ = self.server.kill();
+        let _ = self.server.wait();
+    }
+}
+
+#[test]
+fn an_owners_session_hears_at_the_hand_off_that_no_lander_runs() {
+    let toy = Toy::new(&RIGHT);
+    let mut session = OwnersSession::open(&toy);
+    session.answered("take", &serde_json::json!({"unit": 1, "wait_seconds": 60}));
+    let tree = toy.repo.join(".wf/work/unit-1-a1");
+    std::fs::write(tree.join("src/toy/slugify.py"), RIGHT[0].1).unwrap();
+    git(&tree, &["commit", "-q", "-am", "slugify"]);
+    let ended = session.answered(
+        "submit",
+        &serde_json::json!({"outcome": "done", "report": "wrote slugify", "wait_seconds": 120}),
+    );
+    assert!(
+        ended.contains("unit 1 at attempt 1: handed_off")
+            && ended.contains("1 unit waits to land on main since ")
+            && ended.contains("no lander runs to land it. Run `lander`, or `up --lanes 1`")
+            && ended.contains("This session holds no unit now"),
+        "{ended}"
+    );
+    assert!(services_left(&toy).is_empty());
 }
 
 #[test]

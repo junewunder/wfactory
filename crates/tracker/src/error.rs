@@ -196,6 +196,8 @@ pub enum Error {
     },
     #[error("planned command {id}: its record holds {value:?}, which is not a valid value")]
     CorruptPlannedCommand { id: i64, value: String },
+    #[error("{0:?} holds no word to search for: give at least one with a letter or a digit in it")]
+    NoWordToFind(String),
     #[error("a message to a session needs a text that is not empty")]
     EmptyMessage,
     #[error(

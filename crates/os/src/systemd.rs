@@ -19,7 +19,7 @@ use crate::promised::{
 };
 use crate::read::{READ_LIMITS, ReadLimits, read};
 use crate::reservation::{read_reservations, reservations_beside};
-use crate::run::{Ran, RunError, run};
+use crate::run::{BEFORE_THE_JOBS_COMMAND, Ran, RunError, run};
 use crate::show::{
     CPU_PROPERTY, IN_USE_PROPERTIES, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_cpu_used,
     parse_held, parse_show, parse_stop_timeout,
@@ -494,7 +494,7 @@ pub fn start_args(
         }
     }
     args.push(OsString::from("--expand-environment=no"));
-    args.push(OsString::from("--"));
+    args.push(OsString::from(BEFORE_THE_JOBS_COMMAND));
     match spec.sandbox {
         Some(_) => args.extend(fenced_command(spec, host)),
         None => args.extend(spec.command_in_dir()),

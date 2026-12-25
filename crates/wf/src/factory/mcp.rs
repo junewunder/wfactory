@@ -212,6 +212,7 @@ impl Factory {
         let handover = owner.taking.as_ref().map(|taking| taking.handover.clone());
         let log_its_end = |to: Timestamp| {
             lane::OwnersServer {
+                state_dir,
                 owner_session: &owner_session,
                 ids: &lane::SessionIds::of(|name| std::env::var(name).ok()),
                 session_lock: session_lock.as_ref().copied().map_err(String::as_str),
@@ -233,6 +234,7 @@ impl Factory {
         tracing::info!(
             name: "mcp.owner_session_started",
             owner_session,
+            holder = lane::SessionIds::of(|name| std::env::var(name).ok()).holder(),
             opened_session = opened_session.map(|opened| opened.0),
             checkout = %checkout.display(),
             state_dir = %state_dir.display(),
@@ -453,6 +455,7 @@ impl Factory {
         let passed_env = self.passed_env();
         let prepare = self.prepare;
         let scopes = self.scoped.clone();
+        let branch = self.branch.clone();
         let (send, claims) = std::sync::mpsc::channel::<tracker::Claim>();
         std::thread::Builder::new()
             .name(String::from("owners-program"))
@@ -506,10 +509,17 @@ impl Factory {
                             "This session holds no unit now: call take with a unit to work another.",
                         ),
                     };
+                    let landers = crate::status::Landers {
+                        branch: &branch,
+                        scopes: scopes.as_ref(),
+                    };
+                    let no_lander = no_lander_for_its_work(&mut store, &landers, &settled)
+                        .map(|says| format!("{says} "))
+                        .unwrap_or_default();
                     handover.set(lane::Handing::Ended {
                         unit: settled.unit,
                         attempt: settled.attempt,
-                        how: format!("{}. {next}", SettledLine::from(&settled).human()),
+                        how: format!("{}. {no_lander}{next}", SettledLine::from(&settled).human()),
                         heard: false,
                     });
                 }
@@ -637,6 +647,25 @@ fn read_before(held: Option<&str>, handed: &Option<HandedOver>) -> Vec<u8> {
         .unwrap_or_default();
     read.extend(handed.iter().flat_map(|handed| &handed.input));
     read
+}
+
+fn no_lander_for_its_work(
+    store: &mut store::Store,
+    landers: &crate::status::Landers<'_>,
+    settled: &lane::Settled,
+) -> Option<String> {
+    if !matches!(settled.settle, lane::Settle::HandedOff { .. }) {
+        return None;
+    }
+    crate::status::no_lander_for(store, landers, settled.unit).unwrap_or_else(|error| {
+        tracing::warn!(
+            name: "mcp.lander_unread",
+            unit = settled.unit.0,
+            error = format!("{error:#}"),
+            "mcp.lander_unread"
+        );
+        None
+    })
 }
 
 fn has_moved(store: &store::Store) -> bool {

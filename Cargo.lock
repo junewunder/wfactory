@@ -328,12 +328,27 @@ dependencies = [
  "anyhow",
  "clap",
  "jiff",
+ "jobs",
  "lane",
  "logdb",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
+ "tracing",
+ "wf",
+]
+
+[[package]]
+name = "facts-factory"
+version = "0.1.0"
+dependencies = [
+ "facts",
+ "logdb",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "test-services",
  "wf",
 ]
 
@@ -737,6 +752,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "facts",
+ "follow-ups",
  "jiff",
  "jobs",
  "lane",

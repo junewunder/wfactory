@@ -112,10 +112,11 @@ impl Cx<'_> {
         let missing = pause_of_worker(self.state_dir, worker, self.clock.now());
         let (settings, now) = (self.settings, self.clock.now());
         let by = tries_as(self.store, settings);
+        let plan = self.with_level(worker.plan)?;
         let name = format!("plan_pause:{}", choice.name.as_deref().unwrap_or("default"));
         self.observe(workspace, &name, |_| {
             Ok::<_, Error>(pause_unless_it_tries(
-                worker.plan,
+                plan.as_ref(),
                 missing,
                 settings,
                 &by,

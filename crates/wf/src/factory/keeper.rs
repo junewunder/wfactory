@@ -8,6 +8,8 @@ use super::{Factory, SystemClock};
 use crate::commands::open_store;
 use crate::output::Output;
 
+const QUIET_SINCE_ITS_OUTPUT_IS_KEPT: &str = "--quiet";
+
 impl Factory {
     pub(super) fn keep(&self, state_dir: &Path, out: Output) -> anyhow::Result<ExitCode> {
         let _held = lane::hold_keeper(state_dir)?;
@@ -26,8 +28,7 @@ impl Factory {
         let state = state_dir.to_string_lossy().into_owned();
         let scoped = self.scoped.is_some();
         let launch = |member: lane::Member, run: &tracker::Run| {
-            let mut command = vec![exe.clone(), String::from("--state-dir"), state.clone()];
-            command.extend(member_arguments(member, scoped, run));
+            let command = member_command(&exe, &state, member_arguments(member, scoped, run));
             jobs::Request {
                 merge_check: false,
                 sandbox: None,
@@ -65,7 +66,7 @@ impl Factory {
             };
             hook(&mut hand)
         };
-        let file_build = |file: &Path| os::Build::of_file(file);
+        let file_build = |file: &Path| os::Build::of_program_to_start(file);
         let mut keeper = lane::Keeper::new(
             &mut store,
             &os,
@@ -87,17 +88,34 @@ impl Factory {
             )),
             None => None,
         };
+        let mut left_builds = crate::stack_lander::LeftBuilds::new({
+            let (state_dir, branch) = (std::path::absolute(state_dir)?, self.branch.clone());
+            let poll = *self.poll;
+            move || {
+                let os = crate::up::systemd();
+                crate::stack_lander::give_back_what_was_left(&state_dir, &branch, &os, poll)
+            }
+        });
         let kept = crate::up::keep(
             &mut keeper,
             &mut down_store,
             courier.as_mut(),
             &mut run_on_down,
             |store| crate::run_image::tidy(state_dir, &exe, store, &os),
+            &mut left_builds,
             || os.forget_failed_starts(&service),
         )?;
         tracing::info!(name: "keeper.ended", kept = ?kept, "keeper.ended");
         Ok(ExitCode::from(crate::up::keeper_exit(&kept)))
     }
+}
+
+fn member_command(exe: &str, state: &str, arguments: Vec<String>) -> Vec<String> {
+    let mut command = [exe, "--state-dir", state, QUIET_SINCE_ITS_OUTPUT_IS_KEPT]
+        .map(String::from)
+        .to_vec();
+    command.extend(arguments);
+    command
 }
 
 fn member_arguments(member: lane::Member, scoped: bool, run: &tracker::Run) -> Vec<String> {
@@ -131,7 +149,13 @@ fn member_arguments(member: lane::Member, scoped: bool, run: &tracker::Run) -> V
 
 #[cfg(test)]
 mod tests {
-    use super::member_arguments;
+    use super::{member_arguments, member_command};
+
+    #[test]
+    fn a_member_logs_no_prompt_of_a_session_to_its_output_since_that_is_kept() {
+        let command = member_command("wf", "/state", vec![String::from("lane")]);
+        assert_eq!(command, ["wf", "--state-dir", "/state", "--quiet", "lane"]);
+    }
 
     #[test]
     fn the_keeper_starts_the_one_lander_bare_the_shared_one_with_its_scope_and_a_unit_scopes_until_its_scope_is_empty()

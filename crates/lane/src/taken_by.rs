@@ -348,6 +348,11 @@ impl Cx<'_> {
             Some(_) => None,
             None => ids.session.as_deref(),
         };
+        if let Some(why) = ids.forgotten_on_request(self.state_dir) {
+            taken.handover.units_spans.never_copied();
+            self.log_calls_not_copied((thread, session), &why);
+            return Ok(None);
+        }
         let from = self.step_started_at(effect)?;
         let to = self
             .submitted_at(effect)?
@@ -402,18 +407,22 @@ impl Cx<'_> {
             }
             Err(not_copied) => {
                 taken.handover.units_spans.never_copied();
-                tracing::warn!(
-                    name: "session.calls_not_copied",
-                    unit = self.unit.id.0,
-                    attempt = self.attempt,
-                    thread,
-                    session,
-                    why = not_copied,
-                    "session.calls_not_copied"
-                );
+                self.log_calls_not_copied((thread, session), &not_copied);
                 Ok(None)
             }
         }
+    }
+
+    fn log_calls_not_copied(&self, (thread, session): (Option<&str>, Option<&str>), why: &str) {
+        tracing::warn!(
+            name: "session.calls_not_copied",
+            unit = self.unit.id.0,
+            attempt = self.attempt,
+            thread,
+            session,
+            why,
+            "session.calls_not_copied"
+        );
     }
 
     pub(crate) fn own_tree(&mut self, recorded: Workspace) -> Result<Workspace, Stop> {

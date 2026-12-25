@@ -16,6 +16,7 @@ use crate::findings::Finding;
 use crate::gather::{Gathered, read_first_section};
 use crate::latest_call::LatestCall;
 use crate::missing_program::{self, NamedWorker};
+use crate::session_entries::{CANNOT_READ_ITS_SESSIONS, SessionEntry};
 use crate::session_time::whole_session_limit;
 use crate::start::Started;
 use crate::submit::Submitted;
@@ -410,9 +411,9 @@ impl Submission {
     }
 }
 
-pub fn fresh_session_id(store: uuid::Uuid, effect: i64) -> String {
+pub fn fresh_session_id(sessions_from: uuid::Uuid, effect: i64) -> String {
     let effect = u128::from(effect.unsigned_abs() & 0x0000_ffff_ffff_ffff);
-    uuid::Uuid::from_u128(store.as_u128() ^ effect)
+    uuid::Uuid::from_u128(sessions_from.as_u128() ^ effect)
         .hyphenated()
         .to_string()
 }
@@ -523,8 +524,8 @@ pub struct ToolCall {
 }
 
 impl ToolCall {
-    pub(crate) fn input_to_keep(&self, secrets: &Secrets) -> String {
-        let hidden = match serde_json::from_str::<Value>(&self.input) {
+    pub fn input_hiding(&self, secrets: &Secrets) -> String {
+        match serde_json::from_str::<Value>(&self.input) {
             Ok(mut input) if self.name != SHELL_TOOL => {
                 let whole = input.clone();
                 secrets.hide_in(&mut input);
@@ -535,8 +536,11 @@ impl ToolCall {
                 }
             }
             _ => secrets.hide(&self.input),
-        };
-        self.cut_to_its_limit(&hidden)
+        }
+    }
+
+    pub(crate) fn input_to_keep(&self, secrets: &Secrets) -> String {
+        self.cut_to_its_limit(&self.input_hiding(secrets))
     }
 
     pub fn input_shown(&self) -> String {
@@ -692,6 +696,9 @@ pub trait Worker {
 
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String>;
     fn read(&self, output: &Path) -> Transcript;
+    fn entries_on(&self, _line: &str) -> Result<Vec<SessionEntry>, String> {
+        Err(String::from(CANNOT_READ_ITS_SESSIONS))
+    }
     fn hear(&self, _line: &str, _open_calls: &mut BTreeSet<String>) {}
     fn latest_call(&self, _output: &Path) -> Option<LatestCall> {
         None
@@ -842,6 +849,12 @@ pub fn sent_prompt_path(
     state_dir
         .join(PROMPTS_DIR)
         .join(format!("{}.txt", crate::step_tag(unit, attempt, seq)))
+}
+
+pub fn unit_of_sent_prompt(path: &Path) -> Option<tracker::UnitId> {
+    let step = path.file_stem()?.to_str()?.strip_prefix('t')?;
+    let (unit, _) = step.split_once(".a")?;
+    unit.parse().ok().map(tracker::UnitId)
 }
 
 impl Ask {
@@ -1194,7 +1207,7 @@ impl<'a> Cx<'a> {
                 };
             }
             SessionStart::Fresh {
-                id: fresh_session_id(self.store.id(), in_flight.effect),
+                id: fresh_session_id(self.store.sessions_from(), in_flight.effect),
             }
         });
         let session = Self::conversation(dir, ask, &session, &transcript);
@@ -1411,7 +1424,7 @@ impl<'a> Cx<'a> {
 
     fn session_start(&self, dir: &Path, ask: &WorkerAsk<'_>, effect: i64) -> SessionStart {
         let fresh = SessionStart::Fresh {
-            id: fresh_session_id(self.store.id(), effect),
+            id: fresh_session_id(self.store.sessions_from(), effect),
         };
         let Some(earlier) = ask.continues else {
             return fresh;
@@ -1584,6 +1597,15 @@ mod tests {
     use super::{Ask, prompt_with_footer, prompt_with_tools_footer, shell_join};
     use crate::check::RunCheck;
     use crate::command::Run;
+
+    #[test]
+    fn a_sent_prompts_file_names_its_unit() {
+        let unit = tracker::UnitId(14);
+        let path = super::sent_prompt_path(std::path::Path::new("state"), unit, 2, 31);
+        assert_eq!(super::unit_of_sent_prompt(&path), Some(unit));
+        let other = std::path::Path::new("state/prompts/notes.txt");
+        assert_eq!(super::unit_of_sent_prompt(other), None);
+    }
 
     #[test]
     fn the_tools_footer_names_the_submit_tool_each_outcome_and_the_checks_by_name() {

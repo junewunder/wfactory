@@ -20,7 +20,7 @@ pub use crate::files::{
     take_entries_resuming, take_entry,
 };
 pub use crate::key::{CACHE_KEY_ENCODING, COPIED_KEY_FILE, Key, KeyBuilder, content_of};
-pub use crate::prune::{Pruned, Unused, prune, unused};
+pub use crate::prune::{Pruned, Unused, forget_every_entry, prune, unused};
 pub use crate::row::{
     Builder, EntryChange, EntryRow, Input, InputKind, ProcessWriter, Recorded, Trust, change_entry,
     entry_of, last_claimed_at, last_named, record_inputs, state_of, used,

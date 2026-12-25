@@ -5,7 +5,8 @@ const NAMES_AND_CODE: usize = 100;
 const LONGEST_VALUE: usize = 200;
 const LONGEST_DIR: usize = 300;
 const COUNT_OF_THE_REST: usize = 40;
-const NAMES_A_BODY: [&str; 4] = ["--body", "-b", "--comment", "-c"];
+const NAMES_A_TEXT: [&str; 6] = ["--title", "-t", "--body", "-b", "--comment", "-c"];
+const NAMES_A_TEXT_OF_A_REVIEW: [&str; 2] = ["--body", "-b"];
 const NAMES_A_FIELD: [&str; 4] = ["--raw-field=", "--field=", "-f", "-F"];
 const OPERATIONS: [&str; 3] = ["query", "mutation", "subscription"];
 
@@ -43,24 +44,24 @@ struct Words {
 impl Words {
     fn of_call(args: &[&str]) -> Words {
         let asks_graphql = args.first() == Some(&"api") && args.contains(&"graphql");
-        let names_a_body = match args.get(1) {
-            Some(&"review") => &NAMES_A_BODY[..2],
-            _ => &NAMES_A_BODY[..],
+        let names_a_text = match args.get(1) {
+            Some(&"review") => &NAMES_A_TEXT_OF_A_REVIEW[..],
+            _ => &NAMES_A_TEXT[..],
         };
         let mut words = Words {
             shown: Vec::new(),
             query: None,
         };
-        let mut body_is_next = false;
+        let mut text_is_next = false;
         for (at, arg) in args.iter().enumerate() {
             let (flag, value) = attached(arg);
             words.shown.push(match value.split_once('=') {
-                _ if body_is_next => left_out(arg),
+                _ if text_is_next => left_out(arg),
                 Some(("query", text)) if asks_graphql => {
                     words.query = Some(at);
                     format!("{flag}query={}", name_of(text))
                 }
-                Some((name @ ("body" | "--body" | "--comment"), text)) => {
+                Some((name @ ("title" | "--title" | "body" | "--body" | "--comment"), text)) => {
                     format!("{flag}{name}={}", left_out(text))
                 }
                 _ if in_json(arg) <= LONGEST_VALUE => (*arg).to_owned(),
@@ -69,7 +70,7 @@ impl Words {
                 }
                 _ => left_out(arg),
             });
-            body_is_next = !body_is_next && names_a_body.contains(arg);
+            text_is_next = !text_is_next && names_a_text.contains(arg);
         }
         words
     }

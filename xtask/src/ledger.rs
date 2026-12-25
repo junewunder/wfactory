@@ -108,6 +108,10 @@ pub const PROMISES: &[Promise] = &[
         name: "a-named-backup-is-whole",
         opening: "A backup has its name only once it is whole",
     },
+    Promise {
+        name: "a-restored-factory-goes-on",
+        opening: "A restored factory goes on from its backup",
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

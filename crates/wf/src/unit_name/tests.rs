@@ -101,6 +101,7 @@ const TAKES_A_UNIT: &[Row] = &[
         Well,
     ),
     ("log", "unit", &["--unit", U], Queued, Refused),
+    ("session", "unit", &[U], Queued, Refused),
     ("tracker add", "needs", &["x", "--needs", U], Queued, Well),
     ("tracker add", "like", &["--like", U], Queued, Refused),
     ("tracker label", "id", &[U, "+gpu"], Queued, Well),
@@ -212,11 +213,18 @@ fn runs(state: &Path, words: &[&str], queues: &[IssueQueue]) -> Result<(), Strin
     let cli = cli
         .and_then(|matches| FactoryCli::from_arg_matches(&matches))
         .map_err(|refused| refused.to_string())?;
-    if let FactoryCommand::Settings(command) = &cli.command {
-        let factory = queues.iter().fold(Factory::new("toy"), |toy, queue| {
+    let factory = || {
+        queues.iter().fold(Factory::new("toy"), |toy, queue| {
             toy.issue_lane("issues", *queue)
-        });
-        return factory
+        })
+    };
+    if let FactoryCommand::Session(args) = &cli.command {
+        return factory()
+            .write_sessions(args, state, now(), true, &mut std::io::sink())
+            .map_err(|error| format!("{error:#}"));
+    }
+    if let FactoryCommand::Settings(command) = &cli.command {
+        return factory()
             .session_settings(
                 command,
                 &cli.acting().unwrap(),

@@ -18,6 +18,11 @@ use crate::job_run::{self, Asked, NotRun, first_run_need};
 use crate::output::{Output, Render};
 use crate::room::{NamesFactoriesWithin, RoomShown, named_elsewhere, process_runs, queue_in_log};
 
+mod listed;
+
+pub use listed::LATEST_ENDED;
+use listed::{EndedShown, JobsListed};
+
 pub const JOBS_DIR: &str = "jobs";
 pub const OWNER_ACTOR: &str = "owner";
 pub const PASSED_THROUGH: &[&str] = &[
@@ -66,6 +71,7 @@ fn executed(
     names_within: Option<NamesFactoriesWithin>,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
+    let _asked_by = span_naming_the_session().entered();
     let now = clock();
     let os = Systemd::new();
     let mut store = open_store(state_dir, now)?;
@@ -144,8 +150,13 @@ fn executed(
             };
             asked.run(&mut jobs, out)
         }
-        JobCommand::List { state } => {
-            out.show(&JobTable(jobs.list(*state)?))?;
+        JobCommand::List { state, all } => {
+            let ended_shown = if *all {
+                EndedShown::All
+            } else {
+                EndedShown::Latest
+            };
+            out.show(&JobsListed::new(jobs.list(*state)?, ended_shown, now))?;
             Ok(ExitCode::SUCCESS)
         }
         JobCommand::Show { id } => {
@@ -167,7 +178,11 @@ fn executed(
             Ok(ExitCode::SUCCESS)
         }
         JobCommand::Observe { id: None } => {
-            out.show(&JobTable(jobs.observe_all(now)?))?;
+            out.show(&JobsListed::new(
+                jobs.observe_all(now)?,
+                EndedShown::All,
+                now,
+            ))?;
             Ok(ExitCode::SUCCESS)
         }
         JobCommand::Wait { ids, timeout, poll } => {
@@ -209,6 +224,15 @@ fn executed(
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn span_naming_the_session() -> tracing::Span {
+    let var = |name: &str| std::env::var(name).ok();
+    let lane::SessionIds {
+        session, thread, ..
+    } = lane::SessionIds::of(var);
+    let unit = var(lane::WF_UNIT).and_then(|unit| unit.parse::<i64>().ok());
+    tracing::info_span!("job_command", unit, session, thread)
 }
 
 pub struct Asking<'a> {
@@ -518,34 +542,6 @@ impl Render for WaitedForTheFirst {
         );
         parts.push(format!("still running: {running}"));
         parts.join("\n\n")
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(transparent)]
-struct JobTable(Vec<Job>);
-
-impl Render for JobTable {
-    fn human(&self) -> String {
-        let mut rows = vec![[
-            String::from("ID"),
-            String::from("STATE"),
-            String::from("NAME"),
-            String::from("ENDING"),
-            String::from("COMMAND"),
-        ]];
-        for job in &self.0 {
-            rows.push([
-                job.id.to_string(),
-                job.state.to_string(),
-                job.name.to_string(),
-                job.ending
-                    .as_ref()
-                    .map_or_else(|| String::from("-"), |ending| ending.ended.to_string()),
-                job.spec.command.join(" "),
-            ]);
-        }
-        table(&rows)
     }
 }
 

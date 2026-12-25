@@ -1103,3 +1103,28 @@ fn a_worktree_of_the_checkout_finds_the_main_checkouts_state() {
     assert_eq!(listed[0]["title"], "added in the main checkout", "{listed}");
     assert!(!elsewhere.join(".wf").exists());
 }
+
+#[test]
+fn find_says_where_a_word_is_and_what_it_searched_when_nothing_has_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    wf(state_dir, &["tracker", "add", "Mend the gate"]);
+    wf(state_dir, &["tracker", "note", "1", "the hinge is brass"]);
+    let shown = |args: &[&str]| String::from_utf8(wf(state_dir, args).stdout).unwrap();
+    assert_eq!(
+        shown(&["find", "brass", "wombat"]),
+        "FOUND   STATE   AGE                 WORDS   TEXTS  WHERE  TEXT\n\
+         unit 1  queued  less than a minute  1 of 2  1      note   the hinge is brass\n"
+    );
+    assert_eq!(
+        shown(&["find", "wombat"]),
+        "Nothing found for wombat. Searched: titles, keys, bodies, reports, review findings, notes and reasons, questions (1 unit, 0 questions).\n"
+    );
+    assert_eq!(
+        shown(&["find", "brass", "--in", "report"]),
+        "Nothing found for brass. Searched: reports (1 unit).\n"
+    );
+    let json = wf_json(state_dir, &["find", "brass"]);
+    assert_eq!(json["found"][0]["unit"], 1, "{json}");
+    assert_eq!(json["found"][0]["in"], "note", "{json}");
+}

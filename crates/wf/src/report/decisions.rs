@@ -9,11 +9,14 @@ use crate::cli::DecisionsAsked;
 use crate::commands::table;
 use crate::output::Render;
 
+const FORGOTTEN: &str = "(forgotten on request)";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Acted {
     actor: String,
     action: String,
-    reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -175,7 +178,11 @@ impl Render for Decisions {
                 acted.actor.clone(),
                 acted.action.clone(),
                 acted.subject(),
-                acted.reason.replace('\n', " ⏎ "),
+                acted
+                    .reason
+                    .as_deref()
+                    .unwrap_or(FORGOTTEN)
+                    .replace('\n', " ⏎ "),
             ]);
         }
         table(&rows)

@@ -32,7 +32,13 @@ fn run(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
     let session = asked
         .get_one::<String>(SESSION)
         .context("facts show needs the id of a session: facts list shows them")?;
-    let facts = Sessions::find(hand, &folders(asked))?
+    let sessions = Sessions::find(hand, &folders(asked))?;
+    if let Some(since) = sessions.forgotten_since(session) {
+        anyhow::bail!(
+            "session {session} was forgotten on request at {since:.0}, so no facts of it are shown"
+        );
+    }
+    let facts = sessions
         .facts(session)?
         .with_context(|| {
             format!(

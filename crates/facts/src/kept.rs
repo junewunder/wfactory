@@ -1,0 +1,105 @@
+mod copied;
+mod forget;
+mod holders;
+mod job_output;
+mod lane_output;
+mod launches;
+mod logged_words;
+mod printed;
+mod prompts;
+mod whose;
+
+use std::io::ErrorKind;
+use std::path::Path;
+
+use anyhow::Context;
+use jiff::{SignedDuration, Timestamp};
+use logdb::Reader;
+
+pub use self::copied::{COPIED_CALLS, COPIED_EVENTS};
+pub(crate) use self::forget::{Forgot, FromPlace, Which, forget};
+pub use self::job_output::JOB_OUTPUT;
+pub use self::lane_output::LANE_OUTPUT;
+pub use self::logged_words::{LOGGED_WORDS, WORDS_IN_EVENTS, WORDS_IN_SPANS};
+pub use self::printed::PRINTED;
+pub use self::prompts::PROMPTS;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub sessions: Vec<String>,
+    pub unit: Option<i64>,
+    pub first: Option<Timestamp>,
+    pub last: Option<Timestamp>,
+    pub bytes: u64,
+}
+
+impl Held {
+    pub fn of_file(
+        path: &Path,
+        sessions: Vec<String>,
+        unit: Option<i64>,
+    ) -> anyhow::Result<Option<Held>> {
+        let about = match std::fs::metadata(path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            about => about.with_context(|| format!("cannot look at {}", path.display()))?,
+        };
+        let written = Timestamp::try_from(about.modified()?)?;
+        Ok(Some(Held {
+            sessions,
+            unit,
+            first: Some(written),
+            last: Some(written),
+            bytes: about.len(),
+        }))
+    }
+}
+
+pub type Goes<'a> = dyn Fn(&Held) -> bool + 'a;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Place {
+    pub name: &'static str,
+    pub path: &'static str,
+    pub holds: &'static str,
+    pub typed_by_a_person: bool,
+    pub count: fn(&Path) -> anyhow::Result<Vec<Held>>,
+    pub remove: fn(&Path, &Goes<'_>) -> anyhow::Result<()>,
+}
+
+const OWN: &[Place] = &[
+    COPIED_CALLS,
+    LOGGED_WORDS,
+    PRINTED,
+    JOB_OUTPUT,
+    LANE_OUTPUT,
+    PROMPTS,
+];
+
+pub trait Keeping {
+    const ADDED: &'static [Place] = &[];
+    const FORGET_AFTER: Option<SignedDuration> = None;
+}
+
+pub(crate) fn places<K: Keeping>() -> impl Iterator<Item = &'static Place> + Clone {
+    OWN.iter().chain(K::ADDED)
+}
+
+struct Opened {
+    reader: Reader,
+    has_store: bool,
+}
+
+fn open(state_dir: &Path) -> anyhow::Result<Option<Opened>> {
+    let log = wf::log_path(state_dir);
+    if !log.try_exists()? {
+        return Ok(None);
+    }
+    let store = state_dir.join(wf::DATABASE_FILE);
+    let store = store.try_exists()?.then_some(store);
+    let reader = Reader::open(&log, store.as_deref())
+        .with_context(|| format!("cannot read the log at {}", log.display()))?;
+    Ok(Some(Opened {
+        reader,
+        has_store: store.is_some(),
+    }))
+}

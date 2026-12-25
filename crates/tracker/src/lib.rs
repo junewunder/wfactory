@@ -18,6 +18,7 @@ mod error;
 mod exemptions;
 mod failed_stacks;
 mod fences;
+mod find;
 mod first_looks;
 mod flaky_tests;
 mod goal_lanes;
@@ -46,6 +47,7 @@ mod play;
 mod probes;
 mod questions;
 mod requeues;
+mod restored;
 mod runs;
 mod schedule;
 mod scope_seats;
@@ -107,6 +109,7 @@ pub use crate::error::Error;
 pub use crate::exemptions::{Exemption, exemptions};
 pub use crate::failed_stacks::{FailedCheck, FailedStack, FailedStacks, last_failed_stack};
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
+pub use crate::find::{Found, Place, Search, Subject, Where};
 pub use crate::first_looks::{
     Content, FirstLook, FirstLookId, FirstLooks, FoundChanged, Looked, first_look,
     found_any_changed, found_changed,
@@ -119,12 +122,12 @@ pub use crate::goal_lanes::{
 pub use crate::grants::{Grant, Grantable, NotGranted, grants_used};
 pub use crate::held_watch::HELD_LONG;
 pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
-pub use crate::lander_takes::{LanderTakes, scopes_to_land};
+pub use crate::lander_takes::{HandedToALander, LanderTakes, handed_to_a_lander, scopes_to_land};
 pub use crate::landing_watch::{LandingWatch, StalledLanding, stalled_landing};
 pub use crate::landings::{LandingStep, landings, unanswered_pushes};
 pub use crate::lane_waits::{
-    BuildWait, LaneWait, LaneWaitId, LaneWaits, PROGRAM_MISSING_ENDED, RoomWait, STILL_REFUSED,
-    USAGE_LIMIT_ENDED, WaitsOn, lane_waits_during, open_lane_waits, pauses_started,
+    BuildWait, LEFT_UNDER_LEVEL, LaneWait, LaneWaitId, LaneWaits, PROGRAM_MISSING_ENDED, RoomWait,
+    STILL_REFUSED, USAGE_LIMIT_ENDED, WaitsOn, lane_waits_during, open_lane_waits, pauses_started,
     waits_of_every_lane_during,
 };
 pub use crate::left_running::LeftRunning;
@@ -162,6 +165,7 @@ pub use crate::questions::{
     past_answers, same_question,
 };
 pub use crate::requeues::Requeued;
+pub use crate::restored::{HandedBack, settle_restored};
 pub use crate::runs::open_run as open_run_in;
 pub use crate::runs::{
     DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunEnvironment,
@@ -178,8 +182,8 @@ pub use crate::scope_seats::{
 pub use crate::seats::{FIRST_PAUSE, LONGEST_PAUSE, Retrying};
 pub use crate::session_settings::{
     ClearedSettings, DEFAULT_WORKER, NewSetting, SessionSettings, SetFor, Setting, SettingPlace,
-    SettingValue, SettingsChanged, keep_started_with, session_settings, settings_in_force,
-    started_with,
+    SettingValue, SettingsChanged, keep_started_with, pause_setting, session_settings,
+    settings_in_force, started_with,
 };
 pub use crate::take_unit::NotTaken;
 pub use crate::told_messages::{

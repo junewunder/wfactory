@@ -16,7 +16,7 @@ use crate::brings_back::lost_in;
 use crate::check::{Check, Checked, Findings, RedAtBase, Verdict};
 use crate::clock::{Clock, SharedClock};
 use crate::fence::closes_line;
-use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
+use crate::git::{AUTHOR, Ran, Tool, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
 use crate::latest_checks::{holding_a_landing, latest_of};
 use crate::resolver::{CleanMerge, Resolver, mend_a_clean_merge, number_after_the_base};
@@ -98,7 +98,7 @@ impl Gh {
 
     pub(crate) fn ran_once(&self, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> {
         let ran = ran_with_limit(
-            &self.program,
+            Tool::gh(&self.program),
             dir,
             args,
             self.limit,
@@ -113,12 +113,7 @@ impl Gh {
         if ran.code == Some(0) {
             Ok(ran.stdout.trim_end().to_owned())
         } else {
-            Err(failed_running(
-                &self.program.display().to_string(),
-                dir,
-                args,
-                &ran,
-            ))
+            Err(failed_running(Tool::gh(&self.program), dir, args, &ran))
         }
     }
 
@@ -588,6 +583,12 @@ pub fn pr_arg(number: u64, head: &str, unit: UnitId, attempt: u32) -> String {
 
 pub fn pr_asker(unit: UnitId, attempt: u32) -> String {
     format!("t{unit}.a{attempt}")
+}
+
+pub fn unit_of_pr_arg(arg: &str) -> Option<UnitId> {
+    let (_, asker) = arg.rsplit_once('/')?;
+    let (unit, _) = asker.strip_prefix('t')?.split_once(".a")?;
+    unit.parse().ok().map(UnitId)
 }
 
 pub fn parse_pr_arg(arg: &str) -> Result<(u64, &str), String> {
@@ -2906,8 +2907,9 @@ pub(crate) fn tail(text: &str, chars: usize) -> String {
 mod tests {
     use super::{
         Author, CheckState, Findings, Gated, Gating, MERGED_WITHOUT_COMMIT, MergedFiles, Merges,
-        Oid, PrSaid, Review, Viewed, job_of_link, parse_pr_arg, pr_said,
+        Oid, PrSaid, Review, Viewed, job_of_link, parse_pr_arg, pr_arg, pr_said, unit_of_pr_arg,
     };
+    use tracker::UnitId;
 
     #[test]
     fn a_gate_that_fails_a_pull_request_is_told_with_the_failures_before_the_end_of_its_output() {
@@ -3184,6 +3186,9 @@ mod tests {
     fn a_probe_argument_is_a_number_a_head_and_the_attempt_asking() {
         assert_eq!(parse_pr_arg("12@abc"), Ok((12, "abc")));
         assert_eq!(parse_pr_arg("12@abc/t7.a2"), Ok((12, "abc")));
+        let asked_for = pr_arg(12, "abc", UnitId(7), 2);
+        assert_eq!(unit_of_pr_arg(&asked_for), Some(UnitId(7)));
+        assert_eq!(unit_of_pr_arg("12@abc"), None);
         assert!(parse_pr_arg("12@abc/").is_err());
         assert!(parse_pr_arg("12@/t7.a2").is_err());
         assert!(parse_pr_arg("12").is_err());

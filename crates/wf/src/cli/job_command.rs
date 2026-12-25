@@ -55,10 +55,15 @@ pub enum JobCommand {
         )]
         command: Vec<String>,
     },
-    #[command(about = "List jobs, oldest first")]
+    #[command(
+        about = format!("List the jobs that have not ended, then the {} that ended last, one line each", crate::job::LATEST_ENDED),
+        after_help = "Each line holds the start of the job's command: job show ID prints the whole of it. With --json it prints every job, oldest first and whole, with or without --all."
+    )]
     List {
         #[arg(long, value_parser = parse_job_state, help = "Only jobs in this state, such as running or lost")]
         state: Option<job::State>,
+        #[arg(long, help = "Every job that has ended, not only the latest")]
+        all: bool,
     },
     #[command(about = "Show one job: its command, times, ending, output file and transitions")]
     Show {

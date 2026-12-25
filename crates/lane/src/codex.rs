@@ -6,6 +6,7 @@ use crate::call_refused::CallRefused;
 use crate::claude::{LIMIT_WORDS_CHARS, SHELL_TOOL, text_of};
 use crate::latest_call::{CallsMade, LatestCall, events_at_the_end};
 use crate::lost_tools;
+use crate::session_entries::{SaidOrDid, SessionEntry, unless_blank};
 use crate::usage::{RateLimits, Window, WindowName, used_percent};
 use crate::{
     Effort, PermissionMode, Plan, ProviderLink, SessionEnv, SessionStart, ToolCall, Transcript,
@@ -375,6 +376,16 @@ impl Worker for Codex {
         transcript
     }
 
+    fn entries_on(&self, line: &str) -> Result<Vec<SessionEntry>, String> {
+        let entries = serde_json::from_str::<Value>(line)
+            .map(|event| said_or_did(&event))
+            .unwrap_or_default();
+        Ok(entries
+            .into_iter()
+            .map(SessionEntry::of_the_session)
+            .collect())
+    }
+
     fn hear(&self, line: &str, open: &mut BTreeSet<String>) {
         let Ok(event) = serde_json::from_str::<Value>(line) else {
             return;
@@ -463,6 +474,36 @@ fn tool(item: &Value) -> Option<ToolCall> {
         input: input.to_string(),
         ..ToolCall::default()
     })
+}
+
+fn said_or_did(event: &Value) -> Vec<SaidOrDid> {
+    let item = &event["item"];
+    let text = || unless_blank(item["text"].as_str());
+    let id = || item["id"].as_str().map(str::to_owned);
+    let called = || tool(item).map(|call| SaidOrDid::Called { id: id(), call });
+    let has_ended = match event["type"].as_str() {
+        Some("item.started") => false,
+        Some("item.completed" | "item.failed") => true,
+        _ => return Vec::new(),
+    };
+    match (item["type"].as_str(), has_ended) {
+        (Some("agent_message"), true) => text().map(SaidOrDid::Said).into_iter().collect(),
+        (Some("reasoning"), true) => text().map(SaidOrDid::Thought).into_iter().collect(),
+        (Some("web_search"), false) => Vec::new(),
+        (_, false) => called().into_iter().collect(),
+        (_, true) => called()
+            .into_iter()
+            .flat_map(|call| {
+                let answered = SaidOrDid::Answered {
+                    id: id(),
+                    failed: event["type"] == "item.failed"
+                        || matches!(item["status"].as_str(), Some("failed" | "declined")),
+                    answer: answer_of(item),
+                };
+                [call, answered]
+            })
+            .collect(),
+    }
 }
 
 fn note_refusals(call: &mut ToolCall, item: &Value) {

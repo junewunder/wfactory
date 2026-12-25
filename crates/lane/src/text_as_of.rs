@@ -6,7 +6,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::Error;
-use crate::git::failed_running;
+use crate::git::{Tool, failed_running};
 use crate::issues::IssueRef;
 use crate::pull_request::Gh;
 use crate::words::VIEWER_FIELD;
@@ -234,8 +234,7 @@ impl Gh {
             return Ok(cannot_be_known(GONE));
         }
         if ran.code != Some(0) {
-            let program = self.program.display().to_string();
-            return Err(failed_running(&program, dir, &args, &ran).into());
+            return Err(failed_running(Tool::gh(&self.program), dir, &args, &ran).into());
         }
         let answer = answer.unwrap_or_default();
         let read = |error: serde_json::Error| Error::GhAnswer {

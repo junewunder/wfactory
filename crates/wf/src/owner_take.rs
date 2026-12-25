@@ -12,6 +12,7 @@ use lane::{
 use machines::unit::Event;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use store::Store;
 use tracker::{Claim, Tracker, UnitId};
 
 use crate::mcp::{HarnessTool, Place, Served, Server};
@@ -57,8 +58,9 @@ pub struct LanesPlan {
 }
 
 impl LanesPlan {
-    fn pause(&self, now: Timestamp) -> Option<Pause> {
-        self.plan.pause(&self.settings, now)
+    fn pause(&self, store: &Store, now: Timestamp) -> Result<Option<Pause>, tracker::Error> {
+        let plan = self.plan.with_level(store, self.settings.pause_below)?;
+        Ok(plan.pause(&self.settings, now))
     }
 }
 
@@ -424,11 +426,14 @@ impl Server<'_> {
         let holder = taking.holder.clone().unwrap_or_default();
         let lease = taking.lease;
         let now = self.clock.now();
-        if let Some(pause) = taking
+        let pause = taking
             .held_while_paused
             .as_ref()
-            .and_then(|lanes| lanes.pause(now))
-        {
+            .map(|lanes| lanes.pause(&self.store, now))
+            .transpose()
+            .map_err(|error| error.to_string())?
+            .flatten();
+        if let Some(pause) = pause {
             tracing::info!(
                 name: "mcp.owner_take_held",
                 asked = %named,

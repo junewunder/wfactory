@@ -20,6 +20,8 @@ pub const BRANCH_TAG_KEY: &str = "branch_tag";
 
 pub const BRANCH_TAG_BYTES: i64 = 3;
 
+pub const SESSIONS_FROM_KEY: &str = "sessions_from";
+
 const VERSION_1: &str = "
 CREATE TABLE meta (
   key TEXT PRIMARY KEY,

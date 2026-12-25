@@ -3,6 +3,7 @@
 mod check;
 mod event;
 mod facts;
+mod kept;
 pub mod line;
 mod logged;
 mod read;
@@ -14,6 +15,10 @@ mod views;
 pub use crate::check::{Checks, NamedChecks};
 pub use crate::event::{Event, What};
 pub use crate::facts::{Ended, Facts, Source, StartedBy};
+pub use crate::kept::{
+    COPIED_CALLS, COPIED_EVENTS, Goes, Held, JOB_OUTPUT, Keeping, LANE_OUTPUT, LOGGED_WORDS,
+    PRINTED, PROMPTS, Place, WORDS_IN_EVENTS, WORDS_IN_SPANS,
+};
 pub use crate::line::{Sender, Usage};
 pub use crate::read::{LINE_LIMIT_BYTES, read};
 pub use crate::reading::{Reading, facts_of};
