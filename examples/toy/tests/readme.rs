@@ -575,6 +575,24 @@ fn the_readme_counts_the_functions_the_toy_has() {
 }
 
 #[test]
+fn a_readme_paragraph_that_starts_a_lane_starts_a_lander_too() {
+    let starting_a_lane: Vec<&str> = README
+        .split("\n\n")
+        .filter(|paragraph| paragraph.contains("`toy lane "))
+        .collect();
+    assert!(
+        !starting_a_lane.is_empty(),
+        "no paragraph of README.md starts `toy lane`: remove this test if the live walkthrough is gone"
+    );
+    for paragraph in starting_a_lane {
+        assert!(
+            paragraph.contains("`toy lander`"),
+            "a lane only hands units off, so nothing lands here: say to start `toy lander` in the same repo in\n{paragraph}"
+        );
+    }
+}
+
+#[test]
 fn an_edited_added_or_removed_readme_command_is_named() {
     for line in command_lines(README) {
         let edited = README.replacen(&line.command, &format!("{} --gone", line.command), 1);

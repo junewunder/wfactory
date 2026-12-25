@@ -190,9 +190,10 @@ lander run until stopped (Ctrl-C); `toy up --lanes 1` runs them as a
 service instead, with the worker `TOY_WORKER` names in the shell you run it from.
 
 Then watch a model do it. Sign in to Claude Code, seed a second directory with
-`toy-seed /tmp/toy-live`, and in `/tmp/toy-live/repo` start the lane without
-`TOY_WORKER`: `toy lane --name a`. Its sessions use Claude Code with Haiku and
-take a few minutes, and a model may be right the first time.
+`toy-seed /tmp/toy-live`, and in `/tmp/toy-live/repo` start `toy lane --name a`,
+without `TOY_WORKER`, and `toy lander` in another terminal. The lander from
+the first half lands only what is in `/tmp/toy/repo`. The sessions use Claude
+Code with Haiku and take a few minutes, and a model may be right the first time.
 
 The [reviewed toy program](examples/toy/src/main.rs) can use both CLIs.
 Set `TOY_CODEX_MODEL` to a model on your plan for a `reviewed` unit. Codex
