@@ -225,7 +225,28 @@ pub fn beside_together() -> String {
 }
 
 pub fn is_run_beside(target: &str) -> bool {
-    BROKEN_BY_IT.contains(&target) || target == beside_together()
+    BROKEN_BY_IT.contains(&target)
+}
+
+#[derive(Default)]
+pub struct Brought {
+    pub judging: Vec<String>,
+    pub beside: Vec<String>,
+}
+
+pub fn runs_beside_together(tree: &Path, run_as: &RunAs) -> bool {
+    takes_several(tree, run_as) && {
+        let offered = test_target::offered_by(tree);
+        has_all_beside(|target| offered.as_ref().map_or(true, |offered| offered(target)))
+    }
+}
+
+fn takes_several(tree: &Path, run_as: &RunAs) -> bool {
+    run_as.is_by_xtask() && runs_several_together(tree)
+}
+
+fn has_all_beside(is_offered: impl Fn(&str) -> bool) -> bool {
+    BROKEN_BY_IT.into_iter().all(is_offered)
 }
 
 pub fn brought_by(
@@ -234,26 +255,24 @@ pub fn brought_by(
     commit: &str,
     run_as: &RunAs,
     is_chosen: impl Fn(&str) -> bool,
-) -> Result<Vec<String>, String> {
+) -> Result<Brought, String> {
     let changed = changed(tree, since, commit)?;
     let tests = judging(&changed);
     let beside = changes_code_others_test(tree, since, commit, &changed)?;
     if tests.is_empty() && !beside {
-        return Ok(Vec::new());
+        return Ok(Brought::default());
     }
     let offered = test_target::offered_by(tree);
     let is_offered = |target: &str| offered.as_ref().map_or(true, |offered| offered(target));
     let judging = tests
         .into_iter()
-        .filter(|test| is_offered(test.target))
+        .filter(|test| is_offered(test.target) && !(beside && is_run_beside(test.target)))
         .map(Test::words)
-        .filter(|words| !is_chosen(words));
-    let beside: Vec<String> = if !beside {
+        .filter(|words| !is_chosen(words))
+        .collect();
+    let beside = if !beside {
         Vec::new()
-    } else if run_as.is_by_xtask()
-        && runs_several_together(tree)
-        && BROKEN_BY_IT.iter().all(|target| is_offered(target))
-    {
+    } else if takes_several(tree, run_as) && has_all_beside(is_offered) {
         vec![beside_together()]
     } else {
         BROKEN_BY_IT
@@ -262,7 +281,7 @@ pub fn brought_by(
             .map(String::from)
             .collect()
     };
-    Ok(judging.chain(beside).collect())
+    Ok(Brought { judging, beside })
 }
 
 fn runs_several_together(tree: &Path) -> bool {
@@ -403,10 +422,11 @@ mod tests {
         );
         assert!(
             crate::chosen_tests::HOW.contains(crate::chosen_tests::BESIDE)
-                && CODE_OTHERS_TEST
+                && BROKEN_BY_IT
                     .iter()
-                    .all(|code| crate::chosen_tests::HOW.contains(code)),
-            "tell a session of the check and of the code that calls for it"
+                    .chain(&CODE_OTHERS_TEST)
+                    .all(|named| crate::chosen_tests::HOW.contains(named)),
+            "tell a session of the check, of the code that calls for it and of what it runs"
         );
         Ok(())
     }

@@ -50,6 +50,7 @@ fn choosing_no_test_needs_a_reason_and_a_target_this_workspace_lacks_is_refused(
             targets: Vec::new(),
             why: String::from("only the guide's wording"),
             brought: Vec::new(),
+            beside: Vec::new(),
         }
     );
     let twice = chosen(
@@ -168,7 +169,8 @@ fn a_brought_test_runs_after_the_chosen_ones_and_not_twice_when_its_target_was_c
 fn the_tests_beside_wf_and_the_lane_are_one_check_that_a_session_is_offered_word_for_word() {
     let together = judged_elsewhere::beside_together();
     let chosen = Chosen {
-        brought: vec![String::from("-p wf --lib page_names::"), together.clone()],
+        brought: vec![String::from("-p wf --lib page_names::")],
+        beside: vec![together.clone()],
         ..chosen(&["-p lane --lib", "-p toy --test up"], "it covers it").unwrap()
     };
     let checks = chosen.checks(&RedBase::Strict, &RunAs::default());
@@ -200,6 +202,17 @@ fn the_tests_beside_wf_and_the_lane_are_one_check_that_a_session_is_offered_word
     ] {
         assert!(told.contains(part), "{part} is missing from: {told}");
     }
+    let only_judging = Chosen {
+        brought: vec![String::from("-p wfactory --test follow_ups")],
+        beside: Vec::new(),
+        ..chosen
+    };
+    let told = only_judging.below("Done.");
+    assert!(
+        told.contains("a file they judge: `-p wfactory --test follow_ups`.")
+            && !told.contains("tends to break them"),
+        "{told}"
+    );
 }
 
 #[test]

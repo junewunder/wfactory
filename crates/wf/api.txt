@@ -2097,7 +2097,7 @@ fn Cx::rebase_onto_tip(&mut self, &Workspace) -> Result<Rebase, Stop>, in impl C
 fn Cx::repo(&self) -> &lane::Repo, in impl<'a> Cx<'a>
 fn Cx::review(&mut self, &Workspace, &Candidate, &ReviewAsk) -> Result<Reviewed, Stop>, in impl Cx<'_>
 fn Cx::run(&mut self, &Workspace, Run) -> Result<Ran, Stop>, in impl Cx<'_>
-fn Cx::run_again_what_failed(&mut self, impl Fn(&std::path::Path, &str) -> Vec<Check> + Send + Sync + 'static), in impl Cx<'_>
+fn Cx::run_again_what_failed(&mut self, impl Fn(&std::path::Path, &str, &[Check]) -> Vec<Check> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::run_leaving_out(&mut self, &Workspace, Run, &dyn Fn(jiff::Timestamp, jiff::Timestamp) -> jiff::SignedDuration) -> Result<Ran, Stop>, in impl Cx<'_>
 fn Cx::scope_gate(&self) -> Result<Vec<Check>, Stop>, in impl<'a> Cx<'a>
 fn Cx::session(&mut self, &Workspace, &Ask) -> Result<Said, Stop>, in impl<'a> Cx<'a>

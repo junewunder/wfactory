@@ -313,46 +313,133 @@ const BESIDE: [&str; 5] = [
     "-p test-factory --test own_runner",
 ];
 
-#[test]
-fn code_of_wf_calls_for_the_tests_beside_it_once_together_or_each_alone_under_an_older_xtask() {
-    let session = |runs_first: &str| {
-        Factory::whose_tests_and_sessions(
-            r#"*"xtask test"*) exit 0 ;;"#,
-            &format!(
-                r#"echo HELLO > {EDITED}
+const RUNS_THEM_TOGETHER: &str = "tests_beside_wf_and_lane";
+const TAKES_SEVERAL: (&str, &str) = ("xtask/src/test_run.rs", "pub fn run_targets() {}\n");
+const QUICK: &str = "xtask quick";
+const QUIET: &str = "xtask test -p greets --test quiet";
+
+fn together() -> String {
+    format!("xtask test {}", BESIDE.join(" "))
+}
+
+fn changes_wf(also: &str) -> Factory {
+    Factory::whose_tests_and_sessions(
+        r#"*"xtask test"*) exit 0 ;;"#,
+        &format!(
+            r#"echo HELLO > {EDITED}
 mkdir -p crates/wf/src
 echo 'fn greets() {{}}' > crates/wf/src/greets.rs
-{runs_first}
+{also}
 chooses '{{"targets":["-p greets --test quiet"],"why":"the greeting is quiet"}}'"#
-            ),
-        )
-    };
-    let takes_several = "mkdir -p xtask/src; echo 'pub fn run_targets()' > xtask/src/test_run.rs";
-    let together = format!("xtask test {}", BESIDE.join(" "));
-    let quiet = String::from("xtask test -p greets --test quiet");
-    let quick = String::from("xtask quick");
+        ),
+    )
+}
 
-    let ran_by_the_session = session(&format!(
-        "{takes_several}\nruns_check tests_beside_wf_and_lane"
-    ));
+#[test]
+fn code_of_wf_calls_for_the_tests_beside_it_once_together_or_each_alone_under_an_older_xtask() {
+    let runs_them = format!("runs_check {RUNS_THEM_TOGETHER}");
+    let ran_by_the_session = changes_wf(&runs_them);
+    ran_by_the_session.github.lands_on_main(&[TAKES_SEVERAL]);
     ran_by_the_session.works();
     assert_eq!(
         ran_by_the_session.checks(),
-        [together.clone(), quick.clone(), quiet.clone()],
+        [&together(), QUICK, QUIET],
         "the gate takes the pass its session had on the same files"
     );
 
-    let left_to_the_gate = session(takes_several);
+    let left_to_the_gate = changes_wf("");
+    left_to_the_gate.github.lands_on_main(&[TAKES_SEVERAL]);
     left_to_the_gate.works();
-    assert_eq!(
-        left_to_the_gate.checks(),
-        [quick.clone(), quiet.clone(), together]
-    );
+    assert_eq!(left_to_the_gate.checks(), [QUICK, QUIET, &together()]);
     let body = left_to_the_gate.github.pull_request_body();
     assert!(body.contains("tends to break them"), "{body}");
 
-    let older = session("");
+    let older = changes_wf(&runs_them);
     older.works();
     let each_alone = BESIDE.map(|target| format!("xtask test {target}"));
-    assert_eq!(older.checks(), [&[quick, quiet][..], &each_alone].concat());
+    let quick_and_quiet = [QUICK, QUIET].map(String::from);
+    assert_eq!(
+        older.checks(),
+        [&quick_and_quiet[..], &each_alone].concat(),
+        "a session is not offered a check this xtask cannot run"
+    );
+}
+
+#[test]
+fn a_test_beside_wf_that_judges_another_changed_file_too_runs_and_is_listed_once() {
+    for on_main in [&[TAKES_SEVERAL][..], &[]] {
+        let factory = changes_wf("echo /made-up >> .gitignore");
+        if !on_main.is_empty() {
+            factory.github.lands_on_main(on_main);
+        }
+        factory.works();
+        let checks = factory.checks();
+        let run = checks.iter().filter(|check| check.contains("follow_ups"));
+        assert_eq!(run.count(), 1, "{checks:?}");
+        let body = factory.github.pull_request_body();
+        let (_, told) = body.split_once("tends to break them").unwrap();
+        let (told, _) = told.split_once("Why that is enough").unwrap();
+        assert_eq!(told.matches("follow_ups").count(), 1, "{body}");
+        assert!(!body.contains("a file they judge"), "{body}");
+    }
+}
+
+#[test]
+fn a_test_beside_wf_that_failed_the_merge_check_runs_only_among_the_five_in_the_repair() {
+    let factory = Factory::whose_tests_and_sessions(
+        &format!(
+            r#"*"--test quiet" | *"--test own_runner") exit 0 ;;
+  *"--test up" | *"--locked xtask check")
+    if ! grep -qs hello {EDITED}; then exit 0; fi
+    echo 'failed test: tests/up.rs: comes_up'; exit 1 ;;"#
+        ),
+        &format!(
+            r#"mkdir -p crates/wf/src
+echo 'fn greets() {{}}' > crates/wf/src/greets.rs
+if grep -q 'What the pull request needs' "$WF_PROMPT_FILE"; then
+  echo HELLO > {EDITED}
+  chooses '{{"targets":["-p toy --test up"],"why":"it is the one that failed"}}'
+else
+  echo hello > {EDITED}
+  chooses '{{"targets":["-p greets --test quiet"],"why":"the greeting is quiet"}}'
+fi"#
+        ),
+    );
+    factory.github.lands_on_main(&[TAKES_SEVERAL]);
+    factory.works();
+    factory.merge_check();
+    std::fs::remove_file(factory.github.world.at("calls")).unwrap();
+    factory.works();
+    assert_eq!(factory.prompts_of("work").len(), 2);
+    assert_eq!(factory.logged("handover.runs_again").len(), 1);
+    assert_eq!(factory.checks(), [QUICK, &together()]);
+}
+
+#[test]
+fn a_repair_is_offered_the_five_together_only_where_its_xtask_takes_several_targets() {
+    for on_main in [&[TAKES_SEVERAL][..], &[]] {
+        let factory = Factory::whose_sessions(&format!(
+            r#"if grep -q 'What the pull request needs' "$WF_PROMPT_FILE"; then
+  echo HELLO > {EDITED}
+  runs_check {RUNS_THEM_TOGETHER}
+else
+  echo hello > {EDITED}
+fi
+chooses '{{"targets":["-p greets --test quiet"],"why":"the greeting is quiet"}}'"#
+        ));
+        if !on_main.is_empty() {
+            factory.github.lands_on_main(on_main);
+        }
+        factory.works();
+        factory.merge_check();
+        std::fs::remove_file(factory.github.world.at("calls")).unwrap();
+        factory.works();
+        assert_eq!(factory.prompts_of("work").len(), 2);
+        assert_eq!(
+            factory.checks().contains(&together()),
+            !on_main.is_empty(),
+            "{:?}",
+            factory.checks()
+        );
+    }
 }

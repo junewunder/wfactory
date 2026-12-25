@@ -3,7 +3,7 @@ use std::path::Path;
 use lane::STACK_LANDER_STATUS;
 use wf::{Check, Cx};
 
-use crate::chosen_tests::{CheckedBy, RunAs, but_tests, target_check};
+use crate::chosen_tests::{CheckedBy, RunAs, but_tests, runs_among_others, target_check};
 use crate::issue_work::gate;
 use crate::red_base::RedBase;
 use crate::{GATE_STATUS, STACK_QUICK_CHECK, test_target};
@@ -19,17 +19,20 @@ const NO_TARGET: &str = "a failed test is in a file no test target of this works
 
 pub fn runs_again(cx: &mut Cx<'_>, by: CheckedBy, red_base: &RedBase) {
     let red_base = red_base.clone();
-    cx.run_again_what_failed(move |tree, failure| match by {
+    cx.run_again_what_failed(move |tree, failure, gate| match by {
         CheckedBy::WholeCheck => Vec::new(),
-        CheckedBy::ChosenTests => checks(tree, failure, &red_base),
+        CheckedBy::ChosenTests => checks(tree, failure, &red_base, gate),
     });
 }
 
-fn checks(tree: &Path, failure: &str, red_base: &RedBase) -> Vec<Check> {
+fn checks(tree: &Path, failure: &str, red_base: &RedBase, gated_with: &[Check]) -> Vec<Check> {
     let (again, targets) = match what_failed(failure) {
         Again::Known { quick_check, files } if !files.is_empty() => {
             match test_target::of_files(tree, &files) {
-                Ok(targets) => (Again::Known { quick_check, files }, targets),
+                Ok(mut targets) => {
+                    targets.retain(|target| !runs_among_others(gated_with, target));
+                    (Again::Known { quick_check, files }, targets)
+                }
                 Err(why) => {
                     tracing::info!(
                         name: "handover.failed_tests_have_no_target",
@@ -223,6 +226,7 @@ fn is_an_error(line: &str) -> bool {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::chosen_tests::beside;
 
     const TWO_FAILED: &str = include_str!("../../../xtask/src/test_run/two_failed.txt");
     const FAILED_LINT: &str = include_str!("../../../xtask/src/failed_lint.txt");
@@ -230,8 +234,12 @@ mod tests {
     const MAIN: &str = "failed test: crates/harness/src/main.rs: b";
 
     fn commands(failure: &str) -> Vec<String> {
+        commands_beside(failure, &[])
+    }
+
+    fn commands_beside(failure: &str, gated_with: &[Check]) -> Vec<String> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        checks(&root, failure, &RedBase::Strict)
+        checks(&root, failure, &RedBase::Strict, gated_with)
             .into_iter()
             .map(|check| match check {
                 Check::Run(run) => run.command.join(" "),
@@ -261,6 +269,16 @@ mod tests {
                     .into()
             }
         );
+    }
+
+    #[test]
+    fn a_failed_test_that_the_gate_runs_among_the_five_does_not_run_alone_as_well() {
+        let failure =
+            format!("Error: tests: 2 failed:\nfailed test: examples/toy/tests/up.rs: a\n{HERE}\n");
+        let up = "cargo xtask test -p toy --test up";
+        let gate = [but_tests(), beside()].map(Check::Run);
+        assert_eq!(commands_beside(&failure, &gate), [THREE_PLANS]);
+        assert_eq!(commands_beside(&failure, &gate[..1]), [up, THREE_PLANS]);
     }
 
     #[test]

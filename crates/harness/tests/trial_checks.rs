@@ -8,18 +8,35 @@ use support::synthetic_case::READY_GATE;
 use support::trial_case::{Case, logged};
 
 const RUNS_CHOSEN_TESTS: (&str, &str) = ("xtask/src/main.rs", "const QUICK: &str = \"quick\";\n");
+const TAKES_SEVERAL: (&str, &str) = ("xtask/src/test_run.rs", "pub fn run_targets() {}\n");
+const RUNS_THE_FIVE: &str = r#"echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_check","arguments":{"check":"tests_beside_wf_and_lane"}}}' | "$wf" mcp >&2"#;
 const CHOOSES: &str = "current+chosen-tests";
 const WHOLE: &str = "current+whole-check";
 const EVERY_LANE: [(&str, &str); 1] = [("WFACTORY_CHOSEN_TESTS", "all")];
 
 fn case_from(files: &[(&str, &str)], chooses: bool) -> Case {
+    case_whose_session(files, chooses, ":")
+}
+
+fn case_whose_session(files: &[(&str, &str)], chooses: bool, then: &str) -> Case {
     let case = Case::whose_base_holds("development", files);
     let world = &case.github.world;
+    let package = |name: &str, tests: &[&str]| {
+        let targets: Vec<Value> = tests
+            .iter()
+            .map(|test| json!({"kind": ["test"], "name": test, "test": true, "src_path": format!("/w/tests/{test}.rs")}))
+            .collect();
+        json!({"name": name, "targets": targets})
+    };
     let metadata = json!({
         "workspace_root": "/w",
-        "packages": [{"name": "greets", "targets": [
-            {"kind": ["test"], "name": "loud", "test": true, "src_path": "/w/tests/loud.rs"}
-        ]}],
+        "packages": [
+            package("greets", &["loud"]),
+            package("toy", &["up"]),
+            package("tool-factory", &["take", "owner"]),
+            package("wfactory", &["follow_ups"]),
+            package("test-factory", &["own_runner"]),
+        ],
     });
     std::fs::write(world.at("metadata"), metadata.to_string()).unwrap();
     world.gate_first(&format!(
@@ -46,6 +63,7 @@ exit 0"#,
         r#"if ! grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
   echo 'hello, world' >> greeting.txt
   {choice}
+  {then}
 fi"#
     ));
     std::fs::remove_file(world.at("calls")).unwrap();
@@ -102,6 +120,30 @@ fn with_the_setting_on_a_trial_is_handed_over_after_the_tests_its_session_chose(
         "{named:#}"
     );
     assert_eq!(named["fingerprint"], trial["arm"]["fingerprint"]);
+}
+
+#[test]
+fn a_trial_is_offered_the_five_together_only_on_a_base_whose_xtask_takes_several_targets() {
+    for (base, is_offered) in [
+        (&[RUNS_CHOSEN_TESTS, TAKES_SEVERAL][..], true),
+        (&[RUNS_CHOSEN_TESTS], false),
+    ] {
+        let case = case_whose_session(base, true, RUNS_THE_FIVE);
+        let trial = runs(&case, "current", &[], &EVERY_LANE);
+        assert_eq!(
+            rule(&trial),
+            ["pass", "chosen_tests", "handed_in"],
+            "{trial:#}"
+        );
+        let checks = checks(&case);
+        assert_eq!(
+            checks
+                .iter()
+                .any(|check| check.contains("-p toy --test up")),
+            is_offered,
+            "{checks:?}"
+        );
+    }
 }
 
 #[test]

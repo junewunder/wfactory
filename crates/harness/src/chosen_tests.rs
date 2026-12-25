@@ -1,5 +1,7 @@
 mod judged_elsewhere;
 
+pub use judged_elsewhere::runs_beside_together;
+
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -28,7 +30,7 @@ pub const CHOSEN_PASSED: &str =
     "The lints, Clippy and the tests its session chose passed. The merge check runs everything";
 pub const CHOSEN_NO_NEW_FAILURES: &str = "The lints and Clippy passed, and the tests its session chose fail only where the merge base fails too";
 pub const NOTHING_CHOSEN: &str = "This change was not checked and not handed over, because the session that handed it in did not say which tests it needs. What an earlier session chose was for the files as they were then. Run the tests it can break, then call choose_tests with their targets and why they are enough. If it can break none, such as a change to prose only, call choose_tests with no target and say so in why.";
-pub const HOW: &str = "This unit is handed over after the lints, Clippy and the tests you choose. The whole cargo xtask check runs only at the merge, whatever AGENTS.md says of every commit, so it is not offered here: do not run it, or the whole test suite. Run xtask_check_but_tests with run_check for the lints and Clippy. Run the tests your change can break with start_job. Before you submit done, call choose_tests with those targets and why they are enough, and call it again when a later change can break others. What an earlier session chose does not count for what you change. The harness runs xtask_check_but_tests and the targets you chose on what you hand in, and a short test in another package that judges a file you changed, such as README.md. When you changed code under crates/wf/src/ or crates/lane/src/, and not only its tests, it also runs tests_beside_wf_and_lane: five test files of other packages that such a change tends to break. If run_check offers it, run it on the files you hand in, after your last edit, and do not start those five with start_job as well: a pass there is not run again on the same files. Fixing a pull request, choose each target whose test failed. Say in your report what you ran and why that is enough.";
+pub const HOW: &str = "This unit is handed over after the lints, Clippy and the tests you choose. The whole cargo xtask check runs only at the merge, whatever AGENTS.md says of every commit, so it is not offered here: do not run it, or the whole test suite. Run xtask_check_but_tests with run_check for the lints and Clippy. Run the tests your change can break with start_job. Before you submit done, call choose_tests with those targets and why they are enough, and call it again when a later change can break others. What an earlier session chose does not count for what you change. The harness runs xtask_check_but_tests and the targets you chose on what you hand in, and a short test in another package that judges a file you changed, such as README.md. When you changed code under crates/wf/src/ or crates/lane/src/, and not only its tests, it also runs tests_beside_wf_and_lane: five test files of other packages that such a change tends to break. If run_check offers it, run it on the files you hand in, after your last edit, and do not start those five with start_job as well: a pass there is not run again on the same files. If run_check does not offer it, start the five with start_job: -p toy --test up -p tool-factory --test take -p tool-factory --test owner -p wfactory --test follow_ups -p test-factory --test own_runner. Fixing a pull request, choose each target whose test failed. Say in your report what you ran and why that is enough.";
 
 const BY_XTASK: [&str; 3] = ["cargo", "xtask", "test"];
 const OFF: &str = "off";
@@ -148,6 +150,10 @@ impl RunAs {
     }
 }
 
+pub fn runs_among_others(checks: &[Check], target: &str) -> bool {
+    judged_elsewhere::is_run_beside(target) && checks.iter().any(|check| check.name() == BESIDE)
+}
+
 pub fn beside() -> RunCheck {
     RunCheck {
         name: BESIDE.into(),
@@ -171,6 +177,8 @@ pub struct Chosen {
     pub why: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub brought: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beside: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -206,19 +214,15 @@ pub fn target_check(target: &str, red_base: &RedBase, run_as: &RunAs) -> RunChec
 
 impl Chosen {
     fn checks(&self, red_base: &RedBase, run_as: &RunAs) -> Vec<Check> {
-        let together = judged_elsewhere::beside_together();
-        let (beside, brought): (Vec<&String>, Vec<&String>) = self
-            .brought
-            .iter()
-            .partition(|brought| **brought == together);
-        let runs_beside =
-            |target: &str| !beside.is_empty() && judged_elsewhere::is_run_beside(target);
+        let together = self.beside == [judged_elsewhere::beside_together()];
+        let each_alone = self.beside.iter().filter(|_| !together);
         let chosen = self.targets.iter().map(|chosen| &chosen.target);
         let one_each_as_the_base_may_lack_one = chosen
-            .filter(|target| !runs_beside(target))
-            .chain(brought)
+            .filter(|target| !(together && judged_elsewhere::is_run_beside(target)))
+            .chain(&self.brought)
+            .chain(each_alone)
             .map(|target| target_check(target, red_base, run_as))
-            .chain(beside.iter().map(|_| RunCheck {
+            .chain(together.then(|| RunCheck {
                 red_at_base: red_base.when_red(),
                 ..self::beside()
             }));
@@ -244,15 +248,11 @@ impl Chosen {
     }
 
     fn told_of_the_brought(&self) -> String {
-        let (beside, judging): (Vec<&String>, Vec<&String>) = self
-            .brought
-            .iter()
-            .partition(|brought| judged_elsewhere::is_run_beside(brought));
         [
-            ("the change touches a file they judge", judging),
+            ("the change touches a file they judge", &self.brought),
             (
                 "a change to the code of wf or the lane tends to break them",
-                beside,
+                &self.beside,
             ),
         ]
         .into_iter()
@@ -375,7 +375,11 @@ pub fn gate_chosen(
             judged_elsewhere::brought_by(&tree.path, since.trim(), commit, run_as, |target| {
                 chosen.runs(target)
             })?;
-        Ok(Some(Chosen { brought, ..chosen }))
+        Ok(Some(Chosen {
+            brought: brought.judging,
+            beside: brought.beside,
+            ..chosen
+        }))
     })?;
     tracing::info!(
         name: "handover.chosen",
@@ -383,7 +387,7 @@ pub fn gate_chosen(
         attempt = cx.attempt(),
         said_which = chosen.is_some(),
         targets = chosen.as_ref().map(Chosen::listed),
-        brought = chosen.as_ref().map(|chosen| chosen.brought.join(", ")),
+        brought = chosen.as_ref().map(|chosen| [&chosen.brought[..], &chosen.beside].concat().join(", ")),
         why = chosen.as_ref().map(|chosen| chosen.why.as_str()),
         "handover.chosen"
     );
@@ -519,6 +523,7 @@ fn chosen_by(work_tree: &Path, arguments: &Value) -> Result<Chosen, String> {
         targets,
         why,
         brought: Vec::new(),
+        beside: Vec::new(),
     })
 }
 

@@ -167,7 +167,7 @@ pub fn maintain_under(
             Rounds::Passed(passed) => passed,
             Rounds::Ended(outcome) => return Ok(outcome),
         };
-        let mut fix = arm.ask(Session {
+        let fix = arm.ask(Session {
             unit: cx.unit(),
             attempt: cx.attempt(),
             task: Task::Fix { issue: &at.key() },
@@ -179,6 +179,7 @@ pub fn maintain_under(
             guides_called_for: passed.guides_called_for(),
             plans: passed.plans(),
         });
+        let mut fix = given.offers(fix, passed.offers_beside());
         fix.read_first.extend(passed.earlier_tries().cloned());
         let status = post_status(&at.repo, passed.gate_result());
         if let Some(ended) =
@@ -291,7 +292,24 @@ impl Given {
         Gate::whole(check, red_base)
     }
 
-    fn offers(&self, mut ask: Ask) -> Ask {
+    fn may_offer_beside(
+        &self,
+        cx: &mut Cx<'_>,
+        workspace: &Workspace,
+        by: CheckedBy,
+    ) -> Result<bool, Stop> {
+        if by.is_whole() || self.case_gate.is_some() {
+            return Ok(false);
+        }
+        cx.observe(workspace, BESIDE, |tree| {
+            Ok::<_, String>(chosen_tests::runs_beside_together(
+                &tree.path,
+                &self.chosen_run_as,
+            ))
+        })
+    }
+
+    fn offers(&self, mut ask: Ask, beside: bool) -> Ask {
         for stands_in in self.case_gate.iter().chain([&self.chosen_run_as.but_tests]) {
             for offered in &mut ask.may_run {
                 if offered.name == stands_in.name {
@@ -299,7 +317,7 @@ impl Given {
                 }
             }
         }
-        if self.case_gate.is_some() || !self.chosen_run_as.is_by_xtask() {
+        if !beside {
             ask.may_run.retain(|check| check.name != BESIDE);
         }
         ask
