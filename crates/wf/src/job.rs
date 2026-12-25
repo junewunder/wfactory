@@ -16,7 +16,7 @@ use tracker::UnitId;
 use crate::cli::JobCommand;
 use crate::commands::{open_store, table};
 use crate::job_run::{self, Asked, NotRun, first_run_need};
-use crate::jobs_heard::heard_by_this_command;
+use crate::jobs_heard::{heard_by_this_command, holder_running_this_command};
 use crate::output::{Output, Render};
 use crate::room::{NamesFactoriesWithin, RoomShown, named_elsewhere, queue_in_log};
 
@@ -245,12 +245,16 @@ fn executed(
             let waited = wait_for_the_first(&mut jobs, &ids, *timeout, *poll, clock)?;
             let code = waited.exit_code();
             if std::env::var_os(lane::WF_UNIT).is_none() {
-                heard_by_this_command(state_dir, waited.ended.iter().map(|job| job.id), clock());
+                heard_by_this_command(
+                    state_dir,
+                    &store,
+                    waited.ended.iter().map(|job| job.id),
+                    clock(),
+                );
             }
             match (then_take, ids.len()) {
                 (Some(unit), _) => {
-                    let this_session =
-                        lane::SessionIds::of(|name| std::env::var(name).ok()).holder();
+                    let this_session = holder_running_this_command(&store)?;
                     let unit = UnitAfterTheWait::read(
                         &mut store,
                         unit,

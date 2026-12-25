@@ -62,7 +62,7 @@ pub fn store_moved_answer(
         let reached = if reached_by_the_next {
             "The server answering next for this session reaches them: it reports on them, stops them, and ends them with the session. If none comes, each ends at its time limit."
         } else {
-            "The server answering next cannot reach them, since this one does not hold the session's lock (a claude -p inside a thread, or a session with no id), so it cannot report on or stop them, and each ends at its time limit."
+            "The server answering next cannot reach them, since this one does not hold the session's lock (another server for the same session does, or the session has no id), so it cannot report on or stop them, and each ends at its time limit."
         };
         answer.push_str(&format!(
             " The jobs this session started keep running: {}. {reached}",

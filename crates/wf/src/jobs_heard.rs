@@ -3,7 +3,8 @@ use std::path::Path;
 
 use jiff::Timestamp;
 use jobs::{Job, JobId};
-use lane::OwnerScope;
+use lane::{OwnerScope, SessionIds};
+use store::Store;
 
 use crate::hook::App;
 use crate::hook::kept::{KEPT_UNCHANGED_FOR, KeptForSession};
@@ -32,15 +33,21 @@ impl JobsHeard {
             .unwrap_or_else(|| JobsHeard::by(state_dir, &scope.server))
     }
 
-    fn by_the_session_running_this_command(state_dir: &Path) -> anyhow::Result<Option<JobsHeard>> {
+    fn by_the_session_running_this_command(
+        state_dir: &Path,
+        store: &Store,
+    ) -> anyhow::Result<Option<JobsHeard>> {
         let served_as = match App::process_running_this_command() {
             Some(app) => ServedAs::to_the_app(app, state_dir)?,
             None => None,
         };
-        let served_as = served_as.unwrap_or_else(|| ServedAs {
-            servers: Vec::new(),
-            holder: lane::SessionIds::of(|name| std::env::var(name).ok()).holder(),
-        });
+        let served_as = match served_as {
+            Some(served_as) => served_as,
+            None => ServedAs {
+                servers: Vec::new(),
+                holder: holder_running_this_command(store)?,
+            },
+        };
         Ok(JobsHeard::by_the_session_served_as(state_dir, &served_as))
     }
 
@@ -70,12 +77,24 @@ impl JobsHeard {
     }
 }
 
+pub fn holder_running_this_command(store: &Store) -> anyhow::Result<Option<String>> {
+    let of_the_shell = SessionIds::of(|name| std::env::var(name).ok());
+    let ids = match &of_the_shell.session {
+        Some(session) => {
+            SessionIds::on_record(store.sql()?, &App::ClaudeCode.to_string(), session)?
+        }
+        None => of_the_shell,
+    };
+    Ok(ids.holder())
+}
+
 pub fn heard_by_this_command(
     state_dir: &Path,
+    store: &Store,
     ended: impl IntoIterator<Item = JobId>,
     now: Timestamp,
 ) {
-    match JobsHeard::by_the_session_running_this_command(state_dir) {
+    match JobsHeard::by_the_session_running_this_command(state_dir, store) {
         Ok(Some(jobs_heard)) => jobs_heard.add_or_log(ended, now),
         Ok(None) => {}
         Err(error) => log_not_kept(&error),

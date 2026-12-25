@@ -43,9 +43,24 @@ impl Process {
         None
     }
 
+    pub fn ancestors(&self) -> Vec<Process> {
+        let mut ancestors = Vec::new();
+        let mut pid = self.pid;
+        while let Some(parent) = parent_of(pid).filter(|parent| *parent > INIT) {
+            ancestors.extend(Process::running(parent));
+            pid = parent;
+        }
+        ancestors
+    }
+
     pub fn still_runs(&self) -> bool {
         Process::running(self.pid) == Some(*self)
     }
+}
+
+fn parent_of(pid: u32) -> Option<u32> {
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    parse_name_and_parent(&String::from_utf8_lossy(&stat)).map(|(_, parent)| parent)
 }
 
 fn parse_name_and_parent(stat: &str) -> Option<(String, u32)> {
@@ -67,6 +82,20 @@ fn parse_started(stat: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::{Process, parse_name_and_parent, parse_started};
+
+    #[test]
+    fn the_ancestors_of_a_process_are_named_nearest_first_and_leave_itself_out() {
+        let own = Process::running(std::process::id()).unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let ancestors = Process::running(child.id()).unwrap().ancestors();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(ancestors.first(), Some(&own));
+        assert_eq!(ancestors[1..], own.ancestors());
+    }
 
     #[test]
     fn a_process_is_told_from_a_later_one_with_its_number() {

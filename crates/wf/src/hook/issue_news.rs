@@ -89,7 +89,7 @@ fn news_of(
     now: Timestamp,
 ) -> anyhow::Result<Option<String>> {
     let is_no_news = matches!(unit.state, State::Queued | State::Parked | State::Dropped);
-    if is_no_news || asking.works_on(unit) {
+    if is_no_news || asking.works_on(store, unit)? {
         return Ok(None);
     }
     Ok(Some(unit_stands::of(store, unit, history, now)?.says))

@@ -932,7 +932,7 @@ fn an_owners_session_whose_store_moved_refuses_the_call_names_the_jobs_it_leaves
     );
     assert!(
         text.ends_with(&format!(
-            "The jobs this session started keep running: count_slowly (job {slow}). The server answering next cannot reach them, since this one does not hold the session's lock (a claude -p inside a thread, or a session with no id), so it cannot report on or stop them, and each ends at its time limit."
+            "The jobs this session started keep running: count_slowly (job {slow}). The server answering next cannot reach them, since this one does not hold the session's lock (another server for the same session does, or the session has no id), so it cannot report on or stop them, and each ends at its time limit."
         )),
         "{text}"
     );
@@ -1358,4 +1358,285 @@ fn a_signal_to_a_check_run_by_name_stops_the_check() {
         "the check has_notes: signal 2 stopped it: job 1 ends with no verdict"
     );
     assert_eq!(checkout.job_state(1), "stopping");
+}
+
+const THREAD: &str = "a-thread";
+const PARENT: &str = "the-parent";
+const CHILD: &str = "the-child";
+const LAUNCHED_BY: &str = "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS";
+const RUNS_ON_AFTER_ITS_SERVER: &str = "\"$@\"; exec sleep 60";
+const ENDS_WITH_ITS_SERVER: &str = "\"$@\"; exit";
+
+fn in_the_thread(mut command: Command, checkout: &Checkout, session: &str) -> Mcp {
+    command
+        .current_dir(&checkout.root)
+        .envs([
+            ("T3CODE_THREAD_ID", THREAD),
+            ("CLAUDE_CODE_SESSION_ID", session),
+        ])
+        .env_remove("WF_STATE_DIR")
+        .env_remove("WF_UNIT")
+        .env_remove("WF_ATTEMPT")
+        .env_remove("WF_EFFECT");
+    initialized(command, &checkout.root)
+}
+
+fn of_this_process(checkout: &Checkout, session: &str) -> Mcp {
+    in_the_thread(checkout.command(&["mcp"]), checkout, session)
+}
+
+fn of_an_app_below(checkout: &Checkout) -> Command {
+    let mut command = command_in_world("sh", &checkout.root);
+    command.args(["-c", ENDS_WITH_ITS_SERVER, "sh", FACTORY, "mcp"]);
+    command
+}
+
+fn of_an_app_apart(checkout: &Checkout, script: &str) -> Command {
+    let mut command = command_in_world("setsid", &checkout.root);
+    command.args(["-f", "sh", "-c", script, "sh", FACTORY, "mcp"]);
+    command
+}
+
+fn parents_on_record(checkout: &Checkout) -> Vec<(String, Option<String>)> {
+    rusqlite::Connection::open(checkout.state_dir().join("state.db"))
+        .unwrap()
+        .prepare("SELECT session, parent FROM opened_session ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn is_told_it_is_a_child(mcp: &Mcp) -> bool {
+    let told = format!("Another session, {PARENT}, started this one: taking a unit belongs to");
+    mcp.instructions
+        .lines()
+        .filter(|line| line.starts_with(&told))
+        .count()
+        == 1
+}
+
+fn runs(checkout: &Checkout, job: u64) -> bool {
+    matches!(checkout.job_state(job).as_str(), "running" | "launching")
+}
+
+fn has_stopped(checkout: &Checkout, job: u64) {
+    wait_for("the end of the job", || {
+        matches!(checkout.job_state(job).as_str(), "stopping" | "stopped")
+    });
+}
+
+#[test]
+fn another_session_id_beside_the_threads_running_session_is_enough_to_know_a_child() {
+    let checkout = Checkout::new();
+    let apart = of_an_app_apart(&checkout, RUNS_ON_AFTER_ITS_SERVER);
+    let mut first = in_the_thread(apart, &checkout, PARENT);
+    let parents = first.started_job("count_slowly");
+    let mut child = in_the_thread(
+        of_an_app_apart(&checkout, ENDS_WITH_ITS_SERVER),
+        &checkout,
+        CHILD,
+    );
+    assert!(is_told_it_is_a_child(&child), "{}", child.instructions);
+    let childs = child.started_job("count_slowly");
+    child.end_session();
+    has_stopped(&checkout, childs);
+    assert!(runs(&checkout, parents));
+}
+
+#[test]
+fn the_ids_an_app_names_as_launching_a_session_make_it_a_child_unless_they_are_its_own() {
+    for (listed, is_a_child) in [
+        (CHILD.to_owned(), false),
+        (format!("{PARENT},{CHILD}"), true),
+    ] {
+        let checkout = Checkout::new();
+        let mut command = checkout.command(&["mcp"]);
+        command.env(LAUNCHED_BY, &listed);
+        let mcp = in_the_thread(command, &checkout, CHILD);
+        assert_eq!(is_told_it_is_a_child(&mcp), is_a_child, "{listed}");
+    }
+}
+
+struct Detached(rustix::process::Pid);
+
+impl Drop for Detached {
+    fn drop(&mut self) {
+        let _ = rustix::process::kill_process(self.0, rustix::process::Signal::KILL);
+    }
+}
+
+fn app_apart_recorded_by_its_hook_alone(checkout: &Checkout, session: &str) -> Detached {
+    let started = command_in_world("setsid", &checkout.root)
+        .args(["-f", "sh", "-c", "echo $$; exec sleep 60 >/dev/null 2>&1"])
+        .stderr(Stdio::null())
+        .output()
+        .unwrap();
+    let pid = String::from_utf8(started.stdout).unwrap().trim().to_owned();
+    let app = Detached(rustix::process::Pid::from_raw(pid.parse().unwrap()).unwrap());
+    let mut hook = checkout
+        .command(&["hook", "claude-code"])
+        .env("CLAUDE_PID", &pid)
+        .env("T3CODE_THREAD_ID", THREAD)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let event = session_start(checkout, session);
+    let mut stdin = hook.stdin.take().unwrap();
+    stdin.write_all(event.as_bytes()).unwrap();
+    drop(stdin);
+    assert!(hook.wait().unwrap().success());
+    app
+}
+
+fn session_start(checkout: &Checkout, session: &str) -> String {
+    json!({
+        "session_id": session,
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+        "cwd": checkout.root,
+    })
+    .to_string()
+}
+
+fn speaks_for_the_thread(mcp: &Mcp) -> bool {
+    mcp.instructions
+        .contains("To work one of the factory's units in this session, call take")
+}
+
+fn of_codex(checkout: &Checkout, hooks_say: Option<&str>) -> Mcp {
+    let codex = checkout.root.with_file_name("codex");
+    if !codex.exists() {
+        std::os::unix::fs::symlink("/bin/sh", &codex).unwrap();
+    }
+    let script = match hooks_say {
+        Some(_) => "printf %s \"$EVENT\" | \"$0\" hook codex >/dev/null; \"$0\" mcp; exit",
+        None => "\"$0\" mcp; exit",
+    };
+    let mut command = command_in_world(&codex, &checkout.root);
+    command
+        .args(["-c", script, FACTORY])
+        .env(
+            "EVENT",
+            session_start(checkout, hooks_say.unwrap_or_default()),
+        )
+        .env("T3CODE_THREAD_ID", THREAD)
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("WF_STATE_DIR")
+        .env_remove("WF_UNIT")
+        .env_remove("WF_ATTEMPT")
+        .env_remove("WF_EFFECT");
+    initialized(command, &checkout.root)
+}
+
+#[test]
+fn a_codex_session_its_hook_recorded_below_the_parents_app_is_its_child_on_record_too() {
+    let checkout = Checkout::new();
+    drop(of_this_process(&checkout, PARENT));
+    let child = of_codex(&checkout, Some(CHILD));
+    assert!(is_told_it_is_a_child(&child), "{}", child.instructions);
+    assert_eq!(
+        parents_on_record(&checkout),
+        [
+            (PARENT.to_owned(), None),
+            (CHILD.to_owned(), Some(PARENT.to_owned()))
+        ]
+    );
+}
+
+#[test]
+fn a_codex_session_with_no_recorded_one_above_it_holds_as_its_thread() {
+    for hooks_say in [None, Some("a-codex-session")] {
+        let checkout = Checkout::new();
+        let own = of_codex(&checkout, hooks_say);
+        assert!(speaks_for_the_thread(&own), "{}", own.instructions);
+        let recorded: Vec<_> = hooks_say
+            .map(|session| (session.to_owned(), None))
+            .into_iter()
+            .collect();
+        assert_eq!(parents_on_record(&checkout), recorded);
+        own.end_session();
+    }
+}
+
+#[test]
+fn children_that_start_while_their_parents_server_is_down_leave_its_job_to_the_next_one() {
+    let checkout = Checkout::new();
+    let mut first = of_this_process(&checkout, PARENT);
+    let parents = first.started_job("count_slowly");
+    drop(first);
+    let of_claude_code = in_the_thread(of_an_app_below(&checkout), &checkout, CHILD);
+    let that_knows_no_session = of_codex(&checkout, None);
+    let children = [of_claude_code, that_knows_no_session].map(|mut child| {
+        assert!(is_told_it_is_a_child(&child), "{}", child.instructions);
+        let childs = child.started_job("count_slowly");
+        assert_ne!(childs, parents);
+        let (refused, text) = child.call("job", json!({"id": parents, "wait_seconds": 0}));
+        assert!(refused, "{text}");
+        (child, childs)
+    });
+
+    let mut next = of_this_process(&checkout, PARENT);
+    assert!(speaks_for_the_thread(&next), "{}", next.instructions);
+    for (child, childs) in children {
+        child.end_session();
+        has_stopped(&checkout, childs);
+    }
+    assert!(runs(&checkout, parents));
+    assert_eq!(next.started_job("count_slowly"), parents);
+    assert_eq!(
+        parents_on_record(&checkout),
+        [
+            (PARENT.to_owned(), None),
+            (CHILD.to_owned(), Some(PARENT.to_owned()))
+        ]
+    );
+    next.end_session();
+    has_stopped(&checkout, parents);
+}
+
+#[test]
+fn a_parents_next_servers_are_no_children_of_a_child_its_hook_alone_recorded_also_after_a_clear() {
+    let checkout = Checkout::new();
+    let mut first = of_this_process(&checkout, PARENT);
+    let job = first.started_job("count_slowly");
+    drop(first);
+    let _child = app_apart_recorded_by_its_hook_alone(&checkout, CHILD);
+    let recorded = [PARENT, CHILD].map(|session| (session.to_owned(), None));
+    assert_eq!(parents_on_record(&checkout), recorded);
+
+    for session in [PARENT, "after-the-clear"] {
+        let mut next = of_this_process(&checkout, session);
+        assert!(
+            parents_on_record(&checkout)
+                .iter()
+                .all(|(_, parent)| parent.is_none())
+        );
+        assert!(speaks_for_the_thread(&next), "{}", next.instructions);
+        assert_eq!(next.started_job("count_slowly"), job, "{session}");
+        if session != PARENT {
+            next.end_session();
+        }
+    }
+    has_stopped(&checkout, job);
+}
+
+#[test]
+fn a_thread_whose_conversation_gets_a_new_id_in_a_new_process_is_no_child() {
+    let checkout = Checkout::new();
+    let apart = || of_an_app_apart(&checkout, ENDS_WITH_ITS_SERVER);
+    in_the_thread(apart(), &checkout, PARENT).end_session();
+    let in_a_new_process = in_the_thread(apart(), &checkout, "after-the-clear");
+    assert!(
+        speaks_for_the_thread(&in_a_new_process),
+        "{}",
+        in_a_new_process.instructions
+    );
+    assert!(
+        parents_on_record(&checkout)
+            .iter()
+            .all(|(_, parent)| parent.is_none())
+    );
 }

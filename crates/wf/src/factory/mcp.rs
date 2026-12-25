@@ -21,6 +21,7 @@ use crate::takeover::{HandedOver, NextServer, StartedBefore};
 
 pub const SESSION_LOCK_TRIES: u32 = 15;
 pub const SESSION_LOCK_RETRY_AFTER: std::time::Duration = std::time::Duration::from_millis(200);
+const AN_ENDING_SESSION_HAS: std::time::Duration = std::time::Duration::from_secs(3);
 const PICKED_UP_PROGRAM_SPEAKS_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
 
 fn hold_session_lock(state_dir: &Path, holder: &str) -> Result<lane::NameGuard, String> {
@@ -34,7 +35,7 @@ fn hold_session_lock(state_dir: &Path, holder: &str) -> Result<lane::NameGuard, 
             Ok(guard) => return Ok(guard),
             Err(lane::Error::NameTaken { .. }) => {
                 return Err(format!(
-                    "another server for {holder} is running, such as one started by a claude -p inside this thread, and runs its units' programs and holds its jobs: take units through that one"
+                    "another server for {holder} is running, and runs its units' programs and holds its jobs: take units through that one"
                 ));
             }
             Err(error) => return Err(error.to_string()),
@@ -169,6 +170,7 @@ impl Factory {
         let span = tracing::info_span!("owner_session", owner_session);
         let _entered = span.enter();
         if let Some(taking) = &owner.taking
+            && taking.no_program.is_none()
             && let Some(holder) = taking.holder.clone()
         {
             let lock = match &owner.session_lock {
@@ -221,6 +223,7 @@ impl Factory {
             Some(Ok(_)) | None => Ok(()),
         };
         let checkout = owner.scope.checkout.clone();
+        let ids = owner.ids.clone();
         let served_as = session_server::ServedAs::of(&owner.scope);
         let handover = owner.taking.as_ref().map(|taking| taking.handover.clone());
         let serves_from = std::cell::Cell::new(serves_from);
@@ -228,7 +231,7 @@ impl Factory {
             lane::OwnersServer {
                 state_dir,
                 owner_session: &owner_session,
-                ids: &lane::SessionIds::of(|name| std::env::var(name).ok()),
+                ids: &ids,
                 session_lock: session_lock.as_ref().copied().map_err(String::as_str),
                 checkout: &checkout,
                 ran: lane::CallsWanted {
@@ -249,7 +252,8 @@ impl Factory {
         tracing::info!(
             name: "mcp.owner_session_started",
             owner_session,
-            holder = lane::SessionIds::of(|name| std::env::var(name).ok()).holder(),
+            holder = ids.holder(),
+            parent = ids.parent,
             opened_session = opened_session.map(|opened| opened.0),
             checkout = %checkout.display(),
             state_dir = %state_dir.display(),
@@ -696,7 +700,16 @@ impl Factory {
                     }
                 }),
         };
-        let ids = lane::SessionIds::of(|name| std::env::var(name).ok());
+        let mut ids = lane::SessionIds::of(|name| std::env::var(name).ok());
+        let mut opened = Opened::by_a_server(&ids, &checkout);
+        let parent = match &mut opened {
+            Some(opened) => opened.parent_of_a_server(store, AN_ENDING_SESSION_HAS),
+            None => Opened::parent_of_a_server_that_knows_no_session(store, ids.thread.as_deref()),
+        };
+        ids.parent = parent.unwrap_or_else(|error| {
+            tracing::warn!(name: "mcp.parent_unread", error = format!("{error:#}"), "mcp.parent_unread");
+            None
+        });
         let holder = ids.holder();
         let session_lock = holder
             .as_deref()
@@ -710,7 +723,6 @@ impl Factory {
                 "mcp.session_lock_not_held"
             );
         }
-        let opened = Opened::by_a_server(&ids, &checkout);
         let scope = lane::OwnerScope::new(
             checkout,
             self.owner_jobs.clone(),
@@ -723,7 +735,10 @@ impl Factory {
         let main_checkout =
             crate::logging::main_checkout().unwrap_or_else(|_| scope.checkout.clone());
         let hands_over_to = self.hands_over_to(main_checkout.clone());
-        let instructions = self.owner_text(state_dir, &command, holder.is_some(), other_code);
+        let mut instructions = self.owner_text(state_dir, &command, holder.is_some(), other_code);
+        if let Some(parent) = &ids.parent {
+            instructions.started_by(parent);
+        }
         let taking = has_programs.then(|| crate::owner_take::Taking {
             held_while_paused: self.held_while_paused(holder.as_deref()),
             holder,
@@ -731,13 +746,14 @@ impl Factory {
             max_attempts: *self.max_attempts,
             handover: std::sync::Arc::new(lane::Handover::new()),
             program: None,
-            no_program: None,
+            no_program: ids.parent.as_deref().map(taking_belongs_to),
             kinds: self.lane_kinds(),
             repo: self.repo(main_checkout),
             git_limit: lane::DEFAULT_GIT_LIMIT,
             gh: self.gh.clone(),
         });
         Ok(OwnerSession {
+            ids,
             scope,
             instructions,
             taking,
@@ -785,6 +801,12 @@ impl Factory {
             settings: self.settings(holder?, Vec::new()),
         })
     }
+}
+
+fn taking_belongs_to(parent: &str) -> String {
+    format!(
+        "another session, {parent}, started this one, and taking a unit belongs to that session"
+    )
 }
 
 fn own_build_that_failed(

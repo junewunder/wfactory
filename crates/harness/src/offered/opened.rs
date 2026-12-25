@@ -30,9 +30,12 @@ impl Opened {
             .exists()
             .then(|| state(state_dir))
             .transpose()?;
-        let ids = SessionIds {
-            session: Some(event.session.clone()),
-            ..SessionIds::of(|name| std::env::var(name).ok())
+        let ids = match &state {
+            Some(state) => SessionIds::on_record(state, &event.app.to_string(), &event.session)?,
+            None => SessionIds {
+                session: Some(event.session.clone()),
+                ..SessionIds::of(|name| std::env::var(name).ok())
+            },
         };
         let mut holders = holders(state.as_ref(), event, &ids)?;
         let mut has_its_tools = false;
@@ -119,7 +122,7 @@ fn holders(
     ids: &SessionIds,
 ) -> anyhow::Result<Vec<String>> {
     let mut holders: Vec<String> = ids.holder().into_iter().collect();
-    if ids.thread.is_some() {
+    if ids.thread_it_speaks_for().is_some() {
         return Ok(holders);
     }
     let Some(state) = state else {

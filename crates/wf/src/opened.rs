@@ -9,13 +9,14 @@ use os::Process;
 use serde::{Deserialize, Serialize};
 use store::Store;
 use tracker::{
-    OpenedSession, OpenedSessionId, OpenedSessions, Reached, ReachedBy, SEEN_WRITTEN_EVERY,
-    ServerWas,
+    Identity, OpenedSession, OpenedSessionId, OpenedSessions, Reached, ReachedBy,
+    SEEN_WRITTEN_EVERY, ServerWas,
 };
 
 use crate::hook::{App, Event, Moment};
 
 const MARKS_DIR: &str = "opened-sessions";
+const LOOKS_AGAIN_AFTER: Duration = Duration::from_millis(200);
 pub const WAITS_FOR_THE_STORE: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +59,8 @@ pub struct Opened {
     thread: Option<String>,
     checkout: PathBuf,
     process: Option<Process>,
+    parent: Option<String>,
+    launched_by: Vec<String>,
     by: ReachedBy,
 }
 
@@ -87,6 +90,8 @@ impl Opened {
             thread: SessionIds::of(|name| std::env::var(name).ok()).thread,
             checkout: event.folder.clone(),
             process: event.app.session_process(),
+            parent: None,
+            launched_by: lane::launched_by(|name| std::env::var(name).ok()),
             by: ReachedBy::Hooks,
         })
     }
@@ -98,8 +103,61 @@ impl Opened {
             thread: ids.thread.clone(),
             checkout: checkout.to_path_buf(),
             process: Process::parent(),
+            parent: None,
+            launched_by: lane::launched_by(|name| std::env::var(name).ok()),
             by: ReachedBy::Tools,
         })
+    }
+
+    pub fn parent_of_a_server(
+        &mut self,
+        store: &Store,
+        an_ending_one_has: Duration,
+    ) -> anyhow::Result<Option<String>> {
+        self.find_its_parent(store)?;
+        let app = self.app.to_string();
+        let began = os::call_began();
+        while self.parent.is_none() {
+            let other = tracker::other_session_running_in_its_thread(
+                store.sql()?,
+                &self.reached(&app),
+                Process::still_runs,
+            )?;
+            if other.is_none() || began.elapsed() >= an_ending_one_has {
+                self.parent = other;
+                break;
+            }
+            std::thread::sleep(LOOKS_AGAIN_AFTER);
+        }
+        Ok(self.parent.clone())
+    }
+
+    pub fn parent_of_a_server_that_knows_no_session(
+        store: &Store,
+        thread: Option<&str>,
+    ) -> anyhow::Result<Option<String>> {
+        let process = Process::parent();
+        let of = Identity {
+            session: None,
+            thread,
+            process,
+        };
+        Ok(tracker::session_that_started(
+            store.sql()?,
+            &of,
+            &above(process),
+            &[],
+        )?)
+    }
+
+    fn find_its_parent(&mut self, store: &Store) -> anyhow::Result<()> {
+        self.parent = tracker::session_that_started(
+            store.sql()?,
+            &self.reached(&self.app.to_string()).identity(),
+            &above(self.process),
+            &self.launched_by,
+        )?;
+        Ok(())
     }
 
     fn mark_path(&self, state_dir: &Path) -> PathBuf {
@@ -156,12 +214,13 @@ impl Opened {
         if let Some(top) = checkout {
             self.checkout = top.to_path_buf();
         }
+        self.find_its_parent(store)?;
         let session = self.reaches(|reached| OpenedSessions::new(store).hook_ran(reached, now))?;
         Ok(session.id)
     }
 
     fn record_a_hook(
-        &self,
+        &mut self,
         moment: &Moment,
         state_dir: &Path,
         now: Timestamp,
@@ -173,6 +232,7 @@ impl Opened {
             })?;
             return Ok(None);
         }
+        self.find_its_parent(&store)?;
         let session =
             self.reaches(|reached| OpenedSessions::new(&mut store).hook_ran(reached, now))?;
         self.seen(&mut store, state_dir, &session, now);
@@ -212,14 +272,19 @@ impl Opened {
         &self,
         record: impl FnOnce(&Reached<'_>) -> Result<T, tracker::Error>,
     ) -> anyhow::Result<T> {
-        Ok(record(&Reached {
-            app: &self.app.to_string(),
+        Ok(record(&self.reached(&self.app.to_string()))?)
+    }
+
+    fn reached<'a>(&'a self, app: &'a str) -> Reached<'a> {
+        Reached {
+            app,
             session: &self.session,
             thread: self.thread.as_deref(),
             checkout: &self.checkout,
             process: self.process,
+            parent: self.parent.as_deref(),
             by: self.by,
-        })?)
+        }
     }
 
     fn ended(
@@ -275,6 +340,12 @@ fn refuses_this_build(error: &anyhow::Error) -> bool {
         error.downcast_ref::<store::Error>(),
         Some(store::Error::SchemaTooNew { .. } | store::Error::RunOnAnotherBuild { .. })
     )
+}
+
+fn above(process: Option<Process>) -> Vec<Process> {
+    process
+        .map(|process| process.ancestors())
+        .unwrap_or_default()
 }
 
 fn forget(mark: &Path) {

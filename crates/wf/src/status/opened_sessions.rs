@@ -323,6 +323,7 @@ mod tests {
                 thread: None,
                 checkout: Path::new("/repo"),
                 process,
+                parent: None,
                 by,
             };
             sessions.hook_ran(&reached, started).unwrap();

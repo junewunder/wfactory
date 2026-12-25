@@ -659,6 +659,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      While another process holds the database locked, each handler waits for it at most 0.3 seconds in all; after that one that needs the store fails.
      A guard's `looks_again` waits as long as `hook_limits` lets it.
      These hooks and the tool server keep one record per session someone opened, in the table `opened_session`; a lane's session has none.
+     Its `parent` is the id of the session that started it, if one did.
      A hook writes it while the handlers run and within the same limit, so a session's first handlers may run before it is there.
      The log's `hook` and `mcp.owner_session_started` lines carry its id as `opened_session`, so key what you keep about such a session by that id: a server's own id changes when the server is replaced.
      A session is `unknown` once it went silent and its process is gone, which is noticed when another session is recorded, so an `open` one with an old `seen_at` may be over.
@@ -1087,8 +1088,16 @@ Today it does not, in these ways:
   A `take` of the unit then gives a prompt that says how the job ended.
   A lane may take the unit first, and starts a fresh session with the same news: the command then says that a lane has it.
   An owner's other jobs stop at its submit or its end.
-  A server that replaces one for the same session reaches them, but a `claude -p` inside a thread does not, and neither does a server started anew for a session with no id.
+  A server that replaces one for the same session reaches them, but one started anew for a session with no id does not.
   When the state moves to a newer wf build, that build takes over the session's server, jobs and unit by itself, so nobody reconnects.
+- **A session it starts is its child.**
+  A `claude -p` run from its shell inherits the thread's id, yet works under its own session id: its jobs end with it, it cannot reach its parent's, and `take` is refused, since units belong to the parent.
+  It may run checks.
+  wf knows it by a recorded session of the same thread above it in the process tree, by another id in `CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS`, or by another session of the thread that was on record first and still runs in another process.
+  That variable also names the session itself, and hooks do not get it.
+  A server with no session id, as in Codex, goes by the process tree and what its app's hooks recorded: started under a recorded session of its thread it holds nothing in the thread's name, and its jobs end with that server.
+  Such a child that left its parent's process tree is not known, and works as the thread.
+  A thread whose conversation gets a new id, as after clearing it, keeps its jobs and its unit.
 - **No limits or pauses.**
   A lane's session has a time limit, is stopped after long silence, and is held back when the plan's usage runs low.
   An owner's has none of these, except that a factory can set `Factory::holds_takes_while_paused` (off by default) to refuse a `take` that would claim a unit while the default worker's plan is paused by the rule lanes use, in a mixed factory too.

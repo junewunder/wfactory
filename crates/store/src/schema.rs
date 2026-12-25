@@ -1743,6 +1743,11 @@ CREATE TABLE left_job (
 ",
         then: None,
     },
+    Migration {
+        name: "opened_session_parent",
+        sql: "ALTER TABLE opened_session ADD COLUMN parent TEXT CHECK (parent IS NULL OR (length(parent) > 0 AND parent != session));",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {

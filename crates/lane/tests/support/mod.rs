@@ -1488,6 +1488,7 @@ impl Harness {
             ids: lane::SessionIds {
                 session: Some(String::from("claude-test")),
                 thread: Some(String::from("test")),
+                parent: None,
                 t3_home: None,
                 claude_projects: None,
             },
