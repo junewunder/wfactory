@@ -91,7 +91,10 @@ fn the_guard_flushes_every_row_before_the_process_exits() {
         &conn,
         "SELECT name FROM event WHERE name <> 'build.hashed' ORDER BY id",
     );
-    assert_eq!(names, vec!["unit.added", "cmd.end"]);
+    assert_eq!(
+        names,
+        vec!["factories_here.entered", "unit.added", "cmd.end"]
+    );
 }
 
 fn stderr_of(state_dir: &Path, args: &[&str]) -> String {

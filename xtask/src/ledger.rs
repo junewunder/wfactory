@@ -125,6 +125,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A branch on the remote is deleted only where the factory asked for it",
     },
     Promise {
+        name: "looking-at-every-factory-changes-none",
+        opening: "`status --machine`, with no name after it, changes no file of any factory it shows",
+    },
+    Promise {
         name: "a-named-backup-is-whole",
         opening: "A backup has its name only once it is whole",
     },

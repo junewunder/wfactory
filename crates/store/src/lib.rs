@@ -5,6 +5,7 @@ mod error;
 mod restored;
 mod revision;
 mod schema;
+mod untouched;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,7 @@ pub use crate::schema::{
 };
 #[cfg(feature = "older-stores")]
 pub use crate::schema::{copy_a_new_store_to, create_as_of, rewrite_as_of};
+pub use crate::untouched::Untouched;
 
 pub const OPEN_RETRIED_FOR: Duration = Duration::from_secs(5);
 

@@ -7,15 +7,31 @@ use store::Store;
 pub const DATABASE_FILE: &str = "state.db";
 
 pub fn open_store(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
-    open_store_with(state_dir, now, Store::open)
+    listed(state_dir, open_store_with(state_dir, now, Store::open))
 }
 
 pub fn open_store_as_it_stands(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
-    open_store_with(state_dir, now, Store::open_as_it_stands)
+    listed(
+        state_dir,
+        open_store_with(state_dir, now, Store::open_as_it_stands),
+    )
 }
 
 pub fn open_store_to_show(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
-    open_store_with(state_dir, now, Store::open_to_show)
+    listed(
+        state_dir,
+        open_store_with(state_dir, now, Store::open_to_show),
+    )
+}
+
+pub fn open_store_being_restored(staging: &Path, now: Timestamp) -> anyhow::Result<Store> {
+    open_store_with(staging, now, Store::open)
+}
+
+fn listed(state_dir: &Path, opened: anyhow::Result<Store>) -> anyhow::Result<Store> {
+    let store = opened?;
+    crate::factories_here::enter(state_dir, &store);
+    Ok(store)
 }
 
 pub fn open_store_to_move_the_run(
@@ -23,12 +39,13 @@ pub fn open_store_to_move_the_run(
     now: Timestamp,
     mut while_nobody_writes: impl FnMut(&store::Standing<'_>) -> anyhow::Result<()>,
 ) -> anyhow::Result<Store> {
-    open_store_with(state_dir, now, |path, id_if_new| {
+    let opened = open_store_with(state_dir, now, |path, id_if_new| {
         Store::open_to_move_the_run(path, id_if_new, &mut |standing| {
             while_nobody_writes(standing)
                 .map_err(anyhow::Error::reallocate_into_boxed_dyn_error_without_backtrace)
         })
-    })
+    });
+    listed(state_dir, opened)
 }
 
 fn open_store_with(

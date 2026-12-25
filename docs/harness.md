@@ -445,6 +445,10 @@ Everything it promises nothing about is the factory's own Rust.
   A branch stays while an open pull request comes from it or uses it as its base, and one made for a GitHub issue stays until GitHub says that issue is closed.
   Branches of units in any other state, and those this factory has no unit for, are never touched.
   A round the remote or GitHub does not answer fails by itself and changes no landing; the next one tries again.
+- `status --machine`, with no name after it, changes no file of any factory it shows.
+  It reads this machine's list, one file for each factory in `~/.local/state/wf/factories`, which a command writes when it opens a factory's state.
+  A state in a temporary folder or inside another factory's state directory is not entered, and neither is that of a trial.
+  A test that sets `WF_ADMISSION_DIR` has a list of its own in that folder, and none when the folder is inside a git checkout, where the list would count as a change of the work.
 - A backup has its name only once it is whole.
   `backup DIR` copies the state, the log and the commits of unfinished units into a new folder in DIR while lanes work, and `Factory::backs_up_every` has lanes do it and keep the newest few.
   Uncommitted work is in no backup.

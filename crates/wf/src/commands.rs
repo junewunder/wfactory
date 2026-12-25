@@ -25,8 +25,8 @@ use tracker_command::execute_tracker;
 
 pub use log::since_micros;
 pub use open_store::{
-    DATABASE_FILE, open_store, open_store_as_it_stands, open_store_to_move_the_run,
-    open_store_to_show,
+    DATABASE_FILE, open_store, open_store_as_it_stands, open_store_being_restored,
+    open_store_to_move_the_run, open_store_to_show,
 };
 pub use reports::tools_in_transcripts;
 pub(crate) use submit::{Submitted, SubmittedQuestion};
