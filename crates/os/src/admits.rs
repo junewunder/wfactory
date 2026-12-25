@@ -35,10 +35,14 @@ impl Admits {
     }
 
     pub(crate) fn meminfo(&self) -> PathBuf {
+        self.given_meminfo()
+            .unwrap_or_else(|| PathBuf::from(MEMINFO))
+    }
+
+    pub(crate) fn given_meminfo(&self) -> Option<PathBuf> {
         self.apart_in()
             .map(|dir| PathBuf::from(dir).join(MEMINFO_IN_ITS_FOLDER))
             .filter(|given| given.exists())
-            .unwrap_or_else(|| PathBuf::from(MEMINFO))
     }
 
     pub(crate) fn lock(&self) -> Result<PathBuf, Unreachable> {
