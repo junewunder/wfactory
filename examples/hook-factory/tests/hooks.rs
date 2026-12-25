@@ -21,12 +21,30 @@ impl Checkout {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("repo");
         std::fs::create_dir_all(&root).unwrap();
-        let init = Command::new("git")
-            .args(["init", "-q", "-b", "main"])
-            .current_dir(&root)
-            .output()
-            .unwrap();
-        assert!(init.status.success(), "{init:?}");
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "seed",
+            ],
+            &["remote", "add", "origin", "."],
+        ] {
+            let ran = Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(ran.status.success(), "git {args:?}: {ran:?}");
+        }
         let state_dir = root.join(".wf");
         Checkout {
             dir,

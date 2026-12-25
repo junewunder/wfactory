@@ -257,6 +257,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "recap.transcript_unread",
     "restore.timer_left: it finds its command ended and runs nothing",
     "roles.not_shared",
+    "remote.not_asked",
     "remote_branch.kept",
     "run.branch_kept",
     "run.lane_left_down",

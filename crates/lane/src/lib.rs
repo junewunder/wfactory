@@ -7,6 +7,7 @@ mod ask_owner;
 mod at_down;
 mod attempt_steps;
 mod base_commits;
+mod base_on_remote;
 mod began;
 mod being_checked;
 mod blame;
@@ -180,6 +181,7 @@ pub use crate::attempt_steps::{
 pub use crate::base_commits::{
     BASE_COMMIT_BODY_CHARS, BASE_COMMIT_SUBJECT_CHARS, BASE_COMMITS_IN_ALL, BASE_COMMITS_PER_FILE,
 };
+pub use crate::base_on_remote::BaseOnRemote;
 pub use crate::being_checked::{
     BEING_CHECKED_FOR, BEING_CHECKED_REFS, LEFT_TO_ITS_LANE, SAID_AGAIN_EVERY, SETTLES_CONFLICTS,
     STACK_LANDER_RUNS_REFS,
