@@ -1,12 +1,15 @@
 use std::path::{Path, PathBuf};
 
+use super::printed::names_printed;
 use super::services::{self, Ended};
 use crate::backup::WF_REFS;
 use crate::first_look::work_tree::{WorkTree, repository_of};
 use crate::guard::{Asked, where_it_is_or_would_be};
 use crate::hook::{Event, Moment};
 use crate::report::shell::git::{self, GitWords, with_home};
-use crate::report::shell::{FILLED_IN_LATER, RanIn, commands_find_runs, normal, typed};
+use crate::report::shell::{
+    FILLED_IN_LATER, Flags, RanIn, commands_find_runs, flags, normal, typed,
+};
 
 const SQLITE: &str = "sqlite3";
 const ONLY_READS: &str = "readonly";
@@ -26,13 +29,18 @@ const URI: &str = "file:";
 const URI_ONLY_READS: [&str; 3] = ["mode=ro", "immutable=1", "mode=memory"];
 
 const GIT: &str = "git";
-const FIND: &str = "find";
+const GIT_COPIES: [(&str, Flags, &str); 2] = [
+    ("archive", flags("o", &["output"]), "output"),
+    (
+        "format-patch",
+        flags("o", &["output-directory"]),
+        "output-directory",
+    ),
+];
+pub(super) const FIND: &str = "find";
 const CHANGE_EACH_OPERAND: [&str; 7] =
     ["mkdir", "mv", "rm", "rmdir", "shred", "truncate", "unlink"];
 const FIND_FLAGS_BEFORE_ITS_FOLDERS: [&str; 3] = ["-H", "-L", "-P"];
-const PRINT_THE_NAMES_GIVEN: [&str; 5] = ["dirname", "echo", "printf", "readlink", "realpath"];
-const SEARCHES: [&str; 4] = ["egrep", "fgrep", "grep", "rg"];
-const PRINT_ONLY_NAMES: [&str; 3] = ["--files", "--files-with-matches", "--files-without-match"];
 const LETTERS_BEFORE_A_VALUE: [char; 4] = ['S', 'g', 'm', 'o'];
 const TAKE_A_FOLDER_FIRST: [&str; 4] = ["cp", "install", "ln", "mv"];
 const TARGET_FOLDER: &str = "--target-directory";
@@ -167,7 +175,7 @@ pub fn is_known_only_when_it_runs(word: &str) -> bool {
     word.contains(['$', '`']) || word.contains("{}")
 }
 
-fn place(folder: Option<&Path>, word: &str) -> Option<PathBuf> {
+pub(super) fn place(folder: Option<&Path>, word: &str) -> Option<PathBuf> {
     let word = with_home(&[word.to_owned()], std::env::home_dir().as_deref()).remove(0);
     let path = Path::new(&word);
     if word.is_empty() || is_known_only_when_it_runs(&word) {
@@ -293,7 +301,7 @@ fn folder_named_first(args: &[String]) -> Option<&str> {
     None
 }
 
-fn starting_folders(args: &[String]) -> Vec<&str> {
+pub(super) fn starting_folders(args: &[String]) -> Vec<&str> {
     let folders: Vec<&str> = args
         .iter()
         .map(String::as_str)
@@ -304,30 +312,6 @@ fn starting_folders(args: &[String]) -> Vec<&str> {
         vec!["."]
     } else {
         folders
-    }
-}
-
-fn names_printed<'a>(program: &str, args: &'a [String]) -> Option<Vec<&'a str>> {
-    let operands = || args.iter().filter(|word| !word.starts_with('-'));
-    let prints_only_names = |word: &String| {
-        PRINT_ONLY_NAMES.contains(&word.as_str())
-            || word
-                .strip_prefix('-')
-                .is_some_and(|letters| !letters.starts_with('-') && letters.contains(['l', 'L']))
-    };
-    match program {
-        FIND => Some(starting_folders(args)),
-        "ls" if operands().next().is_none() => Some(vec!["."]),
-        "ls" => Some(operands().map(String::as_str).collect()),
-        _ if PRINT_THE_NAMES_GIVEN.contains(&program) => Some(
-            operands()
-                .flat_map(|word| word.split_whitespace())
-                .collect(),
-        ),
-        _ if SEARCHES.contains(&program) && args.iter().any(prints_only_names) => {
-            Some(operands().map(String::as_str).collect())
-        }
-        _ => None,
     }
 }
 
@@ -362,16 +346,12 @@ fn names_piped_into(found: &RanIn) -> Vec<String> {
             vec![before.ran.args.clone()]
         };
         let program = before.ran.program.as_str();
-        let printed: Option<Vec<Vec<&str>>> = calls
+        let printed: Option<Vec<Vec<String>>> = calls
             .iter()
-            .map(|args| names_printed(program, args))
+            .map(|args| names_printed(program, args, before.folder.as_deref()))
             .collect();
         if let Some(printed) = printed {
-            names = printed
-                .concat()
-                .into_iter()
-                .filter_map(|word| named_wholly(before.folder.as_deref(), word))
-                .collect();
+            names = printed.concat();
         } else if takes_the_names {
             names.clear();
         }
@@ -379,7 +359,7 @@ fn names_piped_into(found: &RanIn) -> Vec<String> {
     names
 }
 
-fn named_wholly(folder: Option<&Path>, word: &str) -> Option<String> {
+pub(super) fn named_wholly(folder: Option<&Path>, word: &str) -> Option<String> {
     let there = place_that_goes(folder, &before_the_pattern(word))?;
     Some(there.to_string_lossy().into_owned())
 }
@@ -554,12 +534,23 @@ impl Git<'_> {
         }
     }
 
+    fn copy_written(&self) -> Option<PathBuf> {
+        let (_, flags, into) = GIT_COPIES
+            .iter()
+            .find(|(name, ..)| *name == self.words.name)?;
+        let words: Vec<&str> = self.words.args.iter().map(String::as_str).collect();
+        let (given, _) = flags.read_among_operands(&words);
+        place(self.folder.as_deref(), given.value(&["o", into])?)
+    }
+
     fn places_changed(&self) -> Vec<PathBuf> {
         let folder = self.folder.as_deref();
         let around = folder.and_then(WorkTree::around);
         let mut places = Vec::new();
         if let Some(tree) = &around {
-            if !LEAVE_THE_WORK_TREE.contains(&self.words.name) {
+            if let Some(copy) = self.copy_written() {
+                places.push(copy);
+            } else if !LEAVE_THE_WORK_TREE.contains(&self.words.name) {
                 places.push(tree.folder().to_path_buf());
             }
             for branch in self.branch_changed() {

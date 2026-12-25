@@ -124,6 +124,20 @@ pub(super) fn only_reads(name: &str, args: &[String]) -> bool {
     }
 }
 
+pub(super) fn only_prints_a_copy(name: &str, args: &[String]) -> bool {
+    let mut options = args.iter().take_while(|arg| *arg != "--");
+    let prints = match name {
+        "archive" => !options.any(|arg| {
+            arg.strip_prefix('-')
+                .is_some_and(|letters| !letters.starts_with('-') && letters.contains('o'))
+        }),
+        "format-patch" => options.any(|arg| arg == "--stdout"),
+        "merge-tree" => true,
+        _ => false,
+    };
+    prints && !writes_a_file_or_runs_a_program(name, args)
+}
+
 pub(super) fn writes_a_file_or_runs_a_program(name: &str, args: &[String]) -> bool {
     let options = args.iter().take_while(|arg| *arg != "--");
     let mut options = options.filter_map(|arg| arg.strip_prefix('-').map(|rest| (arg, rest)));

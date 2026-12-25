@@ -28,7 +28,7 @@ const NEVER_READS_ITS_INPUT: [&str; 48] = [
     "type",
 ];
 
-struct Flags {
+pub(crate) struct Flags {
     short_with_a_value: &'static str,
     short_with_a_value_only_attached: &'static str,
     long: Long,
@@ -46,7 +46,10 @@ struct Wrapper {
     is_told_when_it_runs_nothing: bool,
 }
 
-const fn flags(short_with_a_value: &'static str, long: &'static [&'static str]) -> Flags {
+pub(crate) const fn flags(
+    short_with_a_value: &'static str,
+    long: &'static [&'static str],
+) -> Flags {
     Flags {
         short_with_a_value,
         short_with_a_value_only_attached: "",
@@ -223,22 +226,22 @@ const CONTAINER_FLAGS: Flags = Flags {
     ]),
 };
 
-struct Flag<'a> {
+pub(crate) struct Flag<'a> {
     name: &'a str,
     value: Option<&'a str>,
 }
 
-struct Given<'a> {
+pub(crate) struct Given<'a> {
     flags: Vec<Flag<'a>>,
     taken: usize,
 }
 
 impl<'a> Given<'a> {
-    fn has(&self, names: &[&str]) -> bool {
+    pub(crate) fn has(&self, names: &[&str]) -> bool {
         self.flags.iter().any(|flag| names.contains(&flag.name))
     }
 
-    fn value(&self, names: &[&str]) -> Option<&'a str> {
+    pub(crate) fn value(&self, names: &[&str]) -> Option<&'a str> {
         self.flags
             .iter()
             .rev()
@@ -266,6 +269,28 @@ impl Flags {
             taken += usize::from(takes_the_next && next.is_some());
         }
         Given { flags, taken }
+    }
+
+    pub(crate) fn read_among_operands<'a>(&self, words: &[&'a str]) -> (Given<'a>, Vec<&'a str>) {
+        let mut flags = Vec::new();
+        let mut operands = Vec::new();
+        let mut rest = words;
+        loop {
+            let given = self.read(rest);
+            let (read, after) = rest.split_at(given.taken);
+            flags.extend(given.flags);
+            if read.last() == Some(&ENDS_THE_FLAGS) {
+                operands.extend(after);
+                break;
+            }
+            let Some((operand, after)) = after.split_first() else {
+                break;
+            };
+            operands.push(*operand);
+            rest = after;
+        }
+        let taken = words.len();
+        (Given { flags, taken }, operands)
     }
 
     fn read_long<'a>(

@@ -235,6 +235,7 @@ fn the_state_directory_is_read_and_never_written() {
 #[test]
 fn names_handed_on_by_find_or_xargs_are_held_to_the_same() {
     let world = World::new();
+    std::fs::create_dir_all(world.at(".wf/jobs")).unwrap();
     let who = Who::SomeoneOpened;
     for command in [
         "find .wf/jobs -name '*.out' -exec rm {} +",
@@ -253,6 +254,60 @@ fn names_handed_on_by_find_or_xargs_are_held_to_the_same() {
     }
     let own = "find . -name '*.orig' -exec rm {} + && ls -d *.tmp | xargs rm";
     world.passes(Who::TheLaneOf(1), own);
+}
+
+#[test]
+fn a_state_path_that_is_only_searched_for_is_no_file_handed_on() {
+    let world = World::new();
+    let who = Who::SomeoneOpened;
+    for command in [
+        "grep -rl '.wf/jobs' docs | xargs sed -i 's#.wf/jobs#.wf/runs#'",
+        "rg -l .wf/state.db crates | xargs sed -i s/a/b/",
+        "find docs -type f | xargs grep -l .wf/jobs | xargs sed -i s/a/b/",
+    ] {
+        world.passes(who, command);
+    }
+    let removes_what_it_found = "find .wf/jobs | xargs grep -l failed | xargs rm";
+    world.refuses(who, removes_what_it_found, "state directory");
+}
+
+#[test]
+fn names_ls_prints_of_a_folder_are_taken_from_where_the_next_command_runs() {
+    let world = World::new();
+    std::fs::create_dir_all(world.at(".wf/jobs")).unwrap();
+    let who = Who::SomeoneOpened;
+    for command in [
+        "ls .wf/jobs | xargs -I{} cp .wf/jobs/{} {}",
+        "ls .wf/jobs | xargs -I{} sh -c 'tail -n 5 .wf/jobs/{} > {}'",
+    ] {
+        world.passes(who, command);
+    }
+    for command in [
+        "ls -d .wf/jobs/* | xargs rm",
+        "ls .wf/jobs/* | xargs rm",
+        "ls .wf/jobs | xargs -I{} rm .wf/jobs/{}",
+        "cd .wf/jobs && ls | xargs rm",
+    ] {
+        world.refuses(who, command, "state directory");
+    }
+}
+
+#[test]
+fn a_copy_of_another_lanes_work_is_taken_without_changing_its_tree() {
+    let world = World::new();
+    let lane = Who::TheLaneOf(1);
+    for copies in [
+        "format-patch --stdout main",
+        "format-patch -o /tmp/copy main",
+        "archive HEAD | tar -x -C /tmp/copy",
+        "merge-tree --write-tree main HEAD",
+    ] {
+        world.passes(lane, &format!("git -C ../unit-2-a1 {copies}"));
+    }
+    for writes in ["format-patch main", "archive -o one.tar HEAD"] {
+        let command = format!("git -C ../unit-2-a1 {writes}");
+        world.refuses(lane, &command, "of unit 2");
+    }
 }
 
 #[test]

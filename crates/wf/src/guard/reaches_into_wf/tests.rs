@@ -128,6 +128,23 @@ fn names_that_find_or_xargs_hands_on_are_the_places_the_command_changes() {
         "echo state/jobs/1.out | xargs rm",
         "bash -c 'ls -d state/jobs/* | xargs rm'",
         "cp -t state/jobs a b",
+        "ls state/jobs/* | xargs rm",
+        "ls state/jobs | xargs -I{} rm state/jobs/{}",
+        "ls state/jobs | xargs -I{} sh -c 'echo a > state/jobs/{}'",
+        "ls state/jobs | xargs -I{} grep -l failed state/jobs/{} | xargs rm",
+        "ls copies | xargs -I{} cp copies/{} state/jobs/{}",
+        "cd state/jobs && ls | xargs rm",
+        "cd state/jobs && ls . | xargs rm",
+        "find state/jobs -printf '%p\\n' | xargs rm",
+        "cd state/jobs && find . -printf '%P\\n' | xargs rm",
+        "grep -rl failed state/jobs | xargs rm",
+        "grep -rle failed state/jobs | xargs rm",
+        "grep -l --regexp failed state/jobs/1.out | xargs rm",
+        "grep -L failed -m 1 -- state/jobs/1.out | xargs rm",
+        "cd state/jobs && grep -rl failed | xargs rm",
+        "cd state/jobs && rg -l failed | xargs rm",
+        "rg --files state/jobs | xargs rm",
+        "rg -l -g '*.out' failed state/jobs | xargs rm",
     ] {
         assert!(changes_it(command), "{command}");
     }
@@ -144,6 +161,20 @@ fn names_that_find_or_xargs_hands_on_are_the_places_the_command_changes() {
         "ls state/jobs; ls copies/* | xargs rm",
         "find state/jobs | xargs cat | xargs rm",
         "ls state/jobs | xargs -I{} mkdir -p /elsewhere/{}",
+        "ls state/jobs | xargs -I{} cp state/jobs/{} {}",
+        "ls -1 state/jobs/ | xargs -I{} cp state/jobs/{} {}",
+        "cd state/jobs && ls | xargs -I{} cp {} ../../{}",
+        "ls state/jobs | xargs -I{} sh -c 'tail -n 5 state/jobs/{} > {}'",
+        "ls -I state copies | xargs rm",
+        "find state/jobs -printf '%f\\n' | xargs -I{} cp state/jobs/{} {}",
+        "grep -rl 'state/jobs' docs | xargs sed -i 's#state/jobs#state/runs#'",
+        "grep -rl -e state/jobs docs | xargs sed -i s/a/b/",
+        "grep -rl --regexp state/jobs docs | xargs sed -i s/a/b/",
+        "grep -rlf state/patterns docs | xargs sed -i s/a/b/",
+        "rg -l state/state.db crates | xargs sed -i s/a/b/",
+        "rg -l state/state.db | xargs sed -i s/a/b/",
+        "rg -L state/state.db crates | xargs sed -i s/a/b/",
+        "find docs -type f | xargs grep -l state/jobs | xargs sed -i s/a/b/",
     ] {
         assert!(!changes_it(command), "{command}");
     }
@@ -181,8 +212,11 @@ fn a_branch_moved_from_elsewhere_reaches_the_work_tree_that_has_it_out() {
     git(&["commit", "-q", "--allow-empty", "-m", "first"]);
     git(&["worktree", "add", "-q", "-b", "topic", "../one"]);
     let tree: PathBuf = top.with_file_name("one");
-    let reaches_it =
-        |command: &str| reached_by(command, &top).contains(&Reach::Place(tree.clone()));
+    let reaches_it = |command: &str| {
+        reached_by(command, &top)
+            .iter()
+            .any(|reach| matches!(reach, Reach::Place(place) if place.starts_with(&tree)))
+    };
     for command in [
         "git branch -M topic other",
         "git update-ref refs/heads/topic HEAD~1",
@@ -199,6 +233,11 @@ fn a_branch_moved_from_elsewhere_reaches_the_work_tree_that_has_it_out() {
         "git -C ../one tag v1",
         "git -C ../one tag -d v1",
         "git -C ../one clean -fd",
+        "git -C ../one format-patch main",
+        "git -C ../one format-patch -o patches main",
+        "git -C ../one archive -o one.tar HEAD",
+        "git -C ../one archive --output=one.tar HEAD",
+        "git archive -vo ../one/main.tar HEAD",
     ] {
         assert!(reaches_it(command), "{command}");
     }
@@ -219,6 +258,12 @@ fn a_branch_moved_from_elsewhere_reaches_the_work_tree_that_has_it_out() {
         "git -C ../one tag -n",
         "git -C ../one clean -ndx",
         "git -C ../one reset --help",
+        "git -C ../one format-patch --stdout main",
+        "git -C ../one format-patch -o /elsewhere main",
+        "git -C ../one archive HEAD | tar -x -C /elsewhere",
+        "git -C ../one archive --format=tar --prefix=one/ HEAD",
+        "git -C ../one archive -o /elsewhere/one.tar HEAD",
+        "git -C ../one merge-tree --write-tree main topic",
     ] {
         assert!(!reaches_it(command), "{command}");
     }

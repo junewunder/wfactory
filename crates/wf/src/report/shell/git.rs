@@ -144,6 +144,7 @@ pub(crate) fn only_looks(args: &[String]) -> bool {
             asks_for_help(name, args)
                 || only_reads::only_reads(name, args)
                 || acts::only_lists(name, args)
+                || only_reads::only_prints_a_copy(name, args)
         }
     })
 }
