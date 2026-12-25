@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::Error;
 use std::path::{Path, PathBuf};
@@ -15,9 +15,11 @@ use crate::{
 };
 
 const PROC: &str = "/proc";
+const PASSES_OVER_PROC_AT_MOST: usize = 100;
 const LSOF: &str = "/usr/sbin/lsof";
 const LSOF_TELLS_PIDS_AND_NAMES: [&str; 6] = ["-n", "-P", "-w", "-F", "pn", "--"];
 const LSOF_ANSWERS_WITHIN: Duration = Duration::from_secs(5);
+const READS_IN_A_LOOK_AT_MOST: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Holding {
@@ -70,20 +72,42 @@ impl Table for ThisMachine {
 }
 
 fn holdings_in_proc() -> std::io::Result<Vec<Holding>> {
-    let pids = std::fs::read_dir(PROC)?
-        .flatten()
-        .filter_map(|entry| entry.file_name().to_str()?.parse().ok());
-    Ok(pids
-        .flat_map(|pid: u32| {
-            std::fs::read_dir(format!("{PROC}/{pid}/fd"))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|fd| std::fs::read_link(fd.path()).ok())
-                .filter(|file| is_given_to_a_job(file))
-                .map(move |file| Holding { pid, file })
-        })
-        .collect())
+    let every_pid = || {
+        let entries = std::fs::read_dir(PROC)?.flatten();
+        Ok(entries
+            .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+            .collect())
+    };
+    held_by_each(every_pid, |pid| {
+        std::fs::read_dir(format!("{PROC}/{pid}/fd"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+            .filter(|file| is_given_to_a_job(file))
+            .collect()
+    })
+}
+
+fn held_by_each(
+    every_pid: impl Fn() -> std::io::Result<Vec<u32>>,
+    held_by: impl Fn(u32) -> Vec<PathBuf>,
+) -> std::io::Result<Vec<Holding>> {
+    let mut asked = BTreeSet::new();
+    let mut holdings = Vec::new();
+    for _ in 0..PASSES_OVER_PROC_AT_MOST {
+        let mut pids = every_pid()?;
+        pids.retain(|pid| asked.insert(*pid));
+        if pids.is_empty() {
+            return Ok(holdings);
+        }
+        for pid in pids {
+            holdings.extend(held_by(pid).into_iter().map(|file| Holding { pid, file }));
+        }
+    }
+    Err(Error::other(
+        "new processes kept starting while they were read",
+    ))
 }
 
 fn holdings_told_by_lsof(lsof: &Path, all_jobs: &Path) -> std::io::Result<Vec<Holding>> {
@@ -127,6 +151,26 @@ pub(crate) enum Left {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holders {
+    NotAsked,
+    AllListed,
+    SomeEnded,
+    Unread,
+}
+
+#[derive(Debug)]
+struct Seen {
+    running: Vec<ListedProcess>,
+    holders: Holders,
+}
+
+impl Seen {
+    fn may_miss_some(&self) -> bool {
+        matches!(self.holders, Holders::SomeEnded | Holders::Unread)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ending {
     NotYet,
     Asked { kill_at: Option<Instant> },
@@ -140,8 +184,9 @@ pub(crate) struct JobProcesses<T> {
     file: PathBuf,
     remembered: Vec<StartedProcess>,
     ending: Ending,
+    told: Vec<StartedProcess>,
     group_told: bool,
-    others_told: bool,
+    all_others_told: bool,
     unread: Option<String>,
 }
 
@@ -154,8 +199,9 @@ impl<T: Table> JobProcesses<T> {
             file,
             remembered: Vec::new(),
             ending: Ending::NotYet,
+            told: Vec::new(),
             group_told: false,
-            others_told: false,
+            all_others_told: false,
             unread: None,
         }
     }
@@ -184,19 +230,24 @@ impl<T: Table> JobProcesses<T> {
             Ending::Asked { .. } => Some(Signal::TERM),
         };
         let kills = signal == Some(Signal::KILL);
-        let asks_who_holds_the_file = kills || (signal.is_some() && !self.others_told);
-        let mut seen = self.running(asks_who_holds_the_file);
-        if signal.is_some() && !asks_who_holds_the_file && seen.as_ref().is_ok_and(Vec::is_empty) {
-            seen = self.running(true);
+        let asks_who_holds_the_file = kills || (signal.is_some() && !self.all_others_told);
+        let mut seen = self.seen(asks_who_holds_the_file);
+        if signal.is_some()
+            && !asks_who_holds_the_file
+            && seen.as_ref().is_ok_and(|seen| seen.running.is_empty())
+        {
+            seen = self.seen(true);
         }
         if let Some(signal) = signal {
-            self.tell(signal, seen.as_deref().ok());
+            self.tell(signal, seen.as_ref().ok());
         }
         match seen {
-            Ok(running) if running.is_empty() => Left::Nothing,
-            Ok(running) => {
-                Left::Processes(running.iter().map(|listed| listed.process.pid).collect())
+            Ok(seen) if !seen.running.is_empty() => {
+                let pids = seen.running.iter().map(|listed| listed.process.pid);
+                Left::Processes(pids.collect())
             }
+            Ok(seen) if seen.may_miss_some() => Left::Unread,
+            Ok(_) => Left::Nothing,
             Err(error) => {
                 self.unread = Some(error.to_string());
                 Left::Unread
@@ -208,58 +259,88 @@ impl<T: Table> JobProcesses<T> {
         let _ = self.table.signal_group(self.command, Signal::KILL);
     }
 
-    fn tell(&mut self, signal: Signal, running: Option<&[ListedProcess]>) {
+    fn tell(&mut self, signal: Signal, seen: Option<&Seen>) {
         let kills = signal == Signal::KILL;
-        let any = running.is_none_or(|running| !running.is_empty());
-        if any && (kills || !self.group_told) {
+        let any = seen.is_none_or(|seen| !seen.running.is_empty());
+        let tells_the_group = any && (kills || !self.group_told);
+        if tells_the_group {
             let _ = self.table.signal_group(self.command, signal);
             self.group_told = true;
         }
-        let Some(running) = running else {
+        let Some(seen) = seen else {
             return;
         };
-        if kills || !self.others_told {
-            for listed in running.iter().filter(|listed| !self.is_in_group(listed)) {
-                if let Some(pid) = Pid::from_raw(listed.process.pid.cast_signed()) {
+        for listed in &seen.running {
+            let tells_it = if self.is_in_group(listed) {
+                tells_the_group
+            } else {
+                let tells_it =
+                    kills || !(self.all_others_told || is_among(&self.told, listed.process));
+                if let Some(pid) = Pid::from_raw(listed.process.pid.cast_signed())
+                    && tells_it
+                {
                     let _ = self.table.signal(pid, signal);
                 }
+                tells_it
+            };
+            if tells_it {
+                self.told.push(listed.process);
             }
-            self.others_told = true;
         }
+        self.all_others_told |= !seen.may_miss_some();
     }
 
-    fn running(
-        &mut self,
-        asks_who_holds_the_file: bool,
-    ) -> Result<Vec<ListedProcess>, ProcessesUnread> {
-        let holders = if asks_who_holds_the_file {
-            self.holders()
-        } else {
-            Vec::new()
-        };
+    fn seen(&mut self, asks_who_holds_the_file: bool) -> Result<Seen, ProcessesUnread> {
+        for _ in 1..READS_IN_A_LOOK_AT_MOST {
+            let seen = self.read(asks_who_holds_the_file)?;
+            if seen.holders != Holders::SomeEnded {
+                return Ok(seen);
+            }
+        }
+        let seen = self.read(asks_who_holds_the_file)?;
+        if seen.holders == Holders::SomeEnded {
+            self.unread = Some(String::from(
+                "processes that held the job's file kept ending before they were listed",
+            ));
+        }
+        Ok(seen)
+    }
+
+    fn read(&mut self, asks_who_holds_the_file: bool) -> Result<Seen, ProcessesUnread> {
+        let holders = asks_who_holds_the_file.then(|| self.table.holdings());
         let listed: BTreeMap<u32, ListedProcess> = self
             .table
             .list()?
             .into_iter()
             .map(|listed| (listed.process.pid, listed))
             .collect();
+        let has_ended = |pid: &u32| listed.get(pid).is_none_or(|listed| listed.ended);
+        let (pids, holders) = match holders {
+            None => (Vec::new(), Holders::NotAsked),
+            Some(Err(why)) => {
+                self.unread = Some(why);
+                (Vec::new(), Holders::Unread)
+            }
+            Some(Ok(holdings)) => {
+                let pids = self.holders_among(&holdings);
+                let holders = if pids.iter().any(has_ended) {
+                    Holders::SomeEnded
+                } else {
+                    Holders::AllListed
+                };
+                (pids, holders)
+            }
+        };
         let running: Vec<ListedProcess> = listed
             .values()
-            .filter(|process| !process.ended && self.is_of_the_job(process, &listed, &holders))
+            .filter(|process| !process.ended && self.is_of_the_job(process, &listed, &pids))
             .cloned()
             .collect();
         self.remembered = running.iter().map(|listed| listed.process).collect();
-        Ok(running)
+        Ok(Seen { running, holders })
     }
 
-    fn holders(&mut self) -> Vec<u32> {
-        let holdings = match self.table.holdings() {
-            Ok(holdings) => holdings,
-            Err(why) => {
-                self.unread = Some(why);
-                return Vec::new();
-            }
-        };
+    fn holders_among(&self, holdings: &[Holding]) -> Vec<u32> {
         let holds = |pid: u32, file: &Path| {
             holdings
                 .iter()
@@ -296,7 +377,7 @@ impl<T: Table> JobProcesses<T> {
             }
             known |= self.is_in_group(at)
                 || holders.contains(&at.process.pid)
-                || self.remembers(at.process);
+                || is_among(&self.remembered, at.process);
             above = listed.get(&at.parent);
         }
         known
@@ -305,18 +386,19 @@ impl<T: Table> JobProcesses<T> {
     fn is_in_group(&self, listed: &ListedProcess) -> bool {
         listed.group == Some(self.command.as_raw_pid().cast_unsigned())
     }
+}
 
-    fn remembers(&self, process: StartedProcess) -> bool {
-        self.remembered.iter().any(|seen| {
-            let apart = process.started_at.duration_since(seen.started_at).abs();
-            seen.pid == process.pid && apart <= START_READ_LATE_BY_AT_MOST
-        })
-    }
+fn is_among(seen: &[StartedProcess], process: StartedProcess) -> bool {
+    seen.iter().any(|seen| {
+        let apart = process.started_at.duration_since(seen.started_at).abs();
+        seen.pid == process.pid && apart <= START_READ_LATE_BY_AT_MOST
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
     use std::time::{Duration, Instant};
@@ -325,7 +407,10 @@ mod tests {
     use rustix::io::Errno;
     use rustix::process::{Pid, Signal};
 
-    use super::{Holding, JobProcesses, Left, Table, holdings_told_by_lsof, parse_lsof};
+    use super::{
+        Holding, JobProcesses, Left, READS_IN_A_LOOK_AT_MOST, Table, held_by_each,
+        holdings_told_by_lsof, parse_lsof,
+    };
     use crate::run::call_began;
     use crate::{ListedProcess, ProcessesUnread, StartedProcess};
 
@@ -343,6 +428,8 @@ mod tests {
         holdings: Vec<Holding>,
         signals: Vec<(&'static str, u32, Signal)>,
         unread: bool,
+        holders_unread: bool,
+        once_holders_are_read: VecDeque<(Vec<ListedProcess>, Vec<Holding>)>,
     }
 
     #[derive(Debug, Clone, Default)]
@@ -359,7 +446,16 @@ mod tests {
         }
 
         fn holdings(&self) -> Result<Vec<Holding>, String> {
-            Ok(self.0.borrow().holdings.clone())
+            let mut world = self.0.borrow_mut();
+            if world.holders_unread {
+                return Err(String::from("made up"));
+            }
+            let read = world.holdings.clone();
+            if let Some((listed, holdings)) = world.once_holders_are_read.pop_front() {
+                world.listed = listed;
+                world.holdings = holdings;
+            }
+            Ok(read)
         }
 
         fn signal(&self, process: Pid, signal: Signal) -> rustix::io::Result<()> {
@@ -387,11 +483,20 @@ mod tests {
         }
 
         fn holds(&self, pid: u32, files: &[&str]) {
-            let held = files.iter().map(|file| Holding {
-                pid,
-                file: PathBuf::from(file),
-            });
+            let held = files.iter().map(|file| holding(pid, file));
             self.0.borrow_mut().holdings.extend(held);
+        }
+
+        fn is_replaced_once_holders_are_read(
+            &self,
+            listed: impl IntoIterator<Item = ListedProcess>,
+            holder: u32,
+        ) {
+            let then = (
+                listed.into_iter().collect(),
+                vec![holding(holder, OWN_FILE)],
+            );
+            self.0.borrow_mut().once_holders_are_read.push_back(then);
         }
 
         fn signals(&self) -> Vec<(&'static str, u32, Signal)> {
@@ -401,6 +506,13 @@ mod tests {
         fn job(&self) -> JobProcesses<Fake> {
             let command = Pid::from_raw(COMMAND.cast_signed()).unwrap();
             JobProcesses::of(self.clone(), SUPERVISOR, command, PathBuf::from(OWN_FILE))
+        }
+    }
+
+    fn holding(pid: u32, file: &str) -> Holding {
+        Holding {
+            pid,
+            file: PathBuf::from(file),
         }
     }
 
@@ -559,12 +671,132 @@ mod tests {
     }
 
     #[test]
+    fn the_orphan_of_a_holder_that_ended_before_it_was_listed_is_found_and_told() {
+        let (now, kill_at) = times();
+        let ended_holders = [
+            vec![unreaped(command())],
+            vec![unreaped(command()), unreaped(process(70, INIT, 70))],
+        ];
+        for others in ended_holders {
+            let fake = Fake::default();
+            let mut job = fake.job();
+            fake.lists([unreaped(command()), process(70, INIT, 70)]);
+            fake.holds(70, &[OWN_FILE]);
+            let orphan = process(71, INIT, 70);
+            fake.is_replaced_once_holders_are_read(others.into_iter().chain([orphan]), 71);
+            job.end_and_kill_at(Some(kill_at));
+            assert_eq!(job.look(now), Left::Processes(vec![71]));
+            assert!(fake.signals().contains(&("process", 71, Signal::TERM)));
+            assert_eq!(job.why_unread(), None);
+        }
+    }
+
+    #[test]
+    fn holders_that_keep_ending_before_they_are_listed_are_never_said_to_be_gone() {
+        let fake = Fake::default();
+        let mut job = fake.job();
+        let (now, kill_at) = times();
+        let reads = u32::try_from(READS_IN_A_LOOK_AT_MOST).unwrap();
+        fake.lists([process(70, INIT, 70)]);
+        fake.holds(70, &[OWN_FILE]);
+        for pid in 71..=70 + reads {
+            fake.is_replaced_once_holders_are_read([process(pid, INIT, 70)], pid);
+        }
+        job.end_and_kill_at(Some(kill_at));
+        assert_eq!(job.look(now), Left::Unread);
+        assert!(job.why_unread().unwrap().contains("kept ending"));
+        assert_eq!(fake.signals(), []);
+        assert_eq!(job.look(now), Left::Processes(vec![70 + reads]));
+        assert!(
+            fake.signals()
+                .contains(&("process", 70 + reads, Signal::TERM))
+        );
+    }
+
+    #[test]
+    fn a_holder_that_is_listed_and_left_out_on_purpose_does_not_keep_the_job_open() {
+        let fake = Fake::default();
+        let mut job = fake.job();
+        let (now, kill_at) = times();
+        fake.lists([
+            unreaped(command()),
+            supervising(process(80, INIT, 79)),
+            process(81, 80, 81),
+        ]);
+        fake.holds(80, &[OWN_FILE]);
+        fake.holds(81, &[OWN_FILE]);
+        job.end_and_kill_at(Some(kill_at));
+        assert_eq!(job.look(now), Left::Nothing);
+        assert_eq!(fake.signals(), []);
+    }
+
+    #[test]
+    fn while_the_holders_cannot_be_read_nothing_is_said_to_be_gone_and_each_is_told_once() {
+        let fake = Fake::default();
+        let mut job = fake.job();
+        let (now, kill_at) = times();
+        fake.lists([command(), process(70, COMMAND, 70), process(71, INIT, 71)]);
+        fake.holds(71, &[OWN_FILE]);
+        fake.0.borrow_mut().holders_unread = true;
+        job.end_and_kill_at(Some(kill_at));
+        assert_eq!(job.look(now), Left::Processes(vec![COMMAND, 70]));
+        assert_eq!(
+            fake.signals(),
+            [
+                ("group", COMMAND, Signal::TERM),
+                ("process", 70, Signal::TERM)
+            ]
+        );
+        fake.lists([unreaped(command()), process(71, INIT, 71)]);
+        assert_eq!(job.look(now), Left::Unread);
+        assert!(job.why_unread().unwrap().contains("made up"));
+        assert_eq!(fake.signals(), []);
+
+        fake.0.borrow_mut().holders_unread = false;
+        fake.lists([
+            unreaped(command()),
+            process(70, INIT, 70),
+            process(71, INIT, 71),
+        ]);
+        fake.holds(70, &[OWN_FILE]);
+        assert_eq!(job.look(now), Left::Processes(vec![70, 71]));
+        assert_eq!(fake.signals(), [("process", 71, Signal::TERM)]);
+
+        let cleans_up = process(72, 71, 72);
+        fake.lists([process(71, INIT, 71), cleans_up]);
+        assert_eq!(job.look(now), Left::Processes(vec![71, 72]));
+        assert_eq!(fake.signals(), [], "what starts after the stop is not told");
+        job.look(kill_at);
+        assert_eq!(
+            fake.signals(),
+            [
+                ("group", COMMAND, Signal::KILL),
+                ("process", 71, Signal::KILL),
+                ("process", 72, Signal::KILL)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_holder_that_ends_while_the_holders_are_read_leaves_a_child_that_is_read_too() {
+        let has_forked = Cell::new(false);
+        let every_pid = || Ok(vec![if has_forked.get() { 71 } else { 70 }]);
+        let held_by = |pid| {
+            has_forked.set(true);
+            let files = (pid == 71).then(|| PathBuf::from(OWN_FILE));
+            files.into_iter().collect()
+        };
+        let read = held_by_each(every_pid, held_by).unwrap();
+        assert_eq!(read, [holding(71, OWN_FILE)]);
+
+        let last = Cell::new(0);
+        let always_a_new_one = || Ok(vec![last.replace(last.get() + 1)]);
+        assert!(held_by_each(always_a_new_one, |_| Vec::new()).is_err());
+    }
+
+    #[test]
     fn what_lsof_tells_names_each_holder_with_its_files() {
         let told = format!("p70\nf90\nn{OWN_FILE}\nf91\nn{INNER_FILE}\np71\nf90\nn{OWN_FILE}\n");
-        let holding = |pid, file: &str| Holding {
-            pid,
-            file: PathBuf::from(file),
-        };
         assert_eq!(
             parse_lsof(&told),
             [

@@ -430,3 +430,21 @@ fn what_closed_the_jobs_file_and_lost_its_parent_after_a_look_saw_it_is_gone_too
     assert_eq!(unit.ended().how, How::Exited { code: 0 });
     assert!(!runs(left));
 }
+
+#[test]
+fn what_a_daemon_leaves_by_forking_while_the_job_ends_is_gone_too() {
+    let units = [10, 20, 30, 40].map(|after_ms| {
+        let unit = Unit::new(&format!("forksat{after_ms}"));
+        let script =
+            format!("setsid sh -c 'sleep 0.0{after_ms}; sleep 300 & echo left-$!; exit' &");
+        unit.start(&["sh", "-c", &script]);
+        unit
+    });
+    for unit in units {
+        assert_eq!(unit.ended().how, How::Exited { code: 0 });
+        let output = std::fs::read_to_string(unit.output()).unwrap();
+        for left in output.lines().filter_map(|line| line.strip_prefix("left-")) {
+            assert!(!runs(left.parse().unwrap()), "{}: {left}", unit.name);
+        }
+    }
+}
