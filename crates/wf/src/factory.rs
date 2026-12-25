@@ -826,6 +826,8 @@ mod spelling_tests;
 mod unapproved_tests;
 
 #[cfg(test)]
+mod done_tests;
+#[cfg(test)]
 mod undo_tests;
 
 #[cfg(test)]

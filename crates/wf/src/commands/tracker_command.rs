@@ -1,6 +1,7 @@
 mod add;
 mod call_off;
 mod claim;
+mod done;
 mod drop;
 mod exempt;
 mod history;
@@ -25,6 +26,7 @@ use crate::cli::TrackerCommand;
 use crate::like::Given;
 use add::add;
 use claim::{claim, escalate, finish, release, renew};
+use done::done;
 use drop::drop_unit;
 use exempt::{exempt, unexempt};
 use label::label;
@@ -125,6 +127,11 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
         TrackerCommand::Park { id, note, wait } => park(call.unit(id)?, note, *wait, call),
         TrackerCommand::Unpark { id, note } => unpark(call.unit(id)?, note, call),
         TrackerCommand::Undo { id, note } => undo(call.unit(id)?, note, call),
+        TrackerCommand::Done {
+            id,
+            note,
+            on_my_word,
+        } => done(call.unit(id)?, note, *on_my_word, call),
         TrackerCommand::Drop { id, note, wait } => drop_unit(call.unit(id)?, note, *wait, call),
     }
 }

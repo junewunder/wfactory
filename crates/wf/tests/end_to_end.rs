@@ -1165,3 +1165,45 @@ fn find_says_where_a_word_is_and_what_it_searched_when_nothing_has_it() {
     assert_eq!(json["found"][0]["unit"], 1, "{json}");
     assert_eq!(json["found"][0]["in"], "note", "{json}");
 }
+
+#[test]
+fn a_stuck_unit_is_done_on_a_persons_word_only_when_it_is_given_and_show_tells_whose() {
+    let state = tempfile::tempdir().unwrap();
+    let state = state.path();
+    wf(state, &["tracker", "add", "Fold the map"]);
+    wf(state, &["tracker", "claim", "--holder", "me"]);
+    wf(
+        state,
+        &[
+            "tracker",
+            "escalate",
+            "1",
+            "--attempt",
+            "1",
+            "--reason",
+            "w",
+        ],
+    );
+    let refused = failing(state, &["tracker", "done", "1"]);
+    let refused = String::from_utf8(refused.stderr).unwrap();
+    assert!(refused.contains("--on-my-word"), "{refused}");
+    wf(
+        state,
+        &[
+            "tracker",
+            "done",
+            "1",
+            "--on-my-word",
+            "--note",
+            "sent by mail",
+        ],
+    );
+    let shown = String::from_utf8(wf(state, &["tracker", "show", "1"]).stdout).unwrap();
+    assert!(shown.starts_with("unit 1: done"), "{shown}");
+    let last = shown.lines().last().unwrap();
+    assert!(last.contains("stuck --vouch--> done"), "{shown}");
+    assert!(
+        last.ends_with("done on the word of owner, with no proof that it landed: sent by mail"),
+        "{shown}"
+    );
+}

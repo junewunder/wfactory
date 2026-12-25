@@ -428,6 +428,26 @@ pub enum TrackerCommand {
         note: String,
     },
     #[command(
+        about = "Owner: mark a stuck or parked unit done because its change has already landed",
+        after_help = "wf fetches the factory's branch and looks for proof: a merged pull request of the unit, squashed or not, or the commit the unit last tried to land being on the branch. With proof it records the commit that landed, and the units that need this one are freed as after any landing. Without it the unit stays as it is, unless --on-my-word is given."
+    )]
+    Done {
+        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        id: UnitName,
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "How it landed, or why it counts as done: tracker show and the units that need it have it"
+        )]
+        note: String,
+        #[arg(
+            long,
+            help = "Mark it done also when wf finds no proof that it landed. No commit is recorded then, and tracker show says on whose word it is done"
+        )]
+        on_my_word: bool,
+    },
+    #[command(
         about = "Owner: drop a queued, claimed, stuck, parked or waiting-to-land unit for good",
         after_help = "A dropped unit's work is not kept: its work tree and its branch are deleted, with what has not landed. tracker park keeps them. A unit a lane works on is called off, and is dropping until its lane has stopped the session and the unit's jobs. Then it is dropped and the lane takes another unit. A unit that finishes or lands first is done. The command returns once the call is recorded; --wait waits for the end."
     )]
@@ -455,6 +475,7 @@ impl TrackerCommand {
             TrackerCommand::Park { note, .. } => (OwnerAction::Park, note),
             TrackerCommand::Unpark { note, .. } => (OwnerAction::Unpark, note),
             TrackerCommand::Recall { note, .. } => (OwnerAction::Recall, note),
+            TrackerCommand::Done { note, .. } => (OwnerAction::Done, note),
             TrackerCommand::Drop { note, .. } => (OwnerAction::Drop, note),
             TrackerCommand::Prioritize { note, .. } => (OwnerAction::Prioritize, note),
             TrackerCommand::Exempt { note, .. } => (OwnerAction::Exempt, note),
@@ -484,6 +505,7 @@ impl TrackerCommand {
             TrackerCommand::Recall { .. } => "tracker recall",
             TrackerCommand::Unpark { .. } => "tracker unpark",
             TrackerCommand::Undo { .. } => "tracker undo",
+            TrackerCommand::Done { .. } => "tracker done",
             TrackerCommand::Drop { .. } => "tracker drop",
             TrackerCommand::Need { .. } => "tracker need",
             TrackerCommand::Label { .. } => "tracker label",

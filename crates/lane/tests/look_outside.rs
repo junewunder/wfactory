@@ -162,6 +162,23 @@ fn a_unit_that_never_asked_github_is_not_asked_about_there() {
 }
 
 #[test]
+fn a_landing_somebody_asks_for_is_looked_for_on_github_though_the_unit_never_asked_there() {
+    let world = World::new();
+    let carried = CarriedUnit {
+        asked_github: false,
+        ..world.carried()
+    };
+    world.commits_on_the_branch();
+    world.opens();
+    world.gh.owner_merges(1, "--squash");
+    let (gh, repo) = (world.gh.gh(), lane::Repo::new(&world.harness.root));
+    let outside = LookOutside::new(&gh, &repo).unwrap();
+    let landed = format!("{:?}", outside.landed(&carried, &[]).unwrap());
+    let merged = world.gh.merge_commit(1);
+    assert!(landed.contains(merged.trim()), "{landed}");
+}
+
+#[test]
 fn a_closed_issue_whose_unit_landed_nothing_is_told_from_one_still_open() {
     let world = World::new();
     let mut carried = world.carried();
