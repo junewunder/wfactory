@@ -245,9 +245,7 @@ fn run_at(
     command: &'static str,
     execute: impl FnOnce(&Path, &dyn Fn() -> Timestamp, Output) -> anyhow::Result<ExitCode>,
 ) -> anyhow::Result<ExitCode> {
-    if no_state == WhereNoStateIs::Fails
-        && let Err(refused) = found.refuse_without_state()
-    {
+    if let Err(refused) = found.refuse_without_state(no_state) {
         if global.json {
             Output::of(true).show(&refused.shown())?;
         }

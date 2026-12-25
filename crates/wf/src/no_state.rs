@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::commands::DATABASE_FILE;
+use crate::logging::LOG_FILE;
 use crate::output::Render;
 
 pub const NO_STATE_EXIT: u8 = 4;
@@ -15,6 +16,17 @@ const A_FACTORY_ALSO_WITH: [&str; 3] = ["mcp --install", "up", "lane"];
 pub enum WhereNoStateIs {
     MakesOne,
     Fails,
+    FailsUnlessThereIsALog,
+}
+
+impl WhereNoStateIs {
+    fn answers_from_any_of(self) -> &'static [&'static str] {
+        match self {
+            WhereNoStateIs::MakesOne => &[],
+            WhereNoStateIs::Fails => &[DATABASE_FILE],
+            WhereNoStateIs::FailsUnlessThereIsALog => &[DATABASE_FILE, LOG_FILE],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -54,14 +66,17 @@ pub struct StateDirFound {
 }
 
 impl StateDirFound {
-    pub fn refuse_without_state(&self) -> Result<(), NoState> {
-        if self.dir.join(DATABASE_FILE).try_exists().unwrap_or(true) {
+    pub fn refuse_without_state(&self, no_state: WhereNoStateIs) -> Result<(), NoState> {
+        let answers_from = no_state.answers_from_any_of();
+        let is_there = |file: &&str| self.dir.join(file).try_exists().unwrap_or(true);
+        if answers_from.is_empty() || answers_from.iter().any(is_there) {
             return Ok(());
         }
         Err(NoState {
             state_dir: std::path::absolute(&self.dir).unwrap_or_else(|_| self.dir.clone()),
             chosen_by: self.chosen_by,
             directory_exists: self.dir.is_dir(),
+            answers_from,
         })
     }
 }
@@ -71,7 +86,7 @@ impl StateDirFound {
     "there is no factory state in {}, {}: {}. This command only reads, so it made nothing. {} make the state, and in a factory's own program {} do too. To read a factory that has one, run this in its checkout or name its state directory with --state-dir",
     state_dir.display(),
     chosen_by.why(),
-    if *directory_exists { "the directory holds no state.db" } else { "the directory does not exist" },
+    if *directory_exists { format!("the directory holds no {}", answers_from.join(" and no ")) } else { String::from("the directory does not exist") },
     ANY_PROGRAM_MAKES_IT_WITH.join(" and "),
     A_FACTORY_ALSO_WITH.join(", ")
 )]
@@ -79,6 +94,7 @@ pub struct NoState {
     state_dir: PathBuf,
     chosen_by: ChosenBy,
     directory_exists: bool,
+    answers_from: &'static [&'static str],
 }
 
 #[derive(Debug, Serialize)]

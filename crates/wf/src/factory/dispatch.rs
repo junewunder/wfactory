@@ -269,16 +269,18 @@ impl Factory {
                     self.moves_to_another_wf(args.to.as_deref(), state_dir, clock, out)
                 })
             }
-            FactoryCommand::NeededChecks => {
-                crate::run(&cli.global, "needed-checks", |state_dir, clock, out| {
-                    self.needed_checks(state_dir, clock, out)
-                })
-            }
-            FactoryCommand::Verified { pull_request } => {
-                crate::run(&cli.global, "verified", |state_dir, clock, out| {
-                    self.verified(*pull_request, state_dir, clock, out)
-                })
-            }
+            FactoryCommand::NeededChecks => crate::run_where(
+                no_state,
+                &cli.global,
+                "needed-checks",
+                |state_dir, clock, out| self.needed_checks(state_dir, clock, out),
+            ),
+            FactoryCommand::Verified { pull_request } => crate::run_where(
+                no_state,
+                &cli.global,
+                "verified",
+                |state_dir, clock, out| self.verified(*pull_request, state_dir, clock, out),
+            ),
             FactoryCommand::Hook(args) => return self.answer_hook(args, &cli.global),
             FactoryCommand::NewTestsInACopy { base, command } => crate::run(
                 &cli.global,

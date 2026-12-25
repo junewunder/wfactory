@@ -8,12 +8,14 @@ use test_services::command_in_world;
 
 const NO_STATE_EXIT: i32 = 4;
 
-const ONLY_READ: [&[&str]; 23] = [
+const ONLY_READ: [&[&str]; 25] = [
     &["status"],
     &["status", "--disk"],
     &["news"],
     &["usage"],
     &["checks"],
+    &["verified"],
+    &["needed-checks"],
     &["log"],
     &["find", "word"],
     &["session", "1"],
@@ -149,7 +151,27 @@ fn a_mistyped_state_directory_is_named_with_what_gave_it() {
     let home = world.at("home");
     let said = refusal(&world.runs(&plain, &["--state-dir", "../home", "status"]));
     assert!(said.contains("holds no state.db"), "{said}");
+    let said = refusal(&world.runs(&plain, &["--state-dir", "../home", "log"]));
+    assert!(said.contains("holds no state.db and no log.db"), "{said}");
     assert!(names_in(&home).is_empty());
+}
+
+#[test]
+fn what_was_logged_before_anything_made_a_state_can_be_read() {
+    let world = World::new();
+    let repository = world.repository();
+    assert!(world.runs(&repository, &["state-dir"]).status.success());
+    let state = repository.join(".wf");
+    assert!(state.join("log.db").is_file());
+    let logged = world.answers(&repository, &["log", "--level", "debug"]);
+    let ended = |row: &Value| row["name"] == "cmd.end";
+    assert!(logged.as_array().unwrap().iter().any(ended), "{logged}");
+    world.answers(&repository, &["report", "tools"]);
+    for args in [&["status"][..], &["report", "decisions"]] {
+        let said = refusal(&world.runs(&repository, args));
+        assert!(said.contains("holds no state.db."), "{args:?}: {said}");
+    }
+    assert!(!state.join("state.db").exists());
 }
 
 #[test]
@@ -209,5 +231,6 @@ fn what_needs_no_state_still_answers_without_one() {
     ] {
         let ran = world.runs(&repository, args);
         assert!(ran.status.success(), "{args:?}: {ran:?}");
+        assert!(!repository.join(".wf/state.db").exists(), "{args:?}");
     }
 }

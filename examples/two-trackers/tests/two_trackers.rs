@@ -663,6 +663,12 @@ fn up_refuses_while_gh_holds_no_sign_in_for_the_checkouts_host() {
         holds(&state, "auth token --hostname git.example.test"),
         "the log names the call"
     );
+    let logged = world.ran(&["log", "--level", "debug"]);
+    assert!(
+        says(&logged, "auth token --hostname git.example.test"),
+        "{logged:?}"
+    );
+    assert!(!state.join("state.db").exists(), "log made no state");
     assert!(!holds(&state, MADE_UP_TOKEN));
 }
 
