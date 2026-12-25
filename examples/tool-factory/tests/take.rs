@@ -1937,7 +1937,30 @@ fn take_and_land_notes(
     id
 }
 
+const CALLS_STILL_COPIED: &str = "
+SELECT COUNT(*) FROM event AS closed WHERE closed.name = 'mcp.owner_session_ended' AND NOT EXISTS (
+  SELECT 1 FROM event AS copied
+  WHERE copied.name IN ('owner_session.ended', 'owner_session.calls_not_copied')
+    AND json_extract(copied.fields, '$.subagent') IS NULL
+    AND copied.id > closed.id
+    AND json_extract(copied.fields, '$.owner_session') = json_extract(closed.fields, '$.owner_session'))";
+
+fn waits_until_calls_are_copied(factory: &Factory) {
+    let log = rusqlite::Connection::open(factory.root.join(".wf").join("log.db")).unwrap();
+    for _ in 0..300 {
+        let still: i64 = log
+            .query_row(CALLS_STILL_COPIED, [], |row| row.get(0))
+            .unwrap();
+        if still == 0 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("the calls of a session whose server ended were not copied within 30s");
+}
+
 fn logged(factory: &Factory, sql: &str) -> Value {
+    waits_until_calls_are_copied(factory);
     let logged = factory.factory(&["log", "--json", "--sql", sql]);
     assert!(logged.status.success(), "{logged:?}");
     serde_json::from_slice(&logged.stdout).unwrap()
@@ -2128,6 +2151,7 @@ impl ClaudeSession {
 }
 
 fn sessions_and_calls_by_kind(factory: &Factory) -> Value {
+    waits_until_calls_are_copied(factory);
     let report = factory.factory(&["--json", "report", "tools"]);
     assert!(report.status.success(), "{report:?}");
     let report: Value = serde_json::from_slice(&report.stdout).unwrap();

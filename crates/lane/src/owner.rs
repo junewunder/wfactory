@@ -4,7 +4,10 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, JobId, Jobs, NoRoom, Request};
 use machines::Machine;
 use machines::job::State;
+use os::Os;
+use store::Store;
 
+use crate::clock::Clock;
 use crate::command::Run;
 use crate::needed_checks::OwnerCheck;
 use crate::session::WF_STATE_DIR;
@@ -397,20 +400,25 @@ impl OwnerScope {
     }
 
     pub fn stop_started(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<JobId>, Error> {
+        self.stop_started_in(runner.store, runner.os, runner.clock)
+    }
+
+    pub fn stop_started_in(
+        &self,
+        store: &mut Store,
+        os: &dyn Os,
+        clock: &dyn Clock,
+    ) -> Result<Vec<JobId>, Error> {
         let mut stopped = Vec::new();
-        for (_, job) in self.started(&runner.jobs())? {
+        for (_, job) in self.started(&Jobs::new(store, os))? {
             if job.state.is_final() {
                 continue;
             }
-            let now = runner.clock.now();
-            let job = Jobs::new(runner.store, runner.os).observe(job.id, now)?;
+            let now = clock.now();
+            let job = Jobs::new(store, os).observe(job.id, now)?;
             if OwnerScope::live(&job) {
-                let after = Jobs::new(runner.store, runner.os).stop(
-                    job.id,
-                    SESSION_ACTOR,
-                    OWNER_SESSION_ENDED,
-                    now,
-                )?;
+                let after =
+                    Jobs::new(store, os).stop(job.id, SESSION_ACTOR, OWNER_SESSION_ENDED, now)?;
                 stopped.extend(after.asked.then_some(job.id));
             }
         }

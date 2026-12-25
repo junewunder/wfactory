@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
@@ -84,11 +84,16 @@ impl World {
             .spawn()
             .unwrap();
         let asked = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-        writeln!(server.stdin.take().unwrap(), "{asked}").unwrap();
+        let mut stdin = server.stdin.take().unwrap();
+        writeln!(stdin, "{asked}").unwrap();
+        let mut said = String::new();
+        BufReader::new(server.stdout.take().unwrap())
+            .read_line(&mut said)
+            .unwrap();
+        drop(stdin);
         let output: Output = server.wait_with_output().unwrap();
-        let said = String::from_utf8(output.stdout.clone()).unwrap();
-        let reply: Value = serde_json::from_str(said.lines().next().unwrap_or_default())
-            .unwrap_or_else(|_| panic!("{output:?}"));
+        let reply: Value =
+            serde_json::from_str(&said).unwrap_or_else(|_| panic!("{said:?} {output:?}"));
         reply["result"].clone()
     }
 

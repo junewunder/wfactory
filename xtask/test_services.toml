@@ -12,7 +12,7 @@
 "examples/synthetic/tests/rehearse.rs" = 53
 "examples/tool-factory/tests/mcp.rs" = 9
 "examples/tool-factory/tests/new_tests.rs" = 10
-"examples/tool-factory/tests/owner.rs" = 26
+"examples/tool-factory/tests/owner.rs" = 31
 "examples/tool-factory/tests/take.rs" = 47
 "examples/toy/tests/readme.rs" = 25
 "examples/toy/tests/reports.rs" = 8

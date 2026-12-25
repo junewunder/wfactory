@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
@@ -74,8 +74,16 @@ impl World {
         if let Some(line) = line {
             writeln!(stdin, "{line}").unwrap();
         }
+        let mut said = BufReader::new(factory.stdout.take().unwrap());
+        let mut stdout = String::new();
+        if line.is_some_and(|line| line.get("jsonrpc").is_some()) {
+            said.read_line(&mut stdout).unwrap();
+        }
         drop(stdin);
-        factory.wait_with_output().unwrap()
+        said.read_to_string(&mut stdout).unwrap();
+        let mut output = factory.wait_with_output().unwrap();
+        output.stdout = stdout.into_bytes();
+        output
     }
 
     fn starts(&self) -> Vec<String> {

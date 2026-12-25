@@ -454,6 +454,16 @@ pub enum FactoryCommand {
         after_help = "Started by the hooks of a factory with Factory::fetches_the_branch_every, not by hand. It moves the branch's remote-tracking ref and nothing in the checkout, asks nobody for a password, gives up after two minutes, and does nothing while another one runs in the same repository."
     )]
     FetchBranch,
+    #[command(
+        hide = true,
+        name = crate::session_end::COPY_CALLS,
+        about = "Copy the calls of an owner's session into the log, once its tool server has ended or changed over",
+        after_help = "Started by the session's tool server, not by hand. It outlives that server and holds none of its locks, so the server can end at once and the next one can serve the session while a long transcript is still read."
+    )]
+    CopyCalls {
+        #[arg(value_parser = parsers::calls_left, help = "What is left to copy, as JSON")]
+        left: crate::session_end::CallsLeft,
+    },
     #[command(hide = true, name = crate::up::DESCRIBE_FOR_UP)]
     DescribeForUp,
     #[command(hide = true, name = crate::new_tests::IN_A_COPY)]

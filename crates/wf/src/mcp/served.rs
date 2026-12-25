@@ -80,22 +80,6 @@ impl Server<'_> {
         opened.server_was(was, &mut self.store, &self.state_dir, now)
     }
 
-    pub fn leave_the_opened_session(&mut self) {
-        if let Served::Owner(owner) = &self.session
-            && let Some(opened) = &owner.opened
-        {
-            opened.server_left(&mut self.store, &self.state_dir, self.clock.now());
-        }
-    }
-
-    pub fn stop_owner_jobs(&mut self) -> anyhow::Result<()> {
-        if let Served::Owner(owner) = &self.session {
-            let scope = owner.scope.clone();
-            scope.stop_started(&mut self.runner())?;
-        }
-        Ok(())
-    }
-
     pub(super) fn unit_scope(&mut self) -> Result<SessionScope, String> {
         match &self.session {
             Served::Lane(scope) => Ok((**scope).clone()),

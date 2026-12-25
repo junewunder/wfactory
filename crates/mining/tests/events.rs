@@ -64,7 +64,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "mcp.handed_over",
     "mcp.instructions_too_long",
     "mcp.not_handed_over",
-    "mcp.owner_session_signalled",
+    "mcp.owner_session_ended",
     "mcp.owner_session_started",
     "mcp.took_over",
     "opened_session.not_recorded",

@@ -14,6 +14,11 @@ pub(super) fn parse_overseer(text: &str) -> Result<String, String> {
     Ok(text.trim().to_owned())
 }
 
+pub(super) fn calls_left(text: &str) -> Result<crate::session_end::CallsLeft, String> {
+    serde_json::from_str(text)
+        .map_err(|error| format!("not what a session's tool server leaves to copy: {error}"))
+}
+
 pub(super) fn parse_cursor(text: &str) -> Result<tracker::Cursor, String> {
     text.parse()
         .map_err(|error: tracker::Error| error.to_string())

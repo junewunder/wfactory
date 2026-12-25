@@ -2,13 +2,14 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::claude_calls::calls_in_transcript;
 use crate::env_files::secrets_near;
 use crate::t3::{Copied, calls_in_thread};
 use crate::taken_by::{CLAUDE_SESSION_VAR, SessionIds, T3_THREAD_VAR};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnitsSpan {
     pub from: Timestamp,
     pub submitted: Option<Timestamp>,
@@ -57,7 +58,7 @@ impl UnitsSpans {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallsWanted {
     pub from: Timestamp,
     pub to: Timestamp,
@@ -99,18 +100,14 @@ impl OwnersServer<'_> {
             );
             return;
         };
-        let forgotten = self.ids.forgotten_on_request(self.state_dir);
-        if let Some(why) = self.session_lock.err().or(forgotten.as_deref()) {
-            tracing::info!(
-                name: "owner_session.calls_not_copied",
-                owner_session,
-                holder,
-                why,
-                "owner_session.calls_not_copied"
-            );
+        if self.may_not_be_copied(&holder) {
             return;
         }
-        let copied = match self.calls() {
+        let calls = self.calls();
+        if self.may_not_be_copied(&holder) {
+            return;
+        }
+        let copied = match calls {
             Ok(copied) => copied,
             Err(why) => {
                 tracing::warn!(
@@ -172,6 +169,21 @@ impl OwnersServer<'_> {
             left_to_a_submit_since,
             "owner_session.ended"
         );
+    }
+
+    fn may_not_be_copied(&self, holder: &str) -> bool {
+        let forgotten = self.ids.forgotten_on_request(self.state_dir);
+        let why = self.session_lock.err().or(forgotten.as_deref());
+        if let Some(why) = why {
+            tracing::info!(
+                name: "owner_session.calls_not_copied",
+                owner_session = self.owner_session,
+                holder,
+                why,
+                "owner_session.calls_not_copied"
+            );
+        }
+        why.is_some()
     }
 
     fn calls(&self) -> Result<Copied, String> {

@@ -2082,6 +2082,7 @@ dependencies = [
  "pulldown-cmark",
  "repo-checks",
  "rusqlite",
+ "rustix",
  "same-features",
  "secrets",
  "serde",

@@ -55,6 +55,7 @@ impl FactoryCommand {
             | FactoryCommand::Keep
             | FactoryCommand::Hook(_)
             | FactoryCommand::FetchBranch
+            | FactoryCommand::CopyCalls { .. }
             | FactoryCommand::RunCheck(_)
             | FactoryCommand::NewTestsInACopy { .. }
             | FactoryCommand::BuildItself
