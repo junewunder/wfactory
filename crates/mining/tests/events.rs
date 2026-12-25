@@ -56,6 +56,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "job.looked_in_on",
     "job.stopped_left_by_owner_session",
     "job.taken_over_by_owner_session",
+    "lane.passed_over_for_level",
     "mcp.handed_over",
     "mcp.not_handed_over",
     "mcp.owner_session_signalled",
@@ -1143,6 +1144,7 @@ const NO_REASON_FOR_IDLING: &[&str] = &[
     "lane.nothing_to_take",
     "lane.pause_not_recorded",
     "lane.probe_failed",
+    "lane.passed_over_for_level",
     "lane.ready_under_other_labels",
     "lane.resumed",
 ];

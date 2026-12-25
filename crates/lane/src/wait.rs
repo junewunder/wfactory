@@ -547,7 +547,7 @@ impl Cx<'_> {
         plan: Option<crate::Plan>,
     ) -> Result<Option<PlanWithLevel>, Error> {
         Ok(plan
-            .map(|plan| plan.with_level(self.store, self.settings.pause_below))
+            .map(|plan| plan.with_level_for(self.store, &self.unit, self.settings.pause_below))
             .transpose()?)
     }
 

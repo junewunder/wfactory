@@ -4472,6 +4472,47 @@ fn work_ready_issues(
     lane::work(&mut setup, programs, mode).unwrap()
 }
 
+#[test]
+fn a_listed_issue_gets_a_unit_only_when_the_level_of_its_kind_lets_one_start() {
+    for (left, percent, takes) in [(20, 50, false), (5, 0, true)] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        ready_on_github(&fake, &[12], &[], &[]);
+        let usage = harness.dir.path().join("usage.json");
+        let now = harness.clock.now();
+        let window = lane::Window {
+            used_percent: 100 - left,
+            resets_at: now + SignedDuration::from_hours(3),
+            refused: false,
+        };
+        let limits = lane::RateLimits {
+            five_hour: Some(window),
+            seven_day: None,
+        };
+        lane::take_reading(lane::Plan::Claude, &usage, &limits, now, now).unwrap();
+        let level = tracker::NewSetting {
+            worker: None,
+            value: tracker::SettingValue::PauseBelow {
+                percent,
+                provider: None,
+            },
+        };
+        let mut store = harness.store();
+        tracker::Runs::new(&mut store)
+            .acting(&tracker::Acting::new("overseer-1", "a made-up reason").unwrap())
+            .set(tracker::SetFor::Kind(ISSUE_KIND), &[level], now)
+            .unwrap();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.settings.gh = fake.gh();
+        setup.settings.usage_file = Some(usage);
+        setup.kind = Some(LaneKind::issues("issues", READY_QUEUE));
+        let settled = lane::work(&mut setup, &just_works(), Mode::Once).unwrap();
+        assert_eq!(settled.len(), usize::from(takes), "{settled:?}");
+        let unit = Machine::first(&harness).unit_under(12);
+        assert_eq!(unit.is_some(), takes, "{unit:?}");
+    }
+}
+
 fn add_label(harness: &Harness, id: UnitId, label: &str) {
     Tracker::new(&mut harness.store())
         .label(id, &[tracker::LabelChange::Add(label.to_owned())])

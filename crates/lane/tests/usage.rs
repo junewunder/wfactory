@@ -1570,6 +1570,16 @@ fn open_a_run(harness: &Harness) {
 }
 
 fn set_level(db: &Path, percent: u32, provider: Option<&str>, now: Timestamp) {
+    set_level_for(db, tracker::SetFor::OpenRun, percent, provider, now);
+}
+
+fn set_level_for(
+    db: &Path,
+    set_for: tracker::SetFor<'_>,
+    percent: u32,
+    provider: Option<&str>,
+    now: Timestamp,
+) {
     let id = uuid::Uuid::from_u128(support::STORE_ID);
     let mut store = store::Store::open(db, id).unwrap();
     let level = tracker::NewSetting {
@@ -1581,7 +1591,7 @@ fn set_level(db: &Path, percent: u32, provider: Option<&str>, now: Timestamp) {
     };
     tracker::Runs::new(&mut store)
         .acting(&tracker::Acting::new("overseer-1", "the plan is mine today").unwrap())
-        .set(tracker::SetFor::OpenRun, &[level], now)
+        .set(set_for, &[level], now)
         .unwrap();
 }
 
@@ -1731,4 +1741,138 @@ fn a_level_for_one_provider_leaves_the_others_as_it_was() {
     assert_eq!(levels(), [8, 30]);
     set_level(&harness.db, 0, None, harness.clock.now());
     assert_eq!(levels(), [0, 30], "one provider's own level counts first");
+}
+
+fn add_of_kind(harness: &Harness, kind: &str) -> UnitId {
+    Tracker::new(&mut harness.store())
+        .add(kind, "Say hello.", kind, harness.clock.now())
+        .unwrap()
+}
+
+fn state_of(harness: &Harness, unit: UnitId) -> State {
+    Tracker::new(&mut harness.store())
+        .show(unit)
+        .unwrap()
+        .0
+        .state
+}
+
+fn two_sessions(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    for prompt in ["first", "second"] {
+        assert!(matches!(
+            cx.session(&workspace, &ask(prompt))?,
+            Said::Done { .. }
+        ));
+    }
+    Ok(Outcome::Finished {
+        note: unit.title.clone(),
+    })
+}
+
+fn look_once(harness: &Harness, usage: &Path, program: lane::Program) -> Vec<lane::Settled> {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.usage_file = Some(usage.to_path_buf());
+    let programs = ["unit", "slow"]
+        .into_iter()
+        .fold(Programs::new(), |programs, kind| {
+            programs.with(kind, program)
+        });
+    let settled = lane::work(&mut setup, &programs, Mode::Once).unwrap();
+    assert!(
+        !setup.watched.found_nothing(),
+        "a queue that holds a unit under its level is not empty"
+    );
+    settled
+}
+
+#[test]
+fn a_unit_at_level_0_runs_every_session_under_a_paused_run_and_the_rest_stays_queued() {
+    let harness = Harness::new();
+    open_a_run(&harness);
+    let reset = reset_of(&harness);
+    let usage = left_until(&harness, 5, reset);
+    let (rest, repair) = (add(&harness, "rest"), add(&harness, "repair"));
+    let now = harness.clock.now();
+    set_level_for(&harness.db, tracker::SetFor::Unit(repair), 0, None, now);
+    for _ in ["first", "second"] {
+        harness.plan(SessionPlan::done("hello, world"));
+    }
+    let (settled, logs) = captured(|| look_once(&harness, &usage, two_sessions));
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert_eq!(state_of(&harness, repair), State::Done);
+    let launched = sessions_launched_at(&harness, repair);
+    assert_eq!(launched.len(), 2);
+    assert!(launched[1] < reset, "{launched:?}, the reset is at {reset}");
+    let passed = logs.named("lane.passed_over_for_level");
+    assert_eq!(passed.len(), 1, "{passed:?}");
+    assert_eq!(passed[0]["passed_over"], format!("unit {rest}"));
+    assert!(passed[0]["why"].contains("under the 8%"), "{passed:?}");
+
+    assert!(look_once(&harness, &usage, two_sessions).is_empty());
+    assert_eq!(state_of(&harness, rest), State::Queued);
+    assert!(harness.clock.now() < reset);
+    assert_eq!(tracker::open_lane_waits(&harness.sql()).unwrap().len(), 1);
+}
+
+#[test]
+fn a_kind_whose_level_is_over_what_is_left_is_passed_over_and_the_lane_takes_the_next() {
+    let harness = Harness::new();
+    let usage = left_until(&harness, 20, reset_of(&harness));
+    let (slow, other) = (add_of_kind(&harness, "slow"), add_of_kind(&harness, "unit"));
+    let now = harness.clock.now();
+    set_level_for(&harness.db, tracker::SetFor::Kind("slow"), 50, None, now);
+    harness.plan(SessionPlan::done("hello, world"));
+    assert_eq!(look_once(&harness, &usage, session_only).len(), 1);
+    assert_eq!(state_of(&harness, other), State::Done);
+
+    let (settled, logs) = captured(|| look_once(&harness, &usage, session_only));
+    assert!(settled.is_empty(), "{settled:?}");
+    assert_eq!(state_of(&harness, slow), State::Queued);
+    assert_eq!(logs.named("lane.paused_for_usage").len(), 0);
+    let idle = &logs.named("lane.under_their_level")[0]["waits"];
+    assert!(
+        idle.contains("under the 50% the lanes keep (set for kind slow by overseer-1)"),
+        "{idle}"
+    );
+
+    set_level_for(&harness.db, tracker::SetFor::Unit(slow), 10, None, now);
+    harness.plan(SessionPlan::done("hello, world"));
+    assert_eq!(look_once(&harness, &usage, session_only).len(), 1);
+    assert_eq!(state_of(&harness, slow), State::Done);
+}
+
+#[test]
+fn a_refusal_by_the_provider_stops_a_unit_at_level_0_too() {
+    let harness = Harness::new();
+    let usage = usage_path(&harness);
+    let (now, reset) = (harness.clock.now(), reset_of(&harness));
+    let mut refused = five_hour(100, reset);
+    refused.five_hour.as_mut().unwrap().refused = true;
+    lane::take_reading(lane::Plan::Claude, &usage, &refused, now, now).unwrap();
+    let unit = add(&harness, "repair");
+    set_level_for(&harness.db, tracker::SetFor::Unit(unit), 0, None, now);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.usage_file = Some(usage);
+    let programs = Programs::new().with("unit", session_only);
+    let settled = lane::work(&mut setup, &programs, Mode::Once).unwrap();
+    assert!(settled.is_empty(), "{settled:?}");
+    assert_eq!(state_of(&harness, unit), State::Queued);
+}
+
+#[test]
+fn a_paused_lander_lands_the_unit_at_level_0_and_leaves_an_earlier_one_waiting() {
+    let harness = Harness::new();
+    open_a_run(&harness);
+    let (rest, repair) = (handed_off(&harness), handed_off(&harness));
+    let usage = left_until(&harness, 5, reset_of(&harness));
+    let now = harness.clock.now();
+    set_level_for(&harness.db, tracker::SetFor::Unit(repair), 0, None, now);
+    harness.plan(SessionPlan::says(Submitted::Done, "looked"));
+    assert_eq!(land(&harness, &usage, Mode::Once).len(), 1);
+    assert_eq!(times_of(&harness, repair, Event::Take).len(), 1);
+    assert!(land(&harness, &usage, Mode::Once).is_empty());
+    assert!(times_of(&harness, rest, Event::Take).is_empty());
 }

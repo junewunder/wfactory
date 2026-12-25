@@ -1,11 +1,14 @@
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
-use tracker::{Claim, KeptPriority, LabelFilter, Outside, QueueCap, Tracker, Wait};
+use tracker::{
+    Claim, HeldByLevel, KeptPriority, LabelFilter, Outside, QueueCap, Tracker, Unit, Wait,
+};
 
 use crate::fence::Site;
 use crate::git::Git;
@@ -228,6 +231,8 @@ pub struct Take<'a> {
     pub(crate) too_long: Vec<String>,
     pub(crate) among: Option<&'a [tracker::UnitId]>,
     pub(crate) works_on: Option<os::Build>,
+    pub(crate) held_by_level: HeldByLevel,
+    pub(crate) new_under_their_level: BTreeMap<String, String>,
     pub(crate) repo: &'a Repo,
     pub(crate) git_limit: Duration,
     pub(crate) gh: &'a Gh,
@@ -268,6 +273,7 @@ impl<'a> Take<'a> {
             .with_too_long(self.too_long.clone())
             .with_only_units(self.among)
             .with_only_kinds(kinds)
+            .with_held_by_level(&self.held_by_level)
             .queued_unfenced(GITHUB_KEY_PREFIX, self.now)?;
         if !unfenced.is_empty()
             && let Some(full) = self.landing_queue_full()?
@@ -315,6 +321,7 @@ impl<'a> Take<'a> {
             .working_on(self.works_on.clone())
             .with_fenced_keys(GITHUB_KEY_PREFIX)
             .with_only_kinds(kinds)
+            .with_held_by_level(&self.held_by_level)
             .claim(self.holder, self.ttl, self.now)
             .map(Took::from)
             .map_err(TakeFailed::from)
@@ -349,6 +356,24 @@ impl<'a> Take<'a> {
             .with_too_long(self.too_long.clone())
             .with_only_units(self.among)
             .working_on(self.works_on.clone())
+            .with_held_by_level(&self.held_by_level)
+    }
+
+    pub(crate) fn is_under_its_level(
+        &mut self,
+        key: &str,
+        unit: Option<&Unit>,
+        kind: &str,
+    ) -> bool {
+        let kind = unit.map_or(kind, |unit| &unit.kind);
+        let Some(why) = self.held_by_level.why(unit.map(|unit| unit.id), kind) else {
+            return false;
+        };
+        if unit.is_none() {
+            self.new_under_their_level
+                .insert(key.to_owned(), why.to_owned());
+        }
+        true
     }
 
     pub(crate) fn may_claim(&self, unit: Option<tracker::UnitId>) -> bool {
@@ -458,6 +483,8 @@ pub fn take_by_key(
             too_long: Vec::new(),
             among: None,
             works_on: None,
+            held_by_level: HeldByLevel::default(),
+            new_under_their_level: BTreeMap::new(),
             repo: by_key.repo,
             git_limit: by_key.git_limit,
             gh: by_key.gh,

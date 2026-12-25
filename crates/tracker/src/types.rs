@@ -375,6 +375,10 @@ pub enum Wait {
     NothingFits {
         queued: u32,
     },
+    UnderTheirLevel {
+        queued: u32,
+        why: String,
+    },
     RunMoves {
         to: os::Build,
     },
@@ -457,6 +461,10 @@ impl Display for Wait {
             Wait::RunMoves { to } => write!(
                 f,
                 "the run moves to wf build {to}, and this process is of another: what it holds goes on, and the lanes and landers of that wf build take what is left"
+            ),
+            Wait::UnderTheirLevel { queued, why } => write!(
+                f,
+                "{queued} queued units or listed issues are passed over for their pause level: {why}. A lower level (settings set --pause-below, with --unit or --kind) lets them start"
             ),
             Wait::NothingFits { queued } => write!(
                 f,

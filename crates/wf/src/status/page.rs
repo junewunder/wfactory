@@ -650,6 +650,7 @@ impl<'a> Page<'a> {
             && queue.waiting.is_empty()
             && queue.held_back.is_empty()
             && queue.held_elsewhere.is_empty()
+            && queue.under_their_level.is_empty()
             && queue.stale.is_empty()
             && queue.exempt.is_empty()
         {
@@ -690,6 +691,27 @@ impl<'a> Page<'a> {
             "Held back on GitHub, with no unit yet",
             &queue.held_back,
             |html, line| self.issue(html, &line.key, &line.title, &line.why),
+        );
+        group(
+            html,
+            "Passed over for its pause level",
+            &queue.under_their_level,
+            |html, line| match (line.unit, &line.key) {
+                (Some(unit), _) => {
+                    html.markup("<li>");
+                    self.unit(html, unit, &line.title);
+                    self.said(html, &line.why);
+                    html.markup("</li>\n");
+                }
+                (None, key) => {
+                    self.issue(
+                        html,
+                        key.as_deref().unwrap_or_default(),
+                        &line.title,
+                        &line.why,
+                    );
+                }
+            },
         );
         group(
             html,

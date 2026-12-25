@@ -648,7 +648,8 @@ fn run_that_needs_a_queue(status: &Status) -> Option<&Run> {
 
 fn queue_short(status: &Status) -> Option<Fault> {
     let evidence = &status.evidence;
-    let run = run_that_needs_a_queue(status)?;
+    let run =
+        run_that_needs_a_queue(status).filter(|_| status.queue.under_their_level.is_empty())?;
     let work = status.work_for_lanes()?;
     let missing = work.lanes.checked_sub(work.dry.takeable + 1)?;
     if run.until.is_some_and(|stop| !work.dry.before(stop)) {

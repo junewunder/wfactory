@@ -661,6 +661,8 @@ field TakeWait::QueueFullOnTheOwner::cap: QueueCap
 field TakeWait::QueueFullOnTheOwner::held_by: QueueHeld
 field TakeWait::QueueFullOnTheOwner::on_the_owner: Vec<String>
 field TakeWait::RunMoves::to: os::build::Build
+field TakeWait::UnderTheirLevel::queued: u32
+field TakeWait::UnderTheirLevel::why: String
 field TakeWait::Waiting::moving: u32
 field TakeWait::Waiting::on_the_owner: Vec<String>
 field Took::Claimed::0: Box<tracker::types::Claim>
@@ -1818,6 +1820,11 @@ field tracker::goal_lanes::GoalSeat::state: machines::goal_lane::State
 field tracker::grants::NotGranted::actor: String
 field tracker::grants::NotGranted::missing: Vec<tracker::grants::Grantable>
 field tracker::grants::NotGranted::run: tracker::runs::RunId
+field tracker::held_by_level::HeldByLevel::every_other: Option<String>
+field tracker::held_by_level::HeldByLevel::kinds: std::collections::BTreeMap<String, Option<String>>
+field tracker::held_by_level::HeldByLevel::units: std::collections::BTreeMap<UnitId, Option<String>>
+field tracker::held_by_level::PassedOverForLevel::unit: UnitId
+field tracker::held_by_level::PassedOverForLevel::why: String
 field tracker::hours::Closed::from: jiff::Timestamp
 field tracker::hours::Closed::until: jiff::Timestamp
 field tracker::lander_takes::LanderTakes::Scope::0: String
@@ -2410,10 +2417,13 @@ fn OwnerCheck::covers(self, impl IntoIterator<Item = impl Into<String>>) -> Resu
 fn PermissionMode::flag(self) -> &'static str, in impl PermissionMode
 fn PermissionMode::name(self) -> &'static str, in impl PermissionMode
 fn Plan::file(self, &std::path::Path) -> std::path::PathBuf, in impl Plan
+fn Plan::held_by_level(self, &store::Store, &std::path::Path, u32, jiff::Timestamp) -> Result<tracker::held_by_level::HeldByLevel, tracker::error::Error>, in impl Plan
 fn Plan::how_to_sign_in(self) -> String, in impl Plan
 fn Plan::name(self) -> &'static str, in impl Plan
 fn Plan::named_in(&str) -> Option<(Plan, &str)>, in impl Plan
+fn Plan::of_every_worker(impl IntoIterator<Item = Option<Plan>>) -> Option<Plan>, in impl Plan
 fn Plan::with_level(self, &store::Store, u32) -> Result<lane::usage::PlanWithLevel, tracker::error::Error>, in impl Plan
+fn Plan::with_level_for(self, &store::Store, &Unit, u32) -> Result<lane::usage::PlanWithLevel, tracker::error::Error>, in impl Plan
 fn PrepareTree::copy(&self, &[&str]) -> Result<(), String>, in impl PrepareTree<'_>
 fn PrepareTree::copy_if_there(&self, &[&str]) -> Result<(), String>, in impl PrepareTree<'_>
 fn PrepareTree::link(&self, &[&str]) -> Result<(), String>, in impl PrepareTree<'_>
@@ -2534,6 +2544,7 @@ fn Tracker::find(&self, &str, Option<tracker::find::Place>) -> Result<tracker::f
 fn Tracker::finish(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::flaky_tests(&self) -> Result<Vec<FlakyTest>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::hand_off(&mut self, UnitId, u32, &tracker::types::HandOff, jiff::Timestamp) -> Result<(Unit, CandidateId), tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::has_a_unit_its_level_lets_start(&self, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::held(&self) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::held_by(&self, &str) -> Result<Vec<tracker::types::Claim>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::hold_defaults_to(&mut self, Option<jiff::SignedDuration>) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
@@ -2565,6 +2576,7 @@ fn Tracker::on_its_way(&self, jiff::Timestamp) -> Result<u32, tracker::error::Er
 fn Tracker::parent_of(&self, UnitId) -> Result<Option<Parent>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::park(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::park_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::passed_over_for_level(&self, jiff::Timestamp) -> Result<Vec<tracker::held_by_level::PassedOverForLevel>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::passing_outputs_not_read(&self, &[Vec<String>]) -> Result<Vec<tracker::flaky_tests::PassingOutput>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::preview_plan(&mut self, &[tracker::plan::PlanEntry], jiff::Timestamp) -> Result<Vec<tracker::plan::PlannedUnit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::prioritize(&mut self, UnitId, i64, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
@@ -2619,6 +2631,7 @@ fn Tracker::waits(&self, jiff::Timestamp) -> Result<Vec<tracker::waits::Waiting>
 fn Tracker::watch_held(&mut self, &std::collections::BTreeMap<UnitId, String>, Option<UnitId>, jiff::Timestamp) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::when(&self, &[UnitId], &tracker::when::ClaimRules, jiff::Timestamp) -> Result<tracker::when::When, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::with_fenced_keys(self, &str) -> Tracker<'store>, in impl<'store> Tracker<'store>
+fn Tracker::with_held_by_level(self, &tracker::held_by_level::HeldByLevel) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_labels(self, LabelFilter) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_max_attempts(self, u32) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_max_put_backs(self, u32) -> Tracker<'store>, in impl<'store> Tracker<'store>
@@ -2933,6 +2946,9 @@ fn tracker::acting::Acting::reason(&self) -> &str, in impl tracker::acting::Acti
 fn tracker::find::Place::plural(self) -> &'static str, in impl tracker::find::Place
 fn tracker::goal_lanes::GoalSeat::labels(&self) -> LabelFilter, in impl tracker::goal_lanes::GoalSeat
 fn tracker::grants::Grantable::allows(self) -> &'static str, in impl tracker::grants::Grantable
+fn tracker::held_by_level::HeldByLevel::any_has_its_own(&self) -> bool, in impl tracker::held_by_level::HeldByLevel
+fn tracker::held_by_level::HeldByLevel::lets_one_start_that_has_its_own(&self) -> bool, in impl tracker::held_by_level::HeldByLevel
+fn tracker::held_by_level::HeldByLevel::why(&self, Option<UnitId>, &str) -> Option<&str>, in impl tracker::held_by_level::HeldByLevel
 fn tracker::left_running::LeftRunning::line(&self) -> String, in impl tracker::left_running::LeftRunning
 fn tracker::runs::Run::asked_to_finish(&self, Option<jiff::Timestamp>, jiff::Timestamp) -> Result<tracker::runs::Run, tracker::error::Error>, in impl tracker::runs::Run
 fn tracker::runs::Run::downed(&self, Option<jiff::SignedDuration>, jiff::Timestamp) -> tracker::runs::Run, in impl tracker::runs::Run
@@ -3308,6 +3324,8 @@ impl Clone for tracker::flaky_tests::PassingOutput
 impl Clone for tracker::goal_lanes::GoalSeat
 impl Clone for tracker::grants::Grantable
 impl Clone for tracker::grants::NotGranted
+impl Clone for tracker::held_by_level::HeldByLevel
+impl Clone for tracker::held_by_level::PassedOverForLevel
 impl Clone for tracker::hours::Closed
 impl Clone for tracker::lander_takes::LanderTakes
 impl Clone for tracker::left_running::LeftRunning
@@ -3495,6 +3513,7 @@ impl Default for report::shell::Simple
 impl Default for secrets::Secrets
 impl Default for tracker::acting::Acting
 impl Default for tracker::edits::NewText
+impl Default for tracker::held_by_level::HeldByLevel
 impl Default for tracker::types::NewQuestion
 impl Default for tracker::when::ClaimRules
 impl Drop for Writer
@@ -3798,6 +3817,8 @@ impl Eq for tracker::flaky_tests::PassingOutput
 impl Eq for tracker::goal_lanes::GoalSeat
 impl Eq for tracker::grants::Grantable
 impl Eq for tracker::grants::NotGranted
+impl Eq for tracker::held_by_level::HeldByLevel
+impl Eq for tracker::held_by_level::PassedOverForLevel
 impl Eq for tracker::hours::Closed
 impl Eq for tracker::lander_takes::LanderTakes
 impl Eq for tracker::left_running::LeftRunning
@@ -4241,6 +4262,8 @@ impl PartialEq for tracker::flaky_tests::PassingOutput
 impl PartialEq for tracker::goal_lanes::GoalSeat
 impl PartialEq for tracker::grants::Grantable
 impl PartialEq for tracker::grants::NotGranted
+impl PartialEq for tracker::held_by_level::HeldByLevel
+impl PartialEq for tracker::held_by_level::PassedOverForLevel
 impl PartialEq for tracker::hours::Closed
 impl PartialEq for tracker::lander_takes::LanderTakes
 impl PartialEq for tracker::left_running::LeftRunning
@@ -4982,6 +5005,8 @@ impl std::fmt::Debug for tracker::flaky_tests::PassingOutput
 impl std::fmt::Debug for tracker::goal_lanes::GoalSeat
 impl std::fmt::Debug for tracker::grants::Grantable
 impl std::fmt::Debug for tracker::grants::NotGranted
+impl std::fmt::Debug for tracker::held_by_level::HeldByLevel
+impl std::fmt::Debug for tracker::held_by_level::PassedOverForLevel
 impl std::fmt::Debug for tracker::hours::Closed
 impl std::fmt::Debug for tracker::lander_takes::LanderTakes
 impl std::fmt::Debug for tracker::left_running::LeftRunning
@@ -5473,6 +5498,8 @@ struct tracker::find::Where, unnamed
 struct tracker::flaky_tests::PassingOutput, unnamed
 struct tracker::goal_lanes::GoalSeat, unnamed
 struct tracker::grants::NotGranted, unnamed
+struct tracker::held_by_level::HeldByLevel, unnamed
+struct tracker::held_by_level::PassedOverForLevel, unnamed
 struct tracker::hours::Closed, unnamed
 struct tracker::left_running::LeftRunning, unnamed
 struct tracker::plan::PlanEntry, unnamed
@@ -5780,6 +5807,7 @@ variant TakeWait::OnlyOtherLabels {}, open
 variant TakeWait::QueueFull {}, open
 variant TakeWait::QueueFullOnTheOwner {}, open
 variant TakeWait::RunMoves {}, open
+variant TakeWait::UnderTheirLevel {}, open
 variant TakeWait::Waiting {}, open
 variant Tier::Summary, open
 variant Tier::Wake, open

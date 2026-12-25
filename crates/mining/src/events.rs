@@ -333,6 +333,7 @@ pub const READ_EVENTS: &[ReadEvent] = &[
     told_by_the_idle_log("lane.claims_held"),
     told_by_the_idle_log("lane.run_moves"),
     told_by_the_idle_log("lane.nothing_fits"),
+    told_by_the_idle_log("lane.under_their_level"),
     told_by_the_idle_log("lane.only_other_labels"),
     told_by_the_idle_log(
         "lane.finishes_waits: the stop time passed, so it claims nothing and only resumes units whose wait ends within the grace period",

@@ -12,7 +12,7 @@ use lane::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use store::Store;
-use tracker::{Claim, Tracker, UnitId};
+use tracker::{Claim, Tracker, Unit, UnitId};
 
 use crate::mcp::{HarnessTool, Place, Served, Server};
 use crate::tool_answer::Answer;
@@ -57,8 +57,17 @@ pub struct LanesPlan {
 }
 
 impl LanesPlan {
-    fn pause(&self, store: &Store, now: Timestamp) -> Result<Option<Pause>, tracker::Error> {
-        let plan = self.plan.with_level(store, self.settings.pause_below)?;
+    fn pause(
+        &self,
+        store: &Store,
+        unit: Option<&Unit>,
+        now: Timestamp,
+    ) -> Result<Option<Pause>, tracker::Error> {
+        let factorys = self.settings.pause_below;
+        let plan = match unit {
+            Some(unit) => self.plan.with_level_for(store, unit, factorys),
+            None => self.plan.with_level(store, factorys),
+        }?;
         Ok(plan.pause(&self.settings, now))
     }
 }
@@ -421,6 +430,9 @@ impl Server<'_> {
     }
 
     fn take_named(&mut self, named: &Named) -> Result<Claim, String> {
+        let unit = Tracker::new(&mut self.store)
+            .unit_named(&named.to_string())
+            .map_err(|error| error.to_string())?;
         let Some(taking) = self.taking() else {
             return Err(String::from(TAKE_A_UNIT_FIRST));
         };
@@ -430,7 +442,7 @@ impl Server<'_> {
         let pause = taking
             .held_while_paused
             .as_ref()
-            .map(|lanes| lanes.pause(&self.store, now))
+            .map(|lanes| lanes.pause(&self.store, unit.as_ref(), now))
             .transpose()
             .map_err(|error| error.to_string())?
             .flatten();
@@ -741,5 +753,62 @@ fn scope_of(prompted: Prompted) -> SessionScope {
         session: prompted.session,
         ask: prompted.ask,
         workspace: prompted.workspace,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::{SignedDuration, Timestamp};
+    use tracker::{Acting, NewSetting, Runs, SetFor, SettingValue, Tracker};
+
+    use super::LanesPlan;
+
+    #[test]
+    fn an_owners_take_is_held_by_the_level_of_the_unit_it_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Timestamp::UNIX_EPOCH;
+        let mut store = crate::commands::open_store(dir.path(), now).unwrap();
+        let mut settings = lane::Settings::new(
+            "owner",
+            Vec::new(),
+            os::Build::of(b"build"),
+            lane::Gh::on(lane::VirtualClock::new(now)),
+        );
+        let usage = dir.path().join("usage.json");
+        settings.usage_file = Some(usage.clone());
+        let limits = lane::RateLimits {
+            five_hour: Some(lane::Window {
+                used_percent: 95,
+                resets_at: now + SignedDuration::from_hours(1),
+                refused: false,
+            }),
+            seven_day: None,
+        };
+        lane::take_reading(lane::Plan::Claude, &usage, &limits, now, now).unwrap();
+        let mut tracker = Tracker::new(&mut store);
+        let [urgent, other] = ["urgent", "other"].map(|title| {
+            let id = tracker.add(title, "", "unit", now).unwrap();
+            tracker.show(id).unwrap().0
+        });
+        let level = NewSetting {
+            worker: None,
+            value: SettingValue::PauseBelow {
+                percent: 0,
+                provider: None,
+            },
+        };
+        Runs::new(&mut store)
+            .acting(&Acting::new("overseer-1", "a made-up reason").unwrap())
+            .set(SetFor::Unit(urgent.id), &[level], now)
+            .unwrap();
+        let lanes = LanesPlan {
+            plan: lane::Plan::Claude,
+            settings,
+        };
+        let held = |unit| lanes.pause(&store, unit, now).unwrap().is_some();
+        assert_eq!(
+            [Some(&urgent), Some(&other), None].map(held),
+            [false, true, true]
+        );
     }
 }

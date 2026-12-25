@@ -8,7 +8,9 @@ use machines::Machine;
 use machines::unit::{State, holds_a_candidate, is_held};
 use rusqlite::{OptionalExtension, params};
 use store::Store;
-use tracker::{Claim, LaneWaits, QueueCap, Resume, Tracker, Unit, UnitId, Wait, WaitsOn};
+use tracker::{
+    Claim, HeldByLevel, LaneWaits, QueueCap, Resume, Tracker, Unit, UnitId, Wait, WaitsOn,
+};
 
 use crate::claim_hold::{ClaimHolds, claim_holds};
 use crate::ending::EndedBy;
@@ -31,7 +33,7 @@ use crate::session_jobs::kept_by_waits_anywhere;
 use crate::start::stop_started_jobs_past_their_limit;
 use crate::take::{InLine, LaneKind, PassedOnGithub, Take, TakeFailed, Took, in_line};
 use crate::tools::SESSION_ENDED;
-use crate::usage::{Pause, PlanWithLevel, USAGE_RECHECK};
+use crate::usage::{Pause, Plan, PlanWithLevel, USAGE_RECHECK};
 use crate::workspace::hold_trees;
 use crate::{Cx, DEFAULT_EXPECTED, Error, LANE_ACTOR, Outcome, Program, Setup, Stop};
 
@@ -634,18 +636,18 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             return Ok(settled);
         }
         let tries = pause.is_some() && tries_the_plan(setup, now)?;
-        if let Some(pause) = pause.filter(|_| !tries) {
+        let kind = setup.kind.clone().unwrap_or_else(LaneKind::queue);
+        let levels = own_levels(setup, now)?;
+        let among = held.as_ref().map(|held| held.claimable.as_slice());
+        let pause = pause.filter(|_| !tries);
+        if let Some(pause) = &pause
+            && !looks_past_the_pause(setup, &kind, &levels, among, now)?
+        {
             idles_through_a_recorded_pause(setup);
-            let wake = pause
-                .until
-                .duration_since(now)
-                .min(USAGE_RECHECK)
-                .max(SignedDuration::from_secs(1));
-            poll_after(setup, wake);
-            match mode {
-                Mode::Forever { .. } => continue,
-                Mode::Once | Mode::WithoutWaiting | Mode::UntilEmpty => return Ok(settled),
+            if waits_out_a_pause(setup, pause.until, now, mode) {
+                continue;
             }
+            return Ok(settled);
         }
         if let Some(outage) = crate::outage::outage(setup, now) {
             let (until, why) = (outage.until, outage.why.as_str());
@@ -659,7 +661,6 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             None => Vec::new(),
         };
         let in_line = in_line(setup.store)?;
-        let kind = setup.kind.clone().unwrap_or_else(LaneKind::queue);
         let (claimed, nothing_because) = match &setup.watched.quiet {
             Some(quiet)
                 if quiet.until > now
@@ -673,7 +674,6 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
             _ => {
                 let queue_cap = QueueCap::of(run.as_ref(), setup.settings.queue_cap);
-                let among = held.as_ref().map(|held| held.claimable.as_slice());
                 let looks_for_the_run = run
                     .as_ref()
                     .filter(|run| match &held {
@@ -691,7 +691,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                     claimed,
                     nothing_because,
                     found_nothing,
-                } = take_next(setup, &kind, (too_long, among, queue_cap), now)?;
+                } = take_next(setup, &kind, (too_long, among, queue_cap, &levels), now)?;
                 if found_nothing
                     && let Some((run, look)) = &looks_for_the_run
                     && let Some(seat) = tracker::lane_of_holder(&setup.settings.holder)
@@ -710,14 +710,23 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 (claimed, nothing_because)
             }
         };
-        if tries {
-            match &claimed {
-                Ok(_) => record_pause(setup, None),
-                Err(_) => give_back(setup),
-            }
+        if claimed.is_ok() && (tries || pause.is_some()) {
+            record_pause(setup, None);
+        } else if tries {
+            give_back(setup);
         }
         if let Err(moves @ Wait::RunMoves { .. }) = &claimed {
             if waits_to_be_replaced(setup, moves, mode) {
+                continue;
+            }
+            return Ok(settled);
+        }
+        if let (Err(_), Some(pause)) = (&claimed, &pause) {
+            match nothing_because.failed(kind.name()) {
+                Some(failed) => idles(setup, failed),
+                None => idles_through_a_recorded_pause(setup),
+            }
+            if waits_out_a_pause(setup, pause.until, now, mode) {
                 continue;
             }
             return Ok(settled);
@@ -734,6 +743,15 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             idles(setup, nothing_because.idles(kind.name()));
         }
         match (claimed, mode) {
+            (Err(wait @ Wait::UnderTheirLevel { .. }), _) => {
+                idles(setup, Idles::UnderTheirLevel(&wait));
+                let look_again = match mode {
+                    Mode::Forever { idle } => idle.min(USAGE_RECHECK),
+                    Mode::Once | Mode::WithoutWaiting => return Ok(settled),
+                    Mode::UntilEmpty => setup.settings.poll,
+                };
+                poll_after(setup, look_again);
+            }
             (Ok(claim), Mode::Once | Mode::WithoutWaiting) => {
                 settled.push(work_one(setup, programs, &claim));
                 return Ok(settled);
@@ -825,6 +843,42 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
         }
     }
+}
+
+fn waits_out_a_pause(setup: &mut Setup<'_>, until: Timestamp, now: Timestamp, mode: Mode) -> bool {
+    let wake = until
+        .duration_since(now)
+        .min(USAGE_RECHECK)
+        .max(SignedDuration::from_secs(1));
+    poll_after(setup, wake);
+    match mode {
+        Mode::Forever { .. } => true,
+        Mode::Once | Mode::WithoutWaiting | Mode::UntilEmpty => false,
+    }
+}
+
+fn looks_past_the_pause(
+    setup: &mut Setup<'_>,
+    kind: &LaneKind,
+    levels: &HeldByLevel,
+    among: Option<&[UnitId]>,
+    now: Timestamp,
+) -> Result<bool, Error> {
+    if !levels.lets_one_start_that_has_its_own() || paused_at_any_level(setup, now) {
+        return Ok(false);
+    }
+    let lists_a_kind_that_starts = !kind.takes_only_queued_units()
+        && among.is_none()
+        && levels.kinds.iter().any(|(starts, held)| {
+            held.is_none() && kind.unit_kinds().is_none_or(|kinds| kinds.contains(starts))
+        });
+    Ok(lists_a_kind_that_starts
+        || Tracker::new(setup.store)
+            .with_labels(setup.settings.labels.clone())
+            .with_only_units(among)
+            .with_only_kinds(kind.unit_kinds())
+            .with_held_by_level(levels)
+            .has_a_unit_its_level_lets_start(now)?)
 }
 
 struct UnderAHold {
@@ -952,6 +1006,7 @@ fn leaves_nothing_to_take(wait: &Wait) -> bool {
         Wait::QueueFull { .. }
         | Wait::QueueFullOnTheOwner { .. }
         | Wait::NothingFits { .. }
+        | Wait::UnderTheirLevel { .. }
         | Wait::RunMoves { .. }
         | Wait::LeftRunning { .. } => false,
     }
@@ -960,7 +1015,7 @@ fn leaves_nothing_to_take(wait: &Wait) -> bool {
 fn take_next(
     setup: &mut Setup<'_>,
     kind: &LaneKind,
-    (too_long, among, queue_cap): (Vec<String>, Option<&[UnitId]>, QueueCap),
+    (too_long, among, queue_cap, levels): (Vec<String>, Option<&[UnitId]>, QueueCap, &HeldByLevel),
     now: Timestamp,
 ) -> Result<Looked, Error> {
     setup.watched.passed_over.retain(|_, until| *until > now);
@@ -974,9 +1029,11 @@ fn take_next(
         labels: &setup.settings.labels,
         max_attempts: setup.settings.max_attempts,
         queue_cap,
-        too_long,
+        too_long: too_long.clone(),
         among,
         works_on,
+        held_by_level: levels.clone(),
+        new_under_their_level: BTreeMap::new(),
         repo: &setup.repo,
         git_limit: setup.settings.git_limit,
         gh: &gh,
@@ -997,6 +1054,28 @@ fn take_next(
             Some(full) => Ok(Took::Nothing(full)),
             None => kind.take(&mut take),
         });
+    let mut passed_over = std::mem::take(&mut take.new_under_their_level);
+    let queued = Tracker::new(take.store)
+        .with_labels(take.labels.clone())
+        .with_too_long(too_long)
+        .with_only_units(among)
+        .with_only_kinds(kind.unit_kinds())
+        .with_held_by_level(levels)
+        .passed_over_for_level(now)?;
+    passed_over.extend(
+        queued
+            .into_iter()
+            .map(|passed| (format!("unit {}", passed.unit), passed.why)),
+    );
+    let took = match (took, passed_over.values().next()) {
+        (Ok(Took::Nothing(wait)), Some(why)) if leaves_nothing_to_take(&wait) => {
+            Ok(Took::Nothing(Wait::UnderTheirLevel {
+                queued: u32::try_from(passed_over.len()).unwrap_or(u32::MAX),
+                why: why.clone(),
+            }))
+        }
+        (took, _) => took,
+    };
     let held_elsewhere_until = match &took {
         Ok(Took::Nothing(Wait::Empty)) => take.listed().every_one_held_elsewhere_until(),
         _ => None,
@@ -1014,6 +1093,7 @@ fn take_next(
         | (Err(_), _) => {}
         (Ok(_), PassedOnGithub::Nothing) => crate::looks::succeeded(setup, kind.name()),
     }
+    crate::idle_log::passed_over_for_level(setup, &passed_over);
     let claimed = match took {
         Ok(Took::Claimed(claim)) => Ok(*claim),
         Ok(Took::Nothing(wait)) => Err(wait),
@@ -1098,14 +1178,36 @@ fn pause_of_every_worker(setup: &Setup<'_>, now: Timestamp) -> Option<Pause> {
         .and_then(|every| every.into_iter().min_by_key(|pause| pause.until))
 }
 
-fn plan_of_every_worker(setup: &Setup<'_>) -> Result<Option<PlanWithLevel>, Error> {
-    let plan = setup.worker.plan().filter(|plan| {
-        setup
-            .named_workers
-            .values()
-            .all(|worker| worker.plan() == Some(*plan))
+pub(crate) fn own_levels(setup: &Setup<'_>, now: Timestamp) -> Result<HeldByLevel, Error> {
+    let Some((plan, base)) = plan_every_worker_uses(setup).zip(setup.settings.usage_file.as_ref())
+    else {
+        return Ok(HeldByLevel::default());
+    };
+    let levels = plan.held_by_level(setup.store, base, setup.settings.pause_below, now)?;
+    Ok(match levels.any_has_its_own() {
+        true => levels,
+        false => HeldByLevel::default(),
+    })
+}
+
+pub(crate) fn paused_at_any_level(setup: &Setup<'_>, now: Timestamp) -> bool {
+    let at_level_0 = plan_every_worker_uses(setup).map(|plan| PlanWithLevel {
+        plan,
+        level: 0.into(),
     });
-    Ok(plan
+    at_level_0
+        .and_then(|plan| plan.pause(&setup.settings, now))
+        .or_else(|| pause_of_every_worker(setup, now))
+        .is_some()
+}
+
+fn plan_every_worker_uses(setup: &Setup<'_>) -> Option<Plan> {
+    let named = setup.named_workers.values().map(|worker| worker.plan());
+    Plan::of_every_worker(std::iter::once(setup.worker.plan()).chain(named))
+}
+
+fn plan_of_every_worker(setup: &Setup<'_>) -> Result<Option<PlanWithLevel>, Error> {
+    Ok(plan_every_worker_uses(setup)
         .map(|plan| plan.with_level(setup.store, setup.settings.pause_below))
         .transpose()?)
 }

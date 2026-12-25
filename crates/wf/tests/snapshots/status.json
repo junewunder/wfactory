@@ -278,7 +278,8 @@
       "takeable": 0,
       "waiting": 2,
       "held_elsewhere": 0,
-      "stale": 0
+      "stale": 0,
+      "under_their_level": 0
     },
     "takeable": [],
     "next": [],

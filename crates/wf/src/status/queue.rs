@@ -7,7 +7,7 @@ use machines::unit::State;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use store::Store;
-use tracker::{Exemption, LabelFilter, Tracker, UnitId};
+use tracker::{Exemption, HeldByLevel, LabelFilter, Tracker, UnitId};
 
 use super::clock_time;
 use super::held_back::{HeldIssue, in_short};
@@ -53,6 +53,7 @@ pub struct QueueSeen {
     pub held: Vec<HeldSeen>,
     pub issue_kinds: Vec<String>,
     pub from_earlier: bool,
+    pub held_by_level: HeldByLevel,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
@@ -61,6 +62,7 @@ pub struct QueuedCounts {
     pub waiting: u32,
     pub held_elsewhere: u32,
     pub stale: u32,
+    pub under_their_level: u32,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -69,6 +71,25 @@ pub struct TakeableLine {
     pub title: String,
     #[serde(skip)]
     pub(super) labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct UnderLevelLine {
+    pub unit: Option<UnitId>,
+    pub key: Option<String>,
+    pub title: String,
+    pub why: String,
+}
+
+impl UnderLevelLine {
+    fn line(&self) -> String {
+        let who = match (self.unit, &self.key) {
+            (Some(unit), _) => format!("unit {unit} {:?}", self.title),
+            (None, Some(key)) => format!("{key} {:?}, no unit here", self.title),
+            (None, None) => format!("{:?}", self.title),
+        };
+        format!("  passed over for its pause level: {who}: {}\n", self.why)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -314,6 +335,8 @@ pub struct Queue {
     pub next: Vec<IssuesInOrder>,
     pub waiting: Vec<UnitId>,
     pub held_elsewhere: Vec<HeldLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub under_their_level: Vec<UnderLevelLine>,
     pub stale: Vec<StaleLine>,
     pub new: Vec<NewLine>,
     pub held_back: Vec<HeldBackLine>,
@@ -421,6 +444,12 @@ impl Queue {
         if held > 0 {
             parts.push(format!("{held} held elsewhere"));
         }
+        if !self.under_their_level.is_empty() {
+            parts.push(format!(
+                "{} passed over for their pause level",
+                self.under_their_level.len()
+            ));
+        }
         if self.queued.waiting > 0 {
             parts.push(format!("{} waiting on prerequisites", self.queued.waiting));
         }
@@ -459,9 +488,14 @@ impl Queue {
 
     fn units_and_issues(&self, text: &mut String) {
         let queued = self.queued;
-        let total = queued.takeable + queued.waiting + queued.held_elsewhere + queued.stale;
+        let total = queued.takeable
+            + queued.waiting
+            + queued.held_elsewhere
+            + queued.stale
+            + queued.under_their_level;
         if total == 0
             && self.held_elsewhere.is_empty()
+            && self.under_their_level.is_empty()
             && self.new.is_empty()
             && self.held_back.is_empty()
         {
@@ -472,8 +506,12 @@ impl Queue {
             }
             return;
         }
+        let under_their_level = match queued.under_their_level {
+            0 => String::new(),
+            units => format!(", {units} passed over for their pause level"),
+        };
         text.push_str(&format!(
-            "queued: {}: {} takeable now, {} waiting on prerequisites, {} held elsewhere, {} stale\n",
+            "queued: {}: {} takeable now, {} waiting on prerequisites, {} held elsewhere, {} stale{under_their_level}\n",
             counted(total as usize, "unit", "units"),
             queued.takeable,
             queued.waiting,
@@ -482,6 +520,9 @@ impl Queue {
         ));
         for next in &self.next {
             text.push_str(&next.lines());
+        }
+        for passed_over in &self.under_their_level {
+            text.push_str(&passed_over.line());
         }
         for held in &self.held_elsewhere {
             let who = match &held.unit {
@@ -652,6 +693,14 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
                     .held_by_factory
                     .extend(key.and_then(|key| held_by_factory(key, &unit.title, &unit.labels)));
             }
+        } else if let Some(why) = seen.held_by_level.why(Some(unit.id), &unit.kind) {
+            shown.queued.under_their_level += 1;
+            shown.under_their_level.push(UnderLevelLine {
+                unit: Some(unit.id),
+                key: unit.key.clone(),
+                title: unit.title.clone(),
+                why: why.to_owned(),
+            });
         } else {
             takeable_issues.extend(key.and_then(lane::issue_of_key).map(|at| (at, unit)));
             shown.queued.takeable += 1;
@@ -713,11 +762,18 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             if keys.contains(key.as_str()) {
                 continue;
             }
-            match (held.get(key.as_str()), held_back.get(key.as_str())) {
-                (Some(held), _) => shown
-                    .held_elsewhere
-                    .push(held_line(held, None, &issue.title)),
-                (None, Some(why)) => {
+            let under_its_level = seen.held_by_level.why(None, &listed.kind);
+            match (
+                held.get(key.as_str()),
+                held_back.get(key.as_str()),
+                under_its_level,
+            ) {
+                (Some(held), _, _) => {
+                    shown
+                        .held_elsewhere
+                        .push(held_line(held, None, &issue.title))
+                }
+                (None, Some(why), _) => {
                     let labels = std::slice::from_ref(&listed.label);
                     shown
                         .held_by_factory
@@ -729,7 +785,15 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
                         why: why.clone(),
                     });
                 }
-                (None, None) => {
+                (None, None, Some(why)) => {
+                    shown.under_their_level.push(UnderLevelLine {
+                        unit: None,
+                        key: Some(key),
+                        title: issue.title.clone(),
+                        why: why.to_owned(),
+                    });
+                }
+                (None, None, None) => {
                     next.push(NextIssue {
                         number: issue.number,
                         unit: None,

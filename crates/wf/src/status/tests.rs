@@ -1884,6 +1884,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
         ],
         issue_kinds: Vec::new(),
         from_earlier: false,
+        held_by_level: tracker::HeldByLevel::default(),
     };
     let queue = super::queue(&mut store, at(9), &seen).unwrap();
     assert_eq!(
@@ -1893,6 +1894,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
             waiting: 1,
             held_elsewhere: 1,
             stale: 2,
+            under_their_level: 0,
         }
     );
     assert_eq!(queue.takeable[0].unit, takeable);
@@ -2674,6 +2676,43 @@ fn idle_with_work_names_only_work_the_run_can_take() {
             .contains(&format!(r#""Update guide" (unit {docs})"#)),
         "name the first unit matching --only docs"
     );
+}
+
+#[test]
+fn work_passed_over_for_its_pause_level_is_shown_with_why_and_makes_no_lane_faulty() {
+    let db = Db::new();
+    let mut store = db.store();
+    let unit = add(&mut store, "Repair parser", &[], 0);
+    let one_lane = Up {
+        lanes: Some(1),
+        ..Up::default()
+    };
+    Runs::new(&mut store).up(&one_lane, at(1)).unwrap();
+    let mut shown = running_lanes(&mut store, 5000);
+    let faulty = |shown: &super::Status| !shown.faults.is_empty();
+    let mut seen = super::QueueSeen {
+        listed: vec![listed_issues(&[41], 4990)],
+        lists_all_work: true,
+        ..Default::default()
+    };
+    shown.with_queue(super::queue(&mut store, at(5000), &seen).unwrap());
+    assert!(faulty(&shown), "idle beside work it could take");
+
+    let why = Some(String::from("20% is left, under the 50%"));
+    seen.held_by_level.units.insert(unit, why.clone());
+    seen.held_by_level
+        .kinds
+        .insert(seen.listed[0].kind.clone(), why);
+    shown.with_queue(super::queue(&mut store, at(5000), &seen).unwrap());
+    assert!(!faulty(&shown), "{:?}", shown.faults);
+    let text = crate::output::Render::human(&shown);
+    for line in [
+        format!("unit {unit} \"Repair parser\": 20% is left, under the 50%"),
+        String::from("no unit here: 20% is left, under the 50%"),
+        String::from("nothing to take: 2 passed over for their pause level"),
+    ] {
+        assert!(text.contains(&line), "{line}: {text}");
+    }
 }
 
 #[test]

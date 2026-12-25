@@ -457,6 +457,7 @@ fn a_reason_holds_until_the_next_poll_and_every_other_reason_excuses_the_lane() 
         Idle::StopsClaiming,
         Idle::ClaimsHeld,
         Idle::RunMoves,
+        Idle::UnderTheirLevel,
         Idle::NothingFits,
         Idle::OnlyOtherLabels,
     ] {
