@@ -172,13 +172,7 @@ mod tests {
             std::fs::write(main.join(file), "").unwrap();
         }
         let first = commits(main, "code.rs", "first");
-        let install = Install {
-            name: String::from("x"),
-            manifest: String::from("Cargo.toml"),
-            bin: String::from("x"),
-            remote: String::from("origin"),
-            codex_homes: Vec::new(),
-        };
+        let install = Install::new("x", "Cargo.toml", "x").unwrap();
         let mut held = Held::take(&dir.path().join("state")).unwrap();
         let needs = |held: &mut Held| held.needs(&install, main).unwrap();
         assert_eq!(
