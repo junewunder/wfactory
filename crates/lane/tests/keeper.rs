@@ -1530,6 +1530,60 @@ fn a_lane_that_outlives_its_try_waits_ten_minutes_again_and_up_needs_no_wait() {
     assert_eq!(minutes_until_it_is_tried(&harness, &lane), 10);
 }
 
+fn dies_after_a_night_asleep(harness: &Harness, member: &str) {
+    let night = SignedDuration::from_hours(8);
+    let job = member_jobs(harness, member).pop().unwrap();
+    harness.clock.advance(SignedDuration::from_secs(5));
+    harness.clock.suspend(night);
+    let Observed::Ended(end) = ended(How::Signaled { signal: 9 }) else {
+        unreachable!("ended is an end");
+    };
+    harness.os.set(
+        &job.name,
+        Observed::Ended(os::End {
+            asleep: Some(night.unsigned_abs()),
+            ..end
+        }),
+    );
+    keep_once(harness, &mut || Ok(()));
+}
+
+#[test]
+fn a_lane_that_slept_through_the_night_and_died_after_seconds_of_work_died_fast() {
+    let harness = Harness::new();
+    let run = a_run_of_one_lane(&harness, StopTime::Keep);
+    for _ in 0..2 {
+        dies_after_a_night_asleep(&harness, LANE);
+    }
+    let run = Runs::new(&mut harness.store()).get(run.id).unwrap();
+    let why = &run.left_down[&1].why;
+    assert!(why.contains("lane-1 died 2 times within"), "{why}");
+}
+
+#[test]
+fn a_lane_outlives_its_retry_only_by_time_it_was_awake() {
+    let harness = Harness::new();
+    let run = a_run_of_one_lane(&harness, StopTime::Keep);
+    let is_on_trial = || {
+        let run = Runs::new(&mut harness.store()).get(run.id).unwrap();
+        run.retrying.contains_key(&1)
+    };
+    dies_twice_at_once(&harness, &[LANE]);
+    minutes_until_it_is_tried(&harness, &[LANE]);
+    dies_after_a_night_asleep(&harness, LANE);
+    assert!(is_on_trial(), "one that ended lived for seconds");
+
+    let night = SignedDuration::from_hours(8);
+    let running = member_jobs(&harness, LANE).pop().unwrap();
+    harness.os.set_asleep(&running.name, night.unsigned_abs());
+    harness.clock.suspend(night);
+    keep_once(&harness, &mut || Ok(()));
+    assert!(is_on_trial(), "one that still runs was awake for no time");
+    harness.clock.advance(SignedDuration::from_mins(10));
+    keep_once(&harness, &mut || Ok(()));
+    assert!(!is_on_trial(), "ten minutes awake outlive a retry");
+}
+
 #[test]
 fn a_lane_left_down_is_not_tried_once_its_run_reached_its_stop_time() {
     let harness = Harness::new();

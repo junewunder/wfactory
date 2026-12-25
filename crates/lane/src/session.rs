@@ -1404,7 +1404,10 @@ impl<'a> Cx<'a> {
             cached_input_tokens: nothing_ran.or(transcript.cached_input_tokens),
             output_tokens: nothing_ran.or(transcript.output_tokens),
             tokens_are_partial: transcript.tokens_are_partial,
-            ran: ended_at.duration_since(waited.job.launched_at),
+            ran: ended_at
+                .duration_since(waited.job.launched_at)
+                .saturating_sub(waited.job.asleep_in_all())
+                .max(SignedDuration::ZERO),
         };
         self.session_used = Some((in_flight.effect, used));
         if missing.is_none() {
