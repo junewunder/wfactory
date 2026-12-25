@@ -1,13 +1,17 @@
+use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 use std::path::Path;
 
-use jobs::PeakBefore;
+use os::EarlierPeak;
 use store::Store;
-use wf::report::shell::{Ran, everything_ran_from, only_reads};
+use wf::report::shell::{Ran, everything_ran_from, only_reads, program_named, told_by_exit};
 
-use super::job_line::is_a_job_line;
+use super::job_line::{SHELLS_OF_A_SESSION, is_a_job_line, is_plain};
 use super::{ENDS_THE_OPTIONS, HEAVY_ABOVE_ONE_IN, is_listed};
 
-const MOST_JOBS_READ: u32 = 200;
+const GIVES_A_SCRIPT: &str = "-c";
+const STILL_BEING_MADE: i64 = 0;
+const USES_A_VARIABLE: char = '$';
 const ONLY_TELLS: &[&str] = &["--help", "--version"];
 const ONLY_TELLS_AT_THE_END: &str = "-h";
 const WEIGHS_NOTHING: &[&str] = &[
@@ -74,7 +78,7 @@ pub fn may_weigh_something(ran: &Ran) -> bool {
         && !is_a_job_line(ran)
 }
 
-fn is_the_same(one: &Ran, other: &Ran) -> bool {
+pub fn is_the_same(one: &Ran, other: &Ran) -> bool {
     one.program == other.program && one.args == other.args
 }
 
@@ -85,55 +89,160 @@ pub struct Known {
 
 pub struct Weighed<'a> {
     pub ran: &'a Ran,
-    pub reached: Option<u64>,
+    pub reached: Option<EarlierPeak>,
 }
 
-struct EarlierRun {
-    peak: u64,
+struct Wanted<'a> {
+    ran: &'a Ran,
+    runs: Vec<Peaks>,
+}
+
+#[derive(Clone, Copy)]
+struct Peaks {
+    held: Option<u64>,
+    with_files: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+struct RunIn {
     was_beside_others: bool,
+    exit_zero_means_it_passed: bool,
 }
 
 impl Known {
     pub fn in_state(state_dir: &Path, memory: Option<u64>) -> anyhow::Result<Known> {
         let database = state_dir.join(wf::DATABASE_FILE);
+        let store = if database.exists() {
+            match Store::open_to_read(&database) {
+                Err(store::Error::Moved(moved)) if moved.found == STILL_BEING_MADE => None,
+                opened => Some(opened?),
+            }
+        } else {
+            None
+        };
         Ok(Known {
-            store: database
-                .exists()
-                .then(|| Store::open_to_read(&database))
-                .transpose()?,
+            store,
             share: memory.map(|memory| memory / HEAVY_ABOVE_ONE_IN),
         })
     }
 
-    fn peak_of(&self, ran: &Ran, call: &[Ran], share: u64) -> anyhow::Result<Option<u64>> {
-        let Some(store) = &self.store else {
-            return Ok(None);
-        };
-        let found = jobs::latest_peaks_naming(store.sql()?, &ran.program, MOST_JOBS_READ)?;
-        Ok(found
-            .iter()
-            .filter_map(|before| EarlierRun::of(ran, call, before))
-            .filter(|run| !run.was_beside_others || run.peak <= share)
-            .take(jobs::EARLIER_RUNS)
-            .map(|run| run.peak)
-            .max())
+    fn peaks_of(&self, wanted: &[&Ran], call: &[Ran]) -> anyhow::Result<Vec<Option<EarlierPeak>>> {
+        let mut wanted: Vec<Wanted<'_>> = wanted.iter().copied().map(Wanted::of).collect();
+        if let (Some(store), Some(share)) = (&self.store, self.share)
+            && !wanted.is_empty()
+        {
+            let programs: Vec<&str> = wanted
+                .iter()
+                .map(|wanted| wanted.ran.program.as_str())
+                .collect();
+            let mut read: BTreeMap<Vec<String>, Vec<Option<RunIn>>> = BTreeMap::new();
+            jobs::latest_runs_naming(store.sql()?, &programs, |before| {
+                let peaks = Peaks {
+                    held: before.held_peak,
+                    with_files: before.peak_with_files,
+                };
+                let succeeded = before.succeeded;
+                let found = read.entry(before.command).or_insert_with_key(|command| {
+                    wanted
+                        .iter()
+                        .map(|wanted| RunIn::found(wanted.ran, call, command))
+                        .collect()
+                });
+                for (wanted, found) in wanted.iter_mut().zip(found) {
+                    if let Some(found) = found
+                        && !wanted.has_enough()
+                        && found.speaks_for_it(&peaks, succeeded, share)
+                    {
+                        wanted.runs.push(peaks);
+                    }
+                }
+                if wanted.iter().all(Wanted::has_enough) {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })?;
+        }
+        Ok(wanted.iter().map(Wanted::peak).collect())
     }
 }
 
-impl EarlierRun {
-    fn of(ran: &Ran, call: &[Ran], before: &PeakBefore) -> Option<EarlierRun> {
-        let all = everything_ran_from(&lane::shell_join(&before.command), Path::new("/"));
+impl<'a> Wanted<'a> {
+    fn of(ran: &'a Ran) -> Wanted<'a> {
+        Wanted {
+            ran,
+            runs: Vec::new(),
+        }
+    }
+
+    fn has_enough(&self) -> bool {
+        self.runs.len() == jobs::EARLIER_RUNS
+    }
+
+    fn peak(&self) -> Option<EarlierPeak> {
+        let counts_files = self.runs.iter().all(|run| run.held.is_none());
+        self.runs
+            .iter()
+            .filter_map(|run| {
+                if counts_files {
+                    run.with_files
+                } else {
+                    run.held
+                }
+            })
+            .max()
+            .map(|bytes| EarlierPeak {
+                bytes,
+                counts_files,
+            })
+    }
+}
+
+impl RunIn {
+    fn found(ran: &Ran, call: &[Ran], command: &[String]) -> Option<RunIn> {
+        let text = lane::shell_join(command);
+        if !text.contains(USES_A_VARIABLE)
+            && ran
+                .args
+                .iter()
+                .any(|arg| is_plain(arg) && !text.contains(arg))
+        {
+            return None;
+        }
+        let all = everything_ran_from(&text, Path::new("/"));
         let (same, others): (Vec<_>, Vec<_>) = all
             .iter()
             .map(|found| &found.ran)
             .filter(|ran| may_weigh_something(ran))
             .partition(|found| is_the_same(found, ran));
-        (!same.is_empty()).then_some(EarlierRun {
-            peak: before.bytes,
+        if same.is_empty() {
+            return None;
+        }
+        let script = match command {
+            [shell, gives, script]
+                if gives == GIVES_A_SCRIPT
+                    && SHELLS_OF_A_SESSION.contains(&program_named(shell).as_str()) =>
+            {
+                script
+            }
+            _ => &text,
+        };
+        Some(RunIn {
             was_beside_others: others
                 .iter()
                 .any(|other| !call.iter().any(|ran| is_the_same(ran, other))),
+            exit_zero_means_it_passed: told_by_exit(script, None)
+                .iter()
+                .any(|told| told.zero_means_it_passed && is_the_same(&told.ran, ran)),
         })
+    }
+
+    fn speaks_for_it(self, peaks: &Peaks, succeeded: bool, share: u64) -> bool {
+        if peaks.held.or(peaks.with_files) > Some(share) {
+            !self.was_beside_others
+        } else {
+            succeeded && self.exit_zero_means_it_passed
+        }
     }
 }
 
@@ -142,26 +251,20 @@ pub fn weighed<'a>(
     listed: &[&str],
     known: &Known,
 ) -> anyhow::Result<Vec<Weighed<'a>>> {
-    let mut heavy: Vec<Weighed<'a>> = Vec::new();
+    let mut wanted: Vec<&Ran> = Vec::new();
     for ran in call.iter().filter(|ran| may_weigh_something(ran)) {
-        if heavy.iter().any(|heavy| is_the_same(heavy.ran, ran)) {
-            continue;
-        }
-        let peak = match known.share {
-            Some(share) => known
-                .peak_of(ran, call, share)?
-                .map(|peak| (peak, peak > share)),
-            None => None,
-        };
-        match peak {
-            Some((_, false)) => {}
-            Some((peak, true)) => heavy.push(Weighed {
-                ran,
-                reached: Some(peak),
-            }),
-            None if is_listed(ran, listed) => heavy.push(Weighed { ran, reached: None }),
-            None => {}
+        if !wanted.iter().any(|earlier| is_the_same(earlier, ran)) {
+            wanted.push(ran);
         }
     }
-    Ok(heavy)
+    let peaks = known.peaks_of(&wanted, call)?;
+    Ok(wanted
+        .into_iter()
+        .zip(peaks)
+        .filter(|(ran, peak)| match peak {
+            Some(peak) => known.share.is_some_and(|share| peak.bytes > share),
+            None => is_listed(ran, listed),
+        })
+        .map(|(ran, reached)| Weighed { ran, reached })
+        .collect())
 }

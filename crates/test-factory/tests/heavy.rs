@@ -174,6 +174,22 @@ fn earlier_runs_decide_whatever_the_factory_lists() {
 }
 
 #[test]
+fn where_a_server_follows_in_the_background_the_job_line_goes_before_the_heavy_part_alone() {
+    let world = World::new();
+    let refused = world
+        .refusal("cargo build && ./server & echo began")
+        .unwrap();
+    let says = "put the job line before `cargo build`: ";
+    let line = refused
+        .lines()
+        .find_map(|line| line.split_once(says))
+        .map(|(_, line)| line)
+        .unwrap_or_else(|| panic!("no {says:?} in {refused}"));
+    let split = format!("{line} cargo build && ./server & echo began");
+    assert_eq!(world.refusal(&split), None);
+}
+
+#[test]
 fn nothing_is_refused_inside_a_job() {
     let world = World::new();
     assert!(world.refusal("cargo build").is_some());

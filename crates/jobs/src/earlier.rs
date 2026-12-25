@@ -1,7 +1,9 @@
+use std::ops::ControlFlow;
+
 use rusqlite::{Connection, params};
 use serde::Serialize;
 
-use crate::{Error, Expected, Job, JobId, JobRow, Jobs, earlier_runs};
+use crate::{Ending, Error, Expected, Job, JobId, JobRow, Jobs, earlier_runs};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CountedAt {
@@ -11,40 +13,52 @@ pub struct CountedAt {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PeakBefore {
+pub struct RunBefore {
     pub command: Vec<String>,
-    pub bytes: u64,
+    pub held_peak: Option<u64>,
+    pub peak_with_files: Option<u64>,
+    pub succeeded: bool,
 }
 
 const LONGEST_COMMAND_READ: u32 = 4096;
 
-pub fn latest_peaks_naming(
+pub fn latest_runs_naming(
     conn: &Connection,
-    program: &str,
-    most: u32,
-) -> Result<Vec<PeakBefore>, Error> {
+    programs: &[&str],
+    mut look: impl FnMut(RunBefore) -> ControlFlow<()>,
+) -> Result<(), Error> {
     let mut statement = conn.prepare_cached(
-        "SELECT command, peak FROM (
-           SELECT id, ended_at, json_extract(spec, '$.command') AS command,
-             COALESCE(json_extract(ending, '$.memory_held_peak'), json_extract(ending, '$.memory_peak')) AS peak
+        "SELECT command, ending FROM (
+           SELECT id, ended_at, ending, json_extract(spec, '$.command') AS command
            FROM job WHERE ending IS NOT NULL)
-         WHERE peak IS NOT NULL AND length(command) <= ?2 AND instr(command, ?1) > 0
-         ORDER BY ended_at DESC, id DESC LIMIT ?3",
+         WHERE length(command) <= ?2
+           AND EXISTS (SELECT 1 FROM json_each(?1) AS program WHERE instr(command, program.value) > 0)
+           AND COALESCE(json_extract(ending, '$.memory_held_peak'), json_extract(ending, '$.memory_peak')) IS NOT NULL
+         ORDER BY ended_at DESC, id DESC",
     )?;
-    let rows = statement.query_map(params![program, LONGEST_COMMAND_READ, most], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    let programs = serde_json::Value::from(programs.to_vec()).to_string();
+    let rows = statement.query_map(params![programs, LONGEST_COMMAND_READ], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
-    let mut found = Vec::new();
     for row in rows {
-        let (command, peak) = row?;
-        if let Ok(command) = serde_json::from_str(&command) {
-            found.push(PeakBefore {
-                command,
-                bytes: u64::try_from(peak).unwrap_or(0),
-            });
+        let (command, ending) = row?;
+        let (Ok(command), Ok(ending)) = (
+            serde_json::from_str(&command),
+            serde_json::from_str::<Ending>(&ending),
+        ) else {
+            continue;
+        };
+        let run = RunBefore {
+            command,
+            held_peak: ending.memory_held_peak,
+            peak_with_files: ending.memory_peak,
+            succeeded: ending.succeeded(),
+        };
+        if look(run).is_break() {
+            break;
         }
     }
-    Ok(found)
+    Ok(())
 }
 
 impl Jobs<'_> {

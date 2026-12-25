@@ -4,7 +4,7 @@ mod known;
 use std::path::Path;
 
 use jobs::bytes_in_words;
-use os::NoManager;
+use os::{EarlierPeak, NoManager};
 use wf::Hand;
 use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
 use wf::report::shell::Ran;
@@ -181,12 +181,22 @@ fn as_typed(ran: &Ran) -> String {
 
 fn reason(heavy: &Weighed<'_>) -> String {
     let why = match heavy.reached {
-        Some(peak) => format!(
+        Some(EarlierPeak {
+            bytes,
+            counts_files: false,
+        }) => format!(
             "it held {} in an earlier run, more than 1/{HEAVY_ABOVE_ONE_IN} of this machine's memory",
-            bytes_in_words(peak)
+            bytes_in_words(bytes)
         ),
-        None => String::from(
-            "the factory lists it as heavy, and no earlier run of just this command says otherwise",
+        Some(EarlierPeak {
+            bytes,
+            counts_files: true,
+        }) => format!(
+            "it reached {} in an earlier run, counting the files it read, more than 1/{HEAVY_ABOVE_ONE_IN} of this machine's memory",
+            bytes_in_words(bytes)
+        ),
+        None => format!(
+            "the factory lists it as heavy, and no earlier job is known to have run it to success below 1/{HEAVY_ABOVE_ONE_IN} of this machine's memory (a pipe after it hides whether it succeeded)"
         ),
     };
     format!(
@@ -211,21 +221,26 @@ fn instead(
         String::from("run"),
         String::from(ENDS_THE_OPTIONS),
     ]);
+    let before_each = heavy
+        .iter()
+        .map(|heavy| format!("`{}`", as_typed(heavy.ran)))
+        .collect::<Vec<_>>()
+        .join(" and before ");
     if ran.iter().any(is_a_job_line) {
-        let commands: Vec<String> = heavy
-            .iter()
-            .map(|heavy| format!("`{}`", as_typed(heavy.ran)))
-            .collect();
-        return Ok(format!(
-            "Put the job line before {} too: {line}",
-            commands.join(" and ")
-        ));
+        return Ok(format!("Put the job line before {before_each} too: {line}"));
     }
     let command = asked.command().unwrap_or_default();
     let heavy: Vec<&Ran> = heavy.iter().map(|heavy| heavy.ran).collect();
+    let how = match behind_the_job_line(&line, command, &heavy, &shell_of_the_session()) {
+        Some(offered) => format!(
+            "Run this, which waits for room and then runs the same command in the same folder:\n{offered}"
+        ),
+        None => format!(
+            "Part of this call may go on in the background after the heavy part ends, so keep the call as it is and put the job line before {before_each}: {line}"
+        ),
+    };
     Ok(format!(
-        "Run this, which waits for room and then runs the same command in the same folder:\n{}\nThe job gets this shell's PATH and HOME but not variables set earlier: set any it needs inside the command.",
-        behind_the_job_line(&line, command, &heavy, &shell_of_the_session())
+        "{how}\nThe job gets this shell's PATH and HOME but not variables set earlier: set any it needs inside the command."
     ))
 }
 
