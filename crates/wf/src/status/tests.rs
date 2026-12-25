@@ -3344,14 +3344,104 @@ fn finished_work_is_late_45_minutes_after_its_first_pass_whatever_else_lands() {
     assert!(left.reason.contains("Update guide"));
 }
 
-fn github_says(store: &mut Store, probe: &str, why: &'static str, second: i64) {
-    let says = tracker::Probe::new(probe, SignedDuration::ZERO, move |_| {
-        Ok(tracker::Probing::NotYet {
-            why: String::from(why),
-        })
-    });
+fn github_says(store: &mut Store, probe: &str, why: &str, second: i64) {
+    let why = String::from(why);
+    github_answers(store, probe, tracker::Probing::NotYet { why }, second);
+}
+
+fn github_answers(store: &mut Store, probe: &str, said: tracker::Probing, second: i64) {
+    let says = tracker::Probe::new(probe, SignedDuration::ZERO, move |_| Ok(said.clone()));
     let ran = tracker::Probes::new(store).run_due(&[says], &|| at(second));
     assert_eq!(ran.unwrap().len(), 1);
+}
+
+fn no_check() -> tracker::Probing {
+    tracker::Probing::NothingReported {
+        why: String::from("GitHub names none"),
+    }
+}
+
+fn names_the_missing_check(second: i64) -> String {
+    format!(
+        "wf has asked GitHub since {}, and no check has reported on #7, which lands only once one passes. To end this, add a CI workflow that runs on pull requests, or give the factory a last check that posts a commit status.",
+        crate::up::local_time(at(second))
+    )
+}
+
+const LOOK_AT_THE_LANDER: &str = "This factory has seen nothing else land since. Check that what lands them, the stack lander or else the lanes, runs and is not stuck.";
+
+#[test]
+fn a_late_pull_request_no_check_reports_on_names_the_missing_check_and_what_ends_it() {
+    for probe in [lane::PR_PROBE, lane::STACK_LANDER_PR_PROBE] {
+        let db = Db::new();
+        let mut store = db.store();
+        up(&mut store, 0);
+        let (unit, _) = passes_and_waits(&mut store, "Repair parser", probe, 10);
+        github_answers(&mut store, probe, no_check(), 20);
+        github_answers(&mut store, probe, no_check(), 9 + LATE);
+        assert_eq!(not_landing(&mut store, 9 + LATE), None);
+
+        github_answers(&mut store, probe, no_check(), 10 + LATE);
+        let fault = not_landing(&mut store, 10 + LATE).unwrap();
+        assert_eq!(fault.key, "finished_not_landing:7");
+        assert_eq!(fault.since, at(10));
+        assert_eq!(
+            fault.reason,
+            format!(
+                "#7 \"Repair parser\" (unit {unit}) has not landed 45 minutes after first passing the gate. It was never sent back. This factory has seen nothing else land since. {}",
+                names_the_missing_check(20)
+            )
+        );
+
+        land(&mut store, "land meanwhile", 11 + LATE);
+        github_answers(&mut store, probe, no_check(), 11 + 2 * LATE);
+        let shown = running_lanes(&mut store, 11 + 2 * LATE);
+        assert_eq!(
+            landing_keys(&shown),
+            ["finished_not_landing:7", "landing_stopped"]
+        );
+        for key in landing_keys(&shown) {
+            let reason = reason_of(&shown, key);
+            assert!(reason.ends_with(&names_the_missing_check(20)), "{reason}");
+        }
+
+        github_says(&mut store, probe, "test still runs", 12 + 2 * LATE);
+        github_answers(&mut store, probe, no_check(), 13 + 2 * LATE);
+        let again = not_landing(&mut store, 13 + 2 * LATE).unwrap().reason;
+        assert!(
+            again.ends_with(&names_the_missing_check(13 + 2 * LATE)),
+            "the time counts from the last answer that named a check: {again}"
+        );
+    }
+}
+
+#[test]
+fn a_late_pull_request_a_check_reported_on_still_points_at_the_lander() {
+    let probe = lane::PR_PROBE;
+    for why in [
+        "checks on pull request #7 have not passed yet: test",
+        "GitHub has not said pull request #7 merges cleanly yet",
+        "no check has reported on pull request #7",
+    ] {
+        let db = Db::new();
+        let mut store = db.store();
+        up(&mut store, 0);
+        passes_and_waits(&mut store, "Repair parser", probe, 10);
+        github_answers(&mut store, probe, no_check(), 20);
+        github_says(&mut store, probe, why, 10 + LATE);
+        let reason = not_landing(&mut store, 10 + LATE).unwrap().reason;
+        assert!(reason.ends_with(LOOK_AT_THE_LANDER), "{reason}");
+    }
+
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    passes_and_waits(&mut store, "Repair parser", probe, 10);
+    github_answers(&mut store, probe, no_check(), 20);
+    let detail = String::from(r#"{"pr":"checks_passed"}"#);
+    github_answers(&mut store, probe, tracker::Probing::Met { detail }, 30);
+    let reason = not_landing(&mut store, 10 + LATE).unwrap().reason;
+    assert!(reason.ends_with(LOOK_AT_THE_LANDER), "{reason}");
 }
 
 #[test]

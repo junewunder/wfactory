@@ -449,6 +449,7 @@ field PreviousRefusal::refusals: u32
 field Probing::GoesOn::why: String
 field Probing::Met::detail: String
 field Probing::NotYet::why: String
+field Probing::NothingReported::why: String
 field PullRequest::after_review: Vec<Check>
 field PullRequest::base_moved: BaseMoved
 field PullRequest::body: String
@@ -5570,6 +5571,7 @@ variant Plan::Codex, open
 variant Probing::GoesOn {}, open
 variant Probing::Met {}, open
 variant Probing::NotYet {}, open
+variant Probing::NothingReported {}, open
 variant QuestionRef::Id(), open
 variant QuestionRef::Name(), open
 variant QueueCap::Factorys(), open

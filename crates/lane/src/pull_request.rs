@@ -665,14 +665,16 @@ pub fn ask_github(
                 },
             })
         }
-        None => Ok(tracker::Probing::NotYet {
-            why: match merges {
-                Merges::Factory | Merges::StackLander if viewed.awaits_a_review() => {
-                    awaited_review(&viewed, number, gh.asked_to_review(dir, number), merges)
-                }
-                _ => not_yet(&viewed, number, merges),
-            },
-        }),
+        None => {
+            let why = match viewed.awaits_a_review() {
+                true => awaited_review(&viewed, number, gh.asked_to_review(dir, number), merges),
+                false => not_yet(&viewed, number, merges),
+            };
+            Ok(match latest_of(&viewed.status_check_rollup).is_empty() {
+                true => tracker::Probing::NothingReported { why },
+                false => tracker::Probing::NotYet { why },
+            })
+        }
     }
 }
 

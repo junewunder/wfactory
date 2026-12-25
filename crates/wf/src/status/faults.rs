@@ -548,17 +548,28 @@ fn check_the_lander(status: &Status) -> &'static str {
     }
 }
 
+fn add_the_missing_check(unit: &lane::Unlanded) -> Option<String> {
+    let since = unit.no_check_since?;
+    Some(format!(
+        "wf has asked GitHub since {}, and no check has reported on #{}, which lands only once one passes. To end this, add a CI workflow that runs on pull requests, or give the factory a last check that posts a commit status.",
+        crate::up::local_time(since),
+        unit.pull_request
+    ))
+}
+
 fn finished_not_landing(status: &Status) -> Vec<Fault> {
     late(&status.evidence)
         .map(|unit| {
-            let others = if landed_since_it_passed(&status.evidence, unit) {
-                String::from("Other work has landed since.")
+            let others_landed = landed_since_it_passed(&status.evidence, unit);
+            let others = if others_landed {
+                "Other work has landed since."
             } else {
-                format!(
-                    "This factory has seen nothing else land since. {}",
-                    check_the_lander(status)
-                )
+                "This factory has seen nothing else land since."
             };
+            let what_to_do = add_the_missing_check(unit)
+                .or_else(|| (!others_landed).then(|| check_the_lander(status).to_owned()))
+                .map(|advice| format!(" {advice}"))
+                .unwrap_or_default();
             let after = match unit.reviewed_at {
                 Some(reviewed_at) if reviewed_at > unit.passed_at => "its wait for a review ended",
                 _ => "first passing the gate",
@@ -567,7 +578,7 @@ fn finished_not_landing(status: &Status) -> Vec<Fault> {
                 key: not_landing_key(unit.pull_request),
                 since: unit.could_land_since(),
                 reason: format!(
-                    "#{} {:?} (unit {}) has not landed {} minutes after {after}. {} {others}",
+                    "#{} {:?} (unit {}) has not landed {} minutes after {after}. {} {others}{what_to_do}",
                     unit.pull_request,
                     unit.title,
                     unit.unit,
@@ -601,7 +612,7 @@ fn landing_stopped(status: &Status) -> Option<Fault> {
             unit.title,
             unit.unit,
             lane::LANDING_LIMIT.as_mins(),
-            check_the_lander(status)
+            add_the_missing_check(unit).unwrap_or_else(|| check_the_lander(status).to_owned())
         ),
     })
 }

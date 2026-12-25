@@ -27,6 +27,7 @@ pub struct Unlanded {
     pub waits_since: Timestamp,
     pub seen_unlanded_at: Timestamp,
     pub sent_back: SentBack,
+    pub no_check_since: Option<Timestamp>,
 }
 
 impl Unlanded {
@@ -145,7 +146,7 @@ pub fn unlanded(store: &Store, now: Timestamp) -> Result<Vec<Unlanded>, Error> {
         let Some(reviewed_at) = review_wait(conn, pull_request)?.ended_at() else {
             continue;
         };
-        if let Some(seen_unlanded_at) = seen_unlanded_at(conn, unit, now)? {
+        if let Some(seen) = seen_unlanded(conn, unit, now)? {
             unlanded.push(Unlanded {
                 unit,
                 title,
@@ -153,8 +154,9 @@ pub fn unlanded(store: &Store, now: Timestamp) -> Result<Vec<Unlanded>, Error> {
                 passed_at: time(effect, "ended_at", passed_at)?,
                 reviewed_at,
                 waits_since: time(effect, "ended_at", waits_since)?,
-                seen_unlanded_at,
+                seen_unlanded_at: seen.at,
                 sent_back: sent_back(conn, unit, pull_request)?,
+                no_check_since: seen.no_check_since,
             });
         }
     }
@@ -207,15 +209,23 @@ pub fn not_over(store: &Store) -> Result<Vec<NotOver>, Error> {
     Ok(not_over)
 }
 
-fn seen_unlanded_at(
+struct SeenUnlanded {
+    at: Timestamp,
+    no_check_since: Option<Timestamp>,
+}
+
+fn seen_unlanded(
     conn: &Connection,
     unit: UnitId,
     now: Timestamp,
-) -> Result<Option<Timestamp>, Error> {
-    let Some(waiting) = tracker::wait_of(conn, unit, now)? else {
-        return Ok(Some(now));
+) -> Result<Option<SeenUnlanded>, Error> {
+    let mut seen = SeenUnlanded {
+        at: now,
+        no_check_since: None,
     };
-    let mut seen = now;
+    let Some(waiting) = tracker::wait_of(conn, unit, now)? else {
+        return Ok(Some(seen));
+    };
     for thing in &waiting.things {
         if thing.on.waits_on_the_owner() && !thing.stands.ended() {
             return Ok(None);
@@ -240,7 +250,7 @@ fn seen_unlanded_at(
                     )
                     .optional()?
                     .flatten();
-                seen = match asked {
+                seen.at = match asked {
                     Some(asked) => {
                         waiting
                             .since
@@ -248,6 +258,7 @@ fn seen_unlanded_at(
                     }
                     None => waiting.since,
                 };
+                seen.no_check_since = tracker::nothing_reported_since(conn, name, arg)?;
             }
         }
     }

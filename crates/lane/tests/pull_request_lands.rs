@@ -1063,9 +1063,19 @@ fn a_factory_merged_pull_request_no_check_reported_on_says_so_beside_its_wait() 
         ),
         "{shown}"
     );
+    let first_asked = harness.clock.now();
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    let no_check_since = || {
+        let unlanded = lane::unlanded(&harness.store(), harness.clock.now()).unwrap();
+        assert_eq!(unlanded.len(), 1);
+        unlanded[0].no_check_since
+    };
+    assert_eq!(no_check_since(), Some(first_asked));
     gh.checks_on_head(1, RUNNING_TEST);
     harness.clock.advance(EVERY);
     lane.ask_github();
+    assert_eq!(no_check_since(), None);
     let shown = tracker::wait_of(&harness.sql(), id, harness.clock.now())
         .unwrap()
         .unwrap()
