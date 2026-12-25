@@ -24,7 +24,7 @@ use clap::{Parser, Subcommand};
 use jiff::SignedDuration;
 use tracker::{Acting, OWNER_ACTOR, OwnerAction};
 
-use self::parsers::{parse_duration, parse_overseer};
+use self::parsers::{parse_duration, parse_overseer, parse_place};
 use crate::on_machine::{MACHINE, SENT_TO};
 use crate::unit_name::{UnitName, VALUE_NAME};
 
@@ -362,6 +362,25 @@ pub enum Command {
     #[command(about = "Add, claim, hand back and look at units", subcommand)]
     Tracker(TrackerCommand),
     #[command(
+        about = "Search units, their notes, reports and review findings, and questions for words, and say where each match is",
+        after_help = "One line for each unit or question, whatever the number of its texts that match: TEXTS counts them, and WHERE and TEXT are of the one with the most of the words. Those with more of the words come first, then the newer. Capitals and the order of the words do not matter, and a word of three letters or more also finds longer words that start with it. Reports are what sessions and reviews handed in. Job output, the log and GitHub are not searched."
+    )]
+    Find {
+        #[arg(
+            required = true,
+            value_name = "WORDS",
+            help = "The words to look for; a match needs only one of them"
+        )]
+        words: Vec<String>,
+        #[arg(
+            long = "in",
+            value_name = "PLACE",
+            value_parser = parse_place,
+            help = "Search only one place: title, key, body, report, finding, note (which holds the reasons too) or question; the first six are of units"
+        )]
+        place: Option<tracker::Place>,
+    },
+    #[command(
         about = "Show logged events, oldest first, or run one read-only SQL query on the log",
         after_help = "The log is log.db in the state directory, with tables span and event and views transition and command; --sql also sees the state as state.unit, state.job, state.transition and state.meta."
     )]
@@ -483,6 +502,7 @@ impl Command {
     pub fn name(&self) -> &'static str {
         match self {
             Command::Tracker(tracker) => tracker.name(),
+            Command::Find { .. } => "find",
             Command::Log { .. } => "log",
             Command::Job(job) => job.name(),
             Command::Report(report) => report.name(),

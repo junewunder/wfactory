@@ -18,6 +18,7 @@ mod error;
 mod exemptions;
 mod failed_stacks;
 mod fences;
+mod find;
 mod first_looks;
 mod flaky_tests;
 mod goal_lanes;
@@ -107,6 +108,7 @@ pub use crate::error::Error;
 pub use crate::exemptions::{Exemption, exemptions};
 pub use crate::failed_stacks::{FailedCheck, FailedStack, FailedStacks, last_failed_stack};
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
+pub use crate::find::{Found, Place, Search, Subject, Where};
 pub use crate::first_looks::{
     Content, FirstLook, FirstLookId, FirstLooks, FoundChanged, Looked, first_look,
     found_any_changed, found_changed,

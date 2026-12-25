@@ -122,6 +122,18 @@ pub(super) fn parse_state(text: &str) -> Result<State, String> {
     })
 }
 
+pub(super) fn parse_place(text: &str) -> Result<tracker::Place, String> {
+    text.parse().map_err(|_| {
+        let places: Vec<String> = tracker::Place::iter()
+            .map(|place| place.to_string())
+            .collect();
+        format!(
+            "{text:?} is not a place to search: use one of {}",
+            places.join(", ")
+        )
+    })
+}
+
 pub const MIN_ROOM_POLL: SignedDuration = SignedDuration::from_millis(100);
 
 pub fn parse_room_poll(text: &str) -> Result<SignedDuration, String> {

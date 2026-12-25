@@ -1,3 +1,4 @@
+mod find;
 mod log;
 mod open_store;
 mod reports;
@@ -16,6 +17,7 @@ use tracker::{Acting, On, Tracker, UnitId};
 use crate::cli::{Command, ReportCommand};
 use crate::output::{Output, Render};
 use crate::unit_name::{Needed, Repositories, UnitName};
+use find::find;
 use log::show_log;
 use reports::{show_decisions, tools_in_log};
 use submit::{Submission, submit};
@@ -137,6 +139,7 @@ pub fn execute(
         Command::StateDir => out.show(&StateDir {
             state_dir: state_dir.to_path_buf(),
         }),
+        Command::Find { words, place } => find(&words.join(" "), *place, call),
         Command::Tracker(command) => execute_tracker(command, call),
         Command::Submit {
             outcome,
