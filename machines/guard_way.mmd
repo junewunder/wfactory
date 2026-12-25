@@ -1,0 +1,13 @@
+stateDiagram-v2
+    [*] --> as_the_code_says
+    as_the_code_says --> strict_here: make_strict
+    as_the_code_says --> watching_here: make_watch
+    strict_here --> strict_here: make_strict
+    strict_here --> watching_here: make_watch
+    strict_here --> ended_by_the_code: code_changes
+    watching_here --> watching_here: make_watch
+    watching_here --> strict_here: make_strict
+    watching_here --> ended_by_the_code: code_changes
+    ended_by_the_code --> as_the_code_says: tell
+    ended_by_the_code --> strict_here: make_strict
+    ended_by_the_code --> watching_here: make_watch
