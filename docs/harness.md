@@ -1081,6 +1081,8 @@ Today it does not, in these ways:
   `report tools` never adds them to the session's own calls: it gives their number beside it and lists them under the kind `subagent`.
   The calls from a prompt to its submit are copied at the submit, under the unit.
   The rest are copied when the session's server ends, whether or not it took a unit: `report tools` lists them under the kind `owner-session`.
+  A signal, or input that closes, ends that server at once, also during a call, which then gets no answer: it asks its jobs to stop, logs `mcp.owner_session_ended`, and leaves the copying to a process of its own, so the calls can reach the log a little later.
+  Once the server is gone, that process first stops any job the server was still starting.
   If the calls cannot be read, the log gets a `session.calls_not_copied` or `owner_session.calls_not_copied` warning.
   One subagent's file that cannot be read gets such a warning with its name, and the rest is copied.
   Some calls are never copied: those made while no server ran, or while the server ran without the session's lock or a session id, those of a server that was killed, and those since a prompt that the session left without ever submitting.

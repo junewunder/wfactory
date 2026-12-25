@@ -4665,6 +4665,7 @@ impl serde::Deserialize for lane::issues::Assignee
 impl serde::Deserialize for lane::issues::IssueLabel
 impl serde::Deserialize for lane::issues::Listing
 impl serde::Deserialize for lane::missing_check_program::MissingCheckProgram
+impl serde::Deserialize for lane::owner_calls::UnitsSpan
 impl serde::Deserialize for lane::pull_request::Author
 impl serde::Deserialize for lane::pull_request::CheckState
 impl serde::Deserialize for lane::pull_request::Comment
@@ -4796,6 +4797,7 @@ impl serde::Serialize for lane::issues::Assignee
 impl serde::Serialize for lane::issues::IssueLabel
 impl serde::Serialize for lane::issues::Listing
 impl serde::Serialize for lane::missing_check_program::MissingCheckProgram
+impl serde::Serialize for lane::owner_calls::UnitsSpan
 impl serde::Serialize for lane::usage::Window
 impl serde::Serialize for lane::usage::WindowName
 impl serde::Serialize for os::End

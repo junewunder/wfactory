@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::time::Duration;
 
+use lane::Clock;
 use newer_build::MovedStore;
 use serde_json::{Value, json};
 use test_services::command_in_world;
@@ -782,7 +783,7 @@ fn a_job_a_killed_owners_server_left_running_is_stopped_at_its_limit_without_it(
 fn a_state_dir_given_to_an_owners_session_is_the_one_it_names() {
     let checkout = Checkout::new();
     let elsewhere = checkout.root.join("elsewhere");
-    let output = command_in_world(FACTORY, &checkout.root)
+    let mut child = command_in_world(FACTORY, &checkout.root)
         .arg("mcp")
         .current_dir(&checkout.root)
         .env("WF_STATE_DIR", &elsewhere)
@@ -795,18 +796,17 @@ fn a_state_dir_given_to_an_owners_session_is_the_one_it_names() {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .and_then(|mut child| {
-            let mut stdin = child.stdin.take().unwrap();
-            writeln!(
-                stdin,
-                "{}",
-                json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
-            )?;
-            drop(stdin);
-            child.wait_with_output()
-        })
         .unwrap();
-    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}});
+    writeln!(stdin, "{initialize}").unwrap();
+    let mut said = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut said)
+        .unwrap();
+    drop(stdin);
+    child.wait().unwrap();
+    let reply: Value = serde_json::from_str(&said).unwrap();
     let instructions = reply["result"]["instructions"].as_str().unwrap();
     assert!(
         instructions.contains(&format!("the state directory {} and", elsewhere.display())),
@@ -1084,6 +1084,266 @@ fn an_owners_session_ended_by_a_signal_stops_its_jobs() {
         assert_eq!(status.code(), Some(128 + number), "{name}: {status:?}");
         assert_eq!(checkout.job_state(slow), "stopping", "{name}");
     }
+}
+
+const ASKED_TO_STOP_WITHIN: Duration = Duration::from_millis(200);
+const GONE_WITHIN: Duration = Duration::from_millis(500);
+const TRIES_ON_A_BUSY_MACHINE: usize = 5;
+
+#[derive(Debug, Clone, Copy)]
+enum Closes {
+    ByASignal,
+    ItsInput,
+}
+
+#[derive(Debug)]
+struct Closed {
+    asked_to_stop_after: Duration,
+    gone_after: Duration,
+    code: Option<i32>,
+}
+
+impl Closed {
+    fn in_time(&self) -> bool {
+        self.asked_to_stop_after <= ASKED_TO_STOP_WITHIN && self.gone_after <= GONE_WITHIN
+    }
+}
+
+fn running_jobs(checkout: &Checkout) -> i64 {
+    rusqlite::Connection::open(checkout.state_dir().join("state.db"))
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM job WHERE state IN ('launching', 'running')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn closed(checkout: &Checkout, mcp: &mut Mcp, how: Closes) -> Closed {
+    assert_ne!(running_jobs(checkout), 0);
+    let began = os::call_began();
+    match how {
+        Closes::ByASignal => {
+            let sent = Command::new("kill")
+                .args(["-TERM", &mcp.child.id().to_string()])
+                .status()
+                .unwrap();
+            assert!(sent.success());
+        }
+        Closes::ItsInput => drop(mcp.stdin.take()),
+    }
+    let mut asked_to_stop_after = None;
+    loop {
+        let ended = mcp.child.try_wait().unwrap();
+        if asked_to_stop_after.is_none() && running_jobs(checkout) == 0 {
+            asked_to_stop_after = Some(began.elapsed());
+        }
+        if let Some(status) = ended {
+            return Closed {
+                asked_to_stop_after: asked_to_stop_after
+                    .expect("the server ended without asking its jobs to stop"),
+                gone_after: began.elapsed(),
+                code: status.code(),
+            };
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "the server is still there: {how:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn closes_in_time(how: Closes, mut close: impl FnMut() -> Closed) {
+    let mut seen = Vec::new();
+    for _ in 0..TRIES_ON_A_BUSY_MACHINE {
+        let closed = close();
+        let code = match how {
+            Closes::ByASignal => 128 + 15,
+            Closes::ItsInput => 0,
+        };
+        assert_eq!(closed.code, Some(code), "{closed:?}");
+        if closed.in_time() {
+            return;
+        }
+        seen.push(closed);
+    }
+    panic!("never in time: {seen:?}");
+}
+
+fn makes_a_pipe(path: &Path) {
+    let made = Command::new("mkfifo").arg(path).status().unwrap();
+    assert!(made.success());
+}
+
+fn closes_in_time_during(tool: &str, arguments: &Value) {
+    for how in [Closes::ByASignal, Closes::ItsInput] {
+        closes_in_time(how, || {
+            let checkout = Checkout::new();
+            let notes = checkout.root.join("notes.txt");
+            std::fs::remove_file(&notes).unwrap();
+            makes_a_pipe(&notes);
+            let mut mcp = checkout.mcp();
+            if tool != "run_check" {
+                mcp.started_job("count_slowly");
+            }
+            mcp.send_at_once(&[(tool, arguments.clone())]);
+            wait_for("a job to run", || running_jobs(&checkout) == 1);
+            std::thread::sleep(Duration::from_millis(300));
+            closed(&checkout, &mut mcp, how)
+        });
+    }
+}
+
+#[test]
+fn a_session_closed_while_a_check_waits_asks_its_jobs_to_stop_and_is_gone_at_once() {
+    closes_in_time_during("run_check", &json!({"check": "has_notes"}));
+}
+
+#[test]
+fn a_session_closed_while_a_tool_hangs_asks_its_jobs_to_stop_and_is_gone_at_once() {
+    closes_in_time_during("count_words", &json!({"path": "notes.txt"}));
+}
+
+const STARTS_LATE: &str = r#"#!/bin/sh
+case "$*" in *"sleep 30"*) ;; *) exec "$REAL_SYSTEMD_RUN" "$@" ;; esac
+touch "$LAUNCHES/asked"
+sleep 1.5
+"$REAL_SYSTEMD_RUN" "$@" >/dev/null 2>&1
+echo $? > "$LAUNCHES/answered"
+"#;
+const STOPPED_WITHIN: Duration = Duration::from_secs(10);
+
+fn is_active(service: &str) -> bool {
+    let said = Command::new("systemctl")
+        .args(["--user", "is-active", &format!("{service}.service")])
+        .output()
+        .unwrap();
+    said.status.success()
+}
+
+#[test]
+fn a_job_still_being_launched_as_its_session_closes_is_stopped_once_it_starts() {
+    let path = std::env::var("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|folder| folder.join("systemd-run"))
+        .find(|program| program.is_file())
+        .unwrap();
+    for how in [Closes::ByASignal, Closes::ItsInput] {
+        let checkout = Checkout::new();
+        let launches = checkout.root.parent().unwrap().join("launches");
+        std::fs::create_dir_all(&launches).unwrap();
+        os::write_program(launches.join("systemd-run"), STARTS_LATE).unwrap();
+        let mut command = command_in_world(FACTORY, &checkout.root);
+        command
+            .arg("mcp")
+            .env("PATH", format!("{}:{path}", launches.display()))
+            .env("REAL_SYSTEMD_RUN", &real)
+            .env("LAUNCHES", &launches);
+        let mut mcp = mcp_from(command, &checkout.root, None);
+        mcp.send_at_once(&[("start_job", json!({"name": "count_slowly"}))]);
+        wait_for("the launch", || launches.join("asked").exists());
+        closed(&checkout, &mut mcp, how);
+        assert!(
+            !launches.join("answered").exists(),
+            "the server ends before the job starts: {how:?}"
+        );
+
+        wait_for("the job to start", || {
+            std::fs::read_to_string(launches.join("answered"))
+                .is_ok_and(|answered| !answered.is_empty())
+        });
+        let answered = std::fs::read_to_string(launches.join("answered")).unwrap();
+        assert_eq!(answered.trim(), "0", "the service manager started the job");
+        let service: String = rusqlite::Connection::open(checkout.state_dir().join("state.db"))
+            .unwrap()
+            .query_row("SELECT name FROM job", [], |row| row.get(0))
+            .unwrap();
+        let started = os::call_began();
+        while is_active(&service) {
+            assert!(
+                started.elapsed() < STOPPED_WITHIN,
+                "the job runs on without its session: {how:?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+fn logged_of_sessions(checkout: &Checkout, name: &str) -> Vec<String> {
+    let log = rusqlite::Connection::open(checkout.state_dir().join("log.db")).unwrap();
+    let mut read = log
+        .prepare(
+            "SELECT json_extract(fields, '$.owner_session') FROM event WHERE name = ?1 ORDER BY id",
+        )
+        .unwrap();
+    read.query_map([name], |row| {
+        Ok(row.get::<_, Option<String>>(0)?.unwrap_or_default())
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+#[test]
+fn a_transcript_slow_to_read_holds_up_neither_the_end_nor_the_next_server_and_is_copied_once() {
+    let session = "0193b3c4-slow-transcript";
+    let how = Closes::ByASignal;
+    closes_in_time(how, || {
+        let checkout = Checkout::new();
+        let config = checkout.root.parent().unwrap().join("claude");
+        let folder = config.join("projects/a-folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let transcript = folder.join(format!("{session}.jsonl"));
+        makes_a_pipe(&transcript);
+        let serves = || {
+            let mut command = command_in_world(FACTORY, &checkout.root);
+            command.arg("mcp").env("CLAUDE_CONFIG_DIR", &config);
+            mcp_from(command, &checkout.root, Some(session))
+        };
+        let mut first = serves();
+        first.started_job("count_slowly");
+        let called_at = wf::SystemClock.now();
+        std::thread::sleep(Duration::from_millis(5));
+        let closed = closed(&checkout, &mut first, how);
+
+        let mut next = serves();
+        names(&mut next);
+        assert_eq!(
+            logged_of_sessions(&checkout, "mcp.session_lock_not_held"),
+            [""; 0],
+            "the next server takes the session's lock while the calls are still copied"
+        );
+        let servers = logged_of_sessions(&checkout, "mcp.owner_session_started");
+        assert_eq!(
+            logged_of_sessions(&checkout, "mcp.owner_session_ended"),
+            servers[..1]
+        );
+        assert_eq!(logged_of_sessions(&checkout, "owner_session.tool"), [""; 0]);
+
+        let line = json!({
+            "type": "assistant", "isSidechain": false, "sessionId": session,
+            "timestamp": called_at.to_string(),
+            "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "git log"}}]}
+        });
+        std::fs::write(&transcript, format!("{line}\n")).unwrap();
+        wait_for("the calls to be copied", || {
+            !logged_of_sessions(&checkout, "owner_session.ended").is_empty()
+        });
+        std::fs::remove_file(&transcript).unwrap();
+        std::fs::write(&transcript, format!("{line}\n")).unwrap();
+        next.end_session();
+        wait_for("the next server's calls to be copied", || {
+            logged_of_sessions(&checkout, "owner_session.ended") == servers
+        });
+        assert_eq!(
+            logged_of_sessions(&checkout, "owner_session.tool"),
+            servers[..1],
+            "each call is copied once, under the session it ran in"
+        );
+        closed
+    });
 }
 
 #[test]

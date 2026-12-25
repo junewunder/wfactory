@@ -543,7 +543,7 @@ pub fn told(command: Command, line: &Value) -> Output {
 }
 
 pub fn told_each(mut command: Command, lines: &[Value]) -> Output {
-    use std::io::Write;
+    use std::io::{BufRead, BufReader, Read, Write};
 
     let mut child = command
         .stdin(Stdio::piped())
@@ -552,9 +552,25 @@ pub fn told_each(mut command: Command, lines: &[Value]) -> Output {
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
+    let mut said = BufReader::new(child.stdout.take().unwrap());
+    let mut stderr = child.stderr.take().unwrap();
+    let complained = std::thread::spawn(move || {
+        let mut complained = Vec::new();
+        stderr.read_to_end(&mut complained).unwrap();
+        complained
+    });
+    let mut stdout = Vec::new();
     for line in lines {
         writeln!(stdin, "{line}").unwrap();
+        if line.get("jsonrpc").is_some() && line.get("id").is_some() {
+            said.read_until(b'\n', &mut stdout).unwrap();
+        }
     }
     drop(stdin);
-    child.wait_with_output().unwrap()
+    said.read_to_end(&mut stdout).unwrap();
+    Output {
+        status: child.wait().unwrap(),
+        stdout,
+        stderr: complained.join().unwrap(),
+    }
 }

@@ -15,7 +15,8 @@ use crate::new_tests::Proving;
 use crate::opened::Opened;
 use crate::output::Render;
 use crate::own_build::{FailedBuild, Keeps, Moves};
-use crate::session_input::{Incoming, Lines, SessionInput};
+use crate::session_end::{CallsLeft, EndsOnce, SessionEnd};
+use crate::session_input::{Closed, Lines, SessionInput, UntilClosed};
 use crate::session_server;
 use crate::takeover::{HandedOver, NextServer, StartedBefore};
 
@@ -134,6 +135,8 @@ impl Factory {
             .as_deref()
             .map(crate::mcp::take_held_request)
             .transpose()?;
+        let input = SessionInput::after(read_before(held.as_deref(), handed));
+        let until_closed = UntilClosed(input.clone());
         let mut server = Server {
             gh: self.gh.impatient(),
             factory: &self.name,
@@ -141,7 +144,7 @@ impl Factory {
             state_dir: state_dir.to_path_buf(),
             store,
             os: &*os,
-            clock: &clock,
+            clock: &until_closed,
             harness_tools: crate::mcp::HARNESS_TOOLS,
             tools: &self.tools,
             job_targets: &self.job_targets,
@@ -218,32 +221,21 @@ impl Factory {
             still_over,
             ..
         } = owner.instructions.fitted();
-        let session_lock = match &owner.session_lock {
-            Some(Err(why)) => Err(why.clone()),
-            Some(Ok(_)) | None => Ok(()),
-        };
         let checkout = owner.scope.checkout.clone();
         let ids = owner.ids.clone();
         let served_as = session_server::ServedAs::of(&owner.scope);
-        let handover = owner.taking.as_ref().map(|taking| taking.handover.clone());
-        let serves_from = std::cell::Cell::new(serves_from);
-        let log_its_end = |to: Timestamp| {
-            lane::OwnersServer {
-                state_dir,
-                owner_session: &owner_session,
-                ids: &ids,
-                session_lock: session_lock.as_ref().copied().map_err(String::as_str),
-                checkout: &checkout,
-                ran: lane::CallsWanted {
-                    left_to_units: handover
-                        .as_ref()
-                        .map(|handover| handover.units_spans.so_far())
-                        .unwrap_or_default(),
-                    ..lane::CallsWanted::between(serves_from.replace(to), to)
-                },
-            }
-            .log_its_end();
-        };
+        let ends = EndsOnce::new(SessionEnd {
+            state_dir: state_dir.to_path_buf(),
+            scope: owner.scope.clone(),
+            opened: owner.opened.clone(),
+            parent: ids.parent.clone(),
+            no_session_lock: match &owner.session_lock {
+                Some(Err(why)) => Some(why.clone()),
+                Some(Ok(_)) | None => None,
+            },
+            handover: owner.taking.as_ref().map(|taking| taking.handover.clone()),
+            serves_from,
+        });
         let opened_session = server.opened_session_was(match handed {
             None => ServerWas::Started,
             Some(_) => ServerWas::Called,
@@ -277,35 +269,23 @@ impl Factory {
         if let Some(from) = took_over_from {
             tracing::info!(name: "mcp.took_over", owner_session, from, "mcp.took_over");
         }
-        let input = SessionInput::of_stdin_after(read_before(held.as_deref(), handed))?;
+        input.hear_stdin_and_signals()?;
+        ends.close_when_a_call_outlasts(input.clone(), span.clone());
         server.stop_jobs_left_by_owner_sessions();
         server.remove_copies_left();
         if handed.take().is_some() {
             send(&mut std::io::stdout(), &crate::mcp::tools_changed())?;
         }
         self.keep_the_build_current(state_dir, &settings, span.clone());
-        let signalled = std::cell::Cell::new(None);
         let not_handed_over = std::cell::Cell::new(None);
-        let mut lines = std::iter::from_fn(|| {
-            match not_handed_over
-                .take()
-                .map_or_else(|| input.next(), |line| Incoming::Line(Ok(line)))
-            {
-                Incoming::Line(line) => Some(line),
-                Incoming::Ended => None,
-                Incoming::Signal(signal) => {
-                    signalled.set(Some(signal));
-                    None
-                }
-            }
-        });
+        let mut lines =
+            std::iter::from_fn(|| not_handed_over.take().map(Ok).or_else(|| input.next()));
         let served = loop {
             let served = server.serve(&mut lines, std::io::stdout());
             let Ok(Ended::NewerBuild(call)) = served else {
                 break served;
             };
-            if let Some(signal) = input.signalled_between_lines() {
-                signalled.set(Some(signal));
+            if signalled(&input) {
                 break Ok(Ended::InputClosed);
             }
             let moves_at = clock.now();
@@ -315,7 +295,7 @@ impl Factory {
             };
             let build = std::slice::from_ref(&call.placed.path);
             if let Some(next) = self.next_server(&server, build, &handed, &input, moves_at) {
-                log_its_end(moves_at);
+                ends.copy_calls_until(moves_at);
                 tracing::info!(
                     name: "mcp.handed_over",
                     owner_session,
@@ -323,9 +303,12 @@ impl Factory {
                     why = "the factory's own build of newer code is in place",
                     "mcp.handed_over"
                 );
+                let held = ends.hold();
                 let error = next.replace_this_process();
+                drop(held);
                 tracing::error!(name: "mcp.not_handed_over", owner_session, error = %error, "mcp.not_handed_over");
             }
+            input.go_on_reading();
             if let Some(moves) = &mut server.moves {
                 moves.pass_over(&call.placed);
             }
@@ -349,11 +332,12 @@ impl Factory {
             };
             let next = self
                 .next_server(&server, &builds, &handed, &input, ended_at)
-                .filter(|_| input.signalled_between_lines().is_none());
+                .filter(|_| !signalled(&input));
             if next.is_none() {
                 send(&mut std::io::stdout(), &call.refusal)?;
             }
-            log_its_end(ended_at);
+            ends.copy_calls_until(ended_at);
+            let _never_closed_here = ends.hold().take();
             if let Some(next) = next {
                 tracing::info!(
                     name: "mcp.handed_over",
@@ -369,10 +353,8 @@ impl Factory {
             session_server::ends_for_a_newer_build(state_dir, ended_at);
             return Ok(ended_for_a_moved_store(call.moved));
         }
-        log_its_end(ended_at);
-        server.leave_the_opened_session();
-        let stopped = server.stop_owner_jobs();
-        server.remove_copies_left();
+        let closed = input.closed().unwrap_or(Closed::InputEnded);
+        let stopped = ends.close(&mut server.store, &*os, closed);
         if let Err(error) = served.and(stopped) {
             return match server.store.moved() {
                 Ok(Some(moved)) => {
@@ -382,18 +364,61 @@ impl Factory {
                 Ok(None) | Err(_) => Err(error),
             };
         }
-        Ok(match signalled.get() {
-            None => ExitCode::SUCCESS,
-            Some(signal) => {
-                tracing::info!(
-                    name: "mcp.owner_session_signalled",
-                    owner_session = owner_session,
-                    signal,
-                    "mcp.owner_session_signalled"
-                );
-                ExitCode::from(u8::try_from(128 + signal).unwrap_or(u8::MAX))
+        Ok(closed.exit_code())
+    }
+
+    pub(super) fn copy_calls(
+        &self,
+        left: &CallsLeft,
+        state_dir: &Path,
+    ) -> anyhow::Result<ExitCode> {
+        let owner_session = &left.owner_session;
+        let _entered = tracing::info_span!("owner_session", owner_session).entered();
+        if !left.server_ended {
+            left.copy(state_dir);
+            return Ok(ExitCode::SUCCESS);
+        }
+        let clock = SystemClock;
+        let store = open_store(state_dir, clock.now());
+        crate::session_end::wait_until_the_server_is_gone()?;
+        let mut store = match store {
+            Ok(store) => store,
+            Err(error) => {
+                left.copy(state_dir);
+                return Err(error);
             }
-        })
+        };
+        let os = os::job_runner();
+        let settings = self.settings(crate::session_end::COPY_CALLS, Vec::new());
+        let passed_env = self.passed_env();
+        let mut runner = lane::CheckRunner {
+            store: &mut store,
+            os: &*os,
+            clock: &clock,
+            state_dir,
+            passed_env: &passed_env,
+            memory_reserve: settings.memory_reserve,
+            machine_file: settings.machine_file.as_deref(),
+            stop_timeout: settings.stop_timeout,
+            poll: settings.poll,
+            room_poll: settings.room_poll,
+            prepare: self.prepare,
+            max_attempts: settings.max_attempts,
+        };
+        let ended = lane::OwnerScope {
+            server: owner_session.clone(),
+            ..lane::OwnerScope::new(left.checkout.clone(), Vec::new(), None)
+        };
+        if let Err(error) = ended.stop_what_the_ended_server_still_started(&mut runner) {
+            tracing::warn!(
+                name: "mcp.left_jobs_not_stopped",
+                error = %error,
+                "mcp.left_jobs_not_stopped"
+            );
+        }
+        left.copy(state_dir);
+        ended.remove_copies_left(&mut runner)?;
+        Ok(ExitCode::SUCCESS)
     }
 
     fn serve_lane(
@@ -528,7 +553,7 @@ impl Factory {
             served_until,
             refusal_if_not_served: call.refusal.clone(),
             instructions_unheard: server.instructions_unheard,
-            input: unanswered(call.line, input.read_ahead()),
+            input: unanswered(call.line, input.leave_the_rest_to_the_next_server()),
         };
         NextServer::first_that_starts(builds, &server.state_dir, &handed).unwrap_or_else(|error| {
             tracing::warn!(
@@ -821,6 +846,10 @@ fn own_build_that_failed(
             None
         },
     )
+}
+
+fn signalled(input: &SessionInput) -> bool {
+    matches!(input.closed(), Some(Closed::Signal(_)))
 }
 
 fn read_before(held: Option<&str>, handed: &Option<HandedOver>) -> Vec<u8> {

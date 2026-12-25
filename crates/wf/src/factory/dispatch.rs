@@ -333,6 +333,11 @@ impl Factory {
             FactoryCommand::FetchBranch => crate::run(&cli.global, FETCH_BRANCH, |_, clock, _| {
                 self.fetch_the_branch(clock)
             }),
+            FactoryCommand::CopyCalls { left } => crate::run(
+                &cli.global,
+                crate::session_end::COPY_CALLS,
+                |state_dir, _, _| self.copy_calls(left, state_dir),
+            ),
             FactoryCommand::NewTestsInACopy { base, command } => crate::run(
                 &cli.global,
                 crate::new_tests::IN_A_COPY,
