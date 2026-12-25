@@ -1,3 +1,4 @@
+mod after;
 mod changes;
 mod entries;
 mod words;
@@ -10,7 +11,7 @@ use jiff::Timestamp;
 use wf::first_look::{
     ChangedBefore, anything_was_changed_before, changed_before_each, work_tree_holding,
 };
-use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
+use wf::guard::{Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern};
 use wf::report::shell::git::{Act, Does, Stash, what_git_would_do};
 use wf::report::shell::{Ran, RanIn, only_reads};
 use wf::{Hand, shell_join};
@@ -136,9 +137,7 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(looks_at_the_entries),
         follows_commands: None,
-        undo: Some(String::from(
-            "git prints the id of an entry it pops or drops: git stash store ID puts it back. After git stash clear, git fsck --unreachable still finds the entries.",
-        )),
+        after_the_call: Some(AfterTheCall::Looks(after::says_whose_entry_it_took)),
     }
 }
 

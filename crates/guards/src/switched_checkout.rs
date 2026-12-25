@@ -6,12 +6,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use wf::first_look::WorkTree;
-use wf::guard::{Advice, Answer, Asked, Example, Examples, Followed, Found, Guard, Pattern, ToLog};
+use wf::guard::{
+    Advice, AfterTheCall, Answer, Asked, Example, Examples, Followed, Found, Guard, Pattern, ToLog,
+    WhatRan,
+};
 use wf::hook::{Event, KeptForSession, Moment};
 use wf::report::shell::{RanIn, everything_ran_from};
 use wf::{Hand, shell_join};
 
-use self::calls::{Acting, acting, acts_on_the_branch, may_switch, touches_git, tree_of};
+pub(crate) use self::calls::tree_of;
+use self::calls::{Acting, acting, acts_on_the_branch, may_switch, touches_git};
 use self::known::{Begun, Caller, Ended, Known, Sights};
 use self::sight::{Head, MayAskGit, Place, Sight};
 use crate::git::Git;
@@ -66,9 +70,7 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(refuses_after_a_switch_elsewhere),
         follows_commands: Some(notes_the_branch),
-        undo: Some(String::from(
-            "See which branch it acted on with git status and git log -1. A commit made on the wrong branch goes to the session's own with git cherry-pick. Tell the person what is left on the other.",
-        )),
+        after_the_call: Some(AfterTheCall::Looks(says_which_branch_it_acted_on)),
     }
 }
 
@@ -156,6 +158,48 @@ fn refuses_after_a_switch_elsewhere(
             reason: reasons.join(" "),
             instead: ways_back.join(" "),
         },
+    }))
+}
+
+fn says_which_branch_it_acted_on(
+    asked: &Asked<'_>,
+    hand: &Hand<'_, ()>,
+) -> anyhow::Result<Option<WhatRan>> {
+    let event = asked.event();
+    let known: Known = kept(event, hand.state_dir()).read()?;
+    let ran = asked.ran_in_folders();
+    let mut switched = switched_elsewhere(&known, &ran, event, hand);
+    switched.retain(|switched| {
+        let is_a_commit_on_a_detached_head = matches!(
+            (&switched.left_on.head, &switched.now_on.head),
+            (Head::Detached(_), Head::Detached(_))
+        );
+        !is_a_commit_on_a_detached_head && !may_switch(&ran, &switched.acting.tree.top)
+    });
+    if switched.is_empty() {
+        return Ok(None);
+    }
+    let here = WorkTree::around(&event.folder);
+    let happened: Vec<String> = switched.iter().map(Switched::what_happened).collect();
+    let ways_back: Vec<String> = switched
+        .iter()
+        .map(|switched| {
+            format!(
+                "To go back to {}, run `{}`.",
+                in_words(&switched.left_on),
+                switched.switch_back(here.as_ref())
+            )
+        })
+        .collect();
+    Ok(Some(WhatRan {
+        happened: happened.join(" "),
+        undo: format!(
+            "See what it did there with git status and git log -1. A commit made on the wrong branch goes to the session's own with git cherry-pick. Tell the person what is left on the other. {}",
+            ways_back.join(" ")
+        ),
+        next_time: String::from(
+            "Ask git status which branch the checkout is on before such a call. If someone else works in this checkout, leave it to them and use a work tree of your own.",
+        ),
     }))
 }
 
@@ -260,7 +304,18 @@ impl Switched<'_> {
         )
     }
 
-    fn way_back(&self, here: Option<&WorkTree>) -> String {
+    fn what_happened(&self) -> String {
+        format!(
+            "Between this session's last command in {} and now, someone else switched it from {} to {}, so this git {} acted on {}.",
+            self.acting.tree.top,
+            in_words(&self.left_on),
+            in_words(&self.now_on),
+            self.acting.does,
+            in_words(&self.now_on),
+        )
+    }
+
+    fn switch_back(&self, here: Option<&WorkTree>) -> String {
         let folder = self.acting.tree.folder();
         let mut git = vec![String::from("git")];
         if here != Some(&self.acting.tree) {
@@ -274,9 +329,13 @@ impl Switched<'_> {
             }
             (Head::Branch(name), _) => git.push(name.clone()),
         }
+        shell_join(&git)
+    }
+
+    fn way_back(&self, here: Option<&WorkTree>) -> String {
         format!(
             "To go back first, run `{}`. If someone still works there on {}, leave the checkout to them and use a work tree of your own.",
-            shell_join(&git),
+            self.switch_back(here),
             in_words(&self.now_on),
         )
     }

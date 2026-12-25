@@ -7,9 +7,11 @@ use std::time::Duration;
 use anyhow::Context;
 use jiff::Timestamp;
 use wf::Hand;
-use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
+use wf::guard::{
+    Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, WhatRan,
+};
 use wf::report::shell::git::{Act, Does, what_git_would_do};
-use wf::report::shell::{Ran, WHERE_THE_CHECKOUT_BEGINS, in_the_checkout_around};
+use wf::report::shell::{Ran, RanIn, WHERE_THE_CHECKOUT_BEGINS, in_the_checkout_around};
 
 use crate::git::{Git, fields, path_of};
 use crate::git_words::subcommand;
@@ -87,9 +89,7 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(copies_what_is_lost),
         follows_commands: None,
-        undo: Some(String::from(
-            "What was once staged can still be found with git fsck --lost-found. Tell the person which other changes are gone.",
-        )),
+        after_the_call: Some(AfterTheCall::Looks(says_what_it_may_have_discarded)),
     }
 }
 
@@ -263,6 +263,43 @@ fn may_discard(asked: &Asked<'_>) -> bool {
         .ran()
         .iter()
         .any(|ran| ran.program == "git" && discards(ran) != Discards::Never)
+}
+
+fn says_what_it_may_have_discarded(
+    asked: &Asked<'_>,
+    _: &Hand<'_, ()>,
+) -> anyhow::Result<Option<WhatRan>> {
+    let may_have_discarded = asked
+        .ran_in_folders()
+        .iter()
+        .filter(|found| found.ran.program == "git")
+        .any(|found| match discards(&found.ran) {
+            Discards::Never => false,
+            Discards::Always => true,
+            Discards::Perhaps => names_a_file(found),
+        });
+    Ok(may_have_discarded.then(|| WhatRan {
+        happened: String::from(
+            "This git command may have discarded uncommitted work, and wf made no copy of it.",
+        ),
+        undo: String::from(
+            "What was once staged can still be found with git fsck --lost-found. Tell the person which other changes are gone.",
+        ),
+        next_time: String::from(
+            "Look with git status first, and commit what is to be kept or copy it elsewhere.",
+        ),
+    }))
+}
+
+fn names_a_file(found: &RanIn) -> bool {
+    let Some(folder) = &found.folder else {
+        return true;
+    };
+    subcommand(&found.ran.args).is_some_and(|(_, args)| {
+        args.iter()
+            .filter(|arg| !arg.starts_with('-'))
+            .any(|arg| arg.contains(FILLED_IN_BY_THE_SHELL) || folder.join(arg).exists())
+    })
 }
 
 fn copies_what_is_lost(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<Option<Found>> {

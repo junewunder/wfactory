@@ -6,7 +6,10 @@ use guides::{EveryGuide, ForUnits, Given, WithInstructions};
 use together::{Notes, Session};
 use wf::clap::{Arg, ArgMatches, Command};
 use wf::first_look::{self, changed_before};
-use wf::guard::{self, Advice, Asked, CommandLine, Example, Examples, Found, Guard, Pack, Pattern};
+use wf::guard::{
+    self, Advice, AfterTheCall, Asked, CommandLine, Example, Examples, Found, Guard, Pack, Pattern,
+    WhatRan,
+};
 use wf::hook::{Answer, App, Event, Handler, Limits, Moment, Step};
 use wf::last_look;
 use wf::start::{LEFT, Says, Start, StartLine};
@@ -374,7 +377,11 @@ fn declared_guards() -> [Guard; 5] {
             },
             looks_again: None,
             follows_commands: None,
-            undo: Some(String::from("Print the sheets again.")),
+            after_the_call: Some(AfterTheCall::Tells(WhatRan {
+                happened: String::from("This shredded paper that cannot be put back."),
+                undo: String::from("Print the sheets again."),
+                next_time: String::from("Name the sheets, as in shred SHEET."),
+            })),
         },
         Guard {
             name: String::from("generated"),
@@ -390,7 +397,7 @@ fn declared_guards() -> [Guard; 5] {
             },
             looks_again: None,
             follows_commands: None,
-            undo: None,
+            after_the_call: None,
         },
         Guard {
             name: String::from("jams"),
@@ -413,7 +420,7 @@ fn declared_guards() -> [Guard; 5] {
             },
             looks_again: None,
             follows_commands: None,
-            undo: None,
+            after_the_call: None,
         },
         Guard {
             name: String::from("no-burn"),
@@ -429,7 +436,7 @@ fn declared_guards() -> [Guard; 5] {
             },
             looks_again: None,
             follows_commands: None,
-            undo: None,
+            after_the_call: None,
         },
         Guard {
             name: String::from("asks-git"),
@@ -445,7 +452,7 @@ fn declared_guards() -> [Guard; 5] {
             },
             looks_again: Some(asks_git),
             follows_commands: None,
-            undo: None,
+            after_the_call: None,
         },
     ]
 }

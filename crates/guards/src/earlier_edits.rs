@@ -3,11 +3,19 @@ use std::path::{Path, PathBuf};
 
 use wf::Hand;
 use wf::anyhow;
-use wf::first_look::{ChangedBefore, anything_was_changed_before, changed_before_each};
-use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, LooksAgain, Pattern};
+use wf::first_look::{
+    ChangedBefore, anything_was_changed_before, changed_before_each,
+    was_changed_when_the_session_began,
+};
+use wf::guard::{
+    Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, LooksAfter, LooksAgain,
+    Pattern, WhatRan,
+};
 use wf::report::shell::git::{Act, Does, Stash, what_git_would_do};
 
+use crate::git::{Git, fields, path_of};
 use crate::git_words::{NAMED_AT_MOST, OFFERED_AT_MOST, line_naming, named, subcommand};
+use crate::switched_checkout::tree_of;
 
 const STAGES: [&str; 2] = ["add", "stage"];
 const COMMITS: &str = "commit";
@@ -16,6 +24,17 @@ const PICKS_LINES_IN_ADD: [&str; 4] = ["-p", "-i", "-e", "--edit"];
 const PICKS_LINES_IN_COMMIT: &str = "-p";
 const MARKS_NEW_FILES: [&str; 2] = ["-N", "--intent-to-add"];
 const ENDS_THE_FLAGS: &str = "--";
+const STAGED_FILES: [&str; 5] = ["diff", "--cached", "--name-only", "--no-renames", "-z"];
+const FILES_OF_THE_LAST_COMMIT: [&str; 8] = [
+    "diff-tree",
+    "-r",
+    "--root",
+    "--no-commit-id",
+    "--name-only",
+    "--no-renames",
+    "-z",
+    "HEAD",
+];
 const HOW_TO_COMMIT_THEM: &str =
     "with your message before the `--` and without `-a`, which leaves out what else is staged";
 
@@ -29,7 +48,7 @@ pub fn untouched() -> Guard {
             ),
             instead: String::from("Name the session's own files in git add --."),
         },
-        refuses_the_untouched,
+        (refuses_the_untouched, says_what_untouched_it_took),
     )
 }
 
@@ -43,11 +62,16 @@ pub fn mixed() -> Guard {
             ),
             instead: String::from("Read its diff before you go on."),
         },
-        warns_of_the_mixed,
+        (warns_of_the_mixed, says_what_mixed_it_staged),
     )
 }
 
-fn guard(name: &str, answer: Answer, advice: Advice, looks_again: LooksAgain) -> Guard {
+fn guard(
+    name: &str,
+    answer: Answer,
+    advice: Advice,
+    (looks_again, looks_after): (LooksAgain, LooksAfter),
+) -> Guard {
     Guard {
         name: name.to_owned(),
         stops: Pattern::Where(stages_or_commits),
@@ -79,9 +103,7 @@ fn guard(name: &str, answer: Answer, advice: Advice, looks_again: LooksAgain) ->
         },
         looks_again: Some(looks_again),
         follows_commands: None,
-        undo: Some(String::from(
-            "If it only staged them, take them out again with git restore --staged -- PATH. If it committed them and nothing is pushed, git reset --soft HEAD~1 takes the commit back and keeps every change.",
-        )),
+        after_the_call: Some(AfterTheCall::Looks(looks_after)),
     }
 }
 
@@ -313,6 +335,155 @@ fn taken_by_tree(asked: &Asked<'_>) -> anyhow::Result<BTreeMap<PathBuf, Taken>> 
         }
     }
     Ok(trees)
+}
+
+fn git_calls_that_take(asked: &Asked<'_>, wanted: fn(&str) -> bool) -> BTreeSet<PathBuf> {
+    asked
+        .ran_in_folders()
+        .iter()
+        .filter(|found| found.ran.program == "git" && takes_whole_files(&found.ran.args))
+        .filter(|found| subcommand(&found.ran.args).is_some_and(|(name, _)| wanted(name)))
+        .filter_map(|found| Some(tree_of(found)?.folder().to_path_buf()))
+        .collect()
+}
+
+fn names_in(tree: &Path, git_arguments: &[&str]) -> anyhow::Result<Vec<PathBuf>> {
+    let names = Git::new(tree, git_arguments).bytes()?;
+    Ok(fields(&names).map(path_of).collect())
+}
+
+fn staged_now(
+    asked: &Asked<'_>,
+    hand: &Hand<'_, ()>,
+    wanted: ChangedBefore,
+) -> anyhow::Result<Vec<(PathBuf, Vec<PathBuf>)>> {
+    let event = asked.event();
+    let mut staged = Vec::new();
+    for tree in git_calls_that_take(asked, |name| STAGES.contains(&name)) {
+        let files = names_in(&tree, &STAGED_FILES)?;
+        let whole: Vec<PathBuf> = files.iter().map(|file| tree.join(file)).collect();
+        let told = changed_before_each(hand, event.app, &event.session, &whole)?;
+        let files: Vec<PathBuf> = files
+            .into_iter()
+            .zip(told)
+            .filter(|(_, told)| *told == wanted)
+            .map(|(file, _)| file)
+            .collect();
+        if !files.is_empty() {
+            staged.push((tree, files));
+        }
+    }
+    Ok(staged)
+}
+
+fn in_the_last_commit(
+    asked: &Asked<'_>,
+    hand: &Hand<'_, ()>,
+) -> anyhow::Result<Vec<(PathBuf, Vec<PathBuf>)>> {
+    let event = asked.event();
+    let mut committed = Vec::new();
+    for tree in git_calls_that_take(asked, |name| name == COMMITS) {
+        let files = names_in(&tree, &FILES_OF_THE_LAST_COMMIT)?;
+        let whole: Vec<PathBuf> = files.iter().map(|file| tree.join(file)).collect();
+        let was_changed =
+            was_changed_when_the_session_began(hand, event.app, &event.session, &whole)?;
+        let files: Vec<PathBuf> = files
+            .into_iter()
+            .zip(was_changed)
+            .filter(|(_, was_changed)| *was_changed)
+            .map(|(file, _)| file)
+            .collect();
+        if !files.is_empty() {
+            committed.push((tree, files));
+        }
+    }
+    Ok(committed)
+}
+
+fn all_named(found: &[(PathBuf, Vec<PathBuf>)]) -> String {
+    let files: Vec<&Path> = found
+        .iter()
+        .flat_map(|(_, files)| files.iter().map(PathBuf::as_path))
+        .collect();
+    named(&files)
+}
+
+fn how_to_unstage(found: &[(PathBuf, Vec<PathBuf>)], asked: &Asked<'_>) -> String {
+    let here = asked.event().folder.canonicalize().ok();
+    let lines: Vec<String> = found
+        .iter()
+        .map(|(tree, files)| {
+            let elsewhere = (tree.canonicalize().ok() != here).then_some(tree.as_path());
+            let files: Vec<&Path> = files
+                .iter()
+                .take(OFFERED_AT_MOST)
+                .map(PathBuf::as_path)
+                .collect();
+            line_naming(elsewhere, &["restore", "--staged"], &files)
+        })
+        .collect();
+    format!(
+        "`{}` takes them out of what is staged and leaves the files as they are.",
+        lines.join(" && ")
+    )
+}
+
+fn says_what_untouched_it_took(
+    asked: &Asked<'_>,
+    hand: &Hand<'_, ()>,
+) -> anyhow::Result<Option<WhatRan>> {
+    let event = asked.event();
+    if !anything_was_changed_before(hand, event.app, &event.session)? {
+        return Ok(None);
+    }
+    let staged = staged_now(asked, hand, ChangedBefore::AndUntouchedSince)?;
+    let committed = in_the_last_commit(asked, hand)?;
+    let mut happened = Vec::new();
+    let mut undo = Vec::new();
+    if !staged.is_empty() {
+        happened.push(format!(
+            "Staged now is what was changed before this session began and what the session never touched: {}.",
+            all_named(&staged)
+        ));
+        undo.push(how_to_unstage(&staged, asked));
+    }
+    if !committed.is_empty() {
+        happened.push(format!(
+            "The last commit holds files that were already changed when this session began, so this call may have committed someone else's changes: {}.",
+            all_named(&committed)
+        ));
+        undo.push(String::from(
+            "If this call made that commit and nothing is pushed, git reset --soft HEAD~1 takes it back and keeps every change.",
+        ));
+    }
+    Ok((!happened.is_empty()).then(|| WhatRan {
+        happened: happened.join(" "),
+        undo: undo.join(" "),
+        next_time: String::from(
+            "Name the session's own files after git add -- and git commit --. If the earlier changes should go in too, ask the person you work for to commit them.",
+        ),
+    }))
+}
+
+fn says_what_mixed_it_staged(
+    asked: &Asked<'_>,
+    hand: &Hand<'_, ()>,
+) -> anyhow::Result<Option<WhatRan>> {
+    let event = asked.event();
+    if !anything_was_changed_before(hand, event.app, &event.session)? {
+        return Ok(None);
+    }
+    let staged = staged_now(asked, hand, ChangedBefore::AndSince)?;
+    Ok((!staged.is_empty()).then(|| WhatRan {
+        happened: format!(
+            "Staged now are files that hold changes from before this session began beside the session's own: {}.",
+            all_named(&staged)
+        ),
+        undo: how_to_unstage(&staged, asked),
+        next_time: String::from(
+            "Read a file's diff before you stage it, and stage only your own lines with git add -p.",
+        ),
+    }))
 }
 
 struct Sorted<'a> {

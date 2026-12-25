@@ -96,6 +96,11 @@ impl World {
         self.hears(app, SESSION, event, &call)
     }
 
+    fn hears_of_a_tool(&self, app: &str, session: &str) {
+        let call = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+        self.hears(app, session, "PreToolUse", &call);
+    }
+
     fn prompts(&self, app: &str, session: &str) {
         self.hears(app, session, "UserPromptSubmit", &json!({"prompt": "Why?"}));
     }
@@ -143,6 +148,12 @@ impl Server {
         self.answers(&json!({}))
     }
 
+    fn assert_told_once(&mut self, why: &str) {
+        let said = self.answer();
+        assert!(said.contains(NOT_RUNNING), "{why}: {said}");
+        self.assert_quiet("it is told once");
+    }
+
     fn assert_quiet(&mut self, why: &str) {
         let said = self.answer();
         assert!(!said.contains(NOT_RUNNING), "{why}: {said}");
@@ -173,18 +184,68 @@ fn a_session_no_hook_was_heard_of_is_told_once_after_its_first_call_also_by_the_
 }
 
 #[test]
-fn a_session_that_a_hook_was_heard_of_is_told_nothing() {
-    let world = World::new();
-    world.prompts("claude-code", SESSION);
-    let mut server = world.server();
-    for _ in 0..3 {
-        server.assert_quiet("its hooks run");
+fn a_session_whose_calls_come_with_a_hook_event_is_told_nothing() {
+    for event in ["PreToolUse", "PostToolUse"] {
+        let world = World::new();
+        let mut server = world.server();
+        server.assert_quiet("nothing was called before");
+        world.hears_of_a_command("claude-code", event, "ls");
+        for _ in 0..3 {
+            server.assert_quiet("a hook was heard about a tool call");
+        }
     }
+}
+
+#[test]
+fn a_session_of_which_only_a_prompt_was_heard_is_told_that_no_guards_run() {
     let world = World::new();
+    world.hears(
+        "claude-code",
+        SESSION,
+        "SessionStart",
+        &json!({"source": "startup"}),
+    );
     let mut server = world.server();
     server.assert_quiet("nothing was called before");
     world.prompts("claude-code", SESSION);
-    server.assert_quiet("a hook was heard since");
+    server.assert_told_once("a prompt runs no guard");
+}
+
+#[test]
+fn a_codex_thread_heard_in_an_earlier_run_is_told_once_when_no_hook_runs_any_more() {
+    let world = World::new();
+    let meta = json!({"threadId": THREAD});
+    let mut trusted = world.server_with(&[]);
+    trusted.answers(&meta);
+    world.hears_of_a_tool("codex", THREAD);
+    for _ in 0..3 {
+        let said = trusted.answers(&meta);
+        assert!(!said.contains(NOT_RUNNING), "{said}");
+    }
+    drop(trusted);
+    let mut resumed = world.server_with(&[]);
+    let told: Vec<bool> = (0..4)
+        .map(|_| resumed.answers(&meta).contains(NOT_RUNNING))
+        .collect();
+    assert_eq!(told, [false, true, false, false]);
+    drop(resumed);
+    let mut later = world.server_with(&[]);
+    for _ in 0..3 {
+        let said = later.answers(&meta);
+        assert!(!said.contains(NOT_RUNNING), "it was told before: {said}");
+    }
+}
+
+#[test]
+fn a_session_whose_next_server_hears_hooks_too_is_told_nothing() {
+    let world = World::new();
+    for _ in 0..3 {
+        let mut server = world.server();
+        server.assert_quiet("its first call comes before its first event");
+        world.hears_of_a_command("claude-code", "PreToolUse", "ls");
+        server.assert_quiet("its hooks run");
+        server.assert_quiet("its hooks run");
+    }
 }
 
 #[test]
@@ -197,24 +258,17 @@ fn a_factory_without_guards_says_nothing() {
 }
 
 #[test]
-fn a_codex_thread_is_told_only_when_none_of_its_own_events_was_heard() {
+fn a_codex_thread_is_told_only_when_no_tool_event_of_its_own_was_heard() {
     let meta = json!({"threadId": THREAD});
     let untrusted = World::new();
-    untrusted.prompts("codex", "another-thread");
     let mut server = untrusted.server_with(&[]);
     assert!(!server.answers(&meta).contains(NOT_RUNNING));
+    untrusted.hears_of_a_tool("codex", "another-thread");
     let said = server.answers(&meta);
     assert!(
         said.contains(NOT_RUNNING) && said.contains("--app codex"),
         "{said}"
     );
-    let trusted = World::new();
-    trusted.prompts("codex", THREAD);
-    let mut server = trusted.server_with(&[]);
-    for _ in 0..3 {
-        let said = server.answers(&meta);
-        assert!(!said.contains(NOT_RUNNING), "{said}");
-    }
 }
 
 #[test]
@@ -229,26 +283,37 @@ fn a_session_of_an_app_that_gives_no_id_is_told_once_unless_an_app_like_it_was_h
         .server_with(&[])
         .assert_quiet("the app's process heard it");
     let world = World::new();
-    world.prompts("claude-code", "of-no-known-process");
     let mut server = world.server_with(&[]);
+    server.assert_quiet("nothing was called before");
+    world.hears_of_a_tool("claude-code", "of-no-known-process");
     for _ in 0..3 {
         server.assert_quiet("a hook was heard that may be of this app");
     }
 }
 
 #[test]
-fn a_hook_that_could_not_open_the_state_counts_as_heard() {
-    let world = World::new();
-    let mut server = world.server();
-    server.assert_quiet("nothing was called before");
-    let state = world.checkout().join(".wf/state.db");
-    let mut state = rusqlite::Connection::open(state).unwrap();
-    let writer = state
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .unwrap();
-    world.prompts("claude-code", SESSION);
-    drop(writer);
-    server.assert_quiet("its hooks run, though they left no record");
+fn a_tool_event_that_could_not_open_the_state_counts_as_heard_and_a_prompt_does_not() {
+    for (heard, is_a_tool_event) in [("PreToolUse", true), ("UserPromptSubmit", false)] {
+        let world = World::new();
+        let mut server = world.server();
+        server.assert_quiet("nothing was called before");
+        let state = world.checkout().join(".wf/state.db");
+        let mut state = rusqlite::Connection::open(state).unwrap();
+        let writer = state
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        if is_a_tool_event {
+            world.hears_of_a_command("claude-code", heard, "ls");
+        } else {
+            world.prompts("claude-code", SESSION);
+        }
+        drop(writer);
+        assert_eq!(
+            server.answer().contains(NOT_RUNNING),
+            !is_a_tool_event,
+            "{heard}"
+        );
+    }
 }
 
 #[test]

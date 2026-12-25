@@ -27,6 +27,12 @@ pub struct Entry {
 }
 
 #[derive(Debug, Clone)]
+pub struct Taken {
+    pub says: String,
+    pub made_in: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
 struct Move {
     to: String,
     parent: String,
@@ -63,6 +69,28 @@ pub fn entries(here: &Path) -> anyhow::Result<Vec<Entry>> {
             })
         })
         .collect()
+}
+
+pub fn taken(here: &Path, id: &str) -> anyhow::Result<Option<Taken>> {
+    let asked = [
+        "show",
+        "--no-show-signature",
+        "--no-patch",
+        "--date=raw",
+        "--format=%H%x1f%P%x1fcommitted@{%cd}%x1f%s",
+        id,
+        "--",
+    ];
+    let answer = Git::new(here, &asked).text()?;
+    let Some(entry) = read_move(answer.as_bytes()) else {
+        return Ok(None);
+    };
+    let trees = trees(here)?;
+    let made_in = maker(here, &entry, &said_in(&entry.says), &trees)?.map(|tree| tree.path.clone());
+    Ok(Some(Taken {
+        says: entry.says,
+        made_in,
+    }))
 }
 
 fn moves_of(tree: &Path, of: &str) -> anyhow::Result<Vec<Move>> {

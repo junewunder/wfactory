@@ -321,7 +321,7 @@ mod tests {
             examples: Examples::default(),
             looks_again: None,
             follows_commands: None,
-            undo: None,
+            after_the_call: None,
         }
     }
 

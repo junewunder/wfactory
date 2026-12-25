@@ -202,40 +202,6 @@ pub fn sessions_of_process(
     Ok(sessions.collect::<Result<_, _>>()?)
 }
 
-pub fn a_hook_reached(
-    conn: &Connection,
-    app: &str,
-    session: &str,
-    process: Option<Process>,
-) -> Result<bool, Error> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (
-           SELECT 1 FROM opened_session
-           WHERE app = ?1 AND reached_by <> 'tools'
-             AND (session = ?2 OR (pid = ?3 AND process_started = ?4)))",
-        params![
-            app,
-            session,
-            process.map(|process| process.pid),
-            process.map(|process| process.started)
-        ],
-        |row| row.get(0),
-    )?)
-}
-
-pub fn a_hook_reached_a_session_of_no_known_process(
-    conn: &Connection,
-    since: Timestamp,
-) -> Result<bool, Error> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (
-           SELECT 1 FROM opened_session
-           WHERE pid IS NULL AND reached_by <> 'tools' AND seen_at >= ?1)",
-        [since.as_millisecond()],
-        |row| row.get(0),
-    )?)
-}
-
 pub fn session_that_started(
     conn: &Connection,
     of: &Identity<'_>,

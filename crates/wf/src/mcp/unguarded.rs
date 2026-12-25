@@ -6,7 +6,6 @@ use machines::guards_watch::{Event as Change, State};
 use os::Process;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tracker::SEEN_WRITTEN_EVERY;
 
 use super::conversation::codex_thread_of;
 use super::{Served, Server};
@@ -14,18 +13,18 @@ use crate::describe::first_sentence;
 use crate::guard::Guard;
 use crate::hook::App;
 use crate::hook::kept::KeptForSession;
+use crate::hook::tools_heard::{self, Whose};
 use crate::install::Install;
-use crate::logging::log_path;
 
 const DIR: &str = "guards-watch";
 const LIST_STAYS_UNDER_BYTES: usize = 1000;
-const NOT_RECORDED: &str = "opened_session.not_recorded";
 
 #[derive(Debug, Clone, Default)]
 pub struct GuardsHere {
     factory: String,
     install: Option<Install>,
     declares_any: bool,
+    serves_since: Timestamp,
     refusing: Vec<Rule>,
 }
 
@@ -38,7 +37,6 @@ struct Rule {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Watch {
     state: String,
-    answered_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +57,21 @@ impl Caller {
         }
     }
 
+    fn whose(&self) -> Whose<'_> {
+        match self {
+            Caller::Named {
+                app,
+                session,
+                process,
+            } => Whose::Session {
+                app: *app,
+                session,
+                process: *process,
+            },
+            Caller::KnownByItsProcess(process) => Whose::AnyThatMayBeOf(*process),
+        }
+    }
+
     fn kept_in(&self, state_dir: &Path) -> KeptForSession {
         let name = match self {
             Caller::Named { app, session, .. } => format!("{app}.{session}"),
@@ -71,11 +84,17 @@ impl Caller {
 }
 
 impl GuardsHere {
-    pub fn of(factory: &str, install: Option<Install>, guards: &[Guard]) -> GuardsHere {
+    pub fn of(
+        factory: &str,
+        install: Option<Install>,
+        guards: &[Guard],
+        serves_since: Timestamp,
+    ) -> GuardsHere {
         GuardsHere {
             factory: factory.to_owned(),
             install,
             declares_any: !guards.is_empty(),
+            serves_since,
             refusing: guards
                 .iter()
                 .filter(|guard| guard.answer.refuses())
@@ -139,7 +158,7 @@ impl GuardsHere {
 
     fn notice(&self, app: Option<App>, checkout: &Path) -> String {
         let opening = format!(
-            "The guards of {} are not running in this session: its calls reach wf's tools, and no hook of the app was heard. So nothing stops a call here that they would stop. {} Tell the person this.",
+            "The guards of {} are not running in this session: its calls reach wf's tools, and no hook of the app was heard before or after them. So nothing stops a call here that they would stop. {} Tell the person this.",
             self.factory,
             self.why_and_what_a_person_can_do(app, checkout)
         );
@@ -202,63 +221,26 @@ impl Server<'_> {
     }
 
     fn watch(&self, caller: &Caller) -> anyhow::Result<bool> {
-        let now = self.clock.now();
         let kept = caller.kept_in(&self.state_dir);
         let _locked = kept.lock()?;
         let mut watch = kept.read::<Option<Watch>>()?.unwrap_or_else(|| Watch {
             state: State::INITIAL.to_string(),
-            answered_at: now,
         });
         let state: State = watch.state.parse().unwrap_or(State::INITIAL);
         if state.is_final() {
             return Ok(false);
         }
-        let change = if self.a_hook_was_heard(caller, watch.answered_at)? {
-            Change::HearHook
-        } else if state == State::NothingCalled {
-            Change::AnswerCall
-        } else {
-            Change::HearNoHook
+        let heard_in_this_run =
+            tools_heard::heard_since(&self.state_dir, caller.whose(), self.guards.serves_since)?;
+        let change = match (state, heard_in_this_run) {
+            (State::HooksHeard, true) => return Ok(false),
+            (_, true) => Change::HearHook,
+            (State::CalledUnheard, false) => Change::HearNoHook,
+            (_, false) => Change::AnswerCall,
         };
         watch.on(change)?;
-        kept.write(&watch, now)?;
+        kept.write(&watch, self.clock.now())?;
         Ok(change == Change::HearNoHook)
-    }
-
-    fn a_hook_was_heard(&self, caller: &Caller, answered_at: Timestamp) -> anyhow::Result<bool> {
-        let state = self.store.sql()?;
-        Ok(match caller {
-            Caller::Named {
-                app,
-                session,
-                process,
-            } => {
-                tracker::a_hook_reached(state, &app.to_string(), session, *process)?
-                    || self.a_hook_could_not_record(session, answered_at)?
-            }
-            Caller::KnownByItsProcess(_) => tracker::a_hook_reached_a_session_of_no_known_process(
-                state,
-                answered_at - SEEN_WRITTEN_EVERY * 2,
-            )?,
-        })
-    }
-
-    fn a_hook_could_not_record(&self, session: &str, since: Timestamp) -> anyhow::Result<bool> {
-        let log = log_path(&self.state_dir);
-        if !log.exists() {
-            return Ok(false);
-        }
-        let since = since - SEEN_WRITTEN_EVERY * 2;
-        let not_recorded = logdb::Reader::open(&log, None)?.events(&logdb::Filter {
-            name: Some(NOT_RECORDED.to_owned()),
-            since_micros: Some(since.as_microsecond()),
-            limit: u32::MAX,
-            ..logdb::Filter::default()
-        })?;
-        Ok(not_recorded.iter().any(|row| {
-            row.fields["session"] == session
-                && row.fields["reached_by"] == tracker::ReachedBy::Hooks.to_string()
-        }))
     }
 }
 

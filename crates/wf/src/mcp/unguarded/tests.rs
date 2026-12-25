@@ -8,6 +8,7 @@ fn with_rules(rules: impl IntoIterator<Item = (String, String)>) -> GuardsHere {
         factory: String::from("folds"),
         install: None,
         declares_any: true,
+        serves_since: jiff::Timestamp::UNIX_EPOCH,
         refusing: rules
             .into_iter()
             .map(|(guard, stops)| Rule { guard, stops })

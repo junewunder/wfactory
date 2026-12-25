@@ -96,7 +96,37 @@ pub fn changed_before_each<S, P: AsRef<Path>>(
     session: &str,
     paths: &[P],
 ) -> anyhow::Result<Vec<ChangedBefore>> {
-    let mut told = vec![ChangedBefore::NotKnown; paths.len()];
+    ask_the_records(
+        hand,
+        (app, session),
+        paths,
+        ChangedBefore::NotKnown,
+        |record, places| record.answers(places),
+    )
+}
+
+pub fn was_changed_when_the_session_began<S, P: AsRef<Path>>(
+    hand: &Hand<'_, S>,
+    app: App,
+    session: &str,
+    paths: &[P],
+) -> anyhow::Result<Vec<bool>> {
+    ask_the_records(hand, (app, session), paths, false, |record, places| {
+        Ok(places
+            .iter()
+            .map(|place| record.found_changed(place))
+            .collect())
+    })
+}
+
+fn ask_the_records<S, P: AsRef<Path>, T: Clone>(
+    hand: &Hand<'_, S>,
+    (app, session): (App, &str),
+    paths: &[P],
+    where_none_is_kept: T,
+    ask: impl Fn(&Record<'_>, &[PathBuf]) -> anyhow::Result<Vec<T>>,
+) -> anyhow::Result<Vec<T>> {
+    let mut told = vec![where_none_is_kept; paths.len()];
     let mut trees: Vec<(WorkTree, Vec<(usize, PathBuf)>)> = Vec::new();
     for (nth, path) in paths.iter().enumerate() {
         let path = path.as_ref();
@@ -124,7 +154,7 @@ pub fn changed_before_each<S, P: AsRef<Path>>(
         };
         let found = tracker::found_changed(sql, look.id)?;
         let (order, places): (Vec<usize>, Vec<PathBuf>) = places.into_iter().unzip();
-        let answers = Record::new(&tree, look, found).answers(&places)?;
+        let answers = ask(&Record::new(&tree, look, found), &places)?;
         for (nth, answer) in order.into_iter().zip(answers) {
             told[nth] = answer;
         }

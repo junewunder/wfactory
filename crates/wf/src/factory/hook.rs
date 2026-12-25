@@ -16,7 +16,7 @@ use crate::first_look::work_tree::WorkTree;
 use crate::guard::packs::InForce;
 use crate::guard::refusals::Settled;
 use crate::guard::standing::{self, Standings as GuardStandings, Tried};
-use crate::guard::{self, Asked as AskedOf, Guard, Judging, LooksAgain, Pack, ToLog};
+use crate::guard::{self, Asked as AskedOf, Guard, Judging, LooksAfter, LooksAgain, Pack, ToLog};
 use crate::hook::branch_news::{self, BRANCH_NEWS, Work};
 use crate::hook::checked_line;
 use crate::hook::hearing::{self, Ask, Failure, Hearing, Hooked, Said, Surroundings};
@@ -25,7 +25,7 @@ use crate::hook::missing_tools;
 use crate::hook::reply::Reply;
 use crate::hook::standing::Standings;
 use crate::hook::still_held;
-use crate::hook::told_before;
+use crate::hook::tools_heard;
 use crate::hook::unread::why_unread;
 use crate::hook::untold;
 use crate::hook::{Answer, App, Concerns, Event, Handler, Limits, Moment, StateDir, Step};
@@ -234,13 +234,8 @@ impl Factory {
         let to_look_in = StateDir::given_as(global.state_dir.as_deref());
         let mut guards = self.guards_and_the_one_on_allowing();
         let ran_already =
-            !guards.is_empty() && told_before::hears_of_a_call_only_after_it(&event, &to_look_in);
-        let judged_as = if ran_already {
-            Arc::new(event.as_if_before_the_call())
-        } else {
-            Arc::clone(&event)
-        };
-        let input_of = judged_as.input_before_a_tool();
+            !guards.is_empty() && tools_heard::hears_of_a_call_only_after_it(&event, &to_look_in);
+        let input_of = event.input_judged(ran_already);
         let guard_standings = match &input_of {
             Some(_) => to_look_in
                 .find()
@@ -251,10 +246,10 @@ impl Factory {
         let not_noted = if guards.is_empty() {
             None
         } else {
-            told_before::note_a_call_told_before_it(&event, &to_look_in, crate::now()).err()
+            tools_heard::note(&event, &to_look_in, crate::now()).err()
         };
         guards.retain(|held| !guard_standings.leaves_out(&held.guard.name, crate::now()));
-        let judging = self.judge(&guards, &judged_as, global, limit);
+        let judging = self.judge(&guards, (&event, ran_already), global, limit);
         let judged = LazyCell::new(move || judging.judged());
         let tried = LazyCell::new(|| judged.tried(input_of));
         let standings_stay = || guard_standings.has_nothing_to_learn_from(&tried, crate::now());
@@ -306,7 +301,7 @@ impl Factory {
                 tracing::warn!(name: "hook.orphans_not_adopted", %error, "hook.orphans_not_adopted");
             }
             if let Some(error) = not_noted {
-                tracing::warn!(name: "hook.told_before_not_kept", error = format!("{error:#}"), "hook.told_before_not_kept");
+                tracing::warn!(name: "hook.tool_heard_not_kept", error = format!("{error:#}"), "hook.tool_heard_not_kept");
             }
             let standings = Standings::of(state_dir, &event);
             let left_out = standings.left_out();
@@ -343,7 +338,7 @@ impl Factory {
                 Settled::default()
             };
             let of_the_guards = if ran_already {
-                judged.told_after(&judged_as)
+                judged.told_after(&event)
             } else {
                 judged.answer(&settled, &self.name)
             };
@@ -367,7 +362,7 @@ impl Factory {
             if let Some(start_text) = &start_text {
                 log_start_text(start_text);
             }
-            judged.log(&judged_as, &settled, ran_already, state_dir);
+            judged.log(&event, &settled, ran_already, state_dir);
             if let Some((app, Err(why))) = &tried.input_of {
                 log_unread(*app, why);
             }
@@ -453,16 +448,23 @@ impl Factory {
     fn judge<'g>(
         &self,
         guards: &'g [InForce],
-        event: &Arc<Event>,
+        (event, ran_already): (&Arc<Event>, bool),
         global: &Global,
         limit: Duration,
     ) -> Judging<'g> {
         let given = global.state_dir.clone();
         let surroundings = self.surroundings();
-        let look_again = move |looks: LooksAgain, asked: &AskedOf<'_>| {
+        let surroundings = move || {
             let state_dir = crate::logging::state_dir(given.as_deref())?;
-            looks(asked, &surroundings(state_dir).hand())
+            anyhow::Ok(surroundings(state_dir))
         };
+        if ran_already {
+            let look_after =
+                move |looks: LooksAfter, asked: &AskedOf<'_>| looks(asked, &surroundings()?.hand());
+            return Judging::of_a_call_that_ran(guards, event, look_after, limit);
+        }
+        let look_again =
+            move |looks: LooksAgain, asked: &AskedOf<'_>| looks(asked, &surroundings()?.hand());
         Judging::all_at_once(guards, event, look_again, limit)
     }
 

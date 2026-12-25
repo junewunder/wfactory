@@ -191,8 +191,7 @@ pub use crate::news::{
 };
 pub use crate::opened_sessions::{
     Identity, OpenedSession, OpenedSessionId, OpenedSessions, Reached, ReachedBy,
-    SEEN_WRITTEN_EVERY, SILENT_AFTER, ServerWas, a_hook_reached,
-    a_hook_reached_a_session_of_no_known_process, opened_session, opened_session_of,
+    SEEN_WRITTEN_EVERY, SILENT_AFTER, ServerWas, opened_session, opened_session_of,
     opened_sessions, other_session_running_in_its_thread, session_that_started,
     sessions_of_process,
 };

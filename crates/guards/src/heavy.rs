@@ -6,7 +6,9 @@ use std::path::Path;
 use jobs::bytes_in_words;
 use os::{EarlierPeak, NoManager};
 use wf::Hand;
-use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
+use wf::guard::{
+    Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, WhatRan,
+};
 use wf::report::shell::Ran;
 
 use self::job_line::{behind_the_job_line, is_a_job_line};
@@ -76,9 +78,7 @@ pub fn guard<H: Heavy>() -> Guard {
         },
         looks_again: Some(weighs_it_by_earlier_runs::<H>),
         follows_commands: None,
-        undo: Some(String::from(
-            "If it still runs, stop it and run it again as a job.",
-        )),
+        after_the_call: Some(AfterTheCall::Looks(says_that_it_did_not_wait::<H>)),
     }
 }
 
@@ -162,6 +162,20 @@ fn weighs_it_by_earlier_runs<H: Heavy>(
                 instead: instead(asked, &ran, &heavy, hand.state_dir())?,
             },
         },
+    }))
+}
+
+fn says_that_it_did_not_wait<H: Heavy>(
+    asked: &Asked<'_>,
+    hand: &Hand<'_, ()>,
+) -> anyhow::Result<Option<WhatRan>> {
+    let found = weighs_it_by_earlier_runs::<H>(asked, hand)?;
+    Ok(found.map(|Found { advice, .. }| WhatRan {
+        happened: advice.reason,
+        undo: String::from(
+            "If it still runs, stop it and start it again as next time. If it has ended, there is nothing to undo.",
+        ),
+        next_time: advice.instead,
     }))
 }
 

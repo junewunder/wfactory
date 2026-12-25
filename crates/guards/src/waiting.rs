@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use os::System;
 use wf::Hand;
-use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
+use wf::guard::{
+    Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, WhatRan,
+};
 use wf::report::shell::{Loop, Place};
 
 use self::finds_itself::{FindsItself, finds_itself};
@@ -64,9 +66,7 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(names_the_wait_that_works),
         follows_commands: None,
-        undo: Some(String::from(
-            "If the loop still runs, stop it by its process id.",
-        )),
+        after_the_call: Some(AfterTheCall::Looks(says_how_to_wait)),
     }
 }
 
@@ -105,6 +105,15 @@ fn names_the_wait_that_works(
             reason: reasons.join("\n"),
             instead: instead.join("\n"),
         },
+    }))
+}
+
+fn says_how_to_wait(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<Option<WhatRan>> {
+    let found = names_the_wait_that_works(asked, hand)?;
+    Ok(found.map(|Found { advice, .. }| WhatRan {
+        happened: advice.reason,
+        undo: String::from("If the loop still runs, stop it by its process id."),
+        next_time: advice.instead,
     }))
 }
 
