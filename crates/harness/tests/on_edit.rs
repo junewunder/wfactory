@@ -76,11 +76,23 @@ impl Worked {
     }
 
     fn finishes(&self, effect: &str, conversation: &str, tool: &str, path: &Path) -> String {
+        let unit = self.unit.to_string();
+        self.hears(Some([&unit, "2", effect]), conversation, tool, path)
+    }
+
+    fn hears(
+        &self,
+        step: Option<[&str; 3]>,
+        conversation: &str,
+        tool: &str,
+        path: &Path,
+    ) -> String {
         let output = hooked(
-            Path::new(env!("CARGO_MANIFEST_DIR")),
+            &root(),
             self.state.path(),
-            Some(effect),
+            step,
             &json!({
+                "cwd": root(),
                 "hook_event_name": "PostToolUse",
                 "session_id": conversation,
                 "tool_name": tool,
@@ -186,13 +198,15 @@ fn an_edit_elsewhere_and_an_arm_that_places_no_guide_on_edit_print_and_log_nothi
 }
 
 #[test]
-fn the_command_is_left_out_of_help() {
-    let dir = tempfile::tempdir().unwrap();
-    let help = support::succeeds({
-        let mut command = support::wfactory(dir.path());
-        command.arg("--help");
-        command
-    });
-    let help = String::from_utf8(help.stdout).unwrap();
-    assert!(help.contains("friction") && !help.contains("guide-on-edit"));
+fn a_session_with_no_unit_gets_the_text_a_lanes_session_gets_and_once() {
+    let worked = Worked::under(Some(ON_EDIT));
+    let in_a_lane = worked.edits("7", "one", MACHINE);
+    let edited = root().join(MACHINE);
+    let opened = worked.hears(None, "opened", "Edit", &edited);
+    assert_eq!(context(&opened), context(&in_a_lane));
+    assert_eq!(worked.hears(None, "opened", "Edit", &edited), "");
+    assert_eq!(
+        worked.deliveries()[1],
+        json!({"session": "opened", "guide": "machine-first", "path": MACHINE})
+    );
 }

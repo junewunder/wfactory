@@ -11,15 +11,22 @@ const VERB_WITHOUT_THE_TESTS: &str = "\"quick\"";
 const LINTS_AND_CLIPPY: &str = include_str!("lints_and_clippy.sh");
 const ONE_TARGET: &str = include_str!("one_target.sh");
 
-pub fn runs_chosen_tests(repo: &Path, base: &str) -> Result<bool, String> {
+pub fn file_at(repo: &Path, base: &str, file: &Path) -> Result<Option<String>, String> {
     let output = Command::new("git")
         .current_dir(repo)
         .args(["show", "--end-of-options"])
-        .arg(format!("{base}:{VERBS}"))
+        .arg(format!("{base}:{}", file.display()))
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;
-    Ok(output.status.success()
-        && String::from_utf8_lossy(&output.stdout).contains(VERB_WITHOUT_THE_TESTS))
+    Ok(output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
+}
+
+pub fn runs_chosen_tests(repo: &Path, base: &str) -> Result<bool, String> {
+    Ok(file_at(repo, base, Path::new(VERBS))?
+        .is_some_and(|verbs| verbs.contains(VERB_WITHOUT_THE_TESTS)))
 }
 
 pub fn run_as() -> RunAs {

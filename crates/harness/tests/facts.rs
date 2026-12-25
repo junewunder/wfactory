@@ -412,6 +412,46 @@ fn a_guide_alone_does_not_say_that_no_guard_fired() {
 }
 
 #[test]
+fn a_guide_the_hook_gives_is_counted_once_and_under_its_own_name() {
+    let checkout = Checkout::new();
+    checkout.write_transcript(&checkout.root(), OPENED);
+    let root = checkout.root();
+    for (name, text) in [
+        (
+            "guides/greet.md",
+            "+++\ncue = \"This may greet.\"\npaths = [\"src/**\"]\n+++\n\nGreet everyone.\n",
+        ),
+        ("src/a.rs", ""),
+    ] {
+        std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+        std::fs::write(root.join(name), text).unwrap();
+    }
+    let mut hook = wfactory(checkout.dir.path());
+    hook.args(["hook", "claude-code"])
+        .current_dir(&root)
+        .env("WF_STATE_DIR", checkout.state());
+    let edited = json!({
+        "hook_event_name": "PostToolUse",
+        "session_id": OPENED,
+        "cwd": root,
+        "tool_name": "Edit",
+        "tool_input": {"file_path": root.join("src/a.rs")},
+        "tool_response": {},
+    });
+    let answer: Value = serde_json::from_slice(&told(hook, &edited).stdout).unwrap();
+    assert_eq!(
+        answer["hookSpecificOutput"]["additionalContext"],
+        "Greet everyone."
+    );
+    let answers: Vec<Value> = support::logged(&checkout.state(), "hook.answered")
+        .iter()
+        .map(|answered| answered["handler"].clone())
+        .collect();
+    assert_eq!(answers, ["guides"]);
+    assert_eq!(checkout.show(OPENED)["guides"], json!({"greet": 1}));
+}
+
+#[test]
 fn a_lanes_session_whose_calls_the_log_lacks_has_unknown_edits_and_checks() {
     let checkout = Checkout::new();
     checkout.log_the_lanes_session();

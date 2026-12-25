@@ -44,7 +44,7 @@ pub fn message(path: &Path) -> String {
         );
     }
     format!(
-        "{}: docs hold only what has no other source. Put the reason for a change in its commit message and what an agent starting a harness needs in docs/harness.md; let code, --help, a diagram or the log say the rest.",
+        "{}: docs hold only what has no other source. Put the reason for a change in its commit message and what an agent starting a harness needs in docs/harness.md, and what a session needs when it edits certain files in a guide, guides/NAME.md; let code, --help, a diagram or the log say the rest.",
         path.display()
     )
 }
@@ -57,8 +57,15 @@ pub fn disallowed(root: &Path, markdown_files: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
+pub fn is_guide(relative: &Path) -> bool {
+    relative
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|folder| folder == "guides")
+}
+
 fn is_allowed(relative: &Path) -> bool {
-    ALLOWED.iter().any(|allowed| relative == Path::new(allowed))
+    is_guide(relative) || ALLOWED.iter().any(|allowed| relative == Path::new(allowed))
 }
 
 pub fn check(root: &Path) -> anyhow::Result<()> {
@@ -123,7 +130,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_five_docs_pass() {
+    fn only_the_five_docs_and_guides_pass() {
         let root = Path::new("/w");
         let files: Vec<PathBuf> = [
             "/w/AGENTS.md",
@@ -133,13 +140,21 @@ mod tests {
             "/w/docs/overseer.md",
             "/w/README.md",
             "/w/crates/wf/AGENTS.md",
+            "/w/guides/greet.md",
+            "/w/crates/wf/guides/greet.md",
+            "/w/crates/guides/src/greet.md",
         ]
         .iter()
         .map(PathBuf::from)
         .collect();
         assert_eq!(
             disallowed(root, &files),
-            [DELETED_DECISIONS, "crates/wf/AGENTS.md"].map(PathBuf::from)
+            [
+                DELETED_DECISIONS,
+                "crates/wf/AGENTS.md",
+                "crates/guides/src/greet.md",
+            ]
+            .map(PathBuf::from)
         );
     }
 

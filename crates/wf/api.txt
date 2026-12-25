@@ -2030,6 +2030,7 @@ fn Factory::new(&str) -> Factory, in impl Factory
 fn Factory::news_tier(self, NewsKind, Tier) -> Factory, in impl Factory
 fn Factory::on_down(self, EveryFn) -> Factory, in impl Factory
 fn Factory::on_hook(self, &str, hook::Handler) -> Factory, in impl Factory
+fn Factory::on_hook_where(self, &str, fn(&hook::Event) -> bool, hook::Handler) -> Factory, in impl Factory
 fn Factory::owner_check(self, impl Into<OwnerCheck>) -> Factory, in impl Factory
 fn Factory::owner_job(self, Run) -> Factory, in impl Factory
 fn Factory::owner_lease(self, jiff::SignedDuration) -> Factory, in impl Factory

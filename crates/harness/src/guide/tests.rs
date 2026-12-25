@@ -11,14 +11,14 @@ pub fn all_called_for() -> Vec<CalledFor> {
         .iter()
         .map(|guide| CalledFor {
             guide,
-            file: serde_json::from_value(wf::json!({"name": guide.file_name(), "bytes": 9}))
+            file: serde_json::from_value(wf::json!({"name": file_name(guide), "bytes": 9}))
                 .unwrap(),
         })
         .collect()
 }
 
 pub fn names() -> impl Iterator<Item = &'static str> {
-    GUIDES.iter().map(|guide| guide.name)
+    GUIDES.iter().map(|guide| guide.name.as_str())
 }
 
 impl Guides {
@@ -32,7 +32,7 @@ impl Guides {
     }
 
     pub fn names(&self) -> impl Iterator<Item = &'static str> {
-        self.0.iter().map(|placed| placed.guide.name)
+        self.0.iter().map(|placed| placed.guide.name.as_str())
     }
 
     pub fn take_away(&mut self, name: &str) {
@@ -40,26 +40,23 @@ impl Guides {
     }
 }
 
-fn stated() -> Guide {
-    Guide {
-        name: "greet",
-        cue: "This may greet.",
-        words: &["greeting card"],
-        paths: &["greetings/"],
-        body: "Greet the reader.",
-    }
-}
-
 #[test]
-fn each_guide_has_a_name_of_its_own_and_is_about_paths_that_exist() {
+fn every_guide_of_this_repo_is_whole_and_built_in_and_about_paths_that_exist() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let names: BTreeSet<&str> = GUIDES.iter().map(|guide| guide.name).collect();
-    assert_eq!(names.len(), GUIDES.len(), "Give each guide its own name");
-    for guide in GUIDES {
-        for path in guide.paths {
+    let found = guides::in_checkout(&root).unwrap();
+    assert_eq!(found.faults, [""; 0]);
+    let built_in: BTreeSet<&Path> = FILES.iter().map(|(file, _)| Path::new(file)).collect();
+    let there: BTreeSet<&Path> = found.guides.iter().map(Guide::file).collect();
+    assert_eq!(
+        built_in, there,
+        "Name each guide of the repo in FILES in crates/harness/src/guide.rs, so an arm can offer it"
+    );
+    for guide in &found.guides {
+        for glob in guide.called_for_by("paths") {
+            let folder = glob.split(['*', '?', '[', '{']).next().unwrap();
             assert!(
-                root.join(path).exists(),
-                "{} is about {path}, which is gone: name where its subject lives now",
+                root.join(guide.folder()).join(folder).exists(),
+                "{} is about {glob}, which is gone: name where its subject lives now",
                 guide.name
             );
         }
@@ -67,98 +64,20 @@ fn each_guide_has_a_name_of_its_own_and_is_about_paths_that_exist() {
 }
 
 #[test]
-fn a_guide_with_a_part_missing_or_a_body_over_200_words_is_not_stated() {
-    let longest: &'static str = vec!["word"; BODY_MAX_WORDS].join(" \n").leak();
-    let too_long: &'static str = format!("{longest} word").leak();
-    assert!(all_stated(&[
-        stated(),
-        Guide {
-            body: longest,
-            ..stated()
-        }
-    ]));
-    for (what, guide) in [
-        (
-            "no name",
-            Guide {
-                name: "",
-                ..stated()
-            },
-        ),
-        (
-            "a path as name",
-            Guide {
-                name: "../greet",
-                ..stated()
-            },
-        ),
-        (
-            "no cue",
-            Guide {
-                cue: " ",
-                ..stated()
-            },
-        ),
-        (
-            "a cue of two lines",
-            Guide {
-                cue: "a\nb",
-                ..stated()
-            },
-        ),
-        (
-            "no words",
-            Guide {
-                words: &[],
-                ..stated()
-            },
-        ),
-        (
-            "words nothing can match",
-            Guide {
-                words: &["greet", "--"],
-                ..stated()
-            },
-        ),
-        (
-            "no paths",
-            Guide {
-                paths: &[],
-                ..stated()
-            },
-        ),
-        (
-            "no body",
-            Guide {
-                body: "\n",
-                ..stated()
-            },
-        ),
-        (
-            "a long body",
-            Guide {
-                body: too_long,
-                ..stated()
-            },
-        ),
-    ] {
-        assert!(!all_stated(&[stated(), guide]), "{what}");
-    }
-}
-
-#[test]
-fn a_guide_is_called_for_by_whole_words_of_the_title_the_body_or_the_discussion() {
+fn a_guide_is_called_for_by_its_words_in_the_title_the_body_or_the_discussion() {
+    let guide = Guide::read(
+        Path::new("guides/greet.md"),
+        "+++\ncue = \"This may greet.\"\nwords = [\"greeting card\"]\n+++\nGreet the reader.",
+    )
+    .unwrap();
     let calls = |field: &str, text: &str| {
         let mut answer = raw_answer(&[]);
         *answer.pointer_mut(field).unwrap() = text.into();
-        stated().is_called_for_by(&from_raw(&answer).unwrap())
+        is_called_for_by(&guide, &from_raw(&answer).unwrap())
     };
     for field in ["/title", "/body", "/comments/1/body"] {
         assert!(calls(field, "Send a Greeting\n`card`, please."), "{field}");
-        assert!(calls(field, "greeting-card"), "{field}");
-        for other in ["Send greeting cards.", "a card, a greeting", "greeting"] {
-            assert!(!calls(field, other), "{field}: {other}");
-        }
+        assert!(!calls(field, "Send greeting cards."), "{field}");
     }
     assert!(
         !calls("/blockedBy/nodes/0/title", "greeting card"),

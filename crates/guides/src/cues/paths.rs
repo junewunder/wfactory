@@ -1,0 +1,85 @@
+use std::path::{Component, Path};
+
+use globset::{GlobBuilder, GlobMatcher};
+use wf::first_look::{WorkTree, work_tree_holding};
+use wf::hook::{Ended, Event, Moment};
+
+use super::{Called, Kind};
+use crate::checkout;
+use crate::guide::Guide;
+
+pub const KIND: Kind = Kind {
+    key: "paths",
+    fault,
+    called_for,
+};
+
+fn matcher(glob: &str) -> Result<GlobMatcher, globset::Error> {
+    let glob = GlobBuilder::new(glob).literal_separator(true).build()?;
+    Ok(glob.compile_matcher())
+}
+
+fn fault(glob: &str) -> Option<String> {
+    let stays_below = !glob.trim().is_empty()
+        && Path::new(glob)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)));
+    if !stays_below {
+        return Some(format!(
+            "{glob:?} is no glob below the folder that holds {}: write it relative to that folder, such as src/**",
+            checkout::FOLDER
+        ));
+    }
+    if glob.ends_with('/') {
+        return Some(format!(
+            "{glob:?} names a folder and so matches no file: write {glob}** for every file below it"
+        ));
+    }
+    matcher(glob).err().map(|error| error.to_string())
+}
+
+fn called_for(event: &Event) -> Option<Called> {
+    let Moment::AfterTool {
+        call,
+        ended: Ended::Answered(_),
+    } = &event.moment
+    else {
+        return None;
+    };
+    let named = event.folder.join(event.app.edited_file(call)?);
+    let file = named.canonicalize().unwrap_or(named);
+    let (tree, path) = work_tree_holding(&file)?;
+    let own = WorkTree::around(&std::env::current_dir().ok()?)?;
+    if tree.repository != own.repository {
+        return None;
+    }
+    let guides = checkout::above(tree.folder(), &path)
+        .into_iter()
+        .filter(|guide| is_about(guide, &path))
+        .collect();
+    Some(Called { path, guides })
+}
+
+fn is_about(guide: &Guide, path: &Path) -> bool {
+    path.strip_prefix(guide.folder()).is_ok_and(|below| {
+        guide
+            .called_for_by(KIND.key)
+            .iter()
+            .any(|glob| matcher(glob).is_ok_and(|matcher| matcher.is_match(below)))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_glob_that_leaves_its_folder_or_can_match_no_file_is_a_fault() {
+        for glob in ["src/**", "a.rs", "**/*.{rs,md}"] {
+            assert_eq!(fault(glob), None, "{glob}");
+        }
+        for glob in ["", " ", "/src/**", "../b/**", "./a", "src/", "src/{a"] {
+            assert!(fault(glob).is_some(), "{glob}");
+        }
+    }
+}

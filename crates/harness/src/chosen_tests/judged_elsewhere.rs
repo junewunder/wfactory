@@ -43,6 +43,10 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
         ],
     },
     Judged {
+        files: &["guides/"],
+        by: &[only(HARNESS, "guide::")],
+    },
+    Judged {
         files: &["experiments/"],
         by: &[whole("-p experiments --test tracked")],
     },
@@ -132,8 +136,8 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
     },
     Judged {
         files: &[
+            "crates/guides/src/given.rs",
             "crates/harness/src/arm.rs",
-            "crates/harness/src/on_edit.rs",
             "crates/harness/src/settle_conflict.rs",
             "crates/jobs/src/lib.rs",
             "crates/lane/src/journal.rs",

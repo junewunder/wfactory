@@ -327,6 +327,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "guides",
  "jiff",
  "jobs",
  "lane",
@@ -509,6 +510,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "guides"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "globset",
+ "jiff",
+ "lane",
+ "logdb",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "tracing",
+ "wf",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -537,6 +556,8 @@ name = "hook-factory"
 version = "0.1.0"
 dependencies = [
  "guards",
+ "guides",
+ "logdb",
  "os",
  "rusqlite",
  "serde_json",
@@ -1822,6 +1843,7 @@ dependencies = [
  "follow-ups",
  "goals",
  "guards",
+ "guides",
  "jiff",
  "jobs",
  "lane",
