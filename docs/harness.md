@@ -347,6 +347,13 @@ Everything it promises nothing about is the factory's own Rust.
   A sender that fails, panics or gives no answer within 30 seconds is tried again after 10 seconds, and then after pauses that double up to 15 minutes, while `status` shows the standing fault `messages_not_taken` with what it last said.
   A sender that answers later than that has its message sent again, so give it a shorter time limit of its own.
   `ntfy::register(factory)` of `crates/ntfy` is a sender for an ntfy server the operator runs, and adds `ntfy test`, whose `--help` shows the file each operator writes for themselves.
+  Each option of a question in a `Message` carries a `reply`, a text with a code made for that message.
+  `Factory::reads_replies_with` sets a function that the same keeper calls about every ten seconds with the place it last read up to: it gives the texts sent back since and the new place.
+  A text that a message offered answers its question as the owner, with a note that names the message.
+  Any other changes nothing and is logged as `reply.refused`: a wrong code, the code of another question, an option not offered, a question already settled.
+  A reader that fails is asked again from the same place, with the pauses of a sender.
+  `ntfy::register` makes the first three options buttons and reads their replies once the operator's file names a `reply_topic`.
+  What was held in quiet hours is one message without options, so a question in it is answered at a terminal.
   A message can also come twice when the keeper was killed before it recorded the answer.
   `Factory::holds_messages_in` sets a function that gives the operator's quiet hours, read before each send; `ntfy::register` takes them from the operator's file.
   In those hours, by the machine's local time, a message whose kind is not among those that ring anyway stays in the store, and the first look after them sends all that was held as one: how many questions, stuck units and other things, and up to 8 titles in `Message::held`.

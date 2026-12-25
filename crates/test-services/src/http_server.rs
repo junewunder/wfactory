@@ -16,19 +16,27 @@ pub struct HttpServer {
 
 impl HttpServer {
     pub fn answering(status: &str, body: &str) -> std::io::Result<HttpServer> {
+        let (status, body) = (status.to_owned(), body.to_owned());
+        HttpServer::answering_with(move |_| (status.clone(), body.clone()))
+    }
+
+    pub fn answering_with(
+        mut answers: impl FnMut(&HttpRequest) -> (String, String) + Send + 'static,
+    ) -> std::io::Result<HttpServer> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = format!("http://{}", listener.local_addr()?);
         let heard = Arc::new(Mutex::new(Vec::new()));
         let hears = Arc::clone(&heard);
-        let answer = format!(
-            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let Ok(request) = read_request(&stream) else {
                     continue;
                 };
+                let (status, body) = answers(&request);
+                let answer = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
                 hears
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)

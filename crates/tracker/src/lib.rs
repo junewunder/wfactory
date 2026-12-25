@@ -62,6 +62,7 @@ mod questions;
 mod queue_cap;
 mod queued_drops;
 mod quiet_hours;
+mod replies;
 mod requeues;
 mod restored;
 mod run_finish;
@@ -167,7 +168,7 @@ pub use crate::lengths::{LAST_FINISHED, LEAST_FINISHED};
 pub use crate::manager_watch::{ManagerWatch, SlowManagerTold};
 pub use crate::messages::{
     Due, FIRST_MESSAGE_PAUSE, HandedOver, LONGEST_MESSAGE_PAUSE, Message, MessageId, MessageKind,
-    MessageOption, Messages, MessagesNotTaken, REFUSAL_FORGOTTEN, messages_not_taken,
+    MessageOption, Messages, MessagesNotTaken, REFUSAL_FORGOTTEN, messages_not_taken, pause_after,
     units_whose_questions_it_tells,
 };
 pub use crate::news::{
@@ -206,6 +207,7 @@ pub use crate::questions::{
 pub use crate::queue_cap::{NewQueueCap, QueueCap};
 pub use crate::queued_drops::QueuedDrop;
 pub use crate::quiet_hours::{QuietHours, RINGS_ANYWAY};
+pub use crate::replies::{Replies, replies_read_up_to, take_replies};
 pub use crate::requeues::Requeued;
 pub use crate::restored::{HandedBack, settle_restored};
 pub use crate::run_finish::{InFlight, RunFinish, ToFinish};

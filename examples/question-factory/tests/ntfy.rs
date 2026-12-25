@@ -104,7 +104,7 @@ fn a_test_message_arrives_and_what_the_server_answered_is_printed() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
         serde_json::from_slice::<Value>(&output.stdout).unwrap(),
-        json!({"server": server.address(), "answer": answer})
+        json!({"server": server.address(), "answer": answer, "reply_topic": null})
     );
     let heard = server.heard();
     assert_eq!(heard.len(), 1, "{heard:?}");
@@ -112,6 +112,37 @@ fn a_test_message_arrives_and_what_the_server_answered_is_printed() {
     let sent: Value = serde_json::from_str(&heard[0].body).unwrap();
     assert_eq!(sent["topic"], "maps");
     operator.leaves_the_token_nowhere();
+}
+
+#[test]
+fn a_test_also_reads_the_reply_topic_and_fails_when_it_may_not() {
+    let answer = json!({"id": "m1", "event": "message", "topic": "maps"}).to_string();
+    for (status, code) in [("200 OK", 0), ("403 Forbidden", 1)] {
+        let answer = answer.clone();
+        let server = HttpServer::answering_with(move |request| {
+            if request
+                .head
+                .starts_with("GET /replies/json?poll=1&since=none ")
+            {
+                (status.to_owned(), String::new())
+            } else {
+                (String::from("200 OK"), answer.clone())
+            }
+        })
+        .unwrap();
+        let operator = Operator::of(&server);
+        let file = std::fs::read_to_string(operator.file()).unwrap();
+        std::fs::write(
+            operator.file(),
+            format!("{file}reply_topic = \"replies\"\n"),
+        )
+        .unwrap();
+        let output = operator.factory(&["ntfy", "test"]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert_eq!(server.heard().len(), 2);
+        let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert!(said.contains("replies"), "{said}");
+    }
 }
 
 #[test]

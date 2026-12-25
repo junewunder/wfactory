@@ -244,6 +244,7 @@ pub struct Setup {
     pub news_moved: Vec<NewsMoved>,
     pub sends_messages: bool,
     pub holds_messages: bool,
+    pub reads_replies: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -797,6 +798,12 @@ impl Setup {
             rows.push(fact(
                 "quiet hours",
                 "in the hours the factory reads before each send, messages that can wait are held and then go out as one",
+            ));
+        }
+        if self.reads_replies {
+            rows.push(fact(
+                "replies",
+                "a run's keeper that sends messages also reads the replies to them, and a reply that a question's message offers answers that question",
             ));
         }
         group("Setup", &rows)

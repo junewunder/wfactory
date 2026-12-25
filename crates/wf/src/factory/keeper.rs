@@ -105,7 +105,8 @@ impl Factory {
                     &self.news_tiers,
                     sender.clone(),
                 )
-                .quiet_in(self.quiet_hours.clone()),
+                .quiet_in(self.quiet_hours.clone())
+                .reading_replies_with(self.reads_replies_with.clone()),
             ),
             None => None,
         };
