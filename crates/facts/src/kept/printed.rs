@@ -36,6 +36,7 @@ fn outputs(state_dir: &Path) -> anyhow::Result<Vec<(PathBuf, Held)>> {
             first: Some(job.first),
             last: Some(job.last),
             bytes,
+            whole_file: Some(path.clone()),
         };
         outputs.push((path, held));
     }

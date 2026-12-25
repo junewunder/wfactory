@@ -28,9 +28,6 @@ fn outputs(state_dir: &Path) -> anyhow::Result<Vec<(PathBuf, Vec<Held>)>> {
         for (unit, sessions) in of {
             held.extend(Held::of_file(&path, sessions.clone(), *unit)?);
         }
-        for counted_already in held.iter_mut().skip(1) {
-            counted_already.bytes = 0;
-        }
         if !held.is_empty() {
             outputs.push((path, held));
         }
