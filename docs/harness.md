@@ -681,6 +681,9 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A guide it returns counts as given in that context, and `guides list` shows each question nothing answered: a guide that is missing.
      Run `guides check` in the gate: it fails on a malformed guide and on one whose document or heading is gone, which the hook passes over while it gives the others.
      To choose the guides of a unit's session, call `guides::register_for` with a type that implements `guides::ForUnits`.
+     To also give what a repository already keeps beside its code, an `AGENTS.md` in a subfolder or a rules file with `paths`, call `guides::register_for` with `guides::WithInstructions<U>`, where `U` is what you would pass otherwise, such as `guides::EveryGuide`.
+     A session gets such a file on the terms of a guide with `paths`, the outermost first, and only where its own app does not load it; `guides list` shows them all.
+     They go to a unit's session whatever its `ForUnits` chose, and the files at the top of the repository are never given.
      An edit made with an edit tool is seen in every session.
      What a shell command changed, also through a script that names no path, is seen only in a session someone opened: it comes from the notes of `together`, which `guides::register` switches on too, so add `together::CHANGED_FILES` to `facts::Keeping`.
      It counts every file the notes give the session for that call, also one that another session's call could have changed, and the guide comes when the call ends.

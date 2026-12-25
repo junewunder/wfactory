@@ -41,6 +41,13 @@ pub fn fault(glob: &str) -> Option<String> {
 }
 
 fn called_for(event: &Event) -> Vec<Called> {
+    edited_in_our_trees(event)
+        .into_iter()
+        .flat_map(|(tree, path)| called_for_by_an_edit_of(&path, &tree))
+        .collect()
+}
+
+pub fn edited_in_our_trees(event: &Event) -> Vec<(WorkTree, PathBuf)> {
     let Moment::AfterTool {
         call,
         ended: Ended::Answered(_),
@@ -57,7 +64,11 @@ fn called_for(event: &Event) -> Vec<Called> {
     };
     edited
         .into_iter()
-        .flat_map(|file| called_for_by_an_edit_of(event.folder.join(file), &own))
+        .filter_map(|file| {
+            let named = event.folder.join(file);
+            work_tree_holding(&named.canonicalize().unwrap_or(named))
+        })
+        .filter(|(tree, _)| tree.repository == own.repository)
         .collect()
 }
 
@@ -91,20 +102,13 @@ pub fn called_for_by_changes(changed: &[Changed]) -> Vec<Called> {
         .collect()
 }
 
-fn called_for_by_an_edit_of(named: PathBuf, own: &WorkTree) -> Vec<Called> {
-    let file = named.canonicalize().unwrap_or(named);
-    let Some((tree, path)) = work_tree_holding(&file) else {
-        return Vec::new();
-    };
-    if tree.repository != own.repository {
-        return Vec::new();
-    }
-    checkout::above(tree.folder(), [path.as_path()])
+fn called_for_by_an_edit_of(path: &Path, tree: &WorkTree) -> Vec<Called> {
+    checkout::above(tree.folder(), [path])
         .into_iter()
-        .filter(|guide| what_it_is_about(guide)(&path))
+        .filter(|guide| what_it_is_about(guide)(path))
         .map(|guide| Called {
             guide,
-            by: By::Path(path.clone()),
+            by: By::Path(path.to_path_buf()),
         })
         .collect()
 }

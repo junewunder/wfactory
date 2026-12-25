@@ -34,6 +34,13 @@ impl<'a> Named<'a> {
         })
     }
 
+    pub fn whole(path: &str) -> Named<'static> {
+        Named {
+            path: PathBuf::from(path),
+            anchor: None,
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

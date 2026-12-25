@@ -619,6 +619,7 @@ dependencies = [
  "clap",
  "facts",
  "globset",
+ "instructions",
  "jiff",
  "lane",
  "logdb",
@@ -707,6 +708,7 @@ name = "instructions"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "globset",
  "proof",
  "pulldown-cmark",
  "same-features",

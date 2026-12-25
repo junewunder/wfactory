@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs::File;
+use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -11,6 +12,7 @@ use wf::hook::{Answer, Event, Moment, StartedBy, StateDir, Step};
 use crate::ask;
 use crate::checkout;
 use crate::cues::{self, By, Called, finished};
+use crate::nested;
 
 pub const DELIVERED: &str = "guide.delivered";
 const COMPACTED: &str = "guide.context_compacted";
@@ -26,6 +28,8 @@ pub enum Given {
 }
 
 pub trait ForUnits {
+    const GIVES_INSTRUCTIONS: bool = false;
+
     fn given_in(step: &Step, hand: &Hand<'_, ()>) -> anyhow::Result<Given>;
 }
 
@@ -34,6 +38,16 @@ pub struct EveryGuide;
 impl ForUnits for EveryGuide {
     fn given_in(_: &Step, _: &Hand<'_, ()>) -> anyhow::Result<Given> {
         Ok(Given::Every)
+    }
+}
+
+pub struct WithInstructions<U>(PhantomData<U>);
+
+impl<U: ForUnits> ForUnits for WithInstructions<U> {
+    const GIVES_INSTRUCTIONS: bool = true;
+
+    fn given_in(step: &Step, hand: &Hand<'_, ()>) -> anyhow::Result<Given> {
+        U::given_in(step, hand)
     }
 }
 
@@ -46,10 +60,11 @@ impl Given {
     }
 }
 
-pub fn is_called_for(event: &Event, state_dir: &StateDir) -> bool {
+pub fn is_called_for<U: ForUnits>(event: &Event, state_dir: &StateDir) -> bool {
     !event.session.is_empty()
         && (is_after_a_compaction(event)
             || cues::may_call(event)
+            || (U::GIVES_INSTRUCTIONS && nested::may_call(event))
             || is_called_for_at_the_finish(event, state_dir))
 }
 
@@ -76,9 +91,16 @@ pub fn may_be_called_for_by_a_shell_call(event: &Event, _: &StateDir) -> bool {
     event.app.shell_command(call).is_some() && together::looks_after(event)
 }
 
-pub fn give_after_a_shell_call(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
+pub fn give_after_a_shell_call<U: ForUnits>(
+    event: &Event,
+    hand: &Hand<'_, ()>,
+) -> anyhow::Result<Answer> {
     let changed = together::changed_by_this_call(event, hand)?;
-    deliver(event, hand, cues::called_for_by_changes(&changed))
+    let mut called = cues::called_for_by_changes(&changed);
+    if U::GIVES_INSTRUCTIONS {
+        called.extend(nested::called_for_by_changes(event, &changed)?);
+    }
+    deliver(event, hand, called)
 }
 
 pub fn give<U: ForUnits>(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
@@ -92,6 +114,9 @@ pub fn give<U: ForUnits>(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<A
     let mut called = cues::called_for(event)?;
     called.extend(finished::called_for(event, hand.state_dir())?);
     called.retain(|called| given.has(&called.guide.name));
+    if U::GIVES_INSTRUCTIONS {
+        called.extend(nested::called_for(event)?);
+    }
     Ok(match (deliver(event, hand, called)?, &event.moment) {
         (Answer::ForAgent(bodies), Moment::BeforeTool(_)) => {
             Answer::Refusal(format!("{bodies}\n\n{NOT_HANDED_IN}"))
