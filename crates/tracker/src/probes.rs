@@ -19,6 +19,7 @@ pub type ProbeCheck = Arc<dyn Fn(&str) -> Result<Probing, String> + Send + Sync>
 pub enum Probing {
     Met { detail: String },
     NotYet { why: String },
+    NothingReported { why: String },
     GoesOn { why: String },
 }
 
@@ -204,6 +205,31 @@ pub(crate) fn was_ever_answered(conn: &Connection, name: &str, arg: &str) -> Res
     )?)
 }
 
+const NOTHING_REPORTED_SINCE: &str = "
+    SELECT min(answer.at) FROM probe JOIN probe_answer AS answer ON answer.probe = probe.id
+    WHERE probe.name = ?1 AND probe.arg = ?2 AND answer.nothing_reported = 1
+      AND NOT EXISTS (
+        SELECT 1 FROM probe_answer AS later
+        WHERE later.probe = probe.id AND later.id > answer.id AND later.nothing_reported = 0)";
+
+pub fn nothing_reported_since(
+    conn: &Connection,
+    name: &str,
+    arg: &str,
+) -> Result<Option<Timestamp>, Error> {
+    let since: Option<i64> =
+        conn.query_row(NOTHING_REPORTED_SINCE, params![name, arg], |row| row.get(0))?;
+    since
+        .map(|at| {
+            Timestamp::from_millisecond(at).map_err(|_| Error::CorruptTime {
+                table: "probe_answer",
+                column: "at",
+                value: at,
+            })
+        })
+        .transpose()
+}
+
 fn due(probed: &Probed, every: SignedDuration, now: Timestamp) -> bool {
     match probed {
         Probed::Met { .. } => false,
@@ -265,11 +291,11 @@ fn mark_asking(conn: &Connection, name: &str, arg: &str, now: Timestamp) -> Resu
 }
 
 const KEEP_AN_ANSWER_THAT_DIFFERS: &str = "
-    INSERT INTO probe_answer (probe, at, why)
-    SELECT probe.id, ?3, ?4 FROM probe
+    INSERT INTO probe_answer (probe, at, why, nothing_reported)
+    SELECT probe.id, ?3, ?4, ?5 FROM probe
     LEFT JOIN probe_answer AS last
       ON last.id = (SELECT max(id) FROM probe_answer WHERE probe_answer.probe = probe.id)
-    WHERE probe.name = ?1 AND probe.arg = ?2 AND (last.id IS NULL OR last.why IS NOT ?4)";
+    WHERE probe.name = ?1 AND probe.arg = ?2 AND (last.id IS NULL OR last.why IS NOT ?4 OR last.nothing_reported != ?5)";
 
 fn record(
     conn: &Connection,
@@ -280,11 +306,12 @@ fn record(
 ) -> Result<Probed, Error> {
     let at = now.as_millisecond();
     let goes_on = matches!(said, Ok(Probing::GoesOn { .. }));
+    let nothing_reported = matches!(said, Ok(Probing::NothingReported { .. }));
     let (met_at, detail, error, why) = match said {
         Ok(Probing::Met { detail }) => (Some(at), Some(detail), None, None),
-        Ok(Probing::NotYet { why } | Probing::GoesOn { why }) => {
-            (None, None, None, Some(why).filter(|why| !why.is_empty()))
-        }
+        Ok(
+            Probing::NotYet { why } | Probing::NothingReported { why } | Probing::GoesOn { why },
+        ) => (None, None, None, Some(why).filter(|why| !why.is_empty())),
         Err(error) => {
             let error = match error.is_empty() {
                 true => "it said nothing",
@@ -302,7 +329,10 @@ fn record(
         params![name, arg, at, error, met_at, detail, why, goes_on],
     )?;
     if recorded > 0 && error.is_none() {
-        conn.execute(KEEP_AN_ANSWER_THAT_DIFFERS, params![name, arg, at, why])?;
+        conn.execute(
+            KEEP_AN_ANSWER_THAT_DIFFERS,
+            params![name, arg, at, why, nothing_reported],
+        )?;
     }
     let probed = probed(conn, name, arg)?;
     match &probed {

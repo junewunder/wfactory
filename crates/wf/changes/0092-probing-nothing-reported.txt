@@ -1,0 +1,2 @@
+What changed: Probing::NothingReported is a new variant: the answer of a probe that is not met because nothing has reported yet on what it asks about. The pull request probes answer it while no check has reported, and status then names the missing check for a late pull request.
+What to do: a match on every variant of Probing handles Probing::NothingReported as it does Probing::NotYet. A probe that answers NotYet needs no change.

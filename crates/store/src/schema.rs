@@ -1631,6 +1631,11 @@ ALTER TABLE probe ADD COLUMN goes_on INTEGER NOT NULL DEFAULT 0 CHECK (goes_on I
 ",
         then: None,
     },
+    Migration {
+        name: "probe_answer_nothing_reported",
+        sql: "ALTER TABLE probe_answer ADD COLUMN nothing_reported INTEGER NOT NULL DEFAULT 0 CHECK (nothing_reported IN (0, 1));",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -3733,6 +3738,7 @@ mod tests {
             [],
         )
         .unwrap();
+        assert_eq!(count("SELECT nothing_reported FROM probe_answer"), 0);
         assert!(refused(&conn, "UPDATE probe_answer SET at = 7").contains("written once"));
         assert!(
             refused(
