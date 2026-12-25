@@ -17,7 +17,7 @@ struct World {
 
 struct Server {
     child: Child,
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
 }
 
@@ -74,11 +74,15 @@ impl World {
     }
 
     fn command(&self, args: &[&str]) -> Command {
+        self.runs_program(env!("CARGO_BIN_EXE_hook-factory"), args)
+    }
+
+    fn runs_program(&self, program: &str, args: &[&str]) -> Command {
         let programs =
             std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect::<Vec<PathBuf>>();
         let first = self.services.dir().to_path_buf();
         let path = std::env::join_paths([first].into_iter().chain(programs)).unwrap();
-        let mut command = command_in_world(env!("CARGO_BIN_EXE_hook-factory"), self.dir.path());
+        let mut command = command_in_world(program, self.dir.path());
         command
             .args(args)
             .current_dir(self.repo())
@@ -106,19 +110,16 @@ impl World {
     }
 
     fn serves(&self, vars: &[(&str, &str)]) -> Server {
-        let mut child = self
-            .command(&["mcp"])
-            .envs(vars.iter().copied())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        Server {
-            stdin: child.stdin.take().unwrap(),
-            stdout: BufReader::new(child.stdout.take().unwrap()),
-            child,
-        }
+        Server::of(self.command(&["mcp"]), vars)
+    }
+
+    fn serves_in_an_app_of_its_own(&self, vars: &[(&str, &str)]) -> Server {
+        let app = [
+            "-c",
+            "\"$0\" mcp; exit $?",
+            env!("CARGO_BIN_EXE_hook-factory"),
+        ];
+        Server::of(self.runs_program("sh", &app), vars)
     }
 
     fn serves_a_lane(&self, vars: &[(&str, &str)]) -> Server {
@@ -144,16 +145,22 @@ impl World {
     }
 
     fn is_compacted(&self, session: &str) {
+        self.hears(session, "SessionStart", &json!({"source": "compact"}));
+    }
+
+    fn hears(&self, session: &str, event: &str, fields: &Value) {
         let mut hook = self
             .command(&["hook", "claude-code"])
+            .env("CLAUDE_PID", std::process::id().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        let input = json!({
-            "session_id": session, "cwd": self.repo(),
-            "hook_event_name": "SessionStart", "source": "compact",
+        let mut input = json!({
+            "session_id": session, "cwd": self.repo(), "hook_event_name": event,
         });
+        let fields = fields.as_object().unwrap().clone();
+        input.as_object_mut().unwrap().extend(fields);
         write!(hook.stdin.take().unwrap(), "{input}").unwrap();
         assert!(hook.wait().unwrap().success());
     }
@@ -180,12 +187,32 @@ impl Drop for World {
 }
 
 impl Server {
+    fn of(mut command: Command, vars: &[(&str, &str)]) -> Server {
+        let mut child = command
+            .envs(vars.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        Server {
+            stdin: child.stdin.take(),
+            stdout: BufReader::new(child.stdout.take().unwrap()),
+            child,
+        }
+    }
+
+    fn ends(mut self) {
+        drop(self.stdin.take());
+        self.child.wait().unwrap();
+    }
+
     fn call(&mut self, tool: &str, arguments: Value) -> String {
         let call = json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": tool, "arguments": arguments},
         });
-        writeln!(self.stdin, "{call}").unwrap();
+        writeln!(self.stdin.as_mut().unwrap(), "{call}").unwrap();
         let mut line = String::new();
         self.stdout.read_line(&mut line).unwrap();
         let reply: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"));
@@ -297,9 +324,11 @@ fn a_guide_may_name_the_check_or_the_job_alone_or_with_a_text() {
 fn a_conversation_gets_it_once_across_its_servers_and_again_after_a_compaction() {
     let world = World::new();
     let checks = |session: &str| {
-        world
-            .serves(&[("CLAUDE_CODE_SESSION_ID", session)])
-            .checks("folds")
+        let vars = [("CLAUDE_CODE_SESSION_ID", session)];
+        let mut server = world.serves_in_an_app_of_its_own(&vars);
+        let answer = server.checks("folds");
+        server.ends();
+        answer
     };
     ends_with(&checks("s"), "Light it.");
     gives_nothing(&checks("s"), "failed: exit 1");
@@ -307,6 +336,50 @@ fn a_conversation_gets_it_once_across_its_servers_and_again_after_a_compaction()
     world.is_compacted("s");
     ends_with(&checks("s"), "Light it.");
     gives_nothing(&checks("t"), "failed: exit 1");
+}
+
+#[test]
+fn a_conversation_begun_by_a_clear_gets_it_too_from_the_server_that_outlived_the_one_before() {
+    let world = World::new();
+    world.put(
+        "guides/lints.md",
+        &guide("{ check = \"lints\" }\npaths = [\"lints.sh\"]", "Lint."),
+    );
+    let mut server = world.serves(&[("CLAUDE_CODE_SESSION_ID", "s")]);
+    world.hears("s", "SessionStart", &json!({"source": "startup"}));
+    ends_with(&server.checks("folds"), "Light it.");
+    ends_with(&server.checks("lints"), "Lint.");
+    world.hears("s", "SessionEnd", &json!({"reason": "clear"}));
+    world.hears("t", "SessionStart", &json!({"source": "clear"}));
+    ends_with(&server.checks("folds"), "Light it.");
+    gives_nothing(&server.checks("folds"), "failed: exit 1");
+    let edits = json!({
+        "tool_name": "Edit",
+        "tool_input": {"file_path": world.repo().join("lints.sh")},
+        "tool_response": {},
+    });
+    world.hears("t", "PostToolUse", &edits);
+    let answer = server.checks("lints");
+    assert!(!answer.contains("Lint."), "the hook gave it: {answer}");
+    world.is_compacted("t");
+    ends_with(&server.checks("folds"), "Light it.");
+    gives_nothing(&server.checks("folds"), "failed: exit 1");
+    let mut given: Vec<String> = world
+        .delivered()
+        .iter()
+        .map(|delivered| format!("{} to {}", delivered["guide"], delivered["session"]))
+        .collect();
+    given.sort_unstable();
+    assert_eq!(
+        given,
+        [
+            r#""lamp" to "s""#,
+            r#""lamp" to "t""#,
+            r#""lamp" to "t""#,
+            r#""lints" to "s""#,
+            r#""lints" to "t""#,
+        ]
+    );
 }
 
 #[test]

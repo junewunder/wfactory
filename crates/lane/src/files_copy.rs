@@ -453,7 +453,9 @@ impl CopiedFor {
             .map(|held| held.made_for.files.clone())
             .unwrap_or_default();
         let (ran, output_tail) = match now {
-            JobNow::Ended { ran, output_tail } => (ran, output_tail),
+            JobNow::Ended {
+                ran, output_tail, ..
+            } => (ran, output_tail),
             JobNow::Running {
                 job,
                 since,

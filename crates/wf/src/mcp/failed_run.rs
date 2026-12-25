@@ -1,10 +1,9 @@
 use std::path::PathBuf;
 
 use jobs::JobId;
-use lane::{COULD_NOT_RUN, FinishedCheck, HowItRan, JobNow, Judged};
+use lane::{FinishedCheck, JobNow, Judged};
 use serde_json::Value;
 
-use super::conversation::codex_thread_of;
 use super::{Served, Server};
 use crate::hand::Hand;
 use crate::hook::Step;
@@ -44,15 +43,15 @@ impl FailedRun {
     }
 
     pub(crate) fn of_job(now: &JobNow) -> Option<FailedRun> {
-        let JobNow::Ended { ran, .. } = now else {
+        let JobNow::Ended {
+            ran,
+            judged: Judged::Fail { .. },
+            ..
+        } = now
+        else {
             return None;
         };
-        let failed = match ran.how {
-            HowItRan::Exited { code } => code != 0 && !COULD_NOT_RUN.contains(&code),
-            HowItRan::TimedOut { .. } => true,
-            HowItRan::Lost { .. } => false,
-        };
-        failed.then(|| FailedRun {
+        Some(FailedRun {
             name: ran.name.clone(),
             job: JobId(ran.job),
             output: ran.output.clone(),
@@ -107,8 +106,8 @@ impl Server<'_> {
     }
 
     fn conversation(&self, params: &Value) -> String {
-        if let Some(thread) = codex_thread_of(params) {
-            return thread.to_owned();
+        if let Some((_, session, _)) = self.session_open_in_the_app(params) {
+            return session.to_owned();
         }
         match &self.session {
             Served::Lane(scope) => scope.session.clone(),
@@ -126,38 +125,61 @@ impl Server<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use jiff::SignedDuration;
-    use lane::{HowItRan, JobNow, Ran};
+    use os::{Disk, End, How, Observed};
+    use serde_json::json;
 
-    use super::FailedRun;
+    use super::super::for_tests::{every_job_runs, owner_session, serving};
+
+    const ROOMY: Disk = Disk {
+        free: 500 << 30,
+        total: 1000 << 30,
+    };
+    const FULL: Disk = Disk {
+        free: 1 << 30,
+        ..ROOMY
+    };
 
     #[test]
-    fn a_job_failed_when_it_exited_with_a_verdict_against_it_or_ran_past_its_limit() {
-        let limit = SignedDuration::from_secs(1);
-        let lost = HowItRan::Lost {
-            why: String::from("stopped"),
-        };
-        for (how, failed) in [
-            (HowItRan::Exited { code: 0 }, false),
-            (HowItRan::Exited { code: 1 }, true),
-            (HowItRan::Exited { code: 75 }, false),
-            (HowItRan::Exited { code: 127 }, false),
-            (HowItRan::TimedOut { limit }, true),
-            (lost, false),
+    fn a_job_failed_when_a_check_that_ended_as_it_did_would_have() {
+        let exits = |code| (How::Exited { code }, false);
+        let times_out = (How::Signaled { signal: 15 }, true);
+        for ((how, timed_out), disk, failed) in [
+            (exits(0), ROOMY, false),
+            (exits(1), ROOMY, true),
+            (exits(75), ROOMY, false),
+            (exits(127), ROOMY, false),
+            (times_out, ROOMY, true),
+            ((How::Signaled { signal: 9 }, false), ROOMY, false),
+            (exits(0), FULL, false),
+            (exits(1), FULL, false),
+            (times_out, FULL, false),
         ] {
-            let ended = JobNow::Ended {
-                ran: Ran {
-                    name: String::from("fold"),
-                    how: how.clone(),
-                    output: PathBuf::from("/out"),
-                    ms: 1,
-                    job: 1,
-                },
-                output_tail: String::new(),
-            };
-            assert_eq!(FailedRun::of_job(&ended).is_some(), failed, "{how:?}");
+            let state = tempfile::tempdir().unwrap();
+            let os = every_job_runs();
+            os.set_disk(Ok(ROOMY));
+            let mut server = serving(owner_session(false), state.path(), &os);
+            let past_its_limit = server.clock.now() + SignedDuration::from_hours(1);
+            let mut ask = |tool: &str, arguments| server.answer_of(tool, arguments);
+            ask("start_job", json!({"name": "build"}));
+            os.set(
+                &os.starts()[0].name,
+                Observed::Ended(End {
+                    how,
+                    ended_at: Some(past_its_limit),
+                    memory_peak: None,
+                    cpu_ns: None,
+                    timed_out,
+                    asleep: None,
+                }),
+            );
+            os.set_disk(Ok(disk));
+            let answer = ask("job", json!({"id": 1}));
+            assert_eq!(
+                answer.failed().is_some(),
+                failed,
+                "{how:?} timed out {timed_out} with {disk:?}: {answer:?}"
+            );
         }
     }
 }

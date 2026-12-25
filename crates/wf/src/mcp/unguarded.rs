@@ -7,7 +7,6 @@ use os::Process;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::conversation::codex_thread_of;
 use super::{Served, Server};
 use crate::describe::first_sentence;
 use crate::guard::packs::{InForce, Way};
@@ -199,18 +198,7 @@ impl Server<'_> {
     }
 
     fn caller(&self, params: &Value) -> Option<Caller> {
-        let Served::Owner(owner) = &self.session else {
-            return None;
-        };
-        if let Some(thread) = codex_thread_of(params) {
-            return Some(Caller::Named {
-                app: App::Codex,
-                session: thread.to_owned(),
-                process: Process::parent(),
-            });
-        }
-        if let Some(opened) = &owner.opened {
-            let (app, session, process) = opened.names();
+        if let Some((app, session, process)) = self.session_open_in_the_app(params) {
             return Some(Caller::Named {
                 app,
                 session: session.to_owned(),

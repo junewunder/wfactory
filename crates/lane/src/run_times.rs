@@ -68,6 +68,7 @@ mod tests {
                     ms: 3_725_400,
                     job: 7,
                 },
+                judged: Judged::Pass,
                 output_tail: String::from("done. It ran 1s. , after 2s"),
             }
             .in_words()
