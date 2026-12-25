@@ -220,8 +220,10 @@ mod tests {
     }
 
     #[test]
-    fn a_file_is_measured_with_the_files_and_the_number_it_has_at_the_base() {
+    fn a_file_is_measured_as_its_base_has_it_and_the_unit_builds_its_own_while_the_base_is_there() {
         let checkout = checkout();
+        checkout.put("a/src/lib.rs", "pub fn added() {}\n");
+        checkout.put(TEST, CALLS_WHAT_ONLY_THE_UNIT_HAS);
         let target_folder = checkout.root().join("target");
         std::fs::create_dir_all(&target_folder).unwrap();
         let base = Base::of(checkout.root(), &target_folder).unwrap();
@@ -244,28 +246,15 @@ mod tests {
             "the base is built only in {}, whatever folder cargo is told to use",
             base.builds.display()
         );
-        drop(base);
-        assert!(!tree.exists());
-    }
-
-    #[test]
-    fn a_unit_builds_its_own_files_though_a_check_was_stopped_before_it_removed_the_base() {
-        let checkout = checkout();
-        checkout.put("a/src/lib.rs", "pub fn added() {}\n");
-        checkout.put(TEST, CALLS_WHAT_ONLY_THE_UNIT_HAS);
-        let target_folder = checkout.root().join("target");
-        std::fs::create_dir_all(&target_folder).unwrap();
-        let base = Base::of(checkout.root(), &target_folder).unwrap();
-        let managers = Managers::none(String::from("this test needs none"));
-        base.cost_of(TEST, |there| {
-            pool::run(there, &Shape::of(2), &managers, &[])
-        })
-        .unwrap()
-        .unwrap();
-        assert!(base.tree.exists());
         let words = ["-p", "a", "--test", "costs"].map(String::from);
         let of_the_unit = build::executables(checkout.root(), &words).unwrap();
         assert_eq!(of_the_unit[0].tests_listed(&[]).unwrap(), ["calls"]);
+        assert!(
+            tree.exists(),
+            "a check that was stopped leaves the base there"
+        );
+        drop(base);
+        assert!(!tree.exists());
     }
 
     fn costing(milliseconds: u32) -> String {
@@ -289,7 +278,7 @@ mod tests {
             2,
             refused_in,
             jiff::Timestamp::UNIX_EPOCH,
-            crate::test_run::managers::Managers::here,
+            || Managers::none(String::from("this test needs none")),
             &mut |text| said.push_str(text),
         );
         (judged.map_err(|why| format!("{why:#}")), said)
@@ -300,18 +289,19 @@ mod tests {
     fn a_unit_passes_a_file_its_base_has_over_the_budget_until_it_makes_the_file_dearer() {
         let checkout = checkout();
         checkout.git(&["switch", "-q", "-C", "main"]);
-        checkout.put(TEST, &costing(400));
+        checkout.put(TEST, &costing(150));
         checkout.put("xtask/test_budgets.toml", &format!("\"{TEST}\" = 0\n"));
         checkout.commit();
         checkout.git(&["switch", "-q", "-C", "unit"]);
         checkout.put("a/src/lib.rs", "pub fn added() {}\n");
+        checkout.put(TEST, &costing(50));
         let told = format!("\n{OVER_AT_THE_BASE}{TEST}: took ");
 
         let (judged, said) = checked_as_a_unit(&checkout);
         assert_eq!(judged, Ok(()), "{said}");
         assert!(said.contains(&told), "{said}");
 
-        let dearer = costing(1200) + CALLS_WHAT_ONLY_THE_UNIT_HAS;
+        let dearer = costing(300) + CALLS_WHAT_ONLY_THE_UNIT_HAS;
         checkout.put(TEST, &dearer);
         let (judged, said) = checked_as_a_unit(&checkout);
         let why = judged.unwrap_err();

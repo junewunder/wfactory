@@ -469,16 +469,37 @@ fn cargo(root: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     command.args(args).current_dir(root);
     #[cfg(test)]
-    build_in_a_folder_of_its_own(&mut command, root);
+    build_a_made_up_workspace_cheaply_in_a_folder_of_its_own(&mut command, root);
     command
 }
 
 #[cfg(test)]
-fn build_in_a_folder_of_its_own(command: &mut Command, root: &Path) {
+fn build_a_made_up_workspace_cheaply_in_a_folder_of_its_own(command: &mut Command, root: &Path) {
     for folder in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] {
         command.env(folder, root.join("target"));
     }
+    command
+        .env("CARGO_INCREMENTAL", "0")
+        .env("CARGO_PROFILE_DEV_RPATH", "true")
+        .env("RUSTFLAGS", "-Cprefer-dynamic");
+    if let Some(path) = &*PATH_WITH_THE_TOOLCHAIN_BEFORE_THE_SHIMS_THAT_START_IT {
+        command.env("PATH", path);
+    }
 }
+
+#[cfg(test)]
+static PATH_WITH_THE_TOOLCHAIN_BEFORE_THE_SHIMS_THAT_START_IT: std::sync::LazyLock<
+    Option<std::ffi::OsString>,
+> = std::sync::LazyLock::new(|| {
+    let asked = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()
+        .ok()?;
+    let sysroot = String::from_utf8(asked.stdout).ok()?;
+    let programs = Path::new(sysroot.trim_end()).join("bin");
+    let others = std::env::var_os("PATH")?;
+    std::env::join_paths(std::iter::once(programs).chain(std::env::split_paths(&others))).ok()
+});
 
 fn run_cargo(root: &Path, args: &[&str], failure: &str) -> anyhow::Result<()> {
     let status = start(&mut cargo(root, args), CARGO_REMEDY)?.wait()?;
