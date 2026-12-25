@@ -8,7 +8,7 @@ use serde::Serialize;
 use store::Change;
 
 use crate::runs::{LeftDown, Run, RunId, Runs, corrupt_count, corrupt_time};
-use crate::{Error, KEEPER_ACTOR};
+use crate::{Error, KEEPER_ACTOR, STACK_LANDER_SEAT};
 
 pub const FIRST_PAUSE: SignedDuration = SignedDuration::from_mins(10);
 pub const LONGEST_PAUSE: SignedDuration = SignedDuration::from_hours(2);
@@ -131,6 +131,36 @@ pub(crate) fn up_brings_back(
         .sql()
         .execute("DELETE FROM lane_left_down WHERE run = ?1", params![run.0])?;
     Ok(())
+}
+
+fn no_longer_down(conn: &Connection, run: RunId, lane: u32) -> Result<(), Error> {
+    conn.execute(
+        "DELETE FROM lane_left_down WHERE run = ?1 AND lane = ?2",
+        params![run.0, lane],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn merging_brings_back_the_stack_lander(
+    change: &mut Change<'_>,
+    run: RunId,
+    actor: &str,
+    now: Timestamp,
+) -> Result<(), Error> {
+    let found = seat(change.sql(), run, STACK_LANDER_SEAT)?;
+    let event = match found.map(|seat| seat.state) {
+        None | Some(State::Kept | State::Retrying) => return Ok(()),
+        Some(State::DownUntilRetry) => Event::Retry,
+        Some(State::DownUntilUp) => Event::Up,
+    };
+    no_longer_down(change.sql(), run, STACK_LANDER_SEAT)?;
+    let moved = Moved {
+        event,
+        actor,
+        note: "merge-here brought it back",
+        now,
+    };
+    move_seat(change, run, STACK_LANDER_SEAT, found, moved)
 }
 
 pub(crate) fn read_into(conn: &Connection, run: &mut Run) -> Result<(), Error> {
@@ -263,10 +293,7 @@ impl Runs<'_> {
         if found.is_none() {
             return Ok(false);
         }
-        change.sql().execute(
-            "DELETE FROM lane_left_down WHERE run = ?1 AND lane = ?2",
-            params![run.0, lane],
-        )?;
+        no_longer_down(change.sql(), run, lane)?;
         move_seat(&mut change, run, lane, found, moved)?;
         change.commit()?;
         Ok(true)

@@ -95,7 +95,7 @@ pub struct UpArgs {
         num_args = 0..=1,
         require_equals = true,
         default_missing_value = "true",
-        help = "Keep the factory's stack lander with this run, which lands the finished pull requests of every machine: give it to one machine's run only, as a second would gate the same work again and land nothing ungated. A new run keeps none unless told; an open run keeps its answer, and =false hands the job to another machine once the gate running now is through"
+        help = "Keep the factory's stack lander with this run, which lands the finished pull requests of every machine: give it to one machine's run only, as a second would gate the same work again and land nothing ungated. A new run keeps none unless told; an open run keeps its answer, and =false gives the job up once the gate running now is through. merge-here moves it from one machine to another"
     )]
     pub stack_lander: Option<bool>,
     #[arg(
@@ -203,6 +203,45 @@ impl DownArgs {
             self.grace
         }
     }
+}
+
+#[derive(Debug, Args)]
+pub struct MergeHereArgs {
+    #[arg(
+        long,
+        value_name = "NAME",
+        value_parser = crate::hosts::parse_machine,
+        help = "The machine that merges now, as hosts list shows it"
+    )]
+    pub from: String,
+    #[arg(
+        long,
+        help = "If that machine does not answer, start merging here all the same: say it only of a machine that will not come back with its run, since two would then merge. One that answers is told to stop as always"
+    )]
+    pub off_for_good: bool,
+    #[arg(
+        long,
+        alias = "why",
+        default_value = "",
+        help = "Why another machine is to merge"
+    )]
+    pub note: String,
+}
+
+#[derive(Debug, Args)]
+pub struct StopMergingArgs {
+    #[arg(
+        long,
+        help = "Change nothing: say whether this machine's run keeps a stack lander and whether one runs"
+    )]
+    pub dry_run: bool,
+    #[arg(
+        long,
+        alias = "why",
+        default_value = "",
+        help = "Why this machine is to merge no more"
+    )]
+    pub note: String,
 }
 
 #[derive(Debug, Args)]

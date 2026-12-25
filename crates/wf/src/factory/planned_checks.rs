@@ -272,7 +272,11 @@ impl Factory {
         };
         match command {
             FactoryCommand::Up(args) => self.up_then(args, &mut look)?,
-            FactoryCommand::Down(_) | FactoryCommand::Hold(_) | FactoryCommand::GoOn { .. } => {
+            FactoryCommand::Down(_)
+            | FactoryCommand::Hold(_)
+            | FactoryCommand::GoOn { .. }
+            | FactoryCommand::MergeHere(_)
+            | FactoryCommand::StopMerging(_) => {
                 look.needs_an_open_run();
             }
             FactoryCommand::Resize { run, from, to, .. } => {

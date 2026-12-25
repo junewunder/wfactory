@@ -59,6 +59,8 @@ fn words(action: OwnerAction) -> &'static [&'static str] {
         OwnerAction::Up => &["up", "--lanes", "4", "--until", "2027-02-01T00:00:00Z"],
         OwnerAction::MoveBack => &["up", "--back"],
         OwnerAction::Down => &["down"],
+        OwnerAction::MergeHere => &["merge-here", "--from", "den"],
+        OwnerAction::StopMerging => &["stop-merging"],
         OwnerAction::Hold => &["hold", "--for", "1h"],
         OwnerAction::GoOn => &["go-on"],
         OwnerAction::RepairNote => &["repair-note", "7", "keep both names", "--send-back"],
@@ -159,7 +161,7 @@ fn stood(action: OwnerAction) -> Value {
             json!({"question": 1, "title": "Keep the old API?"})
         }
         OwnerAction::Resize => run(3, "none"),
-        OwnerAction::MoveBack => run(2, "none"),
+        OwnerAction::MoveBack | OwnerAction::MergeHere | OwnerAction::StopMerging => run(2, "none"),
         OwnerAction::Up => run(4, "2027-02-01T00:00:00Z"),
         OwnerAction::Down => run(2, &now().to_string()),
         OwnerAction::Hold => {
@@ -352,6 +354,17 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
         }
         FactoryCommand::Hold(args) => hold(args, &acting, &state_dir, &now, out)?,
         FactoryCommand::GoOn { .. } => go_on(&acting, &state_dir, &now, out)?,
+        FactoryCommand::StopMerging(args) => {
+            factory.stop_merging(&os, args, &acting, &state_dir, now())?;
+            ExitCode::SUCCESS
+        }
+        FactoryCommand::MergeHere(_) => {
+            let mut store = open_store(&state_dir, now())?;
+            Runs::new(&mut store)
+                .acting(&acting)
+                .keep_stack_lander(true, now())?;
+            ExitCode::SUCCESS
+        }
         FactoryCommand::GoalLane(command) => {
             factory.goal_lane(command, &acting, &state_dir, &now, out)?
         }

@@ -131,7 +131,7 @@ pub(crate) fn is_in_hand(
     Ok(says_past(&said, &named, now) || (says_past(&said, &settles, now) && !left_to_its_lane))
 }
 
-pub(crate) fn stack_lander_runs(repo: &Repo, now: Timestamp) -> Result<bool, ToolError> {
+pub fn stack_lander_runs(repo: &Repo, now: Timestamp) -> Result<bool, ToolError> {
     let refs = refs_of_the_branch(STACK_LANDER_RUNS_REFS, repo);
     let git = Git::limited_to(SAYING_LIMIT);
     let said = git.run(

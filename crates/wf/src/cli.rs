@@ -144,6 +144,8 @@ impl FactoryCommand {
             FactoryCommand::Up(args) => (OwnerAction::Up, &args.note),
             FactoryCommand::Resize { note, .. } => (OwnerAction::Resize, note),
             FactoryCommand::Down(args) => (OwnerAction::Down, &args.note),
+            FactoryCommand::MergeHere(args) => (OwnerAction::MergeHere, &args.note),
+            FactoryCommand::StopMerging(args) => (OwnerAction::StopMerging, &args.note),
             FactoryCommand::Hold(args) => (OwnerAction::Hold, &args.note),
             FactoryCommand::RepairNote { note, .. } => (OwnerAction::RepairNote, note),
             FactoryCommand::GoOn { note } => (OwnerAction::GoOn, note),
@@ -298,6 +300,16 @@ pub enum FactoryCommand {
         )]
         note: String,
     },
+    #[command(
+        about = "Have this machine land the finished pull requests of all from now on, in place of the machine that does it now",
+        after_help = "Run it on the machine that shall merge, or send it there with --machine. NAME is the one that merges now, as hosts list shows it on this machine.\n\nIt first checks that this machine can merge: a run is open and has not reached its stop time, the factory names the gate of a stack, the programs the gate starts with and gh are on the run's PATH, and gh holds a sign-in the run can use. Then it asks NAME. If any of this fails, nothing has changed and NAME goes on merging.\n\nThen it tells the run on NAME to keep the stack lander no more, waits until that has ended, and has the run here keep one. The gate that runs on NAME at that time goes on, and what it passes lands, so this can take as long as a gate does. It says what it waits for on stderr. Lanes, stop times and all other settings stay as they are on both machines.\n\nStopped partway, run it again: it goes on from where it was. Until then nobody may merge. If NAME stops answering while it waits, it keeps asking.\n\nIf NAME does not answer at all, nothing changes, unless --off-for-good is given. Both machines need a wf that has this command. With --json it prints one object: machine, run, from, and from_was, which is ended, idle when no stack lander was there to stop, or off."
+    )]
+    MergeHere(MergeHereArgs),
+    #[command(
+        about = "Have this machine's run keep the stack lander no more, so that another machine can merge",
+        after_help = "merge-here on the other machine runs this one for you. By itself it leaves nobody to merge. The gate that runs now goes on, and what it passes lands; then the stack lander ends. Lanes, the stop time and all other settings stay as they are. A stack lander started by hand is not told.\n\nWith --json it prints one object: run (null when none is open), keeps_one (whether that run is to keep a stack lander), runs (whether one is at work or still ending), outside_the_run (whether that is one no run started) and gate_since (when the gate it runs began, or null)."
+    )]
+    StopMerging(StopMergingArgs),
     #[command(
         about = "List what a factory that isn't running still keeps on disk, with sizes, and with --yes remove it",
         after_help = "It lists the work trees of units no lane or session holds, the trees landings were checked in, the trees and build folders kept between units, and with --cache every entry of the build cache. The total is what --yes frees, but files that share blocks as copy-on-write clones each count in full.\n\nWith --yes it removes them by the rules lanes tidy up with. Work that was not committed is first committed to the unit's branch, where the next attempt goes on from it; files git ignores go with the tree. A tree whose work cannot be committed stays and is named with the reason, and the others go. So do the trees that a waiting unit or a landing that began goes on in, and what a lane or lander running outside a run keeps. A claim whose lease ran out and whose lane is gone is ended first, as the next lane would.\n\nWith or without --yes it refuses while a run is open, a lane or a session holds a unit, or a job of this factory runs, and names each. The state, the log, job output, branches and the stack lander's trees stay.\n\nWith --json it prints one object: removed (false for a list), total, items, each with path, unit and name where it has them, bytes, unread and unread_because, and stays, each with path and why. Run it inside the factory's git checkout."

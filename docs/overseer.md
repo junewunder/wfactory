@@ -107,7 +107,7 @@ Start threads and lanes for such problems without asking.
 - **Lanes and the lander** are started again by the keeper.
   A seat with no next try needs `up` from the run's own build.
 - **Exactly one machine keeps the stack lander.**
-  Hand it over with `--stack-lander=false` first; two waste checks.
+  `merge-here --from NAME` hands it over; two waste checks.
 - **Moving to a new build** is yours or the owner's to do, about once a day on a long run: a run never moves itself.
   An hour of partly idle lanes per machine is fine.
   It can hand back every unit in flight: run `up --dry-run` first.

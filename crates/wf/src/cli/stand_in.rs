@@ -42,6 +42,8 @@ impl FactoryCommand {
             | FactoryCommand::Down(_)
             | FactoryCommand::Hold(_)
             | FactoryCommand::GoOn { .. }
+            | FactoryCommand::MergeHere(_)
+            | FactoryCommand::StopMerging(_)
             | FactoryCommand::Clean(_)
             | FactoryCommand::RemoteBranches { .. }
             | FactoryCommand::Backup { .. }

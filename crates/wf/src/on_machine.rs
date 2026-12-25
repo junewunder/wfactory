@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::ExitStatusExt;
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Output, Stdio};
 
 use anyhow::Context;
 
@@ -55,11 +55,7 @@ pub fn run(
     let hosts = Hosts::read(&hosts_file())?;
     let reached = hosts.reach(&name, factory, &this_machine)?;
     let arguments = words.get(1..).unwrap_or_default();
-    let ended = Command::new(SSH)
-        .args(SSH_OPTIONS)
-        .arg("--")
-        .arg(reached.ssh)
-        .arg(shell_line(&reached, arguments))
+    let ended = over_ssh(&reached, arguments)
         .status()
         .with_context(|| format!("cannot start ssh to reach {name}"))?;
     if ended.code() == Some(SSH_FAILED) {
@@ -74,6 +70,42 @@ pub fn run(
         .and_then(|code| u8::try_from(code).ok())
         .map_or(ExitCode::FAILURE, ExitCode::from);
     Ok(Runs::There(code))
+}
+
+fn over_ssh(reached: &Reached<'_>, arguments: &[OsString]) -> Command {
+    let mut ssh = Command::new(SSH);
+    ssh.args(SSH_OPTIONS)
+        .arg("--")
+        .arg(reached.ssh)
+        .arg(shell_line(reached, arguments));
+    ssh
+}
+
+pub enum Heard {
+    Said(Vec<u8>),
+    NoAnswer { why: String },
+}
+
+pub fn hear(factory: &str, name: &str, arguments: &[String]) -> anyhow::Result<Heard> {
+    let hosts = Hosts::read(&hosts_file())?;
+    let reached = hosts.reach(name, factory, &os::machine_name())?;
+    let arguments: Vec<OsString> = arguments.iter().map(OsString::from).collect();
+    let ended = over_ssh(&reached, &arguments)
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("cannot start ssh to reach {name}"))?;
+    heard(name, ended)
+}
+
+fn heard(name: &str, ended: Output) -> anyhow::Result<Heard> {
+    let said = String::from_utf8_lossy(&ended.stderr).trim().to_owned();
+    if ended.status.success() {
+        return Ok(Heard::Said(ended.stdout));
+    }
+    if ended.status.code() == Some(SSH_FAILED) {
+        return Ok(Heard::NoAnswer { why: said });
+    }
+    anyhow::bail!("{name} answered with an error ({}): {said}", ended.status)
 }
 
 pub fn refuse_a_name_left_over(matches: &clap::ArgMatches) -> anyhow::Result<()> {
@@ -168,10 +200,30 @@ fn quoted(word: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{ExitStatus, Output};
 
     use clap::{Arg, Command};
 
-    use super::{flags_taking_a_dash, without_machine};
+    use super::{Heard, flags_taking_a_dash, heard, without_machine};
+
+    #[test]
+    fn only_ssh_that_failed_itself_is_no_answer_and_another_failure_keeps_its_words() {
+        let ended = |code: i32| Output {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: b"{}".to_vec(),
+            stderr: b"no such command\n".to_vec(),
+        };
+        assert!(matches!(heard("den", ended(0)), Ok(Heard::Said(said)) if said == b"{}"));
+        assert!(
+            matches!(heard("den", ended(255)), Ok(Heard::NoAnswer { why }) if why == "no such command")
+        );
+        let refused = heard("den", ended(2)).err().unwrap().to_string();
+        assert!(
+            refused.contains("den answered") && refused.contains("no such command"),
+            "{refused}"
+        );
+    }
 
     fn read(words: &[&str]) -> (Option<String>, Vec<String>) {
         let command = Command::new("toy").subcommand(

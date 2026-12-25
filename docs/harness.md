@@ -290,6 +290,9 @@ Everything it promises nothing about is the factory's own Rust.
   The next gate then builds from nothing, so a size below what one gate leaves costs a full build every time.
   When its run closes or no longer keeps a stack lander, those files are removed whatever their size, once no process holds the stack lander's lock, and `stack_lander.gave_back_builds` in the log says how many bytes that freed.
   A stack lander killed before that leaves them to the next keeper of a run that keeps none.
+  `merge-here --from NAME` moves the job to the machine it runs on, and changes nothing else on either.
+  It stops the stack lander on NAME only once it has seen that this machine can merge, and starts one here only once that one has ended.
+  Between the two nothing lands: a command cut off there is run again, and there is no lock between machines that would do it.
   Nothing in wf refuses a second machine the flag; `up` and `status` on a run without it say that nothing lands unless a stack lander runs somewhere.
   If finished pull requests then wait 45 minutes for one and none lands, that run's `status` says landing has stalled and its `news --wait` wakes once.
   The stall lasts until one lands or no late one is left, so one that goes back to a lane and waits again does not wake it twice.
@@ -1047,4 +1050,4 @@ Setting it up is the owner's choice: an agent signs up for no service and sends 
    The timer moves with the overseer when another machine takes over.
 
 When the alert comes, the owner wakes the machine or asks a thread on another one to take over.
-If the stack lander went down with the machine, that run needs `up --stack-lander` too.
+If the stack lander went down with the machine, run `merge-here --from` with that machine's name too, with `--off-for-good` if it does not come back.

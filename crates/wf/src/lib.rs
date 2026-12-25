@@ -27,6 +27,7 @@ mod logging;
 mod machine_limits;
 mod mcp;
 mod meant;
+mod merging;
 mod move_back;
 mod needed_checks;
 mod new_tests;

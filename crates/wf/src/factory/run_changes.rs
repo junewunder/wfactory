@@ -102,7 +102,7 @@ fn copy_of_an_open_runs_state(
     super::in_flight::copy_of_the_state(state_dir, &live)
 }
 
-fn start_the_keeper(os: &dyn Os, store: &store::Store) -> anyhow::Result<()> {
+pub(super) fn start_the_keeper(os: &dyn Os, store: &store::Store) -> anyhow::Result<()> {
     let name = crate::up::keeper_name(store)?;
     if let Err(error) = os.start_service(&name, false) {
         tracing::warn!(name: "down.keeper_not_started", why = %error, "down.keeper_not_started");

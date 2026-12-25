@@ -1380,9 +1380,21 @@ pub fn hold_keeper(state_dir: &Path) -> Result<NameGuard, Error> {
     hold(state_dir, KEEPERS_DIR, "keeper")
 }
 
+fn stack_lander_lock(branch: &str) -> (&'static str, String) {
+    (
+        crate::stack_lander::STACK_LANDER_DIR,
+        branch.replace('/', "%2F"),
+    )
+}
+
+pub fn stack_lander_gone(state_dir: &Path, branch: &str) -> Result<bool, Error> {
+    let (under, name) = stack_lander_lock(branch);
+    name_free(state_dir, under, &name)
+}
+
 pub fn hold_stack_lander(state_dir: &Path, branch: &str) -> Result<NameGuard, Error> {
-    let under = crate::stack_lander::STACK_LANDER_DIR;
-    hold(state_dir, under, &branch.replace('/', "%2F")).map_err(|error| match error {
+    let (under, name) = stack_lander_lock(branch);
+    hold(state_dir, under, &name).map_err(|error| match error {
         Error::NameTaken { .. } => Error::StackLanderTaken {
             branch: branch.to_owned(),
         },
