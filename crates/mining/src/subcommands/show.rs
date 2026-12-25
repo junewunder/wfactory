@@ -6,6 +6,7 @@ use super::sent_back::{failed_checks_since, review_findings_since};
 use crate::calls::StateLog;
 use crate::command::Subcommand;
 use crate::friction::{Kind, friction};
+use crate::picked::{picked_calls, sessions_arg};
 
 pub const SUBCOMMAND: Subcommand = Subcommand { declare, run };
 
@@ -18,6 +19,7 @@ fn declare() -> Command {
                 .required(true)
                 .help("The name friction list gives, such as command:1a2b3c4d"),
         )
+        .arg(sessions_arg())
 }
 
 fn run(asked: &ArgMatches, owner_jobs: &[String], hand: &mut Hand<'_>) -> anyhow::Result<()> {
@@ -39,7 +41,7 @@ fn run(asked: &ArgMatches, owner_jobs: &[String], hand: &mut Hand<'_>) -> anyhow
         return hand.show(&shown.human(), &serde_json::to_value(shown)?);
     }
     let log = StateLog::open(hand.state_dir())?;
-    let found = friction(&log.calls(None, owner_jobs)?);
+    let found = friction(&picked_calls(asked, &log, None, owner_jobs, hand)?);
     if *name == found.check_reruns.name {
         let reruns = &found.check_reruns;
         return hand.show(&reruns.human(), &serde_json::to_value(reruns)?);

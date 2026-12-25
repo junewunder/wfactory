@@ -520,6 +520,8 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/lane/src/owner_calls.rs", Some(&facts::COPIED_CALLS)),
     ("crates/lane/src/t3.rs", None),
     ("crates/lane/src/taken_by.rs", Some(&facts::COPIED_CALLS)),
+    ("crates/mining/src/opened.rs", None),
+    ("crates/mining/src/picked.rs", None),
     ("crates/together/src/asked.rs", None),
     ("crates/wf/src/commands/reports.rs", None),
     ("crates/wf/src/report.rs", None),

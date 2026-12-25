@@ -7,7 +7,7 @@ use crate::calls::{Calls, Session, StateLog};
 use crate::count::{FrictionName, made_no_call};
 use crate::offers::{StepRow, Steps, once_each};
 
-const MICROS_IN_A_MILLI: i64 = 1000;
+pub(crate) const MICROS_IN_A_MILLI: i64 = 1000;
 
 const FINGERPRINTS_OLDEST_FIRST: &str = "
 SELECT json_extract(fields, '$.unit'), json_extract(fields, '$.attempt'), at,

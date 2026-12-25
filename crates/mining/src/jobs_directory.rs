@@ -129,7 +129,7 @@ pub(crate) fn places_from(may_be_in: &[PathBuf], path: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn resolved(path: &Path) -> PathBuf {
+pub(crate) fn resolved(path: &Path) -> PathBuf {
     let mut found = PathBuf::new();
     for component in path.components() {
         match component {

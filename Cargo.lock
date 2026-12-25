@@ -814,6 +814,7 @@ dependencies = [
  "regex",
  "rusqlite",
  "same-features",
+ "secrets",
  "serde",
  "serde_json",
  "sha2",

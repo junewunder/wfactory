@@ -14,10 +14,12 @@ use crate::judged::{
 };
 use crate::looks::{LookedInOn, looks_in_words};
 use crate::offered_commands::{self, OfferedCommandUse};
+use crate::opened::{ByGroup, Groups, InGroup, Picked};
 use crate::owners::OwnerSessions;
 use crate::sleep_poll;
 
 pub const MAX_EXAMPLES: usize = 5;
+const EXAMPLE_CHARS: usize = lane::BASH_COMMAND_CHARS;
 const HASH_BYTES: usize = 4;
 pub(crate) const HASH_DIGITS: usize = 2 * HASH_BYTES;
 
@@ -66,6 +68,8 @@ impl Kind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Example {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened_session: Option<String>,
     pub unit_title: Option<String>,
     pub unit: Option<i64>,
     pub attempt: Option<i64>,
@@ -77,6 +81,8 @@ pub struct Example {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct InSession {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened_session: Option<String>,
     pub unit_title: Option<String>,
     pub unit: Option<i64>,
     pub attempt: Option<i64>,
@@ -121,6 +127,8 @@ pub struct Friction {
     pub name: String,
     pub kind: Kind,
     pub sessions: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by_group: Option<ByGroup>,
     pub units: usize,
     pub calls: usize,
     #[serde(flatten)]
@@ -134,6 +142,8 @@ pub struct Friction {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FrictionList {
+    #[serde(skip)]
+    pub picked: Picked,
     #[serde(flatten)]
     pub coverage: Coverage,
     pub friction: Vec<Friction>,
@@ -150,7 +160,11 @@ pub fn friction(calls: &Calls) -> FrictionList {
         .iter()
         .map(|detector| Findings::of(detector, calls))
         .collect();
-    let examined = calls.sessions.len();
+    let groups = Groups::of(
+        calls.picked,
+        &calls.opened,
+        calls.sessions.iter().map(|session| session.session),
+    );
     let mut friction: Vec<Friction> = findings
         .iter()
         .flat_map(|found| {
@@ -161,15 +175,7 @@ pub fn friction(calls: &Calls) -> FrictionList {
                     found.detour.is_some() || behind.len() >= found.kind.fewest_calls(shape)
                 })
                 .map(|(shape, behind)| {
-                    let coverage = found.coverage(behind, examined);
-                    Friction::new(
-                        found.kind,
-                        shape.clone(),
-                        behind,
-                        coverage,
-                        found.detour,
-                        &calls.unit_titles,
-                    )
+                    Friction::of(calls, found, shape.clone(), behind, groups.as_ref())
                 })
         })
         .collect();
@@ -187,6 +193,7 @@ pub fn friction(calls: &Calls) -> FrictionList {
     });
     let (coverage, unjudged) = of_the_list(calls, &findings);
     FrictionList {
+        picked: calls.picked,
         coverage,
         friction,
         offered_commands,
@@ -218,7 +225,7 @@ pub(crate) fn title_of(kind: Kind, shape: String) -> String {
     }
 }
 
-fn loops_by_session(behind: &[&Call], unit_titles: &HashMap<i64, String>) -> Vec<InSession> {
+fn loops_by_session(calls: &Calls, behind: &[&Call]) -> Vec<InSession> {
     let mut loops: BTreeMap<Session, usize> = BTreeMap::new();
     for call in behind {
         *loops.entry(call.session).or_default() += 1;
@@ -226,10 +233,11 @@ fn loops_by_session(behind: &[&Call], unit_titles: &HashMap<i64, String>) -> Vec
     let mut sessions: Vec<InSession> = loops
         .into_iter()
         .map(|(session, loops)| InSession {
+            opened_session: calls.opened_session(session),
             unit_title: session
                 .key
                 .unit()
-                .and_then(|unit| unit_titles.get(&unit).cloned()),
+                .and_then(|unit| calls.unit_titles.get(&unit).cloned()),
             unit: session.key.unit(),
             attempt: session.key.attempt(),
             job: session.key.job(),
@@ -260,47 +268,46 @@ pub(crate) fn one_per_session_first<'a>(behind: &[&'a Call], most: usize) -> Vec
 }
 
 impl Friction {
-    pub fn new(
-        kind: Kind,
+    fn of(
+        calls: &Calls,
+        found: &Findings<'_>,
         shape: String,
         behind: &[&Call],
-        coverage: Coverage,
-        detour: Option<Detour>,
-        unit_titles: &HashMap<i64, String>,
+        groups: Option<&Groups<'_>>,
     ) -> Friction {
+        let kind = found.kind;
         let sessions: BTreeSet<Session> = behind.iter().map(|call| call.session).collect();
-        let units: BTreeSet<i64> = sessions
-            .iter()
-            .filter_map(|session| session.key.unit())
-            .collect();
+        let not_judged = found.not_judged(&sessions);
         Friction {
             name: name_of(kind, &shape),
             loops_by_session: if kind.is_sleep_poll(&shape) {
-                loops_by_session(behind, unit_titles)
+                loops_by_session(calls, behind)
             } else {
                 Vec::new()
             },
             title: title_of(kind, shape),
             kind,
             sessions: sessions.len(),
-            units: units.len(),
+            by_group: groups.map(|groups| groups.count(sessions.iter(), not_judged.keys())),
+            units: calls.units_among(&sessions).len(),
             calls: behind.len(),
-            coverage,
-            detour,
+            coverage: Coverage::new(calls.sessions.len(), not_judged.len(), not_judged.values()),
+            detour: found.detour,
             examples: one_per_session_first(behind, MAX_EXAMPLES)
                 .into_iter()
                 .map(|call| Example {
+                    opened_session: calls.opened_session(call.session),
                     unit_title: call
                         .session
                         .key
                         .unit()
-                        .and_then(|unit| unit_titles.get(&unit).cloned()),
+                        .and_then(|unit| calls.unit_titles.get(&unit).cloned()),
                     unit: call.session.key.unit(),
                     attempt: call.session.key.attempt(),
                     job: call.session.key.job(),
                     n: call.logged.n,
                     tool: call.logged.tool.clone(),
-                    input: call.logged.input.clone(),
+                    input: call.logged.input.chars().take(EXAMPLE_CHARS).collect(),
                 })
                 .collect(),
         }
@@ -313,8 +320,9 @@ impl Friction {
                 "sessions: {} of {} judged, units: {}, calls: {}",
                 self.sessions, self.coverage.sessions_judged, self.units, self.calls
             ),
-            self.coverage.human(),
         ];
+        lines.extend(self.by_group.map(ByGroup::human));
+        lines.push(self.coverage.human());
         if !self.loops_by_session.is_empty() {
             lines.push(String::from("loops per session:"));
             lines.extend(self.loops_by_session.iter().map(InSession::human));
@@ -329,6 +337,7 @@ impl Friction {
 impl InSession {
     fn human(&self) -> String {
         let session = session_in_words(
+            self.opened_session.as_deref(),
             self.unit_title.as_deref(),
             self.unit,
             self.attempt,
@@ -343,6 +352,7 @@ impl Example {
         format!(
             "  {}, call {}\n    {}: {}",
             session_in_words(
+                self.opened_session.as_deref(),
                 self.unit_title.as_deref(),
                 self.unit,
                 self.attempt,
@@ -363,7 +373,14 @@ impl FrictionList {
     pub fn human(&self) -> String {
         let owners = self.owner_sessions.human();
         let looks = looks_in_words(&self.looked_in_on_while_running);
+        let lanes = self.picked == Picked::Lanes;
         let mut sections = match (self.coverage.sessions_examined, &looks, &owners) {
+            (0, looks, owners) if !lanes && (looks.is_some() || owners.is_some()) => {
+                vec![String::from(match self.picked {
+                    Picked::Opened => "no session someone opened has a transcript in this period",
+                    _ => "no session has logged calls or a transcript in this period",
+                })]
+            }
             (0, Some(_), _) => vec![String::from(
                 "no calls of a lane or reviewer session are logged in this period",
             )],
@@ -395,18 +412,35 @@ impl FrictionList {
         if self.friction.is_empty() {
             return String::from("nothing recurs in the sessions judged");
         }
-        let mut rows = vec![["SESSIONS", "UNITS", "CALLS", "TITLE", "NAME"].map(String::from)];
+        let lines = |cells: [String; 5], by_group: Option<[String; 2]>| -> Vec<String> {
+            let [sessions, rest @ ..] = cells;
+            [sessions]
+                .into_iter()
+                .chain(by_group.into_iter().flatten())
+                .chain(rest)
+                .collect()
+        };
+        let grouped = (self.picked == Picked::Both).then(|| ["LANES", "OPENED"].map(String::from));
+        let mut rows = vec![lines(
+            ["SESSIONS", "UNITS", "CALLS", "TITLE", "NAME"].map(String::from),
+            grouped,
+        )];
         rows.extend(self.friction.iter().map(|friction| {
-            [
-                format!(
-                    "{} of {}",
-                    friction.sessions, friction.coverage.sessions_judged
-                ),
-                friction.units.to_string(),
-                friction.calls.to_string(),
-                one_line(&friction.title),
-                friction.name.clone(),
-            ]
+            lines(
+                [
+                    format!(
+                        "{} of {}",
+                        friction.sessions, friction.coverage.sessions_judged
+                    ),
+                    friction.units.to_string(),
+                    friction.calls.to_string(),
+                    one_line(&friction.title),
+                    friction.name.clone(),
+                ],
+                friction
+                    .by_group
+                    .map(|groups| [groups.lanes, groups.opened].map(InGroup::human)),
+            )
         }));
         wf::table(&rows)
     }
