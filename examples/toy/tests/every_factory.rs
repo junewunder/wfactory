@@ -188,3 +188,59 @@ fn only_status_takes_machine_without_a_name_and_then_with_nothing_of_one_factory
     }
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
 }
+
+#[test]
+fn a_keeper_with_no_open_run_disables_its_own_service_and_one_that_cannot_open_its_store_does_not()
+{
+    let world = World::new();
+    let factory = world.factory("one");
+    let (bin, asked) = (world.at("bin"), world.at("asked"));
+    std::fs::create_dir(&bin).unwrap();
+    os::write_program(
+        bin.join("systemctl"),
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\n", asked.display()),
+    )
+    .unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let keep = || {
+        std::fs::write(&asked, "").unwrap();
+        let ended = command_in_world(env!("CARGO_BIN_EXE_toy"), world.folder.path())
+            .arg("keep")
+            .current_dir(&factory.repository)
+            .env("HOME", world.at("home"))
+            .env_remove("XDG_CONFIG_HOME")
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let disabled: Vec<String> = std::fs::read_to_string(&asked)
+            .unwrap()
+            .lines()
+            .filter(|call| call.contains("disable"))
+            .map(String::from)
+            .collect();
+        (ended, disabled)
+    };
+    let (ended, disabled) = keep();
+    assert_eq!(ended.status.code(), Some(0), "{ended:?}");
+    assert!(
+        matches!(&disabled[..], [call] if call.starts_with("--user disable --no-reload --quiet") && call.contains(" wf-keeper-")),
+        "{disabled:?}"
+    );
+
+    factory
+        .store()
+        .sql()
+        .unwrap()
+        .pragma_update(None, "user_version", store::SCHEMA_VERSION + 1)
+        .unwrap();
+    let (ended, disabled) = keep();
+    assert_eq!(
+        ended.status.code(),
+        Some(i32::from(os::WAIT_FOR_OWNER_EXIT)),
+        "{ended:?}"
+    );
+    assert_eq!(disabled, [""; 0]);
+}

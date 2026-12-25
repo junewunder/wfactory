@@ -16,7 +16,7 @@ use tracker::{
 };
 
 use super::{ANSWERS_WITHIN, Courier, LAST_ONES_WITHIN, LOOKS_FOR_NEWS_EVERY, Sender};
-use crate::up::{KEEP_EVERY, keep};
+use crate::up::{KEEP_EVERY, OwnService, keep};
 
 mod quiet_hours;
 
@@ -197,7 +197,10 @@ impl Factory {
             &mut |_| Ok(()),
             |_| Ok(false),
             &mut crate::stack_lander::LeftBuilds::new(|| Ok(())),
-            || Ok(()),
+            OwnService {
+                forget_failed_starts: &|| Ok(()),
+                disable: &|| Ok(()),
+            },
         )
         .unwrap()
     }

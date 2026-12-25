@@ -297,6 +297,9 @@ Everything it promises nothing about is the factory's own Rust.
 - A keeper that fails is started again after five seconds, and after each further failure the wait grows, up to five minutes.
   Ten minutes of running bring the wait back to five seconds, and `up` starts a waiting keeper at once.
   A systemd older than version 254 knows no growing wait and starts it every five seconds.
+- A keeper that closed its run, or finds none open when it starts, disables its own service, so it does not start at the next login.
+  The unit file stays and the next `up` enables it again.
+  A keeper that ends for any other reason leaves it enabled.
 - `status` shows each keeper on the machine that keeps failing, of any factory, as the standing fault `keeper_failing:` with its service's name: one started again 5 times or more without ten minutes of running since, or one the service manager has given up on.
   The fault gives the folder, the last line of the keeper's output and the command to run there, and wf leaves the keeper itself alone.
   It ends once that keeper ran for ten minutes, was started by `up` or was removed.

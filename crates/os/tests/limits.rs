@@ -420,3 +420,29 @@ fn an_unchanged_unit_is_reloaded_only_while_systemd_still_has_an_earlier_file_lo
         );
     }
 }
+
+#[test]
+fn a_disabled_service_keeps_its_file_and_the_next_install_enables_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (units, calls) = (dir.path().join("units"), dir.path().join("calls"));
+    let systemctl = script(
+        dir.path(),
+        "systemctl",
+        &format!("echo \"$*\" >> {}", calls.display()),
+    );
+    let os = Systemd::new()
+        .with_systemctl(&systemctl)
+        .with_runtime_systemd_unit_dir(&units);
+    let keeper = service("/bin/keeper", dir.path());
+    os.install_service(&keeper).unwrap();
+    os.disable_service(&keeper.name).unwrap();
+    assert!(units.join(keeper.name.systemd_unit()).exists());
+    assert_eq!(os.install_service(&keeper).unwrap(), Installed::Unchanged);
+    let said = std::fs::read_to_string(&calls).unwrap();
+    let verbs: Vec<&str> = said
+        .lines()
+        .filter_map(|call| call.split(' ').nth(1))
+        .filter(|verb| verb.ends_with("able"))
+        .collect();
+    assert_eq!(verbs, ["enable", "disable", "enable"], "{said}");
+}

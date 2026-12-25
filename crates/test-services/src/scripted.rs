@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -27,6 +27,7 @@ pub enum Call {
     ServiceEnv(JobName),
     Services(String),
     StartService { name: JobName, restart: bool },
+    DisableService(JobName),
     SetTimer(TimedCommand),
     RemoveTimer(JobName),
     ManagerAnswers,
@@ -92,6 +93,7 @@ struct Script {
     started: BTreeMap<JobName, JobSpec>,
     hooks: Hooks,
     installed: BTreeMap<JobName, String>,
+    enabled: BTreeSet<JobName>,
     services: Vec<ServiceSeen>,
     timers: BTreeMap<JobName, TimedCommand>,
     lingering: Option<Lingering>,
@@ -122,6 +124,7 @@ impl Default for Script {
             peaks: BTreeMap::new(),
             with_files: BTreeMap::new(),
             installed: BTreeMap::new(),
+            enabled: BTreeSet::new(),
             services: Vec::new(),
             timers: BTreeMap::new(),
             lingering: None,
@@ -353,6 +356,14 @@ impl Scripted {
         self.script().timers.values().cloned().collect()
     }
 
+    pub fn has_installed(&self, name: &JobName) -> bool {
+        self.script().installed.contains_key(name)
+    }
+
+    pub fn has_enabled(&self, name: &JobName) -> bool {
+        self.script().enabled.contains(name)
+    }
+
     pub fn stops(&self) -> Vec<JobName> {
         self.calls()
             .into_iter()
@@ -568,6 +579,7 @@ impl Os for Scripted {
         };
         drop(script);
         self.service_refusal(&call)?;
+        self.script().enabled.insert(service.name.clone());
         Ok(installed)
     }
 
@@ -596,6 +608,14 @@ impl Os for Scripted {
         };
         drop(self.record(call.clone())?);
         self.service_refusal(&call)
+    }
+
+    fn disable_service(&self, name: &JobName) -> Result<(), Unreachable> {
+        let call = Call::DisableService(name.clone());
+        drop(self.record(call.clone())?);
+        self.service_refusal(&call)?;
+        self.script().enabled.remove(name);
+        Ok(())
     }
 
     fn set_timer(&self, timed: &TimedCommand) -> Result<(), InstallError> {
