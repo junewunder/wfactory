@@ -16,7 +16,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use machines::{Machine, step};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use strum::{EnumIter, IntoEnumIterator};
 use uuid::Uuid;
@@ -193,6 +193,46 @@ pub struct OpenRunsBuild {
     pub build: os::Build,
     pub store_schema: i64,
     pub opens_the_store: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenedBy {
+    ThisBuild,
+    TheRunsBuild(OpenRunsBuild),
+    Neither(NotOpened),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotOpened {
+    pub found: i64,
+    pub open_run: Option<i64>,
+}
+
+pub fn opened_by(live: &Path) -> Result<OpenedBy, Error> {
+    let conn = open_read_only(live)?;
+    let found = version_of(&conn)?;
+    if found < 0 {
+        return Err(Error::MovingBack);
+    }
+    if found == schema::VERSION {
+        return Ok(OpenedBy::ThisBuild);
+    }
+    let run = schema::standing_run(&conn)?;
+    let would_migrate = found < schema::VERSION;
+    let is_this_builds = |hex: &str| os::Build::running().is_ok_and(|build| build.hex() == hex);
+    let strands_no_run = run
+        .as_ref()
+        .is_none_or(|run| run.build.as_deref().is_some_and(is_this_builds));
+    if would_migrate && strands_no_run {
+        return Ok(OpenedBy::ThisBuild);
+    }
+    Ok(match runs_build_in(&conn, found)? {
+        Some(of) if of.opens_the_store => OpenedBy::TheRunsBuild(of),
+        _ => OpenedBy::Neither(NotOpened {
+            found,
+            open_run: run.map(|run| run.id),
+        }),
+    })
 }
 
 pub fn open_runs_build(live: &Path) -> Result<Option<OpenRunsBuild>, Error> {

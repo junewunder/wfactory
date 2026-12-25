@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
+use store::NotOpened;
 
 use super::{Chosen, Factory};
 use crate::branch_fetch::{Fetched, Fetches, SHORTEST_INTERVAL};
@@ -24,9 +25,12 @@ use crate::hook::issue_news::{self, ISSUE_NEWS};
 use crate::hook::missing_tools;
 use crate::hook::reply::Reply;
 use crate::hook::standing::Standings;
+use crate::hook::state_not_opened;
 use crate::hook::still_held;
+use crate::hook::told::Untold;
 use crate::hook::unread::why_unread;
 use crate::hook::untold;
+use crate::hook::which_build::{self, Hands};
 use crate::hook::{Answer, App, Concerns, Event, Handler, Limits, Moment, StateDir, Step};
 use crate::last_look::AskedBy;
 use crate::mcp::ToolsOffered;
@@ -208,13 +212,28 @@ impl Factory {
             reply.give_once(&[]);
             return ExitCode::SUCCESS;
         }
-        if let Err(error) = self.hear(args, global, &reply) {
+        let not_opened = match which_build::answers(global.state_dir.as_deref(), in_a_lane) {
+            Hands::Over => return ExitCode::from(which_build::PASSES_EXIT),
+            Hands::Here(not_opened) => not_opened,
+        };
+        if let Err(error) = self.hear(
+            args,
+            global,
+            &reply,
+            not_opened.as_ref().filter(|_| !answers_nothing),
+        ) {
             output::error(&error);
         }
         end_with_all_it_started(&reply)
     }
 
-    fn hear(&self, args: &HookArgs, global: &Global, reply: &Arc<Reply>) -> anyhow::Result<()> {
+    fn hear(
+        &self,
+        args: &HookArgs,
+        global: &Global,
+        reply: &Arc<Reply>,
+        not_opened: Option<&NotOpened>,
+    ) -> anyhow::Result<()> {
         let mut input = Vec::new();
         std::io::Read::read_to_end(&mut std::io::stdin(), &mut input)
             .context("cannot read the hook's input")?;
@@ -256,7 +275,10 @@ impl Factory {
             && guards
                 .iter()
                 .any(|held| held.guard.follows_commands.is_some());
+        let warning = not_opened
+            .and_then(|not_opened| state_not_opened::Warning::due(not_opened, &event, &to_look_in));
         let asks_no_other = concerned.is_empty()
+            && warning.is_none()
             && named.is_empty()
             && branch_work.is_none()
             && !self.tells_the_start(&event.moment);
@@ -326,12 +348,23 @@ impl Factory {
             } else {
                 Settled::default()
             };
+            let build = self.install().ok().map(|install| install.build_words());
+            let warned = warning
+                .as_ref()
+                .filter(|warning| warning.is_first(clock()))
+                .map(|warning| warning.text(&self.name, build.as_deref()));
             let answers: Vec<Answer> = std::iter::once(judged.answer(&settled, &self.name))
+                .chain(warned)
                 .chain(told_at_the_start)
                 .chain(hearing.answers())
                 .collect();
             let told = event.tell(&answers);
             reply.give_once(&told.lines());
+            if let Some(warning) = &warning
+                && told.untold.contains(&Untold::ForAgent)
+            {
+                warning.was_not_told(clock());
+            }
             let is_refused = answers
                 .iter()
                 .any(|answer| matches!(answer, Answer::Refusal(_)));

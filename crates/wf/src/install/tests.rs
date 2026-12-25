@@ -1506,6 +1506,22 @@ fn a_hook_finds_its_checkouts_build_from_any_folder_and_builds_none() {
 }
 
 #[test]
+fn a_hook_goes_on_to_a_build_that_opens_the_state_and_with_none_the_first_answers_after_all() {
+    const PASSES: &str = "[ -z \"$WF_HOOK_MAY_PASS\" ] || exit 76";
+    let launched = Launched::new();
+    let main = launched.main();
+    let heard = |at: &str| format!("{at} hook claude-code heard hello\n");
+    launched.built(RELEASE, PASSES, 0);
+    launched.built(RUNS_COPY, PASSES, 5);
+    assert_eq!(launched.hooked(&main, &main, None), heard(RELEASE));
+    launched.built(CRATES_RELEASE, FROM_BEFORE_HOOKS, 0);
+    launched.built(RELEASE, PASSES, 3);
+    assert_eq!(launched.hooked(&main, &main, None), heard(RELEASE));
+    launched.built(RUNS_COPY, HAS_HOOKS, 5);
+    assert_eq!(launched.hooked(&main, &main, None), heard(RUNS_COPY));
+}
+
+#[test]
 fn a_hook_in_a_lanes_session_asks_only_the_runs_own_program() {
     let launched = Launched::new();
     let main = launched.main();
