@@ -2288,6 +2288,7 @@ fn Factory::deletes_landed_remote_branches_every(self, jiff::SignedDuration) -> 
 fn Factory::env(self, &str, &str) -> Factory, in impl Factory
 fn Factory::every(self, &str, jiff::SignedDuration, EveryFn) -> Factory, in impl Factory
 fn Factory::expects(self, &str, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::fetches_the_branch_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::gh(self, Gh) -> Factory, in impl Factory
 fn Factory::ground_rules(self, &str) -> Factory, in impl Factory
 fn Factory::guard(self, guard::Guard) -> Factory, in impl Factory

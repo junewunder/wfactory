@@ -789,6 +789,16 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A command the session left running in its own shell is no job and is not named.
      With long file names the line needs more room than the usual limit leaves it: raise `Factory::start_text_bytes`.
      `first_look::HANDLER` also makes the two guards of `guards::earlier_edits` speak, where they are declared.
+   - sessions that work for hours while lanes land, and meet the conflict at the last step → `Factory::fetches_the_branch_every`, which is off until a factory calls it.
+     The default branch is fetched at a session's start and then, while a person's session is active, at most once per interval for all sessions of the repository together.
+     The fetch runs as a unit of the service manager, so no hook waits for the remote; it asks nobody for a password, ends after two minutes, and one that failed is not tried again before the interval has passed.
+     It moves the branch's remote-tracking ref and leaves `FETCH_HEAD` alone, and the age `DISTANCE` tells counts it.
+     When the branch has moved since the session's start, the next tool call's answer says how many of its commits the checkout lacks, those from before the start included, and names those that touch files changed there, committed or not.
+     The first move is told whatever it touches, later ones only when a commit not named before touches such a file.
+     A file changed after a look counts at the next move.
+     A subagent and a lane's session are told nothing, and wf never rebases, merges or pulls for it.
+     The look has to fit in the half second a handler gets after a tool call: give `after_tool` more time with `Factory::hook_limits` where `git diff` is slow.
+     A fetch that failed is logged as `branch_fetch.failed`.
    - people who ask a session about an issue a lane already has → `Factory::tells_of_named_issues`, in a factory with an issue lane.
      A prompt that names an issue, as `#812` or by a link to it, brings one line on each whose unit is held, paused, waiting to land, landing, done or stuck.
      A unit whose pull request is open waits to land, unless GitHub's answer or a fix under way says otherwise.

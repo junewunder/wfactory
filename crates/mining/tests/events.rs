@@ -45,6 +45,7 @@ const HOLDS_WORDS: &[&str] = &[
     "typed",
 ];
 const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
+    "branch_fetch.failed",
     "case.leaks",
     "check.call_not_ended",
     "check.checkout_tree_unread",

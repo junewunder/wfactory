@@ -108,6 +108,13 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = if std::env::var_os("HOOK_FETCHES").is_some() {
+        factory
+            .fetches_the_branch_every(SignedDuration::from_hours(1))
+            .start_line(wf::start::DISTANCE)
+    } else {
+        factory
+    };
     let factory = if std::env::var_os("HOOK_GUARDS").is_some() {
         let factory = declared_guards().into_iter().fold(factory, Factory::guard);
         ::guards::tried::register(factory)

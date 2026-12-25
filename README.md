@@ -138,7 +138,9 @@ with `start_line`, and with `tells_of_named_issues` say where an issue
 stands when a prompt names it. Codex runs them only after you trust the
 project and then each hook, with `/hooks` in a Codex session there.
 With `tells_the_person_when_tools_are_missing` the Claude Code hooks tell
-you when wf's tools do not reach your session, and why.
+you when wf's tools do not reach your session, and why. With
+`fetches_the_branch_every` the hooks of both apps fetch the default branch
+in the background and tell your session when it moved.
 The toy below is the exception: it works a repo of its own seeding, so it
 is installed with `cargo install`.
 
