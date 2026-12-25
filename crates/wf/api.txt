@@ -280,6 +280,7 @@ field ClaudeCode::settings: Option<String>
 field Codex::effort: Option<Effort>
 field Codex::model: String
 field Codex::pins_model: bool
+field Codex::runs_hooks: bool
 field Codex::sessions: Option<std::path::PathBuf>
 field CommitTree::commit: &'c str
 field CommitTree::tree: &'c str
@@ -2243,6 +2244,7 @@ fn ClaudeCode::transcript(&self, &str, &std::path::Path) -> Option<std::path::Pa
 fn Codex::effort(self, Effort) -> Self, in impl Codex
 fn Codex::new(&str) -> Self, in impl Codex
 fn Codex::pin_model(self) -> Self, in impl Codex
+fn Codex::runs_the_factorys_hooks(self) -> Self, in impl Codex
 fn Cx::add_to_why(&mut self, Outcome, &str) -> Outcome, in impl<'a> Cx<'a>
 fn Cx::add_unit(&mut self, &str, &NewUnit<'_>) -> Result<UnitId, Stop>, in impl Cx<'_>
 fn Cx::answers(&self) -> Result<Vec<Answer>, Stop>, in impl<'a> Cx<'a>
@@ -2792,7 +2794,7 @@ fn Worker::asked_model<'a>(&'a self, &'a WorkerChoice) -> Option<&'a str>
 fn Worker::asked_permission_mode(&self, &WorkerChoice) -> Option<PermissionMode>
 fn Worker::assigns_native_id(&self) -> bool
 fn Worker::can_continue(&self, &str, &std::path::Path) -> Result<(), String>
-fn Worker::command(&self, &str, &SessionEnv) -> Vec<String>, required
+fn Worker::command(&self, &str, &SessionEnv) -> Result<Vec<String>, String>, required
 fn Worker::entries_on(&self, &str) -> Result<Vec<SessionEntry>, String>
 fn Worker::follows_tool_calls(&self) -> bool
 fn Worker::hear(&self, &str, &mut std::collections::BTreeSet<String>)
@@ -2809,6 +2811,7 @@ fn Worker::sets_without_showing(&self) -> Vec<&'static str>
 fn Worker::sign_in(&self, &std::path::Path, &std::collections::BTreeMap<String, String>) -> Option<lane::sign_in::WorkerSignIn>
 fn Worker::speaks_mcp(&self) -> bool
 fn Worker::validate(&self, &SessionEnv) -> Result<(), String>
+fn Worker::why_its_program_is_unfit(&self, &std::path::Path, &std::collections::BTreeMap<String, String>) -> Option<String>
 fn WorkerChoice::effort(self, Effort) -> WorkerChoice, in impl WorkerChoice
 fn WorkerChoice::model(&str) -> WorkerChoice, in impl WorkerChoice
 fn WorkerChoice::named(&str) -> Self, in impl WorkerChoice

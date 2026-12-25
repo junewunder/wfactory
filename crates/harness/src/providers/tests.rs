@@ -83,6 +83,7 @@ fn codex_writes(percent: u8) -> Option<CodexShare> {
         model: String::from("test-model"),
         percent,
         reviews: true,
+        hooks: false,
     })
 }
 

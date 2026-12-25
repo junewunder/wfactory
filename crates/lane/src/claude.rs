@@ -269,7 +269,7 @@ impl Worker for ClaudeCode {
         .filter_map(|(set, name)| set.then_some(name))
         .collect()
     }
-    fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
+    fn command(&self, prompt: &str, env: &SessionEnv) -> Result<Vec<String>, String> {
         let model = self.model_for(&env.choice);
         let mode = self.mode_for(&env.choice);
         let read_only = mode == PermissionMode::ReadOnly;
@@ -337,7 +337,7 @@ impl Worker for ClaudeCode {
         }
         argv.push(String::from("--"));
         argv.push(prompt.to_owned());
-        argv
+        Ok(argv)
     }
 
     fn can_continue(&self, id: &str, workspace: &Path) -> Result<(), String> {
@@ -1156,7 +1156,7 @@ mod tests {
             },
         };
         assert_eq!(
-            worker.command("Fix the bug.", &env),
+            worker.command("Fix the bug.", &env).unwrap(),
             [
                 "claude",
                 "-p",
@@ -1200,7 +1200,7 @@ mod tests {
         };
         let worker = ClaudeCode::new("haiku");
         assert!(worker.speaks_mcp());
-        let argv = worker.command("Fix it.", &env);
+        let argv = worker.command("Fix it.", &env).unwrap();
         let config_at = argv.iter().position(|arg| arg == "--mcp-config").unwrap();
         assert_eq!(argv[config_at - 1], "--strict-mcp-config");
         let config: serde_json::Value = serde_json::from_str(&argv[config_at + 1]).unwrap();
@@ -1242,7 +1242,7 @@ mod tests {
         let worker = ClaudeCode::new("haiku")
             .permission_mode(PermissionMode::Auto)
             .settings("harness/auto-mode.json");
-        let argv = worker.command("Review it.", &env);
+        let argv = worker.command("Review it.", &env).unwrap();
         let after = |flag: &str| {
             let at = argv.iter().position(|arg| arg == flag).unwrap();
             argv[at + 1].clone()
@@ -1279,13 +1279,13 @@ mod tests {
                     choice: choice.clone(),
                     session,
                 };
-                let argv = set.command("Fix it.", &env);
+                let argv = set.command("Fix it.", &env).unwrap();
                 assert!(
                     argv.windows(2).any(|pair| pair == ["--effort", "high"]),
                     "{argv:?}"
                 );
                 assert!(super::legacy_claude_command(&argv), "{argv:?}");
-                let unset = worker.command("Fix it.", &env);
+                let unset = worker.command("Fix it.", &env).unwrap();
                 assert!(!unset.iter().any(|arg| arg == "--effort"), "{unset:?}");
             }
         }
@@ -1303,7 +1303,7 @@ mod tests {
                 id: String::from("earlier"),
             },
         };
-        let argv = ClaudeCode::new("haiku").command("Fix it.", &env);
+        let argv = ClaudeCode::new("haiku").command("Fix it.", &env).unwrap();
         let at = argv.iter().position(|arg| arg == "--resume").unwrap();
         assert_eq!(argv[at + 1], "earlier");
         assert!(!argv.iter().any(|arg| arg == "--session-id"), "{argv:?}");
@@ -1324,7 +1324,7 @@ mod tests {
                     choice: choice.clone(),
                     session,
                 };
-                let argv = ClaudeCode::new("haiku").command("Fix it.", &env);
+                let argv = ClaudeCode::new("haiku").command("Fix it.", &env).unwrap();
                 let config_at = argv.iter().position(|arg| arg == "--mcp-config").unwrap();
                 let config: serde_json::Value = serde_json::from_str(&argv[config_at + 1]).unwrap();
                 assert_eq!(
@@ -1347,7 +1347,7 @@ mod tests {
                 id: String::from("s1"),
             },
         };
-        let argv = ClaudeCode::new("haiku").command("Fix it.", &env);
+        let argv = ClaudeCode::new("haiku").command("Fix it.", &env).unwrap();
         assert!(!argv.iter().any(|arg| arg.contains("mcp")), "{argv:?}");
     }
 
@@ -1366,7 +1366,7 @@ mod tests {
         let worker = ClaudeCode::new("haiku")
             .permission_mode(PermissionMode::Auto)
             .settings("harness/auto-mode.json");
-        let argv = worker.command("Fix it.", &env);
+        let argv = worker.command("Fix it.", &env).unwrap();
         let mode_at = argv
             .iter()
             .position(|arg| arg == "--permission-mode")
@@ -1389,7 +1389,9 @@ mod tests {
                 id: String::from("s1"),
             },
         };
-        let argv = ClaudeCode::new("haiku").command("--help is not a flag here", &env);
+        let argv = ClaudeCode::new("haiku")
+            .command("--help is not a flag here", &env)
+            .unwrap();
         assert_eq!(argv[argv.len() - 2..], ["--", "--help is not a flag here"]);
     }
 

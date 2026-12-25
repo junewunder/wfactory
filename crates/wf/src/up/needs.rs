@@ -96,6 +96,10 @@ pub fn unrunnable_requirement(
     })
 }
 
+pub fn unfit_program(starting: Starting, why: &str) -> String {
+    format!("{}: {why}", starting.did_nothing())
+}
+
 const BRANCHES_NAMED: usize = 10;
 const NAME_ANOTHER: &str = "name the ones to land on with .remote(REMOTE, BRANCH) on the factory";
 

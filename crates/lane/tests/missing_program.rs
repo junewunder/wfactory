@@ -19,7 +19,7 @@ use tracker::{Cause, NewsKind, Tracker, Unit, UnitId};
 struct WithoutAPlan(ClaudeCode);
 
 impl Worker for WithoutAPlan {
-    fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
+    fn command(&self, prompt: &str, env: &SessionEnv) -> Result<Vec<String>, String> {
         self.0.command(prompt, env)
     }
 

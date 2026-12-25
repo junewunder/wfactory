@@ -1,9 +1,12 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use crate::call_refused::CallRefused;
 use crate::claude::{LIMIT_WORDS_CHARS, SHELL_TOOL, text_of};
+use crate::codex_hooks::{
+    BYPASSES_TRUST, Installed, NO_SESSION_STARTS_WITH, Unfit, only_the_factorys,
+};
 use crate::latest_call::{CallsMade, LatestCall, events_at_the_end};
 use crate::lost_tools;
 use crate::session_entries::{SaidOrDid, SessionEntry, unless_blank};
@@ -20,6 +23,7 @@ pub struct Codex {
     pub effort: Option<Effort>,
     pub sessions: Option<PathBuf>,
     pub pins_model: bool,
+    pub runs_hooks: bool,
 }
 
 impl Codex {
@@ -32,6 +36,7 @@ impl Codex {
             effort: None,
             sessions: home.map(|h| h.join("sessions")),
             pins_model: false,
+            runs_hooks: false,
         }
     }
 
@@ -45,6 +50,11 @@ impl Codex {
         self
     }
 
+    pub fn runs_the_factorys_hooks(mut self) -> Self {
+        self.runs_hooks = true;
+        self
+    }
+
     fn model_for<'a>(&'a self, choice: &'a WorkerChoice) -> &'a str {
         choice.model.as_deref().unwrap_or(&self.model)
     }
@@ -53,6 +63,30 @@ impl Codex {
         choice
             .permission_mode
             .unwrap_or(PermissionMode::AcceptEdits)
+    }
+
+    fn gives_hooks_to(&self, choice: &WorkerChoice) -> bool {
+        self.runs_hooks && self.mode_for(choice) != PermissionMode::ReadOnly
+    }
+
+    fn hooks_for(&self, env: &SessionEnv) -> Result<Option<String>, String> {
+        let Some(factory) = env
+            .submit_command
+            .first()
+            .filter(|_| self.gives_hooks_to(&env.choice))
+        else {
+            return Ok(None);
+        };
+        let codex = Installed {
+            program: PROGRAM,
+            dir: &env.workspace,
+            env: &BTreeMap::new(),
+        };
+        match codex.keys_of_other_hooks() {
+            Ok(others) => Ok(Some(only_the_factorys(factory, &others))),
+            Err(Unfit::Missing) => Ok(Some(NO_SESSION_STARTS_WITH.to_owned())),
+            Err(why) => Err(why.to_string()),
+        }
     }
 }
 
@@ -174,6 +208,33 @@ impl Worker for Codex {
         true
     }
 
+    fn why_its_program_is_unfit(
+        &self,
+        dir: &Path,
+        lanes_env: &BTreeMap<String, String>,
+    ) -> Option<String> {
+        if !self.runs_hooks {
+            return None;
+        }
+        let codex = Installed {
+            program: PROGRAM,
+            dir,
+            env: lanes_env,
+        };
+        match codex.runs_only_the_factorys_hooks() {
+            Ok(()) | Err(Unfit::Missing) => None,
+            Err(why) => Some(why.to_string()),
+        }
+    }
+
+    fn sets_without_showing(&self) -> Vec<&'static str> {
+        if self.runs_hooks {
+            vec!["the factory's hooks"]
+        } else {
+            Vec::new()
+        }
+    }
+
     fn provider(&self) -> &str {
         "codex"
     }
@@ -219,14 +280,25 @@ impl Worker for Codex {
         {
             return Err("Codex requires the factory MCP server, enable session_tools".into());
         }
+        if self.gives_hooks_to(&env.choice)
+            && let Some(why) = self.why_its_program_is_unfit(&env.workspace, &BTreeMap::new())
+        {
+            return Err(why);
+        }
         Ok(())
     }
 
-    fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
+    fn command(&self, prompt: &str, env: &SessionEnv) -> Result<Vec<String>, String> {
         let sandbox = if self.mode_for(&env.choice) == PermissionMode::ReadOnly {
             "read-only"
         } else {
             "workspace-write"
+        };
+        let hooks = self.hooks_for(env)?;
+        let switch_hooks = if hooks.is_some() {
+            "--enable"
+        } else {
+            "--disable"
         };
         let mut args = [
             PROGRAM,
@@ -238,7 +310,7 @@ impl Worker for Codex {
             "apps",
             "--disable",
             "plugins",
-            "--disable",
+            switch_hooks,
             "hooks",
             "--disable",
             "multi_agent",
@@ -263,11 +335,14 @@ impl Worker for Codex {
             args.push("-c".into());
             args.push(format!(r#"model_reasoning_effort="{}""#, effort.name()));
         }
+        if let Some(hooks) = hooks {
+            args.extend([BYPASSES_TRUST.into(), "-c".into(), hooks]);
+        }
         if let SessionStart::Continues { id } = &env.session {
             args.extend(["resume".into(), id.clone()]);
         }
         args.extend(["--".into(), prompt.to_owned()]);
-        args
+        Ok(args)
     }
 
     fn can_continue(&self, id: &str, workspace: &Path) -> Result<(), String> {
@@ -530,7 +605,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_required_factory_server_is_approved_and_the_prompt_is_data() {
+    fn only_the_required_factory_server_is_approved_and_the_prompt_is_data() -> Result<(), String> {
         let worker = Codex::new("default");
         let mut env = SessionEnv {
             workspace: "/tree".into(),
@@ -544,12 +619,12 @@ mod tests {
         };
         assert!(worker.validate(&env).is_err());
         env.tools_command = Some(vec!["/run/a factory".into(), "mcp".into()]);
-        let args = worker.command("--trust", &env);
+        let args = worker.command("--trust", &env)?;
         assert_eq!(&args[args.len() - 2..], ["--", "--trust"]);
         assert!(args.iter().any(|a| a == "--ignore-user-config"));
         for mode in [PermissionMode::AcceptEdits, PermissionMode::ReadOnly] {
             env.choice.permission_mode = Some(mode);
-            let args = worker.command("task", &env);
+            let args = worker.command("task", &env)?;
             assert!(
                 args.windows(2)
                     .any(|pair| pair == ["-c", r#"web_search="disabled""#]),
@@ -565,7 +640,7 @@ mod tests {
         env.session = SessionStart::Continues {
             id: "earlier".into(),
         };
-        let told = worker.clone().effort(Effort::Xhigh).command("task", &env);
+        let told = worker.clone().effort(Effort::Xhigh).command("task", &env)?;
         let effort_at = told
             .windows(2)
             .position(|pair| pair == ["-c", r#"model_reasoning_effort="xhigh""#]);
@@ -584,6 +659,57 @@ mod tests {
         }
         env.choice.permission_mode = Some(PermissionMode::Auto);
         assert!(worker.validate(&env).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_reviewer_and_a_worker_without_the_setting_are_started_with_hooks_off() -> Result<(), String>
+    {
+        let mut env = SessionEnv {
+            workspace: "/tree".into(),
+            choice: WorkerChoice::default(),
+            session: SessionStart::Fresh { id: "s".into() },
+            submit_command: vec!["/run/factory".into(), "submit".into()],
+            may_run: vec![],
+            tools_command: Some(vec!["/run/factory".into(), "mcp".into()]),
+        };
+        let without = Codex::new("test");
+        let with = without.clone().runs_the_factorys_hooks();
+        let has_hooks_off = |args: &[String]| {
+            args.windows(2).any(|pair| pair == ["--disable", "hooks"])
+                && !args
+                    .iter()
+                    .any(|arg| arg == BYPASSES_TRUST || arg.starts_with("hooks="))
+        };
+        let plain = without.command("task", &env)?;
+        assert!(has_hooks_off(&plain), "{plain:?}");
+        env.choice = env.choice.read_only();
+        let review = with.command("task", &env)?;
+        assert!(has_hooks_off(&review), "{review:?}");
+        assert_eq!(review, without.command("task", &env)?);
+        with.validate(&env)
+    }
+
+    #[test]
+    fn a_codex_gone_when_asked_for_its_hooks_gets_a_setting_it_refuses_should_it_be_back()
+    -> Result<(), String> {
+        let env = SessionEnv {
+            workspace: "/no/such/tree".into(),
+            choice: WorkerChoice::default(),
+            session: SessionStart::Fresh { id: "s".into() },
+            submit_command: vec!["/run/factory".into(), "submit".into()],
+            may_run: vec![],
+            tools_command: Some(vec!["/run/factory".into(), "mcp".into()]),
+        };
+        let args = Codex::new("test")
+            .runs_the_factorys_hooks()
+            .command("task", &env)?;
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-c", NO_SESSION_STARTS_WITH]),
+            "a session must not start without the factory's hooks: {args:?}"
+        );
+        Ok(())
     }
 
     #[test]

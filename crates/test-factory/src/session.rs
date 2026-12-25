@@ -71,7 +71,7 @@ impl Worker for Player {
         Ok(())
     }
 
-    fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
+    fn command(&self, prompt: &str, env: &SessionEnv) -> Result<Vec<String>, String> {
         self.0.command(prompt, env)
     }
 

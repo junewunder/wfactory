@@ -1,10 +1,11 @@
 use std::process::ExitCode;
 
+use wf::hook::{Answer, Event, Handler, Moment};
 use wf::{
-    Ask, Build, Candidate, Check, ClaudeCode, Codex, Cx, Factory, Findings, Judged, Keeps, Keyed,
-    MayChange, Measured, NewUnit, On, Outcome, PreviousRefusal, QuestionRef, Rebase, Refusal,
-    ReviewAsk, Reviewed, Run, RunCheck, Said, Scope, Script, SignedDuration, Standing, Stands,
-    Stop, Unit, Verdict, Wait, WorkerChoice, Workspace,
+    Ask, Build, Candidate, Check, ClaudeCode, Codex, Cx, Factory, Findings, Hand, Judged, Keeps,
+    Keyed, MayChange, Measured, NewUnit, On, Outcome, PreviousRefusal, QuestionRef, Rebase,
+    Refusal, ReviewAsk, Reviewed, Run, RunCheck, Said, Scope, Script, SignedDuration, Standing,
+    Stands, Stop, Unit, Verdict, Wait, WorkerChoice, Workspace,
 };
 
 const LANDING_TESTS_ENV: &str = "TOY_LANDING_TESTS";
@@ -47,7 +48,8 @@ fn main() -> ExitCode {
     let factory = match Implementer::chosen() {
         Implementer::Default => factory,
         Implementer::Codex { model } => factory
-            .named_worker(IMPLEMENTER, Codex::new(&model))
+            .named_worker(IMPLEMENTER, with_hooks_if_asked(Codex::new(&model)))
+            .on_hook(toy::GREETS, Handler::WithoutStore(greets))
             .env("TOY_CODEX_MODEL", &model),
         Implementer::Scripted { command } => {
             factory.env(toy::IMPLEMENTER_ENV, &command).named_worker(
@@ -102,6 +104,20 @@ fn main() -> ExitCode {
 }
 
 const IMPLEMENTER: &str = "implementer";
+
+fn with_hooks_if_asked(codex: Codex) -> Codex {
+    match std::env::var_os(toy::CODEX_HOOKS_ENV) {
+        Some(_) => codex.runs_the_factorys_hooks(),
+        None => codex,
+    }
+}
+
+fn greets(event: &Event, _: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    Ok(match event.moment {
+        Moment::SessionStarts(_) => Answer::ForAgent(String::from("The toy greets this session.")),
+        _ => Answer::Nothing,
+    })
+}
 
 enum Implementer {
     Default,

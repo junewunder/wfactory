@@ -844,6 +844,7 @@ dependencies = [
  "test-log",
  "test-services",
  "thiserror",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "tracker",

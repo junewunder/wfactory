@@ -248,7 +248,7 @@ fn a_legacy_script_replays_under_the_same_script_and_refuses_the_claude_parser()
 fn a_custom_default_cannot_claim_a_completed_legacy_claude_step() {
     struct Custom;
     impl Worker for Custom {
-        fn command(&self, _: &str, _: &lane::SessionEnv) -> Vec<String> {
+        fn command(&self, _: &str, _: &lane::SessionEnv) -> Result<Vec<String>, String> {
             unreachable!()
         }
         fn read(&self, _: &std::path::Path) -> lane::Transcript {

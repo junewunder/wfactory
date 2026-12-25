@@ -1197,7 +1197,7 @@ mod tests {
                 id: String::from("s1"),
             },
         };
-        let command = Factory::new("f").worker.command("Fix it.", &env);
+        let command = Factory::new("f").worker.command("Fix it.", &env).unwrap();
         let model = command
             .windows(2)
             .find(|pair| pair[0] == "--model")

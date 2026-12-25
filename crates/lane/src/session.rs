@@ -854,6 +854,13 @@ pub trait Worker {
     ) -> Option<crate::WorkerSignIn> {
         None
     }
+    fn why_its_program_is_unfit(
+        &self,
+        _dir: &Path,
+        _lanes_env: &BTreeMap<String, String>,
+    ) -> Option<String> {
+        None
+    }
     fn provider(&self) -> &str {
         std::any::type_name::<Self>()
     }
@@ -876,7 +883,7 @@ pub trait Worker {
         Vec::new()
     }
 
-    fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String>;
+    fn command(&self, prompt: &str, env: &SessionEnv) -> Result<Vec<String>, String>;
     fn read(&self, output: &Path) -> Transcript;
     fn entries_on(&self, _line: &str) -> Result<Vec<SessionEntry>, String> {
         Err(String::from(CANNOT_READ_ITS_SESSIONS))
@@ -1474,7 +1481,15 @@ impl<'a> Cx<'a> {
             session: start.clone(),
         };
         self.write_prompt(in_flight.seq, &prompt)?;
-        let program = ask.worker.command(&prompt, &env).into_iter().next();
+        let program = match ask.worker.program() {
+            Some(program) => Some(program.to_owned()),
+            None => ask
+                .worker
+                .command(&prompt, &env)
+                .map_err(Error::Worker)?
+                .into_iter()
+                .next(),
+        };
         Ok(Starting {
             ask,
             start,
@@ -1518,7 +1533,9 @@ impl<'a> Cx<'a> {
                 ..starting.env.clone()
             };
             worker.validate(&env).map_err(Error::Worker)?;
-            Ok(worker.command(&starting.prompt, &env))
+            Ok(worker
+                .command(&starting.prompt, &env)
+                .map_err(Error::Worker)?)
         };
         let prompt_file =
             sent_prompt_path(self.state_dir, self.unit.id, self.attempt, in_flight.seq);

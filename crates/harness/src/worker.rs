@@ -96,7 +96,7 @@ impl Worker for StandIn {
         self.0.program()
     }
 
-    fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
+    fn command(&self, prompt: &str, env: &SessionEnv) -> Result<Vec<String>, String> {
         self.0.command(prompt, env)
     }
 
@@ -166,17 +166,19 @@ mod tests {
     }
 
     fn command_line_of(worker: &ClaudeCode, choice: WorkerChoice) -> Vec<String> {
-        worker.command(
-            "Fix it.",
-            &SessionEnv {
-                submit_command: ["wf", "submit"].map(String::from).into(),
-                may_run: Vec::new(),
-                workspace: "/work".into(),
-                tools_command: Some(["wf", "mcp"].map(String::from).into()),
-                choice,
-                session: SessionStart::Fresh { id: "s1".into() },
-            },
-        )
+        worker
+            .command(
+                "Fix it.",
+                &SessionEnv {
+                    submit_command: ["wf", "submit"].map(String::from).into(),
+                    may_run: Vec::new(),
+                    workspace: "/work".into(),
+                    tools_command: Some(["wf", "mcp"].map(String::from).into()),
+                    choice,
+                    session: SessionStart::Fresh { id: "s1".into() },
+                },
+            )
+            .unwrap_or_else(|why| panic!("{why}"))
     }
 
     fn settings() -> wf::anyhow::Result<wf::Value> {

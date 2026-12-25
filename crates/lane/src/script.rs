@@ -18,8 +18,8 @@ impl Worker for Script {
         (!in_the_work_tree).then_some(program)
     }
 
-    fn command(&self, _prompt: &str, _env: &SessionEnv) -> Vec<String> {
-        self.command.clone()
+    fn command(&self, _prompt: &str, _env: &SessionEnv) -> Result<Vec<String>, String> {
+        Ok(self.command.clone())
     }
 
     fn sets_without_showing(&self) -> Vec<&'static str> {
@@ -53,7 +53,10 @@ mod tests {
                 id: String::from("s1"),
             },
         };
-        assert_eq!(script.command("the prompt", &env), ["./agent.sh", "--fast"]);
+        assert_eq!(
+            script.command("the prompt", &env),
+            Ok(script.command.clone())
+        );
         assert_eq!(script.read(Path::new("/nowhere")), Default::default());
     }
 

@@ -8,6 +8,7 @@ use crate::intake::Assignment;
 pub const MODEL: &str = "WFACTORY_CODEX_MODEL";
 pub const SHARE: &str = "WFACTORY_CODEX_SHARE";
 pub const REVIEWS: &str = "WFACTORY_CODEX_REVIEWS";
+pub const HOOKS: &str = "WFACTORY_CODEX_HOOKS";
 pub const DEFAULT_SHARE: u8 = 50;
 
 const ON: &str = "on";
@@ -67,6 +68,7 @@ pub struct CodexShare {
     pub model: String,
     pub percent: u8,
     pub reviews: bool,
+    pub hooks: bool,
 }
 
 impl CodexShare {
@@ -79,8 +81,9 @@ impl CodexShare {
     pub fn read(var: impl Fn(&str) -> Option<String>) -> Result<Option<CodexShare>, String> {
         let share = var(SHARE);
         let reviews = var(REVIEWS);
+        let hooks = var(HOOKS);
         let Some(model) = var(MODEL) else {
-            let alone = [(SHARE, &share), (REVIEWS, &reviews)]
+            let alone = [(SHARE, &share), (REVIEWS, &reviews), (HOOKS, &hooks)]
                 .into_iter()
                 .find(|(_, value)| value.is_some());
             return match alone {
@@ -116,17 +119,33 @@ impl CodexShare {
                 ));
             }
         };
+        let hooks = match hooks.as_deref() {
+            None | Some(OFF) => false,
+            Some(ON) => true,
+            Some(other) => {
+                return Err(format!(
+                    "{HOOKS} is {other:?}: set it to {ON} for the factory's hooks to run in Codex's work sessions, or {OFF} for none to"
+                ));
+            }
+        };
         Ok(Some(CodexShare {
             model,
             percent,
             reviews,
+            hooks,
         }))
     }
 
     pub fn register(&self, factory: Factory) -> Factory {
         let codex = Codex {
             effort: effort::OF_CODEX,
+            runs_hooks: self.hooks,
             ..Codex::new(&self.model)
+        };
+        let factory = if self.hooks {
+            factory.env(HOOKS, ON)
+        } else {
+            factory
         };
         factory
             .named_worker(Provider::Codex.name(), codex)

@@ -70,19 +70,7 @@ impl Checkout {
     }
 
     fn runs(&self, args: &[&str]) -> Output {
-        let mut command = command_in_world(env!("CARGO_BIN_EXE_wfactory"), self.dir.path());
-        for setting in [
-            "WFACTORY_CODEX_MODEL",
-            "WFACTORY_CODEX_SHARE",
-            "WFACTORY_CODEX_REVIEWS",
-            "WFACTORY_RED_BASE",
-            "WFACTORY_CHOSEN_TESTS",
-            "WFACTORY_SECOND_ARM",
-            "WFACTORY_SECOND_ARM_SHARE",
-        ] {
-            command.env_remove(setting);
-        }
-        command
+        command_in_world(env!("CARGO_BIN_EXE_wfactory"), self.dir.path())
             .args(args)
             .current_dir(&self.dir)
             .env("WF_STATE_DIR", self.dir.path().join(".wf"))

@@ -708,7 +708,7 @@ impl lane::Worker for AnotherProvider {
         Ok(())
     }
 
-    fn command(&self, prompt: &str, env: &lane::SessionEnv) -> Vec<String> {
+    fn command(&self, prompt: &str, env: &lane::SessionEnv) -> Result<Vec<String>, String> {
         self.0.command(prompt, env)
     }
 

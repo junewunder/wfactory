@@ -565,6 +565,8 @@ if __name__ == "__main__":
 
 pub const REVIEWED: &str = "reviewed";
 pub const IMPLEMENTER_ENV: &str = "TOY_IMPLEMENTER";
+pub const CODEX_HOOKS_ENV: &str = "TOY_CODEX_HOOKS";
+pub const GREETS: &str = "greets";
 
 pub const WHOLE: &str = "whole";
 

@@ -56,7 +56,27 @@ impl Factory {
     }
 
     pub(super) fn unrunnable_requirements(&self, starting: Starting) -> Option<String> {
-        self.unrunnable(starting, &self.required_programs())
+        let unfit = self.unfit_programs(starting);
+        let refusals: Vec<String> = self
+            .unrunnable(starting, &self.required_programs())
+            .into_iter()
+            .chain(unfit)
+            .collect();
+        (!refusals.is_empty()).then(|| refusals.join("\n"))
+    }
+
+    fn unfit_programs(&self, starting: Starting) -> Vec<String> {
+        let env = self.passed_env();
+        let mut refusals = Vec::new();
+        for worker in std::iter::once(&*self.worker).chain(self.named_workers.values()) {
+            if let Some(why) = worker.why_its_program_is_unfit(Path::new("."), &env) {
+                let refusal = crate::up::unfit_program(starting, &why);
+                if !refusals.contains(&refusal) {
+                    refusals.push(refusal);
+                }
+            }
+        }
+        refusals
     }
 
     pub(super) fn unrunnable_whatever_the_worker(&self, starting: Starting) -> Option<String> {

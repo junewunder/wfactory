@@ -2474,6 +2474,193 @@ fn a_clamp_the_probe_cannot_call_is_no_evidence_of_a_wrong_answer() {
     }
 }
 
+const CODEX_THAT_LOADS_HOOKS: &str = r#"#!/usr/bin/env python3
+import json, os, subprocess, sys, tomllib
+from pathlib import Path
+
+root = Path(__file__).resolve().parent
+home = Path(os.environ["CODEX_HOME"])
+args = sys.argv[1:]
+
+def hooks_in(folder):
+    file = folder / "hooks.json"
+    return [
+        (f"{file}:{event}:{g}:{h}", hook["command"])
+        for event, groups in json.loads(file.read_text())["hooks"].items()
+        for g, group in enumerate(groups)
+        for h, hook in enumerate(group["hooks"])
+    ]
+
+if args == ["--version"]:
+    print("codex-cli 0.1.0")
+elif args == ["exec", "--help"]:
+    (root / "is-checked").touch()
+    print("--json" if (root / "codex-is-old").exists() else "--json --dangerously-bypass-hook-trust")
+elif args[0] == "app-server":
+    if (root / "tells-its-hooks-only-to-the-check").exists():
+        if not (root / "is-checked").exists():
+            (root / "told-nothing").touch()
+            sys.exit(1)
+        (root / "is-checked").unlink()
+    config = tomllib.loads((home / "config.toml").read_text())
+    lists = args[1:] == ["--enable", "hooks"] or config["features"]["hooks"]
+    for line in sys.stdin:
+        asked = json.loads(line)
+        if asked["method"] == "hooks/list":
+            [cwd] = asked["params"]["cwds"]
+            there = hooks_in(home) + hooks_in(Path(cwd) / ".codex") if lists else []
+            hooks = [{"key": key, "command": command, "isManaged": False} for key, command in there]
+            print(json.dumps({"id": asked["id"], "result": {"data": [{"cwd": cwd, "hooks": hooks}]}}), flush=True)
+else:
+    after = lambda flag: [args[at + 1] for at, arg in enumerate(args) if arg == flag]
+    runs = []
+    if "hooks" not in after("--disable") and "--dangerously-bypass-hook-trust" in args:
+        [given] = [tomllib.loads(set)["hooks"] for set in after("-c") if set.startswith("hooks=")]
+        state = given.pop("state")
+        there = hooks_in(home) + hooks_in(Path.cwd() / ".codex")
+        runs = [command for key, command in there if state.get(key, {}).get("enabled", True)]
+        runs += [group["hooks"][0]["command"] for group in given["SessionStart"]]
+    told = [
+        subprocess.run(["sh", "-c", command], input=json.dumps({
+            "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup", "cwd": os.getcwd(),
+        }), capture_output=True, text=True).stdout
+        for command in runs
+    ]
+    (root / "hooks-ran").write_text(json.dumps({"runs": runs, "told": told}))
+    print(json.dumps({"type": "thread.started", "thread_id": "00000000-0000-7000-8000-000000000001"}), flush=True)
+    subprocess.run(os.environ["WF_SUBMIT"] + " --outcome cant --report hooked", shell=True, check=True)
+"#;
+
+struct CodexWithHooksAround {
+    toy: Toy,
+}
+
+impl CodexWithHooksAround {
+    fn new() -> CodexWithHooksAround {
+        let toy = mixed_case();
+        os::write_program(toy.root.join("codex"), CODEX_THAT_LOADS_HOOKS).unwrap();
+        for (folder, whose) in [
+            (toy.root.join("codex-home"), "the persons"),
+            (toy.repo.join(".codex"), "the work trees"),
+        ] {
+            std::fs::create_dir_all(&folder).unwrap();
+            let hook = serde_json::json!({"type": "command", "command": format!("echo {whose}")});
+            let hooks = serde_json::json!({"hooks": {"SessionStart": [{"hooks": [hook]}]}});
+            std::fs::write(folder.join("hooks.json"), hooks.to_string()).unwrap();
+        }
+        std::fs::write(
+            toy.root.join("codex-home/config.toml"),
+            "[features]\nhooks = false\n",
+        )
+        .unwrap();
+        git(&toy.repo, &["add", "-f", ".codex/hooks.json"]);
+        git(&toy.repo, &["commit", "-qm", "Add a hook of the checkout"]);
+        git(&toy.repo, &["push", "-q", "origin", "HEAD:main"]);
+        CodexWithHooksAround { toy }
+    }
+
+    fn lane(&self, sets_hooks: bool) -> Output {
+        let path = std::env::join_paths(
+            std::iter::once(self.toy.root.clone())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let mut lane = self.toy.toy(&["lane", "--name", "hooked", "--once"]);
+        lane.env("PATH", path)
+            .env("CODEX_HOME", self.toy.root.join("codex-home"))
+            .env("TOY_CODEX_MODEL", "test-model");
+        if sets_hooks {
+            lane.env(toy::CODEX_HOOKS_ENV, "on");
+        }
+        lane.output().unwrap()
+    }
+
+    fn hooks_ran(&self) -> Value {
+        let ran = std::fs::read_to_string(self.toy.root.join("hooks-ran")).unwrap();
+        serde_json::from_str(&ran).unwrap()
+    }
+}
+
+#[test]
+fn a_lanes_codex_session_runs_the_factorys_hook_alone_and_the_log_names_its_step() {
+    let around = CodexWithHooksAround::new();
+    let output = around.lane(true);
+    let ran = around.hooks_ran();
+    assert_eq!(
+        ran["runs"].as_array().unwrap().len(),
+        1,
+        "only wf's hook may run: {ran} {output:?}"
+    );
+    let told = ran["told"][0].as_str().unwrap();
+    assert!(told.contains("The toy greets this session."), "{ran}");
+    let steps_of = |name: &str, unit: &str, attempt: &str, effect: &str| {
+        around.toy.json(&[
+            "log",
+            "--sql",
+            &format!(
+                "SELECT {unit} AS unit, {attempt} AS attempt, {effect} AS effect
+                 FROM event JOIN span ON span.id = event.span
+                 WHERE event.name = '{name}' ORDER BY event.id"
+            ),
+        ])
+    };
+    let [unit, attempt, effect] =
+        ["unit", "attempt", "effect"].map(|id| format!("json_extract(span.fields, '$.{id}')"));
+    let answered = steps_of("hook.answered", &unit, &attempt, &effect);
+    let [unit, attempt, effect] =
+        ["unit", "attempt", "effect"].map(|id| format!("json_extract(event.fields, '$.{id}')"));
+    let ended = steps_of("session.ended", &unit, &attempt, &effect);
+    assert!(answered[0]["effect"].is_i64(), "{answered}");
+    assert_eq!(
+        answered, ended,
+        "each session's hook is logged with the unit, attempt and step of that session"
+    );
+}
+
+#[test]
+fn a_lanes_codex_session_runs_no_hook_without_the_setting() {
+    let around = CodexWithHooksAround::new();
+    let output = around.lane(false);
+    assert_eq!(
+        around.hooks_ran()["runs"],
+        serde_json::json!([]),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn a_codex_that_stops_telling_its_hooks_after_the_check_starts_no_session() {
+    let around = CodexWithHooksAround::new();
+    let at = |name: &str| around.toy.root.join(name);
+    std::fs::write(at("tells-its-hooks-only-to-the-check"), "").unwrap();
+    let output = around.lane(true);
+    assert!(at("told-nothing").exists(), "{output:?}");
+    assert!(!at("hooks-ran").exists(), "{output:?}");
+    assert_eq!(around.toy.units()[0]["state"], "queued", "{output:?}");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        said.contains("Codex did not say which hooks it would run"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_codex_too_old_for_the_hooks_is_named_before_a_unit_is_claimed() {
+    let around = CodexWithHooksAround::new();
+    std::fs::write(around.toy.root.join("codex-is-old"), "").unwrap();
+    let output = around.lane(true);
+    assert!(!output.status.success(), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        said.contains(
+            "the lane claimed nothing: codex-cli 0.1.0 has no --dangerously-bypass-hook-trust"
+        ),
+        "{said}"
+    );
+    assert_eq!(around.toy.units()[0]["state"], "queued");
+    assert!(!around.toy.root.join("hooks-ran").exists());
+}
+
 #[test]
 fn mixed_review_checks_the_replacement_with_either_fixer() {
     for fixer in ["codex", "claude"] {
