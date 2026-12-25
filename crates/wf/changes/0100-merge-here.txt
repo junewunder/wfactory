@@ -1,0 +1,3 @@
+What changed: `merge-here --from NAME` moves the job of merging to the machine it runs on. It checks that this machine can merge, has the run on NAME keep the stack lander no more, waits until that has ended and starts one here. `stop-merging` is its half on the other machine. A factory command of your own named merge-here or stop-merging is refused now.
+
+What to do: Nothing, `up --stack-lander` works as before. To use it, move both machines to this wf and name NAME with `hosts add` on the one that takes over.

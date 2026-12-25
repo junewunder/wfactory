@@ -84,18 +84,37 @@ impl Factory {
         services_env: impl FnOnce() -> BTreeMap<String, String>,
         passed_env: impl FnOnce() -> BTreeMap<String, String>,
     ) -> Option<GithubSignInQuestion> {
-        if !self.needs_github_sign_in {
-            return None;
-        }
-        let mut lanes_env = services_env();
+        self.needs_github_sign_in
+            .then(|| self.sign_in_question_with(root, services_env(), passed_env()))
+    }
+
+    fn sign_in_question_with(
+        &self,
+        root: &Path,
+        mut lanes_env: BTreeMap<String, String>,
+        passed_env: BTreeMap<String, String>,
+    ) -> GithubSignInQuestion {
         lanes_env.retain(|name, _| lane::SIGN_IN_ENV.contains(&name.as_str()));
-        lanes_env.extend(passed_env());
-        Some(GithubSignInQuestion {
+        lanes_env.extend(passed_env);
+        GithubSignInQuestion {
             gh: self.gh.clone(),
             remote: self.remote.clone(),
             root: root.to_owned(),
             lanes_env,
-        })
+        }
+    }
+
+    pub(super) fn host_the_run_is_not_signed_in_to(
+        &self,
+        os: &dyn Os,
+        root: &Path,
+        env_of_the_run: BTreeMap<String, String>,
+    ) -> Result<Option<String>, lane::ToolError> {
+        let services_env = os.environment().unwrap_or_default();
+        let question = self.sign_in_question_with(root, services_env, env_of_the_run);
+        let host = question.host()?;
+        let held = question.held_for(&host)?;
+        Ok((held == lane::HeldSignIn::Missing).then_some(host))
     }
 
     pub(super) fn github_sign_in_for_up(

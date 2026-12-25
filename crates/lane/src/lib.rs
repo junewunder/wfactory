@@ -187,7 +187,7 @@ pub use crate::base_commits::{
 pub use crate::base_on_remote::BaseOnRemote;
 pub use crate::being_checked::{
     BEING_CHECKED_FOR, BEING_CHECKED_REFS, LEFT_TO_ITS_LANE, SAID_AGAIN_EVERY, SETTLES_CONFLICTS,
-    STACK_LANDER_RUNS_REFS,
+    STACK_LANDER_RUNS_REFS, stack_lander_runs,
 };
 pub use crate::build::{
     BUILD_STEP, BUILDER_LOST, Build, Built, BuiltEntry, CAME_BACK_UNDER_ANOTHER_KEY, Keeps,
@@ -449,8 +449,8 @@ pub use crate::work::{
     Watched, attempt_of_job, end_waits_left_open, ended_by_its_silence_limit, expected_length,
     expected_length_under, expire_claims_of_gone_holders, expire_lapsed, finishes_waits,
     hold_keeper, hold_lander, hold_name, hold_session, hold_stack_lander, holder_gone, lander_gone,
-    sees_a_lander, session_is_served, stops_claiming, tidy, usage_pause, work, work_one,
-    work_tree_of,
+    sees_a_lander, session_is_served, stack_lander_gone, stops_claiming, tidy, usage_pause, work,
+    work_one, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Rebase, TreesHeld, Workspace, hold_trees};
 pub use cache::{entry_of, state_of};

@@ -7,6 +7,9 @@ impl FactoryCommand {
             FactoryCommand::Unapproved(_)
             | FactoryCommand::Update(_)
             | FactoryCommand::Hosts(_) => true,
+            FactoryCommand::MergeHere(_) | FactoryCommand::StopMerging(_) => {
+                return WhereNoStateIs::Fails;
+            }
             FactoryCommand::Wf(command) => return command.where_no_state_is(),
             _ => false,
         };

@@ -214,6 +214,21 @@ impl Factory {
                     go_on(&acting, state_dir, clock, out)
                 })
             }
+            FactoryCommand::MergeHere(args) => {
+                crate::run_where(no_state, &cli.global, "merge-here", |state_dir, _, out| {
+                    self.merge_here(args, &acting, state_dir, out)
+                })
+            }
+            FactoryCommand::StopMerging(args) => crate::run_where(
+                no_state,
+                &cli.global,
+                "stop-merging",
+                |state_dir, clock, out| {
+                    let os = os::job_runner();
+                    out.show(&self.stop_merging(&*os, args, &acting, state_dir, clock())?)?;
+                    Ok(ExitCode::SUCCESS)
+                },
+            ),
             FactoryCommand::Clean(args) => {
                 crate::run(&cli.global, "clean", |state_dir, clock, out| {
                     let root = crate::logging::main_checkout().context(

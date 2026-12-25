@@ -930,12 +930,26 @@ fn move_to(store: &mut Store, build: &os::Build) {
 
 #[test]
 fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
+    finishes_its_gate_and_starts_no_other(|store| move_to(store, &build('b')), "another wf build");
+}
+
+#[test]
+fn a_run_told_during_a_gate_to_stop_merging_lets_it_finish_and_no_other_start() {
+    finishes_its_gate_and_starts_no_other(
+        |store| {
+            Runs::new(store).keep_stack_lander(false, now()).unwrap();
+        },
+        "no longer keeps a stack lander",
+    );
+}
+
+fn finishes_its_gate_and_starts_no_other(change: fn(&mut Store), says: &str) {
     let fixture = Fixture::new();
     let kept_by = kept_on(&mut fixture.store(), &build('a'));
     let run = kept_by.run;
     let state_dir = fixture.dir.path().to_path_buf();
     fixture.os.on_start(move |_| {
-        move_to(&mut store_in(&state_dir), &build('b'));
+        change(&mut store_in(&state_dir));
         vec![running(), ended(How::Exited { code: 0 })]
     });
     let mut store = fixture.store();
@@ -957,9 +971,7 @@ fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
         say_it_is_still_checked: &|| {},
     };
     assert!(matches!(jobs.gate(&asked).unwrap(), Gated::Passed { .. }));
-    assert!(
-        matches!(jobs.gate(&asked).unwrap(), Gated::Stopped { why } if why.contains("another wf build"))
-    );
+    assert!(matches!(jobs.gate(&asked).unwrap(), Gated::Stopped { why } if why.contains(says)));
     assert_eq!(fixture.os.starts().len(), 1);
     let tagged = Jobs::new(&mut store, &fixture.os)
         .tagged_from(&stack_gate_tag(run))

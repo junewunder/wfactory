@@ -15,6 +15,7 @@ mod keeper;
 mod landing;
 mod last_run;
 mod mcp;
+mod merging;
 mod needed_checks;
 mod news;
 mod planned_checks;
@@ -890,6 +891,8 @@ mod at_tests;
 mod down_tests;
 #[cfg(test)]
 mod dry_run_tests;
+#[cfg(test)]
+mod merging_tests;
 
 #[cfg(test)]
 mod spelling_tests;

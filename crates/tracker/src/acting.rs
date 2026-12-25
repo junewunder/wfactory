@@ -34,6 +34,8 @@ pub enum OwnerAction {
     Hold,
     GoOn,
     MoveBack,
+    MergeHere,
+    StopMerging,
     StartGoalLane,
     SetLaneGoal,
     ReadLaneGoal,

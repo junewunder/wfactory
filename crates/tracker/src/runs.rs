@@ -564,6 +564,29 @@ impl<'store> Runs<'store> {
         Ok(resized)
     }
 
+    pub fn keep_stack_lander(&mut self, keeps: bool, now: Timestamp) -> Result<Run, Error> {
+        let mut change = self.store.change()?;
+        let before = open_run(change.sql())?.ok_or(Error::NoOpenRun)?;
+        change.sql().execute(
+            "UPDATE run SET stack_lander = ?2 WHERE id = ?1",
+            params![before.id.0, keeps],
+        )?;
+        if keeps {
+            let actor = self.acting.name();
+            crate::seats::merging_brings_back_the_stack_lander(&mut change, before.id, actor, now)?;
+        }
+        let run = load(change.sql(), before.id)?.ok_or(Error::NoSuchRun(before.id))?;
+        change.commit()?;
+        tracing::info!(name: "run.stack_lander_told", run = run.id.0, keeps, kept_before = before.stack_lander, "run.stack_lander_told");
+        let action = if keeps {
+            OwnerAction::MergeHere
+        } else {
+            OwnerAction::StopMerging
+        };
+        self.log(action, &[], Some(&before), &run);
+        Ok(run)
+    }
+
     pub fn up(&mut self, up: &Up, now: Timestamp) -> Result<Opened, Error> {
         self.open_or_change(up, None, || now)
     }
