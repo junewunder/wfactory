@@ -24,7 +24,7 @@ const ONLY_TELLS: [&str; 2] = ["--help", "--version"];
 const APPLIES_AN_ENVELOPE: [&str; 2] = [codex::PATCH, "applypatch"];
 pub(super) const WHERE_THE_CALL_STARTS: &str = "/\u{1}";
 const IN_PLACE: &str = "in-place";
-const HOME: [&str; 3] = ["~", "$HOME", "${HOME}"];
+pub(super) const HOME: [&str; 3] = ["~", "$HOME", "${HOME}"];
 
 const TEE: Options = Options(&["append/a", "ignore-interrupts/i", "/p", "output-error?"]);
 const RM: Options = Options(&[

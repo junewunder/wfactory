@@ -149,12 +149,24 @@ fn a_home_folder_the_call_sets_is_the_one_its_files_are_in() {
         "export HOME=/h && touch ~/a",
         "HOME=/h bash -c 'echo x >> ~/a'",
         "env HOME=/h sh -c 'rm $HOME/a'",
+        "export HOME=/h; f=~/a; echo x >> $f",
+        "export HOME=/h; export f=~/\"a\"; echo x >> \"$f\"",
+        "export HOME=/h; echo x >> ~/\"a\"",
+        "export HOME=/h; touch ~/'a'",
+        "export HOME=/h; cd; echo x >> a",
+        "export HOME=/h; cd ~; echo x >> a",
+        "HOME=/h; cd && rm a",
     ] {
         names(command, &["/h/a"]);
     }
+    names("export HOME=/h; echo x >> ~/\"a b\"", &["/h/a b"]);
     let home = std::env::home_dir().unwrap().join("a");
     names("HOME=/h touch ~/a", &[home.to_str().unwrap()]);
+    names("f=~/a; HOME=/h; touch $f", &[home.to_str().unwrap()]);
+    names("cd; touch a", &[home.to_str().unwrap()]);
     names_some_of("HOME=$(mktemp -d); echo x > ~/a", &[]);
+    names_some_of("HOME=$(mktemp -d); cd; echo x > a", &[]);
+    names_some_of("HOME=/g; x && HOME=/h; touch ~/a", &["/h/a"]);
 }
 
 #[test]

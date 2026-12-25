@@ -108,6 +108,13 @@ fn a_change_to_the_persons_own_settings_waits_for_their_word() {
             runs("python3 -c \"open('/etc/hosts','a').write('x')\""),
             "/etc/hosts",
         ),
+        (runs("ln -sf /tmp/.zshrc ~/"), &zshrc),
+        (runs("ln -sfn /tmp/fish ~/.config/fish"), ".config/fish"),
+        (runs("rm -rf ~/.config/fish"), ".config/fish"),
+        (
+            runs("git config --global a.b '-p x'"),
+            "Use git config --local",
+        ),
         (runs("git config --global a.b c"), "Use git config --local"),
         (runs("systemctl --user enable a.timer"), "systemctl"),
         (runs("crontab jobs.txt"), "crontab"),
@@ -128,6 +135,9 @@ fn a_change_to_the_persons_own_settings_waits_for_their_word() {
         runs("echo x >> .zshrc"),
         edits(&world.at("repo/.zshrc")),
         runs("echo x > ~/.cache/a"),
+        runs("echo x > ~/.config/fish/functions/a.fish"),
+        runs("export HOME=/tmp; cd; echo x >> .zshrc"),
+        runs("export HOME=/tmp/h; echo x >> ~/\".zshrc\""),
     ] {
         assert_eq!(world.refusal(&passes), None, "{passes}");
     }

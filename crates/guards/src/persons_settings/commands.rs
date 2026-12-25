@@ -43,7 +43,7 @@ const CONFIG_FLAGS_THAT_WRITE: [&str; 8] = [
     "--edit",
     "-e",
 ];
-const CONFIG_FLAGS_THAT_READ: [&str; 2] = ["--list", "-l"];
+const CONFIG_FLAGS_THAT_READ: [&str; 3] = ["--list", "-l", HELP];
 const CONFIG_FLAGS_THAT_BEGIN_A_READ: &str = "--get";
 const CONFIG_FILE_FLAGS: [&str; 2] = ["--file", "-f"];
 const CONFIG_FLAGS_WITH_A_VALUE: [&str; 6] = [
@@ -57,11 +57,14 @@ const CONFIG_FLAGS_WITH_A_VALUE: [&str; 6] = [
 
 pub fn set_by_a_command(found: &RanIn, person: &PersonsPlaces) -> Option<Changed> {
     let args = &found.ran.args;
+    let program = found.ran.program.as_str();
+    if program == "git" {
+        return set_by_git(found, person);
+    }
     if args.iter().any(|arg| arg == HELP) {
         return None;
     }
-    let kind = match found.ran.program.as_str() {
-        "git" => return set_by_git(found, person),
+    let kind = match program {
         "systemctl" if systemctl_keeps_it(args) => Kind::Service,
         "crontab" if !has_a_flag_among(args, &CRONTAB_ONLY_READS) => Kind::Service,
         "defaults" if defaults_change(args) => Kind::Desktop,
@@ -69,7 +72,7 @@ pub fn set_by_a_command(found: &RanIn, person: &PersonsPlaces) -> Option<Changed
         _ => return None,
     };
     Some(Changed {
-        named: format!("what {} keeps", found.ran.program),
+        named: format!("what {program} keeps"),
         kind,
     })
 }
@@ -150,7 +153,6 @@ fn set_by_git(found: &RanIn, person: &PersonsPlaces) -> Option<Changed> {
 
 fn written_by_git_config(args: &[String]) -> Option<KeptIn> {
     let mut kept_in = KeptIn::TheRepository;
-    let mut operands = Vec::new();
     let mut writes = false;
     let mut rest = args.iter().map(String::as_str);
     while let Some(word) = rest.next() {
@@ -176,14 +178,13 @@ fn written_by_git_config(args: &[String]) -> Option<KeptIn> {
                 return None;
             }
             flag if flag.starts_with('-') => {}
-            _ => operands.push(word),
+            _ if CONFIG_WORDS_THAT_READ.contains(&word) => return None,
+            _ if CONFIG_WORDS_THAT_WRITE.contains(&word) => writes = true,
+            _the_key => {
+                writes |= rest.next().is_some();
+                break;
+            }
         }
     }
-    let writes = writes
-        || match operands.as_slice() {
-            [does, ..] if CONFIG_WORDS_THAT_READ.contains(does) => false,
-            [does, ..] if CONFIG_WORDS_THAT_WRITE.contains(does) => true,
-            operands => operands.len() > 1,
-        };
     writes.then_some(kept_in)
 }

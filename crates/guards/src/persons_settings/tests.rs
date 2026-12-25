@@ -72,6 +72,38 @@ fn the_places_of_the_person_are_held_and_everything_else_passes() {
 }
 
 #[test]
+fn a_folder_changed_as_a_whole_takes_the_places_below_it_along() {
+    let world = World::new();
+    symlink(world.at("home"), world.at("repo/house")).unwrap();
+    symlink(world.at("home/.config"), world.at("repo/linked")).unwrap();
+    for (folder, kind) in [
+        ("home/.config/fish", Some(Kind::ShellStart)),
+        ("home/.config/nushell/", Some(Kind::ShellStart)),
+        ("home/.config/systemd", Some(Kind::Service)),
+        ("config/systemd", Some(Kind::Service)),
+        ("home/.config", Some(Kind::ShellStart)),
+        ("home", Some(Kind::ShellStart)),
+        ("zsh", Some(Kind::ShellStart)),
+        ("repo/house/.config/fish", Some(Kind::ShellStart)),
+        ("home/.ssh", Some(Kind::Ssh)),
+        ("home/.config/fish/functions", None),
+        ("home/.config/fish/functions/a.fish", None),
+        ("home/.config/other", None),
+        ("repo/house", None),
+        ("repo/linked", None),
+        ("repo", None),
+    ] {
+        let person = world.places("repo");
+        let held = person.holds_it_or_what_is_below(&world.at(folder));
+        assert_eq!(held.map(|(_, kind)| kind), kind, "{folder}");
+    }
+    std::fs::create_dir(world.at("home/.git")).unwrap();
+    let own = world.places("home");
+    let held = own.holds_it_or_what_is_below(&world.at("home/.config/fish"));
+    assert_eq!(held, None);
+}
+
+#[test]
 fn a_path_through_a_link_counts_as_what_it_points_to() {
     let world = World::new();
     symlink("../home/.zshrc", world.at("repo/linked")).unwrap();
@@ -136,6 +168,13 @@ fn a_command_is_held_when_it_changes_a_setting_and_not_when_it_reads_one() {
         "git config --global -e",
         "git config edit --global",
         "git config --system a.b c",
+        "git config --global alias.lg '-p log'",
+        "git config --global alias.st '-c color.status=always status'",
+        "git config --global a.b --list",
+        "git config --global a.b --help",
+        "git config set --global a.b -x",
+        "git config --global set a.b --get",
+        "git config unset --global a.b",
         &format!("git config -f {gitconfig} a.b c"),
         &format!(
             "HOME={} git config --global a.b c",
@@ -161,6 +200,10 @@ fn a_command_is_held_when_it_changes_a_setting_and_not_when_it_reads_one() {
         "git config --global --help",
         "git config --file=a.cfg a.b c",
         "git config a.b --global-looking",
+        "git config a.b --global x",
+        "git config set a.b --global",
+        "git config get --global --all a.b",
+        "git config list --global",
         "export HOME=/tmp/h; git config --global a.b c",
         "HOME=/tmp/h sh -c 'git config --global a.b c'",
         "GIT_CONFIG_SYSTEM=/tmp/a git config --system a.b c",

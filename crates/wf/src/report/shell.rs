@@ -429,6 +429,17 @@ impl Lexer {
         });
     }
 
+    fn is_at_a_home_folder(&self) -> bool {
+        let begins_here = self.word.as_ref().is_none_or(|word| {
+            let begins_a_value = assigned_by(&word.text).is_some_and(|(_, value)| value.is_empty());
+            !word.quoted && (word.text.is_empty() || begins_a_value)
+        });
+        let is_the_persons_own = self
+            .peek(1)
+            .is_none_or(|next| next.is_whitespace() || "/;&|<>()".contains(next));
+        begins_here && is_the_persons_own
+    }
+
     fn subscript(&self, ahead: usize, braced: bool) -> (Item, usize) {
         let written: String = self
             .chars
@@ -625,6 +636,18 @@ impl Lexer {
                 '`' => self.take_backticks(),
                 '$' if self.peek(1) == Some('\'') => self.take_dollar_quoted(),
                 '$' => self.take_dollar(false),
+                '~' if self.is_at_a_home_folder() => {
+                    self.at += 1;
+                    let word = self.word();
+                    let start = word.text.len();
+                    word.text.push(c);
+                    word.variables.push(VariableUse {
+                        name: scope::HOME.to_owned(),
+                        item: Item::Nth(0),
+                        at: start..word.text.len(),
+                        in_double_quotes: true,
+                    });
+                }
                 '#' if self.word.is_none() => {
                     while self.peek(0).is_some_and(|c| c != '\n') {
                         self.at += 1;

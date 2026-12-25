@@ -161,6 +161,11 @@ pub(super) struct SimpleRead {
 }
 
 impl SimpleRead {
+    pub(super) fn home_the_call_sets(&self) -> Option<&str> {
+        let home = self.held.get(HOME)?.first()?;
+        Some(home.text.as_str())
+    }
+
     pub(super) fn variables(&self) -> Variables {
         self.held
             .iter()
@@ -671,13 +676,6 @@ impl Word {
     fn parts<'a>(&'a self, held: &'a Held, unquoted: Unquoted) -> Vec<WordPart<'a>> {
         let mut parts = Vec::new();
         let mut copied = 0;
-        if let Some(home) = self.home_it_begins_with(held) {
-            parts.push(WordPart::Text {
-                text: Cow::Borrowed(home),
-                quoted: false,
-            });
-            copied = 1;
-        }
         for used in &self.variables {
             let Some(items) = held.get(&used.name) else {
                 continue;
@@ -725,14 +723,6 @@ impl Word {
         }
         parts.push(self.literally(copied..self.text.len()));
         parts
-    }
-
-    fn home_it_begins_with<'a>(&self, held: &'a Held) -> Option<&'a str> {
-        let below = self.text.strip_prefix('~').filter(|_| !self.quoted)?;
-        if !below.is_empty() && !below.starts_with('/') {
-            return None;
-        }
-        Some(held.get(HOME)?.first()?.text.as_str())
     }
 
     fn literally(&self, at: Range<usize>) -> WordPart<'_> {

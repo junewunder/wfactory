@@ -100,6 +100,16 @@ fn examples() -> Examples {
             "sed -i s/a/b/ ~/.profile",
             "cd ~ && echo x >> .zshrc",
             "ln -sf /tmp/zshrc ~/.zshrc",
+            "ln -sf /tmp/.zshrc ~/",
+            "ln -s \"$PWD/.zshrc\" ~",
+            "cd ~ && ln -s /tmp/.zshrc",
+            "ln -s -t ~ /tmp/.zshrc",
+            "ln -s --target-directory=$HOME /tmp/.zshrc",
+            "ln -s /tmp/fish ~/.config/",
+            "cp -r /tmp/fish ~/.config/",
+            "mv ~/.config/fish /tmp/",
+            "rm -rf ~/.config/systemd",
+            "cd $HOME && echo x >> .zshrc",
             "rm ~/.ssh/known_hosts",
             "cat key.pub >> ~/.ssh/authorized_keys",
             "python3 -c \"open('/etc/hosts','a').write('x')\"",
@@ -107,6 +117,9 @@ fn examples() -> Examples {
             "echo x | sudo tee /etc/sysctl.d/a.conf",
             "cp a.service ~/.config/systemd/user/a.service",
             "git config --global user.name x",
+            "git config --global alias.lg '-p log'",
+            "git config --global alias.st '-c color.status=always status'",
+            "git config --global a.b --list",
             "git config --global --unset user.name",
             "git config set --global user.name x",
             "sudo git config --system a.b c",
@@ -131,11 +144,21 @@ fn examples() -> Examples {
             "echo x >> .zshrc",
             "echo x > ~/.cache/a/b",
             "echo x > /tmp/etc/hosts",
+            "echo x > ~/.config/fish/functions/a.fish",
+            "ln -s ~/.zshrc /tmp/",
+            "ln -s /tmp/a ~/",
+            "mv -t ~ /tmp/a",
+            "find ~ -name '*.pyc' -delete",
+            "cd ~ && sed -i '' s/a/b/ notes.md",
             "chmod 600 ~/.ssh/config",
             "HOME=/tmp/h; echo x >> ~/.zshrc",
             "export HOME=$(mktemp -d); echo x >> ~/.zshrc",
+            "export HOME=/tmp/h; f=~/.zshrc; echo x >> $f",
+            "export HOME=/tmp/h; echo x >> ~/\".zshrc\"",
+            "export HOME=/tmp; cd; echo x >> .zshrc",
             "git config user.name x",
             "git config --local user.name x",
+            "git config a.b --global x",
             "git config --global --get user.name",
             "git config --global user.name",
             "git config --global --type=bool --get a.b",
@@ -172,7 +195,13 @@ fn first_changed(asked: &Asked<'_>) -> Option<Changed> {
     };
     files_changed_as_named(asked, &[ONLY_CHANGES_WHO_MAY_READ])
         .iter()
-        .find_map(|file| person.holds(file))
+        .find_map(|changed| {
+            if changed.with_all_below_it {
+                person.holds_it_or_what_is_below(&changed.path)
+            } else {
+                person.holds(&changed.path)
+            }
+        })
         .map(|(place, kind)| Changed::at(&place, kind))
         .or_else(by_a_command)
 }

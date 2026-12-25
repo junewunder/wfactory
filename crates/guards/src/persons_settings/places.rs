@@ -105,6 +105,20 @@ impl PersonsPlaces {
         })
     }
 
+    pub fn holds_it_or_what_is_below(&self, folder: &Path) -> Option<(PathBuf, Kind)> {
+        let spelled = [without_dots(folder), in_its_real_folder(folder)];
+        let below = || {
+            self.places
+                .iter()
+                .find(|(place, _)| {
+                    spelled.iter().any(|folder| place.starts_with(folder))
+                        && !self.is_in_the_own_checkout(place)
+                })
+                .cloned()
+        };
+        self.holds(folder).or_else(below)
+    }
+
     fn is_in_the_own_checkout(&self, file: &Path) -> bool {
         self.own_checkout
             .as_ref()
