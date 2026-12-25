@@ -58,6 +58,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "job.taken_over_by_owner_session",
     "lane.passed_over_for_level",
     "mcp.handed_over",
+    "mcp.instructions_too_long",
     "mcp.not_handed_over",
     "mcp.owner_session_signalled",
     "mcp.owner_session_started",

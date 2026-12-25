@@ -68,7 +68,7 @@ pub(crate) fn lane_session(submitter: Submitter, may_start: Vec<Run>) -> Served 
 pub(crate) fn owner_session(takes: bool) -> Served {
     Served::Owner(Box::new(OwnerSession {
         scope: OwnerScope::new(PathBuf::from("/repo"), vec![job()], None).with_checks(vec![gate()]),
-        instructions: String::new(),
+        instructions: super::OwnerText::default(),
         taking: takes.then(|| Taking {
             holder: None,
             lease: SignedDuration::from_mins(1),

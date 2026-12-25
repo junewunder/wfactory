@@ -2,7 +2,7 @@ use lane::{FilesCopies, OwnerChecks, OwnerScope, SessionScope};
 use os::Os;
 use tracker::ServerWas;
 
-use super::Server;
+use super::{OwnerText, Server};
 use crate::opened::Opened;
 use crate::owner_take::Taking;
 
@@ -16,7 +16,7 @@ pub enum Served {
 
 pub struct OwnerSession {
     pub scope: OwnerScope,
-    pub instructions: String,
+    pub instructions: OwnerText,
     pub taking: Option<Taking>,
     pub started: Vec<StartedHere>,
     pub checks: OwnerChecks,
