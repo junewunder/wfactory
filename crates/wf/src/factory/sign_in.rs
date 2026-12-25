@@ -55,18 +55,29 @@ impl Factory {
         required
     }
 
-    pub(super) fn unrunnable_requirements(&self, starting: Starting) -> Option<String> {
-        let unfit = self.unfit_programs(starting);
+    pub(super) fn unrunnable_requirements(
+        &self,
+        os: &dyn Os,
+        starting: Starting,
+    ) -> Option<String> {
+        let unfit = self.unfit_programs(os, starting);
         let refusals: Vec<String> = self
-            .unrunnable(starting, &self.required_programs())
+            .unrunnable(os, starting, &self.required_programs())
             .into_iter()
             .chain(unfit)
             .collect();
         (!refusals.is_empty()).then(|| refusals.join("\n"))
     }
 
-    fn unfit_programs(&self, starting: Starting) -> Vec<String> {
-        let env = self.passed_env();
+    fn env_of_its_jobs(&self, os: &dyn Os) -> BTreeMap<String, String> {
+        let mut env = self.passed_env();
+        let path = os.path_for_a_job(&env).path;
+        env.extend(path.map(|path| (os::PATH.to_owned(), path)));
+        env
+    }
+
+    fn unfit_programs(&self, os: &dyn Os, starting: Starting) -> Vec<String> {
+        let env = self.env_of_its_jobs(os);
         let mut refusals = Vec::new();
         for worker in std::iter::once(&*self.worker).chain(self.named_workers.values()) {
             if let Some(why) = worker.why_its_program_is_unfit(Path::new("."), &env) {
@@ -79,14 +90,18 @@ impl Factory {
         refusals
     }
 
-    pub(super) fn unrunnable_whatever_the_worker(&self, starting: Starting) -> Option<String> {
+    pub(super) fn unrunnable_whatever_the_worker(
+        &self,
+        os: &dyn Os,
+        starting: Starting,
+    ) -> Option<String> {
         let declared: Vec<&str> = self.requires.iter().map(String::as_str).collect();
-        self.unrunnable(starting, &declared)
+        self.unrunnable(os, starting, &declared)
     }
 
-    fn unrunnable(&self, starting: Starting, required: &[&str]) -> Option<String> {
-        let env = self.passed_env();
-        let path = env.get("PATH").map(String::as_str);
+    fn unrunnable(&self, os: &dyn Os, starting: Starting, required: &[&str]) -> Option<String> {
+        let env = self.env_of_its_jobs(os);
+        let path = env.get(os::PATH).map(String::as_str);
         let gh = self.gh.program.to_string_lossy();
         let asks_gh = self.needs_github_sign_in && !required.contains(&&*gh);
         let refusals: Vec<String> = required
@@ -211,6 +226,22 @@ mod tests {
 
     use super::Factory;
     use crate::factory::up::tests::up_of;
+    use crate::up::Starting;
+
+    #[test]
+    fn a_required_program_in_a_folder_added_to_the_path_of_every_job_is_found_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = dir.path().join("tools");
+        os::write_program(tools.join("fake-tool"), "#!/bin/sh\n").unwrap();
+        let factory = Factory::new("f")
+            .env("PATH", "/no-tool-here")
+            .requires("fake-tool");
+        let os = test_services::Scripted::new();
+        let refused = |os: &dyn os::Os| factory.unrunnable_whatever_the_worker(os, Starting::Lane);
+        assert!(refused(&os).unwrap().contains("(/no-tool-here)"));
+        os.add_to_every_path(&tools);
+        assert_eq!(refused(&os), None);
+    }
 
     #[test]
     fn the_default_worker_is_required_once_a_kind_has_a_program_and_a_named_worker_never_is() {

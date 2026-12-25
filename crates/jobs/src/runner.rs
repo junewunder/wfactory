@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use os::{
     Admission, Admits, Cores, Disk, ForgetError, FoundProgram, HeldFolder, HeldPeak, InLine,
-    InstallError, Installed, JobName, JobRunner, JobSpec, Lingering, Memory, NoManager,
+    InstallError, Installed, JobName, JobPath, JobRunner, JobSpec, Lingering, Memory, NoManager,
     NotAdmitted, Observed, Os, Promised, READ_LIMITS, ReadLimits, Reserved, RunnerKind, Service,
     ServiceSeen, SlowManager, StartError, System, TimedCommand, UnitsHeld, Unreachable,
 };
@@ -105,6 +105,10 @@ impl Os for PickedAtEachUse {
 
     fn find_program(&self, dir: &Path, program: &str, path: Option<&str>) -> FoundProgram {
         self.now().find_program(dir, program, path)
+    }
+
+    fn path_for_a_job(&self, env: &BTreeMap<String, String>) -> JobPath {
+        self.now().path_for_a_job(env)
     }
 
     fn stop(&self, name: &JobName) -> Result<(), Unreachable> {

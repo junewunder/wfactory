@@ -1,0 +1,2 @@
+What changed: Under wf's job supervisor, as on a Mac, a job no longer gets every variable of the wf that starts it. It gets HOME, USER, LOGNAME, SHELL, LANG and TMPDIR, then what it was given. On a Mac, those of ~/.cargo/bin, /opt/homebrew/bin and /usr/local/bin that exist and are not in its PATH are added at the end of it, and job show lists them. A job may open 10240 files, or as many as the hard limit allows.
+What to do: Nothing under systemd. Where jobs run under the supervisor, name each other variable a job needs, with .env on the factory or --env on job start.

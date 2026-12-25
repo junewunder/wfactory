@@ -193,6 +193,7 @@ mod tests {
                 stop_timeout: SignedDuration::from_secs(1),
                 time_limit: None,
                 env_names: Vec::new(),
+                added_to_path: Vec::new(),
                 sandbox: None,
                 env_sha256: None,
             },

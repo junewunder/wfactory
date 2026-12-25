@@ -46,6 +46,7 @@ mod show;
 mod supervised;
 mod supervised_record;
 mod supervisor;
+mod surroundings;
 mod systemd;
 mod timer;
 
@@ -132,6 +133,7 @@ pub use crate::show::{
 };
 pub use crate::supervised::{JOB_SUPERVISOR, Supervised};
 pub use crate::supervisor::{DETACHED, SUPERVISE_JOB, supervise_job};
+pub use crate::surroundings::{FROM_THE_CALLER, JobPath, OPEN_FILES, PATH};
 pub use crate::systemd::{
     DEFAULT_LIMIT, OOM_SCORE_ADJUST, SANDBOX_PROPERTIES, SETUP_EXIT_CODES, STOP_TIMED_OUT_KILLS,
     Systemd, start_args,
@@ -282,6 +284,9 @@ pub trait Os {
     fn observe(&self, name: &JobName) -> Observed;
     fn find_program(&self, dir: &Path, program: &str, path: Option<&str>) -> FoundProgram {
         find_program_from(dir, program, path)
+    }
+    fn path_for_a_job(&self, env: &BTreeMap<String, String>) -> JobPath {
+        JobPath::as_given(env)
     }
     fn stop(&self, name: &JobName) -> Result<(), Unreachable>;
     fn forget(&self, name: &JobName, stop_timeout: Option<Duration>) -> Result<(), ForgetError>;

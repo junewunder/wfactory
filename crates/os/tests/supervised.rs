@@ -5,7 +5,7 @@ mod support;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use os::{
@@ -49,7 +49,18 @@ fn a_process_made_only_to_start_a_job_for_the_test_that_kills_it() {
 }
 
 fn another_process_starting(unit: &Unit, by_the_program: &Path) -> Child {
-    command_in_world(std::env::args_os().next().unwrap(), unit.dir.path())
+    let test_program = std::env::args_os().next().unwrap();
+    starting_a_job(
+        command_in_world(test_program, unit.dir.path()),
+        unit,
+        by_the_program,
+    )
+    .spawn()
+    .unwrap()
+}
+
+fn starting_a_job(mut starter: Command, unit: &Unit, by_the_program: &Path) -> Command {
+    starter
         .args([
             "--exact",
             "a_process_made_only_to_start_a_job_for_the_test_that_kills_it",
@@ -60,9 +71,8 @@ fn another_process_starting(unit: &Unit, by_the_program: &Path) -> Child {
         .env(STARTS_IT_BY, by_the_program)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .unwrap()
+        .process_group(0);
+    starter
 }
 
 fn started_by_another_process(unit: &Unit) -> Child {
@@ -109,6 +119,97 @@ fn a_job_goes_on_after_the_process_group_that_started_it_is_killed_and_is_found_
 
     unit.os.stop(&unit.name).unwrap();
     assert_eq!(unit.ended().how, How::Signaled { signal: 15 });
+}
+
+fn said_by_a_job_of_a_shell_that(does: &str, unit: &Unit, script: &str) -> String {
+    let mut shell = command_in_world("sh", unit.dir.path());
+    shell
+        .args(["-c", &format!("{does}; exec \"$0\" \"$@\"")])
+        .arg(std::env::args_os().next().unwrap())
+        .env(STARTS_THE_SCRIPT, script);
+    let starter = starting_a_job(shell, unit, Path::new(SUPERVISOR))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(starter.status.success(), "{starter:?}");
+    assert_eq!(unit.ended().how, How::Exited { code: 0 });
+    std::fs::read_to_string(unit.output()).unwrap()
+}
+
+#[test]
+fn a_job_sees_six_variables_of_its_caller_and_no_other_nor_its_path() {
+    let unit = Unit::new("clean");
+    let sets = "export MADE_UP=of-the-caller LANG=made-up-language PATH=\"$PATH:/made-up/bin\"";
+    let said = said_by_a_job_of_a_shell_that(sets, &unit, "exec env");
+    let set_by_a_shell = ["PWD", "OLDPWD", "SHLVL", "_"];
+    for line in said.lines() {
+        let (name, _) = line.split_once('=').unwrap();
+        assert!(
+            os::FROM_THE_CALLER.contains(&name)
+                || name == os::PATH
+                || set_by_a_shell.contains(&name),
+            "{name} reached the job: {said}"
+        );
+    }
+    assert!(said.contains("LANG=made-up-language\n"), "{said}");
+    assert!(!said.contains("/made-up/bin"), "{said}");
+}
+
+#[test]
+fn a_job_started_with_256_open_files_may_open_10240_or_what_the_hard_limit_allows() {
+    let unit = Unit::new("openfiles");
+    let said = said_by_a_job_of_a_shell_that("ulimit -Sn 256", &unit, "ulimit -Sn; ulimit -Hn");
+    let (soft, hard) = said.trim().split_once('\n').unwrap();
+    let hard = hard.parse().unwrap_or(u64::MAX);
+    assert_eq!(soft.parse(), Ok(hard.min(10240)), "{said}");
+}
+
+fn asking_for_a_tool_in(unit: &Unit, home: &Path, given: &Path) -> JobSpec {
+    let path = format!("{}:/usr/bin:/bin", given.display());
+    let mut spec = unit.spec(&["wf-test-tool"]);
+    spec.env = [("HOME", home.display().to_string()), (os::PATH, path)]
+        .map(|(name, value)| (name.to_owned(), value))
+        .into();
+    spec
+}
+
+#[test]
+fn on_a_mac_a_tool_in_the_homes_cargo_folder_runs_unless_the_given_path_has_one() {
+    let first = Unit::new("mactools");
+    let dir = first.dir.path();
+    let (home, given) = (dir.join("home"), dir.join("given"));
+    let tools = home.join(".cargo/bin");
+    let says = |folder: &Path, word: &str| {
+        let script = format!("#!/bin/sh\necho {word}\n");
+        os::write_program(folder.join("wf-test-tool"), script).unwrap();
+    };
+    says(&tools, "of-the-home");
+    let mac = first.os.clone().on_a_mac_with(MacPrograms::default());
+    let second = first.beside(format!("{}-again", first.name));
+    for (unit, word) in [(&first, "of-the-home\n"), (&second, "of-the-path\n")] {
+        let spec = asking_for_a_tool_in(unit, &home, &given);
+        assert!(mac.path_for_a_job(&spec.env).added.contains(&tools));
+        mac.start(&spec).unwrap();
+        unit.ended();
+        assert_eq!(std::fs::read_to_string(unit.output()).unwrap(), word);
+        says(&given, "of-the-path");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn on_linux_no_folder_is_added_to_the_path_of_a_job() {
+    let unit = Unit::new("linuxtools");
+    let home = unit.dir.path().join("home");
+    os::write_program(home.join(".cargo/bin/wf-test-tool"), "#!/bin/sh\n").unwrap();
+    let spec = asking_for_a_tool_in(&unit, &home, &unit.dir.path().join("given"));
+    let path = unit.os.path_for_a_job(&spec.env);
+    assert_eq!(path, os::JobPath::as_given(&spec.env));
+    let refused = unit.os.start(&spec).unwrap_err();
+    assert_eq!(
+        os::missing_program(&unit.os, &spec, &refused).as_deref(),
+        Some("wf-test-tool")
+    );
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use jobs::{Ended, Job};
-use os::FoundProgram;
+use os::{FoundProgram, PATH};
 use serde::{Deserialize, Serialize};
 use tracker::Cause;
 
@@ -10,7 +10,6 @@ use crate::{Cx, Error, Stop};
 
 pub const CHECK_PROGRAMS_STEP: &str = "check_programs";
 
-const PATH: &str = "PATH";
 const NOT_RUN_BY_ENV: [i32; 2] = [126, 127];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
@@ -81,7 +80,7 @@ impl Cx<'_> {
         tree: &Path,
         checks: &[RunCheck],
     ) -> Option<MissingCheckProgram> {
-        let passed = self.passed_env.get(PATH).cloned();
+        let passed = self.os.path_for_a_job(self.passed_env).path;
         let own = std::env::var(PATH).ok();
         checks.iter().find_map(|check| {
             let program = check.command.first()?;
@@ -112,11 +111,13 @@ impl Cx<'_> {
             _ => None,
         };
         let never_launched = if job.spec.sandbox.is_some() {
-            let own = std::env::var(PATH).ok();
-            let path = self.passed_env.get(PATH).or(own.as_ref());
-            let path = path.map(String::as_str);
+            let passed = self.os.path_for_a_job(self.passed_env).path;
+            let path = passed.or_else(|| std::env::var(PATH).ok());
             exit.is_some_and(|code| NOT_RUN_BY_ENV.contains(&code))
-                && self.os.find_program(&job.spec.dir, program, path) != FoundProgram::Runnable
+                && self
+                    .os
+                    .find_program(&job.spec.dir, program, path.as_deref())
+                    != FoundProgram::Runnable
         } else {
             let the_session_can_mend_it =
                 exit.is_some() && a_session_may_write(program, &job.spec.dir);

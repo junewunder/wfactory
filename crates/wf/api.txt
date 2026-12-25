@@ -1466,6 +1466,8 @@ field os::services::ServiceSeen::restarts: u32
 field os::services::ServiceSeen::started_at: Option<jiff::Timestamp>
 field os::services::ServiceSeen::state: os::services::ServiceState
 field os::services::ServiceSeen::waited_to_restart: std::time::Duration
+field os::surroundings::JobPath::added: Vec<std::path::PathBuf>
+field os::surroundings::JobPath::path: Option<String>
 field os::timer::TimedCommand::at: jiff::Timestamp
 field os::timer::TimedCommand::command: Vec<String>
 field os::timer::TimedCommand::description: String
@@ -3003,6 +3005,7 @@ fn os::Os::memory_total(&self) -> os::memory::Memory
 fn os::Os::names(&self, &str) -> Result<Vec<os::name::JobName>, os::Unreachable>
 fn os::Os::names_other_factories(&self) -> bool
 fn os::Os::observe(&self, &os::name::JobName) -> os::Observed
+fn os::Os::path_for_a_job(&self, &std::collections::BTreeMap<String, String>) -> os::surroundings::JobPath
 fn os::Os::picked_now(&self) -> Option<&dyn os::Os>
 fn os::Os::promised(&self) -> Result<Vec<os::promised::Promised>, os::Unreachable>
 fn os::Os::remove_timer(&self, &os::name::JobName) -> Result<(), os::service::InstallError>
@@ -3035,6 +3038,7 @@ fn os::promised::Admission::join_line(&self, &os::line::Ticket) -> Result<os::li
 fn os::promised::Admission::reserve(&self, &os::JobSpec) -> Result<os::reservation::Reservation, os::Unreachable>, in impl os::promised::Admission
 fn os::promised::Curve::most_from(&self, u32) -> u64, in impl os::promised::Curve
 fn os::promised::Curve::peak(&self) -> u64, in impl os::promised::Curve
+fn os::surroundings::JobPath::ending_in(self, impl IntoIterator<Item = std::path::PathBuf>) -> os::surroundings::JobPath, in impl os::surroundings::JobPath
 fn parse_issue(&str, &str) -> Result<Issue, lane::error::Error>
 fn parse_report_window(&str) -> Result<jiff::SignedDuration, String>
 fn plain_main(Revision) -> std::process::ExitCode
@@ -3484,6 +3488,7 @@ impl Clone for os::service::Lingering
 impl Clone for os::service::Service
 impl Clone for os::services::ServiceSeen
 impl Clone for os::services::ServiceState
+impl Clone for os::surroundings::JobPath
 impl Clone for os::timer::TimedCommand
 impl Clone for report::BeforeFirstEdit
 impl Clone for report::KindReport
@@ -4037,6 +4042,7 @@ impl Eq for os::service::Lingering
 impl Eq for os::service::Service
 impl Eq for os::services::ServiceSeen
 impl Eq for os::services::ServiceState
+impl Eq for os::surroundings::JobPath
 impl Eq for os::timer::TimedCommand
 impl Eq for report::LoggedCall
 impl Eq for report::LoggedEnd
@@ -4504,6 +4510,7 @@ impl PartialEq for os::service::Lingering
 impl PartialEq for os::service::Service
 impl PartialEq for os::services::ServiceSeen
 impl PartialEq for os::services::ServiceState
+impl PartialEq for os::surroundings::JobPath
 impl PartialEq for os::timer::TimedCommand
 impl PartialEq for report::BeforeFirstEdit
 impl PartialEq for report::KindReport
@@ -5291,6 +5298,7 @@ impl std::fmt::Debug for os::service::Lingering
 impl std::fmt::Debug for os::service::Service
 impl std::fmt::Debug for os::services::ServiceSeen
 impl std::fmt::Debug for os::services::ServiceState
+impl std::fmt::Debug for os::surroundings::JobPath
 impl std::fmt::Debug for os::timer::TimedCommand
 impl std::fmt::Debug for report::BeforeFirstEdit
 impl std::fmt::Debug for report::KindReport
@@ -5832,6 +5840,7 @@ struct os::reservation::Reservation, unnamed
 struct os::reservation::Reserved, unnamed
 struct os::service::Service, unnamed
 struct os::services::ServiceSeen, unnamed
+struct os::surroundings::JobPath, unnamed
 struct os::timer::TimedCommand, unnamed
 struct report::BeforeFirstEdit, open
 struct report::KindReport, open

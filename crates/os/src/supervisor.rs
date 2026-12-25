@@ -20,6 +20,7 @@ use crate::run::{call_began, call_ended};
 use crate::supervised_record::{
     FileOfAJobAround, JobFolder, Record, SeenRunning, alone_with_the_records, is_folder_of_a_job,
 };
+use crate::surroundings::raise_open_files;
 use crate::{End, How, Ps, RUNNING_IMAGE, program_in_dir};
 
 pub const SUPERVISE_JOB: &str = "supervise-job";
@@ -99,6 +100,11 @@ fn supervise(folder: &JobFolder) -> Result<()> {
     let mut record = record_in(folder)?;
     if record.state != State::Starting {
         return end_what_its_supervisor_left(folder);
+    }
+    if let Err(error) = raise_open_files() {
+        folder.note(&format!(
+            "its limit of open files could not be raised: {error}"
+        ));
     }
     let running = Order::given().and_then(|order| {
         let began = BothClocks::now();
@@ -209,6 +215,7 @@ impl Order {
         Command::new(program_in_dir(&program.into(), &self.dir))
             .args(arguments)
             .current_dir(&self.dir)
+            .env_clear()
             .envs(&self.env)
             .stdin(Stdio::null())
             .stdout(output)
