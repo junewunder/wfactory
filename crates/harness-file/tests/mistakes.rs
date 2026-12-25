@@ -292,6 +292,7 @@ fn a_line_without_an_equals_sign_hides_no_mistake_below_it() {
         "\"time\": \"10m\",",
         "time \"10m\"",
         "time",
+        ".time \"10m\"",
     ] {
         assert_told(
             &check(&format!("command = \"make\"\n{line}\n{below}")),
@@ -307,6 +308,15 @@ fn a_line_without_an_equals_sign_hides_no_mistake_below_it() {
         );
     }
     assert_told(
+        "format = 1\n[check.lint]\ncommand = \"make\"\n./build.sh\ntime = 10\n[job.build]\ntime = 20\n",
+        &[
+            "wf.toml:4: check.lint../build.sh: missing value for key",
+            "wf.toml:5: check.lint.time: 10 has no unit",
+            "wf.toml:6: job.build.command: this is missing",
+            "wf.toml:7: job.build.time: 20 has no unit",
+        ],
+    );
+    assert_told(
         &check("command[ = \"\"\"\nmake\n\"\"\"\ntime = 10"),
         &[
             "wf.toml:3: check.lint.command[: key with no value",
@@ -318,6 +328,53 @@ fn a_line_without_an_equals_sign_hides_no_mistake_below_it() {
         &[
             "wf.toml:3: check.lint.command: key with no value",
             "wf.toml:6: check.lint.time: 10 has no unit",
+        ],
+    );
+}
+
+#[test]
+fn a_stray_text_mark_is_told_on_its_own_line_and_hides_no_mistake_below_it() {
+    for stray in ["\"\"\"", "'''", "\"\"\"make", "a.\"\"\""] {
+        for command in ["\"make\"", "\"\"\"\nmake\n\"\"\"", "'''\nmake\n'''"] {
+            let text = check(&format!(
+                "command = \"make\"\n{stray}\ntime = 10\n[job.build]\ncommand = {command}\ntime = \"1m\"\nretries = 3"
+            ));
+            let last = text.lines().count();
+            assert_told(
+                &text,
+                &[
+                    "wf.toml:4: check.lint",
+                    "wf.toml:5: check.lint.time: 10 has no unit",
+                    &format!("wf.toml:{last}: job.build.retries: there is no such key"),
+                ],
+            );
+        }
+    }
+    for mark in ["\"\"\"", "'''"] {
+        assert_told(
+            &check(&format!("command = \"make\"\ntime = 10\n{mark}")),
+            &[
+                "wf.toml:4: check.lint.time: 10 has no unit",
+                "wf.toml:5: check.lint: key with no value",
+            ],
+        );
+    }
+    assert_told(
+        &check("foo\n\"\"\"\ncommand = \"\"\ntime = 10\n\"\"\" = 4\nretries = 3"),
+        &[
+            "wf.toml:3: check.lint.foo: key with no value",
+            "wf.toml:4: check.lint: keys cannot be multi-line",
+            "wf.toml:5: check.lint.command: this names no program",
+            "wf.toml:6: check.lint.time: 10 has no unit",
+            "wf.toml:7: check.lint: ",
+            "wf.toml:8: check.lint.retries: there is no such key",
+        ],
+    );
+    assert_told(
+        &check("command = \"make\"\ntime = \"1m\"\nenv = { \"\"\"\nA\"\"\" = \"1\" }\nretries = 3"),
+        &[
+            "wf.toml:5: check.lint.env: keys cannot be multi-line",
+            "wf.toml:7: check.lint.retries: there is no such key",
         ],
     );
 }

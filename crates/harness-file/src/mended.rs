@@ -5,17 +5,19 @@ use toml::de::{DeTable, DeValue, Error};
 use crate::open_value::{self, Entries};
 use crate::{check, job, runs};
 
-const ENDS_THE_FILE_FOR_TOML: [&str; 3] = [
+const ENDS_THE_FILE_FOR_TOML: &[&str] = &[
     "key with no value",
+    "missing value for key",
     "unclosed table",
     "unclosed array table",
 ];
-const OF_AN_OPEN_VALUE: [&str; 3] = [
+const OF_AN_OPEN_VALUE: &[&str] = &[
     "unclosed array",
     "unclosed inline table",
     "invalid multi-line",
 ];
 const OF_AN_EMPTY_NAME: &str = "unquoted keys cannot be empty";
+const OF_A_KEY_IN_LONG_TEXT: &str = "keys cannot be multi-line";
 const LIST_END: &str = "]";
 
 pub(crate) struct Unreadable {
@@ -46,36 +48,35 @@ impl Mended {
         let mut emptied = BTreeSet::new();
         loop {
             let (_, errors) = DeTable::parse_recoverable(&mended.text);
-            if !mended.mend_lines(&errors, &mut emptied) && !mended.end_a_value(&errors) {
+            if !mended.mend_first(&errors, &mut emptied) && !mended.end_a_value(&errors) {
                 return mended;
             }
         }
     }
 
-    fn mend_lines(&mut self, errors: &[Error], emptied: &mut BTreeSet<usize>) -> bool {
-        let stops = errors
-            .iter()
-            .filter(|error| ends_the_file(error.message()) || self.is_in_a_broken_header(error));
-        let mut stops: Vec<(usize, &str)> = stops
+    fn mend_first(&mut self, errors: &[Error], emptied: &mut BTreeSet<usize>) -> bool {
+        let stops = errors.iter().filter(|error| {
+            ends_the_file(error.message())
+                || self.is_in_a_broken_header(error)
+                || self.is_a_key_over_many_lines(error)
+        });
+        let first = stops
             .map(|error| (self.line_of(error), error.message()))
             .filter(|(line, _)| !emptied.contains(line))
-            .collect();
-        stops.sort_by_key(|(line, _)| *line);
-        stops.dedup_by_key(|(line, _)| *line);
-        for (index, (line, wrong)) in stops.iter().enumerate() {
-            let is_in_a_value_mended_now = index > 0 && self.entries.line_of(*line) != *line;
-            if !is_in_a_value_mended_now {
-                self.mend(*line, wrong, emptied);
-            }
+            .min_by_key(|(line, _)| *line);
+        if let Some((line, wrong)) = first {
+            self.mend(line, wrong, emptied);
         }
-        !stops.is_empty()
+        first.is_some()
     }
 
     fn mend(&mut self, line: usize, wrong: &str, emptied: &mut BTreeSet<usize>) {
         let is_mended_before = self.unreadable.iter().any(|before| before.line == line);
+        let opens_text = wrong.starts_with(OF_A_KEY_IN_LONG_TEXT);
+        let as_entry = |written| (!opens_text).then(|| entry(written)).flatten();
         let instead = (!is_mended_before)
             .then(|| self.line(line))
-            .and_then(|written| header(written, line).or_else(|| entry(written)));
+            .and_then(|written| header(written, line).or_else(|| as_entry(written)));
         if !is_mended_before {
             self.unreadable.push(Unreadable {
                 line,
@@ -154,6 +155,19 @@ impl Mended {
         } else {
             self.entries.line_of(line) == line && has_junk_before()
         }
+    }
+
+    fn is_a_key_over_many_lines(&self, error: &Error) -> bool {
+        let Some(key) = error.span() else {
+            return false;
+        };
+        let line = self.line_at(key.start);
+        let before = self.text.get(..key.start).unwrap_or_default();
+        let is_in_a_value = self.entries.line_of(line) != line
+            || before.rsplit('\n').next().unwrap_or_default().contains('=');
+        error.message().starts_with(OF_A_KEY_IN_LONG_TEXT)
+            && line != self.line_at(key.end)
+            && !is_in_a_value
     }
 
     pub(crate) fn is_header(&self, line: usize) -> bool {
