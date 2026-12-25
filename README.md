@@ -136,7 +136,9 @@ It also sets the Claude Code hooks that call what the factory registers
 with `on_hook` and `guard`, tell each session the lines it adds with
 `start_line`, and with `tells_of_named_issues` say where an issue stands
 when a prompt names it. With `tells_the_person_when_tools_are_missing` they
-tell you when wf's tools do not reach your session, and why.
+tell you when wf's tools do not reach your session, and why. With
+`fetches_the_branch_every` they fetch the default branch in the background
+and tell your session when it moved.
 The toy below is the exception: it works a repo of its own seeding, so it
 is installed with `cargo install`.
 

@@ -760,6 +760,16 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A line says facts about this checkout, never a question that is open, and never comes from `status`.
      A text over `Factory::start_text_bytes` loses its lines of lowest rank first, and the start waits less than a second: a line left out for either reason, or since it failed, is named in the text.
      A function of the factory's own runs git through what it is given, which reaches no remote and stops git when the time is over.
+   - sessions that work for hours while lanes land, and meet the conflict at the last step → `Factory::fetches_the_branch_every`, which is off until a factory calls it.
+     The default branch is fetched at a session's start and then, while a person's session is active, at most once per interval for all sessions of the repository together.
+     The fetch runs as a unit of the service manager, so no hook waits for the remote; it asks nobody for a password, ends after two minutes, and one that failed is not tried again before the interval has passed.
+     It moves the branch's remote-tracking ref and leaves `FETCH_HEAD` alone, and the age `DISTANCE` tells counts it.
+     When the branch has moved, the next tool call's answer says how many commits since the session's start the checkout lacks, and names those that touch files changed there, committed or not.
+     The first move is told whatever it touches, later ones only when a commit not named before touches such a file.
+     A file changed after a look counts at the next move.
+     A subagent and a lane's session are told nothing, and wf never rebases, merges or pulls for it.
+     The look has to fit in the half second a handler gets after a tool call: give `after_tool` more time with `Factory::hook_limits` where `git diff` is slow.
+     A fetch that failed is logged as `branch_fetch.failed`.
    - people who ask a session about an issue a lane already has → `Factory::tells_of_named_issues`, in a factory with an issue lane.
      A prompt that names an issue, as `#812` or by a link to it, brings one line on each whose unit is held, paused, waiting to land, landing, done or stuck.
      A unit whose pull request is open waits to land, unless GitHub's answer or a fix under way says otherwise.

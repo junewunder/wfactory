@@ -242,6 +242,7 @@ pub struct Setup {
     pub guards: Vec<Printable>,
     pub start_lines: Vec<Printable>,
     pub tells_of_named_issues: bool,
+    pub fetches_the_branch_every: Option<Time>,
     pub news_moved: Vec<NewsMoved>,
     pub sends_messages: bool,
     pub holds_messages: bool,
@@ -783,6 +784,12 @@ impl Setup {
             rows.push(fact(
                 "named issues",
                 "a session whose prompt names an issue is told where its unit stands",
+            ));
+        }
+        if let Some(every) = &self.fetches_the_branch_every {
+            rows.push(fact(
+                "default branch",
+                format!("fetched in the background every {every} while people's sessions are active, and a session is told when it moved"),
             ));
         }
         rows.extend(self.news_moved.iter().map(|moved| {

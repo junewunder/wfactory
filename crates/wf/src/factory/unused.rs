@@ -108,6 +108,7 @@ impl Factory {
                 .scheduled
                 .iter()
                 .any(|function| function.name == REMOTE_BRANCHES_FUNCTION),
+            "fetches_the_branch_every" => by_factory(&self.fetches_the_branch_every),
             "holds_messages_in" => self.quiet_hours.is_some(),
             "job_outputs_at_most" => by_factory(&self.job_outputs_at_most),
             "keeps_the_choice_of_worker" => by_factory(&self.keeps_the_choice_of_worker),
@@ -192,6 +193,9 @@ mod tests {
     const CALLS: &[(&str, Makes)] = &[
         ("deletes_landed_remote_branches_every", |f| {
             f.deletes_landed_remote_branches_every(SignedDuration::from_hours(1))
+        }),
+        ("fetches_the_branch_every", |f| {
+            f.fetches_the_branch_every(SignedDuration::from_hours(1))
         }),
         ("holds_messages_in", |f| f.holds_messages_in(|| None)),
         ("job_outputs_at_most", |f| f.job_outputs_at_most(1)),

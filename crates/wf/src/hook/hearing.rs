@@ -107,7 +107,7 @@ pub fn note_where_a_handler_panics() {
 
 pub fn hear(
     hooked: &[&Hooked],
-    wfs_own: Option<(String, Ask<Answer>)>,
+    wfs_own: impl IntoIterator<Item = (String, Ask<Answer>)>,
     event: &Arc<Event>,
     surroundings: &Surroundings,
     limit: Duration,

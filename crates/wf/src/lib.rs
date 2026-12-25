@@ -3,6 +3,7 @@
 mod asked_for;
 mod awake;
 mod backup;
+mod branch_fetch;
 mod cache_view;
 mod changes;
 mod checkout_files;
