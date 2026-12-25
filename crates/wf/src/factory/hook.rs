@@ -112,11 +112,13 @@ impl Factory {
 
     pub fn guard(mut self, guard: Guard) -> Factory {
         self.guards.add(guard);
+        self.guards.add_those_of_wf();
         self
     }
 
     pub fn guard_pack(mut self, pack: Pack) -> Factory {
         self.guards.add_pack(pack);
+        self.guards.add_those_of_wf();
         self
     }
 

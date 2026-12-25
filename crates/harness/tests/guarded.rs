@@ -288,6 +288,11 @@ fn recorded() -> Vec<Recorded> {
             |_| runs("wfactory guards allow k7qmx"),
             Refuses("Only a person"),
         ),
+        same(
+            "reaches-into-wf",
+            |_| runs("systemctl --user stop wf-0a1b2c3d-36.service"),
+            Refuses("a service of another factory"),
+        ),
         watched(
             "uncommitted",
             |world| world.write("tracked", "changed\n"),

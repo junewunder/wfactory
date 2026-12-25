@@ -230,7 +230,8 @@ fn a_guard_that_is_not_declared_is_refused_with_the_names_of_those_that_are() {
     let refused = World::new().tries(&["no-shed"]);
     assert_eq!(refused.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("no-shred, generated, jams"),
+        String::from_utf8_lossy(&refused.stderr)
+            .contains("no-shred, reaches-into-wf, generated, jams"),
         "{refused:?}"
     );
 }

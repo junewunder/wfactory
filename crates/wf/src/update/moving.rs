@@ -20,7 +20,7 @@ use crate::job_run;
 use crate::output::{Output, Render};
 use crate::wf_source::{MANIFEST_NAME, Manifests, PACKAGE, Source, crates_used};
 
-const UPDATES_DIR: &str = "update";
+pub(crate) const UPDATES_DIR: &str = "update";
 const BRANCHES: &str = "wf-update/";
 const TREE: &str = "tree";
 const TARGET: &str = "target";

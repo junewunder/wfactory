@@ -1,0 +1,333 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+use serde_json::{Value, json};
+use test_services::command_in_world;
+
+const GUARDS: (&str, &str) = ("HOOK_PACKS", "ready=no-verify");
+
+struct World {
+    dir: tempfile::TempDir,
+}
+
+#[derive(Clone, Copy)]
+enum Who {
+    SomeoneOpened,
+    TheLaneOf(u32),
+}
+
+impl World {
+    fn new() -> World {
+        let world = World {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        std::fs::create_dir(world.dir.path().join("repo")).unwrap();
+        world.git(&["init", "-q", "-b", "main"]);
+        world.git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        for unit in [1, 2] {
+            let branch = format!("wf/unit-{unit}");
+            let tree = format!(".wf/work/unit-{unit}-a1");
+            world.git(&["worktree", "add", "-q", "-b", &branch, &tree]);
+        }
+        wf::add_unit(&world.at(".wf"), "Greet", "", "unit").unwrap();
+        wf::add_unit(&world.at(".wf"), "Greet again", "", "unit").unwrap();
+        world.git(&["update-ref", "refs/wf/candidate/t2.a1", "HEAD"]);
+        world
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("repo")
+            .join(path)
+    }
+
+    fn scratch(&self) -> PathBuf {
+        self.at("../scratch")
+    }
+
+    fn git(&self, args: &[&str]) {
+        let ran = Command::new("git")
+            .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
+            .args(args)
+            .current_dir(self.dir.path().join("repo"))
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+    }
+
+    fn prefix_of(state_dir: &std::path::Path) -> String {
+        let store = store::Store::open_to_read(&state_dir.join(wf::DATABASE_FILE)).unwrap();
+        jobs::name_prefix(&store.id().to_string())
+    }
+
+    fn command(&self, who: Who, settings: &[(&str, &str)], args: &[&str]) -> Command {
+        let mut command = command_in_world(env!("CARGO_BIN_EXE_hook-factory"), self.dir.path());
+        command
+            .args(args)
+            .current_dir(self.at(""))
+            .env("HOOK_LIMIT_MS", "60000")
+            .env_remove("CLAUDE_PROJECT_DIR")
+            .env_remove("WF_UNIT")
+            .env_remove("WF_ATTEMPT")
+            .env_remove("WF_EFFECT");
+        if let Who::TheLaneOf(unit) = who {
+            command
+                .env("WF_STATE_DIR", self.at(".wf"))
+                .env("WF_UNIT", unit.to_string())
+                .env("WF_ATTEMPT", "1")
+                .env("WF_EFFECT", "1");
+        }
+        command.envs(settings.iter().copied());
+        command
+    }
+
+    fn hears(&self, who: Who, settings: &[(&str, &str)], call: &Value) -> Option<String> {
+        let folder = match who {
+            Who::SomeoneOpened => self.at(""),
+            Who::TheLaneOf(unit) => self.at(&format!(".wf/work/unit-{unit}-a1")),
+        };
+        let mut event = json!({
+            "session_id": "s1", "cwd": folder, "hook_event_name": "PreToolUse",
+        });
+        for (name, value) in call.as_object().unwrap() {
+            event[name] = value.clone();
+        }
+        let mut hook = self
+            .command(who, settings, &["hook", "claude-code"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = hook.stdin.take().unwrap();
+        stdin.write_all(event.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        let output = hook.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let log = self.command(who, settings, &["log", "--json"]).output();
+        let log = String::from_utf8(log.unwrap().stdout).unwrap();
+        assert!(!log.contains("guard.broke"), "{log}");
+        if output.stdout.is_empty() {
+            return None;
+        }
+        let said: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let said = &said["hookSpecificOutput"];
+        assert_eq!(said["permissionDecision"], "deny", "{said}");
+        let reason = said["permissionDecisionReason"].as_str().unwrap();
+        Some(reason.to_owned())
+    }
+
+    fn refusal(&self, who: Who, command: &str) -> Option<String> {
+        self.hears(who, &[GUARDS], &runs(command))
+    }
+
+    fn refuses(&self, who: Who, command: &str, names: &str) {
+        let refused = self.refusal(who, command);
+        let refused = refused.unwrap_or_else(|| panic!("{command} passed"));
+        assert!(refused.contains(names), "{command}: {refused}");
+    }
+
+    fn passes(&self, who: Who, command: &str) {
+        assert_eq!(self.refusal(who, command), None, "{command}");
+    }
+}
+
+fn runs(command: &str) -> Value {
+    json!({"tool_name": "Bash", "tool_input": {"command": command}})
+}
+
+fn edits(file: &std::path::Path) -> Value {
+    json!({
+        "tool_name": "Edit",
+        "tool_input": {"file_path": file, "old_string": "a", "new_string": "b"},
+    })
+}
+
+#[test]
+fn stopping_a_service_is_refused_with_the_command_of_the_factory_it_belongs_to() {
+    let world = World::new();
+    let prefix = World::prefix_of(&world.at(".wf"));
+    let tail = prefix.trim_start_matches("wf-").trim_end_matches('-');
+    let who = Who::SomeoneOpened;
+    let job = format!("systemctl --user stop {prefix}36.service");
+    world.refuses(who, &job, " job stop 36`");
+    world.refuses(Who::TheLaneOf(1), &job, " job stop 36`");
+    let keeper = format!("systemctl --user disable --now wf-keeper-{tail}.service");
+    world.refuses(who, &keeper, " down`");
+    let planned = format!("systemctl --user kill wf-at-{tail}-4");
+    world.refuses(who, &planned, " at cancel 4`");
+    world.refuses(who, "systemctl --user stop 'wf-*'", " down`");
+    world.refuses(
+        who,
+        "systemctl --user stop wf-ab12-36.service",
+        "a service of another factory",
+    );
+    world.passes(who, &format!("systemctl --user status {prefix}36.service"));
+    world.passes(who, "systemctl --user stop paper-feeder.service");
+    world.passes(who, "hook-factory job stop 36");
+    world.passes(who, "hook-factory down");
+}
+
+#[test]
+fn a_listed_factory_is_named_when_a_service_of_it_is_to_be_stopped() {
+    let world = World::new();
+    let theirs = world.at("../theirs");
+    std::fs::create_dir(&theirs).unwrap();
+    let made = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&theirs)
+        .status();
+    assert!(made.unwrap().success());
+    let added = world
+        .command(Who::SomeoneOpened, &[], &["tracker", "add", "Greet"])
+        .current_dir(&theirs)
+        .output()
+        .unwrap();
+    assert!(added.status.success(), "{added:?}");
+    let state = theirs.canonicalize().unwrap().join(".wf");
+    let stop = format!("systemctl --user stop {}7", World::prefix_of(&state));
+    let refused = world.refusal(Who::SomeoneOpened, &stop).unwrap();
+    assert!(
+        refused.contains("another factory, hook-factory"),
+        "{refused}"
+    );
+    assert!(refused.contains(&*state.to_string_lossy()), "{refused}");
+    assert!(refused.contains("hook-factory job stop 7"), "{refused}");
+}
+
+#[test]
+fn the_state_directory_is_read_and_never_written() {
+    let world = World::new();
+    let who = Who::SomeoneOpened;
+    world.passes(
+        who,
+        "sqlite3 -readonly .wf/state.db \"select id from unit\"",
+    );
+    world.passes(who, "cat .wf/state.db > copy.db");
+    world.passes(who, "cp .wf/state.db copy.db && ls .wf/jobs");
+    let update = "sqlite3 .wf/state.db \"update unit set state = 'done'\"";
+    world.refuses(who, update, "sqlite3 -readonly");
+    world.refuses(
+        who,
+        "cd .wf && sqlite3 state.db 'vacuum'",
+        "sqlite3 -readonly",
+    );
+    world.refuses(who, "rm -rf .wf/jobs", "state directory");
+    world.refuses(who, "echo a > .wf/log.db", "state directory");
+    world.refuses(
+        Who::TheLaneOf(1),
+        "sqlite3 \"$WF_STATE_DIR/state.db\" 'vacuum'",
+        "sqlite3 -readonly",
+    );
+    world.passes(who, "git worktree remove --force .wf/update/0123/tree");
+}
+
+#[test]
+fn a_state_directory_the_session_chose_is_its_own_and_the_factorys_stays_guarded() {
+    let world = World::new();
+    std::fs::create_dir(world.scratch()).unwrap();
+    let scratch = world.scratch().canonicalize().unwrap();
+    wf::add_unit(&scratch, "Try", "", "unit").unwrap();
+    let chosen = scratch.to_string_lossy().into_owned();
+    let settings = [GUARDS, ("WF_STATE_DIR", chosen.as_str())];
+    let says = |command: &str| world.hears(Who::SomeoneOpened, &settings, &runs(command));
+    let prefix = World::prefix_of(&scratch);
+    for own in [
+        "sqlite3 \"$WF_STATE_DIR/state.db\" 'vacuum'",
+        "rm -rf \"$WF_STATE_DIR/jobs\"",
+        &format!("systemctl --user stop {prefix}1.service"),
+    ] {
+        assert_eq!(says(own), None, "{own}");
+    }
+    assert!(says("sqlite3 .wf/state.db 'vacuum'").is_some());
+    let by_the_call = format!("WF_STATE_DIR={chosen} sqlite3 {chosen}/state.db 'vacuum'");
+    world.passes(Who::SomeoneOpened, &by_the_call);
+}
+
+#[test]
+fn a_lanes_session_changes_its_own_work_tree_and_no_other() {
+    let world = World::new();
+    let lane = Who::TheLaneOf(1);
+    let own = world.at(".wf/work/unit-1-a1/a.txt");
+    let other = world.at(".wf/work/unit-2-a1/a.txt");
+    assert_eq!(world.hears(lane, &[GUARDS], &edits(&own)), None);
+    for who in [lane, Who::SomeoneOpened] {
+        let refused = world.hears(who, &[GUARDS], &edits(&other)).unwrap();
+        assert!(refused.contains("tracker tell 2"), "{refused}");
+    }
+    world.passes(lane, "echo a > a.txt && git add -A && git commit -m a");
+    world.passes(lane, "git -C ../unit-2-a1 status && cat ../unit-2-a1/a.txt");
+    world.refuses(lane, "git -C ../unit-2-a1 reset HEAD~1", "of unit 2");
+    world.refuses(lane, "git branch -M wf/unit-2 mine", "of unit 2");
+    world.refuses(lane, "rm ../unit-2-a1/a.txt", "of unit 2");
+}
+
+#[test]
+fn an_opened_session_changes_the_work_tree_of_the_unit_it_took() {
+    let world = World::new();
+    let who = Who::SomeoneOpened;
+    let change = |unit: u32| format!("git -C .wf/work/unit-{unit}-a1 commit -am a");
+    world.refuses(who, &change(1), "of unit 1");
+    let took = ["tracker", "claim", "--holder", "claude-session-s1"];
+    let took = world.command(who, &[], &took).output().unwrap();
+    assert!(took.status.success(), "{took:?}");
+    world.passes(who, &change(1));
+    world.refuses(who, &change(2), "of unit 2");
+}
+
+#[test]
+fn refs_of_wf_are_not_moved_or_deleted_but_read() {
+    let world = World::new();
+    let who = Who::SomeoneOpened;
+    let candidate = "refs/wf/candidate/t2.a1";
+    world.passes(who, "git for-each-ref refs/wf/");
+    world.passes(who, "git update-ref refs/wf/let-through/main/a HEAD");
+    world.passes(who, "git update-ref refs/heads/topic HEAD");
+    world.passes(who, "git update-ref refs/wf/not-there HEAD");
+    for command in [
+        format!("git update-ref -d {candidate}"),
+        format!("git update-ref {candidate} HEAD"),
+        format!("git push origin :{candidate}"),
+        format!("rm .git/{candidate}"),
+    ] {
+        world.refuses(who, &command, " tracker drop ");
+    }
+    world.refuses(
+        who,
+        "git for-each-ref --format='%(refname)' refs/wf | xargs -n1 git update-ref -d",
+        " tracker drop ID`",
+    );
+    let elsewhere = tempfile::tempdir().unwrap();
+    let made = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(elsewhere.path())
+        .status();
+    assert!(made.unwrap().success());
+    let there = elsewhere.path().display();
+    world.passes(who, &format!("git -C {there} update-ref -d {candidate}"));
+}
+
+#[test]
+fn it_holds_beside_any_other_guard_and_a_factory_can_drop_it() {
+    let world = World::new();
+    let who = Who::SomeoneOpened;
+    let writes = runs("rm -rf .wf/jobs");
+    assert_eq!(world.hears(who, &[], &writes), None);
+    let drops = [GUARDS, ("HOOK_DROPS_GUARD", "reaches-into-wf")];
+    assert_eq!(world.hears(who, &drops, &writes), None);
+    let listed = world.command(who, &[GUARDS], &["guards", "list"]).output();
+    let listed = String::from_utf8(listed.unwrap().stdout).unwrap();
+    let ours = listed
+        .split("\n\n")
+        .find(|one| one.starts_with("reaches-into-wf"));
+    assert!(
+        ours.unwrap().contains("wf, beside any other guard"),
+        "{listed}"
+    );
+}
