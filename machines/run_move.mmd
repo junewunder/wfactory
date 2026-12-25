@@ -1,0 +1,6 @@
+stateDiagram-v2
+    [*] --> settled
+    settled --> moving: tell
+    moving --> moving: tell
+    moving --> settled: arrive
+    moving --> settled: call_off
