@@ -12,7 +12,7 @@ use crate::calls::{Calls, NotedCall};
 use crate::command::place_of;
 use crate::git::{self, Baseline, Heads, KnownFile, Listed, Since};
 use crate::kept::{Folder, Locked};
-use crate::note::{self, Changed, Content, Session};
+use crate::note::{self, Changed, Content, Found, LookedAfter, Session};
 use crate::on_disk::{Budget, Seen, changed_at, look_at};
 use crate::path_text::AnyPath;
 use crate::whose::{When, whose};
@@ -135,7 +135,7 @@ impl Looker<'_> {
             opened: 0,
         };
         let mut files = Vec::new();
-        let mut found: BTreeMap<Session, Vec<Changed>> = BTreeMap::new();
+        let mut found: BTreeMap<Session, Found> = BTreeMap::new();
         for (path, candidate) in candidates {
             let path = PathBuf::from(path);
             let file = self.tree.folder().join(&path);
@@ -167,7 +167,7 @@ impl Looker<'_> {
                     (Some(_), None) => Content::NotRead,
                 };
                 for (session, whose) in whose(&here, &path, when) {
-                    found.entry(session).or_default().push(Changed {
+                    found.entry(session).or_default().changed.push(Changed {
                         work_tree: self.tree.folder().to_path_buf(),
                         path: path.clone(),
                         at: as_time(when.time())?,
@@ -189,12 +189,18 @@ impl Looker<'_> {
             work_tree = self.tree.top,
             uncommitted = uncommitted_files,
             opened = budget.opened,
-            changed = found.values().map(Vec::len).sum::<usize>(),
-            sessions = found.len(),
+            changed = found.values().map(|found| found.changed.len()).sum::<usize>(),
+            sessions = found.values().filter(|found| !found.changed.is_empty()).count(),
             "together.looked"
         );
-        for (session, changed) in found {
-            note::add_changes(self.locked, &session, changed)?;
+        for call in &here {
+            if let Some(looked_after) = self.looked_after(call, at)? {
+                let of_session = found.entry(call.session.clone()).or_default();
+                of_session.looked_after.push(looked_after);
+            }
+        }
+        for (session, found) in found {
+            note::add_what_a_look_found(self.locked, &session, found)?;
         }
         let baseline = Baseline {
             at,
@@ -207,6 +213,22 @@ impl Looker<'_> {
             !git::is_in(&self.tree, &call.work_tree) || call.ended.is_none_or(|ended| ended > at)
         });
         calls.write(self.locked)
+    }
+
+    fn looked_after(&self, call: &NotedCall, at: i64) -> anyhow::Result<Option<LookedAfter>> {
+        let nothing_to_compare_with = self.known.is_none() && call.beginning_was_missed();
+        let Some(id) = &call.id else {
+            return Ok(None);
+        };
+        if call.state.awaits_its_answer() || nothing_to_compare_with {
+            return Ok(None);
+        }
+        Ok(Some(LookedAfter {
+            call: id.clone(),
+            work_tree: self.tree.folder().to_path_buf(),
+            at: as_time(at)?,
+            had_ended: call.ended.is_some_and(|ended| ended <= at),
+        }))
     }
 
     fn committed_during(

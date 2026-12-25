@@ -1220,6 +1220,29 @@ pub struct RanIn {
     pub folder: Option<PathBuf>,
 }
 
+type IsThere = fn(&Path) -> bool;
+
+fn is_named_plainly(folder: &Path) -> bool {
+    folder.components().all(|part| {
+        let name = part.as_os_str().to_string_lossy();
+        !name.starts_with('-') && !name.contains(['$', '`', '*', '?'])
+    })
+}
+
+struct Found {
+    ran_in: RanIn,
+    itself_in_step: Option<usize>,
+}
+
+impl Found {
+    fn deeper(ran_in: RanIn) -> Found {
+        Found {
+            ran_in,
+            itself_in_step: None,
+        }
+    }
+}
+
 struct Step<'a> {
     commands: &'a [Simple],
     subshells: &'a [usize],
@@ -1242,29 +1265,44 @@ pub fn everything_ran(pipelines: &[Pipeline], variables: Variables) -> Vec<Ran> 
         subshells: &[],
         can_move_the_shell: false,
     });
-    ran_in_steps(steps, variables, None)
+    ran_in_steps(steps, variables, None, Path::is_dir)
         .into_iter()
-        .map(|found| found.ran)
+        .map(|found| found.ran_in.ran)
         .collect()
 }
 
 pub fn everything_ran_from(command: &str, folder: &Path) -> Vec<RanIn> {
-    ran_by_text(command, Variables::new(), Some(folder.to_path_buf()))
+    ran_by_text(
+        command,
+        Variables::new(),
+        Some(folder.to_path_buf()),
+        Path::is_dir,
+    )
 }
 
-fn ran_by_text(command: &str, variables: Variables, folder: Option<PathBuf>) -> Vec<RanIn> {
-    ran_in_steps(parts(command).parts.iter().map(Step::of), variables, folder)
+fn ran_by_text(
+    command: &str,
+    variables: Variables,
+    folder: Option<PathBuf>,
+    is_there: IsThere,
+) -> Vec<RanIn> {
+    let parts = parts(command).parts;
+    ran_in_steps(parts.iter().map(Step::of), variables, folder, is_there)
+        .into_iter()
+        .map(|found| found.ran_in)
+        .collect()
 }
 
 fn ran_in_steps<'a>(
     steps: impl Iterator<Item = Step<'a>>,
     mut variables: Variables,
     mut folder: Option<PathBuf>,
-) -> Vec<RanIn> {
+    is_there: IsThere,
+) -> Vec<Found> {
     let mut everything = Vec::new();
     let mut open: &[usize] = &[];
     let mut folders_outside: Vec<Option<PathBuf>> = Vec::new();
-    for step in steps {
+    for (nth, step) in steps.enumerate() {
         let still_open = open
             .iter()
             .zip(step.subshells)
@@ -1280,19 +1318,26 @@ fn ran_in_steps<'a>(
             let script = ran.as_ref().and_then(|ran| simple.shell_script(ran));
             let only_assigns = ran.is_none();
             let next_folder = match &ran {
-                Some(ran) if step.can_move_the_shell => ran.leaves_the_shell_in(folder.as_deref()),
+                Some(ran) if step.can_move_the_shell => {
+                    ran.leaves_the_shell_in(folder.as_deref(), is_there)
+                }
                 _ => folder.clone(),
             };
             let its_folder = folder.clone().filter(|_| !simple.starts_elsewhere());
-            everything.extend(ran.map(|ran| RanIn {
-                ran,
-                folder: its_folder.clone(),
+            everything.extend(ran.map(|ran| Found {
+                ran_in: RanIn {
+                    ran,
+                    folder: its_folder.clone(),
+                },
+                itself_in_step: Some(nth),
             }));
             for substitution in simple.words.iter().flat_map(|word| &word.substitutions) {
-                everything.extend(ran_by_text(substitution, variables.clone(), folder.clone()));
+                let ran = ran_by_text(substitution, variables.clone(), folder.clone(), is_there);
+                everything.extend(ran.into_iter().map(Found::deeper));
             }
             if let Some(script) = script {
-                everything.extend(ran_by_text(&script, assigned.clone(), its_folder));
+                let ran = ran_by_text(&script, assigned.clone(), its_folder, is_there);
+                everything.extend(ran.into_iter().map(Found::deeper));
             }
             if only_assigns {
                 variables = assigned;
@@ -1304,7 +1349,7 @@ fn ran_in_steps<'a>(
 }
 
 impl Ran {
-    fn leaves_the_shell_in(&self, folder: Option<&Path>) -> Option<PathBuf> {
+    fn leaves_the_shell_in(&self, folder: Option<&Path>, is_there: IsThere) -> Option<PathBuf> {
         if !matches!(self.program.as_str(), "cd" | "pushd" | "popd") {
             return folder.map(Path::to_path_buf);
         }
@@ -1326,7 +1371,7 @@ impl Ran {
             None if named.is_absolute() => named,
             None => return None,
         };
-        there.is_dir().then_some(there)
+        is_there(&there).then_some(there)
     }
 }
 

@@ -1,0 +1,2 @@
+What changed: `report::shell::told_by_exit` takes the folder the command was run from as a second argument, and `report::shell::ToldByExit` has the new field `folder`: where each command ran, after every `cd` before it, or nothing when that cannot be told.
+What to do: Pass `None` to `told_by_exit` where the folder does not matter, else the session's folder. Set `folder` where you write out a `ToldByExit`.

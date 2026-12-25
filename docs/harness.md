@@ -533,6 +533,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A file git ignores is noted only when an edit tool names it, and one that only came with a merge, a pull, a rebase or another branch is not noted.
      A call is looked at in one work tree: that of the file it edits, else the one its command enters first, else the session's folder.
      What was changed before the session began is not in the note: ask `wf::first_look::changed_before`.
+     The note's `looked_after` names each call after which a look was finished, the work tree it looked at, and whether the call was over by then.
+     A call that is not in it may have changed files nobody saw: that there is a note does not show that somebody looked.
      `together::first_asked` reads the start of what a session was first asked from its transcript, and nothing keeps it.
      `together::Notes::forget` deletes a session's note.
      The look has to fit in the half second a handler gets after a tool call: give `after_tool` more time with `Factory::hook_limits` where `git status` is slow.
@@ -540,6 +542,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      The recap holds what the person typed, the files and commits made, the last run of each check with how many files changed since, and what is open.
      It is taken from the transcript, git and the note `together` keeps, never from what the agent said, and says "not known" where nothing was observed.
      Without `together::register` it cannot tell what a shell command changed.
+     It says that no change was seen only where the note has a finished look for each call since, in the check's own work tree, and never after a subagent, whose calls the transcript does not hold.
+     A check is known by its command and the folder it ran in, so a pass in one folder does not hide a failure in another.
+     Where only the time the agent asked about a job, a check or a background command is known, and files changed before that, it counts them from the beginning of the run.
+     A recap that could not be written is logged as `recap.not_written`, in a `recap` span with the app and session.
      Its writer runs as a unit of the service manager, since a hook stops every process its handlers started, so a stop does not wait for it.
      Checks are known by the commands of `Factory::owner_check` and `Factory::owner_job`, and by a short list of common test commands.
      Register the hook only where `lane::WF_UNIT` is not set, and add `recaps::RECAPS` and `together::CHANGED_FILES` to `facts::Keeping`.

@@ -18,7 +18,7 @@ const CLAUDE_PROCESS_VAR: &str = "CLAUDE_PID";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NotedCall {
-    id: Option<String>,
+    pub id: Option<String>,
     pub session: Session,
     pub subagent: Option<String>,
     process: Option<(u32, i64)>,
@@ -69,6 +69,10 @@ impl NotedCall {
 
     fn is_of(&self, event: &Event) -> bool {
         self.session == Session::of(event) && self.subagent == event.subagent
+    }
+
+    pub fn beginning_was_missed(&self) -> bool {
+        self.ended == Some(self.began)
     }
 
     fn lost_its_process(&self) -> bool {

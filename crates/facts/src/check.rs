@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use lane::CheckAnswer;
 use serde::Serialize;
@@ -28,6 +29,7 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InShell {
     pub command: Vec<String>,
+    pub folder: Option<PathBuf>,
     zero_means_it_passed: bool,
     other_means_it_failed: bool,
 }
@@ -59,11 +61,12 @@ impl NamedChecks {
         })
     }
 
-    pub fn run_by(&self, command: &str) -> Vec<InShell> {
-        told_by_exit(command)
+    pub fn run_by(&self, command: &str, folder: Option<&Path>) -> Vec<InShell> {
+        told_by_exit(command, folder)
             .into_iter()
             .filter(|told| self.name(&told.ran))
             .map(|told| InShell {
+                folder: told.folder,
                 command: std::iter::once(told.ran.program)
                     .chain(told.ran.args)
                     .collect(),

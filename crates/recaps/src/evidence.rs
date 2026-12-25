@@ -3,17 +3,22 @@ use std::io::BufRead;
 use std::path::PathBuf;
 
 use facts::{Event, InShell, NamedChecks, Outcome, Sender, What};
-use jiff::Timestamp;
-use lane::CheckAnswer;
+use jiff::{SignedDuration, Timestamp};
+use lane::{CheckAnswer, RunTimes};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wf::hook::{App, Call};
 
-use crate::answers::{job_said_in, job_started_in, tasks_ended_in};
+use crate::answers::{TaskNow, job_said_in, job_started_in, task_now_in, tasks_ended_in};
 
 const ASKS_THE_PERSON: &str = "AskUserQuestion";
 const START_AN_AGENT: [&str; 2] = ["Agent", "Task"];
+const STARTED_BY_THIS_CALL: &str = "started the job ";
 const LEFT_AN_AGENT_RUNNING: &str = "Async agent launched";
+const TASK_IS_ASKED: &str = "TaskOutput";
+const TASK_IS_STOPPED: [&str; 3] = ["TaskStop", "KillShell", "KillBash"];
+const NAMES_A_TASK: [&str; 2] = ["task_id", "shell_id"];
+const ROUNDED_OFF: SignedDuration = SignedDuration::from_secs(1);
 const COMMITS: &str = "commit";
 const FEWEST_LETTERS_OF_A_COMMIT: usize = 7;
 
@@ -26,11 +31,27 @@ pub enum Verdict {
     EndNotSeen,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Between {
+    pub earliest: Timestamp,
+    pub latest: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RanIn {
+    TheSessionsFolder,
+    Folder(PathBuf),
+    NotKnown { command: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckRun {
     pub name: String,
-    pub began: Timestamp,
-    pub ended: Option<Timestamp>,
+    pub ran_in: RanIn,
+    pub call: Option<String>,
+    pub asked: Timestamp,
+    pub began: Option<Timestamp>,
+    pub ended: Option<Between>,
     pub verdict: Verdict,
 }
 
@@ -48,6 +69,7 @@ pub struct Edited {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MayChange {
+    pub call: Option<String>,
     pub began: Timestamp,
     pub ended: Option<Timestamp>,
     pub names_a_commit: bool,
@@ -71,9 +93,11 @@ pub struct Evidence {
 enum Awaited {
     Edit(PathBuf),
     Shell(Ran),
-    Check(String),
+    Check { name: String, starts_over: bool },
     JobStarts(String),
     JobAsked,
+    TaskAsked,
+    TaskStops(String),
     Question,
     Other,
 }
@@ -84,9 +108,23 @@ struct Ran {
 }
 
 struct Pending {
+    call: Option<String>,
     began: Timestamp,
     may_change: Option<MayChange>,
     awaited: Awaited,
+}
+
+struct Task {
+    pending: Pending,
+    ran_still: Timestamp,
+}
+
+struct Served {
+    name: String,
+    asked: Timestamp,
+    began: Option<Between>,
+    ran_still: Option<Timestamp>,
+    ended: Option<(Between, Verdict)>,
 }
 
 struct Answer<'a> {
@@ -103,9 +141,72 @@ struct Reading<'a> {
     found: Evidence,
     pending: HashMap<String, Pending>,
     without_an_id: Vec<Pending>,
-    tasks: HashMap<String, Pending>,
-    jobs: HashMap<String, CheckRun>,
-    asked_checks: HashMap<String, Timestamp>,
+    tasks: HashMap<String, Task>,
+    jobs: HashMap<String, Served>,
+    asked_checks: HashMap<String, Served>,
+}
+
+impl Between {
+    fn exactly(at: Timestamp) -> Between {
+        Between {
+            earliest: at,
+            latest: at,
+        }
+    }
+}
+
+impl Served {
+    fn asked_for(name: String, asked: Timestamp, answered: Option<Timestamp>) -> Served {
+        Served {
+            name,
+            asked,
+            began: answered.map(|latest| Between {
+                earliest: asked,
+                latest,
+            }),
+            ran_still: None,
+            ended: None,
+        }
+    }
+
+    fn runs_still(&mut self, at: Timestamp, times: RunTimes) {
+        self.ran_still = Some(at);
+        if let Some(began) = times.began {
+            self.began = Some(Between::exactly(began));
+        }
+    }
+
+    fn end_told(&self, at: Timestamp, times: RunTimes) -> Between {
+        let worked_out = self
+            .began
+            .zip(times.ran_whole_seconds)
+            .map(|(began, ran)| Between {
+                earliest: began.earliest + ran,
+                latest: began.latest + ran + ROUNDED_OFF,
+            });
+        let earliest = worked_out.map(|end| end.earliest);
+        let known_to_run = self.began.map(|began| began.earliest).max(self.ran_still);
+        let earliest = earliest.max(known_to_run).unwrap_or(Timestamp::MIN).min(at);
+        let latest = worked_out.map_or(at, |end| end.latest.min(at));
+        Between {
+            earliest,
+            latest: latest.max(earliest),
+        }
+    }
+
+    fn into_run(self, name: String) -> CheckRun {
+        CheckRun {
+            name,
+            ran_in: RanIn::TheSessionsFolder,
+            call: None,
+            asked: self.asked,
+            began: self.began.map(|began| began.earliest),
+            ended: self.ended.map(|(ended, _)| ended),
+            verdict: self
+                .ended
+                .map_or(Verdict::EndNotSeen, |(_, verdict)| verdict),
+        }
+    }
 }
 
 impl Evidence {
@@ -172,7 +273,7 @@ impl Reading<'_> {
                 input,
                 cwd,
             } => {
-                let pending = self.called(at, tool, input, cwd, by_subagent);
+                let pending = self.called(at, id.clone(), (tool, input), cwd, by_subagent);
                 match id {
                     Some(id) => {
                         self.pending.insert(id, pending);
@@ -212,8 +313,8 @@ impl Reading<'_> {
     fn called(
         &mut self,
         at: Timestamp,
-        tool: String,
-        input: Value,
+        id: Option<String>,
+        (tool, input): (String, Value),
         cwd: Option<PathBuf>,
         by_subagent: bool,
     ) -> Pending {
@@ -232,13 +333,21 @@ impl Reading<'_> {
                 command: command.to_owned(),
                 runs: match by_subagent {
                     true => Vec::new(),
-                    false => self.named.run_by(command),
+                    false => self.named.run_by(command, cwd.as_deref()),
                 },
             })
+        } else if call.tool == TASK_IS_ASKED {
+            Awaited::TaskAsked
+        } else if TASK_IS_STOPPED.contains(&call.tool.as_str()) {
+            let task = NAMES_A_TASK.iter().find_map(|key| call.input[key].as_str());
+            Awaited::TaskStops(task.unwrap_or_default().to_owned())
         } else if by_subagent {
             Awaited::Other
         } else if served(lane::RUN_CHECK_TOOL) {
-            Awaited::Check(named("check").to_owned())
+            Awaited::Check {
+                name: named("check").to_owned(),
+                starts_over: call.input["restart"] == true,
+            }
         } else if served(lane::START_JOB_TOOL) {
             let name = format!("{} {}", named("name"), named("target"));
             Awaited::JobStarts(name.trim().to_owned())
@@ -257,8 +366,10 @@ impl Reading<'_> {
             .shell_command(&call)
             .is_some_and(|command| command.contains(COMMITS));
         Pending {
+            call: id.clone(),
             began: at,
             may_change: changes.then(|| MayChange {
+                call: id,
                 began: at,
                 ended: None,
                 names_a_commit,
@@ -276,7 +387,8 @@ impl Reading<'_> {
         if let Awaited::Shell(_) = &pending.awaited
             && let Some(task) = answer.left_running
         {
-            self.tasks.insert(task, pending);
+            let ran_still = at;
+            self.tasks.insert(task, Task { pending, ran_still });
             return;
         }
         if let Some(may_change) = &mut pending.may_change {
@@ -292,32 +404,43 @@ impl Reading<'_> {
             }
             Awaited::Shell(ran) => {
                 let verdict = |run: &InShell| verdict_of(run.outcome(answer.exit));
-                self.checks_ran(pending.began, Some(at), &ran, verdict);
+                let ended = Some(Between::exactly(at));
+                self.checks_ran((pending.call, pending.began), ended, &ran, verdict);
             }
-            Awaited::Check(name) if !answer.failed => {
-                self.check_said(name, pending.began, at, said)
+            Awaited::Check { name, starts_over } if !answer.failed => {
+                if starts_over {
+                    self.asked_checks.remove(&name);
+                }
+                self.check_said(name, pending.began, at, said);
             }
             Awaited::JobStarts(name) if !answer.failed => {
                 if let Some(job) = job_started_in(said) {
-                    self.jobs.entry(job).or_insert(CheckRun {
-                        name,
-                        began: pending.began,
-                        ended: None,
-                        verdict: Verdict::EndNotSeen,
-                    });
+                    let its_start_was_seen = said.starts_with(STARTED_BY_THIS_CALL);
+                    let answered = its_start_was_seen.then_some(at);
+                    self.jobs
+                        .entry(job)
+                        .or_insert_with(|| Served::asked_for(name, pending.began, answered))
+                        .ran_still = Some(pending.began);
                 }
             }
             Awaited::JobAsked if !answer.failed => self.job_said(at, said),
             Awaited::Question => self.found.question = None,
-            Awaited::Check(_) | Awaited::JobStarts(_) | Awaited::JobAsked | Awaited::Other => {}
+            Awaited::TaskAsked if !answer.failed => self.task_said(at, said),
+            Awaited::TaskStops(task) if !answer.failed => self.task_ended(&task, at, None),
+            Awaited::Check { .. }
+            | Awaited::JobStarts(_)
+            | Awaited::JobAsked
+            | Awaited::TaskAsked
+            | Awaited::TaskStops(_)
+            | Awaited::Other => {}
         }
         self.found.may_change.extend(pending.may_change);
     }
 
     fn checks_ran(
         &mut self,
-        began: Timestamp,
-        ended: Option<Timestamp>,
+        (call, asked): (Option<String>, Timestamp),
+        ended: Option<Between>,
         ran: &Ran,
         verdict: impl Fn(&InShell) -> Verdict,
     ) {
@@ -325,29 +448,62 @@ impl Reading<'_> {
             .checks
             .extend(ran.runs.iter().map(|run| CheckRun {
                 name: wf::shell_join(&run.command),
-                began,
+                ran_in: match &run.folder {
+                    Some(folder) => RanIn::Folder(folder.clone()),
+                    None => RanIn::NotKnown {
+                        command: ran.command.clone(),
+                    },
+                },
+                call: call.clone(),
+                asked,
+                began: Some(asked),
                 ended,
                 verdict: verdict(run),
             }));
     }
 
-    fn check_said(&mut self, name: String, began: Timestamp, at: Timestamp, said: &str) {
+    fn check_said(&mut self, name: String, asked: Timestamp, at: Timestamp, said: &str) {
+        let times = RunTimes::in_words(said);
         let verdict = match CheckAnswer::in_words(said) {
-            Some(CheckAnswer::Passed | CheckAnswer::AlreadyPassed) => Verdict::Passed,
+            Some(CheckAnswer::Passed) => Verdict::Passed,
+            Some(CheckAnswer::AlreadyPassed) => {
+                self.asked_checks.remove(&name);
+                Verdict::Passed
+            }
             Some(CheckAnswer::Failed) => Verdict::Failed,
             Some(CheckAnswer::NoVerdict) => Verdict::NotKnown,
             Some(CheckAnswer::NotStarted) => return,
-            Some(CheckAnswer::Running) | None => {
-                self.asked_checks.entry(name).or_insert(began);
+            Some(CheckAnswer::Running) => {
+                self.asked_checks
+                    .entry(name)
+                    .or_insert_with_key(|name| Served::asked_for(name.clone(), asked, Some(at)))
+                    .runs_still(at, times);
+                return;
+            }
+            None => {
+                self.no_answer_to(name, asked);
                 return;
             }
         };
-        let began = self.asked_checks.remove(&name).unwrap_or(began);
-        self.found.checks.push(CheckRun {
-            name,
-            began,
-            ended: Some(at),
-            verdict,
+        let (mut run, ended) = match self.asked_checks.remove(&name) {
+            Some(run) => {
+                let ended = run.end_told(at, times);
+                (run, ended)
+            }
+            None => {
+                let run = Served::asked_for(name.clone(), asked, Some(at));
+                (run, Between::exactly(at))
+            }
+        };
+        run.ended = Some((ended, verdict));
+        self.found.checks.push(run.into_run(name));
+    }
+
+    fn no_answer_to(&mut self, check: String, asked: Timestamp) {
+        self.asked_checks.entry(check).or_insert_with_key(|name| {
+            let mut run = Served::asked_for(name.clone(), asked, None);
+            run.ran_still = Some(asked);
+            run
         });
     }
 
@@ -355,37 +511,63 @@ impl Reading<'_> {
         let Some(told) = job_said_in(said) else {
             return;
         };
-        let run = self.jobs.entry(told.job).or_insert(CheckRun {
-            name: told.name,
-            began: at,
-            ended: None,
-            verdict: Verdict::EndNotSeen,
-        });
-        if run.ended.is_none() && told.verdict != Verdict::EndNotSeen {
-            run.ended = Some(at);
-            run.verdict = told.verdict;
+        let times = RunTimes::in_words(said);
+        let run = self
+            .jobs
+            .entry(told.job)
+            .or_insert_with(|| Served::asked_for(told.name, at, None));
+        if run.ended.is_some() {
+            return;
+        }
+        match told.verdict {
+            Verdict::EndNotSeen => run.runs_still(at, times),
+            verdict => run.ended = Some((run.end_told(at, times), verdict)),
         }
     }
 
     fn tasks_ended(&mut self, at: Timestamp, message: &str) {
         for ended in tasks_ended_in(message) {
-            let Some(mut pending) = self.tasks.remove(&ended.task) else {
-                continue;
+            self.task_ended(&ended.task, at, ended.exit);
+        }
+    }
+
+    fn task_said(&mut self, at: Timestamp, said: &str) {
+        match task_now_in(said) {
+            Some(TaskNow::Runs { task }) => {
+                if let Some(task) = self.tasks.get_mut(&task) {
+                    task.ran_still = at;
+                }
+            }
+            Some(TaskNow::Ended(ended)) => self.task_ended(&ended.task, at, ended.exit),
+            None => {}
+        }
+    }
+
+    fn task_ended(&mut self, task: &str, at: Timestamp, exit: Option<i32>) {
+        let Some(Task {
+            mut pending,
+            ran_still,
+        }) = self.tasks.remove(task)
+        else {
+            return;
+        };
+        if let Some(may_change) = &mut pending.may_change {
+            may_change.ended = Some(at);
+        }
+        self.found.may_change.extend(pending.may_change);
+        if let Awaited::Shell(ran) = pending.awaited {
+            let ended = Between {
+                earliest: ran_still.min(at),
+                latest: at,
             };
-            if let Some(may_change) = &mut pending.may_change {
-                may_change.ended = Some(at);
-            }
-            self.found.may_change.extend(pending.may_change);
-            if let Awaited::Shell(ran) = pending.awaited {
-                let verdict = |run: &InShell| verdict_of(run.outcome(ended.exit));
-                self.checks_ran(pending.began, Some(at), &ran, verdict);
-            }
+            let verdict = |run: &InShell| verdict_of(run.outcome(exit));
+            self.checks_ran((pending.call, pending.began), Some(ended), &ran, verdict);
         }
     }
 
     fn end(mut self, unread_lines: u64) -> Evidence {
         let mut in_the_background: Vec<Pending> =
-            self.tasks.drain().map(|(_, task)| task).collect();
+            self.tasks.drain().map(|(_, task)| task.pending).collect();
         in_the_background.sort_by_key(|pending| pending.began);
         for pending in &in_the_background {
             if let Awaited::Shell(ran) = &pending.awaited {
@@ -405,32 +587,28 @@ impl Reading<'_> {
         for pending in unanswered {
             match pending.awaited {
                 Awaited::Shell(ran) => {
-                    self.checks_ran(pending.began, None, &ran, |_| Verdict::EndNotSeen);
+                    let asked = (pending.call, pending.began);
+                    self.checks_ran(asked, None, &ran, |_| Verdict::EndNotSeen);
                 }
-                Awaited::Check(name) => {
-                    self.asked_checks.entry(name).or_insert(pending.began);
+                Awaited::Check { name, .. } => {
+                    self.no_answer_to(name, pending.began);
                 }
                 _ => {}
             }
             self.found.may_change.extend(pending.may_change);
         }
-        for (name, began) in self.asked_checks.drain() {
+        for (name, run) in self.asked_checks.drain() {
             self.found.left_running.push(format!("check {name}"));
-            self.found.checks.push(CheckRun {
-                name,
-                began,
-                ended: None,
-                verdict: Verdict::EndNotSeen,
-            });
+            self.found.checks.push(run.into_run(name));
         }
-        let jobs = self.jobs.into_values().map(|run| CheckRun {
-            name: format!("job {}", run.name),
-            ..run
+        let jobs = self.jobs.into_values().map(|run| {
+            let name = format!("job {}", run.name);
+            run.into_run(name)
         });
         self.found.checks.extend(jobs);
         self.found
             .checks
-            .sort_by(|one, other| (one.began, &one.name).cmp(&(other.began, &other.name)));
+            .sort_by(|one, other| (one.asked, &one.name).cmp(&(other.asked, &other.name)));
         self.found.left_running.sort_unstable();
         self.found.unread_lines = unread_lines;
         self.found

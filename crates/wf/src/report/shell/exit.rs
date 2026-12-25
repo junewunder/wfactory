@@ -1,4 +1,8 @@
-use super::{Joint, Part, Pipeline, Ran, Simple, Variables, everything_ran, parts, program_of};
+use std::path::{Path, PathBuf};
+
+use super::{
+    Joint, Part, Ran, Simple, Step, Variables, is_named_plainly, parts, program_of, ran_in_steps,
+};
 
 const STEERS: [&str; 14] = [
     "if", "then", "else", "elif", "while", "until", "for", "do", "case", "select", "function",
@@ -11,48 +15,46 @@ const ONLY_PREPARES: [&str; 6] = ["cd", "pushd", "export", "unset", "echo", "tru
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToldByExit {
     pub ran: Ran,
+    pub folder: Option<PathBuf>,
     pub zero_means_it_passed: bool,
     pub other_means_it_failed: bool,
 }
 
-pub fn told_by_exit(command: &str) -> Vec<ToldByExit> {
+pub fn told_by_exit(command: &str, folder: Option<&Path>) -> Vec<ToldByExit> {
     let found = parts(command);
     let parts = &found.parts;
     let simples = || parts.iter().flat_map(|part| &part.pipeline.commands);
     let runs_in_order = !found.grouped
         && !simples().any(|simple| simple.steers() || simple.is_one_of(&LEAVES_EARLY));
     let goes_on_after_a_failure = !simples().any(|simple| simple.is_one_of(&[STOPS_AT_A_FAILURE]));
-    let mut variables = Variables::new();
-    let mut told = Vec::new();
-    for (n, part) in parts.iter().enumerate() {
-        let itself = runs_in_order && !part.piped;
-        let zero = itself && was_reached(&parts[..n]) && zero_needs_all_of(&parts[n..]);
-        let other = itself
+    let zero_means_it_passed = |n: usize| {
+        runs_in_order
+            && !parts[n].piped
+            && was_reached(&parts[..n])
+            && zero_needs_all_of(&parts[n..])
+    };
+    let other_means_it_failed = |n: usize| {
+        runs_in_order
+            && !parts[n].piped
             && goes_on_after_a_failure
             && n + 1 == parts.len()
-            && part.then != Joint::Background
-            && only_prepared_for(&parts[..n]);
-        for simple in &part.pipeline.commands {
-            let (direct, assigned) = simple.ran(&variables);
-            let alone = Pipeline {
-                text: String::new(),
-                commands: vec![simple.clone()],
-            };
-            let everything = everything_ran(&[alone], variables.clone());
-            told.extend(everything.into_iter().enumerate().map(|(nth, ran)| {
-                let is_direct = nth == 0 && direct.is_some();
-                ToldByExit {
-                    ran,
-                    zero_means_it_passed: is_direct && zero,
-                    other_means_it_failed: is_direct && other,
-                }
-            }));
-            if direct.is_none() {
-                variables = assigned;
-            }
-        }
-    }
-    told
+            && parts[n].then != Joint::Background
+            && only_prepared_for(&parts[..n])
+    };
+    ran_in_steps(
+        parts.iter().map(Step::of),
+        Variables::new(),
+        folder.map(Path::to_path_buf),
+        is_named_plainly,
+    )
+    .into_iter()
+    .map(|found| ToldByExit {
+        ran: found.ran_in.ran,
+        folder: found.ran_in.folder,
+        zero_means_it_passed: found.itself_in_step.is_some_and(zero_means_it_passed),
+        other_means_it_failed: found.itself_in_step.is_some_and(other_means_it_failed),
+    })
+    .collect()
 }
 
 fn chained_before(before: &[Part]) -> impl Iterator<Item = &Part> {
@@ -102,6 +104,8 @@ impl Simple {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::told_by_exit;
 
     #[derive(Debug, PartialEq, Eq)]
@@ -124,7 +128,7 @@ mod tests {
     };
 
     fn of_make(command: &str) -> Tells {
-        let told: Vec<_> = told_by_exit(command)
+        let told: Vec<_> = told_by_exit(command, None)
             .into_iter()
             .filter(|told| told.ran.program == "make")
             .collect();
@@ -202,6 +206,27 @@ mod tests {
             "test -f out && exit 0; make check",
         ] {
             assert_eq!(of_make(command), NOTHING, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_command_is_told_with_the_folder_it_ran_in_also_when_that_folder_is_gone() {
+        for (command, folder) in [
+            ("make check", Some("/gone/repo")),
+            ("cd web && make check", Some("/gone/repo/web")),
+            (
+                "cd web; cd ../api && make check",
+                Some("/gone/repo/web/../api"),
+            ),
+            ("cd /elsewhere && make check", Some("/elsewhere")),
+            ("(cd web && ls); make check", Some("/gone/repo")),
+            ("cd \"$WEB\" && make check", None),
+            ("cd - && make check", None),
+            ("popd && make check", None),
+        ] {
+            let told = told_by_exit(command, Some(Path::new("/gone/repo")));
+            let make = told.iter().find(|told| told.ran.program == "make").unwrap();
+            assert_eq!(make.folder.as_deref(), folder.map(Path::new), "{command}");
         }
     }
 }

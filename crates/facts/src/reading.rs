@@ -165,7 +165,7 @@ impl<'a> Reading<'a> {
         let command = input["command"].as_str().filter(|_| tool == BASH_TOOL);
         self.edits += u64::from(edits(tool, command, cwd));
         let in_shell = command
-            .map(|command| self.named.run_by(command))
+            .map(|command| self.named.run_by(command, cwd))
             .filter(|runs| !runs.is_empty());
         let awaited = if let Some(check) = check_asked_for(tool, input) {
             Awaited::Check(check)

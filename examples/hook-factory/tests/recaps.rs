@@ -206,6 +206,36 @@ fn a_recap_is_never_written_over_by_one_that_began_earlier() {
 }
 
 #[test]
+fn a_recap_that_could_not_be_written_is_logged_with_its_session() {
+    let no_transcript = World::new();
+    let no_folder = World::new();
+    no_folder.types(1, "greet the reader");
+    std::fs::create_dir_all(no_folder.at("state")).unwrap();
+    std::fs::write(no_folder.at("state/recaps"), "in the way").unwrap();
+    for (world, why) in [
+        (no_transcript, "no transcript of the session was found"),
+        (no_folder, "cannot create"),
+    ] {
+        assert!(!world.sessions(&["write", SESSION]).status.success());
+        let logged: Vec<(String, String, String)> = rusqlite::Connection::open(world.at("state/log.db"))
+            .unwrap()
+            .prepare("SELECT event.level, event.fields, span.fields FROM event JOIN span ON span.id = event.span WHERE event.name = 'recap.not_written' AND span.name = 'recap'")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let [(level, event, span)] = logged.as_slice() else {
+            panic!("{logged:?}");
+        };
+        assert_eq!(level, "ERROR");
+        assert!(event.contains(why), "{event}");
+        let span: Value = serde_json::from_str(span).unwrap();
+        assert_eq!(span, json!({"app": "claude-code", "session": SESSION}));
+    }
+}
+
+#[test]
 fn a_session_of_a_lane_starts_no_recap() {
     let world = World::new();
     world.types(1, "greet the reader");

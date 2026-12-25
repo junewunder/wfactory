@@ -6,10 +6,13 @@ use facts::NamedChecks;
 use recaps::{Asked, Evidence, MOST_LINES, Made, Recap, recap_of};
 use serde_json::{Value, json};
 use test_services::command_in_world;
-use together::{Changed, Content, Note, Session, Whose};
+use together::{Changed, Content, LookedAfter, Note, Session, Whose};
 use wf::hook::App;
 
 const TESTS: &str = "cargo test";
+const NOT_KNOWN_SINCE: &str = "- cargo test: passed, and whether files changed since is not known";
+const NO_CHANGE_SINCE: &str = "- cargo test: passed, and no change was seen since";
+const NOT_LOOKED: &str = "- what its commands and subagents changed is not known";
 const FROM: i64 = 1_767_225_600;
 
 struct Transcript {
@@ -45,6 +48,23 @@ impl Transcript {
         }
         self.lines.push(line.to_string());
         self
+    }
+
+    fn moved_to(mut self, folder: &Path) -> Transcript {
+        folder.to_str().unwrap().clone_into(&mut self.folder);
+        self
+    }
+
+    fn until(mut self, second: usize) -> Transcript {
+        while self.lines.len() < second {
+            self = self.line("system", json!({}));
+        }
+        self
+    }
+
+    fn wf(self, tool: &str, input: Value, said: &str) -> Transcript {
+        self.calls(&format!("mcp__wf__{tool}"), input)
+            .answered(said, false, json!([]))
     }
 
     fn typed(self, text: &str) -> Transcript {
@@ -129,6 +149,10 @@ impl Transcript {
         recap_of(&asked, &evidence, note)
     }
 
+    fn with(&self, note: &Note) -> String {
+        self.recap(Made::FromItsTranscript, Some(note)).to_string()
+    }
+
     fn later(&self) -> String {
         self.recap(Made::FromItsTranscript, None).to_string()
     }
@@ -161,7 +185,19 @@ fn note(tree: &Path, changed: &[(&str, usize)]) -> Note {
             })
             .collect(),
         read: Vec::new(),
+        looked_after: Vec::new(),
     }
+}
+
+fn looked_after(mut note: Note, tree: &Path, calls: &[usize]) -> Note {
+    note.looked_after
+        .extend(calls.iter().map(|line| LookedAfter {
+            call: format!("call-{line}"),
+            work_tree: tree.to_path_buf(),
+            at: at(line + 1).parse().unwrap(),
+            had_ended: true,
+        }));
+    note
 }
 
 #[test]
@@ -207,25 +243,64 @@ fn a_check_that_passed_before_the_last_edits_says_how_many_files_changed_since()
 
 #[test]
 fn a_change_a_script_made_after_a_check_is_counted_when_it_was_looked_for() {
-    let session = Transcript::new().shell(TESTS, 0).shell("./rewrite.sh", 0);
-    has(
-        &session.later(),
-        "- cargo test: passed, and whether files changed since is not known",
-    );
-    let tree = Path::new("/not/there");
+    let repo = Repo::new();
+    let session = Transcript::in_the(&repo.at())
+        .shell(TESTS, 0)
+        .shell("./rewrite.sh", 0);
+    has(&session.later(), NOT_KNOWN_SINCE);
     let told = |changed: &[(&str, usize)]| {
-        session
-            .recap(Made::FromItsTranscript, Some(&note(tree, changed)))
-            .to_string()
+        let note = looked_after(note(&repo.at(), changed), &repo.at(), &[0, 2]);
+        session.with(&note)
     };
     has(
         &told(&[("a", 3), ("b", 3)]),
         "- cargo test: passed, then 2 files changed",
     );
-    has(
-        &told(&[]),
-        "- cargo test: passed, and no change was seen since",
-    );
+    let nothing_changed = told(&[]);
+    has(&nothing_changed, NO_CHANGE_SINCE);
+    assert!(!nothing_changed.contains(NOT_LOOKED), "{nothing_changed}");
+}
+
+#[test]
+fn a_note_is_no_sign_that_somebody_looked_after_a_call() {
+    let repo = Repo::new();
+    let another = Repo::new();
+    let session = Transcript::in_the(&repo.at())
+        .shell(TESTS, 0)
+        .shell("./rewrite.sh", 0);
+    let mut only_reads = note(&repo.at(), &[]);
+    only_reads.read.push(together::Read {
+        file: repo.at().join("a"),
+        at: at(0).parse().unwrap(),
+    });
+    let looked = |tree: &Repo, calls| looked_after(only_reads.clone(), &tree.at(), calls);
+    let mut before_its_end = looked(&repo, &[0, 2]);
+    before_its_end.looked_after[1].had_ended = false;
+    before_its_end.looked_after[1].at = at(2).parse().unwrap();
+    for (why, note) in [
+        ("it holds only reads", only_reads.clone()),
+        ("the look after the script failed", looked(&repo, &[0])),
+        ("another work tree was looked at", looked(&another, &[0, 2])),
+        ("the script still ran", before_its_end),
+    ] {
+        let recap = session.with(&note);
+        assert!(recap.contains(NOT_KNOWN_SINCE), "{why}:\n{recap}");
+        assert!(recap.contains(NOT_LOOKED), "{why}:\n{recap}");
+    }
+}
+
+#[test]
+fn a_look_in_one_work_tree_says_nothing_of_another_the_session_worked_in() {
+    let [one, other] = [Repo::new(), Repo::new()];
+    let session = Transcript::in_the(&one.at())
+        .shell(TESTS, 0)
+        .moved_to(&other.at())
+        .shell("./rewrite.sh", 0);
+    let mut note = looked_after(note(&one.at(), &[]), &one.at(), &[0]);
+    note = looked_after(note, &other.at(), &[2]);
+    let recap = session.with(&note);
+    has(&recap, NOT_KNOWN_SINCE);
+    has(&recap, NOT_LOOKED);
 }
 
 #[test]
@@ -289,6 +364,165 @@ fn a_check_in_the_background_is_open_until_its_end_is_told() {
         .later();
     has(&ended, "- cargo test: failed, and no change was seen since");
     assert!(!ended.contains("not seen (1)"), "{ended}");
+}
+
+#[test]
+fn the_end_of_a_background_check_is_read_from_the_tools_that_tell_of_it() {
+    let task_now = |about: &str| {
+        Transcript::new()
+            .shell(TESTS, 0)
+            .left_in_the_background(TESTS, "b1")
+            .calls("TaskOutput", json!({"task_id": "b1", "block": true}))
+            .answered(
+                &format!("<retrieval_status>success</retrieval_status>\n\n<task_id>b1</task_id>\n\n<task_type>local_bash</task_type>\n\n{about}\n\n<output>\n<exit_code>0</exit_code>\n</output>"),
+                false,
+                json!({"retrieval_status": "success"}),
+            )
+    };
+    let failed = task_now("<status>failed</status>\n\n<exit_code>1</exit_code>")
+        .says("All tests pass.")
+        .later();
+    has(
+        &failed,
+        "- cargo test: failed, and no change was seen since (the last of 2 runs)",
+    );
+    has(&failed, "- 1 check failed when last run");
+    let passed = task_now("<status>completed</status>\n\n<exit_code>0</exit_code>").later();
+    has(
+        &passed,
+        "- cargo test: passed, and no change was seen since (the last of 2 runs)",
+    );
+    let runs = task_now("<status>running</status>");
+    has(
+        &runs.later(),
+        "- cargo test: started, its end was not seen (the last of 2 runs)",
+    );
+    has(&runs.later(), "- started, and their end was not seen (1)");
+    let stopped = runs
+        .calls("TaskStop", json!({"task_id": "b1"}))
+        .answered(
+            "{\"message\":\"Successfully stopped task: b1 (cargo test)\",\"task_id\":\"b1\"}",
+            false,
+            json!({"message": "Successfully stopped task: b1", "task_id": "b1"}),
+        )
+        .later();
+    has(
+        &stopped,
+        "- cargo test: ended, its verdict is not known, and no change was seen since (the last of 2 runs)",
+    );
+    for ended in [failed, passed, stopped] {
+        assert!(!ended.contains("end was not seen"), "{ended}");
+    }
+}
+
+#[test]
+fn files_changed_before_the_end_of_a_background_check_was_told_are_not_said_to_follow_it() {
+    let recap = Transcript::new()
+        .left_in_the_background(TESTS, "b1")
+        .edits("a.rs")
+        .told_of("b1", "Background command \"t\" completed (exit code 0)")
+        .edits("b.rs")
+        .later();
+    has(
+        &recap,
+        "- cargo test: passed, and 2 files changed since it began",
+    );
+}
+
+const JOB_STARTED: &str = "started the job test as job 7. It runs on its own";
+const JOB_PASSED: &str = "the job test (job 7) succeeded (exit 0), after 10s. Its whole output is in /out. Its output ends:\nok";
+
+#[test]
+fn a_job_ended_when_it_ran_out_and_not_when_the_agent_asked_about_it() {
+    let started = || Transcript::new().wf("start_job", json!({"name": "test"}), JOB_STARTED);
+    let asked = |session: Transcript| session.wf("job", json!({"id": 7}), JOB_PASSED).later();
+    has(
+        &asked(started().until(20).edits("a.rs").edits("b.rs").until(40)),
+        "- job test: passed, then 2 files changed",
+    );
+    has(
+        &asked(started().edits("a.rs").until(40).edits("b.rs")),
+        "- job test: passed with 1 file changed while it ran, then 1 file changed",
+    );
+    has(
+        &asked(started().until(10).edits("a.rs").until(40)),
+        "- job test: passed, and 1 file changed since it began",
+    );
+    has(
+        &asked(Transcript::new().edits("a.rs")),
+        "- job test: passed, and whether files changed since is not known",
+    );
+}
+
+#[test]
+fn a_check_first_answered_as_still_running_ended_when_it_ran_out() {
+    let check = || json!({"check": "gate"});
+    let runs = format!(
+        "the check gate is still running: it started at {}, 1s ago, and is stopped at its limit of 30m. Its output so far ends:\n",
+        at(0)
+    );
+    let passed = "the check gate passed. It ran 10s. Full output for job 3 is in /out.\nok";
+    let started = || Transcript::new().wf("run_check", check(), &runs);
+    has(
+        &started()
+            .until(20)
+            .edits("a.rs")
+            .until(40)
+            .wf("run_check", check(), passed)
+            .later(),
+        "- gate: passed, then 1 file changed",
+    );
+    has(
+        &started()
+            .edits("a.rs")
+            .wf("run_check", check(), passed)
+            .until(40)
+            .edits("b.rs")
+            .later(),
+        "- gate: passed with 1 file changed while it ran, then 1 file changed",
+    );
+    let already = "the check gate was not run: it already passed on these files. To check a change";
+    has(
+        &started()
+            .edits("a.rs")
+            .wf("run_check", check(), already)
+            .later(),
+        "- gate: passed, and no change was seen since",
+    );
+}
+
+#[test]
+fn a_failure_in_one_folder_is_not_hidden_by_a_pass_of_the_same_command_in_another() {
+    let recap = Transcript::new()
+        .shell("cd frontend && cargo test", 1)
+        .shell("cd backend && cargo test", 0)
+        .shell("cd frontend/../backend && cargo test", 0)
+        .shell(TESTS, 0)
+        .shell("cd \"$ELSEWHERE\" && cargo test", 1)
+        .later();
+    for line in [
+        "- cargo test (in frontend): failed, and whether files changed since is not known",
+        "- cargo test (in a folder not known): failed, and no change was seen since",
+        "- 2 checks failed when last run",
+    ] {
+        has(&recap, line);
+    }
+    has(
+        &recap,
+        "- cargo test (in backend): passed, and whether files changed since is not known (the last of 2 runs)",
+    );
+    assert!(recap.contains("- cargo test: passed"), "{recap}");
+
+    let moved = Transcript::new()
+        .shell(TESTS, 1)
+        .moved_to(Path::new("/another/tree"))
+        .shell(TESTS, 0)
+        .later();
+    assert!(moved.contains("- cargo test: failed"), "{moved}");
+    has(
+        &moved,
+        "- cargo test (in /another/tree): passed, and no change was seen since",
+    );
 }
 
 #[test]

@@ -2,11 +2,20 @@ use crate::evidence::Verdict;
 
 const NOTIFICATION: &str = "<task-notification>";
 const EXIT_CODE: &str = "exit code ";
+const WHAT_THE_TASK_PRINTED: &str = "<output>";
+const HAS_ENDED: [&str; 4] = ["completed", "failed", "killed", "stopped"];
+const RUNS: [&str; 2] = ["running", "pending"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskEnded {
     pub task: String,
     pub exit: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskNow {
+    Runs { task: String },
+    Ended(TaskEnded),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +58,22 @@ pub fn tasks_ended_in(message: &str) -> Vec<TaskEnded> {
         .collect()
 }
 
+pub fn task_now_in(said: &str) -> Option<TaskNow> {
+    let (about, _) = said.split_once(WHAT_THE_TASK_PRINTED).unwrap_or((said, ""));
+    let told = |start, end| between(about, start, end).map(str::trim);
+    let task = told("<task_id>", "</task_id>")?.to_owned();
+    let status = told("<status>", "</status>")?;
+    if RUNS.contains(&status) {
+        return Some(TaskNow::Runs { task });
+    }
+    HAS_ENDED.contains(&status).then(|| {
+        TaskNow::Ended(TaskEnded {
+            task,
+            exit: told("<exit_code>", "</exit_code>").and_then(|code| code.parse().ok()),
+        })
+    })
+}
+
 pub fn job_started_in(said: &str) -> Option<String> {
     let begins = ["started the job ", "not started again: the job "];
     let rest = begins.iter().find_map(|start| said.strip_prefix(start))?;
@@ -78,7 +103,9 @@ pub fn job_said_in(said: &str) -> Option<JobSaid> {
 
 #[cfg(test)]
 mod tests {
-    use super::{JobSaid, TaskEnded, job_said_in, job_started_in, tasks_ended_in};
+    use super::{
+        JobSaid, TaskEnded, TaskNow, job_said_in, job_started_in, task_now_in, tasks_ended_in,
+    };
     use crate::evidence::Verdict;
 
     fn told(status: &str, summary: &str) -> String {
@@ -125,6 +152,29 @@ mod tests {
             );
         }
         assert_eq!(tasks_ended_in("go on"), []);
+    }
+
+    #[test]
+    fn what_a_task_printed_is_not_taken_for_how_it_ended() {
+        let printed = "<output>\n<status>completed</status>\n<exit_code>0</exit_code>\n</output>";
+        let task = String::from("b1");
+        let ended = |exit| {
+            let task = task.clone();
+            Some(TaskNow::Ended(TaskEnded { task, exit }))
+        };
+        let runs = Some(TaskNow::Runs { task: task.clone() });
+        for (about, now) in [
+            ("<status>running</status>", runs),
+            (
+                "<status>failed</status>\n<exit_code>1</exit_code>",
+                ended(Some(1)),
+            ),
+            ("<status>killed</status>", ended(None)),
+            ("", None),
+        ] {
+            let said = format!("<task_id>b1</task_id>\n{about}\n{printed}");
+            assert_eq!(task_now_in(&said), now, "{about}");
+        }
     }
 
     #[test]

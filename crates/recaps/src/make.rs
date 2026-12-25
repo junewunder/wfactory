@@ -6,13 +6,14 @@ use jiff::Timestamp;
 use secrets::Secrets;
 use together::Note;
 use wf::Hand;
+use wf::first_look::WorkTree;
 
-use crate::evidence::{CheckRun, Evidence, Verdict};
+use crate::evidence::{CheckRun, Evidence, MayChange, RanIn, Verdict};
 use crate::recap::{
-    Check, Commit, Cut, File, MOST_CHECKS, MOST_COMMITS, MOST_FILES, MOST_RUNNING, MOST_TYPED,
-    MOST_UNCOMMITTED, Made, Open, Recap, Typed, Uncommitted, counted,
+    ChangedSince, Check, Commit, Cut, File, MOST_CHECKS, MOST_COMMITS, MOST_FILES, MOST_RUNNING,
+    MOST_TYPED, MOST_UNCOMMITTED, Made, Open, Recap, Typed, Uncommitted, counted,
 };
-use crate::work::{Changes, commits, trees, uncommitted};
+use crate::work::{Changes, commits, settled, trees, uncommitted};
 
 const LONGEST_MESSAGE: usize = 240;
 const LONGEST_NAME: usize = 160;
@@ -81,33 +82,114 @@ impl Text {
     }
 }
 
-fn checks(evidence: &Evidence, changes: &Changes, text: &Text) -> Vec<Check> {
-    let mut by_name: BTreeMap<&str, Vec<&CheckRun>> = BTreeMap::new();
-    for run in &evidence.checks {
-        by_name.entry(&run.name).or_default().push(run);
+fn named(run: &CheckRun, folder: Option<&Path>, text: &Text) -> String {
+    let ran_in = match &run.ran_in {
+        RanIn::TheSessionsFolder => None,
+        RanIn::Folder(ran_in) if Some(ran_in.as_path()) == folder => None,
+        RanIn::Folder(ran_in) => Some(text.path(ran_in, folder)),
+        RanIn::NotKnown { .. } => Some(String::from("a folder not known")),
+    };
+    let name = text.name(&run.name);
+    match ran_in {
+        Some(ran_in) => format!("{name} (in {ran_in})"),
+        None => name,
     }
-    let mut last: Vec<(&CheckRun, u64)> = by_name
+}
+
+fn changed_since(
+    run: &CheckRun,
+    evidence: &Evidence,
+    changes: &Changes,
+    folder: Option<&Path>,
+) -> Option<ChangedSince> {
+    let ended = run.ended?;
+    let ran_in = match &run.ran_in {
+        RanIn::TheSessionsFolder => folder,
+        RanIn::Folder(ran_in) => Some(ran_in.as_path()),
+        RanIn::NotKnown { .. } => None,
+    };
+    let tree = ran_in
+        .filter(|folder| folder.is_dir())
+        .and_then(WorkTree::around);
+    let was_seen = |call: &MayChange| {
+        tree.as_ref()
+            .is_some_and(|tree| changes.all_were_seen_in(tree.folder(), call))
+    };
+    let more_may_have = evidence
+        .may_change
+        .iter()
+        .filter(|call| run.call.is_none() || call.call != run.call)
+        .filter(|call| call.ended.is_none_or(|over| over > ended.earliest))
+        .any(|call| !was_seen(call));
+    let in_doubt = changes.count_between(ended.earliest, Some(ended.latest));
+    Some(match (in_doubt, run.began) {
+        (0, _) => ChangedSince::ItsEnd {
+            files: changes.count_between(ended.latest, None),
+            more_may_have,
+        },
+        (_, Some(began)) => ChangedSince::ItsBeginning {
+            files: changes.count_between(began, None),
+            more_may_have,
+        },
+        (_, None) => ChangedSince::NotKnown,
+    })
+}
+
+fn changed_while_it_ran(
+    run: &CheckRun,
+    since: Option<&ChangedSince>,
+    changes: &Changes,
+) -> Option<u64> {
+    let began = run.began?;
+    match since {
+        Some(ChangedSince::ItsEnd { .. }) | None => {
+            let ended = run.ended.map(|ended| ended.earliest);
+            Some(changes.count_between(began, ended))
+        }
+        Some(ChangedSince::ItsBeginning { .. } | ChangedSince::NotKnown) => None,
+    }
+}
+
+fn checks(
+    evidence: &Evidence,
+    changes: &Changes,
+    folder: Option<&Path>,
+    text: &Text,
+) -> Vec<Check> {
+    let every: Vec<CheckRun> = evidence
+        .checks
+        .iter()
+        .map(|run| CheckRun {
+            ran_in: match &run.ran_in {
+                RanIn::Folder(ran_in) => RanIn::Folder(settled(ran_in)),
+                other => other.clone(),
+            },
+            ..run.clone()
+        })
+        .collect();
+    let mut of_each: BTreeMap<(&str, &RanIn), Vec<&CheckRun>> = BTreeMap::new();
+    for run in &every {
+        of_each
+            .entry((&run.name, &run.ran_in))
+            .or_default()
+            .push(run);
+    }
+    let mut last: Vec<(&CheckRun, u64)> = of_each
         .into_values()
         .filter_map(|runs| Some((*runs.last()?, runs.len() as u64)))
         .collect();
-    last.sort_by_key(|(run, _)| (run.verdict != Verdict::Failed, std::cmp::Reverse(run.began)));
+    last.sort_by_key(|(run, _)| (run.verdict != Verdict::Failed, std::cmp::Reverse(run.asked)));
     last.into_iter()
-        .map(|(run, runs)| Check {
-            name: text.name(&run.name),
-            runs,
-            ended: run.ended,
-            verdict: run.verdict,
-            changed_while_it_ran: changes.count_between(run.began, run.ended),
-            changed_since: run
-                .ended
-                .map_or(0, |ended| changes.count_between(ended, None)),
-            more_may_have_changed_since: !changes.looked_after_each_call
-                && run.ended.is_some_and(|ended| {
-                    evidence
-                        .may_change
-                        .iter()
-                        .any(|call| call.ended.is_none_or(|call_ended| call_ended > ended))
-                }),
+        .map(|(run, runs)| {
+            let changed_since = changed_since(run, evidence, changes, folder);
+            Check {
+                name: named(run, folder, text),
+                runs,
+                verdict: run.verdict,
+                changed_while_it_ran: changed_while_it_ran(run, changed_since.as_ref(), changes)
+                    .unwrap_or(0),
+                changed_since,
+            }
         })
         .collect()
 }
@@ -132,10 +214,7 @@ fn uncommitted_of(
 pub fn recap_of(asked: &Asked<'_>, evidence: &Evidence, note: Option<&Note>) -> Recap {
     let changes = Changes::of(evidence, note);
     let trees = trees(evidence, &changes);
-    let folder = evidence
-        .folders
-        .first()
-        .map(|folder| folder.canonicalize().unwrap_or_else(|_| folder.clone()));
+    let folder = evidence.folders.first().map(|folder| settled(folder));
     let folder = folder.as_deref();
     let near = evidence
         .folders
@@ -146,7 +225,7 @@ pub fn recap_of(asked: &Asked<'_>, evidence: &Evidence, note: Option<&Note>) -> 
         near.chain(trees.iter().map(|tree| tree.folder())),
     ));
     let commits = commits(evidence, &trees);
-    let checks = checks(evidence, &changes, &text);
+    let checks = checks(evidence, &changes, folder, &text);
     let typed = evidence.typed.iter().map(|typed| Typed {
         at: typed.at,
         text: text.short(&typed.text, LONGEST_MESSAGE),
@@ -186,8 +265,7 @@ pub fn recap_of(asked: &Asked<'_>, evidence: &Evidence, note: Option<&Note>) -> 
         unread_lines: evidence.unread_lines,
         typed: Cut::to_the_first_and_the_last(typed.collect(), MOST_TYPED),
         files: Cut::to(files.collect(), MOST_FILES),
-        more_files_may_have_changed: !changes.looked_after_each_call
-            && !evidence.may_change.is_empty(),
+        more_files_may_have_changed: changes.some_may_be_unseen(evidence, &trees),
         commits: Cut::to(made.collect(), MOST_COMMITS),
         some_commits_unread: commits.some_unread,
         checks: Cut::to(checks, MOST_CHECKS),

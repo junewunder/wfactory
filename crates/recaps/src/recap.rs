@@ -84,14 +84,20 @@ pub struct Commit {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangedSince {
+    ItsEnd { files: u64, more_may_have: bool },
+    ItsBeginning { files: u64, more_may_have: bool },
+    NotKnown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Check {
     pub name: String,
     pub runs: u64,
-    pub ended: Option<Timestamp>,
     pub verdict: Verdict,
     pub changed_while_it_ran: u64,
-    pub changed_since: u64,
-    pub more_may_have_changed_since: bool,
+    pub changed_since: Option<ChangedSince>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,6 +196,43 @@ impl fmt::Display for Commit {
     }
 }
 
+fn at_least(files: u64, more_may_have: bool) -> String {
+    let files = counted(files, "file");
+    match more_may_have {
+        true => format!("at least {files}"),
+        false => files,
+    }
+}
+
+impl fmt::Display for ChangedSince {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            ChangedSince::ItsEnd {
+                files: 0,
+                more_may_have: false,
+            } => write!(f, ", and no change was seen since"),
+            ChangedSince::ItsEnd {
+                files: 0,
+                more_may_have: true,
+            }
+            | ChangedSince::NotKnown => {
+                write!(f, ", and whether files changed since is not known")
+            }
+            ChangedSince::ItsEnd {
+                files,
+                more_may_have,
+            } => write!(f, ", then {} changed", at_least(files, more_may_have)),
+            ChangedSince::ItsBeginning {
+                files,
+                more_may_have,
+            } => {
+                let files = at_least(files, more_may_have);
+                write!(f, ", and {files} changed since it began")
+            }
+        }
+    }
+}
+
 impl fmt::Display for Check {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let verdict = match self.verdict {
@@ -203,13 +246,8 @@ impl fmt::Display for Check {
             let files = counted(self.changed_while_it_ran, "file");
             write!(f, " with {files} changed while it ran")?;
         }
-        if self.ended.is_some() {
-            match (self.changed_since, self.more_may_have_changed_since) {
-                (0, false) => write!(f, ", and no change was seen since")?,
-                (0, true) => write!(f, ", and whether files changed since is not known")?,
-                (files, false) => write!(f, ", then {} changed", counted(files, "file"))?,
-                (files, true) => write!(f, ", then at least {} changed", counted(files, "file"))?,
-            }
+        if let Some(since) = &self.changed_since {
+            write!(f, "{since}")?;
         }
         if self.runs > 1 {
             write!(f, " (the last of {} runs)", self.runs)?;

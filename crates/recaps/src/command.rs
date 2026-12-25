@@ -93,8 +93,14 @@ fn print_recap(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<Exit
 }
 
 fn write_recap(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
-    if let Some(recap) = made(hand, &named(matches), Made::AtAStop)? {
-        keep(hand.state_dir(), &recap)?;
+    let session = named(matches);
+    let span = tracing::info_span!("recap", app = session.app, session = session.id);
+    let _entered = span.enter();
+    let written = made(hand, &session, Made::AtAStop)
+        .and_then(|recap| recap.context("no transcript of the session was found"))
+        .and_then(|recap| keep(hand.state_dir(), &recap));
+    if let Err(error) = &written {
+        tracing::error!(name: "recap.not_written", error = format!("{error:#}"), "recap.not_written");
     }
-    Ok(ExitCode::SUCCESS)
+    written.map(|()| ExitCode::SUCCESS)
 }

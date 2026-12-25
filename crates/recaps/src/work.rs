@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Component, Path, PathBuf};
 
 use jiff::Timestamp;
-use together::{Content, Note, Whose};
+use together::{Content, LookedAfter, Note, Whose};
 use wf::first_look::WorkTree;
 
 use crate::evidence::{Evidence, MayChange};
@@ -16,7 +16,7 @@ pub struct Change {
 
 pub struct Changes {
     every: Vec<Change>,
-    pub looked_after_each_call: bool,
+    looks: HashMap<String, LookedAfter>,
 }
 
 pub struct Made {
@@ -30,14 +30,28 @@ pub struct Commits {
     pub some_unread: bool,
 }
 
-fn settled(file: &Path) -> PathBuf {
+fn without_dots(path: &Path) -> PathBuf {
+    let mut found = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                found.pop();
+            }
+            other => found.push(other),
+        }
+    }
+    found
+}
+
+pub fn settled(file: &Path) -> PathBuf {
     file.canonicalize()
         .ok()
         .or_else(|| {
             let folder = file.parent()?.canonicalize().ok()?;
             Some(folder.join(file.file_name()?))
         })
-        .unwrap_or_else(|| file.to_path_buf())
+        .unwrap_or_else(|| without_dots(file))
 }
 
 impl Changes {
@@ -62,8 +76,33 @@ impl Changes {
         every.sort_by_key(|change| change.at);
         Changes {
             every,
-            looked_after_each_call: note.is_some(),
+            looks: note
+                .into_iter()
+                .flat_map(|note| &note.looked_after)
+                .map(|look| (look.call.clone(), look.clone()))
+                .collect(),
         }
+    }
+
+    fn look_after(&self, call: &MayChange) -> Option<&Path> {
+        let look = self.looks.get(call.call.as_ref()?)?;
+        let was_over = look.had_ended || call.ended.is_some_and(|ended| ended <= look.at);
+        was_over.then_some(look.work_tree.as_path())
+    }
+
+    pub fn all_were_seen_in(&self, work_tree: &Path, call: &MayChange) -> bool {
+        self.look_after(call) == Some(work_tree)
+    }
+
+    pub fn some_may_be_unseen(&self, evidence: &Evidence, trees: &[WorkTree]) -> bool {
+        evidence.may_change.iter().any(|call| {
+            let Some(looked_at) = self.look_after(call) else {
+                return true;
+            };
+            let known = trees.iter().map(WorkTree::folder);
+            let looked = self.looks.values().map(|look| look.work_tree.as_path());
+            known.chain(looked).any(|tree| tree != looked_at)
+        })
     }
 
     pub fn files(&self) -> Vec<(&Path, How)> {
