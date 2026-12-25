@@ -1786,7 +1786,9 @@ fn gives_it_up(store: &mut Store) {
 }
 
 fn closes(store: &mut Store) {
-    let down = Runs::new(store).down(true, now()).unwrap();
+    let down = Runs::new(store)
+        .down(Some(SignedDuration::ZERO), now())
+        .unwrap();
     assert!(Runs::new(store).close(&down, now).unwrap());
 }
 
