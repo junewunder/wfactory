@@ -8,6 +8,10 @@ pub trait Clock {
     fn awake(&self) -> SignedDuration;
     fn sleep(&self, duration: SignedDuration);
 
+    fn is_called_off(&self) -> bool {
+        false
+    }
+
     fn zone(&self) -> TimeZone {
         TimeZone::system()
     }
@@ -24,6 +28,10 @@ impl<C: Clock + ?Sized> Clock for Arc<C> {
 
     fn sleep(&self, duration: SignedDuration) {
         (**self).sleep(duration);
+    }
+
+    fn is_called_off(&self) -> bool {
+        (**self).is_called_off()
     }
 
     fn zone(&self) -> TimeZone {

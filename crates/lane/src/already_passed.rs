@@ -1,4 +1,4 @@
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, JobId, load_job};
 use os::Os;
 use rusqlite::params;
@@ -6,7 +6,7 @@ use store::Store;
 use tracker::{CheckVerdict, OnTree, Tracker, UnitId, VerdictRun};
 
 use crate::check::{Judged, RunCheck, limit_ms, memory_cap, verdict_of};
-use crate::files_here::{any_checkout_of, git_tree_of, hold_submodules};
+use crate::files_here::{a_commit_can_hold, any_checkout_of, git_tree_of, hold_submodules};
 use crate::git::Git;
 use crate::since_pass::stack_gate_runs;
 use crate::tools::ended_job;
@@ -346,7 +346,7 @@ fn session_verdicts(
     let mut verdicts = Vec::new();
     for row in rows {
         let job = load_job(store.sql()?, row.job)?;
-        let Some((at, judged)) = ended_as(store, check, &job)? else {
+        let Some((at, judged)) = ended_as(store, check.time_limit, &job)? else {
             continue;
         };
         let failed = matches!(judged, Judged::Fail { .. });
@@ -367,7 +367,7 @@ fn session_verdicts(
 
 fn ended_as(
     store: &Store,
-    check: &RunCheck,
+    time_limit: SignedDuration,
     job: &Job,
 ) -> Result<Option<(Timestamp, Judged)>, Error> {
     let Some(at) = job.ended_at else {
@@ -376,8 +376,64 @@ fn ended_as(
     let (ending, stopped_past_limit) = ended_job(job, store)?;
     Ok(Some((
         at,
-        verdict_of(&ending, stopped_past_limit, check.time_limit),
+        verdict_of(&ending, stopped_past_limit, time_limit),
     )))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JudgedOwnerCheck {
+    pub check: String,
+    pub command: Vec<String>,
+    pub verdict: CheckVerdict,
+    pub tree: String,
+    pub job: JobId,
+    pub at: Timestamp,
+}
+
+pub fn judged_owner_checks(store: &Store) -> Result<Vec<JudgedOwnerCheck>, Error> {
+    let rows: Vec<(i64, String, String, i64, String, bool)> = store
+        .sql()?
+        .prepare(
+            "SELECT job, check_name, command, time_limit_ms, started_on,
+               verdict IS 'pass' AND ended_on IS started_on
+             FROM owner_check_run WHERE started_on IS NOT NULL ORDER BY job",
+        )?
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut judged = Vec::new();
+    for (job, check, command, time_limit_ms, files, passed_on_its_files) in rows {
+        if !a_commit_can_hold(&files) {
+            continue;
+        }
+        let job = load_job(store.sql()?, JobId(job))?;
+        let time_limit = SignedDuration::from_millis(time_limit_ms);
+        let Some((at, ended)) = ended_as(store, time_limit, &job)? else {
+            continue;
+        };
+        let verdict = match ended {
+            Judged::Fail { .. } => CheckVerdict::Fail,
+            Judged::Pass if passed_on_its_files => CheckVerdict::Pass,
+            Judged::Pass | Judged::NoVerdict { .. } => continue,
+        };
+        judged.push(JudgedOwnerCheck {
+            check,
+            command: serde_json::from_str(&command)?,
+            verdict,
+            tree: git_tree_of(&files).to_owned(),
+            job: job.id,
+            at,
+        });
+    }
+    Ok(judged)
 }
 
 pub(crate) struct SessionRun {
@@ -402,7 +458,7 @@ pub(crate) fn unit_session_runs(store: &Store, check: &RunCheck) -> Result<Vec<S
     let mut runs = Vec::new();
     for (job, started_on, passed_on_its_files) in rows {
         let job = load_job(store.sql()?, JobId(job))?;
-        let ended = ended_as(store, check, &job)?;
+        let ended = ended_as(store, check.time_limit, &job)?;
         runs.push(SessionRun {
             job,
             started_on,

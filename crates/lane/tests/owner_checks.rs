@@ -832,3 +832,72 @@ fn a_failed_check_in_no_known_format_is_answered_with_the_end_of_its_output_alon
     let (_, answer) = words.split_once('\n').unwrap();
     assert_eq!(answer, &output[output.len() - 4000..]);
 }
+
+struct CalledOffAsItSleeps<'a> {
+    clock: &'a dyn Clock,
+    slept: std::cell::Cell<bool>,
+}
+
+impl Clock for CalledOffAsItSleeps<'_> {
+    fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
+    fn awake(&self) -> SignedDuration {
+        self.clock.awake()
+    }
+
+    fn sleep(&self, duration: SignedDuration) {
+        assert!(
+            !self.slept.replace(true),
+            "it waits on after it was called off"
+        );
+        self.clock.sleep(duration);
+    }
+
+    fn is_called_off(&self) -> bool {
+        self.slept.get()
+    }
+}
+
+#[test]
+fn a_check_called_off_answers_at_once_whether_it_waits_for_room_or_runs() {
+    for (available, verdict, begun) in [(0, "waiting_for_room", 0), (100 << 30, "running", 1)] {
+        let harness = Harness::new();
+        harness
+            .os
+            .set_available(os::Memory::Known { bytes: available });
+        harness.check_ends(GATE, vec![RUNNING]);
+        let mut session = session(&harness);
+        session.scope.may_run[0].run.memory_needed = Some(1 << 30);
+        let clock = CalledOffAsItSleeps {
+            clock: &*harness.clock,
+            slept: std::cell::Cell::new(false),
+        };
+        let ask = RunAsk {
+            check: String::from(GATE),
+            wait: SignedDuration::from_hours(8),
+            restart: false,
+        };
+        let told = std::cell::Cell::new(0);
+        let run = session.with_runner(|scope, runner, checks, unanswered| {
+            let mut runner = lane::CheckRunner {
+                clock: &clock,
+                store: &mut *runner.store,
+                ..*runner
+            };
+            scope
+                .run_check_telling(&mut runner, &ask, checks, unanswered, &|_| {
+                    told.set(told.get() + 1);
+                })
+                .unwrap()
+        });
+        assert_eq!(run.verdict(), verdict);
+        assert_eq!(
+            told.get(),
+            begun,
+            "{verdict}: told once when the job starts"
+        );
+        assert_eq!(session.started(), begun, "{verdict}");
+    }
+}

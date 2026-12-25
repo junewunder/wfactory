@@ -29,6 +29,10 @@ pub struct EarlierRun {
 }
 
 impl EarlierRun {
+    pub fn in_words(&self) -> String {
+        self.as_a_pass().in_words()
+    }
+
     fn as_a_pass(&self) -> EarlierPass {
         EarlierPass {
             unit: self.unit,
@@ -142,7 +146,7 @@ impl OwnerCheckRun {
         match self {
             OwnerCheckRun::AlreadyPassed { check, earlier } => format!(
                 "the check {check} was not run: {}. Its full output is in {}. To run it on these files anyway, call run_check with restart.",
-                earlier.as_a_pass().in_words(),
+                earlier.in_words(),
                 earlier.output.display()
             ),
             OwnerCheckRun::Ended(finished) => finished.in_words(),
@@ -199,6 +203,7 @@ struct Asked<'a> {
     check: &'a RunCheck,
     offered: usize,
     budget: Budget,
+    started: &'a dyn Fn(&Job),
 }
 
 impl OwnerScope {
@@ -215,6 +220,17 @@ impl OwnerScope {
         ask: &RunAsk,
         checks: &mut OwnerChecks,
         unanswered: &mut Unanswered,
+    ) -> Result<OwnerCheckRun, Error> {
+        self.run_check_telling(runner, ask, checks, unanswered, &|_| {})
+    }
+
+    pub fn run_check_telling(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        ask: &RunAsk,
+        checks: &mut OwnerChecks,
+        unanswered: &mut Unanswered,
+        started: &dyn Fn(&Job),
     ) -> Result<OwnerCheckRun, Error> {
         let Some((index, check)) = self
             .may_run
@@ -238,6 +254,7 @@ impl OwnerScope {
             check,
             offered: self.offer_of_check(index),
             budget: Budget::start(runner.clock, ask.wait),
+            started,
         };
         let answer = self.answer_check(runner, &asked, ask.restart, checks, unanswered)?;
         tracing::info!(
@@ -316,6 +333,7 @@ impl OwnerScope {
             Ok(job) => {
                 self.keep_start(runner, check, job.id, started_on.as_deref())?;
                 checks.unreported.insert(job.id, asked.offered);
+                (asked.started)(&job);
                 self.follow_check(runner, asked, job.id, checks, unanswered)
             }
             Err(no_room) => Ok(OwnerCheckRun::WaitingForRoom {
