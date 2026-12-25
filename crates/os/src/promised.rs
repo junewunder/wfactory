@@ -238,7 +238,7 @@ impl Promised {
         })
     }
 
-    fn started(
+    pub(crate) fn started(
         name: JobName,
         env: &[String],
         with_files: WithFiles,

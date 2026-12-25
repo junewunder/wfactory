@@ -21,10 +21,10 @@ use machines::room_wait;
 use os::{
     Admission, Cores, EarlierPeak, End, ForgetError, HeldPeak, How, InLine, InUse, JobName,
     JobSpec, LaunchLimits, Memory, NotAdmitted, Observed, Os, Promised, ReadLimits, Reserved,
-    StartError, Systemd, Unreachable, WithFiles,
+    StartError, Supervised, Systemd, Unreachable, WithFiles,
 };
 use store::Store;
-use test_services::{AnotherLooksFirst, Call, Scripted};
+use test_services::{AnotherLooksFirst, Call, Scripted, command_in_world};
 use tracing::field::{Field, Visit};
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context;
@@ -3380,7 +3380,7 @@ fn a_launch_made_only_to_be_killed_by_the_test_that_starts_it() {
 fn a_launcher_killed_before_its_job_started_gives_back_what_it_reserved_once_its_launch_is_too_old()
 {
     let shared = tempfile::tempdir().unwrap();
-    let mut launcher = std::process::Command::new(std::env::args_os().next().unwrap())
+    let mut launcher = command_in_world(std::env::args_os().next().unwrap(), shared.path())
         .args([
             "--exact",
             "a_launch_made_only_to_be_killed_by_the_test_that_starts_it",
@@ -5380,6 +5380,44 @@ fn the_room_tells_each_waiting_commands_place_among_those_of_every_factory() {
 }
 
 const WAITS_UNTIL_KILLED: &str = "WF_TEST_WAITS_UNTIL_KILLED_IN";
+const WAITS_UNDER: &str = "WF_TEST_WAITS_UNDER";
+
+fn supervised_in(dir: &std::path::Path) -> Supervised {
+    Supervised::new()
+        .by_the_program(env!("CARGO_BIN_EXE_supervise-job-of-jobs"))
+        .admitting_apart_in(dir)
+}
+
+fn heavy_is_taken_by_a_supervised_job(dir: &std::path::Path) -> (Supervised, JobName) {
+    std::fs::write(
+        dir.join(os::MEMINFO_IN_ITS_FOLDER),
+        "MemTotal: 1 kB\nMemAvailable: 13631488 kB\n",
+    )
+    .unwrap();
+    let machine = supervised_in(dir);
+    let name = JobName::new("wf-other-1").unwrap();
+    machine
+        .start(&JobSpec {
+            name: name.clone(),
+            command: vec![String::from("sleep"), String::from("60")],
+            dir: dir.to_owned(),
+            env: BTreeMap::new(),
+            output: dir.join("other.out"),
+            memory_max: None,
+            memory_needed: None,
+            memory_earlier_peak: None,
+            memory_earlier_curve: None,
+            cpu_weight: None,
+            launched_at: at(0),
+            slots: vec![String::from("heavy")],
+            stop_timeout: Duration::from_secs(5),
+            time_limit: None,
+            until_stopped: false,
+            sandbox: None,
+        })
+        .unwrap();
+    (machine, name)
+}
 
 fn heavy_is_taken(dir: &std::path::Path) -> Systemd {
     machine_in(
@@ -5399,13 +5437,19 @@ fn a_wait_made_only_to_be_killed_by_the_test_that_starts_it() {
         return;
     };
     let fixture = Fixture::new();
-    let machine = Systemd::new()
-        .with_systemctl(dir.join("systemctl"))
-        .with_meminfo(dir.join("meminfo"))
-        .admitting_apart_in(&dir);
+    let machine: Box<dyn Os> = if std::env::var(WAITS_UNDER).unwrap() == os::JOB_SUPERVISOR {
+        Box::new(supervised_in(&dir))
+    } else {
+        Box::new(
+            Systemd::new()
+                .with_systemctl(dir.join("systemctl"))
+                .with_meminfo(dir.join("meminfo"))
+                .admitting_apart_in(&dir),
+        )
+    };
     let mut factory = Factory {
         store: fixture.other_store(),
-        os: &machine,
+        os: &*machine,
         policy: heavy_slots(1),
     };
     let mut wait = WaitForRoom::new();
@@ -5418,37 +5462,64 @@ fn a_wait_made_only_to_be_killed_by_the_test_that_starts_it() {
 fn a_waiting_process_that_is_killed_holds_nobody_back_from_the_next_ask_on() {
     let shared = tempfile::tempdir().unwrap();
     let machine = heavy_is_taken(shared.path());
-    let mut waiter = std::process::Command::new(std::env::args_os().next().unwrap())
+    a_killed_waiter_holds_nobody_back(shared.path(), &machine, || {
+        std::fs::write(shared.path().join("free"), "").unwrap();
+    });
+}
+
+#[test]
+fn a_waiting_process_that_is_killed_holds_nobody_back_under_the_job_supervisor_either() {
+    let shared = tempfile::tempdir().unwrap();
+    let (machine, holder) = heavy_is_taken_by_a_supervised_job(shared.path());
+    a_killed_waiter_holds_nobody_back(shared.path(), &machine, || {
+        machine.forget(&holder, None).unwrap();
+    });
+}
+
+fn a_killed_waiter_holds_nobody_back(
+    shared: &std::path::Path,
+    machine: &dyn Os,
+    free_the_slot: impl Fn(),
+) {
+    let mut waiter = command_in_world(std::env::args_os().next().unwrap(), shared)
         .args([
             "--exact",
             "a_wait_made_only_to_be_killed_by_the_test_that_starts_it",
         ])
-        .env(WAITS_UNTIL_KILLED, shared.path())
+        .env(WAITS_UNTIL_KILLED, shared)
+        .env(WAITS_UNDER, machine.runner_name())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let asked = shared.path().join(ASKED);
+    let asked = shared.join(ASKED);
     let mut looks_left = 1500;
     while !asked.exists() && looks_left > 0 {
         looks_left -= 1;
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(asked.exists(), "the other process never asked for the slot");
-    std::fs::write(shared.path().join("free"), "").unwrap();
+    free_the_slot();
     let fixture = Fixture::new();
     let mut factory = Factory {
         store: fixture.store(),
-        os: &machine,
+        os: machine,
         policy: heavy_slots(1),
     };
-    let heavy = fixture.taking(&["heavy"]);
+    let heavy = Request {
+        command: vec![String::from("true")],
+        dir: shared.to_owned(),
+        memory_max: None,
+        ..fixture.taking(&["heavy"])
+    };
+    std::fs::create_dir(&heavy.output_dir).unwrap();
     let refused = no_room(factory.launches(&heavy, 1));
     assert_eq!(refused.standing.goes_first.len(), 1, "{refused}");
     waiter.kill().unwrap();
     waiter.wait().unwrap();
     let (launched, capture) = captured(|| factory.launches(&heavy, 2));
-    launched.unwrap();
+    let launched = launched.unwrap();
+    assert_eq!(launched.state, State::Launching, "{:?}", launched.ending);
     let ended = capture.named(PLACE_IN_LINE_EVENT);
     assert_eq!(ended[0]["event"], "process_gone");
     assert_eq!(machine.line(), Ok(Vec::new()));

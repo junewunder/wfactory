@@ -4,11 +4,14 @@ mod support;
 
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::Duration;
 
-use os::{How, JobName, JobSpec, Observed, Os, Sandbox, StartError, Supervised};
+use os::{
+    Curve, EarlierPeak, HeldPeak, How, JobName, JobSpec, Observed, Os, Sandbox, StartError,
+    Supervised,
+};
 use rustix::process::{Pid, Signal, getpgid, getsid, kill_process, kill_process_group};
 use support::{Runner, until, until_output};
 use test_services::command_in_world;
@@ -135,25 +138,11 @@ fn what_a_later_change_adds_and_a_service_are_refused_and_nothing_is_started() {
         memory_max: Some(1 << 30),
         ..asked()
     };
-    let declared = JobSpec {
-        memory_needed: Some(1 << 30),
-        ..asked()
-    };
-    let slotted = JobSpec {
-        slots: vec![String::from("heavy")],
-        ..asked()
-    };
-    for (spec, says) in [
-        (capped, "memory cap"),
-        (declared, "memory a job declared"),
-        (slotted, "slot"),
-    ] {
-        let refused = unit.os.start(&spec).unwrap_err();
-        assert!(
-            matches!(&refused, StartError::Refused { message, .. } if message.contains(says)),
-            "{refused:?}"
-        );
-    }
+    let refused = unit.os.start(&capped).unwrap_err();
+    assert!(
+        matches!(&refused, StartError::Refused { message, .. } if message.contains("memory cap")),
+        "{refused:?}"
+    );
     assert_eq!(unit.os.names("").unwrap(), []);
     assert!(!unit.output().exists());
 
@@ -188,8 +177,102 @@ fn a_program_that_supervises_nothing_is_an_error_of_start_and_frees_the_name() {
     assert_eq!(unit.ended().how, How::Exited { code: 0 });
 }
 
-fn left_by_its_supervisor(unit: &Unit) -> (Pid, Observed) {
-    unit.start(&["sleep", "60"]);
+fn promising(unit: &Unit, command: &[&str]) -> JobSpec {
+    JobSpec {
+        memory_needed: Some(3 << 30),
+        memory_earlier_peak: Some(EarlierPeak {
+            bytes: 2 << 30,
+            counts_files: false,
+        }),
+        memory_earlier_curve: Curve::parse("0:2048,3:1024"),
+        slots: vec![String::from("heavy"), String::from("gpu")],
+        launched_at: jiff::Timestamp::from_second(1_800_000_000).unwrap(),
+        ..unit.spec(command)
+    }
+}
+
+#[test]
+fn a_job_holds_what_it_promised_while_it_runs_and_while_it_is_stopped_and_nothing_once_it_ended() {
+    let unit = Unit::new("promises");
+    let mut spec = promising(&unit, &["sh", "-c", "trap '' TERM; echo trapped; sleep 60"]);
+    spec.stop_timeout = Duration::from_secs(60);
+    unit.os.start(&spec).unwrap();
+    until_output(&unit, "trapped");
+    let job = pid_of(&unit.observe());
+    let peak = HeldPeak {
+        bytes: 1 << 30,
+        read_at: spec.launched_at,
+        had_gap: false,
+    };
+    unit.os.keep_held_peak(&unit.name, Some(peak)).unwrap();
+    let promised = unit.os.promised().unwrap();
+    let [held] = promised.as_slice() else {
+        panic!("{promised:?}");
+    };
+    assert_eq!(held.name, unit.name);
+    assert!(held.started);
+    assert_eq!(held.memory_needed, spec.memory_needed);
+    assert_eq!(held.earlier_peak, spec.memory_earlier_peak);
+    assert_eq!(held.earlier_curve, spec.memory_earlier_curve);
+    assert_eq!(held.slots, spec.slots);
+    assert_eq!(held.launched_at, Some(spec.launched_at));
+    assert_eq!(held.peak, Some(peak));
+    assert_eq!(held.held.known(), None);
+
+    unit.os.stop(&unit.name).unwrap();
+    let record = record_of(&unit);
+    test_services::until("the job to be stopping", || {
+        std::fs::read_to_string(&record)
+            .unwrap()
+            .contains("stopping")
+    });
+    assert_eq!(unit.os.promised().unwrap(), promised);
+    kill_process(job, Signal::KILL).unwrap();
+    unit.ended();
+    test_services::until("the ended job to hold nothing", || {
+        unit.os.promised().unwrap().is_empty()
+    });
+}
+
+#[test]
+fn a_job_whose_supervisor_died_holds_what_it_promised_until_its_last_process_is_gone() {
+    let unit = Unit::new("orphanholds");
+    let command = ["sh", "-c", "sleep 60 & echo left-$!; wait"];
+    let (job, _) = left_by_its_supervisor(&unit, &promising(&unit, &command));
+    until_output(&unit, "left-");
+    let output = std::fs::read_to_string(unit.output()).unwrap();
+    let child: i32 = output
+        .trim()
+        .strip_prefix("left-")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let holds = || {
+        let promised = unit.os.promised().unwrap();
+        promised.iter().any(|promised| promised.name == unit.name)
+    };
+    assert!(holds());
+    kill_process(job, Signal::KILL).unwrap();
+    test_services::until("the command to be gone", || {
+        os::Processes::process(&os::Ps::default(), job.as_raw_pid().cast_unsigned())
+            .unwrap()
+            .is_none_or(|listed| listed.ended)
+    });
+    assert!(holds());
+    kill_process(Pid::from_raw(child).unwrap(), Signal::KILL).unwrap();
+    test_services::until("the job to hold nothing", || !holds());
+}
+
+fn record_of(unit: &Unit) -> PathBuf {
+    unit.dir
+        .path()
+        .join("supervised-jobs")
+        .join(unit.name.as_str())
+        .join("record.json")
+}
+
+fn left_by_its_supervisor(unit: &Unit, spec: &JobSpec) -> (Pid, Observed) {
+    unit.os.start(spec).unwrap();
     let job = pid_of(&unit.observe());
     let listed = os::Processes::list(&os::Ps::default()).unwrap();
     let of_the_job = listed
@@ -207,7 +290,7 @@ fn left_by_its_supervisor(unit: &Unit) -> (Pid, Observed) {
 #[test]
 fn a_job_whose_supervisor_is_gone_is_unknown_and_never_said_to_run_or_to_be_stopped() {
     let unit = Unit::new("orphan");
-    let (job, seen) = left_by_its_supervisor(&unit);
+    let (job, seen) = left_by_its_supervisor(&unit, &unit.spec(&["sleep", "60"]));
     assert!(
         matches!(&seen, Observed::Unknown { why } if why.contains("did not write how the job ended")),
         "{seen:?}"
@@ -221,16 +304,11 @@ fn a_job_whose_supervisor_is_gone_is_unknown_and_never_said_to_run_or_to_be_stop
 #[test]
 fn a_process_that_got_the_pid_of_a_command_seen_long_before_it_started_is_of_no_job() {
     let unit = Unit::new("reused");
-    let (leader, _) = left_by_its_supervisor(&unit);
+    let (leader, _) = left_by_its_supervisor(&unit, &unit.spec(&["sleep", "60"]));
     let pid = leader.as_raw_pid().cast_unsigned();
     assert_eq!(unit.os.job_of_process(pid), Some(unit.name.clone()));
 
-    let path = unit
-        .dir
-        .path()
-        .join("supervised-jobs")
-        .join(unit.name.as_str())
-        .join("record.json");
+    let path = record_of(&unit);
     let mut record: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(record["command"]["pid"], pid);

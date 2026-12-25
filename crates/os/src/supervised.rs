@@ -8,7 +8,7 @@ use std::time::Duration;
 use machines::supervised_job::{Event, State};
 
 use crate::cores::{LOADAVG, ONLINE, read_cores};
-use crate::held::{held_peaks_beside, read_held_peak, write_held_peak};
+use crate::held::{WithFiles, held_peaks_beside, read_held_peak, write_held_peak};
 use crate::launch::{ANSWERED, log_launch};
 use crate::line::{line_beside, read_line};
 use crate::memory::{read_meminfo, read_total};
@@ -148,7 +148,8 @@ impl Supervised {
     }
 
     fn started(&self, spec: &JobSpec, folder: &JobFolder, order: Vec<u8>) -> Launch {
-        let mut record = Record::of_a_starting_job(spec.stop_timeout);
+        let promise = spec.promise_env().into_iter().collect();
+        let mut record = Record::of_a_starting_job(spec.stop_timeout, promise);
         if let Err(error) = folder.make(&record) {
             return Launch::CannotRun(match error.kind() {
                 ErrorKind::AlreadyExists => String::from(
@@ -196,17 +197,37 @@ fn cannot(why: &dyn std::fmt::Display) -> Unreachable {
     }
 }
 
-fn what_it_cannot_keep(spec: &JobSpec) -> Option<&'static str> {
-    [
-        (spec.memory_max.is_some(), "hold a job to a memory cap"),
-        (
-            spec.memory_needed.is_some(),
-            "hold memory a job declared it needs",
-        ),
-        (!spec.slots.is_empty(), "hold a slot for a job"),
-    ]
-    .into_iter()
-    .find_map(|(asked, what)| asked.then_some(what))
+fn record_to_count(all: &Path, name: &JobName) -> Result<Option<Record>, Unreachable> {
+    let folder = JobFolder::of(all, name);
+    let record = folder.read().map_err(|error| {
+        cannot(&format!(
+            "{error}, so what {name} holds is not known: remove {} once nothing of that job runs",
+            folder.path().display()
+        ))
+    })?;
+    Ok(record.filter(|record| !record.promise.is_empty()))
+}
+
+fn unmeasured() -> Memory {
+    Memory::Unknown {
+        why: String::from(UNREAD_BY_IT),
+    }
+}
+
+fn promise_of(name: JobName, record: &Record) -> Option<Promised> {
+    let entries: Vec<String> = record
+        .promise
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    if record.state == State::Starting {
+        return Promised::not_started(name, &entries);
+    }
+    let with_files = WithFiles {
+        in_use: unmeasured(),
+        peak: None,
+    };
+    Promised::started(name, &entries, with_files, Err(String::from(UNREAD_BY_IT)))
 }
 
 impl Order {
@@ -250,8 +271,10 @@ impl Os for Supervised {
             name: name.clone(),
             message,
         };
-        if let Some(what) = what_it_cannot_keep(spec) {
-            return Err(refused(format!("it cannot {what}")));
+        if spec.memory_max.is_some() {
+            return Err(refused(String::from(
+                "it cannot hold a job to a memory cap",
+            )));
         }
         let folder = self.folder_of(name)?;
         let not_asked = |message: String| StartError::NotAsked {
@@ -387,9 +410,7 @@ impl Os for Supervised {
     }
 
     fn memory_held(&self, _name: &JobName) -> Memory {
-        Memory::Unknown {
-            why: String::from(UNREAD_BY_IT),
-        }
+        unmeasured()
     }
 
     fn cpu_used(&self, _name: &JobName) -> Result<Option<Duration>, Unreachable> {
@@ -409,7 +430,37 @@ impl Os for Supervised {
     }
 
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
-        self.admits.lock().map(|_| Vec::new())
+        let all = self.all_jobs()?;
+        let names = names_in(&all).map_err(|error| cannot(&error))?;
+        let mut unsettled: Vec<(JobName, Option<Record>)> =
+            names.into_iter().map(|name| (name, None)).collect();
+        let mut promised = Vec::new();
+        while !unsettled.is_empty() {
+            let mut read = Vec::new();
+            for (name, before) in unsettled.drain(..) {
+                if let Some(record) = record_to_count(&all, &name)?
+                    && before.as_ref() != Some(&record)
+                {
+                    read.push((name, record));
+                }
+            }
+            if read.is_empty() {
+                break;
+            }
+            let listed = self.processes.list().map_err(|error| cannot(&error))?;
+            for (name, record) in read {
+                if record.has_processes_in(&listed) {
+                    promised.extend(promise_of(name, &record));
+                } else if record.state != State::Ended {
+                    unsettled.push((name, Some(record)));
+                }
+            }
+        }
+        for job in promised.iter_mut().filter(|job| job.started) {
+            job.peak = self.held_peak(&job.name);
+        }
+        promised.sort_by(|one, other| one.name.cmp(&other.name));
+        Ok(promised)
     }
 
     fn reserved(&self) -> Result<Vec<Reserved>, Unreachable> {
