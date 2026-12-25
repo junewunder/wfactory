@@ -177,6 +177,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "keeper.landings_unread",
     "keeper.load_unread",
     "keeper.merges_unread",
+    "keeper.not_disabled: no run is open, but this keeper's service still starts at every login; the next keeper that finds no open run tries again",
     "keeper.on_down_failed",
     "keeper.question_defaults_not_counted",
     "keeper.stopped",
