@@ -7,8 +7,8 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use os::{
     Admission, Cores, Disk, ForgetError, HeldFolder, HeldPeak, InLine, InstallError, JobName,
-    JobSpec, Lingering, Memory, NotAdmitted, Observed, Os, Promised, ReadLimits, Reserved,
-    StartError, Unreachable,
+    JobSpec, Lingering, Memory, NoManager, NotAdmitted, Observed, Os, Promised, ReadLimits,
+    Reserved, StartError, Unreachable,
 };
 use serde::Serialize;
 
@@ -325,8 +325,19 @@ impl Os for AsksBriefly<'_> {
         self.os.admission()
     }
 
-    fn manager_answers(&self) -> Result<(), Unreachable> {
-        self.reachable(|| self.os.manager_answers())
+    fn manager_answers(&self) -> Result<(), NoManager> {
+        let runner = self.os.runner_name();
+        self.asked(
+            runner,
+            || self.os.manager_answers(),
+            |answer| match answer {
+                Ok(()) => None,
+                Err(NoManager::Missing { why } | NoManager::NoAnswer(Unreachable { why, .. })) => {
+                    Some(why.clone())
+                }
+            },
+            |why| Err(NoManager::NoAnswer(Unreachable { runner, why })),
+        )
     }
 
     fn slow_manager(&self) -> Option<os::SlowManager> {

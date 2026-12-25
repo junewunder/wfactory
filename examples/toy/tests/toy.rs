@@ -113,6 +113,82 @@ fn a_run_command_by_another_name_without_a_reason_is_refused_and_leaves_no_state
     }
 }
 
+fn a_path_with_only(toy: &Toy, programs: &[&str]) -> PathBuf {
+    let bin = toy.root.join("only-these");
+    std::fs::create_dir(&bin).unwrap();
+    for program in programs {
+        let found = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join(program))
+            .find(|path| path.exists())
+            .unwrap();
+        std::os::unix::fs::symlink(found, bin.join(program)).unwrap();
+    }
+    bin
+}
+
+#[test]
+fn without_a_service_manager_up_lane_lander_and_job_start_say_which_kind_of_none_and_do_nothing() {
+    const COMMANDS: [(&[&str], &str); 4] = [
+        (&["up", "--lanes", "1"], "up started nothing"),
+        (
+            &["lane", "--name", "t", "--until-empty"],
+            "the lane claimed nothing",
+        ),
+        (&["lander", "--once"], "the lander landed nothing"),
+        (&["job", "start", "--", "true"], "job start started nothing"),
+    ];
+    const NEEDS_LINUX: &str = "needs Linux with a systemd user session";
+    const LINGERING: &str = "loginctl enable-linger";
+    let toy = Toy::unfiled(&RIGHT);
+    let bin = a_path_with_only(&toy, &["bash", "env", "git", "install", "python3", "sh"]);
+    let on_that_path = |args: &[&str]| toy.toy(args).env("PATH", &bin).output().unwrap();
+    let all_refuse = |says: &[&str], never: &str| {
+        for (args, did_nothing) in COMMANDS {
+            let refused = on_that_path(args);
+            assert!(!refused.status.success(), "{args:?}: {refused:?}");
+            let said = String::from_utf8(refused.stderr).unwrap();
+            for part in says.iter().chain([&did_nothing]) {
+                assert!(said.contains(part), "{args:?}: {part}: {said}");
+            }
+            assert!(!said.contains(never), "{args:?}: {said}");
+        }
+    };
+    let state = toy.repo.join(".wf/state.db");
+
+    all_refuse(&[NEEDS_LINUX], "linger");
+    assert!(!state.exists(), "a refused command opens no store");
+
+    std::fs::create_dir_all(toy.repo.join("examples/toy")).unwrap();
+    std::fs::write(toy.repo.join("examples/toy/Cargo.toml"), "").unwrap();
+    for args in [
+        &["tracker", "add", "by hand", "--kind", "unit"][..],
+        &["status"],
+        &["mcp", "--install"],
+    ] {
+        let ran = on_that_path(args);
+        assert!(ran.status.success(), "{args:?}: {ran:?}");
+    }
+
+    os::write_program(
+        bin.join("systemctl"),
+        "#!/bin/sh\necho 'Failed to connect to user scope bus via local transport' >&2\nexit 1\n",
+    )
+    .unwrap();
+    all_refuse(
+        &["Failed to connect to user scope bus", LINGERING],
+        NEEDS_LINUX,
+    );
+    std::fs::remove_file(bin.join("systemctl")).unwrap();
+    all_refuse(&[NEEDS_LINUX], "linger");
+
+    let units = toy.units();
+    assert_eq!(units.len(), 1, "no scheduled function filed one: {units:?}");
+    assert_eq!(
+        (&units[0]["state"], &units[0]["attempt"]),
+        (&Value::from("queued"), &Value::from(0))
+    );
+}
+
 fn checked_out_commit() -> String {
     let git = Command::new("git")
         .args(["--git-dir=../../.git", "rev-parse", "HEAD"])
@@ -410,7 +486,11 @@ fn services_left(toy: &Toy) -> Vec<String> {
 #[test]
 fn a_lane_and_a_lander_warn_and_keep_working_when_the_login_manager_refuses_sleep_protection() {
     let toy = Toy::unfiled(&RIGHT);
-    os::write_program(toy.root.join("systemctl"), "#!/bin/sh\necho enabled\n").unwrap();
+    os::write_program(
+        toy.root.join("systemctl"),
+        "#!/bin/sh\ncase \"$*\" in *Version) echo Version=259;; *) echo enabled;; esac\n",
+    )
+    .unwrap();
     let inhibit = toy.root.join("systemd-inhibit");
     os::write_program(
         &inhibit,

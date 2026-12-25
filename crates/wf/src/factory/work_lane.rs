@@ -22,13 +22,20 @@ impl Factory {
         state_dir: &Path,
         out: Output,
     ) -> anyhow::Result<ExitCode> {
+        let os = os::job_runner();
+        let started_by_hand = args.run.is_none();
+        if let Some(refused) = started_by_hand
+            .then(|| crate::up::no_manager_for_the_jobs_of(&*os, crate::up::Starting::Lane))
+            .flatten()
+        {
+            anyhow::bail!(refused);
+        }
         let _name = lane::hold_name(state_dir, &args.name)?;
         let _awake = crate::awake::stay_awake(&format!("lane {} is working", args.name));
         let root = crate::logging::main_checkout().context(
             "a lane works the main git checkout of the directory it runs in, even from one of its worktrees",
         )?;
         check_tools(&self.tools).map_err(anyhow::Error::msg)?;
-        let started_by_hand = args.run.is_none();
         if let Some(refused) = started_by_hand
             .then(|| self.unrunnable_requirements(crate::up::Starting::Lane))
             .flatten()
@@ -41,7 +48,6 @@ impl Factory {
         }
         let exe = Factory::exe()?;
         let submit = vec![exe.clone(), String::from("submit")];
-        let os = os::job_runner();
         let clock = SystemClock;
         let mut store = open_store(state_dir, clock.now())?;
         let repo = self.repo(root);

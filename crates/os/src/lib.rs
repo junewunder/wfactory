@@ -211,6 +211,14 @@ pub struct Unreachable {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NoManager {
+    #[error("this machine has no program that asks the service manager: {why}")]
+    Missing { why: String },
+    #[error(transparent)]
+    NoAnswer(#[from] Unreachable),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ForgetError {
     #[error("{runner} gave no answer: {why}")]
     NoAnswer { runner: &'static str, why: String },
@@ -278,11 +286,11 @@ pub trait Os {
     fn names_other_factories(&self) -> bool {
         true
     }
-    fn manager_answers(&self) -> Result<(), Unreachable> {
-        Err(Unreachable {
+    fn manager_answers(&self) -> Result<(), NoManager> {
+        Err(NoManager::NoAnswer(Unreachable {
             runner: self.runner_name(),
             why: String::from(SERVICES_UNSUPPORTED),
-        })
+        }))
     }
     fn slow_manager(&self) -> Option<SlowManager> {
         None

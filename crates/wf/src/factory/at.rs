@@ -139,7 +139,7 @@ impl Factory {
         if let Some(refused) = crate::up::no_manager_for(
             ground.os,
             "at",
-            "planned nothing",
+            "at planned nothing",
             "start the command at its time",
         ) {
             anyhow::bail!(refused);

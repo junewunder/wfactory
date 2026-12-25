@@ -30,10 +30,10 @@ use crate::show::{
 };
 use crate::{
     ADMISSION_DIR_ENV, Admission, Admits, ForgetError, HeldFolder, InLine, InstallError, Installed,
-    JobName, JobSpec, Lingering, Memory, NotAdmitted, OTHER_FACTORIES_ENV, Observed, Os, Promised,
-    Reserved, SERVICE_MANAGER, Service, ServiceSeen, SlowManager, StartError, TimedCommand,
-    UnitsHeld, Unreachable, systemd_unit_env, systemd_unit_text, timed_service_text, timer_unit,
-    timer_unit_text,
+    JobName, JobSpec, Lingering, Memory, NoManager, NotAdmitted, OTHER_FACTORIES_ENV, Observed, Os,
+    Promised, Reserved, SERVICE_MANAGER, Service, ServiceSeen, SlowManager, StartError,
+    TimedCommand, UnitsHeld, Unreachable, systemd_unit_env, systemd_unit_text, timed_service_text,
+    timer_unit, timer_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
@@ -255,6 +255,11 @@ impl Systemd {
         limit: Duration,
     ) -> Result<Ran, RunError> {
         run(&self.systemctl, &user_args(args, unit), limit)
+    }
+
+    fn has_no_systemctl(&self) -> bool {
+        let path = std::env::var("PATH").ok();
+        find_program(&self.systemctl, path.as_deref()) == FoundProgram::Nowhere
     }
 
     fn systemctl_reads(&self, args: &[&str], unit: &str) -> Result<Ran, RunError> {
@@ -901,15 +906,18 @@ impl Os for Systemd {
         Ok(())
     }
 
-    fn manager_answers(&self) -> Result<(), Unreachable> {
+    fn manager_answers(&self) -> Result<(), NoManager> {
         let ran = self
             .systemctl_reads(&["show", "--property"], MANAGER_VERSION)
-            .map_err(unanswered)?;
+            .map_err(|error| match error {
+                RunError::Failed(why) if self.has_no_systemctl() => NoManager::Missing { why },
+                error => NoManager::NoAnswer(unanswered(error)),
+            })?;
         if !ran.succeeded() {
-            return Err(Unreachable {
+            return Err(NoManager::NoAnswer(Unreachable {
                 runner: SERVICE_MANAGER,
                 why: refusal("systemctl --user show", &ran),
-            });
+            }));
         }
         let version = ran
             .stdout
@@ -918,10 +926,10 @@ impl Os for Systemd {
             .and_then(|rest| rest.strip_prefix('='));
         match version {
             Some(version) if !version.is_empty() => Ok(()),
-            _ => Err(Unreachable {
+            _ => Err(NoManager::NoAnswer(Unreachable {
                 runner: SERVICE_MANAGER,
                 why: format!("systemctl --user show gave no {MANAGER_VERSION}"),
-            }),
+            })),
         }
     }
 

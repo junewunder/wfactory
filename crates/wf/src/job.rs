@@ -80,6 +80,16 @@ fn executed(
     let _asked_by = span_naming_the_session().entered();
     let now = clock();
     let os = os::job_runner();
+    if let JobCommand::Start { .. } = command
+        && let Some(refused) = crate::up::no_manager_for_jobs(
+            &*os,
+            command.name(),
+            "job start started nothing",
+            "run the job",
+        )
+    {
+        anyhow::bail!(refused);
+    }
     let mut store = open_store(state_dir, now)?;
     let policy = Policy {
         memory_reserve,

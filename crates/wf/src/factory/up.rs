@@ -55,6 +55,9 @@ impl Factory {
             anyhow::bail!(refused);
         }
         let os = crate::up::systemd();
+        if let Some(refused) = crate::up::no_manager(&os) {
+            anyhow::bail!(refused);
+        }
         let ignored = if args.keep_settings || args.like_last {
             let before = crate::up::ignored_before_up_started_again(kept_before)?;
             let named = &args.change_setting;

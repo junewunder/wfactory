@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use os::Os;
+use os::{NoManager, Os};
 
 pub fn warn_about_older_wf() {
     let Some(ran) = os::version_on_path("wf") else {
@@ -52,6 +52,14 @@ impl Starting {
             Starting::Run => "up started nothing",
             Starting::Lane => "the lane claimed nothing",
             Starting::Lander => "the lander landed nothing",
+        }
+    }
+
+    fn asks_the_manager_to(self) -> &'static str {
+        match self {
+            Starting::Run => "keep the run",
+            Starting::Lane => "run the lane's jobs",
+            Starting::Lander => "run the lander's checks",
         }
     }
 
@@ -145,13 +153,51 @@ pub fn missing_github_sign_in(host: &str) -> String {
 }
 
 pub fn no_manager(os: &dyn Os) -> Option<String> {
-    no_manager_for(os, "up", "started nothing", "keep the run")
+    no_manager_for(
+        os,
+        Starting::Run.command(),
+        Starting::Run.did_nothing(),
+        Starting::Run.asks_the_manager_to(),
+    )
 }
 
-pub fn no_manager_for(os: &dyn Os, command: &str, did: &str, would: &str) -> Option<String> {
-    let os::Unreachable { why, .. } = os.manager_answers().err()?;
+pub fn no_manager_for_the_jobs_of(os: &dyn Os, starting: Starting) -> Option<String> {
+    no_manager_for_jobs(
+        os,
+        starting.command(),
+        starting.did_nothing(),
+        starting.asks_the_manager_to(),
+    )
+}
+
+pub fn no_manager_for_jobs(
+    os: &dyn Os,
+    command: &str,
+    did_nothing: &str,
+    would: &str,
+) -> Option<String> {
+    let runs_jobs_as_services = os.runner_name() == os::SERVICE_MANAGER;
+    runs_jobs_as_services
+        .then(|| no_manager_for(os, command, did_nothing, would))
+        .flatten()
+}
+
+pub fn no_manager_for(
+    os: &dyn Os,
+    command: &str,
+    did_nothing: &str,
+    would: &str,
+) -> Option<String> {
+    let why = match os.manager_answers().err()? {
+        NoManager::Missing { why } => {
+            return Some(format!(
+                "{did_nothing}: wf runs its work as systemd user services, so it needs Linux with a systemd user session, and this machine has none ({why})"
+            ));
+        }
+        NoManager::NoAnswer(os::Unreachable { why, .. }) => why,
+    };
     Some(format!(
-        "{command} {did}: the user service manager that would {would} did not answer ({why}). A shell from su or cron has none: log in as this user through ssh or a console and run {command} there, or run loginctl enable-linger for this user and set XDG_RUNTIME_DIR=/run/user/$(id -u)"
+        "{did_nothing}: the user service manager that would {would} did not answer ({why}). A shell from su or cron has none: log in as this user through ssh or a console and run {command} there, or run loginctl enable-linger for this user and set XDG_RUNTIME_DIR=/run/user/$(id -u)"
     ))
 }
 
@@ -163,6 +209,53 @@ mod tests {
 
     fn unrunnable_requirement(program: &str, path: Option<&str>) -> Option<String> {
         super::unrunnable_requirement(Starting::Run, program, path)
+    }
+
+    #[test]
+    fn only_a_service_manager_with_no_program_to_ask_it_is_called_missing_and_not_a_slow_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let answering = |name: &str, body: &str| {
+            let program = dir.path().join(name);
+            os::write_program(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
+            os::Systemd::new()
+                .with_systemctl(program)
+                .with_limit(std::time::Duration::from_millis(300))
+        };
+        let missing = os::Systemd::new().with_systemctl(dir.path().join("nowhere"));
+        let said = super::no_manager(&missing).unwrap();
+        assert!(said.contains("up started nothing: wf runs"), "{said}");
+        assert!(said.contains("needs Linux with a systemd user session"));
+        assert!(!said.contains("linger"), "{said}");
+        for (os, why) in [
+            (answering("slow", "exec sleep 60"), "gave no answer"),
+            (
+                answering("no-bus", "echo 'Failed to connect to bus' >&2; exit 1"),
+                "Failed to connect to bus",
+            ),
+        ] {
+            let said = super::no_manager(&os).unwrap();
+            for part in [why, "did not answer", "loginctl enable-linger"] {
+                assert!(said.contains(part), "{part}: {said}");
+            }
+            assert!(!said.contains("needs Linux"), "{said}");
+        }
+        assert_eq!(
+            super::no_manager(&answering("answers", "echo Version=259")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_job_runner_that_is_not_the_service_manager_runs_jobs_where_there_is_none() {
+        let refused = |os: test_services::Scripted| {
+            os.unreachable("no bus");
+            super::no_manager_for_the_jobs_of(&os, Starting::Lane)
+        };
+        assert!(refused(test_services::Scripted::new()).is_some());
+        assert_eq!(
+            refused(test_services::Scripted::called("the supervisor")),
+            None
+        );
     }
 
     #[test]

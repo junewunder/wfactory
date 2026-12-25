@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use os::{
     ADMISSION_WAIT, Admission, Admits, Cores, Disk, ForgetError, FoundProgram, Gate, HeldFolder,
-    HeldPeak, InLine, InstallError, Installed, JobName, JobSpec, Lingering, Memory, NotAdmitted,
-    Observed, Os, Promised, Reserved, SERVICE_MANAGER, Service, ServiceSeen, SlowManager,
-    StartError, TimedCommand, UnitsHeld, Unreachable, WithFiles, fence_refusal, systemd_unit_env,
-    systemd_unit_text,
+    HeldPeak, InLine, InstallError, Installed, JobName, JobSpec, Lingering, Memory, NoManager,
+    NotAdmitted, Observed, Os, Promised, Reserved, SERVICE_MANAGER, Service, ServiceSeen,
+    SlowManager, StartError, TimedCommand, UnitsHeld, Unreachable, WithFiles, fence_refusal,
+    systemd_unit_env, systemd_unit_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -650,8 +650,9 @@ impl Os for Scripted {
         Ok(())
     }
 
-    fn manager_answers(&self) -> Result<(), Unreachable> {
-        self.record(Call::ManagerAnswers).map(drop)
+    fn manager_answers(&self) -> Result<(), NoManager> {
+        drop(self.record(Call::ManagerAnswers)?);
+        Ok(())
     }
 
     fn slow_manager(&self) -> Option<SlowManager> {
