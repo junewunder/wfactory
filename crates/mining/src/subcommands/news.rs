@@ -1,7 +1,7 @@
 use clap::{Arg, ArgMatches, Command};
 use wf::Hand;
 
-use crate::command::{Subcommand, since};
+use crate::command::{InThisFactory, Subcommand, since};
 use crate::sightings::News;
 
 pub const SUBCOMMAND: Subcommand = Subcommand { declare, run };
@@ -18,7 +18,7 @@ fn declare() -> Command {
         )
 }
 
-fn run(asked: &ArgMatches, _: &[String], hand: &mut Hand<'_>) -> anyhow::Result<()> {
+fn run(asked: &ArgMatches, _: &InThisFactory, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     let news = News::read(hand.state_dir(), since(asked, hand.now())?)?;
     hand.show(&news.human(), &serde_json::to_value(&news)?)
 }

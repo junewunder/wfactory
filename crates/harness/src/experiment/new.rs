@@ -1,5 +1,5 @@
 use experiments::{GUIDANCE, Goal, Targeted};
-use mining::{Measured, StateLog};
+use mining::Measured;
 use wf::Hand;
 use wf::anyhow::{Context, Result};
 use wf::clap::{self, Args};
@@ -41,7 +41,7 @@ impl New {
     pub fn run(self, hand: &Hand<'_>) -> Result<()> {
         let measured = self
             .from_friction
-            .map(|name| StateLog::open(hand.state_dir())?.measured(&name))
+            .map(|name| crate::friction_log::open(hand.state_dir())?.measured(&name))
             .transpose()?;
         let question = self
             .question

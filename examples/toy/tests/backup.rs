@@ -69,6 +69,12 @@ fn the_command_and_the_schedule_each_write_a_whole_folder_and_only_the_schedules
     }
     assert_eq!(by_hand["backup"]["factory"], "toy");
     let listed = world.runs(&["schedule", "list"]);
-    assert_eq!(listed[1]["function"], "backup", "{listed}");
-    assert_eq!(listed[1]["last"]["error"], Value::Null, "{listed}");
+    let backup = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|scheduled| scheduled["function"] == "backup")
+        .unwrap();
+    assert!(backup["last"].is_object(), "{listed}");
+    assert_eq!(backup["last"]["error"], Value::Null, "{listed}");
 }

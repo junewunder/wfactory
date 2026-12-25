@@ -12,6 +12,7 @@ mod effort;
 mod experiment;
 mod failed_there;
 mod flaky_tests;
+mod friction_log;
 #[cfg(test)]
 mod full_check_slot;
 mod further_findings;
@@ -208,9 +209,7 @@ impl facts::Keeping for Keeping {
 }
 
 fn parts(mut factory: Factory) -> Factory {
-    let jobs = cargo_jobs();
-    let job_names: Vec<String> = jobs.iter().map(|job| job.name.clone()).collect();
-    factory = offered_to_sessions(factory, jobs);
+    factory = offered_to_sessions(factory, cargo_jobs());
     factory = active::register(factory);
     factory = arm::show::register(factory);
     factory = cases::register(factory);
@@ -218,7 +217,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = follow_ups::register(factory);
     factory = goal_commands::register(factory);
     factory = request::register(factory);
-    factory = mining::register(factory, &job_names);
+    factory = friction_log::register(factory);
     factory = experiment::register(factory);
     factory = migration::register(factory);
     factory = trial_run::register(factory);

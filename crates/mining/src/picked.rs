@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use anyhow::Context;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Arg, ArgMatches};
@@ -26,6 +28,18 @@ pub(crate) fn sessions_arg() -> Arg {
         .help("Whose sessions to count: lanes for what the log holds of lanes and reviewers, and of each session someone opened while it had a unit; opened for the sessions someone opened, whole, from the transcripts of this checkout and its worktrees; both for every session once")
 }
 
+fn picked(asked: &ArgMatches) -> Picked {
+    asked
+        .get_one::<Picked>(SESSIONS)
+        .copied()
+        .unwrap_or_default()
+}
+
+pub(crate) fn missing_transcripts(asked: &ArgMatches) -> Option<PathBuf> {
+    lane::default_projects_dir()
+        .filter(|projects| picked(asked) != Picked::Lanes && !projects.is_dir())
+}
+
 pub(crate) fn picked_calls(
     asked: &ArgMatches,
     log: &StateLog,
@@ -33,10 +47,7 @@ pub(crate) fn picked_calls(
     owner_jobs: &[String],
     hand: &Hand<'_>,
 ) -> anyhow::Result<Calls> {
-    let picked = asked
-        .get_one::<Picked>(SESSIONS)
-        .copied()
-        .unwrap_or_default();
+    let picked = picked(asked);
     if picked == Picked::Lanes {
         return log.calls(since_micros, owner_jobs);
     }

@@ -71,8 +71,13 @@ fn describe_says_everything_the_toy_declares() {
     assert_eq!(kinds, named.split(", ").map(str::to_owned).collect());
 
     let functions = names(&said, "functions", "name");
-    assert_eq!(functions.len(), calls_in_the_source("every"));
-    assert!(functions.contains(toy::FILE_UNWRITTEN));
+    assert_eq!(calls_in_the_source("every"), 1);
+    assert_eq!(
+        functions,
+        [toy::FILE_UNWRITTEN, "shared-fixes"]
+            .map(String::from)
+            .into()
+    );
 
     let checks = names(&said, "checks", "check");
     let written: BTreeSet<String> = toy::every_function()

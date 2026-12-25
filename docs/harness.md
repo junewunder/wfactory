@@ -591,6 +591,12 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Its writer runs as a unit of the service manager, since a hook stops every process its handlers started, so a stop does not wait for it.
      Checks are known by the commands of `Factory::owner_check` and `Factory::owner_job`, and by a short list of common test commands.
      Register the hook only where `lane::WF_UNIT` is not set, and add `recaps::RECAPS` and `together::CHANGED_FILES` to `facts::Keeping`.
+   - what the units cost and what sessions stumble over → `cost::register(factory)` of `crates/cost` and `mining::register(factory)` of `crates/mining`, one line each, as in `examples/toy`.
+     The first adds `cost`: the sessions and tokens of each unit and of each landed change, and when a plan's windows run out.
+     The second adds `friction`, which ranks what recurs across sessions, and `spent`, which shows where time and memory went.
+     It also adds the scheduled function `shared-fixes`, which finds the lines several units add alike, for `friction news`.
+     Neither needs issues, goals or experiments, and each says what it could not read.
+     A session that reads a gathered file twice before its first edit counts as reading its assignment again; call `mining::register_with_assignment_in` with the names of the files that hold the assignment to count only those.
    - people who point a session at an earlier one, by its id or by a link to its chat → `recaps::register_pointed_at`, which adds that session's recap to the message for the agent, and the command that prints all of it.
      A chat's id leads through T3 Code's store to the last session in it, and the text says how many came before.
      All recaps of one message share `recaps::LONGEST_TOLD` letters, each shortened to fit; of more than ten sessions with something new to tell, those the person typed come first and the rest are counted.

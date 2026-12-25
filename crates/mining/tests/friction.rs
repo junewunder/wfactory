@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use mining::{
-    Friction, FrictionList, Kind, MAX_EXAMPLES, NotJudged, Reason, StateLog, UnjudgedSession,
-    friction,
+    AssignmentFiles, Friction, FrictionList, Kind, MAX_EXAMPLES, NotJudged, Reason, StateLog,
+    UnjudgedSession, friction,
 };
 use serde_json::{Value, json};
 
@@ -101,7 +101,14 @@ impl Fixture {
     }
 
     fn found(&self) -> FrictionList {
-        let log = StateLog::open(&self.state_dir).unwrap();
+        self.found_with_assignment_in(&["assignment.json", "issue.json"])
+    }
+
+    fn found_with_assignment_in(&self, files: &[&str]) -> FrictionList {
+        let files: Vec<String> = files.iter().copied().map(String::from).collect();
+        let log = StateLog::open(&self.state_dir)
+            .unwrap()
+            .with_assignment_in(AssignmentFiles::named(&files));
         friction(&log.calls(None, &[]).unwrap())
     }
 }
@@ -1147,6 +1154,32 @@ fn a_shell_command_that_fetches_the_assignment_is_a_reread() {
             1,
             "{command}"
         );
+    }
+}
+
+#[test]
+fn every_gathered_file_is_the_assignment_where_the_factory_names_none() {
+    let inputs = || read("/w/t1/.wf-gathered/inputs.md");
+    let in_code = |file: &str| {
+        bash(&format!(
+            "python3 -c 'print(open(\".wf-gathered/{file}\"))'"
+        ))
+    };
+    for (calls, rereads) in [
+        (vec![inputs(), inputs()], 1),
+        (vec![inputs(), bash("cat .wf-gathered/inputs.md")], 1),
+        (vec![inputs(), in_code("inputs.md")], 1),
+        (vec![read_inputs(), inputs()], 1),
+        (vec![inputs(), read_inputs()], 1),
+        (vec![inputs(), bash("cat .wf-gathered/updates.md")], 0),
+        (vec![inputs(), in_code("updates.md")], 0),
+        (vec![inputs(), bash("ls .wf-gathered")], 0),
+        (vec![inputs(), edit(), inputs()], 0),
+    ] {
+        let fixture = Fixture::with_units(&["one"]).log(&[(1, 10, calls.clone())]);
+        let found = fixture.found_with_assignment_in(&[]);
+        let counted = reread(&found).map_or(0, |friction| friction.calls);
+        assert_eq!(counted, rereads, "{calls:?}");
     }
 }
 

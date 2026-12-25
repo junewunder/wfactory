@@ -305,16 +305,6 @@ mod tests {
     }
 
     #[test]
-    fn friction_knows_every_file_name_an_assignment_is_gathered_under() {
-        for name in [crate::ASSIGNMENT, ISSUE] {
-            assert!(
-                mining::ASSIGNMENT_FILES.contains(&name),
-                "Add {name} to mining::ASSIGNMENT_FILES, or a session that rereads it is counted as clean"
-            );
-        }
-    }
-
-    #[test]
     fn the_worker_is_read_only_when_a_trial_is_asked_for() {
         for usual in [None, Some(OFF)] {
             assert_eq!(read(usual, Some("./worker")), Ok(None));
