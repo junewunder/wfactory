@@ -4,11 +4,13 @@ use std::path::{Component, Path, PathBuf};
 use crate::rust_source::{DeclaredModule, declared_modules};
 
 const HOLDS_ITS_FOLDERS_MODULES: &str = "mod";
+const CRATE_ROOTS: [&str; 2] = ["lib.rs", "main.rs"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reached {
     pub file: PathBuf,
     pub modules: Vec<String>,
+    pub only_for_tests: bool,
 }
 
 pub struct SourceTree<'a> {
@@ -20,6 +22,7 @@ struct Place<'p> {
     file: &'p Path,
     modules: &'p [String],
     modules_beside_it: bool,
+    only_for_tests: bool,
 }
 
 impl<'a> SourceTree<'a> {
@@ -36,9 +39,27 @@ impl<'a> SourceTree<'a> {
             file: root,
             modules: &[],
             modules_beside_it: true,
+            only_for_tests: false,
         };
         self.enter(&place, &mut Vec::new(), &mut found);
         found
+    }
+
+    pub fn builds_only_for_tests(&mut self, file: &Path) -> bool {
+        let mut reached = false;
+        for folder in file.ancestors().skip(1) {
+            for root in CRATE_ROOTS {
+                for found in self.reached_from(&folder.join(root)) {
+                    if found.file == file {
+                        if !found.only_for_tests {
+                            return false;
+                        }
+                        reached = true;
+                    }
+                }
+            }
+        }
+        reached
     }
 
     fn enter(
@@ -57,6 +78,7 @@ impl<'a> SourceTree<'a> {
         found.push(Reached {
             file: file.clone(),
             modules: place.modules.to_vec(),
+            only_for_tests: place.only_for_tests,
         });
         on_the_way.push(file);
         for module in declared {
@@ -71,6 +93,7 @@ impl<'a> SourceTree<'a> {
                     file: &file,
                     modules: &modules,
                     modules_beside_it,
+                    only_for_tests: place.only_for_tests || module.only_for_tests,
                 };
                 self.enter(&next, on_the_way, found);
             }
@@ -183,5 +206,54 @@ mod tests {
             ]
             .map(|(file, modules)| (file.to_owned(), modules.to_owned()))
         );
+    }
+
+    #[test]
+    fn a_file_builds_only_for_tests_when_every_way_to_it_is_through_a_test_module() {
+        let top = tempfile::tempdir().unwrap();
+        for (file, source) in [
+            (
+                "a/src/lib.rs",
+                "#[cfg(test)]\nuse x::y;\nmod plain;\n#[cfg(test)]\npub(crate) mod plain_tests;\n#[cfg(test)]\n#[path = \"odd.rs\"]\nmod renamed;\n#[cfg(test)]\nmod both;\n#[cfg(not(test))]\nmod real;\n#[cfg(any(test, feature = \"test-util\"))]\npub mod fake;\n#[cfg(not(any(test, loom)))]\nmod unmodelled;\n#[cfg(test)]\nmod held { mod deep; }\nmod open { #[cfg(test)] mod nested; }\n",
+            ),
+            ("a/src/main.rs", "mod both;\n"),
+            ("a/src/plain.rs", ""),
+            ("a/src/plain_tests.rs", "mod world;\n"),
+            ("a/src/plain_tests/world.rs", ""),
+            ("a/src/odd.rs", ""),
+            ("a/src/both.rs", ""),
+            ("a/src/real.rs", ""),
+            ("a/src/fake.rs", ""),
+            ("a/src/unmodelled.rs", ""),
+            ("a/src/held/deep.rs", ""),
+            ("a/src/open/nested.rs", ""),
+            ("a/src/ghost_tests.rs", ""),
+        ] {
+            let path = top.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, source).unwrap();
+        }
+        let mut sources = SourceTree::at(top.path());
+        for (file, only_for_tests) in [
+            ("lib.rs", false),
+            ("plain.rs", false),
+            ("plain_tests.rs", true),
+            ("plain_tests/world.rs", true),
+            ("odd.rs", true),
+            ("both.rs", false),
+            ("real.rs", false),
+            ("fake.rs", false),
+            ("unmodelled.rs", false),
+            ("held/deep.rs", true),
+            ("open/nested.rs", false),
+            ("ghost_tests.rs", false),
+        ] {
+            let path = Path::new("a/src").join(file);
+            assert_eq!(
+                sources.builds_only_for_tests(&path),
+                only_for_tests,
+                "{file}"
+            );
+        }
     }
 }

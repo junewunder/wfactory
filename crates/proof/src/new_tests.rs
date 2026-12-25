@@ -8,9 +8,12 @@ use clap::{Arg, ArgMatches, Command, value_parser};
 
 use crate::borrowed::Tree;
 use crate::command::{Finished, HeldSignals, Show, finished};
+use crate::declared_modules::SourceTree;
 use crate::git::{self, Change, Kind};
 use crate::result_lines::{Result as Line, Results};
-use crate::rust_source::{TakenBack, TestFunction, taken_back, test_functions};
+use crate::rust_source::{
+    TakenBack, TestFunction, taken_back, test_functions, tests_outside_test_modules,
+};
 use crate::table::{self, Table};
 
 pub const NEW_TESTS: &str = "new-tests";
@@ -49,6 +52,7 @@ pub enum Why {
     NoResultWithTheChange,
     DoesNotPassWithTheChange,
     SeveralOfThatName,
+    TakenBackToo,
     UnclearWithoutTheChange,
 }
 
@@ -69,6 +73,8 @@ impl Display for Reading {
                 Why::NoResultWithTheChange => "the command printed no result for it",
                 Why::DoesNotPassWithTheChange => "it does not pass with the change",
                 Why::SeveralOfThatName => "several tests have its name",
+                Why::TakenBackToo =>
+                    "it was taken back with the change: put it in a #[cfg(test)] module or a tests folder",
                 Why::UnclearWithoutTheChange => "its result without the change is unclear",
             }
         )
@@ -89,7 +95,7 @@ pub fn verdict(added: &[Added]) -> u8 {
 pub fn command() -> Command {
     Command::new(NEW_TESTS)
         .about("Say which of the candidate's new tests fail without its other changes; costs two runs of the command")
-        .long_about("Say which of the candidate's new tests fail without its other changes. This costs two runs of the command: one on the checked-out candidate, and one with its changes outside tests taken back to the base. The tree must be clean, and is put back after each run as with-base does.\n\nThe second run keeps the candidate's files in tests folders, its files named tests.rs, and the #[cfg(test)] modules of source files the base has too. Every other changed file is as at the base.\n\nNew tests are the functions marked #[test] or #[...::test] that the base lacks, apart from ones moved unchanged. Tests a macro writes are not found. Results are read from lines on the command's standard output such as `test NAME ... ok` or `test NAME ... FAILED`; that output is shown on standard error. A test with no such line in the second run reads as one that does not build without the change, so have cargo test go on after a failure with --no-fail-fast.\n\nExits with 0 when at least one new test fails without the change, 1 when none does or none was added, and 75 when it could not tell, also for the reasons with-base gives no answer.")
+        .long_about("Say which of the candidate's new tests fail without its other changes. This costs two runs of the command: one on the checked-out candidate, and one with its changes outside tests taken back to the base. The tree must be clean, and is put back after each run as with-base does.\n\nThe second run keeps the candidate's files in tests folders, its files named tests.rs, its files that only #[cfg(test)] module declarations lead to from a lib.rs or main.rs, and the #[cfg(test)] modules of source files the base has too. Every other changed file is as at the base.\n\nNew tests are the functions marked #[test] or #[...::test] that the base lacks, apart from ones moved unchanged. Tests a macro writes are not found. Results are read from lines on the command's standard output such as `test NAME ... ok` or `test NAME ... FAILED`; that output is shown on standard error. A test with no such line in the second run reads as one that does not build without the change, so have cargo test go on after a failure with --no-fail-fast. A test in a #[cfg(test)] module of a new source file reads the same way, since that file goes away with the change. A test that is neither in a #[cfg(test)] module nor in a kept file cannot be told, since it is taken back with the change.\n\nExits with 0 when at least one new test fails without the change, 1 when none does or none was added, and 75 when it could not tell, also for the reasons with-base gives no answer.")
         .arg(
             Arg::new(BASE)
                 .long(BASE)
@@ -180,7 +186,13 @@ pub fn new_tests(dir: &Path, asked: &NewTests<'_>) -> anyhow::Result<Vec<Added>>
     let passed: Vec<Result<Passed<'_>, Why>> = changes
         .added
         .iter()
-        .map(|test| test.passed_in(&with))
+        .map(|test| {
+            let passed = test.passed_in(&with)?;
+            match test.taken_back {
+                true => Err(Why::TakenBackToo),
+                false => Ok(passed),
+            }
+        })
         .collect();
 
     let nothing_to_learn = changes.taken_back.is_empty() || passed.iter().all(Result::is_err);
@@ -225,6 +237,7 @@ pub struct Changes {
 pub struct Found {
     pub file: PathBuf,
     pub function: TestFunction,
+    taken_back: bool,
 }
 
 impl Changes {
@@ -235,10 +248,17 @@ impl Changes {
             keeping_tests: Vec::new(),
         };
         let mut gone = Vec::new();
+        let mut modules = SourceTree::at(top);
         for change in changed {
             let (before, after) = sources(top, &change)
                 .with_context(|| format!("cannot read {}", change.path.display()))?;
             let mut old = test_functions(before.as_deref().unwrap_or_default());
+            let kept_whole = is_test_file(&change.path)
+                || (after.is_some() && modules.builds_only_for_tests(&change.path));
+            let not_kept = match (&after, kept_whole) {
+                (Some(after), false) => tests_outside_test_modules(after),
+                _ => Vec::new(),
+            };
             for function in test_functions(after.as_deref().unwrap_or_default()) {
                 match old.iter().position(|old| old.name == function.name) {
                     Some(at) => {
@@ -246,12 +266,13 @@ impl Changes {
                     }
                     None => changes.added.push(Found {
                         file: change.path.clone(),
+                        taken_back: not_kept.iter().any(|test| test.name == function.name),
                         function,
                     }),
                 }
             }
             gone.append(&mut old);
-            if is_test_file(&change.path) {
+            if kept_whole {
                 continue;
             }
             let source = match (before, after) {

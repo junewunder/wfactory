@@ -104,6 +104,103 @@ fn tests_in_files_of_their_own_are_kept_while_everything_else_goes_back() {
 }
 
 #[test]
+fn a_test_file_of_any_name_is_kept_when_only_a_test_module_declares_it() {
+    let declares = "\n#[cfg(test)]\nmod answer_tests;\n";
+    for (base, candidate, file, name) in [
+        (
+            format!("{OLD}{declares}"),
+            format!("{FIXED}{declares}"),
+            "src/answer_tests.rs",
+            "answer_tests::",
+        ),
+        (
+            OLD.to_owned(),
+            format!("{FIXED}{declares}"),
+            "src/answer_tests.rs",
+            "answer_tests::",
+        ),
+        (
+            format!("{OLD}{declares}"),
+            format!("{FIXED}{declares}"),
+            "src/answer_tests/part.rs",
+            "answer_tests::part::",
+        ),
+    ] {
+        let parent = ("src/answer_tests.rs", "mod part;\n");
+        let fixture = Fixture::new(
+            &[("src/lib.rs", &base), parent],
+            &[
+                ("src/lib.rs", &candidate),
+                parent,
+                (file, &format!("{TIED}{UNRELATED}")),
+            ],
+        );
+        let found = asked(
+            &fixture,
+            &format!("grep -q 'mod answer_tests;' src/lib.rs || exit 1; result tied {name}; result unrelated {name}"),
+        )
+        .unwrap();
+        assert_eq!(
+            readings(&found),
+            [
+                ("tied", Reading::FailsWithout),
+                ("unrelated", Reading::PassesEitherWay),
+            ],
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn a_file_that_also_builds_outside_tests_goes_back_with_the_change() {
+    let declares = "#[cfg(any(test, feature = \"test-util\"))]\npub mod fake;\n";
+    let candidate = format!("{declares}{}", in_a_module(TIED));
+    let fixture = Fixture::new(
+        &[("src/lib.rs", declares), ("src/fake.rs", OLD)],
+        &[("src/lib.rs", &candidate), ("src/fake.rs", FIXED)],
+    );
+    let found = asked(
+        &fixture,
+        "grep -q '{ 2 }' src/fake.rs && echo 'test tests::tied ... ok' || echo 'test tests::tied ... FAILED'",
+    )
+    .unwrap();
+    assert_eq!(readings(&found), [("tests::tied", Reading::FailsWithout)]);
+    assert_eq!(verdict(&found), 0);
+}
+
+#[test]
+fn a_test_that_goes_back_with_the_change_cannot_be_told() {
+    let fixture = Fixture::new(
+        &[("src/lib.rs", OLD)],
+        &[
+            ("src/lib.rs", &format!("{FIXED}mod part;\n")),
+            ("src/part.rs", TIED),
+        ],
+    );
+    let found = asked(&fixture, "result tied part::").unwrap();
+    assert_eq!(
+        readings(&found),
+        [("tied", Reading::CouldNotTell(Why::TakenBackToo))]
+    );
+    assert_eq!(verdict(&found), 75);
+    assert_eq!(runs(&fixture), 1);
+}
+
+#[test]
+fn a_test_module_in_a_new_source_file_does_not_build_without_that_file() {
+    let part = format!("{FIXED}{}", in_a_module(UNRELATED));
+    let fixture = Fixture::new(
+        &[("src/lib.rs", "")],
+        &[("src/lib.rs", "mod part;\n"), ("src/part.rs", &part)],
+    );
+    let found = asked(&fixture, "result unrelated part::tests::").unwrap();
+    assert_eq!(
+        readings(&found),
+        [("tests::unrelated", Reading::DoesNotBuildWithout)]
+    );
+}
+
+#[test]
 fn a_candidate_whose_only_new_test_passes_either_way_has_none() {
     let candidate = format!("{FIXED}{}", in_a_module(UNRELATED));
     let fixture = Fixture::new(&[("src/lib.rs", OLD)], &[("src/lib.rs", &candidate)]);
@@ -224,24 +321,29 @@ fn a_test_with_no_clear_pass_on_the_candidate_or_a_shared_name_cannot_be_told() 
 fn a_test_is_looked_for_under_its_files_module_path() {
     let base = [("src/lib.rs", OLD)];
     for (file, printed) in [
-        ("crates/a/src/b/c.rs", "b::c::unrelated"),
-        ("crates/a/src/b/mod.rs", "b::unrelated"),
+        ("crates/a/src/b/c.rs", "b::c::tests::unrelated"),
+        ("crates/a/src/b/mod.rs", "b::tests::unrelated"),
         ("crates/a/src/b/tests.rs", "b::tests::unrelated"),
-        ("src/main.rs", "unrelated"),
-        ("src/bin/tool.rs", "unrelated"),
-        ("src/bin/tool/main.rs", "unrelated"),
-        ("src/bin/tool/part.rs", "part::unrelated"),
+        ("src/main.rs", "tests::unrelated"),
+        ("src/bin/tool.rs", "tests::unrelated"),
+        ("src/bin/tool/main.rs", "tests::unrelated"),
+        ("src/bin/tool/part.rs", "part::tests::unrelated"),
         ("tests/whole/main.rs", "unrelated"),
         ("tests/whole/part.rs", "part::unrelated"),
         ("tests/support/mod.rs", "support::unrelated"),
     ] {
-        let fixture = Fixture::new(&base, &[("src/lib.rs", OLD), (file, UNRELATED)]);
+        let is_kept_whole = file.starts_with("tests/") || file.ends_with("/tests.rs");
+        let (source, name) = match is_kept_whole {
+            true => (UNRELATED.to_owned(), "unrelated"),
+            false => (in_a_module(UNRELATED), "tests::unrelated"),
+        };
+        let fixture = Fixture::new(&base, &[("src/lib.rs", OLD), (file, &source)]);
         let script =
             format!("echo 'test {printed} ... ok'; echo 'test another::unrelated ... FAILED'");
         let found = asked(&fixture, &script).unwrap();
         assert_eq!(
             readings(&found),
-            [("unrelated", Reading::PassesEitherWay)],
+            [(name, Reading::PassesEitherWay)],
             "{file}"
         );
     }
