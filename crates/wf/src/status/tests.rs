@@ -2169,6 +2169,7 @@ fn an_issue_held_back_by_its_blockers_is_not_called_takeable_and_leaves_a_lane_n
             key: lane::issue_key("o/r", 7),
             title: String::from("task 7"),
             why: String::from("other/x#2 (open)"),
+            parked: None,
             on: vec![String::from("other/x#2 (open)")],
         }]
     );
@@ -2186,6 +2187,72 @@ fn an_issue_held_back_by_its_blockers_is_not_called_takeable_and_leaves_a_lane_n
         ),
         "{text}"
     );
+}
+
+#[test]
+fn a_parked_issue_is_still_listed_and_shown_held_back_with_who_parked_it_and_why() {
+    let db = Db::new();
+    let mut store = db.store();
+    let waits: Vec<String> = (1..=5)
+        .map(|n| format!("o/r#{n} waits on #101 (open)"))
+        .collect();
+    std::fs::write(
+        store.state_dir().join(crate::issue_needs::ISSUE_WAITS),
+        json!(waits).to_string(),
+    )
+    .unwrap();
+    let acting = tracker::Acting::new("overseer-1", "it waits for tomorrow").unwrap();
+    let until = at(9) + SignedDuration::from_hours(12);
+    Tracker::new(&mut store)
+        .acting(&acting)
+        .park_issue(&lane::issue_key("o/r", 7), Some(until), at(8))
+        .unwrap();
+    let seen = super::QueueSeen {
+        listed: vec![listed_issues(&[1, 2, 3, 4, 5, 7, 8], 8)],
+        held: vec![super::HeldSeen {
+            key: lane::issue_key("o/r", 7),
+            pull_request: Some(70),
+            url: None,
+            head: None,
+            why: None,
+            by: String::from("lane-1"),
+            at: at(7),
+        }],
+        ..super::QueueSeen::default()
+    };
+    let queue = super::queue(&mut store, at(9), &seen).unwrap();
+    assert_eq!(queue.listed[0].open, 7, "it is still counted");
+    assert_eq!(queue.held_back.len(), 6);
+    let new: Vec<&str> = queue.new.iter().map(|line| line.key.as_str()).collect();
+    assert_eq!(new, ["github:o/r#8"]);
+    let mut text = String::new();
+    queue.human(&mut text);
+    let line = text
+        .lines()
+        .find(|line| line.contains("github:o/r#7"))
+        .unwrap_or_else(|| panic!("{text}"));
+    for says in [
+        "listed on GitHub, held back with no unit",
+        "\"task 7\" is parked on this machine by overseer-1",
+        "until ",
+        ": it waits for tomorrow",
+    ] {
+        assert!(line.contains(says), "{says:?} is not in {line}");
+    }
+    assert!(text.contains("Of all 5, 5 wait on #101"), "{text}");
+    let json = serde_json::to_value(&queue).unwrap();
+    assert_eq!(json["held_back"][5]["parked"]["by"], "overseer-1");
+    assert_eq!(json["held_back"][0].get("parked"), None);
+
+    assert!(queue.held_elsewhere.is_empty(), "{text}");
+
+    let seen = super::QueueSeen {
+        held: Vec::new(),
+        ..seen
+    };
+    let back = super::queue(&mut store, until, &seen).unwrap();
+    assert_eq!(back.held_back.len(), 5);
+    assert_eq!(back.new.len(), 2);
 }
 
 fn status_with_listed(store: &mut Store, numbers: &[u64]) -> super::Status {

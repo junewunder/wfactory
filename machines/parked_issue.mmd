@@ -1,0 +1,7 @@
+stateDiagram-v2
+    [*] --> not_parked
+    not_parked --> parked: park
+    parked --> parked: park
+    parked --> not_parked: unpark
+    parked --> not_parked: time_is_up
+    parked --> not_parked: gets_a_unit

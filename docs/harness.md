@@ -781,6 +781,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    The factory's command `why` takes one unit or issue and says everything that holds it back from the lanes, or how many are ahead of it.
    Its lanes take issues by their priority in this machine's store, highest first, then by number; `status` shows that order.
    `tracker prioritize` sets it, also for an issue that has no unit yet.
+   `tracker park` keeps this machine's lanes off such an issue, with `--for 12h` until that time and otherwise until `tracker unpark`, and changes nothing on GitHub: use it in place of taking the label away.
    A lane lists a hundred issues at a time, oldest first, and reads the next page only when the pages so far gave it nothing to take, up to `ISSUE_PAGES_LIMIT` pages.
    A listing that stops there logs `issues.listing_cut_short`, and `status` says it is not complete.
    Anyone or anything able to apply that label can admit work, so leave it off public issue forms.

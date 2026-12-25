@@ -7,7 +7,8 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
 use tracker::{
-    Claim, HeldByLevel, KeptPriority, LabelFilter, Outside, QueueCap, Tracker, Unit, Wait,
+    Claim, HeldByLevel, KeptPriority, LabelFilter, Outside, ParkedIssue, QueueCap, Tracker, Unit,
+    Wait,
 };
 
 use crate::fence::Site;
@@ -349,12 +350,14 @@ impl<'a> Take<'a> {
     }
 
     pub(crate) fn tracker(&mut self) -> Tracker<'_> {
+        let by_key = self.by_key();
         Tracker::new(self.store)
             .with_max_attempts(self.max_attempts)
             .with_queue_cap(self.queue_cap)
             .with_labels(self.labels.clone())
             .with_too_long(self.too_long.clone())
             .with_only_units(self.among)
+            .with_parked_issues(by_key)
             .working_on(self.works_on.clone())
             .with_held_by_level(&self.held_by_level)
     }
@@ -415,9 +418,10 @@ impl<'a> Take<'a> {
 pub(crate) struct InLine {
     queued: Vec<(i64, i64)>,
     kept: Vec<KeptPriority>,
+    parked: Vec<ParkedIssue>,
 }
 
-pub(crate) fn in_line(store: &Store) -> Result<InLine, tracker::Error> {
+pub(crate) fn in_line(store: &Store, now: Timestamp) -> Result<InLine, tracker::Error> {
     let sql = store.sql()?;
     let mut statement =
         sql.prepare("SELECT id, priority FROM unit WHERE state = 'queued' ORDER BY id")?;
@@ -425,7 +429,12 @@ pub(crate) fn in_line(store: &Store) -> Result<InLine, tracker::Error> {
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
     let kept = tracker::kept_priorities(sql)?;
-    Ok(InLine { queued, kept })
+    let parked = tracker::parked_issues(sql, now)?;
+    Ok(InLine {
+        queued,
+        kept,
+        parked,
+    })
 }
 
 fn queued_count(store: &Store) -> Result<u32, tracker::Error> {

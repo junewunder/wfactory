@@ -660,7 +660,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             Some(run) => too_long_kinds(setup, programs, run, now)?,
             None => Vec::new(),
         };
-        let in_line = in_line(setup.store)?;
+        let in_line = in_line(setup.store, now)?;
         let (claimed, nothing_because) = match &setup.watched.quiet {
             Some(quiet)
                 if quiet.until > now

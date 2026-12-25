@@ -421,12 +421,23 @@ pub enum TrackerCommand {
         note: String,
     },
     #[command(
-        about = "Owner: set a queued, claimed, stuck or waiting-to-land unit aside until it is unparked; its work is kept for the next attempt",
-        after_help = "A unit a lane works on is called off: it is parking until its lane has stopped the session and the unit's jobs and committed the work tree to the unit's branch. Then it is parked, the attempt does not count, and the lane takes another unit. A unit that finishes or lands first is done. The command returns once the call is recorded; --wait waits for the end. A unit the lander is landing is recalled instead."
+        about = "Owner: set a queued, claimed, stuck or waiting-to-land unit aside until it is unparked, its work kept for the next attempt, or an issue no lane has taken yet",
+        after_help = "An issue with no unit is parked under its number, on this machine only: nothing is written to GitHub, so it keeps its label, lanes elsewhere can still take it, and status lists it among the issues held back, with who parked it and why. Lanes here pass over it until tracker unpark, or until the length given with --for has passed. Parking it again gives it a new note and length. Once it has a unit all the same, for example because a session took it by name, it is parked no more.\n\nA unit a lane works on is called off: it is parking until its lane has stopped the session and the unit's jobs and committed the work tree to the unit's branch. Then it is parked, the attempt does not count, and the lane takes another unit. A unit that finishes or lands first is done. The command returns once the call is recorded; --wait waits for the end. A unit the lander is landing is recalled instead."
     )]
     Park {
-        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        #[arg(
+            value_name = VALUE_NAME,
+            help = "The unit by its id or key, or the issue, which needs no unit yet, as OWNER/REPO#N or issue:N"
+        )]
         id: UnitName,
+        #[arg(
+            long = "for",
+            value_name = "LENGTH",
+            conflicts_with = "wait",
+            value_parser = parse_duration,
+            help = "Only for an issue with no unit: how long it stays parked, such as 12h, before lanes may take it again by themselves; without it, until tracker unpark"
+        )]
+        length: Option<SignedDuration>,
         #[arg(
             long,
             alias = "why",
@@ -457,9 +468,14 @@ pub enum TrackerCommand {
         )]
         note: String,
     },
-    #[command(about = "Owner: put a parked unit back in the queue")]
+    #[command(
+        about = "Owner: put a parked unit back in the queue, or let lanes take a parked issue again"
+    )]
     Unpark {
-        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        #[arg(
+            value_name = VALUE_NAME,
+            help = "The unit by its id or key, or the parked issue as OWNER/REPO#N or issue:N"
+        )]
         id: UnitName,
         #[arg(
             long,

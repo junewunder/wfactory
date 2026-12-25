@@ -337,6 +337,24 @@ fn not_in_its_listing(
     ))
 }
 
+fn parked_here(tracker: &Tracker<'_>, key: &str, now: Timestamp) -> anyhow::Result<Option<Held>> {
+    let mut all = tracker.parked_issues(now)?.into_iter();
+    Ok(all.find(|parked| parked.key == key).map(|parked| {
+        Held::new(
+            Reason::Parked,
+            parked.until.map_or(Lasts::UntilSomeoneActs, Lasts::Until),
+            format!("it is {}", crate::status::said_of_parked(&parked)),
+            match parked.until {
+                Some(until) => format!(
+                    "it is {}, or `tracker unpark {key}` before that",
+                    minute(until)
+                ),
+                None => format!("`tracker unpark {key}` gives it back to the lanes"),
+            },
+        )
+    }))
+}
+
 fn held_by_the_factorys_look(state_dir: &Path, key: &str) -> anyhow::Result<Vec<Held>> {
     let exempt = "the factory lets it go; `tracker exempt` can pass a hold the factory lets an exemption pass";
     Ok(kept_holds(state_dir, key)?
@@ -854,6 +872,9 @@ impl Factory {
             held.extend(held_by_the_factorys_look(asking.state_dir, &at.key())?);
         }
         if let Some(key) = thing.key() {
+            if unit.is_none() {
+                held.extend(parked_here(&Tracker::new(store), &key, now)?);
+            }
             held.extend(held_elsewhere(asking.seen, &key));
         }
         held.extend(run.is_none().then(no_run));

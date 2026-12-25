@@ -7,11 +7,12 @@ use machines::unit::State;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use store::Store;
-use tracker::{Exemption, HeldByLevel, LabelFilter, Tracker, UnitId};
+use tracker::{Exemption, HeldByLevel, LabelFilter, ParkedIssue, Tracker, UnitId};
 
 use super::clock_time;
 use super::held_back::{HeldIssue, in_short};
 use crate::logging::log_path;
+use crate::why::minute;
 
 const NEXT_SHOWN: usize = 10;
 const HELD_BACK: &str = "listed on GitHub, held back with no unit";
@@ -162,8 +163,38 @@ pub struct HeldBackLine {
     pub key: String,
     pub title: String,
     pub why: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parked: Option<ParkedIssue>,
     #[serde(skip)]
     pub(super) on: Vec<String>,
+}
+
+impl HeldBackLine {
+    fn of_parked(parked: ParkedIssue, title: &str) -> HeldBackLine {
+        HeldBackLine {
+            key: parked.key.clone(),
+            title: title.to_owned(),
+            why: said_of_parked(&parked),
+            parked: Some(parked),
+            on: Vec::new(),
+        }
+    }
+}
+
+pub(crate) fn said_of_parked(parked: &ParkedIssue) -> String {
+    let until = parked.until.map_or_else(
+        || String::from("until `tracker unpark`"),
+        |until| format!("until {}", minute(until)),
+    );
+    let why = match parked.why.trim() {
+        "" => String::new(),
+        why => format!(": {why}"),
+    };
+    format!(
+        "parked on this machine by {} since {}, {until}{why}",
+        parked.by,
+        minute(parked.at)
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -657,9 +688,16 @@ impl Queue {
                 counted(self.new.len(), "issue", "issues")
             ));
         }
+        for parked in self.held_back.iter().filter(|held| held.parked.is_some()) {
+            text.push_str(&format!(
+                "  {HELD_BACK}: {} {:?} is {}\n",
+                parked.key, parked.title, parked.why
+            ));
+        }
         let held_back: Vec<HeldIssue<'_>> = self
             .held_back
             .iter()
+            .filter(|held| held.parked.is_none())
             .map(|held| HeldIssue {
                 line: format!(
                     "{HELD_BACK}: {} {:?} waits on {}",
@@ -805,6 +843,11 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
         .into_iter()
         .map(|kept| (kept.key, kept.priority))
         .collect();
+    let parked: BTreeMap<String, ParkedIssue> = tracker
+        .parked_issues(now)?
+        .into_iter()
+        .map(|parked| (parked.key.clone(), parked))
+        .collect();
     for listed in &seen.listed {
         shown.listed.push(ListedLine {
             repo: listed.repo.clone(),
@@ -846,6 +889,11 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             if keys.contains(key.as_str()) {
                 continue;
             }
+            if let Some(parked) = parked.get(&key) {
+                let line = HeldBackLine::of_parked(parked.clone(), &issue.title);
+                shown.held_back.push(line);
+                continue;
+            }
             let under_its_level = seen.held_by_level.why(None, &listed.kind);
             match (
                 held.get(key.as_str()),
@@ -867,6 +915,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
                         key,
                         title: issue.title.clone(),
                         why: why.clone(),
+                        parked: None,
                     });
                 }
                 (None, None, Some(why)) => {

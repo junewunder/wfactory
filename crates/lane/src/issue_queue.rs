@@ -73,6 +73,15 @@ pub fn priorities_in_line(
         .collect())
 }
 
+fn parked_in(store: &Store, repo: &str, now: Timestamp) -> Result<BTreeSet<u64>, tracker::Error> {
+    Ok(tracker::parked_issues(store.sql()?, now)?
+        .iter()
+        .filter_map(|parked| issue_of_key(&parked.key))
+        .filter(|at| at.repo == repo)
+        .map(|at| at.number)
+        .collect())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenPullRequest {
     pub number: u64,
@@ -594,6 +603,7 @@ impl IssueQueue {
             let took = self.take_among(take, &issues, &asked, &mut under_other_labels)?;
             return Ok(or_only_other_labels(took, under_other_labels));
         }
+        Tracker::new(take.store).end_parks_whose_time_is_up(take.now)?;
         let mut priorities = priorities_in_line(take.store, &repo)?;
         let mut pages = issues.oldest_first(&self.search(), KEEP_LISTING);
         let mut listing = IssueListing::default();
@@ -629,12 +639,14 @@ impl IssueQueue {
                 let held = self
                     .held_by_factory(&issues, take.store, &listing, &untried)?
                     .unwrap_or_default();
+                let parked = parked_in(take.store, &repo, take.now)?;
                 let candidates: Vec<Issue> = listing
                     .open
                     .iter()
                     .filter(|issue| {
                         listing.waits_on_nothing(issue.number)
                             && !held.contains_key(&issue.number)
+                            && !parked.contains(&issue.number)
                             && !tried.contains(&issue.number)
                     })
                     .cloned()

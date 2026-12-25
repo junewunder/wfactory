@@ -469,6 +469,43 @@ fn an_issue_with_no_unit_or_only_a_dropped_one_can_be_prioritized() {
 }
 
 #[test]
+fn an_issue_with_no_unit_can_be_parked_for_a_length_and_a_unit_cannot() {
+    let dir = tempfile::tempdir().unwrap();
+    factory_with(dir.path(), Queued);
+    let run = |words: &[&str]| runs(dir.path(), &[&["tracker"][..], words].concat(), &[QUEUE]);
+    let parked = || {
+        let store = open_store(dir.path(), now()).unwrap();
+        let parked = tracker::parked_issues(store.sql().unwrap(), now()).unwrap();
+        parked
+            .into_iter()
+            .map(|parked| (parked.key, parked.until, parked.by, parked.why))
+            .collect::<Vec<_>>()
+    };
+    let nine = |until| {
+        let key = String::from("github:o/r#9");
+        (key, until, String::from("owner"), String::from("mine"))
+    };
+    run(&["park", "O/R#9", "--for", "12h", "--note", "mine"]).unwrap();
+    let until = now() + SignedDuration::from_hours(12);
+    assert_eq!(parked(), [nine(Some(until))]);
+    run(&["park", "issue:9", "--note", "mine"]).unwrap();
+    assert_eq!(parked(), [nine(None)]);
+    run(&["unpark", "issue:9"]).unwrap();
+    assert!(parked().is_empty());
+    let again = run(&["unpark", "issue:9"]).unwrap_err();
+    assert!(again.contains("is not parked"), "{again}");
+
+    for name in ["1", "issue:2"] {
+        let refused = run(&["park", name, "--for", "12h"]).unwrap_err();
+        assert!(refused.contains("park it without --for"), "{refused}");
+    }
+    assert_eq!(state_of(dir.path(), THE_ISSUES_UNIT), "queued");
+    run(&["park", "issue:2"]).unwrap();
+    assert_eq!(state_of(dir.path(), THE_ISSUES_UNIT), "parked");
+    assert!(parked().is_empty(), "its unit is parked");
+}
+
+#[test]
 fn an_exempted_issue_is_matched_against_the_queues_that_can_be_read() {
     let dir = tempfile::tempdir().unwrap();
     factory_with(dir.path(), Queued);

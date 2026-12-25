@@ -3,7 +3,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use clap::FromArgMatches;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
 use machines::goal_lane::Event as GoalLaneEvent;
 use machines::planned_command::State as Planned;
@@ -21,7 +21,7 @@ use crate::cli::{
     Command, FactoryCli, FactoryCommand, GoalLaneCommand, MachineCommand, SettingsCommand,
     TrackerCommand, UpArgs,
 };
-use crate::unit_name::{Repositories, UnitName};
+use crate::unit_name::{Repositories, UnitName, UnitOrIssue};
 use crate::up::SettingChange;
 
 pub(super) const UP_NEEDS_THE_MAIN_CHECKOUT: &str = "up keeps lanes working the main git checkout of the directory it runs in, even from one of its worktrees";
@@ -677,6 +677,45 @@ impl Factory {
         move_of((id, state), event, look)
     }
 
+    fn park_then(
+        &self,
+        name: &UnitName,
+        event: UnitEvent,
+        length: Option<SignedDuration>,
+        look: &mut Look<'_>,
+    ) -> anyhow::Result<()> {
+        if !name.names_an_issue() {
+            if length.is_some()
+                && let Some((id, _)) = self.unit_then(name, look)?
+            {
+                return Err(tracker::Error::UnitParkedForALength(id).into());
+            }
+            return self.move_then(name, event, look);
+        }
+        let named = self.reading(look, |tracker, repositories| {
+            name.unit_or_issue(tracker, repositories)
+        })?;
+        match named {
+            UnitOrIssue::Unit(id) if length.is_some() => {
+                Err(tracker::Error::UnitParkedForALength(id).into())
+            }
+            UnitOrIssue::Unit(_) => self.move_then(name, event, look),
+            UnitOrIssue::Issue(_) if event == UnitEvent::Park => Ok(()),
+            UnitOrIssue::Issue(key) => {
+                let at = look.plan.at;
+                let checked = Tracker::new(&mut look.store).check_unpark_issue(&key, at);
+                match checked {
+                    Ok(()) => Ok(()),
+                    Err(why @ tracker::Error::IssueNotParked { .. }) => {
+                        look.assume(format!("it is parked then. As things stand: {why}"));
+                        Ok(())
+                    }
+                    Err(refused) => Err(refused.into()),
+                }
+            }
+        }
+    }
+
     fn tracker_then(&self, command: &TrackerCommand, look: &mut Look<'_>) -> anyhow::Result<()> {
         match command {
             TrackerCommand::Requeue { id, .. } => self.move_then(id, UnitEvent::Requeue, look),
@@ -701,9 +740,11 @@ impl Factory {
                 crate::commands::refuse_what_is_fixed(&found, payload.as_deref())?;
                 move_of((unit, state), UnitEvent::Edit, look)
             }
-            TrackerCommand::Unpark { id, .. } => self.move_then(id, UnitEvent::Unpark, look),
+            TrackerCommand::Unpark { id, .. } => self.park_then(id, UnitEvent::Unpark, None, look),
             TrackerCommand::Recall { id, .. } => self.move_then(id, UnitEvent::Recall, look),
-            TrackerCommand::Park { id, .. } => self.move_then(id, UnitEvent::Park, look),
+            TrackerCommand::Park { id, length, .. } => {
+                self.park_then(id, UnitEvent::Park, *length, look)
+            }
             TrackerCommand::Done { id, on_my_word, .. } => {
                 self.move_then(id, UnitEvent::Settle, look)?;
                 if !on_my_word {
