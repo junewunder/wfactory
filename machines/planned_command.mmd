@@ -8,7 +8,11 @@ stateDiagram-v2
     running --> done: succeed
     running --> failed: fail
     running --> failed: cut_off
+    failed --> dismissed: dismiss
+    missed --> dismissed: dismiss
+    failed --> planned_again: plan_again
+    missed --> planned_again: plan_again
     done --> [*]
-    failed --> [*]
-    missed --> [*]
     cancelled --> [*]
+    dismissed --> [*]
+    planned_again --> [*]

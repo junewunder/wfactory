@@ -12,6 +12,8 @@ pub enum State {
     Failed,
     Missed,
     Cancelled,
+    Dismissed,
+    PlannedAgain,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, EnumIter, IntoStaticStr)]
@@ -25,6 +27,8 @@ pub enum Event {
     CannotStart,
     TooLate,
     Cancel,
+    Dismiss,
+    PlanAgain,
 }
 
 use Event as E;
@@ -43,7 +47,21 @@ impl Machine for State {
         (S::Running, E::Succeed, S::Done),
         (S::Running, E::Fail, S::Failed),
         (S::Running, E::CutOff, S::Failed),
+        (S::Failed, E::Dismiss, S::Dismissed),
+        (S::Missed, E::Dismiss, S::Dismissed),
+        (S::Failed, E::PlanAgain, S::PlannedAgain),
+        (S::Missed, E::PlanAgain, S::PlannedAgain),
     ];
+}
+
+impl State {
+    pub fn has_ended(self) -> bool {
+        !matches!(self, S::NotPlanned | S::Planned | S::Running)
+    }
+
+    pub fn needs_the_operator(self) -> bool {
+        self.on(E::Dismiss).is_some()
+    }
 }
 
 #[cfg(test)]
@@ -80,11 +98,26 @@ mod tests {
     }
 
     #[test]
-    fn done_failed_missed_and_cancelled_are_the_ends() {
-        let ends: Vec<State> = State::iter().filter(|state| state.is_final()).collect();
-        assert_eq!(
-            ends,
-            [State::Done, State::Failed, State::Missed, State::Cancelled]
-        );
+    fn only_a_failed_or_missed_command_stands_until_it_is_dismissed_or_planned_again() {
+        for state in State::iter() {
+            let stands = [State::Failed, State::Missed].contains(&state);
+            assert_eq!(state.needs_the_operator(), stands, "{state}");
+            for event in [Event::Dismiss, Event::PlanAgain] {
+                let settled = state.on(event);
+                assert_eq!(settled.is_some(), stands, "{state} {event}");
+                assert!(settled.is_none_or(|end| end.is_final() && !end.needs_the_operator()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_has_ended_once_it_can_no_longer_run() {
+        for state in State::iter() {
+            let may_run = state == State::NotPlanned
+                || state.on(Event::Start).is_some()
+                || state.on(Event::Succeed).is_some();
+            assert_eq!(state.has_ended(), !may_run, "{state}");
+            assert!(state.has_ended() || !state.is_final(), "{state}");
+        }
     }
 }
