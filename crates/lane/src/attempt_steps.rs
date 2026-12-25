@@ -166,11 +166,12 @@ fn earlier_run(result: &Value) -> Option<i64> {
     result.get("reused_session_run").and_then(Value::as_i64)
 }
 
-pub(crate) fn output_of(
-    conn: &Connection,
-    result: &Value,
-    tag: &str,
-) -> Result<Option<StepOutput>, Error> {
+pub(crate) struct JobThatRan {
+    pub(crate) job: Option<i64>,
+    pub(crate) earlier: bool,
+}
+
+pub(crate) fn job_that_ran(conn: &Connection, result: &Value) -> Result<JobThatRan, Error> {
     let mut ran = result.clone();
     if let Some(step) = earlier_step(result) {
         let earlier: Option<Option<String>> = conn
@@ -182,7 +183,18 @@ pub(crate) fn output_of(
             .optional()?;
         ran = parsed(earlier.flatten().as_deref());
     }
-    let job = earlier_run(&ran).or_else(|| ran.get("job").and_then(Value::as_i64));
+    Ok(JobThatRan {
+        job: earlier_run(&ran).or_else(|| ran.get("job").and_then(Value::as_i64)),
+        earlier: earlier_step(result).is_some() || earlier_run(result).is_some(),
+    })
+}
+
+pub(crate) fn output_of(
+    conn: &Connection,
+    result: &Value,
+    tag: &str,
+) -> Result<Option<StepOutput>, Error> {
+    let job = job_that_ran(conn, result)?.job;
     let path: Option<Option<String>> = conn
         .query_row(
             "SELECT json_extract(spec, '$.output') FROM job

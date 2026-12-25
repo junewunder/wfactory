@@ -1,0 +1,20 @@
+     Built from earlier/tests/earlier.rs: tests/earlier.rs (/w/earlier-0123456789abcdef)
+     Built from plain/tests/plain.rs: tests/plain.rs (/w/plain-0123456789abcdef)
+     Built from flaky/tests/flaky.rs: tests/flaky.rs (/w/flaky-0123456789abcdef)
+     Passed before, at 2001-09-09 01:46: tests/earlier.rs (/w/earlier-0123456789abcdef)
+     Failed tests/flaky.rs (/w/flaky-0123456789abcdef): 1 test(s), shown at the end
+     Running tests/plain.rs (/w/plain-0123456789abcdef)
+test quick ... ok
+test panics - should panic ... ok
+test slow ... ignored, takes a minute
+flaky test: passes_alone
+     Running tests/flaky.rs (/w/flaky-0123456789abcdef)
+first run of passes_alone failed, and alone it passed
+
+failures:
+
+first run of passes_alone wrote:
+
+failures:
+
+first run: 0 passed; 1 failed; 0 ignored

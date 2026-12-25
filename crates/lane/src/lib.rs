@@ -17,6 +17,7 @@ mod call_refused;
 mod check;
 mod check_again;
 mod check_answer;
+mod checks_ran;
 mod claim_hold;
 mod claude;
 mod claude_calls;
@@ -200,6 +201,7 @@ pub use crate::check_again::{
     check_pause_after, no_verdict_in,
 };
 pub use crate::check_answer::CheckAnswer;
+pub use crate::checks_ran::{CheckRan, RanAs, checks_ran};
 pub use crate::claim_hold::{
     CLAIM_HOLD_DIR, ClaimHold, ClaimHolds, ClaimsHeld, LAST_LOOK_TAKES, OutsideHours,
     THE_MOVE_TAKES, claim_holds, claims_last_held_at,

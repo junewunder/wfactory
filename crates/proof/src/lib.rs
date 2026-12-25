@@ -3,6 +3,7 @@
 mod base_tests;
 mod borrowed;
 mod command;
+mod declared_modules;
 mod git;
 mod goal_check;
 mod new_tests;
@@ -13,6 +14,7 @@ mod rust_source;
 mod rust_tests;
 mod table;
 mod test_changes;
+mod tests_run;
 mod with_base;
 
 use clap::{ArgMatches, Command};
@@ -27,6 +29,7 @@ pub use new_tests::{
 };
 pub use table::table_file_name;
 pub use test_changes::{Moved, RemovedFile, TestAt, TestChanges, test_changes};
+pub use tests_run::{Seen, TestRun, tests_run};
 pub use with_base::{WithBase, with_base};
 
 struct Verb {

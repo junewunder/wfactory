@@ -36,6 +36,7 @@ use times::Times;
 const DOC_TESTS: [&str; 4] = ["test", "--workspace", "--doc", "--no-fail-fast"];
 const LISTED_WHOLE: &str = "failed test: ";
 pub const PASSED_BEFORE: &str = "     Passed before, at ";
+const BUILT_FROM: &str = "     Built from ";
 const RUNS_EVERY_TIME: &str = "     Runs every time: ";
 const PACKAGE: &str = "-p";
 const NAME_TARGETS: &str = "name each target as -p PACKAGE --test NAME, -p PACKAGE --lib or -p PACKAGE --bin NAME, and after it at most one word, to run only the tests with that word in their name";
@@ -228,6 +229,10 @@ fn run_them(
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
     let say = &mut |text: &str| say(&set_apart_from_the_list(text));
+    for executable in &executables {
+        let file = in_the_workspace(root, executable);
+        say(&format!("{BUILT_FROM}{file}: {}\n", executable.title));
+    }
     let mut digests = Digests::default();
     let keys = kept.keys(root, &executables, &mut digests, say);
     let (passed_before, to_run) = kept.passed_before(root, executables, &keys, say);
@@ -860,6 +865,47 @@ mod tests {
     }
 
     #[test]
+    fn a_green_gate_still_prints_the_sample_a_reviewer_is_told_from_which_new_tests_ran() {
+        const SAMPLE: &str = "ran_and_passed_before.txt";
+        let one_at_a_time = Shape {
+            at_once: 1,
+            ..TWO_AT_ONCE
+        };
+        let docs = || Docs {
+            passed: true,
+            output: String::new(),
+        };
+        let earlier = Programs::new().with("earlier", "echo 'test long_ago ... ok'\n");
+        earlier
+            .judged_while(false, NOON, &one_at_a_time, &docs)
+            .0
+            .unwrap();
+        let programs = earlier
+            .with(
+                "plain",
+                "echo 'test quick ... ok'\necho 'test panics - should panic ... ok'\necho 'test slow ... ignored, takes a minute'\n",
+            )
+            .with("flaky", &failing(&["passes_alone"], PASSES_ALONE));
+        let (judged, said) = programs.judged_while(false, NOON, &one_at_a_time, &docs);
+        judged.unwrap();
+        let written: String = said
+            .split_inclusive('\n')
+            .filter(|line| !line.starts_with(pool::TOOK))
+            .collect::<String>()
+            .replace(&programs.target.path().display().to_string(), "/w")
+            .replace(&in_words(NOON), "2001-09-09 01:46");
+        let kept = crate::workspace_root()
+            .unwrap()
+            .join("xtask")
+            .join(SAMPLES)
+            .join(SAMPLE);
+        assert!(
+            written == std::fs::read_to_string(kept).unwrap_or_default(),
+            "a green gate no longer prints what xtask/{SAMPLES}/{SAMPLE} holds, and a reviewer is told which new tests ran by a reader tried on that file: write this to it, then run cargo test -p proof --test tests_run\n{written}"
+        );
+    }
+
+    #[test]
     fn beside_a_crash_or_a_failed_doc_test_no_failed_test_is_listed_as_if_that_were_all() {
         let one = || Programs::new().with("one", &failing(&["a"], FAILS_ALONE));
         let listed = |(judged, _): (anyhow::Result<()>, String)| {
@@ -996,7 +1042,7 @@ mod tests {
             .join("asks")
             .display()
             .to_string();
-        let answers: Vec<&str> = said.lines().skip(1).collect();
+        let answers: Vec<&str> = said.lines().skip(2).collect();
         assert_eq!(answers, [&package, &package, "/t/tool 1"]);
     }
 

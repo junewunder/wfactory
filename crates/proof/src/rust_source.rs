@@ -16,6 +16,13 @@ pub struct TestFunction {
     pub ignored: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredModule {
+    pub inside: Vec<String>,
+    pub name: String,
+    pub path: Option<String>,
+}
+
 #[derive(Default)]
 struct Marks {
     test: bool,
@@ -75,6 +82,16 @@ fn after_visibility(words: &[Word<'_>], at: usize) -> usize {
     match text(words, at + 1) {
         "(" => after_group(words, at + 1),
         _ => at + 1,
+    }
+}
+
+fn path_named(attribute: &[Word<'_>]) -> Option<String> {
+    match attribute {
+        [_, _, name, equals, path, _] if name.text == "path" && equals.text == "=" => {
+            let quoted = path.text.trim_start_matches('r').trim_matches('#');
+            Some(quoted.strip_prefix('"')?.strip_suffix('"')?.to_owned())
+        }
+        _ => None,
     }
 }
 
@@ -187,6 +204,57 @@ pub fn taken_back(base: &str, candidate: &str) -> TakenBack {
     }
     source.push('\n');
     TakenBack::WithTheCandidatesTests(source)
+}
+
+pub fn declared_modules(source: &str) -> Vec<DeclaredModule> {
+    let words: Vec<Word<'_>> = words(source)
+        .into_iter()
+        .filter(|word| !word.is_doc)
+        .collect();
+    let mut found = Vec::new();
+    let mut inside: Vec<Option<&str>> = Vec::new();
+    let mut path = None;
+    let mut at = 0;
+    while let Some(word) = words.get(at) {
+        match (word.text, text(&words, at + 1), text(&words, at + 2)) {
+            ("#", "[", _) => {
+                let after = after_group(&words, at + 1);
+                path = path_named(&words[at..after]).or(path);
+                at = after;
+                continue;
+            }
+            ("pub", ..) => {
+                at = after_visibility(&words, at);
+                continue;
+            }
+            ("mod", name, ";") => found.push(DeclaredModule {
+                inside: inside
+                    .iter()
+                    .flatten()
+                    .map(|name| String::from(*name))
+                    .collect(),
+                name: name.to_owned(),
+                path: path.take(),
+            }),
+            ("mod", name, "{") => {
+                path = None;
+                inside.push(Some(name));
+                at += 3;
+                continue;
+            }
+            ("{", ..) => {
+                path = None;
+                inside.push(None);
+            }
+            ("}", ..) => {
+                path = None;
+                inside.pop();
+            }
+            _ => path = None,
+        }
+        at += 1;
+    }
+    found
 }
 
 pub fn test_functions(source: &str) -> Vec<TestFunction> {
