@@ -497,6 +497,13 @@ pub struct Watched {
     grace: crate::keeper::GraceWatch,
     pub(crate) no_old_spelling_at_start: bool,
     pub(crate) refs: Option<crate::unit_refs::NothingToDelete>,
+    pub(crate) found_nothing: bool,
+}
+
+impl Watched {
+    pub fn found_nothing(&self) -> bool {
+        self.found_nothing
+    }
 }
 
 #[derive(Debug)]
@@ -511,6 +518,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
     let span = tracing::info_span!("lane", holder = setup.settings.holder);
     let _entered = span.enter();
     crate::old_spelling::refuse_work_under_the_old_spelling(setup)?;
+    setup.watched.found_nothing = false;
     let mut settled = Vec::new();
     let mut asked_before_stopping = false;
     let mut worked_when_asked = 0;
@@ -995,6 +1003,8 @@ fn take_next(
             return Ok((Err(Wait::Empty), None));
         }
     };
+    setup.watched.found_nothing =
+        matches!(claimed, Err(Wait::Empty)) && held_elsewhere_until.is_none();
     Ok((claimed, held_elsewhere_until))
 }
 

@@ -445,7 +445,7 @@ fn the_lane_hands_off_every_function(
     words: &[&str],
 ) -> Result<(), String> {
     let said = stranger.run_installed(words, &["--until-empty"])?;
-    let handed_off = said.matches(": handed_off: ").count();
+    let handed_off = said.matches(": handed off candidate ").count();
     ensure(handed_off == toy::FUNCTIONS.len(), || {
         format!("the lane handed off {handed_off} units:\n{said}")
     })
@@ -453,7 +453,7 @@ fn the_lane_hands_off_every_function(
 
 fn the_lander_lands_every_function(stranger: &mut Stranger, words: &[&str]) -> Result<(), String> {
     let said = stranger.run_installed(words, &["--until-empty"])?;
-    let landed = said.matches(": landed: ").count();
+    let landed = said.matches(": landed ").count();
     ensure(landed == toy::FUNCTIONS.len(), || {
         format!("the lander landed {landed} units:\n{said}")
     })?;

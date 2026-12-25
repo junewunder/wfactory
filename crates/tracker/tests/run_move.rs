@@ -124,13 +124,14 @@ fn a_run_told_to_move_gives_nothing_new_to_the_build_it_leaves_and_all_of_it_to_
     );
     assert_eq!(
         left.claim_outside("lane-1", TTL, at(4), &outside).unwrap(),
-        Err(moves)
+        Err(moves.clone())
     );
     assert_eq!(
         left.resume("lane-1", TTL, at(4)).unwrap(),
         Resume::RunMoves { to: new() }
     );
     assert_eq!(left.take(at(4), None, &every).unwrap(), None);
+    assert_eq!(left.take_or_wait(at(4), None, &every).unwrap(), Err(moves));
     for (unit, state) in [
         (handed_off, State::ReadyToLand),
         (waits, State::Waiting),

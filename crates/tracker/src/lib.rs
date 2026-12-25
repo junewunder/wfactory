@@ -796,11 +796,20 @@ impl<'store> Tracker<'store> {
         tip: Option<&str>,
         takes: &LanderTakes,
     ) -> Result<Option<Taken>, Error> {
+        Ok(self.take_or_wait(now, tip, takes)?.ok())
+    }
+
+    pub fn take_or_wait(
+        &mut self,
+        now: Timestamp,
+        tip: Option<&str>,
+        takes: &LanderTakes,
+    ) -> Result<Result<Taken, Wait>, Error> {
         let works_on = self.works_on.clone();
         let mut change = self.begin()?;
         if let Some(moves) = held_for_a_move(change.sql(), works_on.as_ref())? {
             tracing::info!(name: "lander.run_moves", waits = %moves, "lander.run_moves");
-            return Ok(None);
+            return Ok(Err(moves));
         }
         let takes = takes.params();
         let mut values = takes.named().to_vec();
@@ -820,7 +829,7 @@ impl<'store> Tracker<'store> {
             .optional()?;
         let Some((id, attempt, candidate)) = next else {
             change.commit()?;
-            return Ok(None);
+            return Ok(Err(Wait::Empty));
         };
         change.sql().execute(
             "UPDATE candidate SET steps_from = (
@@ -839,7 +848,7 @@ impl<'store> Tracker<'store> {
         )?;
         let candidate = load_candidate(change.sql(), CandidateId(candidate))?;
         change.commit()?;
-        Ok(Some(Taken { unit, candidate }))
+        Ok(Ok(Taken { unit, candidate }))
     }
 
     pub fn landing(&self, takes: &LanderTakes) -> Result<Vec<Taken>, Error> {

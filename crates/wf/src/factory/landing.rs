@@ -9,6 +9,8 @@ use super::{Factory, SystemClock};
 use crate::cli::LanderArgs;
 use crate::commands::open_store;
 use crate::output::{Output, Render};
+use crate::said_once::said_once;
+use crate::steps::LANDER_IDLES_EVENT;
 
 impl Factory {
     pub(super) fn land(
@@ -50,18 +52,24 @@ impl Factory {
             scopes: self.scoped.clone(),
         };
         lane::end_waits_left_open(&mut setup)?;
+        let mut said_it_idles = false;
         let mut serve = || -> anyhow::Result<ExitCode> {
             loop {
                 let settled = lane::land_queue(&mut setup, *self.lander, &of, Mode::Once)?;
                 for one in &settled {
                     out.show(&LandingLine::from(one))?;
                 }
+                said_it_idles &= settled.is_empty();
                 if args.once {
                     return Ok(ExitCode::SUCCESS);
                 }
                 if settled.is_empty() {
                     if args.until_empty && of.is_quiet(setup.store, clock.now())? {
                         return Ok(ExitCode::SUCCESS);
+                    }
+                    if setup.watched.found_nothing() && !said_it_idles {
+                        said_it_idles = true;
+                        tracing::debug!(name: LANDER_IDLES_EVENT, holder = setup.settings.holder, "lander.idles");
                     }
                     clock.sleep(args.idle.unwrap_or(*self.idle));
                 }
@@ -104,8 +112,11 @@ impl From<&LanderSettled> for LandingLine {
 impl Render for LandingLine {
     fn human(&self) -> String {
         format!(
-            "unit {} at attempt {}, candidate {}: {}: {}",
-            self.unit, self.attempt, self.candidate, self.outcome, self.note
+            "unit {} at attempt {}, candidate {}: {}",
+            self.unit,
+            self.attempt,
+            self.candidate,
+            said_once(self.outcome, &self.note)
         )
     }
 }

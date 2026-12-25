@@ -11,7 +11,9 @@ use crate::cli::LaneArgs;
 use crate::commands::open_store;
 use crate::mcp::check_tools;
 use crate::output::{Output, Render};
+use crate::said_once::said_once;
 use crate::schedule::LaneRun;
+use crate::steps::LANE_IDLES_EVENT;
 
 impl Factory {
     pub(super) fn work_lane(
@@ -89,6 +91,7 @@ impl Factory {
         setup.settings.run = run;
         let mut kind = self.kind_named(args.kind.as_deref())?;
         lane::end_waits_left_open(&mut setup)?;
+        let mut said_it_idles = false;
         let mut serve = || -> anyhow::Result<ExitCode> {
             loop {
                 if let Some(run) = run {
@@ -118,6 +121,7 @@ impl Factory {
                 for one in &settled {
                     out.show(&SettledLine::of_a_lane(one))?;
                 }
+                said_it_idles &= settled.is_empty();
                 let open_run = tracker::Runs::new(setup.store).open_run()?;
                 let now = clock.now();
                 let holds = lane::claim_holds(state_dir, open_run.as_ref(), now, &clock.zone());
@@ -129,6 +133,10 @@ impl Factory {
                     return Ok(ExitCode::SUCCESS);
                 }
                 if settled.is_empty() && !ran_scheduled {
+                    if setup.watched.found_nothing() && !said_it_idles {
+                        said_it_idles = true;
+                        tracing::debug!(name: LANE_IDLES_EVENT, holder = args.name, "lane.idles");
+                    }
                     clock.sleep(args.idle.unwrap_or(*self.idle));
                 }
             }
@@ -197,8 +205,10 @@ impl From<&Settled> for SettledLine {
 impl Render for SettledLine {
     fn human(&self) -> String {
         format!(
-            "unit {} at attempt {}: {}: {}",
-            self.unit, self.attempt, self.outcome, self.note
+            "unit {} at attempt {}: {}",
+            self.unit,
+            self.attempt,
+            said_once(self.outcome, &self.note)
         )
     }
 }
@@ -271,7 +281,7 @@ mod tests {
         };
         assert_eq!(
             printed(&settled(lane::settle_of(&no_program()))),
-            "unit 4 at attempt 2: no_program: no program for kind chore"
+            "unit 4 at attempt 2: no program for kind chore"
         );
         let called_off = lane::Settle::Release {
             reason: String::from("this attempt was called off: no greeting fits"),

@@ -1368,7 +1368,7 @@ fn a_session_runs_on_and_lands_during_a_hold_and_the_free_lane_claims_again_afte
     until(&kept, "the unit in flight lands during the hold", || {
         kept.is_done(1)
     });
-    for (seat, outcome) in [(1, "handed_off"), (THE_LANDERS_SEAT, "landed")] {
+    for (seat, outcome) in [(1, "handed off"), (THE_LANDERS_SEAT, "landed")] {
         let member = kept.running_member(seat);
         let says_its_outcome = || {
             kept.output_of(&member)
