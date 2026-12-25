@@ -1,32 +1,70 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
+use std::rc::Rc;
 
 use serde_json::{Value, json};
 use test_services::command_in_world;
 
 const SHREDS: &str = "shred --all";
 const BURNS: &str = "burn draft";
+const SOFTENS_SHREDS: [(&str, &str); 2] = [
+    ("HOOK_PACKS", "office=no-shred"),
+    ("HOOK_SOFTENS_GUARD", "no-shred"),
+];
 const WATCHES_SHREDS: (&str, &str) = ("HOOK_WATCHES_GUARD", "no-shred");
 
 struct World {
-    dir: tempfile::TempDir,
+    dir: Rc<tempfile::TempDir>,
+    folder: PathBuf,
+    state_dir: PathBuf,
 }
 
 impl World {
     fn new() -> World {
+        let dir = tempfile::tempdir().unwrap();
         World {
-            dir: tempfile::tempdir().unwrap(),
+            folder: dir.path().to_owned(),
+            state_dir: dir.path().join("state"),
+            dir: Rc::new(dir),
         }
+    }
+
+    fn main_checkout_and_linked_worktree() -> [World; 2] {
+        let World { dir, .. } = World::new();
+        let root = dir.path().canonicalize().unwrap();
+        let checkouts = ["main", "tree"].map(|name| World {
+            dir: Rc::clone(&dir),
+            folder: root.join(name),
+            state_dir: root.join("main/.wf"),
+        });
+        let main = &checkouts[0];
+        std::fs::create_dir(&main.folder).unwrap();
+        main.git(&["init", "-q", "-b", "main"]);
+        main.git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        main.git(&["worktree", "add", "-q", "-b", "older", "../tree"]);
+        checkouts
+    }
+
+    fn git(&self, args: &[&str]) {
+        let made = command_in_world("git", self.dir.path())
+            .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+            .args(["-c", "commit.gpgSign=false"])
+            .args(args)
+            .current_dir(&self.folder)
+            .status()
+            .unwrap();
+        assert!(made.success(), "{args:?}");
     }
 
     fn command(&self, settings: &[(&str, &str)], args: &[&str]) -> Command {
         let mut command = command_in_world(env!("CARGO_BIN_EXE_hook-factory"), self.dir.path());
         command
             .args(args)
-            .current_dir(self.dir.path())
-            .env("WF_STATE_DIR", self.dir.path().join("state"))
+            .current_dir(&self.folder)
+            .env("WF_STATE_DIR", &self.state_dir)
             .env("HOOK_GUARDS", "1")
             .env("HOOK_LIMIT_MS", "60000")
             .env_remove("WF_UNIT")
@@ -37,7 +75,7 @@ impl World {
     }
 
     fn hears(&self, settings: &[(&str, &str)], session: &str, moment: &Value) -> Output {
-        let mut event = json!({"session_id": session, "cwd": self.dir.path(), "tool_name": "Bash"});
+        let mut event = json!({"session_id": session, "cwd": self.folder, "tool_name": "Bash"});
         for (name, value) in moment.as_object().unwrap() {
             event[name] = value.clone();
         }
@@ -264,18 +302,66 @@ fn a_change_of_the_code_ends_the_machines_setting_and_the_next_look_says_so_once
     let world = World::new();
     world.prints(&[], &["watch", "no-shred", "--why", "in the way"]);
     world.passes_in_silence(&[], ("s1", "t1"), SHREDS);
-    let softens = [
-        ("HOOK_PACKS", "office=no-shred"),
-        ("HOOK_SOFTENS_GUARD", "no-shred"),
-    ];
-    world.refusal(&softens, ("s1", "t2"), SHREDS);
-    let told = world.prints(&softens, &["watched"]);
+    world.refusal(&SOFTENS_SHREDS, ("s1", "t2"), SHREDS);
+    let told = world.prints(&SOFTENS_SHREDS, &["watched"]);
     for says in ["no longer set to watching", "softened", "in the way"] {
         assert!(told.contains(says), "no {says} in {told}");
     }
-    let told = world.prints(&softens, &["watched"]);
+    let told = world.prints(&SOFTENS_SHREDS, &["watched"]);
     assert!(!told.contains("no longer set"), "{told}");
     world.refusal(&[], ("s1", "t3"), SHREDS);
+}
+
+#[test]
+fn a_linked_worktree_with_other_code_neither_ends_nor_replaces_nor_announces_a_setting() {
+    let [main, tree] = World::main_checkout_and_linked_worktree();
+    let watches = [WATCHES_SHREDS];
+    main.prints(&watches, &["strict", "no-shred", "--why", "never wrong"]);
+    tree.prints(&[], &["list"]);
+    let watched = tree.watched(&[]);
+    assert_eq!(watched["ended_by_the_code"], json!([]), "{watched}");
+    tree.refusal(&[], ("s1", "t1"), SHREDS);
+    for way in ["strict", "watch"] {
+        let refused = tree.guards(&[], &[way, "no-shred"]);
+        assert!(!refused.status.success(), "{refused:?}");
+        let said = String::from_utf8(refused.stderr).unwrap();
+        let where_to = format!("run it in the main checkout {}", main.folder.display());
+        assert!(said.contains(&where_to), "{said}");
+    }
+    main.refusal(&watches, ("s2", "t1"), SHREDS);
+
+    main.prints(&[], &["list"]);
+    main.passes_in_silence(&watches, ("s2", "t2"), SHREDS);
+    for looks_from in [&tree, &tree, &main] {
+        let told = looks_from.prints(&watches, &["watched"]);
+        assert!(told.contains("then changed it to strict"), "{told}");
+    }
+    let told = main.prints(&watches, &["watched"]);
+    assert!(!told.contains("no longer set"), "{told}");
+}
+
+#[test]
+fn a_hook_under_the_main_checkouts_changed_code_ends_the_setting_for_good() {
+    let judges_a_call = |world: &World| {
+        world.asks(&SOFTENS_SHREDS, ("s1", "t1"), "ls");
+    };
+    let starts_a_session = |world: &World| {
+        let starts = json!({"hook_event_name": "SessionStart", "source": "startup"});
+        world.hears(&SOFTENS_SHREDS, "s1", &starts);
+    };
+    let hooks: [&dyn Fn(&World); 2] = [&judges_a_call, &starts_a_session];
+    for hook in hooks {
+        let [main, tree] = World::main_checkout_and_linked_worktree();
+        main.prints(&[], &["watch", "no-shred", "--why", "in the way"]);
+        hook(&tree);
+        main.passes_in_silence(&[], ("s2", "t1"), SHREDS);
+        hook(&main);
+        main.refusal(&[], ("s2", "t2"), SHREDS);
+        let told = main.prints(&[], &["watched"]);
+        assert!(told.contains("then changed it to softened"), "{told}");
+        let told = main.prints(&[], &["watched"]);
+        assert!(!told.contains("no longer set"), "{told}");
+    }
 }
 
 #[test]

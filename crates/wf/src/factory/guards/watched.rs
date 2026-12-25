@@ -230,9 +230,9 @@ fn examples(newest_first: &[WatchedCall], secrets: &Secrets) -> Vec<Example> {
 }
 
 fn in_words(ended: &Ended) -> String {
-    let now = match ended.code_says {
-        Some(way) => format!("now has it {way}"),
-        None => String::from("now drops it"),
+    let then = match ended.changed_to {
+        Some(way) => format!("then changed it to {way}"),
+        None => String::from("then dropped it"),
     };
     let why = if ended.why.is_empty() {
         String::new()
@@ -240,7 +240,7 @@ fn in_words(ended: &Ended) -> String {
         format!(": {}", ended.why)
     };
     format!(
-        "{} is no longer set to {} on this machine. The factory's code had it {} when that was set, and {now}. Set on {} by {}{why}",
+        "{} is no longer set to {} on this machine. The factory's code had it {} when that was set, and {then}. Set on {} by {}{why}",
         ended.guard,
         ended.was,
         ended.code_said,
@@ -342,7 +342,7 @@ impl Factory {
         state_dir: &Path,
         now: Timestamp,
     ) -> anyhow::Result<GuardsWatched> {
-        let here = ways::end_what_the_code_changed(&self.guards, state_dir, now)?;
+        let here = ways::looked_at(&self.guards, state_dir, now)?;
         let mut logged = Logged::read(state_dir, now)?;
         let top = crate::logging::toplevel_by_files_or_git();
         let secrets = lane::secrets_near(top.as_deref());
@@ -358,7 +358,7 @@ impl Factory {
             .collect();
         Ok(GuardsWatched {
             guards,
-            ended_by_the_code: here.ended(&self.guards),
+            ended_by_the_code: here.ended(),
         })
     }
 }

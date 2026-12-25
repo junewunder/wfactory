@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use anyhow::Context;
 use jiff::Timestamp;
 use machines::Machine;
 use machines::guard_way::{Event as Change, State};
@@ -19,10 +20,13 @@ struct SetHere {
     state: State,
     way: Way,
     code_said: Way,
+    changed_to: Option<Way>,
     by: String,
     why: String,
     at: Timestamp,
 }
+
+pub struct MainsCode(());
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Ways(BTreeMap<String, SetHere>);
@@ -32,15 +36,37 @@ pub struct Ended {
     pub guard: String,
     pub was: Way,
     pub code_said: Way,
-    pub code_says: Option<Way>,
+    pub changed_to: Option<Way>,
     pub by: String,
     pub why: String,
     pub at: Timestamp,
 }
 
+impl MainsCode {
+    pub fn running(state_dir: &Path) -> Option<MainsCode> {
+        crate::install::runs_the_main_checkouts_code(state_dir).then_some(MainsCode(()))
+    }
+
+    pub fn or_refused(state_dir: &Path) -> anyhow::Result<MainsCode> {
+        MainsCode::running(state_dir).with_context(|| {
+            let main = crate::logging::main_checkout()
+                .map_or_else(|_| String::new(), |main| format!(" {}", main.display()));
+            format!("guards strict and guards watch win over the main checkout's code until that changes, and this is a linked worktree or a build of other code: run it in the main checkout{main}, with the factory built there")
+        })
+    }
+}
+
 impl SetHere {
     fn holds(&self) -> bool {
         matches!(self.state, State::StrictHere | State::WatchingHere)
+    }
+
+    fn is_to_end(&self, guard: &str, declared: &Declared) -> bool {
+        let is_changed = || match declared.way_of(guard) {
+            Some(says) => says != self.code_said,
+            None => declared.is_dropped_by_name(guard),
+        };
+        self.holds() && is_changed()
     }
 
     fn moves(&mut self, guard: &str, change: Change) -> Result<(), machines::Illegal> {
@@ -67,14 +93,17 @@ impl Ways {
             .map(|set| set.way)
     }
 
+    pub fn has_one_to_end(&self, declared: &Declared) -> bool {
+        self.0
+            .iter()
+            .any(|(guard, set)| set.is_to_end(guard, declared))
+    }
+
     fn end_what_the_code_changed(&mut self, declared: &Declared) -> anyhow::Result<()> {
         for (guard, set) in &mut self.0 {
-            let is_changed = declared.is_dropped_by_name(guard)
-                || declared
-                    .way_of(guard)
-                    .is_some_and(|says| says != set.code_said);
-            if set.holds() && is_changed {
+            if set.is_to_end(guard, declared) {
                 set.moves(guard, Change::CodeChanges)?;
+                set.changed_to = declared.way_of(guard);
             }
         }
         Ok(())
@@ -82,6 +111,7 @@ impl Ways {
 }
 
 pub fn set(
+    _: &MainsCode,
     declared: &Declared,
     guard: &str,
     way: Way,
@@ -102,6 +132,7 @@ pub fn set(
             state,
             way,
             code_said,
+            changed_to: None,
             by: by.name.to_owned(),
             why: by.why.to_owned(),
             at: now,
@@ -112,16 +143,24 @@ pub fn set(
     })
 }
 
-pub fn end_what_the_code_changed(
+pub fn looked_at(declared: &Declared, state_dir: &Path, now: Timestamp) -> anyhow::Result<Ways> {
+    let ways = Ways::read(state_dir)?;
+    if !ways.has_one_to_end(declared) {
+        return Ok(ways);
+    }
+    match MainsCode::running(state_dir) {
+        Some(code) => end_what_the_code_changed(&code, declared, state_dir, now),
+        None => Ok(ways),
+    }
+}
+
+fn end_what_the_code_changed(
+    _: &MainsCode,
     declared: &Declared,
     state_dir: &Path,
     now: Timestamp,
 ) -> anyhow::Result<Ways> {
-    let ways = Ways::read(state_dir)?;
-    let mut ended = ways.clone();
-    if ways.0.is_empty() {
-        return Ok(ways);
-    }
+    let mut ended = Ways::default();
     changed_under_the_lock(state_dir, now, |ways| {
         ways.end_what_the_code_changed(declared)?;
         ended = ways.clone();
@@ -131,13 +170,13 @@ pub fn end_what_the_code_changed(
 }
 
 pub fn end_or_log(declared: &Declared, state_dir: &Path, now: Timestamp) {
-    if let Err(error) = end_what_the_code_changed(declared, state_dir, now) {
+    if let Err(error) = looked_at(declared, state_dir, now) {
         tracing::warn!(name: "guard.ways_not_noted", error = format!("{error:#}"), "guard.ways_not_noted");
     }
 }
 
 impl Ways {
-    pub fn ended(&self, declared: &Declared) -> Vec<Ended> {
+    pub fn ended(&self) -> Vec<Ended> {
         self.0
             .iter()
             .filter(|(_, set)| set.state == State::EndedByTheCode)
@@ -145,7 +184,7 @@ impl Ways {
                 guard: guard.clone(),
                 was: set.way,
                 code_said: set.code_said,
-                code_says: declared.way_of(guard),
+                changed_to: set.changed_to,
                 by: set.by.clone(),
                 why: set.why.clone(),
                 at: set.at,
@@ -154,10 +193,12 @@ impl Ways {
     }
 }
 
-pub fn note_told(told: &[Ended], state_dir: &Path, now: Timestamp) -> anyhow::Result<()> {
-    if told.is_empty() {
-        return Ok(());
-    }
+pub fn note_told(
+    _: &MainsCode,
+    told: &[Ended],
+    state_dir: &Path,
+    now: Timestamp,
+) -> anyhow::Result<()> {
     changed_under_the_lock(state_dir, now, |ways| {
         for Ended { guard, at, .. } in told {
             if let Some(set) = ways.0.get_mut(guard)

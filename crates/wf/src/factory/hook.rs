@@ -16,7 +16,7 @@ use crate::first_look::work_tree::WorkTree;
 use crate::guard::packs::{InForce, Way};
 use crate::guard::refusals::Settled;
 use crate::guard::standing::{self, Standings as GuardStandings, Tried};
-use crate::guard::ways::Ways;
+use crate::guard::ways::{self, MainsCode, Ways};
 use crate::guard::{
     self, Asked as AskedOf, Guard, Judging, LooksAgain, Pack, ToLog, watched_calls,
 };
@@ -240,14 +240,15 @@ impl Factory {
         let named = self.issues_to_tell_of(&event);
         let to_look_in = StateDir::given_as(global.state_dir.as_deref());
         let input_of = event.input_before_a_tool();
-        let (guard_standings, ways) = input_of
-            .as_ref()
-            .and_then(|_| to_look_in.find().ok())
+        let starts = matches!(event.moment, Moment::SessionStarts(_));
+        let (guard_standings, ways, ends_a_way) = (input_of.is_some() || starts)
+            .then(|| to_look_in.find().ok())
+            .flatten()
             .map(|state_dir| {
-                (
-                    GuardStandings::read(&state_dir),
-                    Ways::read(&state_dir).unwrap_or_default(),
-                )
+                let ways = Ways::read(&state_dir).unwrap_or_default();
+                let ends_a_way =
+                    ways.has_one_to_end(&self.guards) && MainsCode::running(&state_dir).is_some();
+                (GuardStandings::read(&state_dir), ways, ends_a_way)
             })
             .unwrap_or_default();
         let mut guards = self.guards_and_the_one_on_allowing(&ways);
@@ -272,6 +273,7 @@ impl Factory {
                 .find()
                 .is_ok_and(|state_dir| watched_calls::has_any(&state_dir, &event.session));
         let asks_no_other = concerned.is_empty()
+            && !ends_a_way
             && !may_end_a_watched_call
             && named.is_empty()
             && branch_work.is_none()
@@ -376,8 +378,11 @@ impl Factory {
             if !standings_stay() {
                 standing::note(&tried, state_dir, clock());
             }
-            if matches!(event.moment, Moment::SessionStarts(_)) {
+            if starts {
                 self.guards.note_or_log(state_dir, clock());
+            }
+            if ends_a_way {
+                ways::end_or_log(&self.guards, state_dir, clock());
             }
             log(&hearing, limit);
             standings.note(&hearing.said, clock());

@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 use test_services::MadeOnce;
 
 use super::hooks::{CLAUDE_SETTINGS, CODEX_HOOKS};
-use super::{Found, Install, MCP_JSON, Written, a_worktrees_build};
+use super::{
+    Found, Install, MCP_JSON, Written, a_worktrees_build, is_built_where_the_main_checkout_builds,
+};
 use crate::cli::FOR_ITS_RUN;
 use crate::output::Render;
 
@@ -640,6 +642,43 @@ fn up_refuses_a_build_the_shim_made_in_a_worktree_wherever_its_target_directory_
         inherited.contains("built from the checkout /trees/t1"),
         "{inherited}"
     );
+}
+
+#[test]
+fn a_runs_copy_and_a_build_in_a_linked_worktree_or_on_purpose_are_not_the_main_checkouts_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main");
+    std::fs::create_dir(&main).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@localhost",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "first",
+        ],
+        &["worktree", "add", "-q", ".wf/work/t1"],
+    ] {
+        let made = Command::new("git").args(args).current_dir(&main).status();
+        assert!(made.unwrap().success(), "{args:?}");
+    }
+    let is_mains = |built: &str| {
+        let exe = main.join(built);
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        is_built_where_the_main_checkout_builds(&exe, &main.join(".wf"))
+    };
+    assert!(is_mains("target/release/gbaa-factory"));
+    assert!(!is_mains(".wf/run/0af1/gbaa-factory"));
+    assert!(!is_mains(".wf/work/t1/target/release/gbaa-factory"));
+    assert!(!is_mains(".git/wf-build/on-purpose/release/gbaa-factory"));
 }
 
 #[test]

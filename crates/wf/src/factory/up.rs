@@ -81,9 +81,7 @@ impl Factory {
         };
         let exe = os::executable()?;
         let exe = exe.canonicalize().unwrap_or(exe);
-        let built_from = std::env::var_os(crate::install::BUILT_FROM_ENV)
-            .filter(|checkout| !checkout.is_empty())
-            .map(std::path::PathBuf::from);
+        let built_from = crate::install::built_from_by_the_shim();
         let top = crate::logging::git_toplevel();
         if let Some(refused) =
             crate::install::a_worktrees_build(&exe, built_from.as_deref(), top.as_deref(), &root)

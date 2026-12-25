@@ -33,7 +33,7 @@ impl SurelyFound {
         SurelyFound::around(&std::env::current_dir().ok()?)
     }
 
-    fn around(folder: &Path) -> Option<SurelyFound> {
+    pub fn around(folder: &Path) -> Option<SurelyFound> {
         let folder = folder.canonicalize().ok()?;
         let top = folder
             .ancestors()
@@ -56,7 +56,7 @@ impl SurelyFound {
         is_sure.then_some(found)
     }
 
-    fn is_linked(&self) -> bool {
+    pub fn is_linked(&self) -> bool {
         self.own != self.store
     }
 

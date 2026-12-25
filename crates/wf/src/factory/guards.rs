@@ -15,7 +15,7 @@ use crate::cli::{AllowArgs, GuardsCommand, WayArgs};
 use crate::describe::first_sentence;
 use crate::guard::packs::{DeclaredGuard, Way};
 use crate::guard::refusals::{Allowance, AllowedBy, Refusal, allow};
-use crate::guard::ways::{self, Ways};
+use crate::guard::ways::{self, MainsCode, Ways};
 use crate::guard::{ALLOWS_ITSELF, Answer, FIRED_EVENT, Guard};
 use crate::hook::App;
 use crate::log_path;
@@ -269,7 +269,12 @@ impl Factory {
             GuardsCommand::Watched => {
                 let shown = self.guards_watched(state_dir, now)?;
                 out.show(&shown)?;
-                ways::note_told(&shown.ended_by_the_code, state_dir, now)?;
+                let told = &shown.ended_by_the_code;
+                if !told.is_empty()
+                    && let Some(code) = MainsCode::running(state_dir)
+                {
+                    ways::note_told(&code, told, state_dir, now)?;
+                }
                 Ok(ExitCode::SUCCESS)
             }
         }
@@ -287,7 +292,8 @@ impl Factory {
             name: acting.name(),
             why: acting.reason(),
         };
-        ways::set(&self.guards, guard, way, by, (state_dir, now))?;
+        let code = MainsCode::or_refused(state_dir)?;
+        ways::set(&code, &self.guards, guard, way, by, (state_dir, now))?;
         let does = match way {
             Way::Watching => "only watches",
             Way::Strict | Way::Softened => "answers as it was declared to",
@@ -299,7 +305,7 @@ impl Factory {
             by: by.name,
             why: by.why,
             says: format!(
-                "{guard} {does} on this machine from the next call on, until the factory's code changes how it sets {guard}"
+                "{guard} {does} on this machine from the next call on, until the main checkout's code changes how it sets {guard}"
             ),
         })?;
         Ok(ExitCode::SUCCESS)
@@ -313,7 +319,7 @@ impl Factory {
 
     fn guards_shown(&self, state_dir: &Path, now: Timestamp) -> anyhow::Result<GuardsShown> {
         let fired = times_fired(state_dir, now)?;
-        let here = ways::end_what_the_code_changed(&self.guards, state_dir, now)?;
+        let here = ways::looked_at(&self.guards, state_dir, now)?;
         let seen = self.guards.note_what_is_new(state_dir, now)?;
         let top = crate::logging::toplevel_by_files_or_git();
         let hooked = top
