@@ -227,3 +227,35 @@ fn a_call_another_guard_refuses_is_logged_as_one_nobody_was_asked_about() {
     assert_eq!(asks["asked"], Value::Null, "{asks}");
     assert_eq!(asks["refused_by_another"], true, "{asks}");
 }
+
+#[test]
+fn a_handlers_question_counts_as_a_refusal_beside_a_watching_guard_where_the_app_cannot_ask() {
+    for (app, mode, says) in [
+        ("codex", "default", "deny"),
+        ("claude-code", "bypassPermissions", "deny"),
+        ("claude-code", "default", "ask"),
+    ] {
+        let world = World::new();
+        let hears = |moment: &Value| {
+            let mut hook = world.command(&["hook", app]);
+            hook.env("HOOK_HANDLERS", "asks")
+                .env("HOOK_WATCHES_GUARD", "no-burn");
+            world.hears(hook, moment)
+        };
+        let mut burns = call("t1", "burn draft", mode);
+        assert_eq!(decision(&hears(&burns)), says, "{app} {mode}");
+        burns["hook_event_name"] = json!("PostToolUse");
+        burns["tool_response"] = json!({"stdout": "done"});
+        hears(&burns);
+        let is_refused = says == "deny";
+        let fired = world.logged("guard.fired");
+        assert_eq!(fired.len(), 1, "{app} {mode}: {fired:?}");
+        assert_eq!(fired[0]["watching"], true, "{app} {mode}: {fired:?}");
+        assert_eq!(
+            fired[0]["refused_by_another"], is_refused,
+            "{app} {mode}: {fired:?}"
+        );
+        let waited_for = world.logged("guard.watched_call_ended");
+        assert_eq!(waited_for.is_empty(), is_refused, "{app} {mode}");
+    }
+}

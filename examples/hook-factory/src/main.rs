@@ -303,6 +303,7 @@ const HANDLERS: &[(&str, Handler)] = &[
     ("greets", Handler::WithoutStore(greets)),
     ("breaks", Handler::WithoutStore(breaks)),
     ("guards", Handler::WithoutStore(guards)),
+    ("asks", Handler::WithoutStore(asks)),
     ("counts", Handler::WithStore(counts)),
     ("tells", Handler::WithoutStore(tells)),
     ("sleeps", Handler::WithoutStore(sleeps)),
@@ -503,6 +504,15 @@ fn guards(event: &Event, _: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
     Ok(match &event.moment {
         Moment::BeforeTool(call) if call.input["command"] == "forbidden" => {
             Answer::Refusal(format!("{} may not run that", call.tool))
+        }
+        _ => Answer::Nothing,
+    })
+}
+
+fn asks(event: &Event, _: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    Ok(match &event.moment {
+        Moment::BeforeTool(call) if call.input["command"] == "burn draft" => {
+            Answer::Ask(String::from("Is the draft copied?"))
         }
         _ => Answer::Nothing,
     })

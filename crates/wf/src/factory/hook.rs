@@ -403,9 +403,7 @@ impl Factory {
                 .chain(hearing.answers())
                 .collect();
             let told = event.tell(&answers);
-            let is_refused = answers
-                .iter()
-                .any(|answer| matches!(answer, Answer::Refusal(_)));
+            let is_refused = event.is_refused_by(&answers);
             let watched = judged.watched_call(is_refused && !ran_already, clock());
             if let Some(watched) = watched.as_ref().filter(|watched| watched.may_run()) {
                 if ran_already {

@@ -54,6 +54,12 @@ pub fn guard_for<N: NoWayBack>() -> Guard {
                 "python3 -m twine upload dist/*",
                 "uv run twine upload dist/*",
                 "uvx twine upload dist/*",
+                "uvx twine@6.1.0 upload dist/*",
+                "uvx --with keyring twine upload dist/*",
+                "uvx --from twine==6.1.0 twine upload dist/*",
+                "uvx --with-requirements ci.txt --with-editable . twine upload dist/*",
+                "uv tool run --from twine==6.1.0 twine upload dist/*",
+                "uv run --with twine twine upload dist/*",
                 "bash -c 'npm publish'",
             ]
             .map(Example::runs)
@@ -83,6 +89,8 @@ pub fn guard_for<N: NoWayBack>() -> Guard {
                 "uv publish --dry-run",
                 "uv build",
                 "twine check dist/*",
+                "uvx --from twine==6.1.0 twine check dist/*",
+                "uvx --with twine upload dist/*",
                 "echo npm publish",
                 "git commit -m 'cargo publish'",
             ]
@@ -119,8 +127,11 @@ mod tests {
     struct Deploys;
 
     impl NoWayBack for Deploys {
-        const COMMANDS: &'static [&'static str] =
-            &["./deploy.sh prod", "bin/migrate --database live"];
+        const COMMANDS: &'static [&'static str] = &[
+            "./deploy.sh prod",
+            "bin/migrate --database live",
+            "bin/seed --database=live",
+        ];
     }
 
     #[test]
@@ -132,11 +143,24 @@ mod tests {
             ("cd ops && ./deploy.sh --verbose prod", true),
             ("bash deploy.sh prod", true),
             ("bash -x ./deploy.sh prod", true),
+            ("bash -euo pipefail ./deploy.sh prod", true),
+            ("bash -o errexit deploy.sh prod", true),
+            ("bash -O extglob --rcfile ci.rc deploy.sh prod", true),
+            ("bash deploy.sh prod -c", true),
             ("bin/migrate --yes --database live", true),
+            ("bin/migrate --database=live", true),
+            ("bash -eo pipefail bin/migrate --database=live", true),
+            ("bin/seed --database=live", true),
+            ("bin/seed --database live", true),
             ("./deploy.sh staging", false),
             ("./deploy.sh prod-copy", false),
             ("bash deploy.sh staging", false),
+            ("bash -euo pipefail ./deploy.sh staging", false),
+            ("bash -n deploy.sh prod", false),
             ("bin/migrate --database test", false),
+            ("bin/migrate --database=test", false),
+            ("bin/seed --database test", false),
+            ("bin/seed --database=test", false),
             ("cat deploy.sh prod", false),
             ("echo ./deploy.sh prod", false),
         ] {

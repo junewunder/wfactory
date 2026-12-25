@@ -3159,6 +3159,7 @@ fn report::shell::PublicShell::path_inside(&self, &str) -> Option<String>, in im
 fn report::shell::PublicShell::starting_anywhere(Option<&std::path::Path>) -> report::shell::PublicShell, in impl report::shell::PublicShell
 fn report::shell::PublicShell::starting_in(&std::path::Path) -> report::shell::PublicShell, in impl report::shell::PublicShell
 fn report::shell::Ran::changes_directory_to(&self) -> Option<&str>, in impl report::shell::Ran
+fn report::shell::Ran::file_given_to_a_shell_and_its_args(&self) -> Option<(&str, &[String])>, in impl report::shell::Ran
 fn report::shell::Ran::reads(&self) -> Vec<String>, in impl report::shell::Ran
 fn report::shell::Ran::searches_in(&self) -> Vec<String>, in impl report::shell::Ran
 fn report::shell::Scope::enter(&mut self, &report::shell::Simple), in impl report::shell::Scope

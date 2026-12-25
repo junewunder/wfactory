@@ -403,6 +403,23 @@ impl Event {
                 .shows_a_person_the_prompt_a_hook_asks_for_in(self.permission_mode.as_deref())
     }
 
+    fn asks_a_person_by(&self, answer: &Answer) -> bool {
+        matches!(answer, Answer::Ask(_))
+            && matches!(self.moment, Moment::BeforeTool(_))
+            && self.can_ask_a_person()
+    }
+
+    pub(crate) fn is_refused_by(&self, answers: &[Answer]) -> bool {
+        answers.iter().any(|answer| match answer {
+            Answer::Refusal(_) => true,
+            Answer::Ask(_) => !self.asks_a_person_by(answer),
+            Answer::Nothing
+            | Answer::ForAgent(_)
+            | Answer::ForPerson(_)
+            | Answer::ForBoth { .. } => false,
+        })
+    }
+
     pub(crate) fn tell(&self, answers: &[Answer]) -> Told {
         let heard = Heard::of(answers, self);
         match self.app {
@@ -418,10 +435,9 @@ impl Event {
 impl Heard {
     fn of(answers: &[Answer], event: &Event) -> Heard {
         let mut heard = Heard::default();
-        let asks = matches!(event.moment, Moment::BeforeTool(_)) && event.can_ask_a_person();
         for answer in answers {
             match answer {
-                Answer::Ask(why) if asks => heard.asks.push(why.clone()),
+                Answer::Ask(why) if event.asks_a_person_by(answer) => heard.asks.push(why.clone()),
                 answer => heard.add(answer, &event.moment),
             }
         }

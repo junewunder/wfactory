@@ -3,7 +3,6 @@ use std::path::Path;
 use wf::report::shell::Ran;
 
 const ENDS_THE_FLAGS: &str = "--";
-const SHELLS: [&str; 4] = ["bash", "dash", "sh", "zsh"];
 const RUNS_A_MODULE: &str = "-m";
 const PYTHON: &str = "python";
 const UVX: &str = "uvx";
@@ -112,23 +111,70 @@ const CARGO: Tool = Tool {
 const UV: Tool = Tool {
     program: "uv",
     take_the_next_word: &[
+        "-C",
+        "-P",
+        "-b",
+        "-c",
+        "-f",
+        "-i",
         "-p",
         "-t",
         "-u",
+        "-w",
+        "--allow-insecure-host",
+        "--build-constraints",
         "--cache-dir",
         "--check-url",
         "--color",
         "--config-file",
+        "--config-setting",
+        "--config-settings-package",
+        "--constraints",
+        "--default-index",
         "--directory",
+        "--env-file",
+        "--exclude-newer",
+        "--exclude-newer-package",
+        "--extra",
+        "--extra-index-url",
+        "--find-links",
+        "--fork-strategy",
+        "--from",
+        "--group",
         "--index",
+        "--index-strategy",
+        "--index-url",
         "--keyring-provider",
+        "--link-mode",
+        "--no-binary-package",
+        "--no-build-isolation-package",
+        "--no-build-package",
+        "--no-editable-package",
+        "--no-extra",
+        "--no-group",
+        "--no-sources-package",
+        "--only-group",
+        "--overrides",
+        "--package",
         "--password",
+        "--prerelease",
+        "--prerelease-package",
         "--project",
         "--publish-url",
         "--python",
+        "--python-platform",
+        "--refresh-package",
+        "--reinstall-package",
+        "--resolution",
         "--token",
+        "--torch-backend",
         "--trusted-publishing",
+        "--upgrade-group",
+        "--upgrade-package",
         "--username",
+        "--with",
+        "--with-editable",
+        "--with-requirements",
     ],
     only_show: &[DRY_RUN, "--help", "-h"],
 };
@@ -250,9 +296,9 @@ pub fn makes_something_public(ran: &Ran) -> bool {
         ("gh", ["repo", "edit", ..]) => words.values(&["--visibility"]).next().is_some(),
         ("gh", ["gist" | "release", "create" | "new", ..]) => !words.is_on("-h"),
         ("npm" | "cargo" | "uv", ["publish", ..]) | ("twine", ["upload", ..]) => true,
-        ("uv" | "uvx", ["run" | "tool" | "twine", ..]) => {
-            operands.windows(2).any(|pair| pair == ["twine", "upload"])
-        }
+        ("uv", ["run" | "tool", ..]) | ("uvx", _) => operands
+            .windows(2)
+            .any(|pair| is_twine_of_any_version(pair[0]) && pair[1] == "upload"),
         ("gh", ["api", endpoint, ..]) => {
             is_a_repository(endpoint)
                 && words
@@ -272,30 +318,39 @@ fn behind_python(ran: &Ran) -> (&str, &[String]) {
     }
 }
 
+fn is_twine_of_any_version(package: &str) -> bool {
+    package.split('@').next() == Some(TWINE.program)
+}
+
 fn is_a_repository(endpoint: &str) -> bool {
     let parts: Vec<&str> = endpoint.trim_matches('/').split('/').collect();
     matches!(parts[..], ["repos", _, _])
 }
 
 pub fn is_listed(ran: &Ran, commands: &[&str]) -> bool {
-    let (program, args) = behind_the_shell(ran);
+    let (program, args) = match ran.file_given_to_a_shell_and_its_args() {
+        Some((file, args)) => (file_name(file), args),
+        None => (ran.program.as_str(), ran.args.as_slice()),
+    };
     commands.iter().any(|command| {
-        let mut wanted = command.split_whitespace();
-        let mut given = args.iter();
-        wanted
+        let mut words = command.split_whitespace();
+        let is_the_program = words
             .next()
-            .is_some_and(|wanted| file_name(wanted) == program)
-            && wanted.all(|word| given.any(|argument| argument == word))
+            .is_some_and(|wanted| file_name(wanted) == program);
+        let mut given = args.iter().flat_map(|word| with_its_value_apart(word));
+        is_the_program
+            && words
+                .flat_map(with_its_value_apart)
+                .all(|wanted| given.any(|word| word == wanted))
     })
 }
 
-fn behind_the_shell(ran: &Ran) -> (&str, &[String]) {
-    if SHELLS.contains(&ran.program.as_str())
-        && let Some(at) = ran.args.iter().position(|word| !word.starts_with('-'))
-    {
-        return (file_name(&ran.args[at]), &ran.args[at + 1..]);
-    }
-    (&ran.program, &ran.args)
+fn with_its_value_apart(word: &str) -> impl Iterator<Item = &str> {
+    let (word, value) = match word.split_once('=') {
+        Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
+        _ => (word, None),
+    };
+    std::iter::once(word).chain(value)
 }
 
 fn file_name(path: &str) -> &str {

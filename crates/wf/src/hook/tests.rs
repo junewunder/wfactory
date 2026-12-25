@@ -356,10 +356,12 @@ fn a_question_reaches_a_person_only_where_the_app_is_known_to_prompt_and_is_a_re
         for (mode, is_known_to_prompt) in modes {
             for step in [None, Some(of_a_lane)] {
                 let asks = Answer::Ask(String::from("sure?"));
-                let told = before_a_command_in(app, mode, step).tell(&[asks]);
-                let said = told.reply.unwrap().to_string();
+                let event = before_a_command_in(app, mode, step);
+                let is_refused = event.is_refused_by(std::slice::from_ref(&asks));
+                let said = event.tell(&[asks]).reply.unwrap().to_string();
                 let prompts = app == App::ClaudeCode && is_known_to_prompt && step.is_none();
                 let context = format!("{app} {mode:?} {step:?}: {said}");
+                assert_eq!(is_refused, !prompts, "{context}");
                 assert_eq!(said.contains("\"ask\""), prompts, "{context}");
                 assert_eq!(said.contains("\"deny\""), !prompts, "{context}");
                 assert!(said.contains("sure?"), "{context}");

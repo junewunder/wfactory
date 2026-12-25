@@ -510,13 +510,28 @@ pub(super) fn is_a_shell_that_runs_its_input(ran: &Ran) -> bool {
 }
 
 pub(super) fn file_given_to_a_shell<'a>(ran: &Ran, words: &[&'a str]) -> Option<&'a str> {
-    if !is_a_shell(ran) || given_as_an_argument(ran).is_some() {
+    words
+        .get(place_of_the_file_given_to_a_shell(ran, words)?)
+        .copied()
+}
+
+fn place_of_the_file_given_to_a_shell(ran: &Ran, words: &[&str]) -> Option<usize> {
+    if !is_a_shell(ran) {
         return None;
     }
     let given = SHELL_FLAGS.read(words);
-    let file = words.get(given.taken).copied()?;
-    let only_checks_or_reads_its_input = given.has(&["n", "s"]) || file == ITS_INPUT;
-    (!only_checks_or_reads_its_input).then_some(file)
+    let file = words.get(given.taken)?;
+    let runs_no_file = given.has(&["c", "n", "s"]) || *file == ITS_INPUT;
+    (!runs_no_file).then_some(given.taken)
+}
+
+impl Ran {
+    pub fn file_given_to_a_shell_and_its_args(&self) -> Option<(&str, &[String])> {
+        let words: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        let at = place_of_the_file_given_to_a_shell(self, &words)?;
+        let (file, args) = self.args.get(at..)?.split_first()?;
+        Some((file, args))
+    }
 }
 
 pub(super) fn file_given_to_python<'a>(words: &[&'a str]) -> Option<&'a str> {
