@@ -684,6 +684,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    A hook that fails holds nothing and logs `issue.holds_failed`.
    What `IssueQueue::listing` returns then has `holds_failed` set: do not hand it to `Tracker::watch_held`, or every hold counts as lifted.
    `Hand::issue_needs` drops a queued unit once a complete listing no longer holds its issue and GitHub says the issue is closed; the unit's history names the state and the pull request that closed it.
+   It closes the draft pull request the unit still had, and a lane or lander retries a close that GitHub refused.
    A closed issue's unit stays while another unit needs it through `tracker need`, and `status` names that unit.
    A queued unit whose issue only lost the label stays queued, and no lane takes it: `status` calls it stale, next to the units held elsewhere by an open pull request, those waiting on prerequisites and the listed issues held back by their blockers or by the factory, and an idle lane's line says which of these left it nothing to take.
    Park or drop the units that stay stale.

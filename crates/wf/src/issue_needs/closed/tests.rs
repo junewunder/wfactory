@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::process::Command;
 
 use serde_json::{Value, json};
-use tracker::{FACTORY_ACTOR, Outside, Tracker};
+use tracker::{FACTORY_ACTOR, FencePullRequest, NewFence, Outside, Tracker};
 
 use crate::status::{Listed, Queue, QueueSeen};
 use crate::{Gh, Hand, IssueQueue, NewUnit, On, SignedDuration, Timestamp, UnitId, UnitState};
@@ -29,7 +30,7 @@ impl World {
         os::write_program(
             &program,
             format!(
-                "#!/bin/sh\ncase \"$*\" in\n*IssueStates*issue\\(number:404\\)*) echo 'Could not resolve to an Issue' >&2; exit 1;;\n*IssueStates*) echo asked >> '{0}/asked'; exec cat '{0}/states';;\n*IssueRecords*) exec cat '{0}/records';;\n*) exec cat '{0}/list';;\nesac\n",
+                "#!/bin/sh\ncase \"$*\" in\n*IssueStates*issue\\(number:404\\)*) echo 'Could not resolve to an Issue' >&2; exit 1;;\n*IssueStates*) echo asked >> '{0}/asked'; exec cat '{0}/states';;\n*IssueRecords*) exec cat '{0}/records';;\n*/pulls/*) exec echo '{{\"state\":\"open\"}}';;\n'pr close '*) echo \"$*\" >> '{0}/closes'; if test -e \"{0}/refuse-$3\"; then echo 'unavailable' >&2; exit 1; fi;;\n*) exec cat '{0}/list';;\nesac\n",
                 dir.path().display()
             ),
         )
@@ -119,6 +120,73 @@ impl World {
             .id()
     }
 
+    fn git(&self, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(self.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn has_an_origin(&self) {
+        self.git(&["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        self.git(&["init", "-q", "-b", "main"]);
+        self.git(&["remote", "add", "origin", "origin.git"]);
+    }
+
+    fn released_with_a_draft(&mut self, number: u64, pull_request: u64) -> UnitId {
+        let unit = self.unit(number);
+        let key = crate::issue_key("o/r", number);
+        let message = format!("Take it\n\n{}: {key}", lane::CLAIM_TRAILER);
+        self.git(&["commit", "-q", "--allow-empty", "-m", &message]);
+        let fence = NewFence {
+            repo: "o/r".into(),
+            issue: number,
+            claim: self.git(&["rev-parse", "HEAD"]),
+        };
+        let now = self.now;
+        let claim = self
+            .tracker()
+            .claim_outside_fenced(
+                "lane",
+                SignedDuration::from_hours(1),
+                now,
+                &Outside::new(&key, "task", QUEUE.kind),
+                &fence,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.unit.id, unit);
+        let branch = tracker::branch_of(self.store.sql().unwrap(), unit).unwrap();
+        self.git(&["push", "-q", "origin", &format!("HEAD:refs/heads/{branch}")]);
+        let draft = FencePullRequest {
+            number: pull_request,
+            url: format!("https://github.com/o/r/pull/{pull_request}"),
+        };
+        let mut tracker = self.tracker();
+        tracker.fence_opened(unit, claim.attempt, &draft).unwrap();
+        tracker
+            .release(unit, claim.attempt, "handed back", now)
+            .unwrap();
+        unit
+    }
+
+    fn closes_to_retry(&self) -> Vec<(i64, i64, String)> {
+        self.store
+            .sql()
+            .unwrap()
+            .prepare("SELECT unit, pull_request, note FROM draft_close ORDER BY unit")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
     fn tracker(&mut self) -> Tracker<'_> {
         Tracker::new(&mut self.store)
     }
@@ -148,7 +216,10 @@ impl World {
             scopes: None,
             owner_checks: Vec::new(),
             issue_queues: Vec::new(),
-            default_branch: crate::hand::DefaultBranch::default(),
+            default_branch: crate::hand::DefaultBranch {
+                remote: "origin".into(),
+                name: "main".into(),
+            },
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             answer_by: None,
             owner_jobs: Vec::new(),
@@ -342,5 +413,45 @@ fn a_unit_needed_by_hand_is_kept_and_status_names_its_holder_until_that_unit_end
         (world.state(closed), world.state(holder)),
         (UnitState::Dropped, UnitState::Dropped),
         "one pass drops the holder and then what it held"
+    );
+}
+
+#[test]
+fn a_dropped_unit_has_its_draft_closed_and_a_refused_close_is_left_to_retry_and_stops_no_other() {
+    let mut world = World::new();
+    world.has_an_origin();
+    let refused = world.released_with_a_draft(1, 201);
+    let closed = world.released_with_a_draft(2, 202);
+    std::fs::write(world.path().join("refuse-201"), "").unwrap();
+    world.lists(&[]);
+    world.states(&[(1, "CLOSED"), (2, "CLOSED")]);
+    world.pass().unwrap();
+    assert_eq!(
+        (world.state(refused), world.state(closed)),
+        (UnitState::Dropped, UnitState::Dropped)
+    );
+    let why = |unit: UnitId, number: u64| {
+        format!(
+            "wf dropped its unit {unit}, which held this issue: GitHub says o/r#{number} is closed as completed, by pull request #{}",
+            number + 100
+        )
+    };
+    let mut asked: Vec<String> = std::fs::read_to_string(world.path().join("closes"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    asked.sort();
+    assert_eq!(
+        asked,
+        [
+            format!("pr close 201 --comment {}", why(refused, 1)),
+            format!("pr close 202 --comment {}", why(closed, 2)),
+        ]
+    );
+    assert_eq!(
+        world.closes_to_retry(),
+        [(refused.0, 201, why(refused, 1))],
+        "a lane or lander retries the refused close"
     );
 }

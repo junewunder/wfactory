@@ -30,8 +30,7 @@ impl Hand<'_> {
             return Ok(());
         }
         let now = self.now();
-        let mut tracker = self.tracker();
-        let units = tracker.list(None)?;
+        let units = self.tracker().list(None)?;
         let mut left: Vec<(UnitId, String)> = queued
             .into_iter()
             .filter_map(|(number, unit)| {
@@ -45,10 +44,13 @@ impl Hand<'_> {
             let before = left.len();
             for (unit, note) in left {
                 let may_break = imported_waits_on(&units, unit);
-                if let QueuedDrop::NeededBy(_) =
-                    tracker.drop_queued_by_factory(unit, &may_break, &note, now)?
-                {
-                    kept.push((unit, note));
+                let dropped = self
+                    .tracker()
+                    .drop_queued_by_factory(unit, &may_break, &note, now)?;
+                match dropped {
+                    QueuedDrop::Dropped(_) => self.close_draft_of_dropped(unit, &note)?,
+                    QueuedDrop::NeededBy(_) => kept.push((unit, note)),
+                    QueuedDrop::NotQueued(_) => {}
                 }
             }
             if kept.is_empty() || kept.len() == before {
@@ -56,6 +58,32 @@ impl Hand<'_> {
             }
             left = kept;
         }
+    }
+
+    fn close_draft_of_dropped(&self, unit: UnitId, note: &str) -> anyhow::Result<()> {
+        let drafts = lane::Drafts {
+            gh: self.gh.clone(),
+            repo: self.default_branch.of(self.root()?),
+            git_limit: lane::DEFAULT_GIT_LIMIT,
+        };
+        let why = format!("wf dropped its unit {unit}, which held this issue: {note}");
+        match drafts.close(self.store, unit, &why, self.now()) {
+            Ok(Some(closed)) => tracing::info!(
+                name: "fence.closed",
+                unit = unit.0,
+                number = closed.number,
+                url = closed.url,
+                "fence.closed"
+            ),
+            Ok(None) => {}
+            Err(error) => tracing::warn!(
+                name: "fence.not_closed",
+                unit = unit.0,
+                why = %error,
+                "fence.not_closed"
+            ),
+        }
+        Ok(())
     }
 }
 
