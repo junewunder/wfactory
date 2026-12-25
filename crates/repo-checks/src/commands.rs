@@ -1,4 +1,4 @@
-use crate::arguments::{self, Arguments, Positional};
+use crate::arguments::{self, Arguments, Positional, Takes, row_for};
 use crate::names;
 use crate::paths;
 use crate::shell::{self, Ran};
@@ -71,6 +71,17 @@ const JUST_ONLY_TELLS: &[&str] = &[
     "--completions",
 ];
 const CARGO_RUN_NAMES: &[&str] = &["--bin", "--example", "-p", "--package"];
+const PLAIN_SWITCHES: &[&str] = &["-q", "-v", "-y"];
+const NAME_A_BUILD: &[&str] = &[
+    "config",
+    "configuration",
+    "flavor",
+    "mode",
+    "profile",
+    "target",
+    "type",
+    "variant",
+];
 const DEEPEST: usize = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,11 +133,8 @@ struct Reader<'a> {
     is_a_dry_run: bool,
 }
 
-fn flags_of<'a>(table: &[(&[&str], &'a [&'a str])], program: &str) -> &'a [&'a str] {
-    table
-        .iter()
-        .find(|(programs, _)| programs.contains(&program))
-        .map_or(&[], |(_, flags)| flags)
+fn options_to_only_parse(program: &str) -> &'static [&'static str] {
+    row_for(ONLY_PARSE_A_FILE, program).unwrap_or_default()
 }
 
 fn says_dry_run(words: &[String]) -> bool {
@@ -145,11 +153,11 @@ fn is_a_dry_run(program: &str, rest: &[String]) -> bool {
         return false;
     }
     if SHELLS.contains(&program) {
-        let (options, _) = arguments::leading(rest, arguments::that_take_a_value(program));
+        let (options, _) = arguments::leading(rest, Takes::by(program));
         return !options.has(&["-c"]) && says_dry_run(rest);
     }
     if program == "just" {
-        let (options, _) = arguments::leading(rest, arguments::that_take_a_value(program));
+        let (options, _) = arguments::leading(rest, Takes::by(program));
         return options.has(&["-n"]) || says_dry_run(rest);
     }
     let given = Arguments::of(program, rest);
@@ -163,7 +171,10 @@ fn is_a_dry_run(program: &str, rest: &[String]) -> bool {
             .position(|word| word == "--")
             .is_some_and(|ends| says_dry_run(&rest[ends..]));
     }
-    says_dry_run(rest) || given.options.has(flags_of(DRY_RUNS, program))
+    says_dry_run(rest)
+        || given
+            .options
+            .has(row_for(DRY_RUNS, program).unwrap_or_default())
 }
 
 fn value_of<'a>(words: &'a [String], flags: &[&str]) -> Option<&'a str> {
@@ -183,21 +194,36 @@ fn unversioned(program: &str) -> &str {
     }
 }
 
+fn is_only_a_value(given: &Positional<'_>) -> bool {
+    let Some(option) = given.after_the_option else {
+        return false;
+    };
+    if !option.starts_with("--") {
+        return !PLAIN_SWITCHES.contains(&option);
+    }
+    let is_a_file_name = given.word.contains(['.', '/']);
+    let is_a_build = given.word == "Release"
+        || names::words(option)
+            .iter()
+            .any(|word| NAME_A_BUILD.contains(&word.as_str()));
+    is_a_file_name || is_a_build
+}
+
+fn act_named_by(given: &Positional<'_>) -> Option<Does> {
+    if is_only_a_value(given) {
+        return None;
+    }
+    Some(names::act(paths::stem(given.word))?.0)
+}
+
 fn act_in(program: &str, rest: &[String]) -> Option<(Does, String)> {
     let given = Arguments::of(program, rest);
     let mut still_to_see = 1;
-    for (
-        at,
-        Positional {
-            word,
-            may_be_a_value,
-        },
-    ) in given.positionals.into_iter().enumerate()
-    {
-        if let Some((does, _)) = names::act(paths::stem(word)) {
-            return Some((does, word.to_owned()));
+    for (at, given) in given.positionals.iter().enumerate() {
+        if let Some(does) = act_named_by(given) {
+            return Some((does, given.word.to_owned()));
         }
-        let goes_on = may_be_a_value || (at == 0 && word == "run");
+        let goes_on = given.may_be_a_value() || (at == 0 && given.word == "run");
         still_to_see -= usize::from(!goes_on);
         if still_to_see == 0 {
             break;
@@ -287,10 +313,10 @@ impl Reader<'_> {
     }
 
     fn shell(&mut self, shell: &str, rest: &[String], directory: Option<&str>, depth: usize) {
-        let (options, after) = arguments::leading(rest, arguments::that_take_a_value(shell));
+        let (options, after) = arguments::leading(rest, Takes::by(shell));
         match after.split_first() {
             Some((text, _)) if options.has(&["-c"]) => self.text(text, directory, depth + 1),
-            _ if options.has(flags_of(ONLY_PARSE_A_FILE, shell)) => self.reading.ran_known = true,
+            _ if options.has(options_to_only_parse(shell)) => self.reading.ran_known = true,
             Some((file, given)) => self.file(file, given),
             None => self.reading.ran_unknown = true,
         }
@@ -308,6 +334,9 @@ impl Reader<'_> {
     }
 
     fn everywhere(&mut self, names: &[&str]) {
+        if names.is_empty() {
+            self.reading.ran_unknown = true;
+        }
         for name in names {
             self.call(Runner::Package, Some(name), Some(Where::Everywhere));
         }
@@ -392,7 +421,7 @@ impl Reader<'_> {
                     runs = true;
                     rest = after;
                 }
-                flag if arguments::that_take_a_value(manager).contains(&flag) => {
+                flag if Takes::by(manager).the_next_word(flag, value) => {
                     rest = past_the_value;
                 }
                 flag if flag.starts_with('-') => rest = after,
@@ -480,7 +509,7 @@ impl Reader<'_> {
             None => directory.map(Where::Here),
         };
         let is_a_number_of_jobs = |given: &Positional<'_>| {
-            given.may_be_a_value && given.word.chars().all(|c| c.is_ascii_digit())
+            given.may_be_a_value() && given.word.chars().all(|c| c.is_ascii_digit())
         };
         let targets: Vec<&str> = given
             .positionals
@@ -497,7 +526,7 @@ impl Reader<'_> {
     }
 
     fn just(&mut self, words: &[String], directory: Option<&str>) {
-        let (options, mut rest) = arguments::leading(words, arguments::that_take_a_value("just"));
+        let (options, mut rest) = arguments::leading(words, Takes::by("just"));
         if options.has(JUST_ONLY_TELLS) {
             self.reading.ran_known = true;
             return;
@@ -547,7 +576,7 @@ impl Reader<'_> {
         });
         if let Some(alias) = alias.filter(|alias| self.known.has(alias)) {
             self.reading.calls.push(alias);
-            if let Some((does, _)) = named.get(1).and_then(|word| names::act(word)) {
+            if let Some(does) = given.positionals.get(1).and_then(act_named_by) {
                 self.act(does, &format!("cargo {first} {}", named[1]));
             }
         } else if matches!(*first, "run" | "r") {
@@ -584,13 +613,18 @@ impl Reader<'_> {
     }
 
     fn means(&mut self, program: &str, rest: &[String]) -> bool {
-        let flags: Vec<&str> = rest
+        let program = unversioned(program);
+        let after_the_file = if RUN_A_FILE.contains(&program) {
+            arguments::leading(rest, Takes::by(program)).1.len()
+        } else {
+            0
+        };
+        let flags: Vec<&str> = rest[..rest.len() - after_the_file]
             .iter()
             .map(String::as_str)
             .filter(|word| word.starts_with('-'))
             .map(|flag| flag.split('=').next().unwrap_or(flag))
             .collect();
-        let program = unversioned(program);
         let given = Arguments::of(program, rest);
         match tools::meaning(program, &given.positionals, &flags) {
             Some((Meaning::Is(kind), said)) => self.is(kind, &said),
@@ -613,12 +647,12 @@ impl Reader<'_> {
             }
         }
         if PYTHONS.contains(&name) || RUN_A_FILE.contains(&name) {
-            let given = Arguments::of(name, rest);
-            if given.options.has(flags_of(ONLY_PARSE_A_FILE, name)) {
+            let (options, _) = arguments::leading(rest, Takes::by(name));
+            if options.has(options_to_only_parse(name)) {
                 self.reading.ran_known = true;
                 return;
             }
-            let named = given.words();
+            let named = Arguments::of(name, rest).words();
             let Some(file) = named.iter().find(|word| **word != "run") else {
                 self.reading.ran_unknown = true;
                 return;

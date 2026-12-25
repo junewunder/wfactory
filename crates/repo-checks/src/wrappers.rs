@@ -1,4 +1,4 @@
-use crate::arguments::{self, Options};
+use crate::arguments::{self, Options, Takes};
 use crate::paths;
 
 type Wrapper = (&'static [&'static str], &'static [&'static str]);
@@ -146,7 +146,7 @@ fn text_in(options: &Options<'_>, flags: &[&str], rest: &[String]) -> Option<Str
 }
 
 pub fn run_by_a_package_manager(words: &[String]) -> Wrapped<'_> {
-    let (options, rest) = arguments::leading(words, NPX);
+    let (options, rest) = arguments::leading(words, Takes::a_value(NPX));
     match text_in(&options, &["-c", "--call"], rest) {
         Some(text) => Wrapped::Text(text),
         None => Wrapped::Command(rest),
@@ -160,16 +160,17 @@ fn inside<'a>(words: &'a [String], (names, take_a_value): &Wrapper) -> Option<Wr
         return None;
     }
     for name in below {
-        let (_, rest) = arguments::leading(given, take_a_value);
+        let (_, rest) = arguments::leading(given, Takes::a_value(take_a_value));
         let (next, after) = rest.split_first()?;
         if next != name {
             return None;
         }
         given = after;
     }
-    let (options, rest) = arguments::leading(given, take_a_value);
+    let (options, rest) = arguments::leading(given, Takes::a_value(take_a_value));
     Some(match *program {
         "npx" => run_by_a_package_manager(given),
+        "command" if options.has(&["-v", "-V"]) => Wrapped::Command(&[]),
         "cross-env-shell" => Wrapped::Text(rest.join(" ")),
         "env" => match text_in(&options, &["-S", "--split-string"], rest) {
             Some(text) => Wrapped::Text(text),
@@ -190,9 +191,8 @@ fn python_module(words: &[String]) -> Option<&[String]> {
     if !PYTHONS.contains(&program) {
         return None;
     }
-    let take_a_value = arguments::that_take_a_value(program);
     let at = given.iter().position(|word| word == "-m")?;
-    let (_, before) = arguments::leading(&given[..at], take_a_value);
+    let (_, before) = arguments::leading(&given[..at], Takes::by(program));
     before.is_empty().then(|| &given[at + 1..])
 }
 

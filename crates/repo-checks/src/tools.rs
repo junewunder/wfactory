@@ -358,7 +358,7 @@ const TOOLS: &[(Meaning, &[&str])] = &[
 
 const HARMLESS: &[&str] = &[
     "echo", "printf", "mkdir", "rm", "rimraf", "true", "false", "exit", "set", "test", "[", "[[",
-    "export", "sleep", "wait", "fi", "done",
+    "which", "type", "hash", "export", "sleep", "wait", "fi", "done",
 ];
 
 const TAKE_FILE_NAMES: &[&str] = &[
@@ -398,7 +398,7 @@ pub fn meaning(
                 if given.word == word {
                     break;
                 }
-                if !given.may_be_a_value {
+                if !given.may_be_a_value() {
                     return None;
                 }
                 passed_over += 1;

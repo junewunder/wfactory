@@ -75,10 +75,7 @@ const TAKE_A_VALUE: &[(&[&str], &[&str])] = &[
             "--ui",
         ],
     ),
-    (
-        &["lerna"],
-        &["--scope", "--ignore", "--since", "--concurrency"],
-    ),
+    (&["lerna"], &["--scope", "--ignore", "--concurrency"]),
     (
         &["nx"],
         &[
@@ -92,7 +89,6 @@ const TAKE_A_VALUE: &[(&[&str], &[&str])] = &[
             "--exclude",
             "--runner",
             "--output-style",
-            "--parallel",
             "--base",
             "--head",
             "--files",
@@ -226,6 +222,18 @@ const TAKE_A_VALUE: &[(&[&str], &[&str])] = &[
             "-p",
             "--print",
             "--env-file",
+            "--env-file-if-exists",
+            "--input-type",
+            "--test-concurrency",
+            "--test-isolation",
+            "--test-name-pattern",
+            "--test-reporter",
+            "--test-reporter-destination",
+            "--test-shard",
+            "--test-skip-pattern",
+            "--test-timeout",
+            "--title",
+            "--watch-path",
         ],
     ),
     (
@@ -247,9 +255,17 @@ const TAKE_A_VALUE: &[(&[&str], &[&str])] = &[
         ],
     ),
     (&["deno"], &["-c", "--config", "--import-map"]),
-    (&["ruby"], &["-r", "-I", "-e", "-C"]),
+    (&["ruby"], &["-r", "-I", "-e", "-C", "-E"]),
     (&["perl"], &["-I", "-e", "-E"]),
     (&["php"], &["-c", "-d", "-r"]),
+];
+const TAKE_A_VALUE_THAT_IS_NO_OPTION: &[(&[&str], &[&str])] =
+    &[(&["nx"], &["--parallel"]), (&["lerna"], &["--since"])];
+const TAKE_ONLY_A_JOINED_VALUE: &[(&[&str], &[&str])] = &[
+    (&["make", "gmake"], &["-O"]),
+    (&["git"], &["-o"]),
+    (&["ruby"], &["-F", "-K", "-T", "-W", "-i", "-x"]),
+    (&["perl"], &["-D", "-F", "-M", "-i", "-m", "-x"]),
 ];
 const ANY_OTHER_PROGRAM: &[&str] = &[
     "-C",
@@ -273,11 +289,46 @@ const ANY_OTHER_PROGRAM: &[&str] = &[
     "--env-file",
 ];
 
-pub fn that_take_a_value(program: &str) -> &'static [&'static str] {
-    TAKE_A_VALUE
+pub fn row_for(
+    table: &[(&[&str], &'static [&'static str])],
+    program: &str,
+) -> Option<&'static [&'static str]> {
+    table
         .iter()
         .find(|(programs, _)| programs.contains(&program))
-        .map_or(ANY_OTHER_PROGRAM, |(_, options)| options)
+        .map(|(_, options)| *options)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Takes {
+    a_value: &'static [&'static str],
+    a_value_that_is_no_option: &'static [&'static str],
+    only_a_joined_value: &'static [&'static str],
+}
+
+impl Takes {
+    pub fn a_value(options: &'static [&'static str]) -> Takes {
+        Takes {
+            a_value: options,
+            a_value_that_is_no_option: &[],
+            only_a_joined_value: &[],
+        }
+    }
+
+    pub fn by(program: &str) -> Takes {
+        Takes {
+            a_value: row_for(TAKE_A_VALUE, program).unwrap_or(ANY_OTHER_PROGRAM),
+            a_value_that_is_no_option: row_for(TAKE_A_VALUE_THAT_IS_NO_OPTION, program)
+                .unwrap_or_default(),
+            only_a_joined_value: row_for(TAKE_ONLY_A_JOINED_VALUE, program).unwrap_or_default(),
+        }
+    }
+
+    pub fn the_next_word(self, option: &str, next: Option<&str>) -> bool {
+        self.a_value.contains(&option)
+            || (self.a_value_that_is_no_option.contains(&option)
+                && next.is_some_and(|next| !next.starts_with('-')))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -297,7 +348,7 @@ impl<'a> Options<'a> {
             .and_then(|(_, value)| *value)
     }
 
-    fn past_one(&mut self, words: &'a [String], take_a_value: &[&str]) -> Option<&'a [String]> {
+    fn past_one(&mut self, words: &'a [String], takes: Takes) -> Option<&'a [String]> {
         let (first, after) = words.split_first()?;
         if !first.starts_with('-') || first == "-" || first == "--" {
             return None;
@@ -308,7 +359,7 @@ impl<'a> Options<'a> {
             self.0.push((flag.to_owned(), Some(value)));
             return Some(after);
         }
-        if take_a_value.contains(&first.as_str()) {
+        if takes.the_next_word(first, next) {
             self.0.push((first.clone(), next));
             return Some(past_the_next);
         }
@@ -318,11 +369,16 @@ impl<'a> Options<'a> {
         }
         for (at, letter) in first.char_indices().skip(1) {
             let flag = format!("-{letter}");
-            if !take_a_value.contains(&flag.as_str()) {
+            let joined = &first[at + letter.len_utf8()..];
+            let only_joined = takes.only_a_joined_value.contains(&flag.as_str());
+            if only_joined && !joined.is_empty() {
+                self.0.push((flag, Some(joined)));
+                return Some(after);
+            }
+            if only_joined || !takes.a_value.contains(&flag.as_str()) {
                 self.0.push((flag, None));
                 continue;
             }
-            let joined = &first[at + letter.len_utf8()..];
             if joined.is_empty() {
                 self.0.push((flag, next));
                 return Some(past_the_next);
@@ -340,10 +396,10 @@ impl<'a> Options<'a> {
     }
 }
 
-pub fn leading<'a>(words: &'a [String], take_a_value: &[&str]) -> (Options<'a>, &'a [String]) {
+pub fn leading<'a>(words: &'a [String], takes: Takes) -> (Options<'a>, &'a [String]) {
     let mut options = Options::default();
     let mut rest = words;
-    while let Some(after) = options.past_one(rest, take_a_value) {
+    while let Some(after) = options.past_one(rest, takes) {
         rest = after;
     }
     if let [first, after @ ..] = rest
@@ -357,7 +413,13 @@ pub fn leading<'a>(words: &'a [String], take_a_value: &[&str]) -> (Options<'a>, 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Positional<'a> {
     pub word: &'a str,
-    pub may_be_a_value: bool,
+    pub after_the_option: Option<&'a str>,
+}
+
+impl Positional<'_> {
+    pub fn may_be_a_value(&self) -> bool {
+        self.after_the_option.is_some()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -375,16 +437,19 @@ fn redirects_to(word: &str) -> Option<&str> {
 
 impl<'a> Arguments<'a> {
     pub fn of(program: &str, words: &'a [String]) -> Arguments<'a> {
-        let take_a_value = that_take_a_value(program);
+        let takes = Takes::by(program);
         let mut read = Arguments::default();
         let mut rest = words;
-        let mut may_be_a_value = false;
+        let mut after_the_option = None;
         while let [word, after @ ..] = rest {
             if word == "--" {
                 break;
             }
-            if let Some(past) = read.options.past_one(rest, take_a_value) {
-                may_be_a_value = read.options.last_may_take_the_next_word();
+            if let Some(past) = read.options.past_one(rest, takes) {
+                after_the_option = read
+                    .options
+                    .last_may_take_the_next_word()
+                    .then_some(word.as_str());
                 rest = past;
                 continue;
             }
@@ -396,11 +461,11 @@ impl<'a> Arguments<'a> {
                 None => {
                     read.positionals.push(Positional {
                         word,
-                        may_be_a_value,
+                        after_the_option,
                     });
                 }
             }
-            may_be_a_value = false;
+            after_the_option = None;
         }
         read
     }
@@ -416,11 +481,16 @@ mod tests {
 
     #[test]
     fn an_option_takes_the_next_word_only_for_a_program_that_reads_it_so() {
-        let table: [(&str, &str, &[&str]); 8] = [
+        let table: [(&str, &str, &[&str]); 13] = [
             ("make", "-r -C native test", &["test"]),
             ("make", "-skC native test", &["test"]),
             ("make", "-Cnative test", &["test"]),
             ("make", "-r test > log 2>&1 2>/dev/null", &["test"]),
+            ("make", "-j4 -Oline test", &["test"]),
+            ("make", "-O test", &["test"]),
+            ("nx", "affected --parallel 3 lint", &["affected", "lint"]),
+            ("nx", "affected --parallel -t lint", &["affected"]),
+            ("perl", "-Mstrict -c x.pl", &["x.pl"]),
             ("run-p", "-c deploy lint", &["deploy", "lint"]),
             ("concurrently", "-kn a,b x y", &["x", "y"]),
             ("cargo", "+nightly -p a test -- b", &["test"]),

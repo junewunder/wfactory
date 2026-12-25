@@ -257,6 +257,21 @@ fn a_script_that_acts_on_the_world_is_not_a_check_whatever_its_name() {
         ("check:g1", "vercel dev", Does::StartsAServer),
         ("check:g2", "vercel --prod", Does::Deploys),
         ("check:g3", "turbo site", Does::Publishes),
+        ("check:h1", "node server.js -c x", Does::StartsAServer),
+        ("check:h2", "ruby deploy.rb -c staging", Does::Deploys),
+        ("check:h3", "php deploy.php -l", Does::Deploys),
+        ("check:h4", "node scripts/deploy.js --test", Does::Deploys),
+        ("check:h5", "perl -Mstrict deploy.pl", Does::Deploys),
+        ("check:i1", "make -Oline ship", Does::Deploys),
+        ("check:i2", "make -j4 -Onone ship", Does::Deploys),
+        (
+            "check:j1",
+            "nx run-many --parallel --target=site",
+            Does::Publishes,
+        ),
+        ("check:k1", "fab --verbose deploy", Does::Deploys),
+        ("check:k2", "fab -v deploy", Does::Deploys),
+        ("check:k3", "fab -H host deploy", Does::Deploys),
         ("release", "node x.js", Does::Publishes),
         ("start", "node index.js", Does::StartsAServer),
     ];
@@ -346,11 +361,38 @@ fn a_check_that_only_names_an_act_stays_a_check() {
         ("build", "vercel build"),
         ("build:token", "vercel --token x build"),
         ("check:docker", "docker --debug build push"),
+        ("check:alias", "tsc-alias -p tsconfig.release.json"),
+        ("check:alias2", "tsc-alias --tsconfig tsconfig.release.json"),
+        ("check:net", "dotnet run -c Release"),
+        ("check:net2", "dotnet run --configuration release"),
+        ("check:node", "node build.js -c release"),
+        (
+            "check:xcode",
+            "xcodebuild -scheme App -configuration Release test",
+        ),
+        ("check:perl", "perl -Mstrict -c deploy.pl"),
+        ("check:which", "which release-it && command -V yarn"),
+        ("check:just", "command -v just >/dev/null && eslint ."),
+        ("check:has-make", "if command -v make; then eslint .; fi"),
         ("both", "concurrently --names lint,deploy tsc 'eslint .'"),
     ];
-    let listing = listed(&[("package.json", &scripts(&names))]);
-    assert_eq!(listing.not_checks, []);
+    let listing = listed(&[
+        ("package.json", &scripts(&names)),
+        ("justfile", "up:\n    git push\n"),
+        ("Makefile", "up:\n\tgit push\n"),
+    ]);
+    let apart: Vec<&str> = listing
+        .not_checks
+        .iter()
+        .map(|not| not.script.command.as_str())
+        .collect();
+    assert_eq!(apart, ["make up", "just up"]);
     assert_eq!(listing.checks.len(), names.len());
+    for asks in ["npm run check:just", "npm run check:has-make"] {
+        let asks = check(&listing, asks, ".");
+        assert_eq!(calls(asks), []);
+        assert_eq!(asks.kind, Kind::Lint);
+    }
 }
 
 #[test]
@@ -375,6 +417,8 @@ fn a_script_that_calls_others_is_listed_once_with_what_it_calls() {
         ("mixed", "eslint . && npm run types"),
         ("flags", "npm-run-all -p lint types"),
         ("short", "turbo lint unit --filter x"),
+        ("many", "nx run-many --parallel --target=unit"),
+        ("scripted", "node scripts/format.js --check"),
         ("native", "make -C native"),
         ("bare", "just"),
         ("told", "just --list"),
@@ -435,6 +479,7 @@ fn a_script_that_calls_others_is_listed_once_with_what_it_calls() {
             ("npm run unit", "packages/b")
         ]
     );
+    assert_eq!(of("npm run many"), of("npm run each"));
     assert_eq!(of("npm run native"), [("make test", "native")]);
     assert_eq!(of("npm run bare"), [("just ci", ".")]);
     assert_eq!(of("npm run told"), []);
@@ -459,6 +504,7 @@ fn a_script_that_calls_others_is_listed_once_with_what_it_calls() {
     assert_eq!(kind("npm run check"), Kind::CannotTell);
     assert_eq!(kind("npm run all"), Kind::Lint);
     assert_eq!(kind("npm run each"), Kind::Tests);
+    assert_eq!(kind("npm run scripted"), Kind::Format);
     assert_eq!(kind("npm run bench"), Kind::CannotTell);
     assert_eq!(kind("npm run mixed"), Kind::CannotTell);
     assert_eq!(check(&listing, "make verify", "native").kind, Kind::Tests);
