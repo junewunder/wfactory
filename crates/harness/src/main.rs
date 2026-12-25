@@ -16,6 +16,7 @@ mod friction_log;
 #[cfg(test)]
 mod full_check_slot;
 mod further_findings;
+mod gate_shown;
 mod gate_time;
 mod goal_commands;
 mod guide;

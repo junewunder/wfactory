@@ -1,4 +1,7 @@
 xtask check: tests
+     Built from flaky/tests/flaky.rs: tests/flaky.rs (/w/flaky-0123456789abcdef)
+     Built from first/tests/first.rs: tests/first.rs (/w/first-0123456789abcdef)
+     Built from second/tests/second.rs: tests/second.rs (/w/second-0123456789abcdef)
      Failed tests/second.rs (/w/second-0123456789abcdef): 1 test(s), shown at the end
      Failed tests/first.rs (/w/first-0123456789abcdef): 1 test(s), shown at the end
      Failed tests/flaky.rs (/w/flaky-0123456789abcdef): 1 test(s), shown at the end

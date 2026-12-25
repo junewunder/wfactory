@@ -216,19 +216,19 @@ pub fn new_tests(dir: &Path, asked: &NewTests<'_>) -> anyhow::Result<Vec<Added>>
     Ok(added)
 }
 
-struct Changes {
-    added: Vec<Found>,
+pub struct Changes {
+    pub added: Vec<Found>,
     taken_back: Vec<OsString>,
     keeping_tests: Vec<(PathBuf, String)>,
 }
 
-struct Found {
-    file: PathBuf,
-    function: TestFunction,
+pub struct Found {
+    pub file: PathBuf,
+    pub function: TestFunction,
 }
 
 impl Changes {
-    fn of(top: &Path, changed: Vec<Change>) -> anyhow::Result<Changes> {
+    pub fn of(top: &Path, changed: Vec<Change>) -> anyhow::Result<Changes> {
         let mut changes = Changes {
             added: Vec::new(),
             taken_back: Vec::new(),
