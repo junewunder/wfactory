@@ -64,8 +64,11 @@ fn note(file: &File) -> anyhow::Result<CallNote<'_>> {
             "{DIRECTORY}/{name} must have three parts, each starting a line, in this order: \"{GIVES}\" with one or two sentences, \"{WORTH_IT_FOR}\" with which factories, and \"{SHORTEST_CALL}\" with the code"
         );
     };
-    if !shortest_call.contains(&format!(".{method}(")) {
-        bail!("{DIRECTORY}/{name} must show a call of .{method}(...) after \"{SHORTEST_CALL}\"");
+    let shown = [".", "::"].map(|by| format!("{by}{method}("));
+    if !shown.iter().any(|call| shortest_call.contains(call)) {
+        bail!(
+            "{DIRECTORY}/{name} must show a call of .{method}(...) or Factory::{method}(...) after \"{SHORTEST_CALL}\""
+        );
     }
     Ok(CallNote {
         number,
@@ -150,6 +153,15 @@ mod tests {
             let said = refusal(&[file]);
             assert!(said.contains(fix), "{said}");
         }
+    }
+
+    #[test]
+    fn a_function_without_self_is_shown_by_its_path() {
+        let text = format!(
+            "{GIVES} A lamp.\n{WORTH_IT_FOR} dark rooms.\n{SHORTEST_CALL} Factory::lamp()\n"
+        );
+        let files = [file("0001-lamp.txt", &text)];
+        assert_eq!(read(&files).unwrap()[0].shortest_call, "Factory::lamp()");
     }
 
     #[test]

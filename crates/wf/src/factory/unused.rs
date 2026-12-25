@@ -8,6 +8,9 @@ use crate::checks::short;
 use crate::output::Render;
 use crate::update::Earlier;
 
+const CANNOT_TELL: &str =
+    "Listed for every factory: wf cannot tell from a running factory whether you make this call.";
+
 const NOTES: &[CallNote<'static>] = include!(concat!(env!("OUT_DIR"), "/call_notes.rs"));
 
 #[derive(Debug, Serialize)]
@@ -23,6 +26,7 @@ struct Shown {
     gives: String,
     worth_it_for: String,
     shortest_call: String,
+    cannot_tell: bool,
 }
 
 impl Render for Unused {
@@ -38,8 +42,13 @@ impl Render for Unused {
         self.notes
             .iter()
             .map(|note| {
+                let cannot_tell = if note.cannot_tell {
+                    format!("{CANNOT_TELL}\n")
+                } else {
+                    String::new()
+                };
                 format!(
-                    "Factory::{}\n{GIVES} {}\n{WORTH_IT_FOR} {}\n{SHORTEST_CALL} {}\n",
+                    "Factory::{}\n{GIVES} {}\n{WORTH_IT_FOR} {}\n{SHORTEST_CALL} {}\n{cannot_tell}",
                     note.method, note.gives, note.worth_it_for, note.shortest_call
                 )
             })
@@ -77,13 +86,16 @@ impl Factory {
             notes: notes
                 .iter()
                 .rev()
-                .filter(|note| self.makes_the_call(note.method) != Some(true) && !had(note.method))
-                .map(|note| Shown {
+                .filter(|note| !had(note.method))
+                .map(|note| (note, self.makes_the_call(note.method)))
+                .filter(|(_, makes)| *makes != Some(true))
+                .map(|(note, makes)| Shown {
                     number: note.number,
                     method: note.method.to_owned(),
                     gives: note.gives.to_owned(),
                     worth_it_for: note.worth_it_for.to_owned(),
                     shortest_call: note.shortest_call.to_owned(),
+                    cannot_tell: makes.is_none(),
                 })
                 .collect(),
         }
@@ -97,7 +109,6 @@ impl Factory {
                 .any(|function| function.name == REMOTE_BRANCHES_FUNCTION),
             "holds_messages_in" => self.quiet_hours.is_some(),
             "job_outputs_at_most" => by_factory(&self.job_outputs_at_most),
-            "job_outputs_whole_for" => by_factory(&self.job_outputs_whole_for),
             "keeps_the_choice_of_worker" => by_factory(&self.keeps_the_choice_of_worker),
             "max_session_time" => by_factory(&self.max_session_time),
             "max_sessions" => by_factory(&self.max_sessions),
@@ -174,9 +185,6 @@ mod tests {
         }),
         ("holds_messages_in", |f| f.holds_messages_in(|| None)),
         ("job_outputs_at_most", |f| f.job_outputs_at_most(1)),
-        ("job_outputs_whole_for", |f| {
-            f.job_outputs_whole_for(SignedDuration::from_hours(1))
-        }),
         ("keeps_the_choice_of_worker", |f| {
             f.keeps_the_choice_of_worker("ask")
         }),
@@ -194,13 +202,40 @@ mod tests {
         ("refuses_up_when", |f| f.refuses_up_when(|| None)),
     ];
 
+    const LEAVES_NO_TRACE: [&str; 1] = ["rehearsed"];
+
+    #[test]
+    fn a_call_that_leaves_no_trace_in_the_factory_is_listed_and_said_to_be_unknown() {
+        let rehearsed = CallNote {
+            number: 3,
+            method: "rehearsed",
+            gives: "A rehearsal.",
+            worth_it_for: "programs.",
+            shortest_call: ".rehearsed()",
+        };
+        let both = [TWO[0].clone(), rehearsed];
+        let unused = Factory::new("f").unused_of(&both, None);
+        let unknown: Vec<bool> = unused.notes.iter().map(|note| note.cannot_tell).collect();
+        assert_eq!(unknown, [true, false]);
+        let said = unused.human();
+        assert!(
+            said.contains(&format!("Shortest call: .rehearsed()\n{CANNOT_TELL}\n\n")),
+            "{said}"
+        );
+        assert_eq!(said.matches(CANNOT_TELL).count(), 1, "{said}");
+    }
+
     #[test]
     fn making_a_call_hides_its_note_and_no_other() {
         for note in NOTES {
+            if LEAVES_NO_TRACE.contains(&note.method) {
+                assert_eq!(Factory::new("f").makes_the_call(note.method), None);
+                continue;
+            }
             let method = note.method;
             let (_, make) = CALLS.iter().find(|(name, _)| *name == method).unwrap_or_else(|| {
                 panic!(
-                    "the note on {method} is shown to factories that make the call: give {method} an arm in Factory::makes_the_call and a line in CALLS, both in crates/wf/src/factory/unused.rs"
+                    "the note on {method} is shown to factories that make the call: give {method} an arm in Factory::makes_the_call and a line in CALLS, or name it in LEAVES_NO_TRACE if no Factory value can show the call, all in crates/wf/src/factory/unused.rs"
                 )
             });
             let all_but_it: Vec<&str> = NOTES

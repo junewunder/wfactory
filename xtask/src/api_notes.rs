@@ -105,7 +105,7 @@ fn call_files(root: &Path) -> anyhow::Result<Vec<File>> {
 }
 
 fn on_no_call(listing: &Listing, notes: &[CallNote<'_>]) -> Option<String> {
-    let there = listing.calls_that_hand_back(FACTORY);
+    let there = listing.functions_of(FACTORY);
     let gone: Vec<String> = notes
         .iter()
         .filter(|note| !there.contains(note.method))
@@ -116,7 +116,7 @@ fn on_no_call(listing: &Listing, notes: &[CallNote<'_>]) -> Option<String> {
         .collect();
     (!gone.is_empty()).then(|| {
         format!(
-            "{FACTORY} has no public method that takes self and hands the factory back by the name these notes are on:\n{}\nRemove each, or rename it to the method's new name",
+            "{FACTORY} has no public method by the name these notes are on:\n{}\nRemove each, or rename it to the method's new name",
             gone.join("\n")
         )
     })
@@ -127,10 +127,10 @@ fn calls_without_a_note(
     before: &Before,
     notes: &[CallNote<'_>],
 ) -> Option<String> {
-    let had = before.listing.calls_that_hand_back(FACTORY);
+    let had = before.listing.functions_of(FACTORY);
     let latest = notes.last().map_or(0, |note| note.number);
     let to_write: Vec<String> = listing
-        .calls_that_hand_back(FACTORY)
+        .functions_of(FACTORY)
         .into_iter()
         .filter(|method| !had.contains(method) && !notes.iter().any(|note| note.method == *method))
         .zip(latest + 1..)
@@ -141,7 +141,7 @@ fn calls_without_a_note(
         .collect();
     (!to_write.is_empty()).then(|| {
         format!(
-            "no note tells a factory what it could gain from a new call:\n{}\nGive each note three parts, each on a line of its own: \"{GIVES}\" with one or two sentences, \"{WORTH_IT_FOR}\" with which factories, and \"{SHORTEST_CALL}\" with the code, in at most {MOST_WORDS} words. Then say in {TELLS_WHO_MAKES_A_CALL} how to tell that a factory makes the call",
+            "no note tells a factory what it could gain from a new public method:\n{}\nGive each note three parts, each on a line of its own: \"{GIVES}\" with one or two sentences, \"{WORTH_IT_FOR}\" with which factories, and \"{SHORTEST_CALL}\" with the code, in at most {MOST_WORDS} words. Then say in {TELLS_WHO_MAKES_A_CALL} how to tell that a factory makes the call, or that it cannot be told",
             to_write.join("\n")
         )
     })
@@ -329,63 +329,80 @@ mod tests {
         assert!(said.contains("0002-pull-request-title.txt"), "{said}");
     }
 
+    fn lamp_note(checkout: &Checkout) {
+        checkout.put(
+            &format!("{}/0001-lamp.txt", calls::DIRECTORY),
+            "What it gives: a lamp.\nWorth it for: dark rooms.\nShortest call: .lamp()\n",
+        );
+    }
+
     #[test]
-    fn a_new_call_on_the_factory_is_refused_until_a_note_is_on_it() {
-        let note = |method: &str| {
-            format!(
-                "What it gives: a lamp.\nWorth it for: dark rooms.\nShortest call: .{method}()\n"
-            )
-        };
-        for returns in ["Factory", "Self", "Result<Factory, String>"] {
+    fn a_new_public_method_of_the_factory_is_refused_until_a_note_is_on_it() {
+        for lamp in [
+            "lamp(self) -> Factory",
+            "lamp(self) -> Self",
+            "lamp(self) -> Result<Factory, String>",
+            "lamp(self) -> Result<PullRequest, String>",
+            "lamp(self) -> u8",
+            "lamp(self)",
+            "lamp(&mut self)",
+            "lamp(&self) -> &Factory",
+            "lamp<T: Clone>(&self, by: T) -> u8",
+            "lamp() -> Factory",
+        ] {
             let checkout = Checkout::on_a_branch();
-            let lamp = format!("pub fn lamp(self) -> {returns} {{ todo!() }} pub fn new()");
+            let lamp = format!("pub fn {lamp} {{ todo!() }} pub fn new()");
             checkout.change("pub fn new()", &lamp);
             let said = write(checkout.root()).unwrap_err().to_string();
             assert!(
                 said.contains("Factory::lamp: write crates/wf/calls/0001-lamp.txt"),
-                "{said}"
+                "{lamp}: {said}"
             );
             checkout.commit();
-            assert!(checkout.refusal().contains("0001-lamp.txt"));
-            checkout.put(
-                &format!("{}/0001-lamp.txt", calls::DIRECTORY),
-                &note("lamp"),
-            );
+            assert!(checkout.refusal().contains("0001-lamp.txt"), "{lamp}");
+            lamp_note(&checkout);
             check(checkout.root()).unwrap();
         }
+    }
 
+    #[test]
+    fn a_method_nobody_outside_can_call_and_one_of_another_type_need_no_note() {
         let checkout = Checkout::on_a_branch();
-        let desk = format!("{}/0004-desk.txt", calls::DIRECTORY);
-        checkout.put(&desk, &note("desk"));
+        checkout.change(
+            "impl Factory {",
+            "impl PullRequest { pub fn lamp(self) {} } impl Factory { fn desk(self) {} pub(crate) fn lane(self) {}",
+        );
+        write(checkout.root()).unwrap();
+    }
+
+    #[test]
+    fn a_note_on_a_method_the_factory_does_not_have_is_refused() {
+        let checkout = Checkout::on_a_branch();
+        lamp_note(&checkout);
         let said = checkout.refusal();
         assert!(
-            said.contains("crates/wf/calls/0004-desk.txt\nRemove each"),
+            said.contains("crates/wf/calls/0001-lamp.txt\nRemove each"),
             "{said}"
         );
     }
 
     #[test]
-    fn a_method_that_only_reads_the_factory_or_uses_it_up_needs_no_note_on_the_call() {
+    fn a_new_method_needs_its_line_in_the_listing_and_a_note_on_the_call_but_none_of_a_change() {
         let checkout = Checkout::on_a_branch();
-        checkout.change(
-            "pub fn new()",
-            "pub fn name(&self) -> &Factory { todo!() } pub fn ends(self) -> u8 { 0 } pub fn new()",
-        );
-        write(checkout.root()).unwrap();
-    }
-
-    #[test]
-    fn a_new_method_needs_its_line_in_the_listing_and_no_note_of_a_change() {
-        let checkout = Checkout::on_a_branch();
-        checkout.change("pub fn new()", "pub fn lane(self) {} pub fn new()");
+        checkout.change("pub fn new()", "pub fn lamp(self) {} pub fn new()");
         let said = checkout.refusal();
         assert!(said.contains("run cargo xtask api"), "{said}");
-        assert!(!said.contains("Write "), "{said}");
+        assert!(
+            said.contains("write crates/wf/calls/0001-lamp.txt"),
+            "{said}"
+        );
+        assert!(!said.contains(DIRECTORY), "{said}");
+        lamp_note(&checkout);
         write(checkout.root()).unwrap();
         assert!(
             std::fs::read_to_string(checkout.root().join(LISTING))
                 .unwrap()
-                .contains("fn Factory::lane(self), in impl Factory\n")
+                .contains("fn Factory::lamp(self), in impl Factory\n")
         );
     }
 
