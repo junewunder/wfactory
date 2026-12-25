@@ -95,6 +95,7 @@ const KIND: &str = "issue";
 const PREVIOUS: &str = "previous.json";
 const GATE_TIME_LIMIT: SignedDuration = SignedDuration::from_mins(30);
 const GATE_STATUS: &str = "wfactory/xtask";
+const STACK_QUICK_CHECK: &str = "xtask_quick";
 const FULL_CHECK_SLOT: &str = "full-check";
 const STACK_GATE_MEMORY: u64 = 8 << 30;
 const MAX_SESSIONS: u32 = 40;
@@ -352,7 +353,7 @@ fn stack_gate() -> RunCheck {
 
 fn stack_quick_check() -> RunCheck {
     RunCheck {
-        name: String::from("xtask_quick"),
+        name: String::from(STACK_QUICK_CHECK),
         command: ["cargo", "--locked", "xtask", "quick"]
             .map(String::from)
             .into(),
