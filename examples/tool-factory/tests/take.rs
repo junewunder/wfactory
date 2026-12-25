@@ -1168,6 +1168,52 @@ impl Codex {
     }
 }
 
+struct ServerInCodex {
+    calls: std::fs::File,
+    replies: PathBuf,
+}
+
+impl ServerInCodex {
+    fn started_by(codex: &Codex) -> ServerInCodex {
+        let dir = codex.orders.parent().unwrap();
+        let [calls, replies] = ["calls", "replies"].map(|name| dir.join(name));
+        let made = Command::new("mkfifo").arg(&calls).status().unwrap();
+        assert!(made.success());
+        let held_open = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&calls)
+            .unwrap();
+        codex.runs(&format!(
+            "\"$FACTORY\" mcp <{} >{} 2>/dev/null &",
+            calls.display(),
+            replies.display()
+        ));
+        ServerInCodex {
+            calls: held_open,
+            replies,
+        }
+    }
+
+    fn answers(&mut self, id: i64, method: &str, params: &Value) -> Value {
+        let asks = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        writeln!(self.calls, "{asks}").unwrap();
+        let asked = os::call_began();
+        while asked.elapsed() < A_JOB_OPENS_ITS_PIPE_WITHIN {
+            let answered = std::fs::read_to_string(&self.replies)
+                .unwrap()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|reply| reply["id"] == id);
+            if let Some(reply) = answered {
+                return reply["result"].clone();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("the server in the Codex session did not answer {method} {id}");
+    }
+}
+
 impl Drop for Codex {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -1179,14 +1225,6 @@ impl Drop for Codex {
 fn how_a_job_ended_is_not_told_again_to_a_codex_session_with_no_holder_that_waited_for_it() {
     let factory = Factory::new();
     let dir = factory.root.parent().unwrap();
-    let [calls, replies] = ["calls", "replies"].map(|name| dir.join(name));
-    assert!(
-        Command::new("mkfifo")
-            .arg(&calls)
-            .status()
-            .unwrap()
-            .success()
-    );
     let compacts = dir.join("compacts.json");
     std::fs::write(
         &compacts,
@@ -1195,33 +1233,12 @@ fn how_a_job_ended_is_not_told_again_to_a_codex_session_with_no_holder_that_wait
             .to_string(),
     )
     .unwrap();
-    let mut server = std::fs::File::options()
-        .read(true)
-        .write(true)
-        .open(&calls)
-        .unwrap();
     let codex = Codex::in_the_checkout_of(&factory);
-    codex.runs(&format!(
-        "\"$FACTORY\" mcp <{} >{} 2>/dev/null &",
-        calls.display(),
-        replies.display()
-    ));
+    let mut server = ServerInCodex::started_by(&codex);
     let mut starts_a_job = |id: i64| -> i64 {
-        let call = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "start_job", "arguments": {"name": "count_notes"}}});
-        writeln!(server, "{call}").unwrap();
-        let asked = os::call_began();
-        while asked.elapsed() < A_JOB_OPENS_ITS_PIPE_WITHIN {
-            let answered = std::fs::read_to_string(&replies)
-                .unwrap()
-                .lines()
-                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                .find(|reply| reply["id"] == id);
-            if let Some(reply) = answered {
-                return job_started(reply["result"]["content"][0]["text"].as_str().unwrap());
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        panic!("the server in the Codex session did not answer the call {id}");
+        let call = json!({"name": "start_job", "arguments": {"name": "count_notes"}});
+        let answer = server.answers(id, "tools/call", &call);
+        job_started(answer["content"][0]["text"].as_str().unwrap())
     };
     let is_told = || codex.runs(&format!("\"$FACTORY\" hook codex <{}", compacts.display()));
 
@@ -2832,9 +2849,11 @@ fn a_server_that_takes_over_works_for_the_codex_thread_of_the_one_before() {
 }
 
 #[test]
-fn a_resumed_codex_session_hears_of_the_job_its_next_server_accepts() {
+fn a_resumed_codex_session_hears_of_its_unit_and_job_before_and_after_its_next_server_starts() {
     let factory = Factory::new();
+    let unit = factory.add_notes();
     let mut mcp = mcp_in(&factory.root, None);
+    mcp.answered_in_codex("take", json!({"unit": unit, "wait_seconds": 60}));
     let slow = job_started(&mcp.answered_in_codex("start_job", json!({"name": "count_slowly"})));
     mcp.kill();
     let resumes = factory.root.parent().unwrap().join("resumes.json");
@@ -2844,7 +2863,20 @@ fn a_resumed_codex_session_hears_of_the_job_its_next_server_accepts() {
     )
     .unwrap();
     let codex = Codex::in_the_checkout_of(&factory);
-    let told =
-        text_for_the_agent(&codex.runs(&format!("\"$FACTORY\" hook codex <{}", resumes.display())));
-    assert_eq!(job_named_in(&told), slow, "{told}");
+    let hears_of_both = |when: &str| {
+        let hook = format!("\"$FACTORY\" hook codex <{}", resumes.display());
+        let told = text_for_the_agent(&codex.runs(&hook));
+        assert!(
+            told.contains(&format!("This session holds unit {unit} ")),
+            "{when}: {told}"
+        );
+        assert_eq!(job_named_in(&told), slow, "{when}: {told}");
+    };
+    hears_of_both("no server runs");
+
+    let mut server = ServerInCodex::started_by(&codex);
+    let hello = json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "codex", "version": "0.179.0"}});
+    let greeted = server.answers(1, "initialize", &hello);
+    assert!(greeted["serverInfo"].is_object(), "{greeted}");
+    hears_of_both("its server had no call yet");
 }

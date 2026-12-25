@@ -220,7 +220,7 @@ impl Factory {
         let checkout = owner.scope.checkout.clone();
         let ids = owner.ids.clone();
         let ends_as = std::cell::RefCell::new(EndsAs::of(owner));
-        let served_as = session_server::ServedAs::of(&owner.scope);
+        let served_as = session_server::ServedAs::by(owner);
         let handover = owner.taking.as_ref().map(|taking| taking.handover.clone());
         let serves_from = std::cell::Cell::new(serves_from);
         let log_its_end = |to: Timestamp| {
@@ -494,7 +494,7 @@ impl Factory {
         }
         session_server::serves(
             state_dir,
-            session_server::ServedAs::of(&owner.scope),
+            session_server::ServedAs::by(owner),
             server.clock.now(),
         );
         if let Err(error) = self.begin_to_hold(server, state_dir, span, true)

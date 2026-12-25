@@ -11,7 +11,8 @@ const RUNS: &str = "
 SELECT at,
   COALESCE(json_extract(fields, '$.unit'), json_extract(fields, '$.task')),
   json_extract(fields, '$.attempt'), json_extract(fields, '$.job'),
-  json_extract(fields, '$.session'), json_extract(fields, '$.thread')
+  json_extract(fields, '$.session'), json_extract(fields, '$.thread'),
+  json_extract(fields, '$.holder')
 FROM event WHERE name IN ('worker.selected', 'session.ended', 'review.ended') ORDER BY id";
 
 const SETTLED_CONFLICTS: &str = "
@@ -52,9 +53,9 @@ fn all(sessions: Option<&BTreeSet<String>>) -> Vec<String> {
 impl Whose {
     pub fn read(opened: &Opened) -> anyhow::Result<Whose> {
         let mut whose = Whose::default();
-        let mut known_by_thread: Vec<(Attempt, String)> = Vec::new();
+        let mut known_by_holder: Vec<(Attempt, String)> = Vec::new();
         for row in opened.reader.query(RUNS)?.rows {
-            let [at, unit, attempt, job, session, thread] = row.as_slice() else {
+            let [at, unit, attempt, job, session, thread, holder] = row.as_slice() else {
                 continue;
             };
             let at = from_micros(at.as_i64().unwrap_or_default())?;
@@ -81,8 +82,11 @@ impl Whose {
                 if let Some(thread) = thread {
                     whose.threads.entry(thread).or_default().insert(session);
                 }
-            } else if let Some(by_thread) = attempt.zip(thread) {
-                known_by_thread.push(by_thread);
+            } else {
+                let holder = thread
+                    .map(|thread| format!("{T3_HOLDER_PREFIX}{thread}"))
+                    .or_else(|| text(holder));
+                known_by_holder.extend(attempt.zip(holder));
             }
         }
         whose.read_settled_conflicts(opened)?;
@@ -94,8 +98,8 @@ impl Whose {
                 }
             }
         }
-        for (attempt, thread) in known_by_thread {
-            let of_it = whose.of_thread(&thread);
+        for (attempt, holder) in known_by_holder {
+            let of_it = whose.of_holder(&holder);
             whose.attempts.entry(attempt).or_default().extend(of_it);
         }
         Ok(whose)

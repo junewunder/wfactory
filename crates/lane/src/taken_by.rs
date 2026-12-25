@@ -77,6 +77,10 @@ impl SessionIds {
         self.session.is_some() || self.thread.is_some()
     }
 
+    pub fn wait_for_a_call_to_name_them(&self) -> bool {
+        !self.are_in_the_environment() && self.codex_thread.is_none()
+    }
+
     pub fn thread_it_speaks_for(&self) -> Option<&str> {
         match self.parent {
             Some(_) => None,

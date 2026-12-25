@@ -14,18 +14,27 @@ const DIR: &str = "jobs-heard";
 
 pub struct JobsHeard {
     kept: KeptForSession,
+    kept_by_its_servers: Vec<KeptForSession>,
 }
 
 impl JobsHeard {
     fn by(state_dir: &Path, session: &str) -> JobsHeard {
         JobsHeard {
             kept: KeptForSession::in_folder(state_dir, DIR, session),
+            kept_by_its_servers: Vec::new(),
         }
     }
 
     fn by_the_session_served_as(state_dir: &Path, served_as: &ServedAs) -> Option<JobsHeard> {
         let session = served_as.holder.as_ref().or(served_as.servers.first())?;
-        Some(JobsHeard::by(state_dir, session))
+        Some(JobsHeard {
+            kept_by_its_servers: served_as
+                .servers
+                .iter()
+                .map(|server| KeptForSession::in_folder(state_dir, DIR, server))
+                .collect(),
+            ..JobsHeard::by(state_dir, session)
+        })
     }
 
     pub fn by_the_session_of(state_dir: &Path, scope: &OwnerScope) -> JobsHeard {
@@ -46,13 +55,18 @@ impl JobsHeard {
             None => ServedAs {
                 servers: Vec::new(),
                 holder: holder_running_this_command(store)?,
+                waits_for_a_call_to_name_it: false,
             },
         };
         Ok(JobsHeard::by_the_session_served_as(state_dir, &served_as))
     }
 
     pub fn read(&self) -> anyhow::Result<BTreeSet<i64>> {
-        self.kept.read()
+        let mut heard: BTreeSet<i64> = self.kept.read()?;
+        for kept in &self.kept_by_its_servers {
+            heard.extend(kept.read::<BTreeSet<i64>>()?);
+        }
+        Ok(heard)
     }
 
     pub fn add(

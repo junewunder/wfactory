@@ -2912,6 +2912,7 @@ fn lane::taken_by::SessionIds::are_in_the_environment(&self) -> bool, in impl la
 fn lane::taken_by::SessionIds::holder(&self) -> Option<String>, in impl lane::taken_by::SessionIds
 fn lane::taken_by::SessionIds::of_a_session_in(self, &str, &str) -> lane::taken_by::SessionIds, in impl lane::taken_by::SessionIds
 fn lane::taken_by::SessionIds::thread_it_speaks_for(&self) -> Option<&str>, in impl lane::taken_by::SessionIds
+fn lane::taken_by::SessionIds::wait_for_a_call_to_name_them(&self) -> bool, in impl lane::taken_by::SessionIds
 fn lane::usage::PlanWithLevel::pause(&self, &lane::Settings, jiff::Timestamp) -> Option<Pause>, in impl lane::usage::PlanWithLevel
 fn lane::usage::PlanWithLevel::pause_in(&self, &std::path::Path, jiff::Timestamp) -> Option<Pause>, in impl lane::usage::PlanWithLevel
 fn lane::usage::RateLimits::is_empty(&self) -> bool, in impl lane::usage::RateLimits

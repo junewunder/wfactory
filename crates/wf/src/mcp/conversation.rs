@@ -44,7 +44,7 @@ impl Server<'_> {
         let Served::Owner(owner) = &self.session else {
             return None;
         };
-        if owner.ids.are_in_the_environment() || owner.ids.codex_thread.is_some() {
+        if !owner.ids.wait_for_a_call_to_name_them() {
             return None;
         }
         codex_thread_of(call.get("params")?).map(str::to_owned)
