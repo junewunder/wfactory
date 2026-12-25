@@ -30,6 +30,7 @@ wf.workspace = true
 
 [dev-dependencies]
 same-features.workspace = true
+shell-cases.workspace = true
 store = { workspace = true, features = ["older-stores"] }
 test-log.workspace = true
 test-services.workspace = true

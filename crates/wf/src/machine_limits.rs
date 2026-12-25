@@ -7,7 +7,7 @@ use serde::Serialize;
 use tracker::{Acting, LimitChanged, OwnerAction, log_limit_changed};
 
 use crate::cli::MachineCommand;
-use crate::commands::{open_store, table};
+use crate::commands::{table, with_the_store_or_an_empty_one_aside};
 use crate::output::{Output, Render};
 
 pub fn execute(
@@ -140,13 +140,14 @@ fn shown(
             .filter(|limit: &Limit| limit.value_in(&limits).is_none()),
     );
     let os = os::job_runner();
-    let mut store = open_store(state_dir, now)?;
     let policy = Policy {
         memory_reserve,
         machine_file: Some(file.to_path_buf()),
         ..Policy::default()
     };
-    let room = Jobs::new(&mut store, &*os).with_policy(policy).room(now)?;
+    let room = with_the_store_or_an_empty_one_aside(state_dir, now, |store| {
+        Ok(Jobs::new(store, &*os).with_policy(policy).room(now)?)
+    })?;
     let limits = named
         .into_iter()
         .map(|limit| {

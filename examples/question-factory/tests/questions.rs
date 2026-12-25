@@ -235,7 +235,7 @@ fn a_unit_is_added_as_a_question_unasked_and_one_of_a_kind_with_no_program_is_re
     assert!(!refused.status.success(), "{refused:?}");
     let said = String::from_utf8(refused.stderr).unwrap();
     assert!(said.contains("its kinds are question"), "{said}");
-    assert!(shop.states().is_empty());
+    assert!(!shop.repo.join(".wf/state.db").exists());
     shop.factory(&["tracker", "add", ASKS]);
     assert_eq!(shop.unit(1)["kind"], "question");
 }

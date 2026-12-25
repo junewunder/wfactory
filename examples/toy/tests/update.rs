@@ -26,6 +26,9 @@ impl World {
             .map(|dir| dir.join("git"))
             .find(|git| git.is_file())
             .unwrap();
+        let state = world.at("factory/.wf");
+        std::fs::create_dir(&state).unwrap();
+        drop(store::Store::open(&state.join("state.db"), uuid::Uuid::now_v7()).unwrap());
         std::fs::create_dir(world.at("bin")).unwrap();
         os::write_program(
             world.at("bin/git"),

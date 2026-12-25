@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use rusqlite::Connection;
 use serde_json::Value;
+use store::Store;
 use test_services::command_in_world;
+use uuid::Uuid;
 
 fn wf(state_dir: &Path, args: &[&str]) -> Output {
     command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
@@ -30,8 +32,10 @@ struct Factory {
 
 impl Factory {
     fn new() -> Factory {
+        let dir = tempfile::tempdir().unwrap();
+        drop(Store::open(&dir.path().join("state.db"), Uuid::now_v7()).unwrap());
         Factory {
-            dir: tempfile::tempdir().unwrap(),
+            dir,
             started: Vec::new(),
         }
     }

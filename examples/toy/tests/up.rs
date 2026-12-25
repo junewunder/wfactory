@@ -399,12 +399,14 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
         std::fs::read_to_string(output).unwrap()
     }
 
-    fn times_logged_by_lane(&self, lane: &str, event: &str) -> i64 {
+    fn looks_since_it_said_claims_are_held(&self, lane: &str) -> i64 {
         let mut log = rusqlite::Connection::open(self.repo.join(".wf").join("log.db")).unwrap();
         log.busy_handler(Some(os::retry_while_busy)).unwrap();
         log.query_row(
-            "SELECT count(*) FROM event WHERE name = ?1 AND json_extract(fields, '$.holder') = ?2",
-            [event, lane],
+            "SELECT count(*) FROM span WHERE name = 'lane' AND json_extract(fields, '$.holder') = ?1
+             AND opened_at > (SELECT min(at) FROM event
+               WHERE name = 'lane.claims_held' AND json_extract(fields, '$.holder') = ?1)",
+            [lane],
             |row| row.get(0),
         )
         .unwrap()
@@ -793,6 +795,70 @@ fn a_lane_by_hand_and_up_refuse_without_the_default_workers_program_and_claim_no
         of_the_run.status.success(),
         "a lane the keeper starts is not refused: {of_the_run:?}"
     );
+}
+
+#[test]
+fn up_lane_and_lander_refuse_without_the_branch_they_land_on_and_start_while_nobody_can_tell() {
+    const COMMANDS: [(&[&str], &str); 4] = [
+        (&["up", "--dry-run"], "up started nothing"),
+        (&["up", "--lanes", "1"], "up started nothing"),
+        (
+            &["lane", "--name", "a", "--once"],
+            "the lane claimed nothing",
+        ),
+        (&["lander", "--once"], "the lander landed nothing"),
+    ];
+    let kept = Kept::new(&["slugify"]);
+    let git = |args: &[&str]| {
+        let ran = Command::new("git")
+            .args(args)
+            .current_dir(&kept.repo)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{args:?}: {ran:?}");
+    };
+    let all_refuse = |parts: &[&str]| {
+        for (args, did_nothing) in COMMANDS {
+            let refused = kept.toy(args).output().unwrap();
+            assert!(!refused.status.success(), "{args:?}: {refused:?}");
+            let said = String::from_utf8_lossy(&refused.stderr);
+            for part in parts.iter().chain([&did_nothing]) {
+                assert!(said.contains(part), "{args:?}: {part}: {said}");
+            }
+        }
+        assert!(kept.closed(), "a refused up opens no run");
+        assert_eq!(
+            (kept.state_of(1).as_str(), kept.attempt_of(1)),
+            ("queued", 0)
+        );
+    };
+
+    git(&["init", "-q", "--bare", "-b", "master", "../other.git"]);
+    git(&["remote", "set-url", "origin", "../other.git"]);
+    all_refuse(&[
+        "origin is empty",
+        "Push the branch first",
+        "HEAD:refs/heads/main",
+    ]);
+    git(&["push", "-q", "origin", "main:master", "main:a-feature"]);
+    all_refuse(&[
+        "has no branch main",
+        "It has master, a-feature.",
+        ".remote(REMOTE, BRANCH)",
+    ]);
+    git(&["remote", "remove", "origin"]);
+    all_refuse(&["remote add origin URL", ".remote(REMOTE, BRANCH)"]);
+
+    git(&["remote", "add", "origin", "../unreachable.git"]);
+    git(&["update-ref", "refs/remotes/origin/main", "main"]);
+    for args in [
+        &["up", "--dry-run"][..],
+        &["lane", "--name", "a", "--once", "--only", "unused"],
+        &["lander", "--once"],
+    ] {
+        let started = kept.toy(args).output().unwrap();
+        assert!(started.status.success(), "{args:?}: {started:?}");
+    }
 }
 
 #[test]
@@ -1418,7 +1484,7 @@ fn up_hands_a_session_back_only_when_told_and_one_killed_while_it_holds_claims_l
             .any(|line| line.contains("up waits until ") && line.contains(" for unit 1"))
     });
     kept.json(&["tracker", "unpark", "2"]);
-    let looks_at_the_hold = || kept.times_logged_by_lane("lane-2", "lane.claims_held");
+    let looks_at_the_hold = || kept.looks_since_it_said_claims_are_held("lane-2");
     let looked = looks_at_the_hold();
     until(
         &kept,
@@ -1466,7 +1532,7 @@ fn a_session_runs_on_and_lands_during_a_hold_and_the_free_lane_claims_again_afte
     });
     let free = kept.running_member(free_seat);
     until(&kept, "the free lane looks twice at the hold", || {
-        kept.times_logged_by_lane(&format!("lane-{free_seat}"), "lane.claims_held") >= 2
+        kept.looks_since_it_said_claims_are_held(&format!("lane-{free_seat}")) >= 2
     });
     kept.release_only("slugify");
     until(&kept, "the unit in flight lands during the hold", || {

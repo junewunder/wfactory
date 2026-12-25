@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 
 use crate::github::{Backoff, Refused};
 use crate::{Error, Setup};
@@ -174,23 +174,36 @@ pub(crate) fn passed(setup: &mut Setup<'_>, attempt_began: Timestamp) {
     }
 }
 
-pub(crate) fn wait(setup: &Setup<'_>, now: Timestamp) -> Option<jiff::SignedDuration> {
+pub(crate) struct Outage {
+    pub until: Timestamp,
+    pub why: String,
+    pub look_again_after: SignedDuration,
+}
+
+pub(crate) fn outage(setup: &Setup<'_>, now: Timestamp) -> Option<Outage> {
     let known = backoff(setup).known(&setup.watched.outage);
     let refused = known.backing_off(now)?;
-    tracing::info!(
-        name: "lane.waits_out_an_outage",
-        holder = setup.settings.holder,
-        until = %refused.until,
-        why = refused.why,
-        "lane.waits_out_an_outage"
-    );
-    Some(
-        refused
+    Some(Outage {
+        until: refused.until,
+        why: refused.why.clone(),
+        look_again_after: refused
             .until
             .duration_since(now)
             .min(crate::USAGE_RECHECK)
-            .max(jiff::SignedDuration::from_secs(1)),
-    )
+            .max(SignedDuration::from_secs(1)),
+    })
+}
+
+pub(crate) fn wait_of_a_lander(setup: &Setup<'_>, now: Timestamp) -> Option<SignedDuration> {
+    let outage = outage(setup, now)?;
+    tracing::info!(
+        name: "lane.waits_out_an_outage",
+        holder = setup.settings.holder,
+        until = %outage.until,
+        why = outage.why,
+        "lane.waits_out_an_outage"
+    );
+    Some(outage.look_again_after)
 }
 
 #[cfg(test)]

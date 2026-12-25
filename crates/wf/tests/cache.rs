@@ -27,6 +27,8 @@ fn stdout(output: &Output) -> String {
 fn cache_list_says_how_each_key_was_made_and_cache_why_names_what_changed_since_the_last_entry() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    drop(store::Store::open(&state.join("state.db"), uuid::Uuid::now_v7()).unwrap());
     assert_eq!(
         stdout(&wf(&state, &["cache", "list"])),
         "the cache holds no entries\n"

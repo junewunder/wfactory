@@ -18,7 +18,6 @@ impl Factory {
     ) -> anyhow::Result<(OwnerScope, Repo, Store)> {
         let checkout = crate::logging::git_toplevel()
             .context("no git checkout here: run it inside the one whose change you ask about")?;
-        std::fs::create_dir_all(state_dir)?;
         let store = open_store(state_dir, clock())?;
         let repo = self.repo(checkout.clone());
         let scope =

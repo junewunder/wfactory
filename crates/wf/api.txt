@@ -42,6 +42,7 @@ const report::TRANSCRIPT_KIND: &str
 const report::UNKNOWN_KIND: &str
 const report::shell::OPEN_WRITE_MODES: [&str; _]
 const report::shell::SCRIPT_WRITES: [&str; _]
+const report::shell::SEARCHES: [&str; _]
 const start::BRANCH: start::StartLine
 const start::DEFAULT_START_TEXT_BYTES: usize
 const start::DISTANCE: start::StartLine
@@ -1460,11 +1461,17 @@ field report::shell::PublicCommand::paths: std::collections::BTreeSet<String>
 field report::shell::PublicCommand::text: String
 field report::shell::Ran::args: Vec<String>
 field report::shell::Ran::args_as_sh_splits_them: Vec<String>
+field report::shell::Ran::code: Option<report::shell::InlineScript>
 field report::shell::Ran::paths_named: Vec<String>
 field report::shell::Ran::program: String
 field report::shell::Ran::read_from: Vec<String>
 field report::shell::RanIn::folder: Option<std::path::PathBuf>
 field report::shell::RanIn::ran: report::shell::Ran
+field report::shell::Set::exported: bool
+field report::shell::Set::lasts: bool
+field report::shell::Set::name: String
+field report::shell::Set::value: Option<Vec<String>>
+field report::shell::Set::written: Vec<String>
 field report::shell::ToldByExit::folder: Option<std::path::PathBuf>
 field report::shell::ToldByExit::other_means_it_failed: bool
 field report::shell::ToldByExit::ran: report::shell::Ran
@@ -1489,6 +1496,9 @@ field report::shell::git::Checkout::work_tree: Option<std::path::PathBuf>
 field report::shell::git::Does::Acts::0: Vec<report::shell::git::Act>
 field report::shell::git::GitCall::checkout: Option<report::shell::git::Checkout>
 field report::shell::git::GitCall::does: report::shell::git::Does
+field report::shell::git::GitWords::args: &'a [String]
+field report::shell::git::GitWords::before: &'a [String]
+field report::shell::git::GitWords::name: &'a str
 field report::shell::git::KnownCommit::id: String
 field report::shell::git::KnownCommit::on_a_remote: bool
 field report::shell::git::Push::mirrors: bool
@@ -2368,6 +2378,7 @@ fn MessageKind::name(self) -> &'static str, in impl MessageKind
 fn NewsKind::name(self) -> &'static str, in impl NewsKind
 fn NewsKind::named(&str) -> Option<NewsKind>, in impl NewsKind
 fn NewsKind::tier(self) -> Tier, in impl NewsKind
+fn NewsKind::told_when(self) -> &'static str, in impl NewsKind
 fn On::waits_on_the_owner(&self) -> bool, in impl On
 fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
 fn OwnerCheck::covered_patterns(&self) -> Option<&[String]>, in impl OwnerCheck
@@ -2813,26 +2824,44 @@ fn report::shell::PublicShell::path(&self, &str) -> String, in impl report::shel
 fn report::shell::PublicShell::path_inside(&self, &str) -> Option<String>, in impl report::shell::PublicShell
 fn report::shell::PublicShell::starting_anywhere(Option<&std::path::Path>) -> report::shell::PublicShell, in impl report::shell::PublicShell
 fn report::shell::PublicShell::starting_in(&std::path::Path) -> report::shell::PublicShell, in impl report::shell::PublicShell
+fn report::shell::Ran::changes_directory_to(&self) -> Option<&str>, in impl report::shell::Ran
+fn report::shell::Ran::reads(&self) -> Vec<String>, in impl report::shell::Ran
+fn report::shell::Ran::searches_in(&self) -> Vec<String>, in impl report::shell::Ran
+fn report::shell::Scope::enter(&mut self, &report::shell::Simple), in impl report::shell::Scope
+fn report::shell::Scope::follow(&mut self, &report::shell::Simple), in impl report::shell::Scope
+fn report::shell::Scope::given_to(&self, &report::shell::Simple) -> report::shell::Scope, in impl report::shell::Scope
+fn report::shell::Scope::inside(&self) -> report::shell::Scope, in impl report::shell::Scope
+fn report::shell::Scope::is_in_a_subshell(&self) -> bool, in impl report::shell::Scope
+fn report::shell::Scope::ran(&self, &report::shell::Simple) -> Option<report::shell::Ran>, in impl report::shell::Scope
+fn report::shell::Scope::script_of(&self, &report::shell::Simple) -> Option<String>, in impl report::shell::Scope
+fn report::shell::Scope::sets(&self, &report::shell::Simple) -> Vec<report::shell::Set>, in impl report::shell::Scope
+fn report::shell::Scope::value(&self, &str) -> Option<&str>, in impl report::shell::Scope
 fn report::shell::Simple::changes_directory_to(&self) -> Option<String>, in impl report::shell::Simple
 fn report::shell::Simple::inline_script(&self) -> Option<report::shell::InlineScript>, in impl report::shell::Simple
-fn report::shell::Simple::paths_named(&self) -> Vec<String>, in impl report::shell::Simple
+fn report::shell::Simple::is_only_data(&self) -> bool, in impl report::shell::Simple
+fn report::shell::Simple::only_sets_variables(&self) -> bool, in impl report::shell::Simple
 fn report::shell::Simple::program_and_arguments(&self) -> Vec<&str>, in impl report::shell::Simple
 fn report::shell::Simple::program_and_arguments_after_keywords_and_assignments(&self) -> Vec<&str>, in impl report::shell::Simple
-fn report::shell::Simple::reads(&self) -> Vec<String>, in impl report::shell::Simple
 fn report::shell::Simple::shape(&self) -> String, in impl report::shell::Simple
-fn report::shell::Simple::shell_variables_set(&self) -> Vec<(String, String)>, in impl report::shell::Simple
 fn report::shell::Simple::substitutions(&self) -> Vec<report::shell::Pipeline>, in impl report::shell::Simple
+fn report::shell::Simple::words_as_data(&self) -> Vec<&str>, in impl report::shell::Simple
 fn report::shell::Simple::writes_file(&self, Option<&std::path::Path>) -> bool, in impl report::shell::Simple
 fn report::shell::SubmitCommand::as_logged(&str) -> Option<report::shell::SubmitCommand>, in impl report::shell::SubmitCommand
 fn report::shell::SubmitCommand::runs(&self, &report::shell::Pipeline) -> bool, in impl report::shell::SubmitCommand
+fn report::shell::assigned_by(&str) -> Option<(&str, &str)>
 fn report::shell::everything_ran(&[report::shell::Pipeline], report::shell::Variables) -> Vec<report::shell::Ran>
 fn report::shell::everything_ran_from(&str, &std::path::Path) -> Vec<report::shell::RanIn>
+fn report::shell::git::GitWords::of(&[String]) -> report::shell::git::GitWords<'_>, in impl report::shell::git::GitWords<'_>
+fn report::shell::git::GitWords::paths_named(&self) -> Vec<String>, in impl report::shell::git::GitWords<'_>
+fn report::shell::git::GitWords::searches_files(&self) -> bool, in impl report::shell::git::GitWords<'_>
+fn report::shell::git::GitWords::without_text_it_only_handles(&self) -> Vec<String>, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::is_read_only(&[String]) -> bool
 fn report::shell::git::what_git_would_do(&report::shell::Ran, &std::path::Path) -> anyhow::Result<Option<report::shell::git::GitCall>>
 fn report::shell::is_complete(&str) -> bool
 fn report::shell::normalize_code(&str, &str) -> String
 fn report::shell::pipelines(&str) -> Vec<report::shell::Pipeline>
 fn report::shell::placed(&[report::shell::Pipeline], &std::path::Path, report::shell::Variables) -> Vec<report::shell::Placed>
+fn report::shell::program_named(&str) -> String
 fn report::shell::told_by_exit(&str, Option<&std::path::Path>) -> Vec<report::shell::ToldByExit>
 fn report::shell::words_that_run(&[String]) -> Vec<String>
 fn report::shell::writes_file(&str, Option<&std::path::Path>) -> bool
@@ -3198,6 +3227,8 @@ impl Clone for report::shell::PublicCommand
 impl Clone for report::shell::PublicShell
 impl Clone for report::shell::Ran
 impl Clone for report::shell::RanIn
+impl Clone for report::shell::Scope
+impl Clone for report::shell::Set
 impl Clone for report::shell::Simple
 impl Clone for report::shell::SubmitCommand
 impl Clone for report::shell::ToldByExit
@@ -3206,6 +3237,7 @@ impl Clone for report::shell::git::Checkout
 impl Clone for report::shell::git::Does
 impl Clone for report::shell::git::Force
 impl Clone for report::shell::git::GitCall
+impl Clone for report::shell::git::GitWords
 impl Clone for report::shell::git::KnownCommit
 impl Clone for report::shell::git::Push
 impl Clone for report::shell::git::PushedRef
@@ -3365,6 +3397,7 @@ impl Copy for report::SessionKey
 impl Copy for report::Spread
 impl Copy for report::Step
 impl Copy for report::shell::git::Force
+impl Copy for report::shell::git::GitWords
 impl Copy for start::StartLine
 impl Copy for store::Moved
 impl Copy for tracker::branch_turns::TurnId
@@ -3416,6 +3449,7 @@ impl Default for lane::work::Watched
 impl Default for logdb::read::Filter
 impl Default for report::Sources
 impl Default for report::checkout::CheckoutFolders
+impl Default for report::shell::Scope
 impl Default for report::shell::Simple
 impl Default for secrets::Secrets
 impl Default for tracker::acting::Acting
@@ -3684,6 +3718,7 @@ impl Eq for report::shell::Placed
 impl Eq for report::shell::PublicCommand
 impl Eq for report::shell::Ran
 impl Eq for report::shell::RanIn
+impl Eq for report::shell::Set
 impl Eq for report::shell::Simple
 impl Eq for report::shell::SubmitCommand
 impl Eq for report::shell::ToldByExit
@@ -3804,6 +3839,7 @@ impl From<os::build::BuildUnread> for lane::error::Error
 impl From<os::disk::Disk> for jobs::disk::DiskSpace
 impl From<os::name::BadName> for jobs::error::Error
 impl From<os::name::JobName> for String
+impl From<report::shell::Variables> for report::shell::Scope
 impl From<rusqlite::Error> for CacheError
 impl From<rusqlite::Error> for jobs::error::Error
 impl From<rusqlite::Error> for lane::error::Error
@@ -4119,6 +4155,7 @@ impl PartialEq for report::shell::Placed
 impl PartialEq for report::shell::PublicCommand
 impl PartialEq for report::shell::Ran
 impl PartialEq for report::shell::RanIn
+impl PartialEq for report::shell::Set
 impl PartialEq for report::shell::Simple
 impl PartialEq for report::shell::SubmitCommand
 impl PartialEq for report::shell::ToldByExit
@@ -4842,6 +4879,8 @@ impl std::fmt::Debug for report::shell::PublicCommand
 impl std::fmt::Debug for report::shell::PublicShell
 impl std::fmt::Debug for report::shell::Ran
 impl std::fmt::Debug for report::shell::RanIn
+impl std::fmt::Debug for report::shell::Scope
+impl std::fmt::Debug for report::shell::Set
 impl std::fmt::Debug for report::shell::Simple
 impl std::fmt::Debug for report::shell::SubmitCommand
 impl std::fmt::Debug for report::shell::ToldByExit
@@ -4850,6 +4889,7 @@ impl std::fmt::Debug for report::shell::git::Checkout
 impl std::fmt::Debug for report::shell::git::Does
 impl std::fmt::Debug for report::shell::git::Force
 impl std::fmt::Debug for report::shell::git::GitCall
+impl std::fmt::Debug for report::shell::git::GitWords
 impl std::fmt::Debug for report::shell::git::KnownCommit
 impl std::fmt::Debug for report::shell::git::Push
 impl std::fmt::Debug for report::shell::git::PushedRef
@@ -5336,11 +5376,14 @@ struct report::shell::PublicCommand, open
 struct report::shell::PublicShell
 struct report::shell::Ran, open
 struct report::shell::RanIn
+struct report::shell::Scope
+struct report::shell::Set
 struct report::shell::Simple
 struct report::shell::SubmitCommand
 struct report::shell::ToldByExit, open
 struct report::shell::git::Checkout
 struct report::shell::git::GitCall
+struct report::shell::git::GitWords<'a>, open
 struct report::shell::git::KnownCommit
 struct report::shell::git::Push
 struct report::shell::git::PushedRef

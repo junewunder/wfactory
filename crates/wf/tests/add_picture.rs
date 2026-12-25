@@ -62,8 +62,5 @@ fn a_file_that_is_no_picture_or_not_there_adds_no_unit() {
             assert!(said.contains(part), "{part} in {said}");
         }
     }
-    assert_eq!(
-        answered(&state, &["tracker", "list"]),
-        serde_json::json!([])
-    );
+    assert!(!state.join("state.db").exists());
 }

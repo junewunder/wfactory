@@ -13,6 +13,10 @@ use tracker::{Claim, LaneWaits, QueueCap, Resume, Tracker, Unit, UnitId, Wait, W
 use crate::claim_hold::{ClaimHolds, claim_holds};
 use crate::ending::EndedBy;
 use crate::git::Git;
+use crate::idle_log::{
+    IdleLog, Idles, idles, idles_through_a_recorded_pause, none_ready_under_other_labels,
+    ready_under_other_labels, took,
+};
 use crate::issues::{Listed, PassedOver};
 use crate::left_behind::{
     Look, TreeKept, left_places, left_trees, open_sessions, remove_left_trees,
@@ -482,6 +486,7 @@ fn ask_every_due(setup: &mut Setup<'_>) {
 }
 
 pub fn work_one(setup: &mut Setup<'_>, programs: &Programs, claim: &Claim) -> Settled {
+    took(setup, claim);
     let program = programs.get(&claim.unit.kind).unwrap_or(no_program);
     let settled = run(setup, program, claim);
     setup.watched.refs = None;
@@ -495,6 +500,7 @@ pub struct Watched {
     passed_over: PassedOver,
     pub(crate) outage: crate::GithubCalls,
     quiet: Option<Quiet>,
+    pub(crate) idle: IdleLog,
     grace: crate::keeper::GraceWatch,
     pub(crate) no_old_spelling_at_start: bool,
     pub(crate) refs: Option<crate::unit_refs::NothingToDelete>,
@@ -555,12 +561,13 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
         if let Some((run, why)) = stops
             && !only_finishes_waits
         {
-            tracing::info!(
-                name: "lane.stops_claiming",
-                holder = setup.settings.holder,
-                run = run.id.0,
-                why = tracker::why_it_stops(run, why),
-                "lane.stops_claiming"
+            let why = tracker::why_it_stops(run, why);
+            idles(
+                setup,
+                Idles::StopsClaiming {
+                    run: run.id,
+                    why: &why,
+                },
             );
             return Ok(settled);
         }
@@ -601,14 +608,8 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 }
                 continue;
             }
-            Resume::ReadyUnderOtherLabels { ready } => tracing::info!(
-                name: "lane.ready_under_other_labels",
-                holder = setup.settings.holder,
-                labels = %setup.settings.labels,
-                ready,
-                "lane.ready_under_other_labels"
-            ),
-            Resume::NoneReady => {}
+            Resume::ReadyUnderOtherLabels { ready } => ready_under_other_labels(setup, ready),
+            Resume::NoneReady => none_ready_under_other_labels(setup),
             Resume::RunMoves { to } => {
                 if waits_to_be_replaced(setup, &Wait::RunMoves { to }, mode) {
                     continue;
@@ -617,11 +618,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
         }
         if only_finishes_waits {
-            tracing::info!(
-                name: "lane.finishes_waits",
-                holder = setup.settings.holder,
-                "lane.finishes_waits: the stop time passed, so it claims nothing and only resumes units whose wait ends within the grace period"
-            );
+            idles(setup, Idles::FinishesWaits);
             match mode {
                 Mode::Once | Mode::WithoutWaiting => return Ok(settled),
                 Mode::Forever { idle } => poll_after(setup, idle),
@@ -630,6 +627,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             continue;
         }
         if let Some(held) = held.as_ref().filter(|held| held.claimable.is_empty()) {
+            idles(setup, Idles::ClaimsHeld(&held.holds));
             if waits_out_the_hold(setup, &held.holds, mode) {
                 continue;
             }
@@ -637,6 +635,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
         }
         let tries = pause.is_some() && tries_the_plan(setup, now)?;
         if let Some(pause) = pause.filter(|_| !tries) {
+            idles_through_a_recorded_pause(setup);
             let wake = pause
                 .until
                 .duration_since(now)
@@ -648,9 +647,11 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 Mode::Once | Mode::WithoutWaiting | Mode::UntilEmpty => return Ok(settled),
             }
         }
-        if let Some(wait) = crate::outage::wait(setup, now) {
+        if let Some(outage) = crate::outage::outage(setup, now) {
+            let (until, why) = (outage.until, outage.why.as_str());
+            idles(setup, Idles::WaitsOutAnOutage { until, why });
             give_back(setup);
-            poll_after(setup, wait);
+            poll_after(setup, outage.look_again_after);
             continue;
         }
         let too_long = match &run {
@@ -659,7 +660,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
         };
         let in_line = in_line(setup.store)?;
         let kind = setup.kind.clone().unwrap_or_else(LaneKind::queue);
-        let claimed = match &setup.watched.quiet {
+        let (claimed, nothing_because) = match &setup.watched.quiet {
             Some(quiet)
                 if quiet.until > now
                     && held.is_none()
@@ -667,13 +668,8 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                     && quiet.kind == kind.name()
                     && quiet.labels == setup.settings.labels =>
             {
-                tracing::debug!(
-                    name: "lane.every_listed_issue_held_elsewhere",
-                    holder = setup.settings.holder,
-                    until = %quiet.until,
-                    "lane.every_listed_issue_held_elsewhere"
-                );
-                Err(Wait::Empty)
+                let until = quiet.until;
+                (Err(Wait::Empty), NothingBecause::HeldElsewhere { until })
             }
             _ => {
                 let queue_cap = QueueCap::of(run.as_ref(), setup.settings.queue_cap);
@@ -688,30 +684,25 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                     .transpose()?;
                 let Looked {
                     claimed,
-                    held_elsewhere_until,
+                    nothing_because,
                     found_nothing,
                 } = take_next(setup, &kind, (too_long, among, queue_cap), now)?;
-                if let Some(until) = held_elsewhere_until {
-                    tracing::info!(
-                        name: "lane.every_listed_issue_held_elsewhere",
-                        holder = setup.settings.holder,
-                        until = %until,
-                        "lane.every_listed_issue_held_elsewhere"
-                    );
-                }
                 if found_nothing
                     && let Some((run, look)) = &looks_for_the_run
                     && let Some(seat) = tracker::lane_of_holder(&setup.settings.holder)
                 {
                     tracker::Runs::new(setup.store).found_nothing_to_do(*run, seat, look)?;
                 }
-                setup.watched.quiet = held_elsewhere_until.map(|until| Quiet {
-                    until,
-                    in_line,
-                    kind: kind.name().to_owned(),
-                    labels: setup.settings.labels.clone(),
-                });
-                claimed
+                setup.watched.quiet = match &nothing_because {
+                    NothingBecause::HeldElsewhere { until } => Some(Quiet {
+                        until: *until,
+                        in_line,
+                        kind: kind.name().to_owned(),
+                        labels: setup.settings.labels.clone(),
+                    }),
+                    _ => None,
+                };
+                (claimed, nothing_because)
             }
         };
         if tries {
@@ -727,10 +718,15 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             return Ok(settled);
         }
         if let (Err(_), Some(held)) = (&claimed, &held) {
+            let failed = nothing_because.failed(kind.name());
+            idles(setup, failed.unwrap_or(Idles::ClaimsHeld(&held.holds)));
             if waits_out_the_hold(setup, &held.holds, mode) {
                 continue;
             }
             return Ok(settled);
+        }
+        if let Err(Wait::Empty) = &claimed {
+            idles(setup, nothing_because.idles(kind.name()));
         }
         match (claimed, mode) {
             (Ok(claim), Mode::Once | Mode::WithoutWaiting) => {
@@ -763,41 +759,31 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 Err(wait @ (Wait::QueueFull { .. } | Wait::QueueFullOnTheOwner { .. })),
                 Mode::Forever { idle },
             ) => {
-                tracing::info!(name: "lane.queue_full", holder = setup.settings.holder, waits = %wait, "lane.queue_full");
+                idles(setup, Idles::QueueFull(&wait));
                 poll_after(setup, idle);
             }
             (Err(wait @ Wait::QueueFullOnTheOwner { .. }), Mode::Once | Mode::UntilEmpty) => {
-                tracing::info!(
-                    name: "lane.blocked_on_owner",
-                    holder = setup.settings.holder,
-                    waits = %wait,
-                    "lane.blocked_on_owner"
-                );
+                idles(setup, Idles::BlockedOnOwner(&wait));
                 return Ok(settled);
             }
             (Err(wait @ Wait::QueueFull { .. }), Mode::Once | Mode::UntilEmpty) => {
-                tracing::info!(name: "lane.queue_full", holder = setup.settings.holder, waits = %wait, "lane.queue_full");
+                idles(setup, Idles::QueueFull(&wait));
                 poll_after(setup, setup.settings.poll);
             }
             (Err(wait @ Wait::Blocked { .. }), Mode::Forever { idle }) => {
-                tracing::info!(name: "lane.blocked", holder = setup.settings.holder, waits = %wait, "lane.blocked");
+                idles(setup, Idles::Blocked(&wait));
                 poll_after(setup, idle);
             }
             (Err(wait @ Wait::Blocked { in_flight: 0, .. }), Mode::Once | Mode::UntilEmpty) => {
-                tracing::info!(
-                    name: "lane.blocked_on_owner",
-                    holder = setup.settings.holder,
-                    waits = %wait,
-                    "lane.blocked_on_owner"
-                );
+                idles(setup, Idles::BlockedOnOwner(&wait));
                 return Ok(settled);
             }
-            (Err(Wait::Blocked { in_flight, .. }), Mode::Once | Mode::UntilEmpty) => {
-                tracing::info!(name: "lane.blocked", holder = setup.settings.holder, in_flight, "lane.blocked");
+            (Err(wait @ Wait::Blocked { .. }), Mode::Once | Mode::UntilEmpty) => {
+                idles(setup, Idles::Blocked(&wait));
                 poll_after(setup, setup.settings.poll);
             }
             (Err(wait @ Wait::LeftRunning { .. }), mode) => {
-                tracing::info!(name: "lane.left_running", holder = setup.settings.holder, waits = %wait, "lane.left_running");
+                idles(setup, Idles::LeftRunning(&wait));
                 let wait = match mode {
                     Mode::Forever { idle } => idle,
                     Mode::Once | Mode::WithoutWaiting | Mode::UntilEmpty => setup.settings.poll,
@@ -805,48 +791,31 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 poll_after(setup, wait);
             }
             (Err(Wait::OnlyOtherLabels { queued }), Mode::Forever { idle }) => {
-                tracing::info!(
-                    name: "lane.only_other_labels",
-                    holder = setup.settings.holder,
-                    labels = %setup.settings.labels,
-                    queued,
-                    "lane.only_other_labels"
-                );
+                idles(setup, Idles::OnlyOtherLabels { queued });
                 poll_after(setup, idle);
             }
             (Err(wait @ Wait::Waiting { moving: 0, .. }), Mode::Once | Mode::UntilEmpty) => {
-                tracing::info!(
-                    name: "lane.blocked_on_owner",
-                    holder = setup.settings.holder,
-                    waits = %wait,
-                    "lane.blocked_on_owner"
-                );
+                idles(setup, Idles::BlockedOnOwner(&wait));
                 return Ok(settled);
             }
             (Err(wait @ Wait::Waiting { .. }), Mode::Once | Mode::UntilEmpty) => {
-                tracing::info!(name: "lane.waiting", holder = setup.settings.holder, waits = %wait, "lane.waiting");
+                idles(setup, Idles::Waiting(&wait));
                 poll_after(setup, setup.settings.poll);
             }
             (Err(wait @ Wait::Waiting { .. }), Mode::Forever { idle }) => {
-                tracing::info!(name: "lane.waiting", holder = setup.settings.holder, waits = %wait, "lane.waiting");
+                idles(setup, Idles::Waiting(&wait));
                 poll_after(setup, idle);
             }
             (Err(wait @ Wait::NothingFits { .. }), Mode::Forever { idle }) => {
-                tracing::info!(name: "lane.nothing_fits", holder = setup.settings.holder, waits = %wait, "lane.nothing_fits");
+                idles(setup, Idles::NothingFits(&wait));
                 setup.clock.sleep(idle);
             }
             (Err(wait @ Wait::NothingFits { .. }), Mode::Once | Mode::UntilEmpty) => {
-                tracing::info!(name: "lane.nothing_fits", holder = setup.settings.holder, waits = %wait, "lane.nothing_fits");
+                idles(setup, Idles::NothingFits(&wait));
                 return Ok(settled);
             }
             (Err(Wait::OnlyOtherLabels { queued }), Mode::Once | Mode::UntilEmpty) => {
-                tracing::info!(
-                    name: "lane.only_other_labels",
-                    holder = setup.settings.holder,
-                    labels = %setup.settings.labels,
-                    queued,
-                    "lane.only_other_labels"
-                );
+                idles(setup, Idles::OnlyOtherLabels { queued });
                 return Ok(settled);
             }
         }
@@ -889,13 +858,6 @@ fn claimable_under_a_hold(
 }
 
 fn waits_out_the_hold(setup: &mut Setup<'_>, holds: &ClaimHolds, mode: Mode) -> bool {
-    tracing::info!(
-        name: "lane.claims_held",
-        holder = setup.settings.holder,
-        why = holds.why(),
-        until = holds.until(),
-        "lane.claims_held"
-    );
     let wait = match mode {
         Mode::Once | Mode::WithoutWaiting => return false,
         Mode::UntilEmpty => setup.settings.poll,
@@ -913,12 +875,7 @@ fn build_of_a_kept_lane(setup: &Setup<'_>) -> Result<Option<os::Build>, Error> {
 }
 
 fn waits_to_be_replaced(setup: &mut Setup<'_>, moves: &Wait, mode: Mode) -> bool {
-    tracing::info!(
-        name: "lane.run_moves",
-        holder = setup.settings.holder,
-        waits = %moves,
-        "lane.run_moves"
-    );
+    idles(setup, Idles::RunMoves(moves));
     let wait = match mode {
         Mode::Once | Mode::WithoutWaiting => return false,
         Mode::UntilEmpty => setup.settings.poll,
@@ -928,17 +885,50 @@ fn waits_to_be_replaced(setup: &mut Setup<'_>, moves: &Wait, mode: Mode) -> bool
     true
 }
 
+#[derive(Debug)]
+enum NothingBecause {
+    HeldElsewhere { until: Timestamp },
+    NothingListed,
+    RateLimited { until: Timestamp, why: String },
+    Unanswered { why: String },
+    TakeFailed { error: String },
+}
+
+impl NothingBecause {
+    fn failed<'w>(&'w self, kind: &'w str) -> Option<Idles<'w>> {
+        Some(match self {
+            NothingBecause::HeldElsewhere { .. } | NothingBecause::NothingListed => return None,
+            NothingBecause::RateLimited { until, why } => Idles::TakeWaitsOutGithub {
+                kind,
+                until: *until,
+                why,
+            },
+            NothingBecause::Unanswered { why: error } => Idles::TakeUnanswered { kind, error },
+            NothingBecause::TakeFailed { error } => Idles::TakeFailed { kind, error },
+        })
+    }
+
+    fn idles<'w>(&'w self, kind: &'w str) -> Idles<'w> {
+        self.failed(kind).unwrap_or(match self {
+            NothingBecause::HeldElsewhere { until } => {
+                Idles::EveryListedIssueHeldElsewhere { until: *until }
+            }
+            _ => Idles::NothingToTake,
+        })
+    }
+}
+
 struct Looked {
     claimed: Result<Claim, Wait>,
-    held_elsewhere_until: Option<Timestamp>,
+    nothing_because: NothingBecause,
     found_nothing: bool,
 }
 
 impl Looked {
-    fn failed() -> Looked {
+    fn failed(nothing_because: NothingBecause) -> Looked {
         Looked {
             claimed: Err(Wait::Empty),
-            held_elsewhere_until: None,
+            nothing_because,
             found_nothing: false,
         }
     }
@@ -1020,46 +1010,27 @@ fn take_next(
         Ok(Took::Nothing(wait)) => Err(wait),
         Err(TakeFailed::Store(error)) => return Err(Error::Tracker(error)),
         Err(TakeFailed::RateLimited { until, why }) => {
-            tracing::info!(
-                name: "lane.take_waits_out_github",
-                holder = setup.settings.holder,
-                kind = kind.name(),
-                until = %until,
-                why,
-                "lane.take_waits_out_github"
-            );
-            return Ok(Looked::failed());
+            return Ok(Looked::failed(NothingBecause::RateLimited { until, why }));
         }
         Err(TakeFailed::Unanswered { said, why }) => {
-            tracing::warn!(
-                name: "lane.take_failed",
-                holder = setup.settings.holder,
-                kind = kind.name(),
-                error = why,
-                "lane.take_failed"
-            );
             crate::looks::failed(setup, kind.name(), &why);
             let now = setup.clock.now();
             crate::outage::began(setup, &said, now);
-            return Ok(Looked::failed());
+            return Ok(Looked::failed(NothingBecause::Unanswered { why }));
         }
         Err(TakeFailed::Tracker(error) | TakeFailed::GithubCall(error)) => {
-            tracing::warn!(
-                name: "lane.take_failed",
-                holder = setup.settings.holder,
-                kind = kind.name(),
-                error,
-                "lane.take_failed"
-            );
             crate::looks::failed(setup, kind.name(), &error);
-            return Ok(Looked::failed());
+            return Ok(Looked::failed(NothingBecause::TakeFailed { error }));
         }
     };
     setup.watched.found_nothing =
         matches!(claimed, Err(Wait::Empty)) && held_elsewhere_until.is_none();
+    let nothing_because = held_elsewhere_until.map_or(NothingBecause::NothingListed, |until| {
+        NothingBecause::HeldElsewhere { until }
+    });
     Ok(Looked {
         claimed,
-        held_elsewhere_until,
+        nothing_because,
         found_nothing,
     })
 }

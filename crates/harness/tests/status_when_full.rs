@@ -32,6 +32,7 @@ fn with_no_room(world: &World, command: &Command) -> Command {
 
 fn with_a_lane_whose_end_is_not_recorded() -> World {
     let world = World::new();
+    support::make_an_empty_state(&world.at("state"));
     answers(world.usual(&["--json", "status"]));
     std::fs::remove_file(world.at("state").join(IGNORE_FILE)).unwrap();
     let long_ago = jiff::Timestamp::from_second(1_700_000_000).unwrap();

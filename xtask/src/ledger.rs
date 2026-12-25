@@ -141,6 +141,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "`status --machine`, with no name after it, changes no file of any factory it shows",
     },
     Promise {
+        name: "reading-makes-no-state",
+        opening: "A command that answers from the state, such as `status`, `news` or `job list`, makes nothing",
+    },
+    Promise {
         name: "git-ignores-the-state-directory",
         opening: "Git ignores the state directory",
     },

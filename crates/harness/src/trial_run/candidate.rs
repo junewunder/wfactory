@@ -280,6 +280,9 @@ struct Jobs<'a> {
 
 impl Jobs<'_> {
     fn left_running_in(&self, tree: &Path) -> Result<Option<Launched>> {
+        if !self.state_dir.join(wf::DATABASE_FILE).try_exists()? {
+            return Ok(None);
+        }
         let listed: Vec<Listed> = self.answer(&["job", "list"])?;
         Ok(listed
             .into_iter()

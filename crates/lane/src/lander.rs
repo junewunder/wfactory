@@ -259,7 +259,7 @@ pub fn land_queue(
                     Mode::Once | Mode::WithoutWaiting | Mode::UntilEmpty => return Ok(settled),
                 }
             }
-            if let Some(wait) = crate::outage::wait(setup, now) {
+            if let Some(wait) = crate::outage::wait_of_a_lander(setup, now) {
                 give_back(setup);
                 setup.clock.sleep(wait);
                 continue;

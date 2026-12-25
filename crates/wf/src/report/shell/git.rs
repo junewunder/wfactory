@@ -3,15 +3,17 @@ mod look;
 mod only_reads;
 mod options;
 mod push;
+mod words;
 
 use std::path::{Path, PathBuf};
 
 pub use push::{Force, Push, PushedRef, RefChange};
+pub use words::GitWords;
 
 use super::Ran;
 use look::{Look, Refused};
 
-const GIT: &str = "git";
+pub(super) const GIT: &str = "git";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

@@ -17,7 +17,8 @@ if [ "$holds" != own ]; then
   IFS='
 '
   for built in $(builds_to_start); do
-    "$built" job list </dev/null >/dev/null 2>&1 && exec "$built" "$@"
+    "$built" job list </dev/null >/dev/null 2>&1 || [ $? -eq @NO_STATE_EXIT@ ] || continue
+    exec "$built" "$@"
   done
   echo "@NAME@: $top holds $holds. That is not the project's own code, so its harness was neither built nor started, and there is no build of the project's own to run in its place. Keep the main checkout on a branch of the project, run @NAME@ there once, and check pull requests out in worktrees: then @NAME@ runs the main checkout's build in them. $(how_to_run_it "$@")" >&2
   exit 1

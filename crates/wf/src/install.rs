@@ -14,6 +14,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::mcp::{METHOD_NOT_FOUND, PROTOCOL_VERSIONS};
+use crate::no_state::NO_STATE_EXIT;
 use crate::output::Render;
 pub(crate) use whose::{withheld_from_a_session, without_a_sign_in};
 
@@ -89,6 +90,7 @@ impl Install {
             ("@OF_THIS@", &self.releases_under("top")),
             ("@OF_MAIN@", &self.releases_under("main")),
             ("@ON_PURPOSE@", whose::ON_PURPOSE),
+            ("@NO_STATE_EXIT@", &NO_STATE_EXIT.to_string()),
             ("@MANIFEST@", &self.manifest),
             ("@NAME@", &self.name),
             ("@BIN@", &self.bin),

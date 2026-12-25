@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -6,10 +5,13 @@ mod exit;
 pub mod git;
 mod places;
 mod public;
+mod scope;
 
 pub use exit::{ToldByExit, told_by_exit};
 pub use places::{Placed, is_complete, placed, words_that_run};
 pub use public::{PublicCommand, PublicShell};
+use scope::Item;
+pub use scope::{Ran, Scope, Set, Variables, assigned_by, program_named};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
@@ -41,6 +43,8 @@ struct Word {
     text: String,
     quoted: bool,
     is_data: bool,
+    is_pattern: bool,
+    array: Option<Vec<Word>>,
     substitutions: Vec<String>,
     variables: Vec<VariableUse>,
 }
@@ -48,65 +52,9 @@ struct Word {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct VariableUse {
     name: String,
+    item: Item,
     at: Range<usize>,
     in_double_quotes: bool,
-}
-
-pub type Variables = BTreeMap<String, String>;
-
-impl Word {
-    fn parts<'a>(&'a self, variables: &'a Variables) -> Vec<WordPart<'a>> {
-        let mut parts = Vec::new();
-        let mut copied = 0;
-        for used in &self.variables {
-            if let Some(value) = variables.get(&used.name) {
-                parts.push(WordPart::Whole(&self.text[copied..used.at.start]));
-                parts.push(if used.in_double_quotes {
-                    WordPart::Whole(value)
-                } else {
-                    WordPart::SplitBySh(value)
-                });
-                copied = used.at.end;
-            }
-        }
-        parts.push(WordPart::Whole(&self.text[copied..]));
-        parts
-    }
-
-    fn expanded(&self, variables: &Variables) -> String {
-        self.parts(variables)
-            .into_iter()
-            .map(|(WordPart::Whole(text) | WordPart::SplitBySh(text))| text)
-            .collect()
-    }
-
-    fn split_by_sh(&self, variables: &Variables) -> Vec<String> {
-        let mut words = Vec::new();
-        let mut word = self.quoted.then(String::new);
-        for part in self.parts(variables) {
-            let pieces: Vec<&str> = match part {
-                WordPart::Whole(text) => vec![text],
-                WordPart::SplitBySh(value) => value.split(SH_SPLITS_AT).collect(),
-            };
-            for (at, piece) in pieces.into_iter().enumerate() {
-                if at > 0 {
-                    words.extend(word.take());
-                }
-                if !piece.is_empty() {
-                    word.get_or_insert_default().push_str(piece);
-                }
-            }
-        }
-        words.extend(word);
-        words
-    }
-}
-
-const SH_SPLITS_AT: [char; 3] = [' ', '\t', '\n'];
-
-enum WordPart<'a> {
-    Whole(&'a str),
-    SplitBySh(&'a str),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -145,7 +93,16 @@ struct Lexer {
     pending: Vec<Pending>,
     data_since_paren: Option<usize>,
     in_a_test: bool,
+    cases: Vec<CasePart>,
     is_cut_off: bool,
+    only_finds_its_end: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CasePart {
+    Subject { words: usize },
+    Pattern,
+    Body,
 }
 
 impl Lexer {
@@ -159,7 +116,16 @@ impl Lexer {
             pending: Vec::new(),
             data_since_paren: None,
             in_a_test: false,
+            cases: Vec::new(),
             is_cut_off: false,
+            only_finds_its_end: false,
+        }
+    }
+
+    fn finding_only_its_end(chars: Vec<char>, at: usize) -> Lexer {
+        Lexer {
+            only_finds_its_end: true,
+            ..Lexer::new(chars, at)
         }
     }
 
@@ -176,24 +142,119 @@ impl Lexer {
             word.is_data |= self.in_a_test || self.data_since_paren.is_some();
             if !word.quoted {
                 match word.text.as_str() {
-                    TEST_OPENS => self.in_a_test = true,
+                    TEST_OPENS => self.in_a_test |= self.may_open_a_test(),
                     TEST_CLOSES => self.in_a_test = false,
                     _ => {}
                 }
             }
+            self.follow_a_case(&mut word);
             self.tokens.push(Token::Word(word));
         }
     }
 
+    fn may_open_a_test(&self) -> bool {
+        self.data_since_paren.is_none() && !self.is_in_a_pattern() && self.begins_a_command()
+    }
+
+    fn follow_a_case(&mut self, word: &mut Word) {
+        let text = if word.quoted { "" } else { word.text.as_str() };
+        let next = match self.cases.last() {
+            Some(CasePart::Subject { words: 1 }) if text == "in" => Some(CasePart::Pattern),
+            Some(CasePart::Subject { words }) => Some(CasePart::Subject { words: words + 1 }),
+            Some(CasePart::Pattern) if text != "esac" => {
+                word.is_pattern = true;
+                return;
+            }
+            Some(CasePart::Pattern) => None,
+            Some(CasePart::Body) if text == "esac" && self.begins_a_command() => None,
+            _ if text == "case" && !word.is_data && self.begins_a_command() => {
+                self.cases.push(CasePart::Subject { words: 0 });
+                return;
+            }
+            _ => return,
+        };
+        self.cases.pop();
+        self.cases.extend(next);
+    }
+
+    fn ends_a_case_head(&self, word: &Word) -> bool {
+        self.cases.last() == Some(&CasePart::Subject { words: 1 })
+            && !word.quoted
+            && word.text == "in"
+    }
+
+    fn begins_a_command(&self) -> bool {
+        self.tokens
+            .iter()
+            .rev()
+            .find(|token| {
+                !matches!(token, Token::Word(word) if is_keyword(word) || word.text == TIME_FLAG)
+            })
+            .is_none_or(|token| {
+                matches!(token, Token::Separator(_) | Token::Paren(_) | Token::Pipe)
+            })
+    }
+
+    fn is_in_a_pattern(&self) -> bool {
+        self.cases.last() == Some(&CasePart::Pattern)
+    }
+
+    fn array_ahead(&mut self) -> Vec<Word> {
+        let mut inside = Lexer::finding_only_its_end(std::mem::take(&mut self.chars), self.at + 1);
+        inside.scan_to_closing_paren();
+        inside.end_word();
+        self.chars = inside.chars;
+        inside
+            .tokens
+            .into_iter()
+            .filter_map(|token| match token {
+                Token::Word(word) => Some(word),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn open_paren(&mut self, already_open: usize) {
-        let follows_a_word = self.word.is_some();
-        if let Some(word) = &mut self.word {
+        let opens_an_array = self.word.as_ref().is_some_and(opens_an_array);
+        let opens_a_glob =
+            self.word.as_ref().is_some_and(ends_as_a_glob) && !self.begins_a_command();
+        let names_a_function = self.word.is_some() && self.closes_at_once();
+        if opens_an_array && !self.only_finds_its_end {
+            let items = self.array_ahead();
+            self.word().array = Some(items);
+        }
+        if (opens_an_array || opens_a_glob || names_a_function)
+            && let Some(word) = &mut self.word
+        {
             word.is_data |= !is_assignment(word);
         }
         self.end_word();
-        if follows_a_word || self.peek(1) == Some('(') {
+        if opens_an_array || opens_a_glob || self.opens_arithmetic() {
             self.data_since_paren.get_or_insert(already_open);
         }
+    }
+
+    fn closes_at_once(&self) -> bool {
+        self.chars
+            .iter()
+            .skip(self.at + 1)
+            .find(|c| !matches!(c, ' ' | '\t'))
+            == Some(&')')
+    }
+
+    fn opens_arithmetic(&mut self) -> bool {
+        let follows_a_redirect = self
+            .at
+            .checked_sub(1)
+            .is_some_and(|before| matches!(self.chars[before], '<' | '>' | '='));
+        if self.only_finds_its_end || self.peek(1) != Some('(') || follows_a_redirect {
+            return false;
+        }
+        let mut inside = Lexer::finding_only_its_end(std::mem::take(&mut self.chars), self.at + 2);
+        let is_closed = inside.scan_to_closing_paren();
+        let closes_twice = is_closed && inside.peek(0) == Some(')');
+        self.chars = inside.chars;
+        closes_twice
     }
 
     fn close_paren(&mut self, still_open: usize) {
@@ -290,7 +351,8 @@ impl Lexer {
             .skip(self.at + before_name)
             .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
             .collect();
-        let after_name = before_name + name.len();
+        let (item, subscript) = self.subscript(before_name + name.len(), braced);
+        let after_name = before_name + name.len() + subscript;
         let closed = !braced || self.peek(after_name) == Some('}');
         if !is_variable_name(&name) || !closed {
             self.at += 1;
@@ -305,26 +367,46 @@ impl Lexer {
         word.text.push_str(&written);
         word.variables.push(VariableUse {
             name,
+            item,
             at: start..word.text.len(),
             in_double_quotes,
         });
     }
 
+    fn subscript(&self, ahead: usize, braced: bool) -> (Item, usize) {
+        let written: String = self
+            .chars
+            .iter()
+            .skip(self.at + ahead)
+            .take_while(|c| **c != '}')
+            .collect();
+        let item = written
+            .strip_prefix('[')
+            .filter(|_| braced)
+            .and_then(|rest| rest.strip_suffix(']'))
+            .and_then(Item::at);
+        match item {
+            Some(item) => (item, written.chars().count()),
+            None => (Item::Nth(0), 0),
+        }
+    }
+
     fn take_substitution(&mut self) {
         let start = self.at + 2;
-        let mut inside = Lexer::new(std::mem::take(&mut self.chars), start);
+        let mut inside = Lexer::finding_only_its_end(std::mem::take(&mut self.chars), start);
         let closed = inside.scan_to_closing_paren();
         self.chars = inside.chars;
         self.at = inside.at;
         self.is_cut_off |= inside.is_cut_off || !closed;
         let script_end = if closed { self.at - 1 } else { self.at };
         let script: String = self.chars[start..script_end].iter().collect();
+        let holds_commands = self.only_finds_its_end || !is_arithmetic(&script);
         let word = self.word();
         word.text.push_str("$(");
         word.text.push_str(&script);
         if closed {
             word.text.push(')');
-            if !is_arithmetic(&script) {
+            if holds_commands {
                 word.substitutions.push(script);
             }
         }
@@ -496,6 +578,31 @@ impl Lexer {
                         self.at += 1;
                     }
                 }
+                '(' if self
+                    .word
+                    .as_ref()
+                    .is_some_and(|word| self.ends_a_case_head(word)) =>
+                {
+                    self.end_word();
+                }
+                '(' | ')' if self.is_in_a_pattern() => {
+                    if c == '(' && self.word.is_some() {
+                        self.at += 1;
+                        let choices = self.take_until(')');
+                        self.word().text.push_str(&format!("({choices})"));
+                        continue;
+                    }
+                    self.end_word();
+                    if !self.is_in_a_pattern() {
+                        continue;
+                    }
+                    self.at += 1;
+                    self.tokens.push(Token::Separator(Joint::Group));
+                    if c == ')' {
+                        self.cases.pop();
+                        self.cases.push(CasePart::Body);
+                    }
+                }
                 ')' if open == 0 => {
                     self.at += 1;
                     return true;
@@ -510,7 +617,17 @@ impl Lexer {
                             open -= 1;
                             self.close_paren(open);
                         }
-                        _ => self.end_word(),
+                        _ => {
+                            self.end_word();
+                            self.in_a_test = false;
+                            if self.cases.last() == Some(&CasePart::Body)
+                                && matches!(self.peek(1), Some(';' | '&'))
+                            {
+                                self.at += 1;
+                                self.cases.pop();
+                                self.cases.push(CasePart::Pattern);
+                            }
+                        }
                     }
                     self.at += 1;
                     self.tokens.push(match c {
@@ -696,7 +813,11 @@ fn shown(word: &Word) -> String {
 }
 
 fn is_arithmetic(script: &str) -> bool {
-    script.starts_with('(') && script.ends_with(')')
+    if !script.starts_with('(') {
+        return false;
+    }
+    let mut inside = Lexer::finding_only_its_end(script.chars().collect(), 1);
+    inside.scan_to_closing_paren() && inside.at == inside.chars.len()
 }
 
 fn is_variable_name(name: &str) -> bool {
@@ -711,24 +832,24 @@ fn is_assignment(word: &Word) -> bool {
         .is_some_and(|(name, _)| is_variable_name(name))
 }
 
-fn assign(word: &Word, variables: &mut Variables) {
-    if is_assignment(word)
-        && let Some((name, value)) = word.expanded(variables).split_once('=')
-    {
-        variables.insert(name.to_owned(), value.to_owned());
-    }
+fn comes_before_the_program(word: &Word) -> bool {
+    is_keyword(word) || assigned_by(&word.text).is_some()
+}
+
+fn opens_an_array(word: &Word) -> bool {
+    !word.quoted && word.text.ends_with('=') && assigned_by(&word.text).is_some()
+}
+
+fn ends_as_a_glob(word: &Word) -> bool {
+    word.text.ends_with(['?', '*', '+', '@', '!'])
+}
+
+fn is_keyword(word: &Word) -> bool {
+    !word.quoted && LEADING_KEYWORDS.contains(&word.text.as_str())
 }
 
 fn program_of(word: &Word) -> String {
     program_named(&word.text)
-}
-
-fn program_named(text: &str) -> String {
-    text.rsplit('/')
-        .next()
-        .filter(|name| !name.is_empty())
-        .unwrap_or(text)
-        .to_owned()
 }
 
 fn is_subcommand(word: &Word) -> bool {
@@ -823,8 +944,12 @@ impl Simple {
     }
 
     pub fn inline_script(&self) -> Option<InlineScript> {
-        let words = self.command_words();
-        let program = program_of(words.first()?);
+        let (program, args) = self.command_words().split_first()?;
+        let args: Vec<&str> = args.iter().map(|word| word.text.as_str()).collect();
+        self.code_given_to(&program_of(program), &args)
+    }
+
+    fn code_given_to(&self, program: &str, args: &[&str]) -> Option<InlineScript> {
         let (interpreter, code_flags): (&str, &[&str]) = if program.starts_with("python")
             && program["python".len()..]
                 .chars()
@@ -832,7 +957,7 @@ impl Simple {
         {
             ("python", &["-c"])
         } else {
-            match program.as_str() {
+            match program {
                 "node" | "nodejs" => ("node", &["-e", "-p", "--eval", "--print"]),
                 "ruby" => ("ruby", &["-e"]),
                 "perl" => ("perl", &["-e", "-E"]),
@@ -840,63 +965,27 @@ impl Simple {
                 _ => return None,
             }
         };
-        let args = &words[1..];
-        for (n, word) in args.iter().enumerate() {
-            if code_flags.contains(&word.text.as_str()) {
-                return args.get(n + 1).map(|code| InlineScript {
-                    interpreter: interpreter.to_owned(),
-                    code: code.text.clone(),
-                });
-            }
+        let script = |code: String| InlineScript {
+            interpreter: interpreter.to_owned(),
+            code,
+        };
+        if let Some(flag) = args.iter().position(|arg| code_flags.contains(arg)) {
+            return args.get(flag + 1).map(|code| script((*code).to_owned()));
         }
         let first_operand = args
             .iter()
-            .find(|word| !word.text.starts_with('-') || word.text == "-");
-        let reads_stdin = first_operand.is_none_or(|word| word.text == "-");
-        if !reads_stdin {
+            .find(|arg| !arg.starts_with('-') || **arg == "-");
+        if first_operand.is_some_and(|operand| *operand != "-") {
             return None;
         }
         self.heredoc
             .clone()
             .or_else(|| self.here_string.clone())
-            .map(|code| InlineScript {
-                interpreter: interpreter.to_owned(),
-                code,
-            })
-    }
-
-    pub fn reads(&self) -> Vec<String> {
-        let words = self.command_words();
-        let Some(program) = words.first().map(program_of) else {
-            return Vec::new();
-        };
-        let args = &words[1..];
-        let valued: &[&str] = match program.as_str() {
-            "cat" | "less" | "bat" | "nl" => &[],
-            "head" | "tail" => &["-n", "-c"],
-            "sed" => &["-e", "-f", "-l"],
-            _ => return Vec::new(),
-        };
-        if program == "sed" && !args.iter().any(|word| word.text == "-n") {
-            return Vec::new();
-        }
-        let mut operands = Vec::new();
-        let mut words = args.iter();
-        while let Some(word) = words.next() {
-            if valued.contains(&word.text.as_str()) {
-                words.next();
-            } else if !(word.text.starts_with('-') && word.text.len() > 1) {
-                operands.push(word.text.clone());
-            }
-        }
-        if program == "sed" && !args.iter().any(|word| word.text == "-e") && !operands.is_empty() {
-            operands.remove(0);
-        }
-        operands.retain(|operand| operand != "-");
-        operands
+            .map(script)
     }
 }
 
+pub const SEARCHES: [&str; 6] = ["grep", "egrep", "fgrep", "zgrep", "rg", "ag"];
 const SHORT_SEARCH_FLAGS_TAKING_A_NUMBER: [char; 7] = ['A', 'B', 'C', 'm', 'j', 'M', 'd'];
 const LONG_SEARCH_FLAGS_TAKING_A_NUMBER: [&str; 9] = [
     "--after-context",
@@ -921,6 +1010,8 @@ const SEARCH_FLAGS_TAKING_A_NAME: [&str; 9] = [
     "--exclude",
     "--exclude-dir",
 ];
+
+const ENDS_THE_FLAGS: &str = "--";
 
 fn is_flag(word: &Word) -> bool {
     let gives_its_own_value = word.text.starts_with("--") && word.text.contains('=');
@@ -952,15 +1043,28 @@ fn takes_the_next_pattern(flag: &Word) -> bool {
         || (short_flag_has(flag, 'e') && flag.text.find('e') == Some(flag.text.len() - 1))
 }
 
-fn search_patterns(args: &[Word]) -> Vec<&Word> {
-    let no_operand_is_one = args.iter().any(|word| {
+fn split_where_flags_end(args: &[Word]) -> (&[Word], &[Word]) {
+    let mut is_a_flag_value = false;
+    let end = args.iter().position(|word| {
+        if is_a_flag_value {
+            is_a_flag_value = false;
+            return false;
+        }
+        is_a_flag_value = takes_the_next_pattern(word) || takes_the_next_name(word);
+        word.text == ENDS_THE_FLAGS
+    });
+    end.map_or((args, &[]), |end| (&args[..end], &args[end + 1..]))
+}
+
+fn search_patterns<'a>(before_the_end: &'a [Word], only_operands: &'a [Word]) -> Vec<&'a Word> {
+    let no_operand_is_one = before_the_end.iter().any(|word| {
         short_flag_has(word, 'e')
             || short_flag_has(word, 'f')
             || long_flag_is(word, &["--regexp", "--file", "--files"])
     });
     let mut before: Option<&Word> = None;
     if no_operand_is_one {
-        return args
+        return before_the_end
             .iter()
             .filter(|word| {
                 let follows_its_flag = before.is_some_and(takes_the_next_pattern);
@@ -969,7 +1073,8 @@ fn search_patterns(args: &[Word]) -> Vec<&Word> {
             })
             .collect();
     }
-    args.iter()
+    before_the_end
+        .iter()
         .find(|word| {
             let is_a_flag_value = before.is_some_and(|flag| {
                 takes_the_next_name(flag) || (is_number(&word.text) && takes_the_next_number(flag))
@@ -977,57 +1082,87 @@ fn search_patterns(args: &[Word]) -> Vec<&Word> {
             before = Some(word);
             !is_flag(word) && !is_a_flag_value
         })
+        .or_else(|| only_operands.first())
         .into_iter()
         .collect()
 }
 
-fn paths_among(program: &str, args: &[Word], variables: &Variables) -> Vec<String> {
-    let patterns = match program {
+fn paths_among(program: &str, args: &[Word]) -> Vec<String> {
+    if program == git::GIT {
+        let words: Vec<String> = args.iter().map(|word| word.text.clone()).collect();
+        return git::GitWords::of(&words).paths_named();
+    }
+    let (may_be_flags, only_operands, patterns) = match program {
         "echo" | "printf" => return Vec::new(),
-        "grep" | "egrep" | "fgrep" | "zgrep" | "rg" | "ag" => search_patterns(args),
-        _ => Vec::new(),
+        _ if SEARCHES.contains(&program) => {
+            let (may_be_flags, only_operands) = split_where_flags_end(args);
+            let patterns = search_patterns(may_be_flags, only_operands);
+            (may_be_flags, only_operands, patterns)
+        }
+        _ => (args, &[][..], Vec::new()),
     };
-    let (flags, operands): (Vec<&Word>, Vec<&Word>) = args
+    let is_no_pattern =
+        |word: &&Word| !patterns.iter().any(|pattern| std::ptr::eq(*pattern, *word));
+    let (flags, operands): (Vec<&Word>, Vec<&Word>) = may_be_flags
         .iter()
-        .filter(|word| !patterns.iter().any(|pattern| std::ptr::eq(*pattern, *word)))
+        .filter(is_no_pattern)
         .partition(|word| is_flag(word));
     flags
         .iter()
-        .filter_map(|word| {
-            let flag = word.expanded(variables);
-            flag.split_once('=').map(|(_, value)| value.to_owned())
-        })
-        .chain(operands.iter().map(|word| word.expanded(variables)))
+        .filter_map(|word| word.text.split_once('=').map(|(_, value)| value))
+        .chain(operands.iter().map(|word| word.text.as_str()))
+        .chain(
+            only_operands
+                .iter()
+                .filter(is_no_pattern)
+                .map(|word| word.text.as_str()),
+        )
+        .map(str::to_owned)
         .collect()
 }
 
 impl Simple {
-    fn after_keywords(&self) -> &[Word] {
-        let words = self.command_words();
-        let skip = words
+    fn after_keywords_and_assignments(&self) -> &[Word] {
+        if self.is_only_data() {
+            return &[];
+        }
+        let skip = self
+            .words
             .iter()
-            .take_while(|word| LEADING_KEYWORDS.contains(&word.text.as_str()))
+            .take_while(|word| comes_before_the_program(word))
             .count();
-        &words[skip..]
+        &self.words[skip..]
     }
 
     pub fn program_and_arguments_after_keywords_and_assignments(&self) -> Vec<&str> {
-        self.after_keywords()
+        self.after_keywords_and_assignments()
             .iter()
-            .skip_while(|word| is_assignment(word))
             .map(|word| word.text.as_str())
             .collect()
     }
 
-    pub fn paths_named(&self) -> Vec<String> {
-        let Some((program, args)) = self.after_keywords().split_first() else {
-            return Vec::new();
-        };
-        paths_among(&program_of(program), args, &Variables::new())
+    pub fn is_only_data(&self) -> bool {
+        self.words
+            .first()
+            .is_some_and(|word| word.is_pattern || (word.is_data && word.array.is_none()))
+    }
+
+    pub fn only_sets_variables(&self) -> bool {
+        self.words
+            .iter()
+            .all(|word| assigned_by(&word.text).is_some())
+    }
+
+    pub fn words_as_data(&self) -> Vec<&str> {
+        self.words
+            .iter()
+            .filter(|_| self.is_only_data())
+            .map(|word| word.text.as_str())
+            .collect()
     }
 
     pub fn changes_directory_to(&self) -> Option<String> {
-        let (program, args) = self.after_keywords().split_first()?;
+        let (program, args) = self.after_keywords_and_assignments().split_first()?;
         if !matches!(program.text.as_str(), "cd" | "pushd") {
             return None;
         }
@@ -1035,20 +1170,6 @@ impl Simple {
             .iter()
             .find(|word| word.text == "-" || !word.text.starts_with('-'));
         Some(target.map_or_else(|| String::from("~"), |word| word.text.clone()))
-    }
-
-    pub fn shell_variables_set(&self) -> Vec<(String, String)> {
-        let assigned = match self.after_keywords().split_first() {
-            None => self.words.as_slice(),
-            Some((program, args)) if program.text == "export" => args,
-            Some(_) => return Vec::new(),
-        };
-        assigned
-            .iter()
-            .filter(|word| is_assignment(word))
-            .filter_map(|word| word.text.split_once('='))
-            .map(|(name, value)| (name.to_owned(), value.to_owned()))
-            .collect()
     }
 
     pub fn substitutions(&self) -> Vec<Pipeline> {
@@ -1192,7 +1313,6 @@ impl SubmitCommand {
 const LEADING_KEYWORDS: [&str; 10] = [
     "do", "then", "else", "elif", "if", "while", "until", "!", "{", "time",
 ];
-const DECLARES: [&str; 5] = ["export", "declare", "local", "readonly", "typeset"];
 const WRAPPERS: [&str; 6] = ["timeout", "nohup", "env", "command", "exec", "nice"];
 const WRAPPER_FLAGS_WITH_A_VALUE: [(&str, &[&str]); 4] = [
     ("timeout", &["-s", "--signal", "-k", "--kill-after"]),
@@ -1201,17 +1321,9 @@ const WRAPPER_FLAGS_WITH_A_VALUE: [(&str, &[&str]); 4] = [
     ("nice", &["-n", "--adjustment"]),
 ];
 const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
+const TIME_FLAG: &str = "-p";
 const TEST_OPENS: &str = "[[";
 const TEST_CLOSES: &str = "]]";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ran {
-    pub program: String,
-    pub args: Vec<String>,
-    pub args_as_sh_splits_them: Vec<String>,
-    pub paths_named: Vec<String>,
-    pub read_from: Vec<String>,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1265,7 +1377,7 @@ pub fn everything_ran(pipelines: &[Pipeline], variables: Variables) -> Vec<Ran> 
         subshells: &[],
         can_move_the_shell: false,
     });
-    ran_in_steps(steps, variables, None, Path::is_dir)
+    ran_in_steps(steps, Scope::from(variables), None, Path::is_dir)
         .into_iter()
         .map(|found| found.ran_in.ran)
         .collect()
@@ -1274,7 +1386,7 @@ pub fn everything_ran(pipelines: &[Pipeline], variables: Variables) -> Vec<Ran> 
 pub fn everything_ran_from(command: &str, folder: &Path) -> Vec<RanIn> {
     ran_by_text(
         command,
-        Variables::new(),
+        Scope::default(),
         Some(folder.to_path_buf()),
         Path::is_dir,
     )
@@ -1282,12 +1394,12 @@ pub fn everything_ran_from(command: &str, folder: &Path) -> Vec<RanIn> {
 
 fn ran_by_text(
     command: &str,
-    variables: Variables,
+    scope: Scope,
     folder: Option<PathBuf>,
     is_there: IsThere,
 ) -> Vec<RanIn> {
     let parts = parts(command).parts;
-    ran_in_steps(parts.iter().map(Step::of), variables, folder, is_there)
+    ran_in_steps(parts.iter().map(Step::of), scope, folder, is_there)
         .into_iter()
         .map(|found| found.ran_in)
         .collect()
@@ -1295,7 +1407,7 @@ fn ran_by_text(
 
 fn ran_in_steps<'a>(
     steps: impl Iterator<Item = Step<'a>>,
-    mut variables: Variables,
+    mut scope: Scope,
     mut folder: Option<PathBuf>,
     is_there: IsThere,
 ) -> Vec<Found> {
@@ -1314,16 +1426,16 @@ fn ran_in_steps<'a>(
         folders_outside.resize(step.subshells.len(), folder.clone());
         open = step.subshells;
         for simple in step.commands {
-            let (ran, assigned) = simple.ran(&variables);
+            scope.enter(simple);
+            let ran = scope.ran(simple);
             let script = ran.as_ref().and_then(|ran| simple.shell_script(ran));
-            let only_assigns = ran.is_none();
             let next_folder = match &ran {
                 Some(ran) if step.can_move_the_shell => {
                     ran.leaves_the_shell_in(folder.as_deref(), is_there)
                 }
                 _ => folder.clone(),
             };
-            let its_folder = folder.clone().filter(|_| !simple.starts_elsewhere());
+            let its_folder = folder.clone().filter(|_| !scope.starts_elsewhere(simple));
             everything.extend(ran.map(|ran| Found {
                 ran_in: RanIn {
                     ran,
@@ -1332,16 +1444,14 @@ fn ran_in_steps<'a>(
                 itself_in_step: Some(nth),
             }));
             for substitution in simple.words.iter().flat_map(|word| &word.substitutions) {
-                let ran = ran_by_text(substitution, variables.clone(), folder.clone(), is_there);
+                let ran = ran_by_text(substitution, scope.inside(), folder.clone(), is_there);
                 everything.extend(ran.into_iter().map(Found::deeper));
             }
             if let Some(script) = script {
-                let ran = ran_by_text(&script, assigned.clone(), its_folder, is_there);
+                let ran = ran_by_text(&script, scope.given_to(simple), its_folder, is_there);
                 everything.extend(ran.into_iter().map(Found::deeper));
             }
-            if only_assigns {
-                variables = assigned;
-            }
+            scope.follow(simple);
             folder = next_folder;
         }
     }
@@ -1353,10 +1463,7 @@ impl Ran {
         if !matches!(self.program.as_str(), "cd" | "pushd" | "popd") {
             return folder.map(Path::to_path_buf);
         }
-        let target = self
-            .args
-            .iter()
-            .find(|arg| *arg == "-" || !arg.starts_with('-'));
+        let target = self.directory_named();
         let named = match (self.program.as_str(), target) {
             ("cd", None) => std::env::home_dir()?,
             (_, None) | ("popd", _) => return None,
@@ -1376,47 +1483,6 @@ impl Ran {
 }
 
 impl Simple {
-    fn ran(&self, variables: &Variables) -> (Option<Ran>, Variables) {
-        let mut assigned = variables.clone();
-        let mut words = self.words.as_slice();
-        while let Some((first, rest)) = words.split_first() {
-            let keyword = !first.quoted && LEADING_KEYWORDS.contains(&first.text.as_str());
-            if keyword || is_assignment(first) {
-                assign(first, &mut assigned);
-                words = rest;
-                continue;
-            }
-            let program = program_named(&first.expanded(variables));
-            if DECLARES.contains(&program.as_str()) {
-                for word in rest {
-                    assign(word, &mut assigned);
-                }
-                return (None, assigned);
-            }
-            if !WRAPPERS.contains(&program.as_str()) {
-                let ran = Ran {
-                    paths_named: paths_among(&program, rest, variables),
-                    program,
-                    args: rest.iter().map(|word| word.expanded(variables)).collect(),
-                    args_as_sh_splits_them: rest
-                        .iter()
-                        .flat_map(|word| word.split_by_sh(variables))
-                        .collect(),
-                    read_from: self
-                        .redirects
-                        .iter()
-                        .filter(|(op, _)| op.ends_with('<'))
-                        .filter_map(|(_, target)| target.as_ref())
-                        .map(|target| target.expanded(variables))
-                        .collect(),
-                };
-                return (Some(ran), assigned);
-            }
-            words = after_what_the_wrapper_takes(&program, rest);
-        }
-        (None, assigned)
-    }
-
     fn shell_script(&self, ran: &Ran) -> Option<String> {
         if !SHELLS.contains(&ran.program.as_str()) {
             return None;
@@ -1428,24 +1494,6 @@ impl Simple {
             None => self.heredoc.clone(),
         }
     }
-}
-
-fn after_what_the_wrapper_takes<'a>(wrapper: &str, mut words: &'a [Word]) -> &'a [Word] {
-    let takes_a_value = |word: &Word| {
-        WRAPPER_FLAGS_WITH_A_VALUE
-            .iter()
-            .any(|(name, flags)| *name == wrapper && flags.contains(&word.text.as_str()))
-    };
-    while let Some((first, rest)) = words.split_first()
-        && (first.text.starts_with('-') || is_duration(&first.text))
-    {
-        words = if takes_a_value(first) {
-            rest.get(1..).unwrap_or_default()
-        } else {
-            rest
-        };
-    }
-    words
 }
 
 fn is_duration(text: &str) -> bool {
@@ -1724,7 +1772,9 @@ mod tests {
         let reads = |command: &str| {
             pipelines(command)
                 .iter()
-                .flat_map(|pipeline| pipeline.commands.iter().flat_map(super::Simple::reads))
+                .flat_map(|pipeline| &pipeline.commands)
+                .filter_map(|simple| super::Scope::default().ran(simple))
+                .flat_map(|ran| ran.reads())
                 .collect::<Vec<_>>()
         };
         assert_eq!(reads("cat a.rs b.rs"), ["a.rs", "b.rs"]);
@@ -1881,7 +1931,12 @@ mod tests {
 
     #[test]
     fn a_command_names_its_operands_and_flag_values_but_not_a_pattern_or_printed_text() {
-        let named = |command: &str| pipelines(command)[0].commands[0].paths_named();
+        let named = |command: &str| {
+            super::Scope::default()
+                .ran(&pipelines(command)[0].commands[0])
+                .unwrap()
+                .paths_named
+        };
         assert_eq!(named("ls -t out"), ["out"]);
         assert_eq!(named("tool --in=out x"), ["out", "x"]);
         assert_eq!(named("grep -rn -A 3 FAILED out"), ["3", "out"]);
@@ -1898,6 +1953,20 @@ mod tests {
             "grep --regexp=\"FAILED\" out",
             "grep --files-with-matches FAILED out",
             "grep --count -- '-x' out",
+            "grep -c -- -x out",
+            "grep -c \"--\" -x out",
+            "grep -- -e out",
+            "grep x -- out",
+            "grep -e x -- out",
+            "grep -e -- out",
+            "grep -e -- -- out",
+            "git grep -c -- -x out",
+            "git grep -- -e out",
+            "git grep -- -x -- out",
+            "git grep x -- out",
+            "git grep -e x -- out",
+            "git grep -e -- out",
+            "git grep -e -- -- out",
             "rg --files out",
         ] {
             assert_eq!(named(one_path), ["out"], "{one_path}");
@@ -1908,9 +1977,30 @@ mod tests {
         );
         assert_eq!(named("rg -t rust FAILED out"), ["rust", "out"]);
         assert_eq!(named("grep -f patterns out"), ["patterns", "out"]);
+        for dashed_path in [
+            "grep x -- --a=b out",
+            "grep -- -x --a=b out",
+            "grep -e x -- --a=b out",
+            "git grep x -- --a=b out",
+            "git grep -- -x --a=b out",
+            "git grep -e x -- --a=b out",
+            "git log -S x -- --a=b out",
+        ] {
+            assert_eq!(named(dashed_path), ["--a=b", "out"], "{dashed_path}");
+        }
+        assert_eq!(named("tool -- --in=out"), ["out"]);
+        assert_eq!(named("git commit -m x -- -m out"), ["-m", "out"]);
         assert_eq!(named("rg out"), Vec::<String>::new());
         assert_eq!(named("echo out"), Vec::<String>::new());
         assert_eq!(named("do cat out"), ["out"]);
+    }
+
+    #[test]
+    fn parentheses_left_open_many_times_are_read_without_starting_over_at_each() {
+        for opens in ["((", "a=(", "$((", "(($(", "f("] {
+            let command = format!("{} git status", opens.repeat(60));
+            assert!(!pipelines(&command).is_empty(), "{opens}");
+        }
     }
 
     #[test]

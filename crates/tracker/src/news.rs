@@ -170,6 +170,69 @@ impl NewsKind {
             NewsKind::FolderWait => "folder_wait",
         }
     }
+
+    pub fn told_when(self) -> &'static str {
+        match self {
+            NewsKind::QuestionAsked => {
+                "a question is asked: told once, with how many units wait on it"
+            }
+            NewsKind::UnitStuck => {
+                "a unit gets stuck; units stuck for one machine-wide cause, each within 30 minutes of the one before, are one incident, and share an item that names those stuck since the last read"
+            }
+            NewsKind::StuckAgain => {
+                "a unit gets stuck again for the cause it had before its latest requeue: told in place of unit_stuck; in an incident, its unit is marked instead"
+            }
+            NewsKind::BranchBroken => "the branch is found broken",
+            NewsKind::LaneLeftDown => "a lane is left down",
+            NewsKind::RunEnded => {
+                "the run ends: with each unit it left waiting and on what, and how many it left ready to land, stuck and queued"
+            }
+            NewsKind::LandingStalled => {
+                "finished pull requests have waited 45 minutes for one to land and none has: told once, by a run without a stack lander of its own, and again only if it stalls again after one landed or no late one was left; one a lane has taken back to repair is still left"
+            }
+            NewsKind::StackCheckFailed => {
+                "a check of the stack lander fails on a group of pull requests or on one: told by the run that keeps the stack lander, with the pull requests in it, the tests that failed or the first error, and where its output is; the same failure is told once while the group is split, and again only when another test or error shows or once those pull requests passed, went back or changed"
+            }
+            NewsKind::AllWaitOnTheOwner => "every unit left waits on the owner",
+            NewsKind::HeldLong => {
+                "the factory has held back the unit first in line for more than an hour: told by a factory that watches for it, once for as long as the unit stays held, with what it waits on and the command that exempts it"
+            }
+            NewsKind::PlannedCommandFailed => {
+                "a command planned with at fails: not told once it was planned again or dismissed"
+            }
+            NewsKind::PlannedCommandMissed => {
+                "a command planned with at is missed: told with when it should have run and why it did not, and not once it was planned again or dismissed"
+            }
+            NewsKind::KeeperFailing => {
+                "a keeper of any factory on this machine keeps failing: told by an open run, whose keeper looks every minute, once until the failing one recovers or is removed"
+            }
+            NewsKind::ConflictsAgain => {
+                "a finished pull request conflicts with its base branch for the second time, which a lane is then already repairing: told once per pull request, with the files in conflict both times, or those of either time if none were in both"
+            }
+            NewsKind::Landed => "a unit lands, by the lander or through its pull request",
+            NewsKind::Finished => "a unit is done without a landing",
+            NewsKind::Refused => "a unit is refused",
+            NewsKind::HandedBack => "a unit is handed back to the queue",
+            NewsKind::BranchMended => "the branch passes again after it was broken",
+            NewsKind::UsageLimit => "the usage limit ends a session",
+            NewsKind::LongWait => "a session has waited 30 minutes",
+            NewsKind::UsagePause => {
+                "lanes pause for their provider's usage or outage, or because their worker's program is missing: lanes that paused since the last read until the same time for the same reason share one item; a missing program is told once for as long as it stays missing, in place of the units it handed back, and by the first unit handed back when no lane has paused for it"
+            }
+            NewsKind::SignInRefused => {
+                "a provider refuses the sign-in of its sessions: told once for as long as it stays refused, however many lanes pause for it, in place of the units it handed back"
+            }
+            NewsKind::RequeueWorked => {
+                "a requeue worked: told once, at the unit's first hand-off, finish or landing after it, unless it got stuck first"
+            }
+            NewsKind::FlakyTest => {
+                "a test passes only when run again alone in a passing gate: told by a factory that keeps them, each test at most once a day"
+            }
+            NewsKind::FolderWait => {
+                "a job has waited 5 minutes for a cargo build folder that another job holds: told once for each such wait"
+            }
+        }
+    }
 }
 
 impl Display for NewsKind {

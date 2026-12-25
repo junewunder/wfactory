@@ -2998,6 +2998,140 @@ fn a_lane_idling_beside_an_issue_held_elsewhere_looks_at_it_once_in_the_minute()
     assert_eq!(fake.called("issue view 1"), 1);
 }
 
+const HELD_ELSEWHERE: &str = "lane.every_listed_issue_held_elsewhere";
+const IDLE_EVENTS: [&str; 4] = [
+    HELD_ELSEWHERE,
+    "lane.queue_full",
+    "lane.nothing_to_take",
+    "lane.idle_ended",
+];
+
+fn idle_events(capture: &support::Capture) -> Vec<(String, i64)> {
+    let logged = capture.0.lock().unwrap();
+    logged
+        .iter()
+        .filter(|(name, _)| IDLE_EVENTS.contains(&name.as_str()))
+        .map(|(name, fields)| (name.clone(), fields["idle_ms"].parse().unwrap()))
+        .collect()
+}
+
+fn looks_as_a_kept_lane_does(
+    harness: &Harness,
+    fake: &FakeGh,
+    kind: LaneKind,
+    stretch: SignedDuration,
+    mut before_each_look: impl FnMut(SignedDuration),
+) -> Vec<(String, i64)> {
+    let machine = Machine::first(harness);
+    let mut store = machine.store();
+    let started = harness.clock.now();
+    let ((), capture) = support::captured(|| {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.repo = machine.repo();
+        setup.state_dir = machine.state_dir.clone();
+        setup.settings.gh = fake.gh();
+        setup.kind = Some(kind);
+        loop {
+            let since = harness.clock.now().duration_since(started);
+            before_each_look(since);
+            let settled = lane::work(&mut setup, &just_works(), Mode::Once).unwrap();
+            if since >= stretch || !settled.is_empty() {
+                return;
+            }
+            setup.clock.sleep(IDLE);
+        }
+    });
+    idle_events(&capture)
+}
+
+fn said(events: &[(&str, i64)]) -> Vec<(String, i64)> {
+    events
+        .iter()
+        .map(|(name, minutes)| ((*name).to_owned(), minutes * 60_000))
+        .collect()
+}
+
+#[test]
+fn an_hour_of_looks_with_one_reason_logs_its_start_and_every_ten_minutes_after() {
+    let every_ten_minutes: Vec<(&str, i64)> =
+        (0..=6).map(|tens| (HELD_ELSEWHERE, tens * 10)).collect();
+    let hour = SignedDuration::from_hours(1);
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    hand_run_pull_request(&harness, &fake, 1);
+    list_on_github(&fake, &[1]);
+    let kind = || listing_kind(&fake.gh());
+    let kept = looks_as_a_kept_lane_does(&harness, &fake, kind(), hour, |_| {});
+    assert_eq!(kept, said(&every_ten_minutes), "a call for each look");
+    let ((), capture) = support::captured(|| {
+        idle_in(&harness, &fake, kind(), hour, u32::MAX, |_| {});
+    });
+    let forever = idle_events(&capture);
+    assert_eq!(forever[..6], kept[..6], "one call for all looks");
+    assert!(forever.len() <= 7, "{forever:?}");
+}
+
+#[test]
+fn a_lane_started_again_while_idle_logs_its_reason_once() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    hand_run_pull_request(&harness, &fake, 1);
+    list_on_github(&fake, &[1]);
+    for _ in 0..2 {
+        let kind = listing_kind(&fake.gh());
+        let stretch = SignedDuration::from_mins(5);
+        assert_eq!(
+            looks_as_a_kept_lane_does(&harness, &fake, kind, stretch, |_| {}),
+            said(&[(HELD_ELSEWHERE, 0)])
+        );
+    }
+}
+
+#[test]
+fn a_lane_logs_each_change_of_reason_at_once_and_its_whole_idle_time_when_it_takes_a_unit() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    hand_run_pull_request(&harness, &fake, 1);
+    let mut waiting = Vec::new();
+    let minute = SignedDuration::from_mins(1);
+    let events = looks_as_a_kept_lane_does(
+        &harness,
+        &fake,
+        listing_kind(&fake.gh()),
+        minute * 30,
+        |since| {
+            if since == minute * 2 {
+                list_on_github(&fake, &[1]);
+            } else if since == minute * 7 {
+                waiting = fill_the_landing_queue(&harness);
+                let db = harness.db.clone();
+                let freed_at = harness.clock.now() + minute * 13;
+                let first = waiting[0];
+                harness.clock.on_sleep(move |now| {
+                    let mut store = Store::open(&db, Uuid::from_u128(support::STORE_ID)).unwrap();
+                    let mut tracker = Tracker::new(&mut store);
+                    if now >= freed_at && tracker.show(first).unwrap().0.state == State::ReadyToLand
+                    {
+                        tracker.park(first, "out of the way", now).unwrap();
+                        tracker.add("grind", "", ISSUE_KIND, now).unwrap();
+                    }
+                });
+            }
+        },
+    );
+    harness.clock.clear_on_sleep();
+    assert_eq!(
+        events,
+        said(&[
+            ("lane.nothing_to_take", 0),
+            (HELD_ELSEWHERE, 2),
+            ("lane.queue_full", 7),
+            ("lane.queue_full", 17),
+            ("lane.idle_ended", 20),
+        ])
+    );
+}
+
 fn fill_the_landing_queue(harness: &Harness) -> Vec<UnitId> {
     let now = harness.clock.now();
     let commit = support::remote_head(harness);
@@ -3097,7 +3231,7 @@ fn looks_with_a_full_queue(kind: LaneKind, harness: &Harness, fake: &FakeGh) {
         .filter(|args| claims_or_reaches_the_remote(args))
         .collect();
     assert!(git.is_empty(), "{name}: {git:?}");
-    assert!(full.len() >= 5, "{name}: one per look: {full:?}");
+    assert_eq!(full.len(), 1, "{name}: one for all its looks: {full:?}");
     let held = format!("{} candidates for the lander", tracker::DEFAULT_QUEUE_CAP);
     assert!(
         full.iter().all(|full| full["waits"].contains(&held)),
@@ -3196,7 +3330,7 @@ fn a_lane_that_waits_at_the_cap_claims_at_its_next_look_once_the_run_is_given_a_
         (raised_after..=raised_after + IDLE).contains(&claimed),
         "claimed after {claimed:?}"
     );
-    assert!(seen.waited_for.len() >= 5, "{:?}", seen.waited_for);
+    assert_eq!(seen.waited_for.len(), 1, "{:?}", seen.waited_for);
     for waits in &seen.waited_for {
         assert!(waits.contains("full at the factory's cap of 10"), "{waits}");
     }

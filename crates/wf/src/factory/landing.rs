@@ -28,6 +28,7 @@ impl Factory {
         let root = crate::logging::main_checkout().context(
             "a lander works the main git checkout of the directory it runs in, even from one of its worktrees",
         )?;
+        self.refuse_no_base_to_land_on(crate::up::Starting::Lander, &root)?;
         let os = os::job_runner();
         let clock = SystemClock;
         let mut store = open_store(state_dir, clock.now())?;

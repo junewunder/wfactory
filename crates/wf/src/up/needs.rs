@@ -34,28 +34,32 @@ pub fn warn_about_older_wf() {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Starting {
     Run,
-    LaneByHand,
+    Lane,
+    Lander,
 }
 
 impl Starting {
     fn command(self) -> &'static str {
         match self {
             Starting::Run => "up",
-            Starting::LaneByHand => "lane",
+            Starting::Lane => "lane",
+            Starting::Lander => "lander",
         }
     }
 
     fn did_nothing(self) -> &'static str {
         match self {
             Starting::Run => "up started nothing",
-            Starting::LaneByHand => "the lane claimed nothing",
+            Starting::Lane => "the lane claimed nothing",
+            Starting::Lander => "the lander landed nothing",
         }
     }
 
     fn path_searched(self) -> &'static str {
         match self {
             Starting::Run => "the PATH the keeper gets",
-            Starting::LaneByHand => "the PATH the lane's sessions get",
+            Starting::Lane => "the PATH the lane's sessions get",
+            Starting::Lander => "the PATH the lander's checks get",
         }
     }
 }
@@ -84,6 +88,56 @@ pub fn unrunnable_requirement(
     })
 }
 
+const BRANCHES_NAMED: usize = 10;
+const NAME_ANOTHER: &str = "name the ones to land on with .remote(REMOTE, BRANCH) on the factory";
+
+pub fn no_base_to_land_on(
+    starting: Starting,
+    repo: &lane::Repo,
+    base: &lane::BaseOnRemote,
+) -> Option<String> {
+    let lane::Repo {
+        root,
+        remote,
+        branch,
+    } = repo;
+    let in_the_checkout = |args: &[&str]| {
+        let root = root.to_string_lossy();
+        let words = ["git", "-C", &root].into_iter().chain(args.iter().copied());
+        lane::shell_join(&words.map(String::from).collect::<Vec<_>>())
+    };
+    let why = match base {
+        lane::BaseOnRemote::Found | lane::BaseOnRemote::NotTold { .. } => return None,
+        lane::BaseOnRemote::NoSuchRemote => format!(
+            "this checkout has no remote {remote}. Add it with {}, or {NAME_ANOTHER}",
+            in_the_checkout(&["remote", "add", remote, "URL"])
+        ),
+        lane::BaseOnRemote::NoBranchesYet => format!(
+            "the remote {remote} is empty. Push the branch first, with {}",
+            in_the_checkout(&["push", remote, &format!("HEAD:refs/heads/{branch}")])
+        ),
+        lane::BaseOnRemote::NoSuchBranch { default_first } => {
+            let named = default_first
+                .iter()
+                .take(BRANCHES_NAMED)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let more = match default_first.len().saturating_sub(BRANCHES_NAMED) {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            format!(
+                "the remote {remote} has no branch {branch}. It has {named}{more}. Push {branch} to it, or {NAME_ANOTHER}"
+            )
+        }
+    };
+    Some(format!(
+        "{}: the factory lands on {remote}/{branch}, and {why}",
+        starting.did_nothing()
+    ))
+}
+
 pub fn missing_github_sign_in(host: &str) -> String {
     format!(
         "up started nothing: the factory's lanes work with GitHub, and gh holds no sign-in for {host} that they can use. Run gh auth login --hostname {host}, then up again. A GH_TOKEN set only in this shell does not reach the lanes"
@@ -109,6 +163,19 @@ mod tests {
 
     fn unrunnable_requirement(program: &str, path: Option<&str>) -> Option<String> {
         super::unrunnable_requirement(Starting::Run, program, path)
+    }
+
+    #[test]
+    fn a_remote_with_many_branches_has_its_first_ones_named_and_the_rest_counted() {
+        let base = lane::BaseOnRemote::NoSuchBranch {
+            default_first: (1..=12).map(|n| format!("b{n}")).collect(),
+        };
+        let repo = lane::Repo::new(Path::new("/r"));
+        let refused = super::no_base_to_land_on(Starting::Run, &repo, &base).unwrap();
+        assert!(
+            refused.contains("It has b1, b2,") && refused.contains("b10 and 2 more."),
+            "{refused}"
+        );
     }
 
     #[test]

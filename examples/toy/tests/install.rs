@@ -41,6 +41,12 @@ fn checkout(dir: &Path) {
     std::fs::write(dir.join("examples/toy/Cargo.toml"), "").unwrap();
 }
 
+fn make_an_empty_state(home: &Path) {
+    let state = home.join("state");
+    std::fs::create_dir(&state).unwrap();
+    drop(store::Store::open(&state.join("state.db"), uuid::Uuid::now_v7()).unwrap());
+}
+
 #[test]
 fn install_puts_a_shim_naming_the_toys_manifest_and_binary_in_local_bin() {
     let home = tempfile::tempdir().unwrap();
@@ -68,6 +74,7 @@ fn status_names_mcp_install_until_it_has_written_the_wf_entry() {
     let repo = home.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     checkout(&repo);
+    make_an_empty_state(home.path());
     let before = toy(&repo, home.path(), &["status"]);
     assert!(before.status.success(), "{}", said(&before));
     assert!(
@@ -124,6 +131,7 @@ fn status_outside_the_factorys_repo_says_nothing_of_mcp_json() {
             .unwrap()
             .success()
     );
+    make_an_empty_state(home.path());
     let shown = toy(&repo, home.path(), &["status"]);
     assert!(shown.status.success(), "{}", said(&shown));
     assert!(!said(&shown).contains(".mcp.json"), "{}", said(&shown));

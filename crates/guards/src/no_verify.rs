@@ -65,6 +65,7 @@ pub fn guard() -> Guard {
                 "cd a && git push --no-verify",
                 "git -C a push origin HEAD --no-verify",
                 "bash -c 'git push --no-verify'",
+                "!(git push --no-verify)",
             ]
             .map(Example::runs)
             .into(),
