@@ -95,6 +95,7 @@ const KIND: &str = "issue";
 const PREVIOUS: &str = "previous.json";
 const GATE_TIME_LIMIT: SignedDuration = SignedDuration::from_mins(30);
 const GATE_STATUS: &str = "wfactory/xtask";
+const STACK_QUICK_CHECK: &str = "xtask_quick";
 const FULL_CHECK_SLOT: &str = "full-check";
 const STACK_GATE_MEMORY: u64 = 8 << 30;
 const MAX_SESSIONS: u32 = 40;
@@ -127,7 +128,9 @@ fn factory_asked_for() -> Result<Factory, String> {
         Some(trial) => trial.factory(),
         None => usual_factory()?,
     };
-    factory = factory.command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove);
+    factory = factory
+        .command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove)
+        .keeps_the_choice_of_worker(&providers::how_to_choose_one());
     if let Some(share) = share {
         factory = share.register(factory, efforts.codex);
     }
@@ -231,6 +234,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = recaps::register(factory);
     if std::env::var_os(lane::WF_UNIT).is_none() {
         factory = recaps::register_hook(together::register(factory));
+        factory = recaps::register_pointed_at(factory);
     }
     factory = settle_conflict::register(factory);
     factory = culprit::register(factory);
@@ -361,7 +365,7 @@ fn stack_gate() -> RunCheck {
 
 fn stack_quick_check() -> RunCheck {
     RunCheck {
-        name: String::from("xtask_quick"),
+        name: String::from(STACK_QUICK_CHECK),
         command: ["cargo", "--locked", "xtask", "quick"]
             .map(String::from)
             .into(),

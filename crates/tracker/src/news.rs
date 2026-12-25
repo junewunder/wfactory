@@ -552,7 +552,8 @@ fn broken_put_backs(conn: &Connection) -> Result<Vec<PutBack>, Error> {
 fn landings(conn: &Connection) -> Result<Vec<Landing>, Error> {
     let landed_by_pull_request = format!(
         "SELECT json_extract(effect.input, '$.commit') FROM effect
-         WHERE effect.unit = transition.subject AND effect.attempt = {ATTEMPT_OF_TRANSITION}
+         WHERE effect.unit = transition.subject
+           AND (transition.event = ?5 OR effect.attempt = {ATTEMPT_OF_TRANSITION})
            AND effect.result IS NOT NULL
            AND (effect.kind = ?3 OR (effect.kind = 'push' AND json_extract(effect.result, '$.push') = 'landed'))
          ORDER BY effect.id DESC LIMIT 1"
@@ -565,7 +566,7 @@ fn landings(conn: &Connection) -> Result<Vec<Landing>, Error> {
              LEFT JOIN candidate ON candidate.id = json_extract(transition.detail, '$.candidate')
              WHERE transition.machine = ?1
                AND (transition.event = ?2
-                 OR (transition.event = ?4 AND EXISTS ({landed_by_pull_request})))
+                 OR (transition.event IN (?4, ?5) AND EXISTS ({landed_by_pull_request})))
              ORDER BY transition.id"
         ))?
         .query_map(
@@ -573,7 +574,8 @@ fn landings(conn: &Connection) -> Result<Vec<Landing>, Error> {
                 State::NAME,
                 Event::Land.to_string(),
                 crate::PULL_REQUEST_LANDED_STEP,
-                Event::Finish.to_string()
+                Event::Finish.to_string(),
+                Event::Settle.to_string()
             ],
             |row| {
                 Ok((
@@ -954,7 +956,7 @@ fn read(
             "SELECT transition.id, transition.subject, unit.title, transition.at, transition.event, transition.note
              FROM transition JOIN unit ON unit.id = transition.subject
              WHERE transition.machine = ?1 AND transition.id > ?2 AND transition.id <= ?3
-               AND transition.event IN ('escalate', 'finish', 'refuse', 'release', 'put_back', 'expire', 'hand_off', 'land')
+               AND transition.event IN ('escalate', 'finish', 'refuse', 'release', 'put_back', 'expire', 'hand_off', 'land', 'vouch')
              ORDER BY transition.id",
         )?
         .query_map(
@@ -1006,7 +1008,9 @@ fn read(
             && !told_elsewhere(conn, &unserved, moved.id, cursor)?
         {
             kinds.push(NewsKind::HandedBack);
-        } else if event(Event::Finish) && !landed.iter().any(|landing| landing.id == moved.id) {
+        } else if event(Event::Vouch)
+            || (event(Event::Finish) && !landed.iter().any(|landing| landing.id == moved.id))
+        {
             kinds.push(NewsKind::Finished);
         }
         for kind in kinds {

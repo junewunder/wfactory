@@ -137,6 +137,7 @@ impl FactoryCommand {
             FactoryCommand::Resize { note, .. } => (OwnerAction::Resize, note),
             FactoryCommand::Down(args) => (OwnerAction::Down, &args.note),
             FactoryCommand::Hold(args) => (OwnerAction::Hold, &args.note),
+            FactoryCommand::RepairNote { note, .. } => (OwnerAction::RepairNote, note),
             FactoryCommand::GoOn { note } => (OwnerAction::GoOn, note),
             FactoryCommand::GoalLane(command) => return Some(command.owner_act()),
             FactoryCommand::Settings(command) => return command.owner_act(),
@@ -172,6 +173,28 @@ pub enum FactoryCommand {
     HandOver {
         #[arg(value_name = "NUMBER", value_parser = clap::value_parser!(u64).range(1..), help = "The pull request's number")]
         pull_request: u64,
+    },
+    #[command(
+        about = "Tell the session that repairs a unit's pull request what you know and its failed check does not say, or send a finished one back with a reason",
+        after_help = "For the change it clashed with, the line to write, or that this is the third time and the design is at fault. The text is a public comment on the pull request, which the lane that holds the unit reads from GitHub, so it works from any machine and names no machine or folder of yours. Your home folder is written as ~.\n\nThe next repair session gets it beside what the check printed, whether you say it before or after the stack lander sends the pull request back, and once only. A repair that has begun does not see it; the one after does. With a note waiting, that repair always starts a session, also when merging the branch in would have been enough. The note does not change which tests run again.\n\nWithout --send-back a note on a pull request that nothing has failed waits until something does. With it, the head gets a failed wf/stack-lander status that links to the note, and the unit resumes. A head that failed already, conflicts or has changes asked for is not failed again.\n\nIt says at how many earlier heads the stack lander or a note sent the pull request back. Refused are an empty text, a pull request that is not open, and one from a branch that is no unit's."
+    )]
+    RepairNote {
+        #[arg(value_name = "NUMBER", value_parser = clap::value_parser!(u64).range(1..), help = "The pull request's number")]
+        pull_request: u64,
+        #[arg(help = "What the repair session is to know, fit for the public to read")]
+        text: String,
+        #[arg(
+            long,
+            help = "Also send the pull request back now, when nothing has failed on its head"
+        )]
+        send_back: bool,
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why you say it, for the log alone"
+        )]
+        note: String,
     },
     #[command(
         about = "Serve a session's tools over MCP on stdin and stdout: a lane's session gets its unit's, a session the owner started gets the factory's ground rules, the tools that need no unit, and take, which claims a unit for the session and runs its program there",

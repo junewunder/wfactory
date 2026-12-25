@@ -159,6 +159,7 @@ impl Factory {
         let state_dir = std::path::absolute(state_dir)?;
         let asked_at = clock.now();
         let up = self.up_asked(args, asked_at)?;
+        tracker::refuse_bad_settings(&up.session_settings, acting)?;
         let (until, by_kind) = (up.until, !args.kind.is_empty());
         let build = os::Build::running()?;
         if args.keep_settings {
@@ -205,7 +206,7 @@ impl Factory {
             Err(error) => return Err(error.context(crate::up::PREVIEW_FAILED)),
         };
         let claims = std::cell::RefCell::new(None);
-        let (in_flight, waited) = match args.when_quiet {
+        let (mut in_flight, waited) = match args.when_quiet {
             None => (first, None),
             Some(limit) => {
                 let limit_ends = asked_at.saturating_add(limit)?;
@@ -255,6 +256,7 @@ impl Factory {
             tracker::StopTime::Keep => in_flight.run.as_ref().and_then(|run| run.until),
         };
         if args.dry_run {
+            let was_set = std::mem::take(&mut in_flight.session_settings);
             return Ok(Upped::Previewed(
                 in_flight
                     .line(
@@ -264,7 +266,8 @@ impl Factory {
                         sign_ins_until(stop),
                         now,
                     )
-                    .telling_how_to_settle(settings.how_to_settle),
+                    .telling_how_to_settle(settings.how_to_settle)
+                    .telling_session_settings(&up.session_settings, &was_set),
             ));
         }
         if let Some(run) = waited.and_then(|waited| waited.stopped(in_flight.run.as_ref(), now)) {
@@ -352,6 +355,8 @@ impl Factory {
             drop(claims);
         }
         let sign_ins = sign_ins_until(opened.run.until);
+        let mut session_settings = opened.session_settings;
+        session_settings.retain(|setting| setting.value.is_for_a_session());
         Ok(Upped::Opened(Box::new(crate::up::UpLine {
             moves: !opened.new && !opened.run.on_build(&build),
             restarts: opened.run.on_build(&build) && !opened.run.passes_on(&environment),
@@ -364,6 +369,7 @@ impl Factory {
             sign_in_lost_at_reboot,
             build,
             unit_scopes: self.unit_scopes(),
+            session_settings: self.settings_shown(session_settings),
             settings: in_flight.changes.settings,
             beside_settings: in_flight.changes.beside_settings,
             ignored_settings: Vec::new(),
@@ -408,9 +414,15 @@ impl Factory {
                 .map_err(anyhow::Error::msg)?
                 .unwrap_or_default(),
             hours: args.hours.unwrap_or_default(),
+            queue_cap: args.queue_cap.unwrap_or_default(),
             only,
             grace: args.grace,
             stack_lander: args.stack_lander,
+            session_settings: self.new_settings(
+                args.model.as_deref(),
+                args.effort,
+                args.worker.as_deref(),
+            )?,
         })
     }
 
@@ -551,6 +563,29 @@ pub(super) mod tests {
             );
         }
         assert_eq!(open_run(dir.path()).unwrap().lanes, 1);
+    }
+
+    #[test]
+    fn up_with_only_a_queue_cap_sets_it_on_the_open_run_and_leaves_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = Scripted::new();
+        let first = ["--lanes", "2", "--only", "docs", "--until", "8h"];
+        up_said(&os, dir.path(), &first).unwrap();
+        let before = open_run(dir.path()).unwrap();
+        let said = up_said(&os, dir.path(), &["--queue-cap", "14"]).unwrap();
+        assert!(
+            said.contains("claiming nothing new while 14 wait to land"),
+            "{said}"
+        );
+        let raised = open_run(dir.path()).unwrap();
+        let expected = tracker::Run {
+            queue_cap: Some(14.try_into().unwrap()),
+            upped_at: raised.upped_at,
+            ..before.clone()
+        };
+        assert_eq!(raised, expected);
+        up_said(&os, dir.path(), &["--queue-cap", "factory"]).unwrap();
+        assert_eq!(open_run(dir.path()).unwrap().queue_cap, None);
     }
 
     #[test]

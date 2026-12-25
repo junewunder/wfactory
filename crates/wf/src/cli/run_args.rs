@@ -1,9 +1,10 @@
-use clap::Args;
+use clap::{ArgGroup, Args};
 use jiff::SignedDuration;
 
 use super::parsers::{parse_grantable, parse_kind_count, parse_only_label};
 
 #[derive(Debug, Args)]
+#[command(group = ArgGroup::new("session_setting").multiple(true).args(["model", "effort"]))]
 pub struct UpArgs {
     #[arg(
         long,
@@ -27,6 +28,13 @@ pub struct UpArgs {
         help = "Lanes start new work only between these times of the day in this machine's time zone, such as 22:00-08:00, or none for all day. Outside them the run stays open: sessions running then go on, what was started finishes and lands, and lanes claim again when the hours begin. status says until when. --until still ends the run. A new run has none, an open run keeps its own"
     )]
     pub hours: Option<tracker::ClaimHours>,
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = crate::up::parse_queue_cap,
+        help = "Lanes claim nothing new while this many changes wait to land, such as 14, or factory for the number the factory sets. On an open run each lane goes by it from its next look. A lower number hands nothing back: lanes only wait for longer. A new run has none of its own, an open run keeps its own"
+    )]
+    pub queue_cap: Option<tracker::NewQueueCap>,
     #[arg(
         long,
         value_name = "LABEL",
@@ -83,7 +91,26 @@ pub struct UpArgs {
     pub stack_lander: Option<bool>,
     #[arg(
         long,
-        conflicts_with_all = ["lanes", "kind", "until", "hours", "only", "grace", "hand_back", "when_quiet", "hold_claims", "change_setting", "keep_settings", "stack_lander"],
+        value_name = "MODEL",
+        help = "The model the run's sessions start with, as settings set --model takes it: it is there before a lane claims, ends with the run, and needs --note, and --worker in a factory with more than one worker. An open run keeps what is not named, and a session that runs keeps what it started with"
+    )]
+    pub model: Option<String>,
+    #[arg(
+        long,
+        value_name = "EFFORT",
+        help = "How hard the model thinks in the run's sessions: low, medium, high, xhigh or max. It is set as --model is, for every worker unless --worker names one"
+    )]
+    pub effort: Option<tracker::Effort>,
+    #[arg(
+        long,
+        value_name = "WORKER",
+        requires = "session_setting",
+        help = "Set --model and --effort only for sessions of this worker, by the name the factory gave it, or default for the one with no name"
+    )]
+    pub worker: Option<String>,
+    #[arg(
+        long,
+        conflicts_with_all = ["lanes", "kind", "until", "hours", "queue_cap", "only", "grace", "hand_back", "when_quiet", "hold_claims", "change_setting", "keep_settings", "stack_lander", "model", "effort", "worker"],
         help = "Move the open run back to the wf build it was on before its last move, and to the store as it stood then, which status names. It stops the lanes, landers and every session started since, brings the kept store up to date from the branches, pull requests, issues and the store it replaces, and starts the lanes on the kept wf build. A unit that landed since is done, and one with work on its branch or a pull request goes on from there or is left stuck for you with the reason. The run keeps the lanes, stop time and settings it has now. The store it replaces is set aside in set-aside in the state directory. Cut off partway, run it again to finish. With --dry-run it changes nothing and lists each unit that changed since and what becomes of it"
     )]
     pub back: bool,
@@ -91,7 +118,7 @@ pub struct UpArgs {
         long,
         alias = "why",
         default_value = "",
-        help = "Why the run starts or changes"
+        help = "Why the run starts or changes; needed with --model or --effort"
     )]
     pub note: String,
 }
@@ -230,6 +257,30 @@ mod tests {
                 refused.contains("22:00-08:00") && refused.contains("none"),
                 "{refused}"
             );
+        }
+    }
+
+    #[test]
+    fn up_takes_a_queue_cap_or_the_factorys_and_refuses_zero_with_the_way_to_stop_claiming() {
+        use clap::Parser;
+
+        use crate::cli::{FactoryCli, FactoryCommand};
+        let cap = |word: &str| {
+            let cli = FactoryCli::try_parse_from(["toy", "up", "--queue-cap", word])
+                .map_err(|refused| refused.to_string())?;
+            let FactoryCommand::Up(up) = cli.command else {
+                panic!("{cli:?}");
+            };
+            Ok::<_, String>(up.queue_cap)
+        };
+        let fourteen = tracker::NewQueueCap::Runs(14.try_into().unwrap());
+        assert_eq!(cap("14"), Ok(Some(fourteen)));
+        assert_eq!(cap("factory"), Ok(Some(tracker::NewQueueCap::Factorys)));
+        let zero = cap("0").unwrap_err();
+        assert!(zero.contains("use hold") && zero.contains("down"), "{zero}");
+        for wrong in ["none", "-1", "1.5"] {
+            let refused = cap(wrong).unwrap_err();
+            assert!(!refused.contains("use hold"), "{refused}");
         }
     }
 

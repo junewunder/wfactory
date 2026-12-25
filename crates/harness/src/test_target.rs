@@ -10,6 +10,7 @@ use crate::chosen_tests;
 pub const TEST_JOB: &str = "test";
 pub const ONE_TARGET: &str = "one Cargo target in this workspace, as -p PACKAGE --test NAME, -p PACKAGE --lib or -p PACKAGE --bin NAME";
 const STARTS_A_TARGET: &str = "-p";
+const PICKS_A_TARGET: [&str; 3] = ["--lib", "--test", "--bin"];
 const GOES_ON_TO_THE_NEXT_TARGET: &str = "--no-fail-fast";
 
 #[derive(Deserialize)]
@@ -84,16 +85,25 @@ pub fn job_target() -> JobTarget {
 pub fn has_the_form_of_targets(words: &[String]) -> bool {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     !words.is_empty()
-        && each_of(&words).all(|one| {
+        && each_of(&words).iter().all(|one| {
             matches!(
-                one,
+                one.as_slice(),
                 [STARTS_A_TARGET, _, "--lib"] | [STARTS_A_TARGET, _, "--test" | "--bin", _]
             )
         })
 }
 
-fn each_of<'a, 'w>(words: &'a [&'w str]) -> impl Iterator<Item = &'a [&'w str]> {
-    words.chunk_by(|_, next| *next != STARTS_A_TARGET)
+fn each_of<'w>(words: &[&'w str]) -> Vec<Vec<&'w str>> {
+    words
+        .chunk_by(|_, next| *next != STARTS_A_TARGET)
+        .flat_map(|of_a_package| match of_a_package {
+            [STARTS_A_TARGET, package, picked @ ..] if !picked.is_empty() => picked
+                .chunk_by(|_, next| !PICKS_A_TARGET.contains(next))
+                .map(|one| [&[STARTS_A_TARGET, *package], one].concat())
+                .collect(),
+            _ => vec![of_a_package.to_vec()],
+        })
+        .collect()
 }
 
 fn args(root: &Path, target: &str) -> Result<Vec<String>, String> {
@@ -520,6 +530,10 @@ mod tests {
                 "--no-fail-fast -p lane --lib --test check_runs",
             ),
             (
+                "-p lane --lib --test check_runs --test build",
+                "--no-fail-fast -p lane --lib --test check_runs --test build",
+            ),
+            (
                 "-p lane --test needs -p tracker --test needs",
                 "--no-fail-fast -p lane -p tracker --test needs",
             ),
@@ -589,8 +603,8 @@ mod tests {
                 "\"-p nope --lib\" names no package",
             ),
             (
-                "-p lane --test check_runs --test build",
-                "\"-p lane --test check_runs --test build\" is not one test target of lane",
+                "-p lane --test check_runs --test nope",
+                "\"-p lane --test nope\" is not one test target of lane",
             ),
             ("-p lane --lib -p -p goals --lib", "\"-p\" names no package"),
         ] {

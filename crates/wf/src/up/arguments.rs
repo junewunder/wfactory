@@ -1,3 +1,4 @@
+use std::num::NonZeroU32;
 use std::str::FromStr;
 
 use jiff::civil::{DateTime, Time};
@@ -15,6 +16,7 @@ pub enum Until {
 
 pub const NO_STOP_TIME: &str = "none";
 pub const NO_HOURS: &str = "none";
+pub const FACTORYS_QUEUE_CAP: &str = "factory";
 
 pub fn parse_until(text: &str) -> Result<Until, String> {
     if text == NO_STOP_TIME {
@@ -34,6 +36,24 @@ pub fn parse_hours(text: &str) -> Result<tracker::ClaimHours, String> {
     text.parse()
         .map(tracker::ClaimHours::Within)
         .map_err(|why| format!("{why}, or none to claim all day"))
+}
+
+pub fn parse_queue_cap(text: &str) -> Result<tracker::NewQueueCap, String> {
+    if text == FACTORYS_QUEUE_CAP {
+        return Ok(tracker::NewQueueCap::Factorys);
+    }
+    let number: u32 = text.parse().map_err(|_| {
+        format!(
+            "{text:?} is not a number of changes: give one such as 14, or {FACTORYS_QUEUE_CAP} for the number the factory sets"
+        )
+    })?;
+    NonZeroU32::new(number)
+        .map(tracker::NewQueueCap::Runs)
+        .ok_or_else(|| {
+            String::from(
+                "with 0 no lane could ever claim: to stop lanes claiming until go-on, use hold, and to end the run, use down",
+            )
+        })
 }
 
 pub fn parse_planned_time(text: &str) -> Result<Until, String> {

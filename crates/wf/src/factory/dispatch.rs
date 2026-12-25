@@ -149,6 +149,15 @@ impl Factory {
                     self.hand_over(*pull_request, clock(), out)
                 })
             }
+            FactoryCommand::RepairNote {
+                pull_request,
+                text,
+                send_back,
+                ..
+            } => crate::run(&cli.global, "repair-note", |_, _, out| {
+                let root = crate::logging::main_checkout()?;
+                self.repair_note((*pull_request, text, *send_back), root, &acting, out)
+            }),
             FactoryCommand::Up(args) => crate::run(&cli.global, "up", |state_dir, _, out| {
                 self.up(args, &acting, state_dir, out)
             }),
@@ -323,6 +332,7 @@ impl Factory {
             owner_checks: self.owner_checks.clone(),
             default_branch: self.default_branch(),
             memory_reserve: *self.memory_reserve,
+            answer_by: None,
             owner_jobs: self.owner_jobs.clone(),
             issue_queues: self.issue_queues(),
             out,

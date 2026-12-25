@@ -42,6 +42,8 @@ pub enum Event {
     Suspend,
     Resume,
     Note,
+    Settle,
+    Vouch,
 }
 
 use Event as E;
@@ -90,9 +92,13 @@ impl Machine for State {
         (S::Stuck, E::Park, S::Parked),
         (S::Stuck, E::Drop, S::Dropped),
         (S::Stuck, E::Note, S::Stuck),
+        (S::Stuck, E::Settle, S::Done),
+        (S::Stuck, E::Vouch, S::Done),
         (S::Parked, E::Unpark, S::Queued),
         (S::Parked, E::Drop, S::Dropped),
         (S::Parked, E::Note, S::Parked),
+        (S::Parked, E::Settle, S::Done),
+        (S::Parked, E::Vouch, S::Done),
     ];
 }
 
@@ -145,6 +151,20 @@ mod tests {
                 at_rest.then_some(state),
                 "{state}"
             );
+        }
+    }
+
+    #[test]
+    fn only_a_stuck_or_parked_unit_is_done_by_proof_that_it_landed_or_on_a_persons_word() {
+        for state in State::iter() {
+            let set_aside = matches!(state, State::Stuck | State::Parked);
+            for event in [Event::Settle, Event::Vouch] {
+                assert_eq!(
+                    step(state, event).ok(),
+                    set_aside.then_some(State::Done),
+                    "{state} {event}"
+                );
+            }
         }
     }
 

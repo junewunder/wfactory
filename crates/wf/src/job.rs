@@ -8,7 +8,7 @@ use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, JobId, Jobs, Policy, Request, WaitForRoom};
 use machines::Machine;
-use os::JobName;
+use os::{JobName, Ps};
 use serde::Serialize;
 use store::Transition;
 
@@ -16,12 +16,15 @@ use crate::cli::JobCommand;
 use crate::commands::{open_store, table};
 use crate::job_run::{self, Asked, NotRun, first_run_need};
 use crate::output::{Output, Render};
-use crate::room::{NamesFactoriesWithin, RoomShown, named_elsewhere, process_runs, queue_in_log};
+use crate::room::{NamesFactoriesWithin, RoomShown, named_elsewhere, queue_in_log};
 
 mod listed;
+mod running_for;
 
 pub use listed::LATEST_ENDED;
 use listed::{EndedShown, JobsListed};
+use running_for::RunningFor;
+pub use running_for::StepJob;
 
 pub const JOBS_DIR: &str = "jobs";
 pub const OWNER_ACTOR: &str = "owner";
@@ -156,12 +159,18 @@ fn executed(
             } else {
                 EndedShown::Latest
             };
-            out.show(&JobsListed::new(jobs.list(*state)?, ended_shown, now))?;
+            let listed = jobs.list(*state)?;
+            out.show(&JobsListed::read(&jobs, listed, ended_shown, now)?)?;
             Ok(ExitCode::SUCCESS)
         }
         JobCommand::Show { id } => {
             let (job, transitions) = jobs.show(JobId(*id))?;
-            out.show(&Shown { job, transitions })?;
+            let running = RunningFor::of(&jobs, &job, now)?;
+            out.show(&Shown {
+                job,
+                running,
+                transitions,
+            })?;
             Ok(ExitCode::SUCCESS)
         }
         JobCommand::Stop { id, note } => {
@@ -178,11 +187,8 @@ fn executed(
             Ok(ExitCode::SUCCESS)
         }
         JobCommand::Observe { id: None } => {
-            out.show(&JobsListed::new(
-                jobs.observe_all(now)?,
-                EndedShown::All,
-                now,
-            ))?;
+            let observed = jobs.observe_all(now)?;
+            out.show(&JobsListed::read(&jobs, observed, EndedShown::All, now)?)?;
             Ok(ExitCode::SUCCESS)
         }
         JobCommand::Wait { ids, timeout, poll } => {
@@ -215,7 +221,7 @@ fn executed(
                     room,
                     os.cores(),
                     os.admits(),
-                    queue_in_log(state_dir, &process_runs, now),
+                    queue_in_log(state_dir, &Ps::default(), now),
                     jobs.prefix(),
                     now,
                 )
@@ -548,6 +554,8 @@ impl Render for WaitedForTheFirst {
 #[derive(Debug, Serialize)]
 struct Shown {
     job: Job,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    running: Option<RunningFor>,
     transitions: Vec<Transition>,
 }
 
@@ -561,6 +569,9 @@ impl Render for Shown {
             format!("output: {}", job.spec.output.display()),
             format!("launched: {}", job.launched_at),
         ];
+        if let Some(running) = &self.running {
+            lines.push(format!("running: {}", running.in_words()));
+        }
         if let Some(weight) = job.spec.cpu_weight {
             lines.push(format!(
                 "processor weight: {weight}, where other jobs have {}",
@@ -678,7 +689,12 @@ mod tests {
                 .launch(&request, "test", jiff::Timestamp::UNIX_EPOCH)
                 .unwrap();
             let (job, transitions) = jobs.show(job.id).unwrap();
-            Shown { job, transitions }.human()
+            Shown {
+                job,
+                running: None,
+                transitions,
+            }
+            .human()
         };
         let merges = shown(true);
         assert!(

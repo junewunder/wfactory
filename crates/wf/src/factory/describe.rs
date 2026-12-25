@@ -329,6 +329,12 @@ impl Factory {
                 |percent| Amount::Percent(*percent),
             ),
             limit(
+                "keeps_the_choice_of_worker",
+                "whether only the factory picks workers, so settings set --use-worker is refused",
+                &self.keeps_the_choice_of_worker,
+                |how| Amount::Whether(how.is_some()),
+            ),
+            limit(
                 "holds_takes_while_paused",
                 "whether an owner's session waits out that pause too before it takes a unit",
                 &self.holds_takes_while_paused,

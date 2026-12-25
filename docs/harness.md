@@ -50,7 +50,11 @@ A session reaches the harness in one of two ways, through the same server, `<fac
   A factory can choose Claude Code, Codex CLI or its own worker for each step.
   A model alias such as `opus` lets the provider change the model between two sessions of one unit, so name a full model id when a change in quality or usage must have a commit behind it.
   `settings set` changes the model or effort for the open run, a kind of unit or one unit, over what the program and the worker name; each session reads it as it starts, and one that runs or has ended keeps its own.
+  `up --model` and `up --effort` set the same for the run they open or change, before its first lane claims.
   `settings set --pause-below` changes the share of a plan's usage at which lanes pause, for the open run and if you like for one provider; lanes read it at each look, so it also ends a pause.
+  `settings set --use-worker` sends sessions for which the program names no worker to another registered one, reviews too; the unit keeps its branch and work tree, and its next session starts a fresh conversation.
+  A program's `WorkerChoice` that gives a model and no worker's name means the default worker's model, so it is dropped when a setting gives the session to another.
+  A factory whose program must pick workers itself calls `Factory::keeps_the_choice_of_worker` with how to choose one, and the command answers with those words.
   A worker built with `pin_model()` changes its model only by a commit: `settings set` refuses it, a model set earlier no longer applies, and effort and a program's own choice for a step still count.
   Reviews always start fresh and read-only.
   With `ReviewAsk::asks_what_else`, a reviewer that asks for a fix is resumed once in its own session and asked what else in the same change it would refuse, within the time left of the review's limit.
@@ -60,7 +64,7 @@ A session reaches the harness in one of two ways, through the same server, `<fac
   A review that ends with `fix` gives its findings one by one, each as new, asked for or further, and says whether an earlier review asked for it already.
   With `cx.file_further_findings`, a further finding of any later review in the attempt no longer holds the change back, unless an earlier review asked for it.
   Once a review passes, the function you give files what was set aside since the last one that did; without it every finding holds.
-  This repo's factory files them as one proposed issue under the unit's own.
+  This repo's factory files them as one issue without `wf-ready` under the unit's own, and `unapproved` lists it until the owner approves it.
   The log counts them: `review.sorted` by kind and round, and `further_findings` on `pull_request.merged` and `land.ended` says how many a landed attempt filed.
   With `ReviewAsk::another_approach`, a reviewer may also answer that the design is wrong, saying why repairing the code will not do and what a new try has to do differently.
   Once reviews have sent the same try back `must_choose_after_fixes` times, the reviewer is told to choose: name the last fixes that finish the work, or ask for another approach.
@@ -95,6 +99,7 @@ Everything it promises nothing about is the factory's own Rust.
   A lane that finds only such issues skips its take function until the first wait ends, unless its kind, labels or local queue change.
   It still polls its own units at `--idle`.
   While as many changes wait to land as the factory's `queue_cap` allows, a lane skips its take function too, so a kind of lane that lists work elsewhere asks for no list until a place is free.
+  `up --queue-cap 14` sets another number for the run, which its lanes read at each look.
   A take by key always checks afresh.
 - Only checked work lands, on the commit the checks ran on.
   That covers what wf lands: a session allowed the whole shell can push with the owner's sign-in, and only a branch rule on the host refuses that.
@@ -196,6 +201,8 @@ Everything it promises nothing about is the factory's own Rust.
   It needs no full check first, waits like a unit's and lands in a stack with the others.
   Handing over sets the commit status `wf/handed-over` on the pull request's head, so a later push does not land until it is handed over again.
   One that conflicts with the branch, or fails the check twice alone, gets a comment with the reason and a failed `wf/stack-lander` status, and starts no unit.
+  What whoever oversees a run knows about a unit's pull request that was sent back, or will be, reaches its next repair session with `<factory> repair-note NUMBER TEXT`, from any machine; `--send-back` also fails a head nothing has refused.
+  A lane on a build older than that command reads only what a failed status links to, so there a note reaches it only with `--send-back` on a head nothing has failed.
   A stack lander that stays says every 5 minutes, in a ref on the remote, that it runs, so `hand-over` on any machine can tell when none does.
   A merge by hand throws away the check that runs: the log names it as `stack_lander.merged_by_hand`, with the time from the start of that stack's check in `checked_ms`.
   A gate check that opts in with `red_at_base` passes when it fails at the merge base too and the change adds no failure: by the names its pattern finds, or by exit code when it has no pattern.
@@ -496,7 +503,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    - something to tell or refuse at a set moment in every session, a lane's or one someone opened → a handler given to `Factory::on_hook`, at a session's start, a prompt, a tool call before and after it, a stop, or its end, where nothing can be told any more.
      `examples/hook-factory` shows each answer.
      All handlers run at once, and their answers are joined in the order registered.
-     Together they get a time limit at each moment, which `describe` shows and `Factory::hook_limits` changes.
+     Together they get a time limit at each moment, which `describe` shows and `Factory::hook_limits` changes; `Hand::time_left_to_answer` says how much of it a handler still has.
      At the limit the session gets the answers given so far, and the handlers still running end there.
      Whenever the hook ends, at the limit or sooner, wf kills every process a handler started and left running, so work meant to go on needs another way to run.
      If wf's own part, such as opening the log, is stuck for 2 seconds more, the hook ends with whatever it has said, so a refusal can be missed then.
@@ -559,6 +566,14 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Its writer runs as a unit of the service manager, since a hook stops every process its handlers started, so a stop does not wait for it.
      Checks are known by the commands of `Factory::owner_check` and `Factory::owner_job`, and by a short list of common test commands.
      Register the hook only where `lane::WF_UNIT` is not set, and add `recaps::RECAPS` and `together::CHANGED_FILES` to `facts::Keeping`.
+   - people who point a session at an earlier one, by its id or by a link to its chat → `recaps::register_pointed_at`, which adds that session's recap to the message for the agent, and the command that prints all of it.
+     A chat's id leads through T3 Code's store to the last session in it, and the text says how many came before.
+     All recaps of one message share `recaps::LONGEST_TOLD` letters, each shortened to fit; of more than ten sessions with something new to tell, those the person typed come first and the rest are counted.
+     A session of this repository is told of wherever its id stands, also in a pasted log.
+     A session of another repository is only named, and only where the person typed its id or attached its chat.
+     Words such as "yesterday's session" bring nothing, and neither does a message a program wrote.
+     A session told of once is told of again in the same conversation only when its recap changed; what is kept for that is its id and a SHA-256, never the message.
+     A session with no recap yet gets one made from its transcript, and where that takes more than three fifths of the time `hook_limits.prompt_sent` leaves, or fails, the text says so once and gives only the command.
    - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
      `crates/guards` holds ready-made ones.
      Its two in `earlier_edits` stop a `git add` or `git commit` that takes in changes older than the session, and warn when a file holds both older changes and the session's.
@@ -646,7 +661,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    A blocker must be closed as completed or its link removed.
    wf never spreads approval, neither to prerequisites nor to sub-issues.
    A factory's own program may approve what it files.
-   This repo's does so when a session splits an approved issue: once the blockers between the pieces are in place, each piece with no question for the owner gets the label if the split issue still has it, and a piece with a question stays `proposed`.
+   This repo's does so when a session splits an approved issue: once the blockers between the pieces are in place, each piece with no question for the owner gets the label if the split issue still has it, and a piece with a question stays without it, where `unapproved` lists it.
    A piece may be split again by the same rule, and one whose approval the owner removed is not approved again.
    The lane checks again before a new claim, including a retry.
    Removing approval does not cancel a running attempt.
@@ -700,7 +715,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Check the next batch for both use of the new job and disappearance of the detour: `friction compare NAME --tool JOB` counts both on each side of a date or a wf build, and says when too few sessions were judged to tell.
    To put the calls around a friction in an issue or an experiment, write them with `friction sample NAME --to FILE` and read the file before you publish it: logged calls and `friction show` hold paths, prompts and tokens.
    `friction draft NAME --to FILE` writes a whole issue the same way and files nothing: replace its marked **Done when** line with what the work must do.
-   The scheduled function `propose-experiments` files such a draft each day, labelled `proposed`, for the most widespread friction that has neither an experiment nor an issue.
+   The scheduled function `propose-experiments` files such a draft each day for the most widespread friction that has neither an experiment nor an issue.
+   The draft gets no `wf-ready`: `unapproved` lists the issues nobody has approved.
 
 ## Working inside a harness
 

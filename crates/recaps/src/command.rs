@@ -1,10 +1,12 @@
 use std::fs::File;
 use std::io::BufReader;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context;
 use clap::{Arg, ArgMatches, Command};
+use facts::NamedChecks;
+use jiff::Timestamp;
 use wf::Handler::WithoutStore;
 use wf::hook::App;
 use wf::{Factory, Hand};
@@ -18,6 +20,7 @@ use crate::recap::{Made, Recap};
 
 pub const SESSIONS: &str = "sessions";
 pub const WRITE: &str = "write";
+pub const SHOW: &str = "show";
 const ID: &str = "id";
 const FAILED: u8 = 1;
 
@@ -26,7 +29,7 @@ fn id() -> Arg {
 }
 
 pub fn register(factory: Factory) -> Factory {
-    let show = Command::new("show")
+    let show = Command::new(SHOW)
         .about("Print the recap of one session: what was asked, changed, checked and left open")
         .after_help("Prints the recap written after the session's last stop, or makes one from its transcript when none was written. It comes from the messages a person typed, the tool calls and their results, git and the files seen to change, never from what the agent said. What was not seen is left out or called not known. Passwords and tokens wf knows by their shape, their name or an ignored .env file are written as (hidden); others stay, so read it before you share it. facts forget removes the recap of a session.")
         .arg(id().help("The session's id, as facts list shows it"));
@@ -49,28 +52,51 @@ fn named(matches: &ArgMatches) -> Session {
     Session::new(App::ClaudeCode, id)
 }
 
+#[derive(Clone)]
+pub struct Maker {
+    state_dir: PathBuf,
+    checks: NamedChecks,
+    now: Timestamp,
+}
+
+impl Maker {
+    pub fn by(hand: &Hand<'_, ()>) -> Maker {
+        Maker {
+            state_dir: hand.state_dir().to_path_buf(),
+            checks: checks_to_know(hand),
+            now: hand.now(),
+        }
+    }
+
+    pub fn made_of(
+        &self,
+        transcript: &Path,
+        session: &Session,
+        made: Made,
+    ) -> anyhow::Result<Recap> {
+        let asked = Asked {
+            app: &session.app,
+            session: &session.id,
+            at: self.now,
+            made,
+        };
+        let evidence = File::open(transcript)
+            .and_then(|file| Evidence::read(BufReader::new(file), &self.checks))
+            .with_context(|| format!("cannot read the transcript {}", transcript.display()))?;
+        let note = Notes::in_state(&self.state_dir).of(session)?;
+        Ok(recap_of(&asked, &evidence, note.as_ref()))
+    }
+}
+
 fn made(hand: &Hand<'_, ()>, session: &Session, made: Made) -> anyhow::Result<Option<Recap>> {
-    let asked = Asked {
-        app: &session.app,
-        session: &session.id,
-        at: hand.now(),
-        made,
-    };
     let Some(projects) = lane::default_projects_dir() else {
         return Ok(None);
     };
     let Some(transcript) = together::transcript_of(&projects, &session.id)? else {
         return Ok(None);
     };
-    let evidence = read(&transcript, hand)?;
-    let note = Notes::in_state(hand.state_dir()).of(session)?;
-    Ok(Some(recap_of(&asked, &evidence, note.as_ref())))
-}
-
-fn read(transcript: &Path, hand: &Hand<'_, ()>) -> anyhow::Result<Evidence> {
-    File::open(transcript)
-        .and_then(|file| Evidence::read(BufReader::new(file), &checks_to_know(hand)))
-        .with_context(|| format!("cannot read the transcript {}", transcript.display()))
+    let maker = Maker::by(hand);
+    maker.made_of(&transcript, session, made).map(Some)
 }
 
 fn print_recap(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {

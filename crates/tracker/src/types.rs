@@ -7,6 +7,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
+use crate::QueueCap;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct UnitId(pub i64);
@@ -312,10 +314,10 @@ pub struct QueueHeld {
 }
 
 impl QueueHeld {
-    pub(crate) fn fills(self, cap: u32) -> bool {
+    pub(crate) fn fills(self, cap: QueueCap) -> bool {
         self.open_pull_requests
             .saturating_add(self.lander_candidates)
-            >= cap
+            >= cap.number()
     }
 }
 
@@ -341,9 +343,11 @@ impl Display for QueueHeld {
 pub enum Wait {
     Empty,
     QueueFull {
+        cap: QueueCap,
         held_by: QueueHeld,
     },
     QueueFullOnTheOwner {
+        cap: QueueCap,
         held_by: QueueHeld,
         on_the_owner: Vec<String>,
     },
@@ -370,15 +374,16 @@ impl Display for Wait {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Wait::Empty => write!(f, "nothing queued"),
-            Wait::QueueFull { held_by } => {
-                write!(f, "the landing queue is full, held by {held_by}")
+            Wait::QueueFull { cap, held_by } => {
+                write!(f, "the landing queue is full at {cap}, held by {held_by}")
             }
             Wait::QueueFullOnTheOwner {
+                cap,
                 held_by,
                 on_the_owner,
             } => write!(
                 f,
-                "the landing queue is full, held by {held_by}, and only the owner can empty it: {}",
+                "the landing queue is full at {cap}, held by {held_by}, and only the owner can empty it: {}",
                 on_the_owner.join("; ")
             ),
             Wait::Blocked {

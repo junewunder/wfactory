@@ -6,6 +6,9 @@ use crate::{Answer, Refused, says};
 
 const OF_THIS_REPOSITORY: &str = "repos/{owner}/{repo}/";
 const PUSHED_BY_FORCE: &str = "activity?ref=refs/heads/main&activity_type=force_push&";
+const NAMED_REPOSITORY: &str = "repos/o/r/collaborators/";
+const OWN_PERMISSION: &str = "viewerPermission";
+const PERMISSIONS_THAT_PUSH: [&str; 3] = ["ADMIN", "MAINTAIN", "WRITE"];
 const FIRST_COMMENT: usize = 7000;
 const CHECKS_OF_A_COMMIT: &str = "object(oid:$commit)";
 const ONLY_THE_VIEWER: &str = "{viewer{login __typename}}";
@@ -19,7 +22,16 @@ pub fn answers(github: &GitHub, path: &str, words: &Words) -> Answer {
     if path.starts_with("repos/") && path.contains("/statuses/") {
         return reports_a_status(github, last_part(path), words);
     }
+    if let Some(login) = path.strip_prefix("users/") {
+        return profile(github, login);
+    }
     let unknown = || Err(Refused::does_not_know(&format!("api {path}")));
+    if let Some(asked) = path.strip_prefix(NAMED_REPOSITORY) {
+        return match asked.strip_suffix("/permission") {
+            Some(login) => whole_permission(github, login),
+            None => unknown(),
+        };
+    }
     let Some(path) = path.strip_prefix(OF_THIS_REPOSITORY) else {
         return unknown();
     };
@@ -59,11 +71,44 @@ fn permission(github: &GitHub, login: &str) -> Answer {
     says(github.text_or(&format!("permission-{login}"), "write")?)
 }
 
+fn not_found() -> Refused {
+    Refused::because("gh: Not Found (HTTP 404)")
+}
+
+fn whole_permission(github: &GitHub, login: &str) -> Answer {
+    github.refuses_as_told_in("refuse-permission")?;
+    let own = github.text_or("viewer-permission", "WRITE")?;
+    if !PERMISSIONS_THAT_PUSH.contains(&own.as_str()) {
+        return Err(Refused::because(
+            "gh: Must have push access to view collaborator permission. (HTTP 403)",
+        ));
+    }
+    says(
+        github
+            .text(&format!("accounts/{login}"))?
+            .ok_or_else(not_found)?,
+    )
+}
+
+fn profile(github: &GitHub, login: &str) -> Answer {
+    let kind = github
+        .text(&format!("profiles/{login}"))?
+        .ok_or_else(not_found)?;
+    says(format!(r#"{{"login":"{login}","type":"{kind}"}}"#))
+}
+
 fn graphql(github: &GitHub, words: &Words) -> Answer {
     let asked = words.joined();
     let viewer = github.viewer()?;
     if held_issues::are_held(github) && asked.contains(held_issues::ASKS_FOR_RECORDS) {
         return held_issues::records(github, words, &viewer);
+    }
+    if asked.contains(OWN_PERMISSION) {
+        github.refuses_as_told_in("refuse-own-permission")?;
+        let own = github.text_or("viewer-permission", "WRITE")?;
+        return says(format!(
+            r#"{{"data":{{"viewer":{viewer},"repository":{{"viewerPermission":"{own}"}}}}}}"#
+        ));
     }
     if asked.contains("nodes(ids") {
         let mut nodes = Vec::new();
@@ -115,10 +160,26 @@ fn checks_of(github: &GitHub, commit: &str) -> Answer {
 }
 
 fn comments(github: &GitHub, number: &str, words: &Words) -> Answer {
+    let on_this_one = format!("comments_on-{number}");
+    let url = PullRequest::new(github, number).url()?;
+    if words.field("body").is_empty() {
+        let mut listed = github.files_in(&on_this_one)?;
+        listed.sort();
+        let mut shown = Vec::new();
+        for file in listed {
+            let comment = last_part(&file);
+            let text = quoted(&github.needed(&format!("comments/{comment}"))?);
+            shown.push(format!(
+                r#"{{"id":"IC_wf_{comment}","text":{text},"link":"{url}#issuecomment-{comment}"}}"#
+            ));
+        }
+        return says(shown.join("\n"));
+    }
+    github.makes_folder(&on_this_one)?;
     github.makes_folder("comments")?;
     let comment = FIRST_COMMENT + github.files_in("comments")?.len();
     github.write(&format!("comments/{comment}"), words.field("body"))?;
-    let url = PullRequest::new(github, number).url()?;
+    github.write(&format!("{on_this_one}/{comment}"), "")?;
     says(format!("{url}#issuecomment-{comment}"))
 }
 

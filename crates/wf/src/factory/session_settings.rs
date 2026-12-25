@@ -22,6 +22,7 @@ pub(super) fn settings_cleared(command: &SettingsCommand) -> ClearedSettings<'_>
             model,
             effort,
             worker,
+            use_worker,
             pause_below,
             provider,
             ..
@@ -31,6 +32,7 @@ pub(super) fn settings_cleared(command: &SettingsCommand) -> ClearedSettings<'_>
             model: *model,
             effort: *effort,
             pause_below: *pause_below,
+            use_worker: *use_worker,
         },
         SettingsCommand::Set { .. } | SettingsCommand::List => ClearedSettings::default(),
     }
@@ -84,6 +86,7 @@ impl Factory {
             model,
             effort,
             worker,
+            use_worker,
             pause_below,
             provider,
             ..
@@ -92,13 +95,15 @@ impl Factory {
             return Ok(Vec::new());
         };
         let mut new = self.new_settings(model.as_deref(), *effort, worker.as_deref())?;
+        if let Some(worker) = use_worker {
+            new.push(self.new_worker_to_use(worker)?);
+        }
         if let Some(percent) = *pause_below {
             new.push(self.new_pause_level(percent, provider.as_deref())?);
         }
         if let Some(kind) = &of.kind {
             self.refuse_unknown_kind(kind)?;
         }
-        tracker::check_new_settings(&new)?;
         Ok(new)
     }
 
@@ -153,6 +158,15 @@ impl Factory {
     }
 
     fn why_it_no_longer_applies(&self, setting: &Setting) -> Option<String> {
+        if let SettingValue::UseWorker(worker) = &setting.value {
+            return match self.how_to_choose_a_worker() {
+                Some(refused) => Some(refused),
+                None => self
+                    .refuse_unknown_worker(worker)
+                    .err()
+                    .map(|why| why.to_string()),
+            };
+        }
         let SettingValue::Model(_) = setting.value else {
             return None;
         };
@@ -162,6 +176,34 @@ impl Factory {
             "{} now pins the model of worker {worker} to {pinned} and changes it by a pull request",
             self.name
         ))
+    }
+
+    fn how_to_choose_a_worker(&self) -> Option<String> {
+        self.keeps_the_choice_of_worker
+            .as_ref()
+            .map(|how| format!("{} keeps the choice of worker to itself: {how}", self.name))
+    }
+
+    fn refuse_unknown_worker(&self, worker: &str) -> anyhow::Result<()> {
+        let workers = self.worker_names();
+        anyhow::ensure!(
+            workers.contains(&worker),
+            "{} has no worker {worker:?}: its workers are {}",
+            self.name,
+            workers.join(", ")
+        );
+        Ok(())
+    }
+
+    fn new_worker_to_use(&self, worker: &str) -> anyhow::Result<NewSetting> {
+        if let Some(refused) = self.how_to_choose_a_worker() {
+            anyhow::bail!(refused);
+        }
+        self.refuse_unknown_worker(worker)?;
+        Ok(NewSetting {
+            worker: None,
+            value: SettingValue::UseWorker(worker.to_owned()),
+        })
     }
 
     fn refuse_pinned_model(&self, worker: &str) -> anyhow::Result<()> {
@@ -228,7 +270,7 @@ impl Factory {
         })
     }
 
-    fn new_settings(
+    pub(super) fn new_settings(
         &self,
         model: Option<&str>,
         effort: Option<tracker::Effort>,
@@ -236,12 +278,7 @@ impl Factory {
     ) -> anyhow::Result<Vec<NewSetting>> {
         let workers = self.worker_names();
         if let Some(worker) = worker {
-            anyhow::ensure!(
-                workers.contains(&worker),
-                "{} has no worker {worker:?}: its workers are {}",
-                self.name,
-                workers.join(", ")
-            );
+            self.refuse_unknown_worker(worker)?;
         }
         let model = model
             .map(|model| {

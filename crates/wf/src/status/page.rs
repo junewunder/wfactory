@@ -481,6 +481,9 @@ impl<'a> Page<'a> {
                 line.step.as_deref(),
                 line.since,
             );
+            if let Some(job) = &line.step_job {
+                html.quiet(&capitalized(&job.in_words()));
+            }
             for session in self.status.sessions_of(line) {
                 self.session(html, session);
             }

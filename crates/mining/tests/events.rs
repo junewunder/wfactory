@@ -52,6 +52,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "check.tried_by_owner_session",
     "conflict.session_ended",
     "copy.made",
+    "handover.runs_again",
     "job.looked_in_on",
     "job.stopped_left_by_owner_session",
     "job.taken_over_by_owner_session",
@@ -95,6 +96,7 @@ const HOLD_WORDS_OF_NO_SESSION: &[&str] = &[
 ];
 
 const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
+    "at.not_settled: a planned command whose process is gone may still be shown as planned or running",
     "at.timer_left: it finds its command ended and runs nothing",
     "awake.not_held",
     "awake.not_needed",
@@ -235,9 +237,18 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "pull_request.merged_files_unknown",
     "pull_request.not_handed_over",
     "pull_request.not_written_again",
+    "pull_request.repair_notes_unread",
     "readiness.refused",
+    "recap.chats_unread",
+    "recap.kept_unread",
+    "recap.not_made",
     "recap.not_written",
+    "recap.state_unread",
+    "recap.told_not_kept",
+    "recap.told_unread",
+    "recap.transcript_unread",
     "restore.timer_left: it finds its command ended and runs nothing",
+    "roles.not_shared",
     "run.branch_kept",
     "run.lane_left_down",
     "run.left_wait_unread",
@@ -453,6 +464,10 @@ const WRITERS: &[(&str, Words)] = &[
         "crates/lane/src/review.rs",
         Words::NotKept("the paths a review changed"),
     ),
+    (
+        "crates/lane/src/roles.rs",
+        Words::NotKept("the roles GitHub says accounts have in a repository"),
+    ),
     ("crates/lane/src/session.rs", Words::KeptIn("prompts")),
     (
         "crates/os/src/systemd.rs",
@@ -477,6 +492,10 @@ const WRITERS: &[(&str, Words)] = &[
     (
         "crates/test-factory/src/world.rs",
         Words::NotKept("the repository a test makes, in its temporary folder"),
+    ),
+    (
+        "crates/test-github/src/fake_gh.rs",
+        Words::NotKept("what a test's stand-in for GitHub answers, in its temporary folder"),
     ),
     (
         "crates/wf/src/factory/unapproved_tests.rs",
@@ -526,6 +545,7 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/mining/src/picked.rs", None),
     ("crates/recaps/src/command.rs", Some(&recaps::RECAPS)),
     ("crates/recaps/src/evidence.rs", Some(&recaps::RECAPS)),
+    ("crates/recaps/src/pointed.rs", Some(&recaps::RECAPS)),
     ("crates/together/src/asked.rs", None),
     ("crates/wf/src/commands/reports.rs", None),
     ("crates/wf/src/report.rs", None),

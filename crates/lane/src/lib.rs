@@ -23,6 +23,7 @@ mod clean;
 mod clock;
 mod codex;
 mod command;
+mod commit_title;
 mod divergence;
 mod draft_close;
 mod entries;
@@ -94,9 +95,11 @@ mod recorded;
 mod red_at_base;
 mod references;
 mod repair_again;
+mod repair_note;
 mod resolver;
 mod review;
 mod reviewed_before;
+mod roles;
 mod run;
 mod run_times;
 mod scope;
@@ -266,13 +269,13 @@ pub use crate::lander::{
 pub use crate::lander_of::LanderOf;
 pub use crate::landing_watch::last_landing_of_any;
 pub use crate::latest_call::{INPUT_START_CHARS, LatestCall, STREAM_END_BYTES, start_of_input};
-pub use crate::look_outside::{FoundOutside, LookOutside};
+pub use crate::look_outside::{FoundOutside, LookOutside, LookedForLanding};
 pub use crate::looks::{FailedLook, LOOKS_FILE, Looks, looks};
 pub use crate::lost_tools::{REVIEW_STANDS, SESSION_STANDS, TOOL_SERVER_ENDS};
 pub use crate::measure::Measured;
 pub use crate::missing_program::MISSING_PROGRAMS_FILE;
 pub use crate::name_pattern::{BadNamePattern, NamePattern};
-pub use crate::named_issues::{NamedIssue, issues_named_in};
+pub use crate::named_issues::{NamedIssue, issues_named_in, typed_by_hand};
 pub use crate::needed_checks::{
     FilesOfRun, NeededCheck, NeededChecks, OnTheseFiles, OwnerCheck, PATHS_NAMED_PER_CHECK,
 };
@@ -311,6 +314,9 @@ pub use crate::references::{Reference, Repository, without_scheme};
 pub use crate::repair_again::{
     AFTER_A_LOST_REPAIR, REPAIR_PAUSE_STEP, REPAIRS_ASKED_AGAIN, lost_in_words,
 };
+pub use crate::repair_note::{
+    NotedForRepair, REPAIR_NOTES_STEP, RepairDue, check_repair_note, note_for_repair,
+};
 pub use crate::resolver::{RESOLVE_STEP, ResolveFn, Resolver};
 pub use crate::review::{
     AnotherApproach, DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER,
@@ -318,6 +324,7 @@ pub use crate::review::{
     Reviewer, change_section, log_review_ended, review_prompt,
 };
 pub use crate::reviewed_before::{FixRound, SINCE_REVIEW_DIFF};
+pub use crate::roles::{AccountRole, May, ROLES_KEPT, Roles};
 pub use crate::run::{
     DIVERGED, LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of, two_builds_at_work,
 };
@@ -362,7 +369,10 @@ pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
 };
 pub use crate::submit::{Submitted, Submitter, submit, submit_fix, submit_waits};
-pub use crate::t3::{NotCopied, T3_HOME_VAR, T3_STORE, thread_calls};
+pub use crate::t3::{
+    NotCopied, T3_CLAUDE_DRIVER, T3_HOME_VAR, T3_SESSIONS_TABLE, T3_STORE, ThreadSession,
+    sessions_of_threads, thread_calls, threads_attached_to,
+};
 pub use crate::take::{ByKey, LaneKind, QUEUE_KIND, Take, TakeFailed, TakeFn, Took, take_by_key};
 pub use crate::taken_by::{
     CLAUDE_HOLDER_PREFIX, CLAUDE_SESSION_VAR, DEFAULT_OWNER_LEASE, Handing, Handover,
@@ -493,6 +503,7 @@ pub struct Settings {
     pub job_outputs_kept: jobs::OutputsKept,
     pub build: os::ThisBuild,
     pub resolvers: Vec<Resolver>,
+    pub keeps_worker_choice: bool,
 }
 
 impl Settings {
@@ -533,6 +544,7 @@ impl Settings {
             job_outputs_kept: jobs::DEFAULT_OUTPUTS_KEPT,
             build: build.into(),
             resolvers: Vec::new(),
+            keeps_worker_choice: false,
         }
     }
 }
@@ -926,7 +938,7 @@ impl<'a> Cx<'a> {
     }
 }
 
-pub(crate) fn step_tag(unit: UnitId, attempt: u32, seq: u32) -> String {
+pub fn step_tag(unit: UnitId, attempt: u32, seq: u32) -> String {
     format!("t{unit}.a{attempt}.s{seq}")
 }
 

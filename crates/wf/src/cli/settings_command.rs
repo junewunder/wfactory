@@ -19,8 +19,8 @@ pub struct SettingsOf {
 #[derive(Debug, Subcommand)]
 pub enum SettingsCommand {
     #[command(
-        about = "Set the model or the effort for the open run, a kind of unit or one unit, and for the open run the share of a plan's usage at which lanes pause",
-        after_help = "Without --kind or --unit it is for the open run, and ends with it. Setting a value again replaces it.\n\nA factory can pin a worker's model, and then the model changes by a pull request and is refused here; its effort can still be set.\n\n--pause-below takes the place of the factory's pause_below while the run is open. Lanes and landers read it at each look, so one that is paused goes on within a minute once more than the level is left, and a higher level stops new sessions only: what runs finishes. At 0 nothing is kept back, and lanes still pause when the provider refuses a session."
+        about = "Set the model, the effort or the worker for the open run, a kind of unit or one unit, and for the open run the share of a plan's usage at which lanes pause",
+        after_help = "Without --kind or --unit it is for the open run, and ends with it. Setting a value again replaces it.\n\nA factory can pin a worker's model, and then the model changes by a pull request and is refused here; its effort can still be set.\n\n--use-worker sends sessions to another of the factory's workers, from the next one that starts, also one that waits for a paused plan. Such a session begins a new conversation in the same work tree. A step for which the program names a worker, or continues the conversation of one it named, stays there, and a model set for one worker is not passed to another. A factory can keep this choice to itself, and then says how to choose.\n\n--pause-below takes the place of the factory's pause_below while the run is open. Lanes and landers read it at each look, so one that is paused goes on within a minute once more than the level is left, and a higher level stops new sessions only: what runs finishes. At 0 nothing is kept back, and lanes still pause when the provider refuses a session."
     )]
     Set {
         #[command(flatten)]
@@ -28,7 +28,7 @@ pub enum SettingsCommand {
         #[arg(
             long,
             value_name = "MODEL",
-            required_unless_present_any = ["effort", "pause_below"],
+            required_unless_present_any = ["effort", "pause_below", "use_worker"],
             help = "The model, as the worker's program takes it; in a factory with more than one worker it needs --worker"
         )]
         model: Option<String>,
@@ -44,6 +44,12 @@ pub enum SettingsCommand {
             help = "Only for sessions of this worker, by the name the factory gave it, or default for the one with no name; an effort without it is for every worker"
         )]
         worker: Option<String>,
+        #[arg(
+            long,
+            value_name = "WORKER",
+            help = "Run sessions for which the program names no worker on this one, by the name the factory gave it, or default for the one with no name"
+        )]
+        use_worker: Option<String>,
         #[arg(
             long,
             value_name = "PERCENT",
@@ -64,12 +70,12 @@ pub enum SettingsCommand {
     },
     #[command(
         about = "List what is set, the narrowest first, with who set it, when and why",
-        after_help = "What a run set is listed while that run is open, and what a unit has until it is done or dropped. A model set before the factory pinned its worker's model is listed with why it no longer applies."
+        after_help = "What a run set is listed while that run is open, and what a unit has until it is done or dropped. A setting that the factory's code no longer lets count, such as a model set before its worker's model was pinned, is listed with why it no longer applies."
     )]
     List,
     #[command(
         about = "Take back what is set for the open run, a kind of unit or one unit, so the next wider setting counts again",
-        after_help = "Without --model, --effort or --pause-below it takes back all of them, without --worker what is set for any worker, and without --provider what is set for any provider."
+        after_help = "Without --model, --effort, --use-worker or --pause-below it takes back all of them, without --worker what is set for any worker, and without --provider what is set for any provider."
     )]
     Clear {
         #[command(flatten)]
@@ -78,6 +84,12 @@ pub enum SettingsCommand {
         model: bool,
         #[arg(long, help = "Take back the effort")]
         effort: bool,
+        #[arg(
+            long,
+            conflicts_with = "worker",
+            help = "Take back which worker sessions run on, so the program's choice or the default counts again"
+        )]
+        use_worker: bool,
         #[arg(
             long,
             help = "Take back the pause level, so the factory's counts again"
@@ -92,7 +104,7 @@ pub enum SettingsCommand {
         #[arg(
             long,
             value_name = "PROVIDER",
-            conflicts_with_all = ["model", "effort", "worker"],
+            conflicts_with_all = ["model", "effort", "worker", "use_worker"],
             help = "Take back only the pause level set with this --provider"
         )]
         provider: Option<String>,

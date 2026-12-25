@@ -21,10 +21,12 @@ mod launch;
 mod line;
 mod locks;
 mod logged;
+mod machine_folder;
 mod machine_name;
 mod memory;
 mod name;
 mod process;
+mod processes;
 mod program;
 mod promised;
 mod read;
@@ -75,10 +77,15 @@ pub use crate::launch::{LAUNCH_LIMITS, LaunchLimits, Placed, STALL_A_CALL_OUTLAS
 pub use crate::line::{InLine, MemoryHeld, Place, SaidInLine, Ticket};
 pub use crate::locks::{FlockHolders, PROC_LOCKS, parse_flock_holders, read_flock_holders};
 pub use crate::logged::{LOGGED_START_BYTES, LOGGED_WHOLE_BYTES, logged_argv};
+pub use crate::machine_folder::{System, machine_folder, runtime_dir};
 pub use crate::machine_name::machine_name;
 pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
 pub use crate::name::{BadName, JobName};
 pub use crate::process::Process;
+pub use crate::processes::{
+    ListedProcess, Processes, ProcessesUnread, Ps, START_READ_LATE_BY_AT_MOST, StartedProcess,
+    parse_ps,
+};
 pub use crate::program::{
     FoundProgram, NO_EXECUTABLE_FOUND, NOT_EXECUTED_EXIT, find_program, find_program_from,
     missing_program, write_program, write_program_with_mode,
@@ -87,7 +94,7 @@ pub use crate::promised::{
     ADMISSION_LOCK, ADMISSION_WAIT, ADMITTED_IN_ENV, Admission, Curve, Gate, JOB_PREFIX,
     LAUNCHED_AT_ENV, MEMORY_EARLIER_CURVE_ENV, MEMORY_EARLIER_HELD_ENV, MEMORY_EARLIER_PEAK_ENV,
     MEMORY_NEEDED_ENV, NotAdmitted, PROMISE_ENV, PROMISED_PROPERTIES, Promised, SLOTS_ENV,
-    parse_promised, runtime_dir,
+    parse_promised,
 };
 pub use crate::read::{READ_LIMITS, ReadLimits};
 pub use crate::reservation::{Reservation, Reserved};

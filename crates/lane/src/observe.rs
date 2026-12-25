@@ -108,7 +108,8 @@ impl Cx<'_> {
         workspace: &Workspace,
         choice: &WorkerChoice,
     ) -> Result<Option<Pause>, Stop> {
-        let worker = NamedWorker::of(choice.name.as_deref(), self.resolve(choice)?);
+        let given = self.choice_as_given(choice)?;
+        let worker = NamedWorker::of(given.name.as_deref(), self.resolve(&given)?);
         let missing = pause_of_worker(self.state_dir, worker, self.clock.now());
         let (settings, now) = (self.settings, self.clock.now());
         let by = tries_as(self.store, settings);

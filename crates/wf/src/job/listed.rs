@@ -1,10 +1,11 @@
 use std::cmp::Reverse;
 
 use jiff::Timestamp;
-use jobs::Job;
+use jobs::{Job, Jobs};
 use machines::Machine;
 use serde::Serialize;
 
+use super::running_for::RunningFor;
 use crate::commands::table;
 use crate::output::Render;
 use crate::report::cut;
@@ -23,9 +24,17 @@ pub enum EndedShown {
 }
 
 #[derive(Debug, Serialize)]
+struct Listed {
+    #[serde(flatten)]
+    job: Job,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    running: Option<RunningFor>,
+}
+
+#[derive(Debug, Serialize)]
 #[serde(transparent)]
 pub struct JobsListed {
-    jobs: Vec<Job>,
+    jobs: Vec<Listed>,
     #[serde(skip)]
     ended_shown: EndedShown,
     #[serde(skip)]
@@ -33,23 +42,40 @@ pub struct JobsListed {
 }
 
 impl JobsListed {
-    pub fn new(jobs: Vec<Job>, ended_shown: EndedShown, now: Timestamp) -> JobsListed {
-        JobsListed {
-            jobs,
+    pub fn read(
+        jobs: &Jobs<'_>,
+        listed: Vec<Job>,
+        ended_shown: EndedShown,
+        now: Timestamp,
+    ) -> anyhow::Result<JobsListed> {
+        let listed = listed
+            .into_iter()
+            .map(|job| {
+                let running = RunningFor::of(jobs, &job, now)?;
+                Ok(Listed { job, running })
+            })
+            .collect::<anyhow::Result<_>>()?;
+        Ok(JobsListed {
+            jobs: listed,
             ended_shown,
             now,
-        }
+        })
     }
 
-    fn row(&self, job: &Job) -> [String; 7] {
+    fn row(&self, Listed { job, running }: &Listed) -> [String; 8] {
         let dash = || String::from("-");
         let ran_until = job.ended_at.unwrap_or(self.now);
+        let ran_for = || since_in_words(ran_until.duration_since(job.launched_at));
         [
             job.id.to_string(),
             job.state.to_string(),
             job.tag.as_deref().map_or_else(dash, who_it_is_for),
             local_time(job.launched_at),
-            since_in_words(ran_until.duration_since(job.launched_at)),
+            running.as_ref().map_or_else(ran_for, RunningFor::time_cell),
+            running
+                .as_ref()
+                .and_then(RunningFor::earlier_cell)
+                .unwrap_or_else(dash),
             job.ending.as_ref().map_or_else(dash, |ending| {
                 start_of(&ending.ended.to_string(), ENDING_CHARS)
             }),
@@ -75,10 +101,12 @@ fn start_of(text: &str, chars: usize) -> String {
 
 impl Render for JobsListed {
     fn human(&self) -> String {
-        let (mut ended, mut going): (Vec<&Job>, Vec<&Job>) =
-            self.jobs.iter().partition(|job| job.state.is_final());
-        going.sort_by_key(|job| Reverse(job.id));
-        ended.sort_by_key(|job| Reverse((job.ended_at, job.id)));
+        let (mut ended, mut going): (Vec<&Listed>, Vec<&Listed>) = self
+            .jobs
+            .iter()
+            .partition(|listed| listed.job.state.is_final());
+        going.sort_by_key(|listed| Reverse(listed.job.id));
+        ended.sort_by_key(|listed| Reverse((listed.job.ended_at, listed.job.id)));
         let left_out = match self.ended_shown {
             EndedShown::Latest => ended.len().saturating_sub(LATEST_ENDED),
             EndedShown::All => 0,
@@ -86,7 +114,14 @@ impl Render for JobsListed {
         ended.truncate(ended.len() - left_out);
         let mut rows = vec![
             [
-                "ID", "STATE", "FOR", "STARTED", "RAN FOR", "ENDING", "COMMAND",
+                "ID",
+                "STATE",
+                "FOR",
+                "STARTED",
+                "RAN FOR",
+                "LAST GOOD RUNS",
+                "ENDING",
+                "COMMAND",
             ]
             .map(String::from),
         ];
@@ -153,8 +188,17 @@ mod tests {
         }
     }
 
+    fn read(jobs: &[Job], ended_shown: EndedShown) -> JobsListed {
+        let dir = tempfile::tempdir().unwrap();
+        let os = test_services::Scripted::new();
+        let mut store =
+            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let with_no_history = jobs::Jobs::new(&mut store, &os);
+        JobsListed::read(&with_no_history, jobs.to_vec(), ended_shown, at(10_000)).unwrap()
+    }
+
     fn listed(jobs: &[Job], ended_shown: EndedShown) -> String {
-        JobsListed::new(jobs.to_vec(), ended_shown, at(10_000)).human()
+        read(jobs, ended_shown).human()
     }
 
     fn ids(text: &str) -> Vec<i64> {
@@ -248,7 +292,14 @@ mod tests {
             cells,
             [
                 vec![
-                    "ID", "STATE", "FOR", "STARTED", "RAN FOR", "ENDING", "COMMAND"
+                    "ID",
+                    "STATE",
+                    "FOR",
+                    "STARTED",
+                    "RAN FOR",
+                    "LAST GOOD RUNS",
+                    "ENDING",
+                    "COMMAND"
                 ],
                 vec![
                     "9990",
@@ -256,6 +307,7 @@ mod tests {
                     "nightly",
                     &started[0],
                     "10s",
+                    "none",
                     "-",
                     "make"
                 ],
@@ -265,6 +317,7 @@ mod tests {
                     "unit 9 attempt 2",
                     &started[1],
                     "1m 5s",
+                    "-",
                     "exit code 0",
                     "make"
                 ],
@@ -275,10 +328,14 @@ mod tests {
     #[test]
     fn json_holds_every_job_whole_and_oldest_first() {
         let jobs = a_long_history();
-        let shown = JobsListed::new(jobs.clone(), EndedShown::Latest, at(10_000));
-        assert_eq!(
-            serde_json::to_value(shown).unwrap(),
-            serde_json::to_value(jobs).unwrap()
-        );
+        let mut shown = serde_json::to_value(read(&jobs, EndedShown::Latest)).unwrap();
+        let mut running = Vec::new();
+        for job in shown.as_array_mut().unwrap() {
+            if job.as_object_mut().unwrap().remove("running").is_some() {
+                running.push(job["id"].as_i64().unwrap());
+            }
+        }
+        assert_eq!(running, [1, 502], "only a job that runs has a running time");
+        assert_eq!(shown, serde_json::to_value(jobs).unwrap());
     }
 }

@@ -45,7 +45,12 @@ impl Factory {
         let tracker = Tracker::new(&mut store);
         let id = args.unit.unit(&tracker, repositories)?;
         let (unit, _) = tracker.show(id)?;
-        let ran = lane::sessions_ran(store.sql()?, state_dir, id)?;
+        let mut ran = lane::sessions_ran(store.sql()?, state_dir, id)?;
+        for unended in ran.iter_mut().filter(|ran| ran.recorded.is_none()) {
+            if let Some(worker) = self.worker_named_in(unended) {
+                unended.provider = worker.provider().to_owned();
+            }
+        }
         let asked = Asked {
             attempt: args.attempt,
             step: args.step,
@@ -78,12 +83,12 @@ impl Factory {
         Ok(())
     }
 
+    fn worker_named_in(&self, ran: &PastSession) -> Option<&AnyWorker> {
+        self.named_workers.get(ran.worker.name.as_deref()?)
+    }
+
     fn reader_of(&self, ran: &PastSession) -> Option<AnyWorker> {
-        let named = ran
-            .worker
-            .name
-            .as_ref()
-            .and_then(|name| self.named_workers.get(name));
+        let named = self.worker_named_in(ran);
         let wfs_own: [AnyWorker; 2] = [
             Arc::new(ClaudeCode::new(DEFAULT_MODEL)),
             Arc::new(Codex::new("")),

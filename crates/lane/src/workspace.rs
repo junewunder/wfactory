@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::commit_title::left_work_title;
 use crate::git::Git;
 use crate::land::Refusal;
 use crate::work::work_tree_of;
@@ -336,9 +337,15 @@ impl Cx<'_> {
             || format!("in {}", tree.display()),
             |(_, attempt)| format!("by attempt {attempt}"),
         );
+        let title = left_work_title(
+            self.store,
+            git,
+            tree,
+            &self.unit,
+            made_for.map_or(self.attempt, |(_, attempt)| attempt),
+        )?;
         let message = format!(
-            "{}\n\nWork left {left_by}, kept when attempt {} took the branch.",
-            self.commit_subject(),
+            "{title}\n\nWork left {left_by}, kept when attempt {} took the branch.",
             self.attempt
         );
         let git = made_for.map_or(*git, |(unit, attempt)| {
@@ -365,7 +372,14 @@ impl Cx<'_> {
         })
     }
 
-    fn keep_on(&self, git: &Git, branch: &str, start: &str, kept: &str) -> Result<String, Error> {
+    fn keep_on(
+        &self,
+        git: &Git,
+        branch: &str,
+        base: &str,
+        start: &str,
+        kept: &str,
+    ) -> Result<String, Error> {
         let root = &self.repo.root;
         let merged = git.ran(root, &["merge-tree", "--write-tree", start, kept])?;
         let (tree, merged) = match merged.code {
@@ -399,7 +413,7 @@ impl Cx<'_> {
         };
         let message = format!(
             "{}\n\nWork left on {branch} at {kept}, kept when attempt {} took the branch: {how}.",
-            self.commit_subject(),
+            self.kept_branch_title(branch, base, [start, kept])?,
             self.attempt
         );
         let mut args: Vec<&str> = crate::git::AUTHOR.to_vec();
@@ -509,7 +523,7 @@ impl Cx<'_> {
                         }
                         for kept in keep {
                             if !crate::pull_request::is_ancestor(&git, root, &kept, &start)? {
-                                start = self.keep_on(&git, &branch, &start, &kept)?;
+                                start = self.keep_on(&git, &branch, &base, &start, &kept)?;
                             }
                         }
                         git.run(root, &["branch", "-f", &branch, &start])?;

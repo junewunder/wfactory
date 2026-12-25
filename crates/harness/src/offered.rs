@@ -422,6 +422,10 @@ mod tests {
                 "with name test and target -p wfactory --test offered,",
             ),
             (
+                "cargo test -p lane --test check_runs --test build",
+                "with name test and target -p lane --test check_runs -p lane --test build,",
+            ),
+            (
                 "cargo test -p lane --test check_runs -p tracker --test news",
                 "with name test and target -p lane --test check_runs -p tracker --test news,",
             ),

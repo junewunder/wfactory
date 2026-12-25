@@ -6,6 +6,7 @@ use tracker::Run;
 
 use super::answers::logout_warning;
 use super::fates::{in_flight_lines, in_the_way};
+use super::session_settings::{SessionSettingChange, session_setting_change_lines};
 use super::settings::{
     EnvironmentChanges, SettingChange, beside_settings_line, ignored_settings_lines, setting_lines,
 };
@@ -26,6 +27,8 @@ pub struct InFlightLine {
     pub beside_settings: Vec<&'static str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ignored_settings: Vec<SettingChange>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub session_settings: Vec<SessionSettingChange>,
     #[serde(skip)]
     pub how_to_settle: Option<String>,
     pub hands_back: usize,
@@ -48,6 +51,7 @@ pub struct InFlight {
     pub changes: EnvironmentChanges,
     pub units: Vec<Preview>,
     pub grants: Vec<tracker::Grant>,
+    pub session_settings: Vec<tracker::Setting>,
 }
 
 impl InFlightLine {
@@ -58,6 +62,20 @@ impl InFlightLine {
     pub fn telling_how_to_settle(self, how_to_settle: Option<String>) -> InFlightLine {
         InFlightLine {
             how_to_settle,
+            ..self
+        }
+    }
+
+    pub fn telling_session_settings(
+        self,
+        new: &[tracker::NewSetting],
+        was_set: &[tracker::Setting],
+    ) -> InFlightLine {
+        InFlightLine {
+            session_settings: new
+                .iter()
+                .map(|new| SessionSettingChange::between(was_set, new))
+                .collect(),
             ..self
         }
     }
@@ -103,6 +121,7 @@ impl InFlight {
             diverges: self.diverges(),
             cannot_tell: self.holds_up() - self.hands_back() - self.diverges(),
             how_to_settle: None,
+            session_settings: Vec::new(),
             run_build: self
                 .run
                 .as_ref()
@@ -267,6 +286,7 @@ impl Render for InFlightLine {
         }
         text.extend(ignored_settings_lines(&self.ignored_settings));
         text.extend(beside_settings_line(&self.beside_settings));
+        text.push_str(&session_setting_change_lines(&self.session_settings));
         if let Some(how) = &self.how_to_settle {
             text.push_str(&format!("\nup refuses this as it was run. {how}"));
         }

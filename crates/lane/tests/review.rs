@@ -1397,9 +1397,27 @@ fn starting_over_puts_every_file_back_and_keeps_the_refused_commit_in_the_branch
     assert!(!refused.put_back);
 
     std::fs::write(workspace.path.join("left.txt"), "never handed in").unwrap();
-    cx.start_over(&workspace, &refused).unwrap();
     let base = support::remote_head(&harness);
     let in_tree = |args: &[&str]| support::git(&workspace.path, args);
+    let died = support::dying_before_the_result(&harness, || cx.start_over(&workspace, &refused));
+    assert!(died.is_err(), "{died:?}");
+    let head = in_tree(&["rev-parse", "HEAD"]);
+    let titles = in_tree(&["log", "--reverse", "--format=%s", &format!("{base}..")]);
+    assert_eq!(
+        titles.lines().collect::<Vec<_>>(),
+        [
+            "unit 1: fix the greeting",
+            "unit 1, attempt 1, session 1: Work left before a new try",
+            "unit 1, attempt 1, session 1: Start over from the base branch",
+        ]
+    );
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    assert_eq!(done_with(&mut cx, &workspace), first);
+    cx.review(&workspace, &first, &may_ask_for_another_approach())
+        .unwrap();
+    cx.start_over(&workspace, &refused).unwrap();
+    assert_eq!(in_tree(&["rev-parse", "HEAD"]), head);
     assert_eq!(in_tree(&["diff", "--name-only", &base]), "");
     assert_eq!(in_tree(&["status", "--porcelain"]), "");
     in_tree(&["merge-base", "--is-ancestor", first.commit(), "HEAD"]);

@@ -48,6 +48,7 @@ mod play;
 mod priorities;
 mod probes;
 mod questions;
+mod queue_cap;
 mod requeues;
 mod restored;
 mod runs;
@@ -55,6 +56,7 @@ mod schedule;
 mod scope_seats;
 mod seats;
 mod session_settings;
+mod settled;
 mod take_unit;
 mod told_messages;
 mod types;
@@ -82,8 +84,8 @@ use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::waits::{moving_without_the_owner, waiting_taken};
 
 pub use crate::acting::{
-    Acting, HoldChanged, LimitChanged, NO_STOP_TIME, OWNER_ACTED_EVENT, OwnerAction,
-    log_hold_changed, log_limit_changed,
+    Acting, HoldChanged, LimitChanged, NO_STOP_TIME, OWNER_ACTED_EVENT, OwnerAction, RepairNoted,
+    log_hold_changed, log_limit_changed, log_repair_noted,
 };
 pub use crate::attendance::{
     Attendance, Attended, Attends, OverseerWait, UNATTENDED_AFTER, attended, superseded_by,
@@ -169,6 +171,7 @@ pub use crate::questions::{
     Asked, answers, ask_in_session, asked_in, check_resolution, insert_question, load_question,
     log_question_added, past_answers, same_question,
 };
+pub use crate::queue_cap::{NewQueueCap, QueueCap};
 pub use crate::requeues::Requeued;
 pub use crate::restored::{HandedBack, settle_restored};
 pub use crate::runs::open_run as open_run_in;
@@ -187,9 +190,10 @@ pub use crate::scope_seats::{
 pub use crate::seats::{FIRST_PAUSE, LONGEST_PAUSE, Retrying};
 pub use crate::session_settings::{
     ClearedSettings, DEFAULT_WORKER, NewSetting, SessionSettings, SetFor, Setting, SettingPlace,
-    SettingValue, SettingsChanged, check_new_settings, keep_started_with, pause_setting,
-    session_settings, settings_in_force, started_with,
+    SettingValue, SettingsChanged, keep_started_with, pause_setting, refuse_bad_settings,
+    session_settings, settings_in_force, started_with, worker_setting,
 };
+pub use crate::settled::{ItsLanding, last_tries_to_land};
 pub use crate::take_unit::NotTaken;
 pub use crate::told_messages::{
     GivenIn, GivenTo, LONGEST_MESSAGE_BYTES, ToSession, ToldMessage, ToldMessages, check_message,
@@ -235,7 +239,7 @@ pub struct Tracker<'store> {
     max_attempts: u32,
     max_refusals: u32,
     max_put_backs: u32,
-    queue_cap: u32,
+    queue_cap: QueueCap,
     labels: LabelFilter,
     too_long: Vec<String>,
     fenced_keys: Option<String>,
@@ -263,7 +267,7 @@ impl<'store> Tracker<'store> {
             max_attempts: DEFAULT_MAX_ATTEMPTS,
             max_refusals: DEFAULT_MAX_REFUSALS,
             max_put_backs: DEFAULT_MAX_PUT_BACKS,
-            queue_cap: DEFAULT_QUEUE_CAP,
+            queue_cap: QueueCap::Factorys(DEFAULT_QUEUE_CAP),
             labels: LabelFilter::default(),
             too_long: Vec::new(),
             fenced_keys: None,
@@ -336,8 +340,8 @@ impl<'store> Tracker<'store> {
         self
     }
 
-    pub fn with_queue_cap(mut self, queue_cap: u32) -> Tracker<'store> {
-        self.queue_cap = queue_cap;
+    pub fn with_queue_cap(mut self, queue_cap: impl Into<QueueCap>) -> Tracker<'store> {
+        self.queue_cap = queue_cap.into();
         self
     }
 
@@ -508,7 +512,7 @@ impl<'store> Tracker<'store> {
                 },
             ),
             Some(_) if waiting.held_by.fills(queue_cap) => {
-                Err(queue_full(change.sql(), &waiting, now)?)
+                Err(queue_full(change.sql(), &waiting, queue_cap, now)?)
             }
             Some(id) => {
                 let hold = Hold {
@@ -540,7 +544,7 @@ impl<'store> Tracker<'store> {
         if !waiting.held_by.fills(self.queue_cap) {
             return Ok(None);
         }
-        queue_full(&snapshot, &waiting, now).map(Some)
+        queue_full(&snapshot, &waiting, self.queue_cap, now).map(Some)
     }
 
     pub fn renew(
@@ -1353,11 +1357,16 @@ fn waiting_to_land(conn: &Connection) -> Result<WaitingToLand, Error> {
     })
 }
 
-fn queue_full(conn: &Connection, waiting: &WaitingToLand, now: Timestamp) -> Result<Wait, Error> {
+fn queue_full(
+    conn: &Connection,
+    waiting: &WaitingToLand,
+    cap: QueueCap,
+    now: Timestamp,
+) -> Result<Wait, Error> {
     let held_by = waiting.held_by;
     let moving = moving_without_the_owner(conn, now)?;
     if waiting.units.iter().any(|unit| moving.contains(unit)) {
-        return Ok(Wait::QueueFull { held_by });
+        return Ok(Wait::QueueFull { cap, held_by });
     }
     let mut on_the_owner = Vec::new();
     for unit in &waiting.units {
@@ -1372,6 +1381,7 @@ fn queue_full(conn: &Connection, waiting: &WaitingToLand, now: Timestamp) -> Res
         }
     }
     Ok(Wait::QueueFullOnTheOwner {
+        cap,
         held_by,
         on_the_owner,
     })

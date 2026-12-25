@@ -547,6 +547,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "harness-file"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "same-features",
+ "strsim",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1045,16 +1056,19 @@ dependencies = [
  "facts",
  "jiff",
  "lane",
+ "machines",
  "os",
  "same-features",
  "secrets",
  "serde",
  "serde_json",
+ "sha2",
  "store",
  "tempfile",
  "test-services",
  "together",
  "tracing",
+ "tracker",
  "wf",
 ]
 

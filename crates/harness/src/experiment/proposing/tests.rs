@@ -5,7 +5,6 @@ use wf::{Value, json};
 use super::*;
 use crate::intake::defect::{Defect, Observed, Reproduce};
 use crate::intake::voice::{Named, marked_as};
-use crate::propose::PROPOSED;
 use crate::propose::tests::fake::Fake;
 
 const PRIVATE_FILE: &str = "/home/made-up/checks.log";
@@ -136,7 +135,7 @@ impl Fixture {
             "title": rendered.title,
             "body": marked_as(&rendered.body, wf::UnitId(1), Named::Defect(&named)),
             "state": "OPEN",
-            "labels": [{"name": PROPOSED}, {"name": crate::DEFECT}],
+            "labels": [{"name": crate::DEFECT}],
             "createdAt": now,
         }]));
     }
@@ -167,10 +166,7 @@ fn the_most_widespread_friction_above_the_floor_is_proposed_once_and_the_next_on
     let said = fixture.runs(DAYS[0]);
     assert_eq!(said, "proposed https://github.test/o/r/issues/1");
     assert_eq!(fixture.sources(), [first.name.as_str()]);
-    assert_eq!(
-        fixture.proposed()[0]["labels"],
-        json!([{"name": "proposed"}])
-    );
+    assert_eq!(fixture.proposed()[0]["labels"], json!([]));
 
     let said = fixture.runs(DAYS[0]);
     assert!(said.contains("the cap of 1 proposed a day"), "{said}");

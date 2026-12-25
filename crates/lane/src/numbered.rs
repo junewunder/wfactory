@@ -211,6 +211,7 @@ impl Cx<'_> {
         &self,
         _trees: &TreesHeld,
         path: &Path,
+        seq: u32,
     ) -> Result<(), Error> {
         let git = self.git();
         for by in &self.settings.resolvers {
@@ -228,9 +229,9 @@ impl Cx<'_> {
             let name = by.name();
             put(&git, path, &given.files)?;
             let renamed = given.renamed.join(", ");
+            let title = self.later_commit_title(seq, "")?;
             let message = format!(
-                "{}\n\nGive {name} the numbers after those on {}: {renamed}",
-                self.commit_subject(),
+                "{title}\n\nGive {name} the numbers after those on {}: {renamed}",
                 self.repo.branch
             );
             let mut commit: Vec<&str> = AUTHOR.to_vec();

@@ -150,7 +150,7 @@ impl Tracker<'_> {
         };
         let waiting = waiting_to_land(change.sql())?;
         if waiting.held_by.fills(queue_cap) {
-            let full = queue_full(change.sql(), &waiting, now)?;
+            let full = queue_full(change.sql(), &waiting, queue_cap, now)?;
             change.commit()?;
             return Ok(Err(full));
         }

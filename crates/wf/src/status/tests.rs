@@ -1826,6 +1826,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
             attempt: None,
             step: None,
             since: None,
+            step_job: None,
             left_down: None,
             next_try: None,
             idle: None,
@@ -1838,6 +1839,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
             attempt: Some(1),
             step: None,
             since: None,
+            step_job: None,
             left_down: None,
             next_try: None,
             idle: None,
@@ -4610,6 +4612,116 @@ fn a_job_is_a_fault_once_it_runs_over_twice_the_longest_of_its_commands_last_fiv
 }
 
 #[test]
+fn a_lane_and_a_lander_on_a_job_show_how_long_it_has_run_and_what_its_good_runs_took() {
+    for holder in ["lane-1", "lander"] {
+        let db = Db::new();
+        let mut store = db.store();
+        let os = test_services::Scripted::new();
+        up(&mut store, 0);
+        add(&mut store, "Repair parser", &[], 0);
+        let Ok(claim) = Tracker::new(&mut store).claim(holder, TTL, at(0)).unwrap() else {
+            panic!("nothing to claim");
+        };
+        let unit = (claim.unit.id, claim.attempt);
+        ran_for_minutes(&mut store, &os, &[4, 3, 6], 0);
+        ran_for_minutes(&mut store, &os, &[1, 1], 2);
+        begin_step(&store, unit, lane::CHECK_STEP, "{}", LAUNCHED);
+        let tag = lane::step_tag(unit.0, unit.1, 0);
+        let job = runs_the_gate(&mut store, &os, Some(tag));
+        let now = at(LAUNCHED + 4 * 60);
+        let shown = status(&mut store, &os, now, None, &NO_SCOPES, None).unwrap();
+        let text = crate::output::Render::human(&shown);
+        let line = format!(
+            "  {holder}: down, unit {} at attempt {}, check since {} (job {}: 4m so far; its last 3 good runs took 3m to 6m)\n",
+            unit.0,
+            unit.1,
+            super::clock_time(at(LAUNCHED)),
+            job.id
+        );
+        assert!(text.contains(&line), "{line}{text}");
+        let of_holder = shown.members().find(|line| line.lane == holder).unwrap();
+        assert_eq!(
+            serde_json::to_value(of_holder).unwrap()["step_job"],
+            json!({
+                "id": job.id,
+                "so_far": "PT4M",
+                "earlier_good_runs": { "count": 3, "shortest": "PT3M", "longest": "PT6M" },
+            })
+        );
+    }
+}
+
+#[test]
+fn a_lane_whose_command_never_ran_well_says_so_and_one_on_a_session_or_an_ended_job_says_nothing() {
+    for (kind, ended, says) in [
+        (
+            lane::CHECK_STEP,
+            false,
+            Some("4m so far; its command has no earlier good run"),
+        ),
+        (lane::CHECK_STEP, true, None),
+        (lane::SESSION_STEP, false, None),
+    ] {
+        let db = Db::new();
+        let mut store = db.store();
+        let os = test_services::Scripted::new();
+        up(&mut store, 0);
+        let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
+        ran_for_minutes(&mut store, &os, &[1, 1], 2);
+        begin_step(&store, (unit, attempt), kind, "{}", LAUNCHED);
+        let job = runs_the_gate(&mut store, &os, Some(lane::step_tag(unit, attempt, 0)));
+        if ended {
+            os.set(
+                &job.name,
+                os::Observed::Ended(os::End {
+                    how: os::How::Exited { code: 0 },
+                    ended_at: Some(at(LAUNCHED + 60)),
+                    memory_peak: None,
+                    cpu_ns: None,
+                    timed_out: false,
+                }),
+            );
+        }
+        let now = at(LAUNCHED + 4 * 60);
+        let shown = status(&mut store, &os, now, None, &NO_SCOPES, None).unwrap();
+        assert_eq!(
+            shown.lanes[0].step_job.as_ref().map(|job| job.in_words()),
+            says.map(|says| format!("job {}: {says}", job.id)),
+            "{kind}, ended: {ended}"
+        );
+    }
+}
+
+#[test]
+fn the_stack_lander_shows_the_same_of_the_gate_it_runs() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = test_services::Scripted::new();
+    let run = Runs::new(&mut store)
+        .up(
+            &Up {
+                lanes: Some(1),
+                stack_lander: Some(true),
+                ..Up::default()
+            },
+            at(0),
+        )
+        .unwrap()
+        .run;
+    ran_for_minutes(&mut store, &os, &[4, 3, 6], 0);
+    let tag = lane::stack_gate_job_tag(Some(run.id), "abc", at(LAUNCHED));
+    let job = runs_the_gate(&mut store, &os, Some(tag));
+    let now = at(LAUNCHED + 4 * 60);
+    let shown = status(&mut store, &os, now, None, &NO_SCOPES, None).unwrap();
+    let text = crate::output::Render::human(&shown);
+    let says = format!(
+        "stack-lander: down (job {}: 4m so far; its last 3 good runs took 3m to 6m)\n",
+        job.id
+    );
+    assert!(text.contains(&says), "{text}");
+}
+
+#[test]
 fn two_good_runs_and_any_number_of_failed_ones_do_not_show_how_long_a_command_takes() {
     let db = Db::new();
     let mut store = db.store();
@@ -5243,6 +5355,14 @@ fn a_failed_look_of_an_earlier_run_or_of_a_kind_no_lane_has_is_not_shown() {
     assert!(shown.needs_the_owner.github_sign_in.is_none());
 }
 
+fn set_queue_cap(store: &mut Store, cap: u32, second: i64) {
+    let up = Up {
+        queue_cap: tracker::NewQueueCap::Runs(cap.try_into().unwrap()),
+        ..Up::default()
+    };
+    Runs::new(store).up(&up, at(second)).unwrap();
+}
+
 #[test]
 fn status_says_how_many_pull_requests_and_candidates_hold_the_lanes_at_the_cap() {
     let db = Db::new();
@@ -5256,7 +5376,7 @@ fn status_says_how_many_pull_requests_and_candidates_hold_the_lanes_at_the_cap()
     let text = crate::output::Render::human(&full);
     assert!(
         text.contains(&format!(
-            "the cap of 2 allows: the landing queue is full, {held}"
+            "no lane takes new work: the landing queue is full at the factory's cap of 2, {held}"
         )),
         "{text}"
     );
@@ -5267,7 +5387,26 @@ fn status_says_how_many_pull_requests_and_candidates_hold_the_lanes_at_the_cap()
     assert_eq!(json["landing_queue_full"]["open_pull_requests"], 1);
     assert_eq!(json["landing_queue_full"]["lander_candidates"], 1);
 
-    let room = with_looks(&mut store, 700, 3);
+    assert_eq!(json["landing_queue_full"]["cap"], 2);
+    assert_eq!(json["landing_queue_full"]["cap_is_the_runs"], false);
+
+    set_queue_cap(&mut store, 1, 12);
+    let lowered = with_looks(&mut store, 700, 3);
+    let text = crate::output::Render::human(&lowered);
+    assert!(
+        text.contains(&format!("the run's cap of 1, {held}")),
+        "{text}"
+    );
+    assert!(
+        text.contains("claiming nothing new while 1 wait to land"),
+        "{text}"
+    );
+    let json = serde_json::to_value(&lowered).unwrap();
+    assert_eq!(json["landing_queue_full"]["cap_is_the_runs"], true);
+    assert_eq!(json["run"]["queue_cap"], 1);
+
+    set_queue_cap(&mut store, 3, 13);
+    let room = with_looks(&mut store, 700, 2);
     assert!(room.landing_queue_full.is_none());
     assert!(
         room.lanes[0]

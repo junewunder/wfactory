@@ -19,6 +19,7 @@ use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, Tool, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
 use crate::latest_checks::{holding_a_landing, latest_of};
+use crate::repair_note::{is_a_repair_note, shown_to_the_repair};
 use crate::resolver::{CleanMerge, Resolver, mend_a_clean_merge, number_after_the_base};
 use crate::review::{REVIEW_STEP, ReviewAsk, Reviewed};
 use crate::session::{Ask, Candidate, Said, SessionRef};
@@ -664,7 +665,7 @@ pub fn ask_github(
     }
 }
 
-fn may_be_read_later(error: &Error) -> bool {
+pub(crate) fn may_be_read_later(error: &Error) -> bool {
     error.says_nothing_about_the_work() || matches!(error, Error::SignedInUnknown { .. })
 }
 
@@ -1431,6 +1432,10 @@ impl Cx<'_> {
                     more_than_the_gate_stands_against = Some(synced.head.clone());
                 }
             }
+            let notes = match &said {
+                Fix::Said(_) => self.repair_notes(opened.number, &head)?,
+                Fix::Findings(_) | Fix::MadeAgain(_) => Vec::new(),
+            };
             let failed_as_well = match &said {
                 Fix::Findings(_) if refused.is_none() => self.failure_to_show_again()?,
                 _ => None,
@@ -1441,7 +1446,9 @@ impl Cx<'_> {
                     None => found,
                 },
                 Fix::MadeAgain(found) => found,
-                Fix::Said(said @ PrSaid::Conflicts { .. }) if synced.conflicted.is_empty() => {
+                Fix::Said(said @ PrSaid::Conflicts { .. })
+                    if synced.conflicted.is_empty() && notes.is_empty() =>
+                {
                     if synced.head == head {
                         return Ok(Outcome::Cant {
                             why: format!(
@@ -1462,23 +1469,34 @@ impl Cx<'_> {
                     merges = pull_request.merges;
                     continue;
                 }
-                Fix::Said(PrSaid::Conflicts { failed }) if failed.is_empty() => {
+                Fix::Said(PrSaid::Conflicts { failed })
+                    if failed.is_empty() && !synced.conflicted.is_empty() =>
+                {
                     conflict_findings(&synced)
                 }
+                Fix::Said(PrSaid::Conflicts { failed }) if failed.is_empty() => String::new(),
                 Fix::Said(said) => {
                     let found = self.findings(workspace, &opened, &head, &said)?;
                     let mut parts = Vec::new();
-                    if fails_on_the_base {
+                    if fails_on_the_base && !found.is_empty() {
                         parts.push(String::from(STACK_FINDINGS));
                     }
-                    parts.push(found);
+                    if !found.is_empty() {
+                        parts.push(found);
+                    }
                     if !synced.conflicted.is_empty() {
                         parts.push(conflict_findings(&synced));
                     }
                     parts.join("\n\n")
                 }
             };
-            if fails_on_the_base && synced.conflicted.is_empty() && synced.head != head {
+            if !notes.is_empty() {
+                let notes = shown_to_the_repair(&notes);
+                found = match found.is_empty() {
+                    true => notes,
+                    false => format!("{found}\n\n{notes}"),
+                };
+            } else if fails_on_the_base && synced.conflicted.is_empty() && synced.head != head {
                 let merged = Candidate::of(synced.head.clone());
                 let joined = self.joined_by_what_failed(workspace, &merged, &gate)?;
                 if let Some(joined) =
@@ -2521,7 +2539,7 @@ impl Cx<'_> {
         Ok(match said {
             PrSaid::ChecksFailed { checks, .. } | PrSaid::Conflicts { failed: checks } => checks
                 .iter()
-                .map(|check| {
+                .filter_map(|check| {
                     let link = check.link.as_deref();
                     let read = if let Some(job) = link.and_then(job_of_link) {
                         gh.job_log(dir, job).map(|log| tail(&log, LOG_TAIL_CHARS))
@@ -2531,11 +2549,16 @@ impl Cx<'_> {
                         Ok(String::from("no log GitHub Actions can show"))
                     };
                     let log = match read {
+                        Ok(said)
+                            if check.name == STACK_LANDER_STATUS && is_a_repair_note(&said) =>
+                        {
+                            return None;
+                        }
                         Ok(log) => log,
-                        Err(error) if may_be_read_later(&error) => return Err(error),
+                        Err(error) if may_be_read_later(&error) => return Some(Err(error)),
                         Err(error) => format!("its log could not be read: {error}"),
                     };
-                    Ok(format!(
+                    Some(Ok(format!(
                         "### The check {} failed{}\n\n{log}",
                         check.name,
                         check
@@ -2543,7 +2566,7 @@ impl Cx<'_> {
                             .as_deref()
                             .map(|link| format!(" ({link})"))
                             .unwrap_or_default()
-                    ))
+                    )))
                 })
                 .collect::<Result<Vec<_>, Error>>()?
                 .join("\n\n"),

@@ -96,11 +96,7 @@ fn a_piece_with_no_question_is_approved_as_the_split_issue_is_and_one_with_a_que
         .unwrap();
     assert_eq!(
         labels_of_each(&fake),
-        [
-            vec!["proposed", READY],
-            vec!["proposed", READY],
-            vec!["proposed"]
-        ],
+        [vec![READY], vec![READY], vec![]],
         "Give a piece the approval label alone, and only if it asks the owner nothing"
     );
 }
@@ -135,7 +131,7 @@ fn no_piece_is_approved_once_the_split_issue_is_not() {
             .unwrap();
         assert_eq!(
             labels_of_each(&fake),
-            vec![vec!["proposed"]; 3],
+            vec![Vec::<&str>::new(); 3],
             "{split_issue}"
         );
     }
@@ -146,7 +142,7 @@ fn a_piece_whose_approval_the_owner_took_away_is_not_approved_again() {
     let fake = Fake::new();
     fake.files(two_pieces(), UNIT).unwrap();
     let mut issues = fake.held("issues");
-    issues[0]["labels"] = json!([{"name": "proposed"}]);
+    issues[0]["labels"] = json!([]);
     fake.holds("issues", &issues);
     let before = fake.writes().len();
     fake.files(two_pieces(), UNIT).unwrap();
@@ -169,14 +165,10 @@ fn a_piece_is_split_again_by_the_same_rule() {
             .unwrap()
             .file(&fake.gh(), fake.root(), UNIT)
             .unwrap();
-        let may_start = if approved {
-            vec!["proposed", READY]
-        } else {
-            vec!["proposed"]
-        };
+        let may_start = if approved { vec![READY] } else { vec![] };
         assert_eq!(
             labels_of_each(&fake).split_off(before),
-            [may_start.clone(), may_start, vec!["proposed"]],
+            [may_start.clone(), may_start, vec![]],
             "the pieces of #{piece}"
         );
     }

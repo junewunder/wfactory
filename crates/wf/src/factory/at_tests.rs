@@ -648,6 +648,24 @@ fn a_grant_not_given_a_missing_program_and_an_unknown_kind_refuse_a_plan_at_once
         assert!(refused.contains(says), "{words:?}: {refused}");
         assert!(refused.starts_with("nothing is planned"), "{refused}");
     }
+    for (words, says) in [
+        (&["up", "--lanes", "1", "--effort", "low"][..], "--note"),
+        (&["up", "--model", "a b", "--note", "x"], "a b"),
+        (
+            &["up", "--effort", "low", "--worker", "cdx", "--note", "x"],
+            "has no worker",
+        ),
+        (
+            &["settings", "set", "--use-worker", "cdx", "--note", "x"],
+            "has no worker",
+        ),
+        (&["repair-note", "7", " "], "the note is empty"),
+    ] {
+        let refused = night.plan(&[&["1h", "--"][..], words].concat());
+        let refused = format!("{:#}", refused.unwrap_err());
+        assert!(refused.contains(says), "{words:?}: {refused}");
+        assert!(refused.starts_with("nothing is planned"), "{refused}");
+    }
     let refused = night
         .plan(&["1h", "--", "up", "--kind", "nope=1"])
         .unwrap_err();
@@ -704,10 +722,16 @@ fn a_command_on_a_unit_says_the_state_it_assumed_and_is_refused_once_that_unit_i
     );
     let requeue = assumed(&["tracker", "requeue", "1"]).unwrap();
     assert!(requeue[0].contains("it is queued now"), "{requeue:?}");
+    let done = assumed(&["tracker", "done", "1"]).unwrap().join("\n");
+    for says in ["it is queued now", "finds proof then"] {
+        assert!(done.contains(says), "{done}");
+    }
     let claim = tracker.claim("lane-1", AN_HOUR, now).unwrap().unwrap();
     tracker.finish(unit, claim.attempt, "done", now).unwrap();
-    let refused = format!("{:#}", assumed(&["tracker", "park", "1"]).unwrap_err());
-    assert!(refused.contains("done"), "{refused}");
+    for refused in [["tracker", "park", "1"], ["tracker", "done", "1"]] {
+        let refused = format!("{:#}", assumed(&refused).unwrap_err());
+        assert!(refused.contains("done"), "{refused}");
+    }
 }
 
 #[test]

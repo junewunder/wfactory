@@ -268,7 +268,7 @@ impl Cx<'_> {
         let said = match submission.outcome {
             Submitted::Done => {
                 let trees = self.hold_tree_while_claimed()?;
-                self.number_what_a_session_left(&trees, &workspace.path)?;
+                self.number_what_a_session_left(&trees, &workspace.path, in_flight.seq)?;
                 let commit = self.git().head(&workspace.path).map_err(Error::from)?;
                 drop(trees);
                 SaidRecord::Done { commit, report }

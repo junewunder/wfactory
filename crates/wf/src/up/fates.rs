@@ -155,6 +155,7 @@ mod tests {
             restarts: false,
             changes: Default::default(),
             grants: Vec::new(),
+            session_settings: Vec::new(),
             units: vec![
                 in_flight(Fate::CarriesOn {
                     step: Some(4),
@@ -228,6 +229,7 @@ mod tests {
             restarts: false,
             changes: Default::default(),
             grants: Vec::new(),
+            session_settings: Vec::new(),
             units: vec![
                 landing(State::Landing, false, uncounted, back()),
                 landing(State::Recalling, true, None, back()),

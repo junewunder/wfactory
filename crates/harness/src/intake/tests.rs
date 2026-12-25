@@ -658,6 +658,19 @@ fn an_issue_body_gets_its_voice_by_the_rule_a_comment_does() {
 }
 
 #[test]
+fn an_issue_filed_with_the_old_label_is_the_factorys_own_words_by_its_mark_alone() {
+    let plain = "Greet the reader.";
+    for (body, voice) in [
+        (marked(plain, UnitId(7)), Voice::Factory),
+        (plain.to_owned(), Voice::Owner),
+    ] {
+        let mut answer = raw_answer(&["proposed"]);
+        answer["body"] = json!(body);
+        assert_eq!(from_raw(&answer).unwrap().body_voice, Some(voice), "{body}");
+    }
+}
+
+#[test]
 fn an_issue_whose_authors_association_is_unknown_is_refused() {
     for answer in ["", r#"{"data":{"node":null}}"#, r#"{"data":{"node":{}}}"#] {
         let why = Assignment::from_raw(

@@ -1631,3 +1631,14 @@ pub fn open_session(harness: &Harness, claim: &Claim, ask: &Ask) -> i64 {
     .unwrap();
     sql.last_insert_rowid()
 }
+
+pub fn dying_before_the_result<T>(harness: &Harness, step: impl FnOnce() -> T) -> T {
+    let run = |sql: &str| harness.sql().execute_batch(sql).unwrap();
+    run(
+        "CREATE TRIGGER dies_before_the_result BEFORE UPDATE OF result ON effect
+         BEGIN SELECT RAISE(ABORT, 'died before the result'); END",
+    );
+    let died = step();
+    run("DROP TRIGGER dies_before_the_result");
+    died
+}

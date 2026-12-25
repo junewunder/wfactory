@@ -5,7 +5,7 @@ use std::process::Stdio;
 use anyhow::{Context, bail};
 use serde::Deserialize;
 
-const HOLDS_THE_FEATURES: &str = "same-features";
+pub const HOLDS_THE_FEATURES: &str = "same-features";
 const BUILDS_AT_ONCE: usize = 8;
 
 pub const MESSAGE: &str = "a package tested on its own would build these dependencies with other features than the whole workspace does, so cargo compiles them again, with every package above them. Give the package the dev-dependency same-features.workspace = true, and name each dependency in crates/same-features/Cargo.toml with the features the whole workspace builds it with. A feature of a package of this workspace goes in the dev-dependencies of the package that is tested";

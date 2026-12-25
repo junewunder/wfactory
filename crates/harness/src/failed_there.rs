@@ -1,16 +1,21 @@
 use std::path::Path;
 
+use lane::STACK_LANDER_STATUS;
 use wf::{Check, Cx};
 
-use crate::chosen_tests::{CheckedBy, RunAs, target_check};
+use crate::chosen_tests::{CheckedBy, RunAs, but_tests, target_check};
 use crate::issue_work::gate;
 use crate::red_base::RedBase;
-use crate::test_target;
+use crate::{GATE_STATUS, STACK_QUICK_CHECK, test_target};
 
 const FAILED_TEST: &str = "failed test: ";
 const HOW_MANY_FAILED: &str = " failed:";
 const HEADING: &str = "### The check ";
+const ENDS_THE_NAME: &str = " failed";
 const CUT_SHORT: char = '…';
+const NOT_ALL_NAMED: &str = "a report does not name every test that failed";
+const NO_TEST_NAMED: &str = "a report names no failed test, and the quick check is not what failed";
+const NO_TARGET: &str = "a failed test is in a file no test target of this workspace has";
 
 pub fn runs_again(cx: &mut Cx<'_>, by: CheckedBy, red_base: &RedBase) {
     let red_base = red_base.clone();
@@ -21,52 +26,197 @@ pub fn runs_again(cx: &mut Cx<'_>, by: CheckedBy, red_base: &RedBase) {
 }
 
 fn checks(tree: &Path, failure: &str, red_base: &RedBase) -> Vec<Check> {
-    let whole = || vec![Check::Run(gate(red_base))];
-    let Some(files) = files_of_every_failed_test(failure) else {
-        return whole();
+    let (again, targets) = match what_failed(failure) {
+        Again::Known { quick_check, files } if !files.is_empty() => {
+            match test_target::of_files(tree, &files) {
+                Ok(targets) => (Again::Known { quick_check, files }, targets),
+                Err(why) => {
+                    tracing::info!(
+                        name: "handover.failed_tests_have_no_target",
+                        why,
+                        "handover.failed_tests_have_no_target"
+                    );
+                    (Again::WholeCheck { why: NO_TARGET }, Vec::new())
+                }
+            }
+        }
+        again => (again, Vec::new()),
     };
-    match test_target::of_files(tree, &files) {
-        Ok(targets) => targets
-            .iter()
-            .map(|target| Check::Run(target_check(target, red_base, &RunAs::default())))
+    tracing::info!(
+        name: "handover.runs_again",
+        runs = again.name(),
+        targets = targets.len(),
+        why = again.why(),
+        "handover.runs_again"
+    );
+    match again {
+        Again::WholeCheck { .. } => vec![Check::Run(gate(red_base))],
+        Again::Known { quick_check, .. } => quick_check
+            .then(but_tests)
+            .into_iter()
+            .chain(
+                targets
+                    .iter()
+                    .map(|target| target_check(target, red_base, &RunAs::default())),
+            )
+            .map(Check::Run)
             .collect(),
-        Err(why) => {
-            tracing::info!(
-                name: "handover.failed_tests_have_no_target",
-                why,
-                "handover.failed_tests_have_no_target"
-            );
-            whole()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Again {
+    Known {
+        quick_check: bool,
+        files: Vec<String>,
+    },
+    WholeCheck {
+        why: &'static str,
+    },
+}
+
+impl Again {
+    fn name(&self) -> &'static str {
+        match self {
+            Again::Known {
+                quick_check: false, ..
+            } => "failed_tests",
+            Again::Known { files, .. } if files.is_empty() => "quick_check",
+            Again::Known { .. } => "quick_check_and_failed_tests",
+            Again::WholeCheck { .. } => "whole_check",
+        }
+    }
+
+    fn why(&self) -> Option<&'static str> {
+        match self {
+            Again::Known { .. } => None,
+            Again::WholeCheck { why } => Some(why),
         }
     }
 }
 
-fn files_of_every_failed_test(failure: &str) -> Option<Vec<String>> {
-    if failure.matches(HEADING).count() > 1 {
-        return None;
+fn what_failed(failure: &str) -> Again {
+    let reports = reports_in(failure);
+    let mut quick_check = false;
+    let mut files = Vec::new();
+    for (at, report) in reports.iter().enumerate() {
+        let is_told_elsewhere = |line: &str| {
+            reports
+                .iter()
+                .enumerate()
+                .any(|(other, report)| other != at && report.text.contains(line))
+        };
+        match report.says(is_told_elsewhere) {
+            Says::QuickCheckFailed => quick_check = true,
+            Says::TestsFailedIn(named) => files.extend(named),
+            Says::NoFailureOfItsOwn => {}
+            Says::NotAllThatFailed { why } => return Again::WholeCheck { why },
+        }
     }
-    let named: Vec<&str> = failure
-        .lines()
-        .filter_map(|line| line.strip_prefix(FAILED_TEST))
-        .collect();
-    let said_to_have_failed = failure.lines().rev().find_map(|line| {
-        let (_, count) = line.strip_suffix(HOW_MANY_FAILED)?.rsplit_once(' ')?;
-        count.parse::<usize>().ok()
-    });
-    let all_are_named = match said_to_have_failed {
-        Some(count) => count == named.len(),
-        None => !failure.lines().any(|line| line.starts_with(CUT_SHORT)),
-    };
-    if named.is_empty() || !all_are_named {
-        return None;
+    if !quick_check && files.is_empty() {
+        return Again::WholeCheck { why: NO_TEST_NAMED };
     }
-    let mut files: Vec<String> = named
-        .iter()
-        .map(|failed| Some(failed.split_once(": ")?.0.to_owned()))
-        .collect::<Option<_>>()?;
     files.sort();
     files.dedup();
-    Some(files)
+    Again::Known { quick_check, files }
+}
+
+enum Says {
+    QuickCheckFailed,
+    TestsFailedIn(Vec<String>),
+    NoFailureOfItsOwn,
+    NotAllThatFailed { why: &'static str },
+}
+
+struct Report<'a> {
+    check: Option<&'a str>,
+    text: &'a str,
+}
+
+fn reports_in(failure: &str) -> Vec<Report<'_>> {
+    let mut begins = vec![0];
+    let mut at = 0;
+    for line in failure.split_inclusive('\n') {
+        if at > 0 && line.starts_with(HEADING) {
+            begins.push(at);
+        }
+        at += line.len();
+    }
+    let ends = begins.iter().skip(1).copied().chain([failure.len()]);
+    begins
+        .iter()
+        .zip(ends)
+        .map(|(begin, end)| Report::read(&failure[*begin..end]))
+        .filter(|report| report.check.is_some() || !report.text.trim().is_empty())
+        .collect()
+}
+
+impl<'a> Report<'a> {
+    fn read(whole: &'a str) -> Report<'a> {
+        let Some(headed) = whole.strip_prefix(HEADING) else {
+            return Report {
+                check: None,
+                text: whole,
+            };
+        };
+        let (heading, text) = headed.split_once('\n').unwrap_or((headed, ""));
+        Report {
+            check: heading.rsplit_once(ENDS_THE_NAME).map(|(name, _)| name),
+            text,
+        }
+    }
+
+    fn says(&self, is_told_elsewhere: impl Fn(&str) -> bool) -> Says {
+        if self.is_of_the_quick_check() {
+            return Says::QuickCheckFailed;
+        }
+        let named: Vec<&str> = self
+            .text
+            .lines()
+            .filter_map(|line| line.strip_prefix(FAILED_TEST))
+            .collect();
+        let said_to_have_failed = self.text.lines().rev().find_map(|line| {
+            let (_, count) = line.strip_suffix(HOW_MANY_FAILED)?.rsplit_once(' ')?;
+            count.parse::<usize>().ok()
+        });
+        if named.is_empty() && said_to_have_failed.is_none() {
+            let shows_an_error_of_its_own = self
+                .text
+                .lines()
+                .any(|line| is_an_error(line) && !is_told_elsewhere(line.trim()));
+            return if self.check == Some(GATE_STATUS) && !shows_an_error_of_its_own {
+                Says::NoFailureOfItsOwn
+            } else {
+                Says::NotAllThatFailed { why: NO_TEST_NAMED }
+            };
+        }
+        let all_are_named = match said_to_have_failed {
+            Some(count) => count == named.len(),
+            None => !self.text.lines().any(|line| line.starts_with(CUT_SHORT)),
+        };
+        named
+            .iter()
+            .map(|failed| Some(failed.split_once(": ")?.0.to_owned()))
+            .collect::<Option<_>>()
+            .filter(|_| all_are_named)
+            .map_or(
+                Says::NotAllThatFailed { why: NOT_ALL_NAMED },
+                Says::TestsFailedIn,
+            )
+    }
+
+    fn is_of_the_quick_check(&self) -> bool {
+        let failed_there = format!(", and the gate failed there ({STACK_QUICK_CHECK}: ");
+        self.check == Some(STACK_LANDER_STATUS)
+            && self.text.trim_start().lines().next().is_some_and(|first| {
+                first.starts_with("The stack lander merged ") && first.contains(&failed_there)
+            })
+    }
+}
+
+fn is_an_error(line: &str) -> bool {
+    let line = line.trim_start().to_ascii_lowercase();
+    line.starts_with("error:") || line.starts_with("error[")
 }
 
 #[cfg(test)]
@@ -103,8 +253,13 @@ mod tests {
             ]
         );
         assert_eq!(
-            files_of_every_failed_test(TWO_FAILED).unwrap_or_default(),
-            ["first/tests/first.rs", "second/tests/second.rs"]
+            what_failed(TWO_FAILED),
+            Again::Known {
+                quick_check: false,
+                files: ["first/tests/first.rs", "second/tests/second.rs"]
+                    .map(String::from)
+                    .into()
+            }
         );
     }
 
@@ -120,6 +275,78 @@ mod tests {
         ] {
             assert_eq!(commands(&failure), ["cargo xtask check"], "{failure}");
         }
+    }
+
+    const CHECK: &str = "cargo xtask check";
+    const QUICK: &str = "cargo xtask quick";
+    const THREE_PLANS: &str = "cargo xtask test -p wfactory --test three_plans";
+    const DOES_NOT_COMPILE: &str = "error[E0063]: missing field `whole_file`";
+
+    fn sent_back(check: &str, printed: &str) -> String {
+        format!(
+            "{HEADING}{STACK_LANDER_STATUS} failed (https://a/pull/1#issuecomment-1)\n\nThe stack lander merged 0a1b onto main at 2c3d, and the gate failed there ({check}: exit 1), so this pull request did not land. What the gate printed:\n\n```text\n{printed}\n```"
+        )
+    }
+
+    fn noted(note: &str) -> String {
+        format!("{HEADING}{GATE_STATUS} failed (https://a/pull/1#issuecomment-2)\n\n{note}")
+    }
+
+    #[test]
+    fn what_only_the_quick_check_failed_runs_the_quick_check_again() {
+        let quick = sent_back(STACK_QUICK_CHECK, DOES_NOT_COMPILE);
+        let in_words = noted("Merged onto main this does not compile. Merge main and mend it.");
+        let quoted = noted(&format!("It says:\n\n```\n{DOES_NOT_COMPILE}\n```"));
+        for failure in [
+            quick.clone(),
+            format!("{quick}\n\n{in_words}"),
+            format!("{in_words}\n\n{quick}"),
+            format!("{quick}\n\n{quoted}"),
+        ] {
+            assert_eq!(commands(&failure), [QUICK], "{failure}");
+        }
+        let tests_too = sent_back("xtask_check", &format!("Error: tests: 1 failed:\n{HERE}"));
+        assert_eq!(
+            commands(&format!("{quick}\n\n{tests_too}")),
+            [QUICK, THREE_PLANS]
+        );
+    }
+
+    #[test]
+    fn two_reports_of_the_same_failed_tests_run_those_tests_again() {
+        let tests = sent_back("xtask_check", &format!("Error: tests: 1 failed:\n{HERE}"));
+        for other in [
+            noted("no log GitHub Actions can show"),
+            noted("The change that landed meanwhile renamed what this test reads."),
+            noted(HERE),
+            tests.clone(),
+        ] {
+            for failure in [format!("{tests}\n\n{other}"), format!("{other}\n\n{tests}")] {
+                assert_eq!(commands(&failure), [THREE_PLANS], "{failure}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_report_of_another_failure_beside_a_known_one_runs_the_whole_check_again() {
+        let known = [
+            sent_back(STACK_QUICK_CHECK, DOES_NOT_COMPILE),
+            sent_back("xtask_check", &format!("Error: tests: 1 failed:\n{HERE}")),
+        ];
+        for other in [
+            sent_back("xtask_check", "Error: docs lint: AGENTS.md is too long"),
+            sent_back("xtask_check", &format!("Error: tests: 2 failed:\n{HERE}")),
+            noted("error: a lint"),
+            noted("Error: tests: 1 failed:"),
+            format!("{HEADING}{STACK_LANDER_STATUS} failed\n\nno log GitHub Actions can show"),
+            format!("{HEADING}another failed\n\nno log GitHub Actions can show"),
+        ] {
+            for known in &known {
+                let failure = format!("{known}\n\n{other}");
+                assert_eq!(commands(&failure), [CHECK], "{failure}");
+            }
+        }
+        assert_eq!(commands(&noted("It does not compile.")), [CHECK]);
     }
 
     fn comment_on(failed: &[(&str, String)]) -> String {

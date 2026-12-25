@@ -7,7 +7,8 @@ use machines::unit::{Event, State};
 use serde_json::json;
 use store::Store;
 use tracker::{
-    CandidateId, Cause, Claim, Error, HandOff, LanderTakes, QueueHeld, Tracker, Unit, UnitId, Wait,
+    CandidateId, Cause, Claim, Error, HandOff, LanderTakes, NewQueueCap, QueueCap, QueueHeld, Runs,
+    Tracker, Unit, UnitId, Up, Wait,
 };
 use uuid::Uuid;
 
@@ -345,6 +346,7 @@ fn claim_waits_once_ten_units_wait_to_land_and_resumes_when_one_lands() {
     assert_eq!(
         tracker.claim("lane", TTL, at(21)).unwrap(),
         Err(Wait::QueueFull {
+            cap: QueueCap::Factorys(10),
             held_by: QueueHeld {
                 open_pull_requests: 0,
                 lander_candidates: 10
@@ -359,6 +361,7 @@ fn claim_waits_once_ten_units_wait_to_land_and_resumes_when_one_lands() {
     assert_eq!(
         tracker.claim("lane", TTL, at(22)).unwrap(),
         Err(Wait::QueueFull {
+            cap: QueueCap::Factorys(10),
             held_by: QueueHeld {
                 open_pull_requests: 0,
                 lander_candidates: 10
@@ -380,12 +383,43 @@ fn the_queue_cap_is_configurable_and_an_empty_queue_still_says_empty() {
     assert_eq!(
         tracker.claim("lane", TTL, at(3)).unwrap(),
         Err(Wait::QueueFull {
+            cap: QueueCap::Factorys(1),
             held_by: QueueHeld {
                 open_pull_requests: 0,
                 lander_candidates: 1
             }
         })
     );
+}
+
+#[test]
+fn units_of_every_scope_are_counted_against_the_cap_of_the_run_as_against_the_factorys() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    for (second, scope) in [Some("zelda"), Some("link"), None].into_iter().enumerate() {
+        handed_in(&mut tracker, scope, i64::try_from(second).unwrap());
+    }
+    tracker.add("next", "", "unit", at(4)).unwrap();
+    let up = Up {
+        lanes: Some(1),
+        queue_cap: NewQueueCap::Runs(3.try_into().unwrap()),
+        ..Up::default()
+    };
+    let run = Runs::new(&mut store).up(&up, at(5)).unwrap().run;
+    let of_the_run = QueueCap::of(Some(&run), 9);
+    let of_the_factory = QueueCap::of(None, 3);
+    for cap in [of_the_run, of_the_factory] {
+        let wait = Tracker::new(&mut store)
+            .with_queue_cap(cap)
+            .claim("lane-1", TTL, at(6))
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            matches!(wait, Wait::QueueFull { cap: named, .. } if named == cap),
+            "{wait:?}"
+        );
+    }
 }
 
 #[test]

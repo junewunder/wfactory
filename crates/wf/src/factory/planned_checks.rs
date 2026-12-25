@@ -255,6 +255,14 @@ impl Factory {
             FactoryCommand::Resize { run, from, to, .. } => {
                 resize_then(tracker::RunId(*run), (*from, *to), &mut look)?;
             }
+            FactoryCommand::RepairNote {
+                pull_request, text, ..
+            } => {
+                lane::check_repair_note(text).map_err(anyhow::Error::msg)?;
+                look.assume(format!(
+                    "pull request #{pull_request} is open then, on the branch of a unit"
+                ));
+            }
             FactoryCommand::GoalLane(command) => self.goal_lane_then(command, &mut look)?,
             FactoryCommand::Settings(command) => self.settings_then(command, &mut look)?,
             FactoryCommand::Wf(Command::Tracker(command)) => {
@@ -315,6 +323,7 @@ impl Factory {
         }
         self.refuse_a_stack_lander_not_set_up(args)?;
         let up = self.up_asked(args, plan.at)?;
+        tracker::refuse_bad_settings(&up.session_settings, plan.acting)?;
         if args.when_quiet.is_some()
             && let Some(until) = up.until.passed(plan.at)
         {
@@ -448,7 +457,7 @@ impl Factory {
         let (SettingsCommand::Set { of, .. } | SettingsCommand::Clear { of, .. }) = command else {
             return Ok(());
         };
-        self.settings_asked(command)?;
+        tracker::refuse_bad_settings(&self.settings_asked(command)?, look.plan.acting)?;
         if look.plan.acting.reason().trim().is_empty() {
             return Err(tracker::Error::SettingWithoutReason.into());
         }
@@ -584,6 +593,15 @@ impl Factory {
             TrackerCommand::Unpark { id, .. } => self.move_then(id, UnitEvent::Unpark, look),
             TrackerCommand::Recall { id, .. } => self.move_then(id, UnitEvent::Recall, look),
             TrackerCommand::Park { id, .. } => self.move_then(id, UnitEvent::Park, look),
+            TrackerCommand::Done { id, on_my_word, .. } => {
+                self.move_then(id, UnitEvent::Settle, look)?;
+                if !on_my_word {
+                    look.assume(format!(
+                        "wf finds proof then that the change of unit {id} has landed. --on-my-word needs none"
+                    ));
+                }
+                Ok(())
+            }
             TrackerCommand::Drop { id, .. } => {
                 self.move_then(id, UnitEvent::Drop, look)?;
                 if look.plan.acting.is_owner() {
