@@ -1,3 +1,5 @@
+use crate::report::shell::ENDS_THE_FLAGS;
+
 const FLAGS_WITH_A_VALUE: [&str; 6] = [
     "-C",
     "-c",
@@ -57,7 +59,11 @@ impl GitWords<'_> {
     }
 
     pub fn paths_named(&self) -> Vec<String> {
-        self.without_text_it_only_handles()
+        let Kept {
+            may_be_flags,
+            only_operands,
+        } = self.kept_without_text();
+        may_be_flags
             .into_iter()
             .filter_map(|word| {
                 if word.starts_with('-') {
@@ -66,54 +72,112 @@ impl GitWords<'_> {
                     Some(word)
                 }
             })
+            .chain(only_operands)
             .collect()
     }
 
-    fn flags_before_text(&self) -> Option<(&'static [char], &'static str)> {
-        if TAKES_A_MESSAGE.contains(&self.name) {
-            Some((&['m'], "--message"))
+    fn flag_before_text(&self) -> Option<TextFlag> {
+        let (letters, long): (&[char], &str) = if TAKES_A_MESSAGE.contains(&self.name) {
+            (&['m'], "--message")
         } else if SEARCHES_HISTORY.contains(&self.name) {
-            Some((&['S', 'G'], "--grep"))
+            (&['S', 'G'], "--grep")
+        } else if self.name == GREP {
+            (&['e'], "-e")
         } else {
-            (self.name == GREP).then_some((&['e'], "-e"))
-        }
+            return None;
+        };
+        Some(TextFlag { letters, long })
     }
 
     pub fn without_text_it_only_handles(&self) -> Vec<String> {
-        let Some((letters, long)) = self.flags_before_text() else {
-            return self.before.iter().chain(self.args).cloned().collect();
+        let Kept {
+            mut may_be_flags,
+            only_operands,
+        } = self.kept_without_text();
+        may_be_flags.extend(only_operands);
+        may_be_flags
+    }
+
+    fn kept_without_text(&self) -> Kept {
+        let Some(text_flag) = self.flag_before_text() else {
+            return Kept {
+                may_be_flags: self.before.iter().chain(self.args).cloned().collect(),
+                only_operands: Vec::new(),
+            };
         };
+        let (args, after_the_flags) = text_flag.split_where_flags_end(self.args);
         let mut pattern_is_due = self.name == GREP
-            && !self.args.iter().any(|arg| {
+            && !args.iter().any(|arg| {
                 short_flags(arg)
                     .is_some_and(|flags| flags.starts_with('e') || flags.ends_with(['e', 'f']))
             });
-        let mut kept = self.before.to_vec();
+        let mut may_be_flags = self.before.to_vec();
         let mut previous = "";
-        for arg in self.args {
+        for arg in args {
             let flag = std::mem::replace(&mut previous, arg);
-            let follows_its_flag = flag == long
-                || short_flags(flag).is_some_and(|flags| {
-                    flags.ends_with(letters) && (flags.len() == 1 || !flags.starts_with(letters))
-                });
-            if follows_its_flag {
+            if text_flag.takes_the_next(flag) {
                 previous = "";
                 continue;
             }
-            let holds_text = short_flags(arg)
-                .is_some_and(|flags| flags.len() > 1 && flags.starts_with(letters))
-                || arg
-                    .strip_prefix(long)
-                    .is_some_and(|rest| rest.starts_with('='));
             let is_the_pattern =
                 pattern_is_due && !arg.starts_with('-') && !GREP_FLAGS_WITH_A_VALUE.contains(&flag);
             if is_the_pattern {
                 pattern_is_due = false;
-            } else if !holds_text {
-                kept.push(arg.clone());
+            } else if !text_flag.is_joined_to_its_text(arg) {
+                may_be_flags.push(arg.clone());
             }
         }
-        kept
+        let mut only_operands = after_the_flags.to_vec();
+        if pattern_is_due && !only_operands.is_empty() {
+            only_operands.remove(0);
+            if let Some(paths_follow) = only_operands.iter().position(|arg| arg == ENDS_THE_FLAGS) {
+                only_operands.remove(paths_follow);
+            }
+        }
+        Kept {
+            may_be_flags,
+            only_operands,
+        }
+    }
+}
+
+struct Kept {
+    may_be_flags: Vec<String>,
+    only_operands: Vec<String>,
+}
+
+struct TextFlag {
+    letters: &'static [char],
+    long: &'static str,
+}
+
+impl TextFlag {
+    fn takes_the_next(&self, flag: &str) -> bool {
+        flag == self.long
+            || short_flags(flag).is_some_and(|flags| {
+                flags.ends_with(self.letters)
+                    && (flags.len() == 1 || !flags.starts_with(self.letters))
+            })
+    }
+
+    fn is_joined_to_its_text(&self, arg: &str) -> bool {
+        short_flags(arg).is_some_and(|flags| flags.len() > 1 && flags.starts_with(self.letters))
+            || arg
+                .strip_prefix(self.long)
+                .is_some_and(|rest| rest.starts_with('='))
+    }
+
+    fn split_where_flags_end<'a>(&self, args: &'a [String]) -> (&'a [String], &'a [String]) {
+        let mut is_text = false;
+        let end = args.iter().position(|arg| {
+            if is_text {
+                is_text = false;
+                return false;
+            }
+            is_text = self.takes_the_next(arg);
+            arg == ENDS_THE_FLAGS
+        });
+        end.map_or((args, &[]), |end| (&args[..end], &args[end + 1..]))
     }
 }
 

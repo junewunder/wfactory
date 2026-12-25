@@ -1011,6 +1011,8 @@ const SEARCH_FLAGS_TAKING_A_NAME: [&str; 9] = [
     "--exclude-dir",
 ];
 
+const ENDS_THE_FLAGS: &str = "--";
+
 fn is_flag(word: &Word) -> bool {
     let gives_its_own_value = word.text.starts_with("--") && word.text.contains('=');
     (!word.quoted || gives_its_own_value) && word.text.starts_with('-') && word.text.len() > 1
@@ -1041,15 +1043,28 @@ fn takes_the_next_pattern(flag: &Word) -> bool {
         || (short_flag_has(flag, 'e') && flag.text.find('e') == Some(flag.text.len() - 1))
 }
 
-fn search_patterns(args: &[Word]) -> Vec<&Word> {
-    let no_operand_is_one = args.iter().any(|word| {
+fn split_where_flags_end(args: &[Word]) -> (&[Word], &[Word]) {
+    let mut is_a_flag_value = false;
+    let end = args.iter().position(|word| {
+        if is_a_flag_value {
+            is_a_flag_value = false;
+            return false;
+        }
+        is_a_flag_value = takes_the_next_pattern(word) || takes_the_next_name(word);
+        word.text == ENDS_THE_FLAGS
+    });
+    end.map_or((args, &[]), |end| (&args[..end], &args[end + 1..]))
+}
+
+fn search_patterns<'a>(before_the_end: &'a [Word], only_operands: &'a [Word]) -> Vec<&'a Word> {
+    let no_operand_is_one = before_the_end.iter().any(|word| {
         short_flag_has(word, 'e')
             || short_flag_has(word, 'f')
             || long_flag_is(word, &["--regexp", "--file", "--files"])
     });
     let mut before: Option<&Word> = None;
     if no_operand_is_one {
-        return args
+        return before_the_end
             .iter()
             .filter(|word| {
                 let follows_its_flag = before.is_some_and(takes_the_next_pattern);
@@ -1058,7 +1073,8 @@ fn search_patterns(args: &[Word]) -> Vec<&Word> {
             })
             .collect();
     }
-    args.iter()
+    before_the_end
+        .iter()
         .find(|word| {
             let is_a_flag_value = before.is_some_and(|flag| {
                 takes_the_next_name(flag) || (is_number(&word.text) && takes_the_next_number(flag))
@@ -1066,6 +1082,7 @@ fn search_patterns(args: &[Word]) -> Vec<&Word> {
             before = Some(word);
             !is_flag(word) && !is_a_flag_value
         })
+        .or_else(|| only_operands.first())
         .into_iter()
         .collect()
 }
@@ -1075,19 +1092,31 @@ fn paths_among(program: &str, args: &[Word]) -> Vec<String> {
         let words: Vec<String> = args.iter().map(|word| word.text.clone()).collect();
         return git::GitWords::of(&words).paths_named();
     }
-    let patterns = match program {
+    let (may_be_flags, only_operands, patterns) = match program {
         "echo" | "printf" => return Vec::new(),
-        _ if SEARCHES.contains(&program) => search_patterns(args),
-        _ => Vec::new(),
+        _ if SEARCHES.contains(&program) => {
+            let (may_be_flags, only_operands) = split_where_flags_end(args);
+            let patterns = search_patterns(may_be_flags, only_operands);
+            (may_be_flags, only_operands, patterns)
+        }
+        _ => (args, &[][..], Vec::new()),
     };
-    let (flags, operands): (Vec<&Word>, Vec<&Word>) = args
+    let is_no_pattern =
+        |word: &&Word| !patterns.iter().any(|pattern| std::ptr::eq(*pattern, *word));
+    let (flags, operands): (Vec<&Word>, Vec<&Word>) = may_be_flags
         .iter()
-        .filter(|word| !patterns.iter().any(|pattern| std::ptr::eq(*pattern, *word)))
+        .filter(is_no_pattern)
         .partition(|word| is_flag(word));
     flags
         .iter()
         .filter_map(|word| word.text.split_once('=').map(|(_, value)| value))
         .chain(operands.iter().map(|word| word.text.as_str()))
+        .chain(
+            only_operands
+                .iter()
+                .filter(is_no_pattern)
+                .map(|word| word.text.as_str()),
+        )
         .map(str::to_owned)
         .collect()
 }
@@ -1924,6 +1953,20 @@ mod tests {
             "grep --regexp=\"FAILED\" out",
             "grep --files-with-matches FAILED out",
             "grep --count -- '-x' out",
+            "grep -c -- -x out",
+            "grep -c \"--\" -x out",
+            "grep -- -e out",
+            "grep x -- out",
+            "grep -e x -- out",
+            "grep -e -- out",
+            "grep -e -- -- out",
+            "git grep -c -- -x out",
+            "git grep -- -e out",
+            "git grep -- -x -- out",
+            "git grep x -- out",
+            "git grep -e x -- out",
+            "git grep -e -- out",
+            "git grep -e -- -- out",
             "rg --files out",
         ] {
             assert_eq!(named(one_path), ["out"], "{one_path}");
@@ -1934,6 +1977,19 @@ mod tests {
         );
         assert_eq!(named("rg -t rust FAILED out"), ["rust", "out"]);
         assert_eq!(named("grep -f patterns out"), ["patterns", "out"]);
+        for dashed_path in [
+            "grep x -- --a=b out",
+            "grep -- -x --a=b out",
+            "grep -e x -- --a=b out",
+            "git grep x -- --a=b out",
+            "git grep -- -x --a=b out",
+            "git grep -e x -- --a=b out",
+            "git log -S x -- --a=b out",
+        ] {
+            assert_eq!(named(dashed_path), ["--a=b", "out"], "{dashed_path}");
+        }
+        assert_eq!(named("tool -- --in=out"), ["out"]);
+        assert_eq!(named("git commit -m x -- -m out"), ["-m", "out"]);
         assert_eq!(named("rg out"), Vec::<String>::new());
         assert_eq!(named("echo out"), Vec::<String>::new());
         assert_eq!(named("do cat out"), ["out"]);

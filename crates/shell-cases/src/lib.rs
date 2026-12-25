@@ -253,6 +253,33 @@ pub const SHELL_CASES: &[ShellCase] = &[
         ..NOTHING
     },
     ShellCase {
+        command: "pat=--no-verify; grep -rn -- \"$pat\" .wf/jobs/3.out",
+        runs: &["grep -rn -- --no-verify .wf/jobs/3.out"],
+        searches: &[FILE],
+        sets: &[("pat", Held::Items(&["--no-verify"]))],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "pat=--no-verify; grep -rn -- $pat .wf/jobs/3.out",
+        runs: &["grep -rn -- --no-verify .wf/jobs/3.out"],
+        searches: &[FILE],
+        sets: &[("pat", Held::Items(&["--no-verify"]))],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "args=(-rn -- --no-verify .wf/jobs/3.out); grep \"${args[@]}\"",
+        runs: &["grep -rn -- --no-verify .wf/jobs/3.out"],
+        searches: &[FILE],
+        sets: &[("args", Held::Items(&["-rn", "--", "--no-verify", FILE]))],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "git grep -n -- --no-verify .wf/jobs/3.out",
+        runs: &["git grep -n -- --no-verify .wf/jobs/3.out"],
+        searches: &[FILE],
+        ..NOTHING
+    },
+    ShellCase {
         command: "f+=.wf/jobs/3.out; cat $f",
         runs: &["cat $f"],
         reads: &["$f"],
