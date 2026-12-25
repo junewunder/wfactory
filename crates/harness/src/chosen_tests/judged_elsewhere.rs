@@ -145,6 +145,7 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
             "crates/harness/src/arm.rs",
             "crates/harness/src/settle_conflict.rs",
             "crates/jobs/src/lib.rs",
+            "crates/lane/src/idle_log.rs",
             "crates/lane/src/journal.rs",
             "crates/lane/src/outage.rs",
             "crates/lane/src/owner.rs",

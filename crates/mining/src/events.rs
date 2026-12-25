@@ -47,11 +47,11 @@ const PULL_REQUESTS: Writer = Writer::PrivateCodeIn("crates/lane/src/pull_reques
 const HOOKS: &str = "crates/wf/src/factory/hook.rs";
 const OWNER_SERVER: &str = "crates/wf/src/factory/mcp.rs";
 
-const fn reason_of_a_lane(name: &'static str, file: &'static str) -> ReadEvent {
+const fn told_by_the_idle_log(name: &'static str) -> ReadEvent {
     ReadEvent {
         name,
-        fields: &["holder"],
-        writer: Writer::PrivateCodeIn(file),
+        fields: &["holder", "idle_ms"],
+        writer: Writer::PrivateCodeIn("crates/lane/src/idle_log.rs"),
         reader: LANES_SPENT,
     }
 }
@@ -319,24 +319,25 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         writer: Writer::PrivateCodeIn("crates/guides/src/given.rs"),
         reader: FACTS,
     },
-    reason_of_a_lane("lane.waiting", LANE_WORK),
-    reason_of_a_lane("lane.blocked", LANE_WORK),
-    reason_of_a_lane("lane.blocked_on_owner", LANE_WORK),
-    reason_of_a_lane("lane.left_running", LANE_WORK),
-    reason_of_a_lane("lane.queue_full", LANE_WORK),
-    reason_of_a_lane("lane.every_listed_issue_held_elsewhere", LANE_WORK),
-    reason_of_a_lane("lane.take_failed", LANE_WORK),
-    reason_of_a_lane("lane.take_waits_out_github", LANE_WORK),
-    reason_of_a_lane("lane.stops_claiming", LANE_WORK),
-    reason_of_a_lane("lane.claims_held", LANE_WORK),
-    reason_of_a_lane("lane.run_moves", LANE_WORK),
-    reason_of_a_lane("lane.nothing_fits", LANE_WORK),
-    reason_of_a_lane("lane.only_other_labels", LANE_WORK),
-    reason_of_a_lane(
+    told_by_the_idle_log("lane.nothing_to_take"),
+    told_by_the_idle_log("lane.idle_ended"),
+    told_by_the_idle_log("lane.waiting"),
+    told_by_the_idle_log("lane.blocked"),
+    told_by_the_idle_log("lane.blocked_on_owner"),
+    told_by_the_idle_log("lane.left_running"),
+    told_by_the_idle_log("lane.queue_full"),
+    told_by_the_idle_log("lane.every_listed_issue_held_elsewhere"),
+    told_by_the_idle_log("lane.take_failed"),
+    told_by_the_idle_log("lane.take_waits_out_github"),
+    told_by_the_idle_log("lane.stops_claiming"),
+    told_by_the_idle_log("lane.claims_held"),
+    told_by_the_idle_log("lane.run_moves"),
+    told_by_the_idle_log("lane.nothing_fits"),
+    told_by_the_idle_log("lane.only_other_labels"),
+    told_by_the_idle_log(
         "lane.finishes_waits: the stop time passed, so it claims nothing and only resumes units whose wait ends within the grace period",
-        LANE_WORK,
     ),
-    reason_of_a_lane("lane.waits_out_an_outage", "crates/lane/src/outage.rs"),
+    told_by_the_idle_log("lane.waits_out_an_outage"),
 ];
 
 pub const READ_SPANS: &[ReadSpan] = &[

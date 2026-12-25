@@ -14,6 +14,7 @@ use crate::queued::{Queued, queued_with_needs_met};
 use crate::spent::in_words;
 
 pub const IDLE_FLOOR_MS: i64 = 10 * 60 * 1000;
+const ENDS_THE_REASON_BEFORE_IT: [&str; 2] = ["lane.nothing_to_take", "lane.idle_ended"];
 const UNITS_IN_WORDS: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, EnumIter)]
@@ -230,7 +231,9 @@ struct Run {
 enum Mark {
     NothingAskedYet,
     Polls,
+    EndsTheReason,
     Says(Idle),
+    SaysUntilItEnds(Idle),
 }
 
 struct Segment {
@@ -416,32 +419,42 @@ impl StateLog {
 
     fn marks(&self, lives: &[Life]) -> anyhow::Result<BTreeMap<String, Vec<(i64, Mark)>>> {
         let invocations = quoted(lives.iter().map(|life| life.invocation.as_str()));
-        let events = quoted(Idle::iter().filter_map(Idle::event));
+        let events = quoted(
+            Idle::iter()
+                .filter_map(Idle::event)
+                .chain(ENDS_THE_REASON_BEFORE_IT),
+        );
         let rows = self
             .reader
             .query(&format!(
-                "SELECT holder, at, NULL FROM (
+                "SELECT holder, at, NULL, NULL FROM (
                    SELECT json_extract(fields, '$.holder') AS holder, opened_at AS at, name,
                      ROW_NUMBER() OVER (PARTITION BY name, parent ORDER BY id) AS nth
                    FROM span WHERE name IN ('lane', 'take') AND invocation IN ({invocations})
                  ) WHERE name = 'lane' OR nth > 1
                  UNION ALL
-                 SELECT json_extract(fields, '$.holder'), at, name FROM event
+                 SELECT json_extract(fields, '$.holder'), at, name, json_extract(fields, '$.idle_ms') FROM event
                  WHERE name IN ({events}) AND invocation IN ({invocations})"
             ))?
             .rows;
         let mut marks: BTreeMap<String, Vec<(i64, Mark)>> = BTreeMap::new();
         for row in &rows {
-            let [holder, at, said] = row.as_slice() else {
-                anyhow::bail!("a lane's poll has {} columns, not 3", row.len());
+            let [holder, at, said, idle_ms] = row.as_slice() else {
+                anyhow::bail!("a lane's poll has {} columns, not 4", row.len());
             };
             let mark = match said.as_str() {
                 None => Mark::Polls,
-                Some(said) => Mark::Says(
-                    Idle::iter()
+                Some(said) if ENDS_THE_REASON_BEFORE_IT.contains(&said) => Mark::EndsTheReason,
+                Some(said) => {
+                    let idle = Idle::iter()
                         .find(|idle| idle.event() == Some(said))
-                        .with_context(|| format!("{said} is no reason a lane logs"))?,
-                ),
+                        .with_context(|| format!("{said} is no reason a lane logs"))?;
+                    if idle_ms.is_null() {
+                        Mark::Says(idle)
+                    } else {
+                        Mark::SaysUntilItEnds(idle)
+                    }
+                }
             };
             marks
                 .entry(text(holder, "a lane's holder")?)
@@ -457,10 +470,19 @@ type LaneRuns = BTreeMap<String, Vec<Run>>;
 fn reasons_from(mut marks: Vec<(i64, Mark)>) -> Vec<(i64, Idle)> {
     marks.sort();
     let mut reasons: Vec<(i64, Idle)> = Vec::new();
+    let mut lasts = Idle::NoReason;
     for (index, (at, mark)) in marks.iter().enumerate() {
-        let reason = match (mark, marks.get(index + 1)) {
-            (Mark::Says(idle), _) | (Mark::Polls, Some((_, Mark::Says(idle)))) => *idle,
-            (Mark::Polls | Mark::NothingAskedYet, _) => Idle::NoReason,
+        let next = marks.get(index + 1).map(|(_, next)| next);
+        lasts = match mark {
+            Mark::SaysUntilItEnds(idle) => *idle,
+            Mark::Polls => lasts,
+            Mark::NothingAskedYet | Mark::EndsTheReason | Mark::Says(_) => Idle::NoReason,
+        };
+        let reason = match (mark, next) {
+            (Mark::Says(idle), _)
+            | (Mark::Polls, Some(Mark::Says(idle) | Mark::SaysUntilItEnds(idle))) => *idle,
+            (Mark::Polls, Some(Mark::EndsTheReason)) => Idle::NoReason,
+            _ => lasts,
         };
         if reasons.last().is_none_or(|(_, before)| *before != reason) {
             reasons.push((*at, reason));
