@@ -1,7 +1,7 @@
 use rusqlite::Connection;
 
 use crate::Error;
-use crate::tables::{Database, Described, described, names};
+use crate::tables::{Described, TimeUnit, described};
 
 const NAMES_A_TIME: [&str; 16] = [
     "at",
@@ -60,7 +60,7 @@ pub fn with_what_exists(conn: &Connection, sql: &str, error: rusqlite::Error) ->
         Some(match missing {
             Missing::Table(name) => there_are(name, &tables),
             Missing::Column(name) => {
-                let read = tables_read(sql, &tables, |table| (table.database, &table.name));
+                let read = tables_read(sql, &tables);
                 if read.is_empty() {
                     there_are(name, &tables)
                 } else {
@@ -131,34 +131,42 @@ fn apart(wanted: &str, name: &str) -> usize {
     strsim::damerau_levenshtein(&wanted.to_lowercase(), &name.to_lowercase())
 }
 
-pub fn databases_read(conn: &Connection, sql: &str) -> Result<Vec<Database>, rusqlite::Error> {
-    let names = names(conn)?;
-    let mut databases: Vec<Database> =
-        tables_read(sql, &names, |table| (table.database, &table.name))
-            .into_iter()
-            .map(|table| table.database)
-            .collect();
-    databases.sort_unstable();
-    databases.dedup();
-    Ok(databases)
+pub fn time_units_read(conn: &Connection, sql: &str) -> Result<Vec<TimeUnit>, Error> {
+    let tables = described(conn)?;
+    let mut units = Vec::new();
+    for column in tables_read(sql, &tables)
+        .into_iter()
+        .flat_map(|table| &table.columns)
+    {
+        if let Some(unit) = column.time
+            && !units.contains(&unit)
+        {
+            units.push(unit);
+        }
+    }
+    Ok(units)
 }
 
-fn tables_read<'t, T>(
-    sql: &str,
-    tables: &'t [T],
-    called: impl Fn(&'t T) -> (Database, &'t str),
-) -> Vec<&'t T> {
-    let mut read: Vec<&T> = Vec::new();
+fn tables_read<'t>(sql: &str, tables: &'t [Described]) -> Vec<&'t Described> {
+    let mut read: Vec<&Described> = Vec::new();
     let mut words = words(sql).into_iter().peekable();
+    let mut around_the_parenthesis = Vec::new();
     let mut among_tables = false;
     let mut table_is_next = false;
     while let Some(word) = words.next() {
         let Word::Name(first) = word else {
-            table_is_next = match word {
-                Word::Mark(',') => among_tables,
-                Word::Mark('(') => table_is_next,
-                _ => false,
-            };
+            match word {
+                Word::Mark('(') => {
+                    around_the_parenthesis.push(among_tables);
+                    among_tables = table_is_next;
+                }
+                Word::Mark(')') => {
+                    among_tables = around_the_parenthesis.pop().unwrap_or(false);
+                    table_is_next = false;
+                }
+                Word::Mark(',') => table_is_next = among_tables,
+                _ => table_is_next = false,
+            }
             continue;
         };
         if ["from", "join"].contains(&first.as_str()) {
@@ -181,11 +189,10 @@ fn tables_read<'t, T>(
             (None, first)
         };
         let found = tables.iter().find(|table| {
-            let (database, called) = called(table);
-            called.eq_ignore_ascii_case(&name)
+            table.name.eq_ignore_ascii_case(&name)
                 && within
                     .as_ref()
-                    .is_none_or(|within| within == database.schema())
+                    .is_none_or(|within| within == table.database.schema())
         });
         if let Some(found) = found
             && !read.iter().any(|table| std::ptr::eq(*table, found))
@@ -245,7 +252,7 @@ fn words(sql: &str) -> Vec<Word> {
 #[cfg(test)]
 mod tests {
     use super::tables_read;
-    use crate::tables::Database;
+    use crate::tables::{Database, Described};
 
     #[test]
     fn the_tables_a_query_reads_are_found_wherever_it_names_them() {
@@ -254,7 +261,14 @@ mod tests {
             (Database::Log, "transition"),
             (Database::State, "transition"),
             (Database::State, "unit"),
-        ];
+        ]
+        .map(|(database, name)| Described {
+            database,
+            name: name.to_owned(),
+            is_view: false,
+            row: None,
+            columns: Vec::new(),
+        });
         for (sql, read) in [
             ("select created from event", &["event"][..]),
             ("SELECT event FROM transition", &["transition"]),
@@ -277,10 +291,30 @@ mod tests {
                 &["state.unit"],
             ),
             ("SELECT ' FROM event ' /* FROM event */", &[]),
+            (
+                "SELECT count(*) FROM (SELECT at FROM event WHERE level = 'WARN') e, state.unit u",
+                &["event", "state.unit"],
+            ),
+            (
+                "SELECT 1 FROM (SELECT at FROM (SELECT at FROM event LIMIT 1) ORDER BY at), unit",
+                &["event", "state.unit"],
+            ),
+            (
+                "SELECT (SELECT max(at) FROM event), unit FROM state.transition",
+                &["event", "state.transition"],
+            ),
+            (
+                "SELECT 1 FROM event JOIN state.transition USING (id, unit)",
+                &["event", "state.transition"],
+            ),
+            (
+                "SELECT 1 FROM json_each('[]', unit), (event e, state.transition)",
+                &["event", "state.transition"],
+            ),
         ] {
-            let found: Vec<String> = tables_read(sql, &tables, |table| *table)
+            let found: Vec<String> = tables_read(sql, &tables)
                 .into_iter()
-                .map(|(database, name)| database.full_name(name))
+                .map(Described::full_name)
                 .collect();
             assert_eq!(found, read, "{sql}");
         }

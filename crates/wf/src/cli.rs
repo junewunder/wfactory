@@ -477,7 +477,7 @@ pub enum Command {
     },
     #[command(
         about = "Show logged events, oldest first, or run one read-only SQL query on the log",
-        after_help = "The log is log.db in the state directory; --sql also sees the state, whose tables are named as in state.unit and state.job. log --tables prints every table and view of both with its columns.\n\nTimes are in microseconds in the log and in milliseconds in the state. Two functions of --sql know both:\n- local_time(at) gives either as local text.\n- ago('2h') gives the time that long ago, in the unit of the database the query reads: log --sql \"SELECT local_time(at), name FROM event WHERE at >= ago('2h')\". A query that reads both says which: ago('2h', 'us') for the log, ago('2h', 'ms') for the state."
+        after_help = "The log is log.db in the state directory; --sql also sees the state, whose tables are named as in state.unit and state.job. log --tables prints every table and view of both with its columns.\n\nTimes are in microseconds in the log and in milliseconds in the state, except state.job_memory.minute, which is in minutes. Two functions of --sql know all three:\n- local_time(at) gives any of them as local text.\n- ago('2h') gives the time that long ago, in the unit of the tables the query reads: log --sql \"SELECT local_time(at), name FROM event WHERE at >= ago('2h')\". A query whose tables hold more than one unit says which: ago('2h', 'us') for the log, ago('2h', 'ms') for the state, ago('2h', 'min') for state.job_memory."
     )]
     Log {
         #[arg(

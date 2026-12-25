@@ -122,7 +122,7 @@ fn the_same_moment_reads_the_same_in_both_databases() {
 }
 
 #[test]
-fn ago_counts_in_the_unit_of_the_database_the_query_reads_and_asks_when_that_is_unclear() {
+fn ago_counts_in_the_unit_of_the_tables_the_query_reads_and_asks_when_that_is_unclear() {
     let dir = tempfile::tempdir().unwrap();
     let reader = reader(dir.path());
     let value = |sql: &str| reader.query(sql).unwrap().rows[0][0].as_i64().unwrap();
@@ -140,11 +140,57 @@ fn ago_counts_in_the_unit_of_the_database_the_query_reads_and_asks_when_that_is_
             "SELECT 1 FROM event, state.unit WHERE at >= ago('2h')",
             "ago('2h', 'ms') in milliseconds for the state",
         ),
+        (
+            "SELECT count(*) FROM (SELECT at FROM event WHERE level = 'WARN') e, state.unit u WHERE u.created_at >= ago('2h')",
+            "ago needs the unit",
+        ),
         ("SELECT ago('soon', 'ms')", "such as 90s, 30m, 2h or 7d"),
         ("SELECT ago('2h', 'hours')", "ago takes text such as"),
         ("SELECT ago(2, 'ms')", "ago takes text such as"),
     ] {
         let said = refusal(&reader, sql);
         assert!(said.contains(says), "{sql}: {said}");
+    }
+}
+
+#[test]
+fn the_minutes_of_job_memory_are_read_and_counted_as_minutes() {
+    let dir = tempfile::tempdir().unwrap();
+    let reader = reader(dir.path());
+    let state = Connection::open(dir.path().join("state.db")).unwrap();
+    state.pragma_update(None, "foreign_keys", false).unwrap();
+    for hours in [1, 3] {
+        state
+            .execute(
+                "INSERT INTO job_memory (job, minute, most) VALUES (1, ?1, ?2)",
+                [(NOW - hours * HOUR).div_euclid(60_000_000), hours],
+            )
+            .unwrap();
+    }
+    for sql in [
+        "SELECT max(most) FROM state.job_memory WHERE minute >= ago('2h')",
+        "SELECT max(most) FROM state.job_memory, event WHERE minute >= ago('2h', 'min')",
+        "SELECT most FROM state.job_memory WHERE local_time(minute) = local_time(ago('1h', 'ms') / 60000 * 60000)",
+    ] {
+        assert_eq!(reader.query(sql).unwrap().rows, [[1]], "{sql}");
+    }
+    let said = refusal(
+        &reader,
+        "SELECT most FROM state.job_memory, state.unit WHERE minute >= ago('2h')",
+    );
+    assert!(
+        said.contains("ago('2h', 'min') in minutes for state.job_memory"),
+        "{said}"
+    );
+}
+
+#[test]
+fn local_time_refuses_a_number_that_is_no_time_in_a_unit_it_knows() {
+    let dir = tempfile::tempdir().unwrap();
+    let reader = reader(dir.path());
+    for number in ["5", "-5", "1800000000"] {
+        let said = refusal(&reader, &format!("SELECT local_time({number})"));
+        let says = format!("local_time cannot tell the unit of {number}: ");
+        assert!(said.contains(&says), "{said}");
     }
 }

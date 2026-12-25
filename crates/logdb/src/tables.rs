@@ -32,9 +32,9 @@ pub struct Described {
     pub columns: Vec<Column>,
 }
 
-pub struct Name {
-    pub database: Database,
-    pub name: String,
+struct Name {
+    database: Database,
+    name: String,
     is_view: bool,
 }
 
@@ -120,7 +120,7 @@ impl Line {
     }
 }
 
-pub fn names(conn: &Connection) -> Result<Vec<Name>, rusqlite::Error> {
+fn names(conn: &Connection) -> Result<Vec<Name>, rusqlite::Error> {
     let has_the_state: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM pragma_database_list WHERE name = 'state')",
         [],
