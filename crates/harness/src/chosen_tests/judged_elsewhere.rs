@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use proof::{builds_only_for_tests, differ_only_in_tests, is_test_file};
+use proof::{builds_only_for_tests, differ_only_in_tests, is_test_file, logs_something_new};
 
 use super::{RunAs, takes_several_targets};
 use crate::test_target;
@@ -12,6 +12,7 @@ struct Judged {
     by: &'static [Test],
 }
 
+#[derive(PartialEq, Eq)]
 struct Test {
     target: &'static str,
     word: Option<&'static str>,
@@ -172,6 +173,19 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
         files: &["crates/", "examples/"],
         by: &[only("-p mining --test events", "every_place_that_keeps")],
     },
+    Judged {
+        files: &["crates/mining/src/events.rs", "crates/harness/src/rules.rs"],
+        by: &[THE_LISTS_HERE],
+    },
+];
+
+const THE_LISTS_HERE: Test = only(HARNESS, "chosen_tests::judged_elsewhere::tests::every_");
+
+const LIST_SOURCE_FILES: &[Test] = &[
+    THE_LISTS_HERE,
+    only(HARNESS, "trial_run::candidate::tests::every_source"),
+    only(HARNESS, "guide::"),
+    only("-p mining --test events", "every_writer_listed"),
 ];
 
 const CODE_OTHERS_TEST: [&str; 2] = ["crates/wf/src/", "crates/lane/src/"];
@@ -256,7 +270,12 @@ pub fn brought_by(
     is_chosen: impl Fn(&str) -> bool,
 ) -> Result<Brought, String> {
     let changed = changed(tree, since, commit)?;
-    let tests = judging(&changed);
+    let mut tests = judging(&changed);
+    for test in reading_lists_of_sources(tree, since, commit, &changed)? {
+        if !tests.contains(&test) {
+            tests.push(test);
+        }
+    }
     let beside = changes_code_others_test(tree, since, commit, &changed)?;
     if tests.is_empty() && !beside {
         return Ok(Brought::default());
@@ -281,6 +300,31 @@ pub fn brought_by(
             .collect()
     };
     Ok(Brought { judging, beside })
+}
+
+fn reading_lists_of_sources(
+    tree: &Path,
+    since: &str,
+    commit: &str,
+    changed: &[String],
+) -> Result<&'static [Test], String> {
+    let mut found: &[Test] = &[];
+    for file in changed.iter().filter(|file| is_source(file)) {
+        let file = Path::new(file);
+        match (file_at(tree, since, file)?, file_at(tree, commit, file)?) {
+            (Some(before), Some(after)) => {
+                if logs_something_new(&before, &after) {
+                    found = &[THE_LISTS_HERE];
+                }
+            }
+            _ => return Ok(LIST_SOURCE_FILES),
+        }
+    }
+    Ok(found)
+}
+
+fn is_source(file: &str) -> bool {
+    file.ends_with(".rs") && file.contains("/src/")
 }
 
 fn changes_code_others_test(
@@ -366,6 +410,7 @@ mod tests {
     use mining::{READ_EVENTS, READ_SPANS, Writer};
 
     use super::*;
+    use crate::chosen_tests::HOW;
     use crate::rules::{HeldBy, LIST};
 
     fn root() -> std::path::PathBuf {
@@ -411,11 +456,11 @@ mod tests {
             "one run must take these and no other"
         );
         assert!(
-            crate::chosen_tests::HOW.contains(crate::chosen_tests::BESIDE)
+            HOW.contains(crate::chosen_tests::BESIDE)
                 && BROKEN_BY_IT
                     .iter()
                     .chain(&CODE_OTHERS_TEST)
-                    .all(|named| crate::chosen_tests::HOW.contains(named)),
+                    .all(|named| HOW.contains(named)),
             "tell a session of the check, of the code that calls for it and of what it runs"
         );
         Ok(())
@@ -435,14 +480,33 @@ mod tests {
         ("crates/os/src/lib.rs", "fn a() {}\n"),
     ];
 
-    #[test]
-    fn code_of_wf_or_the_lane_calls_for_the_tests_beside_it_and_its_tests_alone_do_not()
-    -> Result<(), String> {
-        let tree = tempfile::tempdir().map_err(|error| error.to_string())?;
-        let tree = tree.path();
-        let git = |args: &[&str]| -> Result<String, String> {
+    struct Tree {
+        at: tempfile::TempDir,
+        since: String,
+    }
+
+    impl Tree {
+        fn with(files: &[(&str, &str)]) -> Result<Tree, String> {
+            let at = tempfile::tempdir().map_err(|error| error.to_string())?;
+            let mut tree = Tree {
+                at,
+                since: String::new(),
+            };
+            tree.git(&["init", "-q"])?;
+            for (file, text) in files {
+                tree.writes(file, text)?;
+            }
+            tree.since = tree.commits()?;
+            Ok(tree)
+        }
+
+        fn path(&self) -> &Path {
+            self.at.path()
+        }
+
+        fn git(&self, args: &[&str]) -> Result<String, String> {
             let output = Command::new("git")
-                .current_dir(tree)
+                .current_dir(self.path())
                 .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
                 .args(["-c", "commit.gpgsign=false"])
                 .args(args)
@@ -450,20 +514,30 @@ mod tests {
                 .map_err(|error| error.to_string())?;
             assert!(output.status.success(), "git {args:?}: {output:?}");
             Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        };
-        let writes = |file: &str, text: &str| -> Result<(), String> {
-            let file = tree.join(file);
-            std::fs::create_dir_all(file.parent().unwrap_or(tree))
+        }
+
+        fn writes(&self, file: &str, text: &str) -> Result<(), String> {
+            let file = self.path().join(file);
+            std::fs::create_dir_all(file.parent().unwrap_or(self.path()))
                 .and_then(|()| std::fs::write(&file, text))
                 .map_err(|error| error.to_string())
-        };
-        git(&["init", "-q"])?;
-        for (file, text) in BEFORE {
-            writes(file, text)?;
         }
-        git(&["add", "."])?;
-        git(&["commit", "-q", "-m", "before"])?;
-        let since = git(&["rev-parse", "HEAD"])?;
+
+        fn commits(&self) -> Result<String, String> {
+            self.git(&["add", "."])?;
+            self.git(&["commit", "-q", "-m", "a change"])?;
+            self.git(&["rev-parse", "HEAD"])
+        }
+
+        fn goes_back(&self) -> Result<String, String> {
+            self.git(&["reset", "-q", "--hard", &self.since])
+        }
+    }
+
+    #[test]
+    fn code_of_wf_or_the_lane_calls_for_the_tests_beside_it_and_its_tests_alone_do_not()
+    -> Result<(), String> {
+        let tree = Tree::with(BEFORE)?;
         for (file, text, calls) in [
             ("crates/lane/src/run.rs", "fn b() {}\n", true),
             (
@@ -479,19 +553,68 @@ mod tests {
             ("crates/wf/src/at_tests.rs", "fn b() {}\n", false),
             ("crates/os/src/lib.rs", "fn b() {}\n", false),
         ] {
-            writes(file, text)?;
-            git(&["add", "."])?;
-            git(&["commit", "-q", "-m", "after"])?;
-            let commit = git(&["rev-parse", "HEAD"])?;
-            let changed = changed(tree, &since, &commit)?;
+            tree.writes(file, text)?;
+            let commit = tree.commits()?;
+            let changed = changed(tree.path(), &tree.since, &commit)?;
             assert_eq!(
-                changes_code_others_test(tree, &since, &commit, &changed)?,
+                changes_code_others_test(tree.path(), &tree.since, &commit, &changed)?,
                 calls,
                 "{file}: {text}"
             );
-            git(&["reset", "-q", "--hard", &since])?;
+            tree.goes_back()?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_source_file_that_comes_or_goes_and_a_new_event_call_for_the_tests_that_list_files()
+    -> Result<(), String> {
+        const LOGS: &str = "fn a() { tracing::info!(\"a.b\"); }\n";
+        const THE_LISTS: &str =
+            "-p wfactory --bin wfactory chosen_tests::judged_elsewhere::tests::every_";
+        let tree = Tree::with(BEFORE)?;
+        let brought_after = |tree: &Tree| -> Result<Vec<String>, String> {
+            let commit = tree.commits()?;
+            let run_as = RunAs::default();
+            let brought = brought_by(tree.path(), &tree.since, &commit, &run_as, |_| false)?;
+            tree.goes_back()?;
+            Ok(brought.judging)
+        };
+        let all: Vec<String> = LIST_SOURCE_FILES.iter().map(Test::words).collect();
+        assert_eq!(all[0], THE_LISTS);
+        for file in [
+            "crates/os/src/idle_log.rs",
+            "examples/toy/src/deep/idle_log.rs",
+            "xtask/src/idle_log.rs",
+        ] {
+            tree.writes(file, "fn a() {}\n")?;
+            let brought = brought_after(&tree)?;
+            assert!(all.iter().all(|test| brought.contains(test)), "{file}");
+        }
+        tree.git(&["mv", "crates/os/src/lib.rs", "crates/os/src/moved.rs"])?;
+        let brought = brought_after(&tree)?;
+        assert!(all.iter().all(|test| brought.contains(test)), "{brought:?}");
+        for (file, text, only_the_lists) in [
+            ("crates/os/src/lib.rs", LOGS, true),
+            ("crates/os/src/lib.rs", "fn b() {}\n", false),
+            ("crates/os/tests/added.rs", LOGS, false),
+            ("crates/os/src/added.txt", LOGS, false),
+        ] {
+            tree.writes(file, text)?;
+            let brought = brought_after(&tree)?;
+            let of_these: Vec<&String> = all.iter().filter(|test| brought.contains(test)).collect();
+            let expected: &[&str] = if only_the_lists { &[THE_LISTS] } else { &[] };
+            assert_eq!(of_these, expected, "{file}: {text}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_is_told_of_each_test_that_lists_source_files() {
+        for test in LIST_SOURCE_FILES {
+            let told = test.word.is_some_and(|word| HOW.contains(word));
+            assert!(told, "name {} in HOW, or no session runs it", test.words());
+        }
     }
 
     #[test]
@@ -499,6 +622,7 @@ mod tests {
         let (tests, words): (Vec<&Test>, Vec<&str>) = JUDGED_ELSEWHERE
             .iter()
             .flat_map(|judged| judged.by)
+            .chain(LIST_SOURCE_FILES)
             .filter_map(|test| Some((test, test.word?)))
             .unzip();
         let targets: Vec<String> = tests.iter().map(|test| test.target.to_owned()).collect();
@@ -511,10 +635,11 @@ mod tests {
                     .map(|(modules, name)| (modules, format!("fn {name}")))
                     .unwrap_or_default(),
             };
-            let module = modules
+            let modules: Vec<&str> = modules
                 .split("::")
-                .next()
-                .filter(|module| !["", "tests"].contains(module));
+                .filter(|module| !["", "tests"].contains(module))
+                .collect();
+            let module = (!modules.is_empty()).then(|| modules.join("/"));
             let source = root().join(&target.file);
             let source = source.parent().unwrap_or(&source);
             let mut places = vec![root().join(&target.file)];

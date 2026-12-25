@@ -28,7 +28,7 @@ pub use new_tests::{
     verdict,
 };
 pub use old_tests::is_test_file;
-pub use rust_source::{builds_only_for_tests, differ_only_in_tests};
+pub use rust_source::{builds_only_for_tests, differ_only_in_tests, logs_something_new};
 pub use table::table_file_name;
 pub use test_changes::{Moved, RemovedFile, TestAt, TestChanges, test_changes};
 pub use tests_run::{Seen, TestRun, tests_run};
