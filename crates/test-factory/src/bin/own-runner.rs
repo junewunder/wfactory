@@ -2,6 +2,7 @@ use std::io::Write;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use guards::heavy::{self, Heavy};
 use os::{HeldFolder, JobName, JobRunner, JobSpec, Observed};
 use test_services::Scripted;
 use wf::hook::Limits;
@@ -10,9 +11,16 @@ use wf::{Cx, Factory, Outcome, Run, Script, SignedDuration, Stop, Unit};
 const STARTS_ENV: &str = "WF_TEST_STARTS";
 const PROCESS_OF_A_JOB_ENV: &str = "WF_TEST_PROCESS_OF_A_JOB";
 const SUPERVISES_ENV: &str = "WF_TEST_SUPERVISES_ITS_JOBS";
+const HAS_NO_MANAGER_ENV: &str = "WF_TEST_HAS_NO_MANAGER";
 const GUARD_THAT_ASKS_THE_RUNNER: &str = "killing";
 const BUILD_FOLDER: &str = "the-build-folder";
 const RUNNER: &str = "the runner of this test";
+
+struct Builds;
+
+impl Heavy for Builds {
+    const COMMANDS: &'static [&'static str] = &["cargo build", "cargo test"];
+}
 
 fn keep_start(spec: &JobSpec) -> std::io::Result<()> {
     let file = std::env::var_os(STARTS_ENV).ok_or(std::io::ErrorKind::NotFound)?;
@@ -76,6 +84,10 @@ fn scripted() -> JobRunner {
 fn main() -> ExitCode {
     let runner = if std::env::var_os(SUPERVISES_ENV).is_some() {
         Arc::new(os::Supervised::new())
+    } else if std::env::var_os(HAS_NO_MANAGER_ENV).is_some() {
+        let runner = Scripted::called(os::SERVICE_MANAGER);
+        runner.unreachable("no bus here");
+        Arc::new(runner)
     } else {
         scripted()
     };
@@ -94,6 +106,7 @@ fn main() -> ExitCode {
     guards::all()
         .into_iter()
         .filter(|guard| guard.name == GUARD_THAT_ASKS_THE_RUNNER)
+        .chain([heavy::guard::<Builds>()])
         .fold(factory, Factory::guard)
         .worker(Script {
             command: vec![String::from("true")],

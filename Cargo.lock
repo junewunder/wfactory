@@ -608,6 +608,7 @@ dependencies = [
  "serde_json",
  "store",
  "tempfile",
+ "test-services",
  "tracing",
  "uuid",
  "wf",

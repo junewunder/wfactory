@@ -35,7 +35,7 @@ use store::{Store, Transition};
 
 pub use crate::decide::next_event;
 pub use crate::disk::DiskSpace;
-pub use crate::earlier::CountedAt;
+pub use crate::earlier::{CountedAt, PeakBefore, latest_peaks_naming};
 pub use crate::error::Error;
 pub use crate::folder_wait::{FolderWait, command_in_brief};
 pub use crate::follow::{FOLLOWED_EVENT, FOLLOWING_LAPSES, Reads, SEEN_EVENT, memory_minute};
