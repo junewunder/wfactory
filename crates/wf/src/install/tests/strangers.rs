@@ -67,7 +67,7 @@ impl Launched {
         )
     }
 
-    fn types(&self, checkout: &Path, args: &[&str]) -> (bool, String, String) {
+    pub(super) fn types(&self, checkout: &Path, args: &[&str]) -> (bool, String, String) {
         let bin = self.dir.path().join("bin");
         gbaa().install_shim(&bin, None).unwrap();
         self.set("may-end");
@@ -121,7 +121,7 @@ impl Launched {
         let before = self.cargo_ran().len();
         let (ran, _, why) = self.types(checkout, &["status"]);
         assert!(ran, "{case}: {why}");
-        assert_eq!(self.cargo_ran().len(), before + 1, "{case}");
+        assert_eq!(self.cargo_ran().len(), before + 2, "{case}");
     }
 }
 

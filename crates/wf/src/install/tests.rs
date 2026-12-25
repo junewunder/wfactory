@@ -44,7 +44,7 @@ fn the_shim_runs_cargo_on_the_manifest_of_the_checkout_it_is_run_in() {
     std::fs::create_dir_all(&bin).unwrap();
     os::write_program(
         bin.join("cargo"),
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" \"built from $WF_BUILT_FROM\"\n",
+        "#!/bin/sh\n[ \"$1\" = run ] || exit 0\nprintf '%s\\n' \"$@\" \"built from $WF_BUILT_FROM\"\n",
     )
     .unwrap();
     let installed = gbaa().install_shim(&bin, None).unwrap();
@@ -96,7 +96,7 @@ impl Typed {
         os::write_program(
             at("bin/cargo"),
             format!(
-                "#!/bin/sh\n{cargo}\nexec '{}'\n",
+                "#!/bin/sh\nif [ \"$1\" = build ]; then\n{cargo}\nexit\nfi\nexec '{}'\n",
                 at("gbaa-factory").display()
             ),
         )
@@ -176,14 +176,54 @@ fn a_failed_build_gives_cargos_errors_and_status_and_nothing_waits_for_the_watch
 }
 
 #[test]
+fn a_failed_build_leaves_the_words_to_the_newest_older_build_that_says_it_stands_in() {
+    let launched = Launched::new();
+    launched.set("fails");
+    let stands_in_for_status = "if [ \"$1\" = stand-in-for-a-failed-build ]; then\n\
+         [ \"$3 $4\" = '-- status' ] && echo \"$0 stands in for $2\"\nexit\nfi";
+    let from_before_it_could_be_asked =
+        "if [ \"$1\" = stand-in-for-a-failed-build ]; then echo 'no such command' >&2; exit 2; fi";
+    let main = launched.main().canonicalize().unwrap();
+    let compiler_said = "warning: \"made\" up\nerror: no \"such\\\" crate\n";
+
+    launched.built(RELEASE, from_before_it_could_be_asked, 0);
+    launched.built(CRATES_RELEASE, stands_in_for_status, 9);
+    launched.built(RUNS_COPY, stands_in_for_status, 5);
+    let (ran, said, why) = launched.types(&main, &["status", "a b"]);
+    assert!(ran, "{why}");
+    assert_eq!(said, format!("{RUNS_COPY} status a b heard \n"));
+    assert_eq!(
+        why,
+        format!(
+            "{} stands in for {}\n",
+            main.join(RUNS_COPY).display(),
+            main.display()
+        )
+    );
+
+    let (ran, said, why) = launched.types(&main, &["up"]);
+    assert!(!ran);
+    assert_eq!(said, "");
+    assert_eq!(why, compiler_said);
+    assert_eq!(launched.cargo_ran(), ["build", "build"]);
+}
+
+#[test]
 fn an_interrupt_ends_the_build_and_the_shim_and_nothing_is_said_after_it() {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
-    let typed = Typed::with("echo started\nsh -c 'sleep 3; echo survived'", "echo built");
-    let mut child = typed.command().process_group(0).spawn().unwrap();
-    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
-    let mut line = String::new();
-    std::io::BufRead::read_line(&mut stdout, &mut line).unwrap();
-    assert_eq!(line, "started\n");
+    let typed = Typed::with(
+        "echo started >\"$STARTED\"\nsh -c 'sleep 3; echo survived >&2'",
+        "echo built",
+    );
+    let started = typed.dir.path().join("started");
+    let mut child = typed
+        .command()
+        .env("STARTED", &started)
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    test_services::until("the build starts", || started.exists());
     let sent = Command::new("sh")
         .args(["-c", "kill -INT -- \"-$1\"", "sh", &child.id().to_string()])
         .status()

@@ -79,6 +79,7 @@ impl Install {
         self.filled(include_str!("install/shim.sh"))
             .replace("@MARK@", SHIM_MARK)
             .replace("@BUILT_FROM@", BUILT_FROM_ENV)
+            .replace("@STAND_IN@", crate::cli::STAND_IN)
     }
 
     fn filled(&self, script: &str) -> String {

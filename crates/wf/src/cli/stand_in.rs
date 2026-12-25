@@ -1,0 +1,126 @@
+use super::{
+    AtCommand, CacheCommand, Command, FactoryCommand, HostsCommand, JobCommand, MachineCommand,
+    QuestionCommand, ScheduleCommand, SettingsCommand, TrackerCommand,
+};
+
+pub const STAND_IN: &str = "stand-in-for-a-failed-build";
+
+impl FactoryCommand {
+    pub fn may_run_from_an_older_build(&self) -> bool {
+        matches!(self, FactoryCommand::Down(_)) || self.only_reads_what_is_recorded()
+    }
+
+    fn only_reads_what_is_recorded(&self) -> bool {
+        match self {
+            FactoryCommand::Status(_)
+            | FactoryCommand::News(_)
+            | FactoryCommand::Unapproved(_)
+            | FactoryCommand::Session(_)
+            | FactoryCommand::Usage
+            | FactoryCommand::NeededChecks
+            | FactoryCommand::Verified { .. } => true,
+            FactoryCommand::Schedule(command) => matches!(command, ScheduleCommand::List),
+            FactoryCommand::Settings(command) => matches!(command, SettingsCommand::List),
+            FactoryCommand::At(args) => matches!(args.command, Some(AtCommand::List)),
+            FactoryCommand::Update(args) => args.check,
+            FactoryCommand::Hosts(command) => matches!(command, HostsCommand::List),
+            FactoryCommand::Wf(command) => command.only_reads_what_is_recorded(),
+            FactoryCommand::Lane(_)
+            | FactoryCommand::Lander(_)
+            | FactoryCommand::StackLander(_)
+            | FactoryCommand::HandOver { .. }
+            | FactoryCommand::RepairNote { .. }
+            | FactoryCommand::Mcp(_)
+            | FactoryCommand::Install
+            | FactoryCommand::Describe { .. }
+            | FactoryCommand::Up(_)
+            | FactoryCommand::Resize { .. }
+            | FactoryCommand::GoalLane(_)
+            | FactoryCommand::Grant(_)
+            | FactoryCommand::Down(_)
+            | FactoryCommand::Hold(_)
+            | FactoryCommand::GoOn { .. }
+            | FactoryCommand::Clean(_)
+            | FactoryCommand::Backup { .. }
+            | FactoryCommand::Restore(_)
+            | FactoryCommand::Attend { .. }
+            | FactoryCommand::Keep
+            | FactoryCommand::Hook(_)
+            | FactoryCommand::NewTestsInACopy { .. }
+            | FactoryCommand::StandIn { .. } => false,
+        }
+    }
+}
+
+impl Command {
+    fn only_reads_what_is_recorded(&self) -> bool {
+        match self {
+            Command::Find { .. }
+            | Command::Log { .. }
+            | Command::Report(_)
+            | Command::Checks(_)
+            | Command::RepoChecks(_)
+            | Command::StateDir => true,
+            Command::Cache(CacheCommand::List | CacheCommand::Why { .. }) => true,
+            Command::Tracker(command) => command.only_reads(),
+            Command::Job(command) => command.only_reads(),
+            Command::Machine(command) => matches!(command, MachineCommand::Show),
+            Command::Submit { .. } | Command::Changes { .. } | Command::Machines => false,
+        }
+    }
+}
+
+impl JobCommand {
+    fn only_reads(&self) -> bool {
+        match self {
+            JobCommand::List { .. }
+            | JobCommand::Show { .. }
+            | JobCommand::Earlier { .. }
+            | JobCommand::Room => true,
+            JobCommand::Start { .. }
+            | JobCommand::Run { .. }
+            | JobCommand::Stop { .. }
+            | JobCommand::Observe { .. }
+            | JobCommand::Wait { .. }
+            | JobCommand::Sweep => false,
+        }
+    }
+}
+
+impl TrackerCommand {
+    fn only_reads(&self) -> bool {
+        match self {
+            TrackerCommand::List { .. }
+            | TrackerCommand::Show { .. }
+            | TrackerCommand::Steps { .. }
+            | TrackerCommand::When { .. } => true,
+            TrackerCommand::Question(command) => match command {
+                QuestionCommand::List | QuestionCommand::Show { .. } => true,
+                QuestionCommand::Add { .. } => false,
+            },
+            TrackerCommand::Add { .. }
+            | TrackerCommand::Label { .. }
+            | TrackerCommand::Prioritize { .. }
+            | TrackerCommand::Exempt { .. }
+            | TrackerCommand::Unexempt { .. }
+            | TrackerCommand::Need { .. }
+            | TrackerCommand::Unneed { .. }
+            | TrackerCommand::Answer { .. }
+            | TrackerCommand::Withdraw { .. }
+            | TrackerCommand::Claim { .. }
+            | TrackerCommand::Renew { .. }
+            | TrackerCommand::Finish { .. }
+            | TrackerCommand::Release { .. }
+            | TrackerCommand::Escalate { .. }
+            | TrackerCommand::Requeue { .. }
+            | TrackerCommand::Note { .. }
+            | TrackerCommand::Tell { .. }
+            | TrackerCommand::Park { .. }
+            | TrackerCommand::Recall { .. }
+            | TrackerCommand::Unpark { .. }
+            | TrackerCommand::Undo { .. }
+            | TrackerCommand::Done { .. }
+            | TrackerCommand::Drop { .. } => false,
+        }
+    }
+}

@@ -264,6 +264,10 @@ impl Factory {
                 crate::new_tests::IN_A_COPY,
                 |state_dir, _, _| crate::new_tests::prove_in_a_copy(state_dir, base, command),
             ),
+            FactoryCommand::StandIn { checkout, words } => self
+                .stands_in(checkout, words)
+                .and_then(|stands_in| Output::of(false).show(&stands_in))
+                .map(|()| ExitCode::SUCCESS),
             FactoryCommand::Hosts(command) => crate::run(&cli.global, "hosts", |_, _, out| {
                 crate::hosts::answer(command, &self.name, out)
             }),
@@ -301,6 +305,14 @@ impl Factory {
             || self.with_own_commands(built_again()),
             words,
         )
+    }
+
+    pub(super) fn is_its_own_command(&self, matches: &clap::ArgMatches) -> bool {
+        matches.subcommand_name().is_some_and(|name| {
+            self.commands
+                .iter()
+                .any(|own| own.command.get_name() == name)
+        })
     }
 
     fn with_own_commands(&self, command: clap::Command) -> clap::Command {
