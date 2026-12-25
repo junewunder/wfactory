@@ -56,6 +56,15 @@ const fn reason_of_a_lane(name: &'static str, file: &'static str) -> ReadEvent {
     }
 }
 
+const fn told_by_the_idle_log(name: &'static str) -> ReadEvent {
+    ReadEvent {
+        name,
+        fields: &["holder", "idle_ms"],
+        writer: Writer::PrivateCodeIn("crates/lane/src/idle_log.rs"),
+        reader: LANES_SPENT,
+    }
+}
+
 pub const READ_EVENTS: &[ReadEvent] = &[
     ReadEvent {
         name: "session.tool",
@@ -319,19 +328,21 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         writer: Writer::PrivateCodeIn("crates/guides/src/given.rs"),
         reader: FACTS,
     },
-    reason_of_a_lane("lane.waiting", LANE_WORK),
-    reason_of_a_lane("lane.blocked", LANE_WORK),
-    reason_of_a_lane("lane.blocked_on_owner", LANE_WORK),
-    reason_of_a_lane("lane.left_running", LANE_WORK),
-    reason_of_a_lane("lane.queue_full", LANE_WORK),
-    reason_of_a_lane("lane.every_listed_issue_held_elsewhere", LANE_WORK),
+    told_by_the_idle_log("lane.nothing_to_take"),
+    told_by_the_idle_log("lane.idle_ended"),
+    told_by_the_idle_log("lane.waiting"),
+    told_by_the_idle_log("lane.blocked"),
+    told_by_the_idle_log("lane.blocked_on_owner"),
+    told_by_the_idle_log("lane.left_running"),
+    told_by_the_idle_log("lane.queue_full"),
+    told_by_the_idle_log("lane.every_listed_issue_held_elsewhere"),
     reason_of_a_lane("lane.take_failed", LANE_WORK),
     reason_of_a_lane("lane.take_waits_out_github", LANE_WORK),
     reason_of_a_lane("lane.stops_claiming", LANE_WORK),
     reason_of_a_lane("lane.claims_held", LANE_WORK),
     reason_of_a_lane("lane.run_moves", LANE_WORK),
-    reason_of_a_lane("lane.nothing_fits", LANE_WORK),
-    reason_of_a_lane("lane.only_other_labels", LANE_WORK),
+    told_by_the_idle_log("lane.nothing_fits"),
+    told_by_the_idle_log("lane.only_other_labels"),
     reason_of_a_lane(
         "lane.finishes_waits: the stop time passed, so it claims nothing and only resumes units whose wait ends within the grace period",
         LANE_WORK,

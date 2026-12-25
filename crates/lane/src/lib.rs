@@ -51,6 +51,7 @@ mod give_back;
 mod hand_hold;
 mod hand_off;
 mod hand_over;
+mod idle_log;
 mod ignored_files;
 mod in_flight_sessions;
 mod issue_queue;

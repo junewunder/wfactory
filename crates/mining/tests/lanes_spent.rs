@@ -486,6 +486,54 @@ fn a_reason_holds_until_the_next_poll_and_every_other_reason_excuses_the_lane() 
 }
 
 #[test]
+fn a_reason_logged_once_holds_through_silent_polls_until_the_lane_logs_that_it_is_over() {
+    let held = "lane.every_listed_issue_held_elsewhere";
+    for (over, after) in [
+        ("lane.nothing_to_take", "no_reason"),
+        ("lane.idle_ended", "no_reason"),
+        ("lane.queue_full", "lane.queue_full"),
+        ("lane.claims_held", "lane.claims_held"),
+    ] {
+        let mut night = Night::new();
+        night.unit("Say goodbye", -30);
+        let lane = night.process("lane-1", 0, Some(NOW));
+        let holder = json!({"holder": "lane-1"});
+        let idle = json!({"holder": "lane-1", "idle_ms": 0});
+        night.logs_with(lane, held, 0, &idle);
+        for minute in [20, 40, 60] {
+            night.polls(lane, minute, None);
+        }
+        let logs_at_each_look = over == "lane.claims_held";
+        let fields = if logs_at_each_look { &holder } else { &idle };
+        night.logs_with(lane, over, 60, fields);
+        let spent = night.spent();
+        assert_eq!(
+            minutes(&spent.lanes[0].parts)
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>(),
+            [(held, 60), (after, 60)].into(),
+            "{over}"
+        );
+        assert_eq!(spent.faults.len(), usize::from(after == "no_reason"));
+    }
+}
+
+#[test]
+fn a_reason_still_held_ends_with_the_process_that_logged_it() {
+    let night = Night::new();
+    let killed = night.process("lane-1", 0, Some(30));
+    let idle = json!({"holder": "lane-1", "idle_ms": 0});
+    night.logs_with(killed, "lane.queue_full", 0, &idle);
+    night.polls(killed, 20, None);
+    let next = night.process("lane-1", 30, Some(NOW));
+    night.polls(next, 60, None);
+    assert_eq!(
+        minutes(&night.spent().lanes[0].parts),
+        [("lane.queue_full", 30), ("no_reason", 90)]
+    );
+}
+
+#[test]
 fn a_poll_inside_one_lane_span_ends_the_reason_before_it() {
     let night = Night::new();
     let process = night.process("lane-1", 0, Some(NOW));

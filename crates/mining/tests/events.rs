@@ -1127,7 +1127,9 @@ fn a_source_is_read_for_every_form_of_field_and_not_for_its_tests() {
 const NO_REASON_FOR_IDLING: &[&str] = &[
     "lane.claims_nothing_now",
     "lane.handed_back_outside_labels",
+    "lane.idle_ended",
     "lane.kind_wont_fit",
+    "lane.nothing_to_take",
     "lane.pause_not_recorded",
     "lane.probe_failed",
     "lane.ready_under_other_labels",
@@ -1136,14 +1138,18 @@ const NO_REASON_FOR_IDLING: &[&str] = &[
 
 #[test]
 fn every_event_a_lane_logs_between_units_is_counted_as_a_reason_or_known_to_be_none() {
-    let unknown: Vec<String> = ["crates/lane/src/work.rs", "crates/lane/src/outage.rs"]
-        .into_iter()
-        .flat_map(|path| written(&without_tests(&tokens(&read(&root().join(path))))))
-        .filter_map(|event| event.name)
-        .filter(|name| name.starts_with("lane."))
-        .filter(|name| !NO_REASON_FOR_IDLING.contains(&name.as_str()))
-        .filter(|name| !mining::Idle::iter().any(|idle| idle.event() == Some(name)))
-        .collect();
+    let unknown: Vec<String> = [
+        "crates/lane/src/work.rs",
+        "crates/lane/src/idle_log.rs",
+        "crates/lane/src/outage.rs",
+    ]
+    .into_iter()
+    .flat_map(|path| written(&without_tests(&tokens(&read(&root().join(path))))))
+    .filter_map(|event| event.name)
+    .filter(|name| name.starts_with("lane."))
+    .filter(|name| !NO_REASON_FOR_IDLING.contains(&name.as_str()))
+    .filter(|name| !mining::Idle::iter().any(|idle| idle.event() == Some(name)))
+    .collect();
     assert!(
         unknown.is_empty(),
         "spent lanes would call a lane that logged one of these idle for no reason: {}. Add a reason to Idle in crates/mining/src/lanes_spent.rs and to {DECLARED_IN}, or name the event in NO_REASON_FOR_IDLING",
