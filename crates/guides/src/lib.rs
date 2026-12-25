@@ -18,6 +18,7 @@ use wf::hook::Handler;
 
 pub use crate::ask::Docs;
 pub use crate::checkout::{InCheckout, in_checkout};
+pub use crate::cues::failed::for_a_failure;
 pub use crate::given::{EveryGuide, ForUnits, Given, WithInstructions};
 pub use crate::guide::{BODY_MAX_WORDS, Guide};
 
@@ -56,5 +57,5 @@ pub fn register_for<U: ForUnits>(factory: Factory) -> Factory {
         given::needs_notes_in_a_lane,
         together::HANDLER_IN_A_LANE,
     );
-    command::register::<U>(factory)
+    command::register::<U>(factory.explains_failures(given::explain::<U>))
 }

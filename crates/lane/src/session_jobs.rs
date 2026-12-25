@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use store::Store;
 use tracker::UnitId;
 
-use crate::check::output_tail;
+use crate::check::{Judged, output_tail, verdict_of};
 use crate::clock::Stopwatch;
 use crate::command::{HowItRan, Ran, Run};
 use crate::session::shell_join;
@@ -160,6 +160,7 @@ impl JobStart {
 pub enum JobNow {
     Ended {
         ran: Ran,
+        judged: Judged,
         output_tail: String,
     },
     Running {
@@ -180,7 +181,9 @@ fn whole_seconds(duration: SignedDuration) -> SignedDuration {
 impl JobNow {
     pub fn in_words(&self) -> String {
         match self {
-            JobNow::Ended { ran, output_tail } => {
+            JobNow::Ended {
+                ran, output_tail, ..
+            } => {
                 format!("{} Its output ends:\n{output_tail}", ran_in_words(ran))
             }
             JobNow::Running {
@@ -686,6 +689,7 @@ fn ended(store: &Store, run: &Run, job: &Job) -> Result<JobNow, Error> {
     };
     Ok(JobNow::Ended {
         output_tail: output_tail(&ran.output)?,
+        judged: verdict_of(&ending, stopped_past_limit, run.time_limit),
         ran,
     })
 }

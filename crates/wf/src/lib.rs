@@ -88,8 +88,11 @@ pub use crate::commands::{DATABASE_FILE, PLAIN_WF_RUNS_NO_PROBES, since_micros, 
 pub use crate::factory::{DEFAULT_MODEL, Factory, Rehearsed, Stage, SystemClock};
 pub use crate::hand::Hand;
 pub use crate::install::Install;
-pub use crate::logging::log_path;
-pub use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn, ToolScope, harness_tools};
+pub use crate::logging::{log_path, wait_until_logged};
+pub use crate::mcp::{
+    Checkout, ExplainsFailures, FailedHere, FailedRun, JobTarget, SessionTool, ToolFn, ToolScope,
+    harness_tools,
+};
 pub use crate::own_build::KeepsCurrent;
 pub use crate::run_copy::{Holds, RunCopy};
 pub use crate::schedule::{CommandFn, EveryFn, ExitCodeFn, Handler, PROBES_FUNCTION};

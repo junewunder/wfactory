@@ -12,14 +12,14 @@ use tracker::UnitId;
 
 use crate::Error;
 use crate::already_passed::{EarlierPass, OnFiles, VerdictsOnFiles};
-use crate::check::{Judged, RunCheck, limit_ms, memory_cap, verdict_of};
+use crate::check::{Judged, RunCheck, limit_ms, memory_cap};
 use crate::command::Run;
 use crate::files_here::{a_commit_can_hold, files_as_they_stand};
 use crate::finished_check::{FinishedCheck, Reuse};
 use crate::needed_checks::{FilesOfRun, OnTheseFiles};
 use crate::owner::{EarlierRuns, OwnerScope};
 use crate::session_jobs::{JobNow, follow_job};
-use crate::tools::{Budget, CheckRunner, RunAsk, Unanswered, ended_job};
+use crate::tools::{Budget, CheckRunner, RunAsk, Unanswered};
 use crate::what_failed::what_failed;
 
 pub use all_needed::{ALL_NEEDED, AllNeededAsk, AllNeededRun, NeededWait, RunNotCounted};
@@ -360,32 +360,35 @@ impl OwnerScope {
     ) -> Result<OwnerCheckRun, Error> {
         let check = asked.check;
         let run = Run::from(check);
-        let (ran, output_tail) = match follow_job(runner, &run, id, asked.budget, unanswered)? {
-            JobNow::Ended { ran, output_tail } => (ran, output_tail),
-            JobNow::Running {
-                name,
-                job,
-                since,
-                ran,
-                time_limit,
-                output,
-                output_tail,
-            } => {
-                checks.unreported.insert(id, asked.offered);
-                return Ok(OwnerCheckRun::Running {
-                    check: name,
+        let (ran, judged, output_tail) =
+            match follow_job(runner, &run, id, asked.budget, unanswered)? {
+                JobNow::Ended {
+                    ran,
+                    judged,
+                    output_tail,
+                } => (ran, judged, output_tail),
+                JobNow::Running {
+                    name,
                     job,
                     since,
                     ran,
                     time_limit,
                     output,
                     output_tail,
-                });
-            }
-        };
+                } => {
+                    checks.unreported.insert(id, asked.offered);
+                    return Ok(OwnerCheckRun::Running {
+                        check: name,
+                        job,
+                        since,
+                        ran,
+                        time_limit,
+                        output,
+                        output_tail,
+                    });
+                }
+            };
         let job = load_job(runner.store.sql()?, id)?;
-        let (ending, stopped_past_limit) = ended_job(&job, runner.store)?;
-        let judged = verdict_of(&ending, stopped_past_limit, check.time_limit);
         let kept = self.keep_end(runner, check, &job, &judged)?;
         unanswered.ran.remove(&id);
         checks.unreported.remove(&id);

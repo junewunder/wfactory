@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::harness_tool::{HarnessTool, Place};
-use super::{JobTarget, Served, Server, TargetOf, target_args};
+use super::{FailedRun, JobTarget, Served, Server, TargetOf, target_args};
 use crate::tool_answer::Answer;
 
 pub(super) const START_JOB: HarnessTool = HarnessTool {
@@ -190,7 +190,7 @@ impl Server<'_> {
         self.lending_what_it_follows(|server, followed| {
             server.job_stands(held, id, wait, &mut followed.unanswered)
         })
-        .map_or_else(|error| Answer::refused(error.to_string()), Answer::ok)
+        .unwrap_or_else(|error| Answer::refused(error.to_string()))
     }
 
     fn job_stands(
@@ -199,14 +199,17 @@ impl Server<'_> {
         id: jobs::JobId,
         wait: SignedDuration,
         unanswered: &mut Unanswered,
-    ) -> Result<String, lane::Error> {
+    ) -> Result<Answer, lane::Error> {
         if let Some(held) = held {
             match held.job(&mut self.runner(), id, wait, unanswered) {
                 Err(lane::Error::NotStartedBySession { .. }) => {}
                 answered => {
                     let now = answered?;
                     self.session_heard(id, &now);
-                    return Ok(now.in_taken_unit_words());
+                    let failed = FailedRun::of_job(&now);
+                    return Ok(
+                        Answer::ok(now.in_taken_unit_words()).with_failed(held.workspace, failed)
+                    );
                 }
             }
         }
@@ -214,13 +217,15 @@ impl Server<'_> {
             Served::Lane(scope) => {
                 let scope = scope.clone();
                 let now = scope.job(&mut self.runner(), id, wait, unanswered)?;
-                Ok(now.in_words())
+                let failed = FailedRun::of_job(&now);
+                Ok(Answer::ok(now.in_words()).with_failed(scope.workspace, failed))
             }
             Served::Owner(owner) => {
                 let scope = owner.scope.clone();
                 let now = scope.job(&mut self.runner(), id, wait, unanswered)?;
                 self.session_heard(id, &now);
-                Ok(now.in_owner_words())
+                let failed = FailedRun::of_job(&now);
+                Ok(Answer::ok(now.in_owner_words()).with_failed(scope.checkout, failed))
             }
         }
     }

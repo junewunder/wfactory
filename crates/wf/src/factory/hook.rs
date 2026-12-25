@@ -553,7 +553,7 @@ impl Factory {
         Judging::all_at_once(guards, event, look_again, limit)
     }
 
-    fn surroundings(&self) -> impl Fn(PathBuf) -> Surroundings + Clone + Send + use<> {
+    pub(super) fn surroundings(&self) -> impl Fn(PathBuf) -> Surroundings + Clone + Send + use<> {
         let (gh, scopes) = (self.gh.clone(), self.scoped.clone());
         let (owner_checks, owner_jobs) = (self.owner_checks.clone(), self.owner_jobs.clone());
         let default_branch = self.default_branch();

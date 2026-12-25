@@ -398,10 +398,14 @@ fn dropped(path: &str, error: &logdb::Error) {
     });
 }
 
-pub fn not_logged_so_far(limit: Duration) -> Option<NotLogged> {
+pub fn wait_until_logged(limit: Duration) {
     if let Some(database) = &*DATABASE.lock().unwrap_or_else(PoisonError::into_inner) {
         database.wait_for_the_writer(limit);
     }
+}
+
+pub fn not_logged_so_far(limit: Duration) -> Option<NotLogged> {
+    wait_until_logged(limit);
     NOT_LOGGED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

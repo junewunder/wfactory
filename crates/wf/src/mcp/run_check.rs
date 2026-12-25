@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::harness_tool::{HarnessTool, Place};
 use super::start_job::listed_runs;
-use super::{Followed, NEEDS_A_UNIT, Served, Server};
+use super::{FailedRun, Followed, NEEDS_A_UNIT, Served, Server};
 use crate::tool_answer::Answer;
 
 pub(super) const TOOL: HarnessTool = HarnessTool {
@@ -62,10 +62,12 @@ impl Server<'_> {
         });
         match ran {
             Ok(run) => {
+                let mut failed = None;
                 if let lane::CheckRun::Ended(finished) = &run {
                     self.session_heard_the_end_of(finished.job);
+                    failed = FailedRun::of_check(finished);
                 }
-                Answer::ok(run.in_words())
+                Answer::ok(run.in_words()).with_failed(scope.workspace, failed)
             }
             Err(error) => Answer::refused(error.to_string()),
         }
@@ -101,16 +103,18 @@ impl Server<'_> {
         });
         match ran {
             Ok(run) => {
+                let mut failed = None;
                 match &run {
                     OwnerCheckRun::Running { check, job, .. } => {
                         self.remember_started(check, *job);
                     }
                     OwnerCheckRun::Ended(finished) => {
                         self.session_heard_the_end_of(finished.job);
+                        failed = FailedRun::of_check(finished);
                     }
                     _ => {}
                 }
-                Answer::ok(run.in_words())
+                Answer::ok(run.in_words()).with_failed(scope.checkout, failed)
             }
             Err(error) => Answer::refused(error.to_string()),
         }
@@ -142,7 +146,8 @@ impl Server<'_> {
         for job in ended.chain(ran.not_counted.iter().map(|run| run.job)) {
             self.session_heard_the_end_of(job);
         }
-        Answer::ok(ran.in_words())
+        let failed = ran.ended.iter().filter_map(FailedRun::of_check);
+        Answer::ok(ran.in_words()).with_failed(scope.checkout, failed)
     }
 }
 

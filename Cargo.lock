@@ -622,6 +622,7 @@ dependencies = [
  "anyhow",
  "clap",
  "facts",
+ "failures",
  "globset",
  "instructions",
  "jiff",

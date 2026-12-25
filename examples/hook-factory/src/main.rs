@@ -16,7 +16,7 @@ use wf::hook::{Answer, App, Event, Handler, Limits, Moment, Step};
 use wf::last_look;
 use wf::start::{LEFT, Says, Start, StartLine};
 use wf::{
-    Cx, Factory, Hand, On, Outcome, RunCheck, Script, SignedDuration, Stop, Unit, Wait, json,
+    Cx, Factory, Hand, On, Outcome, Run, RunCheck, Script, SignedDuration, Stop, Unit, Wait, json,
 };
 
 pub const NOTHING_TO_WORK: &str = "this factory exists to test a factory's own commands and scheduled functions, and works no unit";
@@ -99,6 +99,15 @@ fn main() -> ExitCode {
         Ok("with-instructions") => guides::register_for::<WithInstructions<EveryGuide>>(factory),
         Ok(_) => guides::register(factory),
         Err(_) => factory,
+    };
+    let factory = if std::env::var_os("HOOK_SCRIPTS").is_some() {
+        ["folds", "lints"]
+            .map(script_of_the_checkout)
+            .into_iter()
+            .fold(factory, Factory::owner_check)
+            .owner_job(Run::from(&script_of_the_checkout("builds")))
+    } else {
+        factory
     };
     let factory = if std::env::var_os("HOOK_CORRECTIONS").is_some() {
         guides::takes_corrections(factory)
@@ -638,6 +647,13 @@ fn check_of_the_checkout(name: &str) -> RunCheck {
         slots: Vec::new(),
         keyed: None,
         red_at_base: None,
+    }
+}
+
+fn script_of_the_checkout(name: &str) -> RunCheck {
+    RunCheck {
+        command: vec![String::from("sh"), format!("{name}.sh")],
+        ..check_of_the_checkout(name)
     }
 }
 
