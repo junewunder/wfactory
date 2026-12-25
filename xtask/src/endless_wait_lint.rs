@@ -57,7 +57,7 @@ fn in_a_script(script: &str) -> Vec<usize> {
         .collect()
 }
 
-fn end_of_block(words: &[Word<'_>]) -> usize {
+pub fn end_of_block(words: &[Word<'_>]) -> usize {
     let mut depth = 0usize;
     words
         .iter()
@@ -72,7 +72,7 @@ fn end_of_block(words: &[Word<'_>]) -> usize {
         .unwrap_or(words.len())
 }
 
-fn start_of_body(words: &[Word<'_>]) -> usize {
+pub fn start_of_body(words: &[Word<'_>]) -> usize {
     let mut depth = 0usize;
     words
         .iter()
