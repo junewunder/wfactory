@@ -490,8 +490,16 @@ fn one_offered_job_runs_on_two_targets_at_once_and_on_the_same_target_once() {
             )
             .unwrap()
     };
-    let one = start("one").job().unwrap();
-    let two = start("two").job().unwrap();
+    let ((one, two), log) = support::captured(|| {
+        let started = ["one", "two"].map(|target| start(target).job().unwrap());
+        (started[0], started[1])
+    });
+    let logged = log.named("job.started_by_session");
+    assert_eq!(logged.len(), 2, "{logged:?}");
+    for started in logged {
+        assert_eq!(started["run"], "build", "the log leaves the target out");
+        assert_eq!(started["span.job_name"], "build");
+    }
     assert_ne!(one, two);
     assert_eq!(
         start("one"),

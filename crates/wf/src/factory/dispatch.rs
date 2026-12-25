@@ -231,6 +231,7 @@ impl Factory {
                     self.back_up(&os::Systemd::new(), dir, state_dir, clock(), out)
                 })
             }
+            FactoryCommand::Restore(args) => self.restore(&crate::up::systemd(), args, &cli.global),
             FactoryCommand::Status(args) => self.answers_status(args, &cli.global),
             FactoryCommand::Unapproved(args) => {
                 crate::run(&cli.global, "unapproved", |state_dir, clock, out| {
@@ -252,9 +253,9 @@ impl Factory {
                     self.news(args, state_dir, clock, out)
                 })
             }
-            FactoryCommand::Usage => {
-                crate::run(&cli.global, "usage", |_, clock, out| self.usage(clock, out))
-            }
+            FactoryCommand::Usage => crate::run(&cli.global, "usage", |state_dir, clock, out| {
+                self.usage(state_dir, clock, out)
+            }),
             FactoryCommand::Update(_) => {
                 crate::run(&cli.global, "update", |state_dir, clock, out| {
                     self.checks_for_a_newer_wf(state_dir, clock, out)

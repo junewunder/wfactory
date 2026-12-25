@@ -56,11 +56,18 @@ fn run(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
             "\n{without_an_id} sessions of lanes, of any time, are left out: the log has no id for them"
         ));
     }
+    let left_out = sessions.left_out_on_request();
+    if left_out > 0 {
+        words.push_str(&format!(
+            "\n{left_out} sessions, of any time, are left out: they were forgotten on request"
+        ));
+    }
     hand.show(
         &words,
         &json!({
             "sessions": listed,
             "lane_sessions_without_an_id": without_an_id,
+            "left_out_on_request": left_out,
         }),
     )?;
     Ok(ExitCode::SUCCESS)

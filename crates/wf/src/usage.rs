@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use lane::{LimitHit, Outage, Usage, WindowName};
+use lane::{LimitHit, Outage, PauseLevel, Usage, WindowName};
 use serde::Serialize;
 
 use crate::output::Render;
@@ -34,13 +34,14 @@ pub struct UsageShown {
     pub limit_hit: Option<LimitHit>,
     pub outage: Option<Outage>,
     pub pause_below: u32,
+    pub pause_below_from: String,
     pub paused: Option<PausedLine>,
 }
 
 pub fn shown(
     provider: Option<lane::Plan>,
     file: &Path,
-    pause_below: u32,
+    level: PauseLevel,
     now: Timestamp,
 ) -> UsageShown {
     let usage = provider
@@ -62,7 +63,7 @@ pub fn shown(
         })
     })
     .collect();
-    let paused = Usage::pause(&usage, now, pause_below).map(|pause| PausedLine {
+    let paused = Usage::pause(&usage, now, level.clone()).map(|pause| PausedLine {
         until: pause.until,
         why: pause.why,
         next_try: pause.next_try,
@@ -74,7 +75,8 @@ pub fn shown(
         windows,
         limit_hit: usage.limit_hit,
         outage: usage.outage,
-        pause_below,
+        pause_below: level.percent,
+        pause_below_from: level.from,
         paused,
     }
 }
@@ -142,11 +144,12 @@ impl Render for UsageShown {
                     text.push_str(&format!("{}\n", next_try(&local(next, "%a %H:%M"))));
                 }
             }
-            None => text.push_str(&format!(
-                "lanes are not paused for usage: they pause below {}% of the 5-hour window left\n",
-                self.pause_below
-            )),
+            None => text.push_str("lanes are not paused for usage\n"),
         }
+        text.push_str(&format!(
+            "lanes pause below {}% of the 5-hour window left: {}\n",
+            self.pause_below, self.pause_below_from
+        ));
         for plan in &self.other_plans {
             text.push_str(&plan.human());
         }

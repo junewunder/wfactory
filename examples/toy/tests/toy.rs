@@ -1307,6 +1307,10 @@ fn usage_shows_the_machines_reading_and_that_lanes_are_paused_for_it() {
     let human = String::from_utf8(human.stdout).unwrap();
     assert!(human.contains("5-hour window: 95% used"), "{human}");
     assert!(human.contains("lanes are paused until"), "{human}");
+    assert!(
+        human.contains("lanes pause below 8% of the 5-hour window left: the factory's default"),
+        "{human}"
+    );
 }
 
 #[test]

@@ -74,7 +74,7 @@ fn a_model_for_no_named_worker_is_refused_with_the_list_of_two_and_taken_by_an_o
     settings(&one_worker(), dir.path(), &set).unwrap();
     let shown: Vec<_> = listed(dir.path())
         .into_iter()
-        .map(|setting| (setting.worker, setting.value.shown().to_owned()))
+        .map(|setting| (setting.worker, setting.value.shown()))
         .collect();
     assert_eq!(
         shown,
@@ -251,4 +251,62 @@ fn a_model_set_before_the_pin_is_listed_with_why_it_no_longer_applies_and_can_be
     let clear = ["clear", "--model", "--note", "x"];
     settings(&default_pinned(), dir.path(), &clear).unwrap();
     assert_eq!(listed(dir.path()).len(), 1);
+}
+
+#[test]
+fn a_pause_level_is_set_for_the_open_run_and_listed_with_its_provider() {
+    let dir = state_dir();
+    let factory = two_workers();
+    for words in [
+        &["set", "--pause-below", "30", "--note", "my afternoon"][..],
+        &[
+            "set",
+            "--pause-below",
+            "0",
+            "--provider",
+            "codex",
+            "--note",
+            "x",
+        ],
+    ] {
+        settings(&factory, dir.path(), words).unwrap();
+    }
+    let table = SettingsListed {
+        settings: factory.settings_shown(listed(dir.path())),
+    }
+    .human();
+    assert!(table.contains("pause_below of codex"), "{table}");
+    assert!(table.contains("30%"), "{table}");
+    let store = open_store(dir.path(), now()).unwrap();
+    let levels: Vec<(lane::Plan, u32)> = factory
+        .plans_with_levels(&store)
+        .unwrap()
+        .into_iter()
+        .map(|with_level| (with_level.plan, with_level.level.percent))
+        .collect();
+    assert_eq!(levels, [(lane::Plan::Claude, 30), (lane::Plan::Codex, 0)]);
+}
+
+#[test]
+fn a_pause_level_that_would_pause_nothing_is_refused() {
+    let dir = state_dir();
+    for (words, says) in [
+        (&["--pause-below", "101"][..], "0..=100"),
+        (&["--pause-below", "30", "--kind", "issue"], "--kind"),
+        (&["--pause-below", "30", "--unit", "1"], "--unit"),
+        (&["--pause-below", "30", "--worker", "default"], "--worker"),
+        (
+            &["--effort", "low", "--provider", "claude"],
+            "--pause-below",
+        ),
+        (
+            &["--pause-below", "30", "--provider", "codex"],
+            "its providers are claude",
+        ),
+    ] {
+        let words = set_at(&[], words);
+        let refused = settings(&one_worker(), dir.path(), &words).unwrap_err();
+        assert!(refused.contains(says), "{words:?}: {refused}");
+        assert_eq!(listed(dir.path()), [], "{words:?}");
+    }
 }

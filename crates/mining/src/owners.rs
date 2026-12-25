@@ -55,7 +55,7 @@ WHERE span.name = 'owner_session'";
 enum Asked {
     Started,
     Called { tool: String, refused: bool },
-    StartedJob(String),
+    StartedJob(Option<String>),
     Copied,
 }
 
@@ -81,16 +81,13 @@ impl<'a> Use<'a> {
 }
 
 fn asked(name: &Value, what: &Value, refused: &Value) -> anyhow::Result<Asked> {
-    let named = || {
-        let what = what.as_str().map(String::from);
-        what.with_context(|| format!("a {name} event names no tool or job"))
-    };
+    let named = what.as_str().map(String::from);
     Ok(match name.as_str() {
         Some("tool.called") => Asked::Called {
-            tool: named()?,
+            tool: named.context("a tool.called event names no tool")?,
             refused: refused.as_i64() == Some(1),
         },
-        Some("job.started_by_owner_session") => Asked::StartedJob(named()?),
+        Some("job.started_by_owner_session") => Asked::StartedJob(named),
         _ => Asked::Started,
     })
 }
@@ -155,7 +152,10 @@ impl OwnerSessions {
                         tools.entry(tool).or_default().count(session, *refused);
                     }
                     Asked::StartedJob(run) => {
-                        if let Some(job) = job_that_ran(run, owner_jobs) {
+                        let not_forgotten = run.as_deref();
+                        if let Some(job) =
+                            not_forgotten.and_then(|run| job_that_ran(run, owner_jobs))
+                        {
                             jobs.entry(job).or_default().count(session, false);
                         }
                     }

@@ -212,6 +212,7 @@ impl Factory {
         let handover = owner.taking.as_ref().map(|taking| taking.handover.clone());
         let log_its_end = |to: Timestamp| {
             lane::OwnersServer {
+                state_dir,
                 owner_session: &owner_session,
                 ids: &lane::SessionIds::of(|name| std::env::var(name).ok()),
                 session_lock: session_lock.as_ref().copied().map_err(String::as_str),
@@ -233,6 +234,7 @@ impl Factory {
         tracing::info!(
             name: "mcp.owner_session_started",
             owner_session,
+            holder = lane::SessionIds::of(|name| std::env::var(name).ok()).holder(),
             opened_session = opened_session.map(|opened| opened.0),
             checkout = %checkout.display(),
             state_dir = %state_dir.display(),

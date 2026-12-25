@@ -197,7 +197,7 @@ impl Clean<'_> {
         Ok(cleared)
     }
 
-    fn refuse_while_in_use(&mut self, now: Timestamp) -> Result<(), Error> {
+    pub fn in_the_way(&mut self, now: Timestamp) -> Result<Vec<InTheWay>, Error> {
         let mut by = Vec::new();
         if let Some(run) = Runs::new(self.store).open_run()? {
             by.push(InTheWay::Run { run: run.id });
@@ -220,6 +220,11 @@ impl Clean<'_> {
                 });
             }
         }
+        Ok(by)
+    }
+
+    fn refuse_while_in_use(&mut self, now: Timestamp) -> Result<(), Error> {
+        let by = self.in_the_way(now)?;
         if by.is_empty() {
             Ok(())
         } else {

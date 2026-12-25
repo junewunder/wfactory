@@ -6,8 +6,12 @@ use machines::provider::{Event, State};
 use machines::{Illegal, Machine, step};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use store::Store;
 use strum::{EnumIter, IntoEnumIterator};
-use tracker::{Cause, PROGRAM_MISSING_ENDED, SIGN_IN_REFUSED, STILL_REFUSED};
+use tracker::{
+    Cause, LEFT_UNDER_LEVEL, PROGRAM_MISSING_ENDED, SIGN_IN_REFUSED, STILL_REFUSED, Setting,
+    SettingValue,
+};
 
 use crate::Error;
 use crate::plan_try::PlanTry;
@@ -15,6 +19,7 @@ use crate::plan_try::PlanTry;
 pub const USAGE_FILE: &str = "wf/usage.json";
 pub const USAGE_FILE_ENV: &str = "WF_USAGE_FILE";
 pub const DEFAULT_PAUSE_BELOW: u32 = 8;
+const FACTORYS_LEVEL: &str = "the factory's default";
 pub const USAGE_RECHECK: SignedDuration = SignedDuration::from_mins(1);
 pub const LIMIT_WAIT: SignedDuration = SignedDuration::from_mins(30);
 pub const READING_AHEAD: SignedDuration = SignedDuration::from_mins(5);
@@ -291,6 +296,43 @@ impl Pause {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PauseLevel {
+    pub percent: u32,
+    pub from: String,
+}
+
+impl From<u32> for PauseLevel {
+    fn from(percent: u32) -> PauseLevel {
+        PauseLevel {
+            percent,
+            from: String::from(FACTORYS_LEVEL),
+        }
+    }
+}
+
+impl PauseLevel {
+    fn set_by(setting: &Setting) -> Option<PauseLevel> {
+        let SettingValue::PauseBelow { percent, provider } = &setting.value else {
+            return None;
+        };
+        let of = provider
+            .as_ref()
+            .map(|provider| format!(" and {provider}"))
+            .unwrap_or_default();
+        Some(PauseLevel {
+            percent: *percent,
+            from: format!("set for {}{of} by {}", setting.place, setting.by),
+        })
+    }
+}
+
+impl Display for PauseLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}% the lanes keep ({})", self.percent, self.from)
+    }
+}
+
 #[derive(Debug, Default)]
 struct Pauses {
     refused: Vec<Pause>,
@@ -515,9 +557,9 @@ impl Usage {
         true
     }
 
-    pub fn pause(&self, now: Timestamp, pause_below: u32) -> Option<Pause> {
+    pub fn pause(&self, now: Timestamp, level: impl Into<PauseLevel>) -> Option<Pause> {
         let usage = self.trusted(now);
-        let Pauses { refused, others } = usage.pauses(now, pause_below);
+        let Pauses { refused, others } = usage.pauses(now, &level.into());
         let held_until = others.iter().map(|pause| pause.until).max();
         let longest = refused
             .into_iter()
@@ -529,12 +571,12 @@ impl Usage {
         })
     }
 
-    pub(crate) fn only_refused(&self, now: Timestamp, pause_below: u32) -> bool {
-        let Pauses { refused, others } = self.pauses(now, pause_below);
+    pub(crate) fn only_refused(&self, now: Timestamp, level: &PauseLevel) -> bool {
+        let Pauses { refused, others } = self.pauses(now, level);
         !refused.is_empty() && others.is_empty()
     }
 
-    fn pauses(&self, now: Timestamp, pause_below: u32) -> Pauses {
+    fn pauses(&self, now: Timestamp, level: &PauseLevel) -> Pauses {
         let mut pauses = Pauses::default();
         for (name, reading) in self.readings() {
             let Some(reading) = reading.filter(|reading| reading.window.resets_at > now) else {
@@ -552,16 +594,14 @@ impl Usage {
             .filter(|reading| reading.window.resets_at > now)
         {
             let left = 100u32.saturating_sub(reading.window.used_percent);
-            if left < pause_below {
+            if left < level.percent {
                 let of_the_same_reading = match reading.window.refused {
                     true => &mut pauses.refused,
                     false => &mut pauses.others,
                 };
                 of_the_same_reading.push(Pause::new(
                     reading.window.resets_at,
-                    format!(
-                        "{left}% of the 5-hour window is left, under the {pause_below}% the lanes keep"
-                    ),
+                    format!("{left}{LEFT_UNDER_LEVEL}{level}"),
                 ));
             }
         }
@@ -637,20 +677,16 @@ impl Plan {
         }
     }
 
-    pub fn pause(self, settings: &crate::Settings, now: Timestamp) -> Option<Pause> {
-        self.pause_in(settings.usage_file.as_ref()?, settings.pause_below, now)
-    }
-
-    pub fn pause_in(self, base: &Path, pause_below: u32, now: Timestamp) -> Option<Pause> {
-        let mut pause = read_usage(&self.file(base)).pause(now, pause_below)?;
-        pause.why = self.names_itself_in(&pause.why);
-        if pause
-            .why
-            .starts_with(&self.names_itself_in(SIGN_IN_REFUSED))
-        {
-            pause.why = format!("{}: {}", pause.why, self.how_to_sign_in());
-        }
-        Some(pause)
+    pub fn with_level(
+        self,
+        store: &Store,
+        factorys_percent: u32,
+    ) -> Result<PlanWithLevel, tracker::Error> {
+        let set = tracker::pause_setting(store.sql()?, self.name())?;
+        let level = set
+            .and_then(|setting| PauseLevel::set_by(&setting))
+            .unwrap_or_else(|| PauseLevel::from(factorys_percent));
+        Ok(PlanWithLevel { plan: self, level })
     }
 
     pub(crate) fn names_itself_in(self, why: &str) -> String {
@@ -663,6 +699,31 @@ impl Plan {
                 .strip_prefix(": ")
                 .map(|why| (plan, why))
         })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanWithLevel {
+    pub plan: Plan,
+    pub level: PauseLevel,
+}
+
+impl PlanWithLevel {
+    pub fn pause(&self, settings: &crate::Settings, now: Timestamp) -> Option<Pause> {
+        self.pause_in(settings.usage_file.as_ref()?, now)
+    }
+
+    pub fn pause_in(&self, base: &Path, now: Timestamp) -> Option<Pause> {
+        let plan = self.plan;
+        let mut pause = read_usage(&plan.file(base)).pause(now, self.level.clone())?;
+        pause.why = plan.names_itself_in(&pause.why);
+        if pause
+            .why
+            .starts_with(&plan.names_itself_in(SIGN_IN_REFUSED))
+        {
+            pause.why = format!("{}: {}", pause.why, plan.how_to_sign_in());
+        }
+        Some(pause)
     }
 }
 
@@ -844,7 +905,8 @@ mod tests {
     use strum::IntoEnumIterator;
 
     use super::{
-        LIMIT_WAIT, LimitHit, Plan, RateLimits, Reading, SessionRan, Usage, Window, used_percent,
+        LIMIT_WAIT, LimitHit, Plan, PlanWithLevel, RateLimits, Reading, SessionRan, Usage, Window,
+        used_percent,
     };
 
     fn at(minutes: i64) -> Timestamp {
@@ -1048,7 +1110,11 @@ mod tests {
             let unnamed = super::read_usage(&plan.file(&base))
                 .pause(at(1), settings.pause_below)
                 .unwrap();
-            let pause = plan.pause(&settings, at(1)).unwrap();
+            let with_level = PlanWithLevel {
+                plan,
+                level: settings.pause_below.into(),
+            };
+            let pause = with_level.pause(&settings, at(1)).unwrap();
             assert_eq!(
                 Plan::named_in(&pause.why),
                 Some((plan, unnamed.why.as_str()))

@@ -5,7 +5,7 @@ use wf::{Hand, UnitId, Value, json};
 
 use super::finished_readings;
 use super::grading::titled;
-use super::kept::{Graded, Kept, KeptGrade};
+use super::kept::{FORGOTTEN, Graded, Kept, KeptGrade};
 use crate::intake::reading::{Grade, PARTS, Verdict};
 
 pub const NAME: &str = "show";
@@ -104,6 +104,16 @@ impl<'a> Summary<'a> {
             if count > 0 {
                 readings.push_str(&format!(", {count} {what}"));
             }
+        }
+        let forgotten = self
+            .invalid
+            .values()
+            .filter(|why| **why == FORGOTTEN)
+            .count();
+        if forgotten > 0 {
+            readings.push_str(&format!(
+                ". Of the invalid, {forgotten} forgotten on request"
+            ));
         }
         lines.push(readings);
         lines.join("\n")

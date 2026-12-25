@@ -231,6 +231,7 @@ fn a_copy_made_while_units_are_added_is_sound_and_holds_every_unit_added_before(
             wf_revision: store::wfactory_rev().to_owned(),
             made_at: hour(1),
             made_by: MadeBy::Command,
+            folders: Some(super::Folders::of(&world.root(), &world.state()).unwrap()),
             refs: super::Refs::new(),
         }
     );

@@ -3,7 +3,7 @@ use std::path::Path;
 
 use jiff::Timestamp;
 
-use crate::git::{Git, ToolError, ran_with_limit};
+use crate::git::{Git, Tool, ToolError, ran_with_limit};
 use crate::pull_request::Gh;
 
 pub const GITHUB_HOST: &str = "github.com";
@@ -68,7 +68,7 @@ impl Gh {
         env.extend(besides);
         let env: Vec<(&str, &str)> = env.into_iter().collect();
         let args = ["auth", "token", "--hostname", host];
-        let code = ran_with_limit(&self.program, dir, &args, self.limit, &env)?.code;
+        let code = ran_with_limit(Tool::gh(&self.program), dir, &args, self.limit, &env)?.code;
         crate::gh_log::ran(dir, &args, None, code);
         Ok(code == Some(0))
     }
@@ -92,7 +92,14 @@ impl Gh {
 
     fn ssh_host(&self, dir: &Path, alias: &str) -> Option<String> {
         let args = ["-G", "--", alias];
-        let ran = ran_with_limit(Path::new("ssh"), dir, &args, self.limit, &[]).ok()?;
+        let ran = ran_with_limit(
+            Tool::given_no_words(Path::new("ssh")),
+            dir,
+            &args,
+            self.limit,
+            &[],
+        )
+        .ok()?;
         ran.stdout
             .lines()
             .find_map(|line| line.strip_prefix("hostname "))

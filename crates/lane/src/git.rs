@@ -8,7 +8,37 @@ use wait_timeout::ChildExt;
 
 use crate::stale_lock::TreesOf;
 
+const GIT_PROGRAM: &str = "git";
 const NO_SUCH_ISSUE: &str = "could not resolve to an issue";
+
+#[derive(Clone, Copy)]
+pub struct Tool<'p> {
+    program: &'p Path,
+    shown: fn(&[&str]) -> String,
+}
+
+impl<'p> Tool<'p> {
+    fn git() -> Tool<'static> {
+        Tool {
+            program: Path::new(GIT_PROGRAM),
+            shown,
+        }
+    }
+
+    pub fn gh(program: &'p Path) -> Tool<'p> {
+        Tool {
+            program,
+            shown: crate::gh_log::shown,
+        }
+    }
+
+    pub fn given_no_words(program: &'p Path) -> Tool<'p> {
+        Tool {
+            program,
+            shown: |args| args.join(" "),
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {
@@ -152,7 +182,7 @@ impl Git<'_> {
                 }
                 return Ok(ran);
             }
-            tracing::debug!(name: "git.locked", args = args.join(" "), tries, "git.locked");
+            tracing::debug!(name: "git.locked", args = shown(args), tries, "git.locked");
             std::thread::sleep(LOCK_PAUSE * tries);
             tries += 1;
         }
@@ -170,8 +200,8 @@ impl Git<'_> {
     ) -> Result<Ran, ToolError> {
         let mut env = env.to_vec();
         env.push(("GIT_TERMINAL_PROMPT", "0"));
-        let ran = ran_with_limit(Path::new("git"), dir, args, self.limit, &env)?;
-        tracing::debug!(name: "git.run", args = args.join(" "), dir = %dir.display(), code = ran.code, "git.run");
+        let ran = ran_with_limit(Tool::git(), dir, args, self.limit, &env)?;
+        tracing::debug!(name: "git.run", args = shown(args), dir = %dir.display(), code = ran.code, "git.run");
         Ok(ran)
     }
 
@@ -202,8 +232,8 @@ impl Git<'_> {
     ) -> Result<Vec<u8>, ToolError> {
         let mut env = env.to_vec();
         env.push(("GIT_TERMINAL_PROMPT", "0"));
-        let ran = ran_bytes(Path::new("git"), dir, args, self.limit, &env, input)?;
-        tracing::debug!(name: "git.run", args = args.join(" "), dir = %dir.display(), code = ran.code, "git.run");
+        let ran = ran_bytes(Tool::git(), dir, args, self.limit, &env, input)?;
+        tracing::debug!(name: "git.run", args = shown(args), dir = %dir.display(), code = ran.code, "git.run");
         if ran.code == Some(0) {
             Ok(ran.stdout)
         } else {
@@ -354,14 +384,30 @@ fn pruned_while_being_added(stderr: &str) -> bool {
     stderr.contains("/locked' for writing: No such file or directory")
 }
 
-pub fn failed(dir: &Path, args: &[&str], ran: &Ran) -> ToolError {
-    failed_running("git", dir, args, ran)
+const MESSAGE: &str = "-m";
+
+pub(crate) fn shown(args: &[&str]) -> String {
+    let mut words = Vec::new();
+    let mut message_is_next = false;
+    for arg in args {
+        words.push(if message_is_next {
+            format!("(left out, {} bytes)", arg.len())
+        } else {
+            (*arg).to_owned()
+        });
+        message_is_next = !message_is_next && *arg == MESSAGE;
+    }
+    words.join(" ")
 }
 
-pub fn failed_running(program: &str, dir: &Path, args: &[&str], ran: &Ran) -> ToolError {
+pub fn failed(dir: &Path, args: &[&str], ran: &Ran) -> ToolError {
+    failed_running(Tool::git(), dir, args, ran)
+}
+
+pub fn failed_running(tool: Tool<'_>, dir: &Path, args: &[&str], ran: &Ran) -> ToolError {
     crate::gather::tool_failure(|| ToolError::Failed {
-        program: program.to_owned(),
-        args: args.join(" "),
+        program: tool.program.display().to_string(),
+        args: (tool.shown)(args),
         dir: dir.to_path_buf(),
         code: ran.code.map_or_else(
             || String::from("a signal"),
@@ -372,13 +418,13 @@ pub fn failed_running(program: &str, dir: &Path, args: &[&str], ran: &Ran) -> To
 }
 
 pub fn ran_with_limit(
-    program: &Path,
+    tool: Tool<'_>,
     dir: &Path,
     args: &[&str],
     limit: Duration,
     env: &[(&str, &str)],
 ) -> Result<Ran, ToolError> {
-    let ran = ran_bytes(program, dir, args, limit, env, None)?;
+    let ran = ran_bytes(tool, dir, args, limit, env, None)?;
     Ok(Ran {
         code: ran.code,
         stdout: String::from_utf8_lossy(&ran.stdout).into_owned(),
@@ -393,20 +439,20 @@ pub struct RanBytes {
 }
 
 pub(crate) fn ran_bytes(
-    program: &Path,
+    tool: Tool<'_>,
     dir: &Path,
     args: &[&str],
     limit: Duration,
     env: &[(&str, &str)],
     input: Option<&[u8]>,
 ) -> Result<RanBytes, ToolError> {
-    let mut command = Command::new(program);
+    let mut command = Command::new(tool.program);
     command.args(args).envs(env.iter().copied());
-    ran_command(command, dir, limit, input)
+    ran_shown_as((tool.shown)(args), command, dir, limit, input)
 }
 
 pub(crate) fn ran_command(
-    mut command: Command,
+    command: Command,
     dir: &Path,
     limit: Duration,
     input: Option<&[u8]>,
@@ -416,6 +462,16 @@ pub(crate) fn ran_command(
         .map(|arg| arg.to_string_lossy())
         .collect::<Vec<_>>()
         .join(" ");
+    ran_shown_as(shown, command, dir, limit, input)
+}
+
+fn ran_shown_as(
+    shown: String,
+    mut command: Command,
+    dir: &Path,
+    limit: Duration,
+    input: Option<&[u8]>,
+) -> Result<RanBytes, ToolError> {
     let name = command.get_program().to_string_lossy().into_owned();
     let mut child = command
         .current_dir(dir)
@@ -488,12 +544,57 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    use super::{AUTHOR, Git, ToolError, held_by_another_git};
+    use super::{
+        AUTHOR, Git, Tool, ToolError, failed_running, held_by_another_git, ran_with_limit, shown,
+    };
 
     const GIT: Git = Git::limited_to(Duration::from_secs(60));
 
     fn git(dir: &Path, args: &[&str]) -> String {
         GIT.run(dir, &[&AUTHOR[..], args].concat()).unwrap()
+    }
+
+    #[test]
+    fn a_commit_message_is_left_out_of_the_log_and_of_an_error() {
+        let commit = ["commit", "-q", "-m", "a report, -m and all"];
+        assert_eq!(shown(&commit), "commit -q -m (left out, 20 bytes)");
+        assert_eq!(shown(&["push", "-q", "origin"]), "push -q origin");
+        let empty = tempfile::tempdir().unwrap();
+        let refused = GIT.run(empty.path(), &commit).unwrap_err().to_string();
+        assert!(!refused.contains("a report"), "{refused}");
+    }
+
+    #[test]
+    fn a_title_and_a_body_are_left_out_of_an_error_of_gh_whatever_its_program_is_called() {
+        let files = [
+            "api",
+            "-X",
+            "POST",
+            "repos/o/r/issues",
+            "-f",
+            "title=a title",
+            "-f",
+            "body=a report",
+        ];
+        let empty = tempfile::tempdir().unwrap();
+        let program = empty.path().join("a-gh-of-another-name");
+        let limit = Duration::from_secs(60);
+        let not_there = ran_with_limit(Tool::gh(&program), empty.path(), &files, limit, &[]);
+        let ran = super::Ran {
+            code: Some(1),
+            stdout: String::new(),
+            stderr: String::from("HTTP 422"),
+        };
+        for error in [
+            not_there.map(|_| ()).unwrap_err(),
+            failed_running(Tool::gh(&program), empty.path(), &files, &ran),
+        ] {
+            let said = error.to_string();
+            assert!(
+                said.contains("repos/o/r/issues -f title=(7 bytes) -f body=(8 bytes)"),
+                "{said}"
+            );
+        }
     }
 
     fn a_file_changed_from_first_to_second() -> tempfile::TempDir {

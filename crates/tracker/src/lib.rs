@@ -47,6 +47,7 @@ mod play;
 mod probes;
 mod questions;
 mod requeues;
+mod restored;
 mod runs;
 mod schedule;
 mod scope_seats;
@@ -125,8 +126,8 @@ pub use crate::lander_takes::{HandedToALander, LanderTakes, handed_to_a_lander, 
 pub use crate::landing_watch::{LandingWatch, StalledLanding, stalled_landing};
 pub use crate::landings::{LandingStep, landings, unanswered_pushes};
 pub use crate::lane_waits::{
-    BuildWait, LaneWait, LaneWaitId, LaneWaits, PROGRAM_MISSING_ENDED, RoomWait, STILL_REFUSED,
-    USAGE_LIMIT_ENDED, WaitsOn, lane_waits_during, open_lane_waits, pauses_started,
+    BuildWait, LEFT_UNDER_LEVEL, LaneWait, LaneWaitId, LaneWaits, PROGRAM_MISSING_ENDED, RoomWait,
+    STILL_REFUSED, USAGE_LIMIT_ENDED, WaitsOn, lane_waits_during, open_lane_waits, pauses_started,
     waits_of_every_lane_during,
 };
 pub use crate::left_running::LeftRunning;
@@ -164,6 +165,7 @@ pub use crate::questions::{
     past_answers, same_question,
 };
 pub use crate::requeues::Requeued;
+pub use crate::restored::{HandedBack, settle_restored};
 pub use crate::runs::open_run as open_run_in;
 pub use crate::runs::{
     DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunEnvironment,
@@ -180,8 +182,8 @@ pub use crate::scope_seats::{
 pub use crate::seats::{FIRST_PAUSE, LONGEST_PAUSE, Retrying};
 pub use crate::session_settings::{
     ClearedSettings, DEFAULT_WORKER, NewSetting, SessionSettings, SetFor, Setting, SettingPlace,
-    SettingValue, SettingsChanged, keep_started_with, session_settings, settings_in_force,
-    started_with,
+    SettingValue, SettingsChanged, keep_started_with, pause_setting, session_settings,
+    settings_in_force, started_with,
 };
 pub use crate::take_unit::NotTaken;
 pub use crate::told_messages::{

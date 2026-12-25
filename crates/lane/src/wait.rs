@@ -23,7 +23,7 @@ use crate::session_jobs::{live_session_jobs, stop_session_jobs};
 use crate::session_time::{CheckTime, check_spans, session_past_its_limit};
 use crate::start::StopAndWait;
 use crate::tools::{SESSION_ENDED, SESSION_SUBMITTED, live_check_runs, past_its_limit};
-use crate::usage::{RateLimits, take_reading};
+use crate::usage::{PlanWithLevel, RateLimits, take_reading};
 use crate::{Cx, Error, JOBS_DIR, LANE_ACTOR, Stop};
 
 pub struct Launch<'r> {
@@ -538,6 +538,15 @@ impl Cx<'_> {
         })
     }
 
+    pub(crate) fn with_level(
+        &self,
+        plan: Option<crate::Plan>,
+    ) -> Result<Option<PlanWithLevel>, Error> {
+        Ok(plan
+            .map(|plan| plan.with_level(self.store, self.settings.pause_below))
+            .transpose()?)
+    }
+
     fn wait_until_served(&mut self, plan: Option<crate::Plan>, program: &str) -> Result<(), Stop> {
         let clock = self.clock;
         let holder = &self.settings.holder;
@@ -556,7 +565,8 @@ impl Cx<'_> {
                 break Err(stop);
             }
             let missing = pause_of_program(self.state_dir, program, now);
-            let pause = pause_unless_it_tries(plan, missing, self.settings, &by, now);
+            let plan = self.with_level(plan)?;
+            let pause = pause_unless_it_tries(plan.as_ref(), missing, self.settings, &by, now);
             let Some(pause) = pause else {
                 break Ok(());
             };

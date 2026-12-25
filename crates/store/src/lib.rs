@@ -2,6 +2,7 @@
 
 mod carry;
 mod error;
+mod restored;
 mod revision;
 mod schema;
 
@@ -17,10 +18,12 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::carry::{open_to_write, texts, without_triggers};
 use crate::schema::{OpenRun, Understands};
 
 pub use crate::carry::{Carry, Found, FoundRun, find, open_again, set_aside, shut, swap_in};
 pub use crate::error::{Error, install_wf, is_a_refused_write};
+pub use crate::restored::{MovedFolder, NewIds, restore_copy};
 pub use crate::revision::{Revision, wfactory_rev};
 pub use crate::schema::{
     BRANCH_TAG_BYTES, BRANCH_TAG_KEY, STORE_ID_KEY, VERSION as SCHEMA_VERSION, schema_with,
@@ -34,6 +37,7 @@ pub struct Store {
     conn: Connection,
     state_dir: PathBuf,
     id: Uuid,
+    sessions_from: Uuid,
     migrated: bool,
     schema: i64,
     when_moved: WhenMoved,
@@ -137,6 +141,11 @@ pub fn identify(path: &Path) -> Result<Identity, Error> {
 
 pub fn copy_to(live: &Path, copy: &Path) -> Result<(), Error> {
     open_read_only(live)?.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
+    Ok(())
+}
+
+pub fn write_back(live: &Path) -> Result<(), Error> {
+    open_to_write(live)?.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     Ok(())
 }
 
@@ -261,6 +270,7 @@ impl Store {
 
     fn opened(path: &Path, (conn, id, migrated): (Connection, Uuid, bool)) -> Store {
         Store {
+            sessions_from: restored::sessions_from(&conn).unwrap_or(id),
             conn,
             state_dir: state_dir_of(path),
             id,
@@ -323,8 +333,10 @@ impl Store {
         if let Some(moved) = moved_in(&conn, found.clamp(1, schema::VERSION))? {
             return Err(Error::Moved(moved));
         }
+        let id = schema::stored_id(&conn)?;
         Ok(Store {
-            id: schema::stored_id(&conn)?,
+            id,
+            sessions_from: restored::sessions_from(&conn).unwrap_or(id),
             conn,
             state_dir: state_dir_of(path),
             migrated: false,
@@ -347,8 +359,10 @@ impl Store {
             return Err(Error::Moved(moved));
         }
         conn.execute_batch(schema::RUNNING_BUILD)?;
+        let id = schema::stored_id(&conn)?;
         Ok(Store {
-            id: schema::stored_id(&conn)?,
+            id,
+            sessions_from: restored::sessions_from(&conn).unwrap_or(id),
             conn,
             state_dir: state_dir_of(live),
             migrated: false,
@@ -393,6 +407,10 @@ impl Store {
 
     pub fn id(&self) -> Uuid {
         self.id
+    }
+
+    pub fn sessions_from(&self) -> Uuid {
+        self.sessions_from
     }
 
     pub fn tell_build(&self, build: &os::Build) -> Result<(), Error> {

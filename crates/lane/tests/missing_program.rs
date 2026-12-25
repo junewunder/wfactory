@@ -227,7 +227,7 @@ fn units_queued_while_the_workers_program_is_gone_for_an_hour_are_all_worked_onc
         installed.work(worker, "lane-1", one_session);
         let pause = installed
             .with_setup(worker, "lane-1", |setup| {
-                lane::usage_pause(setup, harness.clock.now())
+                lane::usage_pause(setup, harness.clock.now()).unwrap()
             })
             .unwrap();
         assert!(

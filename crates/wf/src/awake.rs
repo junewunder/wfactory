@@ -28,7 +28,7 @@ pub(crate) fn log_asked(asked: &io::Result<os::Awake>, why: &str, job: Option<&o
             why,
             job,
             means = format!("{} is masked, so this machine cannot sleep", os::SLEEP_TARGET),
-            "{NOT_NEEDED_EVENT}"
+            "awake.not_needed"
         ),
         Err(error) => tracing::warn!(
             name: NOT_HELD_EVENT,
@@ -36,7 +36,7 @@ pub(crate) fn log_asked(asked: &io::Result<os::Awake>, why: &str, job: Option<&o
             job,
             means = "the machine may sleep",
             error = %error,
-            "{NOT_HELD_EVENT}"
+            "awake.not_held"
         ),
     }
 }

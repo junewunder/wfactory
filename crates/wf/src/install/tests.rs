@@ -74,6 +74,128 @@ fn the_shim_runs_cargo_on_the_manifest_of_the_checkout_it_is_run_in() {
     );
 }
 
+struct Typed {
+    dir: tempfile::TempDir,
+}
+
+const LONG_BUILD: &str =
+    "gbaa: building the factory from this checkout, TOP: the command follows when it is built\n";
+
+impl Typed {
+    fn with(cargo: &str, factory: &str) -> Typed {
+        let typed = Typed {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        let at = |name: &str| typed.dir.path().join(name);
+        std::fs::create_dir_all(at("bin")).unwrap();
+        std::fs::create_dir_all(at("checkout")).unwrap();
+        repo_with_manifest(&at("checkout"));
+        gbaa().install_shim(&at("bin"), None).unwrap();
+        os::write_program(at("gbaa-factory"), format!("#!/bin/sh\n{factory}\n")).unwrap();
+        os::write_program(
+            at("bin/cargo"),
+            format!(
+                "#!/bin/sh\n{cargo}\nexec '{}'\n",
+                at("gbaa-factory").display()
+            ),
+        )
+        .unwrap();
+        typed
+    }
+
+    fn command(&self) -> Command {
+        let bin = self.dir.path().join("bin");
+        let mut command = Command::new(bin.join("gbaa"));
+        command
+            .args(["status", "--json"])
+            .current_dir(self.dir.path().join("checkout"))
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        command
+    }
+
+    fn long_build(&self) -> String {
+        let top = self.dir.path().join("checkout").canonicalize().unwrap();
+        LONG_BUILD.replace("TOP", &top.display().to_string())
+    }
+
+    fn says(&self) -> (Option<i32>, String, String) {
+        let ran = self.command().output().unwrap();
+        (
+            ran.status.code(),
+            String::from_utf8(ran.stdout).unwrap(),
+            String::from_utf8(ran.stderr).unwrap(),
+        )
+    }
+}
+
+#[test]
+fn the_shim_says_once_that_a_long_build_is_one_before_the_commands_own_output() {
+    let typed = Typed::with("sleep 3", "echo '{\"lanes\": 0}'\necho 'its own words' >&2");
+    let (code, stdout, stderr) = typed.says();
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        serde_json::from_str::<Value>(&stdout).unwrap(),
+        json!({"lanes": 0})
+    );
+    assert_eq!(stderr, format!("{}its own words\n", typed.long_build()));
+}
+
+#[test]
+fn the_shim_calls_no_long_command_a_build() {
+    let typed = Typed::with("sleep 0.3", "sleep 5\necho '{}'");
+    assert_eq!(typed.says(), (Some(0), String::from("{}\n"), String::new()));
+}
+
+#[test]
+fn a_failed_build_gives_cargos_errors_and_status_and_nothing_waits_for_the_watch() {
+    let quick = Typed::with("sleep 0.3\necho 'error: no such crate' >&2\nexit 101", "");
+    assert_eq!(
+        quick.says(),
+        (
+            Some(101),
+            String::new(),
+            String::from("error: no such crate\n")
+        )
+    );
+    let long = Typed::with("sleep 3\necho 'error: no such crate' >&2\nexit 101", "");
+    assert_eq!(
+        long.says(),
+        (
+            Some(101),
+            String::new(),
+            format!("{}error: no such crate\n", long.long_build())
+        )
+    );
+}
+
+#[test]
+fn an_interrupt_ends_the_build_and_the_shim_and_nothing_is_said_after_it() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    let typed = Typed::with("echo started\nsh -c 'sleep 3; echo survived'", "echo built");
+    let mut child = typed.command().process_group(0).spawn().unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut stdout, &mut line).unwrap();
+    assert_eq!(line, "started\n");
+    let sent = Command::new("sh")
+        .args(["-c", "kill -INT -- \"-$1\"", "sh", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut stdout, &mut rest).unwrap();
+    let ran = child.wait_with_output().unwrap();
+    assert_eq!(ran.status.signal(), Some(2), "{ran:?}");
+    assert_eq!(rest, "");
+    assert_eq!(String::from_utf8(ran.stderr).unwrap(), "");
+}
+
 #[test]
 fn the_shim_outside_a_checkout_of_the_repo_says_so() {
     let dir = tempfile::tempdir().unwrap();

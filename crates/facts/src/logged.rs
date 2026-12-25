@@ -98,7 +98,7 @@ fn at(row: &EventRow) -> anyhow::Result<Timestamp> {
     from_micros(row.at_micros)
 }
 
-fn from_micros(micros: i64) -> anyhow::Result<Timestamp> {
+pub(crate) fn from_micros(micros: i64) -> anyhow::Result<Timestamp> {
     Timestamp::from_microsecond(micros)
         .with_context(|| format!("the log has an event at {micros} µs, a time out of range"))
 }
@@ -295,6 +295,10 @@ impl Log {
             let workspaces = runs.values().filter_map(|run| run.workspace.clone());
             (session.as_str(), workspaces.collect())
         })
+    }
+
+    pub(crate) fn has_a_lane_session(&self, session: &str) -> bool {
+        self.lanes.contains_key(session)
     }
 
     pub(crate) fn add_to(&self, facts: &mut Facts) {

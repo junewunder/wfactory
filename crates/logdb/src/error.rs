@@ -12,6 +12,10 @@ pub enum Error {
     PathNotUtf8(PathBuf),
     #[error("cannot start the log writer thread: {0}")]
     Spawn(#[source] std::io::Error),
+    #[error(
+        "another process reads the log, so its write-ahead file still holds what was removed: run the same command again to finish"
+    )]
+    StillRead,
     #[error("the log database: {0}")]
     Sqlite(#[from] rusqlite::Error),
 }

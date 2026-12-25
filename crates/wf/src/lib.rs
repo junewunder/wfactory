@@ -36,6 +36,7 @@ mod owner_take;
 #[cfg(test)]
 mod page_names;
 pub mod report;
+mod restore;
 mod room;
 mod run_copy;
 mod run_image;
