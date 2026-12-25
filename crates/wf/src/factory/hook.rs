@@ -27,7 +27,6 @@ use crate::hook::reply::Reply;
 use crate::hook::standing::Standings;
 use crate::hook::state_not_opened;
 use crate::hook::still_held;
-use crate::hook::told::Untold;
 use crate::hook::unread::why_unread;
 use crate::hook::untold;
 use crate::hook::which_build::{self, Hands};
@@ -349,21 +348,20 @@ impl Factory {
                 Settled::default()
             };
             let build = self.install().ok().map(|install| install.build_words());
-            let warned = warning
-                .as_ref()
-                .filter(|warning| warning.is_first(clock()))
-                .map(|warning| warning.text(&self.name, build.as_deref()));
+            let warned = warning.as_ref().and_then(|warning| {
+                warning.say(clock(), |not_opened| {
+                    state_not_opened::text(not_opened, &self.name, build.as_deref())
+                })
+            });
             let answers: Vec<Answer> = std::iter::once(judged.answer(&settled, &self.name))
-                .chain(warned)
+                .chain(warned.clone())
                 .chain(told_at_the_start)
                 .chain(hearing.answers())
                 .collect();
             let told = event.tell(&answers);
             reply.give_once(&told.lines());
-            if let Some(warning) = &warning
-                && told.untold.contains(&Untold::ForAgent)
-            {
-                warning.was_not_told(clock());
+            if let Some((warning, said)) = warning.as_ref().zip(warned.as_ref()) {
+                warning.say_again_what_was_untold(said, &told.untold, clock());
             }
             let is_refused = answers
                 .iter()
@@ -651,7 +649,7 @@ fn log(hearing: &Hearing, limit: Duration) {
                 let answered: &str = answer.into();
                 tracing::info!(name: "hook.answered", handler, answered, "hook.answered");
             }
-            Err(Failure::Error(error)) => {
+            Err(Failure::Error(error) | Failure::StateNotOpened(error)) => {
                 tracing::warn!(name: "hook.failed", handler, error, "hook.failed");
             }
             Err(Failure::Panicked { at }) => {

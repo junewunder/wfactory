@@ -591,13 +591,17 @@ impl Judged<'_> {
                 .broken
                 .iter()
                 .find(|broken| broken.guard.name == guard.name);
-            broken.map_or(Ok(()), |broken| Err(self.why(broken)))
+            match broken {
+                None => Some(Ok(())),
+                Some(broken) if matches!(broken.failure, Failure::StateNotOpened(_)) => None,
+                Some(broken) => Some(Err(self.why(broken))),
+            }
         };
         Tried {
             guards: self
                 .guards
                 .iter()
-                .map(|InForce { guard, .. }| (guard.name.clone(), how_it_went(guard)))
+                .filter_map(|InForce { guard, .. }| Some((guard.name.clone(), how_it_went(guard)?)))
                 .collect(),
             input_of,
         }
@@ -605,7 +609,7 @@ impl Judged<'_> {
 
     fn why(&self, broken: &Broken<'_>) -> String {
         match &broken.failure {
-            Failure::Error(error) => error.clone(),
+            Failure::Error(error) | Failure::StateNotOpened(error) => error.clone(),
             Failure::Panicked { at } => format!("it panicked at {at}"),
             Failure::OverTime => format!("it gave no answer within {:?}", self.limit),
         }

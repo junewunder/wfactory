@@ -2,7 +2,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 use test_services::command_in_world;
@@ -92,6 +92,13 @@ impl World {
     }
 
     fn hook(&self, event: &str, fields: &Value) -> Vec<u8> {
+        let output = self.hears(event, fields);
+        assert!(output.stderr.is_empty(), "{output:?}");
+        assert_eq!(self.failures(), Vec::<String>::new());
+        output.stdout
+    }
+
+    fn hears(&self, event: &str, fields: &Value) -> Output {
         let mut input =
             json!({"session_id": SESSION, "cwd": self.repo(), "hook_event_name": event});
         input
@@ -103,12 +110,8 @@ impl World {
         stdin.write_all(input.to_string().as_bytes()).unwrap();
         drop(stdin);
         let output = child.wait_with_output().unwrap();
-        assert!(
-            output.status.success() && output.stderr.is_empty(),
-            "{output:?}"
-        );
-        assert_eq!(self.failures(), Vec::<String>::new());
-        output.stdout
+        assert!(output.status.success(), "{output:?}");
+        output
     }
 
     fn failures(&self) -> Vec<String> {
@@ -128,6 +131,16 @@ impl World {
             })
             .map(str::to_owned)
             .collect()
+    }
+
+    fn state_is_moved_by(&self, versions: i64) {
+        let state = rusqlite::Connection::open(self.dir.path().join("state/state.db")).unwrap();
+        let version: i64 = state
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        state
+            .pragma_update(None, "user_version", version + versions)
+            .unwrap();
     }
 
     fn starts(&self) {
@@ -206,6 +219,26 @@ fn a_sweep_is_refused_names_the_earlier_edit_and_offers_the_sessions_own_files()
     world.runs_the_offer(&world.refusal("git add -A"), "git add");
     assert_eq!(world.staged(), "b\n");
     world.passes("git commit -m x");
+}
+
+#[test]
+fn a_guard_that_could_not_open_the_state_refuses_again_at_the_first_call_after_it_can() {
+    let world = World::with_a_before_and_b_since();
+    let sweep = json!({"tool_name": "Bash", "tool_input": {"command": "git add -A"}});
+    let refuses = || {
+        let heard = world.hears("PreToolUse", &sweep).stdout;
+        String::from_utf8(heard)
+            .unwrap()
+            .contains("never touched: a.")
+    };
+    assert!(refuses());
+    world.state_is_moved_by(1);
+    for _ in 0..6 {
+        assert!(!refuses());
+    }
+    assert!(!world.failures().is_empty());
+    world.state_is_moved_by(-1);
+    assert!(refuses(), "the guard is still left out");
 }
 
 #[test]
