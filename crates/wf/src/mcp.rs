@@ -33,8 +33,9 @@ use crate::new_tests::Proving;
 
 pub use self::factory_tool::{Checkout, SessionTool, ToolFn, ToolScope, check_tools};
 pub use self::harness_tool::{HarnessTool, Place};
+pub(crate) use self::instructions::holds_line;
 pub use self::instructions::{
-    OwnerRules, Takes, holds_line, owner_instructions, some_variables_missing, unheard,
+    Fitted, OwnerRules, OwnerText, Takes, owner_text, some_variables_missing, unheard,
 };
 pub use self::job_target::JobTarget;
 pub(crate) use self::job_target::{TargetOf, target_args};

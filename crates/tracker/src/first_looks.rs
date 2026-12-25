@@ -41,6 +41,22 @@ pub struct Looked {
     pub at: Timestamp,
 }
 
+pub(crate) fn content_from(deleted: bool, blob: Option<String>) -> Content {
+    match blob {
+        _ if deleted => Content::Deleted,
+        Some(blob) => Content::Blob(blob),
+        None => Content::NotHashed,
+    }
+}
+
+pub(crate) fn deleted_and_blob(content: &Content) -> (bool, Option<&str>) {
+    match content {
+        Content::Deleted => (true, None),
+        Content::Blob(blob) => (false, Some(blob)),
+        Content::NotHashed => (false, None),
+    }
+}
+
 pub fn first_look(
     conn: &Connection,
     app: &str,
@@ -79,11 +95,7 @@ pub fn found_changed(conn: &Connection, look: FirstLookId) -> Result<Vec<FoundCh
             path: row.get(0)?,
             staged: row.get(1)?,
             untracked: row.get(2)?,
-            content: match blob {
-                _ if deleted => Content::Deleted,
-                Some(blob) => Content::Blob(blob),
-                None => Content::NotHashed,
-            },
+            content: content_from(deleted, blob),
         })
     })?;
     Ok(found.collect::<Result<_, _>>()?)
@@ -141,16 +153,13 @@ impl<'store> FirstLooks<'store> {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
             for found in &looked.found {
-                let blob = match &found.content {
-                    Content::Blob(blob) => Some(blob),
-                    Content::Deleted | Content::NotHashed => None,
-                };
+                let (deleted, blob) = deleted_and_blob(&found.content);
                 insert.execute(params![
                     id,
                     found.path,
                     found.staged,
                     found.untracked,
-                    found.content == Content::Deleted,
+                    deleted,
                     blob
                 ])?;
             }

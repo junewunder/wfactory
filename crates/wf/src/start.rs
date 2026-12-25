@@ -1,5 +1,6 @@
 mod checkout;
 pub(crate) mod git;
+mod left;
 #[cfg(test)]
 mod tests;
 mod work;
@@ -11,8 +12,10 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 
 pub use checkout::{BRANCH, DISTANCE, UNCOMMITTED};
+pub use left::LEFT;
 pub use work::WORK;
 
+use crate::last_look::AskedBy;
 use crate::unit_stands::AskingSession;
 use git::{GitTime, OutOfTime};
 
@@ -42,6 +45,7 @@ pub struct Start {
     branch: String,
     now: Timestamp,
     git_time: GitTime,
+    asked_by: Option<AskedBy>,
     database: Option<PathBuf>,
     asking: AskingSession,
 }
@@ -86,6 +90,7 @@ impl Start {
             branch: branch.to_owned(),
             now,
             git_time: GitTime::of(wait.saturating_sub(LEFT_TO_ANSWER_AFTER_GIT)),
+            asked_by: None,
             database: None,
             asking: AskingSession::default(),
         }
@@ -101,6 +106,10 @@ impl Start {
             asking,
             ..self
         }
+    }
+
+    pub(crate) fn asked_by(self, asked_by: Option<AskedBy>) -> Start {
+        Start { asked_by, ..self }
     }
 
     pub fn folder(&self) -> &std::path::Path {

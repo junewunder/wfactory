@@ -137,6 +137,7 @@ mod stack_toolchain;
 mod stale_lock;
 mod start;
 mod steps_taken;
+mod still_held;
 mod submit;
 mod t3;
 mod take;
@@ -379,7 +380,8 @@ pub use crate::session::{
 pub use crate::session_build::WrittenBy;
 pub use crate::session_entries::{CANNOT_READ_ITS_SESSIONS, SaidOrDid, SessionEntry};
 pub use crate::session_jobs::{
-    BACKGROUND_WAIT, JobNow, JobStart, background_wait, how_it_ended, ran_in_words,
+    BACKGROUND_WAIT, JobNow, JobStart, background_wait, background_wait_then_take, how_it_ended,
+    ran_in_words,
 };
 pub use crate::session_time::{session_past_its_limit, whole_session_limit};
 pub use crate::sessions_ran::{Ending, PastSession, sessions_ran};
@@ -407,6 +409,7 @@ pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
 };
 pub use crate::steps_taken::{StepTaken, Waited, WhichAttempt, steps_taken};
+pub use crate::still_held::{FollowedWith, HasEnded, JobsOfSession, LeftWaiting, StillRuns};
 pub use crate::submit::{Submitted, Submitter, submit, submit_fix, submit_waits};
 pub use crate::t3::{
     NotCopied, T3_CLAUDE_DRIVER, T3_HOME_VAR, T3_SESSIONS_TABLE, T3_STORE, ThreadSession,

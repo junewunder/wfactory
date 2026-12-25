@@ -5,7 +5,7 @@ use serde::Serialize;
 use super::remote_branches::REMOTE_BRANCHES_FUNCTION;
 use super::{Chosen, ChosenBy, Factory};
 use crate::checks::short;
-use crate::hook::missing_tools;
+use crate::hook::{missing_tools, still_held};
 use crate::output::Render;
 use crate::update::Earlier;
 
@@ -108,6 +108,7 @@ impl Factory {
                 .scheduled
                 .iter()
                 .any(|function| function.name == REMOTE_BRANCHES_FUNCTION),
+            "fetches_the_branch_every" => by_factory(&self.fetches_the_branch_every),
             "holds_messages_in" => self.quiet_hours.is_some(),
             "job_outputs_at_most" => by_factory(&self.job_outputs_at_most),
             "keeps_its_build_current" => by_factory(&self.keeps_its_build_current),
@@ -115,13 +116,17 @@ impl Factory {
             "max_session_time" => by_factory(&self.max_session_time),
             "max_sessions" => by_factory(&self.max_sessions),
             "max_tokens" => by_factory(&self.max_tokens),
-            "on_hook_where" => self
-                .hooks
-                .iter()
-                .any(|hooked| hooked.concerns.is_some() && hooked.name != missing_tools::NAME),
+            "on_hook_where" => self.hooks.iter().any(|hooked| {
+                hooked.concerns.is_some()
+                    && ![missing_tools::NAME, still_held::NAME].contains(&hooked.name.as_str())
+            }),
             "questions_take_defaults_after" => by_factory(&self.questions_take_defaults_after),
             "reads_replies_with" => self.reads_replies_with.is_some(),
             "refuses_up_when" => !self.refuses_up_when.is_empty(),
+            "tells_a_session_what_it_still_holds" => self
+                .hooks
+                .iter()
+                .any(|hooked| hooked.name == still_held::NAME),
             "tells_the_person_when_tools_are_missing" => self
                 .hooks
                 .iter()
@@ -194,6 +199,9 @@ mod tests {
         ("deletes_landed_remote_branches_every", |f| {
             f.deletes_landed_remote_branches_every(SignedDuration::from_hours(1))
         }),
+        ("fetches_the_branch_every", |f| {
+            f.fetches_the_branch_every(SignedDuration::from_hours(1))
+        }),
         ("holds_messages_in", |f| f.holds_messages_in(|| None)),
         ("job_outputs_at_most", |f| f.job_outputs_at_most(1)),
         ("keeps_its_build_current", |f| {
@@ -221,13 +229,17 @@ mod tests {
         }),
         ("refuses_up_when", |f| f.refuses_up_when(|| None)),
         (
+            "tells_a_session_what_it_still_holds",
+            Factory::tells_a_session_what_it_still_holds,
+        ),
+        (
             "tells_the_person_when_tools_are_missing",
             Factory::tells_the_person_when_tools_are_missing,
         ),
         ("updates_with", |f| f.updates_with("mend")),
     ];
 
-    const LEAVES_NO_TRACE: [&str; 1] = ["rehearsed"];
+    const LEAVES_NO_TRACE: &[&str] = &["has_hook", "rehearsed"];
 
     #[test]
     fn a_call_that_leaves_no_trace_in_the_factory_is_listed_and_said_to_be_unknown() {

@@ -10,7 +10,6 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-guides.workspace = true
 jiff.workspace = true
 jobs.workspace = true
 lane.workspace = true

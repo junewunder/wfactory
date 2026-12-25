@@ -115,7 +115,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
         factory: &factory.name,
         session: Served::Owner(Box::new(OwnerSession {
             scope: lane::OwnerScope::new(dir.to_path_buf(), Vec::new(), None),
-            instructions: String::new(),
+            instructions: crate::mcp::OwnerText::default(),
             taking: None,
             started: Vec::new(),
             checks: lane::OwnerChecks::new(),

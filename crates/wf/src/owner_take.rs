@@ -9,6 +9,7 @@ use lane::{
     ByKey, DEFAULT_CHECK_WAIT, Gh, Handing, Handover, LaneKind, MAX_CHECK_WAIT, Pause, Plan,
     PlanWithLevel, Prompted, Repo, SessionScope, Settings, Submitted, Submitter, TAKE_TOOL, Took,
 };
+use machines::unit::State;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use store::Store;
@@ -214,7 +215,7 @@ pub fn owners_submit_tool() -> Value {
                 "outcome": {
                     "type": "string",
                     "enum": ["done", "cant", "hands_back", "waits"],
-                    "description": "done: the work is done and committed; the head of the tree is judged. cant: it cannot be done, and the unit goes to the owner as stuck. hands_back: give the unit back to the lanes, not counted as an attempt. waits: nothing is left to do until the job named by job ends; the job runs on, the unit waits for it and this session holds no unit. Take the unit again once the job has ended."
+                    "description": "done: the work is done and committed; the head of the tree is judged. cant: it cannot be done, and the unit goes to the owner as stuck. hands_back: give the unit back to the lanes, not counted as an attempt. waits: nothing is left to do until the job named by job ends; the job runs on, the unit waits for it and this session holds no unit. The answer gives a command to run in the background: it ends with the job and says whether to take the unit again."
                 },
                 "report": {
                     "type": "string",
@@ -690,7 +691,13 @@ impl Server<'_> {
         };
         if outcome == Submitted::Waits {
             return match self.submit_owners_waits(&scope, args.job.as_ref(), &args.report) {
-                Ok(()) => Answer::ok(self.progress(&claim, wait, Some(scope.effect))),
+                Ok(job) => {
+                    let answer = self.progress(&claim, wait, Some(scope.effect));
+                    let wakes = self
+                        .wakes_when_it_ends(&claim, scope.effect, job)
+                        .map_or_else(String::new, |says| format!(" {says}"));
+                    Answer::ok(format!("{answer}{wakes}"))
+                }
                 Err(text) => Answer::refused(text),
             };
         }
@@ -731,6 +738,22 @@ impl Server<'_> {
         Answer::ok(self.progress(&claim, wait, Some(scope.effect)))
     }
 
+    fn wakes_when_it_ends(&mut self, claim: &Claim, submitted: i64, job: JobId) -> Option<String> {
+        let id = claim.unit.id;
+        let asks_already = self.handover().is_some_and(
+            |handover| matches!(handover.now(), Handing::Prompt(next) if next.effect != submitted),
+        );
+        let (unit, _) = Tracker::new(&mut self.store).show(id).ok()?;
+        if asks_already || !matches!(unit.state, State::Waiting | State::Claimed) {
+            return None;
+        }
+        let command = lane::background_wait_then_take(&self.command_for_the_background(), job, id);
+        Some(format!(
+            "To be woken when job {job} ends, run this command in the background, in place of any earlier one for that job: `{command}`. It says how the job ended and what to do about unit {id} as it then stands: take it again, or leave it because a lane has it. After {:#} with the job still running it exits 2: run it again.",
+            lane::BACKGROUND_WAIT
+        ))
+    }
+
     fn session_lock_not_held(&self) -> Option<String> {
         let Served::Owner(owner) = &self.session else {
             return None;
@@ -747,7 +770,7 @@ impl Server<'_> {
         scope: &SessionScope,
         named: Option<&Value>,
         report: &str,
-    ) -> Result<(), String> {
+    ) -> Result<JobId, String> {
         if scope.ask.may_start.is_empty() {
             return Err(format!(
                 "{WAITS_REFUSED}: its prompt offers no jobs, so there is none to wait on. Finish the work, then submit done"
@@ -766,7 +789,7 @@ impl Server<'_> {
             report,
             now,
         ) {
-            Ok(()) => Ok(()),
+            Ok(()) => Ok(job),
             Err(lane::Error::NotStartedBySession { .. }) => Err(self.why_no_waits(scope, named)),
             Err(error) => Err(error.to_string()),
         }

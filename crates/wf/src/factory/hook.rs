@@ -1,5 +1,5 @@
 use std::cell::LazyCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,17 +8,23 @@ use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 
 use super::{Chosen, Factory};
+use crate::branch_fetch::{Fetched, Fetches, SHORTEST_INTERVAL};
 use crate::cli::{Global, HookArgs};
 use crate::commands::DATABASE_FILE;
+use crate::describe::wf_tools;
+use crate::first_look::work_tree::WorkTree;
 use crate::guard::refusals::Settled;
 use crate::guard::{self, Asked as AskedOf, Guard, Judging, LooksAgain};
+use crate::hook::branch_news::{self, BRANCH_NEWS, Work};
 use crate::hook::checked_line;
 use crate::hook::hearing::{self, Ask, Failure, Hearing, Hooked, Said, Surroundings};
 use crate::hook::issue_news::{self, ISSUE_NEWS};
 use crate::hook::missing_tools;
 use crate::hook::reply::Reply;
 use crate::hook::standing::Standings;
+use crate::hook::still_held;
 use crate::hook::{Answer, Concerns, Event, Handler, Limits, Moment, StateDir, Step};
+use crate::last_look::AskedBy;
 use crate::mcp::ToolsOffered;
 use crate::opened::{Mark, Opened};
 use crate::output;
@@ -39,9 +45,13 @@ impl Factory {
         self.add_hook(name, Some(concerns), handler)
     }
 
+    pub fn has_hook(&self, name: &str) -> bool {
+        self.hooks.iter().any(|hooked| hooked.name == name)
+    }
+
     fn add_hook(mut self, name: &str, concerns: Option<Concerns>, handler: Handler) -> Factory {
         assert!(
-            !self.hooks.iter().any(|hooked| hooked.name == name),
+            !self.has_hook(name),
             "hook handler {name:?} is already registered, give each handler a different name"
         );
         self.hooks.push(Hooked {
@@ -64,12 +74,21 @@ impl Factory {
         )
     }
 
+    pub fn tells_a_session_what_it_still_holds(self) -> Factory {
+        self.on_hook_where(still_held::NAME, still_held::concerns, still_held::HANDLER)
+    }
+
     pub(super) fn tools_offered(&self) -> ToolsOffered {
         ToolsOffered {
             factory: self.name.clone(),
             install: self.install().ok(),
             ground_rules: self.ground_rules.clone(),
             tools: self.tools.iter().map(|tool| tool.name.clone()).collect(),
+            to_owners_sessions: wf_tools(&self.of_an_owners_session())
+                .into_iter()
+                .filter(|tool| tool.owners_sessions)
+                .map(|tool| tool.name)
+                .collect(),
         }
     }
 
@@ -115,6 +134,52 @@ impl Factory {
         self
     }
 
+    pub fn fetches_the_branch_every(mut self, interval: SignedDuration) -> Factory {
+        assert!(
+            interval >= SHORTEST_INTERVAL,
+            "fetches_the_branch_every({interval:#}) would ask the remote all the time: give it at least {SHORTEST_INTERVAL:#}, such as SignedDuration::from_mins(15)"
+        );
+        self.fetches_the_branch_every = Chosen::by_factory(Some(interval));
+        self
+    }
+
+    pub(super) fn fetch_the_branch(
+        &self,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> anyhow::Result<ExitCode> {
+        let top = crate::logging::git_toplevel().context(
+            "the default branch is fetched into a git checkout, and this directory is not in one",
+        )?;
+        let tree = WorkTree::around(&top)
+            .with_context(|| format!("cannot find the repository of {}", top.display()))?;
+        let fetches = Fetches::in_repository(Path::new(&tree.repository), &self.default_branch());
+        match fetches.fetch(&top, clock) {
+            Ok(Some(Fetched { tip, .. })) => {
+                tracing::info!(name: "branch_fetch.fetched", tip, "branch_fetch.fetched");
+            }
+            Ok(None) => {
+                tracing::info!(name: "branch_fetch.left_to_another", "branch_fetch.left_to_another");
+            }
+            Err(error) => {
+                tracing::info!(name: "branch_fetch.failed", error = format!("{error:#}"), "branch_fetch.failed");
+                return Err(error);
+            }
+        }
+        Ok(ExitCode::SUCCESS)
+    }
+
+    fn branch_work(&self, event: &Event, state_dir: &StateDir) -> Option<Work> {
+        let every = (*self.fetches_the_branch_every)?;
+        let state_dir = state_dir.find().ok()?;
+        branch_news::work_at(
+            event,
+            &state_dir,
+            self.default_branch(),
+            every,
+            crate::now(),
+        )
+    }
+
     pub(super) fn answer_hook(&self, args: &HookArgs, global: &Global) -> ExitCode {
         let in_a_lane = std::env::var_os(lane::WF_UNIT).is_some();
         let answers_nothing =
@@ -152,8 +217,11 @@ impl Factory {
             .iter()
             .filter(|hooked| hooked.is_concerned_by(&event, &to_look_in))
             .collect();
-        let asks_no_other =
-            concerned.is_empty() && named.is_empty() && !self.tells_the_start(&event.moment);
+        let branch_work = self.branch_work(&event, &to_look_in);
+        let asks_no_other = concerned.is_empty()
+            && named.is_empty()
+            && branch_work.is_none()
+            && !self.tells_the_start(&event.moment);
         let opened = Opened::by_a_hook(&event);
         let somebody_may_be_there = opened.is_some();
         if asks_no_other && opened.is_none() && judged.has_nothing_to_log() {
@@ -197,10 +265,14 @@ impl Factory {
                 opened.record_beside(&event, top, state_dir, clock())
             });
             let known = there_before_the_recording.then_some(database);
-            let start_lines = self.ask_start_lines(&event, known, clock(), limit);
+            let start_lines = self.ask_start_lines(&event, state_dir, known, clock(), limit);
             let issue_news =
                 tells_of_issues.then(|| self.ask_issue_news(named, &event, &surroundings));
-            let hearing = hearing::hear(&asked, issue_news, &event, &surroundings, limit);
+            let branch_news = branch_work
+                .filter(|_| !left_out.contains(BRANCH_NEWS))
+                .map(|work| ask_branch_news(work, &event, state_dir, clock(), limit));
+            let wfs_own = issue_news.into_iter().chain(branch_news);
+            let hearing = hearing::hear(&asked, wfs_own, &event, &surroundings, limit);
             let start_text = start_lines.map(|asked| asked.text(*self.start_text_bytes));
             let told_at_the_start = start_text
                 .iter()
@@ -321,6 +393,7 @@ impl Factory {
     fn ask_start_lines(
         &self,
         event: &Event,
+        state_dir: &Path,
         database: Option<PathBuf>,
         now: Timestamp,
         limit: Duration,
@@ -335,9 +408,26 @@ impl Factory {
             now,
             wait,
         )
-        .knowing_the_units_in(database, AskingSession::of(event));
+        .knowing_the_units_in(database, AskingSession::of(event))
+        .asked_by(Opened::by_a_hook(event).map(|_| AskedBy {
+            app: event.app,
+            session: event.session.clone(),
+            state_dir: state_dir.to_path_buf(),
+        }));
         Some(start::ask(&self.start_lines, &start, wait))
     }
+}
+
+fn ask_branch_news(
+    work: Work,
+    event: &Arc<Event>,
+    state_dir: &Path,
+    now: Timestamp,
+    limit: Duration,
+) -> (String, Ask<Answer>) {
+    let (event, state_dir) = (Arc::clone(event), state_dir.to_path_buf());
+    let ask: Ask<Answer> = Box::new(move || work.done(&event, &state_dir, now, limit));
+    (BRANCH_NEWS.to_owned(), ask)
 }
 
 fn end_after(limit: Duration, reply: Arc<Reply>) -> anyhow::Result<()> {

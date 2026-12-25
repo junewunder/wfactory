@@ -3,6 +3,7 @@
 mod asked_for;
 mod awake;
 mod backup;
+mod branch_fetch;
 mod cache_view;
 mod changes;
 mod checkout_files;
@@ -20,9 +21,12 @@ mod hand;
 pub mod hook;
 mod hosts;
 mod install;
+mod instructions_view;
 mod issue_needs;
 mod job;
 mod job_run;
+mod jobs_heard;
+pub mod last_look;
 mod like;
 mod logging;
 mod machine_limits;
@@ -224,6 +228,10 @@ fn run_command(
     }
     if let Command::RepoChecks(asked) = command {
         Output::of(global.json).show(&repo_checks::list(&asked.folder)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Command::Report(ReportCommand::Instructions(asked)) = command {
+        Output::of(global.json).show(&instructions::list(&asked.checkout)?)?;
         return Ok(ExitCode::SUCCESS);
     }
     run_where(command.where_no_state_is(), global, command.name(), execute)

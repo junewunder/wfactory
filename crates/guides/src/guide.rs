@@ -3,18 +3,23 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::cues::finished::{self, Finished};
 use crate::cues::{KINDS, words};
 
 pub const BODY_MAX_WORDS: usize = 200;
-const FENCE: &str = "+++";
-const FORM: &str = "begin it with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"] or both, then another line +++ and the body";
+pub const FENCE: &str = "+++";
+const FORM: &str = "begin it with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"] or finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] }, one or more of them, then another line +++ and the body";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Guide {
     pub name: String,
     pub cue: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     #[serde(flatten)]
     called_for_by: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished: Option<Finished>,
     pub body: String,
     #[serde(skip)]
     file: PathBuf,
@@ -23,6 +28,8 @@ pub struct Guide {
 #[derive(Deserialize)]
 struct Front {
     cue: String,
+    reason: Option<String>,
+    finished: Option<toml::Value>,
     #[serde(flatten)]
     called_for_by: BTreeMap<String, toml::Value>,
 }
@@ -52,6 +59,12 @@ impl Guide {
         if cue.is_empty() || cue.lines().count() != 1 {
             faults.push("its cue is not one line: say in one line when it applies".to_owned());
         }
+        let reason = front.reason.map(|reason| reason.trim().to_owned());
+        if reason.as_deref() == Some("") {
+            faults.push(
+                "its reason is empty: say why no check can hold it, or leave it out".to_owned(),
+            );
+        }
         let body = body.trim().to_owned();
         let count = body.split_whitespace().count();
         if !(1..=BODY_MAX_WORDS).contains(&count) {
@@ -59,12 +72,23 @@ impl Guide {
                 "its body has {count} words: write 1 to {BODY_MAX_WORDS}"
             ));
         }
+        if front.called_for_by.is_empty() && front.finished.is_none() {
+            faults.push(format!(
+                "nothing calls for it, so no session would get it: add one of {}",
+                every_key()
+            ));
+        }
         let called_for_by = called_for_by(front.called_for_by, &mut faults);
+        let finished = front
+            .finished
+            .and_then(|written| finished::read(written, &mut faults));
         if faults.is_empty() {
             Ok(Guide {
                 name,
                 cue,
+                reason,
                 called_for_by,
+                finished,
                 body,
                 file: file.to_path_buf(),
             })
@@ -105,29 +129,28 @@ fn split(text: &str) -> Option<(&str, &str)> {
     (body.is_empty() || body.starts_with('\n')).then_some((front, body))
 }
 
-fn is_name(name: &str) -> bool {
+pub fn is_name(name: &str) -> bool {
     name.starts_with(|first: char| first.is_ascii_lowercase())
         && name
             .chars()
             .all(|it| it.is_ascii_lowercase() || it.is_ascii_digit() || it == '-')
 }
 
+fn every_key() -> String {
+    let keys = KINDS.iter().map(|kind| kind.key).chain([finished::KEY]);
+    keys.collect::<Vec<_>>().join(", ")
+}
+
 fn called_for_by(
     written: BTreeMap<String, toml::Value>,
     faults: &mut Vec<String>,
 ) -> BTreeMap<String, Vec<String>> {
-    let keys = KINDS.iter().map(|kind| kind.key);
-    let keys = keys.collect::<Vec<_>>().join(", ");
     let mut read = BTreeMap::new();
-    if written.is_empty() {
-        faults.push(format!(
-            "nothing calls for it, so no session would get it: add one of {keys}"
-        ));
-    }
     for (key, value) in written {
         let Some(kind) = KINDS.iter().find(|kind| kind.key == key) else {
             faults.push(format!(
-                "its front matter has {key:?}, which means nothing: it takes cue, {keys}"
+                "its front matter has {key:?}, which means nothing: it takes cue, reason, {}",
+                every_key()
             ));
             continue;
         };
@@ -180,6 +203,8 @@ mod tests {
         assert!(read(FILE, FRONT, &longest).is_ok());
         assert!(read(FILE, "cue = \"a\"\npaths = [\"b\"]", "c").is_ok());
         assert!(read(FILE, "cue = \"a\"\nwords = [\"b\"]", "c").is_ok());
+        let finished = "cue = \"a\"\nfinished = { changed = [\"b\"], untouched = [\"c\"] }";
+        assert!(read(FILE, finished, "c").is_ok());
         let too_long = format!("{longest} word");
         for (file, front, body, says) in [
             ("guides/README.md", FRONT, "a", "\"README\" is no name"),
@@ -193,6 +218,12 @@ mod tests {
                 "not one line",
             ),
             (FILE, "cue = \"a\"", "a", "nothing calls for it"),
+            (
+                FILE,
+                "cue = \"a\"\nreason = \" \"\npaths = [\"b\"]",
+                "a",
+                "its reason is empty",
+            ),
             (FILE, "cue = \"a\"\npaths = []", "a", "its paths is no list"),
             (
                 FILE,
@@ -207,6 +238,24 @@ mod tests {
                 "cue = \"a\"\npath = [\"b\"]",
                 "a",
                 "\"path\", which means",
+            ),
+            (
+                FILE,
+                "cue = \"a\"\nfinished = { changed = [\"b\"] }",
+                "a",
+                "its finished is not two lists",
+            ),
+            (
+                FILE,
+                "cue = \"a\"\nfinished = { changed = [], untouched = [\"b\"] }",
+                "a",
+                "its finished is not two lists",
+            ),
+            (
+                FILE,
+                "cue = \"a\"\nfinished = { changed = [\"b\"], untouched = [\"../c\"] }",
+                "a",
+                "in untouched of finished, ",
             ),
             (FILE, FRONT, " ", "has 0 words"),
             (FILE, FRONT, &too_long, "has 201 words"),

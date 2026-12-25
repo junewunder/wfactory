@@ -46,7 +46,10 @@ impl Factory {
     ) -> anyhow::Result<ExitCode> {
         let top = crate::logging::git_toplevel()
                         .context("mcp --install writes the .mcp.json of the checkout it runs in, and this directory is not in one")?;
-        let mut installed = self.install()?.write_entries(&top, apps)?;
+        let install = self.install()?;
+        self.owner_text(state_dir, &install.cargo_run(), true, None)
+            .refuse_if_cut()?;
+        let mut installed = install.write_entries(&top, apps)?;
         if !state_dir.join(DATABASE_FILE).try_exists()? {
             open_store(state_dir, now)?;
         }

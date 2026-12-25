@@ -190,7 +190,9 @@ fn an_owners_session_is_told_the_rule_and_offered_one_tool_and_one_job_but_no_ta
     let world = World::new();
     let mut session = world.owners_session();
     assert!(
-        session.instructions.ends_with(&format!("\n{GROUND_RULES}")),
+        session
+            .instructions
+            .contains(&format!("\n\n{GROUND_RULES}\n\n")),
         "{}",
         session.instructions
     );

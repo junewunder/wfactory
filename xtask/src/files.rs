@@ -92,6 +92,7 @@ pub mod tests {
 
     pub fn git(root: &Path, args: &[&str]) -> anyhow::Result<()> {
         let status = Command::new("git")
+            .args(["-c", "maintenance.auto=false"])
             .args(args)
             .current_dir(root)
             .env_remove("GIT_DIR")

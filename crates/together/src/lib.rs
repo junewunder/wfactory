@@ -31,8 +31,12 @@ pub use crate::place::CHANGED_FILES;
 
 pub const NAME: &str = "together";
 pub const HANDLER: Handler = Handler::WithoutStore(note);
+pub const HANDLER_IN_A_LANE: Handler = Handler::WithoutStore(keep);
 
 pub fn register(factory: Factory) -> Factory {
+    if factory.has_hook(NAME) {
+        return factory;
+    }
     factory.on_hook_where(NAME, is_concerned_by, HANDLER)
 }
 
@@ -40,10 +44,22 @@ pub fn may_change_files(app: App, call: &Call) -> bool {
     command::may_change_files(app, call)
 }
 
+pub fn looks_after(event: &Event) -> bool {
+    matches!(&event.moment, Moment::AfterTool { call, .. } if may_change_files(event.app, call))
+        && !is_of_a_lane(event)
+}
+
 fn is_concerned_by(event: &Event, state_dir: &StateDir) -> bool {
-    if is_of_a_lane(event) {
-        return false;
-    }
+    !is_of_a_lane(event) && has_something_to_keep(event, state_dir)
+}
+
+pub fn concerned_in_a_lane(event: &Event, state_dir: &StateDir) -> bool {
+    std::env::var_os(lane::WF_UNIT).is_some()
+        && !event.session.is_empty()
+        && has_something_to_keep(event, state_dir)
+}
+
+fn has_something_to_keep(event: &Event, state_dir: &StateDir) -> bool {
     let may_give_up = |which| {
         state_dir
             .find()
@@ -70,6 +86,10 @@ fn note(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
     if is_of_a_lane(event) {
         return Ok(Answer::Nothing);
     }
+    keep(event, hand)
+}
+
+fn keep(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
     let folder = Folder::of(hand.state_dir());
     let session = Session::of(event);
     match &event.moment {
@@ -83,7 +103,7 @@ fn note(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
             Calls::begin(&folder, event, call)?;
         }
         Moment::AfterTool { .. } => {
-            changed_by_this_call(event, hand)?;
+            look_once_after_this_call(event, hand)?;
         }
         Moment::PromptSent { .. } | Moment::Stops { .. } => {
             Calls::give_up_those_of(&folder, &session, Which::AwaitedByTheSessionItself)?;
@@ -94,24 +114,28 @@ fn note(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
     Ok(Answer::Nothing)
 }
 
-static LOOKED: Mutex<Option<(Event, Vec<Changed>)>> = Mutex::new(None);
+type Seen = Result<Vec<Changed>, String>;
+
+static LOOKED: Mutex<Option<(Event, Seen)>> = Mutex::new(None);
 
 pub fn changed_by_this_call<S>(event: &Event, hand: &Hand<'_, S>) -> anyhow::Result<Vec<Changed>> {
-    let Moment::AfterTool { call, ended } = &event.moment else {
-        return Ok(Vec::new());
-    };
     if is_of_a_lane(event) {
         return Ok(Vec::new());
     }
+    look_once_after_this_call(event, hand)
+}
+
+fn look_once_after_this_call<S>(event: &Event, hand: &Hand<'_, S>) -> anyhow::Result<Vec<Changed>> {
+    let Moment::AfterTool { call, ended } = &event.moment else {
+        return Ok(Vec::new());
+    };
     let mut looked = LOOKED.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((of, changed)) = &*looked
-        && of == event
-    {
-        return Ok(changed.clone());
-    }
-    let changed = after(event, call, ended, hand)?;
-    *looked = Some((event.clone(), changed.clone()));
-    Ok(changed)
+    let seen = match looked.take() {
+        Some((of, seen)) if of == *event => seen,
+        _ => after(event, call, ended, hand).map_err(|error| format!("{error:#}")),
+    };
+    *looked = Some((event.clone(), seen.clone()));
+    seen.map_err(anyhow::Error::msg)
 }
 
 fn after<S>(

@@ -31,9 +31,19 @@ const _: () = assert!(
 );
 
 pub fn background_wait(wf: &[String], jobs: &BTreeSet<JobId>) -> String {
+    background_wait_with(wf, jobs, Vec::new())
+}
+
+pub fn background_wait_then_take(wf: &[String], job: JobId, unit: UnitId) -> String {
+    let then_take = vec![String::from("--then-take"), unit.to_string()];
+    background_wait_with(wf, &BTreeSet::from([job]), then_take)
+}
+
+fn background_wait_with(wf: &[String], jobs: &BTreeSet<JobId>, more: Vec<String>) -> String {
     let mut words = wf.to_vec();
     words.extend(["job", "wait"].map(String::from));
     words.extend(jobs.iter().map(ToString::to_string));
+    words.extend(more);
     words.extend([String::from("--timeout"), format!("{BACKGROUND_WAIT:#}")]);
     shell_join(&words)
 }
@@ -301,7 +311,7 @@ struct MayStart {
     may_start: Vec<Run>,
 }
 
-fn run_as_recorded(sql: &Connection, job: &Job) -> Result<Run, Error> {
+pub(crate) fn run_as_recorded(sql: &Connection, job: &Job) -> Result<Run, Error> {
     let tag = job.tag.as_deref().and_then(SessionJobTag::parse);
     let input: Option<String> = match &tag {
         Some(tag) => sql
@@ -330,7 +340,7 @@ fn run_as_recorded(sql: &Connection, job: &Job) -> Result<Run, Error> {
     })
 }
 
-fn why_stopped(store: &Store, job: &Job) -> Result<Option<String>, Error> {
+pub(crate) fn why_stopped(store: &Store, job: &Job) -> Result<Option<String>, Error> {
     if !matches!(job.state, State::Stopping | State::Stopped)
         || jobs::stopped_past_limit(store.sql()?, job.id)?.is_some()
     {

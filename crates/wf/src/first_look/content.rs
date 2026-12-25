@@ -15,9 +15,15 @@ const HASHED_AT_MOST_BYTES: u64 = 64 << 20;
 const STATUS_LETTERS_AND_A_SPACE: usize = 3;
 const UNTRACKED: &[u8] = b"??";
 
-pub fn uncommitted_in(tree: &WorkTree) -> anyhow::Result<Vec<FoundChanged>> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listed {
+    UntrackedFolders,
+    EachFile,
+}
+
+pub fn uncommitted_in(tree: &WorkTree, listed: Listed) -> anyhow::Result<Vec<FoundChanged>> {
     let mut found: BTreeMap<Vec<u8>, FoundChanged> = BTreeMap::new();
-    for entry in tree.status()? {
+    for entry in tree.status(listed)? {
         let path = path_in(&entry)?;
         let untracked = entry.starts_with(UNTRACKED);
         let staged = !untracked && entry[0] != b' ';
@@ -124,6 +130,38 @@ pub fn blobs_now(tree: &WorkTree, places: &[&Path]) -> anyhow::Result<BTreeMap<P
         .map(Path::to_path_buf)
         .zip(blobs)
         .collect())
+}
+
+pub fn differs(
+    file: &Path,
+    then: &Content,
+    blob_now: Option<&String>,
+    since: Timestamp,
+) -> anyhow::Result<bool> {
+    let now_there = file.symlink_metadata().is_ok();
+    Ok(match then {
+        Content::Deleted => now_there,
+        _ if !now_there => true,
+        Content::Blob(blob) => blob_now != Some(blob),
+        Content::NotHashed => is_changed_after(file, since)?,
+    })
+}
+
+pub fn differ_since(
+    tree: &WorkTree,
+    files: &[(&Path, &Content)],
+    since: Timestamp,
+) -> anyhow::Result<Vec<bool>> {
+    let hashed: Vec<&Path> = files
+        .iter()
+        .filter(|(_, then)| matches!(then, Content::Blob(_)))
+        .map(|(place, _)| *place)
+        .collect();
+    let blobs = blobs_now(tree, &hashed)?;
+    files
+        .iter()
+        .map(|(place, then)| differs(&tree.folder().join(place), then, blobs.get(*place), since))
+        .collect()
 }
 
 pub fn is_changed_after(path: &Path, at: Timestamp) -> anyhow::Result<bool> {

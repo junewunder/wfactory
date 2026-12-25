@@ -12,14 +12,14 @@ use crate::{NAME, used};
 enum GuideCommand {
     #[command(
         about = "List this checkout's guides and what calls for each",
-        after_help = "A guide is guides/NAME.md in any folder of the repository. Its paths are globs relative to the folder that holds guides. It begins with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"] or both, then another line +++ and a body of at most 200 words.\n\nA session gets the body once, after its first edit under the paths. A guide that is not whole is not listed: guides check says why."
+        after_help = "A guide is guides/NAME.md in any folder of the repository. Its paths are globs relative to the folder that holds guides. It begins with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"] or finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] }, one or more of them, then another line +++ and a body of at most 200 words. A line reason = \"...\" beside the cue may say why no check can hold what the guide asks.\n\nA session gets the body once in each context, after it first edits a file there under the paths. One a person opened also gets it after a shell command that changed such a file, and with a message the person typed that says one of the words. Words count whole and in their order, in any case, but not as part of a longer name such as target/release, nor in a code block, a quote or a pasted log. With finished, a session gets it when it is about to finish and changed a file under changed and none under untouched: one a person opened at its stop, which it holds once, and a lane's before its work is handed in, where the first submit with done is refused once. A subagent has a context of its own, and a compaction starts a new one. A guide that is not whole is not listed: guides check says why."
     )]
     List,
     #[command(about = "Say what is wrong with this checkout's guides, and fail if anything is")]
     Check,
     #[command(
         about = "Show which attempts were offered each guide, which opened it and how often a hook delivered it",
-        after_help = "An attempt counts once per guide, across all its sessions. A Read or a shell command that reads or searches the gathered guide file counts as an open. This includes commands passed to sh, bash or zsh with -c or -lc. Each delivery by an edit hook counts separately, even when the attempt had no offer, and also in a session with no unit. A guide the log names and this checkout does not have is shown without its cue."
+        after_help = "An attempt counts once per guide, across all its sessions. A Read or a shell command that reads or searches the gathered guide file counts as an open. This includes commands passed to sh, bash or zsh with -c or -lc. Each delivery by a hook counts separately, even when the attempt had no offer, and also in a session with no unit. A guide the log names and this checkout does not have is shown without its cue."
     )]
     Used {
         #[arg(
@@ -80,6 +80,19 @@ fn in_words(guide: &Guide) -> String {
         guide
             .every_cue()
             .map(|(key, written)| format!("  {key}: {}", written.join(", "))),
+    );
+    lines.extend(guide.finished.iter().map(|finished| {
+        format!(
+            "  finished: changed {}; untouched {}",
+            finished.changed.join(", "),
+            finished.untouched.join(", ")
+        )
+    }));
+    lines.extend(
+        guide
+            .reason
+            .iter()
+            .map(|reason| format!("  reason: {reason}")),
     );
     lines.join("\n")
 }

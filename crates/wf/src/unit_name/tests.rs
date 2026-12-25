@@ -101,6 +101,13 @@ const TAKES_A_UNIT: &[Row] = &[
         Set,
         Well,
     ),
+    (
+        "job wait",
+        "then_take",
+        &["1", "--then-take", U],
+        Queued,
+        Refused,
+    ),
     ("log", "unit", &["--unit", U], Queued, Refused),
     ("session", "unit", &[U], Queued, Refused),
     ("why", "which", &[U], Queued, Well),

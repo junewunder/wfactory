@@ -45,6 +45,7 @@ const HOLDS_WORDS: &[&str] = &[
     "typed",
 ];
 const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
+    "branch_fetch.failed",
     "case.leaks",
     "check.call_not_ended",
     "check.checkout_tree_unread",
@@ -54,12 +55,14 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "copy.made",
     "guard.kept_silent",
     "guard.refusal",
+    "guide.context_compacted",
     "handover.runs_again",
     "job.looked_in_on",
     "job.stopped_left_by_owner_session",
     "job.taken_over_by_owner_session",
     "lane.passed_over_for_level",
     "mcp.handed_over",
+    "mcp.instructions_too_long",
     "mcp.not_handed_over",
     "mcp.owner_session_signalled",
     "mcp.owner_session_started",
@@ -176,6 +179,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "job.stopped_with_its_program",
     "job.sweep_gave_up: the service manager gave no answer, so this sweep asks it nothing more",
     "job.unknown",
+    "jobs_heard.not_kept",
     "keeper.failed",
     "keeper.failed_starts_still_counted: the service manager still counts this keeper's earlier failed starts, so it may wait minutes before it starts the keeper again",
     "keeper.hand_hold_not_ended",
@@ -455,6 +459,10 @@ const WRITERS: &[(&str, Words)] = &[
     (
         "crates/guards/src/tried/case.rs",
         Words::NotKept("the public words of one call, in a file someone asks for"),
+    ),
+    (
+        "crates/guides/src/correction.rs",
+        Words::NotKept("a guide for the repository, in the checkout, for a person to accept"),
     ),
     (
         "crates/harness/src/chosen_tests.rs",

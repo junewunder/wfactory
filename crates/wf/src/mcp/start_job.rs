@@ -130,6 +130,10 @@ impl Server<'_> {
         }
     }
 
+    pub(crate) fn command_for_the_background(&self) -> [String; 4] {
+        crate::job::quiet_command(self.factory, &self.state_dir)
+    }
+
     fn background_wait(
         &mut self,
         started: &lane::JobStart,
@@ -139,17 +143,7 @@ impl Server<'_> {
             Served::Owner(owner) => Some(owner.scope.clone()),
             Served::Lane(_) => None,
         };
-        let state_dir =
-            std::path::absolute(&self.state_dir).unwrap_or_else(|_| self.state_dir.clone());
-        let wf = [
-            os::executable().map_or_else(
-                |_| self.factory.to_owned(),
-                |exe| exe.to_string_lossy().into_owned(),
-            ),
-            String::from("--quiet"),
-            String::from("--state-dir"),
-            state_dir.to_string_lossy().into_owned(),
-        ];
+        let wf = self.command_for_the_background();
         let runner = &mut self.runner();
         let mut running: BTreeSet<jobs::JobId> = started.job().into_iter().collect();
         for found in [
@@ -169,6 +163,12 @@ impl Server<'_> {
             }
         }
         lane::background_wait(&wf, &running)
+    }
+
+    fn session_heard(&self, id: jobs::JobId, now: &lane::JobNow) {
+        if let lane::JobNow::Ended { .. } = now {
+            self.session_heard_the_end_of(id);
+        }
     }
 
     fn job(&mut self, arguments: Value) -> Answer {
@@ -193,7 +193,10 @@ impl Server<'_> {
                 answered => {
                     self.unanswered = unanswered;
                     return match answered {
-                        Ok(now) => Answer::ok(now.in_taken_unit_words()),
+                        Ok(now) => {
+                            self.session_heard(id, &now);
+                            Answer::ok(now.in_taken_unit_words())
+                        }
                         Err(error) => Answer::refused(error.to_string()),
                     };
                 }
@@ -210,7 +213,10 @@ impl Server<'_> {
                 let scope = owner.scope.clone();
                 scope
                     .job(&mut self.runner(), id, wait, &mut unanswered)
-                    .map(|now| now.in_owner_words())
+                    .map(|now| {
+                        self.session_heard(id, &now);
+                        now.in_owner_words()
+                    })
             }
         };
         self.unanswered = unanswered;

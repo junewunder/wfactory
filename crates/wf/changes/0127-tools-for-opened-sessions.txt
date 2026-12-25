@@ -1,0 +1,2 @@
+What changed: ToolFn::InOpenedSessions is a session tool that only a session someone opened is offered, never a lane's session or a review. It is called with the session's checkout, or with the work tree of the unit the session holds.
+What to do: A match on ToolFn needs an arm for it. To use it, give it as the call of a SessionTool.

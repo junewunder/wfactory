@@ -57,6 +57,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("start_lines", |f| f.start_line(crate::start::BRANCH)),
     ("start_text_bytes", |f| f.start_text_bytes(88)),
     ("tells_of_named_issues", Factory::tells_of_named_issues),
+    ("fetches_the_branch_every", |f| {
+        f.fetches_the_branch_every(SignedDuration::from_secs(92))
+    }),
     ("owner_jobs", |f| {
         f.owner_job(lane::Run::from(&check("fold")))
     }),

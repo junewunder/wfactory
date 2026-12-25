@@ -10,6 +10,9 @@ use test_services::command_in_world;
 const STEP: [(&str, &str); 3] = [("WF_UNIT", "1"), ("WF_ATTEMPT", "2"), ("WF_EFFECT", "7")];
 const EVERY: &str = "1";
 const ONE_FOR_UNITS: &str = "one-for-units";
+const NAMES_NO_PATH: &str = "python3 fix.py";
+const GIT_THAT_COUNTS: &str =
+    "#!/bin/sh\necho \"$*\" >> \"$GIT_CALLS\"\nexec \"$REAL_GIT\" \"$@\"\n";
 
 struct World {
     dir: tempfile::TempDir,
@@ -86,7 +89,12 @@ impl World {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        for name in ["HOOK_HANDLERS", "HOOK_GUARDS", "HOOK_START_LINES"] {
+        for name in [
+            "HOOK_HANDLERS",
+            "HOOK_GUARDS",
+            "HOOK_START_LINES",
+            "HOOK_TOGETHER",
+        ] {
             command.env_remove(name);
         }
         for (name, _) in STEP {
@@ -128,6 +136,75 @@ impl World {
     fn edits_in_a_lane(&self, guides: &str, session: &str, file: &str) -> String {
         let file = self.repo().join(file);
         self.hears(self.hook_in_a_lane(guides), session, "PostToolUse", &file)
+    }
+
+    fn commits(&self) {
+        self.git(&self.repo(), &["add", "."]);
+        self.git(&self.repo(), &["commit", "-qm", "first"]);
+    }
+
+    fn hears_of_a_shell_call(
+        &self,
+        mut hook: Command,
+        session: &str,
+        event: &str,
+        command: &str,
+    ) -> String {
+        let input = json!({
+            "session_id": session, "cwd": self.repo(), "hook_event_name": event,
+            "tool_name": "Bash", "tool_use_id": "t", "tool_input": {"command": command},
+            "tool_response": {}, "error": "Exit code 1",
+        });
+        let mut child = hook.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        printed(child)
+    }
+
+    fn begins(&self, session: &str, command: &str) {
+        let told = self.hears_of_a_shell_call(self.hook(), session, "PreToolUse", command);
+        assert_eq!(told, "");
+    }
+
+    fn ends(&self, session: &str, command: &str) -> String {
+        self.hears_of_a_shell_call(self.hook(), session, "PostToolUse", command)
+    }
+
+    fn runs(&self, session: &str, command: &str, does: impl Fn()) -> String {
+        self.begins(session, command);
+        does();
+        self.ends(session, command)
+    }
+
+    fn removes(&self, file: &str) {
+        std::fs::remove_file(self.repo().join(file)).unwrap();
+    }
+
+    fn hears_as(&self, subagent: Option<&str>, mut input: Value) -> String {
+        input["session_id"] = json!("s");
+        input["cwd"] = json!(self.repo());
+        if let Some(subagent) = subagent {
+            input["agent_id"] = json!(subagent);
+        }
+        let mut child = self.hook().spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        printed(child)
+    }
+
+    fn edits_as(&self, subagent: Option<&str>, file: &str) -> String {
+        let input = json!({
+            "hook_event_name": "PostToolUse", "tool_name": "Edit",
+            "tool_input": {"file_path": self.repo().join(file)},
+        });
+        self.hears_as(subagent, input)
+    }
+
+    fn session_starts(&self, subagent: Option<&str>, source: &str) -> String {
+        let input = json!({"hook_event_name": "SessionStart", "source": source});
+        self.hears_as(subagent, input)
     }
 
     fn asks(&self, verb: &str) -> Output {
@@ -177,6 +254,78 @@ fn a_lanes_session_and_one_with_no_unit_get_the_same_text_once_each() {
             }),
         ]
     );
+}
+
+const PARENT: Option<&str> = None;
+const SUBAGENT: Option<&str> = Some("a1");
+const OTHER_SUBAGENT: Option<&str> = Some("a2");
+
+#[test]
+fn a_compacted_conversation_gets_the_guide_again_at_its_next_matching_edit_and_once() {
+    let world = World::new();
+    let first = world.edits_as(PARENT, "apps/a/src/x.rs");
+    assert_eq!(context(&first), "Mind a.");
+    for _ in 0..2 {
+        assert_eq!(world.session_starts(PARENT, "compact"), "");
+        assert_eq!(world.edits_as(PARENT, "apps/b/src/x.rs"), "");
+        assert_eq!(world.edits_as(PARENT, "apps/a/src/x.rs"), first);
+        assert_eq!(world.edits_as(PARENT, "apps/a/src/x.rs"), "");
+    }
+    let compactions: Vec<Value> = world
+        .logged("guide.delivered")
+        .iter()
+        .map(|delivered| delivered["compactions"].clone())
+        .collect();
+    assert_eq!(compactions, [Value::Null, json!(1), json!(2)]);
+}
+
+#[test]
+fn a_session_resumed_without_a_compaction_does_not_get_the_guide_again() {
+    let world = World::new();
+    assert_ne!(world.edits_as(PARENT, "shared/x.rs"), "");
+    assert_eq!(world.session_starts(PARENT, "resume"), "");
+    assert_eq!(world.edits_as(PARENT, "shared/x.rs"), "");
+    world.session_starts(PARENT, "compact");
+    assert_ne!(world.edits_as(PARENT, "shared/x.rs"), "");
+    assert_eq!(world.session_starts(PARENT, "resume"), "");
+    assert_eq!(world.edits_as(PARENT, "shared/x.rs"), "");
+}
+
+#[test]
+fn a_subagent_and_its_parent_each_get_the_guide_once_whoever_edits_first() {
+    for order in [
+        [PARENT, SUBAGENT, OTHER_SUBAGENT],
+        [SUBAGENT, OTHER_SUBAGENT, PARENT],
+    ] {
+        let world = World::new();
+        for agent in order {
+            let told = world.edits_as(agent, "shared/x.rs");
+            assert_eq!(context(&told), "Share.", "{agent:?}");
+        }
+        for agent in order {
+            assert_eq!(world.edits_as(agent, "shared/x.rs"), "", "{agent:?}");
+        }
+        let told: Vec<Value> = world
+            .logged("guide.delivered")
+            .iter()
+            .map(|delivered| delivered["subagent"].clone())
+            .collect();
+        assert_eq!(told, order.map(|agent| json!(agent)));
+    }
+}
+
+#[test]
+fn a_compaction_brings_the_guide_back_to_the_context_it_happened_in_and_to_no_other() {
+    for (compacted, other) in [(PARENT, SUBAGENT), (SUBAGENT, PARENT)] {
+        let world = World::new();
+        for agent in [compacted, other] {
+            assert_ne!(world.edits_as(agent, "shared/x.rs"), "");
+        }
+        assert_eq!(world.session_starts(compacted, "compact"), "");
+        assert_eq!(world.edits_as(other, "shared/x.rs"), "", "{other:?}");
+        let again = world.edits_as(compacted, "shared/x.rs");
+        assert_eq!(context(&again), "Share.", "{compacted:?}");
+    }
 }
 
 #[test]
@@ -232,15 +381,18 @@ fn an_edit_in_another_work_tree_of_the_repository_gets_the_guide_as_it_is_there(
 }
 
 #[test]
-fn an_edit_under_no_guides_paths_opens_neither_store_nor_log() {
+fn a_lanes_edit_under_no_guides_paths_and_a_command_that_reads_open_neither_store_nor_log() {
     let world = World::new();
     assert_eq!(world.edits_in_a_lane(EVERY, "lane", "apps/b/src/x.rs"), "");
+    let hook = world.hook_in_a_lane(EVERY);
+    let told = world.hears_of_a_shell_call(hook, "lane", "PostToolUse", NAMES_NO_PATH);
+    assert_eq!(told, "");
     assert!(!world.at("state").exists());
     world.edits("opened", "apps/b/src/x.rs");
     let recorded = world.logged("cmd.end").len();
     std::fs::rename(world.log(), world.at("log-so-far")).unwrap();
     std::fs::rename(world.at("state/state.db"), world.at("store-so-far")).unwrap();
-    assert_eq!(world.edits("opened", "apps/b/src/x.rs"), "");
+    assert_eq!(world.runs("opened", "ls", || ()), "");
     assert!(!world.log().exists() && !world.at("state/state.db").exists());
     assert!(recorded > 0, "the session itself is recorded once");
 }
@@ -314,4 +466,558 @@ fn a_factory_without_the_call_has_no_guides() {
     let mut command = world.command(&["guides", "list"]);
     command.env_remove("HOOK_GUIDES");
     assert!(!command.output().unwrap().status.success());
+}
+
+#[test]
+fn a_script_that_names_no_path_brings_the_guides_of_what_it_changed_once() {
+    let world = World::new();
+    world.commits();
+    let changes = || {
+        for file in ["apps/a/src/x.rs", "apps/b/src/x.rs", "shared/x.rs"] {
+            world.put(file, "changed");
+        }
+    };
+    let told = world.runs("s", NAMES_NO_PATH, changes);
+    assert_eq!(context(&told), "Mind a.\n\nShare.");
+    let again = || world.put("apps/a/src/x.rs", "changed again");
+    assert_eq!(world.runs("s", NAMES_NO_PATH, again), "");
+    assert_eq!(world.edits("s", "shared/x.rs"), "");
+    assert_eq!(
+        world.logged("guide.delivered"),
+        [
+            json!({"session": "s", "guide": "of-a", "path": "apps/a/src/x.rs"}),
+            json!({"session": "s", "guide": "top", "path": "shared/x.rs"}),
+        ]
+    );
+}
+
+#[test]
+fn a_script_that_failed_brings_the_guide_of_what_it_changed_all_the_same() {
+    let world = World::new();
+    world.commits();
+    world.begins("s", NAMES_NO_PATH);
+    world.put("shared/x.rs", "changed");
+    let hook = world.hook();
+    let told = world.hears_of_a_shell_call(hook, "s", "PostToolUseFailure", NAMES_NO_PATH);
+    let answer: Value = serde_json::from_str(&told).unwrap();
+    let told = &answer["hookSpecificOutput"];
+    assert_eq!(told["hookEventName"], "PostToolUseFailure");
+    assert_eq!(told["additionalContext"], "Share.");
+}
+
+#[test]
+fn a_file_modified_before_the_call_and_commands_that_only_read_bring_nothing() {
+    let world = World::new();
+    world.commits();
+    world.put("shared/x.rs", "a draft");
+    for command in [
+        NAMES_NO_PATH,
+        "git status --short shared",
+        "grep -rn draft shared/x.rs apps/a/src",
+    ] {
+        assert_eq!(world.runs("s", command, || ()), "", "{command}");
+    }
+    let changes = || world.put("shared/x.rs", "changed");
+    let told = world.runs("s", NAMES_NO_PATH, changes);
+    assert_eq!(context(&told), "Share.");
+}
+
+#[test]
+fn a_file_created_or_deleted_by_a_script_brings_the_guide_and_an_ignored_one_does_not() {
+    let world = World::new();
+    world.put(".gitignore", "*.log\n");
+    world.commits();
+    let ignored = || world.put("shared/x.log", "ignored");
+    assert_eq!(world.runs("s", NAMES_NO_PATH, ignored), "");
+    let creates = || world.put("shared/deep/new.rs", "new");
+    let created = world.runs("s", NAMES_NO_PATH, creates);
+    assert_eq!(context(&created), "Share.");
+    let deletes = || world.removes("apps/a/src/x.rs");
+    let deleted = world.runs("s", NAMES_NO_PATH, deletes);
+    assert_eq!(context(&deleted), "Mind a.");
+}
+
+#[test]
+fn a_file_two_sessions_could_have_changed_brings_the_guide_to_the_one_whose_call_ended() {
+    let world = World::new();
+    world.commits();
+    world.begins("still-running", NAMES_NO_PATH);
+    let changes = || world.put("shared/x.rs", "changed");
+    let told = world.runs("ended", NAMES_NO_PATH, changes);
+    assert_eq!(context(&told), "Share.");
+    let given = [json!({"session": "ended", "guide": "top", "path": "shared/x.rs"})];
+    assert_eq!(world.logged("guide.delivered"), given);
+}
+
+fn git_calls_of_a_shell_call(sets: &[(&str, &str)], brings: &str) -> usize {
+    let world = World::new();
+    world.commits();
+    let path = std::env::var("PATH").unwrap();
+    let real_git = std::env::split_paths(&path)
+        .map(|folder| folder.join("git"))
+        .find(|git| git.is_file())
+        .unwrap();
+    std::fs::create_dir(world.at("bin")).unwrap();
+    os::write_program(world.at("bin/git"), GIT_THAT_COUNTS).unwrap();
+    let hears = |event: &str| {
+        let mut hook = world.hook();
+        hook.env_remove("HOOK_GUIDES")
+            .env("PATH", format!("{}:{path}", world.at("bin").display()))
+            .env("REAL_GIT", &real_git)
+            .env("GIT_CALLS", world.at("git-calls"))
+            .envs(sets.iter().copied());
+        world.hears_of_a_shell_call(hook, "s", event, NAMES_NO_PATH)
+    };
+    assert_eq!(hears("PreToolUse"), "");
+    world.put("shared/x.rs", "changed");
+    let told = hears("PostToolUse");
+    let told = (!told.is_empty()).then(|| context(&told));
+    assert_eq!(told.unwrap_or_default(), brings);
+    let calls = std::fs::read_to_string(world.at("git-calls")).unwrap();
+    calls.lines().count()
+}
+
+#[test]
+fn guides_beside_the_notes_start_no_more_git_than_the_notes_alone() {
+    let notes = ("HOOK_TOGETHER", "1");
+    let guides = ("HOOK_GUIDES", EVERY);
+    let alone = git_calls_of_a_shell_call(&[notes], "");
+    assert!(alone > 0);
+    assert_eq!(git_calls_of_a_shell_call(&[notes, guides], "Share."), alone);
+    assert_eq!(git_calls_of_a_shell_call(&[guides], "Share."), alone);
+}
+
+const WEB: &str = "apps/web/a.ts";
+const MOBILE: &str = "apps/mobile/a.ts";
+const REMINDER: &str = "The two apps look alike.";
+
+fn a_world_with_a_counterpart() -> World {
+    let world = World::new();
+    world.put(
+        "guides/counterpart.md",
+        &format!(
+            "+++\ncue = \"One app changed.\"\nfinished = {{ changed = [\"apps/web/**\"], untouched = [\"apps/mobile/**\"] }}\n+++\n{REMINDER}\n"
+        ),
+    );
+    world.put(WEB, "web");
+    world.put(MOBILE, "mobile");
+    world.commits();
+    world
+}
+
+impl World {
+    fn tells(&self, mut hook: Command, session: &str, mut input: Value) -> String {
+        input["session_id"] = json!(session);
+        input["cwd"] = json!(self.repo());
+        let mut child = hook.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        printed(child)
+    }
+
+    fn begins_its_session(&self, hook: Command, session: &str) {
+        let start = json!({"hook_event_name": "SessionStart", "source": "startup"});
+        assert_eq!(self.tells(hook, session, start), "");
+    }
+
+    fn stops(&self, hook: Command, session: &str, held_before: bool) -> String {
+        let stop = json!({"hook_event_name": "Stop", "stop_hook_active": held_before});
+        self.tells(hook, session, stop)
+    }
+
+    fn submits(&self, hook: Command, session: &str, outcome: &str) -> String {
+        let submit = json!({
+            "hook_event_name": "PreToolUse", "tool_name": "mcp__wf__submit",
+            "tool_use_id": "submit", "tool_input": {"outcome": outcome, "report": "r"},
+        });
+        self.tells(hook, session, submit)
+    }
+
+    fn runs_in_a_lane(&self, session: &str, does: impl Fn()) {
+        for event in ["PreToolUse", "PostToolUse"] {
+            let hook = self.hook_in_a_lane(EVERY);
+            let told = self.hears_of_a_shell_call(hook, session, event, NAMES_NO_PATH);
+            assert_eq!(told, "", "{event}");
+            if event == "PreToolUse" {
+                does();
+            }
+        }
+    }
+}
+
+fn held_with(printed: &str) -> String {
+    let answer: Value = serde_json::from_str(printed).unwrap_or_else(|_| panic!("{printed:?}"));
+    assert_eq!(answer["decision"], "block");
+    answer["reason"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_session_that_left_the_counterpart_alone_is_held_at_its_stop_once() {
+    let world = a_world_with_a_counterpart();
+    world.begins_its_session(world.hook(), "s");
+    assert_eq!(
+        world.runs("s", NAMES_NO_PATH, || world.put(WEB, "changed")),
+        ""
+    );
+    assert_eq!(
+        world.stops(world.hook(), "s", true),
+        "",
+        "held by another before"
+    );
+    let told = world.stops(world.hook(), "s", false);
+    assert_eq!(held_with(&told), REMINDER);
+    assert_eq!(world.stops(world.hook(), "s", true), "");
+    world.runs("s", NAMES_NO_PATH, || world.put(WEB, "changed again"));
+    assert_eq!(world.stops(world.hook(), "s", false), "");
+    assert_eq!(
+        world.logged("guide.delivered"),
+        [json!({"session": "s", "guide": "counterpart", "path": WEB})]
+    );
+}
+
+#[test]
+fn a_session_that_changed_both_or_neither_ends_at_once() {
+    for files in [&[WEB, MOBILE][..], &[MOBILE], &["shared/other.txt"]] {
+        let world = a_world_with_a_counterpart();
+        std::fs::remove_file(world.repo().join("guides/top.md")).unwrap();
+        world.begins_its_session(world.hook(), "s");
+        for file in files {
+            let changes = || world.put(file, "changed");
+            assert_eq!(world.runs("s", NAMES_NO_PATH, changes), "", "{file}");
+        }
+        assert_eq!(world.stops(world.hook(), "s", false), "", "{files:?}");
+    }
+}
+
+#[test]
+fn a_file_modified_before_the_session_or_by_another_does_not_hold_it() {
+    let world = a_world_with_a_counterpart();
+    world.put(WEB, "a draft");
+    world.begins_its_session(world.hook(), "s");
+    assert_eq!(world.stops(world.hook(), "s", false), "", "only answered");
+    world.runs("s", NAMES_NO_PATH, || ());
+    assert_eq!(world.stops(world.hook(), "s", false), "", "changed nothing");
+    world.begins("s", NAMES_NO_PATH);
+    world.runs("another", NAMES_NO_PATH, || world.put(WEB, "by another"));
+    world.ends("s", NAMES_NO_PATH);
+    assert_eq!(world.stops(world.hook(), "s", false), "", "perhaps another");
+    assert_eq!(world.logged("guide.delivered"), [Value::Null; 0]);
+}
+
+#[test]
+fn the_reminder_and_what_others_say_at_the_stop_make_one_message() {
+    let world = a_world_with_a_counterpart();
+    world.runs("s", NAMES_NO_PATH, || world.put(WEB, "changed"));
+    let mut hook = world.hook();
+    hook.env("HOOK_HANDLERS", "counts");
+    let held = held_with(&world.stops(hook, "s", false));
+    assert!(held.contains("counts 0 units"), "{held}");
+    assert!(held.contains(REMINDER), "{held}");
+}
+
+#[test]
+fn a_lanes_session_is_reminded_before_its_work_is_handed_in_and_not_sent_back() {
+    let world = a_world_with_a_counterpart();
+    let hook = || world.hook_in_a_lane(EVERY);
+    world.put(WEB, "by an earlier session");
+    world.begins_its_session(hook(), "l");
+    assert_eq!(world.submits(hook(), "l", "done"), "", "changed nothing");
+    world.runs_in_a_lane("l", || world.put(WEB, "changed"));
+    assert_eq!(world.submits(hook(), "l", "cant"), "");
+    let told = world.submits(hook(), "l", "done");
+    let answer: Value = serde_json::from_str(&told).unwrap_or_else(|_| panic!("{told:?}"));
+    let answer = &answer["hookSpecificOutput"];
+    assert_eq!(answer["permissionDecision"], "deny");
+    let why = answer["permissionDecisionReason"].as_str().unwrap();
+    assert!(why.starts_with(REMINDER), "{why}");
+    assert!(why.contains("submit again"), "{why}");
+    assert_eq!(world.submits(hook(), "l", "done"), "");
+    assert_eq!(world.stops(hook(), "l", false), "");
+}
+
+#[test]
+fn a_lanes_session_that_changed_the_counterpart_too_or_never_submits_done_is_not_held() {
+    let world = a_world_with_a_counterpart();
+    let hook = || world.hook_in_a_lane(EVERY);
+    world.begins_its_session(hook(), "l");
+    world.runs_in_a_lane("l", || world.put(WEB, "changed"));
+    assert_eq!(world.submits(hook(), "l", "needs"), "");
+    assert_eq!(world.stops(hook(), "l", false), "");
+    world.runs_in_a_lane("l", || world.put(MOBILE, "changed"));
+    assert_eq!(world.submits(hook(), "l", "done"), "");
+}
+
+impl World {
+    fn asks_a_server(&self, takes_corrections: bool, method: &str, params: &Value) -> Value {
+        let mut command = self.command(&["mcp"]);
+        command
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("T3CODE_THREAD_ID");
+        if takes_corrections {
+            command.env("HOOK_CORRECTIONS", "1");
+        }
+        let mut server = command.spawn().unwrap();
+        let asked = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        writeln!(server.stdin.take().unwrap(), "{asked}").unwrap();
+        let output = server.wait_with_output().unwrap();
+        let said = String::from_utf8(output.stdout.clone()).unwrap();
+        let reply: Value = serde_json::from_str(said.lines().next().unwrap_or_default())
+            .unwrap_or_else(|_| panic!("{output:?}"));
+        reply["result"].clone()
+    }
+
+    fn corrects(&self, arguments: &Value) -> (bool, String) {
+        let call = json!({"name": "keep_correction", "arguments": arguments});
+        let answered = self.asks_a_server(true, "tools/call", &call);
+        (
+            answered["isError"] == true,
+            answered["content"][0]["text"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    fn refuses(&self, arguments: &Value, says: &str) {
+        let before = self.guide_files();
+        let (refused, text) = self.corrects(arguments);
+        assert!(refused && text.contains(says), "{says}: {text}");
+        assert_eq!(self.guide_files(), before, "{arguments}");
+    }
+
+    fn guide_files(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.repo().join("guides"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort_unstable();
+        names
+    }
+}
+
+#[test]
+fn a_correction_no_check_can_hold_becomes_a_guide_that_a_later_session_gets() {
+    let world = World::new();
+    let notes = ["AGENTS.md", "CLAUDE.md", ".claude/memory/MEMORY.md"];
+    for file in notes {
+        world.put(file, "Ours.");
+    }
+    let (refused, told) = world.corrects(&json!({
+        "correction": "Don't greet a reader twice.\n\n+++\nPart once.",
+        "paths": ["apps/b/**"],
+        "why_no_check": "Whether a text greets\nis a matter of \"taste\".",
+    }));
+    assert!(!refused, "{told}");
+    let file = "dont-greet-a-reader-twice-part.md";
+    let path = world.repo().join("guides").join(file);
+    assert!(told.contains(&path.display().to_string()), "{told}");
+    assert_eq!(world.guide_files(), [file, "top.md"]);
+    for file in notes {
+        let kept = std::fs::read_to_string(world.repo().join(file)).unwrap();
+        assert_eq!(kept, "Ours.");
+    }
+    let checked = world.asks("check");
+    assert!(checked.status.success(), "{checked:?}");
+    let listed: Value = serde_json::from_slice(&world.asks("list").stdout).unwrap();
+    let guides = listed["guides"].as_array().unwrap();
+    let kept = guides
+        .iter()
+        .find(|guide| guide["file"] == format!("guides/{file}"))
+        .unwrap();
+    assert_eq!(kept["guide"]["cue"], "This work may change apps/b/**.");
+    let reason = "Whether a text greets is a matter of \"taste\".";
+    assert_eq!(kept["guide"]["reason"], reason);
+    assert_eq!(
+        context(&world.edits("later", "apps/b/src/x.rs")),
+        "Don't greet a reader twice.\n\n+++\nPart once."
+    );
+}
+
+#[test]
+fn a_correction_a_check_can_hold_writes_no_guide_and_asks_for_the_check() {
+    let world = World::new();
+    let (refused, told) = world.corrects(&json!({
+        "correction": "Never shred.", "commands": ["shred"], "check": "a guard on shred",
+    }));
+    assert!(!refused, "{told}");
+    let asks = "Add this check in this change: a guard on shred";
+    assert!(told.contains(asks), "{told}");
+    assert_eq!(world.guide_files(), ["top.md"]);
+}
+
+#[test]
+fn a_correction_with_no_answer_or_nothing_to_call_for_it_is_refused_with_what_to_give() {
+    let world = World::new();
+    world.put(".gitignore", "guides/hidden.md\n");
+    for (changed, says) in [
+        (json!({"why_no_check": " "}), "why_no_check, the reason"),
+        (json!({"check": "a lint"}), "give the one that is true"),
+        (json!({"paths": [" "]}), "give paths, commands or words"),
+        (
+            json!({"paths": [], "why_no_check": null, "check": "a lint"}),
+            "give paths, commands or words",
+        ),
+        (
+            json!({"paths": [], "commands": ["shred"]}),
+            "no guide is given at a command",
+        ),
+        (json!({"paths": ["apps/b"]}), "FOLDER/**"),
+        (json!({"paths": ["/apps/b/**"]}), "is no glob below"),
+        (json!({"correction": " "}), "correction is empty"),
+        (json!({"correction": "a ".repeat(201)}), "has 201 words"),
+        (json!({"correction": "\u{6328}\u{62f6}"}), "give name"),
+        (json!({"name": "../agents"}), "is no name for a guide"),
+        (json!({"name": "top"}), "guides/top.md has that name"),
+        (json!({"name": "hidden"}), "git ignores guides/hidden.md"),
+    ] {
+        let mut asked = json!({
+            "correction": "Greet once.", "paths": ["apps/b/**"], "why_no_check": "It is taste.",
+        });
+        for (key, value) in changed.as_object().unwrap() {
+            asked[key] = value.clone();
+        }
+        world.refuses(&asked, says);
+    }
+}
+
+#[test]
+fn a_guide_that_applies_in_the_same_place_is_named_and_not_doubled() {
+    let world = World::new();
+    world.put(
+        "guides/card.md",
+        "+++\ncue = \"This may greet.\"\nwords = [\"greeting card\"]\n+++\nGreet.\n",
+    );
+    let greets_once = |mut asked: Value| {
+        asked["correction"] = json!("Greet once.");
+        asked["why_no_check"] = json!("It is taste.");
+        asked
+    };
+    world.refuses(
+        &greets_once(json!({"paths": ["apps/a/src/x.rs"]})),
+        "apps/a/guides/of-a.md: When it applies.",
+    );
+    world.refuses(
+        &greets_once(json!({"words": ["a greeting card"]})),
+        "guides/card.md: This may greet.",
+    );
+    let (refused, told) = world.corrects(&greets_once(json!({
+        "paths": ["apps/a/src/x.rs"], "beside": ["of-a"],
+    })));
+    assert!(!refused, "{told}");
+    assert_eq!(
+        context(&world.edits("later", "apps/a/src/x.rs")),
+        "Mind a.\n\nGreet once."
+    );
+}
+
+#[test]
+fn the_tool_for_corrections_is_served_only_where_the_factory_asks_for_it() {
+    let world = World::new();
+    let is_served = |takes_corrections| {
+        let listed = world.asks_a_server(takes_corrections, "tools/list", &json!({}));
+        let tools = listed["tools"].as_array().unwrap();
+        tools.iter().any(|tool| tool["name"] == "keep_correction")
+    };
+    assert_eq!([true, false].map(is_served), [true, false]);
+}
+
+const RELEASES: &str = "+++\ncue = \"Cutting a release.\"\nwords = [\"release\", \"ship it\"]\npaths = [\"dist/**\"]\n+++\nTag first.\n";
+
+impl World {
+    fn with_a_guide_on_releases() -> World {
+        let world = World::new();
+        world.put("apps/a/guides/releases.md", RELEASES);
+        world
+    }
+
+    fn starts_on_a_prompt(&self, mut hook: Command, session: &str, prompt: &str) -> Child {
+        let input = json!({
+            "session_id": session, "cwd": self.repo(), "hook_event_name": "UserPromptSubmit",
+            "prompt": prompt,
+        });
+        let mut child = hook.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        child
+    }
+
+    fn types_with(&self, hook: Command, session: &str, prompt: &str) -> String {
+        printed(self.starts_on_a_prompt(hook, session, prompt))
+    }
+
+    fn types(&self, session: &str, prompt: &str) -> String {
+        self.types_with(self.hook(), session, prompt)
+    }
+}
+
+fn beside_the_prompt(printed: &str) -> String {
+    let answer: Value = serde_json::from_str(printed).unwrap_or_else(|_| panic!("{printed:?}"));
+    let told = &answer["hookSpecificOutput"];
+    assert_eq!(told["hookEventName"], "UserPromptSubmit");
+    told["additionalContext"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_prompt_with_a_guides_words_brings_its_body_once_and_the_log_keeps_only_those_words() {
+    let world = World::with_a_guide_on_releases();
+    let told = world.types("s", "Kindly SHIP it, marmalade.");
+    assert_eq!(beside_the_prompt(&told), "Tag first.");
+    assert_eq!(world.types("s", "Another release, marmalade."), "");
+    assert_eq!(world.edits("s", "apps/a/dist/x"), "");
+    assert_eq!(
+        world.logged("guide.delivered"),
+        [json!({"session": "s", "guide": "releases", "words": "ship it"})]
+    );
+    let log = logdb::Reader::open(&world.log(), None).unwrap();
+    let rows = log
+        .query("SELECT name, fields FROM event UNION ALL SELECT name, fields FROM span")
+        .unwrap()
+        .rows;
+    let rows = serde_json::to_string(&rows).unwrap().to_lowercase();
+    assert!(rows.contains("ship it"), "{rows}");
+    for word in ["kindly", "marmalade", "another"] {
+        assert!(!rows.contains(word), "{word}: {rows}");
+    }
+}
+
+#[test]
+fn a_codex_prompt_brings_the_guide_too() {
+    let world = World::with_a_guide_on_releases();
+    let hook = world.command(&["hook", "codex"]);
+    let told = world.types_with(hook, "s", "Cut a release");
+    assert_eq!(beside_the_prompt(&told), "Tag first.");
+}
+
+#[test]
+fn part_of_a_name_a_pasted_log_and_what_no_person_typed_bring_nothing() {
+    let world = World::with_a_guide_on_releases();
+    for prompt in [
+        "It was released into target/release",
+        "Why?\n\n```\nship it: release\n```",
+        "<task-notification>release</task-notification>",
+    ] {
+        assert_eq!(world.types("s", prompt), "", "{prompt}");
+    }
+    let in_a_lane = world.types_with(world.hook_in_a_lane(EVERY), "lane", "Cut a release");
+    assert_eq!(in_a_lane, "");
+    assert!(world.logged("guide.delivered").is_empty());
+    assert!(world.logged("hook.failed").is_empty());
+}
+
+#[test]
+fn a_look_for_guides_that_hangs_ends_at_the_hooks_limit_and_is_logged() {
+    let world = World::with_a_guide_on_releases();
+    std::fs::create_dir(world.at("bin")).unwrap();
+    os::write_program(world.at("bin/git"), "#!/bin/sh\nexec sleep 60\n").unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let mut hook = world.hook();
+    hook.env("PATH", format!("{}:{path}", world.at("bin").display()))
+        .env("HOOK_LIMIT_MS", "2000");
+    let child = world.starts_on_a_prompt(hook, "s", "Nothing of note");
+    let ended = child.wait_with_output().unwrap();
+    assert!(
+        ended.status.success() && ended.stdout.is_empty(),
+        "{ended:?}"
+    );
+    let late = world.logged("hook.over_time");
+    assert_eq!(late.len(), 1, "{late:?}");
+    assert_eq!(late[0]["handler"], "guides");
 }

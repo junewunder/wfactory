@@ -28,6 +28,7 @@ const SHARED_SCOPE: &str
 const Submitter::ALL: [Submitter; _], in impl Submitter
 const first_look::HANDLER: hook::Handler
 const guard::REFUSALS_DIR: &str
+const last_look::HANDLER: hook::Handler
 const report::BASH_TOOL: &str
 const report::EDIT_TOOLS: [&str; _]
 const report::GREP_TOOL: &str
@@ -48,6 +49,7 @@ const report::shell::SEARCHES: [&str; _]
 const start::BRANCH: start::StartLine
 const start::DEFAULT_START_TEXT_BYTES: usize
 const start::DISTANCE: start::StartLine
+const start::LEFT: start::StartLine
 const start::START_TEXT: &str
 const start::UNCOMMITTED: start::StartLine
 const start::WORK: start::StartLine
@@ -706,6 +708,7 @@ field ToolError::TimedOut::dir: std::path::PathBuf
 field ToolError::TimedOut::limit: std::time::Duration
 field ToolError::TimedOut::program: String
 field ToolFn::Anywhere::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<String, String>
+field ToolFn::InOpenedSessions::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::OnUnit::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::OnWork::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
 field ToolScope::answers: &'a [Answer]
@@ -1692,6 +1695,8 @@ field tracker::error::Error::CorruptGrant::why: serde_json::Error
 field tracker::error::Error::CorruptLaneWait::column: &'static str
 field tracker::error::Error::CorruptLaneWait::id: i64
 field tracker::error::Error::CorruptLaneWait::value: String
+field tracker::error::Error::CorruptLastLook::id: i64
+field tracker::error::Error::CorruptLastLook::looked_at: i64
 field tracker::error::Error::CorruptMessage::column: &'static str
 field tracker::error::Error::CorruptMessage::id: i64
 field tracker::error::Error::CorruptMessage::value: String
@@ -2286,10 +2291,12 @@ fn Factory::deletes_landed_remote_branches_every(self, jiff::SignedDuration) -> 
 fn Factory::env(self, &str, &str) -> Factory, in impl Factory
 fn Factory::every(self, &str, jiff::SignedDuration, EveryFn) -> Factory, in impl Factory
 fn Factory::expects(self, &str, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::fetches_the_branch_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::gh(self, Gh) -> Factory, in impl Factory
 fn Factory::ground_rules(self, &str) -> Factory, in impl Factory
 fn Factory::guard(self, guard::Guard) -> Factory, in impl Factory
 fn Factory::guards(&self) -> &[guard::Guard], in impl Factory
+fn Factory::has_hook(&self, &str) -> bool, in impl Factory
 fn Factory::holds_messages_in(self, impl Fn() -> Option<QuietHours> + Send + Sync + 'static) -> Factory, in impl Factory
 fn Factory::holds_takes_while_paused(self, bool) -> Factory, in impl Factory
 fn Factory::hook_limits(self, hook::Limits) -> Factory, in impl Factory
@@ -2354,6 +2361,7 @@ fn Factory::stack_lander_toolchain(self, &[&str]) -> Factory, in impl Factory
 fn Factory::start_line(self, start::StartLine) -> Factory, in impl Factory
 fn Factory::start_text_bytes(self, usize) -> Factory, in impl Factory
 fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory
+fn Factory::tells_a_session_what_it_still_holds(self) -> Factory, in impl Factory
 fn Factory::tells_of_named_issues(self) -> Factory, in impl Factory
 fn Factory::tells_the_person_what_was_checked(self) -> Factory, in impl Factory
 fn Factory::tells_the_person_when_tools_are_missing(self) -> Factory, in impl Factory
@@ -2594,6 +2602,7 @@ fn ToolCall::input_shown(&self) -> String, in impl ToolCall
 fn ToolCall::made(String, &serde_json::Value) -> ToolCall, in impl ToolCall
 fn ToolError::says_nothing_about_the_work(&self) -> bool, in impl ToolError
 fn ToolError::unanswered(&self) -> Option<String>, in impl ToolError
+fn ToolFn::is_for_lanes(self) -> bool, in impl ToolFn
 fn ToolFn::needs_a_unit(self) -> bool, in impl ToolFn
 fn Tracker::acting(self, &tracker::acting::Acting) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::add(&mut self, &str, &str, &str, jiff::Timestamp) -> Result<UnitId, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -6100,6 +6109,7 @@ variant ToolError::RateLimited {}, open
 variant ToolError::Spawn {}, open
 variant ToolError::TimedOut {}, open
 variant ToolFn::Anywhere(), open
+variant ToolFn::InOpenedSessions(), open
 variant ToolFn::OnUnit(), open
 variant ToolFn::OnWork(), open
 variant Trust::Fenced, open
@@ -6506,6 +6516,7 @@ variant tracker::error::Error::CorruptCheckRun {}
 variant tracker::error::Error::CorruptFirstLook {}
 variant tracker::error::Error::CorruptGrant {}
 variant tracker::error::Error::CorruptLaneWait {}
+variant tracker::error::Error::CorruptLastLook {}
 variant tracker::error::Error::CorruptMessage {}
 variant tracker::error::Error::CorruptOpenedSession {}
 variant tracker::error::Error::CorruptPlannedCommand {}

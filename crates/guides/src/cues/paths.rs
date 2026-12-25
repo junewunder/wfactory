@@ -1,17 +1,19 @@
 use std::path::{Component, Path, PathBuf};
 
 use globset::{GlobBuilder, GlobMatcher};
+use together::Changed;
 use wf::first_look::{WorkTree, work_tree_holding};
 use wf::hook::{Ended, Event, Moment};
 
-use super::{Called, Kind};
+use super::{By, Called, Kind};
 use crate::checkout;
 use crate::guide::Guide;
 
 pub const KIND: Kind = Kind {
     key: "paths",
     fault,
-    called_for,
+    may_call: |event| !called_for(event).is_empty(),
+    called_for: |event| Ok(called_for(event)),
 };
 
 fn matcher(glob: &str) -> Result<GlobMatcher, globset::Error> {
@@ -19,7 +21,7 @@ fn matcher(glob: &str) -> Result<GlobMatcher, globset::Error> {
     Ok(glob.compile_matcher())
 }
 
-fn fault(glob: &str) -> Option<String> {
+pub fn fault(glob: &str) -> Option<String> {
     let stays_below = !glob.trim().is_empty()
         && Path::new(glob)
             .components()
@@ -50,38 +52,84 @@ fn called_for(event: &Event) -> Vec<Called> {
     if edited.is_empty() {
         return Vec::new();
     }
-    let own = std::env::current_dir()
-        .ok()
-        .and_then(|folder| WorkTree::around(&folder));
-    let Some(own) = own else {
+    let Some(own) = own_tree() else {
         return Vec::new();
     };
     edited
         .into_iter()
-        .filter_map(|file| called_for_by_an_edit_of(event.folder.join(file), &own))
+        .flat_map(|file| called_for_by_an_edit_of(event.folder.join(file), &own))
         .collect()
 }
 
-fn called_for_by_an_edit_of(named: PathBuf, own: &WorkTree) -> Option<Called> {
-    let file = named.canonicalize().unwrap_or(named);
-    let (tree, path) = work_tree_holding(&file)?;
-    if tree.repository != own.repository {
-        return None;
-    }
-    let guides = checkout::above(tree.folder(), &path)
-        .into_iter()
-        .filter(|guide| is_about(guide, &path))
-        .collect();
-    Some(Called { path, guides })
+pub fn own_tree() -> Option<WorkTree> {
+    WorkTree::around(&std::env::current_dir().ok()?)
 }
 
-fn is_about(guide: &Guide, path: &Path) -> bool {
-    path.strip_prefix(guide.folder()).is_ok_and(|below| {
-        guide
-            .called_for_by(KIND.key)
-            .iter()
-            .any(|glob| matcher(glob).is_ok_and(|matcher| matcher.is_match(below)))
-    })
+pub(super) fn tree_of_ours_around(folder: &Path) -> Option<WorkTree> {
+    let own = own_tree()?;
+    WorkTree::around(folder).filter(|tree| tree.repository == own.repository)
+}
+
+pub fn called_for_by_changes(changed: &[Changed]) -> Vec<Called> {
+    let Some(top) = changed.first().map(|changed| &changed.work_tree) else {
+        return Vec::new();
+    };
+    if tree_of_ours_around(top).is_none() {
+        return Vec::new();
+    }
+    let paths = || changed.iter().map(|changed| changed.path.as_path());
+    checkout::above(top, paths())
+        .into_iter()
+        .filter_map(|guide| {
+            let is_about = what_it_is_about(&guide);
+            let path = paths().find(|path| is_about(path))?.to_path_buf();
+            Some(Called {
+                guide,
+                by: By::Path(path),
+            })
+        })
+        .collect()
+}
+
+fn called_for_by_an_edit_of(named: PathBuf, own: &WorkTree) -> Vec<Called> {
+    let file = named.canonicalize().unwrap_or(named);
+    let Some((tree, path)) = work_tree_holding(&file) else {
+        return Vec::new();
+    };
+    if tree.repository != own.repository {
+        return Vec::new();
+    }
+    checkout::above(tree.folder(), [path.as_path()])
+        .into_iter()
+        .filter(|guide| what_it_is_about(guide)(&path))
+        .map(|guide| Called {
+            guide,
+            by: By::Path(path.clone()),
+        })
+        .collect()
+}
+
+pub fn what_it_is_about(guide: &Guide) -> impl Fn(&Path) -> bool + use<> {
+    matching(guide.folder(), guide.called_for_by(KIND.key))
+}
+
+pub fn matching(folder: &Path, globs: &[String]) -> impl Fn(&Path) -> bool + use<> {
+    let folder = folder.to_path_buf();
+    let matchers: Vec<GlobMatcher> = globs.iter().filter_map(|glob| matcher(glob).ok()).collect();
+    move |path| {
+        path.strip_prefix(&folder)
+            .is_ok_and(|below| matchers.iter().any(|matcher| matcher.is_match(below)))
+    }
+}
+
+pub fn that_match_none_of<'a>(globs: &'a [String], files: &[PathBuf]) -> Vec<&'a str> {
+    globs
+        .iter()
+        .filter(|glob| {
+            matcher(glob).is_ok_and(|matcher| !files.iter().any(|file| matcher.is_match(file)))
+        })
+        .map(String::as_str)
+        .collect()
 }
 
 #[cfg(test)]

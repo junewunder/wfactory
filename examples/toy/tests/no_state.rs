@@ -228,6 +228,7 @@ fn what_needs_no_state_still_answers_without_one() {
         &["machine", "show"],
         &["hosts", "list"],
         &["repo-checks"],
+        &["report", "instructions"],
     ] {
         let ran = world.runs(&repository, args);
         assert!(ran.status.success(), "{args:?}: {ran:?}");

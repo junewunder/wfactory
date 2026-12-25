@@ -1,3 +1,4 @@
+mod opened_tool;
 mod wrapped_tool;
 
 use std::process::ExitCode;
@@ -23,6 +24,9 @@ pub const WRAPPED_TOOL_ENV: &str = "TOOL_FACTORY_WRAPPED_TOOL";
 pub const CHECKS_RUN_AGAIN_ENV: &str = "TOOL_FACTORY_CHECKS_RUN_AGAIN";
 pub const BUILDS_ITSELF_ENV: &str = "TOOL_FACTORY_BUILDS_ITSELF";
 pub const WAITS_FOR_GO: &str = "waits_for_go";
+pub const MORE_GROUND_RULES_ENV: &str = "TOOL_FACTORY_MORE_GROUND_RULES";
+pub const TELLS_HOLDINGS_ENV: &str = "TOOL_FACTORY_TELLS_HOLDINGS";
+pub const CHECKS_ONLY_ENV: &str = "TOOL_FACTORY_CHECKS_ONLY";
 pub const RUN_TESTS: &str = "run_tests";
 pub const STARTS_NOTHING: &str = "starts_nothing";
 pub const PREPARED: &str = "prepared.txt";
@@ -31,8 +35,15 @@ pub const NOTES_ROUNDS: usize = 3;
 fn main() -> ExitCode {
     let factory = Factory::new("tool-factory")
         .built_from("examples/tool-factory/Cargo.toml", env!("CARGO_BIN_NAME"))
+        .owner_check(has_notes());
+    if std::env::var_os(CHECKS_ONLY_ENV).is_some() {
+        return factory
+            .tells_a_session_what_it_still_holds()
+            .main(wf::revision!());
+    }
+    let factory = factory
         .program("unit", works_nothing)
-        .program(NOTES, write_notes)
+        .program(NOTES, write_notes_naming_the_build)
         .program(NOTES_WITHOUT_JOBS, write_notes)
         .ground_rules(GROUND_RULES)
         .holds_takes_while_paused(std::env::var_os(HOLDS_TAKES_ENV).is_some())
@@ -74,7 +85,6 @@ fn main() -> ExitCode {
         .owner_job(shell_run("count_notes", "wc -l < notes.txt", SignedDuration::from_mins(1)))
         .owner_job(shell_run("count_slowly", "sleep 30", SignedDuration::from_mins(1)))
         .owner_job(shell_run("count_too_long", "sleep 30", SignedDuration::from_secs(1)))
-        .owner_check(shell_check(HAS_NOTES, "cat notes.txt && grep -q two notes.txt"))
         .job_target(JobTarget {
             job: String::from(COUNT_IN),
             description: String::from("a file in the work tree"),
@@ -87,6 +97,11 @@ fn main() -> ExitCode {
         Err(_) => factory,
     };
     let factory = wrapped_tool::register(factory);
+    let factory = opened_tool::register(factory);
+    let factory = match std::env::var(MORE_GROUND_RULES_ENV) {
+        Ok(rules) => factory.ground_rules(&rules),
+        Err(_) => factory,
+    };
     let factory = match std::env::var(CHECKS_RUN_AGAIN_ENV).map(|times| times.parse()) {
         Ok(Ok(times)) => factory.checks_run_again(times),
         _ => factory,
@@ -105,6 +120,10 @@ fn main() -> ExitCode {
                 WAITS_FOR_GO,
                 "for tenth in $(seq 500); do [ -e go ] && exit 0; sleep 0.1; done; exit 1",
             )),
+        None => factory,
+    };
+    let factory = match std::env::var_os(TELLS_HOLDINGS_ENV) {
+        Some(_) => factory.tells_a_session_what_it_still_holds(),
         None => factory,
     };
     let factory = match std::env::var_os(PULLS_ENV) {
@@ -168,6 +187,10 @@ fn works_nothing(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
     })
 }
 
+fn has_notes() -> RunCheck {
+    shell_check(HAS_NOTES, "cat notes.txt && grep -q two notes.txt")
+}
+
 fn says_done() -> RunCheck {
     let check = shell_check(
         SAYS_DONE,
@@ -195,11 +218,16 @@ fn shell_check(name: &str, script: &str) -> RunCheck {
     }
 }
 
-fn names_its_build() -> String {
-    std::env::var_os(BUILDS_ITSELF_ENV)
+fn write_notes_naming_the_build(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let named = std::env::var_os(BUILDS_ITSELF_ENV)
         .and_then(|_| std::fs::metadata("/proc/self/exe").ok())
         .map(|build| format!("\n\nAsked by a build of {} bytes.", build.len()))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let unit = Unit {
+        body: format!("{}{named}", unit.body),
+        ..unit.clone()
+    };
+    write_notes(cx, &unit)
 }
 
 fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
@@ -209,9 +237,8 @@ fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     for _ in 0..NOTES_ROUNDS {
         let ask = Ask {
             prompt: format!(
-                "Write the word done into notes.txt.\n\n{}{}{feedback}",
-                unit.body,
-                names_its_build()
+                "Write the word done into notes.txt.\n\n{}{feedback}",
+                unit.body
             ),
             may_run: vec![says_done()],
             time_limit: SignedDuration::from_mins(15),

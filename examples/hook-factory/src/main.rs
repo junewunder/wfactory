@@ -7,7 +7,8 @@ use wf::clap::{Arg, ArgMatches, Command};
 use wf::first_look::{self, changed_before};
 use wf::guard::{self, Advice, CommandLine, Example, Examples, Guard, Pattern};
 use wf::hook::{Answer, App, Event, Handler, Limits, Moment, Step};
-use wf::start::{Says, Start, StartLine};
+use wf::last_look;
+use wf::start::{LEFT, Says, Start, StartLine};
 use wf::{
     Cx, Factory, Hand, On, Outcome, RunCheck, Script, SignedDuration, Stop, Unit, Wait, json,
 };
@@ -92,13 +93,30 @@ fn main() -> ExitCode {
         Ok(_) => guides::register(factory),
         Err(_) => factory,
     };
+    let factory = if std::env::var_os("HOOK_CORRECTIONS").is_some() {
+        guides::takes_corrections(factory)
+    } else {
+        factory
+    };
     let factory = if std::env::var_os("HOOK_START_LINES").is_some() {
         START_LINES.into_iter().fold(factory, Factory::start_line)
     } else {
         factory
     };
+    let factory = if std::env::var_os("HOOK_LEFT").is_some() {
+        factory.start_line(LEFT)
+    } else {
+        factory
+    };
     let factory = if std::env::var_os("HOOK_ISSUE_NEWS").is_some() {
         factory.tells_of_named_issues()
+    } else {
+        factory
+    };
+    let factory = if std::env::var_os("HOOK_FETCHES").is_some() {
+        factory
+            .fetches_the_branch_every(SignedDuration::from_hours(1))
+            .start_line(wf::start::DISTANCE)
     } else {
         factory
     };
@@ -174,8 +192,9 @@ fn stuck(_: &Start) -> wf::anyhow::Result<Says> {
     Ok(Says::Nothing)
 }
 
-const HANDLERS: [(&str, Handler); 12] = [
+const HANDLERS: &[(&str, Handler)] = &[
     ("looks-first", first_look::HANDLER),
+    ("looks-last", last_look::HANDLER),
     ("greets", Handler::WithoutStore(greets)),
     ("breaks", Handler::WithoutStore(breaks)),
     ("guards", Handler::WithoutStore(guards)),

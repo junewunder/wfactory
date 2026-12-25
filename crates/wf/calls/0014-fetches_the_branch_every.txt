@@ -1,0 +1,3 @@
+What it gives: Sessions people open hear when the default branch moved since they started, and which new commits touch files they changed.
+Worth it for: factories whose lanes land many changes while people work in the same repository.
+Shortest call: .fetches_the_branch_every(SignedDuration::from_mins(15))

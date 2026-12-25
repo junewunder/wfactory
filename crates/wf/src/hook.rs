@@ -1,3 +1,4 @@
+pub(crate) mod branch_news;
 pub(crate) mod checked_line;
 mod claude_code;
 mod codex;
@@ -8,6 +9,7 @@ mod limits;
 pub(crate) mod missing_tools;
 pub(crate) mod reply;
 pub(crate) mod standing;
+pub(crate) mod still_held;
 
 use std::path::{Path, PathBuf};
 
@@ -221,6 +223,14 @@ impl App {
                 .and_then(Process::running),
             App::Codex => Process::nearest_ancestor_named(CODEX_PROGRAM),
         }
+    }
+
+    pub(crate) fn process_running_this_command() -> Option<Process> {
+        let claude = App::ClaudeCode.session_process();
+        Process::nearest_ancestor(|name, pid| {
+            name == CODEX_PROGRAM || claude.is_some_and(|claude| claude.pid == pid)
+        })
+        .or(claude)
     }
 
     pub(crate) fn reply_that_says_nothing(self) -> Option<Value> {

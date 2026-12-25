@@ -338,6 +338,7 @@ mod tests {
 
     #[test]
     fn a_new_public_method_of_the_factory_is_refused_until_a_note_is_on_it() {
+        let checkout = Checkout::on_a_branch();
         for lamp in [
             "lamp(self) -> Factory",
             "lamp(self) -> Self",
@@ -350,7 +351,8 @@ mod tests {
             "lamp<T: Clone>(&self, by: T) -> u8",
             "lamp() -> Factory",
         ] {
-            let checkout = Checkout::on_a_branch();
+            checkout.git(&["reset", "-q", "--hard", "main"]);
+            checkout.git(&["clean", "-qfd"]);
             let lamp = format!("pub fn {lamp} {{ todo!() }} pub fn new()");
             checkout.change("pub fn new()", &lamp);
             let said = write(checkout.root()).unwrap_err().to_string();

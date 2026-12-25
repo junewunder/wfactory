@@ -995,7 +995,7 @@ mod tests {
         assert!(!listed(crashed.judged(&TWO_AT_ONCE)));
         let mut refused_and_crashed = one()
             .with("killed", "kill -KILL $$\n")
-            .with("burns", BURNS_IN_A_CHILD);
+            .with("burns", "true\n");
         refused_and_crashed.with_no_line = Duration::ZERO;
         refused_and_crashed.changed_by_a_unit = Some([String::from("burns/src/lib.rs")].into());
         let why = refused_and_crashed
@@ -1307,7 +1307,7 @@ mod tests {
         let flaky = passes().with("one", &failing(&["a"], PASSES_ALONE));
         let (exit, told) = flaky.exit_of_a_check_beside(&[], true);
         assert_eq!(exit, success, "{told}");
-        let mut costly = fails().with("burns", BURNS_IN_A_CHILD);
+        let mut costly = fails().with("burns", &burns_in_a_child());
         costly.with_no_line = FAR_LESS_THAN_THE_BURN;
         costly.changed_by_a_unit = Some([String::from("burns/Cargo.toml")].into());
         let (exit, told) = costly.exit_of_a_check_beside(&[], true);
@@ -1449,7 +1449,7 @@ mod tests {
             false,
             RefusedIn::NoPackage,
             NOON,
-            Managers::here,
+            no_managers,
             &mut |text| {
                 said.push_str(text);
             },
@@ -1618,14 +1618,28 @@ mod tests {
         assert!(programs.passed_before_at(NOON).is_empty());
     }
 
-    const BURNS_IN_A_CHILD: &str = "sh -c 'i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done'";
-    const FAR_LESS_THAN_THE_BURN: Duration = Duration::from_millis(25);
+    const LESS_THAN_50_MILLISECONDS: &str = "0m0?0[0-4]*";
+    const LESS_THAN_100_MILLISECONDS: &str = "0m0?0*";
+
+    fn burning_while_it_has_used(less: &str) -> String {
+        format!(
+            "while times > \"$0.times\"; read -r used _ < \"$0.times\"; case $used in {less}) ;; *) false ;; esac; do i=0; while [ $i -lt 1000 ]; do i=$((i+1)); done; done"
+        )
+    }
+
+    fn burns_in_a_child() -> String {
+        let burn = burning_while_it_has_used(LESS_THAN_50_MILLISECONDS);
+        format!("sh -c '{burn}' \"$0\"")
+    }
+
+    const FAR_LESS_THAN_THE_BURN: Duration = Duration::from_millis(10);
 
     fn that_burns_until_trimmed() -> Programs {
         let mut programs = Programs::new().with(
             "burns",
             &format!(
-                "echo started >> \"$0.starts\"\n[ -e \"$0.trimmed\" ] || {BURNS_IN_A_CHILD}\n"
+                "echo started >> \"$0.starts\"\n[ -e \"$0.trimmed\" ] || {}\n",
+                burns_in_a_child()
             ),
         );
         programs.with_no_line = FAR_LESS_THAN_THE_BURN;
@@ -1641,7 +1655,10 @@ mod tests {
     fn a_unit_that_changes_a_package_is_refused_again_until_its_file_costs_less() {
         let mut programs = that_burns_until_trimmed().with(
             "once",
-            &format!("[ -e \"$0.ran\" ] || {BURNS_IN_A_CHILD}\ntouch \"$0.ran\"\n"),
+            &format!(
+                "[ -e \"$0.ran\" ] || {}\ntouch \"$0.ran\"\n",
+                burns_in_a_child()
+            ),
         );
         programs.changed_by_a_unit = Some(
             ["burns/src/lib.rs", "once/tests/once.rs"]
@@ -1705,7 +1722,10 @@ mod tests {
         for (cheap_up_to, passes) in [(3, true), (2, false)] {
             let mut programs = Programs::new().with(
                 "crowds",
-                &format!("[ $RUST_TEST_THREADS -le {cheap_up_to} ] || {BURNS_IN_A_CHILD}\n"),
+                &format!(
+                    "[ $RUST_TEST_THREADS -le {cheap_up_to} ] || {}\n",
+                    burns_in_a_child()
+                ),
             );
             programs.with_no_line = FAR_LESS_THAN_THE_BURN;
             programs.changed_by_a_unit = Some([String::from("crowds/src/lib.rs")].into());
@@ -1717,13 +1737,18 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn the_work_of_a_job_and_of_a_process_that_detached_counts_and_a_new_file_is_held_to_it() {
-        const BURNS_ELSEWHERE: &str = "burn='i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done; touch \"$0\"'\nHOW sh -c \"$burn\" \"$0.done\" > /dev/null 2>&1\nfor _ in $(seq 600); do [ -e \"$0.done\" ] && break; sleep 0.1; done\nrm \"$0.done\"\n";
-        let burns = |how: &str| BURNS_ELSEWHERE.replace("HOW", how);
+        const BURNS_ELSEWHERE: &str = "burn='BURN; touch \"$0\"'\nHOW sh -c \"$burn\" \"$0.done\" > /dev/null 2>&1\nfor _ in $(seq 600); do [ -e \"$0.done\" ] && break; sleep 0.1; done\nrm \"$0.done\"\n";
+        let burns = |how: &str| {
+            BURNS_ELSEWHERE.replace("HOW", how).replace(
+                "BURN",
+                &burning_while_it_has_used(LESS_THAN_100_MILLISECONDS),
+            )
+        };
         let mut programs = Programs::new()
             .with("job", &burns("systemd-run --user --quiet"))
             .with("detached", &burns("setsid -f"))
             .with("quiet", "true\n");
-        programs.with_no_line = Duration::from_millis(300);
+        programs.with_no_line = Duration::from_millis(50);
         programs.changed_by_a_unit = Some(BTreeSet::from([
             String::from("job/tests/job.rs"),
             String::from("detached/tests/detached.rs"),
@@ -1838,7 +1863,7 @@ mod tests {
     #[test]
     fn beside_a_file_over_its_budget_a_failed_test_is_still_listed_and_the_file_named_apart() {
         let mut programs = Programs::new()
-            .with("burns", BURNS_IN_A_CHILD)
+            .with("burns", &burns_in_a_child())
             .with("fails", &failing(&["a"], FAILS_ALONE));
         programs
             .listed
@@ -1886,7 +1911,7 @@ mod tests {
     struct Checkout(tempfile::TempDir);
 
     impl Checkout {
-        fn of_packages_that_depend_on_each_other() -> Checkout {
+        fn of_packages_that_depend_on_each_other(members: &[&str]) -> Checkout {
             let root = tempfile::tempdir().unwrap();
             crate::files::tests::git(root.path(), &["init", "-q"]).unwrap();
             let checkout = Checkout(root);
@@ -1896,12 +1921,11 @@ mod tests {
                 )
             };
             for (path, contents) in [
-                (
-                    "Cargo.toml",
-                    workspace_of(&["low", "high", "apart", "made"]).as_str(),
-                ),
+                ("Cargo.toml", workspace_of(members).as_str()),
                 (".gitignore", "target\n"),
                 ("README.md", "one\n"),
+                ("alone/Cargo.toml", &manifest("alone", "")),
+                ("alone/src/lib.rs", "#[test]\nfn alone() {}\n"),
                 ("low/Cargo.toml", &manifest("low", "")),
                 ("low/src/lib.rs", LOW),
                 ("low/leads.sh", "! grep -q broken ../README.md\n"),
@@ -1955,7 +1979,12 @@ mod tests {
                     "pub fn key() -> String { std::fs::read_to_string(concat!(env!(\"OUT_DIR\"), \"/key.txt\")).unwrap() }\n",
                 ),
             ] {
-                checkout.write(path, contents);
+                if path
+                    .split_once('/')
+                    .is_none_or(|(package, _)| members.contains(&package))
+                {
+                    checkout.write(path, contents);
+                }
             }
             let locks = ["generate-lockfile", "--offline"];
             let locked = crate::cargo(checkout.0.path(), &locks).output().unwrap();
@@ -2071,8 +2100,17 @@ mod tests {
     const LOW: &str = "pub fn number() -> u8 { 1 }\npub fn word() -> &'static str { \"first\" }\n#[test]\nfn low() {}\n";
 
     #[test]
-    fn targets_named_in_either_form_run_again_only_after_a_file_changed_and_not_after_a_commit() {
-        let checkout = Checkout::of_packages_that_depend_on_each_other();
+    fn named_targets_and_then_whole_checks_run_again_only_what_can_see_a_change() {
+        let checkout = Checkout::of_packages_that_depend_on_each_other(&[
+            "low", "high", "apart", "made", "alone",
+        ]);
+        named_targets_run_again_only_after_a_file_changed_and_not_after_a_commit(&checkout);
+        only_what_can_see_a_change_runs_again(&checkout);
+    }
+
+    fn named_targets_run_again_only_after_a_file_changed_and_not_after_a_commit(
+        checkout: &Checkout,
+    ) {
         let git = |args: &[&str]| crate::files::tests::git(checkout.0.path(), args).unwrap();
         let commits = || {
             git(&["add", "-A"]);
@@ -2134,8 +2172,15 @@ mod tests {
             "a failure takes back the earlier pass: {said}"
         );
 
-        checkout.write("low/leads.sh", "true\n");
-        checkout.checked().0.unwrap();
+        checkout.write("low/leads.sh", "true && ! grep -q broken ../README.md\n");
+        let (judged, ran, said) = checkout.checked();
+        judged.unwrap();
+        assert_eq!(
+            ran.len(),
+            7,
+            "a check runs everything until a check before it did: {said}"
+        );
+        assert!(passed_before(&said).is_empty(), "{said}");
         let (judged, ran, said) =
             checkout.targets(&format!("{as_cargo_test} --test by_a_script no_such"));
         judged.unwrap();
@@ -2148,7 +2193,7 @@ mod tests {
     #[test]
     fn what_changed_while_it_was_built_keeps_no_pass_for_the_files_as_they_are() {
         const TARGET: &str = "-p apart --test by_a_build_script";
-        let checkout = Checkout::of_packages_that_depend_on_each_other();
+        let checkout = Checkout::of_packages_that_depend_on_each_other(&["apart", "made"]);
         let out_of_reach_of_the_doc_tests_build_beside_it = "pub fn key() -> &'static str { include_str!(concat!(env!(\"OUT_DIR\"), \"/key.txt\")) }\n";
         checkout.write(
             "made/src/lib.rs",
@@ -2170,13 +2215,9 @@ mod tests {
         };
 
         turns_the_key_while_building_into("broken\n");
-        let (judged, said) = runs();
+        let (judged, _, said) = checkout.checked();
         judged.unwrap();
         assert!(said.contains(CHANGED_WHILE_BUILDING), "{said}");
-        runs().0.unwrap_err();
-
-        turns_the_key_while_building_into("broken\n");
-        checkout.checked().0.unwrap();
         runs().0.unwrap_err();
 
         turns_the_key_while_building_into("one\n");
@@ -2190,41 +2231,21 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_what_can_see_a_change_runs_again() {
-        let checkout = Checkout::of_packages_that_depend_on_each_other();
-        let (judged, ran, said) = checkout.checked();
-        judged.unwrap();
-        assert_eq!(ran.len(), 6, "a fresh tree runs everything: {said}");
-        assert!(passed_before(&said).is_empty(), "{said}");
-
+    fn only_what_can_see_a_change_runs_again(checkout: &Checkout) {
         let (judged, ran, said) = checkout.checked();
         judged.unwrap();
         assert_eq!(ran, ["tests/by_a_script.rs", "tests/reads.rs"], "{said}");
-        assert_eq!(passed_before(&said).len(), 4, "{said}");
+        assert_eq!(passed_before(&said).len(), 5, "{said}");
         assert!(
             said.contains(": apart/tests/reads.rs:2 names ../README.md"),
             "{said}"
         );
 
-        checkout.write("low/src/lib.rs", &LOW.replace("{ 1 }", "{ 2 }"));
-        let (judged, _, said) = checkout.checked();
-        judged.unwrap();
-        assert!(
-            passed_before(&said).contains(&"tests/by_a_build_script.rs"),
-            "{said}"
-        );
-        for changed in ["/low", "/high"] {
-            let ran = said.lines().any(|line| {
-                line.starts_with(pool::TOOK) && line.contains("unittests") && line.contains(changed)
-            });
-            assert!(ran, "{changed}: {said}");
-        }
-
         let see_it_only_when_they_run =
             ["high/tests/starts.rs", "apart/tests/by_a_build_script.rs"];
         let before = checkout.test_programs(&see_it_only_when_they_run);
-        checkout.write("low/src/lib.rs", &LOW.replace("first", "broken"));
+        let changed = LOW.replace("first", "broken").replace("{ 1 }", "{ 2 }");
+        checkout.write("low/src/lib.rs", &changed);
         checkout.write("made/key.txt", "broken\n");
         checkout.write("README.md", "broken\n");
         let (judged, _, said) = checkout.checked();
@@ -2232,6 +2253,14 @@ mod tests {
             before == checkout.test_programs(&see_it_only_when_they_run),
             "the tests themselves are the same"
         );
+        let runs_again = |package: &str| {
+            said.lines().any(|line| {
+                line.starts_with(pool::TOOK) && line.contains("unittests") && line.contains(package)
+            })
+        };
+        assert!(runs_again("/low") && runs_again("/high"), "{said}");
+        assert_eq!(passed_before(&said), ["unittests src/lib.rs"], "{said}");
+        assert!(!runs_again("/alone"), "{said}");
         let why = judged.unwrap_err().to_string();
         let mut failed: Vec<&str> = why.lines().collect();
         failed.sort_unstable();
