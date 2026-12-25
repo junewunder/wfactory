@@ -36,6 +36,7 @@ fn by_session(state_dir: &Path) -> anyhow::Result<BTreeMap<Session, Held>> {
             first: None,
             last: None,
             bytes: 0,
+            shared_bytes: BTreeMap::new(),
             whole_file: None,
         });
         held.bytes += bytes;

@@ -18,7 +18,7 @@ pub fn remove(log: &Path, events: &[i64]) -> Result<(), Error> {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Row {
     Event(i64),
     Span(i64),

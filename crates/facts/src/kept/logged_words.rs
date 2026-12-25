@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::launches::{Launches, OfWhom};
 use super::refusals::{asked, tells_why_refused};
 use super::whose::Whose;
-use super::{Goes, Held, Opened, Place, open};
+use super::{Goes, Held, Opened, Place, SharedRow, open};
 use crate::logged::from_micros;
 
 pub const LOGGED_WORDS: Place = Place {
@@ -230,6 +230,30 @@ fn bytes_quoted(name: &str, words: &[&str], fields: &Value) -> usize {
         .sum()
 }
 
+pub(super) fn held_by_each(
+    of: Vec<OfWhom>,
+    row: SharedRow,
+    at: Timestamp,
+    bytes: u64,
+) -> Vec<Held> {
+    let (bytes, shared_bytes) = if of.len() > 1 {
+        (0, BTreeMap::from([(row, bytes)]))
+    } else {
+        (bytes, BTreeMap::new())
+    };
+    of.into_iter()
+        .map(|(unit, sessions)| Held {
+            sessions,
+            unit,
+            first: Some(at),
+            last: Some(at),
+            bytes,
+            shared_bytes: shared_bytes.clone(),
+            whole_file: None,
+        })
+        .collect()
+}
+
 fn quote(
     row: Row,
     at: Timestamp,
@@ -240,20 +264,10 @@ fn quote(
     if of.is_empty() {
         return Ok(None);
     }
-    let at = Some(at);
-    let mut bytes = bytes as u64;
-    let held = of.into_iter().map(|(unit, sessions)| Held {
-        sessions,
-        unit,
-        first: at,
-        last: at,
-        bytes: std::mem::take(&mut bytes),
-        whole_file: None,
-    });
     Ok(Some(Quote {
         row,
         fields,
-        held: held.collect(),
+        held: held_by_each(of, SharedRow::Logged(row), at, bytes as u64),
     }))
 }
 
@@ -396,6 +410,7 @@ pub(super) fn together(quotes: impl IntoIterator<Item = Held>) -> Vec<Held> {
                 known.first = known.first.min(held.first);
                 known.last = known.last.max(held.last);
                 known.bytes += held.bytes;
+                known.shared_bytes.extend(held.shared_bytes);
             }
             None => {
                 units.insert(of_whom(&held), held);
