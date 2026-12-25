@@ -253,6 +253,7 @@ field Checkout::state_dir: &'a std::path::Path
 field ChecksAt::asked: String
 field ChecksAt::checks: Vec<LatestCheck>
 field ChecksAt::commit: String
+field ChecksAt::owner_checks: Vec<LatestOwnerCheck>
 field ChecksAt::stack_gates: Vec<LatestStackGate>
 field Child::key: String
 field Child::unit: Unit
@@ -358,6 +359,13 @@ field LatestCheck::no_verdict_since: Option<NoVerdictRun>
 field LatestCheck::tree: Option<String>
 field LatestCheck::unit: UnitId
 field LatestCheck::verdict: Option<CheckVerdict>
+field LatestOwnerCheck::at: jiff::Timestamp
+field LatestOwnerCheck::check: String
+field LatestOwnerCheck::command: Vec<String>
+field LatestOwnerCheck::commits_back: u32
+field LatestOwnerCheck::holds_at: String
+field LatestOwnerCheck::job: JobId
+field LatestOwnerCheck::verdict: CheckVerdict
 field LatestStackGate::at: jiff::Timestamp
 field LatestStackGate::command: Vec<String>
 field LatestStackGate::commit: String
@@ -2715,6 +2723,7 @@ fn jobs::types::Slot::has_room(&self) -> bool, in impl jobs::types::Slot
 fn lane::Repo::own_changes_start(&self, &str, &str) -> Result<String, ToolError>, in impl lane::Repo
 fn lane::allowance::AllowanceUsedUp::outcome_name(&self) -> &'static str, in impl lane::allowance::AllowanceUsedUp
 fn lane::clock::Clock::awake(&self) -> jiff::SignedDuration
+fn lane::clock::Clock::is_called_off(&self) -> bool
 fn lane::clock::Clock::now(&self) -> jiff::Timestamp
 fn lane::clock::Clock::sleep(&self, jiff::SignedDuration)
 fn lane::clock::Clock::zone(&self) -> jiff::tz::TimeZone
@@ -3011,6 +3020,7 @@ impl Clone for LanderOf
 impl Clone for LaneKind
 impl Clone for LatestCall
 impl Clone for LatestCheck
+impl Clone for LatestOwnerCheck
 impl Clone for LatestStackGate
 impl Clone for MayChange
 impl Clone for Measured
@@ -3529,6 +3539,7 @@ impl Eq for Landed
 impl Eq for LanderOf
 impl Eq for LatestCall
 impl Eq for LatestCheck
+impl Eq for LatestOwnerCheck
 impl Eq for LatestStackGate
 impl Eq for MayChange
 impl Eq for Measured
@@ -3952,6 +3963,7 @@ impl PartialEq for Landed
 impl PartialEq for LanderOf
 impl PartialEq for LatestCall
 impl PartialEq for LatestCheck
+impl PartialEq for LatestOwnerCheck
 impl PartialEq for LatestStackGate
 impl PartialEq for MayChange
 impl PartialEq for Measured
@@ -4419,6 +4431,7 @@ impl serde::Serialize for Judged
 impl serde::Serialize for Keeps
 impl serde::Serialize for Keyed
 impl serde::Serialize for LatestCheck
+impl serde::Serialize for LatestOwnerCheck
 impl serde::Serialize for LatestStackGate
 impl serde::Serialize for MayChange
 impl serde::Serialize for Measured
@@ -4655,6 +4668,7 @@ impl std::fmt::Debug for LanderOf
 impl std::fmt::Debug for LaneKind
 impl std::fmt::Debug for LatestCall
 impl std::fmt::Debug for LatestCheck
+impl std::fmt::Debug for LatestOwnerCheck
 impl std::fmt::Debug for LatestStackGate
 impl std::fmt::Debug for MayChange
 impl std::fmt::Debug for Measured
@@ -5220,6 +5234,7 @@ struct Landed
 struct LaneKind
 struct LatestCall, open
 struct LatestCheck, open
+struct LatestOwnerCheck, open
 struct LatestStackGate, open
 struct ListedIssues<'a>, open
 struct MayChange

@@ -285,6 +285,10 @@ impl CheckRunner<'_> {
                         wait.leave(&no_room.to_string(), self.clock.now());
                         return Err(jobs::Error::NoRoom(no_room).into());
                     }
+                    if self.clock.is_called_off() {
+                        wait.leave(CALLED_OFF, self.clock.now());
+                        return Ok(Err(no_room));
+                    }
                     let left = budget.left(self.clock);
                     if left.is_zero() {
                         wait.leave_until_its_caller_asks_again(
@@ -301,6 +305,8 @@ impl CheckRunner<'_> {
         }
     }
 }
+
+const CALLED_OFF: &str = "its caller was told to stop waiting";
 
 pub fn no_room_within(patience: SignedDuration) -> String {
     format!("no room within the {patience:#} its caller waits")
@@ -327,6 +333,9 @@ impl Budget {
     }
 
     pub(crate) fn left(&self, clock: &dyn Clock) -> SignedDuration {
+        if clock.is_called_off() {
+            return SignedDuration::ZERO;
+        }
         self.of
             .saturating_sub(self.spent.elapsed(clock))
             .max(SignedDuration::ZERO)

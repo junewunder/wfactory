@@ -9,6 +9,7 @@ use jiff::Timestamp;
 use super::Factory;
 use super::news::attend;
 use super::run_changes::{go_on, grant, hold, resize};
+use super::run_check::NO_VERDICT_EXIT;
 use super::status::shows_every_factory;
 use crate::cli::{FactoryCli, FactoryCommand, Global};
 use crate::hand::Hand;
@@ -284,6 +285,12 @@ impl Factory {
                 "verified",
                 |state_dir, clock, out| self.verified(*pull_request, state_dir, clock, out),
             ),
+            FactoryCommand::RunCheck(args) => {
+                let ran = crate::run(&cli.global, "run-check", |state_dir, _, out| {
+                    self.run_check(args, state_dir, out)
+                });
+                return crate::exit_code_or(ran, ExitCode::from(NO_VERDICT_EXIT));
+            }
             FactoryCommand::Hook(args) => return self.answer_hook(args, &cli.global),
             FactoryCommand::NewTestsInACopy { base, command } => crate::run(
                 &cli.global,

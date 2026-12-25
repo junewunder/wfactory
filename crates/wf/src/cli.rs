@@ -13,6 +13,7 @@ mod question_command;
 mod repo_checks_command;
 mod report_command;
 mod run_args;
+mod run_check_args;
 mod schedule_command;
 mod settings_command;
 mod stand_in;
@@ -46,6 +47,7 @@ pub use self::question_command::*;
 pub use self::repo_checks_command::*;
 pub use self::report_command::*;
 pub use self::run_args::*;
+pub use self::run_check_args::*;
 pub use self::schedule_command::*;
 pub use self::settings_command::*;
 pub use self::stand_in::STAND_IN;
@@ -364,6 +366,11 @@ pub enum FactoryCommand {
     )]
     NeededChecks,
     #[command(
+        about = "Run one of the factory's checks on this checkout, wait for it, and answer pass or fail",
+        after_help = format!("It runs a check the factory names with Factory::owner_check, as the tool run_check does in a session with no unit: at the top of the checkout you stand in, on the files as they are, as a job under the check's own time limit. A name the factory does not have is refused with those it has.\n\nIt waits up to {patience:#} for room on the machine, prints the job and its output file as soon as it starts, and prints the verdict when it ends, with the end of the output unless it passed. If the latest pass or fail of the check on exactly these files, uncommitted ones included and ignored ones left out, is a pass, it starts nothing and names that run.\n\nExits 0 when the check passed, now or earlier on these files, 1 when it failed, and {no_verdict} when it gave no verdict or could not be run: the last line says why. Ctrl-C, SIGTERM or SIGHUP stops the check and exits 128 plus the signal.\n\nThe verdict is kept for every session: needed-checks and verified read it on the files as they stand, and checks --at HEAD once a commit holds those files.\n\nWith --json it prints one line when a job starts, with check, job and output, and one at the end, with check, verdict (pass, fail, no_verdict, already_passed or waiting_for_room), job, exit_code and in_words.", patience = crate::job_run::PATIENCE, no_verdict = crate::factory::NO_VERDICT_EXIT)
+    )]
+    RunCheck(RunCheckArgs),
+    #[command(
         about = "Say what was and was not verified about the change in this checkout, from wf's record: what passed on exactly these files, what failed, and what was not checked",
         after_help = "The change and the checks it calls for are those needed-checks names. The first line says whether nothing, a part or all of it passed, and three lists follow.\n\nChecked: each check that passed on exactly these files, when, and how long it took.\nFailed: each that failed on them, with the names of the failures when the record has them.\nNot checked: each check that never ran, ran on earlier files (with how many files changed since), ran only on files of neither this checkout nor a commit behind it (with how many differ), gave no verdict (with why), or passed while the files changed, and the changed files no check covers.\n\nOnly a run of the check's whole command counts: a run of one of its targets is no run of the check. A run in this checkout by a session with no unit whose files are not on record is listed under Not checked as that. A pass that a session set aside with restart still counts here: only that session's server knows of it.\n\nIt runs no check. With --json it prints one object: headline, since, tree (the git tree of the files as they stand), changed, and the lists checked, failed and not_checked. Each line has what, and run with its job and output. A line in checked has at and took, one in failed also why and failures, and one in not_checked has reason (never_ran, ran_on_earlier_files, ran_on_files_from_elsewhere, ran_on_unknown_files, passed_while_files_changed, no_verdict, pass_set_aside, not_heard_yet or no_check_covers) with what that reason needs."
     )]
@@ -519,7 +526,7 @@ pub enum Command {
     Report(ReportCommand),
     #[command(
         about = "List the latest verdict of each check at a commit",
-        after_help = "Reads the check_run view of state.db: every check a unit's gate, a landing or a measurement ran. For each check it shows the newest pass or fail at the commit, or else at its newest ancestor that has one, and says which commit that was. A verdict of the command the check last ran also counts at every commit with the same files, and the commit it ran on is named; a check with `reads` counts only at the commits it judged. A run that gave no verdict, such as one that could not start, never stands in for a pass or a fail: when one ran on a newer commit than the verdict shown, or later on the same commit, the line says so and --json gives it as `no_verdict_since`. A check with only such runs is listed as no verdict, with a null `verdict` in --json and the newest such run in its other fields. The stack lander's gates come from the jobs it ran on this machine and are listed apart, under its name and by command, or as `stack_gates` in --json: for each command the newest pass or fail at the commit, at its newest ancestor that has one, or on the same files. A stack gate never stands in for a check of a unit, and one that gave no verdict is not listed. `none since` is left out beside a check when a stack gate judged a later commit. Run it inside the factory's git checkout."
+        after_help = "Reads the check_run view of state.db: every check a unit's gate, a landing or a measurement ran. For each check it shows the newest pass or fail at the commit, or else at its newest ancestor that has one, and says which commit that was. A verdict of the command the check last ran also counts at every commit with the same files, and the commit it ran on is named; a check with `reads` counts only at the commits it judged. A run that gave no verdict, such as one that could not start, never stands in for a pass or a fail: when one ran on a newer commit than the verdict shown, or later on the same commit, the line says so and --json gives it as `no_verdict_since`. A check with only such runs is listed as no verdict, with a null `verdict` in --json and the newest such run in its other fields. The stack lander's gates come from the jobs it ran on this machine and are listed apart, under its name and by command, or as `stack_gates` in --json: for each command the newest pass or fail at the commit, at its newest ancestor that has one, or on the same files. A stack gate never stands in for a check of a unit, and one that gave no verdict is not listed. The checks run with no unit, by run-check or by a session with the tool run_check, are listed apart too, or as `owner_checks` in --json: for each check the newest pass or fail on exactly the files of the commit, or of its newest ancestor that has one. A run on files no commit holds yet is not listed: needed-checks and verified show it. `none since` is left out beside a check when a stack gate, or a run of that check with no unit, judged a later commit. Run it inside the factory's git checkout."
     )]
     Checks(ChecksAsked),
     #[command(

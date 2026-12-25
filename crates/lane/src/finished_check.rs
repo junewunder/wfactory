@@ -29,6 +29,14 @@ pub struct FinishedCheck {
 
 impl FinishedCheck {
     pub fn in_words(&self) -> String {
+        format!(
+            "{}\n{}",
+            self.verdict_in_words(),
+            failures_then_tail(self.what_failed.as_ref(), &self.output_tail)
+        )
+    }
+
+    pub fn verdict_in_words(&self) -> String {
         let verdict = match &self.judged {
             Judged::Pass => String::from("passed"),
             Judged::Fail { why, .. } => format!("failed: {why}"),
@@ -40,12 +48,11 @@ impl FinishedCheck {
             .map(|note| format!(" {note}"))
             .collect();
         format!(
-            "the check {} {verdict}. It ran {:#}.{notes} Full output for job {} is in {}.\n{}",
+            "the check {} {verdict}. It ran {:#}.{notes} Full output for job {} is in {}.",
             self.check,
             SignedDuration::from_secs(self.ran.as_secs()),
             self.job,
-            self.output.display(),
-            failures_then_tail(self.what_failed.as_ref(), &self.output_tail)
+            self.output.display()
         )
     }
 }

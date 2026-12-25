@@ -172,7 +172,9 @@ use tracker::{CandidateId, Claim, Unit, UnitId};
 
 pub use crate::add_unit::LANDING_FILES_NO_UNITS;
 pub use crate::allowance::{AllowanceUsedUp, CachedInput, MaxTokens, SessionsUsedUp};
-pub use crate::already_passed::{EarlierPass, StackChecks, passed_before};
+pub use crate::already_passed::{
+    EarlierPass, JudgedOwnerCheck, StackChecks, judged_owner_checks, passed_before,
+};
 pub use crate::ask_owner::{
     ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, SETTLED_WITHOUT_THE_OWNER, answer_in_words,
     ask_owner, past_answers, with_answers,

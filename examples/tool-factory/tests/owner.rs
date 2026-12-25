@@ -1081,3 +1081,141 @@ fn the_tool_and_the_command_name_the_checks_the_change_calls_for_in_the_same_wor
     );
     assert_eq!(command(&["verified"]).trim_end(), told);
 }
+
+fn commits_all_but_its_notes(checkout: &Checkout) {
+    std::fs::write(checkout.root.join(".gitignore"), ".wf\nnotes.txt\n").unwrap();
+    for args in [&["add", "-A"][..], &["commit", "-q", "-m", "files"]] {
+        let ran = Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&checkout.root)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+    }
+}
+
+fn answered(ran: &Output) -> (Option<i32>, String) {
+    let said = String::from_utf8(ran.stdout.clone()).unwrap();
+    (ran.status.code(), said)
+}
+
+#[test]
+fn a_check_run_by_name_exits_with_its_verdict_which_checks_and_the_sessions_tool_then_know() {
+    let checkout = Checkout::new();
+    commits_all_but_its_notes(&checkout);
+    let checks = || answered(&checkout.factory(&["checks", "--at", "HEAD"])).1;
+    let (code, said) = answered(&checkout.factory(&["run-check", "has_notes"]));
+    assert_eq!(code, Some(0), "{said}");
+    let output = checkout.state_dir().join("jobs/1.out");
+    assert!(
+        said.starts_with(&format!(
+            "started the check has_notes as job 1\noutput: {}\nthe check has_notes passed.",
+            output.display()
+        )),
+        "{said}"
+    );
+    assert!(!said.contains("four five six"), "{said}");
+    assert!(
+        checks().contains("  has_notes, run with no unit: pass on this commit (job 1)"),
+        "{}",
+        checks()
+    );
+
+    let (refused, told) = checkout
+        .mcp()
+        .call("run_check", json!({"check": "has_notes"}));
+    assert!(
+        !refused && told.contains("it already passed on exactly these files"),
+        "{told}"
+    );
+    let (code, said) = answered(&checkout.factory(&["run-check", "has_notes"]));
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("was not run: it already passed") && said.contains(", as job 1."),
+        "{said}"
+    );
+    assert_eq!(checkout.jobs().len(), 1);
+    std::fs::write(checkout.root.join("notes.txt"), "only this\n").unwrap();
+    let (code, said) = answered(&checkout.factory(&["run-check", "has_notes", "--restart"]));
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        said.contains("the check has_notes failed: exit 1.")
+            && said.trim_end().ends_with("only this"),
+        "{said}"
+    );
+    assert!(
+        checks().contains("  has_notes, run with no unit: fail on this commit (job 2)"),
+        "{}",
+        checks()
+    );
+}
+
+#[test]
+fn a_check_with_no_verdict_or_no_such_name_exits_2_and_says_why() {
+    let checkout = Checkout::new();
+    let run = |args: &[&str]| {
+        checkout
+            .command(args)
+            .env("TOOL_FACTORY_PROVES_NEW_TESTS", "1")
+            .output()
+            .unwrap()
+    };
+    let (code, said) = answered(&run(&["--json", "run-check", "starts_nothing"]));
+    assert_eq!(code, Some(2), "{said}");
+    let lines: Vec<Value> = said
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{said}");
+    assert_eq!(lines[0]["job"], lines[1]["job"]);
+    assert_eq!(lines[1]["verdict"], "no_verdict");
+    assert_eq!(lines[1]["exit_code"], 2);
+    let words = lines[1]["in_words"].as_str().unwrap();
+    let last = words.lines().last().unwrap();
+    assert!(
+        last.starts_with("no verdict: ") && last.contains("no-such-program"),
+        "{said}"
+    );
+
+    let before = checkout.jobs().len();
+    let ran = run(&["run-check", "has_note"]);
+    assert_eq!(ran.status.code(), Some(2), "{ran:?}");
+    let refused = String::from_utf8(ran.stderr).unwrap();
+    assert!(
+        refused.contains("\"has_note\" is not a check of this factory")
+            && refused.contains("has_notes, run_tests, starts_nothing"),
+        "{refused}"
+    );
+    assert_eq!(checkout.jobs().len(), before);
+}
+
+#[test]
+fn a_signal_to_a_check_run_by_name_stops_the_check() {
+    let checkout = Checkout::new();
+    let notes = checkout.root.join("notes.txt");
+    std::fs::remove_file(&notes).unwrap();
+    let made = Command::new("mkfifo").arg(&notes).status().unwrap();
+    assert!(made.success());
+    let mut run = checkout
+        .command(&["run-check", "has_notes"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(run.stdout.take().unwrap()).lines();
+    let started = said.next().unwrap().unwrap();
+    assert_eq!(started, "started the check has_notes as job 1");
+    let sent = Command::new("kill")
+        .args(["-INT", &run.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    assert_eq!(run.wait().unwrap().code(), Some(130));
+    let last = said.last().unwrap().unwrap();
+    assert_eq!(
+        last,
+        "the check has_notes: signal 2 stopped it: job 1 ends with no verdict"
+    );
+    assert_eq!(checkout.job_state(1), "stopping");
+}

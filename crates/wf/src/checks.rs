@@ -5,7 +5,7 @@ use std::process::Command;
 use anyhow::Context;
 use jiff::Timestamp;
 use jobs::JobId;
-use lane::StackGateRun;
+use lane::{JudgedOwnerCheck, StackGateRun};
 use serde::Serialize;
 use store::Store;
 use tracker::{CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, Tracker};
@@ -22,6 +22,18 @@ pub struct ChecksAt {
     pub commit: String,
     pub checks: Vec<LatestCheck>,
     pub stack_gates: Vec<LatestStackGate>,
+    pub owner_checks: Vec<LatestOwnerCheck>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LatestOwnerCheck {
+    pub check: String,
+    pub command: Vec<String>,
+    pub verdict: CheckVerdict,
+    pub holds_at: String,
+    pub commits_back: u32,
+    pub job: JobId,
+    pub at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -66,12 +78,50 @@ pub fn checks_at(store: &mut Store, root: &Path, rev: &str) -> anyhow::Result<Ch
     let newest_first: Vec<CommitTree<'_>> = commit_trees(&listed).collect();
     let checks = Tracker::new(store).latest_checks(newest_first.iter().copied())?;
     let stack_gates = latest_stack_gates(root, lane::judged_stack_gates(store)?, &newest_first)?;
+    let owner_checks = latest_owner_checks(lane::judged_owner_checks(store)?, &newest_first)?;
     Ok(ChecksAt {
         asked: rev.to_owned(),
         commit,
         checks,
         stack_gates,
+        owner_checks,
     })
+}
+
+fn latest_owner_checks(
+    runs: Vec<JudgedOwnerCheck>,
+    newest_first: &[CommitTree<'_>],
+) -> anyhow::Result<Vec<LatestOwnerCheck>> {
+    let mut first_with: HashMap<&str, (usize, &str)> = HashMap::new();
+    for (back, at) in newest_first.iter().enumerate() {
+        first_with.entry(at.tree).or_insert((back, at.commit));
+    }
+    let mut latest: BTreeMap<String, LatestOwnerCheck> = BTreeMap::new();
+    for run in runs {
+        let Some((back, holds_at)) = first_with.get(run.tree.as_str()).copied() else {
+            continue;
+        };
+        let commits_back = u32::try_from(back)?;
+        let newer = latest.get(&run.check).is_none_or(|known| {
+            commits_back < known.commits_back
+                || (commits_back == known.commits_back && run.at >= known.at)
+        });
+        if newer {
+            latest.insert(
+                run.check.clone(),
+                LatestOwnerCheck {
+                    check: run.check,
+                    command: run.command,
+                    verdict: run.verdict,
+                    holds_at: holds_at.to_owned(),
+                    commits_back,
+                    job: run.job,
+                    at: run.at,
+                },
+            );
+        }
+    }
+    Ok(latest.into_values().collect())
 }
 
 fn commit_trees(listed: &str) -> impl Iterator<Item = CommitTree<'_>> {
@@ -241,7 +291,7 @@ fn ran_since(run: &NoVerdictRun, verdict_at: Timestamp) -> String {
 impl Render for ChecksAt {
     fn human(&self) -> String {
         let at = short(&self.commit);
-        if self.checks.is_empty() && self.stack_gates.is_empty() {
+        if self.checks.is_empty() && self.stack_gates.is_empty() && self.owner_checks.is_empty() {
             return format!(
                 "No check has a verdict at {at} ({}) or any commit before it.",
                 self.asked
@@ -253,7 +303,13 @@ impl Render for ChecksAt {
                 .stack_gates
                 .iter()
                 .any(|gate| gate.commits_back < latest.commits_back);
-            let none_since = if latest.no_verdict_since.is_some() || a_stack_gate_judged_later {
+            let run_with_no_unit_later = self.owner_checks.iter().any(|owners| {
+                owners.check == latest.check && owners.commits_back < latest.commits_back
+            });
+            let none_since = if latest.no_verdict_since.is_some()
+                || a_stack_gate_judged_later
+                || run_with_no_unit_later
+            {
                 ""
             } else {
                 ", none since"
@@ -284,6 +340,15 @@ impl Render for ChecksAt {
                 gate.verdict.name(),
                 place(&gate.commit, &gate.holds_at, gate.commits_back, ""),
                 gate.job
+            ));
+        }
+        for owners in &self.owner_checks {
+            text.push_str(&format!(
+                "  {}, run with no unit: {} {} (job {})\n",
+                owners.check,
+                owners.verdict.name(),
+                place(&owners.holds_at, &owners.holds_at, owners.commits_back, ""),
+                owners.job
             ));
         }
         text
@@ -602,6 +667,58 @@ mod tests {
             format!(
                 "  stack lander's gate, suite: fail for these files, run on {} (job 5)",
                 short(checked)
+            )
+        );
+    }
+
+    #[test]
+    fn a_check_run_with_no_unit_is_listed_apart_where_its_files_are_and_ends_none_since() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        let commits = four_commits(&root);
+        let mut store = Store::open(&temp.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let (second, second_tree) = &commits[1];
+        let (oldest, oldest_tree) = &commits[3];
+        ran(&mut store, oldest, oldest_tree, "pass", 5);
+        let ran_with_no_unit = |store: &Store, (on, ended_on): (&str, &str), exit, at| {
+            stack_gate_ran(store, "unread", oldest, exit, at);
+            let sql = store.sql().unwrap();
+            sql.execute(
+                "INSERT INTO owner_check_run
+                   (job, session, check_name, command, time_limit_ms, started_on, verdict, ended_on)
+                 VALUES (?1, 's', 'suite', '[\"suite\"]', 1000, ?2, ?3, ?4)",
+                params![
+                    sql.last_insert_rowid(),
+                    on,
+                    if exit == 0 { "pass" } else { "fail" },
+                    ended_on
+                ],
+            )
+            .unwrap();
+        };
+        let elsewhere = "1234567890123456789012345678901234567890";
+        let edited = format!("{second_tree}+{{\"edited\":[\"sub\"]}}");
+        for (on, ended_on, at) in [
+            (elsewhere, elsewhere, 6),
+            (second_tree, elsewhere, 7),
+            (&edited, &edited, 8),
+        ] {
+            ran_with_no_unit(&store, (on, ended_on), 0, at);
+        }
+        let at = checks_at(&mut store, &root, "main").unwrap();
+        assert_eq!(at.owner_checks, []);
+        assert!(at.human().contains("3 commits before, none since"));
+
+        ran_with_no_unit(&store, (second_tree, second_tree), 0, 9);
+        ran_with_no_unit(&store, (second_tree, elsewhere), 1, 10);
+        ran_with_no_unit(&store, (oldest_tree, oldest_tree), 0, 11);
+        let at = checks_at(&mut store, &root, "main").unwrap();
+        assert!(!at.human().contains("none since"), "{}", at.human());
+        assert_eq!(
+            at.human().lines().last().unwrap(),
+            format!(
+                "  suite, run with no unit: fail on {}, 1 commit before (job 5)",
+                short(second)
             )
         );
     }
