@@ -86,6 +86,8 @@ pub struct Factory {
     news_tiers: BTreeMap<tracker::NewsKind, tracker::Tier>,
     sends_messages_with: Option<crate::up::Sender>,
     builds_kept_unused: Chosen<SignedDuration>,
+    job_outputs_whole_for: Chosen<SignedDuration>,
+    job_outputs_at_most: Chosen<u64>,
     scopes: Vec<lane::Scope>,
     scope_of: Option<lane::ScopeOf>,
     scoped: Option<lane::Scopes>,
@@ -154,6 +156,8 @@ impl Factory {
             news_tiers: BTreeMap::new(),
             sends_messages_with: None,
             builds_kept_unused: Chosen::by_wf(lane::DEFAULT_BUILDS_KEPT_UNUSED),
+            job_outputs_whole_for: Chosen::by_wf(jobs::DEFAULT_OUTPUTS_KEPT.whole_for),
+            job_outputs_at_most: Chosen::by_wf(jobs::DEFAULT_OUTPUTS_KEPT.at_most),
             scopes: Vec::new(),
             scope_of: None,
             scoped: None,
@@ -297,6 +301,16 @@ impl Factory {
 
     pub fn builds_kept_unused(mut self, unused_for: SignedDuration) -> Factory {
         self.builds_kept_unused = Chosen::by_factory(unused_for);
+        self
+    }
+
+    pub fn job_outputs_whole_for(mut self, since_the_job_ended: SignedDuration) -> Factory {
+        self.job_outputs_whole_for = Chosen::by_factory(since_the_job_ended);
+        self
+    }
+
+    pub fn job_outputs_at_most(mut self, bytes: u64) -> Factory {
+        self.job_outputs_at_most = Chosen::by_factory(bytes);
         self
     }
 
@@ -764,6 +778,10 @@ impl Factory {
             pause_below: *self.pause_below,
             probes: self.probe_names(),
             builds_kept_unused: *self.builds_kept_unused,
+            job_outputs_kept: jobs::OutputsKept {
+                whole_for: *self.job_outputs_whole_for,
+                at_most: *self.job_outputs_at_most,
+            },
             resolvers: self.stack_lander_resolvers.clone(),
             ..Settings::new(holder, submit, os::ThisBuild::Running, self.gh.clone())
         }

@@ -587,6 +587,38 @@ fn an_owners_session_starts_a_job_in_its_checkout_and_the_job_ends_with_the_sess
 }
 
 #[test]
+fn an_owners_server_cuts_the_output_of_a_job_that_ended_long_ago_as_it_starts() {
+    const FIFTEEN_DAYS_MS: i64 = 15 * 24 * 60 * 60 * 1000;
+    let checkout = Checkout::new();
+    let mut first = checkout.mcp();
+    let [old, recent] = [(); 2].map(|()| {
+        let id = first.started_job("count_notes");
+        let (refused, text) = first.call("job", json!({"id": id, "wait_seconds": 20}));
+        assert!(!refused && text.contains("exit 0"), "{text}");
+        id
+    });
+    first.end_session();
+    let output = |id: u64| checkout.state_dir().join("jobs").join(format!("{id}.out"));
+    let whole = format!("{}the last line\n", "counting\n".repeat(10_000));
+    for id in [old, recent] {
+        std::fs::write(output(id), &whole).unwrap();
+    }
+    rusqlite::Connection::open(checkout.state_dir().join("state.db"))
+        .unwrap()
+        .execute(
+            &format!("UPDATE job SET ended_at = ended_at - {FIFTEEN_DAYS_MS} WHERE id = {old}"),
+            [],
+        )
+        .unwrap();
+    let mut second = checkout.mcp();
+    names(&mut second);
+    let cut = std::fs::read_to_string(output(old)).unwrap();
+    assert!(cut.len() < 5_000, "{}", cut.len());
+    assert!(cut.ends_with("the last line\n"), "{cut}");
+    assert_eq!(std::fs::read_to_string(output(recent)).unwrap(), whole);
+}
+
+#[test]
 fn a_job_a_killed_owners_server_left_running_is_stopped_at_its_limit_without_it() {
     let checkout = Checkout::new();
     let mut first = checkout.mcp();

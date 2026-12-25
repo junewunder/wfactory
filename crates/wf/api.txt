@@ -793,6 +793,8 @@ field jobs::memory_hold::HeldForACheck::dir: std::path::PathBuf
 field jobs::memory_hold::HeldForACheck::since: jiff::Timestamp
 field jobs::memory_hold::HeldForACheck::size: u64
 field jobs::memory_hold::HeldForACheck::wait: os::name::JobName
+field jobs::old_outputs::OutputsKept::at_most: u64
+field jobs::old_outputs::OutputsKept::whole_for: jiff::SignedDuration
 field jobs::types::Basis::EarlierRuns::peak: u64
 field jobs::types::Basis::EarlierRunsFrom::minute: u32
 field jobs::types::Basis::EarlierRunsFrom::most: u64
@@ -863,6 +865,7 @@ field lane::Settings::expects: std::collections::BTreeMap<String, jiff::SignedDu
 field lane::Settings::gh: Gh
 field lane::Settings::git_limit: std::time::Duration
 field lane::Settings::holder: String
+field lane::Settings::job_outputs_kept: jobs::old_outputs::OutputsKept
 field lane::Settings::labels: LabelFilter
 field lane::Settings::lease_ttl: jiff::SignedDuration
 field lane::Settings::machine_file: Option<std::path::PathBuf>
@@ -1946,6 +1949,8 @@ fn Factory::guards(&self) -> &[guard::Guard], in impl Factory
 fn Factory::holds_takes_while_paused(self, bool) -> Factory, in impl Factory
 fn Factory::hook_limits(self, hook::Limits) -> Factory, in impl Factory
 fn Factory::issue_lane(self, &str, IssueQueue) -> Factory, in impl Factory
+fn Factory::job_outputs_at_most(self, u64) -> Factory, in impl Factory
+fn Factory::job_outputs_whole_for(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::job_target(self, JobTarget) -> Factory, in impl Factory
 fn Factory::lander(self, Lander) -> Factory, in impl Factory
 fn Factory::lane(self, &str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + 'static) -> Factory, in impl Factory
@@ -2747,6 +2752,7 @@ impl Clone for jobs::disk::DiskSpace
 impl Clone for jobs::line::PlaceFor
 impl Clone for jobs::line::Standing
 impl Clone for jobs::memory_hold::HeldForACheck
+impl Clone for jobs::old_outputs::OutputsKept
 impl Clone for jobs::types::Basis
 impl Clone for jobs::types::CountsFiles
 impl Clone for jobs::types::Ended
@@ -2962,6 +2968,7 @@ impl Copy for hook::Handler
 impl Copy for hook::Limits
 impl Copy for hook::StartedBy
 impl Copy for hook::Step
+impl Copy for jobs::old_outputs::OutputsKept
 impl Copy for lane::journal::SessionsUsedUp
 impl Copy for lane::owner_calls::UnitsSpan
 impl Copy for lane::sign_in::HeldSignIn
@@ -3178,6 +3185,7 @@ impl Eq for jobs::disk::DiskSpace
 impl Eq for jobs::line::PlaceFor
 impl Eq for jobs::line::Standing
 impl Eq for jobs::memory_hold::HeldForACheck
+impl Eq for jobs::old_outputs::OutputsKept
 impl Eq for jobs::types::Basis
 impl Eq for jobs::types::CountsFiles
 impl Eq for jobs::types::Ended
@@ -3553,6 +3561,7 @@ impl PartialEq for jobs::disk::DiskSpace
 impl PartialEq for jobs::line::PlaceFor
 impl PartialEq for jobs::line::Standing
 impl PartialEq for jobs::memory_hold::HeldForACheck
+impl PartialEq for jobs::old_outputs::OutputsKept
 impl PartialEq for jobs::types::Basis
 impl PartialEq for jobs::types::CountsFiles
 impl PartialEq for jobs::types::Ended
@@ -4187,6 +4196,7 @@ impl std::fmt::Debug for jobs::line::PlaceFor
 impl std::fmt::Debug for jobs::line::Standing
 impl std::fmt::Debug for jobs::machine::BadMachineFile
 impl std::fmt::Debug for jobs::memory_hold::HeldForACheck
+impl std::fmt::Debug for jobs::old_outputs::OutputsKept
 impl std::fmt::Debug for jobs::types::Basis
 impl std::fmt::Debug for jobs::types::CountsFiles
 impl std::fmt::Debug for jobs::types::Ended
@@ -4637,6 +4647,7 @@ struct jobs::line::PlaceFor, unnamed
 struct jobs::line::Standing, unnamed
 struct jobs::machine::BadMachineFile, unnamed
 struct jobs::memory_hold::HeldForACheck, unnamed
+struct jobs::old_outputs::OutputsKept, unnamed
 struct jobs::types::Ending, unnamed
 struct jobs::types::Expected, unnamed
 struct jobs::types::NoRoom, unnamed

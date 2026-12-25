@@ -197,8 +197,8 @@ pub use crate::types::{
 pub use crate::undoes::newest_undo_of_each;
 pub use crate::waits::{
     LastLanding, Resume, StalledIn, Standing, Stands, UNREAD_WAIT, WAIT_STEP, WaitInput, Waiting,
-    WaitingSince, Woke, landed_commit, last_landing, refuse_wait_cycle, resolve_wait, wait_of,
-    waiting_since,
+    WaitingSince, Woke, jobs_waited_for, landed_commit, last_landing, refuse_wait_cycle,
+    resolve_wait, wait_of, waiting_since,
 };
 pub use crate::when::{ClaimRules, Foreseen, Together, UnitForeseen, When};
 
