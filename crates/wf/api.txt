@@ -2456,6 +2456,7 @@ fn lane::Repo::own_changes_start(&self, &str, &str) -> Result<String, ToolError>
 fn lane::clock::Clock::awake(&self) -> jiff::SignedDuration
 fn lane::clock::Clock::now(&self) -> jiff::Timestamp
 fn lane::clock::Clock::sleep(&self, jiff::SignedDuration)
+fn lane::clock::Clock::zone(&self) -> jiff::tz::TimeZone
 fn lane::error::Error::is_githubs_rate_limit(&self) -> bool, in impl lane::error::Error
 fn lane::error::Error::is_the_stores_own_trouble(&self) -> bool, in impl lane::error::Error
 fn lane::error::Error::says_nothing_about_the_work(&self) -> bool, in impl lane::error::Error

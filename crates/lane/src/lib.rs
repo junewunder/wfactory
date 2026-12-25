@@ -182,7 +182,7 @@ pub use crate::check_again::{
 };
 pub use crate::check_answer::CheckAnswer;
 pub use crate::claim_hold::{
-    CLAIM_HOLD_DIR, ClaimHold, ClaimHolds, ClaimsHeld, HELD_RELOOK, LAST_LOOK_TAKES,
+    CLAIM_HOLD_DIR, ClaimHold, ClaimHolds, ClaimsHeld, LAST_LOOK_TAKES, OutsideHours,
     THE_MOVE_TAKES, claim_holds, claims_last_held_at,
 };
 pub use crate::claude::{

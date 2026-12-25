@@ -349,6 +349,13 @@ impl<'a> Page<'a> {
             ));
             self.said(html, &held.why);
         }
+        if let Some(outside) = &status.outside_hours {
+            html.quiet(&format!(
+                "Outside the hours {}, lanes take nothing new until {}",
+                outside.hours,
+                self.at(outside.until)
+            ));
+        }
         for line in &status.waits.usage {
             let paused = &status.waits.paused;
             if let Some(says) = line.paused_with_no_lane_waiting(paused, |at| self.at(at)) {

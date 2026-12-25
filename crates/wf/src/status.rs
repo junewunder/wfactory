@@ -649,6 +649,8 @@ pub struct Status {
     pub claims_held: Option<lane::ClaimsHeld>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_by_hand: Option<lane::HeldByHand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outside_hours: Option<lane::OutsideHours>,
     pub attended: Option<AttendedLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lingering: Option<os::Lingering>,
@@ -852,7 +854,7 @@ impl Status {
     }
 
     fn holds_claims(&self) -> bool {
-        self.claims_held.is_some() || self.held_by_hand.is_some()
+        self.claims_held.is_some() || self.held_by_hand.is_some() || self.outside_hours.is_some()
     }
 
     fn why_claims_are_held(&self) -> Option<String> {
@@ -868,8 +870,12 @@ impl Status {
             .claims_held
             .as_ref()
             .map(|held| format!("{} ({})", held_until(held), held.why));
-        let both: Vec<_> = by_hand.into_iter().chain(by_up).collect();
-        (!both.is_empty()).then(|| both.join(", and "))
+        let by_hours = self
+            .outside_hours
+            .as_ref()
+            .map(crate::up::outside_hours_line);
+        let every: Vec<_> = by_hand.into_iter().chain(by_up).chain(by_hours).collect();
+        (!every.is_empty()).then(|| every.join(", and "))
     }
 
     fn say_why_lanes_idle(&mut self) {
@@ -1190,6 +1196,12 @@ impl Render for Status {
                 held_until(held),
                 clock_time(held.since),
                 held.why
+            ));
+        }
+        if let Some(outside) = &self.outside_hours {
+            text.push_str(&format!(
+                "  {}. What is started goes on and lands\n",
+                crate::up::outside_hours_line(outside)
             ));
         }
         if let Some(way_back) = &self.way_back {
@@ -1751,7 +1763,7 @@ pub fn status(
         });
     }
     let holds = run.as_ref().map_or_else(lane::ClaimHolds::default, |run| {
-        lane::claim_holds(store.state_dir(), Some(run.id), now)
+        lane::claim_holds(store.state_dir(), Some(run), now, &TimeZone::system())
     });
     let running = match &run {
         Some(run) => part("members", || running(store, os, run, now, landers.scopes))?,
@@ -1822,6 +1834,7 @@ pub fn status(
         sign_in_lost_at_reboot: None,
         claims_held: holds.by_up,
         held_by_hand: holds.by_hand,
+        outside_hours: holds.by_hours,
         run,
         unit_scopes: landers
             .scopes

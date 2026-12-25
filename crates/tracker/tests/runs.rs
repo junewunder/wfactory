@@ -3,7 +3,9 @@
 use jiff::{SignedDuration, Timestamp};
 use machines::unit::State;
 use store::Store;
-use tracker::{Error, LabelFilter, Only, Runs, StopTime, StopsClaiming, Tracker, Up, Wait, Waited};
+use tracker::{
+    ClaimHours, Error, LabelFilter, Only, Runs, StopTime, StopsClaiming, Tracker, Up, Wait, Waited,
+};
 use uuid::Uuid;
 
 const TTL: SignedDuration = SignedDuration::from_mins(30);
@@ -745,4 +747,30 @@ fn a_claim_of_one_kind_waits_for_that_kind_and_not_for_other_queued_work() {
         Err(Wait::OnlyOtherLabels { queued: 1 })
     );
     assert_eq!(quick_claimed(&mut store, &[], every()), Ok(quick));
+}
+
+#[test]
+fn a_run_keeps_its_hours_across_up_and_down_until_they_are_changed_or_dropped() {
+    let (_dir, mut store) = store();
+    let mut runs = Runs::new(&mut store);
+    let night: tracker::Hours = "22:00-08:00".parse().unwrap();
+    let evening: tracker::Hours = "18:00-23:30".parse().unwrap();
+    let up = |hours| Up {
+        lanes: Some(1),
+        hours,
+        ..Up::default()
+    };
+    let mut minute = 0;
+    let mut hours_after = |asked| {
+        minute += 2;
+        let opened = runs.up(&up(asked), at(minute)).unwrap().run.hours;
+        let kept = runs.down(None, at(minute + 1)).unwrap().hours;
+        assert_eq!(opened, kept, "down leaves them");
+        opened
+    };
+    assert_eq!(hours_after(ClaimHours::Keep), None);
+    assert_eq!(hours_after(ClaimHours::Within(night)), Some(night));
+    assert_eq!(hours_after(ClaimHours::Keep), Some(night));
+    assert_eq!(hours_after(ClaimHours::Within(evening)), Some(evening));
+    assert_eq!(hours_after(ClaimHours::AllDay), None);
 }

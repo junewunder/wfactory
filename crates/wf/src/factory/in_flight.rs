@@ -214,7 +214,7 @@ mod tests {
     }
 
     fn held(dir: &Path, now: jiff::Timestamp) -> Option<lane::ClaimsHeld> {
-        lane::claim_holds(&dir.join("state"), None, now).by_up
+        lane::claim_holds(&dir.join("state"), None, now, &jiff::tz::TimeZone::UTC).by_up
     }
 
     #[test]

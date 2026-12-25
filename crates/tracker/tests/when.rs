@@ -568,3 +568,25 @@ fn a_session_suspended_on_a_probe_has_what_is_left_unless_the_probe_waits_on_the
         assert!(on.len() == 1 && on[0].contains(name), "{on:?}");
     }
 }
+
+#[test]
+fn a_queued_unit_of_a_run_with_hours_is_foreseen_once_they_begin_and_a_resumed_one_before() {
+    let mut factory = Factory::with_finished(&[30; 5]);
+    factory.queued("unit");
+    let resumed = factory.suspended("lane-1", NOW, vec![On::Time(at(NOW + 5))]);
+    let queued = factory.queued("unit");
+    let clock_time = |minutes: i64| {
+        at(NOW + minutes)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .strftime("%H:%M")
+            .to_string()
+    };
+    let hours = format!("{}-{}", clock_time(300), clock_time(600));
+    factory.up(Up {
+        lanes: Some(1),
+        hours: tracker::ClaimHours::Within(hours.parse().unwrap()),
+        ..Up::default()
+    });
+    assert_eq!(factory.foreseen(resumed), by(35, 35));
+    assert_eq!(factory.foreseen(queued), by(330, 330));
+}

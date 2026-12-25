@@ -1,11 +1,16 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
+use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
 pub trait Clock {
     fn now(&self) -> Timestamp;
     fn awake(&self) -> SignedDuration;
     fn sleep(&self, duration: SignedDuration);
+
+    fn zone(&self) -> TimeZone {
+        TimeZone::system()
+    }
 }
 
 impl<C: Clock + ?Sized> Clock for Arc<C> {
@@ -19,6 +24,10 @@ impl<C: Clock + ?Sized> Clock for Arc<C> {
 
     fn sleep(&self, duration: SignedDuration) {
         (**self).sleep(duration);
+    }
+
+    fn zone(&self) -> TimeZone {
+        (**self).zone()
     }
 }
 
@@ -93,6 +102,7 @@ pub struct VirtualClock {
     now: Mutex<Timestamp>,
     awake: Mutex<SignedDuration>,
     on_sleep: Mutex<Option<OnSleep>>,
+    zone: TimeZone,
 }
 
 impl VirtualClock {
@@ -101,7 +111,12 @@ impl VirtualClock {
             now: Mutex::new(start),
             awake: Mutex::new(SignedDuration::ZERO),
             on_sleep: Mutex::new(None),
+            zone: TimeZone::UTC,
         }
+    }
+
+    pub fn in_zone(self, zone: TimeZone) -> VirtualClock {
+        VirtualClock { zone, ..self }
     }
 
     pub fn saved(&self) -> SavedClock {
@@ -166,6 +181,10 @@ impl Clock for VirtualClock {
         if let Some(after) = after {
             after(self.now());
         }
+    }
+
+    fn zone(&self) -> TimeZone {
+        self.zone.clone()
     }
 }
 

@@ -5311,3 +5311,52 @@ fn a_short_peak_a_break_in_the_hour_or_an_unread_load_is_no_overload() {
     assert_eq!(looks_each_minute(&db, &os, 166..=240), [0; 0]);
     assert_eq!(times_overloaded(&store), 0);
 }
+
+#[test]
+fn status_says_until_when_a_run_outside_its_hours_claims_nothing_and_reports_no_idle_lane_for_it() {
+    let db = Db::new();
+    let mut store = db.store();
+    add(&mut store, "Repair parser", &[], 0);
+    let clock_time = |second| {
+        at(second)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .strftime("%H:%M")
+            .to_string()
+    };
+    let hours = format!("{}-{}", clock_time(7200), clock_time(36000));
+    Runs::new(&mut store)
+        .up(
+            &Up {
+                lanes: Some(3),
+                hours: tracker::ClaimHours::Within(hours.parse().unwrap()),
+                ..Up::default()
+            },
+            at(1),
+        )
+        .unwrap();
+    let shown = with_all_work_listed(&mut store, &[], 5000);
+    assert_eq!(shown.faults, []);
+    let text = crate::output::Render::human(&shown);
+    let opens = crate::up::local_time(at(7200));
+    for part in [
+        format!("claiming only in the hours {hours}"),
+        format!("  its lanes claim nothing new until {opens}, when the hours {hours} begin"),
+        format!("idle: its lanes claim nothing new until {opens}"),
+    ] {
+        assert!(text.contains(&part), "{part}: {text}");
+    }
+    assert_eq!(
+        serde_json::to_value(&shown).unwrap()["outside_hours"],
+        json!({"hours": hours, "until": at(7200)})
+    );
+    let keys = |store: &mut Store, second: i64| -> Vec<String> {
+        let shown = with_all_work_listed(store, &[], second);
+        assert_eq!(shown.outside_hours, None);
+        shown.faults.into_iter().map(|fault| fault.key).collect()
+    };
+    assert!(
+        !keys(&mut store, 7201).contains(&String::from("idle_with_work")),
+        "a lane outside its hours until a second ago is not one that sat idle since the run began"
+    );
+    assert!(keys(&mut store, 7900).contains(&String::from("idle_with_work")));
+}

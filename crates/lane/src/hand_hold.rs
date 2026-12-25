@@ -224,7 +224,7 @@ mod tests {
     use super::{
         end_a_hand_hold_that_is_over, go_on, held_by_hand, hold_by_hand, last_held_by_hand_at, read,
     };
-    use crate::{ClaimHold, Error, VirtualClock, claim_holds};
+    use crate::{ClaimHold, Clock, Error, VirtualClock, claim_holds};
 
     const RUN: RunId = RunId(4);
 
@@ -309,17 +309,27 @@ mod tests {
     fn a_hold_set_by_hand_stands_after_the_hold_of_an_up_ends_and_the_other_way_round() {
         let dir = tempfile::tempdir().unwrap();
         let clock = VirtualClock::new(at(0));
+        let mut store =
+            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::nil()).unwrap();
+        let one_lane = tracker::Up {
+            lanes: Some(1),
+            ..tracker::Up::default()
+        };
+        let run = tracker::Runs::new(&mut store)
+            .up(&one_lane, at(0))
+            .unwrap()
+            .run;
         let holds = || {
-            let holds = claim_holds(dir.path(), Some(RUN), at(2));
+            let holds = claim_holds(dir.path(), Some(&run), at(2), &clock.zone());
             (holds.by_up.is_some(), holds.by_hand.is_some())
         };
         let up = ClaimHold::begin(dir.path(), "a move", at(60), &clock).unwrap();
-        hold_by_hand(dir.path(), RUN, &overseer("a game"), None, at(1)).unwrap();
+        hold_by_hand(dir.path(), run.id, &overseer("a game"), None, at(1)).unwrap();
         assert_eq!(holds(), (true, true));
         drop(up);
         assert_eq!(holds(), (false, true));
         let up = ClaimHold::begin(dir.path(), "a move", at(60), &clock).unwrap();
-        go_on(dir.path(), RUN, &overseer("free"), at(2)).unwrap();
+        go_on(dir.path(), run.id, &overseer("free"), at(2)).unwrap();
         assert_eq!(holds(), (true, false));
         drop(up);
         assert_eq!(holds(), (false, false));

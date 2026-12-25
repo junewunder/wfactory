@@ -24,6 +24,7 @@ mod flaky_tests;
 mod goal_lanes;
 mod grants;
 mod held_watch;
+mod hours;
 mod incidents;
 mod labels;
 mod lander_takes;
@@ -121,6 +122,7 @@ pub use crate::goal_lanes::{
 };
 pub use crate::grants::{Grant, Grantable, NotGranted, grants_used};
 pub use crate::held_watch::HELD_LONG;
+pub use crate::hours::{ClaimHours, Closed, Hours};
 pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
 pub use crate::lander_takes::{HandedToALander, LanderTakes, handed_to_a_lander, scopes_to_land};
 pub use crate::landing_watch::{LandingWatch, StalledLanding, stalled_landing};

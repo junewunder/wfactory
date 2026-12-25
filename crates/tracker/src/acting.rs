@@ -253,6 +253,8 @@ pub(crate) fn log_owner_action(
         lanes_after = after.map(|run| run.lanes),
         until_before = before.map(stop_time),
         until_after = after.map(stop_time),
+        hours_before = before.and_then(|run| run.hours).map(|hours| hours.to_string()),
+        hours_after = after.and_then(|run| run.hours).map(|hours| hours.to_string()),
         goal_lane = goal_after.map(|lane| lane.name.as_str()),
         goal_before = goal_before.map(|lane| lane.goal.text.as_str()),
         goal_after = goal_after.map(|lane| lane.goal.text.as_str()),

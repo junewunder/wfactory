@@ -353,6 +353,10 @@ Everything it promises nothing about is the factory's own Rust.
 - `hold` keeps lanes from claiming a unit none has started, until `go-on` or for the length given with `--for`, and everything started goes on and lands.
   Unlike `--hold-claims`, it leaves a unit that was never started in the queue also when one in flight waits for it.
   Lanes claim once neither hold stands, and a hold ends with its run.
+- `up --hours 22:00-08:00` has the run's lanes start new units only between those times of the day, in the time zone of the machine they run on, until `up --hours none`.
+  Outside them it acts like `hold`: the run stays open, sessions running at the end go on, and everything started finishes and lands, but a unit that was never started stays queued also when one in flight waits for it.
+  A time the clocks skip counts as reached when they jump over it, and of one that comes twice the first counts.
+  `--until` and `down` end the run inside the hours and outside them.
 - `tracker tell UNIT TEXT` reaches the session or review running on a unit, once and only there.
   The text comes in front of the next answer any wf tool gives it, marked as from the person who runs the factory.
   It counts as given before that answer is sent, so calls answered at once give it once, and a tool server that dies right then takes it along.
