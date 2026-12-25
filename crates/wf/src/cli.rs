@@ -489,7 +489,7 @@ pub enum Command {
     },
     #[command(
         about = "Show logged events, oldest first, or run one read-only SQL query on the log",
-        after_help = "The log is log.db in the state directory, with tables span and event and views transition and command; --sql also sees the state as state.unit, state.job, state.transition and state.meta."
+        after_help = "The log is log.db in the state directory; --sql also sees the state, whose tables are named as in state.unit and state.job. log --tables prints every table and view of both with its columns.\n\nTimes are in microseconds in the log and in milliseconds in the state, except state.job_memory.minute, which is in minutes. Two functions of --sql know all three:\n- local_time(at) gives any of them as local text.\n- ago('2h') gives the time that long ago, in the unit of the tables the query reads: log --sql \"SELECT local_time(at), name FROM event WHERE at >= ago('2h')\". A query whose tables hold more than one unit says which: ago('2h', 'us') for the log, ago('2h', 'ms') for the state, ago('2h', 'min') for state.job_memory."
     )]
     Log {
         #[arg(
@@ -520,6 +520,14 @@ pub enum Command {
         limit: u32,
         #[arg(long, conflicts_with_all = ["name", "unit", "job", "level"], help = "Run this one query instead, read-only, and print its rows")]
         sql: Option<String>,
+        #[arg(
+            long,
+            value_name = "NAME",
+            num_args = 0..=1,
+            conflicts_with_all = ["name", "unit", "job", "since", "level", "limit", "sql"],
+            help = "Print instead what a row of each table and view of the log and the state is, with its columns and the unit of each time, or only those called NAME, such as state.unit"
+        )]
+        tables: Option<Option<String>>,
     },
     #[command(
         about = "Run commands detached under systemd and follow them to their end",

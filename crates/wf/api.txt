@@ -130,6 +130,7 @@ enum lane::taken_by::Handing, unnamed
 enum lane::text_as_of::TextAsOf, unnamed
 enum lane::usage::WindowName, unnamed
 enum logdb::error::Error, unnamed
+enum logdb::tables::TimeUnit, unnamed
 enum machines::goal_lane::Event, unnamed
 enum machines::goal_lane::State, unnamed
 enum machines::planned_command::Event, unnamed
@@ -1250,12 +1251,16 @@ field lane::usage::RateLimits::seven_day: Option<lane::usage::Window>
 field lane::usage::Window::refused: bool
 field lane::usage::Window::resets_at: jiff::Timestamp
 field lane::usage::Window::used_percent: u32
+field logdb::error::Error::NoTable::name: String
+field logdb::error::Error::NoTable::there_are: String
 field logdb::error::Error::PathNotUtf8::0: std::path::PathBuf
 field logdb::error::Error::SchemaTooNew::found: i64
 field logdb::error::Error::SchemaTooNew::supported: i64
 field logdb::error::Error::SchemaUnknown::found: i64
 field logdb::error::Error::Spawn::0: std::io::Error
 field logdb::error::Error::Sqlite::0: rusqlite::Error
+field logdb::error::Error::Unprepared::error: rusqlite::Error
+field logdb::error::Error::Unprepared::exist: String
 field logdb::read::EventRow::at_micros: i64
 field logdb::read::EventRow::fields: serde_json::Value
 field logdb::read::EventRow::id: i64
@@ -1273,6 +1278,11 @@ field logdb::read::Filter::unit: Option<i64>
 field logdb::read::Filter::until_micros: Option<i64>
 field logdb::read::Table::columns: Vec<String>
 field logdb::read::Table::rows: Vec<Vec<serde_json::Value>>
+field logdb::tables::Column::name: String
+field logdb::tables::Column::time: Option<logdb::tables::TimeUnit>
+field logdb::tables::Described::columns: Vec<logdb::tables::Column>
+field logdb::tables::Described::is_view: bool
+field logdb::tables::Described::row: Option<&'static str>
 field machines::Illegal::event: String
 field machines::Illegal::machine: &'static str
 field machines::Illegal::state: String
@@ -2840,6 +2850,11 @@ fn lane::work::Watched::found_nothing(&self) -> bool, in impl lane::work::Watche
 fn log_path(&std::path::Path) -> std::path::PathBuf
 fn logdb::read::Reader::events(&self, &logdb::read::Filter) -> Result<Vec<logdb::read::EventRow>, logdb::error::Error>, in impl logdb::read::Reader
 fn logdb::read::Reader::query(&self, &str) -> Result<logdb::read::Table, logdb::error::Error>, in impl logdb::read::Reader
+fn logdb::read::Reader::tables(&self) -> Result<Vec<logdb::tables::Described>, logdb::error::Error>, in impl logdb::read::Reader
+fn logdb::read::Reader::tables_called(&self, &str) -> Result<Vec<logdb::tables::Described>, logdb::error::Error>, in impl logdb::read::Reader
+fn logdb::read::Reader::with_ago_counted_from(self, i64) -> logdb::read::Reader, in impl logdb::read::Reader
+fn logdb::tables::Described::full_name(&self) -> String, in impl logdb::tables::Described
+fn logdb::tables::TimeUnit::in_words(self) -> &'static str, in impl logdb::tables::TimeUnit
 fn machines::Machine::is_final(self) -> bool
 fn machines::Machine::on(self, Self::Event) -> Option<Self>
 fn machines::planned_command::State::has_ended(self) -> bool, in impl machines::planned_command::State
@@ -3283,6 +3298,9 @@ impl Clone for lane::usage::WindowName
 impl Clone for logdb::read::EventRow
 impl Clone for logdb::read::Filter
 impl Clone for logdb::read::Table
+impl Clone for logdb::tables::Column
+impl Clone for logdb::tables::Described
+impl Clone for logdb::tables::TimeUnit
 impl Clone for machines::Illegal
 impl Clone for machines::goal_lane::Event
 impl Clone for machines::goal_lane::State
@@ -3513,6 +3531,7 @@ impl Copy for lane::submit::Submitted
 impl Copy for lane::usage::RateLimits
 impl Copy for lane::usage::Window
 impl Copy for lane::usage::WindowName
+impl Copy for logdb::tables::TimeUnit
 impl Copy for machines::goal_lane::Event
 impl Copy for machines::goal_lane::State
 impl Copy for machines::planned_command::Event
@@ -3807,6 +3826,9 @@ impl Eq for lane::usage::RateLimits
 impl Eq for lane::usage::Window
 impl Eq for lane::usage::WindowName
 impl Eq for logdb::read::Filter
+impl Eq for logdb::tables::Column
+impl Eq for logdb::tables::Described
+impl Eq for logdb::tables::TimeUnit
 impl Eq for machines::Illegal
 impl Eq for machines::goal_lane::Event
 impl Eq for machines::goal_lane::State
@@ -4254,6 +4276,9 @@ impl PartialEq for lane::usage::WindowName
 impl PartialEq for logdb::read::EventRow
 impl PartialEq for logdb::read::Filter
 impl PartialEq for logdb::read::Table
+impl PartialEq for logdb::tables::Column
+impl PartialEq for logdb::tables::Described
+impl PartialEq for logdb::tables::TimeUnit
 impl PartialEq for machines::Illegal
 impl PartialEq for machines::goal_lane::Event
 impl PartialEq for machines::goal_lane::State
@@ -5000,6 +5025,9 @@ impl std::fmt::Debug for logdb::error::Error
 impl std::fmt::Debug for logdb::read::EventRow
 impl std::fmt::Debug for logdb::read::Filter
 impl std::fmt::Debug for logdb::read::Table
+impl std::fmt::Debug for logdb::tables::Column
+impl std::fmt::Debug for logdb::tables::Described
+impl std::fmt::Debug for logdb::tables::TimeUnit
 impl std::fmt::Debug for machines::Illegal
 impl std::fmt::Debug for machines::goal_lane::Event
 impl std::fmt::Debug for machines::goal_lane::State
@@ -5241,6 +5269,7 @@ impl std::fmt::Display for lane::missing_check_program::MissingCheckProgram
 impl std::fmt::Display for lane::usage::PauseLevel
 impl std::fmt::Display for lane::usage::WindowName
 impl std::fmt::Display for logdb::error::Error
+impl std::fmt::Display for logdb::tables::Column
 impl std::fmt::Display for machines::Illegal
 impl std::fmt::Display for machines::goal_lane::Event
 impl std::fmt::Display for machines::goal_lane::State
@@ -5537,6 +5566,8 @@ struct logdb::read::EventRow, unnamed
 struct logdb::read::Filter, unnamed
 struct logdb::read::Reader, unnamed
 struct logdb::read::Table, unnamed
+struct logdb::tables::Column, unnamed
+struct logdb::tables::Described, unnamed
 struct machines::Illegal, unnamed
 struct os::End, unnamed
 struct os::JobSpec, unnamed
@@ -6175,12 +6206,17 @@ variant lane::text_as_of::TextAsOf::CannotBeKnown {}
 variant lane::text_as_of::TextAsOf::Stood()
 variant lane::usage::WindowName::FiveHour
 variant lane::usage::WindowName::SevenDay
+variant logdb::error::Error::NoTable {}
 variant logdb::error::Error::PathNotUtf8()
 variant logdb::error::Error::SchemaTooNew {}
 variant logdb::error::Error::SchemaUnknown {}
 variant logdb::error::Error::Spawn()
 variant logdb::error::Error::Sqlite()
 variant logdb::error::Error::StillRead
+variant logdb::error::Error::Unprepared {}
+variant logdb::tables::TimeUnit::Micros
+variant logdb::tables::TimeUnit::Millis
+variant logdb::tables::TimeUnit::Minutes
 variant machines::goal_lane::Event::End
 variant machines::goal_lane::Event::LaneGone
 variant machines::goal_lane::Event::Read

@@ -18,7 +18,7 @@ use crate::cli::{Command, ReportCommand};
 use crate::output::{Output, Render};
 use crate::unit_name::{Needed, Repositories, UnitName, UnitOrIssue};
 use find::find;
-use log::show_log;
+use log::{show_log, show_tables};
 use reports::{show_decisions, tools_in_log};
 use submit::{Submission, submit};
 use tracker_command::execute_tracker;
@@ -121,7 +121,11 @@ pub fn execute(
             level,
             limit,
             sql,
+            tables,
         } => {
+            if let Some(name) = tables {
+                return show_tables(name.as_deref(), state_dir, out).map(|()| ExitCode::SUCCESS);
+            }
             let filter = logdb::Filter {
                 name: name.clone(),
                 unit: unit

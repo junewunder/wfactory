@@ -94,6 +94,10 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
         by: &[only(HARNESS, "lists::")],
     },
     Judged {
+        files: &["crates/store/src/schema.rs"],
+        by: &[only("-p logdb --lib", "tables::")],
+    },
+    Judged {
         files: &["crates/harness/src/main.rs"],
         by: &[whole("-p xtask --test additions")],
     },
