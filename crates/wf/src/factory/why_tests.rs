@@ -297,6 +297,7 @@ impl World {
             default_branch: self.factory.default_branch(),
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             answer_by: None,
+            guards: Vec::new(),
             owner_jobs: Vec::new(),
             out: Output::of(false),
         };

@@ -224,6 +224,7 @@ impl World {
             },
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             answer_by: None,
+            guards: Vec::new(),
             owner_jobs: Vec::new(),
             out: crate::output::Output::of(false),
         })

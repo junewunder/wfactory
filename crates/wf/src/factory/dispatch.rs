@@ -414,6 +414,7 @@ impl Factory {
             default_branch: self.default_branch(),
             memory_reserve: *self.memory_reserve,
             answer_by: None,
+            guards: self.guards.clone(),
             owner_jobs: self.owner_jobs.clone(),
             issue_queues: self.issue_queues(),
             out,

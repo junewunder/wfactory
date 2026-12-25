@@ -5,6 +5,7 @@ mod git;
 mod git_words;
 pub mod kept;
 pub mod no_verify;
+pub mod tried;
 pub mod uncommitted;
 
 use wf::guard::Guard;

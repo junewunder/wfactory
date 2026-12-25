@@ -194,6 +194,7 @@ fn the_tool_the_import_and_status_all_follow_the_factorys_one_setting() {
             default_branch: crate::hand::DefaultBranch::default(),
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             answer_by: None,
+            guards: Vec::new(),
             out: crate::output::Output::of(false),
         }
         .issue_needs(QUEUE)

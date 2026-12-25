@@ -10,9 +10,12 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+facts.workspace = true
 jiff.workspace = true
 lane.workspace = true
+logdb.workspace = true
 proof.workspace = true
+secrets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

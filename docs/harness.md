@@ -735,6 +735,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A guard that fails, panics or runs over the limit lets the call through and logs `guard.failed`; one that answers logs `guard.fired`.
      It is asked again at the next call, however often it failed.
      Hold `wf::guard::faults(factory.guards())` empty in a test: it tries each guard on its own examples.
+     Before you switch a guard on, see what it does to the calls you did not think of: `guards::tried::register` adds `guards try NAME`, which asks a declared guard about every recorded call of past sessions.
+     It judges a call by its words and its folder and never calls `looks_again`, so let the pattern itself read nothing from the disk.
    - a person who reads only the session's own account of what it checked → `Factory::tells_the_person_what_was_checked`.
      At a stop the person sees one line that names what passed on these files, what failed and what was not checked and why, and the session is told nothing of it.
      It is read from the same record as `verified`; with more than four checks it gives counts and names only those that failed or never ran.

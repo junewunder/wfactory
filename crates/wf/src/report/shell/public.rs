@@ -14,6 +14,21 @@ const QUOTED: &str = "<str>";
 const ONLY_ASSIGNS: &str = "<assignment>";
 const HIDDEN: &str = "<arg>";
 const ENDS_THE_FLAGS: &str = "--";
+const NUMBER: &str = "<n>";
+const FLAG_VALUE: &str = "<v>";
+const HEREDOC: &str = "<<EOF";
+const STANDS_FOR: [(&str, &str); 10] = [
+    (HEREDOC, "<<<'some text'"),
+    (OUTSIDE, "/elsewhere"),
+    (UNCLEAR_PATH, "a/path"),
+    (UNKNOWN_PROGRAM, "some-program"),
+    (UNKNOWN_FLAG, "--some-flag"),
+    (QUOTED, "'some text'"),
+    (ONLY_ASSIGNS, "NAME=value"),
+    (HIDDEN, "word"),
+    (NUMBER, "1"),
+    (FLAG_VALUE, "value"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Operands {
@@ -711,7 +726,7 @@ pub struct PublicCommand {
     pub paths: BTreeSet<String>,
 }
 
-fn normal(path: &Path) -> PathBuf {
+pub(crate) fn normal(path: &Path) -> PathBuf {
     let mut found = PathBuf::new();
     for component in path.components() {
         match component {
@@ -723,6 +738,16 @@ fn normal(path: &Path) -> PathBuf {
         }
     }
     found
+}
+
+impl PublicCommand {
+    pub fn as_a_command(&self) -> String {
+        STANDS_FOR
+            .iter()
+            .fold(self.text.clone(), |text, (hidden, word)| {
+                text.replace(hidden, word)
+            })
+    }
 }
 
 fn climbs(path: &Path) -> bool {
@@ -1003,7 +1028,7 @@ impl PublicShell {
                 let next = if is_flag(its_own) {
                     self.flag(its_own, None, place)
                 } else {
-                    String::from("<n>")
+                    String::from(NUMBER)
                 };
                 push(&mut shown, next);
                 words = rest;
@@ -1042,7 +1067,7 @@ impl PublicShell {
         parts.push(self.program(program, place));
         self.arguments(program, args, place, &mut parts);
         if simple.heredoc.is_some() {
-            parts.push(String::from("<<EOF"));
+            parts.push(String::from(HEREDOC));
         }
         if simple.here_string.is_some() {
             parts.push(format!("<<<{QUOTED}"));
@@ -1259,6 +1284,24 @@ mod tests {
             let public = shell.command_with_its_paths(command);
             assert_eq!(Vec::from_iter(&public.paths), paths, "{command}");
             assert_eq!(public.text, shown(command));
+        }
+    }
+
+    #[test]
+    fn a_public_form_reads_as_a_command_again_with_a_word_for_each_one_hidden() {
+        for (command, public) in [
+            (
+                "git commit -m 'acme' --no-verify > /elsewhere/acme.log",
+                "git commit -m 'some text' --no-verify >/elsewhere",
+            ),
+            (
+                "acme-deploy --acme=1 -uacme 7; cat <<'X'\nacme\nX",
+                "some-program --some-flag=value -uvalue 1; cat <<<'some text'",
+            ),
+        ] {
+            let shown =
+                PublicShell::starting_in(Path::new("/w/t1")).command_with_its_paths(command);
+            assert_eq!(shown.as_a_command(), public, "{command}");
         }
     }
 

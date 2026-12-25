@@ -515,10 +515,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "facts",
  "jiff",
  "lane",
+ "logdb",
  "proof",
  "same-features",
+ "secrets",
  "serde",
  "serde_json",
  "store",

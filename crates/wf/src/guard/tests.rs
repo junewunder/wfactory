@@ -280,3 +280,65 @@ fn a_guard_with_a_blank_no_example_or_a_wrong_one_is_named_with_what_to_correct(
         "{twice:?}"
     );
 }
+
+#[test]
+fn a_past_call_is_judged_by_its_words_and_not_by_what_is_on_the_disk_today() {
+    let today = tempfile::tempdir().unwrap();
+    let checkout = today.path().canonicalize().unwrap();
+    std::fs::create_dir_all(checkout.join("made/.git")).unwrap();
+    std::os::unix::fs::symlink("elsewhere", checkout.join("made/linked")).unwrap();
+    let at_the_time = |guard: &Guard, moment| {
+        let event = Event {
+            folder: checkout.clone(),
+            moment: Moment::BeforeTool(moment),
+            ..Example::runs("").event()
+        };
+        guard
+            .on_a_past_call(&event, std::slice::from_ref(&checkout))
+            .unwrap()
+    };
+    let edits = |path: &str| App::ClaudeCode.call_that_edits(Path::new(path));
+    let made = guard(
+        "made",
+        Answer::Warn,
+        Pattern::Edits(vec![String::from("made/**")]),
+    );
+    assert_eq!(at_the_time(&made, edits("made/linked/a")), InThePast::Stops);
+    assert_eq!(
+        at_the_time(&made, edits("made/../a")),
+        InThePast::LetsItThrough
+    );
+    let in_a_folder_gone_today = guard(
+        "gone",
+        Answer::Warn,
+        Pattern::Where(|asked| {
+            asked.ran_in_folders().iter().any(|found| {
+                found.ran.program == "fold"
+                    && found
+                        .folder
+                        .as_ref()
+                        .is_some_and(|folder| folder.ends_with("gone"))
+            })
+        }),
+    );
+    let folds = App::ClaudeCode.call_that_runs("cd gone && fold");
+    assert_eq!(
+        at_the_time(&in_a_folder_gone_today, folds),
+        InThePast::Stops
+    );
+}
+
+#[test]
+fn a_guard_that_looks_again_is_not_asked_to_about_a_past_call() {
+    let looks = Guard {
+        looks_again: Some(|_, _| panic!("it looked at today's state")),
+        ..guard("looks", Answer::Refuse, runs("fold", &[]))
+    };
+    for (command, wanted) in [
+        ("fold", InThePast::DependsOnTheStateThen),
+        ("echo fold", InThePast::LetsItThrough),
+    ] {
+        let event = Example::runs(command).event();
+        assert_eq!(looks.on_a_past_call(&event, &[]).unwrap(), wanted);
+    }
+}

@@ -442,6 +442,10 @@ const WRITERS: &[(&str, Words)] = &[
         Words::NotKept("files of the checkout, put back where they were"),
     ),
     (
+        "crates/guards/src/tried/case.rs",
+        Words::NotKept("the public words of one call, in a file someone asks for"),
+    ),
+    (
         "crates/harness/src/chosen_tests.rs",
         Words::NotKept("the git directory of the work tree, which goes with the tree"),
     ),
@@ -564,6 +568,7 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
         "crates/follow-ups/src/transcript.rs",
         Some(&follow_ups::FOLLOW_UPS),
     ),
+    ("crates/guards/src/tried/past_calls.rs", None),
     ("crates/lane/src/claude.rs", None),
     ("crates/lane/src/claude_calls.rs", None),
     ("crates/lane/src/lib.rs", None),

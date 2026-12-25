@@ -1,3 +1,5 @@
+mod past;
+
 use std::any::Any;
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
@@ -12,7 +14,12 @@ use globset::GlobBuilder;
 use crate::hand::Hand;
 use crate::hook::hearing::{Ask, Asking, Failure};
 use crate::hook::{self, App, Call, Event, Moment};
-use crate::report::shell::{Ran, RanIn, Variables, everything_ran, everything_ran_from, pipelines};
+use crate::report::shell::{
+    Ran, RanIn, Variables, everything_ran, everything_ran_from, everything_ran_in_the_past,
+    everything_ran_in_the_past_from, pipelines,
+};
+
+pub use self::past::InThePast;
 
 pub type LooksAgain = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<Found>>;
 
@@ -76,6 +83,7 @@ pub struct Asked<'a> {
     ran: OnceCell<Vec<Ran>>,
     edits: OnceCell<Option<Edited>>,
     answer_by: Option<Instant>,
+    checkouts_then: Option<&'a [PathBuf]>,
 }
 
 struct Edited {
@@ -142,6 +150,7 @@ impl<'a> Asked<'a> {
                 ran: OnceCell::new(),
                 edits: OnceCell::new(),
                 answer_by,
+                checkouts_then: None,
             }),
             _ => None,
         }
@@ -167,15 +176,21 @@ impl<'a> Asked<'a> {
     pub fn ran(&self) -> &[Ran] {
         self.ran.get_or_init(|| {
             self.command().map_or_else(Vec::new, |command| {
-                everything_ran(&pipelines(command), Variables::new())
+                let pipelines = pipelines(command);
+                match self.checkouts_then {
+                    Some(_) => everything_ran_in_the_past(&pipelines, Variables::new()),
+                    None => everything_ran(&pipelines, Variables::new()),
+                }
             })
         })
     }
 
     pub fn ran_in_folders(&self) -> Vec<RanIn> {
-        self.command().map_or_else(Vec::new, |command| {
-            everything_ran_from(command, &self.event.folder)
-        })
+        self.command()
+            .map_or_else(Vec::new, |command| match self.checkouts_then {
+                Some(_) => everything_ran_in_the_past_from(command, &self.event.folder),
+                None => everything_ran_from(command, &self.event.folder),
+            })
     }
 
     pub fn edited_file(&self) -> Option<&Path> {
@@ -190,6 +205,9 @@ impl<'a> Asked<'a> {
         self.edits
             .get_or_init(|| {
                 let named = self.event.app.edited_file(self.call)?;
+                if let Some(checkouts) = self.checkouts_then {
+                    return Some(Edited::in_the_past(named, &self.event.folder, checkouts));
+                }
                 let file = resolved(self.event.folder.join(named));
                 let top = file
                     .ancestors()
@@ -405,7 +423,7 @@ impl Guard {
         })
     }
 
-    fn matches_example(&self, example: &Example) -> anyhow::Result<bool> {
+    pub fn matches_example(&self, example: &Example) -> anyhow::Result<bool> {
         let event = example.event();
         unless_it_panics(|| {
             Asked::of(&event, None).map_or(Ok(false), |asked| self.stops.matches(&asked))

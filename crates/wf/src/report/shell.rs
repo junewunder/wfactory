@@ -9,6 +9,7 @@ mod scope;
 
 pub use exit::{ToldByExit, told_by_exit};
 pub use places::{Placed, is_complete, placed, words_that_run};
+pub(crate) use public::normal;
 pub use public::{PublicCommand, PublicShell};
 use scope::Item;
 pub use scope::{Ran, Scope, Set, Variables, assigned_by, program_named};
@@ -1372,12 +1373,24 @@ impl<'a> Step<'a> {
 }
 
 pub fn everything_ran(pipelines: &[Pipeline], variables: Variables) -> Vec<Ran> {
+    ran_in_pipelines(pipelines, variables, Path::is_dir)
+}
+
+pub(crate) fn everything_ran_in_the_past(pipelines: &[Pipeline], variables: Variables) -> Vec<Ran> {
+    ran_in_pipelines(pipelines, variables, was_there)
+}
+
+fn was_there(_: &Path) -> bool {
+    true
+}
+
+fn ran_in_pipelines(pipelines: &[Pipeline], variables: Variables, is_there: IsThere) -> Vec<Ran> {
     let steps = pipelines.iter().map(|pipeline| Step {
         commands: &pipeline.commands,
         subshells: &[],
         can_move_the_shell: false,
     });
-    ran_in_steps(steps, Scope::from(variables), None, Path::is_dir)
+    ran_in_steps(steps, Scope::from(variables), None, is_there)
         .into_iter()
         .map(|found| found.ran_in.ran)
         .collect()
@@ -1389,6 +1402,15 @@ pub fn everything_ran_from(command: &str, folder: &Path) -> Vec<RanIn> {
         Scope::default(),
         Some(folder.to_path_buf()),
         Path::is_dir,
+    )
+}
+
+pub(crate) fn everything_ran_in_the_past_from(command: &str, folder: &Path) -> Vec<RanIn> {
+    ran_by_text(
+        command,
+        Scope::default(),
+        Some(folder.to_path_buf()),
+        was_there,
     )
 }
 

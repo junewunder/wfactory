@@ -63,6 +63,7 @@ impl Factory {
                     memory_reserve,
                     owner_jobs,
                     issue_queues,
+                    guards,
                 ) = (
                     every.run.clone(),
                     state_dir.to_path_buf(),
@@ -74,6 +75,7 @@ impl Factory {
                     *self.memory_reserve,
                     self.owner_jobs.clone(),
                     self.issue_queues(),
+                    self.guards.clone(),
                 );
                 let factory = self.name.clone();
                 let run = by_hand.taken.clone();
@@ -92,6 +94,7 @@ impl Factory {
                             default_branch,
                             memory_reserve,
                             answer_by: None,
+                            guards,
                             owner_jobs,
                             issue_queues,
                             out,
