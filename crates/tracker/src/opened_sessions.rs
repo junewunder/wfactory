@@ -153,6 +153,33 @@ pub fn opened_session(
     .transpose()
 }
 
+pub fn opened_session_of(
+    conn: &Connection,
+    id: OpenedSessionId,
+) -> Result<Option<OpenedSession>, Error> {
+    conn.query_row(
+        &format!("SELECT {COLUMNS} FROM opened_session WHERE id = ?1"),
+        [id.0],
+        OpenedRow::read,
+    )
+    .optional()?
+    .map(OpenedRow::into_opened)
+    .transpose()
+}
+
+pub fn sessions_of_process(
+    conn: &Connection,
+    app: &str,
+    process: Process,
+) -> Result<Vec<String>, Error> {
+    let mut sessions = conn.prepare_cached(
+        "SELECT session FROM opened_session WHERE app = ?1 AND pid = ?2 AND process_started = ?3",
+    )?;
+    let sessions =
+        sessions.query_map(params![app, process.pid, process.started], |row| row.get(0))?;
+    Ok(sessions.collect::<Result<_, _>>()?)
+}
+
 pub fn opened_sessions(conn: &Connection) -> Result<Vec<OpenedSession>, Error> {
     select(conn, "ORDER BY id")
 }

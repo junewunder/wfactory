@@ -134,13 +134,7 @@ impl Record<'_> {
             return Ok(ChangedBefore::No);
         }
         let file = self.tree.folder().join(place);
-        let now_there = file.symlink_metadata().is_ok();
-        let changed = match found {
-            Content::Deleted => now_there,
-            _ if !now_there => true,
-            Content::Blob(blob) => now.blobs.get(place) != Some(blob),
-            Content::NotHashed => content::is_changed_after(&file, self.look.looked_at)?,
-        };
+        let changed = content::differs(&file, found, now.blobs.get(place), self.look.looked_at)?;
         Ok(if changed {
             ChangedBefore::AndSince
         } else {

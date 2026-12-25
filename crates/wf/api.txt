@@ -28,6 +28,7 @@ const SHARED_SCOPE: &str
 const Submitter::ALL: [Submitter; _], in impl Submitter
 const first_look::HANDLER: hook::Handler
 const guard::REFUSALS_DIR: &str
+const last_look::HANDLER: hook::Handler
 const report::BASH_TOOL: &str
 const report::EDIT_TOOLS: [&str; _]
 const report::GREP_TOOL: &str
@@ -48,6 +49,7 @@ const report::shell::SEARCHES: [&str; _]
 const start::BRANCH: start::StartLine
 const start::DEFAULT_START_TEXT_BYTES: usize
 const start::DISTANCE: start::StartLine
+const start::LEFT: start::StartLine
 const start::START_TEXT: &str
 const start::UNCOMMITTED: start::StartLine
 const start::WORK: start::StartLine
@@ -1690,6 +1692,8 @@ field tracker::error::Error::CorruptGrant::why: serde_json::Error
 field tracker::error::Error::CorruptLaneWait::column: &'static str
 field tracker::error::Error::CorruptLaneWait::id: i64
 field tracker::error::Error::CorruptLaneWait::value: String
+field tracker::error::Error::CorruptLastLook::id: i64
+field tracker::error::Error::CorruptLastLook::looked_at: i64
 field tracker::error::Error::CorruptMessage::column: &'static str
 field tracker::error::Error::CorruptMessage::id: i64
 field tracker::error::Error::CorruptMessage::value: String
@@ -6496,6 +6500,7 @@ variant tracker::error::Error::CorruptCheckRun {}
 variant tracker::error::Error::CorruptFirstLook {}
 variant tracker::error::Error::CorruptGrant {}
 variant tracker::error::Error::CorruptLaneWait {}
+variant tracker::error::Error::CorruptLastLook {}
 variant tracker::error::Error::CorruptMessage {}
 variant tracker::error::Error::CorruptOpenedSession {}
 variant tracker::error::Error::CorruptPlannedCommand {}

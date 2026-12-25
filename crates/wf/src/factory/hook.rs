@@ -1,5 +1,5 @@
 use std::cell::LazyCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,6 +19,7 @@ use crate::hook::missing_tools;
 use crate::hook::reply::Reply;
 use crate::hook::standing::Standings;
 use crate::hook::{Answer, Concerns, Event, Handler, Limits, Moment, StateDir, Step};
+use crate::last_look::AskedBy;
 use crate::mcp::ToolsOffered;
 use crate::opened::{Mark, Opened};
 use crate::output;
@@ -197,7 +198,7 @@ impl Factory {
                 opened.record_beside(&event, top, state_dir, clock())
             });
             let known = there_before_the_recording.then_some(database);
-            let start_lines = self.ask_start_lines(&event, known, clock(), limit);
+            let start_lines = self.ask_start_lines(&event, state_dir, known, clock(), limit);
             let issue_news =
                 tells_of_issues.then(|| self.ask_issue_news(named, &event, &surroundings));
             let hearing = hearing::hear(&asked, issue_news, &event, &surroundings, limit);
@@ -321,6 +322,7 @@ impl Factory {
     fn ask_start_lines(
         &self,
         event: &Event,
+        state_dir: &Path,
         database: Option<PathBuf>,
         now: Timestamp,
         limit: Duration,
@@ -335,7 +337,12 @@ impl Factory {
             now,
             wait,
         )
-        .knowing_the_units_in(database, AskingSession::of(event));
+        .knowing_the_units_in(database, AskingSession::of(event))
+        .asked_by(Opened::by_a_hook(event).map(|_| AskedBy {
+            app: event.app,
+            session: event.session.clone(),
+            state_dir: state_dir.to_path_buf(),
+        }));
         Some(start::ask(&self.start_lines, &start, wait))
     }
 }

@@ -78,21 +78,25 @@ fn uncommitted(start: &Start) -> anyhow::Result<Says> {
     if names.is_empty() {
         return Ok(Says::InTheFirstLine(String::from("Nothing uncommitted.")));
     }
+    let files = if names.len() == 1 { "file" } else { "files" };
+    Ok(Says::OnItsOwnLine(format!(
+        "{} {files} uncommitted: {}.",
+        names.len(),
+        some_of(&names)
+    )))
+}
+
+pub(super) fn some_of(names: &[impl AsRef<str>]) -> String {
     let shown: Vec<String> = names
         .iter()
         .take(NAMES_SHOWN)
-        .map(|name| last_chars(name, NAME_CHARS))
+        .map(|name| last_chars(name.as_ref(), NAME_CHARS))
         .collect();
-    let files = if names.len() == 1 { "file" } else { "files" };
     let more = match names.len() - shown.len() {
         0 => String::new(),
         more => format!(" and {more} more"),
     };
-    Ok(Says::OnItsOwnLine(format!(
-        "{} {files} uncommitted: {}{more}.",
-        names.len(),
-        shown.join(", ")
-    )))
+    format!("{}{more}", shown.join(", "))
 }
 
 fn distance(start: &Start) -> anyhow::Result<Says> {
@@ -231,7 +235,7 @@ fn seconds(text: &str) -> anyhow::Result<Timestamp> {
         .with_context(|| format!("cannot read git's time {text:?}"))
 }
 
-fn ago(now: Timestamp, at: Timestamp) -> String {
+pub(super) fn ago(now: Timestamp, at: Timestamp) -> String {
     format!("{} ago", lane::age_in_words(now.duration_since(at)))
 }
 

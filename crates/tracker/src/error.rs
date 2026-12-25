@@ -478,6 +478,8 @@ pub enum Error {
     },
     #[error("first look {id}: looked_at holds {looked_at}, which is not a valid time")]
     CorruptFirstLook { id: i64, looked_at: i64 },
+    #[error("last look {id}: looked_at holds {looked_at}, which is not a valid time")]
+    CorruptLastLook { id: i64, looked_at: i64 },
     #[error(transparent)]
     Store(store::Error),
     #[error("the state database: {0}")]
