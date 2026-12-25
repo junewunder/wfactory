@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -48,6 +49,30 @@ struct Kept {
 fn runtime_service_dir() -> PathBuf {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").expect("a systemd user session");
     PathBuf::from(runtime).join("systemd").join("user")
+}
+
+fn toy_without_the_symbols_each_start_would_hash() -> PathBuf {
+    static STRIPPED: OnceLock<PathBuf> = OnceLock::new();
+    STRIPPED
+        .get_or_init(|| {
+            let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("up");
+            std::fs::create_dir_all(&dir).unwrap();
+            let made = tempfile::tempdir_in(&dir).unwrap();
+            let partial = made.path().join("toy");
+            let stripped = Command::new("strip")
+                .arg("-o")
+                .args([&partial, &PathBuf::from(env!("CARGO_BIN_EXE_toy"))])
+                .output()
+                .unwrap();
+            assert!(stripped.status.success(), "{stripped:?}");
+            let beside = made.path().join("toy-landing-tests");
+            std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_toy-landing-tests"), &beside).unwrap();
+            std::fs::rename(&beside, dir.join("toy-landing-tests")).unwrap();
+            let toy = dir.join("toy");
+            std::fs::rename(&partial, &toy).unwrap();
+            toy
+        })
+        .clone()
 }
 
 const MOST_PLANNED: i64 = 4;
@@ -97,7 +122,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             _dir: dir,
             root,
             repo: seeded.repo,
-            exe: PathBuf::from(env!("CARGO_BIN_EXE_toy")),
+            exe: toy_without_the_symbols_each_start_would_hash(),
             scoped: false,
         };
         kept.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
@@ -181,7 +206,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             _dir: dir,
             root,
             repo: seeded.repo,
-            exe: PathBuf::from(env!("CARGO_BIN_EXE_toy")),
+            exe: toy_without_the_symbols_each_start_would_hash(),
             scoped: true,
         };
         let payload = format!(r#"{{"function":"{strays}"}}"#);
@@ -216,7 +241,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
     }
 
     fn install(&self, marked: &[u8]) {
-        let mut image = std::fs::read(env!("CARGO_BIN_EXE_toy")).unwrap();
+        let mut image = std::fs::read(toy_without_the_symbols_each_start_would_hash()).unwrap();
         image.extend_from_slice(marked);
         let partial = self.exe.with_file_name(".toy.partial");
         os::write_program(&partial, image).unwrap();
@@ -1294,8 +1319,12 @@ fn a_session_runs_on_and_lands_during_a_hold_and_the_free_lane_claims_again_afte
         (&"owner".into(), &"a game".into())
     );
     kept.json(&["tracker", "unpark", "2"]);
-    until(&kept, "the free lane runs", || kept.member(2).is_some());
-    let free = kept.running_member(2);
+    let holder: String = kept.read("SELECT holder FROM unit WHERE id = 1");
+    let free_seat = if holder == "lane-1" { 2 } else { 1 };
+    until(&kept, "the free lane runs", || {
+        kept.member(free_seat).is_some()
+    });
+    let free = kept.running_member(free_seat);
     until(&kept, "the free lane looks twice at the hold", || {
         kept.output_of(&free).matches("lane.claims_held").count() >= 2
     });
@@ -1311,7 +1340,11 @@ fn a_session_runs_on_and_lands_during_a_hold_and_the_free_lane_claims_again_afte
         kept.started("clamp")
     });
     assert!(kept.status()["held_by_hand"].is_null());
-    assert_eq!(kept.running_member(2), free, "the hold restarted no lane");
+    assert_eq!(
+        kept.running_member(free_seat),
+        free,
+        "the hold restarted no lane"
+    );
 }
 
 #[test]

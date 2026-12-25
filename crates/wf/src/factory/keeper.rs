@@ -65,7 +65,7 @@ impl Factory {
             };
             hook(&mut hand)
         };
-        let file_build = |file: &Path| os::Build::of_file(file);
+        let file_build = |file: &Path| os::Build::of_program_to_start(file);
         let mut keeper = lane::Keeper::new(
             &mut store,
             &os,
