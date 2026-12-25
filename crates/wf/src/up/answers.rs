@@ -200,28 +200,6 @@ pub fn logout_warning(lingering: &Lingering) -> Option<String> {
     }
 }
 
-#[derive(Debug, Serialize)]
-pub struct DownLine {
-    pub run: Run,
-    pub now: bool,
-}
-
-impl Render for DownLine {
-    fn human(&self) -> String {
-        if self.now {
-            format!(
-                "run {}: stopping now; sessions still running are stopped without counting their attempt",
-                self.run.id
-            )
-        } else {
-            format!(
-                "run {}: lanes stop claiming; sessions still running and units still waiting get {:#} to finish",
-                self.run.id, self.run.grace
-            )
-        }
-    }
-}
-
 #[derive(serde::Serialize)]
 pub struct Resized(pub Run);
 impl Render for Resized {

@@ -138,7 +138,7 @@ impl Lanes {
         let until = run.until?;
         let before = |at: Timestamp| at.as_millisecond().saturating_sub(1);
         if unit.state != State::Queued {
-            return Some(before(until.saturating_add(run.grace).unwrap_or(until)));
+            return run.grace_ends().map(before);
         }
         let expected = rules.expected.get(&unit.kind).copied().unwrap_or_default();
         Some(

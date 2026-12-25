@@ -141,7 +141,7 @@ impl Preview {
     }
 }
 
-fn state_as_text<S: serde::Serializer>(state: &State, to: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn state_as_text<S: serde::Serializer>(state: &State, to: S) -> Result<S::Ok, S::Error> {
     to.serialize_str(&state.to_string())
 }
 

@@ -678,7 +678,7 @@ fn status_gives_a_seats_next_try_and_none_when_the_run_stops_first_or_only_up_br
     );
     let json = serde_json::to_value(&shown).unwrap();
     assert_eq!(json["lanes"][0]["next_try"], next.to_string());
-    Runs::new(&mut store).down(false, at(7)).unwrap();
+    Runs::new(&mut store).down(None, at(7)).unwrap();
     assert_eq!(show(&mut store, 8).lanes[0].next_try, None);
 }
 
@@ -1037,7 +1037,9 @@ fn news_up_to_a_time_starts_at_the_run_open_then_and_lists_what_is_not_as_of_the
         )
         .unwrap();
     up(&mut store, 31);
-    let down = Runs::new(&mut store).down(true, at(40)).unwrap();
+    let down = Runs::new(&mut store)
+        .down(Some(jiff::SignedDuration::ZERO), at(40))
+        .unwrap();
     assert!(Runs::new(&mut store).close(&down, || at(40)).unwrap());
     let shown = read_news_up_to(&store, None, at(20), at(200), &BTreeMap::new()).unwrap();
     let text = crate::output::Render::human(&shown);
@@ -1128,7 +1130,9 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
                 .unwrap();
         }),
         (NewsKind::RunEnded, |store| {
-            let down = Runs::new(store).down(true, at(20)).unwrap();
+            let down = Runs::new(store)
+                .down(Some(jiff::SignedDuration::ZERO), at(20))
+                .unwrap();
             assert!(Runs::new(store).close(&down, || at(20)).unwrap());
         }),
         (NewsKind::LandingStalled, |store| {

@@ -135,7 +135,7 @@ fn a_goal_lane_ends_with_its_run_and_the_next_run_has_none() {
     let (_dir, mut store, run) = opened();
     start(&mut store, 1);
     let mut runs = Runs::new(&mut store);
-    runs.down(true, at(2)).unwrap();
+    runs.down(Some(jiff::SignedDuration::ZERO), at(2)).unwrap();
     let open = runs.get(run).unwrap();
     assert!(runs.close(&open, || at(3)).unwrap());
     assert_eq!(runs.goal_lanes(run).unwrap()[0].state, State::Ended);
