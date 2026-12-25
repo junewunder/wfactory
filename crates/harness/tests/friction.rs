@@ -50,14 +50,7 @@ fn friction_command(state: &Path, args: &[&str]) -> Command {
         .current_dir(state)
         .env("WF_STATE_DIR", state)
         .env(lane::CONFIG_DIR_VAR, state.join("claude"))
-        .env("WF_GITHUB_FILE", state.join("github.json"))
-        .env_remove("WFACTORY_CODEX_MODEL")
-        .env_remove("WFACTORY_CODEX_SHARE")
-        .env_remove("WFACTORY_CODEX_REVIEWS")
-        .env_remove("WFACTORY_RED_BASE")
-        .env_remove("WFACTORY_CHOSEN_TESTS")
-        .env_remove("WFACTORY_SECOND_ARM")
-        .env_remove("WFACTORY_SECOND_ARM_SHARE");
+        .env("WF_GITHUB_FILE", state.join("github.json"));
     command
 }
 

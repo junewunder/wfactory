@@ -344,7 +344,7 @@ impl Worker for AnotherLaneFailedMeanwhile<'_> {
         self.inner.plan()
     }
 
-    fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
+    fn command(&self, prompt: &str, env: &SessionEnv) -> Result<Vec<String>, String> {
         self.inner.command(prompt, env)
     }
 

@@ -2494,13 +2494,21 @@ def hooks_in(folder):
 if args == ["--version"]:
     print("codex-cli 0.1.0")
 elif args == ["exec", "--help"]:
+    (root / "is-checked").touch()
     print("--json" if (root / "codex-is-old").exists() else "--json --dangerously-bypass-hook-trust")
 elif args[0] == "app-server":
+    if (root / "tells-its-hooks-only-to-the-check").exists():
+        if not (root / "is-checked").exists():
+            (root / "told-nothing").touch()
+            sys.exit(1)
+        (root / "is-checked").unlink()
+    config = tomllib.loads((home / "config.toml").read_text())
+    lists = args[1:] == ["--enable", "hooks"] or config["features"]["hooks"]
     for line in sys.stdin:
         asked = json.loads(line)
         if asked["method"] == "hooks/list":
             [cwd] = asked["params"]["cwds"]
-            there = hooks_in(home) + hooks_in(Path(cwd) / ".codex")
+            there = hooks_in(home) + hooks_in(Path(cwd) / ".codex") if lists else []
             hooks = [{"key": key, "command": command, "isManaged": False} for key, command in there]
             print(json.dumps({"id": asked["id"], "result": {"data": [{"cwd": cwd, "hooks": hooks}]}}), flush=True)
 else:
@@ -2509,9 +2517,7 @@ else:
     if "hooks" not in after("--disable") and "--dangerously-bypass-hook-trust" in args:
         [given] = [tomllib.loads(set)["hooks"] for set in after("-c") if set.startswith("hooks=")]
         state = given.pop("state")
-        there = hooks_in(home)
-        if "--ignore-user-config" not in args:
-            there += hooks_in(Path.cwd() / ".codex")
+        there = hooks_in(home) + hooks_in(Path.cwd() / ".codex")
         runs = [command for key, command in there if state.get(key, {}).get("enabled", True)]
         runs += [group["hooks"][0]["command"] for group in given["SessionStart"]]
     told = [
@@ -2542,6 +2548,11 @@ impl CodexWithHooksAround {
             let hooks = serde_json::json!({"hooks": {"SessionStart": [{"hooks": [hook]}]}});
             std::fs::write(folder.join("hooks.json"), hooks.to_string()).unwrap();
         }
+        std::fs::write(
+            toy.root.join("codex-home/config.toml"),
+            "[features]\nhooks = false\n",
+        )
+        .unwrap();
         git(&toy.repo, &["add", "-f", ".codex/hooks.json"]);
         git(&toy.repo, &["commit", "-qm", "Add a hook of the checkout"]);
         git(&toy.repo, &["push", "-q", "origin", "HEAD:main"]);
@@ -2614,6 +2625,22 @@ fn a_lanes_codex_session_runs_no_hook_without_the_setting() {
         around.hooks_ran()["runs"],
         serde_json::json!([]),
         "{output:?}"
+    );
+}
+
+#[test]
+fn a_codex_that_stops_telling_its_hooks_after_the_check_starts_no_session() {
+    let around = CodexWithHooksAround::new();
+    let at = |name: &str| around.toy.root.join(name);
+    std::fs::write(at("tells-its-hooks-only-to-the-check"), "").unwrap();
+    let output = around.lane(true);
+    assert!(at("told-nothing").exists(), "{output:?}");
+    assert!(!at("hooks-ran").exists(), "{output:?}");
+    assert_eq!(around.toy.units()[0]["state"], "queued", "{output:?}");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        said.contains("Codex did not say which hooks it would run"),
+        "{said}"
     );
 }
 

@@ -108,13 +108,6 @@ impl Checkout {
             .env_remove("WF_UNIT")
             .env_remove("WF_ATTEMPT")
             .env_remove("WF_EFFECT")
-            .env_remove("WFACTORY_CODEX_MODEL")
-            .env_remove("WFACTORY_CODEX_SHARE")
-            .env_remove("WFACTORY_CODEX_REVIEWS")
-            .env_remove("WFACTORY_RED_BASE")
-            .env_remove("WFACTORY_CHOSEN_TESTS")
-            .env_remove("WFACTORY_SECOND_ARM")
-            .env_remove("WFACTORY_SECOND_ARM_SHARE")
             .output()
             .unwrap()
     }

@@ -13,7 +13,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use test_services::{RUNTIME_DIR_ENV, StandIn, command_in_world};
+use test_services::{RUNTIME_DIR_ENV, StandIn, command_in_world, is_a_factorys_setting};
 
 pub const COMMAND_TIME_LIMIT: Duration = Duration::from_secs(240);
 
@@ -29,19 +29,6 @@ const SET_BY_A_SURROUNDING_FACTORY: &[&str] = &[
     "WF_SUBMIT",
     lane::CLAUDE_SESSION_VAR,
     lane::T3_THREAD_VAR,
-    "WFACTORY_CODEX_MODEL",
-    "WFACTORY_CODEX_SHARE",
-    "WFACTORY_CODEX_REVIEWS",
-    "WFACTORY_CODEX_HOOKS",
-    "WFACTORY_CLAUDE_EFFORT",
-    "WFACTORY_CODEX_EFFORT",
-    "WFACTORY_RED_BASE",
-    "WFACTORY_CHOSEN_TESTS",
-    "WFACTORY_SECOND_ARM",
-    "WFACTORY_SECOND_ARM_SHARE",
-    "WFACTORY_TRIAL",
-    "WFACTORY_TRIAL_ARM",
-    "WFACTORY_TRIAL_WORKER",
 ];
 
 fn config_with_no_machine_limits(world: &Path) -> PathBuf {
@@ -287,7 +274,10 @@ submits || submits"#,
     pub fn runs_a_trial(&self, base: &str, assignment: &Path, world: &Path) -> cases::TrialEnded {
         let state = self.at("state");
         let mut caller_env: BTreeMap<OsString, OsString> = std::env::vars_os()
-            .filter(|(name, _)| !SET_BY_A_SURROUNDING_FACTORY.iter().any(|set| name == *set))
+            .filter(|(name, _)| {
+                !is_a_factorys_setting(name)
+                    && !SET_BY_A_SURROUNDING_FACTORY.iter().any(|set| name == *set)
+            })
             .collect();
         for (name, value) in [
             ("PATH", self.path()),

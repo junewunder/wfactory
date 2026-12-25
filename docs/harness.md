@@ -859,6 +859,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    A lane's Codex session starts with hooks off, unless its worker is built with `Codex::runs_the_factorys_hooks`.
    Then a work session runs wf's own hook and a reviewer none, and wf switches off each other hook Codex lists: the person's own, and those of the checkout, which the session could edit.
    It needs a Codex with `--dangerously-bypass-hook-trust`; `up` and `lane` start nothing with an older one, or where an administrator's managed hooks cannot be switched off.
+   Codex is asked for its hooks again as each session starts, and one that does not answer then starts no session.
    `recaps::register_hook` writes recaps of Claude Code sessions only, since it reads their transcript.
    A session opened in Codex gets the tools from the `.codex/config.toml` that `mcp --install` writes where the repo's `.codex` folder holds more than wf's hooks or `--app codex` asks for it.
    A check or tool of the factory's own that reads a variable needs its name added to `env_vars` there, since Codex starts a server without the variables that list leaves out; a later install keeps it.

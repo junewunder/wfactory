@@ -25,6 +25,9 @@ pub const CODEX_HOOK_EVENTS: [(&str, Option<u64>); 6] = [
 
 pub(crate) const BYPASSES_TRUST: &str = "--dangerously-bypass-hook-trust";
 
+pub(crate) const NO_SESSION_STARTS_WITH: &str =
+    r#"hooks="wf found no Codex to ask which hooks it would run""#;
+
 const ANSWER_LIMIT: Duration = Duration::from_secs(20);
 const END_LIMIT: Duration = Duration::from_secs(5);
 const LISTS_HOOKS: u64 = 2;
@@ -90,7 +93,7 @@ impl Installed<'_> {
 
     fn listed(&self) -> Result<Value, Unfit> {
         let mut codex = Command::new(self.program)
-            .arg("app-server")
+            .args(["app-server", "--enable", "hooks"])
             .envs(self.env)
             .current_dir(self.dir)
             .stdin(Stdio::piped())

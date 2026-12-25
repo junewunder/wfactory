@@ -34,6 +34,7 @@ pub const OWNER_ENV: &str = "WF_TEST_OWNER";
 pub const SERVICES_ENV: &str = "WF_TEST_SERVICES";
 pub const FILES_ENV: &str = "WF_TEST_FILES";
 const STATE_DIR_ENV: &str = "WF_STATE_DIR";
+const SETTINGS_START_WITH: &[u8] = b"WFACTORY_";
 
 const SWEEP: &str = r#"
 printf '%s\n' "$WF_TEST_SERVICES" | while IFS= read -r service; do
@@ -57,7 +58,16 @@ pub fn command_in_world(program: impl AsRef<OsStr>, world: &Path) -> Command {
         .env(os::ADMISSION_DIR_ENV, world)
         .env_remove(os::OTHER_FACTORIES_ENV)
         .env_remove(STATE_DIR_ENV);
+    for (name, _) in std::env::vars_os() {
+        if is_a_factorys_setting(&name) {
+            command.env_remove(name);
+        }
+    }
     command
+}
+
+pub fn is_a_factorys_setting(name: &OsStr) -> bool {
+    name.as_encoded_bytes().starts_with(SETTINGS_START_WITH)
 }
 
 #[derive(Debug)]
@@ -147,5 +157,29 @@ mod tests {
                 .any(|(name, value)| name == STATE_DIR_ENV && value.is_none()),
             "Remove {STATE_DIR_ENV} in `command_in_world`: a test run by a trial's gate would read there that it is a trial"
         );
+    }
+
+    #[test]
+    fn no_setting_of_a_surrounding_factory_reaches_a_command_in_a_world_of_its_own() {
+        const MADE_UP: &str = "WFACTORY_MADE_UP_SETTING";
+        const THIS: &str =
+            "tests::no_setting_of_a_surrounding_factory_reaches_a_command_in_a_world_of_its_own";
+        let said = |mut command: Command| {
+            let ran = command.output().unwrap();
+            assert!(ran.status.success(), "{ran:?}");
+            String::from_utf8(ran.stdout).unwrap()
+        };
+        if std::env::var_os(MADE_UP).is_some() {
+            let reached = said(command_in_world("env", Path::new("/a/world")));
+            assert!(
+                !reached.contains(MADE_UP),
+                "Remove every setting in `command_in_world`: tests run by a factory's own gate would take its settings for theirs"
+            );
+            return;
+        }
+        let mut under_a_factory = Command::new(os::executable().unwrap());
+        under_a_factory.args(["--exact", THIS]).env(MADE_UP, "on");
+        let ran = said(under_a_factory);
+        assert!(ran.contains("1 passed"), "{ran}");
     }
 }
