@@ -250,6 +250,68 @@ fn a_local_claude_md_that_git_ignores_is_listed_and_keeps_agents_md_out() {
 }
 
 #[test]
+fn a_claude_md_that_git_ignores_is_listed_with_the_agents_md_it_imports() {
+    for (ignored, import) in [
+        ("CLAUDE.md", "@AGENTS.md\nfour"),
+        (".claude/CLAUDE.md", "@../AGENTS.md\nfour"),
+    ] {
+        let listing = Repo::of(&[
+            (".gitignore", "CLAUDE.md\n"),
+            ("AGENTS.md", "one two three"),
+            (ignored, import),
+            ("api/AGENTS.md", "one"),
+            ("api/CLAUDE.md", "one two"),
+        ])
+        .list();
+        assert_eq!(
+            read(&listing, ignored, App::ClaudeCode),
+            whole(When::EverySession, 2)
+        );
+        assert_eq!(
+            read(&listing, "AGENTS.md", App::ClaudeCode),
+            whole(When::EverySession, 3)
+        );
+        assert_eq!(
+            read(&listing, "api/CLAUDE.md", App::ClaudeCode),
+            whole(working_in("api"), 2)
+        );
+        assert_eq!(carried(&listing, App::ClaudeCode), 2 + 3);
+        assert_eq!(listing.not_counted, []);
+    }
+}
+
+#[test]
+fn an_override_that_git_ignores_is_listed_and_counted_for_codex() {
+    let listing = Repo::of(&[
+        (".gitignore", "AGENTS.override.md\n"),
+        ("AGENTS.md", "one two three"),
+        ("AGENTS.override.md", "one two"),
+        ("api/AGENTS.md", "one"),
+        ("api/AGENTS.override.md", "one two three four"),
+    ])
+    .list();
+    assert_eq!(carried(&listing, App::Codex), 2);
+    assert_eq!(
+        read(&listing, "AGENTS.override.md", App::Codex),
+        whole(When::EverySession, 2)
+    );
+    assert_eq!(
+        read(&listing, "api/AGENTS.override.md", App::Codex),
+        whole(started_in("api"), 4)
+    );
+    for path in ["AGENTS.md", "api/AGENTS.md"] {
+        assert!(why_not(&listing, path, App::Codex).is_some());
+    }
+}
+
+#[test]
+fn a_claude_md_that_git_ignores_is_listed_in_a_repository_with_no_other_file() {
+    let repo = Repo::of(&[("CLAUDE.md", "one two")]);
+    repo.write(".git/info/exclude", "CLAUDE.md\n");
+    assert_eq!(carried(&repo.list(), App::ClaudeCode), 2);
+}
+
+#[test]
 fn codex_reads_an_override_instead_and_stops_at_its_limit() {
     let long = "word ".repeat(8 * 1024);
     let repo = Repo::of(&[

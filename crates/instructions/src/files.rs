@@ -7,10 +7,10 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, bail};
 
-use crate::paths::{above, below, inside};
+use crate::apps::APPS;
+use crate::paths::{TOP, above, below, inside};
 
 const AGENT_FOLDERS: &[&str] = &[".agents", ".claude", ".codex", ".cursor"];
-const KEPT_OUT_OF_GIT: &str = "CLAUDE.local.md";
 const LINKS_THROUGH_LINKS: usize = 4;
 
 pub enum Real {
@@ -50,7 +50,7 @@ impl Files {
             .collect();
         let mut files = Files { top, names };
         files.add_what_linked_folders_hold();
-        files.add_what_git_ignores_by_custom();
+        files.add_fixed_names_git_ignores();
         Ok(files)
     }
 
@@ -133,14 +133,21 @@ impl Files {
         (!real.is_empty() && below(name, real).is_none()).then(|| real.to_owned())
     }
 
-    fn add_what_git_ignores_by_custom(&mut self) {
-        let found: Vec<String> = self
+    fn add_fixed_names_git_ignores(&mut self) {
+        let fixed_names: BTreeSet<&str> = APPS
+            .iter()
+            .flat_map(|rules| rules.rows)
+            .filter_map(|row| row.place.name())
+            .collect();
+        let folders: BTreeSet<&str> = self
             .names
             .iter()
             .flat_map(|name| above(name))
-            .collect::<BTreeSet<_>>()
+            .chain([TOP])
+            .collect();
+        let found: Vec<String> = folders
             .into_iter()
-            .map(|folder| inside(folder, KEPT_OUT_OF_GIT))
+            .flat_map(|folder| fixed_names.iter().map(|name| inside(folder, name)))
             .filter(|name| self.has(name))
             .collect();
         self.names.extend(found);
