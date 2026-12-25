@@ -17,6 +17,7 @@ use crate::second_arm::units_picked_for;
 
 pub const FINDINGS_STEP: &str = "pull_request_findings";
 const FAILED_TEST: &str = "failed test: ";
+const REFUSED: &str = "refused: ";
 const LISTS_WHAT_FAILED: &str = " failed:";
 const GATE_SAYS: &str = "Error: ";
 const THE_TESTS_STEP: &str = "tests: ";
@@ -208,7 +209,9 @@ fn failed_in(findings: &str) -> Vec<FailedIn<'_>> {
     whole_or_what_a_cut_left
         .into_iter()
         .map(|line| {
-            line.strip_prefix(FAILED_TEST)
+            [FAILED_TEST, REFUSED]
+                .iter()
+                .find_map(|tag| line.strip_prefix(tag))
                 .unwrap_or(line)
                 .split_once(": ")
                 .map_or(FailedIn::ADocTest, |(file, _)| FailedIn::File(file))

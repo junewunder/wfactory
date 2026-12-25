@@ -18,6 +18,7 @@
 "examples/toy/tests/reports.rs" = 8
 "examples/toy/tests/restore.rs" = 12
 "examples/toy/tests/reviewer_audit.rs" = 21
+"examples/toy/tests/soak.rs" = 13
 "examples/toy/tests/toy.rs" = 144
 "examples/toy/tests/up.rs" = 118
 "examples/two-trackers/tests/two_trackers.rs" = 97

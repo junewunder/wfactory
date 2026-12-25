@@ -759,15 +759,16 @@ mod tests {
     #[test]
     fn a_failure_beside_the_builds_is_named_with_theirs_and_hides_behind_no_listed_test() {
         fn lists_a_failed_test(_: &Path) -> anyhow::Result<()> {
-            bail!("1 failed:\nfailed test: one/tests/one.rs: a")
+            bail!("2 failed:\nfailed test: one/tests/one.rs: a\nrefused: two/tests/two.rs: b")
         }
         let alone = [Step::builds(TESTS, lists_a_failed_test)];
         let listed = |steps: &[Step]| {
             let told = told(&ran(steps).0.unwrap());
-            let listed = told.lines().any(|line| line.starts_with("failed test: "));
+            let listed = ["failed test: ", "refused: "]
+                .map(|tag| told.lines().any(|line| line.starts_with(tag)));
             (told, listed)
         };
-        assert!(listed(&alone).1);
+        assert_eq!(listed(&alone).1, [true, true]);
         let (told, listed) = listed(&[
             Step::tests_without_a_build("bridge test", fails_to_build),
             Step::builds("cargo clippy", passes),
@@ -776,8 +777,9 @@ mod tests {
         for named in ["bridge test: the build is broken", "one/tests/one.rs: a"] {
             assert!(told.contains(named), "{told}");
         }
-        assert!(
-            !listed,
+        assert_eq!(
+            listed,
+            [false, false],
             "WFACTORY_RED_BASE=compare lands a change whose listed tests all fail at its base too, so a failed bridge beside them must leave no list: {told}"
         );
     }

@@ -131,6 +131,14 @@ fn whatever_the_gate_lists_as_failed_is_found_beside_a_crash_or_a_doc_test_too()
             ]
         );
     }
+    let refused = TWO_FAILED.replace(
+        "2 failed:",
+        "3 failed:\nrefused: killed/tests/killed.rs: started 6 services",
+    );
+    assert_eq!(
+        failed_in(&refused),
+        [killed, second, first].map(FailedIn::File)
+    );
     let (_, cut) = TWO_FAILED.split_once("2 failed:").unwrap();
     assert_eq!(
         failed_in(cut),

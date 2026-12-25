@@ -34,6 +34,7 @@ use times::Times;
 
 const DOC_TESTS: [&str; 4] = ["test", "--workspace", "--doc", "--no-fail-fast"];
 const LISTED_WHOLE: &str = "failed test: ";
+const REFUSED: &str = "refused: ";
 pub const PASSED_BEFORE: &str = "     Passed before, at ";
 const RUNS_EVERY_TIME: &str = "     Runs every time: ";
 const PACKAGE: &str = "-p";
@@ -406,7 +407,9 @@ pub fn set_apart_from_the_list(printed: &str) -> String {
     printed
         .split_inclusive('\n')
         .flat_map(|line| {
-            let quotes_the_list = line.starts_with(LISTED_WHOLE);
+            let quotes_the_list = [LISTED_WHOLE, REFUSED]
+                .iter()
+                .any(|tag| line.starts_with(tag));
             [if quotes_the_list { "    " } else { "" }, line]
         })
         .collect()
@@ -422,7 +425,8 @@ fn judge(
 ) -> anyhow::Result<()> {
     let fails_the_change = failed_again.while_the_manager_answered || !over_their_budget.is_empty();
     let mut tests = Vec::new();
-    let mut without_a_test = over_their_budget;
+    let mut refused = over_their_budget;
+    let mut without_a_test = Vec::new();
     for ran in ran {
         let test = in_the_workspace(root, ran.executable);
         match &ran.ended {
@@ -455,10 +459,13 @@ fn judge(
         .into());
     }
     if without_a_test.is_empty() {
-        for test in &mut tests {
-            test.insert_str(0, LISTED_WHOLE);
+        for (tag, listed) in [(LISTED_WHOLE, &mut tests), (REFUSED, &mut refused)] {
+            for one in listed {
+                one.insert_str(0, tag);
+            }
         }
     }
+    tests.append(&mut refused);
     tests.append(&mut without_a_test);
     if tests.is_empty() {
         return Ok(());
@@ -863,6 +870,20 @@ mod tests {
         assert!(listed(one().judged(&TWO_AT_ONCE)));
         let crashed = one().with("killed", "kill -KILL $$\n");
         assert!(!listed(crashed.judged(&TWO_AT_ONCE)));
+        let mut refused_and_crashed = one()
+            .with("killed", "kill -KILL $$\n")
+            .with("burns", BURNS_IN_A_CHILD);
+        refused_and_crashed.with_no_line = Duration::ZERO;
+        refused_and_crashed.changed_by_a_unit = Some([String::from("burns/src/lib.rs")].into());
+        let why = refused_and_crashed
+            .judged(&TWO_AT_ONCE)
+            .0
+            .unwrap_err()
+            .to_string();
+        assert!(
+            why.starts_with("3 failed:\n") && !why.contains(REFUSED),
+            "a refused file named beside a crash that is not hides the crash: {why}"
+        );
         assert!(
             !listed(one().judged_beside_docs(&TWO_AT_ONCE, false)),
             "a factory that compares with the merge base lands a change whose listed tests all fail there, so a list that leaves something out would hide it"
@@ -1491,7 +1512,7 @@ mod tests {
             let (judged, said) = programs.judged_while(false, NOON, &TWO_AT_ONCE, &NO_DOCS);
             let why = judged.unwrap_err().to_string();
             assert!(
-                why.starts_with("1 failed:\nburns/tests/burns.rs: took "),
+                why.starts_with("1 failed:\nrefused: burns/tests/burns.rs: took "),
                 "{why}"
             );
             let starts = std::fs::read_to_string(format!("{burns}.starts")).unwrap();
@@ -1525,7 +1546,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            why.starts_with(&format!("1 failed:\n{file}: took ")),
+            why.starts_with(&format!("1 failed:\nrefused: {file}: took ")),
             "{why}"
         );
         programs.changed_by_a_unit = None;
@@ -1617,7 +1638,7 @@ mod tests {
             let (judged, said) = programs.judged_while(false, NOON, &TWO_AT_ONCE, &elsewhere);
             let why = judged.unwrap_err().to_string();
             for part in [
-                "1 failed:\nsix/tests/six.rs: started 6 services",
+                "1 failed:\nrefused: six/tests/six.rs: started 6 services",
                 "test_services::StandIn",
                 "write \"six/tests/six.rs\" = 6 in xtask/test_services.toml",
             ] {
@@ -1681,7 +1702,7 @@ mod tests {
     }
 
     #[test]
-    fn beside_a_file_over_its_budget_no_failed_test_is_listed_as_if_that_were_all() {
+    fn beside_a_file_over_its_budget_a_failed_test_is_still_listed_and_the_file_named_apart() {
         let mut programs = Programs::new()
             .with("burns", BURNS_IN_A_CHILD)
             .with("fails", &failing(&["a"], FAILS_ALONE));
@@ -1692,7 +1713,7 @@ mod tests {
         programs.changed_by_a_unit = Some([String::from("burns/Cargo.toml")].into());
         let why = programs.judged(&TWO_AT_ONCE).0.unwrap_err().to_string();
         assert!(
-            why.starts_with("2 failed:\nfails/tests/fails.rs: a\nburns/"),
+            why.starts_with("2 failed:\nfailed test: fails/tests/fails.rs: a\nrefused: burns/"),
             "{why}"
         );
     }
