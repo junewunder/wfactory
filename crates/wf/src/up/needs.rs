@@ -57,7 +57,7 @@ pub fn no_manager(os: &dyn Os) -> Option<String> {
 }
 
 pub fn no_manager_for(os: &dyn Os, command: &str, did: &str, would: &str) -> Option<String> {
-    let os::Unreachable { why } = os.manager_answers().err()?;
+    let os::Unreachable { why, .. } = os.manager_answers().err()?;
     Some(format!(
         "{command} {did}: the user service manager that would {would} did not answer ({why}). A shell from su or cron has none: log in as this user through ssh or a console and run {command} there, or run loginctl enable-linger for this user and set XDG_RUNTIME_DIR=/run/user/$(id -u)"
     ))

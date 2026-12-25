@@ -28,6 +28,7 @@ pub(crate) struct Found {
 
 fn cannot(what: &str, path: &Path, error: &std::io::Error) -> Unreachable {
     Unreachable {
+        runner: crate::A_JOB_RUNNER,
         why: format!("cannot {what} {}: {error}", path.display()),
     }
 }

@@ -471,7 +471,7 @@ fn seen_in_calls(run: &Run, calls: &[CallMade], named: &NamedChecks) -> SeenInCa
         let may_be_cut =
             command.is_some_and(|text| text.chars().count() >= lane::BASH_COMMAND_CHARS);
         let edit = edits(&call.tool, command, run.workspace.as_deref());
-        let checks = command.map_or(0, |command| named.run_by(command).len());
+        let checks = command.map_or(0, |command| named.run_by(command, None).len());
         seen.edits = seen
             .edits
             .filter(|_| edit || !may_be_cut)

@@ -511,7 +511,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A hook writes it while the handlers run and within the same limit, so a session's first handlers may run before it is there.
      The log's `hook` and `mcp.owner_session_started` lines carry its id as `opened_session`, so key what you keep about such a session by that id: a server's own id changes when the server is replaced.
      A session is `unknown` once it went silent and its process is gone, which is noticed when another session is recorded, so an `open` one with an old `seen_at` may be over.
-     When it is about few events, register it with `Factory::on_hook_where` and a function that says from the event alone whether it is concerned: for any other event the hook then opens neither store nor log on its account.
+     When it is about few events, register it with `Factory::on_hook_where` and a function that says whether it is concerned, from the event and, when that does not settle it, a cheap look at a file of its own in the state directory it can ask for: for any other event the hook then opens neither store nor log on its account.
    - what a session needs to know when it changes certain files → a guide, which `guides::register(factory)` of `crates/guides` gives any session, a lane's or one someone opened, once after its first edit under the guide's paths.
      A guide is `guides/NAME.md` in any folder of the repository, and its paths are globs relative to the folder that holds `guides`; `guides list --help` shows the form.
      Run `guides check` in the gate: it fails on a malformed guide, which the hook passes over while it gives the others.
@@ -543,9 +543,22 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A file git ignores is noted only when an edit tool names it, and one that only came with a merge, a pull, a rebase or another branch is not noted.
      A call is looked at in one work tree: that of the file it edits, else the one its command enters first, else the session's folder.
      What was changed before the session began is not in the note: ask `wf::first_look::changed_before`.
+     The note's `looked_after` names each call after which a look was finished, the work tree it looked at, and whether the call was over by then.
+     A call that is not in it may have changed files nobody saw: that there is a note does not show that somebody looked.
      `together::first_asked` reads the start of what a session was first asked from its transcript, and nothing keeps it.
      `together::Notes::forget` deletes a session's note.
      The look has to fit in the half second a handler gets after a tool call: give `after_tool` more time with `Factory::hook_limits` where `git status` is slow.
+   - a session that ends, or is killed, with nobody left who knows what it did → `recaps::register` of `crates/recaps`, which adds `sessions show`, and `recaps::register_hook`, which writes a recap after each stop of a session someone opened.
+     The recap holds what the person typed, the files and commits made, the last run of each check with how many files changed since, and what is open.
+     It is taken from the transcript, git and the note `together` keeps, never from what the agent said, and says "not known" where nothing was observed.
+     Without `together::register` it cannot tell what a shell command changed.
+     It says that no change was seen only where the note has a finished look for each call since, in the check's own work tree, and never after a subagent, whose calls the transcript does not hold.
+     A check is known by its command and the folder it ran in, so a pass in one folder does not hide a failure in another.
+     Where only the time the agent asked about a job, a check or a background command is known, and files changed before that, it counts them from the beginning of the run.
+     A recap that could not be written is logged as `recap.not_written`, in a `recap` span with the app and session.
+     Its writer runs as a unit of the service manager, since a hook stops every process its handlers started, so a stop does not wait for it.
+     Checks are known by the commands of `Factory::owner_check` and `Factory::owner_job`, and by a short list of common test commands.
+     Register the hook only where `lane::WF_UNIT` is not set, and add `recaps::RECAPS` and `together::CHANGED_FILES` to `facts::Keeping`.
    - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
      `crates/guards` holds ready-made ones.
      Its two in `earlier_edits` stop a `git add` or `git commit` that takes in changes older than the session, and warn when a file holds both older changes and the session's.
@@ -670,6 +683,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    A session that searches a shared jobs directory after a failure may need the path to its own log: `friction show detour:jobs-directory-search` counts those.
    `friction show detour:check-rerun-unchanged` lists the checks a unit ran again on files they had already run on, with the time each took.
    `friction list` also says, for each check and job sessions were offered, how many ran its command in the shell and how many asked for it.
+   The `friction` commands that count sessions, `list`, `show`, `sample`, `draft` and `compare`, count those someone opened beside the lanes' and say how many of each: `--sessions lanes` or `--sessions opened` picks one group, so a repository with no lanes can use them too.
    If several sessions run the same test target in the shell, offer it as a job, or a target of one, to owners, workers and repair sessions.
    Keep the full gate and turn each correction into a check.
    `friction shared` finds a fix that several units each made to the same file: land it once, ahead of them.

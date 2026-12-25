@@ -65,6 +65,26 @@ impl<'a> AnotherLooksFirst<'a> {
 }
 
 impl Os for AnotherLooksFirst<'_> {
+    fn runner_name(&self) -> &'static str {
+        self.os.runner_name()
+    }
+
+    fn job_of_process(&self, pid: u32) -> Option<JobName> {
+        self.os.job_of_process(pid)
+    }
+
+    fn admits(&self) -> &os::Admits {
+        self.os.admits()
+    }
+
+    fn memory_total(&self) -> Memory {
+        self.os.memory_total()
+    }
+
+    fn environment(&self) -> Result<std::collections::BTreeMap<String, String>, Unreachable> {
+        self.os.environment()
+    }
+
     fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
         self.os.start(spec)
     }

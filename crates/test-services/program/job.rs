@@ -50,7 +50,7 @@ impl Job {
                     .ok_or_else(|| Refused::because(format!("{word} is followed by nothing")))
             };
             match word.as_str() {
-                "--user" | "--quiet" | "--expand-environment=no" => {}
+                "--user" | "--quiet" | "--collect" | "--expand-environment=no" => {}
                 "--unit" => job.name.clone_from(value()?),
                 "-E" => {
                     let entry = value()?;

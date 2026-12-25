@@ -569,6 +569,16 @@ fn an_env_value_inside_a_longer_secret_or_across_its_end_leaves_no_part_of_it() 
 }
 
 #[test]
+fn the_values_of_two_places_are_hidden_together() {
+    let of = |text: &str| Secrets::of_env_files([text]);
+    let both = of("A=plum-otter-lantern").and(&of("A=quiet-maple-drum"));
+    assert_eq!(
+        both.hide("plum-otter-lantern, quiet-maple-drum, amber"),
+        "(hidden), (hidden), amber"
+    );
+}
+
+#[test]
 fn a_setting_is_secret_by_the_ending_of_its_name() {
     for name in [
         "GH_TOKEN",

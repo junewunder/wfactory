@@ -99,6 +99,7 @@ mod review;
 mod reviewed_before;
 mod roles;
 mod run;
+mod run_times;
 mod scope;
 mod script;
 mod sent_back;
@@ -322,6 +323,7 @@ pub use crate::roles::{AccountRole, May, ROLES_KEPT, Roles};
 pub use crate::run::{
     DIVERGED, LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of, two_builds_at_work,
 };
+pub use crate::run_times::RunTimes;
 pub use crate::scope::{SHARED_SCOPE, Scope, ScopeOf, Scopes, outside_its_scope};
 pub use crate::script::Script;
 pub use crate::sent_back::{SentBack, SentBackFor};
@@ -418,6 +420,7 @@ pub const TREES_LOCK: &str = "trees.lock";
 pub const JOBS_DIR: &str = "jobs";
 pub const DEFAULT_LEASE_TTL: SignedDuration = SignedDuration::from_mins(30);
 pub const DEFAULT_POLL: SignedDuration = SignedDuration::from_secs(1);
+pub const DEFAULT_FIRST_POLL: SignedDuration = SignedDuration::from_millis(20);
 pub const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_SUBMIT_GRACE: SignedDuration = SignedDuration::from_secs(60);
 pub const DEFAULT_GIT_LIMIT: Duration = Duration::from_secs(120);
@@ -465,6 +468,7 @@ pub struct Settings {
     pub holder: String,
     pub lease_ttl: SignedDuration,
     pub poll: SignedDuration,
+    pub first_poll: SignedDuration,
     pub submit_command: Vec<String>,
     pub stop_timeout: Duration,
     pub git_limit: Duration,
@@ -504,6 +508,7 @@ impl Settings {
             holder: holder.into(),
             lease_ttl: DEFAULT_LEASE_TTL,
             poll: DEFAULT_POLL,
+            first_poll: DEFAULT_FIRST_POLL,
             submit_command,
             stop_timeout: DEFAULT_STOP_TIMEOUT,
             git_limit: DEFAULT_GIT_LIMIT,

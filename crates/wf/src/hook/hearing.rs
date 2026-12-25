@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use super::{Answer, Event, Handler};
+use super::{Answer, Concerns, Event, Handler, StateDir};
 use crate::hand::{DefaultBranch, Hand};
 use crate::opened::WAITS_FOR_THE_STORE;
 use crate::output::Output;
@@ -13,14 +13,14 @@ use crate::output::Output;
 #[derive(Clone)]
 pub struct Hooked {
     pub name: String,
-    pub concerns: Option<fn(&Event) -> bool>,
+    pub concerns: Option<Concerns>,
     pub handler: Handler,
 }
 
 impl Hooked {
-    pub fn is_concerned_by(&self, event: &Event) -> bool {
+    pub fn is_concerned_by(&self, event: &Event, state_dir: &StateDir) -> bool {
         self.concerns.is_none_or(|concerns| {
-            catch_unwind(AssertUnwindSafe(|| concerns(event))).unwrap_or(true)
+            catch_unwind(AssertUnwindSafe(|| concerns(event, state_dir))).unwrap_or(true)
         })
     }
 }

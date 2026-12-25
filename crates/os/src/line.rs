@@ -125,6 +125,7 @@ pub(crate) fn line_beside(admission_lock: &Path) -> PathBuf {
 
 fn write(dir: &Path, ticket: &Ticket) -> Result<KeptFile, Unreachable> {
     let text = serde_json::to_string(ticket).map_err(|error| Unreachable {
+        runner: crate::A_JOB_RUNNER,
         why: format!("cannot write the place in line {}: {error}", ticket.wait),
     })?;
     PLACE.keep(dir, ticket.wait.as_str(), &text)

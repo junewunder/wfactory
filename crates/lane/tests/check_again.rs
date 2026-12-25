@@ -155,6 +155,7 @@ fn a_check_whose_start_was_refused_is_run_again_in_the_same_attempt() {
     harness.os.refuse_start(move |spec| {
         let refuses = spec.command == [SUITE] && refused.fetch_add(1, Ordering::SeqCst) == 0;
         refuses.then(|| StartError::Refused {
+            runner: os::SERVICE_MANAGER,
             name: spec.name.clone(),
             message: String::from("the service manager is away"),
         })

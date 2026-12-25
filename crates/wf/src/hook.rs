@@ -93,6 +93,24 @@ pub enum Answer {
     Refusal(String),
 }
 
+pub type Concerns = fn(&Event, &StateDir) -> bool;
+
+pub struct StateDir {
+    given: Option<PathBuf>,
+}
+
+impl StateDir {
+    pub(crate) fn given_as(given: Option<&Path>) -> StateDir {
+        StateDir {
+            given: given.map(Path::to_path_buf),
+        }
+    }
+
+    pub fn find(&self) -> anyhow::Result<PathBuf> {
+        crate::logging::state_dir(self.given.as_deref())
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Handler {
     WithStore(fn(&Event, &mut Hand<'_>) -> anyhow::Result<Answer>),

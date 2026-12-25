@@ -108,7 +108,7 @@ fn line_at_a_stop(kept: &KeptForSession, hand: &Hand<'_, ()>) -> anyhow::Result<
     let mut store = open_store(hand.state_dir(), hand.now())?.reporting_moves();
     let verified = scope.verified(
         &mut store,
-        &os::Systemd::new(),
+        &*os::job_runner(),
         hand.now(),
         &hand.default_branch.of(&scope.checkout),
         &OwnerChecks::new(),

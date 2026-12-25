@@ -43,6 +43,7 @@ impl Installed {
             let path = spec.env.get("PATH").map(String::as_str);
             let found = os::find_program(Path::new(program), path);
             (found != FoundProgram::Runnable).then(|| StartError::Refused {
+                runner: os::SERVICE_MANAGER,
                 name: spec.name.clone(),
                 message: format!(
                     "systemd-run failed with exit code 1: {} {program}: No such file or directory",

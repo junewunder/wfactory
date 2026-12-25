@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use jiff::SignedDuration;
 use lane::{Keeper, Kept};
-use os::{Installed, JobName, Os, Service};
+use os::{InstallError, Installed, JobName, Lingering, Os, ReadLimits, Service, Unreachable};
 use store::Store;
 use tracker::Run;
 
@@ -100,6 +100,41 @@ pub fn systemd() -> os::Systemd {
     match std::env::var_os(SERVICE_DIR_ENV) {
         Some(dir) => os::Systemd::new().with_runtime_systemd_unit_dir(PathBuf::from(dir)),
         None => os::Systemd::new(),
+    }
+}
+
+pub struct KeepersService {
+    manager: Box<dyn Os>,
+}
+
+impl KeepersService {
+    pub fn read_within(limits: ReadLimits) -> KeepersService {
+        KeepersService {
+            manager: Box::new(systemd().with_read_limits(limits)),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn run_by(manager: impl Os + 'static) -> KeepersService {
+        KeepersService {
+            manager: Box::new(manager),
+        }
+    }
+
+    pub fn manager_name(&self) -> &'static str {
+        self.manager.runner_name()
+    }
+
+    pub fn env(&self, keeper: &JobName) -> Result<Option<BTreeMap<String, String>>, InstallError> {
+        self.manager.service_env(keeper)
+    }
+
+    pub fn environment(&self) -> Result<BTreeMap<String, String>, Unreachable> {
+        self.manager.environment()
+    }
+
+    pub fn lingering(&self) -> Lingering {
+        self.manager.lingering()
     }
 }
 
@@ -374,6 +409,7 @@ mod tests {
         let (_, asked) = forgets_failed_starts_at(&os::Build::of(b"first"), |ran_for| {
             if ran_for < SignedDuration::from_mins(20) {
                 return Err(os::Unreachable {
+                    runner: os::SERVICE_MANAGER,
                     why: String::from("no answer"),
                 });
             }

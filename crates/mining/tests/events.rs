@@ -65,6 +65,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "owner_session.calls_not_copied",
     "owner_session.calls_not_understood",
     "owner_session.ended",
+    "recap.written",
     "session.asked",
     "session.calls_not_copied",
     "session.calls_not_understood",
@@ -235,6 +236,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "pull_request.not_handed_over",
     "pull_request.not_written_again",
     "readiness.refused",
+    "recap.not_written",
     "restore.timer_left: it finds its command ended and runs nothing",
     "run.branch_kept",
     "run.lane_left_down",
@@ -520,6 +522,10 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/lane/src/owner_calls.rs", Some(&facts::COPIED_CALLS)),
     ("crates/lane/src/t3.rs", None),
     ("crates/lane/src/taken_by.rs", Some(&facts::COPIED_CALLS)),
+    ("crates/mining/src/opened.rs", None),
+    ("crates/mining/src/picked.rs", None),
+    ("crates/recaps/src/command.rs", Some(&recaps::RECAPS)),
+    ("crates/recaps/src/evidence.rs", Some(&recaps::RECAPS)),
     ("crates/together/src/asked.rs", None),
     ("crates/wf/src/commands/reports.rs", None),
     ("crates/wf/src/report.rs", None),
@@ -1384,10 +1390,10 @@ fn every_writer_listed_still_writes_what_a_session_said_and_its_place_is_registe
 
 #[test]
 fn a_new_place_that_keeps_something_of_a_session_is_found() {
-    let recaps = "use facts::{Sessions, Place}; fn write(sessions: &Sessions) {}";
+    let journals = "use facts::{Sessions, Place}; fn write(sessions: &Sessions) {}";
     let beside_the_views = "use crate::sessions::Sessions;";
     for (path, source) in [
-        ("crates/recaps/src/lib.rs", recaps),
+        ("crates/journals/src/lib.rs", journals),
         ("crates/facts/src/kept_facts.rs", beside_the_views),
     ] {
         let found = readers_not_listed(&[(path.to_owned(), tokens(source))]);
@@ -1398,7 +1404,7 @@ fn a_new_place_that_keeps_something_of_a_session_is_found() {
     }
     for (path, source) in [
         (
-            "crates/recaps/src/kept.rs",
+            "crates/journals/src/kept.rs",
             "fn keep(said: &Said, to: &Path) { std::fs::write(to, said.report()) }",
         ),
         (
@@ -1413,27 +1419,27 @@ fn a_new_place_that_keeps_something_of_a_session_is_found() {
         }
     }
     for event in [
-        r#"tracing::info!(name: "recap.written", session, "recap.written")"#,
+        r#"tracing::info!(name: "journal.written", session, "journal.written")"#,
         r#"tracing::debug!(unit, input = call.input, "call.seen")"#,
         r#"tracing::info!(id, argv = format!("{:?}", request.command), "job.begun")"#,
         r#"tracing::debug!(args = args.join(" "), "git.asked")"#,
         r#"tracing::debug!(name: "git.run", args, input, "git.run")"#,
-        r#"tracing::warn!(unit, why, "recap.failed")"#,
+        r#"tracing::warn!(unit, why, "journal.failed")"#,
         r#"tracing::warn!(why, title, "keeper.failed")"#,
-        r#"tracing::info!(plan = %arguments, "recap.planned")"#,
-        r#"tracing::info!(unit, reason, "recap.asked_for")"#,
-        r#"tracing::info!(unit, detail, "recap.moved")"#,
-        r#"tracing::info!(unit, run = run.name, "recap.started")"#,
+        r#"tracing::info!(plan = %arguments, "journal.planned")"#,
+        r#"tracing::info!(unit, reason, "journal.asked_for")"#,
+        r#"tracing::info!(unit, detail, "journal.moved")"#,
+        r#"tracing::info!(unit, run = run.name, "journal.started")"#,
     ] {
-        let found = not_listed_as_kept("crates/recaps/src/lib.rs", &tokens(event));
+        let found = not_listed_as_kept("crates/journals/src/lib.rs", &tokens(event));
         assert_eq!(found.len(), 1, "{event}");
         assert!(found[0].contains("COPIED_EVENTS"), "{found:#?}");
     }
     for span in [
-        r#"tracing::info_span!("recap", unit, command = asked.command)"#,
+        r#"tracing::info_span!("journal", unit, command = asked.command)"#,
         r#"tracing::info_span!("start_job", unit, job_name = run.name, input)"#,
     ] {
-        let found = spans_not_listed_as_kept("crates/recaps/src/lib.rs", &tokens(span));
+        let found = spans_not_listed_as_kept("crates/journals/src/lib.rs", &tokens(span));
         assert_eq!(found.len(), 1, "{span}");
         assert!(found[0].contains("WORDS_IN_SPANS"), "{found:#?}");
     }

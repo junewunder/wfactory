@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use lane::{GithubRead, IssueRef};
 use serde::Deserialize;
 use wf::report::shell::Simple;
@@ -34,44 +36,58 @@ impl ViewedIssue {
 }
 
 pub(crate) fn rereads<'a>(calls: &Calls, before_first_edit: &[&'a Call]) -> Vec<&'a Call> {
+    let mut read = BTreeSet::new();
     before_first_edit
         .iter()
         .copied()
-        .filter(|call| reads_the_assignment(calls, call))
-        .skip(1)
+        .filter(|call| {
+            let mut units = units_whose_assignment_is_read(calls, call);
+            let read_before = !units.is_disjoint(&read);
+            read.append(&mut units);
+            read_before
+        })
         .collect()
 }
 
-fn reads_the_assignment(calls: &Calls, call: &Call) -> bool {
+fn units_whose_assignment_is_read(calls: &Calls, call: &Call) -> BTreeSet<i64> {
     let tool = call.logged.tool.as_str();
     if tool == lane::served_name(lane::READ_INPUTS_TOOL) {
-        return true;
+        return call.unit_held.into_iter().collect();
     }
-    let own_issue = call
-        .session
-        .key
-        .unit()
-        .and_then(|unit| calls.unit_issues.get(&unit));
+    let units = calls.units_of(call.session);
+    let unit_of = |is_the_one: &dyn Fn(&IssueRef) -> bool| {
+        call.unit_held
+            .iter()
+            .chain(&units)
+            .find(|unit| calls.unit_issues.get(unit).is_some_and(is_the_one))
+            .copied()
+    };
     if tool == lane::served_name(lane::GITHUB_READ_TOOL) {
-        return serde_json::from_str(&call.logged.input).is_ok_and(|asked: GithubReadInput| {
-            asked.kind == GithubRead::Issue
-                && own_issue.is_some_and(|issue| issue.number == asked.number)
-        });
+        return serde_json::from_str(&call.logged.input)
+            .ok()
+            .filter(|asked: &GithubReadInput| asked.kind == GithubRead::Issue)
+            .and_then(|asked| unit_of(&|issue| issue.number == asked.number))
+            .into_iter()
+            .collect();
     }
     if tool == READ_TOOL {
         return read_path(&call.logged.input)
-            .is_some_and(|path| is_the_gathered_file(calls, call, &path));
+            .filter(|path| is_the_gathered_file(calls, call, path))
+            .and(call.unit_held)
+            .into_iter()
+            .collect();
     }
     call.pipelines_besides_submit
         .iter()
         .flat_map(|pipeline| &pipeline.commands)
-        .any(|simple| {
-            reads_the_gathered_file(calls, call, simple)
-                || own_issue.is_some_and(|issue| {
-                    issue_viewed(&simple.program_and_arguments())
-                        .is_some_and(|viewed| viewed.is(issue))
-                })
+        .filter_map(|simple| {
+            if reads_the_gathered_file(calls, call, simple) {
+                return call.unit_held;
+            }
+            let viewed = issue_viewed(&simple.program_and_arguments())?;
+            unit_of(&|issue| viewed.is(issue))
         })
+        .collect()
 }
 
 fn is_the_gathered_file(calls: &Calls, call: &Call, path: &str) -> bool {

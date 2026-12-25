@@ -206,6 +206,7 @@ fn sessions_the_service_manager_gives_no_answer_about_cost_no_attempt_however_lo
     let stalled = starts_that_cost_every_attempt() + 2;
     first_starts_fail(&harness, stalled, |_| {
         StartError::Unreachable(Unreachable {
+            runner: os::SERVICE_MANAGER,
             why: String::from("systemd-run gave no answer within 16s"),
         })
     });
@@ -217,10 +218,12 @@ fn sessions_the_service_manager_gives_no_answer_about_cost_no_attempt_however_lo
 #[test]
 fn sessions_whose_start_is_refused_or_never_asked_for_each_cost_an_attempt() {
     let refused = |spec: &JobSpec| StartError::Refused {
+        runner: os::SERVICE_MANAGER,
         name: spec.name.clone(),
         message: String::from("the service manager could not be asked: these are only its words"),
     };
     let not_asked = |spec: &JobSpec| StartError::NotAsked {
+        runner: os::SERVICE_MANAGER,
         name: spec.name.clone(),
         message: String::from("cannot run systemd-run"),
     };

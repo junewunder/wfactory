@@ -92,6 +92,7 @@ impl<'a> Reading<'a> {
                 refused,
                 exit,
                 said,
+                ..
             } => {
                 self.failed_calls += u64::from(failed);
                 let awaited = call.and_then(|call| self.awaited.remove(&call));
@@ -119,7 +120,10 @@ impl<'a> Reading<'a> {
             } if matches!(self.awaited.get(call), Some(Awaited::Submit)) => Ended::AfterAnAnswer,
             What::Interruption => Ended::Interrupted,
             What::ProviderError => Ended::OnAProviderError,
-            What::Message { from: Sender::App } | What::Compaction => {
+            What::Message {
+                from: Sender::App, ..
+            }
+            | What::Compaction => {
                 return self.ended.is_none().then_some(Ended::StillOpen);
             }
             What::Message { .. }
@@ -161,7 +165,7 @@ impl<'a> Reading<'a> {
         let command = input["command"].as_str().filter(|_| tool == BASH_TOOL);
         self.edits += u64::from(edits(tool, command, cwd));
         let in_shell = command
-            .map(|command| self.named.run_by(command))
+            .map(|command| self.named.run_by(command, cwd))
             .filter(|runs| !runs.is_empty());
         let awaited = if let Some(check) = check_asked_for(tool, input) {
             Awaited::Check(check)

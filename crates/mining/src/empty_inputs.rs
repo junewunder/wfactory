@@ -159,7 +159,13 @@ impl EmptyInput {
 
 impl GatherUnit {
     fn human(&self) -> String {
-        let unit = session_in_words(self.unit_title.as_deref(), Some(self.unit), None, None);
+        let unit = session_in_words(
+            None,
+            self.unit_title.as_deref(),
+            Some(self.unit),
+            None,
+            None,
+        );
         if self.empty + self.failed == 1 {
             return match self.empty_by_bytes.first_key_value() {
                 Some((bytes, _)) => format!("  {unit}, {bytes} bytes"),

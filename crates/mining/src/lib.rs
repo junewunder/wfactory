@@ -23,7 +23,9 @@ mod measured;
 mod offered;
 mod offered_commands;
 mod offers;
+mod opened;
 mod owners;
+mod picked;
 mod queued;
 mod review_findings;
 mod sample;
@@ -71,6 +73,7 @@ pub use crate::measured::Measured;
 pub use crate::offered::{OfferKind, OfferUse, OfferedReport};
 pub use crate::offered_commands::{OFFERED_COMMAND_IN_SHELL, OfferedCommandUse};
 pub use crate::offers::{LoggedSession, NamedCommand, Offer, Offered};
+pub use crate::opened::{ByGroup, CallResult, InGroup, Opened, Picked};
 pub use crate::owners::{OwnerJobUse, OwnerSessions, OwnerToolUse};
 pub use crate::review_findings::{
     MIN_SHARE_OF_WORDS_IN_COMMON, MIN_UNITS_TO_RECUR, ReviewFinding, ReviewFindings,

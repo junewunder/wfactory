@@ -332,6 +332,7 @@ fn a_timeout_on_a_job_with_no_limit_is_an_ordinary_exit() {
 fn a_start_the_os_refuses_is_lost_with_the_error() {
     let fixture = Fixture::new();
     fixture.os.fail_start(StartError::Refused {
+        runner: os::SERVICE_MANAGER,
         name: JobName::new(format!("{PREFIX}1")).unwrap(),
         message: String::from("no such directory"),
     });
@@ -2135,6 +2136,7 @@ fn a_wait_that_found_room_for_a_start_the_os_then_refuses_still_ended_by_finding
         no_room(jobs.launch_or_wait(&fixture.needing(6), "owner", &mut wait, at(0)));
         fixture.os.set_available(gib(20));
         fixture.os.fail_start(StartError::Refused {
+            runner: os::SERVICE_MANAGER,
             name: JobName::new(format!("{PREFIX}1")).unwrap(),
             message: String::from("no such directory"),
         });
@@ -2838,6 +2840,26 @@ struct SlowToRead {
 }
 
 impl Os for SlowToRead {
+    fn runner_name(&self) -> &'static str {
+        self.os.runner_name()
+    }
+
+    fn job_of_process(&self, pid: u32) -> Option<JobName> {
+        self.os.job_of_process(pid)
+    }
+
+    fn admits(&self) -> &os::Admits {
+        self.os.admits()
+    }
+
+    fn memory_total(&self) -> Memory {
+        self.os.memory_total()
+    }
+
+    fn environment(&self) -> Result<std::collections::BTreeMap<String, String>, Unreachable> {
+        self.os.environment()
+    }
+
     fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
         self.os.start(spec)
     }
@@ -3136,6 +3158,7 @@ fn a_launch_that_fails_gives_back_the_memory_and_slots_it_had_reserved() {
     let refuses = Mutex::new(true);
     fixture.os.refuse_start(move |spec| {
         std::mem::take(&mut *refuses.lock().unwrap()).then(|| StartError::Refused {
+            runner: os::SERVICE_MANAGER,
             name: spec.name.clone(),
             message: String::from("no"),
         })
@@ -3709,6 +3732,26 @@ struct OneWontUnload {
 }
 
 impl Os for OneWontUnload {
+    fn runner_name(&self) -> &'static str {
+        self.os.runner_name()
+    }
+
+    fn job_of_process(&self, pid: u32) -> Option<JobName> {
+        self.os.job_of_process(pid)
+    }
+
+    fn admits(&self) -> &os::Admits {
+        self.os.admits()
+    }
+
+    fn memory_total(&self) -> Memory {
+        self.os.memory_total()
+    }
+
+    fn environment(&self) -> Result<std::collections::BTreeMap<String, String>, Unreachable> {
+        self.os.environment()
+    }
+
     fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
         self.os.start(spec)
     }
@@ -3725,9 +3768,11 @@ impl Os for OneWontUnload {
         if *name == self.stuck {
             return Err(match self.how {
                 Stuck::StillLoaded => ForgetError::Failed {
+                    runner: os::SERVICE_MANAGER,
                     why: format!("{name} stopped but was still loaded"),
                 },
                 Stuck::NoAnswer => ForgetError::NoAnswer {
+                    runner: os::SERVICE_MANAGER,
                     why: format!("systemctl stop {name} gave no answer"),
                 },
             });

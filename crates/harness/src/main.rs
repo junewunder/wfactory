@@ -198,7 +198,12 @@ fn usual_factory() -> Result<Factory, String> {
 struct Keeping;
 
 impl facts::Keeping for Keeping {
-    const ADDED: &'static [facts::Place] = &[follow_ups::FOLLOW_UPS, readings::READINGS];
+    const ADDED: &'static [facts::Place] = &[
+        follow_ups::FOLLOW_UPS,
+        readings::READINGS,
+        recaps::RECAPS,
+        together::CHANGED_FILES,
+    ];
 }
 
 fn parts(mut factory: Factory) -> Factory {
@@ -223,6 +228,10 @@ fn parts(mut factory: Factory) -> Factory {
     factory = propose::register(factory);
     factory = readiness_command::register(factory);
     factory = readings::register(factory);
+    factory = recaps::register(factory);
+    if std::env::var_os(lane::WF_UNIT).is_none() {
+        factory = recaps::register_hook(together::register(factory));
+    }
     factory = settle_conflict::register(factory);
     factory = culprit::register(factory);
     factory = landings::register(factory);

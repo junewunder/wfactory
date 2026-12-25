@@ -69,6 +69,12 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = recaps::register(factory);
+    let factory = if std::env::var_os("HOOK_RECAPS").is_some() {
+        recaps::register_hook(factory)
+    } else {
+        factory
+    };
     let factory = match std::env::var("HOOK_GUIDES").as_deref() {
         Ok("one-for-units") => guides::register_for::<OneForUnits>(factory),
         Ok(_) => guides::register(factory),
