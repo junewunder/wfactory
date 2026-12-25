@@ -158,6 +158,10 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
         ],
         by: &[whole("-p mining --test events")],
     },
+    Judged {
+        files: &["crates/", "examples/"],
+        by: &[only("-p mining --test events", "every_place_that_keeps")],
+    },
 ];
 
 const HARNESS: &str = "-p wfactory --bin wfactory";
@@ -322,11 +326,7 @@ mod tests {
     fn a_change_to_none_of_the_files_brings_no_test_and_the_readme_brings_the_one_of_its_commands()
     {
         assert_eq!(
-            brought(&[
-                "examples/toy/README.md",
-                "crates/lane/src/check.rs",
-                "casesx"
-            ]),
+            brought(&["docs/README.md", "xtask/src/api_notes.rs", "casesx"]),
             [""; 0]
         );
         assert_eq!(
@@ -338,6 +338,21 @@ mod tests {
             ]
         );
         assert!(brought(&["cases/issue-1.toml"]).contains(&String::from("-p cases --test split")));
+    }
+
+    #[test]
+    fn a_change_to_any_crate_or_example_brings_the_test_of_what_facts_forget_clears() {
+        for changed in [
+            "crates/lane/src/check.rs",
+            "crates/a-new-one/src/lib.rs",
+            "examples/toy/src/main.rs",
+        ] {
+            assert_eq!(
+                brought(&[changed]),
+                ["-p mining --test events every_place_that_keeps"],
+                "{changed}"
+            );
+        }
     }
 
     #[test]

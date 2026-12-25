@@ -9,8 +9,8 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use strum::IntoEnumIterator;
 use tracker::UnitId;
 
-const EVENT_MACROS: [&str; 6] = ["trace", "debug", "info", "warn", "error", "event"];
-const SPAN_MACROS: [&str; 6] = [
+const EVENT_MACROS: &[&str] = &["trace", "debug", "info", "warn", "error", "event"];
+const SPAN_MACROS: &[&str] = &[
     "trace_span",
     "debug_span",
     "info_span",
@@ -21,8 +21,8 @@ const SPAN_MACROS: [&str; 6] = [
 const DECLARED_IN: &str = "READ_EVENTS in crates/mining/src/events.rs";
 const SPANS_DECLARED_IN: &str = "READ_SPANS in crates/mining/src/events.rs";
 
-const NAMES_A_SESSION: [&str; 4] = ["session", "thread", "owner_session", "subagent"];
-const HOLDS_WORDS: [&str; 20] = [
+const NAMES_A_SESSION: &[&str] = &["session", "thread", "owner_session", "subagent"];
+const HOLDS_WORDS: &[&str] = &[
     "answer",
     "args",
     "argv",
@@ -44,7 +44,7 @@ const HOLDS_WORDS: [&str; 20] = [
     "text",
     "typed",
 ];
-const HOLD_NO_WORDS_OF_A_SESSION: [&str; 32] = [
+const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "case.leaks",
     "check.call_not_ended",
     "check.checkout_tree_unread",
@@ -79,9 +79,10 @@ const HOLD_NO_WORDS_OF_A_SESSION: [&str; 32] = [
     "worker.selected",
 ];
 
-const HOLD_WORDS_OF_NO_SESSION: [&str; 10] = [
+const HOLD_WORDS_OF_NO_SESSION: &[&str] = &[
     "case.cut",
     "case.opened",
+    "claims.hand_hold",
     "job.started_by_program",
     "need.added",
     "need.removed",
@@ -92,7 +93,7 @@ const HOLD_WORDS_OF_NO_SESSION: [&str; 10] = [
     "unit.added",
 ];
 
-const SAY_WHY_IN_WORDS_OF_WF: [&str; 211] = [
+const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "at.timer_left: it finds its command ended and runs nothing",
     "awake.not_held",
     "awake.not_needed",
@@ -149,6 +150,7 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 211] = [
     "issue_news.told_unread",
     "issues.not_shared",
     "issues.titles_not_shared",
+    "issues.unapproved_cut_short",
     "issues.writers_unknown",
     "job.folder_wait_unread",
     "job.forget_failed",
@@ -162,6 +164,7 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 211] = [
     "job.unknown",
     "keeper.failed",
     "keeper.failed_starts_still_counted: the service manager still counts this keeper's earlier failed starts, so it may wait minutes before it starts the keeper again",
+    "keeper.hand_hold_not_ended",
     "keeper.landings_unread",
     "keeper.load_unread",
     "keeper.on_down_failed",
@@ -169,6 +172,10 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 211] = [
     "keeper.tidy_failed",
     "kept.dropped",
     "kept.not_dropped",
+    "kept_still.changes_not_read",
+    "kept_still.conflicts_not_read",
+    "kept_still.illegal",
+    "kept_still.not_kept",
     "lander.fetch_failed",
     "landing.ref_kept",
     "landing.usage_unread",
@@ -271,6 +278,7 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 211] = [
     "status.may_sleep_unknown",
     "status.not_read",
     "status.observation_unread",
+    "status.pinned_since_unknown",
     "status.sign_in_after_a_reboot_unknown",
     "status.wf_behind_unknown",
     "step.unread_from_another_build",
@@ -305,9 +313,9 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 211] = [
     "usage.unreadable",
     "wait.unread_from_another_build",
 ];
-const SPANS_WITH_NO_WORDS_OF_A_SESSION: [&str; 2] = ["cmd", "soak.kill"];
+const SPANS_WITH_NO_WORDS_OF_A_SESSION: &[&str] = &["cmd", "soak.kill"];
 
-const RUN_IS_THE_NUMBER_OF_A_RUN: [&str; 11] = [
+const RUN_IS_THE_NUMBER_OF_A_RUN: &[&str] = &[
     "goals.run_summarized",
     "schedule",
     "schedule.abandoned",
@@ -321,16 +329,16 @@ const RUN_IS_THE_NUMBER_OF_A_RUN: [&str; 11] = [
     "up_leaves",
 ];
 
-const SAYS_WHY: [&str; 2] = ["error", "why"];
+const SAYS_WHY: &[&str] = &["error", "why"];
 
-const SAY_WHAT_A_TRIALS_SESSION_SAID_IN_A_WORLD_OF_ITS_OWN: [&str; 4] = [
+const SAY_WHAT_A_TRIALS_SESSION_SAID_IN_A_WORLD_OF_ITS_OWN: &[&str] = &[
     "plan.accepted",
     "plan.refused",
     "trial.asked",
     "trial.ended",
 ];
 
-const HOLDS_NO_WORDS_IN: [(&str, &str); 8] = [
+const HOLDS_NO_WORDS_IN: &[(&str, &str)] = &[
     ("git.stale_lock_removed", "why"),
     ("job.left_without_room", "why"),
     ("job.refused", "why"),
@@ -341,7 +349,7 @@ const HOLDS_NO_WORDS_IN: [(&str, &str); 8] = [
     ("question.resolved", "question"),
 ];
 
-const SAYS_WHAT_A_SESSION_SAID: [&str; 7] = [
+const SAYS_WHAT_A_SESSION_SAID: &[&str] = &[
     "Said",
     "SaidRecord",
     "Submission",
@@ -350,7 +358,7 @@ const SAYS_WHAT_A_SESSION_SAID: [&str; 7] = [
     "report",
     "transcript",
 ];
-const WRITES_A_FILE: [&str; 4] = ["File", "OpenOptions", "fs", "write_github"];
+const WRITES_A_FILE: &[&str] = &["File", "OpenOptions", "fs", "write_github"];
 
 enum Words {
     KeptIn(&'static str),
@@ -449,12 +457,16 @@ const WRITERS: &[(&str, Words)] = &[
         Words::NotKept("the soak test's own files"),
     ),
     (
+        "crates/wf/src/factory/unapproved_tests.rs",
+        Words::NotKept("a test's own files"),
+    ),
+    (
         "crates/wf/src/factory/words_tests.rs",
         Words::NotKept("a test's own files"),
     ),
 ];
 
-const READS_TRANSCRIPTS: [&str; 7] = [
+const READS_TRANSCRIPTS: &[&str] = &[
     "calls_in_thread",
     "calls_in_transcript",
     "default_projects_dir",
@@ -463,7 +475,7 @@ const READS_TRANSCRIPTS: [&str; 7] = [
     "thread_calls",
     "transcript_files",
 ];
-const READS_THROUGH_FACTS: [&str; 7] = [
+const READS_THROUGH_FACTS: &[&str] = &[
     "Event", "Facts", "Sessions", "What", "facts_of", "line", "read",
 ];
 
@@ -554,11 +566,11 @@ fn without_tests(tokens: &[TokenTree]) -> Vec<TokenTree> {
 }
 
 fn written(tokens: &[TokenTree]) -> Vec<Written> {
-    calls_of(&EVENT_MACROS, event_in, tokens)
+    calls_of(EVENT_MACROS, event_in, tokens)
 }
 
 fn opened(tokens: &[TokenTree]) -> Vec<Written> {
-    calls_of(&SPAN_MACROS, span_in, tokens)
+    calls_of(SPAN_MACROS, span_in, tokens)
 }
 
 fn calls_of(
@@ -1058,7 +1070,7 @@ fn a_source_is_read_for_every_form_of_field_and_not_for_its_tests() {
     );
 }
 
-const NO_REASON_FOR_IDLING: [&str; 6] = [
+const NO_REASON_FOR_IDLING: &[&str] = &[
     "lane.handed_back_outside_labels",
     "lane.kind_wont_fit",
     "lane.pause_not_recorded",
@@ -1125,7 +1137,7 @@ fn fields_that_hold_words() -> BTreeSet<&'static str> {
     let cut = facts::WORDS_IN_EVENTS
         .iter()
         .flat_map(|(_, fields)| fields.iter().copied());
-    HOLDS_WORDS.into_iter().chain(cut).collect()
+    HOLDS_WORDS.iter().copied().chain(cut).collect()
 }
 
 fn cuts_the_words_of(event: &Written, name: &str) -> bool {
@@ -1144,7 +1156,7 @@ fn cuts_the_words_of(event: &Written, name: &str) -> bool {
 fn says_only_why(event: &Written) -> bool {
     fields_that_hold_words()
         .into_iter()
-        .chain(NAMES_A_SESSION)
+        .chain(NAMES_A_SESSION.iter().copied())
         .filter(|field| event.may_hold_words_in(field))
         .all(|field| SAYS_WHY.contains(&field))
 }
@@ -1182,7 +1194,7 @@ fn spans_not_listed_as_kept(path: &str, source: &[TokenTree]) -> Vec<String> {
 fn not_listed_as_kept(path: &str, source: &[TokenTree]) -> Vec<String> {
     let named = || {
         let words = fields_that_hold_words();
-        words.into_iter().chain(NAMES_A_SESSION)
+        words.into_iter().chain(NAMES_A_SESSION.iter().copied())
     };
     written(source)
         .into_iter()
@@ -1243,11 +1255,11 @@ fn reads_transcripts(path: &str, source: &[TokenTree]) -> bool {
     let names = names_in(source);
     let has =
         |names: &BTreeSet<String>, wanted: &[&str]| wanted.iter().any(|name| names.contains(*name));
-    has(&names, &READS_TRANSCRIPTS)
+    has(&names, READS_TRANSCRIPTS)
         || if path.starts_with("crates/facts/") {
             names.contains("Sessions")
         } else {
-            has(&taken_from_facts(source), &READS_THROUGH_FACTS)
+            has(&taken_from_facts(source), READS_THROUGH_FACTS)
         }
 }
 

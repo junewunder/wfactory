@@ -1332,7 +1332,7 @@ fn a_session_runs_on_and_lands_during_a_hold_and_the_free_lane_claims_again_afte
     until(&kept, "the free lane runs", || kept.member(2).is_some());
     let free = kept.running_member(2);
     until(&kept, "the free lane looks twice at the hold", || {
-        kept.output_of(&free).matches("lane.claims_held").count() >= 2
+        kept.times_logged_by_lane("lane-2", "lane.claims_held") >= 2
     });
     kept.release_only("slugify");
     until(&kept, "the unit in flight lands during the hold", || {

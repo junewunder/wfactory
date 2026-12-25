@@ -18,7 +18,7 @@ pub const LOGGED_WORDS: Place = Place {
     remove,
 };
 
-pub const WORDS_IN_EVENTS: [(&str, &[&str]); 36] = [
+pub const WORDS_IN_EVENTS: &[(&str, &[&str])] = &[
     (CONFLICT_MOVED, &["why"]),
     (CONFLICT_REUSED, &["why"]),
     ("gather.failed", &["why"]),
@@ -60,7 +60,7 @@ pub const WORDS_IN_EVENTS: [(&str, &[&str]); 36] = [
     ("wait.suspended", &["on"]),
 ];
 
-pub const WORDS_IN_SPANS: [(&str, &[&str]); 1] = [("start_job", &["job_name"])];
+pub const WORDS_IN_SPANS: &[(&str, &[&str])] = &[("start_job", &["job_name"])];
 
 const PROBE_MET: &str = "probe.met";
 const STARTED_BY_OWNER_SESSION: &str = "job.started_by_owner_session";
@@ -116,14 +116,18 @@ struct Quote {
 
 fn rows_wanted() -> String {
     let names = WORDS_IN_EVENTS
+        .iter()
         .map(|(name, _)| format!("'{name}'"))
+        .collect::<Vec<_>>()
         .join(", ");
     format!("SELECT id, at, name, span, fields FROM event WHERE name IN ({names}) ORDER BY id")
 }
 
 fn spans_wanted() -> String {
     let names = WORDS_IN_SPANS
+        .iter()
         .map(|(name, _)| format!("'{name}'"))
+        .collect::<Vec<_>>()
         .join(", ");
     format!("SELECT id, opened_at, name, fields FROM span WHERE name IN ({names}) ORDER BY id")
 }

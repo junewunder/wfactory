@@ -17,7 +17,7 @@ pub const COPIED_CALLS: Place = Place {
     remove,
 };
 
-pub const COPIED_EVENTS: [&str; 6] = [
+pub const COPIED_EVENTS: &[&str] = &[
     "session.tool",
     "review.tool",
     "owner_session.tool",
@@ -32,7 +32,11 @@ struct Group {
 }
 
 fn rows_wanted() -> String {
-    let names = COPIED_EVENTS.map(|name| format!("'{name}'")).join(", ");
+    let names = COPIED_EVENTS
+        .iter()
+        .map(|name| format!("'{name}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
     format!(
         "SELECT id, at, length(CAST(fields AS BLOB)),
            COALESCE(json_extract(fields, '$.unit'), json_extract(fields, '$.task')),
