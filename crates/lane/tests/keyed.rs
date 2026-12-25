@@ -490,6 +490,96 @@ fn prepare_runs_on_a_keyed_checks_tree_with_the_holders_kept_folder() {
     );
 }
 
+fn brings_in_ignored_files(tree: &lane::PrepareTree<'_>) -> Result<(), String> {
+    tree.link(&["data"])?;
+    tree.copy(&["settings"])
+}
+
+fn has_ignored_files(harness: &Harness) {
+    support::push_elsewhere(&harness.origin, ".gitignore", "data/\nsettings\n");
+    std::fs::create_dir(harness.root.join("data")).unwrap();
+    std::fs::write(harness.root.join("data/set"), "main").unwrap();
+    std::fs::write(harness.root.join("settings"), "main").unwrap();
+}
+
+fn greeting_checked_after(harness: &Harness, prepare: lane::Prepare) -> Result<Verdict, String> {
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.prepare = Some(prepare);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let Said::Done { candidate, .. } = cx.session(&workspace, &support::ask("fix")).unwrap() else {
+        panic!("not done");
+    };
+    match cx.check(&workspace, &candidate, &[Check::Run(greeting_keyed())]) {
+        Ok(verdict) => Ok(verdict),
+        Err(lane::Stop::PrepareFailed { why, .. }) => Err(why),
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_keyed_check_gets_private_copies_of_what_prepare_copies_or_links() {
+    for state_in_the_checkout in [false, true] {
+        let mut harness = Harness::new();
+        if state_in_the_checkout {
+            harness.state_dir = harness.root.join(".wf");
+            std::fs::create_dir_all(&harness.state_dir).unwrap();
+        }
+        has_ignored_files(&harness);
+        let root = harness.root.clone();
+        harness.check_does("greeting-tests", move |spec: &JobSpec| {
+            assert!(!spec.dir.join(".gitignore").exists());
+            assert!(!spec.dir.join("data").is_symlink());
+            for file in ["data/set", "settings"] {
+                let made = spec.dir.join(file);
+                assert!(!made.is_symlink(), "{file}");
+                assert_eq!(std::fs::read_to_string(&made).unwrap(), "main");
+                std::fs::write(&made, "check").unwrap();
+                assert_eq!(std::fs::read_to_string(root.join(file)).unwrap(), "main");
+            }
+            vec![exited(0)]
+        });
+        let verdict = greeting_checked_after(&harness, brings_in_ignored_files).unwrap();
+        assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+        assert_eq!(starts_of(&harness, "greeting-tests").len(), 1);
+    }
+}
+
+fn is_fenced(tree: &lane::PrepareTree<'_>) -> bool {
+    !tree.tree.join(".git").exists()
+}
+
+#[test]
+fn a_file_the_commit_holds_is_refused_in_a_keyed_checks_tree_whether_or_not_it_reads_it() {
+    let prepares: [(&str, lane::Prepare); 2] = [
+        ("greeting.txt", |tree| {
+            if is_fenced(tree) {
+                tree.copy(&["greeting.txt"])?;
+            }
+            Ok(())
+        }),
+        (".gitignore", |tree| {
+            if is_fenced(tree) {
+                tree.link(&[".gitignore"])?;
+            }
+            Ok(())
+        }),
+    ];
+    for (file, prepare) in prepares {
+        let harness = Harness::new();
+        has_ignored_files(&harness);
+        let why = greeting_checked_after(&harness, prepare).unwrap_err();
+        assert!(
+            why.contains(file) && why.contains("project itself"),
+            "{why}"
+        );
+        assert!(starts_of(&harness, "greeting-tests").is_empty());
+    }
+}
+
 fn time_of(path: &Path) -> jiff::Timestamp {
     jiff::Timestamp::try_from(std::fs::symlink_metadata(path).unwrap().modified().unwrap()).unwrap()
 }

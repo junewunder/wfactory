@@ -27,6 +27,7 @@ use crate::{Cx, Error, Stop, kept_dir};
 pub const KEYED_DIR: &str = "keyed";
 pub const KEYED_TREE: &str = "tree";
 pub const TREE_MADE_FOR: &str = "tree.made-for";
+const TREE_HOLDS: &str = "tree.holds";
 pub const TREE_LOCK: &str = "tree.lock";
 pub const KEY_ENCODING: &str = "wf check key 2";
 pub const HOME_PREFIX: &str = "~/";
@@ -439,7 +440,7 @@ fn entries(listing: &[u8], object_at: usize) -> Vec<Entry> {
 #[derive(Debug, Clone)]
 pub(crate) struct Selected {
     entries: Vec<Entry>,
-    in_commit: BTreeSet<String>,
+    in_commit: BTreeSet<Vec<u8>>,
     pub(crate) reads_tree: String,
 }
 
@@ -551,7 +552,7 @@ impl KeyedPlace {
         keyed: &Keyed,
     ) -> Result<Selected, Error> {
         self.made()?;
-        let in_commit = all.iter().map(|entry| time_key(&entry.raw_path)).collect();
+        let in_commit = all.iter().map(|entry| entry.raw_path.clone()).collect();
         let index = self.index()?;
         remove_file(Path::new(&index))?;
         let env = [("GIT_INDEX_FILE", index.as_str())];
@@ -616,6 +617,7 @@ impl KeyedPlace {
             Err(why) => return Ok(Err(why)),
         };
         self.give_times(&tree, selected, &placed, now)?;
+        self.note_held(selected, &placed)?;
         let marker = self.dir.join(TREE_MADE_FOR);
         std::fs::write(&marker, made_for).map_err(|source| Error::Io {
             what: "write",
@@ -623,6 +625,21 @@ impl KeyedPlace {
             source,
         })?;
         Ok(Ok(tree))
+    }
+
+    fn note_held(&self, selected: &Selected, placed: &[PlacedFile]) -> Result<(), Error> {
+        let mut noted = Vec::new();
+        let placed = placed.iter().map(|file| file.path.as_bytes());
+        for path in selected.in_commit.iter().map(Vec::as_slice).chain(placed) {
+            noted.extend_from_slice(path);
+            noted.push(0);
+        }
+        let path = self.dir.join(TREE_HOLDS);
+        std::fs::write(&path, noted).map_err(|source| Error::Io {
+            what: "write",
+            path: path.clone(),
+            source,
+        })
     }
 
     fn write_selected(
@@ -687,7 +704,12 @@ impl KeyedPlace {
             .iter()
             .map(|file| time_key(file.path.as_bytes()))
             .collect();
-        given.retain(|key, _| selected.in_commit.contains(key) || placed_keys.contains(key));
+        let in_commit: BTreeSet<String> = selected
+            .in_commit
+            .iter()
+            .map(|raw_path| time_key(raw_path))
+            .collect();
+        given.retain(|key, _| in_commit.contains(key) || placed_keys.contains(key));
         let dated = selected
             .entries
             .iter()
@@ -750,6 +772,7 @@ fn remove_tree_at(tree: PathBuf) -> Result<(), Error> {
 fn unmade(tree: &Path) -> Result<(), Error> {
     if let Some(dir) = tree.parent() {
         remove_file(&dir.join(TREE_MADE_FOR))?;
+        remove_file(&dir.join(TREE_HOLDS))?;
     }
     match std::fs::remove_dir_all(tree) {
         Ok(()) => Ok(()),
@@ -792,6 +815,15 @@ pub(crate) fn hold_tree(tree: &Path, how: TreeLock) -> Result<Option<std::fs::Fi
         TreeLock::Exclusive => file.lock().map_err(io("lock"))?,
     }
     Ok(Some(file))
+}
+
+pub(crate) fn held_by_its_source(tree: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let noted = std::fs::read(tree.with_file_name(TREE_HOLDS))?;
+    Ok(noted
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+        .collect())
 }
 
 pub(crate) fn made_for(tree: &Path) -> Result<Option<String>, Error> {

@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::git::Git;
 use crate::ignored_files::removed;
+use crate::keyed::held_by_its_source;
 use crate::{DEFAULT_GIT_LIMIT, PrepareTree};
 
 const GIT: Git<'static> = Git::limited_to(DEFAULT_GIT_LIMIT);
@@ -51,6 +52,21 @@ impl PrepareTree<'_> {
                 self.tree.display()
             ));
         }
+        let fenced_holds = if self.tree.join(".git").symlink_metadata().is_ok() {
+            None
+        } else {
+            Some(held_by_its_source(self.tree).map_err(|error| {
+                format!(
+                    "{} is neither the top of a git work tree nor a tree wf made for a fenced check or build ({error}), so what git tracks there cannot be told",
+                    self.tree.display()
+                )
+            })?)
+        };
+        let how = if fenced_holds.is_some() {
+            As::Copy
+        } else {
+            how
+        };
         for path in paths {
             let bringing = Bringing {
                 checkout: &checkout,
@@ -58,6 +74,7 @@ impl PrepareTree<'_> {
                 real_tree: &real_tree,
                 named: plain(path)?,
                 how,
+                fenced_holds: fenced_holds.as_deref(),
             };
             bringing.bring(if_missing)?;
         }
@@ -71,17 +88,14 @@ struct Bringing<'a> {
     real_tree: &'a Path,
     named: PathBuf,
     how: As,
+    fenced_holds: Option<&'a [PathBuf]>,
 }
 
 impl Bringing<'_> {
     fn bring(&self, if_missing: IfMissing) -> Result<(), String> {
         let named = self.named.display();
         self.refuse_below_a_link()?;
-        if let Some(tracked) = self.first_listed(&["--cached"])? {
-            return Err(format!(
-                "git tracks {tracked}, so {named} cannot be brought in from the main checkout: the work tree has its own. Name only paths that git ignores"
-            ));
-        }
+        self.refuse_the_trees_own()?;
         let source = self.checkout.join(&self.named);
         match source.metadata() {
             Ok(_) => {}
@@ -96,11 +110,7 @@ impl Bringing<'_> {
             }
             Err(error) => return Err(cannot("read", &source)(error)),
         }
-        if let Some(own) = self.first_listed(&["--others", "--exclude-standard"])? {
-            return Err(format!(
-                "the work tree already has {own}, which git does not ignore, so {named} is not put in its place"
-            ));
-        }
+        self.refuse_over_work()?;
         let made = self.tree.join(&self.named);
         removed(&made).map_err(cannot("replace", &made))?;
         if let Some(parent) = made.parent() {
@@ -116,6 +126,37 @@ impl Bringing<'_> {
             }
         }
         Ok(())
+    }
+
+    fn refuse_the_trees_own(&self) -> Result<(), String> {
+        let named = self.named.display();
+        if let Some(holds) = self.fenced_holds {
+            let own = holds.iter().find(|path| path.starts_with(&self.named));
+            return own.map_or(Ok(()), |own| {
+                Err(format!(
+                    "{} is a file of the project itself or of a build this check uses, so {named} cannot be brought in from the main checkout to a fenced check or build. Name only paths that git ignores and no build keeps",
+                    own.display()
+                ))
+            });
+        }
+        self.first_listed(&["--cached"])?.map_or(Ok(()), |tracked| {
+            Err(format!(
+                "git tracks {tracked}, so {named} cannot be brought in from the main checkout: the work tree has its own. Name only paths that git ignores"
+            ))
+        })
+    }
+
+    fn refuse_over_work(&self) -> Result<(), String> {
+        if self.fenced_holds.is_some() {
+            return Ok(());
+        }
+        self.first_listed(&["--others", "--exclude-standard"])?
+            .map_or(Ok(()), |own| {
+                Err(format!(
+                    "the work tree already has {own}, which git does not ignore, so {} is not put in its place",
+                    self.named.display()
+                ))
+            })
     }
 
     fn refuse_below_a_link(&self) -> Result<(), String> {
@@ -146,6 +187,9 @@ impl Bringing<'_> {
     }
 
     fn ignored_parts(&self) -> Result<Vec<PathBuf>, String> {
+        if self.fenced_holds.is_some() {
+            return Ok(vec![self.named.clone()]);
+        }
         let mut parts = Vec::new();
         let mut asked = vec![self.named.clone()];
         while !asked.is_empty() {
@@ -197,12 +241,14 @@ impl Bringing<'_> {
 
     fn link_that_stays_inside(&self, path: &Path) -> Option<PathBuf> {
         let target = std::fs::read_link(self.checkout.join(path)).ok()?;
+        if path == self.named {
+            return None;
+        }
         let folders_above = path
-            .strip_prefix(&self.named)
-            .ok()?
-            .components()
-            .count()
-            .checked_sub(1)?;
+            .ancestors()
+            .skip(1)
+            .take_while(|above| *above != self.named && !self.is_followed_link(above))
+            .count();
         let climbs = target
             .components()
             .take_while(|part| *part == Component::ParentDir)
@@ -212,6 +258,10 @@ impl Bringing<'_> {
             .skip(climbs)
             .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
         (climbs <= folders_above && then_only_descends).then_some(target)
+    }
+
+    fn is_followed_link(&self, folder: &Path) -> bool {
+        self.checkout.join(folder).is_symlink()
     }
 
     fn copy(&self, path: &Path, inside: &mut Vec<PathBuf>) -> Result<(), String> {

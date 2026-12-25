@@ -197,6 +197,41 @@ fn nothing_is_written_through_a_link_into_the_main_checkout() {
     refused(trees.prepare().copy(&["loop"]), &["loop/back", "no end"]);
 }
 
+#[test]
+fn a_relative_link_in_a_followed_folder_is_judged_from_that_folder() {
+    for rules in ["data/\n", "data/*/*\n"] {
+        let trees = Trees::ignoring(rules);
+        let outside = trees.checkout.with_file_name("outside");
+        write(&outside.join("shared/one"), "shared");
+        write(&outside.join("sets/deep/two"), "two");
+        symlink("../shared/one", outside.join("sets/one")).unwrap();
+        symlink("../two", outside.join("sets/deep/up")).unwrap();
+        write(&outside.join("sets/two"), "above");
+        trees.main_has("data/shared/one", "another file");
+        symlink(outside.join("sets"), trees.checkout.join("data/ext")).unwrap();
+        trees.prepare().copy(&["data"]).unwrap();
+        let made = trees.tree.join("data/ext");
+        assert_eq!(read(&made.join("one")), "shared", "{rules}");
+        assert!(!made.join("one").is_symlink(), "{rules}");
+        assert_eq!(read(&made.join("deep/up")), "above", "{rules}");
+        assert!(made.join("deep/up").is_symlink(), "{rules}");
+        trees.assert_nothing_to_commit();
+    }
+}
+
+#[test]
+fn a_folder_that_neither_git_nor_wf_made_is_refused() {
+    let trees = Trees::ignoring("data\n");
+    trees.main_has("data", "main");
+    let bare = trees.checkout.with_file_name("bare");
+    std::fs::create_dir(&bare).unwrap();
+    let prepare = PrepareTree {
+        tree: &bare,
+        ..trees.prepare()
+    };
+    refused(prepare.copy(&["data"]), &["neither", "bare"]);
+}
+
 fn brings_in_what_the_project_ignores(tree: &PrepareTree<'_>) -> Result<(), String> {
     tree.link(&["data"])?;
     tree.copy(&["settings"])

@@ -264,6 +264,31 @@ fn prepare_runs_on_a_sessions_keyed_tree_with_the_holders_kept_folder() {
     );
 }
 
+fn links_data(tree: &lane::PrepareTree<'_>) -> Result<(), String> {
+    tree.link(&["data"])
+}
+
+#[test]
+fn a_sessions_keyed_check_gets_a_private_copy_of_what_prepare_links() {
+    let harness = Harness::new();
+    support::push_elsewhere(&harness.origin, ".gitignore", "data/\n");
+    std::fs::create_dir(harness.root.join("data")).unwrap();
+    std::fs::write(harness.root.join("data/set"), "main").unwrap();
+    harness.check_does(READS_TXT, |spec: &JobSpec| {
+        let made = spec.dir.join("data/set");
+        assert_eq!(std::fs::read_to_string(&made).unwrap(), "main");
+        assert_eq!(made.canonicalize().unwrap(), made);
+        vec![exited(0)]
+    });
+    let session = open_session(&harness, vec![keyed("text", READS_TXT, &["*.txt"])]);
+    let asked = Asked {
+        prepare: Some(links_data),
+        ..Asked::of("text")
+    };
+    let answer = run(&harness, &session, &asked, &mut Unanswered::new());
+    assert!(passed(&answer), "{answer:?}");
+}
+
 #[test]
 fn a_restarted_keyed_run_check_makes_no_tree_while_the_run_it_stopped_has_not_ended() {
     let harness = Harness::new();
