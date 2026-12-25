@@ -12,4 +12,5 @@ os.workspace = true
 
 [dev-dependencies]
 jiff.workspace = true
+same-features.workspace = true
 tempfile.workspace = true

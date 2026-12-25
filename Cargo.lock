@@ -106,6 +106,7 @@ dependencies = [
  "machines",
  "os",
  "rusqlite",
+ "same-features",
  "serde",
  "serde_json",
  "sha2",
@@ -120,7 +121,9 @@ dependencies = [
 name = "cache-factory"
 version = "0.1.0"
 dependencies = [
+ "same-features",
  "serde_json",
+ "store",
  "tempfile",
  "test-services",
  "wf",
@@ -141,6 +144,7 @@ dependencies = [
  "proof",
  "rusqlite",
  "rustix",
+ "same-features",
  "serde",
  "serde_json",
  "sha2",
@@ -243,6 +247,7 @@ dependencies = [
  "logdb",
  "os",
  "rusqlite",
+ "same-features",
  "serde",
  "serde_json",
  "store",
@@ -306,6 +311,7 @@ version = "0.1.0"
 dependencies = [
  "jiff",
  "machines",
+ "same-features",
  "serde",
  "serde_json",
  "sha2",
@@ -331,8 +337,10 @@ dependencies = [
  "lane",
  "logdb",
  "rusqlite",
+ "same-features",
  "serde",
  "serde_json",
+ "store",
  "tempfile",
  "tracing",
  "wf",
@@ -345,7 +353,9 @@ dependencies = [
  "facts",
  "logdb",
  "rusqlite",
+ "same-features",
  "serde_json",
+ "store",
  "tempfile",
  "test-services",
  "wf",
@@ -354,6 +364,9 @@ dependencies = [
 [[package]]
 name = "failures"
 version = "0.1.0"
+dependencies = [
+ "same-features",
+]
 
 [[package]]
 name = "fallible-iterator"
@@ -395,9 +408,11 @@ dependencies = [
  "jiff",
  "lane",
  "logdb",
+ "same-features",
  "secrets",
  "serde",
  "serde_json",
+ "store",
  "tempfile",
  "tracing",
  "wf",
@@ -474,6 +489,7 @@ dependencies = [
  "os",
  "regex",
  "rusqlite",
+ "same-features",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -496,8 +512,10 @@ dependencies = [
  "jiff",
  "lane",
  "proof",
+ "same-features",
  "serde",
  "serde_json",
+ "store",
  "tempfile",
  "tracing",
  "wf",
@@ -534,7 +552,9 @@ dependencies = [
  "guards",
  "os",
  "rusqlite",
+ "same-features",
  "serde_json",
+ "store",
  "tempfile",
  "test-services",
  "together",
@@ -623,6 +643,7 @@ dependencies = [
  "machines",
  "os",
  "rusqlite",
+ "same-features",
  "serde",
  "serde_json",
  "sha2",
@@ -663,6 +684,7 @@ dependencies = [
  "pulldown-cmark",
  "regex",
  "rusqlite",
+ "same-features",
  "secrets",
  "serde",
  "serde_json",
@@ -723,6 +745,7 @@ version = "0.1.0"
 dependencies = [
  "os",
  "rusqlite",
+ "same-features",
  "serde_json",
  "tempfile",
  "test-log",
@@ -735,6 +758,7 @@ dependencies = [
 name = "machines"
 version = "0.1.0"
 dependencies = [
+ "same-features",
  "strum",
 ]
 
@@ -761,6 +785,7 @@ dependencies = [
  "proc-macro2",
  "regex",
  "rusqlite",
+ "same-features",
  "serde",
  "serde_json",
  "sha2",
@@ -802,6 +827,7 @@ version = "0.1.0"
 dependencies = [
  "jiff",
  "rustix",
+ "same-features",
  "serde",
  "serde_json",
  "sha2",
@@ -860,6 +886,7 @@ dependencies = [
  "proc-macro2",
  "ra-ap-rustc_lexer",
  "rustix",
+ "same-features",
  "serde",
  "signal-hook",
  "syn 3.0.10",
@@ -874,6 +901,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "quote",
+ "same-features",
  "syn 3.0.10",
  "tempfile",
 ]
@@ -897,8 +925,10 @@ dependencies = [
  "clap",
  "lane",
  "os",
+ "same-features",
  "serde",
  "serde_json",
+ "store",
  "tempfile",
  "wf",
 ]
@@ -908,9 +938,11 @@ name = "py-to-rs-factory"
 version = "0.1.0"
 dependencies = [
  "os",
+ "same-features",
  "serde",
  "serde_json",
  "sha2",
+ "store",
  "tempfile",
  "test-services",
  "toml",
@@ -922,8 +954,10 @@ name = "question-factory"
 version = "0.1.0"
 dependencies = [
  "os",
+ "same-features",
  "serde",
  "serde_json",
+ "store",
  "strum",
  "tempfile",
  "test-services",
@@ -1043,10 +1077,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "same-features"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "clap",
+ "hashbrown",
+ "indexmap",
+ "libc",
+ "memchr",
+ "once_cell",
+ "proc-macro2",
+ "regex",
+ "regex-automata",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_core",
+ "strum",
+ "syn 3.0.10",
+ "thiserror",
+ "tracing",
+ "tracing-core",
+]
+
+[[package]]
 name = "secrets"
 version = "0.1.0"
 dependencies = [
  "regex",
+ "same-features",
  "serde_json",
 ]
 
@@ -1187,6 +1247,7 @@ dependencies = [
  "os",
  "regex",
  "rusqlite",
+ "same-features",
  "serde",
  "serde_json",
  "store",
@@ -1213,7 +1274,9 @@ dependencies = [
 name = "starter"
 version = "0.1.0"
 dependencies = [
+ "same-features",
  "serde_json",
+ "store",
  "tempfile",
  "test-services",
  "toml",
@@ -1228,8 +1291,10 @@ dependencies = [
  "machines",
  "os",
  "rusqlite",
+ "same-features",
  "serde",
  "serde_json",
+ "store",
  "strum",
  "tempfile",
  "test-log",
@@ -1292,6 +1357,7 @@ dependencies = [
 name = "synthetic"
 version = "0.1.0"
 dependencies = [
+ "same-features",
  "tempfile",
  "thiserror",
 ]
@@ -1305,6 +1371,7 @@ dependencies = [
  "jobs",
  "os",
  "rusqlite",
+ "same-features",
  "serde",
  "store",
  "synthetic",
@@ -1332,6 +1399,7 @@ name = "test-github"
 version = "0.1.0"
 dependencies = [
  "os",
+ "same-features",
  "tempfile",
 ]
 
@@ -1339,6 +1407,7 @@ dependencies = [
 name = "test-log"
 version = "0.1.0"
 dependencies = [
+ "same-features",
  "tracing",
  "tracing-subscriber",
 ]
@@ -1349,6 +1418,7 @@ version = "0.1.0"
 dependencies = [
  "jiff",
  "os",
+ "same-features",
  "tempfile",
 ]
 
@@ -1397,9 +1467,11 @@ dependencies = [
  "lane",
  "machines",
  "os",
+ "same-features",
  "serde",
  "serde_json",
  "sha2",
+ "store",
  "tempfile",
  "tracing",
  "wf",
@@ -1469,7 +1541,9 @@ dependencies = [
  "pulls",
  "rusqlite",
  "rustix",
+ "same-features",
  "serde_json",
+ "store",
  "tempfile",
  "test-services",
  "wf",
@@ -1484,6 +1558,7 @@ dependencies = [
  "jiff",
  "os",
  "rusqlite",
+ "same-features",
  "serde",
  "serde_json",
  "soak",
@@ -1561,6 +1636,7 @@ dependencies = [
  "machines",
  "os",
  "rusqlite",
+ "same-features",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -1580,7 +1656,9 @@ version = "0.1.0"
 dependencies = [
  "os",
  "rusqlite",
+ "same-features",
  "serde_json",
+ "store",
  "tempfile",
  "test-services",
  "wf",
@@ -1758,6 +1836,7 @@ dependencies = [
  "proof",
  "public-api",
  "rusqlite",
+ "same-features",
  "secrets",
  "serde",
  "serde_json",
@@ -1802,6 +1881,7 @@ dependencies = [
  "pulldown-cmark",
  "ra-ap-rustc_lexer",
  "rusqlite",
+ "same-features",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -1865,6 +1945,7 @@ dependencies = [
  "pulldown-cmark",
  "ra-ap-rustc_lexer",
  "regex",
+ "same-features",
  "serde",
  "serde_json",
  "sha2",

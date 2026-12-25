@@ -23,6 +23,8 @@ toml_edit.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+same-features.workspace = true
+store = { workspace = true, features = ["older-stores"] }
 strum.workspace = true
 test-log.workspace = true
 tracing-subscriber.workspace = true

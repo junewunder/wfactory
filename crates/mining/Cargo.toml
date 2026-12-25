@@ -32,6 +32,8 @@ wf.workspace = true
 facts.workspace = true
 follow-ups.workspace = true
 proc-macro2.workspace = true
+same-features.workspace = true
+store = { workspace = true, features = ["older-stores"] }
 tempfile.workspace = true
 test-log.workspace = true
 uuid.workspace = true

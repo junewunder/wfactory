@@ -20,3 +20,6 @@ syn.workspace = true
 tempfile.workspace = true
 tracing.workspace = true
 wait-timeout.workspace = true
+
+[dev-dependencies]
+same-features.workspace = true

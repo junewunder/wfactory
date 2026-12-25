@@ -22,7 +22,8 @@ wf.workspace = true
 
 [dev-dependencies]
 jobs.workspace = true
-store.workspace = true
+same-features.workspace = true
+store = { workspace = true, features = ["older-stores"] }
 tempfile.workspace = true
 test-log.workspace = true
 tracing.workspace = true
