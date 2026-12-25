@@ -10,7 +10,7 @@ mod prompts;
 mod whose;
 
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
@@ -31,6 +31,7 @@ pub struct Held {
     pub first: Option<Timestamp>,
     pub last: Option<Timestamp>,
     pub bytes: u64,
+    pub whole_file: Option<PathBuf>,
 }
 
 impl Held {
@@ -50,6 +51,7 @@ impl Held {
             first: Some(written),
             last: Some(written),
             bytes: about.len(),
+            whole_file: Some(path.to_owned()),
         }))
     }
 }
