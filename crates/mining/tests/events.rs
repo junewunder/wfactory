@@ -216,6 +216,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "messages.failed",
     "missing_program.not_kept",
     "news.wait_unread",
+    "ntfy.quiet_hours_unread: nothing is held, and the send that follows is refused for the same reason",
     "opened_session.gone_not_given_up",
     "opened_session.mark_not_removed",
     "opened_session.not_marked",
