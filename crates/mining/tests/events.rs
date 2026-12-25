@@ -172,6 +172,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "keeper.landings_unread",
     "keeper.load_unread",
     "keeper.on_down_failed",
+    "keeper.question_defaults_not_counted",
     "keeper.stopped",
     "keeper.tidy_failed",
     "kept.dropped",

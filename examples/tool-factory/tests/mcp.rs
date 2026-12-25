@@ -965,7 +965,7 @@ fn a_session_finds_a_past_answer_by_a_word_in_its_note_and_asks_an_open_question
     );
     let (_, none) = mcp.call("past_answers", json!({"words": "locale"}));
     assert_eq!(
-        none, "no answered or withdrawn question matches \"locale\"",
+        none, "no settled question matches \"locale\"",
         "an open question is not a past answer"
     );
 
