@@ -800,7 +800,7 @@ fn a_lane_by_hand_and_up_refuse_without_the_default_workers_program_and_claim_no
 #[test]
 fn up_lane_and_lander_refuse_without_the_branch_they_land_on_and_start_while_nobody_can_tell() {
     const COMMANDS: [(&[&str], &str); 4] = [
-        (&["up", "--dry-run"], "up started nothing"),
+        (&["up", "--lanes", "1", "--dry-run"], "up started nothing"),
         (&["up", "--lanes", "1"], "up started nothing"),
         (
             &["lane", "--name", "a", "--once"],
@@ -852,7 +852,7 @@ fn up_lane_and_lander_refuse_without_the_branch_they_land_on_and_start_while_nob
     git(&["remote", "add", "origin", "../unreachable.git"]);
     git(&["update-ref", "refs/remotes/origin/main", "main"]);
     for args in [
-        &["up", "--dry-run"][..],
+        &["up", "--lanes", "1", "--dry-run"][..],
         &["lane", "--name", "a", "--once", "--only", "unused"],
         &["lander", "--once"],
     ] {
