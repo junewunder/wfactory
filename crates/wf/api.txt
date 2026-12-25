@@ -883,6 +883,7 @@ field lane::Settings::builds_kept_unused: jiff::SignedDuration
 field lane::Settings::checks_run_again: u32
 field lane::Settings::download: lane::pictures::Download
 field lane::Settings::expects: std::collections::BTreeMap<String, jiff::SignedDuration>
+field lane::Settings::first_poll: jiff::SignedDuration
 field lane::Settings::gh: Gh
 field lane::Settings::git_limit: std::time::Duration
 field lane::Settings::holder: String
@@ -2660,6 +2661,7 @@ fn store::Moved::log_the_end(self), in impl store::Moved
 fn store::Store::change(&mut self) -> Result<store::Change<'_>, store::error::Error>, in impl store::Store
 fn store::Store::goes_on_after(&mut self, &rusqlite::Error) -> bool, in impl store::Store
 fn store::Store::id(&self) -> uuid::Uuid, in impl store::Store
+fn store::Store::id_if_a_run_is_open(&self) -> Result<Option<uuid::Uuid>, store::error::Error>, in impl store::Store
 fn store::Store::migrated_on_open(&self) -> bool, in impl store::Store
 fn store::Store::moved(&self) -> Result<Option<store::Moved>, store::error::Error>, in impl store::Store
 fn store::Store::not_written(&self) -> Option<&str>, in impl store::Store

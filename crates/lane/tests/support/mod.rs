@@ -366,6 +366,7 @@ impl Harness {
             state_dir: self.state_dir.clone(),
             settings: Settings {
                 checks_run_again: 0,
+                first_poll: SignedDuration::MAX,
                 ..Settings::new(
                     "lane",
                     vec![String::from("/opt/wf/bin/wf"), String::from("submit")],

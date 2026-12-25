@@ -17,5 +17,6 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 os.workspace = true
+same-features.workspace = true
 tempfile.workspace = true
 test-log.workspace = true

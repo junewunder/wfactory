@@ -391,6 +391,7 @@ impl Cx<'_> {
         let mut since_submitted: Option<Stopwatch> = None;
         let mut runs_ran: BTreeMap<JobId, Stopwatch> = BTreeMap::new();
         let mut hearing = Hearing::start(self.clock);
+        let mut looks_again_in = self.settings.first_poll.min(self.settings.poll);
         loop {
             let now = self.clock.now();
             let job = Jobs::new(self.store, self.os)
@@ -506,7 +507,8 @@ impl Cx<'_> {
                 self.stop_job(id, &stop.to_string());
                 return Err(stop);
             }
-            self.clock.sleep(self.settings.poll);
+            self.clock.sleep(looks_again_in);
+            looks_again_in = looks_again_in.saturating_mul(2).min(self.settings.poll);
         }
     }
 

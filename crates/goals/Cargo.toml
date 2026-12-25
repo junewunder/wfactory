@@ -28,5 +28,7 @@ wf.workspace = true
 jobs.workspace = true
 logdb.workspace = true
 os.workspace = true
+same-features.workspace = true
+store = { workspace = true, features = ["older-stores"] }
 tempfile.workspace = true
 test-log.workspace = true

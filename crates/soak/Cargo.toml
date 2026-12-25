@@ -29,5 +29,7 @@ tracker.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+same-features.workspace = true
+store = { workspace = true, features = ["older-stores"] }
 test-log.workspace = true
 tracker.workspace = true
