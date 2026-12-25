@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -84,9 +85,13 @@ impl Places {
 
     pub fn first_line(&self, text: &str, spaced: impl Fn(&str) -> String) -> String {
         text.split(LINE_BREAKS)
-            .map(|line| spaced(&self.terminal_style.replace_all(line, "")))
+            .map(|line| spaced(&self.without_terminal_styles(line)))
             .find(|line| !line.is_empty())
             .unwrap_or_default()
+    }
+
+    pub fn without_terminal_styles<'t>(&self, text: &'t str) -> Cow<'t, str> {
+        self.terminal_style.replace_all(text, "")
     }
 
     pub fn without_paths(&self, line: &str) -> String {

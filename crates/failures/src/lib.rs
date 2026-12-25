@@ -6,6 +6,7 @@ mod rustc;
 use std::io::BufRead;
 use std::ops::RangeInclusive;
 
+pub use crate::clean::lines_in;
 pub use crate::excerpt::{MESSAGE_LINE_CHARS, MESSAGE_LINES};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

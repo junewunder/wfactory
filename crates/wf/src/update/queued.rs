@@ -138,7 +138,7 @@ impl Queue<'_> {
         to_the_newest: bool,
     ) -> anyhow::Result<Outcome> {
         let shown = Shown::on_this_machine(work, &broken.moved.repository)?;
-        let body = body(&broken, &shown);
+        let body = body(&broken, &shown)?;
         let Broken {
             moved,
             failure,
@@ -186,7 +186,7 @@ impl Queue<'_> {
     }
 }
 
-fn body(broken: &Broken, shown: &Shown) -> String {
+fn body(broken: &Broken, shown: &Shown) -> anyhow::Result<String> {
     let Broken {
         moved,
         failure,
@@ -202,9 +202,13 @@ fn body(broken: &Broken, shown: &Shown) -> String {
         .iter()
         .map(|command| format!("- `{}`", command.join(" ")))
         .collect();
-    let errors = shown.without_paths(failure.errors.trim_end());
-    let fence = lane::fence_around(&errors);
-    [
+    let errors = match &failure.output {
+        Some(output) => shown.errors_in(output)?,
+        None => shown.without_paths(&failure.errors),
+    };
+    let errors = errors.trim_end();
+    let fence = lane::fence_around(errors);
+    Ok([
         format!(
             "Make the edits this factory's harness needs to build with a newer wf.\n\nIt moves from wf {} to wf {}, of {}.",
             moved.from,
@@ -220,7 +224,7 @@ fn body(broken: &Broken, shown: &Shown) -> String {
         format!("## Change notes\n\n{}", notes.trim_end()),
         format!("## The first errors\n\n{fence}text\n{errors}\n{fence}"),
     ]
-    .join("\n\n")
+    .join("\n\n"))
 }
 
 struct Shown {
@@ -260,13 +264,18 @@ impl Shown {
         })
     }
 
+    fn errors_in(&self, output: &Path) -> anyhow::Result<String> {
+        Ok(lane::output_of_a_failure_with_each_line(output, |line| {
+            self.without_paths(line)
+        })?)
+    }
+
     fn without_paths(&self, text: &str) -> String {
+        let plain = self.places.without_terminal_styles(text).into_owned();
         let text = self
             .replaced
             .iter()
-            .fold(text.to_owned(), |text, (path, shown)| {
-                text.replace(path, shown)
-            });
+            .fold(plain, |text, (path, shown)| text.replace(path, shown));
         text.split('\n')
             .map(|line| self.places.without_paths(line))
             .collect::<Vec<_>>()
@@ -280,19 +289,69 @@ mod tests {
 
     use super::Shown;
 
+    const FOLDER: &str = "/srv/my factory/.wf/update/0123456789ab";
+    const REPOSITORY: &str = "https://ann:secret@git.example/wf";
+
+    fn shown() -> Shown {
+        let homes = [PathBuf::from("/people/ann lee/.cargo")];
+        Shown::hiding(Path::new(FOLDER), &homes, REPOSITORY).unwrap()
+    }
+
+    #[test]
+    fn errors_longer_than_their_tail_keep_no_part_of_a_path_or_a_sign_in_wherever_they_are_cut() {
+        let shown = shown();
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output");
+        let names_a_place = [
+            format!("{REPOSITORY}?rev=abc"),
+            format!("{FOLDER}/target/debug/toy"),
+            String::from("/people/ann lee/.cargo/git/checkouts/wf-1/src/lib.rs:7:1"),
+            String::from("\u{1b}[0m/people/bob/.cargo/git/checkouts/wf-1/src/lib.rs:7:1"),
+        ];
+        let gone = [
+            "nn:",
+            "cret",
+            "et@",
+            "srv",
+            "factory",
+            "eople",
+            "nn lee",
+            "lee/",
+            "bob",
+            "ob/",
+            "checkouts",
+            "\u{1b}",
+            "[0m",
+        ];
+        let failed = "error[E0425]: no `lamp`\n  --> harness/src/main.rs:3:5\n";
+        for place in &names_a_place {
+            let repeated = format!("  --> {place}\n").repeat(120);
+            for start in ["", failed] {
+                for after in 0..100 {
+                    let long_line = format!("error: {} {place}\n", "x".repeat(300 + after));
+                    let end = "y".repeat(after);
+                    std::fs::write(&output, format!("{start}{long_line}{repeated}{end}")).unwrap();
+                    let said = shown.errors_in(&output).unwrap();
+                    assert!(
+                        said.len() > 3000 && said.trim_end().ends_with(&end),
+                        "{said}"
+                    );
+                    for gone in gone {
+                        assert!(!said.contains(gone), "{gone}: {said}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn errors_keep_the_files_of_the_checkout_and_lose_every_path_of_this_machine_and_the_sign_in() {
-        let folder = "/srv/my factory/.wf/update/0123456789ab";
-        let shown = Shown::hiding(
-            Path::new(folder),
-            &[PathBuf::from("/people/ann lee/.cargo")],
-            "https://ann:secret@git.example/wf",
-        )
-        .unwrap();
-        let said = shown.without_paths(&format!(
-            "   Compiling toy v0.1.0 ({folder}/tree/harness)\n  --> harness/src/main.rs:3:5\n  --> /people/ann lee/.cargo/git/checkouts/wf-1/abc/src/lib.rs:7:1\n   Compiling wf (https://ann:secret@git.example/wf?rev=abc)\nwrote '{folder}/target/debug/toy' for /people/bob/x\nthread panicked at {folder}/tree/harness/src/main.rs:9"
+        let said = shown().without_paths(&format!(
+            "   Compiling toy v0.1.0 ({FOLDER}/tree/harness)\n  --> harness/src/main.rs:3:5\n  --> /people/ann lee/.cargo/git/checkouts/wf-1/abc/src/lib.rs:7:1\n   Compiling wf ({REPOSITORY}?rev=abc)\nwrote '{FOLDER}/target/debug/toy' for /people/bob/x\nthread panicked at {FOLDER}/tree/harness/src/main.rs:9\n\u{1b}[1m\u{1b}[94m--> \u{1b}[0m/people/eve/.cargo/lib.rs:8:2\nprinted \"\\u{{1b}}[0m/people/eve/y\""
         ));
-        for gone in ["/srv", "factory", "people", "ann", "lee", "secret", "bob"] {
+        for gone in [
+            "/srv", "factory", "people", "ann", "lee", "secret", "bob", "eve", "1b", "[0m",
+        ] {
             assert!(!said.contains(gone), "{gone}: {said}");
         }
         for kept in [
@@ -300,6 +359,7 @@ mod tests {
             "--> harness/src/main.rs:3:5",
             "https://git.example/wf?rev=abc",
             "panicked at harness/src/main.rs:9",
+            "--> [path outside the checkout]:8:2",
         ] {
             assert!(said.contains(kept), "{kept}: {said}");
         }

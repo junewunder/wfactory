@@ -24,6 +24,7 @@ serde_json.workspace = true
 sha2.workspace = true
 store.workspace = true
 strum.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracker.workspace = true
@@ -35,7 +36,6 @@ logdb.workspace = true
 same-features.workspace = true
 store = { workspace = true, features = ["older-stores"] }
 synthetic.workspace = true
-tempfile.workspace = true
 test-github.workspace = true
 test-log.workspace = true
 test-services.workspace = true
