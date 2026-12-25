@@ -64,7 +64,9 @@ fn moves_the_work_on(event: Event) -> bool {
         | Event::HandOff
         | Event::Take
         | Event::Finish
-        | Event::Land => true,
+        | Event::Land
+        | Event::Settle
+        | Event::Vouch => true,
         Event::Renew
         | Event::Release
         | Event::Expire
@@ -97,7 +99,12 @@ fn next_move(store: &Connection, unit: i64, over: Timestamp) -> anyhow::Result<M
         if at >= over && moves_the_work_on(event) {
             return Ok(Moved::After(SignedDuration::from_millis(at - over)));
         }
-        if at < over && matches!(event, Event::Finish | Event::Land) {
+        if at < over
+            && matches!(
+                event,
+                Event::Finish | Event::Land | Event::Settle | Event::Vouch
+            )
+        {
             return Ok(Moved::DoneBeforeItWasOver);
         }
     }

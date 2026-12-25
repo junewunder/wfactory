@@ -49,6 +49,7 @@ fn words(action: OwnerAction) -> &'static [&'static str] {
         OwnerAction::Park => &["tracker", "park", "1"],
         OwnerAction::Unpark => &["tracker", "unpark", "1"],
         OwnerAction::Recall => &["tracker", "recall", "1"],
+        OwnerAction::Done => &["tracker", "done", "1", "--on-my-word"],
         OwnerAction::Drop => &["tracker", "drop", "1"],
         OwnerAction::Prioritize => &["tracker", "prioritize", "1", "5"],
         OwnerAction::Answer => &["tracker", "answer", "keep-api"],
@@ -112,7 +113,7 @@ fn stood(action: OwnerAction) -> Value {
         })
     };
     match action {
-        OwnerAction::Requeue => {
+        OwnerAction::Requeue | OwnerAction::Done => {
             json!({"unit": 1, "title": "say hello", "state": "stuck", "latest_note": "no route"})
         }
         OwnerAction::Unpark => {
@@ -211,7 +212,7 @@ fn prepare(state_dir: &Path, action: OwnerAction) {
         tracker.claim("lane-1", ttl, now()).unwrap().unwrap()
     };
     match action {
-        OwnerAction::Requeue => {
+        OwnerAction::Requeue | OwnerAction::Done => {
             let attempt = claim().attempt;
             tracker.escalate(id, attempt, "no route", now()).unwrap();
         }

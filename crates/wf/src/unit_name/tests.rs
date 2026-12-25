@@ -149,6 +149,7 @@ const TAKES_A_UNIT: &[Row] = &[
     ("tracker park", "id", &[U], Queued, Well),
     ("tracker recall", "id", &[U], Queued, Refused),
     ("tracker unpark", "id", &[U], Parked, Well),
+    ("tracker done", "id", &[U, "--on-my-word"], Stuck, Well),
     ("tracker drop", "id", &[U], Queued, Well),
 ];
 

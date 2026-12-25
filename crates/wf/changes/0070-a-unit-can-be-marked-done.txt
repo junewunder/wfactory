@@ -1,0 +1,2 @@
+What changed: `tracker done` marks a stuck or parked unit done whose change has already landed another way. It looks for a merged pull request of the unit, or for the unit's last candidate on the branch, and records the commit. With --on-my-word it also does so without proof. UnitEvent::Settle, for proof, and UnitEvent::Vouch, for a person's word, are new variants.
+What to do: Handle UnitEvent::Settle and UnitEvent::Vouch where you match every event of a unit, as you handle Land and Finish: the unit is done.

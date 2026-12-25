@@ -2,6 +2,7 @@ use std::path::Path;
 
 use jiff::Timestamp;
 use serde::Deserialize;
+use tracker::ItsLanding;
 
 use crate::git::Git;
 use crate::pull_request::{LISTED_FOR_A_BRANCH, is_ancestor};
@@ -129,6 +130,57 @@ impl<'a> LookOutside<'a> {
         Ok((!issue.state.eq_ignore_ascii_case("open")).then(|| key.to_owned()))
     }
 
+    fn merged(
+        &self,
+        stands: &tracker::CarriedUnit,
+        pull: &ListedInAnyState,
+    ) -> Result<Option<String>, Error> {
+        if !pull.is_of(stands) || pull.state != "MERGED" || pull.base_ref_name != self.repo.branch {
+            return Ok(None);
+        }
+        match &pull.merge_commit {
+            Some(commit) => Ok(Some(commit.oid.clone())),
+            None => Err(Error::GhAnswer {
+                asked: format!("pr list --head {}", stands.branch),
+                answer: pull.url.clone(),
+                why: String::from("it is merged and names no merge commit yet"),
+            }),
+        }
+    }
+
+    fn adds_nothing(&self, tried: &ItsLanding) -> Result<bool, Error> {
+        match &tried.onto {
+            Some(onto) if self.commit_at(onto)?.is_some() => {
+                Ok(is_ancestor(&self.git, self.dir(), &tried.commit, onto)?)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    pub fn landed(
+        &self,
+        stands: &tracker::CarriedUnit,
+        tries: &[ItsLanding],
+    ) -> Result<Option<ItsLanding>, Error> {
+        for tried in tries {
+            if self.is_on_the_branch(&tried.commit)? && !self.adds_nothing(tried)? {
+                return Ok(Some(tried.clone()));
+            }
+        }
+        if stands.asked_github {
+            for pull in self.pull_requests(&stands.branch)? {
+                if let Some(commit) = self.merged(stands, &pull)? {
+                    return Ok(Some(ItsLanding {
+                        commit,
+                        onto: None,
+                        pull_request: Some(pull.number),
+                    }));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub fn find(&self, stands: &tracker::CarriedUnit) -> Result<FoundOutside, Error> {
         for commit in &stands.may_have_landed_as {
             if self.is_on_the_branch(commit)? {
@@ -142,21 +194,15 @@ impl<'a> LookOutside<'a> {
         let mut closed = None;
         if stands.asked_github {
             for pull in self.pull_requests(&stands.branch)? {
-                let own = pull.is_of(stands);
-                if own && pull.state == "MERGED" && pull.base_ref_name == self.repo.branch {
-                    let commit = pull.merge_commit.ok_or_else(|| Error::GhAnswer {
-                        asked: format!("pr list --head {}", stands.branch),
-                        answer: pull.url.clone(),
-                        why: String::from("it is merged and names no merge commit yet"),
-                    })?;
+                if let Some(commit) = self.merged(stands, &pull)? {
                     return Ok(FoundOutside::Landed {
-                        commit: commit.oid,
+                        commit,
                         by: Some(pull.url),
                     });
                 }
                 if pull.state == "OPEN" {
                     open = Some(pull.url);
-                } else if own && pull.closed_since_the_owner_sent_back(stands) {
+                } else if pull.is_of(stands) && pull.closed_since_the_owner_sent_back(stands) {
                     closed = Some(pull.url);
                 }
             }
