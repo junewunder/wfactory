@@ -580,6 +580,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Done when each check runs from a clean work tree and fails on work known to be wrong.
 4. **Write one kind's program and work it by hand.**
    Add a few units and `take` each in an owner's session, so the program, its gate and its landing run before any lane does.
+   A program that ends with `cx.hand_off` leaves its work to a lander: until `lander` or `up` runs one, nothing lands.
+   The answer to `submit` says so, as `status` does under what waits on the owner.
    Done when units have landed this way with no fix to the factory between them.
 5. **Say where work comes from.**
    Keep wf's queue, or name a kind of lane whose take function lists the owner's tracker (`Take::claim_first`, or `Issues::take_first` for GitHub issues).

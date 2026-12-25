@@ -1154,6 +1154,20 @@ pub fn lander_gone(state_dir: &Path, branch: &str, scope: Option<&str>) -> Resul
     lock_free(name_lock(state_dir, &under, &name))
 }
 
+pub fn sees_a_lander(state_dir: &Path, branch: &str, scope: Option<&str>) -> Result<bool, Error> {
+    let (under, name) = lander_lock(branch, scope);
+    let path = name_lock(state_dir, &under, &name);
+    match os::read_flock_holders(&path) {
+        Ok(seen) => Ok(!seen.holding.is_empty()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(Error::Io {
+            what: "read who holds",
+            path,
+            source,
+        }),
+    }
+}
+
 pub(crate) fn any_lander_runs(state_dir: &Path) -> Result<bool, Error> {
     let mut dirs = vec![state_dir.join(LANDERS_DIR)];
     while let Some(dir) = dirs.pop() {

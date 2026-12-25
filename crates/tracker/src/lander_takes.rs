@@ -1,8 +1,9 @@
+use jiff::Timestamp;
 use rusqlite::Connection;
 use serde_json::json;
 
-use crate::Error;
 use crate::scope_seats::SHARED_SCOPE;
+use crate::{Error, UnitId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LanderTakes {
@@ -64,4 +65,36 @@ pub fn scopes_to_land(conn: &Connection) -> Result<Vec<Option<String>>, Error> {
         )?
         .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()?)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandedToALander {
+    pub unit: UnitId,
+    pub scope: Option<String>,
+    pub handed_at: Timestamp,
+}
+
+pub fn handed_to_a_lander(conn: &Connection) -> Result<Vec<HandedToALander>, Error> {
+    let rows: Vec<(i64, Option<String>, i64)> = conn
+        .prepare(
+            "SELECT unit.id, candidate.scope, candidate.handed_at
+             FROM unit JOIN candidate ON candidate.id = unit.candidate
+             WHERE unit.state IN ('ready_to_land', 'landing', 'recalling')
+             ORDER BY candidate.handed_at, unit.id",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    rows.into_iter()
+        .map(|(unit, scope, at)| {
+            Ok(HandedToALander {
+                unit: UnitId(unit),
+                scope,
+                handed_at: Timestamp::from_millisecond(at).map_err(|_| Error::CorruptTime {
+                    table: "candidate",
+                    column: "handed_at",
+                    value: at,
+                })?,
+            })
+        })
+        .collect()
 }
