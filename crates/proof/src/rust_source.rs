@@ -37,6 +37,12 @@ pub struct DeclaredModule {
     pub inside: Vec<String>,
     pub name: String,
     pub path: Option<String>,
+    pub only_for_tests: bool,
+}
+
+struct Block<'a> {
+    module: Option<&'a str>,
+    only_with_tests: bool,
 }
 
 #[derive(Default)]
@@ -263,14 +269,16 @@ pub fn declared_modules(source: &str) -> Vec<DeclaredModule> {
         .filter(|word| !word.is_doc)
         .collect();
     let mut found = Vec::new();
-    let mut inside: Vec<Option<&str>> = Vec::new();
+    let mut inside: Vec<Block<'_>> = Vec::new();
     let mut path = None;
+    let mut only_with_tests = false;
     let mut at = 0;
     while let Some(word) = words.get(at) {
         match (word.text, text(&words, at + 1), text(&words, at + 2)) {
             ("#", "[", _) => {
                 let after = after_group(&words, at + 1);
                 path = path_named(&words[at..after]).or(path);
+                only_with_tests |= builds_only_with_tests(&words[at..after]);
                 at = after;
                 continue;
             }
@@ -281,21 +289,30 @@ pub fn declared_modules(source: &str) -> Vec<DeclaredModule> {
             ("mod", name, ";") => found.push(DeclaredModule {
                 inside: inside
                     .iter()
-                    .flatten()
-                    .map(|name| String::from(*name))
+                    .filter_map(|block| block.module)
+                    .map(String::from)
                     .collect(),
                 name: name.to_owned(),
                 path: path.take(),
+                only_for_tests: inside
+                    .first()
+                    .map_or(only_with_tests, |outermost| outermost.only_with_tests),
             }),
             ("mod", name, "{") => {
                 path = None;
-                inside.push(Some(name));
+                inside.push(Block {
+                    module: Some(name),
+                    only_with_tests: std::mem::take(&mut only_with_tests),
+                });
                 at += 3;
                 continue;
             }
             ("{", ..) => {
                 path = None;
-                inside.push(None);
+                inside.push(Block {
+                    module: None,
+                    only_with_tests: false,
+                });
             }
             ("}", ..) => {
                 path = None;
@@ -303,6 +320,7 @@ pub fn declared_modules(source: &str) -> Vec<DeclaredModule> {
             }
             _ => path = None,
         }
+        only_with_tests = false;
         at += 1;
     }
     found
@@ -370,6 +388,10 @@ pub fn test_functions(source: &str) -> Vec<TestFunction> {
         at += 1;
     }
     found
+}
+
+pub fn tests_outside_test_modules(source: &str) -> Vec<TestFunction> {
+    test_functions(&without(source, &test_modules(source)))
 }
 
 #[cfg(test)]
