@@ -24,5 +24,8 @@ env_vars = [
     "CARGO_HOME",
     "RUSTUP_HOME",
     "XDG_CACHE_HOME",
+    "CODEX_HOME",
+    "WF_FRESH_ISSUES",
+    "GIT_ALLOW_PROTOCOL",
 ]
 tool_timeout_sec = 1260

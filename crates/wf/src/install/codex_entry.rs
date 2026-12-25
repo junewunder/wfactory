@@ -10,6 +10,7 @@ use crate::output::Render;
 
 pub const CODEX_FOLDER: &str = ".codex";
 pub const CODEX_CONFIG: &str = ".codex/config.toml";
+const CONFIG_FILE: &str = "config.toml";
 const ENTRY: [&str; 2] = ["mcp_servers", MCP_SERVER];
 const COMMAND: &str = "command";
 const ENV_VARS: &str = "env_vars";
@@ -21,14 +22,23 @@ const PROGRAMS_WF_STARTS_READ: [&str; 4] = [
     "XDG_CACHE_HOME",
 ];
 
+const CODEX_ALWAYS_PASSES: [&str; 6] = ["HOME", "PATH", "SHELL", "USER", "LANG", "LOGNAME"];
+const LINKS_FOLLOWED: u8 = 40;
+
 fn passed_on() -> Vec<&'static str> {
-    lane::CODEX_SERVER_ENV
+    let mut names: Vec<&str> = lane::CODEX_SERVER_ENV
         .into_iter()
         .chain([lane::T3_THREAD_VAR, lane::T3_HOME_VAR])
         .chain([lane::GITHUB_FILE_ENV, lane::USAGE_FILE_ENV])
         .chain(lane::SIGN_IN_ENV)
         .chain(PROGRAMS_WF_STARTS_READ)
-        .collect()
+        .collect();
+    for name in crate::job::PASSED_THROUGH {
+        if !names.contains(name) && !CODEX_ALWAYS_PASSES.contains(name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 fn with_all_of(ours: &Value, held: &Value) -> Value {
@@ -39,8 +49,21 @@ fn with_all_of(ours: &Value, held: &Value) -> Value {
     held.iter().chain(missing).cloned().collect()
 }
 
-fn resolved(path: &Path) -> Option<PathBuf> {
-    path.ancestors().find_map(|part| part.canonicalize().ok())
+fn where_it_is_or_would_be(path: &Path) -> PathBuf {
+    followed(path, LINKS_FOLLOWED)
+}
+
+fn followed(path: &Path, links_left: u8) -> PathBuf {
+    if let Ok(there) = path.canonicalize() {
+        return there;
+    }
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return path.to_owned();
+    };
+    match path.read_link() {
+        Ok(target) if links_left > 0 => followed(&folder.join(target), links_left - 1),
+        _ => followed(folder, links_left).join(name),
+    }
 }
 
 impl Install {
@@ -67,13 +90,11 @@ impl Install {
     }
 
     fn is_a_persons_own(&self, config: &Path) -> bool {
-        let Some(config) = resolved(config) else {
-            return false;
-        };
-        self.codex_homes
-            .iter()
-            .filter_map(|home| home.canonicalize().ok())
-            .any(|home| config.starts_with(home))
+        let config = where_it_is_or_would_be(config);
+        self.codex_homes.iter().any(|home| {
+            config.starts_with(where_it_is_or_would_be(home))
+                || config == where_it_is_or_would_be(&home.join(CONFIG_FILE))
+        })
     }
 
     pub(super) fn plan_codex_config(
@@ -91,7 +112,7 @@ impl Install {
                 return Ok(None);
             }
             anyhow::bail!(
-                "{at} is your own Codex settings and not a project's, so mcp --install leaves it: run it in a checkout whose {CODEX_FOLDER} is a folder of its own"
+                "{at} is your own Codex settings and not a project's, so mcp --install leaves it: run it in a checkout whose {CODEX_CONFIG} is a file of its own"
             );
         }
         let text = match std::fs::read_to_string(&path) {

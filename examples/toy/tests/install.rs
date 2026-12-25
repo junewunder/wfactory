@@ -156,6 +156,17 @@ fn codex_gets_its_entry_when_named_and_status_says_when_it_differs_but_never_a_p
 
     checkout(home.path());
     let own = home.path().join(".codex/config.toml");
+    let not_made = toy(
+        home.path(),
+        home.path(),
+        &["mcp", "--install", "--app", "codex"],
+    );
+    assert!(
+        !not_made.status.success() && said(&not_made).contains("your own Codex settings"),
+        "{}",
+        said(&not_made)
+    );
+    assert!(!own.parent().unwrap().exists());
     std::fs::create_dir_all(own.parent().unwrap()).unwrap();
     std::fs::write(&own, "model = \"mine\"\n").unwrap();
     let beside = toy(home.path(), home.path(), &["mcp", "--install"]);

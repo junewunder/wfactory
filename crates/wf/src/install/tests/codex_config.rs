@@ -216,3 +216,54 @@ fn a_persons_own_settings_are_left_when_the_checkout_reaches_them_by_a_link() {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "model = 'mine'\n");
     }
 }
+
+#[test]
+fn a_persons_own_settings_are_left_when_they_are_a_link_into_the_checkout() {
+    let own = tempfile::tempdir().unwrap();
+    let mut install = gbaa();
+    install.codex_homes = vec![own.path().to_owned()];
+    let repo = Repo::holding("model = 'mine'\n");
+    std::os::unix::fs::symlink(repo.config(), own.path().join("config.toml")).unwrap();
+    assert_eq!(install.codex_drift(repo.top()), None);
+    let installed = install.write_mcp_json(repo.top()).unwrap();
+    assert!(installed.codex.is_none());
+    assert!(install.write_entries(repo.top(), &[App::Codex]).is_err());
+    assert_eq!(repo.text(), "model = 'mine'\n");
+
+    std::fs::remove_file(repo.config()).unwrap();
+    assert_eq!(install.codex_drift(repo.top()), None);
+    assert!(install.write_entries(repo.top(), &[App::Codex]).is_err());
+    assert!(!repo.config().exists());
+}
+
+#[test]
+fn a_persons_own_settings_are_not_made_where_their_folder_is_not_there_yet() {
+    let repo = Repo::new();
+    let mut install = gbaa();
+    install.codex_homes = vec![repo.top().join(".codex")];
+    let refused = install
+        .write_entries(repo.top(), &[App::Codex])
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("your own Codex settings"), "{refused}");
+    assert!(!repo.top().join(".codex").exists());
+
+    install.codex_homes = vec![repo.top().join("not-made/.codex")];
+    let beside = install.write_entries(repo.top(), &[App::Codex]).unwrap();
+    assert_eq!(beside.codex.unwrap().done, Written::Added);
+}
+
+#[test]
+fn every_variable_wf_hands_to_a_job_reaches_a_server_codex_starts() {
+    let repo = Repo::holding("");
+    repo.installs();
+    let named = repo.entry()["env_vars"].clone();
+    let named = named.as_array().unwrap();
+    let always = ["HOME", "PATH", "SHELL", "USER", "LANG", "LOGNAME"];
+    for name in crate::job::PASSED_THROUGH {
+        assert!(
+            always.contains(name) || named.iter().any(|it| it == name),
+            "Codex starts wf's server without {name}: name it in passed_on"
+        );
+    }
+}
