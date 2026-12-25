@@ -180,7 +180,7 @@ Everything it promises nothing about is the factory's own Rust.
   The changes below it are then the next stack, and `stack_lander.started_over` names it and why.
   When the quick check passed on the same files earlier in that stack lander's life, the full check gets their git tree in `WF_QUICK_CHECK_PASSED_ON`, and may leave out what the quick one ran.
   With `Factory::stack_lander_toolchain` a quick pass is forgotten once the toolchain changes; without it wf cannot see that, and it never sees that the check itself changed: a check that leaves something out has to find that out.
-  This repo's quick check is `cargo xtask quick`, and `cargo xtask named-tests` runs its failed tests again.
+  This repo's quick check is `cargo xtask quick`, and `cargo xtask named-tests` runs again its failed tests and the files it refused for starting too many services.
   When the check fails with the disk below the floor for starting jobs, it runs again on the same commit once there is room, up to 3 more times, and only then gives no verdict.
   When the check gives no verdict on a stack of several, the stack stays whole and is checked again after `--idle`.
   When that gives no verdict either, the branch is checked by itself, and the stack is split only if the branch gets a verdict.

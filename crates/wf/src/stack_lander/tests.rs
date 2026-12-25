@@ -313,6 +313,36 @@ fn only_a_full_check_that_ended_by_itself_names_the_tests_that_failed() {
 }
 
 #[test]
+fn a_check_that_only_refused_a_file_is_told_by_that_file_and_not_by_a_line_a_test_printed() {
+    let mut fixture = Fixture::new();
+    fixture.named_tests = Some(NamedTests {
+        failed: lane::FailureNames::new("^refused: ([^ ]+: starts too many services)").unwrap(),
+        ..names_failed_tests(&fixture)
+    });
+    fixture.os.on_start(|spec| {
+        std::fs::write(
+            &spec.output,
+            "test fine ... ok\nerror: printed by a test that passed\nError: tests: 1 failed:\nrefused: a/tests/a.rs: starts too many services: 6, and 7 when run again alone\n",
+        )
+        .unwrap();
+        vec![ended(How::Exited { code: 1 })]
+    });
+    let refused = "a/tests/a.rs: starts too many services";
+    match fixture.gate(&now) {
+        Gated::Failed { failed_tests, .. } => assert_eq!(failed_tests, [refused]),
+        gated => panic!("{gated:?}"),
+    }
+    let last = tracker::last_failed_stack(fixture.store().sql().unwrap()).unwrap();
+    let last = last.unwrap();
+    assert_eq!(last.failed.failures, [refused]);
+    assert!(
+        last.says.contains(&format!(" failed: {refused}. ")),
+        "{}",
+        last.says
+    );
+}
+
+#[test]
 fn named_tests_run_with_their_command_wake_nobody_and_count_as_no_gate() {
     let mut fixture = Fixture::new();
     fixture.named_tests = Some(names_failed_tests(&fixture));
