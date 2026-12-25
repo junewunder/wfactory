@@ -1,5 +1,6 @@
 mod codex_config;
 mod mcp_json;
+mod pinned;
 mod strangers;
 
 use std::path::Path;

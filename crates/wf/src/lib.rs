@@ -230,6 +230,10 @@ fn run_command(
         Output::of(global.json).show(&repo_checks::list(&asked.folder)?)?;
         return Ok(ExitCode::SUCCESS);
     }
+    if let Command::WriteLauncher(asked) = command {
+        Output::of(global.json).show(&install::write_pinned_launcher(asked)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Command::Report(ReportCommand::Instructions(asked)) = command {
         Output::of(global.json).show(&instructions::list(&asked.checkout)?)?;
         return Ok(ExitCode::SUCCESS);

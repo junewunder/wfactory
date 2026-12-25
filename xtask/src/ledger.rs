@@ -176,6 +176,10 @@ pub const PROMISES: &[Promise] = &[
         name: "a-restored-factory-goes-on",
         opening: "A restored factory goes on from its backup",
     },
+    Promise {
+        name: "a-pinned-wf-runs-only-with-its-checksum",
+        opening: "The `wf.sh` that `wf write-launcher` writes runs only a `wf` whose archive had the checksum",
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
