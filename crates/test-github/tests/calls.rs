@@ -177,6 +177,41 @@ fn a_pull_request_names_its_base_and_author_and_a_login_its_permission() {
 }
 
 #[test]
+fn accounts_have_roles_that_only_an_account_that_can_push_sees() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = FakeGh::new(Place {
+        dir: dir.path().to_owned(),
+        origin: dir.path().join("origin.git"),
+        clock: Arc::new(VirtualClock::new(jiff::Timestamp::UNIX_EPOCH)),
+    });
+    gh.gives_role("ada", "admin", "admin");
+    gh.gives_role("cas", "captain", "maintain");
+    gh.gives_role("tri", "triage", "triage");
+    let asked = |login: &str| {
+        let path = format!("repos/o/r/collaborators/{login}/permission");
+        answer_of(&gh.program, &["api", &path])
+    };
+    for (login, base, role, held) in [
+        ("ada", "admin", "admin", 5),
+        ("cas", "write", "captain", 4),
+        ("tri", "read", "triage", 2),
+    ] {
+        let answer: serde_json::Value = serde_json::from_slice(&asked(login).stdout).unwrap();
+        assert_eq!(
+            (&answer["permission"], &answer["role_name"]),
+            (&base.into(), &role.into())
+        );
+        let has = ["pull", "triage", "push", "maintain", "admin"]
+            .map(|may| answer["user"]["permissions"][may] == true);
+        assert_eq!(has, [1, 2, 3, 4, 5].map(|rank| rank <= held), "{login}");
+    }
+    let refused = |login: &str| text(&asked(login).stderr).to_owned();
+    assert_eq!(refused("nobody"), "gh: Not Found (HTTP 404)\n");
+    gh.viewer_has("READ");
+    assert!(refused("ada").ends_with("(HTTP 403)\n"));
+}
+
+#[test]
 fn the_issue_api_keeps_any_text_as_it_was_and_refuses_a_call_it_does_not_know() {
     let fake = Fake::new();
     let program = fake.dir.path().join("issue-api");

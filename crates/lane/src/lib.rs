@@ -97,6 +97,7 @@ mod repair_again;
 mod resolver;
 mod review;
 mod reviewed_before;
+mod roles;
 mod run;
 mod scope;
 mod script;
@@ -317,6 +318,7 @@ pub use crate::review::{
     Reviewer, change_section, log_review_ended, review_prompt,
 };
 pub use crate::reviewed_before::{FixRound, SINCE_REVIEW_DIFF};
+pub use crate::roles::{AccountRole, May, ROLES_KEPT, Roles};
 pub use crate::run::{
     DIVERGED, LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of, two_builds_at_work,
 };

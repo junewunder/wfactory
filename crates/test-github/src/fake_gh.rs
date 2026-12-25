@@ -9,6 +9,14 @@ use lane::{Clock, Gh, VirtualClock, WordsFrom};
 use serde_json::{Value, json};
 
 const FIRST_ISSUE: u64 = 101;
+const ROLES_BY_RANK: [(&str, &str); 6] = [
+    ("none", "none"),
+    ("read", "read"),
+    ("triage", "read"),
+    ("write", "write"),
+    ("maintain", "write"),
+    ("admin", "admin"),
+];
 
 pub struct Place {
     pub dir: PathBuf,
@@ -110,6 +118,37 @@ impl FakeGh {
         let at = self.state.join("written");
         std::fs::create_dir_all(&at).unwrap();
         std::fs::write(at.join(id), by).unwrap();
+    }
+
+    pub fn has_account(&self, login: &str, kind: &str) {
+        let at = self.state.join("profiles");
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join(login), kind).unwrap();
+    }
+
+    pub fn gives_role(&self, login: &str, role: &str, like: &str) {
+        self.has_account(login, "User");
+        let rank = ROLES_BY_RANK.iter().position(|(name, _)| *name == like);
+        let rank = rank.unwrap_or_else(|| panic!("{like} is no role GitHub has built in"));
+        let has = |role: usize| rank >= role;
+        let answer = json!({
+            "permission": ROLES_BY_RANK[rank].1,
+            "role_name": role,
+            "user": {"login": login, "type": "User", "permissions": {
+                "pull": has(1), "triage": has(2), "push": has(3), "maintain": has(4), "admin": has(5),
+            }},
+        });
+        let at = self.state.join("accounts");
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join(login), answer.to_string()).unwrap();
+    }
+
+    pub fn viewer_has(&self, permission: &str) {
+        std::fs::write(self.state.join("viewer-permission"), permission).unwrap();
+    }
+
+    pub fn refuses_permissions(&self, saying: &str) {
+        std::fs::write(self.state.join("refuse-permission"), saying).unwrap();
     }
 
     pub fn decides_on_reviews(&self, number: u64, decision: &str) {
