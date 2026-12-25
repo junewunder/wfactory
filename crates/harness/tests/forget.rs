@@ -1037,6 +1037,7 @@ fn words_an_earlier_build_logged_are_cut_and_the_rest_of_each_row_stays() {
         tracing::warn!(name: "gather.failed", unit, attempt, gathered = "pieces", why = format!("gh api -f body={MARK} failed"), "gather.failed");
         tracing::warn!(name: "observe.failed", unit, attempt, observed = "split", why = format!("no valid split: {MARK}"), "observe.failed");
         tracing::warn!(name: "mcp.message_not_given", unit, attempt, effect = 3, why = format!("message 1 to a session: its record holds {MARK}"), "mcp.message_not_given");
+        tracing::warn!(name: "pull_request.repair_asked_again", unit, attempt, tries = 1, why = format!("submitted waits naming no job: {MARK}"), "pull_request.repair_asked_again");
         tracing::info!(name: "plans.made", unit, attempt, plans = 2, died = format!("planner 2: {MARK}"), "plans.made");
         tracing::info!(name: "handover.failed_tests_have_no_target", why = format!("no test target of this workspace is tests/{MARK}.rs"), "handover.failed_tests_have_no_target");
         tracing::debug!(name: "git.run", args = "rev-parse HEAD", code = 0, "git.run");
@@ -1075,6 +1076,10 @@ fn words_an_earlier_build_logged_are_cut_and_the_rest_of_each_row_stays() {
     assert_eq!(
         of("mcp.message_not_given"),
         [json!({"unit": unit, "attempt": attempt, "effect": 3})]
+    );
+    assert_eq!(
+        of("pull_request.repair_asked_again"),
+        [json!({"unit": unit, "attempt": attempt, "tries": 1})]
     );
 }
 
