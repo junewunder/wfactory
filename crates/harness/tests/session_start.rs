@@ -86,3 +86,69 @@ fn a_new_a_resumed_and_a_compacted_session_are_each_told_where_the_checkout_stan
         assert!(told.contains(file), "{source}: {told}");
     }
 }
+
+#[test]
+fn a_session_on_a_units_branch_is_told_whose_it_is_and_the_units_own_session_that_it_works_on_it() {
+    let world = tempfile::tempdir().unwrap();
+    let world = world.path();
+    let repo = world.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "Say hello"]);
+    git(&repo, &["checkout", "-q", "-b", "wf/github-acme-paper-812"]);
+    std::fs::create_dir(world.join("state")).unwrap();
+    let mut store =
+        store::Store::open(&world.join("state/state.db"), uuid::Uuid::from_u128(1)).unwrap();
+    let issue = tracker::Outside::new("github:acme/paper#812", "Fold the map", "issue");
+    let unit = tracker::Tracker::new(&mut store)
+        .claim_outside(
+            "lane-3",
+            wf::SignedDuration::from_hours(2),
+            wf::Timestamp::from_second(1_800_000_000).unwrap(),
+            &[issue],
+        )
+        .unwrap()
+        .unwrap()
+        .unit
+        .id;
+    drop(store);
+
+    let told = |in_a_lane: bool| {
+        let input = json!({
+            "session_id": "s1",
+            "cwd": repo,
+            "hook_event_name": "SessionStart",
+            "source": "startup",
+        });
+        let mut told = String::new();
+        for _ in 0..TRIES_ON_A_BUSY_MACHINE {
+            let mut wfactory = support::wfactory(world);
+            if in_a_lane {
+                let unit = unit.to_string();
+                wfactory.envs([
+                    ("WF_UNIT", unit.as_str()),
+                    ("WF_ATTEMPT", "1"),
+                    ("WF_EFFECT", "9"),
+                ]);
+            }
+            told = answer_of(wfactory, world, &input);
+            if !told.contains("(slow)") {
+                break;
+            }
+        }
+        let answer: Value = serde_json::from_str(&told).unwrap();
+        let text = &answer["hookSpecificOutput"]["additionalContext"];
+        text.as_str().unwrap().to_owned()
+    };
+    let belongs = format!("This branch belongs to issue #812 \"Fold the map\" (unit {unit}): ");
+    let to_a_person = told(false);
+    assert!(
+        to_a_person.contains(&format!("{belongs}lane 3 has worked on it since ")),
+        "{to_a_person}"
+    );
+    let to_its_lane = told(true);
+    assert!(
+        to_its_lane.contains(&format!("{belongs}this session works on it.")),
+        "{to_its_lane}"
+    );
+}

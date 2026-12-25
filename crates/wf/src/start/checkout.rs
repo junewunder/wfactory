@@ -51,7 +51,7 @@ fn branch(start: &Start) -> anyhow::Result<Says> {
     )))
 }
 
-fn rebase_of(start: &Start) -> anyhow::Result<Option<String>> {
+pub(super) fn rebase_of(start: &Start) -> anyhow::Result<Option<String>> {
     let folders = start.git(&[
         "rev-parse",
         "--path-format=absolute",
@@ -170,7 +170,7 @@ fn last_fetched(start: &Start, tracking: &str, tip: &str) -> anyhow::Result<Opti
     Ok(moved.into_iter().chain(cloned).chain(seen).max())
 }
 
-fn reflog(start: &Start, name: &str) -> anyhow::Result<Vec<(Timestamp, String)>> {
+pub(super) fn reflog(start: &Start, name: &str) -> anyhow::Result<Vec<(Timestamp, String)>> {
     if start.commit_at(name)?.is_none() {
         return Ok(Vec::new());
     }
@@ -235,7 +235,7 @@ fn ago(now: Timestamp, at: Timestamp) -> String {
     format!("{} ago", lane::age_in_words(now.duration_since(at)))
 }
 
-fn first_chars(text: &str, most: usize) -> String {
+pub(super) fn first_chars(text: &str, most: usize) -> String {
     match text.char_indices().nth(most) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_owned(),

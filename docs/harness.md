@@ -747,7 +747,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A line already shown for the same files is not shown again, unless a check ran since and the line says something else.
      Only the checkout the message was sent in is looked at, ignored files are not, and a lane's session shows nothing.
      Noting the files at a message takes about what `git add -A` does there: where that outlasts the 2 seconds of `hook_limits`, give `prompt_sent` more, or no line shows.
-   - facts about the checkout that sessions spend their first calls on → `Factory::start_line`, once for each line: `wf::start` has `BRANCH`, `UNCOMMITTED` and `DISTANCE`, and a factory can add a function of its own with a name and a rank.
+   - facts about the checkout that sessions spend their first calls on → `Factory::start_line`, once for each line: `wf::start` has `BRANCH`, `WORK`, `UNCOMMITTED` and `DISTANCE`, and a factory can add a function of its own with a name and a rank.
+     `WORK` names the unit the branch belongs to, its title and its state, and once that landed, the branch to start from.
+     On a branch wf did not make, a number in the name counts when it matches exactly one issue that has a unit here, or after the word `unit` one unit, and the line says it was read from the name; dates and version numbers do not count.
+     That such a branch was merged is said only when git shows its tip in the default branch as last fetched and that the branch had commits of its own.
      A new, resumed or compacted session is told them through the same hook, before any handler's answer.
      The lines are asked while the handlers run, and get no more time than `hook_limits` gives a session's start.
      A line says facts about this checkout, never a question that is open, and never comes from `status`.

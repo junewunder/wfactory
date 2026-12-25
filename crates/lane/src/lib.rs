@@ -417,6 +417,7 @@ pub use crate::taken_by::{
     CLAUDE_HOLDER_PREFIX, CLAUDE_SESSION_VAR, DEFAULT_OWNER_LEASE, Handing, Handover,
     OWNERS_FOOTER, Prompted, SessionIds, T3_HOLDER_PREFIX, T3_THREAD_VAR, TAKE_TOOL, TakenBy,
     held_by_a_session, prompt_for_owners_session, step_in_flight, unit_with_key,
+    units_of_issue_number,
 };
 pub use crate::text_as_of::{PullRequestAsOf, Stood, TextAsOf};
 pub use crate::tools::{

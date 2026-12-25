@@ -49,6 +49,7 @@ const start::DEFAULT_START_TEXT_BYTES: usize
 const start::DISTANCE: start::StartLine
 const start::START_TEXT: &str
 const start::UNCOMMITTED: start::StartLine
+const start::WORK: start::StartLine
 enum BaseMoved, open
 enum Built, open
 enum CacheError, open

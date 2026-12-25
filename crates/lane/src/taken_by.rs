@@ -510,6 +510,25 @@ pub fn unit_with_key(store: &Store, key: &str) -> Result<Option<UnitId>, Error> 
         .optional()?)
 }
 
+pub fn units_of_issue_number(store: &Store, number: u64) -> Result<Vec<UnitId>, Error> {
+    let mut newest_of_each_issue = store.sql()?.prepare_cached(
+        "SELECT id, key FROM unit WHERE key GLOB ?1 || '*#' || ?2
+         ORDER BY state = 'dropped', id DESC",
+    )?;
+    let rows = newest_of_each_issue.query_map(
+        rusqlite::params![crate::GITHUB_KEY_PREFIX, number.to_string()],
+        |row| Ok((UnitId(row.get(0)?), row.get::<_, String>(1)?)),
+    )?;
+    let mut found: Vec<(UnitId, String)> = Vec::new();
+    for row in rows {
+        let (id, key) = row?;
+        if !found.iter().any(|(_, known)| *known == key) {
+            found.push((id, key));
+        }
+    }
+    Ok(found.into_iter().map(|(id, _)| id).collect())
+}
+
 pub fn step_in_flight(store: &Store, unit: UnitId, attempt: u32) -> Result<Option<String>, Error> {
     Ok(store
         .sql()?

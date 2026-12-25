@@ -62,7 +62,7 @@ use std::collections::BTreeMap;
 use std::process::ExitCode;
 
 use wf::hook::Limits;
-use wf::start::{BRANCH, DISTANCE, StartLine, UNCOMMITTED};
+use wf::start::{BRANCH, DISTANCE, StartLine, UNCOMMITTED, WORK};
 use wf::{
     Factory, Gh, IssueHold, IssueQueue, ListedIssues, Run, RunCheck, SignedDuration, WordsFrom,
 };
@@ -104,7 +104,7 @@ const STACK_GATE_MEMORY: u64 = 8 << 30;
 const MAX_SESSIONS: u32 = 40;
 const LONGEST_LOOK_FOR_GUIDES: SignedDuration = SignedDuration::from_secs(10);
 const PROOF_NO_VERDICT: u8 = 75;
-const START_LINES: [StartLine; 3] = [BRANCH, UNCOMMITTED, DISTANCE];
+const START_LINES: &[StartLine] = &[BRANCH, WORK, UNCOMMITTED, DISTANCE];
 const CLAUDE_MODEL: &str = "claude-opus-5-6";
 
 fn settings() -> Result<(Option<CodexShare>, RedBase), String> {
@@ -242,7 +242,10 @@ fn parts(mut factory: Factory) -> Factory {
     factory = landings::register(factory);
     factory = gate_time::register(factory);
     factory = handed_over::register(factory);
-    factory = START_LINES.into_iter().fold(factory, Factory::start_line);
+    factory = START_LINES
+        .iter()
+        .copied()
+        .fold(factory, Factory::start_line);
     factory = factory.tells_of_named_issues();
     factory = factory.tool(defect_reports::tool());
     factory = factory.tool(splitting::tool());
