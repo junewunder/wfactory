@@ -4,13 +4,13 @@ mod support;
 
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::Duration;
 
 use os::{How, JobName, JobSpec, Observed, Os, Sandbox, StartError, Supervised};
 use rustix::process::{Pid, Signal, getpgid, getsid, kill_process, kill_process_group};
-use support::{Runner, until, until_output};
+use support::{Runner, until_output};
 use test_services::command_in_world;
 
 type Unit = support::Unit<Supervised>;
@@ -190,60 +190,133 @@ fn a_program_that_supervises_nothing_is_an_error_of_start_and_frees_the_name() {
     assert_eq!(unit.ended().how, How::Exited { code: 0 });
 }
 
-fn left_by_its_supervisor(unit: &Unit) -> (Pid, Observed) {
-    unit.start(&["sleep", "60"]);
+fn killed_supervisor_of(unit: &Unit) -> Pid {
     let job = pid_of(&unit.observe());
-    let listed = os::Processes::list(&os::Ps::default()).unwrap();
-    let of_the_job = listed
-        .iter()
-        .find(|listed| listed.process.pid == job.as_raw_pid().cast_unsigned())
-        .unwrap();
-    let supervisor = Pid::from_raw(of_the_job.parent.cast_signed()).unwrap();
-    kill_process(supervisor, Signal::KILL).unwrap();
-    let seen = until(&unit.os, &unit.name, |seen| {
-        !matches!(seen, Observed::Running { .. })
-    });
-    (job, seen)
+    let supervisor = os::Processes::process(&os::Ps::default(), raw(job))
+        .unwrap()
+        .unwrap()
+        .parent;
+    kill_process(
+        Pid::from_raw(supervisor.cast_signed()).unwrap(),
+        Signal::KILL,
+    )
+    .unwrap();
+    test_services::until("the supervisor to be gone", || !runs(supervisor));
+    job
+}
+
+fn raw(pid: Pid) -> u32 {
+    pid.as_raw_pid().cast_unsigned()
+}
+
+fn is_lost(seen: &Observed) -> bool {
+    matches!(seen, Observed::Lost { why } if why.contains("nobody saw how it ended"))
 }
 
 #[test]
-fn a_job_whose_supervisor_is_gone_is_unknown_and_never_said_to_run_or_to_be_stopped() {
+fn a_job_whose_supervisor_was_killed_runs_on_and_a_stop_ends_all_of_it() {
     let unit = Unit::new("orphan");
-    let (job, seen) = left_by_its_supervisor(&unit);
-    assert!(
-        matches!(&seen, Observed::Unknown { why } if why.contains("did not write how the job ended")),
-        "{seen:?}"
-    );
-    assert!(unit.os.stop(&unit.name).is_err());
-    assert!(unit.os.forget(&unit.name, None).is_err());
+    let left = started_leaving_two(&unit, "sleep 300");
+    let job = killed_supervisor_of(&unit);
+    assert_eq!(pid_of(&unit.observe()), job);
     assert_eq!(unit.os.names("").unwrap(), std::slice::from_ref(&unit.name));
+
+    unit.os.stop(&unit.name).unwrap();
+    let seen = unit.until(|seen| !matches!(seen, Observed::Running { .. }));
+    assert!(is_lost(&seen), "{seen:?}");
+    assert!(!runs(raw(job)));
+    assert!(!left.iter().any(|pid| runs(*pid)), "{left:?}");
+    unit.os.forget(&unit.name, None).unwrap();
+    assert_eq!(unit.observe(), Observed::Absent);
+}
+
+#[test]
+fn an_orphan_that_ignores_its_stop_is_killed_at_the_timeout_the_job_was_started_with() {
+    let unit = Unit::new("orphanignores");
+    let script = "trap '' TERM; echo trapped; while :; do sleep 0.1; done";
+    let spec = JobSpec {
+        stop_timeout: Duration::from_secs(1),
+        ..unit.spec(&["sh", "-c", script])
+    };
+    unit.os.start(&spec).unwrap();
+    until_output(&unit, "trapped");
+    let job = killed_supervisor_of(&unit);
+    unit.os.forget(&unit.name, None).unwrap();
+    assert!(!runs(raw(job)));
+    assert_eq!(unit.observe(), Observed::Absent);
+}
+
+#[test]
+fn a_job_that_ended_after_its_supervisor_was_killed_is_lost_and_forget_ends_what_it_left() {
+    let unit = Unit::new("bothgone");
+    let left = started_leaving_two(&unit, "sleep 300");
+    let job = killed_supervisor_of(&unit);
     kill_process(job, Signal::KILL).unwrap();
+    let seen = unit.until(|seen| !matches!(seen, Observed::Running { .. }));
+    assert!(is_lost(&seen), "{seen:?}");
+    assert!(left.iter().all(|pid| runs(*pid)), "{left:?}");
+    unit.os.forget(&unit.name, None).unwrap();
+    assert!(!left.iter().any(|pid| runs(*pid)), "{left:?}");
+    assert_eq!(unit.os.names("").unwrap(), []);
+}
+
+fn folder_in(world: &Path, unit: &Unit) -> PathBuf {
+    world.join("supervised-jobs").join(unit.name.as_str())
+}
+
+fn change_record(world: &Path, unit: &Unit, change: impl FnOnce(&mut serde_json::Value)) {
+    let path = folder_in(world, unit).join("record.json");
+    let mut record = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    change(&mut record);
+    std::fs::write(&path, record.to_string()).unwrap();
+}
+
+#[test]
+fn a_start_clears_the_records_of_an_earlier_boot_and_may_take_the_name_of_one() {
+    let ended = Unit::new("earlier");
+    let runs_on = ended.beside(format!("{}-runs", ended.name));
+    let other = ended.beside(format!("{}-other", ended.name));
+    ended.start(&["true"]);
+    other.start(&["true"]);
+    runs_on.start(&["sleep", "300"]);
+    for unit in [&ended, &other] {
+        unit.ended();
+        change_record(ended.dir.path(), unit, |record| {
+            record["boot"] = "an-earlier-boot".into()
+        });
+        assert_eq!(unit.observe(), Observed::Absent);
+    }
+    ended.start(&["sh", "-c", "exit 3"]);
+    assert_eq!(ended.ended().how, How::Exited { code: 3 });
+    assert!(!folder_in(ended.dir.path(), &other).exists());
+    pid_of(&runs_on.observe());
 }
 
 #[test]
 fn a_process_that_got_the_pid_of_a_command_seen_long_before_it_started_is_of_no_job() {
     let unit = Unit::new("reused");
-    let (leader, _) = left_by_its_supervisor(&unit);
-    let pid = leader.as_raw_pid().cast_unsigned();
+    unit.start(&["sleep", "60"]);
+    let leader = killed_supervisor_of(&unit);
+    let pid = raw(leader);
     assert_eq!(unit.os.job_of_process(pid), Some(unit.name.clone()));
 
-    let path = unit
-        .dir
-        .path()
-        .join("supervised-jobs")
-        .join(unit.name.as_str())
-        .join("record.json");
-    let mut record: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(record["command"]["pid"], pid);
-    assert!(record["end"].is_null());
-    let seen_at: jiff::Timestamp = record["command"]["at"].as_str().unwrap().parse().unwrap();
-    let long_before = seen_at - jiff::SignedDuration::from_hours(1);
-    record["command"]["at"] = long_before.to_string().into();
-    std::fs::write(&path, record.to_string()).unwrap();
+    change_record(unit.dir.path(), &unit, |record| {
+        assert_eq!(record["command"]["pid"], pid);
+        let seen_at: jiff::Timestamp = record["command"]["at"].as_str().unwrap().parse().unwrap();
+        let long_before = seen_at - jiff::SignedDuration::from_hours(1);
+        record["command"]["at"] = long_before.to_string().into();
+    });
+    let after_the_clock_was_set = unit.os.job_of_process(pid);
+    change_record(unit.dir.path(), &unit, |record| {
+        let started = record["command"]["started"].as_i64().unwrap();
+        record["command"]["started"] = (started - 1).into();
+    });
     let owner = unit.os.job_of_process(pid);
+    let seen = unit.observe();
     kill_process(leader, Signal::KILL).unwrap();
+    assert_eq!(after_the_clock_was_set, Some(unit.name.clone()));
     assert_eq!(owner, None);
+    assert!(is_lost(&seen), "{seen:?}");
 }
 
 #[test]

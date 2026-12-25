@@ -3,16 +3,17 @@ use std::io::{Error, ErrorKind, Result, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
 use machines::supervised_job::{Event, State};
 use serde::{Deserialize, Serialize};
 
 use crate::machine_folder::create_for_owner_alone;
 use crate::run::call_ended;
-use crate::{End, JobName, Processes, ProcessesUnread};
+use crate::{End, JobName, ListedProcess, Process, Processes, ProcessesUnread};
 
 const FOLDER: &str = "supervised-jobs";
+const LOCK: &str = "lock";
 const RECORD: &str = "record.json";
 const LOG: &str = "supervisor.log";
 const STOP_ASKED: &str = "stop";
@@ -20,11 +21,13 @@ const BEING_WRITTEN: &str = ".new-";
 const BEING_REMOVED: &str = ".gone-";
 const INSIDE: &str = "job";
 const GIVEN_TO_THE_JOB: &str = "given-to-the-job";
+const KEPT_AFTER_THE_END: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SeenRunning {
     pub(crate) pid: u32,
-    at: Timestamp,
+    pub(crate) at: Timestamp,
+    pub(crate) started: Option<i64>,
 }
 
 impl SeenRunning {
@@ -32,6 +35,7 @@ impl SeenRunning {
         SeenRunning {
             pid,
             at: call_ended(),
+            started: Process::running(pid).map(|process| process.started),
         }
     }
 
@@ -44,7 +48,18 @@ impl SeenRunning {
         processes: &dyn Processes,
     ) -> std::result::Result<bool, ProcessesUnread> {
         let listed = processes.process(self.pid)?;
-        Ok(listed.is_some_and(|listed| listed.has_run_since(self.at)))
+        Ok(listed.is_some_and(|listed| self.is(&listed)))
+    }
+
+    pub(crate) fn is(&self, listed: &ListedProcess) -> bool {
+        let is_the_one_that_started_then = |started| {
+            let pid = self.pid;
+            Process { pid, started }.still_runs()
+        };
+        listed.process.pid == self.pid
+            && !listed.ended
+            && (listed.has_run_since(self.at)
+                || self.started.is_some_and(is_the_one_that_started_then))
     }
 }
 
@@ -52,21 +67,46 @@ impl SeenRunning {
 pub(crate) struct Record {
     #[serde(with = "in_a_word")]
     pub(crate) state: State,
+    pub(crate) boot: String,
     pub(crate) kept_by: SeenRunning,
     pub(crate) command: Option<SeenRunning>,
     pub(crate) stop_timeout: Duration,
     pub(crate) end: Option<End>,
+    pub(crate) lost_at: Option<Timestamp>,
 }
 
 impl Record {
-    pub(crate) fn of_a_starting_job(stop_timeout: Duration) -> Record {
+    pub(crate) fn of_a_starting_job(stop_timeout: Duration, boot: String) -> Record {
         Record {
             state: State::INITIAL,
+            boot,
             kept_by: SeenRunning::this_process(),
             command: None,
             stop_timeout,
             end: None,
+            lost_at: None,
         }
+    }
+
+    pub(crate) fn is_over(&self) -> bool {
+        matches!(self.state, State::Ended | State::Lost)
+    }
+
+    fn over_since(&self) -> Option<Timestamp> {
+        match self.state {
+            State::Ended => self.end.as_ref()?.ended_at,
+            State::Lost => self.lost_at,
+            _ => None,
+        }
+    }
+
+    fn why_clear_it(&self, boot: &str, now: Timestamp) -> Option<Event> {
+        if self.boot != boot {
+            return Some(Event::Restart);
+        }
+        self.over_since()
+            .is_some_and(|over| now.duration_since(over) >= KEPT_AFTER_THE_END)
+            .then_some(Event::Forget)
     }
 }
 
@@ -102,6 +142,35 @@ pub(crate) fn names_in(all: &Path) -> Result<Vec<JobName>> {
     }
     names.sort();
     Ok(names)
+}
+
+pub(crate) fn alone_with_the_records(all: &Path) -> Result<File> {
+    create_for_owner_alone(all)?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(all.with_extension(LOCK))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+pub(crate) fn clear_what_is_over(
+    all: &Path,
+    _alone: &File,
+    boot: &str,
+    now: Timestamp,
+) -> Result<()> {
+    for name in names_in(all)? {
+        let folder = JobFolder::of(all, &name);
+        let Ok(Some(mut record)) = folder.read() else {
+            continue;
+        };
+        if let Some(event) = record.why_clear_it(boot, now) {
+            let _ = folder.step(&mut record, event, |_| {});
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn is_folder_of_a_job(path: &Path) -> bool {
@@ -145,7 +214,7 @@ impl JobFolder {
         &self.path
     }
 
-    fn all(&self) -> Result<&Path> {
+    pub(crate) fn all(&self) -> Result<&Path> {
         self.path
             .parent()
             .ok_or_else(|| Error::other(format!("{} is in no folder", self.path.display())))
@@ -232,8 +301,12 @@ impl JobFolder {
         Ok(())
     }
 
+    pub(crate) fn path_for_the_job(&self) -> Result<PathBuf> {
+        Ok(self.path.canonicalize()?.join(GIVEN_TO_THE_JOB))
+    }
+
     pub(crate) fn file_for_the_job(&self) -> Result<(PathBuf, File)> {
-        let path = self.path.canonicalize()?.join(GIVEN_TO_THE_JOB);
+        let path = self.path_for_the_job()?;
         File::create(&path)?;
         let file = File::open(&path)?;
         Ok((path, file))
@@ -273,13 +346,18 @@ mod tests {
     use std::io::ErrorKind;
     use std::time::Duration;
 
+    use jiff::{SignedDuration, Timestamp};
     use machines::supervised_job::{Event, State};
 
-    use super::{JobFolder, Record, names_in};
-    use crate::JobName;
+    use super::{
+        JobFolder, KEPT_AFTER_THE_END, Record, alone_with_the_records, clear_what_is_over, names_in,
+    };
+    use crate::{End, How, JobName};
+
+    const BOOT: &str = "made-up-boot";
 
     fn starting() -> Record {
-        Record::of_a_starting_job(Duration::from_secs(1))
+        Record::of_a_starting_job(Duration::from_secs(1), String::from(BOOT))
     }
 
     #[test]
@@ -323,5 +401,63 @@ mod tests {
         folder.make(&starting()).unwrap();
         std::fs::write(folder.path().join(super::RECORD), "{\"state\":").unwrap();
         assert!(folder.read().is_err());
+    }
+
+    fn over(state: State, at: Timestamp) -> Record {
+        let end = End {
+            how: How::Exited { code: 0 },
+            ended_at: Some(at),
+            memory_peak: None,
+            cpu_ns: None,
+            timed_out: false,
+        };
+        Record {
+            state,
+            end: (state == State::Ended).then_some(end),
+            lost_at: (state == State::Lost).then_some(at),
+            ..starting()
+        }
+    }
+
+    #[test]
+    fn a_start_clears_what_is_over_for_a_week_or_of_an_earlier_boot_and_no_job_that_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let all = dir.path().join("supervised-jobs");
+        let now: Timestamp = "2026-12-25T10:00:00Z".parse().unwrap();
+        let a_week_ago = now - KEPT_AFTER_THE_END;
+        let just_under = a_week_ago + SignedDuration::from_secs(1);
+        let in_state = |state| Record {
+            state,
+            ..starting()
+        };
+        let earlier = |record| Record {
+            boot: String::from("an-earlier-boot"),
+            ..record
+        };
+        let mut runs_for_long = in_state(State::Running);
+        runs_for_long.kept_by.at = a_week_ago - KEPT_AFTER_THE_END;
+        for (name, record) in [
+            ("keep-starting", starting()),
+            ("keep-running", runs_for_long),
+            ("keep-stopping", in_state(State::Stopping)),
+            ("keep-past-its-limit", in_state(State::PastItsLimit)),
+            ("keep-ended", over(State::Ended, just_under)),
+            ("keep-lost", over(State::Lost, just_under)),
+            ("clear-ended", over(State::Ended, a_week_ago)),
+            ("clear-lost", over(State::Lost, a_week_ago)),
+            ("clear-earlier-running", earlier(in_state(State::Running))),
+            ("clear-earlier-ended", earlier(over(State::Ended, now))),
+        ] {
+            JobFolder::at(all.join(name)).make(&record).unwrap();
+        }
+        let cut = JobFolder::at(all.join("keep-cut-short"));
+        cut.make(&starting()).unwrap();
+        std::fs::write(cut.path().join(super::RECORD), "{\"state\":").unwrap();
+
+        let alone = alone_with_the_records(&all).unwrap();
+        clear_what_is_over(&all, &alone, BOOT, now).unwrap();
+        let left = names_in(&all).unwrap();
+        assert_eq!(left.len(), 7, "{left:?}");
+        assert!(left.iter().all(|name| name.as_str().starts_with("keep-")));
     }
 }

@@ -3,6 +3,7 @@
 mod admits;
 mod apart;
 mod awake;
+mod boot;
 mod build;
 mod busy;
 mod cores;
@@ -192,6 +193,9 @@ pub enum Observed {
         memory_in_use: Option<InUse>,
     },
     Ended(End),
+    Lost {
+        why: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -217,3 +217,44 @@ fn a_factorys_own_program_supervises_a_job_on_a_machine_without_systemd() {
     assert_eq!(std::fs::read_to_string(&spec.output).unwrap(), "ran\n");
     os.forget(&spec.name, None).unwrap();
 }
+
+#[test]
+fn job_stop_ends_a_job_whose_supervisor_was_killed_and_which_was_listed_as_running() {
+    let world = World::new();
+    let told = |args: &[&str]| -> Value {
+        let ended = command_in_world(env!("CARGO_BIN_EXE_own-runner"), world.dir.path())
+            .arg("--json")
+            .args(args)
+            .current_dir(world.at("repo"))
+            .env("WF_STATE_DIR", world.at("state"))
+            .env("WF_TEST_SUPERVISES_ITS_JOBS", "1")
+            .env("HOME", world.dir.path())
+            .env_remove("WF_UNIT")
+            .env_remove("WF_ATTEMPT")
+            .env_remove("WF_EFFECT")
+            .output()
+            .unwrap();
+        assert!(ended.status.success(), "{args:?}: {ended:?}");
+        serde_json::from_slice(&ended.stdout).unwrap()
+    };
+    let started = told(&["job", "start", "--", "sleep", "300"]);
+    let name = os::JobName::new(started["name"].as_str().unwrap()).unwrap();
+    let os = os::Supervised::new().admitting_apart_in(world.dir.path());
+    let os::Observed::Running { pid, .. } = os.observe(&name) else {
+        panic!("{:?}", os.observe(&name));
+    };
+    let process = |pid| os::Processes::process(&os::Ps::default(), pid).unwrap();
+    let runs = |pid| process(pid).is_some_and(|listed| !listed.ended);
+    let supervisor = process(pid).unwrap().parent;
+    let kill = ["-KILL", &supervisor.to_string()].map(String::from);
+    assert!(Command::new("kill").args(kill).status().unwrap().success());
+    test_services::until("the supervisor to be gone", || !runs(supervisor));
+
+    assert_eq!(told(&["job", "observe", "1"])["state"], "running");
+    assert!(runs(pid));
+    told(&["job", "stop", "1"]);
+    test_services::until("the job to be stopped", || {
+        told(&["job", "observe", "1"])["state"] == "stopped"
+    });
+    assert!(!runs(pid));
+}

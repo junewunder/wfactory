@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -7,6 +8,7 @@ use std::time::Duration;
 
 use machines::supervised_job::{Event, State};
 
+use crate::boot::this_boot;
 use crate::cores::{LOADAVG, ONLINE, read_cores};
 use crate::held::{held_peaks_beside, read_held_peak, write_held_peak};
 use crate::launch::{ANSWERED, log_launch};
@@ -14,13 +16,15 @@ use crate::line::{line_beside, read_line};
 use crate::memory::{read_meminfo, read_total};
 use crate::promised::{ADMISSION_WAIT, PROMISE_ENV};
 use crate::reservation::{read_reservations, reservations_beside};
-use crate::run::call_began;
-use crate::supervised_record::{JobFolder, Record, folder_beside, names_in};
-use crate::supervisor::{Answer, Order, SUPERVISE_JOB, own_program};
+use crate::run::{call_began, call_ended};
+use crate::supervised_record::{
+    JobFolder, Record, alone_with_the_records, clear_what_is_over, folder_beside, names_in,
+};
+use crate::supervisor::{Answer, Order, SUPERVISE_JOB, folder_supervised_by, own_program};
 use crate::{
     ADMISSION_DIR_ENV, Admission, Admits, Cores, DEFAULT_LIMIT, ForgetError, HeldFolder, HeldPeak,
     InLine, JobName, JobSpec, LAUNCH_LIMITS, Memory, NotAdmitted, OTHER_FACTORIES_ENV, Observed,
-    Os, Processes, Promised, Ps, Reserved, StartError, Unreachable,
+    Os, Processes, ProcessesUnread, Promised, Ps, Reserved, StartError, Unreachable,
 };
 
 pub const JOB_SUPERVISOR: &str = "the job supervisor";
@@ -34,6 +38,7 @@ pub struct Supervised {
     admits: Admits,
     names_other_factories: bool,
     processes: Ps,
+    boot: Option<String>,
 }
 
 impl Default for Supervised {
@@ -43,8 +48,18 @@ impl Default for Supervised {
             admits: Admits::asked(std::env::var_os(ADMISSION_DIR_ENV)),
             names_other_factories: std::env::var_os(OTHER_FACTORIES_ENV).is_none(),
             processes: Ps::default(),
+            boot: None,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Look {
+    Absent,
+    FromAnEarlierBoot,
+    Kept(Record),
+    Orphaned { record: Record, pid: u32 },
+    Lost(Record),
 }
 
 enum Launch {
@@ -81,29 +96,78 @@ impl Supervised {
         Ok(held_peaks_beside(&self.admits.lock()?))
     }
 
-    fn look(&self, folder: &JobFolder) -> Result<Option<Record>, Unreachable> {
+    fn boot(&self) -> Result<String, Unreachable> {
+        match &self.boot {
+            Some(boot) => Ok(boot.clone()),
+            None => this_boot().map_err(|why| cannot(&why)),
+        }
+    }
+
+    fn is_kept(&self, folder: &JobFolder, record: &Record) -> Result<bool, ProcessesUnread> {
+        if record.kept_by.still_runs(&self.processes)? {
+            return Ok(true);
+        }
+        if record.state != State::Starting {
+            return Ok(false);
+        }
+        let listed = self.processes.list()?;
+        Ok(listed.iter().any(|listed| {
+            !listed.ended && folder_supervised_by(&listed.command) == Some(folder.path())
+        }))
+    }
+
+    fn look(&self, folder: &JobFolder) -> Result<Look, Unreachable> {
         let mut before = None;
         loop {
             let Some(record) = folder.read().map_err(|error| cannot(&error))? else {
-                return Ok(None);
+                return Ok(Look::Absent);
             };
-            if record.state == State::Ended {
-                return Ok(Some(record));
+            if record.boot != self.boot()? {
+                return Ok(Look::FromAnEarlierBoot);
             }
-            let kept = record.kept_by.still_runs(&self.processes);
-            if kept.map_err(|error| cannot(&error))? {
-                return Ok(Some(record));
+            if record.is_over()
+                || self
+                    .is_kept(folder, &record)
+                    .map_err(|error| cannot(&error))?
+            {
+                return Ok(Look::Kept(record));
             }
-            if before.as_ref() == Some(&record) {
-                return Err(cannot(&format!(
-                    "process {}, which kept the record of this {} job, is gone and did not write how the job ended: see {}",
-                    record.kept_by.pid,
-                    record.state,
-                    folder.log_path().display()
-                )));
+            if before.as_ref() != Some(&record) {
+                before = Some(record);
+                continue;
             }
-            before = Some(record);
+            let Some(command) = record.command else {
+                return Ok(Look::Lost(record));
+            };
+            let runs = command.still_runs(&self.processes);
+            return Ok(if runs.map_err(|error| cannot(&error))? {
+                let pid = command.pid;
+                Look::Orphaned { record, pid }
+            } else {
+                Look::Lost(record)
+            });
         }
+    }
+
+    fn end_without_its_supervisor(&self, folder: &JobFolder) -> Result<(), Unreachable> {
+        let why = match self.launch(folder, Vec::new()) {
+            Some(Launch::Runs) => return Ok(()),
+            Some(Launch::CannotRun(why) | Launch::NotAsked(why) | Launch::NoAnswer(why)) => why,
+            None => format!(
+                "its supervisor is gone and no other could end it: see {}",
+                folder.log_path().display()
+            ),
+        };
+        match folder.read() {
+            Ok(None) => Ok(()),
+            _ => Err(cannot(&why)),
+        }
+    }
+
+    fn cleared_of_what_is_over(&self, all: &Path, boot: &str) -> std::io::Result<File> {
+        let alone = alone_with_the_records(all)?;
+        clear_what_is_over(all, &alone, boot, call_ended())?;
+        Ok(alone)
     }
 
     fn supervisor(&self, folder: &JobFolder) -> std::io::Result<Child> {
@@ -148,8 +212,16 @@ impl Supervised {
     }
 
     fn started(&self, spec: &JobSpec, folder: &JobFolder, order: Vec<u8>) -> Launch {
-        let mut record = Record::of_a_starting_job(spec.stop_timeout);
-        if let Err(error) = folder.make(&record) {
+        let boot = match self.boot() {
+            Ok(boot) => boot,
+            Err(error) => return Launch::NotAsked(error.why),
+        };
+        let mut record = Record::of_a_starting_job(spec.stop_timeout, boot);
+        let made = folder.all().and_then(|all| {
+            let _alone = self.cleared_of_what_is_over(all, &record.boot)?;
+            folder.make(&record)
+        });
+        if let Err(error) = made {
             return Launch::CannotRun(match error.kind() {
                 ErrorKind::AlreadyExists => String::from(
                     "a job of this name is there already, and its name is free again once it is forgotten",
@@ -193,6 +265,15 @@ fn cannot(why: &dyn std::fmt::Display) -> Unreachable {
     Unreachable {
         runner: JOB_SUPERVISOR,
         why: why.to_string(),
+    }
+}
+
+fn lost(record: &Record) -> Observed {
+    Observed::Lost {
+        why: format!(
+            "nobody saw how it ended: its supervisor, process {}, was gone before the job was over",
+            record.kept_by.pid
+        ),
     }
 }
 
@@ -276,11 +357,18 @@ impl Os for Supervised {
     fn observe(&self, name: &JobName) -> Observed {
         let looked = self.folder_of(name).and_then(|folder| self.look(&folder));
         let record = match looked {
-            Ok(Some(record)) => record,
-            Ok(None) => return Observed::Absent,
+            Ok(Look::Kept(record)) => record,
+            Ok(Look::Absent | Look::FromAnEarlierBoot) => return Observed::Absent,
+            Ok(Look::Orphaned { pid, .. }) => {
+                return Observed::Running {
+                    pid,
+                    memory_in_use: None,
+                };
+            }
+            Ok(Look::Lost(record)) => return lost(&record),
             Err(error) => return Observed::Unknown { why: error.why },
         };
-        match (record.state, record.command, record.end) {
+        match (record.state, record.command, &record.end) {
             (State::Starting, _, _) => Observed::Starting,
             (State::Running | State::Stopping | State::PastItsLimit, Some(command), _) => {
                 Observed::Running {
@@ -288,7 +376,8 @@ impl Os for Supervised {
                     memory_in_use: None,
                 }
             }
-            (State::Ended, _, Some(end)) => Observed::Ended(end),
+            (State::Ended, _, Some(end)) => Observed::Ended(end.clone()),
+            (State::Lost, _, _) => lost(&record),
             (State::Gone, _, _) => Observed::Absent,
             (state, _, _) => Observed::Unknown {
                 why: format!("the record of {name} says {state} and leaves out the rest"),
@@ -299,10 +388,11 @@ impl Os for Supervised {
     fn stop(&self, name: &JobName) -> Result<(), Unreachable> {
         let folder = self.folder_of(name)?;
         match self.look(&folder)? {
-            Some(record) if record.state != State::Ended => {
+            Look::Kept(record) if !record.is_over() => {
                 folder.ask_to_stop().map_err(|error| cannot(&error))
             }
-            _ => Ok(()),
+            Look::Orphaned { .. } => self.end_without_its_supervisor(&folder),
+            Look::Absent | Look::FromAnEarlierBoot | Look::Kept(_) | Look::Lost(_) => Ok(()),
         }
     }
 
@@ -313,16 +403,40 @@ impl Os for Supervised {
         };
         let folder = self.folder_of(name).map_err(failed)?;
         let began = call_began();
-        while let Some(mut record) = self.look(&folder).map_err(failed)? {
-            if record.state == State::Ended {
+        loop {
+            let over = |mut record: Record, event| {
                 folder
-                    .step(&mut record, Event::Forget, |_| {})
-                    .map_err(|error| failed(cannot(&error)))?;
-                break;
-            }
-            folder
-                .ask_to_stop()
-                .map_err(|error| failed(cannot(&error)))?;
+                    .step(&mut record, event, |_| {})
+                    .map_err(|error| failed(cannot(&error)))
+            };
+            let record = match self.look(&folder).map_err(failed)? {
+                Look::Absent => break,
+                Look::FromAnEarlierBoot => {
+                    let all = self.all_jobs().map_err(failed)?;
+                    let boot = self.boot().map_err(failed)?;
+                    self.cleared_of_what_is_over(&all, &boot)
+                        .map_err(|error| failed(cannot(&error)))?;
+                    break;
+                }
+                Look::Kept(record) if record.is_over() => {
+                    over(record, Event::Forget)?;
+                    break;
+                }
+                Look::Lost(record) if record.state == State::Starting => {
+                    over(record, Event::CannotRun)?;
+                    break;
+                }
+                Look::Kept(record) => {
+                    folder
+                        .ask_to_stop()
+                        .map_err(|error| failed(cannot(&error)))?;
+                    record
+                }
+                Look::Orphaned { record, .. } | Look::Lost(record) => {
+                    self.end_without_its_supervisor(&folder).map_err(failed)?;
+                    record
+                }
+            };
             let within = stop_timeout
                 .unwrap_or(record.stop_timeout)
                 .saturating_add(DEFAULT_LIMIT);
@@ -341,18 +455,24 @@ impl Os for Supervised {
     }
 
     fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
-        let mut names = names_in(&self.all_jobs()?).map_err(|error| cannot(&error))?;
-        names.retain(|name| name.as_str().starts_with(prefix));
+        let all = self.all_jobs()?;
+        let boot = self.boot()?;
+        let mut names = names_in(&all).map_err(|error| cannot(&error))?;
+        names.retain(|name| {
+            name.as_str().starts_with(prefix)
+                && !matches!(JobFolder::of(&all, name).read(), Ok(Some(record)) if record.boot != boot)
+        });
         Ok(names)
     }
 
     fn job_of_process(&self, pid: u32) -> Option<JobName> {
         let group = self.processes.process(pid).ok()??.group?;
         let all = self.all_jobs().ok()?;
+        let boot = self.boot().ok()?;
         names_in(&all).ok()?.into_iter().find(|name| {
             let record = JobFolder::of(&all, name).read().ok().flatten();
             record
-                .filter(|record| record.end.is_none())
+                .filter(|record| record.boot == boot && !record.is_over())
                 .and_then(|record| record.command)
                 .filter(|command| command.pid == group)
                 .is_some_and(|command| command.still_runs(&self.processes).unwrap_or(false))
@@ -422,5 +542,181 @@ impl Os for Supervised {
 
     fn admission(&self) -> Result<Admission, NotAdmitted> {
         Admission::take(&self.admits.lock()?, ADMISSION_WAIT)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use jiff::Timestamp;
+    use machines::supervised_job::State;
+
+    use super::Supervised;
+    use crate::supervised_record::{JobFolder, Record, SeenRunning, folder_beside};
+    use crate::{JobName, Observed, Os, Ps};
+
+    const THIS_BOOT: &str = "made-up-boot-2";
+    const EARLIER_BOOT: &str = "made-up-boot-1";
+    const SEEN_AT: &str = "2026-12-25T10:00:00Z";
+    const BEFORE_IT_WAS_SEEN: &str = "Fri Dec 25 09:59:59 2026";
+    const LONG_AFTER: &str = "Fri Dec 25 11:00:00 2026";
+    const SUPERVISOR: u32 = 4_000_050;
+    const COMMAND: u32 = 4_000_060;
+
+    struct World {
+        dir: tempfile::TempDir,
+        os: Supervised,
+        name: JobName,
+    }
+
+    impl World {
+        fn with(record: &Record, processes: &[(u32, &str, &str)]) -> World {
+            let dir = tempfile::tempdir().unwrap();
+            let ps = dir.path().join("ps");
+            let mut os = Supervised::new().admitting_apart_in(dir.path());
+            os.boot = Some(String::from(THIS_BOOT));
+            os.processes = Ps::at(&ps);
+            let name = JobName::new("wf-1").unwrap();
+            let world = World { dir, os, name };
+            world.lists(processes);
+            world.folder().make(record).unwrap();
+            world
+        }
+
+        fn lists(&self, processes: &[(u32, &str, &str)]) {
+            let rows: Vec<String> = [(1, BEFORE_IT_WAS_SEEN, "init")]
+                .iter()
+                .chain(processes)
+                .map(|(pid, started, command)| format!("{pid} 1 {pid} 10 S {started} {command}\n"))
+                .collect();
+            let script = format!("#!/bin/sh\ncat <<'END'\n{}END\n", rows.concat());
+            crate::write_program(self.dir.path().join("ps"), script).unwrap();
+        }
+
+        fn folder(&self) -> JobFolder {
+            self.os.folder_of(&self.name).unwrap()
+        }
+
+        fn observe(&self) -> Observed {
+            self.os.observe(&self.name)
+        }
+
+        fn is_named(&self) -> bool {
+            self.os.names("wf-").unwrap().contains(&self.name)
+        }
+    }
+
+    fn seen(pid: u32) -> SeenRunning {
+        SeenRunning {
+            pid,
+            at: SEEN_AT.parse::<Timestamp>().unwrap(),
+            started: None,
+        }
+    }
+
+    fn running_in(boot: &str) -> Record {
+        Record {
+            state: State::Running,
+            boot: boot.to_owned(),
+            kept_by: seen(SUPERVISOR),
+            command: Some(seen(COMMAND)),
+            stop_timeout: Duration::from_secs(1),
+            end: None,
+            lost_at: None,
+        }
+    }
+
+    const SUPERVISES: (u32, &str, &str) = (SUPERVISOR, BEFORE_IT_WAS_SEEN, "made-up supervisor");
+    const RUNS: (u32, &str, &str) = (COMMAND, BEFORE_IT_WAS_SEEN, "made-up job");
+    const ANOTHER_PROGRAM: (u32, &str, &str) = (COMMAND, LONG_AFTER, "made-up stranger");
+
+    fn nobody_saw_it_end(seen: &Observed) -> bool {
+        matches!(seen, Observed::Lost { why } if why.contains("nobody saw how it ended"))
+    }
+
+    #[test]
+    fn a_job_runs_as_long_as_its_command_does_whether_its_supervisor_is_there_or_gone() {
+        for processes in [&[SUPERVISES, RUNS][..], &[RUNS]] {
+            let world = World::with(&running_in(THIS_BOOT), processes);
+            let runs = Observed::Running {
+                pid: COMMAND,
+                memory_in_use: None,
+            };
+            assert_eq!(world.observe(), runs, "{processes:?}");
+            assert!(world.is_named());
+        }
+    }
+
+    #[test]
+    fn a_job_that_ended_with_its_supervisor_is_lost_even_if_another_program_has_its_pid() {
+        for processes in [&[][..], &[ANOTHER_PROGRAM]] {
+            let world = World::with(&running_in(THIS_BOOT), processes);
+            let seen = world.observe();
+            assert!(nobody_saw_it_end(&seen), "{seen:?}");
+            assert!(world.is_named());
+            assert_eq!(world.os.job_of_process(COMMAND), None);
+        }
+    }
+
+    #[test]
+    fn a_job_of_an_earlier_boot_is_absent_whatever_runs_with_its_pids_now() {
+        for processes in [&[][..], &[ANOTHER_PROGRAM], &[SUPERVISES, RUNS]] {
+            let world = World::with(&running_in(EARLIER_BOOT), processes);
+            assert_eq!(world.observe(), Observed::Absent, "{processes:?}");
+            assert!(!world.is_named());
+            assert_eq!(world.os.job_of_process(COMMAND), None);
+            world.os.stop(&world.name).unwrap();
+            world.os.forget(&world.name, None).unwrap();
+            assert_eq!(world.folder().read().unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn a_job_whose_starter_was_killed_still_starts_while_its_supervisor_is_there() {
+        let starting = Record {
+            state: State::Starting,
+            command: None,
+            ..running_in(THIS_BOOT)
+        };
+        let world = World::with(&starting, &[]);
+        assert!(nobody_saw_it_end(&world.observe()));
+        let supervisor = format!(
+            "/a b/wf supervise-job --detached {}",
+            world.folder().path().display()
+        );
+        world.lists(&[(COMMAND, LONG_AFTER, &supervisor)]);
+        assert_eq!(world.observe(), Observed::Starting);
+        world.lists(&[]);
+        world.os.forget(&world.name, None).unwrap();
+        assert_eq!(world.observe(), Observed::Absent);
+    }
+
+    #[test]
+    fn processes_that_cannot_be_listed_leave_a_job_unknown_and_never_lost() {
+        let world = World::with(&running_in(THIS_BOOT), &[]);
+        let ps = world.dir.path().join("ps");
+        crate::write_program(ps, "#!/bin/sh\nexit 3\n").unwrap();
+        let seen = world.observe();
+        assert!(matches!(seen, Observed::Unknown { .. }), "{seen:?}");
+    }
+
+    #[test]
+    fn a_record_cut_short_anywhere_is_unknown_with_its_path() {
+        let world = World::with(&running_in(THIS_BOOT), &[RUNS]);
+        let path = folder_beside(&world.dir.path().join("admission.lock"))
+            .join("wf-1")
+            .join("record.json");
+        let whole = std::fs::read(&path).unwrap();
+        for kept in [0, 1, whole.len() / 2, whole.len() - 1] {
+            std::fs::write(&path, &whole[..kept]).unwrap();
+            let seen = world.observe();
+            let names_it = |why: &str| why.contains(path.to_str().unwrap());
+            assert!(
+                matches!(&seen, Observed::Unknown { why } if names_it(why)),
+                "{kept} bytes: {seen:?}"
+            );
+            assert!(world.is_named());
+        }
     }
 }

@@ -147,7 +147,8 @@ impl Systemd {
             Observed::NotStarted
             | Observed::Starting
             | Observed::Running { .. }
-            | Observed::Ended(_) => Ok(true),
+            | Observed::Ended(_)
+            | Observed::Lost { .. } => Ok(true),
         }
     }
 }

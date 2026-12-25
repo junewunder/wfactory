@@ -8,7 +8,7 @@ use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 
 use crate::machine_folder::System;
 use crate::run::run;
-use crate::supervised_record::{files_given_to_jobs, is_given_to_a_job};
+use crate::supervised_record::{SeenRunning, files_given_to_jobs, is_given_to_a_job};
 use crate::supervisor::supervises_a_job;
 use crate::{
     ListedProcess, Processes, ProcessesUnread, Ps, START_READ_LATE_BY_AT_MOST, StartedProcess,
@@ -180,7 +180,8 @@ enum Ending {
 pub(crate) struct JobProcesses<T> {
     table: T,
     supervisor: u32,
-    command: Pid,
+    group: Option<Pid>,
+    orphan: Option<SeenRunning>,
     file: PathBuf,
     remembered: Vec<StartedProcess>,
     ending: Ending,
@@ -195,7 +196,8 @@ impl<T: Table> JobProcesses<T> {
         JobProcesses {
             table,
             supervisor,
-            command,
+            group: Some(command),
+            orphan: None,
             file,
             remembered: Vec::new(),
             ending: Ending::NotYet,
@@ -203,6 +205,19 @@ impl<T: Table> JobProcesses<T> {
             group_told: false,
             all_others_told: false,
             unread: None,
+        }
+    }
+
+    pub(crate) fn of_an_orphan(
+        table: T,
+        supervisor: u32,
+        command: SeenRunning,
+        file: PathBuf,
+    ) -> JobProcesses<T> {
+        JobProcesses {
+            group: None,
+            orphan: Some(command),
+            ..JobProcesses::of(table, supervisor, Pid::INIT, file)
         }
     }
 
@@ -256,15 +271,18 @@ impl<T: Table> JobProcesses<T> {
     }
 
     pub(crate) fn kill_group(&self) {
-        let _ = self.table.signal_group(self.command, Signal::KILL);
+        if let Some(group) = self.group {
+            let _ = self.table.signal_group(group, Signal::KILL);
+        }
     }
 
     fn tell(&mut self, signal: Signal, seen: Option<&Seen>) {
         let kills = signal == Signal::KILL;
         let any = seen.is_none_or(|seen| !seen.running.is_empty());
-        let tells_the_group = any && (kills || !self.group_told);
-        if tells_the_group {
-            let _ = self.table.signal_group(self.command, signal);
+        let group = self.group.filter(|_| any && (kills || !self.group_told));
+        let tells_the_group = group.is_some();
+        if let Some(group) = group {
+            let _ = self.table.signal_group(group, signal);
             self.group_told = true;
         }
         let Some(seen) = seen else {
@@ -307,6 +325,9 @@ impl<T: Table> JobProcesses<T> {
     }
 
     fn read(&mut self, asks_who_holds_the_file: bool) -> Result<Seen, ProcessesUnread> {
+        if self.orphan.is_some() {
+            self.group = None;
+        }
         let holders = asks_who_holds_the_file.then(|| self.table.holdings());
         let listed: BTreeMap<u32, ListedProcess> = self
             .table
@@ -314,6 +335,11 @@ impl<T: Table> JobProcesses<T> {
             .into_iter()
             .map(|listed| (listed.process.pid, listed))
             .collect();
+        if let Some(command) = self.orphan
+            && listed.get(&command.pid).is_some_and(|now| command.is(now))
+        {
+            self.group = Pid::from_raw(command.pid.cast_signed());
+        }
         let has_ended = |pid: &u32| listed.get(pid).is_none_or(|listed| listed.ended);
         let (pids, holders) = match holders {
             None => (Vec::new(), Holders::NotAsked),
@@ -346,8 +372,9 @@ impl<T: Table> JobProcesses<T> {
                 .iter()
                 .any(|held| held.pid == pid && held.file == file)
         };
-        let is_of_a_job_started_inside =
-            |file: &Path| file != self.file && !holds(self.supervisor, file);
+        let is_of_a_job_started_inside = |file: &Path| {
+            file != self.file && !holds(self.supervisor, file) && !was_made_before(file, &self.file)
+        };
         holdings
             .iter()
             .filter(|held| held.file == self.file)
@@ -384,8 +411,14 @@ impl<T: Table> JobProcesses<T> {
     }
 
     fn is_in_group(&self, listed: &ListedProcess) -> bool {
-        listed.group == Some(self.command.as_raw_pid().cast_unsigned())
+        self.group
+            .is_some_and(|group| listed.group == Some(group.as_raw_pid().cast_unsigned()))
     }
+}
+
+fn was_made_before(file: &Path, other: &Path) -> bool {
+    let made = |file: &Path| file.metadata().and_then(|file| file.modified());
+    matches!((made(file), made(other)), (Ok(file), Ok(other)) if file < other)
 }
 
 fn is_among(seen: &[StartedProcess], process: StartedProcess) -> bool {
@@ -412,6 +445,7 @@ mod tests {
         holdings_told_by_lsof, parse_lsof,
     };
     use crate::run::call_began;
+    use crate::supervised_record::SeenRunning;
     use crate::{ListedProcess, ProcessesUnread, StartedProcess};
 
     const SUPERVISOR: u32 = 50;
@@ -507,6 +541,15 @@ mod tests {
             let command = Pid::from_raw(COMMAND.cast_signed()).unwrap();
             JobProcesses::of(self.clone(), SUPERVISOR, command, PathBuf::from(OWN_FILE))
         }
+    }
+
+    fn orphan(fake: &Fake, file: &Path) -> JobProcesses<Fake> {
+        let command = SeenRunning {
+            pid: COMMAND,
+            at: command().process.started_at,
+            started: None,
+        };
+        JobProcesses::of_an_orphan(fake.clone(), SUPERVISOR, command, file.to_owned())
     }
 
     fn holding(pid: u32, file: &str) -> Holding {
@@ -818,5 +861,56 @@ mod tests {
         assert_eq!(answered("exit 1").unwrap(), []);
         let error = answered("echo 'made up' >&2; exit 1").unwrap_err();
         assert_eq!(error.to_string(), "made up");
+    }
+
+    #[test]
+    fn the_group_of_an_orphan_is_told_while_its_command_runs_and_never_once_another_has_its_pid() {
+        let (now, kill_at) = times();
+        let fake = Fake::default();
+        let mut job = orphan(&fake, Path::new(OWN_FILE));
+        job.end_and_kill_at(Some(kill_at));
+        fake.lists([command(), process(70, COMMAND, COMMAND)]);
+        assert_eq!(job.look(now), Left::Processes(vec![COMMAND, 70]));
+        assert_eq!(fake.signals(), [("group", COMMAND, Signal::TERM)]);
+
+        let mut stranger = command();
+        stranger.process.started_at += Duration::from_mins(1);
+        let its_child = process(71, COMMAND, COMMAND);
+        fake.lists([stranger.clone(), its_child.clone(), process(70, INIT, 70)]);
+        assert_eq!(job.look(kill_at), Left::Processes(vec![70]));
+        assert_eq!(fake.signals(), [("process", 70, Signal::KILL)]);
+        job.kill_group();
+        fake.0.borrow_mut().unread = true;
+        assert_eq!(job.look(kill_at), Left::Unread);
+        assert_eq!(fake.signals(), []);
+
+        let fake = Fake::default();
+        let mut job = orphan(&fake, Path::new(OWN_FILE));
+        job.end_and_kill_at(Some(kill_at));
+        fake.lists([stranger, its_child]);
+        assert_eq!(job.look(kill_at), Left::Nothing);
+        assert_eq!(fake.signals(), []);
+    }
+
+    #[test]
+    fn what_an_orphan_inside_a_job_left_is_its_own_though_it_holds_the_file_of_the_job_around() {
+        let dir = tempfile::tempdir().unwrap();
+        let [around, own, inside] = ["around", "own", "inside"].map(|name| dir.path().join(name));
+        let hour = Duration::from_hours(1);
+        for (file, age) in [(&around, hour * 2), (&own, hour), (&inside, Duration::ZERO)] {
+            let file = std::fs::File::create(file).unwrap();
+            let made = file.metadata().unwrap().modified().unwrap();
+            file.set_modified(made - age).unwrap();
+        }
+        let fake = Fake::default();
+        let [around, own_file, inside] =
+            [&around, &own, &inside].map(|file| file.to_str().unwrap());
+        fake.lists([process(70, INIT, 70), process(71, INIT, 71)]);
+        fake.holds(70, &[around, own_file]);
+        fake.holds(71, &[around, own_file, inside]);
+        let mut job = orphan(&fake, &own);
+        let (now, kill_at) = times();
+        job.end_and_kill_at(Some(kill_at));
+        assert_eq!(job.look(now), Left::Processes(vec![70]));
     }
 }

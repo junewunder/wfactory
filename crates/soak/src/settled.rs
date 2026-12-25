@@ -106,7 +106,10 @@ impl World<'_> {
                 Observed::Starting | Observed::Running { .. } => {
                     live.insert(seat);
                 }
-                Observed::Absent | Observed::NotStarted | Observed::Ended(_) => {}
+                Observed::Absent
+                | Observed::NotStarted
+                | Observed::Ended(_)
+                | Observed::Lost { .. } => {}
                 Observed::Unknown { why } => {
                     bail!(
                         "cannot tell whether the service {} is live: {why}",
