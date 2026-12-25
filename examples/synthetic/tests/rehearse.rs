@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -111,6 +111,69 @@ fn path_with(bin: &Path, program: &str, script: &str) -> OsString {
         .unwrap()
 }
 
+struct FetchMeetsAnAddedTree {
+    marks: PathBuf,
+}
+
+impl FetchMeetsAnAddedTree {
+    fn on_the_path(around: &Path, path: &OsStr) -> (FetchMeetsAnAddedTree, OsString) {
+        let marks = around.join("marks");
+        std::fs::create_dir(&marks).unwrap();
+        let script = format!(
+            r#"#!/bin/sh
+marks='{marks}'
+pushed="$marks/pushed" syncs="$marks/syncs" half="$marks/half" met="$marks/met"
+in_a_unit_tree() {{ case "$PWD" in */work/unit-*) ;; *) false ;; esac; }}
+case "$1 $2" in
+"fetch -q")
+    if in_a_unit_tree; then
+        if [ -e "$pushed" ]; then touch "$syncs"; {waits_for_half}; fi
+    elif ! mkdir "$marks/first" 2>/dev/null && mkdir "$marks/held" 2>/dev/null; then
+        {waits_for_syncs}
+    fi
+    said=$('{git}' "$@" 2>&1) && exit
+    ended=$?
+    echo "$said" >&2
+    [ ! -e "$half" ] || echo "$said" >>"$met"
+    exit "$ended" ;;
+"push -q")
+    '{git}' "$@" || exit
+    ! in_a_unit_tree || touch "$pushed" ;;
+"worktree add")
+    if [ -e "$syncs" ] && [ ! -e "$half" ]; then
+        record="$('{git}' rev-parse --absolute-git-dir)/worktrees/$(basename "$4")"
+        mkdir -p "$record"
+        echo initializing >"$record/locked"
+        echo "$4/.git" >"$record/gitdir"
+        : >"$record/commondir"
+        touch "$half"
+        {waits_for_met}
+        rm -r "$record"
+    fi
+    exec '{git}' "$@" ;;
+*) exec '{git}' "$@" ;;
+esac
+"#,
+            marks = marks.display(),
+            git = on_path("git").display(),
+            waits_for_half =
+                test_services::wait_in_sh!(until r#"[ -e "$half" ]"#, "a half-made work tree"),
+            waits_for_syncs = test_services::wait_in_sh!(until r#"[ -e "$syncs" ]"#, "the first change to fetch before its merge"),
+            waits_for_met = test_services::wait_in_sh!(until r#"[ -e "$met" ]"#, "a fetch to meet the half-made work tree"),
+        );
+        let bin = around.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        os::write_program(bin.join("git"), script).unwrap();
+        let path =
+            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(path))).unwrap();
+        (FetchMeetsAnAddedTree { marks }, path)
+    }
+
+    fn what_git_said(&self) -> String {
+        std::fs::read_to_string(self.marks.join("met")).unwrap_or_default()
+    }
+}
+
 fn until_nothing_is_left_of(temporary: &Path) {
     until("the directories are gone", || {
         std::fs::read_dir(temporary).unwrap().count() == 0
@@ -179,6 +242,10 @@ fn the_command_lands_four_changes_without_gh_and_leaves_nothing() {
     let around = tempfile::tempdir().unwrap();
     let temporary = around.path().join("tmp");
     std::fs::create_dir(&temporary).unwrap();
+    let (order, path) = FetchMeetsAnAddedTree::on_the_path(
+        around.path(),
+        &path_without_gh(&around.path().join("links")),
+    );
     let ran = command_in_world(FACTORY, around.path())
         .args([
             "rehearse",
@@ -192,11 +259,16 @@ fn the_command_lands_four_changes_without_gh_and_leaves_nothing() {
         .args(["--session-time", "0s", "--gate-time", "0s"])
         .current_dir(around.path())
         .env("TMPDIR", &temporary)
-        .env("PATH", path_without_gh(&around.path().join("links")))
+        .env("PATH", path)
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&ran.stdout);
     assert!(ran.status.success(), "{ran:?}");
+    let met = order.what_git_said();
+    assert!(
+        met.contains("/commondir: "),
+        "no fetch met the work tree another lane was adding: {met}"
+    );
     assert!(said.starts_with("4 landed\n"), "{said}");
     assert!(said.contains("\n0 stuck\n"), "{said}");
     assert!(
