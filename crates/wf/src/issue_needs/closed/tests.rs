@@ -221,6 +221,7 @@ impl World {
                 name: "main".into(),
             },
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
+            offers: crate::mcp::ToolsOffered::default(),
             answer_by: None,
             owner_jobs: Vec::new(),
             out: crate::output::Output::of(false),

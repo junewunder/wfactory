@@ -13,6 +13,7 @@ mod served;
 mod start_job;
 mod submit;
 mod told;
+mod without_tools;
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -39,6 +40,7 @@ pub use self::job_target::JobTarget;
 pub(crate) use self::job_target::{TargetOf, target_args};
 pub use self::moved::{CallAfterTheMove, Ended};
 pub use self::served::{NEEDS_A_UNIT, OwnerSession, Served, StartedHere};
+pub(crate) use self::without_tools::ToolsOffered;
 
 pub const HARNESS_TOOLS: &[HarnessTool] = &[
     crate::owner_take::TOOL,

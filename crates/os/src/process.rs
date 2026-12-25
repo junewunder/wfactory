@@ -1,8 +1,10 @@
+use serde::{Deserialize, Serialize};
+
 const FIELDS_AFTER_THE_NAME: usize = 3;
 const STARTED: usize = 22 - FIELDS_AFTER_THE_NAME;
 const INIT: u32 = 1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Process {
     pub pid: u32,
     pub started: i64,

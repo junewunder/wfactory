@@ -1,0 +1,3 @@
+What it gives: One line to the person when a session they opened lacks the harness's tools, with the likely reason and what to do.
+Worth it for: factories whose tools people use in sessions of their own.
+Shortest call: .tells_the_person_when_tools_are_missing()

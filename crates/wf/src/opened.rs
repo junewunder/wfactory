@@ -76,20 +76,27 @@ impl Recording {
     }
 }
 
+pub fn app_of_a_hook(app: App) -> Option<Process> {
+    let named_in = match app {
+        App::ClaudeCode => CLAUDE_PROCESS_VAR,
+    };
+    std::env::var(named_in)
+        .ok()
+        .and_then(|pid| pid.parse().ok())
+        .and_then(Process::running)
+}
+
 impl Opened {
     pub fn by_a_hook(event: &Event) -> Option<Opened> {
         if std::env::var_os(lane::WF_UNIT).is_some() || event.session.is_empty() {
             return None;
         }
-        let pid = std::env::var(CLAUDE_PROCESS_VAR).ok();
         Some(Opened {
             app: event.app,
             session: event.session.clone(),
             thread: SessionIds::of(|name| std::env::var(name).ok()).thread,
             checkout: event.folder.clone(),
-            process: pid
-                .and_then(|pid| pid.parse().ok())
-                .and_then(Process::running),
+            process: app_of_a_hook(event.app),
             by: ReachedBy::Hooks,
         })
     }

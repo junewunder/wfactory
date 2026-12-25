@@ -14,8 +14,10 @@ use crate::guard::{Asked as AskedOf, Guard, Judging, LooksAgain};
 use crate::hook::checked_line;
 use crate::hook::hearing::{self, Ask, Failure, Hearing, Hooked, Said, Surroundings};
 use crate::hook::issue_news::{self, ISSUE_NEWS};
+use crate::hook::missing_tools;
 use crate::hook::standing::Standings;
 use crate::hook::{Answer, Concerns, Event, Handler, Limits, Moment, StateDir, Step};
+use crate::mcp::ToolsOffered;
 use crate::opened::{Mark, Opened};
 use crate::output;
 use crate::start::{self, Asked, LINES_WAIT, LeftOut, START_TEXT, Start, StartLine, StartText};
@@ -49,6 +51,23 @@ impl Factory {
 
     pub fn tells_the_person_what_was_checked(self) -> Factory {
         self.on_hook(checked_line::NAME, checked_line::HANDLER)
+    }
+
+    pub fn tells_the_person_when_tools_are_missing(self) -> Factory {
+        self.on_hook_where(
+            missing_tools::NAME,
+            missing_tools::concerns,
+            missing_tools::HANDLER,
+        )
+    }
+
+    pub(super) fn tools_offered(&self) -> ToolsOffered {
+        ToolsOffered {
+            factory: self.name.clone(),
+            install: self.install().ok(),
+            ground_rules: self.ground_rules.clone(),
+            tools: self.tools.iter().map(|tool| tool.name.clone()).collect(),
+        }
     }
 
     pub(super) fn says_where_the_checked_line_shows(&self) -> Option<String> {
@@ -214,6 +233,7 @@ impl Factory {
         let default_branch = self.default_branch();
         let issue_queues = self.issue_queues();
         let memory_reserve = *self.memory_reserve;
+        let offers = self.tools_offered();
         move |state_dir| Surroundings {
             state_dir,
             root: crate::logging::toplevel_by_files_or_git(),
@@ -222,6 +242,7 @@ impl Factory {
             owner_checks: owner_checks.clone(),
             default_branch: default_branch.clone(),
             memory_reserve,
+            offers: offers.clone(),
             answer_by: None,
             owner_jobs: owner_jobs.clone(),
             issue_queues: issue_queues.clone(),

@@ -803,6 +803,8 @@ field guard::Pattern::Edits::0: Vec<String>
 field guard::Pattern::Runs::0: Vec<guard::CommandLine>
 field guard::Pattern::Where::0: fn(&guard::Asked<'_>) -> bool
 field hook::Answer::ForAgent::0: String
+field hook::Answer::ForBoth::agent: String
+field hook::Answer::ForBoth::person: String
 field hook::Answer::ForPerson::0: String
 field hook::Answer::Refusal::0: String
 field hook::Call::id: Option<String>
@@ -2314,6 +2316,7 @@ fn Factory::start_text_bytes(self, usize) -> Factory, in impl Factory
 fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory
 fn Factory::tells_of_named_issues(self) -> Factory, in impl Factory
 fn Factory::tells_the_person_what_was_checked(self) -> Factory, in impl Factory
+fn Factory::tells_the_person_when_tools_are_missing(self) -> Factory, in impl Factory
 fn Factory::tool(self, SessionTool) -> Factory, in impl Factory
 fn Factory::undoes_with(self, &str) -> Factory, in impl Factory
 fn Factory::worker(self, impl Worker + Send + Sync + 'static) -> Factory, in impl Factory
@@ -2367,6 +2370,7 @@ fn HowItRan::of(&jobs::types::Ended, bool, jiff::SignedDuration) -> HowItRan, in
 fn HowItRan::succeeded(&self) -> bool, in impl HowItRan
 fn InputKind::hashed_by_wf(self) -> bool, in impl InputKind
 fn Install::cargo_run(&self) -> String, in impl Install
+fn Install::has_its_mcp_entry(&self, &std::path::Path) -> bool, in impl Install
 fn Install::install_shim(&self, &std::path::Path, Option<&str>) -> anyhow::Result<wf::install::ShimInstalled>, in impl Install
 fn Install::launcher(&self) -> String, in impl Install
 fn Install::launcher_path(&self) -> std::path::PathBuf, in impl Install
@@ -6010,6 +6014,7 @@ variant guard::Pattern::Edits(), open
 variant guard::Pattern::Runs(), open
 variant guard::Pattern::Where(), open
 variant hook::Answer::ForAgent(), open
+variant hook::Answer::ForBoth {}, open
 variant hook::Answer::ForPerson(), open
 variant hook::Answer::Nothing, open
 variant hook::Answer::Refusal(), open

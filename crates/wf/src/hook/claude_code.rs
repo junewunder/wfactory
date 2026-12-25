@@ -80,6 +80,9 @@ impl From<Source> for StartedBy {
     }
 }
 
+pub const HOW_TO_GET_ITS_TOOLS_BACK: &str =
+    "Reconnect the server wf under /mcp, or start a new session";
+pub const HOW_TO_BE_ASKED_FOR_APPROVAL: &str = "Approve or reconnect the server wf under /mcp; if it is not listed there, run `claude mcp reset-project-choices` in this checkout and start a new session, which asks again";
 const SHELL: &str = "Bash";
 const WRITE: &str = "Write";
 const RUNS_ON_WHILE_THE_SESSION_WORKS: &str = "Monitor";

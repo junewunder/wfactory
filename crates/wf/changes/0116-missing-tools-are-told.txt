@@ -1,0 +1,2 @@
+What changed: Factory::tells_the_person_when_tools_are_missing tells the person once, at a prompt, when the tool server never started in their session, ended while it went on, or ended for a newer build. The session gets the factory's ground rules in the same answer, without the sentences that name a tool. hook::Answer has a new case, ForBoth, with one text for the person and one for the agent.
+What to do: To use it, add the call where the factory is built. A match on hook::Answer that lists every case needs one for ForBoth.

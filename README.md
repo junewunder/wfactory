@@ -132,7 +132,8 @@ repo wf's tools, and `myfactory status` says when `.mcp.json` lacks them.
 It also sets the Claude Code hooks that call what the factory registers
 with `on_hook` and `guard`, tell each session the lines it adds with
 `start_line`, and with `tells_of_named_issues` say where an issue stands
-when a prompt names it.
+when a prompt names it. With `tells_the_person_when_tools_are_missing` they
+tell you when wf's tools do not reach your session, and why.
 The toy below is the exception: it works a repo of its own seeding, so it
 is installed with `cargo install`.
 

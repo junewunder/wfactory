@@ -121,6 +121,16 @@ impl Install {
         })
     }
 
+    pub fn has_its_mcp_entry(&self, top: &Path) -> bool {
+        self.checks_repo(top).is_ok()
+            && std::fs::read_to_string(top.join(MCP_JSON)).is_ok_and(|text| {
+                json_in_place::value_at(&text, &ENTRY)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|entry| entry == self.mcp_entry() || self.wrote(top, &entry))
+            })
+    }
+
     pub fn mcp_json_drift(&self, top: &Path) -> Option<McpJsonDrift> {
         self.checks_repo(top).ok()?;
         let found = match std::fs::read_to_string(top.join(MCP_JSON)) {

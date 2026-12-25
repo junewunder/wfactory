@@ -69,6 +69,13 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = if std::env::var_os("HOOK_MISSING_TOOLS").is_some() {
+        factory
+            .ground_rules("Fold by hand. Start a build with start_job.")
+            .tells_the_person_when_tools_are_missing()
+    } else {
+        factory
+    };
     let factory = if std::env::var_os("HOOK_TOGETHER").is_some() {
         together::register(factory)
     } else {

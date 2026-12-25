@@ -61,6 +61,7 @@ impl Factory {
                     owner_checks,
                     default_branch,
                     memory_reserve,
+                    offers,
                     owner_jobs,
                     issue_queues,
                 ) = (
@@ -72,6 +73,7 @@ impl Factory {
                     self.owner_checks.clone(),
                     self.default_branch(),
                     *self.memory_reserve,
+                    self.tools_offered(),
                     self.owner_jobs.clone(),
                     self.issue_queues(),
                 );
@@ -91,6 +93,7 @@ impl Factory {
                             owner_checks,
                             default_branch,
                             memory_reserve,
+                            offers,
                             answer_by: None,
                             owner_jobs,
                             issue_queues,

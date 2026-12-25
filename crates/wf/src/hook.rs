@@ -2,8 +2,9 @@ pub(crate) mod checked_line;
 mod claude_code;
 pub(crate) mod hearing;
 pub(crate) mod issue_news;
-mod kept;
+pub(crate) mod kept;
 mod limits;
+pub(crate) mod missing_tools;
 pub(crate) mod standing;
 
 use std::path::{Path, PathBuf};
@@ -90,6 +91,7 @@ pub enum Answer {
     Nothing,
     ForAgent(String),
     ForPerson(String),
+    ForBoth { person: String, agent: String },
     Refusal(String),
 }
 
@@ -159,6 +161,18 @@ impl App {
         }
     }
 
+    pub(crate) fn how_to_get_its_tools_back(self) -> &'static str {
+        match self {
+            App::ClaudeCode => claude_code::HOW_TO_GET_ITS_TOOLS_BACK,
+        }
+    }
+
+    pub(crate) fn how_to_be_asked_for_approval(self) -> &'static str {
+        match self {
+            App::ClaudeCode => claude_code::HOW_TO_BE_ASKED_FOR_APPROVAL,
+        }
+    }
+
     pub(crate) fn shows_the_person_a_line_at_a_stop(self) -> bool {
         match self {
             App::ClaudeCode => true,
@@ -223,20 +237,27 @@ impl Heard {
     fn of(answers: &[Answer], moment: &Moment) -> Heard {
         let mut heard = Heard::default();
         for answer in answers {
-            match (answer, moment) {
-                (Answer::Nothing, _) | (_, Moment::SessionEnds) => {}
-                (Answer::ForAgent(blank) | Answer::ForPerson(blank), _)
-                    if blank.trim().is_empty() => {}
-                (Answer::ForPerson(line), _) => heard.for_person.push(line.clone()),
-                (_, Moment::Stops { held_before: true }) => {}
-                (Answer::ForAgent(text), Moment::Stops { .. }) => heard.refusals.push(text.clone()),
-                (Answer::Refusal(why), Moment::SessionStarts(_)) => {
-                    heard.for_agent.push(why.clone());
-                }
-                (Answer::ForAgent(text), _) => heard.for_agent.push(text.clone()),
-                (Answer::Refusal(why), _) => heard.refusals.push(why.clone()),
-            }
+            heard.add(answer, moment);
         }
         heard
+    }
+
+    fn add(&mut self, answer: &Answer, moment: &Moment) {
+        match (answer, moment) {
+            (Answer::Nothing, _) | (_, Moment::SessionEnds) => {}
+            (Answer::ForAgent(blank) | Answer::ForPerson(blank), _) if blank.trim().is_empty() => {}
+            (Answer::ForBoth { person, agent }, _) => {
+                self.add(&Answer::ForPerson(person.clone()), moment);
+                self.add(&Answer::ForAgent(agent.clone()), moment);
+            }
+            (Answer::ForPerson(line), _) => self.for_person.push(line.clone()),
+            (_, Moment::Stops { held_before: true }) => {}
+            (Answer::ForAgent(text), Moment::Stops { .. }) => self.refusals.push(text.clone()),
+            (Answer::Refusal(why), Moment::SessionStarts(_)) => {
+                self.for_agent.push(why.clone());
+            }
+            (Answer::ForAgent(text), _) => self.for_agent.push(text.clone()),
+            (Answer::Refusal(why), _) => self.refusals.push(why.clone()),
+        }
     }
 }
