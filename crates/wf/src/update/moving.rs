@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -9,7 +9,7 @@ use jobs::{Job, Jobs, Request};
 use machines::Machine;
 use serde::{Deserialize, Serialize};
 
-use super::pins::{locked_from, with_pins_moved};
+use super::pins::{held_more_than_once, locked_from, with_pins_moved};
 use super::{ASKING_LIMIT, History, WHOLE};
 use crate::changes::Change;
 use crate::checks::{resolve, short};
@@ -81,6 +81,16 @@ pub struct Move {
     notes: Notes,
 }
 
+impl Move {
+    fn aim(&self) -> String {
+        if self.from == self.to {
+            format!("pin every crate of wf at {} alike", short(&self.to))
+        } else {
+            format!("move wf from {} to {}", short(&self.from), short(&self.to))
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(tag = "answer", rename_all = "snake_case")]
 pub enum Outcome {
@@ -133,14 +143,14 @@ impl Render for Outcome {
                     .map(|file| file.display().to_string())
                     .collect();
                 format!(
-                    "{}\nwf {} builds and passes the harness crate's own tests. Commit {} on branch {}, made from {}, moves it there from {} in {}.\nNothing was pushed and no run was moved. To land it:\n  {land}\nThen open a pull request from it, or land it as this repository does. Once it has landed, this moves an open run:\n  {then}\n",
+                    "{}\nwf {} builds and passes the harness crate's own tests. Commit {} on branch {}, made from {}, changes {} to {}.\nNothing was pushed and no run was moved. To land it:\n  {land}\nThen open a pull request from it, or land it as this repository does. Once it has landed, this moves an open run:\n  {then}\n",
                     moved.notes.in_words(&moved.from, &moved.to),
                     short(&moved.to),
                     short(commit),
                     moved.branch,
                     short(&moved.base),
-                    short(&moved.from),
                     files.join(", "),
+                    moved.aim(),
                 )
             }
             Outcome::Failed {
@@ -157,10 +167,9 @@ impl Render for Outcome {
                     .map(|output| format!("The full output is {}.\n", output.display()))
                     .unwrap_or_default();
                 format!(
-                    "{}\nMoving wf from {} to {} failed at {step}: {why}\n{}\n{output}Nothing was committed. The work tree, on branch {}, is left with the change in it, to mend and commit there:\n  {}\nTo give it up:\n  {remove}\n",
+                    "{}\nThe update to {} failed at {step}: {why}\n{}\n{output}Nothing was committed. The work tree, on branch {}, is left with the change in it, to mend and commit there:\n  {}\nTo give it up:\n  {remove}\n",
                     moved.notes.in_words(&moved.from, &moved.to),
-                    short(&moved.from),
-                    short(&moved.to),
+                    moved.aim(),
                     errors.trim_end(),
                     moved.branch,
                     work_tree.display(),
@@ -347,17 +356,19 @@ impl Moving<'_> {
         let tree = &work.tree;
         let env = cargos_env(&work.folder.join(TARGET));
         let workspace = self.workspace(tree, &env)?;
-        let mut files = Vec::new();
+        let mut manifests = BTreeMap::new();
         for manifest in self.manifests(tree, &workspace)? {
             let path = tree.join(&manifest);
-            let cannot = |what: &str| format!("cannot {what} {}", path.display());
-            let text = std::fs::read_to_string(&path).with_context(|| cannot("read"))?;
-            let changed = with_pins_moved(&text, &moved.repository, &moved.to)
-                .with_context(|| cannot("understand"))?;
-            if let Some(changed) = changed {
-                std::fs::write(&path, changed).with_context(|| cannot("write"))?;
-                files.push(manifest);
-            }
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("cannot read {}", path.display()))?;
+            manifests.insert(manifest, text);
+        }
+        let mut files = Vec::new();
+        for (manifest, changed) in with_pins_moved(&manifests, &moved.repository, &moved.to)? {
+            let path = tree.join(&manifest);
+            std::fs::write(&path, changed)
+                .with_context(|| format!("cannot write {}", path.display()))?;
+            files.push(manifest);
         }
         if files.is_empty() {
             self.remove(work)?;
@@ -479,6 +490,24 @@ impl Moving<'_> {
                 format!(
                     "{}\nAnother dependency asks for them: cargo tree --invert PACKAGE names it.",
                     elsewhere.join("\n")
+                ),
+            );
+        }
+        let copies: Vec<String> = held_more_than_once(&locked)
+            .into_iter()
+            .map(|locked| format!("{} from {}", locked.package, locked.source()))
+            .collect();
+        if !copies.is_empty() {
+            return failed(
+                format!(
+                    "the lock file has packages of {} from more than one source, so the harness would hold two copies of the library",
+                    moved.repository
+                ),
+                format!(
+                    "{}\nAll are at {}, but cargo builds one copy for each way the address or the revision is written. The manifests here write rev = \"{}\", so another dependency writes it differently, or an address here has a sign-in that another lacks: cargo tree --invert PACKAGE names what asks for each.",
+                    copies.join("\n"),
+                    short(&moved.to),
+                    moved.to
                 ),
             );
         }
@@ -614,9 +643,8 @@ impl Moving<'_> {
             Notes::Between { .. } | Notes::CannotTell { .. } => String::new(),
         };
         let message = format!(
-            "Move wf from {} to {}\n\nMade by {} update, after the build and the harness crate's own tests passed.{notes}",
-            short(&moved.from),
-            short(&moved.to),
+            "Update the harness: {}\n\nMade by {} update, after the build and the harness crate's own tests passed.{notes}",
+            moved.aim(),
             self.install.name
         );
         let mut commit = lane::AUTHOR.to_vec();

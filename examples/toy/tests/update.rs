@@ -539,6 +539,18 @@ impl Movable {
         assert!(locked.status.success(), "{locked:?}");
     }
 
+    fn lands_in_the_factory(&self) {
+        self.locks();
+        self.commit("factory");
+        self.factory_git(&["push", "-q", "origin", "trunk:main"]);
+    }
+
+    fn other_asks_for(&self, wf: &str) {
+        self.write("other/Cargo.toml", &package("other", &format!("wf = {wf}")));
+        self.commit("other");
+        self.lands_in_the_factory();
+    }
+
     fn write(&self, path: &str, text: &str) {
         let path = self.world.at(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -742,17 +754,7 @@ fn a_wf_that_breaks_the_build_or_the_harness_tests_commits_nothing_and_shows_the
 #[test]
 fn a_dependency_that_keeps_the_old_wf_fails_the_update_before_anything_is_built() {
     let movable = Movable::new();
-    movable.write(
-        "other/Cargo.toml",
-        &package(
-            "other",
-            &format!("wf = {}", movable.source("wf", &movable.pinned)),
-        ),
-    );
-    movable.commit("other");
-    movable.locks();
-    movable.commit("factory");
-    movable.factory_git(&["push", "-q", "origin", "trunk:main"]);
+    movable.other_asks_for(&movable.source("wf", &movable.pinned));
     let newest = movable.releases(&format!("{LAMP}pub fn colour() {{}}\n"));
     let said = movable.fails(&["update"]);
     for words in [
@@ -767,4 +769,42 @@ fn a_dependency_that_keeps_the_old_wf_fails_the_update_before_anything_is_built(
 
     let unknown = movable.fails(&["update", "--to", "no-such-branch"]);
     assert!(unknown.contains("names no commit"), "{unknown}");
+}
+
+#[test]
+fn a_pin_already_moved_by_hand_and_written_short_ends_up_spelled_as_the_others() {
+    let movable = Movable::new();
+    let newest = movable.releases(&format!("{LAMP}pub fn colour() {{}}\n"));
+    let manifest = format!("factory/{MANIFEST}");
+    let by_hand = std::fs::read_to_string(movable.world.at(&manifest))
+        .unwrap()
+        .replacen(&movable.pinned, &newest[..7], 1);
+    movable.write(&manifest, &by_hand);
+    movable.lands_in_the_factory();
+
+    movable.world.says(&["update"]);
+    let branch = format!("{MOVED_BRANCH}{}", &newest[..12]);
+    let show = |file: &str| movable.factory_git(&["show", &format!("{branch}:{file}")]);
+    let (manifest, lock) = (show(MANIFEST), show(LOCK_FILE));
+    let whole = format!("rev = \"{newest}\"");
+    assert_eq!(manifest.matches(&whole).count(), 2, "{manifest}");
+    assert_eq!(lock.matches("name = \"wf\"").count(), 1, "{lock}");
+}
+
+#[test]
+fn a_dependency_that_names_the_new_commit_differently_fails_the_update_as_a_second_copy() {
+    let movable = Movable::new();
+    let newest = movable.releases(&format!("{LAMP}pub fn colour() {{}}\n"));
+    let wf = format!("file://{}", movable.world.at("wf").display());
+    movable.other_asks_for(&format!("{{ git = \"{wf}\", branch = \"trunk\" }}"));
+    let said = movable.fails(&["update"]);
+    for words in [
+        "two copies of the library",
+        &format!("wf from {wf}?branch=trunk"),
+        &format!("wf from {wf}?rev={newest}"),
+    ] {
+        assert!(said.contains(words), "{words}: {said}");
+    }
+    movable.committed_nothing(&newest);
+    assert_eq!(movable.services.started(), Vec::<String>::new());
 }
