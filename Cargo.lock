@@ -551,6 +551,7 @@ name = "harness-file"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "same-features",
  "strsim",
  "thiserror",
  "toml",
