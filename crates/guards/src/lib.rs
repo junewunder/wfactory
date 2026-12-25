@@ -10,6 +10,7 @@ pub mod no_verify;
 pub mod packs;
 pub mod tried;
 pub mod uncommitted;
+pub mod waiting;
 
 use wf::guard::Guard;
 
@@ -21,6 +22,7 @@ pub fn all() -> Vec<Guard> {
         earlier_edits::mixed(),
         killing::guard(),
         forced_push::guard(),
+        waiting::guard(),
     ]
 }
 

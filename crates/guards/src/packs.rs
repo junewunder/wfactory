@@ -1,6 +1,6 @@
 use wf::guard::{Guard, Pack};
 
-use crate::{earlier_edits, forced_push, killing, no_verify, uncommitted};
+use crate::{earlier_edits, forced_push, killing, no_verify, uncommitted, waiting};
 
 pub fn everyday() -> Pack {
     pack(
@@ -10,6 +10,7 @@ pub fn everyday() -> Pack {
             uncommitted::guard(),
             killing::guard(),
             forced_push::guard(),
+            waiting::guard(),
         ],
     )
 }

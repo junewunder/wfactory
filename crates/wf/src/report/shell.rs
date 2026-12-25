@@ -3,6 +3,7 @@ use std::path::Path;
 
 mod exit;
 pub mod git;
+mod loops;
 mod options;
 mod places;
 mod public;
@@ -13,13 +14,16 @@ mod through;
 mod written;
 
 pub use exit::{ToldByExit, told_by_exit};
+pub use loops::{Asks, Called, GoesOn, Loop};
 pub use places::{Placed, is_complete, placed, words_that_run};
 pub(crate) use public::normal;
 pub use public::{PublicCommand, PublicShell};
 pub use reading::{
     Place, RanIn, Reading, Unread, WhyUnread, everything_ran, everything_ran_from, read_command,
 };
-pub(crate) use reading::{everything_ran_in_the_past, everything_ran_in_the_past_from};
+pub(crate) use reading::{
+    everything_ran_in_the_past, everything_ran_in_the_past_from, read_command_in_the_past,
+};
 use scope::Item;
 pub use scope::{Ran, Scope, Set, Variables, assigned_by, program_named};
 pub use written::{FilesWritten, files_written};
@@ -35,7 +39,7 @@ enum Token {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-enum Joint {
+pub enum Joint {
     #[default]
     Sequence,
     And,
