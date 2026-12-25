@@ -651,11 +651,14 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      The log's `hook` and `mcp.owner_session_started` lines carry its id as `opened_session`, so key what you keep about such a session by that id: a server's own id changes when the server is replaced.
      A session is `unknown` once it went silent and its process is gone, which is noticed when another session is recorded, so an `open` one with an old `seen_at` may be over.
      When it is about few events, register it with `Factory::on_hook_where` and a function that says whether it is concerned, from the event and, when that does not settle it, a cheap look at a file of its own in the state directory it can ask for: for any other event the hook then opens neither store nor log on its account.
-   - what a session needs to know when it changes certain files → a guide, which `guides::register(factory)` of `crates/guides` gives any session, a lane's or one someone opened, once after its first edit under the guide's paths.
+   - what a session needs to know when it changes certain files → a guide, which `guides::register(factory)` of `crates/guides` gives any session, a lane's or one someone opened, once after it first changes a file under the guide's paths.
      A guide is `guides/NAME.md` in any folder of the repository, and its paths are globs relative to the folder that holds `guides`; `guides list --help` shows the form.
      Run `guides check` in the gate: it fails on a malformed guide, which the hook passes over while it gives the others.
      To choose the guides of a unit's session, call `guides::register_for` with a type that implements `guides::ForUnits`.
-     Only an edit made with an edit tool is seen, not one made in the shell, and a conversation that was compacted is not given its guides again.
+     An edit made with an edit tool is seen in every session.
+     What a shell command changed, also through a script that names no path, is seen only in a session someone opened: it comes from the notes of `together`, which `guides::register` switches on too, so add `together::CHANGED_FILES` to `facts::Keeping`.
+     It counts every file the notes give the session for that call, also one that another session's call could have changed, and the guide comes when the call ends.
+     A conversation that was compacted is not given its guides again.
    - which uncommitted changes were there before a session someone opened did anything → give `wf::first_look::HANDLER` to `Factory::on_hook`, and ask `wf::first_look::changed_before` with the session and a file's absolute path, or `changed_before_each` for many files at the price of a few git runs.
      It looks once in each work tree of the repository: at a new session's start, and before the first tool call that reaches another tree by its folder, the file it edits or a path in its command.
      A tree first seen only after a shell call, such as one a script went to or one the call itself made, is never recorded, clean or not: the call may have stashed or committed earlier edits, so the answer there stays `NotKnown`.
@@ -670,9 +673,9 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A path in the record that git ignores by now counts as uncommitted.
      A file git already ignored at the look is not in the record, so it answers `No` also when it was there before.
      An untracked folder is recorded as one entry, so a file in it that is newer than the look is `NotKnown`: it may be new, or an earlier one written again.
-   - which files each session someone opened changed and read, whichever tool it used → `together::register(factory)`, and ask `together::Notes` with the session.
+   - which files each session someone opened changed and read, whichever tool it used → `together::register(factory)`, which changes nothing where `guides::register` already made the call, and ask `together::Notes` with the session.
      `crates/together` looks over the checkout with one `git status` after each call that may change files, and compares when each file changed with when each call ran.
-     So ask its note instead of running git again: a guard or the stop message through `together::Notes::of`, and a handler that answers after a tool call through `together::changed_by_this_call`, since all handlers run at once and the note may not be written yet.
+     So ask its note instead of running git again: a guard or the stop message through `together::Notes::of`, and a handler that answers after a tool call through `together::changed_by_this_call`, which looks once however many handlers ask, since all handlers run at once and the note may not be written yet.
      A file is `Its` when only that session's calls ran when it changed, and `OneOf` when another session's call in the same checkout ran then too.
      It is `PerhapsIts` when the call was refused, interrupted or followed by another before it answered, when its beginning was not heard, or when a file vanished and nothing tells whether that was before the call.
      A command sent to the background counts as running until its session or the app's process ends, since nothing tells when it is over: a change made meanwhile is `PerhapsIts` for that session, or `OneOf` when another session's call ran then too.

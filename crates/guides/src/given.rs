@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use anyhow::Context;
 use wf::Hand;
-use wf::hook::{Answer, Event, StateDir, Step};
+use wf::hook::{Answer, Event, Moment, StateDir, Step};
 
 use crate::cues::{self, Called};
 
@@ -45,6 +45,18 @@ pub fn is_called_for(event: &Event, _: &StateDir) -> bool {
     !event.session.is_empty() && cues::called_for(event).next().is_some()
 }
 
+pub fn may_be_called_for_by_a_shell_call(event: &Event, _: &StateDir) -> bool {
+    let Moment::AfterTool { call, .. } = &event.moment else {
+        return false;
+    };
+    event.app.shell_command(call).is_some() && together::looks_after(event)
+}
+
+pub fn give_after_a_shell_call(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
+    let changed = together::changed_by_this_call(event, hand)?;
+    deliver(event, hand, cues::called_for_by_changes(&changed))
+}
+
 pub fn give<U: ForUnits>(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
     let given = match &event.step {
         Some(step) => U::given_in(step, hand)?,
@@ -54,6 +66,10 @@ pub fn give<U: ForUnits>(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<A
     for Called { guides, .. } in &mut called {
         guides.retain(|guide| given.has(&guide.name));
     }
+    deliver(event, hand, called)
+}
+
+fn deliver(event: &Event, hand: &Hand<'_, ()>, called: Vec<Called>) -> anyhow::Result<Answer> {
     if called.iter().all(|called| called.guides.is_empty()) {
         return Ok(Answer::Nothing);
     }

@@ -10,6 +10,9 @@ use test_services::command_in_world;
 const STEP: [(&str, &str); 3] = [("WF_UNIT", "1"), ("WF_ATTEMPT", "2"), ("WF_EFFECT", "7")];
 const EVERY: &str = "1";
 const ONE_FOR_UNITS: &str = "one-for-units";
+const NAMES_NO_PATH: &str = "python3 fix.py";
+const GIT_THAT_COUNTS: &str =
+    "#!/bin/sh\necho \"$*\" >> \"$GIT_CALLS\"\nexec \"$REAL_GIT\" \"$@\"\n";
 
 struct World {
     dir: tempfile::TempDir,
@@ -86,7 +89,12 @@ impl World {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        for name in ["HOOK_HANDLERS", "HOOK_GUARDS", "HOOK_START_LINES"] {
+        for name in [
+            "HOOK_HANDLERS",
+            "HOOK_GUARDS",
+            "HOOK_START_LINES",
+            "HOOK_TOGETHER",
+        ] {
             command.env_remove(name);
         }
         for (name, _) in STEP {
@@ -128,6 +136,49 @@ impl World {
     fn edits_in_a_lane(&self, guides: &str, session: &str, file: &str) -> String {
         let file = self.repo().join(file);
         self.hears(self.hook_in_a_lane(guides), session, "PostToolUse", &file)
+    }
+
+    fn commits(&self) {
+        self.git(&self.repo(), &["add", "."]);
+        self.git(&self.repo(), &["commit", "-qm", "first"]);
+    }
+
+    fn hears_of_a_shell_call(
+        &self,
+        mut hook: Command,
+        session: &str,
+        event: &str,
+        command: &str,
+    ) -> String {
+        let input = json!({
+            "session_id": session, "cwd": self.repo(), "hook_event_name": event,
+            "tool_name": "Bash", "tool_use_id": "t", "tool_input": {"command": command},
+            "tool_response": {}, "error": "Exit code 1",
+        });
+        let mut child = hook.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        printed(child)
+    }
+
+    fn begins(&self, session: &str, command: &str) {
+        let told = self.hears_of_a_shell_call(self.hook(), session, "PreToolUse", command);
+        assert_eq!(told, "");
+    }
+
+    fn ends(&self, session: &str, command: &str) -> String {
+        self.hears_of_a_shell_call(self.hook(), session, "PostToolUse", command)
+    }
+
+    fn runs(&self, session: &str, command: &str, does: impl Fn()) -> String {
+        self.begins(session, command);
+        does();
+        self.ends(session, command)
+    }
+
+    fn removes(&self, file: &str) {
+        std::fs::remove_file(self.repo().join(file)).unwrap();
     }
 
     fn asks(&self, verb: &str) -> Output {
@@ -232,15 +283,18 @@ fn an_edit_in_another_work_tree_of_the_repository_gets_the_guide_as_it_is_there(
 }
 
 #[test]
-fn an_edit_under_no_guides_paths_opens_neither_store_nor_log() {
+fn a_lanes_edit_under_no_guides_paths_and_a_command_that_reads_open_neither_store_nor_log() {
     let world = World::new();
     assert_eq!(world.edits_in_a_lane(EVERY, "lane", "apps/b/src/x.rs"), "");
+    let hook = world.hook_in_a_lane(EVERY);
+    let told = world.hears_of_a_shell_call(hook, "lane", "PostToolUse", NAMES_NO_PATH);
+    assert_eq!(told, "");
     assert!(!world.at("state").exists());
     world.edits("opened", "apps/b/src/x.rs");
     let recorded = world.logged("cmd.end").len();
     std::fs::rename(world.log(), world.at("log-so-far")).unwrap();
     std::fs::rename(world.at("state/state.db"), world.at("store-so-far")).unwrap();
-    assert_eq!(world.edits("opened", "apps/b/src/x.rs"), "");
+    assert_eq!(world.runs("opened", "ls", || ()), "");
     assert!(!world.log().exists() && !world.at("state/state.db").exists());
     assert!(recorded > 0, "the session itself is recorded once");
 }
@@ -314,4 +368,123 @@ fn a_factory_without_the_call_has_no_guides() {
     let mut command = world.command(&["guides", "list"]);
     command.env_remove("HOOK_GUIDES");
     assert!(!command.output().unwrap().status.success());
+}
+
+#[test]
+fn a_script_that_names_no_path_brings_the_guides_of_what_it_changed_once() {
+    let world = World::new();
+    world.commits();
+    let changes = || {
+        for file in ["apps/a/src/x.rs", "apps/b/src/x.rs", "shared/x.rs"] {
+            world.put(file, "changed");
+        }
+    };
+    let told = world.runs("s", NAMES_NO_PATH, changes);
+    assert_eq!(context(&told), "Mind a.\n\nShare.");
+    let again = || world.put("apps/a/src/x.rs", "changed again");
+    assert_eq!(world.runs("s", NAMES_NO_PATH, again), "");
+    assert_eq!(world.edits("s", "shared/x.rs"), "");
+    assert_eq!(
+        world.logged("guide.delivered"),
+        [
+            json!({"session": "s", "guide": "of-a", "path": "apps/a/src/x.rs"}),
+            json!({"session": "s", "guide": "top", "path": "shared/x.rs"}),
+        ]
+    );
+}
+
+#[test]
+fn a_script_that_failed_brings_the_guide_of_what_it_changed_all_the_same() {
+    let world = World::new();
+    world.commits();
+    world.begins("s", NAMES_NO_PATH);
+    world.put("shared/x.rs", "changed");
+    let hook = world.hook();
+    let told = world.hears_of_a_shell_call(hook, "s", "PostToolUseFailure", NAMES_NO_PATH);
+    let answer: Value = serde_json::from_str(&told).unwrap();
+    let told = &answer["hookSpecificOutput"];
+    assert_eq!(told["hookEventName"], "PostToolUseFailure");
+    assert_eq!(told["additionalContext"], "Share.");
+}
+
+#[test]
+fn a_file_modified_before_the_call_and_commands_that_only_read_bring_nothing() {
+    let world = World::new();
+    world.commits();
+    world.put("shared/x.rs", "a draft");
+    for command in [
+        NAMES_NO_PATH,
+        "git status --short shared",
+        "grep -rn draft shared/x.rs apps/a/src",
+    ] {
+        assert_eq!(world.runs("s", command, || ()), "", "{command}");
+    }
+    let changes = || world.put("shared/x.rs", "changed");
+    let told = world.runs("s", NAMES_NO_PATH, changes);
+    assert_eq!(context(&told), "Share.");
+}
+
+#[test]
+fn a_file_created_or_deleted_by_a_script_brings_the_guide_and_an_ignored_one_does_not() {
+    let world = World::new();
+    world.put(".gitignore", "*.log\n");
+    world.commits();
+    let ignored = || world.put("shared/x.log", "ignored");
+    assert_eq!(world.runs("s", NAMES_NO_PATH, ignored), "");
+    let creates = || world.put("shared/deep/new.rs", "new");
+    let created = world.runs("s", NAMES_NO_PATH, creates);
+    assert_eq!(context(&created), "Share.");
+    let deletes = || world.removes("apps/a/src/x.rs");
+    let deleted = world.runs("s", NAMES_NO_PATH, deletes);
+    assert_eq!(context(&deleted), "Mind a.");
+}
+
+#[test]
+fn a_file_two_sessions_could_have_changed_brings_the_guide_to_the_one_whose_call_ended() {
+    let world = World::new();
+    world.commits();
+    world.begins("still-running", NAMES_NO_PATH);
+    let changes = || world.put("shared/x.rs", "changed");
+    let told = world.runs("ended", NAMES_NO_PATH, changes);
+    assert_eq!(context(&told), "Share.");
+    let given = [json!({"session": "ended", "guide": "top", "path": "shared/x.rs"})];
+    assert_eq!(world.logged("guide.delivered"), given);
+}
+
+fn git_calls_of_a_shell_call(sets: &[(&str, &str)], brings: &str) -> usize {
+    let world = World::new();
+    world.commits();
+    let path = std::env::var("PATH").unwrap();
+    let real_git = std::env::split_paths(&path)
+        .map(|folder| folder.join("git"))
+        .find(|git| git.is_file())
+        .unwrap();
+    std::fs::create_dir(world.at("bin")).unwrap();
+    os::write_program(world.at("bin/git"), GIT_THAT_COUNTS).unwrap();
+    let hears = |event: &str| {
+        let mut hook = world.hook();
+        hook.env_remove("HOOK_GUIDES")
+            .env("PATH", format!("{}:{path}", world.at("bin").display()))
+            .env("REAL_GIT", &real_git)
+            .env("GIT_CALLS", world.at("git-calls"))
+            .envs(sets.iter().copied());
+        world.hears_of_a_shell_call(hook, "s", event, NAMES_NO_PATH)
+    };
+    assert_eq!(hears("PreToolUse"), "");
+    world.put("shared/x.rs", "changed");
+    let told = hears("PostToolUse");
+    let told = (!told.is_empty()).then(|| context(&told));
+    assert_eq!(told.unwrap_or_default(), brings);
+    let calls = std::fs::read_to_string(world.at("git-calls")).unwrap();
+    calls.lines().count()
+}
+
+#[test]
+fn guides_beside_the_notes_start_no_more_git_than_the_notes_alone() {
+    let notes = ("HOOK_TOGETHER", "1");
+    let guides = ("HOOK_GUIDES", EVERY);
+    let alone = git_calls_of_a_shell_call(&[notes], "");
+    assert!(alone > 0);
+    assert_eq!(git_calls_of_a_shell_call(&[notes, guides], "Share."), alone);
+    assert_eq!(git_calls_of_a_shell_call(&[guides], "Share."), alone);
 }

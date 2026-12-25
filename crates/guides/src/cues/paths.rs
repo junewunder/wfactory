@@ -1,6 +1,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use globset::{GlobBuilder, GlobMatcher};
+use together::Changed;
 use wf::first_look::{WorkTree, work_tree_holding};
 use wf::hook::{Ended, Event, Moment};
 
@@ -50,15 +51,40 @@ fn called_for(event: &Event) -> Vec<Called> {
     if edited.is_empty() {
         return Vec::new();
     }
-    let own = std::env::current_dir()
-        .ok()
-        .and_then(|folder| WorkTree::around(&folder));
-    let Some(own) = own else {
+    let Some(own) = own_tree() else {
         return Vec::new();
     };
     edited
         .into_iter()
         .filter_map(|file| called_for_by_an_edit_of(event.folder.join(file), &own))
+        .collect()
+}
+
+fn own_tree() -> Option<WorkTree> {
+    WorkTree::around(&std::env::current_dir().ok()?)
+}
+
+pub fn called_for_by_changes(changed: &[Changed]) -> Vec<Called> {
+    let Some(top) = changed.first().map(|changed| &changed.work_tree) else {
+        return Vec::new();
+    };
+    let is_ours = WorkTree::around(top)
+        .zip(own_tree())
+        .is_some_and(|(tree, own)| tree.repository == own.repository);
+    if !is_ours {
+        return Vec::new();
+    }
+    let paths = || changed.iter().map(|changed| changed.path.as_path());
+    checkout::above(top, paths())
+        .into_iter()
+        .filter_map(|guide| {
+            let is_about = what_it_is_about(&guide);
+            let path = paths().find(|path| is_about(path))?.to_path_buf();
+            Some(Called {
+                path,
+                guides: vec![guide],
+            })
+        })
         .collect()
 }
 
@@ -68,20 +94,24 @@ fn called_for_by_an_edit_of(named: PathBuf, own: &WorkTree) -> Option<Called> {
     if tree.repository != own.repository {
         return None;
     }
-    let guides = checkout::above(tree.folder(), &path)
+    let guides = checkout::above(tree.folder(), [path.as_path()])
         .into_iter()
-        .filter(|guide| is_about(guide, &path))
+        .filter(|guide| what_it_is_about(guide)(&path))
         .collect();
     Some(Called { path, guides })
 }
 
-fn is_about(guide: &Guide, path: &Path) -> bool {
-    path.strip_prefix(guide.folder()).is_ok_and(|below| {
-        guide
-            .called_for_by(KIND.key)
-            .iter()
-            .any(|glob| matcher(glob).is_ok_and(|matcher| matcher.is_match(below)))
-    })
+fn what_it_is_about(guide: &Guide) -> impl Fn(&Path) -> bool + use<> {
+    let folder = guide.folder().to_path_buf();
+    let matchers: Vec<GlobMatcher> = guide
+        .called_for_by(KIND.key)
+        .iter()
+        .filter_map(|glob| matcher(glob).ok())
+        .collect();
+    move |path| {
+        path.strip_prefix(&folder)
+            .is_ok_and(|below| matchers.iter().any(|matcher| matcher.is_match(below)))
+    }
 }
 
 #[cfg(test)]

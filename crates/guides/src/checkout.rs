@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -73,9 +74,15 @@ fn names_given_twice(guides: &[Guide]) -> Vec<String> {
     faults
 }
 
-pub fn above(top: &Path, path: &Path) -> Vec<Guide> {
-    path.ancestors()
-        .skip(1)
+pub fn above<'path>(top: &Path, paths: impl IntoIterator<Item = &'path Path>) -> Vec<Guide> {
+    let folders: BTreeSet<&Path> = paths
+        .into_iter()
+        .flat_map(|path| path.ancestors().skip(1))
+        .collect();
+    let mut nearest_first: Vec<&Path> = folders.into_iter().collect();
+    nearest_first.sort_by_key(|folder| Reverse(folder.components().count()));
+    nearest_first
+        .into_iter()
         .flat_map(|folder| whole_ones_in(top, &folder.join(FOLDER)))
         .collect()
 }

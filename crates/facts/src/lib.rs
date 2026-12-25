@@ -20,6 +20,7 @@ pub use crate::kept::{
     PRINTED, PROMPTS, Place, REFUSALS, REFUSED_CALLS, Threads, WORDS_IN_EVENTS, WORDS_IN_SPANS,
 };
 pub use crate::line::{Sender, Usage};
+pub use crate::logged::{GUIDES, GUIDES_AFTER_SHELL};
 pub use crate::read::{LINE_LIMIT_BYTES, read};
 pub use crate::reading::{Reading, facts_of};
 pub use crate::sessions::{OpenedTranscripts, Sessions};

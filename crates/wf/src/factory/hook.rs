@@ -43,9 +43,13 @@ impl Factory {
         self.add_hook(name, Some(concerns), handler)
     }
 
+    pub fn has_hook(&self, name: &str) -> bool {
+        self.hooks.iter().any(|hooked| hooked.name == name)
+    }
+
     fn add_hook(mut self, name: &str, concerns: Option<Concerns>, handler: Handler) -> Factory {
         assert!(
-            !self.hooks.iter().any(|hooked| hooked.name == name),
+            !self.has_hook(name),
             "hook handler {name:?} is already registered, give each handler a different name"
         );
         self.hooks.push(Hooked {
