@@ -1,23 +1,24 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::through::{FILLED_IN_LATER, file_given_to_a_shell};
+use super::through::{FILLED_IN_LATER, file_given_to_a_shell, file_given_to_python};
 use super::written::shell_calls_of_python;
 use super::{Ran, SHELLS, interpreter_run_by, program_named};
 
 pub(super) const DEEPEST_FILE_READ: usize = 3;
 pub(super) const MOST_FILES_IN_A_CALL: usize = 64;
 const LONGEST_FILE_READ: u64 = 64 * 1024;
-const FOLDER_UNKNOWN: &str = "/\u{2}";
 const READS_INTO_THIS_SHELL: [&str; 2] = [".", "source"];
 const HOME: [&str; 3] = ["~", "$HOME", "${HOME}"];
-const FILLED_IN_BY_THE_SHELL: [&str; 7] = ["$", "`", "*", "?", "~", FILLED_IN_LATER, "\0"];
+const HOLDS_ITS_PLACE: [char; 2] = ['$', '`'];
+const RUNS_A_COMMAND: [&str; 2] = ["$(", "`"];
+const NAMES_ANY_FILE: [&str; 2] = [FILLED_IN_LATER, "\0"];
+const NAMES_WHAT_IS_THERE: [&str; 3] = ["*", "?", "~"];
 const PROGRAMS_OF_THE_SYSTEM: [&str; 4] = ["/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/"];
 const PYTHON: &str = "python";
-const PYTHON_FLAGS_WITH_A_VALUE: [&str; 3] = ["-W", "-X", "--check-hash-based-pycs"];
 const SHEBANG: &str = "#!";
 const ENV: &str = "env";
 
@@ -170,33 +171,38 @@ pub(super) enum Language {
     AsItsFirstLineSays,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct FileRun<'a> {
-    pub(super) word: &'a str,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FileRun {
+    pub(super) word: String,
     language: Language,
     pub(super) in_this_shell: bool,
 }
 
-impl<'a> FileRun<'a> {
-    pub(super) fn by(ran: &'a Ran, typed: &'a str) -> Option<FileRun<'a>> {
-        let of = |word, language| FileRun {
-            word,
+impl FileRun {
+    pub(super) fn by(ran: &Ran, typed: &str) -> Option<FileRun> {
+        let split =
+            std::iter::once(typed).chain(ran.args_as_sh_splits_them.iter().map(String::as_str));
+        let words = with_commands_whole(split);
+        let (typed, args) = words.split_first()?;
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let of = |word: &str, language| FileRun {
+            word: word.to_owned(),
             language,
             in_this_shell: false,
         };
-        if READS_INTO_THIS_SHELL.contains(&typed) {
+        if READS_INTO_THIS_SHELL.contains(&typed.as_str()) {
             return Some(FileRun {
                 in_this_shell: true,
-                ..of(ran.args_as_sh_splits_them.first()?, Language::Shell)
+                ..of(args.first()?, Language::Shell)
             });
         }
-        if let Some(file) = file_given_to_a_shell(ran) {
+        if let Some(file) = file_given_to_a_shell(ran, &args) {
             return Some(of(file, Language::Shell));
         }
         if is_python(&ran.program) {
-            return file_given_to_python(ran).map(|file| of(file, Language::Python));
+            return file_given_to_python(&args).map(|file| of(file, Language::Python));
         }
-        let is_named_by_its_path = typed.contains('/')
+        let is_named_by_its_path = (typed.contains('/') || typed.contains(HOLDS_ITS_PLACE))
             && !SHELLS.contains(&ran.program.as_str())
             && !PROGRAMS_OF_THE_SYSTEM
                 .iter()
@@ -220,20 +226,6 @@ fn is_python(program: &str) -> bool {
     interpreter_run_by(program).is_some_and(|(interpreter, _)| interpreter == PYTHON)
 }
 
-fn file_given_to_python(ran: &Ran) -> Option<&str> {
-    let mut words = ran.args_as_sh_splits_them.iter().map(String::as_str);
-    while let Some(word) = words.next() {
-        if PYTHON_FLAGS_WITH_A_VALUE.contains(&word) {
-            words.next();
-        } else if !word.starts_with('-') {
-            return Some(word);
-        } else if word == "-" || (!word.starts_with("--") && word.contains(['c', 'm'])) {
-            return None;
-        }
-    }
-    None
-}
-
 fn language_of(text: &str) -> Option<Language> {
     let Some(shebang) = text
         .lines()
@@ -253,28 +245,118 @@ fn language_of(text: &str) -> Option<Language> {
     }
 }
 
-pub(super) fn place_of(word: &str, folder: Option<&Path>) -> Option<PathBuf> {
-    let below_home = HOME
-        .iter()
-        .filter_map(|home| word.strip_prefix(home))
-        .find_map(|rest| rest.strip_prefix('/'));
-    let rest = below_home.unwrap_or(word);
-    let is_known_only_when_it_runs = FILLED_IN_BY_THE_SHELL
-        .iter()
-        .any(|filled_in| rest.contains(filled_in));
-    if rest.is_empty() || is_known_only_when_it_runs {
-        return None;
-    }
-    let home = std::env::home_dir().filter(|_| below_home.is_some());
-    let from = home
-        .as_deref()
-        .or(folder)
-        .unwrap_or(Path::new(FOLDER_UNKNOWN));
-    Some(super::normal(&from.join(rest)))
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum FileNamed {
+    At(PathBuf),
+    AsRead(PathBuf),
 }
 
-pub(super) fn is_in_a_known_folder(file: &Path) -> bool {
-    !file.starts_with(FOLDER_UNKNOWN)
+impl FileNamed {
+    pub(super) fn by(
+        word: &str,
+        folder: Option<&Path>,
+        on_disk: impl Fn(&Path) -> PathBuf,
+    ) -> Option<FileNamed> {
+        let below_home = HOME
+            .iter()
+            .filter_map(|home| word.strip_prefix(home))
+            .find_map(|rest| rest.strip_prefix('/'));
+        let rest = below_home.unwrap_or(word);
+        let has = |marks: &[&str]| marks.iter().any(|mark| rest.contains(mark));
+        let is_known_only_when_it_runs = rest.contains(HOLDS_ITS_PLACE);
+        if rest.is_empty()
+            || has(&NAMES_ANY_FILE)
+            || (!is_known_only_when_it_runs && has(&NAMES_WHAT_IS_THERE))
+        {
+            return None;
+        }
+        let home = std::env::home_dir().filter(|_| below_home.is_some());
+        let from = home.as_deref().or(folder);
+        if is_known_only_when_it_runs {
+            let rest = rest.split_whitespace().collect::<Vec<_>>().join(" ");
+            return Some(FileNamed::AsRead(match from {
+                Some(from) if !rest.starts_with(HOLDS_ITS_PLACE) => on_disk(&from.join(rest)),
+                _ => PathBuf::from(rest),
+            }));
+        }
+        let rest = Path::new(rest);
+        Some(match from {
+            Some(from) => FileNamed::At(on_disk(&from.join(rest))),
+            None if rest.is_absolute() => FileNamed::At(on_disk(rest)),
+            None => FileNamed::AsRead(
+                rest.components()
+                    .filter(|part| *part != Component::CurDir)
+                    .collect(),
+            ),
+        })
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        match self {
+            FileNamed::At(path) | FileNamed::AsRead(path) => path,
+        }
+    }
+
+    pub(super) fn on_disk(&self) -> Option<&Path> {
+        match self {
+            FileNamed::At(path) => Some(path),
+            FileNamed::AsRead(_) => None,
+        }
+    }
+
+    pub(super) fn may_be_another_file_each_time(&self) -> bool {
+        self.on_disk().is_none() && runs_a_command(&self.path().to_string_lossy())
+    }
+}
+
+fn runs_a_command(word: &str) -> bool {
+    RUNS_A_COMMAND.iter().any(|begins| word.contains(begins))
+}
+
+pub(super) fn with_commands_whole<'a>(split: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let is_left_open = |word: &str| {
+        runs_a_command(word)
+            && (word.matches('(').count() > word.matches(')').count()
+                || word.matches('`').count() % 2 == 1)
+    };
+    let mut words: Vec<String> = Vec::new();
+    for piece in split {
+        match words.last_mut() {
+            Some(before) if is_left_open(before) => {
+                before.push(' ');
+                before.push_str(piece);
+            }
+            _ => words.push(piece.to_owned()),
+        }
+    }
+    words
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct TextWritten {
+    pub(super) text: String,
+    pub(super) is_whole: bool,
+}
+
+impl TextWritten {
+    pub(super) fn whole(text: &str) -> TextWritten {
+        TextWritten {
+            text: text.to_owned(),
+            is_whole: true,
+        }
+    }
+
+    pub(super) fn then(mut self, text: Option<&str>) -> TextWritten {
+        let Some(text) = text else {
+            self.is_whole = false;
+            return self;
+        };
+        if !self.text.is_empty() && !self.text.ends_with('\n') {
+            self.text.push('\n');
+        }
+        self.text.push_str(text);
+        self
+    }
 }
 
 pub(super) fn first_lines(text: &str, lines: usize) -> String {

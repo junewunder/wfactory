@@ -271,6 +271,7 @@ fn copies_what_is_lost(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result
         command: asked.command().unwrap_or_default().to_owned(),
         with_scripts: asked.command_and_scripts().unwrap_or_default(),
         goes_into_a_script: asked.goes_into_a_script(),
+        only_judges: asked.is_only_to_find_the_line(),
         now: hand.now(),
     };
     Ok(match asked.time_left() {
@@ -320,6 +321,7 @@ struct Call {
     command: String,
     with_scripts: String,
     goes_into_a_script: bool,
+    only_judges: bool,
     now: Timestamp,
 }
 
@@ -356,6 +358,9 @@ impl Call {
             if let Some(refused) = here.too_large(top)? {
                 return Ok(Some(refused));
             }
+        }
+        if self.only_judges {
+            return Ok(None);
         }
         let mut told = Vec::new();
         for (top, here) in lost.in_checkouts {

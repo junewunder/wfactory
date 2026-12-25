@@ -127,6 +127,7 @@ impl Fixture {
             command: command.to_owned(),
             with_scripts: command.to_owned(),
             goes_into_a_script: false,
+            only_judges: false,
             now: now(),
         }
         .answer()

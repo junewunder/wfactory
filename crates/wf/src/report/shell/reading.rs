@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::files_run::{
-    DEEPEST_FILE_READ, FileRun, FilesRun, MOST_FILES_IN_A_CALL, NotRead, ScriptRun, UpTo,
-    as_a_script, first_lines, is_in_a_known_folder, place_of,
+    DEEPEST_FILE_READ, FileNamed, FileRun, FilesRun, MOST_FILES_IN_A_CALL, NotRead, ScriptRun,
+    TextWritten, UpTo, as_a_script, first_lines, with_commands_whole,
 };
 use super::loops::{Around, FoundLoop, Loop, OpenLoops};
 use super::scope::{Input, Target};
@@ -162,7 +162,7 @@ impl Sight<'_> {
             file.strip_prefix(WHERE_THE_CALL_STARTS),
         ) {
             (Some(folder), Ok(below)) => super::normal(&folder.join(below)),
-            _ => file.to_path_buf(),
+            _ => super::normal(file),
         }
     }
 }
@@ -260,7 +260,7 @@ pub(super) struct Walked {
     unread: Vec<Unread>,
     input: InputLeft,
     scripts: Vec<ScriptRun>,
-    texts_written: BTreeMap<PathBuf, Option<String>>,
+    texts_written: BTreeMap<FileNamed, TextWritten>,
 }
 
 struct LeftIn(Option<PathBuf>);
@@ -320,7 +320,7 @@ struct Walk<'s> {
     around: Around,
     sight: Sight<'s>,
     substituted_before: Vec<String>,
-    files_around: Vec<PathBuf>,
+    files_around: Vec<FileNamed>,
 }
 
 impl<'s> Walk<'s> {
@@ -542,8 +542,8 @@ impl<'s> Walk<'s> {
                 _ => None,
             };
             let keeps = ran.args.iter().any(|arg| APPENDS.contains(&arg.as_str()));
-            for file in ran
-                .args_as_sh_splits_them
+            let split = ran.args_as_sh_splits_them.iter().map(String::as_str);
+            for file in with_commands_whole(split)
                 .iter()
                 .filter(|arg| !arg.starts_with('-'))
             {
@@ -656,7 +656,7 @@ impl<'s> Walk<'s> {
             return None;
         }
         let run = FileRun::by(ran, typed)?;
-        let file = place_of(run.word, folder.as_deref())?;
+        let file = self.file_named(&run.word, folder.as_deref())?;
         if self.files_around.contains(&file) {
             return None;
         }
@@ -666,15 +666,10 @@ impl<'s> Walk<'s> {
         {
             return None;
         }
-        let on_disk = self.sight.on_disk(&file);
-        let text = match self.text_to_follow(&file, &on_disk, walked) {
+        let text = match self.text_to_follow(&file, walked) {
             Ok(text) => text?,
             Err(why) => {
-                if let FilesRun::OnDisk(scripts) = self.sight.files_run
-                    && is_in_a_known_folder(&file)
-                {
-                    scripts.not_read(&on_disk, why);
-                }
+                self.could_not_read(&file, why);
                 return None;
             }
         };
@@ -685,7 +680,7 @@ impl<'s> Walk<'s> {
         };
         let in_shell = run.shell_text(&in_sight)?;
         walked.scripts.push(ScriptRun {
-            file: on_disk,
+            file: file.path().to_path_buf(),
             lines,
             in_shell: in_shell.clone(),
         });
@@ -695,28 +690,39 @@ impl<'s> Walk<'s> {
         run.in_this_shell.then_some(LeftIn(left_in))
     }
 
-    fn text_to_follow(
-        &self,
-        file: &Path,
-        on_disk: &Path,
-        walked: &Walked,
-    ) -> Result<Option<String>, NotRead> {
+    fn could_not_read(&self, file: &FileNamed, why: NotRead) {
+        if let FilesRun::OnDisk(scripts) = self.sight.files_run {
+            scripts.not_read(file.path(), why);
+        }
+    }
+
+    fn file_named(&self, word: &str, folder: Option<&Path>) -> Option<FileNamed> {
+        FileNamed::by(word, folder, |file| self.sight.on_disk(file))
+    }
+
+    fn text_to_follow(&self, file: &FileNamed, walked: &Walked) -> Result<Option<String>, NotRead> {
         if walked.scripts.len() >= MOST_FILES_IN_A_CALL {
             return Err(NotRead::TooMany);
         }
-        let text = match (walked.texts_written.get(file), self.sight.files_run) {
-            (Some(Some(text)), _) => text.clone(),
-            (Some(None), _) => return Err(NotRead::WrittenInAWayNotFollowed),
-            (None, FilesRun::OnDisk(scripts)) if is_in_a_known_folder(file) => {
-                scripts.on_disk(on_disk)?.to_string()
-            }
-            (None, _) => return Ok(None),
+        let on_disk = match self.sight.files_run {
+            FilesRun::OnDisk(scripts) => file.on_disk().map(|path| (scripts, path)),
+            FilesRun::NotOpened | FilesRun::WrittenByTheCall => None,
         };
+        let TextWritten { text, is_whole } = match (walked.texts_written.get(file), on_disk) {
+            (Some(written), _) => written.clone(),
+            (None, Some((scripts, path))) => TextWritten::whole(&scripts.on_disk(path)?),
+            (None, None) => return Ok(None),
+        };
+        if !is_whole {
+            if text.trim().is_empty() {
+                return Err(NotRead::WrittenInAWayNotFollowed);
+            }
+            self.could_not_read(file, NotRead::WrittenInAWayNotFollowed);
+        }
         as_a_script(&text)?;
-        if let FilesRun::OnDisk(scripts) = self.sight.files_run
-            && is_in_a_known_folder(file)
-            && scripts.is_as_committed(on_disk, &text)
-        {
+        let was_reviewed =
+            is_whole && on_disk.is_some_and(|(scripts, path)| scripts.is_as_committed(path, &text));
+        if was_reviewed {
             return Ok(None);
         }
         if self.files_around.len() >= DEEPEST_FILE_READ {
@@ -738,31 +744,23 @@ impl<'s> Walk<'s> {
         {
             return;
         }
-        let Some(file) = place_of(word, folder) else {
+        let Some(file) = self.file_named(word, folder) else {
             return;
         };
-        if !keeps_what_was_there {
-            let text = text.map(str::to_owned);
-            walked.texts_written.insert(file, text);
-            return;
-        }
-        let Some(text) = text else {
-            return;
+        let written = walked.texts_written.get(&file);
+        let before = match (written, self.sight.files_run, file.on_disk()) {
+            (Some(written), ..) if keeps_what_was_there || file.may_be_another_file_each_time() => {
+                written.clone()
+            }
+            _ if !keeps_what_was_there => TextWritten::whole(""),
+            (_, FilesRun::OnDisk(scripts), Some(path)) => match scripts.on_disk(path) {
+                Ok(text) => TextWritten::whole(&text),
+                Err(NotRead::Missing) => TextWritten::whole(""),
+                Err(_) => TextWritten::default(),
+            },
+            _ => TextWritten::default(),
         };
-        let before = match (walked.texts_written.get(&file), self.sight.files_run) {
-            (Some(before), _) => before.clone(),
-            (None, FilesRun::OnDisk(scripts)) if is_in_a_known_folder(&file) => scripts
-                .on_disk(&self.sight.on_disk(&file))
-                .ok()
-                .map(|text| text.to_string()),
-            (None, _) => None,
-        };
-        let mut whole = before.unwrap_or_default();
-        if !whole.is_empty() && !whole.ends_with('\n') {
-            whole.push('\n');
-        }
-        whole.push_str(text);
-        walked.texts_written.insert(file, Some(whole));
+        walked.texts_written.insert(file, before.then(text));
     }
 
     fn elsewhere(self, elsewhere: Elsewhere, scope: &Scope, walked: &mut Walked) {

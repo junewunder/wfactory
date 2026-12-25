@@ -166,6 +166,7 @@ const WRAPPERS: [Wrapper; 13] = [
     told("stdbuf", flags("ioe", &["input", "output", "error"]), 0),
 ];
 const SHELL_FLAGS: Flags = flags("oO", &["rcfile", "init-file"]);
+const PYTHON_FLAGS: Flags = flags("WXcm", &["check-hash-based-pycs"]);
 const WATCH_FLAGS: Flags = flags("nqs", &["interval", "equexit", "shotsdir"]);
 const SSH_FLAGS: Flags = flags("BbcDEeFIiJLlmOoPpQRSWw", &[]);
 const CONTAINER_PROGRAM_FLAGS: Flags = Flags {
@@ -508,15 +509,20 @@ pub(super) fn is_a_shell_that_runs_its_input(ran: &Ran) -> bool {
     given.has(&["s"]) || !names_a_file
 }
 
-pub(super) fn file_given_to_a_shell(ran: &Ran) -> Option<&str> {
+pub(super) fn file_given_to_a_shell<'a>(ran: &Ran, words: &[&'a str]) -> Option<&'a str> {
     if !is_a_shell(ran) || given_as_an_argument(ran).is_some() {
         return None;
     }
-    let words = split_words(ran);
-    let given = SHELL_FLAGS.read(&words);
+    let given = SHELL_FLAGS.read(words);
     let file = words.get(given.taken).copied()?;
     let only_checks_or_reads_its_input = given.has(&["n", "s"]) || file == ITS_INPUT;
     (!only_checks_or_reads_its_input).then_some(file)
+}
+
+pub(super) fn file_given_to_python<'a>(words: &[&'a str]) -> Option<&'a str> {
+    let given = PYTHON_FLAGS.read(words);
+    let runs_no_file = given.has(&["c", "m"]) || words[..given.taken].contains(&"-");
+    words.get(given.taken).copied().filter(|_| !runs_no_file)
 }
 
 pub(super) fn only_passes_its_input_on(ran: &Ran) -> bool {

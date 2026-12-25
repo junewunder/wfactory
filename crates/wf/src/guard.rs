@@ -315,6 +315,10 @@ impl<'a> Asked<'a> {
         self.event.app.shell_command(self.call)
     }
 
+    pub fn is_only_to_find_the_line(&self) -> bool {
+        self.up_to.is_some()
+    }
+
     pub fn goes_into_a_script(&self) -> bool {
         !self.read().scripts.is_empty()
     }

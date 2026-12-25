@@ -2934,6 +2934,7 @@ fn guard::Asked::edited_files(&self) -> Vec<&std::path::Path>, in impl<'a> guard
 fn guard::Asked::edited_paths_in_checkout(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::event(&self) -> &hook::Event, in impl<'a> guard::Asked<'a>
 fn guard::Asked::goes_into_a_script(&self) -> bool, in impl<'a> guard::Asked<'a>
+fn guard::Asked::is_only_to_find_the_line(&self) -> bool, in impl<'a> guard::Asked<'a>
 fn guard::Asked::loops(&self) -> Vec<report::shell::Loop>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran(&self) -> &[report::shell::Ran], in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl<'a> guard::Asked<'a>

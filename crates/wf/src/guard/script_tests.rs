@@ -141,18 +141,82 @@ fn a_script_written_and_run_in_one_call_is_refused_with_its_line() {
         ("cat > a.sh <<'E'\nBODY\nE", "source a.sh"),
     ] {
         let call = format!("{}\n{run}", write.replace("BODY", &body));
-        let answer = repository.answer(&call);
-        assert!(
-            answer
-                .as_ref()
-                .is_some_and(|words| words.contains("a.sh:3, a script")),
-            "{call}: {answer:?}"
-        );
+        repository.refuses_at(&call, "a.sh:3");
     }
     let first = format!("cat > a.sh <<'E'\n{body}\nE\nbash a.sh");
     repository.refuses_at(&first, "a.sh:3");
     let more = format!("cat > a.sh <<'E'\nls\nE\ncat >> a.sh <<'E'\n{FORCED}\nE\nbash a.sh");
     repository.refuses_at(&more, "a.sh:2");
+}
+
+#[test]
+fn a_script_whose_place_only_the_shell_knows_is_matched_by_the_word_it_is_written_and_run_by() {
+    let repository = Repository::new();
+    let write = |into: &str| format!("cat > {into} <<'E'\nls\n{FORCED}\nE\n");
+    let made = "$(mktemp -d)/a.sh:2";
+    for (before, into, run, place) in [
+        ("T=$(mktemp -d); ", "\"$T/a.sh\"", "bash \"$T/a.sh\"", made),
+        ("T=$(mktemp -d); ", "$T/a.sh", "bash -e $T/a.sh x", made),
+        (
+            "T=$(mktemp -d); ",
+            "$T/a.sh",
+            "chmod +x $T/a.sh; $T/a.sh",
+            made,
+        ),
+        (
+            "T=$(mktemp -d); ",
+            "$T/a.sh",
+            ". $T/a.sh > \"$T/log\"",
+            made,
+        ),
+        (
+            "T=`mktemp -d`; ",
+            "$T/a.sh",
+            "bash $T/a.sh",
+            "`mktemp -d`/a.sh:2",
+        ),
+        ("f=$(mktemp); ", "\"$f\"", "\"$f\"", "$(mktemp):2"),
+        ("", "\"$DIR/a.sh\"", "bash \"$DIR/a.sh\"", "$DIR/a.sh:2"),
+        ("", "/tmp/$ID/a.sh", "bash /tmp/$ID/a.sh", "/tmp/$ID/a.sh:2"),
+        ("", "a-$ID.sh", "./a-$ID.sh", "a-$ID.sh:2"),
+        ("cd \"$DIR\"; ", "../a.sh", "bash ../a.sh", "../a.sh:2"),
+    ] {
+        repository.refuses_at(&format!("{before}{}{run}", write(into)), place);
+    }
+    let by_tee = format!("T=$(mktemp -d); tee $T/a.sh <<'E'\n{FORCED}\nE\nbash $T/a.sh");
+    repository.refuses_at(&by_tee, "$(mktemp -d)/a.sh:1");
+    let beside_its_output = format!("f=$(mktemp); o=$(mktemp); {}bash $f > $o", write("$f"));
+    repository.refuses_at(&beside_its_output, "$(mktemp):2");
+    let another = format!("{}bash \"$DIR/b.sh\"", write("\"$DIR/a.sh\""));
+    assert_eq!(repository.answer(&another), None);
+    let unread = |file: &str| {
+        let why = String::from("written_in_a_way_not_followed");
+        [(file.to_owned(), why)]
+    };
+    let got = "curl a > \"$DIR/a.sh\"; bash \"$DIR/a.sh\"";
+    assert_eq!(repository.left_unread(got), unread("$DIR/a.sh"));
+}
+
+#[test]
+fn an_append_that_is_not_followed_ends_the_pass_of_a_committed_script_and_is_counted() {
+    let repository = Repository::new();
+    let unread = |file: &str| {
+        let why = String::from("written_in_a_way_not_followed");
+        vec![(file.to_owned(), why)]
+    };
+    repository.commits("release.sh", "ls\n");
+    for append in ["echo a >> release.sh", "curl a | tee -a release.sh"] {
+        let call = format!("{append}; ./release.sh");
+        assert_eq!(repository.left_unread(&call), unread("release.sh"));
+    }
+    repository.commits("release.sh", &format!("ls\n{FORCED}\n"));
+    let call = "echo a >> release.sh; ./release.sh";
+    repository.refuses_at(call, "release.sh:2");
+    let look = |_: LooksAgain, _: &Asked<'_>| panic!("it looks again");
+    let (_, counted) = repository.judges(no_forced_push(), look, call);
+    assert_eq!(counted, unread("release.sh"));
+    let made = "echo a >> made.sh; bash made.sh";
+    assert_eq!(repository.left_unread(made), unread("made.sh"));
 }
 
 #[test]
@@ -209,6 +273,9 @@ fn a_script_that_is_not_run_here_passes() {
         String::from("./a.rb"),
         String::from("cat > a.sh <<'E'\nls\nE\nbash a.sh"),
         String::from("python3 -m a.sh"),
+        String::from("python3 -um a a.sh"),
+        String::from("python3 -c 1 a.sh"),
+        String::from("python3 - a.sh"),
     ] {
         assert_eq!(repository.answer(&command), None, "{command}");
     }
@@ -263,7 +330,14 @@ fn a_python_script_is_judged_by_the_programs_it_starts_with_literal_words() {
     let repository = Repository::new();
     let calls = "#!/usr/bin/env python3\nimport subprocess\n\nsubprocess.run([\"git\", \"push\", \"--force\"])\n";
     repository.has("x.py", calls);
-    for run in ["python3 x.py", "python3 -u -X dev x.py a", "./x.py"] {
+    for run in [
+        "python3 x.py",
+        "python3 -u -X dev x.py a",
+        "python3 -Wignore::DeprecationWarning x.py",
+        "python3 -Ximporttime x.py",
+        "python3 -uW ignore --check-hash-based-pycs never x.py",
+        "./x.py",
+    ] {
         repository.refuses_at(run, "x.py:4");
     }
     repository.has("x.py", "print('git push --force')\n");
