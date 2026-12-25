@@ -222,6 +222,7 @@ impl Factory {
             owner_checks: owner_checks.clone(),
             default_branch: default_branch.clone(),
             memory_reserve,
+            answer_by: None,
             owner_jobs: owner_jobs.clone(),
             issue_queues: issue_queues.clone(),
         }

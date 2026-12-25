@@ -14,6 +14,7 @@ const THREE: &str = "0a1b2c3d-0000-4000-8000-000000000003";
 const CHAT: &str = "0a1b2c3d-0000-4000-8000-0000000000c1";
 const OTHER_CHAT: &str = "0a1b2c3d-0000-4000-8000-0000000000c2";
 const THIRD_CHAT: &str = "mcp:0a1b2c3d-0000-4000-8000-0000000000c3";
+const NOT_IN_TIME: &str = "Its recap could not be made in time for this message.";
 const HERE: &str = "repo";
 const ELSEWHERE: &str = "another-repo";
 
@@ -58,7 +59,7 @@ impl World {
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.projects().join(format!("{session}.jsonl")))
+            .open(self.transcript(session))
             .unwrap();
         writeln!(file, "{line}").unwrap();
     }
@@ -108,12 +109,40 @@ impl World {
         command
     }
 
+    fn transcript(&self, session: &str) -> PathBuf {
+        self.projects().join(format!("{session}.jsonl"))
+    }
+
+    fn types_and_never_ends(&self, session: &str) -> std::fs::File {
+        let transcript = self.transcript(session);
+        let made = Command::new("mkfifo").arg(&transcript).status().unwrap();
+        assert!(made.success());
+        let held_open = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&transcript)
+            .unwrap();
+        self.types(session, HERE, "never read to its end");
+        held_open
+    }
+
     fn hook(&self, session: &str, event: &str, prompt: &str) -> Option<String> {
+        self.hook_within("60000", session, event, prompt)
+    }
+
+    fn hook_within(
+        &self,
+        limit_ms: &str,
+        session: &str,
+        event: &str,
+        prompt: &str,
+    ) -> Option<String> {
         let input = json!({
             "session_id": session, "cwd": self.at(HERE),
             "hook_event_name": event, "source": "startup", "prompt": prompt,
         });
-        let mut child = self.command(&["hook", "claude-code"]).spawn().unwrap();
+        let mut command = self.command(&["hook", "claude-code"]);
+        let mut child = command.env("HOOK_LIMIT_MS", limit_ms).spawn().unwrap();
         let mut stdin = child.stdin.take().unwrap();
         stdin.write_all(input.to_string().as_bytes()).unwrap();
         drop(stdin);
@@ -224,6 +253,100 @@ fn a_message_that_names_very_many_sessions_stays_within_the_limit_and_counts_the
     assert!(told.chars().count() <= recaps::LONGEST_TOLD, "{told}");
     assert!(told.contains("names 2 more sessions"), "{told}");
     assert_eq!(told.matches("The whole recap: ").count(), 10, "{told}");
+}
+
+fn numbered(nth: usize) -> String {
+    format!("0a1b2c3d-0000-4000-8000-0000000002{nth:02}")
+}
+
+#[test]
+fn sessions_told_of_before_take_no_place_from_one_that_is_new() {
+    for has_a_kept_recap in [true, false] {
+        let world = World::new();
+        let named: Vec<String> = (0..12).map(numbered).collect();
+        for session in &named {
+            world.types(session, HERE, &format!("fold {session}"));
+            if has_a_kept_recap {
+                world.write_recap(session);
+            }
+        }
+        let first = world.told(&named[..10].join(" ")).unwrap();
+        assert_eq!(first.matches("- fold ").count(), 10, "{first}");
+        let then = world.told(&named[..11].join(" ")).unwrap();
+        assert!(then.contains(&format!("- fold {}", named[10])), "{then}");
+        assert_eq!(then.matches("- fold ").count(), 1, "{then}");
+        assert!(!then.contains("The message names"), "{then}");
+        let last = world.told(&named.join(" ")).unwrap();
+        assert!(last.contains(&format!("- fold {}", named[11])), "{last}");
+        assert_eq!(world.told(&named.join(" ")), None);
+    }
+}
+
+#[test]
+fn a_session_a_person_points_at_comes_before_those_in_a_log_pasted_above_it() {
+    let world = World::new();
+    let mut log = String::from("```\n");
+    for session in (0..10).map(numbered) {
+        world.types(&session, HERE, "staple it");
+        log.push_str(&format!("INFO opened {session}\n"));
+    }
+    world.chat(CHAT, &[ONE]);
+    world.types(ONE, HERE, "fold the paper");
+    let told = world
+        .told(&format!("{log}```\n\nGo on from {}", link(CHAT)))
+        .unwrap();
+    assert!(told.contains("- fold the paper"), "{told}");
+    assert_eq!(told.matches("- staple it").count(), 9, "{told}");
+    assert!(told.contains("names 1 more session,"), "{told}");
+}
+
+#[test]
+fn a_transcript_that_cannot_be_read_takes_no_recap_from_the_others() {
+    let world = World::new();
+    world.types(ONE, HERE, "fold the paper");
+    std::fs::create_dir(world.transcript(TWO)).unwrap();
+    std::os::unix::fs::symlink(world.at("removed"), world.transcript(THREE)).unwrap();
+    let told = world.told(&format!("{TWO} {THREE} {ONE}")).unwrap();
+    assert!(told.contains("- fold the paper"), "{told}");
+    for unread in [TWO, THREE] {
+        let said = format!("Session {unread}. Its transcript could not be read");
+        assert!(told.contains(&said), "{told}");
+    }
+    let log = format!("```\nINFO opened {TWO}\n```");
+    assert_eq!(world.hook(ONE, "UserPromptSubmit", &log), None);
+}
+
+#[test]
+fn a_recap_that_cannot_be_made_is_said_once_and_told_when_it_can() {
+    let world = World::new();
+    world.types(ONE, HERE, "fold the paper");
+    let note = world.at(&format!("state/together/notes/claude-code.{ONE}.json"));
+    std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+    std::fs::write(&note, "no note").unwrap();
+    let told = world.told(ONE).unwrap();
+    assert!(told.contains(NOT_IN_TIME), "{told}");
+    assert!(told.contains(&format!("sessions show {ONE}")), "{told}");
+    assert_eq!(world.told(&format!("As in {ONE}")), None);
+    std::fs::remove_file(&note).unwrap();
+    let told = world.told(ONE).unwrap();
+    assert!(told.contains("- fold the paper"), "{told}");
+    std::fs::write(&note, "no note").unwrap();
+    assert_eq!(world.told(ONE), None);
+}
+
+#[test]
+fn a_recap_that_takes_too_long_leaves_time_to_answer_within_the_limit_of_the_factory() {
+    for _ in 0..20 {
+        let world = World::new();
+        let _held_open = world.types_and_never_ends(ONE);
+        let told = world.hook_within("1000", THIS, "UserPromptSubmit", ONE);
+        if let Some(told) = told {
+            assert!(told.contains(NOT_IN_TIME), "{told}");
+            assert!(told.contains(&format!("sessions show {ONE}")), "{told}");
+            return;
+        }
+    }
+    panic!("a recap that is never made kept the hook from answering within a second");
 }
 
 #[test]

@@ -323,6 +323,7 @@ impl Factory {
             owner_checks: self.owner_checks.clone(),
             default_branch: self.default_branch(),
             memory_reserve: *self.memory_reserve,
+            answer_by: None,
             owner_jobs: self.owner_jobs.clone(),
             issue_queues: self.issue_queues(),
             out,

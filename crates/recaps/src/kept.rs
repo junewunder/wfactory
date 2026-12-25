@@ -49,6 +49,10 @@ impl Told {
         self.digests.get(about).is_none_or(|told| told != digest)
     }
 
+    pub fn knows_of(&self, about: &str) -> bool {
+        self.digests.contains_key(about)
+    }
+
     pub fn note(&mut self, about: String, digest: String) {
         self.digests.insert(about, digest);
     }

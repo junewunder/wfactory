@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use serde::Serialize;
@@ -20,6 +21,7 @@ pub struct Hand<'a, S = &'a mut Store> {
     pub(crate) owner_jobs: Vec<lane::Run>,
     pub(crate) default_branch: DefaultBranch,
     pub(crate) memory_reserve: u64,
+    pub(crate) answer_by: Option<Instant>,
     pub(crate) out: Output,
 }
 
@@ -46,6 +48,11 @@ impl<S> Hand<'_, S> {
 
     pub fn now(&self) -> Timestamp {
         (self.clock)()
+    }
+
+    pub fn time_left_to_answer(&self) -> Option<Duration> {
+        self.answer_by
+            .map(|answer_by| answer_by.saturating_duration_since(os::call_began()))
     }
 
     pub fn root(&self) -> anyhow::Result<&Path> {
@@ -188,6 +195,7 @@ impl Hand<'_, ()> {
             owner_jobs: self.owner_jobs,
             default_branch: self.default_branch,
             memory_reserve: self.memory_reserve,
+            answer_by: self.answer_by,
             out: self.out,
         })
     }

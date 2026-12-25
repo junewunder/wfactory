@@ -2115,6 +2115,7 @@ fn Hand::scopes(&self) -> Option<&Scopes>, in impl<S> Hand<'_, S>
 fn Hand::show(&self, &str, &serde_json::Value) -> anyhow::Result<()>, in impl<S> Hand<'_, S>
 fn Hand::show_rows<T: serde::Serialize>(&self, &[T], fn(&T) -> String) -> anyhow::Result<()>, in impl<S> Hand<'_, S>
 fn Hand::state_dir(&self) -> &std::path::Path, in impl<S> Hand<'_, S>
+fn Hand::time_left_to_answer(&self) -> Option<std::time::Duration>, in impl<S> Hand<'_, S>
 fn Hand::tracker(&mut self) -> Tracker<'_>, in impl Hand<'_>
 fn Hand::unit_named(&self, &UnitName) -> anyhow::Result<UnitId>, in impl<S> Hand<'_, S>
 fn HandedOff::candidate(&self) -> CandidateId, in impl HandedOff

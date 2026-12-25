@@ -26,7 +26,8 @@ use crate::recap::{Made, Recap, counted, cut_to};
 pub const POINTED_AT: &str = "recaps of named sessions";
 pub const LONGEST_TOLD: usize = 6000;
 const MOST_TOLD: usize = 10;
-const LONGEST_MAKING: Duration = Duration::from_millis(1200);
+const FIFTHS_OF_THE_TIME_LEFT_FOR_MAKING: u32 = 3;
+const NOT_IN_TIME: &str = "Its recap could not be made in time for this message.";
 const LONGEST_FOLDER: usize = 160;
 const LINES_THAT_NAME_THE_SESSION: usize = 1;
 const INTRODUCTION: &str = "This message names earlier sessions. Each recap below is taken from what happened in that session. What a person typed there was asked of that session, not of this one.";
@@ -73,9 +74,32 @@ enum Found {
     NoRecap(String),
 }
 
+impl Found {
+    fn digest(&self) -> anyhow::Result<String> {
+        match self {
+            Found::Made(recap) => digest_of_recap(recap),
+            Found::ToMake(_) => Ok(digest_of(NOT_IN_TIME.as_bytes())),
+            Found::NoRecap(why) => Ok(digest_of(why.as_bytes())),
+        }
+    }
+
+    fn is_news(&self, about: &str, told: &Told) -> anyhow::Result<bool> {
+        Ok(match self {
+            Found::ToMake(_) => !told.knows_of(about),
+            Found::Made(_) | Found::NoRecap(_) => told.is_new(about, &self.digest()?),
+        })
+    }
+}
+
+struct Making {
+    maker: Maker,
+    began: Instant,
+    given: Duration,
+}
+
 struct Block {
     session: String,
-    digest: Option<String>,
+    digest: String,
     head: String,
     recap: Option<Box<Recap>>,
     command: Option<String>,
@@ -95,39 +119,44 @@ struct RanIn {
 }
 
 fn tell_of_named_sessions(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
-    let began = os::call_began();
     let Some(prompt) = typed_in(event) else {
         return Ok(Answer::Nothing);
     };
+    let making = Making::within_the_time_of(hand);
     let mentions = mentions_in(prompt);
     let known = Known::about(&mentions, event, hand)?;
-    let mut found = Vec::new();
-    for pointed in known.pointed_at(&mentions, &event.session)? {
-        if let Some(what) = known.look_at(&pointed)? {
-            found.push((pointed, what));
-        }
-    }
-    let not_looked_at = found.len().saturating_sub(MOST_TOLD);
-    found.truncate(MOST_TOLD);
     let mut told = Told::to(hand.state_dir(), Session::new(event.app, &event.session))
         .unwrap_or_else(|error| {
             tracing::warn!(name: "recap.told_unread", error = format!("{error:#}"), "recap.told_unread");
             Told::nothing_to(Session::new(event.app, &event.session))
         });
-    let mut blocks = known.blocks(found, &Maker::by(hand), began)?;
-    blocks.retain(|block| {
-        let digest = block.digest.as_deref();
-        digest.is_none_or(|digest| told.is_new(&block.session, digest))
-    });
+    let mut waiting = Vec::new();
+    for pointed in known.pointed_at(&mentions, &event.session)? {
+        let Some(found) = known.look_at(&pointed)? else {
+            continue;
+        };
+        let may_be_news = matches!(found, Found::ToMake(_));
+        if may_be_news || found.is_news(&pointed.session.id, &told)? {
+            waiting.push((pointed, found));
+        }
+    }
+    let mut blocks = Vec::new();
+    while blocks.len() < MOST_TOLD && !waiting.is_empty() {
+        let room = MOST_TOLD - blocks.len();
+        let next = waiting.drain(..room.min(waiting.len())).collect();
+        for (pointed, found) in making.made_in_time(next) {
+            if found.is_news(&pointed.session.id, &told)? {
+                blocks.push(known.block(&pointed, found)?);
+            }
+        }
+    }
     if blocks.is_empty() {
         return Ok(Answer::Nothing);
     }
-    let text = text_of(&blocks, not_looked_at);
+    let text = text_of(&blocks, waiting.len());
     for block in blocks {
         tracing::info!(name: "recap.told", about = block.session, "recap.told");
-        if let Some(digest) = block.digest {
-            told.note(block.session, digest);
-        }
+        told.note(block.session, block.digest);
     }
     if let Err(error) = told.keep(hand.state_dir()) {
         tracing::warn!(name: "recap.told_not_kept", error = format!("{error:#}"), "recap.told_not_kept");
@@ -303,6 +332,7 @@ impl<'a> Known<'a> {
                 }
             }
         }
+        pointed.sort_by_key(|pointed| !pointed.by_hand);
         Ok(pointed)
     }
 
@@ -323,7 +353,14 @@ impl<'a> Known<'a> {
             let why = "Neither a recap nor a transcript of it is on this machine.";
             return Ok(only_if_typed(why.to_owned()));
         };
-        let folder = first_folder_in(transcript)?;
+        let folder = match first_folder_in(transcript) {
+            Ok(folder) => folder,
+            Err(error) => {
+                tracing::warn!(name: "recap.transcript_unread", about = id, error = format!("{error:#}"), "recap.transcript_unread");
+                let why = "Its transcript could not be read, so there is no recap of it.";
+                return Ok(only_if_typed(why.to_owned()));
+            }
+        };
         let ran_here = folder
             .as_deref()
             .and_then(repository_around)
@@ -375,84 +412,76 @@ impl<'a> Known<'a> {
         Ok(head)
     }
 
-    fn blocks(
-        &self,
-        found: Vec<(Pointed, Found)>,
-        maker: &Maker,
-        began: Instant,
-    ) -> anyhow::Result<Vec<Block>> {
+    fn block(&self, pointed: &Pointed, found: Found) -> anyhow::Result<Block> {
+        let session = pointed.session.id.clone();
+        let digest = found.digest()?;
+        let head = self.head(pointed)?;
         let factory = wf::executable()?.to_string_lossy().into_owned();
-        let mut made = made_in_time(&found, maker, began);
-        let mut blocks = Vec::new();
-        for (pointed, found) in found {
-            let mut head = self.head(&pointed)?;
-            let session = pointed.session.id;
-            let command =
-                lane::shell_join(&[&factory, SESSIONS, SHOW, &session].map(str::to_owned));
-            let recap = match found {
-                Found::NoRecap(why) => {
-                    head = format!("{head} {why}");
-                    blocks.push(Block {
-                        session,
-                        digest: Some(digest_of(why.as_bytes())),
-                        head,
-                        recap: None,
-                        command: None,
-                    });
-                    continue;
-                }
-                Found::Made(recap) => Some(recap),
-                Found::ToMake(_) => made.remove(&session),
-            };
-            if recap.is_none() {
-                head.push_str(" Its recap could not be made in time for this message.");
-            }
-            blocks.push(Block {
-                digest: recap.as_deref().map(digest_of_recap).transpose()?,
-                session,
-                head,
-                recap,
-                command: Some(command),
-            });
-        }
-        Ok(blocks)
+        let command = lane::shell_join(&[&factory, SESSIONS, SHOW, &session].map(str::to_owned));
+        let (head, recap, command) = match found {
+            Found::Made(recap) => (head, Some(recap), Some(command)),
+            Found::ToMake(_) => (format!("{head} {NOT_IN_TIME}"), None, Some(command)),
+            Found::NoRecap(why) => (format!("{head} {why}"), None, None),
+        };
+        Ok(Block {
+            session,
+            digest,
+            head,
+            recap,
+            command,
+        })
     }
 }
 
-fn made_in_time(
-    found: &[(Pointed, Found)],
-    maker: &Maker,
-    began: Instant,
-) -> HashMap<String, Box<Recap>> {
-    let (sender, receiver) = mpsc::channel();
-    for (pointed, found) in found {
-        let Found::ToMake(transcript) = found else {
-            continue;
-        };
-        let (sender, maker, transcript) = (sender.clone(), maker.clone(), transcript.clone());
-        let session = Session::new(App::ClaudeCode, &pointed.session.id);
-        let span = tracing::Span::current();
-        std::thread::spawn(move || {
-            let _entered = span.enter();
-            let made = maker.made_of(&transcript, &session, Made::FromItsTranscript);
-            match made {
-                Ok(recap) => {
-                    let _ = sender.send((session.id, Box::new(recap)));
-                }
-                Err(error) => {
-                    tracing::warn!(name: "recap.not_made", about = session.id, error = format!("{error:#}"), "recap.not_made");
-                }
-            }
+impl Making {
+    fn within_the_time_of(hand: &Hand<'_, ()>) -> Making {
+        let given = hand.time_left_to_answer().map_or(Duration::MAX, |left| {
+            left / 5 * FIFTHS_OF_THE_TIME_LEFT_FOR_MAKING
         });
+        Making {
+            maker: Maker::by(hand),
+            began: os::call_began(),
+            given,
+        }
     }
-    drop(sender);
-    let mut made = HashMap::new();
-    while let Ok((session, recap)) =
-        receiver.recv_timeout(LONGEST_MAKING.saturating_sub(began.elapsed()))
-    {
-        made.insert(session, recap);
+
+    fn time_left(&self) -> Duration {
+        self.given.saturating_sub(self.began.elapsed())
     }
-    made
+
+    fn made_in_time(&self, mut found: Vec<(Pointed, Found)>) -> Vec<(Pointed, Found)> {
+        if self.time_left().is_zero() {
+            return found;
+        }
+        let (sender, receiver) = mpsc::channel();
+        for (nth, (pointed, found)) in found.iter().enumerate() {
+            let Found::ToMake(transcript) = found else {
+                continue;
+            };
+            let (sender, maker, transcript) =
+                (sender.clone(), self.maker.clone(), transcript.clone());
+            let session = Session::new(App::ClaudeCode, &pointed.session.id);
+            let span = tracing::Span::current();
+            std::thread::spawn(move || {
+                let _entered = span.enter();
+                match maker.made_of(&transcript, &session, Made::FromItsTranscript) {
+                    Ok(recap) => {
+                        let _ = sender.send((nth, Box::new(recap)));
+                    }
+                    Err(error) => {
+                        tracing::warn!(name: "recap.not_made", about = session.id, error = format!("{error:#}"), "recap.not_made");
+                    }
+                }
+            });
+        }
+        drop(sender);
+        while let Ok((nth, recap)) = receiver.recv_timeout(self.time_left()) {
+            if let Some((_, found)) = found.get_mut(nth) {
+                *found = Found::Made(recap);
+            }
+        }
+        found
+    }
 }
 
 fn digest_of(told: &[u8]) -> String {

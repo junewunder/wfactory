@@ -36,6 +36,7 @@ pub struct Surroundings {
     pub owner_jobs: Vec<lane::Run>,
     pub default_branch: DefaultBranch,
     pub memory_reserve: u64,
+    pub answer_by: Option<Instant>,
 }
 
 impl Surroundings {
@@ -52,6 +53,7 @@ impl Surroundings {
             owner_jobs: self.owner_jobs.clone(),
             default_branch: self.default_branch.clone(),
             memory_reserve: self.memory_reserve,
+            answer_by: self.answer_by,
             out: Output::ASIDE,
         }
     }
@@ -107,10 +109,14 @@ pub fn hear(
     surroundings: &Surroundings,
     limit: Duration,
 ) -> Hearing {
+    let answer_by = os::call_began().checked_add(limit);
     let handlers = hooked.iter().map(|hooked| {
         let handler = hooked.handler;
         let event = Arc::clone(event);
-        let surroundings = surroundings.clone();
+        let surroundings = Surroundings {
+            answer_by,
+            ..surroundings.clone()
+        };
         let ask: Ask<Answer> = Box::new(move || handler.call(&event, surroundings.hand()));
         (hooked.name.clone(), ask)
     });
