@@ -1254,13 +1254,21 @@ fn up_hands_a_session_back_only_when_told_and_one_killed_while_it_holds_claims_l
         "a refused move must leave only the current copy"
     );
 
+    let said_while_it_waits = kept.root.join("up-waits.err");
     let mut waiting = kept
         .toy(&["--json", "up", "--when-quiet", "10m", "--hold-claims"])
         .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create(&said_while_it_waits).unwrap())
         .spawn()
         .unwrap();
     until(&kept, "status says that claims are held", || {
         kept.status()["claims_held"]["until"].is_string()
+    });
+    until(&kept, "up says on stderr what it waits for", || {
+        std::fs::read_to_string(&said_while_it_waits)
+            .unwrap()
+            .lines()
+            .any(|line| line.contains("up waits until ") && line.contains(" for unit 1"))
     });
     kept.json(&["tracker", "unpark", "2"]);
     let free = kept.running_member(2);

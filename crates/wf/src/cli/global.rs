@@ -23,14 +23,14 @@ pub struct Global {
         global = true,
         action = clap::ArgAction::Count,
         conflicts_with = "quiet",
-        help = "Show more of the log on stderr: -v shows info, -vv debug and -vvv trace. Without it, lane, lander and stack-lander show info, and every other command only warnings and errors"
+        help = "Show more of the log on stderr: -v shows info, -vv debug and -vvv trace. Without it, lane, lander and stack-lander show info, and every other command only warnings, errors and why it waits"
     )]
     pub verbose: u8,
     #[arg(
         short,
         long,
         global = true,
-        help = "Show only warnings and errors of the log on stderr, in lane, lander and stack-lander too"
+        help = "Show only warnings and errors of the log on stderr, not why a command waits, in lane, lander and stack-lander too"
     )]
     pub quiet: bool,
     #[arg(

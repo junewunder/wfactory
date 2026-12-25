@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeSet;
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -1068,6 +1068,40 @@ fn a_run_exits_with_its_commands_own_code_and_the_next_is_admitted_by_its_peak()
         basis(1).starts_with("earlier runs of its command peaked at"),
         "{launched:?}"
     );
+}
+
+#[test]
+fn a_run_with_no_room_says_why_once_on_stderr_without_a_flag_while_it_waits() {
+    let factory = Factory::new();
+    let mut run = run_in(&factory, factory.state_dir(), &["true"]);
+    std::fs::write(
+        factory.state_dir().join(os::MEMINFO_IN_ITS_FOLDER),
+        format!("MemTotal: {} kB\nMemAvailable: 0 kB\n", 1u64 << 30),
+    )
+    .unwrap();
+    let mut waiting = Shell::typing(run.stderr(Stdio::piped()));
+    let mut stderr = std::io::BufReader::new(waiting.child.stderr.take().unwrap());
+    let (tells, first) = channel();
+    let reads = std::thread::spawn(move || {
+        let mut said = String::new();
+        stderr.read_line(&mut said).unwrap();
+        tells.send(said.clone()).unwrap();
+        stderr.read_to_string(&mut said).unwrap();
+        said
+    });
+    let why = first
+        .recv_timeout(Shell::PATIENCE)
+        .expect("job run waits and does not say why");
+    assert!(
+        why.contains("job.waits_for_room") && why.contains("it needs 4.0 GiB free, and "),
+        "{why}"
+    );
+    waiting.signal("TERM");
+    let (code, answered) = waiting.ends();
+    assert_eq!((code, answered.as_str()), (Some(128 + 15), ""));
+    let said = reads.join().unwrap();
+    assert_eq!(said, why, "it says why once and nothing else");
+    assert_eq!(logged(&factory, "job.waits_for_room").len(), 1);
 }
 
 #[test]
