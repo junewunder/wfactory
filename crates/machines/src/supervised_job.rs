@@ -10,6 +10,7 @@ pub enum State {
     Stopping,
     PastItsLimit,
     Ended,
+    Lost,
     Gone,
 }
 
@@ -21,7 +22,10 @@ pub enum Event {
     Stop,
     PassLimit,
     End,
+    TakeOver,
+    Lose,
     Forget,
+    Restart,
 }
 
 use Event as E;
@@ -39,12 +43,26 @@ impl Machine for State {
         (S::Running, E::End, S::Ended),
         (S::Stopping, E::End, S::Ended),
         (S::PastItsLimit, E::End, S::Ended),
+        (S::Running, E::TakeOver, S::Running),
+        (S::Stopping, E::TakeOver, S::Stopping),
+        (S::PastItsLimit, E::TakeOver, S::PastItsLimit),
+        (S::Stopping, E::Lose, S::Lost),
+        (S::PastItsLimit, E::Lose, S::Lost),
         (S::Ended, E::Forget, S::Gone),
+        (S::Lost, E::Forget, S::Gone),
+        (S::Starting, E::Restart, S::Gone),
+        (S::Running, E::Restart, S::Gone),
+        (S::Stopping, E::Restart, S::Gone),
+        (S::PastItsLimit, E::Restart, S::Gone),
+        (S::Ended, E::Restart, S::Gone),
+        (S::Lost, E::Restart, S::Gone),
     ];
 }
 
 #[cfg(test)]
 mod tests {
+    use strum::IntoEnumIterator;
+
     use super::{Event, State};
     use crate::Machine;
 
@@ -61,6 +79,21 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_of_the_machine_leaves_no_job_in_any_state() {
+        for state in State::iter().filter(|state| !state.is_final()) {
+            assert_eq!(state.on(Event::Restart), Some(State::Gone), "{state}");
+        }
+    }
+
+    #[test]
+    fn a_job_is_lost_only_once_it_was_told_to_end_and_never_after_its_end_was_seen() {
+        for state in [State::Starting, State::Running, State::Ended] {
+            assert_eq!(state.on(Event::Lose), None, "{state}");
+        }
+        assert_eq!(State::Lost.on(Event::End), None);
+    }
+
+    #[test]
     fn only_a_job_that_ended_is_forgotten() {
         for state in [
             State::Starting,
@@ -70,6 +103,8 @@ mod tests {
         ] {
             assert_eq!(state.on(Event::Forget), None, "{state}");
         }
-        assert_eq!(State::Ended.on(Event::Forget), Some(State::Gone));
+        for state in [State::Ended, State::Lost] {
+            assert_eq!(state.on(Event::Forget), Some(State::Gone), "{state}");
+        }
     }
 }

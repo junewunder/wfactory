@@ -7,5 +7,17 @@ stateDiagram-v2
     running --> ended: end
     stopping --> ended: end
     past_its_limit --> ended: end
+    running --> running: take_over
+    stopping --> stopping: take_over
+    past_its_limit --> past_its_limit: take_over
+    stopping --> lost: lose
+    past_its_limit --> lost: lose
     ended --> gone: forget
+    lost --> gone: forget
+    starting --> gone: restart
+    running --> gone: restart
+    stopping --> gone: restart
+    past_its_limit --> gone: restart
+    ended --> gone: restart
+    lost --> gone: restart
     gone --> [*]
