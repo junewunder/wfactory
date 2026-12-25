@@ -23,33 +23,43 @@ pub const REFUSALS: Place = Place {
 };
 
 const MESSAGES: &str = "operator_message";
-const LINES: &str = "SELECT id, line FROM state.operator_message";
+const LINES: &str = "SELECT id, line, created_at FROM state.operator_message";
+
+#[derive(Clone, Copy)]
+pub(super) struct Asked {
+    pub by_unit: i64,
+    pub told_at: Timestamp,
+}
 
 pub(super) fn tells_why_refused(fields: &Value) -> bool {
     let is = |field: &str, wanted: &str| fields.get(field).is_some_and(|found| found == wanted);
     is("machine", State::NAME) && is("event", Event::Fail.into())
 }
 
-pub(super) fn askers(opened: &Opened) -> anyhow::Result<HashMap<i64, i64>> {
+pub(super) fn asked(opened: &Opened) -> anyhow::Result<HashMap<i64, Asked>> {
+    let mut asked = HashMap::new();
     if !opened.store_has(MESSAGES)? {
-        return Ok(HashMap::new());
+        return Ok(asked);
     }
-    let lines = opened.reader.query(LINES)?.rows;
-    Ok(lines
-        .iter()
-        .filter_map(|row| {
-            let [id, line] = row.as_slice() else {
-                return None;
-            };
-            let unit = unit_whose_question_it_tells(line.as_str()?)?;
-            Some((id.as_i64()?, unit.0))
-        })
-        .collect())
+    for row in opened.reader.query(LINES)?.rows {
+        let [Value::Number(id), Value::String(line), Value::Number(at)] = row.as_slice() else {
+            continue;
+        };
+        if let Some(((unit, id), at)) = unit_whose_question_it_tells(line)
+            .zip(id.as_i64())
+            .zip(at.as_i64())
+        {
+            let told_at = Timestamp::from_millisecond(at)?;
+            let by_unit = unit.0;
+            asked.insert(id, Asked { by_unit, told_at });
+        }
+    }
+    Ok(asked)
 }
 
 fn refusals_wanted() -> String {
     format!(
-        "SELECT message.id, min(refused.at), max(refused.at),
+        "SELECT message.id,
            sum(octet_length(refused.note)) + octet_length(message.last_why)
          FROM state.operator_message AS message JOIN state.transition AS refused
            ON refused.machine = '{}' AND refused.subject = message.id AND refused.event = '{}'
@@ -64,26 +74,29 @@ fn refusals(state_dir: &Path) -> anyhow::Result<Vec<(MessageId, Held)>> {
     let Some(opened) = open(state_dir)? else {
         return Ok(Vec::new());
     };
-    let askers = askers(&opened)?;
-    if askers.is_empty() {
+    let asked = asked(&opened)?;
+    if asked.is_empty() {
         return Ok(Vec::new());
     }
     let whose = Whose::read(&opened)?;
     let mut refusals = Vec::new();
     for row in opened.reader.query(&refusals_wanted())?.rows {
         let numbers: Vec<i64> = row.iter().filter_map(Value::as_i64).collect();
-        let [message, first, last, bytes] = numbers[..] else {
-            anyhow::bail!("expected the id, times and size of a refused message");
+        let [message, bytes] = numbers[..] else {
+            anyhow::bail!("expected the id and size of a refused message");
         };
-        let asker = askers.get(&message).copied();
-        let Some(unit) = asker.filter(|unit| whose.a_session_ran_for(*unit)) else {
+        let Some(Asked { by_unit, told_at }) = asked
+            .get(&message)
+            .copied()
+            .filter(|asked| whose.a_session_ran_for(asked.by_unit))
+        else {
             continue;
         };
         let held = Held {
-            sessions: whose.of_unit(unit),
-            unit: Some(unit),
-            first: Some(Timestamp::from_millisecond(first)?),
-            last: Some(Timestamp::from_millisecond(last)?),
+            sessions: whose.of_unit(by_unit),
+            unit: Some(by_unit),
+            first: Some(told_at),
+            last: Some(told_at),
             bytes: u64::try_from(bytes)?,
         };
         refusals.push((MessageId(message), held));

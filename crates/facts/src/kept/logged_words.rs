@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
+use jiff::Timestamp;
 use logdb::Row;
 use serde_json::Value;
 
 use super::launches::{Launches, OfWhom};
-use super::refusals::{askers, tells_why_refused};
+use super::refusals::{asked, tells_why_refused};
 use super::whose::Whose;
 use super::{Goes, Held, Opened, Place, open};
 use crate::logged::from_micros;
@@ -228,7 +229,7 @@ fn bytes_quoted(name: &str, words: &[&str], fields: &Value) -> usize {
 
 fn quote(
     row: Row,
-    at: i64,
+    at: Timestamp,
     fields: &'static [&'static str],
     bytes: usize,
     of: Vec<OfWhom>,
@@ -236,7 +237,7 @@ fn quote(
     if of.is_empty() {
         return Ok(None);
     }
-    let at = Some(from_micros(at)?);
+    let at = Some(at);
     let mut bytes = bytes as u64;
     let held = of.into_iter().map(|(unit, sessions)| Held {
         sessions,
@@ -265,7 +266,7 @@ fn quotes_in_spans(opened: &Opened, launches: &Launches<'_>) -> anyhow::Result<V
         let bytes = bytes_quoted(name, words, &serde_json::from_str(fields)?);
         if bytes > 0 {
             let of = launches.of_whom(None, launches.around(span));
-            let at = at.as_i64().unwrap_or_default();
+            let at = from_micros(at.as_i64().unwrap_or_default())?;
             quotes.extend(quote(Row::Span(id), at, words, bytes, of)?);
         }
     }
@@ -278,7 +279,7 @@ fn quotes(state_dir: &Path) -> anyhow::Result<Vec<Quote>> {
     };
     let whose = Whose::read(&opened)?;
     let launches = Launches::read(&opened, &whose)?;
-    let askers = askers(&opened)?;
+    let asked = asked(&opened)?;
     let mut asked_by: HashMap<i64, i64> = HashMap::new();
     let mut quotes = quotes_in_spans(&opened, &launches)?;
     for row in opened.reader.query(&rows_wanted())?.rows {
@@ -317,12 +318,11 @@ fn quotes(state_dir: &Path) -> anyhow::Result<Vec<Quote>> {
             job_named_in(name, &fields)
         };
         let its_session = its_job.and_then(|job| whose.jobs.get(&job));
-        let told_of = || {
-            let message = number(&fields, "id").filter(|_| tells_why_refused(&fields))?;
-            askers.get(&message).copied()
-        };
+        let refused = number(&fields, "id")
+            .filter(|_| tells_why_refused(&fields))
+            .and_then(|message| asked.get(&message));
         let unit = unit_named_in(&fields)
-            .or_else(told_of)
+            .or(refused.map(|asked| asked.by_unit))
             .or_else(|| asked_by.get(&question?).copied())
             .or_else(|| around.and_then(|around| around.unit))
             .or_else(|| {
@@ -365,7 +365,10 @@ fn quotes(state_dir: &Path) -> anyhow::Result<Vec<Quote>> {
         } else {
             launches.of_whom(fields.get("tag").and_then(Value::as_str), around)
         };
-        let at = at.as_i64().unwrap_or_default();
+        let at = match refused {
+            Some(asked) => asked.told_at,
+            None => from_micros(at.as_i64().unwrap_or_default())?,
+        };
         quotes.extend(quote(Row::Event(event), at, words, bytes, of)?);
     }
     Ok(quotes)
