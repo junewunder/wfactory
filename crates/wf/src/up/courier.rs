@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use jiff::SignedDuration;
 use lane::{Clock, Stopwatch};
+use os::Os;
 use store::Store;
 use tracker::{Cursor, HandedOver, Message, MessageId, Messages, NewsKind, Tier};
 
@@ -47,6 +48,7 @@ impl OnItsWay {
 
 pub struct Courier<'a> {
     store: Store,
+    os: &'a dyn Os,
     clock: &'a dyn Clock,
     factory: &'a str,
     tiers: &'a BTreeMap<NewsKind, Tier>,
@@ -60,13 +62,14 @@ pub struct Courier<'a> {
 impl<'a> Courier<'a> {
     pub fn new(
         store: Store,
-        clock: &'a dyn Clock,
+        (os, clock): (&'a dyn Os, &'a dyn Clock),
         factory: &'a str,
         tiers: &'a BTreeMap<NewsKind, Tier>,
         sender: Sender,
     ) -> Courier<'a> {
         Courier {
             store,
+            os,
             clock,
             factory,
             tiers,
@@ -135,6 +138,7 @@ impl<'a> Courier<'a> {
                 None => messages.first_cursor(now)?,
             },
         };
+        super::settle_planned_or_warn(self.os, &mut self.store, now);
         let news = crate::status::read_news(&self.store, after, now, self.tiers)?;
         let wakes: Vec<_> = news
             .items

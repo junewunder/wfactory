@@ -6,7 +6,6 @@ use anyhow::Context;
 use jiff::{SignedDuration, Timestamp, Unit};
 use jobs::Jobs;
 use lane::Git;
-use machines::Machine;
 use machines::planned_command::{Event, State};
 use os::{Observed, Os};
 use serde::Serialize;
@@ -308,7 +307,7 @@ impl Restore<'_> {
         let planned = PlannedCommands::new(&mut here)
             .all()?
             .into_iter()
-            .filter(|command| !command.state.is_final())
+            .filter(|command| !command.state.has_ended())
             .map(|command| command.id)
             .collect();
         let store = here.id();

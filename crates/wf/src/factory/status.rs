@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 
 use super::Factory;
+use super::at::settle_or_warn;
 use crate::cli::{Global, StatusArgs};
 use crate::commands::open_store_to_show;
 use crate::output::Output;
@@ -54,6 +55,7 @@ impl Factory {
                     .as_ref()
                     .map(|_| now - crate::status::LANDED_ON_THE_PAGE)
             });
+        part("settle_planned_commands", || settle_or_warn(&mut store));
         let build = part("build", || os::Build::running().ok());
         let mut shown = crate::status::status(
             &mut store,

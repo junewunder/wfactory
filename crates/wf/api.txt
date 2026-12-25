@@ -1656,6 +1656,8 @@ field tracker::error::Error::NotLanding::id: UnitId
 field tracker::error::Error::NotLanding::state: UnitState
 field tracker::error::Error::NotToBeCancelled::id: i64
 field tracker::error::Error::NotToBeCancelled::state: machines::planned_command::State
+field tracker::error::Error::NotToBeDismissed::id: i64
+field tracker::error::Error::NotToBeDismissed::state: machines::planned_command::State
 field tracker::error::Error::NothingSet::place: tracker::session_settings::SettingPlace
 field tracker::error::Error::NothingSet::set: String
 field tracker::error::Error::OneOption::0: String
@@ -2369,6 +2371,8 @@ fn Tracker::answers(&self, UnitId) -> Result<Vec<Answer>, tracker::error::Error>
 fn Tracker::any_waiting(&self) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::broken_bases_waiting(&self, &tracker::lander_takes::LanderTakes) -> Result<Vec<String>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::candidates(&self, UnitId) -> Result<Vec<tracker::types::Candidate>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::check_exempt(&self, &str, &tracker::acting::Acting) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::check_unexempt(&self, &str) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::children(&self, UnitId) -> Result<Vec<Child>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::claim(&mut self, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::claim_outside(&mut self, &str, jiff::SignedDuration, jiff::Timestamp, &[Outside]) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>, in impl Tracker<'_>
@@ -2609,6 +2613,8 @@ fn logdb::read::Reader::events(&self, &logdb::read::Filter) -> Result<Vec<logdb:
 fn logdb::read::Reader::query(&self, &str) -> Result<logdb::read::Table, logdb::error::Error>, in impl logdb::read::Reader
 fn machines::Machine::is_final(self) -> bool
 fn machines::Machine::on(self, Self::Event) -> Option<Self>
+fn machines::planned_command::State::has_ended(self) -> bool, in impl machines::planned_command::State
+fn machines::planned_command::State::needs_the_operator(self) -> bool, in impl machines::planned_command::State
 fn os::JobSpec::command_in_dir(&self) -> Vec<std::ffi::OsString>, in impl os::JobSpec
 fn os::JobSpec::promise_env(&self) -> Vec<(String, String)>, in impl os::JobSpec
 fn os::JobSpec::promises(&self) -> bool, in impl os::JobSpec
@@ -5341,6 +5347,8 @@ variant NewsKind::Landed, open
 variant NewsKind::LandingStalled, open
 variant NewsKind::LaneLeftDown, open
 variant NewsKind::LongWait, open
+variant NewsKind::PlannedCommandFailed, open
+variant NewsKind::PlannedCommandMissed, open
 variant NewsKind::QuestionAsked, open
 variant NewsKind::Refused, open
 variant NewsKind::RequeueWorked, open
@@ -5696,17 +5704,21 @@ variant machines::goal_lane::State::Working
 variant machines::planned_command::Event::Cancel
 variant machines::planned_command::Event::CannotStart
 variant machines::planned_command::Event::CutOff
+variant machines::planned_command::Event::Dismiss
 variant machines::planned_command::Event::Fail
 variant machines::planned_command::Event::Plan
+variant machines::planned_command::Event::PlanAgain
 variant machines::planned_command::Event::Start
 variant machines::planned_command::Event::Succeed
 variant machines::planned_command::Event::TooLate
 variant machines::planned_command::State::Cancelled
+variant machines::planned_command::State::Dismissed
 variant machines::planned_command::State::Done
 variant machines::planned_command::State::Failed
 variant machines::planned_command::State::Missed
 variant machines::planned_command::State::NotPlanned
 variant machines::planned_command::State::Planned
+variant machines::planned_command::State::PlannedAgain
 variant machines::planned_command::State::Running
 variant machines::told_message::Event::Answer
 variant machines::told_message::Event::NeverRead
@@ -5882,6 +5894,7 @@ variant tracker::error::Error::NotExempt {}
 variant tracker::error::Error::NotGranted()
 variant tracker::error::Error::NotLanding {}
 variant tracker::error::Error::NotToBeCancelled {}
+variant tracker::error::Error::NotToBeDismissed {}
 variant tracker::error::Error::NothingSet {}
 variant tracker::error::Error::OneOption()
 variant tracker::error::Error::OnlyTheOwnerGrants()

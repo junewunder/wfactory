@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::acting::{Stood, log_owner_action};
 use crate::latest_moves::latest_moves;
-use crate::{Error, OwnerAction, Tracker, UnitId};
+use crate::{Acting, Error, OwnerAction, Tracker, UnitId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Exemption {
@@ -87,15 +87,70 @@ pub fn exemptions(conn: &Connection) -> Result<Vec<Exemption>, Error> {
         .collect())
 }
 
+fn refuse_to_move(
+    conn: &Connection,
+    all: &[Kept],
+    unit: Option<&(UnitId, String, unit::State)>,
+    key: &str,
+    event: Event,
+) -> Result<(), Error> {
+    let stands = all
+        .iter()
+        .find(|kept| kept.exemption.key == key && kept.state == State::Exempt);
+    match (event, stands, unit) {
+        (Event::Exempt, _, Some((id, title, unit::State::Done))) => Err(Error::ExemptsNothing {
+            id: *id,
+            title: title.clone(),
+        }),
+        (Event::Exempt, Some(kept), _) => Err(Error::AlreadyExempt {
+            key: key.to_owned(),
+            by: kept.exemption.by.clone(),
+            why: kept.exemption.why.clone(),
+        }),
+        (Event::Exempt, None, _) | (Event::TakeBack, Some(_), _) => Ok(()),
+        (Event::TakeBack, None, _) => Err(Error::NotExempt {
+            key: key.to_owned(),
+            has: match exemptions(conn)?.as_slice() {
+                [] => String::from("none"),
+                exempt => exempt
+                    .iter()
+                    .map(|exemption| exemption.key.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            },
+        }),
+    }
+}
+
+fn with_a_reason(acting: &Acting) -> Result<(), Error> {
+    if acting.reason().trim().is_empty() {
+        return Err(Error::ExemptionWithoutReason);
+    }
+    Ok(())
+}
+
 impl Tracker<'_> {
+    pub fn check_exempt(&self, key: &str, acting: &Acting) -> Result<(), Error> {
+        with_a_reason(acting)?;
+        self.check_move(key, Event::Exempt)
+    }
+
+    pub fn check_unexempt(&self, key: &str) -> Result<(), Error> {
+        self.check_move(key, Event::TakeBack)
+    }
+
+    fn check_move(&self, key: &str, event: Event) -> Result<(), Error> {
+        let conn = self.store.sql()?;
+        let unit = unit_under(conn, key)?;
+        refuse_to_move(conn, &kept(conn)?, unit.as_ref(), key, event)
+    }
+
     pub fn exemptions(&self) -> Result<Vec<Exemption>, Error> {
         exemptions(self.store.sql()?)
     }
 
     pub fn exempt(&mut self, key: &str, now: Timestamp) -> Result<Exemption, Error> {
-        if self.acting.reason().trim().is_empty() {
-            return Err(Error::ExemptionWithoutReason);
-        }
+        with_a_reason(&self.acting)?;
         self.move_exemption(key, Event::Exempt, OwnerAction::Exempt, now)
     }
 
@@ -115,34 +170,7 @@ impl Tracker<'_> {
         let all = kept(change.sql())?;
         let before = all.iter().find(|kept| kept.exemption.key == key);
         let unit = unit_under(change.sql(), key)?;
-        match (event, before.map(|kept| (kept.state, &kept.exemption))) {
-            (Event::Exempt, Some((State::Exempt, exemption))) => {
-                return Err(Error::AlreadyExempt {
-                    key: key.to_owned(),
-                    by: exemption.by.clone(),
-                    why: exemption.why.clone(),
-                });
-            }
-            (Event::Exempt, _) => {
-                if let Some((id, title, unit::State::Done)) = unit {
-                    return Err(Error::ExemptsNothing { id, title });
-                }
-            }
-            (Event::TakeBack, Some((State::Exempt, _))) => {}
-            (Event::TakeBack, _) => {
-                return Err(Error::NotExempt {
-                    key: key.to_owned(),
-                    has: match exemptions(change.sql())?.as_slice() {
-                        [] => String::from("none"),
-                        exempt => exempt
-                            .iter()
-                            .map(|exemption| exemption.key.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                    },
-                });
-            }
-        }
+        refuse_to_move(change.sql(), &all, unit.as_ref(), key, event)?;
         let subject = match before {
             Some(kept) => kept.subject,
             None => all.iter().map(|kept| kept.subject).max().unwrap_or(0) + 1,

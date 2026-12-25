@@ -99,12 +99,19 @@ fn heads_sent_back(comments: &[Comment]) -> BTreeSet<&str> {
         .collect()
 }
 
-fn refusal(viewed: &Viewed, text: &str) -> Option<String> {
-    let branch = &viewed.head_ref_name;
+pub fn check_repair_note(text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
-        return Some(String::from(
+        return Err(String::from(
             "the note is empty. Say what the repair is to do",
         ));
+    }
+    Ok(())
+}
+
+fn refusal(viewed: &Viewed, text: &str) -> Option<String> {
+    let branch = &viewed.head_ref_name;
+    if let Err(empty) = check_repair_note(text) {
+        return Some(empty);
     }
     if !viewed.state.eq_ignore_ascii_case("OPEN") {
         return Some(format!(

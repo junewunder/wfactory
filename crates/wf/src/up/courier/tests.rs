@@ -5,12 +5,13 @@ use std::sync::{Arc, Mutex};
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{Clock, Keeper, Kept, VirtualClock};
+use machines::planned_command::State;
 use os::Observed;
 use store::Store;
 use test_services::Scripted;
 use tracker::{
     AskedBy, Cause, LONGEST_MESSAGE_PAUSE, Message, MessageOption, NewQuestion, NewsKind,
-    QuestionOption, Runs, StopTime, Tracker, UnitId, Up,
+    PlannedCommands, QuestionOption, Runs, StopTime, Tracker, UnitId, Up,
 };
 
 use super::{ANSWERS_WITHIN, Courier, LAST_ONES_WITHIN, LOOKS_FOR_NEWS_EVERY, Sender};
@@ -139,7 +140,7 @@ impl Factory {
         tiers: &'a BTreeMap<NewsKind, tracker::Tier>,
         sender: Sender,
     ) -> Courier<'a> {
-        Courier::new(self.store(), &*self.clock, "toy", tiers, sender)
+        Courier::new(self.store(), (&self.os, &*self.clock), "toy", tiers, sender)
     }
 
     fn sent(&self) -> Vec<(Timestamp, Message)> {
@@ -575,4 +576,29 @@ fn what_the_sender_and_the_keeper_log_of_a_message_carries_its_id_its_kind_and_t
         .query("SELECT fields ->> '$.id' FROM event WHERE name = 'message.added'")
         .unwrap();
     assert_eq!(added.rows, [[serde_json::json!(1)]]);
+}
+
+#[test]
+fn a_planned_command_that_was_cut_off_is_sent_once_with_nobody_asking_for_status_or_news() {
+    let factory = Factory::with_a_run(StopTime::Keep);
+    let tiers = BTreeMap::new();
+    let mut courier = factory.courier(&tiers, factory.sender(|_| Ok(())));
+    let mut store = factory.store();
+    let mut commands = PlannedCommands::new(&mut store);
+    let at = factory.clock.now() + A_MINUTE;
+    let words = [String::from("down")];
+    let id = commands.plan(&words, at, factory.clock.now()).unwrap().id;
+    factory.carry_all(&mut courier);
+    factory.clock.advance(A_MINUTE);
+    commands.start(id, factory.clock.now()).unwrap();
+    for _ in 0..5 {
+        factory.carry_all(&mut courier);
+    }
+    drop(courier);
+    let mut next_keepers = factory.courier(&tiers, factory.sender(|_| Ok(())));
+    for _ in 0..5 {
+        factory.carry_all(&mut next_keepers);
+    }
+    assert_eq!(factory.lines_sent(), ["planned command failed: command 1"]);
+    assert_eq!(commands.get(id).unwrap().state, State::Failed);
 }

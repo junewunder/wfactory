@@ -90,6 +90,18 @@ pub struct NewGoalLane<'a> {
     pub reading: Option<f64>,
 }
 
+impl NewGoalLane<'_> {
+    pub fn check(&self, acting: &Acting) -> Result<String, Error> {
+        if !crate::is_label_name(self.name) {
+            return Err(Error::BadGoalLaneName(self.name.to_owned()));
+        }
+        if !crate::is_label_name(self.label) {
+            return Err(Error::BadLabelName(self.label.to_owned()));
+        }
+        check_goal(self.goal, acting)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct NewGoal<'a> {
     pub text: &'a str,
@@ -299,6 +311,12 @@ fn one_line_goal(text: &str) -> Result<String, Error> {
     Ok(text.to_owned())
 }
 
+pub fn check_goal(text: &str, acting: &Acting) -> Result<String, Error> {
+    let goal = one_line_goal(text)?;
+    with_a_reason(acting)?;
+    Ok(goal)
+}
+
 fn with_a_reason(acting: &Acting) -> Result<(), Error> {
     if acting.reason().trim().is_empty() {
         return Err(Error::GoalWithoutReason);
@@ -335,14 +353,7 @@ impl Runs<'_> {
         new: &NewGoalLane<'_>,
         now: Timestamp,
     ) -> Result<GoalLane, Error> {
-        if !crate::is_label_name(new.name) {
-            return Err(Error::BadGoalLaneName(new.name.to_owned()));
-        }
-        if !crate::is_label_name(new.label) {
-            return Err(Error::BadLabelName(new.label.to_owned()));
-        }
-        let goal = one_line_goal(new.goal)?;
-        with_a_reason(&self.acting)?;
+        let goal = new.check(&self.acting)?;
         let mut change = self.store.change()?;
         let run = open_run(change.sql())?.ok_or(Error::NoOpenRun)?;
         if run.past_until(now) {
@@ -388,8 +399,7 @@ impl Runs<'_> {
         new: &NewGoal<'_>,
         now: Timestamp,
     ) -> Result<GoalLane, Error> {
-        let goal = one_line_goal(new.text)?;
-        with_a_reason(&self.acting)?;
+        let goal = check_goal(new.text, &self.acting)?;
         let asked = |run| Detail {
             goal: Some(goal),
             same_number: new.same_number,

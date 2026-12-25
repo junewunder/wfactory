@@ -119,6 +119,9 @@ fn what_it_names(item: &NewsItem) -> Option<String> {
             ),
         });
     }
+    if let Some(id) = item.planned_command {
+        return Some(format!("command {id}"));
+    }
     if let Some(lane) = &item.lane {
         return Some(lane.clone());
     }

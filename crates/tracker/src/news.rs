@@ -23,6 +23,7 @@ use crate::landing_watch::stalls_not_over;
 use crate::lane_waits::{
     LaneWait, PROGRAM_MISSING_ENDED, paused_for_the_missing_program, pauses_started,
 };
+use crate::planned_commands::went_wrong;
 use crate::questions::load_question;
 use crate::requeues::{RequeueEnds, Requeued, StuckAgain, requeue_ends};
 use crate::runs::{LANE_HOLDER_PREFIX, RunId};
@@ -48,6 +49,8 @@ pub enum NewsKind {
     StackCheckFailed,
     AllWaitOnTheOwner,
     HeldLong,
+    PlannedCommandFailed,
+    PlannedCommandMissed,
     ConflictsAgain,
     Landed,
     Finished,
@@ -82,6 +85,8 @@ impl NewsKind {
         NewsKind::StackCheckFailed,
         NewsKind::AllWaitOnTheOwner,
         NewsKind::HeldLong,
+        NewsKind::PlannedCommandFailed,
+        NewsKind::PlannedCommandMissed,
         NewsKind::ConflictsAgain,
         NewsKind::Landed,
         NewsKind::Finished,
@@ -108,7 +113,9 @@ impl NewsKind {
             | NewsKind::LandingStalled
             | NewsKind::StackCheckFailed
             | NewsKind::AllWaitOnTheOwner
-            | NewsKind::HeldLong => Tier::Wake,
+            | NewsKind::HeldLong
+            | NewsKind::PlannedCommandFailed
+            | NewsKind::PlannedCommandMissed => Tier::Wake,
             NewsKind::ConflictsAgain
             | NewsKind::Landed
             | NewsKind::Finished
@@ -141,6 +148,8 @@ impl NewsKind {
             NewsKind::StackCheckFailed => "stack_check_failed",
             NewsKind::AllWaitOnTheOwner => "all_wait_on_the_owner",
             NewsKind::HeldLong => "held_long",
+            NewsKind::PlannedCommandFailed => "planned_command_failed",
+            NewsKind::PlannedCommandMissed => "planned_command_missed",
             NewsKind::ConflictsAgain => "conflicts_again",
             NewsKind::Landed => "landed",
             NewsKind::Finished => "finished",
@@ -289,6 +298,8 @@ pub struct NewsItem {
     pub failures: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planned_command: Option<i64>,
     pub says: String,
 }
 
@@ -319,6 +330,7 @@ impl NewsItem {
             pull_requests: None,
             failures: None,
             output: None,
+            planned_command: None,
             says,
         }
     }
@@ -1075,6 +1087,15 @@ fn read(
             )
             .of_unit(told.unit, told.title),
         );
+    }
+    for wrong in went_wrong(conn, after.transition, cursor.transition)? {
+        let kind = match wrong.command.state {
+            machines::planned_command::State::Missed => NewsKind::PlannedCommandMissed,
+            _ => NewsKind::PlannedCommandFailed,
+        };
+        let mut item = NewsItem::new(kind, wrong.at, wrong.says);
+        item.planned_command = Some(wrong.command.id);
+        items.push(item);
     }
     items.extend(usage_pauses(conn, &unserved, after, cursor)?);
     items.extend(flaky_tests(conn, after, cursor)?);

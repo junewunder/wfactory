@@ -121,8 +121,8 @@ pub use crate::first_looks::{
 };
 pub use crate::flaky_tests::{FlakyTest, PassingOutput, TOLD_AGAIN_AFTER};
 pub use crate::goal_lanes::{
-    GOAL_SEATS_FROM, Goal, GoalLane, GoalSeat, NewGoal, NewGoalLane, Reading, goal_lanes_of,
-    is_goal_seat,
+    GOAL_SEATS_FROM, Goal, GoalLane, GoalSeat, NewGoal, NewGoalLane, Reading, check_goal,
+    goal_lanes_of, is_goal_seat,
 };
 pub use crate::grants::{Grant, Grantable, NotGranted, grants_used};
 pub use crate::held_watch::HELD_LONG;
@@ -161,7 +161,7 @@ pub use crate::plan::{
     DEFAULT_KIND, PLAN_NAME_RULE, PlanEntry, PlanFault, PlanNeed, PlannedNeed, PlannedUnit,
 };
 pub use crate::planned_commands::{
-    PlannedCommand, PlannedCommands, RUNS_LATE_BY_LESS_THAN, too_late,
+    NotRun, PlannedCommand, PlannedCommands, RUNS_LATE_BY_LESS_THAN, SettledCommand, too_late,
 };
 pub use crate::priorities::{ClosedIssue, KeptPriority, NewPriority, Prioritized, kept_priorities};
 pub use crate::probes::{
@@ -169,8 +169,8 @@ pub use crate::probes::{
     STILL_BEING_ASKED, refuse_unregistered, waits_on_the_owner,
 };
 pub use crate::questions::{
-    Asked, answers, ask_in_session, asked_in, insert_question, load_question, log_question_added,
-    past_answers, same_question,
+    Asked, answers, ask_in_session, asked_in, check_resolution, insert_question, load_question,
+    log_question_added, past_answers, same_question,
 };
 pub use crate::queue_cap::{NewQueueCap, QueueCap};
 pub use crate::requeues::Requeued;
@@ -198,7 +198,8 @@ pub use crate::session_used::{SessionUsed, UnitUsed, keep_session_used, used_sin
 pub use crate::settled::{ItsLanding, last_tries_to_land};
 pub use crate::take_unit::NotTaken;
 pub use crate::told_messages::{
-    GivenIn, GivenTo, LONGEST_MESSAGE_BYTES, ToSession, ToldMessage, ToldMessages, told_messages,
+    GivenIn, GivenTo, LONGEST_MESSAGE_BYTES, ToSession, ToldMessage, ToldMessages, check_message,
+    told_messages,
 };
 pub use crate::types::{
     Answer, AskedBy, Asking, Candidate, CandidateId, Cause, Claim, EVERY_LABEL, Ensured, HandOff,

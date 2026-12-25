@@ -79,6 +79,7 @@ fn words(action: OwnerAction) -> &'static [&'static str] {
         OwnerAction::Unexempt => &["tracker", "unexempt", "o/r#7"],
         OwnerAction::PlanCommand => &["at", PLANNED_FOR, "--", "down", "--note", "quiet"],
         OwnerAction::CancelPlannedCommand => &["at", "cancel", "1"],
+        OwnerAction::DismissPlannedCommand => &["at", "dismiss", "1"],
         OwnerAction::SetMachineLimit => &["machine", "set", "memory_reserve", "4G"],
         OwnerAction::UnsetMachineLimit => &["machine", "unset", "slots.heavy"],
         OwnerAction::SetSettings => &["settings", "set", "--model", "opus", "--effort", "low"],
@@ -171,7 +172,9 @@ fn stood(action: OwnerAction) -> Value {
         OwnerAction::ReadLaneGoal => goal_lane(Some("under 1475"), "under 1475", Some(1475.0)),
         OwnerAction::EndGoalLane => goal_lane(Some("under 1475"), "under 1475", None),
         OwnerAction::Exempt | OwnerAction::Unexempt => json!({"key": "github:o/r#7"}),
-        OwnerAction::PlanCommand | OwnerAction::CancelPlannedCommand => json!({
+        OwnerAction::PlanCommand
+        | OwnerAction::CancelPlannedCommand
+        | OwnerAction::DismissPlannedCommand => json!({
             "planned_command": 1, "command": "down --note quiet", "planned_for": PLANNED_FOR,
         }),
         OwnerAction::SetMachineLimit => {
@@ -273,11 +276,16 @@ fn prepare(state_dir: &Path, action: OwnerAction) {
                 .unwrap()
                 .unwrap();
         }
-        OwnerAction::CancelPlannedCommand => {
+        OwnerAction::CancelPlannedCommand | OwnerAction::DismissPlannedCommand => {
             let words = ["down", "--note", "quiet"].map(String::from);
-            tracker::PlannedCommands::new(&mut store)
+            let mut commands = tracker::PlannedCommands::new(&mut store);
+            commands
                 .plan(&words, PLANNED_FOR.parse().unwrap(), now())
                 .unwrap();
+            if action == OwnerAction::DismissPlannedCommand {
+                let late = machines::planned_command::Event::TooLate;
+                commands.end(1, late, "it was late", now()).unwrap();
+            }
         }
         OwnerAction::ClearSettings => {
             let high = tracker::NewSetting {
@@ -354,6 +362,9 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
             match (&args.command, &args.plan) {
                 (Some(crate::cli::AtCommand::Cancel { id, .. }), _) => {
                     super::at::cancel(&ground, *id, &acting)?;
+                }
+                (Some(crate::cli::AtCommand::Dismiss { id, .. }), _) => {
+                    super::at::dismiss(&ground, *id, &acting)?;
                 }
                 (_, Some(plan)) => {
                     factory.plan_command(&ground, plan, &acting, (Path::new("/bin/f"), dir))?;

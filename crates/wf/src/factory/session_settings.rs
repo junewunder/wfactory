@@ -16,6 +16,28 @@ use crate::output::Output;
 use crate::unit_name::Repositories;
 use crate::up::{SettingShown, SettingsListed, SettingsNow};
 
+pub(super) fn settings_cleared(command: &SettingsCommand) -> ClearedSettings<'_> {
+    match command {
+        SettingsCommand::Clear {
+            model,
+            effort,
+            worker,
+            use_worker,
+            pause_below,
+            provider,
+            ..
+        } => ClearedSettings {
+            worker: worker.as_deref(),
+            provider: provider.as_deref(),
+            model: *model,
+            effort: *effort,
+            pause_below: *pause_below,
+            use_worker: *use_worker,
+        },
+        SettingsCommand::Set { .. } | SettingsCommand::List => ClearedSettings::default(),
+    }
+}
+
 impl Factory {
     pub(crate) fn session_settings(
         &self,
@@ -34,53 +56,18 @@ impl Factory {
                 })?;
                 return Ok(ExitCode::SUCCESS);
             }
-            SettingsCommand::Set {
-                of,
-                model,
-                effort,
-                worker,
-                use_worker,
-                pause_below,
-                provider,
-                ..
-            } => {
-                let mut new = self.new_settings(model.as_deref(), *effort, worker.as_deref())?;
-                if let Some(worker) = use_worker {
-                    new.push(self.new_worker_to_use(worker)?);
-                }
-                if let Some(percent) = *pause_below {
-                    new.push(self.new_pause_level(percent, provider.as_deref())?);
-                }
-                if let Some(kind) = &of.kind {
-                    self.refuse_unknown_kind(kind)?;
-                }
+            SettingsCommand::Set { of, .. } => {
+                let new = self.settings_asked(command)?;
                 let set_for = self.set_for(of, &mut store)?;
                 Runs::new(&mut store)
                     .acting(acting)
                     .set(set_for, &new, now)?
             }
-            SettingsCommand::Clear {
-                of,
-                model,
-                effort,
-                worker,
-                use_worker,
-                pause_below,
-                provider,
-                ..
-            } => {
+            SettingsCommand::Clear { of, .. } => {
                 let set_for = self.set_for(of, &mut store)?;
-                let cleared = ClearedSettings {
-                    worker: worker.as_deref(),
-                    provider: provider.as_deref(),
-                    model: *model,
-                    effort: *effort,
-                    pause_below: *pause_below,
-                    use_worker: *use_worker,
-                };
                 Runs::new(&mut store)
                     .acting(acting)
-                    .clear(set_for, cleared)?
+                    .clear(set_for, settings_cleared(command))?
             }
         };
         out.show(&SettingsNow {
@@ -88,6 +75,36 @@ impl Factory {
             settings: self.settings_shown(changed.after),
         })?;
         Ok(ExitCode::SUCCESS)
+    }
+
+    pub(super) fn settings_asked(
+        &self,
+        command: &SettingsCommand,
+    ) -> anyhow::Result<Vec<NewSetting>> {
+        let SettingsCommand::Set {
+            of,
+            model,
+            effort,
+            worker,
+            use_worker,
+            pause_below,
+            provider,
+            ..
+        } = command
+        else {
+            return Ok(Vec::new());
+        };
+        let mut new = self.new_settings(model.as_deref(), *effort, worker.as_deref())?;
+        if let Some(worker) = use_worker {
+            new.push(self.new_worker_to_use(worker)?);
+        }
+        if let Some(percent) = *pause_below {
+            new.push(self.new_pause_level(percent, provider.as_deref())?);
+        }
+        if let Some(kind) = &of.kind {
+            self.refuse_unknown_kind(kind)?;
+        }
+        Ok(new)
     }
 
     fn set_for<'a>(&self, of: &'a SettingsOf, store: &mut Store) -> anyhow::Result<SetFor<'a>> {
@@ -105,7 +122,7 @@ impl Factory {
         })
     }
 
-    fn refuse_unknown_kind(&self, kind: &str) -> anyhow::Result<()> {
+    pub(super) fn refuse_unknown_kind(&self, kind: &str) -> anyhow::Result<()> {
         let kinds = self.program_kinds();
         anyhow::ensure!(
             kinds.iter().any(|known| known == kind),

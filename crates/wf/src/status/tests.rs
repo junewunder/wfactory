@@ -1088,7 +1088,7 @@ fn waited(change: Change, tiers: &BTreeMap<NewsKind, Tier>) -> (super::NewsShown
             *done = true;
         }
     });
-    let shown = wait_for_news(&store, after, WAIT, clock.as_ref(), tiers).unwrap();
+    let shown = wait_for_news(&store, after, WAIT, clock.as_ref(), tiers, &|| {}).unwrap();
     (shown, clock.now().duration_since(at(20)))
 }
 
@@ -1125,7 +1125,7 @@ fn an_incident_marks_the_unit_that_is_stuck_again_with_its_requeue() {
 
 #[test]
 fn each_wake_kind_ends_a_wait_at_the_next_look() {
-    let wakes: [(NewsKind, Change); 10] = [
+    let wakes: &[(NewsKind, Change)] = &[
         (NewsKind::QuestionAsked, |store| {
             ask(store, "which", "Which way?", 20);
         }),
@@ -1192,6 +1192,12 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
                     .unwrap();
             }
         }),
+        (NewsKind::PlannedCommandFailed, |store| {
+            ends_a_planned_down(store, machines::planned_command::Event::CannotStart);
+        }),
+        (NewsKind::PlannedCommandMissed, |store| {
+            ends_a_planned_down(store, machines::planned_command::Event::TooLate);
+        }),
         (NewsKind::AllWaitOnTheOwner, |store| {
             let key = ask(store, "which", "Which way?", 20);
             add(store, "deploy staging", &[key], 20);
@@ -1212,13 +1218,13 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
         "add a change that causes each new wake kind to this test, so it is proved to end a wait"
     );
     for (kind, change) in wakes {
-        let (shown, took) = waited(change, &BTreeMap::new());
+        let (shown, took) = waited(*change, &BTreeMap::new());
         assert!(shown.woke, "{kind} did not wake: {:?}", shown.items);
         assert!(
             shown
                 .items
                 .iter()
-                .any(|item| item.item.kind == kind && item.tier == Tier::Wake),
+                .any(|item| item.item.kind == *kind && item.tier == Tier::Wake),
             "{kind} is not among {:?}",
             shown.items
         );
@@ -1227,6 +1233,13 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
             "{kind} woke the wait only after {took:#}"
         );
     }
+}
+
+fn ends_a_planned_down(store: &mut Store, event: machines::planned_command::Event) {
+    let mut commands = tracker::PlannedCommands::new(store);
+    let down = [String::from("down")];
+    let id = commands.plan(&down, at(21), at(20)).unwrap().id;
+    commands.end(id, event, "a reason", at(22)).unwrap();
 }
 
 fn finish_the_claimed_unit(store: &mut Store) {
@@ -3885,13 +3898,14 @@ fn landing_that_stalls_with_no_stack_lander_here_wakes_a_wait_once_and_one_landi
     assert!(text.contains(&line), "{text}");
 
     let clock = VirtualClock::new(at(late));
-    let woken = wait_for_news(&store, before, WAIT, &clock, &BTreeMap::new()).unwrap();
+    let woken = wait_for_news(&store, before, WAIT, &clock, &BTreeMap::new(), &|| {}).unwrap();
     assert!(woken.woke);
     assert_eq!(clock.now(), at(late), "it wakes at once");
     assert_eq!(stalls_told(&store, before, late), [stalled.says]);
     asked_github(&store, second, probe, None, late + 60);
     assert!(keeper_looks(&db, &os, late + 60).landing_stalled.is_some());
-    let again = wait_for_news(&store, woken.cursor, WAIT, &clock, &BTreeMap::new()).unwrap();
+    let again =
+        wait_for_news(&store, woken.cursor, WAIT, &clock, &BTreeMap::new(), &|| {}).unwrap();
     assert!(!again.woke, "told once: {:?}", again.items);
 
     let landed = late + 100;
@@ -3961,7 +3975,7 @@ fn a_stall_wakes_once_however_often_its_pull_request_goes_round_until_one_lands(
     let stalled = keeper_looks(&db, &os, late).landing_stalled;
     assert!(stalled.is_some());
     let clock = VirtualClock::new(at(late));
-    let woken = wait_for_news(&store, before, WAIT, &clock, &BTreeMap::new()).unwrap();
+    let woken = wait_for_news(&store, before, WAIT, &clock, &BTreeMap::new(), &|| {}).unwrap();
     assert!(woken.woke);
 
     let rounds = [
@@ -3994,8 +4008,8 @@ fn a_stall_wakes_once_however_often_its_pull_request_goes_round_until_one_lands(
             asked_github_of(repaired, &store, round.0, probe, None, second);
             assert_eq!(keeper_looks(&db, &os, second).landing_stalled, stalled);
             let clock = VirtualClock::new(at(second));
-            let again =
-                wait_for_news(&store, woken.cursor, WAIT, &clock, &BTreeMap::new()).unwrap();
+            let again = wait_for_news(&store, woken.cursor, WAIT, &clock, &BTreeMap::new(), &|| {})
+                .unwrap();
             assert!(!again.woke, "nothing landed: {:?}", again.items);
         }
     }
@@ -4011,7 +4025,7 @@ fn a_stall_wakes_once_however_often_its_pull_request_goes_round_until_one_lands(
             .is_some()
     );
     let clock = VirtualClock::new(at(landed + LATE));
-    let anew = wait_for_news(&store, woken.cursor, WAIT, &clock, &BTreeMap::new()).unwrap();
+    let anew = wait_for_news(&store, woken.cursor, WAIT, &clock, &BTreeMap::new(), &|| {}).unwrap();
     assert!(anew.woke, "landing that stalls after a landing is new");
 }
 
@@ -4287,7 +4301,7 @@ fn attend(store: &mut Store, name: &str, second: i64) -> tracker::Attends {
 
 fn waits_as(store: &mut Store, name: &str, clock: &VirtualClock) -> super::NewsShown {
     let after = Cursor::now(store.sql().unwrap(), Cursor::START, clock.now()).unwrap();
-    super::wait_for_news_as(store, name, after, WAIT, clock, &BTreeMap::new()).unwrap()
+    super::wait_for_news_as(store, name, after, WAIT, clock, &BTreeMap::new(), &|| {}).unwrap()
 }
 
 fn attended_at(store: &mut Store, second: i64) -> (serde_json::Value, String) {
@@ -4392,6 +4406,7 @@ fn a_wait_by_a_replaced_overseer_ends_at_once_and_leaves_the_new_one_in_place() 
         WAIT,
         &clock,
         &BTreeMap::new(),
+        &|| {},
     )
     .unwrap();
     assert_eq!(clock.now(), at(10));
@@ -4478,9 +4493,16 @@ fn attending_and_waiting_do_not_tell_again_that_all_waits_on_the_owner() {
             .any(|told| told.item.kind == NewsKind::AllWaitOnTheOwner)
     );
     attend(&mut store, "a", 11);
-    let shown =
-        super::wait_for_news_as(&mut store, "a", told.cursor, WAIT, &clock, &BTreeMap::new())
-            .unwrap();
+    let shown = super::wait_for_news_as(
+        &mut store,
+        "a",
+        told.cursor,
+        WAIT,
+        &clock,
+        &BTreeMap::new(),
+        &|| {},
+    )
+    .unwrap();
     assert!(
         shown.items.is_empty(),
         "an overseer's own wait would wake it forever: {:?}",

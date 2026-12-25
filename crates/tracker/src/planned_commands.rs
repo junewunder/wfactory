@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
@@ -26,9 +26,22 @@ pub struct PlannedCommand {
     pub ended_at: Option<Timestamp>,
     pub ended_by: Option<String>,
     pub ended_because: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settled: Option<SettledCommand>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SettledCommand {
+    pub at: Timestamp,
+    pub by: String,
+    pub why: String,
 }
 
 impl PlannedCommand {
+    fn went_wrong(&self) -> Option<Unsettled<'_>> {
+        self.state.needs_the_operator().then_some(Unsettled(self))
+    }
+
     pub fn is_too_late(&self, now: Timestamp) -> bool {
         now.duration_since(self.at) >= RUNS_LATE_BY_LESS_THAN
     }
@@ -73,7 +86,13 @@ fn read(conn: &Connection) -> Result<Vec<PlannedCommand>, Error> {
                 if state == State::Running {
                     command.started_at = Some(moved_at);
                 }
-                if state.is_final() {
+                if command.ended_at.is_some() {
+                    command.settled = Some(SettledCommand {
+                        at: moved_at,
+                        by: actor,
+                        why: note,
+                    });
+                } else if state.has_ended() {
                     command.ended_at = Some(moved_at);
                     command.ended_by = Some(actor);
                     command.ended_because = Some(note);
@@ -95,6 +114,7 @@ fn read(conn: &Connection) -> Result<Vec<PlannedCommand>, Error> {
                         ended_at: None,
                         ended_by: None,
                         ended_because: None,
+                        settled: None,
                     },
                 );
             }
@@ -183,6 +203,45 @@ impl<'store> PlannedCommands<'store> {
         Ok(cancelled)
     }
 
+    pub fn dismiss(&mut self, id: i64, now: Timestamp) -> Result<PlannedCommand, Error> {
+        let mut change = self.store.change()?;
+        let state = read_one(change.sql(), id)?.state;
+        if state.on(Event::Dismiss).is_none() {
+            return Err(Error::NotToBeDismissed { id, state });
+        }
+        let (name, why) = (self.acting.name(), self.acting.reason());
+        let dismissed = moved(&mut change, (id, state), Event::Dismiss, (name, why), now)?;
+        change.commit()?;
+        self.log(OwnerAction::DismissPlannedCommand, &dismissed);
+        Ok(dismissed)
+    }
+
+    pub fn planned_again(
+        &mut self,
+        again: &PlannedCommand,
+        is_the_same: impl Fn(&[String]) -> bool,
+        now: Timestamp,
+    ) -> Result<Vec<i64>, Error> {
+        let mut change = self.store.change()?;
+        let mut settled = Vec::new();
+        for command in read(change.sql())? {
+            if command.state.on(Event::PlanAgain).is_none() || !is_the_same(&command.words) {
+                continue;
+            }
+            let why = format!("planned again as planned command {}", again.id);
+            moved(
+                &mut change,
+                (command.id, command.state),
+                Event::PlanAgain,
+                (&again.planned_by, &why),
+                now,
+            )?;
+            settled.push(command.id);
+        }
+        change.commit()?;
+        Ok(settled)
+    }
+
     pub fn start(&mut self, id: i64, now: Timestamp) -> Result<Option<PlannedCommand>, Error> {
         let mut change = self.store.change()?;
         let found = read_one(change.sql(), id)?;
@@ -190,7 +249,10 @@ impl<'store> PlannedCommands<'store> {
             return Ok(None);
         }
         let (event, why) = if found.is_too_late(now) {
-            (Event::TooLate, too_late(&found, now))
+            (
+                Event::TooLate,
+                too_late(&found, NotRun::TimerFiredLate, now),
+            )
         } else {
             (Event::Start, String::new())
         };
@@ -233,13 +295,90 @@ impl<'store> PlannedCommands<'store> {
     }
 }
 
-pub fn too_late(command: &PlannedCommand, now: Timestamp) -> String {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotRun {
+    TimerFiredLate,
+    NothingStartedIt,
+}
+
+pub fn too_late(command: &PlannedCommand, not_run: NotRun, now: Timestamp) -> String {
+    let how = match not_run {
+        NotRun::TimerFiredLate => {
+            "its timer came only when it was already late, as when the machine sleeps or is off"
+        }
+        NotRun::NothingStartedIt => {
+            "nothing had started it by then, as when the machine or its service manager was off or its timer is gone"
+        }
+    };
     format!(
-        "it was {:#} late, and one {RUNS_LATE_BY_LESS_THAN:#} late or more is not run",
+        "{how}: it was {:#} late, and one {RUNS_LATE_BY_LESS_THAN:#} late or more is not run",
         now.duration_since(command.at)
             .round(jiff::Unit::Second)
             .unwrap_or(SignedDuration::MAX)
     )
+}
+
+pub(crate) struct Unsettled<'command>(&'command PlannedCommand);
+
+impl std::fmt::Display for Unsettled<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let command = self.0;
+        write!(
+            f,
+            "planned command {} (`{}`) ",
+            command.id,
+            jobs::command_in_brief(&command.words)
+        )?;
+        match command.state {
+            State::Missed => write!(f, "was to run at {} and was missed", command.at)?,
+            _ => write!(f, "failed")?,
+        }
+        match command.ended_because.as_deref() {
+            None | Some("") => Ok(()),
+            Some(why) => write!(f, ": {why}"),
+        }
+    }
+}
+
+pub(crate) struct WentWrong {
+    pub(crate) command: PlannedCommand,
+    pub(crate) at: Timestamp,
+    pub(crate) says: String,
+}
+
+pub(crate) fn went_wrong(
+    conn: &Connection,
+    after: i64,
+    upto: i64,
+) -> Result<Vec<WentWrong>, Error> {
+    let ended: BTreeSet<i64> = conn
+        .prepare(
+            "SELECT subject FROM transition
+             WHERE machine = ?1 AND id > ?2 AND id <= ?3 AND to_state IN (?4, ?5)",
+        )?
+        .query_map(
+            params![
+                State::NAME,
+                after,
+                upto,
+                State::Failed.to_string(),
+                State::Missed.to_string()
+            ],
+            |row| row.get(0),
+        )?
+        .collect::<Result<_, _>>()?;
+    if ended.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(read(conn)?
+        .into_iter()
+        .filter(|command| ended.contains(&command.id))
+        .filter_map(|command| {
+            let says = command.went_wrong()?.to_string();
+            let at = command.ended_at?;
+            Some(WentWrong { command, at, says })
+        })
+        .collect())
 }
 
 fn moved(

@@ -96,6 +96,7 @@ const HOLD_WORDS_OF_NO_SESSION: &[&str] = &[
 ];
 
 const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
+    "at.not_settled: a planned command whose process is gone may still be shown as planned or running",
     "at.timer_left: it finds its command ended and runs nothing",
     "awake.not_held",
     "awake.not_needed",

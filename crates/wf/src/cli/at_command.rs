@@ -36,7 +36,7 @@ pub struct PlanArgs {
 pub enum AtCommand {
     #[command(
         about = "List the planned commands: when each runs or ran, where it stands, who planned it and why",
-        after_help = "A command is planned, running, done, failed, missed or cancelled. For one that ended, the line below it says why, and names the file that holds what it printed. A command whose process is gone without a word is listed as failed, and one still planned an hour past its time as missed."
+        after_help = "A command is planned, running, done, failed, missed, cancelled, dismissed or planned_again. For one that ended, the line below it says why, and names the file that holds what it printed. A command whose process is gone without a word is listed as failed, and one still planned an hour past its time as missed."
     )]
     List,
     #[command(about = "Cancel a planned command that has not started: it never runs")]
@@ -51,6 +51,21 @@ pub enum AtCommand {
         )]
         note: String,
     },
+    #[command(
+        about = "Dismiss a planned command that failed or was missed: status no longer lists it under what waits on the owner",
+        after_help = "Nothing is run again. Planning the same command again settles it too, whatever its reason says."
+    )]
+    Dismiss {
+        #[arg(help = "The planned command's id, as status and at list show it")]
+        id: i64,
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why nothing more is to be done about it"
+        )]
+        note: String,
+    },
     #[command(hide = true)]
     Run { id: i64 },
 }
@@ -59,6 +74,9 @@ impl AtArgs {
     pub fn owner_act(&self) -> Option<OwnerAct<'_>> {
         let (action, note) = match (&self.command, &self.plan) {
             (Some(AtCommand::Cancel { note, .. }), _) => (OwnerAction::CancelPlannedCommand, note),
+            (Some(AtCommand::Dismiss { note, .. }), _) => {
+                (OwnerAction::DismissPlannedCommand, note)
+            }
             (None, Some(plan)) => (OwnerAction::PlanCommand, &plan.note),
             _ => return None,
         };

@@ -1257,6 +1257,7 @@ fn a_failed_group_wakes_a_wait_with_its_changes_and_test_and_its_parts_only_for_
                 SignedDuration::from_mins(1),
                 &lane::VirtualClock::new(clock()),
                 &BTreeMap::new(),
+                &|| {},
             )?;
             cursor = shown.cursor;
             let last = tracker::last_failed_stack(reader.sql()?)?;

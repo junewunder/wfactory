@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -6,6 +7,7 @@ use lane::Clock;
 use os::Os;
 use tracker::Acting;
 
+use super::planned_checks::UP_NEEDS_THE_MAIN_CHECKOUT;
 use super::{Factory, SystemClock};
 use crate::cli::UpArgs;
 use crate::output::Output;
@@ -19,9 +21,7 @@ impl Factory {
         state_dir: &Path,
         out: Output,
     ) -> anyhow::Result<ExitCode> {
-        let root = crate::logging::main_checkout().context(
-            "up keeps lanes working the main git checkout of the directory it runs in, even from one of its worktrees",
-        )?;
+        let root = crate::logging::main_checkout().context(UP_NEEDS_THE_MAIN_CHECKOUT)?;
         if args.back {
             let line = self.back_on(
                 &crate::up::systemd(),
@@ -105,6 +105,28 @@ impl Factory {
         ))
     }
 
+    pub(super) fn env_with_the_runs_settings(
+        &self,
+        by_the_run: &BTreeMap<String, String>,
+        named: &[String],
+    ) -> BTreeMap<String, String> {
+        let mut env = self.passed_env();
+        let kept = crate::up::KeptSettings::to_start_again_with(
+            &crate::up::Passed {
+                by_the_run,
+                by_this_up: &env,
+                in_this_shell: &crate::up::variables_of_this_shell(),
+            },
+            named,
+            None,
+        );
+        if let Some(kept) = kept {
+            env.retain(|name, _| !kept.not_in_the_run.contains(name));
+            env.extend(kept.from_the_run);
+        }
+        env
+    }
+
     pub(super) fn back_on(
         &self,
         os: &dyn Os,
@@ -141,45 +163,16 @@ impl Factory {
             anyhow::bail!(refused);
         }
         let services_env = || os.environment().unwrap_or_default();
-        let sign_in_lost_at_reboot = self.github_sign_in_for_up(root, services_env)?;
-        if args.stack_lander == Some(true) && self.stack_lander.is_none() {
-            anyhow::bail!(crate::stack_lander::NOT_SET_UP);
-        }
+        let sign_in_lost_at_reboot =
+            self.github_sign_in_for_up(root, services_env, || self.passed_env())?;
+        self.refuse_a_stack_lander_not_set_up(args)?;
         let lingering = os.lingering();
         std::fs::create_dir_all(state_dir)?;
         let state_dir = std::path::absolute(state_dir)?;
         let asked_at = clock.now();
-        let until = args
-            .until
-            .map(|until| until.stop_time(asked_at, &jiff::tz::TimeZone::system()))
-            .transpose()
-            .map_err(anyhow::Error::msg)?
-            .unwrap_or_default();
-        let only = crate::up::only(&args.only).map_err(anyhow::Error::msg)?;
-        let mut kinds = Vec::new();
-        for (name, lanes) in &args.kind {
-            let kind = self.kind_named(Some(name))?;
-            kinds.extend((0..*lanes).map(|_| kind.name().to_owned()));
-        }
-        let session_settings =
-            self.new_settings(args.model.as_deref(), args.effort, args.worker.as_deref())?;
-        tracker::refuse_bad_settings(&session_settings, acting)?;
-        let by_kind = !args.kind.is_empty();
-        let up = tracker::Up {
-            lanes: if by_kind {
-                Some(u32::try_from(kinds.len())?)
-            } else {
-                args.lanes
-            },
-            kinds: by_kind.then_some(kinds),
-            until,
-            hours: args.hours.unwrap_or_default(),
-            queue_cap: args.queue_cap.unwrap_or_default(),
-            only,
-            grace: args.grace,
-            stack_lander: args.stack_lander,
-            session_settings,
-        };
+        let up = self.up_asked(args, asked_at)?;
+        tracker::refuse_bad_settings(&up.session_settings, acting)?;
+        let (until, by_kind) = (up.until, !args.kind.is_empty());
         let build = os::Build::running()?;
         if args.keep_settings {
             crate::up::settings_to_keep(os, &state_dir)?;
@@ -398,6 +391,51 @@ impl Factory {
             no_way_back,
             now,
         })))
+    }
+
+    pub(super) fn refuse_a_stack_lander_not_set_up(&self, args: &UpArgs) -> anyhow::Result<()> {
+        if args.stack_lander == Some(true) && self.stack_lander.is_none() {
+            anyhow::bail!(crate::stack_lander::NOT_SET_UP);
+        }
+        Ok(())
+    }
+
+    pub(super) fn up_asked(
+        &self,
+        args: &UpArgs,
+        asked_at: jiff::Timestamp,
+    ) -> anyhow::Result<tracker::Up> {
+        let only = crate::up::only(&args.only).map_err(anyhow::Error::msg)?;
+        let mut kinds = Vec::new();
+        for (name, lanes) in &args.kind {
+            let kind = self.kind_named(Some(name))?;
+            kinds.extend((0..*lanes).map(|_| kind.name().to_owned()));
+        }
+        let by_kind = !args.kind.is_empty();
+        Ok(tracker::Up {
+            lanes: if by_kind {
+                Some(u32::try_from(kinds.len())?)
+            } else {
+                args.lanes
+            },
+            kinds: by_kind.then_some(kinds),
+            until: args
+                .until
+                .map(|until| until.stop_time(asked_at, &jiff::tz::TimeZone::system()))
+                .transpose()
+                .map_err(anyhow::Error::msg)?
+                .unwrap_or_default(),
+            hours: args.hours.unwrap_or_default(),
+            queue_cap: args.queue_cap.unwrap_or_default(),
+            only,
+            grace: args.grace,
+            stack_lander: args.stack_lander,
+            session_settings: self.new_settings(
+                args.model.as_deref(),
+                args.effort,
+                args.worker.as_deref(),
+            )?,
+        })
     }
 
     fn unit_scopes(&self) -> Vec<String> {
