@@ -11,8 +11,8 @@ pub const LEFT_OUT: &str = "leftOut";
 pub(crate) const VIEWER_FIELD: &str = "viewer{login __typename}";
 pub(crate) const WRITTEN_FIELDS: &str =
     "author{login __typename} editor{login __typename} lastEditedAt";
-const GITHUBS_NAME_FOR_A_DELETED_ACCOUNT: &str = "ghost";
-const BOT_SUFFIX: &str = "[bot]";
+pub(crate) const GITHUBS_NAME_FOR_A_DELETED_ACCOUNT: &str = "ghost";
+pub(crate) const BOT_SUFFIX: &str = "[bot]";
 const ASKED_AT_ONCE: usize = 100;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

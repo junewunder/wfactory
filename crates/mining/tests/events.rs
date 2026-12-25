@@ -239,6 +239,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "readiness.refused",
     "recap.not_written",
     "restore.timer_left: it finds its command ended and runs nothing",
+    "roles.not_shared",
     "run.branch_kept",
     "run.lane_left_down",
     "run.left_wait_unread",
@@ -454,6 +455,10 @@ const WRITERS: &[(&str, Words)] = &[
         "crates/lane/src/review.rs",
         Words::NotKept("the paths a review changed"),
     ),
+    (
+        "crates/lane/src/roles.rs",
+        Words::NotKept("the roles GitHub says accounts have in a repository"),
+    ),
     ("crates/lane/src/session.rs", Words::KeptIn("prompts")),
     (
         "crates/os/src/systemd.rs",
@@ -478,6 +483,10 @@ const WRITERS: &[(&str, Words)] = &[
     (
         "crates/test-factory/src/world.rs",
         Words::NotKept("the repository a test makes, in its temporary folder"),
+    ),
+    (
+        "crates/test-github/src/fake_gh.rs",
+        Words::NotKept("what a test's stand-in for GitHub answers, in its temporary folder"),
     ),
     (
         "crates/wf/src/factory/unapproved_tests.rs",
