@@ -83,7 +83,7 @@ impl Factory {
     ) -> anyhow::Result<ExitCode> {
         check_tools(&self.tools).map_err(anyhow::Error::msg)?;
         let clock = SystemClock;
-        let store = open_store(state_dir, clock.now())?.reporting_moves();
+        let mut store = open_store(state_dir, clock.now())?.reporting_moves();
         let session = match (args.unit, args.attempt, args.effect) {
             (Some(unit), Some(attempt), Some(effect)) => Served::Lane(Box::new(
                 lane::session_scope(&store, state_dir, tracker::UnitId(unit), attempt, effect)?,
@@ -112,6 +112,14 @@ impl Factory {
             Served::Owner(owner) => format!("mcp of the owner's session {}", owner.scope.server),
         };
         let settings = self.settings(&holder, Vec::new());
+        if let Err(error) = lane::cut_old_outputs(
+            &mut store,
+            state_dir,
+            &settings.job_outputs_kept,
+            clock.now(),
+        ) {
+            tracing::warn!(name: "mcp.outputs_not_cut", error = %error, "mcp.outputs_not_cut");
+        }
         let held = args
             .handed_over
             .as_deref()

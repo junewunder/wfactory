@@ -9,6 +9,7 @@ mod line;
 mod machine;
 mod machine_change;
 mod memory_hold;
+mod old_outputs;
 mod reservation;
 mod types;
 mod wait;
@@ -47,6 +48,10 @@ pub use crate::machine_change::{
 };
 use crate::memory_hold::any_memory_is_held;
 pub use crate::memory_hold::{HeldForACheck, MEMORY_HOLD_EVENT};
+pub use crate::old_outputs::{
+    CUT_KEEPS_BYTES, DEFAULT_OUTPUTS_KEPT, OUTPUTS_CUT_EVENT, OutputsCut, OutputsKept,
+    cut_old_outputs,
+};
 pub use crate::reservation::RESERVATION_ENDED_EVENT;
 use crate::reservation::{Counted, Reservation};
 pub use crate::types::{

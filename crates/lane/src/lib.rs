@@ -74,6 +74,7 @@ mod named_issues;
 mod needed_checks;
 mod numbered;
 mod observe;
+mod old_outputs;
 mod old_spelling;
 mod on_no_branch;
 mod open_failure;
@@ -270,6 +271,7 @@ pub use crate::needed_checks::{
     FilesOfRun, NeededCheck, NeededChecks, OnTheseFiles, OwnerCheck, PATHS_NAMED_PER_CHECK,
 };
 pub use crate::observe::{OBSERVE_STEP, ObservedUnread, last_observed};
+pub use crate::old_outputs::cut_old_outputs;
 pub use crate::on_no_branch::sessions_work_on_no_branch;
 pub use crate::open_failure::RUN_AGAIN_STEP;
 pub use crate::outage::{OUTAGE_FILE, outage_file, unanswered_in};
@@ -473,6 +475,7 @@ pub struct Settings {
     pub gh: Gh,
     pub download: Download,
     pub builds_kept_unused: SignedDuration,
+    pub job_outputs_kept: jobs::OutputsKept,
     pub build: os::ThisBuild,
     pub resolvers: Vec<Resolver>,
 }
@@ -511,6 +514,7 @@ impl Settings {
             gh,
             download: Download::default(),
             builds_kept_unused: DEFAULT_BUILDS_KEPT_UNUSED,
+            job_outputs_kept: jobs::DEFAULT_OUTPUTS_KEPT,
             build: build.into(),
             resolvers: Vec::new(),
         }

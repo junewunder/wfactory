@@ -95,6 +95,10 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("builds_kept_unused", |f| {
         f.builds_kept_unused(SignedDuration::from_secs(86))
     }),
+    ("job_outputs_whole_for", |f| {
+        f.job_outputs_whole_for(SignedDuration::from_secs(88))
+    }),
+    ("job_outputs_at_most", |f| f.job_outputs_at_most(89 << 30)),
     ("scopes", |f| {
         f.scope(
             lane::Scope::shared(["src/**"])
