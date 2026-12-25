@@ -8,6 +8,7 @@ use std::time::Duration;
 use jiff::SignedDuration;
 use jobs::Request;
 use lane::{Clock, Cx, Keeper, Kept, Member, Mode, Outcome, Programs, Stop};
+use machines::Machine;
 use machines::unit::State;
 use os::{AnotherLooksFirst, How, Observed, Os};
 use support::{Harness, SessionPlan, ask, ended, exited, outcome_of};
@@ -350,6 +351,229 @@ fn stopped_at_grace_end(program: lane::Program) {
     );
 }
 
+fn finishes_once_its_session_ends(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match gives_up_once_its_session_ends(cx, unit)? {
+        Outcome::Cant { why } => Ok(Outcome::Finished { note: why }),
+        other => Ok(other),
+    }
+}
+
+fn is_up(harness: &Harness, member: &str) -> bool {
+    let job = member_jobs(harness, member).pop().unwrap();
+    !job.state.is_final() && job.state != machines::job::State::Stopping
+}
+
+fn down(harness: &Harness, grace: Option<SignedDuration>) -> Run {
+    Runs::new(&mut harness.store())
+        .down(grace, harness.clock.now())
+        .unwrap()
+}
+
+fn at_down(harness: &Harness, run: &Run) -> Vec<(tracker::UnitId, lane::AtDown)> {
+    lane::units_at_down(&mut harness.store(), None, run, harness.clock.now())
+        .unwrap()
+        .into_iter()
+        .map(|unit| (unit.unit, unit.at_down))
+        .collect()
+}
+
+fn sessions_run_on(harness: &Harness) {
+    harness.plan(SessionPlan::ends(vec![Observed::Running {
+        pid: 9,
+        memory_in_use: None,
+    }]));
+}
+
+fn work_while_kept(
+    harness: &Harness,
+    (run, program): (RunId, lane::Program),
+    each_time: impl Fn() + Send + Sync + 'static,
+) -> Vec<lane::Settled> {
+    harness.clock.on_sleep(move |_| each_time());
+    let mut store = harness.store();
+    let settled = lane::work(
+        &mut lane_setup(harness, &mut store, run),
+        &Programs::new().with("unit", program),
+        Mode::UntilEmpty,
+    )
+    .unwrap();
+    harness.clock.clear_on_sleep();
+    settled
+}
+
+#[test]
+fn down_with_a_longer_grace_leaves_a_session_of_80_minutes_running_to_its_end() {
+    let harness = Arc::new(Harness::new());
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    members_run(&harness);
+    let unit = add(&harness, "unit");
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(1),
+            ..Up::default()
+        },
+    );
+    assert_eq!(run.grace, tracker::DEFAULT_GRACE);
+    sessions_run_on(&harness);
+    let began = harness.clock.now();
+    let kept = harness.clone();
+    let settled = work_while_kept(
+        &harness,
+        (run.id, finishes_once_its_session_ends),
+        move || {
+            let ran = kept.clock.now().duration_since(began);
+            if Runs::new(&mut kept.store())
+                .get(run.id)
+                .unwrap()
+                .until
+                .is_none()
+            {
+                down(&kept, Some(SignedDuration::from_mins(90)));
+            }
+            keep_once(&kept, &mut || Ok(()));
+            if ran < SignedDuration::from_mins(80) {
+                kept.clock.advance(SignedDuration::from_mins(5));
+            } else {
+                let sessions =
+                    lane::sessions_in_flight(&mut kept.store(), &*kept.os, kept.clock.now())
+                        .unwrap();
+                for session in sessions {
+                    kept.os.set(&session.job.name, exited(0));
+                }
+            }
+        },
+    );
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    let ended = harness.clock.now().duration_since(began);
+    assert!(ended >= SignedDuration::from_mins(80), "{ended:#}");
+    let (found, moves) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!((found.state, found.attempt), (State::Done, 1), "{moves:?}");
+    assert_eq!(
+        tracker::not_counted(harness.store().sql().unwrap(), unit, 1).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn what_down_says_of_each_unit_in_flight_is_what_then_happens_to_it() {
+    for grace in [
+        None,
+        Some(SignedDuration::from_mins(90)),
+        Some(SignedDuration::ZERO),
+    ] {
+        down_does_what_it_says(grace);
+    }
+}
+
+fn down_does_what_it_says(grace: Option<SignedDuration>) {
+    let harness = Arc::new(Harness::new());
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    members_run(&harness);
+    let began = harness.clock.now();
+    let day = SignedDuration::from_hours(24);
+    let claim = |holder: &str| {
+        let unit = add(&harness, "unit");
+        let mut store = harness.store();
+        let claim = Tracker::new(&mut store).claim(holder, day, began);
+        assert_eq!(claim.unwrap().unwrap().unit.id, unit);
+        unit
+    };
+    let landing = claim("lane-9");
+    let hand_off = tracker::HandOff {
+        commit: String::from("c1"),
+        base: String::from("t0"),
+        checked: serde_json::json!({"commit": "c1", "checks": []}),
+        checks: serde_json::json!([]),
+        scope: None,
+    };
+    Tracker::new(&mut harness.store())
+        .hand_off(landing, 1, &hand_off, began)
+        .unwrap();
+    let owners = claim("claude-session-1");
+    let worked = add(&harness, "unit");
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(1),
+            ..Up::default()
+        },
+    );
+    sessions_run_on(&harness);
+    let said = Arc::new(Mutex::new(None));
+    let (kept, says) = (harness.clone(), said.clone());
+    let id = run.id;
+    let settled = work_while_kept(&harness, (id, writes_and_lands), move || {
+        let mut says = says.lock().unwrap();
+        if says.is_none() {
+            keep_once(&kept, &mut || Ok(()));
+            let run = Runs::new(&mut kept.store()).get(id).unwrap();
+            let before = at_down(&kept, &run.downed(grace, kept.clock.now()));
+            assert_eq!(Runs::new(&mut kept.store()).get(id).unwrap(), run);
+            let downed = down(&kept, grace);
+            assert_eq!(at_down(&kept, &downed), before);
+            *says = Some((before, downed.grace_ends().unwrap()));
+        }
+        let (_, ends) = says.as_ref().unwrap();
+        if kept.clock.now() < *ends {
+            assert!(is_up(&kept, "lander"));
+            kept.clock.advance(SignedDuration::from_mins(1));
+        }
+        keep_once(&kept, &mut || Ok(()));
+    });
+    let (listed, ends) = said.lock().unwrap().take().unwrap();
+    let session_since = {
+        let mut store = harness.store();
+        let jobs = jobs::Jobs::new(&mut store, &*harness.os)
+            .list(None)
+            .unwrap();
+        let tag = format!("t{worked}.a1.");
+        let of_unit = |job: &&jobs::Job| job.tag.as_deref().is_some_and(|t| t.starts_with(&tag));
+        let session = jobs.iter().rfind(of_unit).unwrap();
+        let stopped = session.ended_at.unwrap();
+        assert!(
+            stopped >= ends && stopped < ends + SignedDuration::from_mins(3),
+            "{grace:?}: said {ends}, stopped at {stopped}"
+        );
+        session.launched_at
+    };
+    let lands = if grace == Some(SignedDuration::ZERO) {
+        lane::AtDown::LandingLeft { lander_down: None }
+    } else {
+        lane::AtDown::LandsUntil { until: ends }
+    };
+    assert_eq!(
+        listed,
+        [
+            (landing, lands),
+            (owners, lane::AtDown::NotOfTheRun),
+            (
+                worked,
+                lane::AtDown::SessionStops {
+                    session_since,
+                    stops_at: ends
+                }
+            ),
+        ],
+        "{grace:?}"
+    );
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    keep_once(&harness, &mut || Ok(()));
+    assert!(!is_up(&harness, "lander"), "{grace:?}");
+    let state = |unit| {
+        Tracker::new(&mut harness.store())
+            .show(unit)
+            .unwrap()
+            .0
+            .state
+    };
+    assert_eq!(
+        [landing, owners, worked].map(state),
+        [State::ReadyToLand, State::Claimed, State::Queued],
+        "{grace:?}"
+    );
+}
+
 fn waits_for_the_time_in_its_body(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let ends_at: jiff::Timestamp = unit.body.parse().unwrap();
     cx.wait_on(lane::Wait::on([tracker::On::Time(ends_at)]))?;
@@ -466,6 +690,15 @@ impl WaitedAtTheStopTime {
 #[test]
 fn a_unit_whose_wait_ends_in_the_grace_period_is_finished_and_nothing_queued_is_claimed() {
     let at_stop = WaitedAtTheStopTime::new(SignedDuration::from_mins(5));
+    let listed = at_down(&at_stop.harness, &at_stop.run);
+    let [(unit, lane::AtDown::WaitsUntil { until, .. })] = listed.as_slice() else {
+        panic!("{listed:?}");
+    };
+    assert_eq!(
+        (*unit, *until),
+        (at_stop.waited, at_stop.until + GRACE),
+        "down says it goes on if its wait ends in the grace period"
+    );
     let settled = at_stop.work_until_the_lane_stops();
     assert_eq!(settled.len(), 1, "{settled:?}");
     assert_eq!(at_stop.state_of(at_stop.waited), (State::Done, 1));
@@ -498,6 +731,11 @@ fn the_keeper_keeps_one_lane_up_through_the_grace_period_while_a_unit_waits() {
 #[test]
 fn a_wait_that_outlasts_the_grace_period_ends_with_the_lane_and_the_run_says_it_left_it() {
     let at_stop = WaitedAtTheStopTime::new(SignedDuration::from_hours(10));
+    let listed = at_down(&at_stop.harness, &at_stop.run);
+    assert!(
+        matches!(listed.as_slice(), [(unit, lane::AtDown::LeftWaiting { .. })] if *unit == at_stop.waited),
+        "{listed:?}"
+    );
     let settled = at_stop.work_until_the_lane_stops();
     assert!(settled.is_empty(), "{settled:?}");
     let stopped = at_stop.harness.clock.now();
@@ -725,7 +963,7 @@ fn up_after_down_brings_the_lanes_back_and_the_run_stays_open() {
     let mut nothing = || Ok(());
     keep_once(&harness, &mut nothing);
     Runs::new(&mut harness.store())
-        .down(true, harness.clock.now())
+        .down(Some(jiff::SignedDuration::ZERO), harness.clock.now())
         .unwrap();
     let lane = member_jobs(&harness, "lane-1").pop().unwrap();
     harness.os.set(&lane.name, exited(0));
@@ -1449,7 +1687,7 @@ fn down_keeps_the_stack_lander_while_a_lane_is_up_then_stops_it_and_closes_once_
     let harness = Harness::new();
     let run = a_run_with_a_stack_lander(&harness);
     Runs::new(&mut harness.store())
-        .down(false, harness.clock.now())
+        .down(None, harness.clock.now())
         .unwrap();
     harness.clock.advance(SignedDuration::from_mins(1));
     keep_once(&harness, &mut || Ok(()));
@@ -1474,7 +1712,7 @@ fn down_now_stops_the_stack_lander_though_a_lane_is_still_up() {
     let harness = Harness::new();
     a_run_with_a_stack_lander(&harness);
     Runs::new(&mut harness.store())
-        .down(true, harness.clock.now())
+        .down(Some(jiff::SignedDuration::ZERO), harness.clock.now())
         .unwrap();
     keep_once(&harness, &mut || Ok(()));
     assert_eq!(
@@ -1500,7 +1738,7 @@ fn a_run_stops_the_gate_its_stack_lander_left_when_no_other_takes_over_and_only_
         "a living stack lander keeps its gate"
     );
     Runs::new(&mut harness.store())
-        .down(true, harness.clock.now())
+        .down(Some(jiff::SignedDuration::ZERO), harness.clock.now())
         .unwrap();
     let lane = member_jobs(&harness, "lane-1").pop().unwrap();
     harness.os.set(&lane.name, exited(0));
@@ -1541,7 +1779,7 @@ fn a_member_another_process_saw_end_or_stopped_first_is_no_error_for_the_keeper_
         let run = a_run_with_a_stack_lander(&harness);
         keep_once(&harness, &mut || Ok(()));
         Runs::new(&mut harness.store())
-            .down(true, harness.clock.now())
+            .down(Some(jiff::SignedDuration::ZERO), harness.clock.now())
             .unwrap();
         let member = member_jobs(&harness, STACK).pop().unwrap().name;
         let os = AnotherLooksFirst::after(&harness.os, |os| {

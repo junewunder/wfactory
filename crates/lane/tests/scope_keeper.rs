@@ -243,6 +243,31 @@ fn a_scope_lander_that_dies_fast_twice_is_left_down_in_its_seat_named_by_its_sco
     let run = Runs::new(&mut harness.store()).get(run.id).unwrap();
     let why = &run.left_down[&seat].why;
     assert!(why.contains("lander.zelda died 2 times within"), "{why}");
+    let (link, _) = ready_to_land(&harness, "link");
+    let downed = run.downed(None, harness.clock.now());
+    let listed = lane::units_at_down(
+        &mut harness.store(),
+        Some(&factory_scopes()),
+        &downed,
+        harness.clock.now(),
+    )
+    .unwrap();
+    assert_eq!(
+        listed[0].at_down,
+        lane::AtDown::LandingLeft {
+            lander_down: Some(why.clone())
+        },
+        "nothing lands zelda again before the run ends"
+    );
+    assert_eq!(
+        (listed[1].unit, &listed[1].at_down),
+        (
+            link,
+            &lane::AtDown::LandsUntil {
+                until: downed.grace_ends().unwrap()
+            }
+        )
+    );
     keep_once(&harness);
     assert_eq!(member_jobs(&harness, "lander.zelda").len(), 2);
     assert_eq!(member_jobs(&harness, "lander").len(), 1);

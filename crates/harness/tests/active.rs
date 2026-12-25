@@ -220,7 +220,7 @@ fn landed_says_so_when_no_run_is_open() {
     let mut store = store_of(&world);
     ups(&mut store, 10);
     let mut runs = Runs::new(&mut store);
-    let run = runs.down(true, at(20)).unwrap();
+    let run = runs.down(Some(jiff::SignedDuration::ZERO), at(20)).unwrap();
     runs.close(&run, || at(20)).unwrap();
     drop(store);
     let ran = world.usual(&["active", "--landed"]).output().unwrap();

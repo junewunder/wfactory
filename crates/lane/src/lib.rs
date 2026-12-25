@@ -3,6 +3,7 @@
 mod add_unit;
 mod already_passed;
 mod ask_owner;
+mod at_down;
 mod attempt_steps;
 mod base_commits;
 mod began;
@@ -149,6 +150,7 @@ pub use crate::ask_owner::{
     ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, answer_in_words, ask_owner, past_answers,
     with_answers,
 };
+pub use crate::at_down::{AtDown, UnitAtDown, units_at_down};
 pub use crate::attempt_steps::{
     AttemptStep, StepKind, StepOutput, last_attempt_steps, last_failed_check,
 };

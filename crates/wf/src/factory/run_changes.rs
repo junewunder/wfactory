@@ -9,6 +9,7 @@ use super::Factory;
 use crate::cli::{DownArgs, GrantArgs, HoldArgs};
 use crate::commands::open_store;
 use crate::output::Output;
+use crate::up::DownLine;
 
 pub(super) fn resize(
     run: i64,
@@ -99,16 +100,73 @@ impl Factory {
         clock: &dyn Fn() -> Timestamp,
         out: Output,
     ) -> anyhow::Result<ExitCode> {
+        let line = if args.dry_run {
+            self.down_previewed(args, state_dir, clock())?
+        } else {
+            self.downed(os, args, acting, state_dir, clock)?
+        };
+        out.show(&line)?;
+        Ok(ExitCode::SUCCESS)
+    }
+
+    pub(super) fn down_previewed(
+        &self,
+        args: &DownArgs,
+        state_dir: &Path,
+        now: Timestamp,
+    ) -> anyhow::Result<DownLine> {
+        let live = state_dir.join(crate::commands::DATABASE_FILE);
+        if !live.exists() {
+            return Err(tracker::Error::NoOpenRun.into());
+        }
+        let (_dir, mut store) = super::in_flight::copy_of_the_state(state_dir, &live)?;
+        let run = tracker::Runs::new(&mut store)
+            .open_run()?
+            .ok_or(tracker::Error::NoOpenRun)?
+            .downed(args.grace_given(), now);
+        Ok(DownLine {
+            in_flight: lane::units_at_down(&mut store, self.scoped.as_ref(), &run, now)?,
+            in_flight_unread: None,
+            run,
+            now: args.now,
+            dry_run: true,
+            at: now,
+        })
+    }
+
+    pub(super) fn downed(
+        &self,
+        os: &dyn Os,
+        args: &DownArgs,
+        acting: &Acting,
+        state_dir: &Path,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> anyhow::Result<DownLine> {
         std::fs::create_dir_all(state_dir)?;
         let mut store = open_store(state_dir, clock())?;
+        let now = clock();
         let run = tracker::Runs::new(&mut store)
             .acting(acting)
-            .down(args.now, clock())?;
+            .down(args.grace_given(), now)?;
+        let listed = lane::units_at_down(&mut store, self.scoped.as_ref(), &run, now);
         let name = crate::up::keeper_name(&store)?;
         if let Err(error) = os.start_service(&name, false) {
             tracing::warn!(name: "down.keeper_not_started", why = %error, "down.keeper_not_started");
         }
-        out.show(&crate::up::DownLine { run, now: args.now })?;
-        Ok(ExitCode::SUCCESS)
+        let (in_flight, in_flight_unread) = match listed {
+            Ok(units) => (units, None),
+            Err(error) => {
+                tracing::warn!(name: "down.in_flight_unread", why = %error, "down.in_flight_unread");
+                (Vec::new(), Some(error.to_string()))
+            }
+        };
+        Ok(DownLine {
+            run,
+            now: args.now,
+            dry_run: false,
+            in_flight,
+            in_flight_unread,
+            at: now,
+        })
     }
 }

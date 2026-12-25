@@ -143,6 +143,19 @@ impl Run {
         self.until.is_some_and(|until| now >= until)
     }
 
+    pub fn grace_ends(&self) -> Option<Timestamp> {
+        let until = self.until?;
+        Some(until.saturating_add(self.grace).unwrap_or(until))
+    }
+
+    pub fn downed(&self, grace: Option<SignedDuration>, now: Timestamp) -> Run {
+        Run {
+            until: Some(self.until.map_or(now, |until| until.min(now))),
+            grace: grace.unwrap_or(self.grace),
+            ..self.clone()
+        }
+    }
+
     pub fn stops_claiming(&self, lane: u32, now: Timestamp) -> Option<StopsClaiming> {
         if self.ended_at.is_some() {
             Some(StopsClaiming::RunClosed)
@@ -538,21 +551,26 @@ impl<'store> Runs<'store> {
         Ok(Opened { run, new })
     }
 
-    pub fn down(&mut self, skip_grace: bool, now: Timestamp) -> Result<Run, Error> {
+    pub fn down(&mut self, grace: Option<SignedDuration>, now: Timestamp) -> Result<Run, Error> {
         let change = self.store.change()?;
         let before = open_run(change.sql())?.ok_or(Error::NoOpenRun)?;
-        let until = before.until.map_or(now, |until| until.min(now));
+        let downed = before.downed(grace, now);
         change.sql().execute(
-            "UPDATE run SET until = ?2, grace_ms = CASE WHEN ?3 THEN 0 ELSE grace_ms END WHERE id = ?1",
-            params![before.id.0, until.as_millisecond(), skip_grace],
+            "UPDATE run SET until = ?2, grace_ms = ?3 WHERE id = ?1",
+            params![
+                before.id.0,
+                downed.until.map(Timestamp::as_millisecond),
+                grace_millis(downed.grace)
+            ],
         )?;
         let run = load(change.sql(), before.id)?.ok_or(Error::NoSuchRun(before.id))?;
         change.commit()?;
         tracing::info!(
             name: "run.down",
             run = run.id.0,
-            until = %until,
-            skip_grace,
+            until = run.until.map(|until| until.to_string()),
+            grace_ms = grace_millis(run.grace),
+            grace_ms_before = grace_millis(before.grace),
             "run.down"
         );
         self.log(OwnerAction::Down, &[], Some(&before), &run);

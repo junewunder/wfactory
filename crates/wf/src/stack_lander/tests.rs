@@ -953,7 +953,9 @@ fn a_kept_stack_lander_ends_to_be_looked_at_again_once_its_run_moves_gives_it_up
             Runs::new(store).up(&up, now()).unwrap();
         },
         |store| {
-            let run = Runs::new(store).down(true, now()).unwrap();
+            let run = Runs::new(store)
+                .down(Some(jiff::SignedDuration::ZERO), now())
+                .unwrap();
             assert!(Runs::new(store).close(&run, now).unwrap());
         },
     ];
@@ -1339,7 +1341,9 @@ fn a_lander_that_ends_forgets_its_failures_unless_its_run_starts_it_again() {
         if goes_on {
             move_to(&mut store, &build('b'));
         } else {
-            let down = Runs::new(&mut store).down(true, now()).unwrap();
+            let down = Runs::new(&mut store)
+                .down(Some(jiff::SignedDuration::ZERO), now())
+                .unwrap();
             assert!(Runs::new(&mut store).close(&down, now).unwrap());
         }
         let args = StackLanderArgs {

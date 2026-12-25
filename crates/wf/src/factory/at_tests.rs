@@ -320,6 +320,7 @@ fn only_commands_that_change_the_run_or_its_units_are_planned_and_they_say_who_a
         (&["at", "list"], "not a command at takes"),
         (&["at", "1h", "--", "down"], "not a command at takes"),
         (&["up", "--dry-run"], "not a command at takes"),
+        (&["down", "--dry-run"], "not a command at takes"),
         (&["sweep"], "not a command at takes"),
         (&["up", "--lane", "2"], "--lanes"),
         (&["up", "--help"], "Usage"),
