@@ -19,27 +19,54 @@ use crate::logging::LOG_FILE;
 use crate::output::Render;
 
 pub const BACKUP_FUNCTION: &str = "backup";
-const ABOUT_FILE: &str = "backup.json";
-const BUNDLE_FILE: &str = "git.bundle";
+pub const ABOUT_FILE: &str = "backup.json";
+pub const BUNDLE_FILE: &str = "git.bundle";
 const LOCK_FILE: &str = "backup.lock";
 const SCRATCH: &str = "scratch";
-const WF_REFS: &str = "refs/wf/";
-const BRANCHES: &str = "refs/heads/";
+pub const WF_REFS: &str = "refs/wf/";
+pub const BRANCHES: &str = "refs/heads/";
 const MARGIN: u64 = 10;
-const GIT_LIMIT: Duration = Duration::from_secs(60 * 60);
+pub const GIT_LIMIT: Duration = Duration::from_secs(60 * 60);
 const LEFT_OUT: [&str; 3] = [
     "work trees, with any work in them that is not committed",
     "job output",
     "the build cache",
 ];
 
-type Refs = BTreeMap<String, String>;
+pub type Refs = BTreeMap<String, String>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MadeBy {
     Command,
     Schedule,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folders {
+    pub checkout: Vec<PathBuf>,
+    pub state_dir: Vec<PathBuf>,
+}
+
+impl Folders {
+    pub fn of(checkout: &Path, state_dir: &Path) -> anyhow::Result<Folders> {
+        Ok(Folders {
+            checkout: spellings(checkout)?,
+            state_dir: spellings(state_dir)?,
+        })
+    }
+}
+
+fn spellings(folder: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let as_named = std::path::absolute(folder)?;
+    let resolved = folder
+        .canonicalize()
+        .with_context(|| format!("cannot resolve {}", folder.display()))?;
+    let mut all = vec![as_named];
+    if !all.contains(&resolved) {
+        all.push(resolved);
+    }
+    Ok(all)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +77,8 @@ pub struct About {
     pub wf_revision: String,
     pub made_at: Timestamp,
     pub made_by: MadeBy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folders: Option<Folders>,
     pub refs: Refs,
 }
 
@@ -181,6 +210,7 @@ impl Backup<'_> {
             wf_revision: store::wfactory_rev().to_owned(),
             made_at: now,
             made_by,
+            folders: Some(Folders::of(self.root, self.state_dir)?),
             refs,
         };
         fs::write(
@@ -217,21 +247,7 @@ impl Backup<'_> {
     }
 
     fn refs(&self, git: &Git<'_>) -> anyhow::Result<Refs> {
-        let of_units = format!("{BRANCHES}{}", tracker::BRANCH_PREFIX);
-        let listed = git.run(
-            self.root,
-            &[
-                "for-each-ref",
-                "--format=%(objectname) %(refname)",
-                &of_units,
-                WF_REFS,
-            ],
-        )?;
-        Ok(listed
-            .lines()
-            .filter_map(|line| line.split_once(' '))
-            .map(|(commit, name)| (name.to_owned(), commit.to_owned()))
-            .collect())
+        refs_in(self.root, git)
     }
 
     fn needed(&self, git: &Git<'_>, schema: i64, refs: &Refs) -> anyhow::Result<u64> {
@@ -376,6 +392,24 @@ impl Backup<'_> {
     }
 }
 
+pub fn refs_in(root: &Path, git: &Git<'_>) -> anyhow::Result<Refs> {
+    let of_units = format!("{BRANCHES}{}", tracker::BRANCH_PREFIX);
+    let listed = git.run(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            &of_units,
+            WF_REFS,
+        ],
+    )?;
+    Ok(listed
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(commit, name)| (name.to_owned(), commit.to_owned()))
+        .collect())
+}
+
 fn refs_kept(state_copy: &Path, schema: i64, scratch: &Path, refs: Refs) -> anyhow::Result<Refs> {
     let units = if schema == store::SCHEMA_VERSION {
         Store::open_to_read(state_copy)?
@@ -411,7 +445,7 @@ fn kept_for_units(mut store: Store, refs: Refs) -> anyhow::Result<Refs> {
     Ok(kept)
 }
 
-fn one_a_line(lines: impl IntoIterator<Item = impl AsRef<str>>) -> String {
+pub fn one_a_line(lines: impl IntoIterator<Item = impl AsRef<str>>) -> String {
     lines
         .into_iter()
         .flat_map(|line| [line.as_ref().to_owned(), String::from("\n")])
@@ -443,11 +477,11 @@ fn about(folder: &Path) -> Option<About> {
     serde_json::from_slice(&fs::read(folder.join(ABOUT_FILE)).ok()?).ok()
 }
 
-fn remove_if_there(dir: &Path) -> anyhow::Result<()> {
+pub fn remove_if_there(dir: &Path) -> anyhow::Result<()> {
     match fs::remove_dir_all(dir) {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error).with_context(|| {
             format!(
-                "cannot remove {}, which an earlier backup left",
+                "cannot remove {}, which an earlier command left",
                 dir.display()
             )
         }),

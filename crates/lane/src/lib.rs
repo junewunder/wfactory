@@ -349,7 +349,7 @@ pub use crate::stack_lander::{
     FAILED_LOOKS_BORNE, Gated, KEPT_STILL_AT_MOST, KEPT_STILL_DIR, MOST_TRIES_AT_A_CONFLICT,
     QUICK_CHECK_PASSED_ON, SOLVED_CONFLICTS_DIR, STACK_LANDER_CONFLICTS_TREE, STACK_LANDER_DIR,
     STACK_LANDER_STATUS, STACK_LANDER_TREE, Settling, StackGate, StackLanded, StackLander,
-    StackRound, ToGate, ToSettle, Turn, fence_around,
+    StackRound, ToGate, ToSettle, Turn, fence_around, remove_stack_lander_builds,
 };
 pub use crate::stack_toolchain::STACK_TOOLCHAIN_FILE;
 pub use crate::start::{
@@ -398,7 +398,8 @@ pub use crate::work::{
     Watched, attempt_of_job, end_waits_left_open, ended_by_its_silence_limit, expected_length,
     expected_length_under, expire_claims_of_gone_holders, expire_lapsed, finishes_waits,
     hold_keeper, hold_lander, hold_name, hold_session, hold_stack_lander, holder_gone, lander_gone,
-    session_is_served, stops_claiming, tidy, usage_pause, work, work_one, work_tree_of,
+    sees_a_lander, session_is_served, stops_claiming, tidy, usage_pause, work, work_one,
+    work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Rebase, TreesHeld, Workspace, hold_trees};
 pub use cache::{entry_of, state_of};

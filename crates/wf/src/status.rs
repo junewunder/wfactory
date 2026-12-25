@@ -24,6 +24,7 @@ mod faults;
 mod held_back;
 mod look;
 mod looks;
+mod no_lander;
 mod not_written;
 mod outside;
 mod page;
@@ -34,6 +35,7 @@ pub use attended::{AttendedLine, AttendsShown};
 pub use faults::Fault;
 pub use look::Look;
 pub use looks::{FailedLookLine, GithubSignIn, LandingQueueFull};
+pub use no_lander::{NoLander, no_lander_for};
 pub use not_written::{LOG_LIMIT, NotWritten};
 pub use outside::{AsksBriefly, NotRead, OUTSIDE_LIMIT, SERVICE_READS, part, within};
 pub use page::{LANDED_ON_THE_PAGE, Page, Shows, write as write_page};
@@ -115,6 +117,8 @@ pub struct NeedsTheOwner {
     pub low_disk: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github_sign_in: Option<GithubSignIn>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub no_lander: Vec<NoLander>,
     pub questions: Vec<AskedLine>,
     pub stuck: Vec<StuckLine>,
 }
@@ -1084,6 +1088,7 @@ impl Render for Status {
                 && owner.stuck.is_empty()
                 && !owner.low_disk
                 && owner.github_sign_in.is_none()
+                && owner.no_lander.is_empty()
             {
                 "nothing waits on the owner\n"
             } else {
@@ -1098,6 +1103,9 @@ impl Render for Status {
         }
         if let Some(sign_in) = &owner.github_sign_in {
             text.push_str(&sign_in.line());
+        }
+        for line in &owner.no_lander {
+            text.push_str(&format!("  {}\n", line.says()));
         }
         for asked in &owner.questions {
             text.push_str(&format!(
@@ -1441,6 +1449,7 @@ fn needs_the_owner(
     store: &mut Store,
     stranded_run: Option<StrandedRun>,
     low_disk: bool,
+    no_lander: Vec<NoLander>,
 ) -> anyhow::Result<NeedsTheOwner> {
     let graph = WaitGraph::read(store.sql()?)?;
     let questions = Tracker::new(store)
@@ -1484,6 +1493,7 @@ fn needs_the_owner(
         stuck,
         low_disk,
         github_sign_in: None,
+        no_lander,
     })
 }
 
@@ -1695,7 +1705,8 @@ pub fn status(
         .as_ref()
         .and_then(|run| StrandedRun::of(run, store::SCHEMA_VERSION));
     let needs_the_owner = part("needs_the_owner", || {
-        needs_the_owner(store, stranded_run, disk.needs_owner())
+        let no_lander = no_lander::no_landers(store, landers, run.as_ref())?;
+        needs_the_owner(store, stranded_run, disk.needs_owner(), no_lander)
     })?;
     let broken_branch = tracker::broken_branch(store.sql()?)?;
     let mut waits = part("waits", || waits(store, now))?;

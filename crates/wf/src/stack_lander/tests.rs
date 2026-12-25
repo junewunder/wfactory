@@ -21,7 +21,10 @@ use store::Store;
 use tracker::{RunId, Runs, Up};
 use uuid::Uuid;
 
-use super::{GateJobs, KeptBy, NOT_SET_UP, NamedTests, SettlesConflicts, hold, land};
+use super::{
+    GateJobs, KeptBy, LeftBuilds, NOT_SET_UP, NamedTests, SettlesConflicts,
+    give_back_what_was_left, hold, land, land_and_give_back,
+};
 use crate::cli::StackLanderArgs;
 use crate::output::{Output, Render};
 
@@ -1757,4 +1760,169 @@ fn status_says_why_the_command_that_settles_conflicts_cannot_run_until_the_lande
     assert!(reason.contains("cannot open the state"), "{reason}");
     drop(settler);
     assert_eq!(faults(&fixture, now(), "settle_command"), []);
+}
+
+const BUILT: usize = 1 << 20;
+
+fn built_in_its_trees(fixture: &Fixture) -> [PathBuf; 2] {
+    [lane::STACK_LANDER_TREE, lane::STACK_LANDER_CONFLICTS_TREE].map(|name| {
+        let tree = fixture.path(lane::STACK_LANDER_DIR).join(name);
+        let target = tree.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        git(&tree, &["init", "-q"]);
+        std::fs::write(tree.join(".gitignore"), "target/\n").unwrap();
+        std::fs::write(tree.join("kept.txt"), "text").unwrap();
+        std::fs::write(target.join("built"), vec![7; BUILT]).unwrap();
+        target
+    })
+}
+
+fn gives_it_up(store: &mut Store) {
+    let up = Up {
+        stack_lander: Some(false),
+        ..Up::default()
+    };
+    Runs::new(store).up(&up, now()).unwrap();
+}
+
+fn closes(store: &mut Store) {
+    let down = Runs::new(store)
+        .down(Some(SignedDuration::ZERO), now())
+        .unwrap();
+    assert!(Runs::new(store).close(&down, now).unwrap());
+}
+
+#[derive(Default, Clone)]
+struct BytesFreed(Arc<Mutex<Vec<u64>>>);
+
+impl tracing::field::Visit for BytesFreed {
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        if field.name() == "bytes_freed" {
+            self.0.lock().unwrap().push(value);
+        }
+    }
+
+    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for BytesFreed {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if event.metadata().name() == "stack_lander.gave_back_builds" {
+            event.record(&mut self.clone());
+        }
+    }
+}
+
+#[test]
+fn a_stack_lander_gives_back_its_builds_only_when_its_run_keeps_none_any_more() {
+    type Change = fn(&mut Store);
+    let changes: [(Change, bool); 3] = [
+        (gives_it_up, true),
+        (closes, true),
+        (|store| move_to(store, &build('b')), false),
+    ];
+    for (change, gives_back) in changes {
+        let mut fixture = Fixture::new();
+        let mut store = fixture.store();
+        fixture.kept_by = Some(kept_on(&mut store, &build('a')));
+        let targets = built_in_its_trees(&fixture);
+        let held = lane::hold_stack_lander(fixture.dir.path(), "main").unwrap();
+        change(&mut store);
+        let mut lander = fixture.lander("[]").reads_disk_with(|_| {
+            Ok(os::Disk {
+                free: 500 << 30,
+                total: 1000 << 30,
+            })
+        });
+        let freed = BytesFreed::default();
+        let ended = test_log::captured_by(freed.clone(), || {
+            land_and_give_back(
+                &held,
+                &mut lander,
+                None,
+                &mut fixture.jobs(&mut store, &now),
+                &StackLanderArgs {
+                    once: false,
+                    idle: MOMENT,
+                    most: 16,
+                    run: None,
+                },
+                Output::of(false),
+            )
+        });
+        assert_eq!(ended.unwrap(), ExitCode::from(os::LOOK_AGAIN_EXIT));
+        for target in targets {
+            assert_eq!(target.exists(), !gives_back, "{}", target.display());
+            assert!(target.with_file_name("kept.txt").exists());
+        }
+        let freed = freed.0.lock().unwrap();
+        assert_eq!(freed.len(), if gives_back { 2 } else { 0 });
+        assert!(
+            freed.iter().all(|bytes| *bytes >= BUILT as u64),
+            "{freed:?}"
+        );
+    }
+}
+
+fn left_builds_of(fixture: &Fixture) -> LeftBuilds {
+    let state_dir = fixture.dir.path().to_path_buf();
+    LeftBuilds::new(move || {
+        let os = Scripted::new();
+        os.on_stop(|_| Some(ended(How::Signaled { signal: TERM })));
+        give_back_what_was_left(&state_dir, "main", &os, MOMENT)
+    })
+}
+
+#[test]
+fn the_keeper_gives_back_what_a_killed_stack_lander_left_once_its_run_keeps_none() {
+    for closed in [false, true] {
+        let fixture = Fixture::new();
+        fixture.os.on_start(|_| vec![running()]);
+        let mut store = fixture.store();
+        let run = kept_on(&mut store, &build('a')).run;
+        let targets = built_in_its_trees(&fixture);
+        std::fs::create_dir_all(fixture.path("jobs")).unwrap();
+        let gate = gate_left_under(&fixture, &mut store, STACK_GATE_TAG);
+        let mut left = left_builds_of(&fixture);
+        left.look(&mut store, &lane::Kept::Keeping(run));
+        left.waits();
+        assert!(
+            targets.iter().all(|target| target.exists()),
+            "the run starts a stack lander again"
+        );
+        if closed {
+            closes(&mut store);
+            left.look(&mut store, &lane::Kept::Closed(run));
+        } else {
+            gives_it_up(&mut store);
+            left.look(&mut store, &lane::Kept::Keeping(run));
+            left.waits();
+        }
+        assert!(!targets.iter().any(|target| target.exists()));
+        let (gate, _) = Jobs::new(&mut store, &fixture.os).show(gate).unwrap();
+        assert_eq!(
+            gate.state,
+            State::Stopped,
+            "no job builds in a tree it empties"
+        );
+    }
+}
+
+#[test]
+fn nothing_is_given_back_while_another_process_holds_the_stack_landers_lock() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let run = kept_on(&mut store, &build('a')).run;
+    gives_it_up(&mut store);
+    let targets = built_in_its_trees(&fixture);
+    let by_another = lane::hold_stack_lander(fixture.dir.path(), "main").unwrap();
+    let mut left = left_builds_of(&fixture);
+    left.look(&mut store, &lane::Kept::Keeping(run));
+    left.waits();
+    assert!(targets.iter().all(|target| target.exists()));
+    drop(by_another);
+    let mut next_keeper = left_builds_of(&fixture);
+    next_keeper.look(&mut store, &lane::Kept::Keeping(run));
+    next_keeper.waits();
+    assert!(!targets.iter().any(|target| target.exists()));
 }

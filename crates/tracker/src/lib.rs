@@ -47,6 +47,7 @@ mod play;
 mod probes;
 mod questions;
 mod requeues;
+mod restored;
 mod runs;
 mod schedule;
 mod scope_seats;
@@ -121,7 +122,7 @@ pub use crate::goal_lanes::{
 pub use crate::grants::{Grant, Grantable, NotGranted, grants_used};
 pub use crate::held_watch::HELD_LONG;
 pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
-pub use crate::lander_takes::{LanderTakes, scopes_to_land};
+pub use crate::lander_takes::{HandedToALander, LanderTakes, handed_to_a_lander, scopes_to_land};
 pub use crate::landing_watch::{LandingWatch, StalledLanding, stalled_landing};
 pub use crate::landings::{LandingStep, landings, unanswered_pushes};
 pub use crate::lane_waits::{
@@ -164,6 +165,7 @@ pub use crate::questions::{
     past_answers, same_question,
 };
 pub use crate::requeues::Requeued;
+pub use crate::restored::{HandedBack, settle_restored};
 pub use crate::runs::open_run as open_run_in;
 pub use crate::runs::{
     DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunEnvironment,

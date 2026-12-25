@@ -1340,10 +1340,14 @@ fn a_session_runs_on_and_lands_during_a_hold_and_the_free_lane_claims_again_afte
         (&"owner".into(), &"a game".into())
     );
     kept.json(&["tracker", "unpark", "2"]);
-    until(&kept, "the free lane runs", || kept.member(2).is_some());
-    let free = kept.running_member(2);
+    let holder: String = kept.read("SELECT holder FROM unit WHERE id = 1");
+    let free_seat = if holder == "lane-1" { 2 } else { 1 };
+    until(&kept, "the free lane runs", || {
+        kept.member(free_seat).is_some()
+    });
+    let free = kept.running_member(free_seat);
     until(&kept, "the free lane looks twice at the hold", || {
-        kept.times_logged_by_lane("lane-2", "lane.claims_held") >= 2
+        kept.times_logged_by_lane(&format!("lane-{free_seat}"), "lane.claims_held") >= 2
     });
     kept.release_only("slugify");
     until(&kept, "the unit in flight lands during the hold", || {
@@ -1357,7 +1361,11 @@ fn a_session_runs_on_and_lands_during_a_hold_and_the_free_lane_claims_again_afte
         kept.started("clamp")
     });
     assert!(kept.status()["held_by_hand"].is_null());
-    assert_eq!(kept.running_member(2), free, "the hold restarted no lane");
+    assert_eq!(
+        kept.running_member(free_seat),
+        free,
+        "the hold restarted no lane"
+    );
 }
 
 #[test]

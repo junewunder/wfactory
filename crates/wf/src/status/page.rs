@@ -182,6 +182,7 @@ impl<'a> Page<'a> {
             .collect();
         html.markup("<section id=\"waits\"><h2>Waits for you</h2>\n");
         if faults.is_empty()
+            && owner.no_lander.is_empty()
             && owner.questions.is_empty()
             && moved_by_the_owner.is_empty()
             && owner.stuck.is_empty()
@@ -189,6 +190,7 @@ impl<'a> Page<'a> {
             html.markup("<p>Nothing waits for you.</p>");
         }
         self.faults(html, &faults);
+        self.no_lander(html);
         for asked in &owner.questions {
             self.question(html, asked);
         }
@@ -232,6 +234,23 @@ impl<'a> Page<'a> {
                 .markup("</span>")
                 .quiet(&self.since(fault.since));
             self.said(html, &fault.reason);
+            html.markup("</li>\n");
+        }
+        html.markup("</ul>\n");
+    }
+
+    fn no_lander(&self, html: &mut Html) {
+        let lines = &self.status.needs_the_owner.no_lander;
+        if lines.is_empty() {
+            return;
+        }
+        html.markup("<ul class=\"items\">\n");
+        for line in lines {
+            html.markup("<li><span class=\"title\">")
+                .text(&format!("{}, and no lander runs", line.waiting()))
+                .markup("</span>")
+                .quiet(&self.since(line.since));
+            self.said(html, &line.what_to_do());
             html.markup("</li>\n");
         }
         html.markup("</ul>\n");

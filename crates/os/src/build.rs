@@ -39,10 +39,18 @@ impl Build {
             why: error.to_string(),
         };
         let mut file = std::fs::File::open(path).map_err(unread)?;
-        if is_the_running_image(&file) {
+        if is_the_running_image(file.metadata()) {
             return Build::running();
         }
         Build::read_whole(&mut file).map_err(unread)
+    }
+
+    pub fn of_program_to_start(path: &Path) -> Result<Build, BuildUnread> {
+        if is_the_running_image(std::fs::metadata(path)) {
+            Build::running()
+        } else {
+            Build::of_file(path)
+        }
     }
 
     pub(crate) fn read_whole(file: &mut impl Read) -> std::io::Result<Build> {
@@ -112,10 +120,10 @@ impl std::fmt::Display for Build {
     }
 }
 
-fn is_the_running_image(file: &std::fs::File) -> bool {
+fn is_the_running_image(found: std::io::Result<std::fs::Metadata>) -> bool {
     let which = |found: std::fs::Metadata| (found.dev(), found.ino());
-    match (file.metadata(), std::fs::metadata(RUNNING_IMAGE)) {
-        (Ok(file), Ok(running)) => which(file) == which(running),
+    match (found, std::fs::metadata(RUNNING_IMAGE)) {
+        (Ok(found), Ok(running)) => which(found) == which(running),
         _ => false,
     }
 }
@@ -135,7 +143,7 @@ fn read_running() -> Result<Build, BuildUnread> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BUILD_HEX_DIGITS, Build};
+    use super::{BUILD_HEX_DIGITS, Build, is_the_running_image};
 
     #[test]
     fn a_build_is_the_sha_256_of_the_image_shown_by_its_first_twelve_digits() {
@@ -162,7 +170,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let copy = dir.path().join("copy");
         std::fs::copy(&running, &copy).unwrap();
-        let is_it = |path| super::is_the_running_image(&std::fs::File::open(path).unwrap());
+        let is_it = |path| is_the_running_image(std::fs::metadata(path));
         assert!(is_it(&running));
         assert!(!is_it(&copy));
         assert_eq!(
@@ -179,5 +187,26 @@ mod tests {
             Build::of_file(std::path::Path::new(super::RUNNING_IMAGE)).unwrap(),
             first
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_program_to_start_is_read_again_only_when_it_is_not_the_running_image() {
+        let running = std::fs::read_link(super::RUNNING_IMAGE).unwrap();
+        assert!(is_the_running_image(std::fs::metadata(&running)));
+        assert_eq!(
+            Build::of_program_to_start(&running).unwrap(),
+            Build::running().unwrap()
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let installed = dir.path().join("factory");
+        std::fs::write(&installed, "another build").unwrap();
+        assert!(!is_the_running_image(std::fs::metadata(&installed)));
+        assert_eq!(
+            Build::of_program_to_start(&installed).unwrap(),
+            Build::of(b"another build")
+        );
+        assert!(Build::of_program_to_start(&dir.path().join("gone")).is_err());
     }
 }

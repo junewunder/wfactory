@@ -31,6 +31,7 @@ use crate::{Error, Gh, Merges, Repo};
 
 mod by_named_tests;
 mod conflicts;
+mod gives_back;
 mod kept_still;
 mod moved;
 mod solved_before;
@@ -41,6 +42,7 @@ pub use conflicts::{
     ConflictSettler, Conflicts, FAILED_LOOKS_BORNE, MOST_TRIES_AT_A_CONFLICT,
     STACK_LANDER_CONFLICTS_TREE, Settling, ToSettle, Turn,
 };
+pub use gives_back::remove_stack_lander_builds;
 use kept_still::KeptStill;
 pub use kept_still::{KEPT_STILL_AT_MOST, KEPT_STILL_DIR};
 use moved::Lands;
@@ -1216,14 +1218,6 @@ impl StackLander {
         self.state_dir.join(STACK_LANDER_DIR).join(self.tree_name)
     }
 
-    fn is_a_work_tree(&self, tree: &Path) -> Result<bool, Error> {
-        let Ok(at) = tree.canonicalize() else {
-            return Ok(false);
-        };
-        let top = self.git.ran(&at, &["rev-parse", "--show-toplevel"])?;
-        Ok(top.code == Some(0) && Path::new(top.stdout.trim_end()) == at)
-    }
-
     fn fetched_tip(&self) -> Result<String, ToolError> {
         let root = &self.repo.root;
         self.git.run(root, &["fetch", "-q", &self.repo.remote])?;
@@ -1235,7 +1229,7 @@ impl StackLander {
         let root = &self.repo.root;
         let base = self.fetched_tip()?;
         let tree = self.tree();
-        if !self.is_a_work_tree(&tree)? {
+        if !is_a_work_tree(&self.git, &tree)? {
             let trees = hold_trees(&self.state_dir)?;
             remove_work_tree(&trees, &self.git, root, &tree)?;
             self.git.run(root, &["worktree", "prune"])?;
@@ -1264,7 +1258,7 @@ impl StackLander {
         let low_on_disk =
             (self.read_disk)(&self.state_dir).is_ok_and(|disk| DiskSpace::from(disk).needs_owner());
         let tree = self.tree();
-        if !(low_on_disk || may_be_past_the_bound) || !self.is_a_work_tree(&tree)? {
+        if !(low_on_disk || may_be_past_the_bound) || !is_a_work_tree(&self.git, &tree)? {
             return Ok(());
         }
         let ignored = IgnoredFiles::of(&self.git, &tree)?;
@@ -1911,6 +1905,14 @@ impl StackLander {
             None => output,
         }
     }
+}
+
+fn is_a_work_tree(git: &Git, tree: &Path) -> Result<bool, Error> {
+    let Ok(at) = tree.canonicalize() else {
+        return Ok(false);
+    };
+    let top = git.ran(&at, &["rev-parse", "--show-toplevel"])?;
+    Ok(top.code == Some(0) && Path::new(top.stdout.trim_end()) == at)
 }
 
 fn merged_onto_the_branch(head: &str, branch: &str) -> String {
