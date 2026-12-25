@@ -264,6 +264,10 @@ pub enum Error {
     )]
     RunStoppedInTheWait(crate::RunId),
     #[error(
+        "unit {unit} was taken after up replayed what is in flight, so up has not seen what the move does to it and moved nothing: replay again, then move"
+    )]
+    TakenSinceTheReplay { unit: UnitId },
+    #[error(
         "the stop time {0} passed before up could move the lanes, so up moved nothing. Run up again with a later --until"
     )]
     StopTimePassedInTheWait(jiff::Timestamp),

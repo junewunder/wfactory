@@ -12,10 +12,11 @@ use crate::landings::LANDED;
 use crate::needs::{IN_FLIGHT, NEEDS_MET, WAITING_ON_BROKEN_BASE};
 use crate::probes::OWNER_PROBE;
 use crate::questions::load_question;
+use crate::run_move::held_for_a_move;
 use crate::wait_input::{WaitRow, open_waits, read_wait_input};
 use crate::{
     Claim, Error, Hold, Keeps, On, Probed, QUEUE_ORDER, QuestionOption, QuestionRef, Resolution,
-    TAKEN, Tracker, UnitId, apply, label_params, lease_until, load,
+    TAKEN, Tracker, UnitId, Wait, apply, label_params, lease_until, load,
 };
 
 pub const WAIT_STEP: &str = "wait";
@@ -709,6 +710,7 @@ pub enum Resume {
     Resumed(Box<Claim>),
     ReadyUnderOtherLabels { ready: u32 },
     NoneReady,
+    RunMoves { to: os::Build },
 }
 
 impl Tracker<'_> {
@@ -742,7 +744,11 @@ impl Tracker<'_> {
     ) -> Result<Resume, Error> {
         let until = lease_until(now, ttl)?;
         let (only, not) = label_params(&self.labels);
+        let works_on = self.works_on.clone();
         let mut change = self.begin()?;
+        if let Some(Wait::RunMoves { to }) = held_for_a_move(change.sql(), works_on.as_ref())? {
+            return Ok(Resume::RunMoves { to });
+        }
         let ready = waiting_taken(change.sql(), &only, &not, now)?
             .into_iter()
             .find(|waiting| waiting.over);

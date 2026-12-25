@@ -376,6 +376,13 @@ impl<'a> Page<'a> {
             html.quiet(&format!("{} holds new claims until {ends}", held.by));
             self.said(html, super::why_held(held));
         }
+        if let Some(moving) = status.run.as_ref().and_then(|run| run.moving.as_ref()) {
+            html.quiet(&format!(
+                "Lanes and landers hold still for a move to wf build {}, since {}",
+                moving.to,
+                self.at(moving.since)
+            ));
+        }
         if let Some(held) = &status.claims_held {
             html.quiet(&format!(
                 "Lanes take nothing new until {} at the latest",

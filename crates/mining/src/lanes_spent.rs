@@ -29,6 +29,7 @@ pub enum Idle {
     FinishesWaits,
     StopsClaiming,
     ClaimsHeld,
+    RunMoves,
     NothingFits,
     OnlyOtherLabels,
     NoReason,
@@ -51,6 +52,7 @@ impl Idle {
             }
             Idle::StopsClaiming => "lane.stops_claiming",
             Idle::ClaimsHeld => "lane.claims_held",
+            Idle::RunMoves => "lane.run_moves",
             Idle::NothingFits => "lane.nothing_fits",
             Idle::OnlyOtherLabels => "lane.only_other_labels",
             Idle::NoReason => return None,

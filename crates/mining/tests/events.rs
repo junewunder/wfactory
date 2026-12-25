@@ -328,6 +328,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "up.last_way_back_not_removed",
     "up.look_failed",
     "up.no_way_back",
+    "up.replays_again",
     "up.unit_carried",
     "up.way_back_not_retracted",
     "update.tree_kept",

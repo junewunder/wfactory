@@ -43,8 +43,8 @@ impl KeptBy {
             Some("its run is closed")
         } else if !run.stack_lander {
             Some("its run no longer keeps a stack lander")
-        } else if !run.on_build(&self.build) {
-            Some("its run moved to another wf build, which starts it again")
+        } else if run.leaves_behind(&self.build).is_some() {
+            Some("its run moves to another wf build, which starts it again")
         } else if self.started_before(run.environment.as_ref()) {
             Some("its run passes on another environment, and starts it again with that")
         } else {

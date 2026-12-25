@@ -5167,6 +5167,58 @@ fn status_says_that_claims_are_held_and_reports_no_idle_lane_for_it_then_or_righ
 }
 
 #[test]
+fn status_says_lanes_hold_still_for_a_move_until_the_keeper_takes_the_run_there() {
+    let db = Db::new();
+    let mut store = db.store();
+    add(&mut store, "Repair parser", &[], 0);
+    up_with_lanes(&mut store, 3, 1);
+    let (first, next) = (os::Build::of(b"first"), os::Build::of(b"next"));
+    let run = Runs::new(&mut store).open_run().unwrap().unwrap();
+    Runs::new(&mut store)
+        .move_to_build(&run, &first, || at(4000))
+        .unwrap();
+    let onto = tracker::Onto {
+        build: next.clone(),
+        replayed: None,
+    };
+    let told = Runs::new(&mut store)
+        .onto(onto)
+        .up(&Up::default(), at(4100))
+        .unwrap()
+        .run;
+    let shown = with_all_work_listed(&mut store, &[], 9000);
+    let text = crate::output::Render::human(&shown);
+    let holds = format!(
+        "lanes and landers hold still for a move to wf build {next}, told by up at {}",
+        super::clock_time(at(4100))
+    );
+    for part in [
+        format!("  {holds}. "),
+        String::from("run up again from that wf build"),
+        format!("idle: {holds}"),
+    ] {
+        assert!(text.contains(&part), "{part}: {text}");
+    }
+    assert!(
+        shown
+            .faults
+            .iter()
+            .any(|fault| fault.key == "idle_with_work"),
+        "a move that nothing ends is still reported: {:?}",
+        shown.faults
+    );
+    assert_eq!(
+        serde_json::to_value(&shown).unwrap()["run"]["moving"],
+        json!({"to": next, "since": at(4100)})
+    );
+    Runs::new(&mut store)
+        .move_to_build(&told, &next, || at(9000))
+        .unwrap();
+    let text = crate::output::Render::human(&with_all_work_listed(&mut store, &[], 9001));
+    assert!(!text.contains("hold still"), "{text}");
+}
+
+#[test]
 fn status_names_a_hold_set_by_hand_who_set_it_and_why_and_reports_no_idle_lane_for_it() {
     let db = Db::new();
     let mut store = db.store();

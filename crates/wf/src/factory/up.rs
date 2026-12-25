@@ -13,6 +13,21 @@ use crate::cli::UpArgs;
 use crate::output::Output;
 use crate::up::Upped;
 
+pub(super) const REPLAYS_BEFORE_UP_GIVES_UP: u32 = 10;
+
+fn was_taken_since_the_replay(error: &anyhow::Error) -> bool {
+    let of_the_tracker =
+        |error: &tracker::Error| matches!(error, tracker::Error::TakenSinceTheReplay { .. });
+    match error.downcast_ref::<store::Error>() {
+        Some(store::Error::BeforeTheMove(why)) => why
+            .downcast_ref::<tracker::Error>()
+            .is_some_and(of_the_tracker),
+        _ => error
+            .downcast_ref::<tracker::Error>()
+            .is_some_and(of_the_tracker),
+    }
+}
+
 impl Factory {
     pub(super) fn up(
         &self,
@@ -196,9 +211,25 @@ impl Factory {
             }
             Ok(())
         };
+        let look_or_hand_back = |changes: crate::up::EnvironmentChanges| match look(changes.clone())
+        {
+            Err(error) if args.hand_back => {
+                tracing::warn!(name: "up.in_flight_unknown", why = %error, "up.in_flight_unknown");
+                Ok((
+                    crate::up::InFlight {
+                        changes,
+                        ..crate::up::InFlight::default()
+                    },
+                    false,
+                ))
+            }
+            looked => looked
+                .map(|in_flight| (in_flight, true))
+                .context(crate::up::PREVIEW_FAILED),
+        };
         let looked_at = clock.now();
-        let first = match look(settings.changes.clone()) {
-            Ok(first) => {
+        let first = match look_or_hand_back(settings.changes.clone())? {
+            (first, true) => {
                 let names_lanes = by_kind || args.lanes.is_some();
                 if first.run.is_none() && !names_lanes && !args.dry_run {
                     return Err(tracker::Error::FirstUpNeedsLanes.into());
@@ -208,36 +239,32 @@ impl Factory {
                 }
                 first
             }
-            Err(error) if args.hand_back => {
-                tracing::warn!(name: "up.in_flight_unknown", why = %error, "up.in_flight_unknown");
-                crate::up::InFlight {
-                    changes: settings.changes,
-                    ..crate::up::InFlight::default()
-                }
-            }
-            Err(error) => return Err(error.context(crate::up::PREVIEW_FAILED)),
+            (unknown, false) => unknown,
         };
-        let claims = std::cell::RefCell::new(None);
-        let (mut in_flight, waited) = match args.when_quiet {
+        let claims = std::cell::RefCell::new(None::<lane::ClaimHold<'_>>);
+        let look_again = || {
+            if let Some(claims) = claims.borrow_mut().as_mut() {
+                claims.still_waits();
+            }
+            look(self.settings_that_change(os, &state_dir, args)?.changes)
+        };
+        let limit_ends = args
+            .when_quiet
+            .map(|limit| asked_at.saturating_add(limit))
+            .transpose()?;
+        let gives_up_at = limit_ends.map(|limit_ends| match until {
+            tracker::StopTime::At(stop) => limit_ends.min(stop),
+            tracker::StopTime::Clear | tracker::StopTime::Keep => limit_ends,
+        });
+        let (mut in_flight, mut waited) = match gives_up_at {
             None => (first, None),
-            Some(limit) => {
-                let limit_ends = asked_at.saturating_add(limit)?;
-                let give_up_at = match until {
-                    tracker::StopTime::At(stop) => limit_ends.min(stop),
-                    tracker::StopTime::Clear | tracker::StopTime::Keep => limit_ends,
-                };
+            Some(give_up_at) => {
                 if args.hold_claims {
                     let why = crate::up::why_claims_are_held(&first, &build);
                     claims.replace(Some(lane::ClaimHold::begin(
                         &state_dir, &why, give_up_at, clock,
                     )?));
                 }
-                let look_again = || {
-                    if let Some(claims) = claims.borrow_mut().as_mut() {
-                        claims.still_waits();
-                    }
-                    look(self.settings_that_change(os, &state_dir, args)?.changes)
-                };
                 let (mut in_flight, waited) =
                     crate::up::when_quiet((first, looked_at), &look_again, give_up_at, clock)
                         .context(crate::up::PREVIEW_FAILED)?;
@@ -255,19 +282,20 @@ impl Factory {
                 (in_flight, Some(waited))
             }
         };
-        let now = clock.now();
-        let sign_ins_until = |stop| {
+        let sign_ins_until = |stop, now| {
             self.worker_sign_ins(root, services_env)
                 .into_iter()
                 .filter_map(|(plan, sign_in)| crate::up::SignInLine::of(plan, sign_in, stop, now))
                 .collect::<Vec<_>>()
         };
-        let stop = match until {
+        let stops_at = |in_flight: &crate::up::InFlight| match until {
             tracker::StopTime::At(at) => Some(at),
             tracker::StopTime::Clear => None,
             tracker::StopTime::Keep => in_flight.run.as_ref().and_then(|run| run.until),
         };
         if args.dry_run {
+            let now = clock.now();
+            let stop = stops_at(&in_flight);
             let was_set = std::mem::take(&mut in_flight.session_settings);
             return Ok(Upped::Previewed(
                 in_flight
@@ -275,78 +303,119 @@ impl Factory {
                         build,
                         lingering,
                         sign_in_lost_at_reboot,
-                        sign_ins_until(stop),
+                        sign_ins_until(stop, now),
                         now,
                     )
                     .telling_how_to_settle(settings.how_to_settle)
                     .telling_session_settings(&up.session_settings, &was_set),
             ));
         }
-        if let Some(run) = waited.and_then(|waited| waited.stopped(in_flight.run.as_ref(), now)) {
-            return Err(tracker::Error::RunStoppedInTheWait(run).into());
-        }
-        if waited.is_some()
-            && let Some(refused) = self.settings_that_change(os, &state_dir, args)?.refused
-        {
-            anyhow::bail!(refused);
-        }
-        if waited.is_some() {
-            refuse_ungranted(&in_flight, now)?;
-        }
-        if in_flight.holds_up() > 0 && !args.hand_back {
-            return Ok(Upped::HeldUp(in_flight.line(
-                build,
-                lingering,
-                sign_in_lost_at_reboot,
-                sign_ins_until(stop),
-                now,
-            )));
-        }
-        if let Some(until) = waited.and_then(|_| until.passed(now)) {
-            return Err(tracker::Error::StopTimePassedInTheWait(until).into());
-        }
-        let mut image = crate::run_image::copy(&state_dir, &build, exe)?;
-        let running_keeper = crate::up::open_runs_keeper(&state_dir)?;
-        let mut leaving =
-            crate::way_back::Leaving::new(&image, os, clock, &state_dir, running_keeper);
-        let moved = (|| {
-            let mut store =
-                crate::commands::open_store_to_move_the_run(&state_dir, now, |standing| {
-                    leaving.leave(standing, &build)
-                })?;
-            if store.migrated_on_open() {
-                leaving.may_have_left();
-                crate::up::warn_about_older_wf();
+        let mut replays = 1;
+        let (now, (opened, name, started, environment, mut store), (way_back, no_way_back)) = loop {
+            let now = clock.now();
+            if let Some(run) = waited.and_then(|waited| waited.stopped(in_flight.run.as_ref(), now))
+            {
+                return Err(tracker::Error::RunStoppedInTheWait(run).into());
             }
-            let mut runs = tracker::Runs::new(&mut store).acting(acting);
-            let opened = match waited {
-                None => runs.up(&up, now),
-                Some(waited) => runs.up_after_a_wait(&up, waited, || clock.now()),
-            }?;
-            let name = crate::up::keeper_name(&store)?;
-            let env = self.passed_env();
-            let environment = crate::up::environment_sha256(&env);
-            let keeper = crate::up::KeeperService {
-                factory: &self.name,
-                exe: &image.publish()?.to_string_lossy(),
-                state_dir: &state_dir,
-                root,
-                env,
-            };
-            leaving.may_have_left();
-            let started =
-                crate::up::start_keeper(os, &keeper.service(name.clone()), &opened.run, &build)?;
-            anyhow::Ok((opened, name, started, environment, store))
-        })();
-        let (opened, name, started, environment, mut store) = match moved {
-            Ok(moved) => moved,
-            Err(error) => {
-                leaving.failed();
-                return Err(error);
+            if waited.is_some()
+                && let Some(refused) = self.settings_that_change(os, &state_dir, args)?.refused
+            {
+                anyhow::bail!(refused);
+            }
+            if waited.is_some() {
+                refuse_ungranted(&in_flight, now)?;
+            }
+            if in_flight.holds_up() > 0 && !args.hand_back {
+                let stop = stops_at(&in_flight);
+                return Ok(Upped::HeldUp(in_flight.line(
+                    build,
+                    lingering,
+                    sign_in_lost_at_reboot,
+                    sign_ins_until(stop, now),
+                    now,
+                )));
+            }
+            if let Some(until) = waited.and_then(|_| until.passed(now)) {
+                return Err(tracker::Error::StopTimePassedInTheWait(until).into());
+            }
+            let mut image = crate::run_image::copy(&state_dir, &build, exe)?;
+            let running_keeper = crate::up::open_runs_keeper(&state_dir)?;
+            let mut leaving =
+                crate::way_back::Leaving::new(&image, os, clock, &state_dir, running_keeper);
+            let leaves_a_build = in_flight
+                .run
+                .as_ref()
+                .is_some_and(|run| run.build.is_some() && !run.on_build(&build));
+            let moved = (|| {
+                let mut store =
+                    crate::commands::open_store_to_move_the_run(&state_dir, now, |standing| {
+                        if let Some(replayed) = in_flight.replayed.filter(|_| leaves_a_build) {
+                            replayed.refuse_what_was_taken_since(standing.sql())?;
+                        }
+                        leaving.leave(standing, &build)
+                    })?;
+                if store.migrated_on_open() {
+                    leaving.may_have_left();
+                    crate::up::warn_about_older_wf();
+                }
+                let mut runs = tracker::Runs::new(&mut store)
+                    .acting(acting)
+                    .onto(tracker::Onto {
+                        build: build.clone(),
+                        replayed: in_flight.replayed,
+                    });
+                let opened = match waited {
+                    None => runs.up(&up, now),
+                    Some(waited) => runs.up_after_a_wait(&up, waited, || clock.now()),
+                }?;
+                let name = crate::up::keeper_name(&store)?;
+                let env = self.passed_env();
+                let environment = crate::up::environment_sha256(&env);
+                let keeper = crate::up::KeeperService {
+                    factory: &self.name,
+                    exe: &image.publish()?.to_string_lossy(),
+                    state_dir: &state_dir,
+                    root,
+                    env,
+                };
+                leaving.may_have_left();
+                let started = crate::up::start_keeper(
+                    os,
+                    &keeper.service(name.clone()),
+                    &opened.run,
+                    &build,
+                )?;
+                anyhow::Ok((opened, name, started, environment, store))
+            })();
+            match moved {
+                Ok(moved) => break (now, moved, leaving.moved()),
+                Err(error) => {
+                    leaving.failed();
+                    if !was_taken_since_the_replay(&error) {
+                        return Err(error);
+                    }
+                    if replays >= REPLAYS_BEFORE_UP_GIVES_UP {
+                        return Err(error.context(crate::up::LANES_KEEP_TAKING));
+                    }
+                    tracing::info!(name: "up.replays_again", why = %error, "up.replays_again");
+                }
+            }
+            drop(image);
+            replays += 1;
+            let looked_at = clock.now();
+            let changes = self.settings_that_change(os, &state_dir, args)?.changes;
+            (in_flight, _) = look_or_hand_back(changes)?;
+            if let Some(give_up_at) = gives_up_at {
+                let (quiet, since) =
+                    crate::up::when_quiet((in_flight, looked_at), &look_again, give_up_at, clock)
+                        .context(crate::up::PREVIEW_FAILED)?;
+                in_flight = quiet;
+                waited = Some(match waited {
+                    Some(before) if since.saw_claiming.is_none() => before,
+                    _ => since,
+                });
             }
         };
-        let (way_back, no_way_back) = leaving.moved();
-        drop(image);
         if let Some(claims) = claims.into_inner() {
             if !opened.new
                 && let Err(error) = crate::up::wait_for_the_lanes_to_move(
@@ -366,7 +435,7 @@ impl Factory {
             }
             drop(claims);
         }
-        let sign_ins = sign_ins_until(opened.run.until);
+        let sign_ins = sign_ins_until(opened.run.until, now);
         let mut session_settings = opened.session_settings;
         session_settings.retain(|setting| setting.value.is_for_a_session());
         Ok(Upped::Opened(Box::new(crate::up::UpLine {

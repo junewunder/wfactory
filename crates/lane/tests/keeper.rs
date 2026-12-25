@@ -1689,6 +1689,32 @@ fn a_run_that_moves_to_another_build_leaves_the_stack_lander_to_end_itself_and_s
 }
 
 #[test]
+fn a_run_told_to_move_starts_no_stack_lander_from_the_build_it_leaves() {
+    let harness = Harness::new();
+    a_run_with_a_stack_lander(&harness);
+    let next = support::next_build();
+    let onto = tracker::Onto {
+        build: next.clone(),
+        replayed: None,
+    };
+    Runs::new(&mut harness.store())
+        .onto(onto)
+        .up(&Up::default(), harness.clock.now())
+        .unwrap();
+    let ended = member_jobs(&harness, STACK).pop().unwrap();
+    harness
+        .os
+        .set(&ended.name, exited(i32::from(os::LOOK_AGAIN_EXIT)));
+    for _ in 0..2 {
+        harness.clock.advance(SignedDuration::from_mins(1));
+        keep_once(&harness, &mut || Ok(()));
+    }
+    assert_eq!(starts(&harness, &["lane-1", "lander", STACK]), [1, 1, 1]);
+    keep_on(&harness, &next, &next);
+    assert_eq!(starts(&harness, &[STACK]), [2]);
+}
+
+#[test]
 fn down_keeps_the_stack_lander_while_a_lane_is_up_then_stops_it_and_closes_once_it_has_ended() {
     let harness = Harness::new();
     let run = a_run_with_a_stack_lander(&harness);

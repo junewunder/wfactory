@@ -492,7 +492,7 @@ fn already_swapped(found: &Found, kept: &WayBack, kept_store: &Found) -> bool {
         && found
             .run
             .as_ref()
-            .is_some_and(|run| run.build.as_ref() == Some(&kept.build))
+            .is_some_and(|run| !run.moves && run.build.as_ref() == Some(&kept.build))
 }
 
 pub fn move_back(ground: &Ground<'_>, dry_run: bool) -> anyhow::Result<BackLine> {

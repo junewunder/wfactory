@@ -52,6 +52,7 @@ pub struct InFlight {
     pub units: Vec<Preview>,
     pub grants: Vec<tracker::Grant>,
     pub session_settings: Vec<tracker::Setting>,
+    pub replayed: Option<tracker::ReplayedUpTo>,
 }
 
 impl InFlightLine {
@@ -139,6 +140,8 @@ impl InFlight {
         }
     }
 }
+
+pub const LANES_KEEP_TAKING: &str = "up moved nothing: lanes or landers took more each time it had replayed what is in flight. Run it with --when-quiet 2h --hold-claims, so that lanes claim nothing new meanwhile";
 
 pub const LOOKS_FOR_QUIET_EVERY: SignedDuration = SignedDuration::from_secs(30);
 

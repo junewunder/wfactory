@@ -451,8 +451,10 @@ impl<'a> Keeper<'a> {
             self.stop_member(run, &Member::StackLander, job, NO_LONGER_WANTED, now)?;
             return Ok(ControlFlow::Continue(()));
         }
-        let wanted =
-            run.stack_lander && has_time && !run.left_down.contains_key(&STACK_LANDER_SEAT);
+        let wanted = run.stack_lander
+            && has_time
+            && run.leaves_behind(&self.build).is_none()
+            && !run.left_down.contains_key(&STACK_LANDER_SEAT);
         self.bring_up(run, Member::StackLander, wanted, seen, now)
     }
 

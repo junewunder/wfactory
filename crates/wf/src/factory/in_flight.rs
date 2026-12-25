@@ -54,6 +54,7 @@ impl Factory {
             Some(run) => runs.settings_of(run.id)?,
             None => Vec::new(),
         };
+        let replayed = tracker::ReplayedUpTo::now(store.sql()?)?;
         let passed_env = self.passed_env();
         let on_build = run.as_ref().filter(|run| run.on_build(build));
         let environment_sha256 = crate::up::environment_sha256(&passed_env);
@@ -94,6 +95,7 @@ impl Factory {
             units,
             grants,
             session_settings,
+            replayed: Some(replayed),
             ..crate::up::InFlight::default()
         })
     }
@@ -216,6 +218,140 @@ mod tests {
         assert!(said.starts_with("opened run 1"), "{said}");
         assert_eq!(sleeps.get(), 3);
         assert_eq!(open_run(dir.path()).unwrap().lanes, 1);
+    }
+
+    type WhileItReplays = Box<dyn FnMut()>;
+
+    thread_local! {
+        static WHILE_IT_REPLAYS: std::cell::RefCell<Option<WhileItReplays>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    fn a_lane_acts_while_it_replays(
+        cx: &mut lane::Cx<'_>,
+        unit: &tracker::Unit,
+    ) -> Result<lane::Outcome, lane::Stop> {
+        WHILE_IT_REPLAYS.with_borrow_mut(|act| {
+            if let Some(act) = act {
+                act();
+            }
+        });
+        works_in_a_tree(cx, unit)
+    }
+
+    fn claims_another(dir: &Path, title: &str) -> tracker::Claim {
+        let at = jiff::Timestamp::UNIX_EPOCH;
+        std::fs::create_dir_all(dir.join("state")).unwrap();
+        let mut store = crate::commands::open_store(&dir.join("state"), at).unwrap();
+        let mut tracker =
+            tracker::Tracker::new(&mut store).working_on(Some(os::Build::of(b"earlier")));
+        tracker.add(title, "", "unit", at).unwrap();
+        let day = jiff::SignedDuration::from_hours(24);
+        tracker.claim("lane-2", day, at).unwrap().unwrap()
+    }
+
+    fn began_a_session(dir: &Path, claim: &tracker::Claim) {
+        rusqlite::Connection::open(dir.join("state").join(crate::commands::DATABASE_FILE))
+            .unwrap()
+            .execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at, build)
+                 VALUES (?1, ?2, 0, 'session', '{}', 0, ?3)",
+                rusqlite::params![
+                    claim.unit.id.0,
+                    claim.attempt,
+                    os::Build::of(b"earlier").hex()
+                ],
+            )
+            .unwrap();
+    }
+
+    fn up_while_a_lane_acts(dir: &Path, act: impl FnMut() + 'static) -> Result<String, String> {
+        claims_another(dir, "in flight before up");
+        opens_a_run_on_an_earlier_build(dir, tracker::StopTime::Clear);
+        WHILE_IT_REPLAYS.set(Some(Box::new(act)));
+        let factory = asks_no_worker().program("unit", a_lane_acts_while_it_replays);
+        let said = up_of(&factory, &Scripted::new(), dir, &[]);
+        WHILE_IT_REPLAYS.set(None);
+        said
+    }
+
+    #[test]
+    fn a_unit_claimed_while_up_replays_is_replayed_too_before_the_run_is_told_to_move() {
+        for loses_its_session in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().to_path_buf();
+            let mut claimed = false;
+            let said = up_while_a_lane_acts(dir.path(), move || {
+                if !std::mem::replace(&mut claimed, true) {
+                    let claim = claims_another(&root, "claimed meanwhile");
+                    if loses_its_session {
+                        began_a_session(&root, &claim);
+                    }
+                }
+            })
+            .unwrap();
+            assert!(said.contains("claimed meanwhile"), "{said}");
+            assert_eq!(said.contains("is handed back"), loses_its_session, "{said}");
+            let run = open_run(dir.path()).unwrap();
+            assert_eq!(run.moving.is_none(), loses_its_session, "{said}");
+        }
+    }
+
+    #[test]
+    fn up_gives_up_and_moves_nothing_when_lanes_claim_more_during_each_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut last = 0;
+        let said = up_while_a_lane_acts(dir.path(), move || {
+            let live = root.join("state").join(crate::commands::DATABASE_FILE);
+            let claims: i64 = rusqlite::Connection::open(live)
+                .unwrap()
+                .query_row("SELECT count(*) FROM unit", [], |row| row.get(0))
+                .unwrap();
+            if claims != last {
+                last = claims + 1;
+                claims_another(&root, "one more");
+            } else {
+                last = 0;
+            }
+        })
+        .unwrap_err();
+        assert!(said.contains(crate::up::LANES_KEEP_TAKING), "{said}");
+        assert_eq!(open_run(dir.path()).unwrap().moving, None);
+    }
+
+    #[test]
+    fn up_again_settles_a_move_whose_keeper_never_started() {
+        let dir = tempfile::tempdir().unwrap();
+        opens_a_run_on_an_earlier_build_in_a_new_store(dir.path());
+        let os = Scripted::new();
+        let build = os::Build::running().unwrap();
+        for _ in 0..2 {
+            let before = os.calls().len();
+            up_said(&os, dir.path(), &[]).unwrap();
+            let run = open_run(dir.path()).unwrap();
+            assert_eq!(run.moving.map(|moving| moving.to), Some(build.clone()));
+            assert!(
+                os.calls()[before..].iter().any(|call| matches!(
+                    call,
+                    test_services::Call::StartService { restart: true, .. }
+                )),
+                "each up starts the keeper that takes the run there"
+            );
+        }
+        on_the_runs(dir.path(), |runs| {
+            let run = runs.open_run().unwrap().unwrap();
+            let at = jiff::Timestamp::UNIX_EPOCH;
+            assert_eq!(
+                runs.move_to_build(&run, &build, || at).unwrap().moving,
+                None
+            );
+        });
+    }
+
+    fn opens_a_run_on_an_earlier_build_in_a_new_store(dir: &Path) {
+        std::fs::create_dir_all(dir.join("state")).unwrap();
+        opens_a_run_on_an_earlier_build(dir, tracker::StopTime::Clear);
     }
 
     fn held(dir: &Path, now: jiff::Timestamp) -> Option<lane::ClaimsHeld> {

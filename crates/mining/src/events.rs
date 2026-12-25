@@ -329,6 +329,7 @@ pub const READ_EVENTS: &[ReadEvent] = &[
     reason_of_a_lane("lane.take_waits_out_github", LANE_WORK),
     reason_of_a_lane("lane.stops_claiming", LANE_WORK),
     reason_of_a_lane("lane.claims_held", LANE_WORK),
+    reason_of_a_lane("lane.run_moves", LANE_WORK),
     reason_of_a_lane("lane.nothing_fits", LANE_WORK),
     reason_of_a_lane("lane.only_other_labels", LANE_WORK),
     reason_of_a_lane(

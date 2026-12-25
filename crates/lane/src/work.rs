@@ -572,8 +572,10 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             _ => None,
         };
         record_pause(setup, pause.as_ref());
+        let works_on = build_of_a_kept_lane(setup)?;
         let resumed = Tracker::new(setup.store)
             .with_labels(setup.settings.labels.clone())
+            .working_on(works_on)
             .resume(&setup.settings.holder, setup.settings.lease_ttl, now)?;
         match resumed {
             Resume::Resumed(claim) => {
@@ -598,6 +600,12 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 "lane.ready_under_other_labels"
             ),
             Resume::NoneReady => {}
+            Resume::RunMoves { to } => {
+                if waits_to_be_replaced(setup, &Wait::RunMoves { to }, mode) {
+                    continue;
+                }
+                return Ok(settled);
+            }
         }
         if only_finishes_waits {
             tracing::info!(
@@ -686,6 +694,12 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 Err(_) => give_back(setup),
             }
         }
+        if let Err(moves @ Wait::RunMoves { .. }) = &claimed {
+            if waits_to_be_replaced(setup, moves, mode) {
+                continue;
+            }
+            return Ok(settled);
+        }
         if let (Err(_), Some(held)) = (&claimed, &held) {
             if waits_out_the_hold(setup, &held.holds, mode) {
                 continue;
@@ -702,8 +716,12 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 return Ok(settled);
             }
             (Ok(claim), _) => settled.push(work_one(setup, programs, &claim)),
-            (Err(Wait::Empty), Mode::Once | Mode::UntilEmpty) => return Ok(settled),
-            (Err(Wait::Empty), Mode::Forever { idle }) => setup.clock.sleep(idle),
+            (Err(Wait::Empty | Wait::RunMoves { .. }), Mode::Once | Mode::UntilEmpty) => {
+                return Ok(settled);
+            }
+            (Err(Wait::Empty | Wait::RunMoves { .. }), Mode::Forever { idle }) => {
+                setup.clock.sleep(idle)
+            }
             (
                 Err(
                     Wait::QueueFullOnTheOwner { .. }
@@ -861,6 +879,29 @@ fn waits_out_the_hold(setup: &mut Setup<'_>, holds: &ClaimHolds, mode: Mode) -> 
     true
 }
 
+fn build_of_a_kept_lane(setup: &Setup<'_>) -> Result<Option<os::Build>, Error> {
+    Ok(match setup.settings.run {
+        Some(_) => Some(setup.settings.build.build()?),
+        None => None,
+    })
+}
+
+fn waits_to_be_replaced(setup: &mut Setup<'_>, moves: &Wait, mode: Mode) -> bool {
+    tracing::info!(
+        name: "lane.run_moves",
+        holder = setup.settings.holder,
+        waits = %moves,
+        "lane.run_moves"
+    );
+    let wait = match mode {
+        Mode::Once | Mode::WithoutWaiting => return false,
+        Mode::UntilEmpty => setup.settings.poll,
+        Mode::Forever { idle } => idle,
+    };
+    poll_after(setup, wait);
+    true
+}
+
 fn take_next(
     setup: &mut Setup<'_>,
     kind: &LaneKind,
@@ -869,6 +910,7 @@ fn take_next(
 ) -> Result<(Result<Claim, Wait>, Option<Timestamp>), Error> {
     setup.watched.passed_over.retain(|_, until| *until > now);
     let gh = setup.settings.gh.impatient();
+    let works_on = build_of_a_kept_lane(setup)?;
     let mut take = Take {
         store: setup.store,
         holder: &setup.settings.holder,
@@ -879,6 +921,7 @@ fn take_next(
         queue_cap,
         too_long,
         among,
+        works_on,
         repo: &setup.repo,
         git_limit: setup.settings.git_limit,
         gh: &gh,

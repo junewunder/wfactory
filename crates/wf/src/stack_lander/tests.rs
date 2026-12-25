@@ -940,8 +940,16 @@ fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
 #[test]
 fn a_kept_stack_lander_ends_to_be_looked_at_again_once_its_run_moves_gives_it_up_or_closes() {
     let look_again = ExitCode::from(os::LOOK_AGAIN_EXIT);
-    let changes: [fn(&mut Store); 4] = [
+    let changes: [fn(&mut Store); 5] = [
         |store| move_to(store, &build('b')),
+        |store| {
+            let onto = tracker::Onto {
+                build: build('b'),
+                replayed: None,
+            };
+            let mut runs = Runs::new(store).onto(onto);
+            runs.up(&Up::default(), now()).unwrap();
+        },
         |store| {
             let run = Runs::new(store).open_run().unwrap().unwrap();
             let later = || now() + MOMENT;

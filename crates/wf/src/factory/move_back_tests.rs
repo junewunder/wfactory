@@ -79,6 +79,15 @@ fn is_on(state: &Path, build: &[u8]) {
 }
 
 fn up(factory: &Factory, os: &Scripted, root: &Path, state: &Path) {
+    up_whose_keeper_never_starts(factory, os, root, state);
+    let mut store = open_store(state, now()).unwrap();
+    let mut runs = Runs::new(&mut store);
+    let run = runs.open_run().unwrap().unwrap();
+    runs.move_to_build(&run, &Build::running().unwrap(), now)
+        .unwrap();
+}
+
+fn up_whose_keeper_never_starts(factory: &Factory, os: &Scripted, root: &Path, state: &Path) {
     let cli = FactoryCli::try_parse_from(["toy", "up"]).unwrap();
     let FactoryCommand::Up(args) = cli.command else {
         panic!("up parses as up");
@@ -96,11 +105,6 @@ fn up(factory: &Factory, os: &Scripted, root: &Path, state: &Path) {
             state,
             &clock,
         )
-        .unwrap();
-    let mut store = open_store(state, now()).unwrap();
-    let mut runs = Runs::new(&mut store);
-    let run = runs.open_run().unwrap().unwrap();
-    runs.move_to_build(&run, &Build::running().unwrap(), now)
         .unwrap();
 }
 
@@ -573,6 +577,23 @@ fn lanes_claim_and_finish_after_a_move_back_and_no_landed_unit_is_claimed_again(
         tip
     );
     assert_eq!(std::fs::read_dir(world.gh().join("pr")).unwrap().count(), 1);
+}
+
+#[test]
+fn a_run_moved_back_before_its_new_keeper_came_lets_the_lanes_of_its_build_claim() {
+    let world = World::on_build_a_with(&["waits"]);
+    up_whose_keeper_never_starts(&world.factory(), &world.os, world.root(), &world.state());
+    let moving_to = "SELECT moving_to FROM run";
+    assert_eq!(
+        world.read::<Option<String>>(moving_to),
+        Some(Build::running().unwrap().hex().to_owned())
+    );
+    world.goes_back(false).unwrap();
+    assert_eq!(world.read::<Option<String>>(moving_to), None);
+    let mut store = open_store(&world.state(), now()).unwrap();
+    let mut on_build_a = Tracker::new(&mut store).working_on(Some(Build::of(BUILD_A)));
+    let claim = on_build_a.claim("lane-1", TTL, now()).unwrap().unwrap();
+    assert_eq!(claim.unit.id, UnitId(1));
 }
 
 #[test]

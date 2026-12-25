@@ -43,6 +43,7 @@ pub struct Found {
 pub struct FoundRun {
     pub id: i64,
     pub build: Option<os::Build>,
+    pub moves: bool,
 }
 
 pub fn find(live: &Path) -> Result<Found, Error> {
@@ -54,6 +55,7 @@ pub fn find(live: &Path) -> Result<Found, Error> {
         run: schema::standing_run(&conn)?.map(|run| FoundRun {
             id: run.id,
             build: run.build.as_deref().and_then(os::Build::parse),
+            moves: run.moves,
         }),
     })
 }

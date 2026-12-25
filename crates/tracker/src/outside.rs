@@ -9,6 +9,7 @@ use crate::branches::NamedBy;
 use crate::fences::{NewFence, record_fence};
 use crate::needs::CLAIMABLE;
 use crate::priorities::give_kept_priority;
+use crate::run_move::held_for_a_move;
 use crate::{
     Claim, Error, Hold, Keeps, LabelFilter, NewUnit, Tracker, Unit, UnitId, Wait, apply,
     lease_until, load, queue_full, waiting_to_land,
@@ -98,7 +99,11 @@ impl Tracker<'_> {
         let queue_cap = self.queue_cap;
         let too_long = self.too_long.clone();
         let only_units = self.only_units.clone();
+        let works_on = self.works_on.clone();
         let mut change = self.begin()?;
+        if let Some(moves) = held_for_a_move(change.sql(), works_on.as_ref())? {
+            return Ok(Err(moves));
+        }
         let mut wont_fit = 0u32;
         let mut chosen = None;
         for candidate in candidates {

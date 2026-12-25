@@ -25,7 +25,8 @@ pub fn open_store_to_move_the_run(
 ) -> anyhow::Result<Store> {
     open_store_with(state_dir, now, |path, id_if_new| {
         Store::open_to_move_the_run(path, id_if_new, &mut |standing| {
-            Ok(while_nobody_writes(standing)?)
+            while_nobody_writes(standing)
+                .map_err(anyhow::Error::reallocate_into_boxed_dyn_error_without_backtrace)
         })
     })
 }
