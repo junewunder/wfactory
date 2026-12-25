@@ -8,13 +8,14 @@ use jiff::tz::TimeZone;
 use serde::Serialize;
 use wf::report::one_line;
 
-use crate::calls::{Session, SessionCalls, StateLog};
+use crate::calls::{Calls, Session, SessionCalls, StateLog};
 use crate::check_reruns::CHECK_RERUN_UNCHANGED;
 use crate::count::FrictionName;
 use crate::friction::{Kind, name_of, title_of};
 use crate::judged::{Coverage, Reason};
 use crate::offered::{OfferKind, Uses, counted};
 use crate::offers::once_each;
+use crate::opened::{ByGroup, Groups};
 
 const MAX_BUILDS_NAMED: usize = 5;
 
@@ -81,6 +82,8 @@ pub struct Side {
     #[serde(flatten)]
     pub coverage: Coverage,
     pub sessions: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by_group: Option<ByGroup>,
     pub units: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool: Option<ToolSide>,
@@ -336,7 +339,10 @@ impl Sides {
 
 impl StateLog {
     pub fn compare(&self, asked: &Asked, owner_jobs: &[String]) -> anyhow::Result<Comparison> {
-        let calls = self.calls(None, owner_jobs)?;
+        self.compare_in(&self.calls(None, owner_jobs)?, asked)
+    }
+
+    pub fn compare_in(&self, calls: &Calls, asked: &Asked) -> anyhow::Result<Comparison> {
         let sessions: Vec<&SessionCalls> = once_each(&calls.sessions).collect();
         let by_build = matches!(asked.sides, Sides::Builds { .. });
         let builds = if by_build {
@@ -346,7 +352,7 @@ impl StateLog {
         };
         let (before, after) = asked.sides.resolved(&sessions, &builds)?;
         let name = asked.friction.as_str();
-        let found = asked.friction.findings(&calls);
+        let found = asked.friction.findings(calls);
         let (shape, behind) = asked.friction.shape_in(&found).with_context(|| {
             format!("no session in the log has {name}: friction list shows every name")
         })?;
@@ -379,20 +385,26 @@ impl StateLog {
                 .iter()
                 .filter_map(|logged| not_judged.get(&logged.session))
                 .collect();
-            let took_it: Vec<Session> = on_it
+            let took_it: BTreeSet<Session> = on_it
                 .iter()
                 .map(|logged| logged.session)
                 .filter(|session| with_it.contains(session))
                 .collect();
-            let units: BTreeSet<i64> = took_it
+            let groups = Groups::of(
+                calls.picked,
+                &calls.opened,
+                on_it.iter().map(|logged| logged.session),
+            );
+            let unread = on_it
                 .iter()
-                .filter_map(|session| session.key.unit())
-                .collect();
+                .map(|logged| &logged.session)
+                .filter(|session| not_judged.contains_key(session));
             Side {
                 of,
                 coverage: Coverage::new(on_it.len(), reasons.len(), reasons.iter().copied()),
                 sessions: took_it.len(),
-                units: units.len(),
+                by_group: groups.map(|groups| groups.count(took_it.iter(), unread)),
+                units: calls.units_among(&took_it).len(),
                 tool: tool.as_ref().map(|tool| tool.on(&on_it)),
             }
         };
@@ -482,6 +494,11 @@ impl Side {
                 self.sessions, self.coverage.sessions_judged, self.units
             ),
         ];
+        lines.extend(
+            self.by_group
+                .iter()
+                .flat_map(|groups| indented(&groups.human()).collect::<Vec<_>>()),
+        );
         lines.extend(indented(&self.coverage.human()));
         if let (Some(read), Some(side)) = (tool, &self.tool) {
             lines.push(format!(

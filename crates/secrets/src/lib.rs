@@ -45,6 +45,13 @@ impl Secrets {
         Secrets { values }
     }
 
+    pub fn and(mut self, others: &Secrets) -> Secrets {
+        self.values.extend_from_slice(&others.values);
+        self.values.sort_unstable();
+        self.values.dedup();
+        self
+    }
+
     pub fn hide(&self, text: &str) -> String {
         self.hide_what(text, Holds::MaybeACommand)
     }

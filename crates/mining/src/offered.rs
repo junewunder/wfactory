@@ -207,7 +207,7 @@ fn uses(
         };
         if let Some(kind) = kind {
             let Some(asked) = requested(call) else {
-                if call.logged.input_reached_limit() {
+                if call.input_was_cut {
                     return Err(Reason::InputCut);
                 }
                 continue;

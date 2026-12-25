@@ -47,6 +47,7 @@ fn friction_command(state: &Path, args: &[&str]) -> Command {
         .args(args)
         .current_dir(state)
         .env("WF_STATE_DIR", state)
+        .env(lane::CONFIG_DIR_VAR, state.join("claude"))
         .env("WF_GITHUB_FILE", state.join("github.json"))
         .env_remove("WFACTORY_CODEX_MODEL")
         .env_remove("WFACTORY_CODEX_SHARE")
@@ -103,6 +104,7 @@ fn the_factory_lists_friction_and_shows_a_record_by_a_name_that_stays() {
         format!(
             "just check ({name})
 sessions: 3 of 3 judged, units: 2, calls: 3
+in sessions of lanes: 3 of 3 judged, in sessions someone opened: 0 of 0 judged
 sessions examined: 3, judged: 3, not judged: 0
 examples:
   Fix the login (unit 1), attempt 1, job 10, call 0

@@ -29,6 +29,7 @@ const FACTS: &str = "Log::open in crates/facts/src/logged.rs, for facts list and
 const KEPT: &str = "groups in crates/facts/src/kept/copied.rs and Whose::read in crates/facts/src/kept/whose.rs, for facts kept and facts forget";
 const LOOKS: &str = "StateLog::looked_in_on_while_running in crates/mining/src/looks.rs";
 const OWNER_SESSIONS: &str = "StateLog::owner_sessions in crates/mining/src/owners.rs";
+const TAKINGS: &str = "StateLog::takings in crates/mining/src/opened.rs, which counts a session once though its transcript holds the same calls";
 
 const WORKER_SESSIONS_STARTED: &str =
     "StateLog::count_in_worker_sessions in crates/mining/src/count.rs";
@@ -171,6 +172,18 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         fields: &["thread"],
         writer: TAKEN_BY,
         reader: OWNER_SESSIONS,
+    },
+    ReadEvent {
+        name: "session.tool",
+        fields: &["session", "thread"],
+        writer: TAKEN_BY,
+        reader: TAKINGS,
+    },
+    ReadEvent {
+        name: "session.ended",
+        fields: &["session", "thread"],
+        writer: TAKEN_BY,
+        reader: TAKINGS,
     },
     ReadEvent {
         name: "worker.selected",

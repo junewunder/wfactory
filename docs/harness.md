@@ -670,6 +670,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    A session that searches a shared jobs directory after a failure may need the path to its own log: `friction show detour:jobs-directory-search` counts those.
    `friction show detour:check-rerun-unchanged` lists the checks a unit ran again on files they had already run on, with the time each took.
    `friction list` also says, for each check and job sessions were offered, how many ran its command in the shell and how many asked for it.
+   The `friction` commands that count sessions, `list`, `show`, `sample`, `draft` and `compare`, count those someone opened beside the lanes' and say how many of each: `--sessions lanes` or `--sessions opened` picks one group, so a repository with no lanes can use them too.
    If several sessions run the same test target in the shell, offer it as a job, or a target of one, to owners, workers and repair sessions.
    Keep the full gate and turn each correction into a check.
    `friction shared` finds a fix that several units each made to the same file: land it once, ahead of them.

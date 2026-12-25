@@ -788,6 +788,7 @@ dependencies = [
  "proc-macro2",
  "regex",
  "rusqlite",
+ "secrets",
  "serde",
  "serde_json",
  "sha2",
