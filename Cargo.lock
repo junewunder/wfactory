@@ -331,11 +331,15 @@ dependencies = [
  "jobs",
  "lane",
  "logdb",
+ "machines",
  "rusqlite",
  "serde",
  "serde_json",
+ "store",
  "tempfile",
  "tracing",
+ "tracker",
+ "uuid",
  "wf",
 ]
 

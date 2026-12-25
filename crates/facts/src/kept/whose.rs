@@ -20,8 +20,6 @@ SELECT id, at, name, json_extract(fields, '$.id'), json_extract(fields, '$.tag')
 FROM event WHERE name IN ('job.launched', 'conflict.session_ended', 'conflict.moved',
   'conflict.reused') ORDER BY id";
 
-const HAS_OPENED_SESSIONS: &str =
-    "SELECT 1 FROM state.sqlite_master WHERE type = 'table' AND name = 'opened_session'";
 const OPENED_SESSIONS: &str =
     "SELECT session, thread FROM state.opened_session WHERE thread IS NOT NULL";
 
@@ -88,7 +86,7 @@ impl Whose {
             }
         }
         whose.read_settled_conflicts(opened)?;
-        if opened.has_store && !opened.reader.query(HAS_OPENED_SESSIONS)?.rows.is_empty() {
+        if opened.store_has("opened_session")? {
             for row in opened.reader.query(OPENED_SESSIONS)?.rows {
                 if let [Value::String(session), Value::String(thread)] = row.as_slice() {
                     let of_it = whose.threads.entry(thread.clone()).or_default();
