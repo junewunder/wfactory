@@ -43,6 +43,15 @@ impl CheckAnswer {
             return None;
         })
     }
+
+    pub fn each_in_words(said: &str) -> Vec<(&str, &str)> {
+        said.lines()
+            .take_while(|line| !line.is_empty())
+            .filter_map(|line| line.strip_prefix("- "))
+            .filter(|line| CheckAnswer::in_words(line).is_some())
+            .filter_map(|line| Some((line.strip_prefix("the check ")?.split_once(' ')?.0, line)))
+            .collect()
+    }
 }
 
 #[cfg(test)]

@@ -410,6 +410,11 @@ impl Reading<'_> {
                 let ended = Some(Between::exactly(at));
                 self.checks_ran((pending.call, pending.began), ended, &ran, verdict);
             }
+            Awaited::Check { name, .. } if !answer.failed && name == lane::ALL_NEEDED => {
+                for (check, answer) in CheckAnswer::each_in_words(said) {
+                    self.check_said(check.to_owned(), pending.began, at, answer);
+                }
+            }
             Awaited::Check { name, starts_over } if !answer.failed => {
                 if starts_over {
                     self.asked_checks.remove(&name);

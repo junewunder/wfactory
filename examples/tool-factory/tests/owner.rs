@@ -1208,6 +1208,27 @@ fn the_tool_and_the_command_name_the_checks_the_change_calls_for_in_the_same_wor
         told.contains("failed on these files, as job 1 at"),
         "{told}"
     );
+    let (refused, told) = mcp.call("run_check", json!({"check": "needed"}));
+    assert!(
+        !refused
+            && told.starts_with("Checks this change calls for: 1. ")
+            && told.contains("- the check has_notes was not run again: it already failed"),
+        "{told}"
+    );
+    assert_eq!(checkout.jobs().len(), 1);
+    for (arguments, says) in [
+        (
+            json!({"check": "needed", "restart": true}),
+            "with its own name and restart",
+        ),
+        (
+            json!({"check": "has_notes", "go_on": true}),
+            "go_on is for needed",
+        ),
+    ] {
+        let (refused, told) = mcp.call("run_check", arguments);
+        assert!(refused && told.contains(says), "{told}");
+    }
     let (_, told) = mcp.call("verified", json!({}));
     assert!(
         told.starts_with("Nothing about these changes was checked")

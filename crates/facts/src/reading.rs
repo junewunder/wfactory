@@ -184,6 +184,11 @@ impl<'a> Reading<'a> {
 
     fn answered(&mut self, awaited: Awaited, failed: bool, exit: Option<i32>, said: &str) {
         match awaited {
+            Awaited::Check(name) if !failed && name == lane::ALL_NEEDED => {
+                for (check, answer) in CheckAnswer::each_in_words(said) {
+                    self.checks.asked(check, CheckAnswer::in_words(answer));
+                }
+            }
             Awaited::Check(name) if !failed => {
                 self.checks.asked(&name, CheckAnswer::in_words(said));
             }
