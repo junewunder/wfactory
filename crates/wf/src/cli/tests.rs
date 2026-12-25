@@ -99,9 +99,50 @@ fn every_help_that_names_the_hook_handlers_names_the_guards_start_lines_and_issu
     assert_eq!(naming, ["hook", "mcp"]);
 }
 
+fn news_help() -> String {
+    use clap::CommandFactory;
+
+    super::FactoryCli::command()
+        .find_subcommand("news")
+        .and_then(clap::Command::get_after_help)
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn the_news_help_lists_every_kind_by_its_json_name_with_its_tier() {
+    let help = news_help();
+    let listed: Vec<(&str, &str)> = help
+        .lines()
+        .filter_map(|line| line.strip_prefix("  ")?.split_once("): "))
+        .map(|(named, told_when)| {
+            assert!(!told_when.is_empty(), "{named} says nothing");
+            named.split_once(" (").unwrap()
+        })
+        .collect();
+    let json = |value: serde_json::Value| value.as_str().unwrap().to_owned();
+    let kinds: Vec<(String, String)> = tracker::NewsKind::ALL
+        .into_iter()
+        .map(|kind| {
+            let name = json(serde_json::to_value(kind).unwrap());
+            assert_eq!(name, kind.name());
+            (name, json(serde_json::to_value(kind.tier()).unwrap()))
+        })
+        .collect();
+    let kinds: Vec<(&str, &str)> = kinds
+        .iter()
+        .map(|(name, tier)| (name.as_str(), tier.as_str()))
+        .collect();
+    assert_eq!(listed, kinds);
+    assert!(help.contains("refuses the sign-in"), "{help}");
+    assert!(
+        help.contains("A factory can move a kind to the other tier"),
+        "{help}"
+    );
+}
+
 #[test]
 fn the_news_help_names_every_field_of_an_item() {
-    use clap::CommandFactory;
     use jiff::Timestamp;
 
     let at = Timestamp::UNIX_EPOCH;
@@ -140,12 +181,7 @@ fn the_news_help_names_every_field_of_an_item() {
         says: String::new(),
     };
     let shown = serde_json::to_value(item).unwrap();
-    let command = super::FactoryCli::command();
-    let help = command
-        .find_subcommand("news")
-        .and_then(clap::Command::get_after_help)
-        .unwrap()
-        .to_string();
+    let help = news_help();
     let (_, fields) = help.split_once("each item has").unwrap();
     let named: Vec<&str> = fields
         .split(|letter: char| !letter.is_ascii_alphanumeric() && letter != '_')
