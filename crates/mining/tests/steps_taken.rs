@@ -119,6 +119,13 @@ fn minutes_waited(step: &StepTaken) -> Vec<(WaitedFor, i64)> {
         .collect()
 }
 
+fn lines(steps: &[StepTaken]) -> Vec<String> {
+    steps
+        .iter()
+        .map(|step| format!("{} | {}", step.name, step.ending()))
+        .collect()
+}
+
 fn names(steps: &[StepTaken]) -> Vec<&str> {
     steps.iter().map(|step| step.name.as_str()).collect()
 }
@@ -214,12 +221,8 @@ fn a_session_after_a_failed_check_or_a_review_that_sent_the_work_back_is_a_numbe
     );
     session(&mut stored, 7, done("One more thing."));
     let steps = stored.taken(WhichAttempt::Last, 9);
-    let lines: Vec<String> = steps
-        .iter()
-        .map(|step| format!("{} | {}", step.name, step.ending()))
-        .collect();
     assert_eq!(
-        lines,
+        lines(&steps),
         [
             "session | done: Greets.",
             "check full | failed: exit 1",
@@ -229,6 +232,94 @@ fn a_session_after_a_failed_check_or_a_review_that_sent_the_work_back_is_a_numbe
             "session, second repair | done: Says hello.",
             "review, second round | passed: Good.",
             "session, again | done: One more thing.",
+        ]
+    );
+}
+
+#[test]
+fn a_review_that_continues_or_gave_no_verdict_is_no_further_round() {
+    let mut stored = Stored::claimed();
+    let asked = json!({ "prompt": "p", "commit": "c" });
+    let continues = json!({ "prompt": "p", "commit": "c", "continues": "s" });
+    let fix = json!({ "reviewed": "fix", "findings": "Say hello." });
+    let more = json!({
+        "reviewed": "fix",
+        "findings": "Say hello.",
+        "what_else": { "answer": "nothing_more" },
+    });
+    let lost = json!({ "reviewed": "no_verdict", "why": "no answer", "lost_tools": true });
+    let none = json!({ "reviewed": "no_verdict", "why": "not at the candidate" });
+    let done = json!({ "said": "done", "commit": "c", "report": "Fixed." });
+    let ended = [
+        ("review", &asked, lost),
+        ("review", &continues, fix.clone()),
+        ("review", &continues, more),
+        ("session", &json!({}), done),
+        ("review", &asked, none.clone()),
+        ("review", &asked, none),
+        ("review", &asked, fix),
+    ];
+    for (minute, (kind, input, result)) in (0..).zip(ended) {
+        stored.step(kind, input, minute, Some((minute + 1, result)));
+    }
+    stored.step("review", &continues, 7, None);
+    assert_eq!(
+        lines(&stored.taken(WhichAttempt::Last, 9)),
+        [
+            "review | no verdict: no answer",
+            "review, continued | sent back: Say hello.",
+            "review, asked what else it found | sent back: Say hello.",
+            "session, first repair | done: Fixed.",
+            "review, second round | no verdict: not at the candidate",
+            "review, second round, again | no verdict: not at the candidate",
+            "review, second round, again | sent back: Say hello.",
+            "review, asked what else it found | unfinished",
+        ]
+    );
+}
+
+#[test]
+fn a_session_after_starting_over_is_a_new_try_with_repairs_and_rounds_of_its_own() {
+    let mut stored = Stored::claimed();
+    let done = json!({ "said": "done", "commit": "c", "report": "Greets." });
+    let failed = json!({ "check": "full", "verdict": "fail", "why": "exit 1" });
+    let ended = [
+        ("session", done.clone()),
+        (
+            "review",
+            json!({ "reviewed": "fix", "findings": "Say hello." }),
+        ),
+        ("session", done.clone()),
+        (
+            "review",
+            json!({ "reviewed": "another_approach", "why": "Wrong design." }),
+        ),
+        ("start_over", json!({ "head": "d" })),
+        ("session", done.clone()),
+        ("check", failed),
+        ("session", done),
+        ("review", json!({ "reviewed": "pass", "report": "Good." })),
+    ];
+    for (minute, (kind, result)) in (0..).zip(ended) {
+        stored.step(
+            kind,
+            &json!({ "name": "full" }),
+            minute,
+            Some((minute + 1, result)),
+        );
+    }
+    assert_eq!(
+        lines(&stored.taken(WhichAttempt::Last, 9)),
+        [
+            "session | done: Greets.",
+            "review | sent back: Say hello.",
+            "session, first repair | done: Greets.",
+            "review, second round | another approach: Wrong design.",
+            "start over for another approach | finished",
+            "session, new try | done: Greets.",
+            "check full | failed: exit 1",
+            "session, first repair | done: Greets.",
+            "review | passed: Good.",
         ]
     );
 }

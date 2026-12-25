@@ -117,6 +117,19 @@ impl Row {
             .unwrap_or_default()
     }
 
+    fn continues_a_session(&self) -> bool {
+        self.input
+            .get("continues")
+            .is_some_and(|session| !session.is_null())
+    }
+
+    fn lost_its_tools(&self) -> bool {
+        self.result
+            .as_ref()
+            .and_then(|result| result.get("lost_tools")?.as_bool())
+            .unwrap_or(false)
+    }
+
     fn found_a_conflict(&self) -> bool {
         self.result
             .as_ref()
@@ -181,13 +194,23 @@ struct Rounds {
     attempt: u32,
     to_repair: BTreeSet<String>,
     repairs: usize,
-    reviews: usize,
+    reviews_with_a_verdict: usize,
+    last_review: Option<LastReview>,
     last_session: Option<(String, bool)>,
+    starts_a_new_try: bool,
+}
+
+struct LastReview {
+    name: String,
+    gave_a_verdict: bool,
+    lost_its_tools: bool,
 }
 
 impl Rounds {
     fn session(&mut self, finished_its_work: bool) -> String {
-        let name = if !self.to_repair.is_empty() {
+        let name = if std::mem::take(&mut self.starts_a_new_try) {
+            String::from("session, new try")
+        } else if !self.to_repair.is_empty() {
             self.repairs += 1;
             format!("session, {}", numbered(self.repairs, "repair"))
         } else {
@@ -203,15 +226,41 @@ impl Rounds {
         name
     }
 
-    fn review(&mut self, asked_what_else: bool) -> String {
-        if asked_what_else {
-            return String::from("review, asked what else it found");
-        }
-        self.reviews += 1;
-        match self.reviews {
-            1 => String::from("review"),
-            more => format!("review, {}", numbered(more, "round")),
-        }
+    fn review(&mut self, row: &Row, outcome: Option<&str>) -> String {
+        let name = match &self.last_review {
+            Some(last) if row.continues_a_session() && last.lost_its_tools => {
+                format!("{}, continued", last.name)
+            }
+            _ if row.continues_a_session() => {
+                return String::from("review, asked what else it found");
+            }
+            last => {
+                let round = match self.reviews_with_a_verdict {
+                    0 => String::from("review"),
+                    earlier => format!("review, {}", numbered(earlier + 1, "round")),
+                };
+                match last {
+                    Some(last) if !last.gave_a_verdict => format!("{round}, again"),
+                    _ => round,
+                }
+            }
+        };
+        let gave_a_verdict = matches!(outcome, Some("pass" | "fix" | "another_approach"));
+        self.reviews_with_a_verdict += usize::from(gave_a_verdict);
+        self.last_review = Some(LastReview {
+            name: name.clone(),
+            gave_a_verdict,
+            lost_its_tools: row.lost_its_tools(),
+        });
+        name
+    }
+
+    fn start_over(&mut self) {
+        *self = Rounds {
+            attempt: self.attempt,
+            starts_a_new_try: true,
+            ..Rounds::default()
+        };
     }
 
     fn judged(&mut self, by: &str, outcome: Option<&str>) {
@@ -231,11 +280,7 @@ impl Rounds {
         match recorded.map(|recorded| (recorded.kind, recorded)) {
             Some((StepKind::Session, _)) => self.session(outcome == Some("done")),
             Some((StepKind::Review, _)) => {
-                let what_else = row
-                    .result
-                    .as_ref()
-                    .is_some_and(|result| result.get("what_else").is_some());
-                let name = self.review(what_else);
+                let name = self.review(row, outcome);
                 self.judged("review", outcome);
                 name
             }
@@ -249,6 +294,9 @@ impl Rounds {
                 name
             }
             None => {
+                if row.kind == START_OVER_STEP {
+                    self.start_over();
+                }
                 let sent_back = row.kind == PULL_REQUEST_FINDINGS_STEP && row.result.is_some();
                 if sent_back || row.found_a_conflict() {
                     self.to_repair.insert(String::from("pull request"));
