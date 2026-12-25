@@ -1334,7 +1334,7 @@ impl StackLander {
     }
 
     fn tell_of_lost(&mut self, one: &Finished, lost: &Lost) -> Result<bool, Error> {
-        tracing::warn!(name: "stack_lander.would_bring_back", pull_request = one.number(), head = one.head(), commits = lost.named, "stack_lander.would_bring_back");
+        tracing::warn!(name: "stack_lander.would_bring_back", pull_request = one.number(), head = one.head(), commits = lost.ids_named(), "stack_lander.would_bring_back");
         if self.told_of_lost.contains(&one.key()) {
             return Ok(false);
         }

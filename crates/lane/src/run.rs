@@ -1,6 +1,7 @@
 use machines::unit::State;
 use tracker::{Claim, Tracker, Unit, UnitId};
 
+use crate::commit_title::left_work_title;
 use crate::fence::{Held, Site};
 use crate::git::Git;
 use crate::session::left_work_message;
@@ -565,8 +566,7 @@ fn keep_left_work(
         return Ok(());
     }
     let message = left_work_message(
-        unit.id,
-        &unit.title,
+        &left_work_title(setup.store, &git, &path, unit, claim.attempt)?,
         claim.attempt,
         &format!("whose program ended ({how})"),
     );

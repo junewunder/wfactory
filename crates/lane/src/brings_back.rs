@@ -16,6 +16,16 @@ pub(crate) struct Lost {
     commits: HashSet<String>,
 }
 
+impl Lost {
+    pub(crate) fn ids_named(&self) -> String {
+        let ids = self.named.lines().map(|line| match line.split_once(' ') {
+            Some((id, _)) if self.commits.contains(id) => id,
+            _ => line,
+        });
+        ids.collect::<Vec<_>>().join("\n")
+    }
+}
+
 struct Kept {
     picks: String,
     carried: Vec<String>,
@@ -225,7 +235,7 @@ impl Cx<'_> {
             unit = self.unit.id.0,
             attempt = self.attempt,
             head,
-            commits = lost.named,
+            commits = lost.ids_named(),
             "land.would_bring_back"
         );
         let shown = |path: &Path| {
