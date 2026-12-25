@@ -169,3 +169,21 @@ fn up_refuses_with_the_error_of_a_factory_that_fails_without_this_shells_variabl
         assert!(said.contains(&why), "{args:?}: {said}");
     }
 }
+
+#[test]
+fn a_command_at_does_not_take_or_cannot_read_is_not_said_to_be_refused() {
+    let world = World::where_no_service_can_start();
+    for (planned, why) in [
+        (&["status"][..], "status is not a command at takes"),
+        (&DRY_RUN, "up --dry-run is not a command at takes"),
+        (&["up", "--lans", "1"], "up --lans 1 cannot be run"),
+        (&["--by", "someone", "up"], "give --by before the --"),
+    ] {
+        let args = [&["at", "8h", "--"], planned].concat();
+        let said = world.refuses(LEAVES_IT_OUT, SCRIPT, &args);
+        assert!(said.contains(why), "{args:?}: {said}");
+        assert!(!said.contains("would be refused"), "{args:?}: {said}");
+        let times = said.matches("nothing is planned").count();
+        assert_eq!(times, 1, "{args:?}: {said}");
+    }
+}

@@ -64,15 +64,15 @@ impl Factory {
         };
         match (&args.command, &args.plan) {
             (None, Some(plan)) => {
+                let command = self.words_to_plan(plan)?.command;
                 let dir = match crate::logging::main_checkout() {
                     Ok(root) => {
-                        self.refuse_to_plan_another_factory(&os, &root, plan)
+                        self.refuse_to_plan_another_factory(&os, &root, &command)
                             .with_context(|| would_be_refused(&plan.words))?;
                         root
                     }
                     Err(why) => {
-                        let to_plan = self.words_to_plan(plan)?;
-                        if matches!(to_plan.command, FactoryCommand::Up(_)) {
+                        if matches!(command, FactoryCommand::Up(_)) {
                             return Err(anyhow::Error::new(why)
                                 .context(UP_NEEDS_THE_MAIN_CHECKOUT)
                                 .context(would_be_refused(&plan.words)));

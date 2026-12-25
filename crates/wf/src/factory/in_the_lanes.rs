@@ -4,7 +4,7 @@ use os::Os;
 
 use super::Factory;
 use super::describe::{plain_provider, what_it_takes};
-use crate::cli::{FactoryCommand, PlanArgs};
+use crate::cli::FactoryCommand;
 use crate::describe::Unprinted;
 use crate::up::Compared;
 
@@ -71,9 +71,9 @@ impl Factory {
         &self,
         os: &dyn Os,
         root: &Path,
-        plan: &PlanArgs,
+        command: &FactoryCommand,
     ) -> anyhow::Result<()> {
-        match self.words_to_plan(plan)?.command {
+        match command {
             FactoryCommand::Up(up) if !up.back && !up.keep_settings => {
                 let exe = os::executable()?;
                 let exe = exe.canonicalize().unwrap_or(exe);
