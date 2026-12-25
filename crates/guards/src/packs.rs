@@ -2,7 +2,7 @@ use wf::guard::{Guard, Pack};
 
 use crate::{
     default_branch, earlier_edits, forced_push, generated, killing, no_verify, persons_settings,
-    removal, shared_stash, switch_off, switched_checkout, uncommitted, waiting,
+    pushed_commits, removal, shared_stash, switch_off, switched_checkout, uncommitted, waiting,
 };
 
 pub fn everyday() -> Pack {
@@ -15,6 +15,7 @@ pub fn everyday() -> Pack {
             removal::guard(),
             shared_stash::guard(),
             forced_push::guard(),
+            pushed_commits::guard(),
             waiting::guard(),
             switch_off::guard(),
             switched_checkout::guard(),
@@ -47,6 +48,7 @@ pub fn pull_requests() -> Pack {
         [
             no_verify::guard(),
             forced_push::guard(),
+            pushed_commits::guard(),
             default_branch::guard(),
             earlier_edits::untouched(),
             earlier_edits::mixed(),

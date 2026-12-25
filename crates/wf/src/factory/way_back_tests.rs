@@ -470,6 +470,7 @@ fn status_names_the_build_a_run_can_go_back_to_and_when_it_was_kept() {
             branch: "main",
             scopes: None,
             landing_limit: lane::LANDING_LIMIT,
+            fetched_base: None,
         };
         crate::status::status(&mut store, &*world.os, now(), None, &landers, None).unwrap()
     };

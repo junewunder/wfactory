@@ -131,7 +131,7 @@ fn judged_push(
     Ok(None)
 }
 
-fn is_inside(folder: &Path, top: &Path) -> bool {
+pub fn is_inside(folder: &Path, top: &Path) -> bool {
     match (folder.canonicalize(), top.canonicalize()) {
         (Ok(folder), Ok(top)) => folder.starts_with(top),
         _ => false,
@@ -455,7 +455,7 @@ impl Pushing<'_> {
     }
 }
 
-fn named(commits: &[Commit]) -> String {
+pub fn named(commits: &[Commit]) -> String {
     let mut names: Vec<String> = commits
         .iter()
         .take(NAMED_AT_MOST)
