@@ -22,7 +22,8 @@ use crate::hook::{self, App, Call, Event, Moment};
 use crate::panics::caught;
 use crate::report::shell::{
     Ran, RanIn, Variables, everything_ran, everything_ran_from, everything_ran_in_the_past,
-    everything_ran_in_the_past_from, files_written, pipelines,
+    everything_ran_in_the_past_from, everything_ran_in_the_past_with_folders_as_named,
+    everything_ran_with_folders_as_named, files_written, pipelines,
 };
 
 pub use self::packs::Pack;
@@ -222,6 +223,15 @@ impl<'a> Asked<'a> {
             .map_or_else(Vec::new, |command| match self.checkouts_then {
                 Some(_) => everything_ran_in_the_past_from(command, &self.event.folder),
                 None => everything_ran_from(command, &self.event.folder),
+            })
+    }
+
+    pub fn ran_with_folders_as_named(&self) -> Vec<RanIn> {
+        let folder = &self.event.folder;
+        self.command()
+            .map_or_else(Vec::new, |command| match self.checkouts_then {
+                Some(_) => everything_ran_in_the_past_with_folders_as_named(command, folder),
+                None => everything_ran_with_folders_as_named(command, folder),
             })
     }
 

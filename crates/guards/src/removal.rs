@@ -2,17 +2,25 @@ mod places;
 mod words;
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Duration;
 
+use anyhow::Context;
 use wf::Hand;
 use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
 
-use self::places::{Protected, Why, what_is_in};
+use self::places::{
+    MOST_ENTRIES_READ, Protected, Search, place_removed, what_is_in, work_found_nowhere_else,
+};
 use self::words::{Target, targets};
 
 const NAME_THE_FOLDERS_INSIDE: &str =
     "Name the files or folders inside it that you mean, each by its own path.";
 const SAVE_THE_WORK_FIRST: &str = "Commit and push what it holds, or move it aside with mv. If it may go for good, that is the person's to say.";
+
+const LONGEST_TIME_TO_ANSWER: Duration = Duration::from_millis(200);
+const SHARE_OF_THE_TIME_TO_ANSWER: u32 = 5;
 
 pub fn guard() -> Guard {
     Guard {
@@ -41,6 +49,17 @@ pub fn guard() -> Guard {
                 "rm -rf $UNSET_BEFORE_THIS_CALL/build",
                 "rm -rf -- \"${UNSET_BEFORE_THIS_CALL}\"/*",
                 "find $UNSET_BEFORE_THIS_CALL/build -name '*.o' -delete",
+                "rm -rf ${UNSET_BEFORE_THIS_CALL%/}/build",
+                "rm -rf ${UNSET_BEFORE_THIS_CALL:-}/build",
+                "ls src | xargs -I{} rm -rf $UNSET_BEFORE_THIS_CALL/{}",
+                "rm -rf {target,../b}",
+                "rm -rf ~/{projects/b,old}",
+                "cd $HOME && rm -rf *",
+                "cd \"$HOME\" && rm -rf .",
+                "cd $UNSET_BEFORE_THIS_CALL && rm -rf *",
+                "find . -not -path './.git/*' -delete",
+                "find ~ -mindepth 1 ! -name keep -delete",
+                "find . -name keep -o -delete",
                 "find .. -delete",
                 "find ../b -mindepth 1 -type f -delete",
                 "rsync -a --delete out/ ..",
@@ -60,7 +79,15 @@ pub fn guard() -> Guard {
                 "while read -r d; do rm -rf \"$d\"; done < list",
                 ". ./env.sh; rm -rf $UNSET_BEFORE_THIS_CALL/build",
                 "rm -rf \"${UNSET_BEFORE_THIS_CALL:?}/build\"",
+                "rm -rf \"${UNSET_BEFORE_THIS_CALL:-build}/x\"",
+                "rm -rf ${UNSET_BEFORE_THIS_CALL:+-v} build",
+                "ls | xargs -I{} rm -rf build/{}",
+                "rm -rf {target,node_modules/a}",
+                "cd \"$(mktemp -d)\" && rm -rf *",
+                "cd \"${UNSET_BEFORE_THIS_CALL:?}\" && rm -rf *",
                 "find . -name '*.orig' -delete",
+                "find . \\( -name '*.orig' -o -name '*.rej' \\) -delete",
+                "find . -name '*.orig' ! -path './a/*' -delete",
                 "find .. -name a",
                 "find . -name node_modules -exec rm -rf {} +",
                 "ls | xargs rm -rf",
@@ -84,7 +111,7 @@ fn removed(asked: &Asked<'_>) -> Vec<Target> {
         name => std::env::var(name).ok(),
     };
     asked.command().map_or_else(Vec::new, |command| {
-        targets(command, &asked.ran_in_folders(), &environment)
+        targets(command, &asked.ran_with_folders_as_named(), &environment)
     })
 }
 
@@ -95,53 +122,42 @@ fn may_remove_what_is_held(asked: &Asked<'_>) -> bool {
         .any(|target| is_about_to_run || target.may_be_held(&asked.event().folder))
 }
 
+struct Lost {
+    reason: String,
+    instead: String,
+}
+
+struct Look {
+    targets: Vec<Target>,
+    folders: Vec<PathBuf>,
+}
+
+type Told = mpsc::Sender<anyhow::Result<Lost>>;
+
 fn names_what_it_would_remove(
     asked: &Asked<'_>,
     hand: &Hand<'_, ()>,
 ) -> anyhow::Result<Option<Found>> {
-    let folders: Vec<&Path> = [Some(asked.event().folder.as_path()), hand.root().ok()]
-        .into_iter()
-        .flatten()
-        .collect();
-    let protected = Protected::around(std::env::home_dir(), &folders);
+    let look = Look {
+        targets: removed(asked),
+        folders: [Some(asked.event().folder.as_path()), hand.root().ok()]
+            .into_iter()
+            .flatten()
+            .map(Path::to_path_buf)
+            .collect(),
+    };
     let mut first_failure = None;
     let mut reasons = Vec::new();
     let mut instead = BTreeSet::new();
-    for target in removed(asked) {
-        match target {
-            Target::BeginsWithAnUnsetVariable {
-                variable,
-                comes_out,
-            } => {
-                let what = if comes_out.is_empty() {
-                    String::from("comes out empty.")
-                } else {
-                    let place = asked.event().folder.join(&comes_out);
-                    format!("becomes {comes_out}. {}", what_is_in(&place))
-                };
-                reasons.push(format!(
-                    "${variable} is set neither in this call nor in the environment, so the path that begins with it {what}"
-                ));
-                instead.insert(format!(
-                    "Each shell call starts anew, without the variables of earlier calls. Set {variable} in this same call, and write ${{{variable}:?}} so that the shell stops if it is empty."
-                ));
+    for lost in found_in_time(look, asked)? {
+        match lost {
+            Ok(lost) => {
+                reasons.push(lost.reason);
+                instead.insert(lost.instead);
             }
-            Target::Path {
-                path,
-                follows_a_link,
-            } => match protected.holds(&path, follows_a_link) {
-                Ok(None) => {}
-                Ok(Some(held)) => {
-                    reasons.push(held.in_words);
-                    instead.insert(String::from(match held.why {
-                        Why::HoldsTheSession => NAME_THE_FOLDERS_INSIDE,
-                        Why::HoldsWorkFoundNowhereElse => SAVE_THE_WORK_FIRST,
-                    }));
-                }
-                Err(error) => {
-                    first_failure.get_or_insert(error);
-                }
-            },
+            Err(error) => {
+                first_failure.get_or_insert(error);
+            }
         }
     }
     if reasons.is_empty() {
@@ -157,6 +173,167 @@ fn names_what_it_would_remove(
             instead: instead.into_iter().collect::<Vec<_>>().join("\n"),
         },
     }))
+}
+
+fn found_in_time(look: Look, asked: &Asked<'_>) -> anyhow::Result<Vec<anyhow::Result<Lost>>> {
+    let (told, answers) = mpsc::channel();
+    let to_answer = asked.time_left().map_or(Duration::ZERO, |left| {
+        LONGEST_TIME_TO_ANSWER.min(left / SHARE_OF_THE_TIME_TO_ANSWER)
+    });
+    std::thread::Builder::new()
+        .name(String::from("removal look"))
+        .spawn(move || look.tells(&told))
+        .context("cannot start the thread that looks at what would be removed")?;
+    let mut found = Vec::new();
+    loop {
+        let next = match asked.time_left() {
+            Some(left) => answers.recv_timeout(left.saturating_sub(to_answer)),
+            None => answers
+                .recv()
+                .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+        };
+        match next {
+            Ok(lost) => found.push(lost),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(found),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                found.push(Err(anyhow::anyhow!(
+                    "not all it would remove was looked at in the time this hook has"
+                )));
+                return Ok(found);
+            }
+        }
+    }
+}
+
+impl Look {
+    fn tells(self, told: &Told) {
+        let home = std::env::home_dir();
+        let protected = Protected::around(home.clone(), &self.folders);
+        let home = home.unwrap_or_default();
+        let (patterns, named): (Vec<Target>, Vec<Target>) = self
+            .targets
+            .into_iter()
+            .partition(|target| matches!(target, Target::Pattern { .. }));
+        let mut seen = BTreeSet::new();
+        let mut places = Vec::new();
+        for some in std::iter::once(named).chain(patterns.into_iter().map(Target::filled_in)) {
+            let mut one_is_held = false;
+            for target in some {
+                let held = match target {
+                    Target::Path {
+                        path,
+                        follows_a_link,
+                    } => {
+                        let Some(place) = place_removed(&path, follows_a_link) else {
+                            continue;
+                        };
+                        if !seen.insert(place.clone()) {
+                            continue;
+                        }
+                        let held = protected.holds(&place);
+                        places.push(place);
+                        held.map(|reason| Lost {
+                            reason,
+                            instead: String::from(NAME_THE_FOLDERS_INSIDE),
+                        })
+                    }
+                    target => begins_with_nothing(&target, &self.folders, &home),
+                };
+                if let Some(lost) = held {
+                    one_is_held = true;
+                    if told.send(Ok(lost)).is_err() {
+                        return;
+                    }
+                }
+            }
+            if one_is_held {
+                return;
+            }
+        }
+        let mut described = BTreeSet::new();
+        for repository in Search::through(places, MOST_ENTRIES_READ) {
+            let lost = match work_found_nowhere_else(&repository.folder) {
+                Ok(None) => continue,
+                Ok(Some(work)) => {
+                    let place = repository.inside;
+                    let mut reason = format!("{}: {work}.", place.display());
+                    if !described.contains(&place) {
+                        reason = format!("{reason} {}", what_is_in(&place));
+                        described.insert(place);
+                    }
+                    Ok(Lost {
+                        reason,
+                        instead: String::from(SAVE_THE_WORK_FIRST),
+                    })
+                }
+                Err(error) => Err(error),
+            };
+            if told.send(lost).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+fn begins_with_nothing(target: &Target, folders: &[PathBuf], home: &Path) -> Option<Lost> {
+    let what_is_there = |place: &Path| {
+        if place.symlink_metadata().is_ok() {
+            what_is_in(place)
+        } else {
+            String::new()
+        }
+    };
+    let (variable, what) = match target {
+        Target::BeginsWithAnUnsetVariable {
+            variable,
+            comes_out,
+        } if comes_out.is_empty() => (
+            variable,
+            String::from("the path that begins with it comes out empty."),
+        ),
+        Target::BeginsWithAnUnsetVariable {
+            variable,
+            comes_out,
+        } => {
+            let place = folders
+                .first()
+                .map_or_else(|| PathBuf::from(comes_out), |from| from.join(comes_out));
+            let what = what_is_there(&place);
+            (
+                variable,
+                format!("the path that begins with it becomes {comes_out}. {what}"),
+            )
+        }
+        Target::AfterACdToAnUnsetVariable {
+            variable,
+            folder_comes_out,
+            below_it,
+        } => {
+            let (leads, folder) = if folder_comes_out.is_empty() {
+                ("the home folder, as cd alone does", home.to_path_buf())
+            } else {
+                ("another folder than meant", PathBuf::from(folder_comes_out))
+            };
+            let what = what_is_there(&folder);
+            let folder = folder.display();
+            (
+                variable,
+                format!(
+                    "the cd that begins with it may lead to {leads}, {folder}, and {below_it} would be removed there. {what}"
+                ),
+            )
+        }
+        Target::Path { .. } | Target::Pattern { .. } => return None,
+    };
+    Some(Lost {
+        reason: format!(
+            "${variable} is set neither in this call nor in the environment, so {}",
+            what.trim_end()
+        ),
+        instead: format!(
+            "Each shell call starts anew, without the variables of earlier calls. Set {variable} in this same call, and write ${{{variable}:?}} so that the shell stops if it is empty."
+        ),
+    })
 }
 
 #[cfg(test)]

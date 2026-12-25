@@ -8,7 +8,7 @@ use crate::git::{Git, fields, path_of};
 use crate::git_words::named;
 use crate::switch_off::checkout_around;
 
-const MOST_ENTRIES_READ: usize = 5_000;
+pub const MOST_ENTRIES_READ: usize = 5_000;
 const MOST_REPOSITORIES_ASKED: usize = 20;
 const MOST_COMMITS_NAMED: usize = 5;
 const ENTRIES_NAMED: usize = 5;
@@ -18,29 +18,25 @@ const STASH: &str = "refs/stash";
 const HELD_BY_A_BARE_REPOSITORY: [&str; 3] = [HEAD, "objects", "refs"];
 const GIT_LOOKS_NO_HIGHER_THAN: &str = "GIT_CEILING_DIRECTORIES";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Why {
-    HoldsTheSession,
-    HoldsWorkFoundNowhereElse,
-}
-
-#[derive(Debug)]
-pub struct Held {
-    pub why: Why,
-    pub in_words: String,
-}
-
 pub struct Protected {
     places: Vec<(PathBuf, String)>,
 }
 
-pub struct Looked {
-    pub repositories: Vec<PathBuf>,
-    pub entries_read: usize,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repository {
+    pub inside: PathBuf,
+    pub folder: PathBuf,
+}
+
+pub struct Search {
+    to_check: VecDeque<Repository>,
+    to_read: VecDeque<Repository>,
+    entries_left: usize,
+    repositories_left: usize,
 }
 
 impl Protected {
-    pub fn around(home: Option<PathBuf>, folders: &[&Path]) -> Protected {
+    pub fn around(home: Option<PathBuf>, folders: &[PathBuf]) -> Protected {
         let mut places = Vec::new();
         if let Some(home) = home.filter(|home| home.is_absolute()) {
             places.push((
@@ -52,6 +48,9 @@ impl Protected {
             let Some(top) = checkout_around(&where_it_is_or_would_be(folder)) else {
                 continue;
             };
+            if places.iter().any(|(held, _)| *held == top) {
+                continue;
+            }
             let git_folder = top.join(GIT_FOLDER);
             let asks = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
             let shared = Git::new(&top, &asks).bytes().ok();
@@ -81,49 +80,19 @@ impl Protected {
             .map(|(held, what)| format!("a folder above {what}, {}", held.display()))
     }
 
-    pub fn holds(&self, path: &Path, follows_a_link: bool) -> anyhow::Result<Option<Held>> {
-        let place = match (path.parent(), path.file_name()) {
-            (Some(folder), Some(name)) if !follows_a_link => {
-                where_it_is_or_would_be(folder).join(name)
-            }
-            _ => where_it_is_or_would_be(path),
-        };
-        let Ok(about) = place.symlink_metadata() else {
-            return Ok(None);
-        };
-        if about.is_symlink() {
-            return Ok(None);
-        }
-        if let Some(what) = self.held_at(&place) {
-            return Ok(Some(Held {
-                why: Why::HoldsTheSession,
-                in_words: format!("{} is {what}. {}", place.display(), what_is_in(&place)),
-            }));
-        }
-        let mut first_failure = None;
-        let mut found = Vec::new();
-        for repository in repositories_in(&place, MOST_ENTRIES_READ).repositories {
-            match work_found_nowhere_else(&repository) {
-                Ok(work) => found.extend(work),
-                Err(error) => {
-                    first_failure.get_or_insert(error);
-                }
-            }
-        }
-        match first_failure {
-            Some(error) if found.is_empty() => Err(error),
-            _ if found.is_empty() => Ok(None),
-            _ => Ok(Some(Held {
-                why: Why::HoldsWorkFoundNowhereElse,
-                in_words: format!(
-                    "{}: {}. {}",
-                    place.display(),
-                    found.join("; "),
-                    what_is_in(&place)
-                ),
-            })),
-        }
+    pub fn holds(&self, place: &Path) -> Option<String> {
+        self.held_at(place)
+            .map(|what| format!("{} is {what}. {}", place.display(), what_is_in(place)))
     }
+}
+
+pub fn place_removed(path: &Path, follows_a_link: bool) -> Option<PathBuf> {
+    let place = match (path.parent(), path.file_name()) {
+        (Some(folder), Some(name)) if !follows_a_link => where_it_is_or_would_be(folder).join(name),
+        _ => where_it_is_or_would_be(path),
+    };
+    let about = place.symlink_metadata().ok()?;
+    (!about.is_symlink()).then_some(place)
 }
 
 pub fn what_is_in(place: &Path) -> String {
@@ -157,50 +126,85 @@ pub fn what_is_in(place: &Path) -> String {
     format!("In it: {at_least}{count} ({}).", names.join(", "))
 }
 
-pub fn repositories_in(place: &Path, most_entries: usize) -> Looked {
-    let mut looked = Looked {
-        repositories: Vec::new(),
-        entries_read: 0,
-    };
-    if place.ends_with(GIT_FOLDER) {
-        looked
-            .repositories
-            .extend(place.parent().map(Path::to_path_buf));
-        return looked;
-    }
-    let mut folders = VecDeque::from([place.to_path_buf()]);
-    while let Some(folder) = folders.pop_front() {
-        let left = most_entries - looked.entries_read;
-        if left == 0 || looked.repositories.len() == MOST_REPOSITORIES_ASKED {
-            break;
+impl Search {
+    pub fn through(places: Vec<PathBuf>, most_entries: usize) -> Search {
+        let to_check = places
+            .into_iter()
+            .map(|place| Repository {
+                folder: place.clone(),
+                inside: place,
+            })
+            .collect();
+        Search {
+            to_check,
+            to_read: VecDeque::new(),
+            entries_left: most_entries,
+            repositories_left: MOST_REPOSITORIES_ASKED,
         }
+    }
+
+    #[cfg(test)]
+    pub fn entries_left(&self) -> usize {
+        self.entries_left
+    }
+
+    fn checked(&mut self, mut found: Repository) -> Option<Repository> {
+        if found.folder.ends_with(GIT_FOLDER) {
+            found.folder.pop();
+            return Some(found);
+        }
+        let folder = &found.folder;
         let is_a_checkout = folder.join(GIT_FOLDER).symlink_metadata().is_ok();
         let is_bare = HELD_BY_A_BARE_REPOSITORY
             .iter()
             .all(|name| folder.join(name).exists());
-        if is_a_checkout || is_bare {
-            looked.repositories.push(folder.clone());
+        if !is_bare {
+            self.to_read.push_back(found.clone());
         }
-        if is_bare {
-            continue;
-        }
-        let Ok(entries) = folder.read_dir() else {
-            continue;
+        (is_a_checkout || is_bare).then_some(found)
+    }
+
+    fn read(&mut self, around: &Repository) {
+        let Ok(entries) = around.folder.read_dir() else {
+            return;
         };
-        let entries: Vec<DirEntry> = entries.take(left).flatten().collect();
-        looked.entries_read += entries.len();
-        folders.extend(
+        let entries: Vec<DirEntry> = entries.take(self.entries_left).flatten().collect();
+        self.entries_left -= entries.len();
+        self.to_check.extend(
             entries
                 .into_iter()
                 .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
                 .filter(|entry| entry.file_name() != GIT_FOLDER)
-                .map(|entry| entry.path()),
+                .map(|entry| Repository {
+                    inside: around.inside.clone(),
+                    folder: entry.path(),
+                }),
         );
     }
-    looked
 }
 
-fn work_found_nowhere_else(repository: &Path) -> anyhow::Result<Option<String>> {
+impl Iterator for Search {
+    type Item = Repository;
+
+    fn next(&mut self) -> Option<Repository> {
+        while self.repositories_left > 0 {
+            if let Some(next) = self.to_check.pop_front() {
+                if let Some(found) = self.checked(next) {
+                    self.repositories_left -= 1;
+                    return Some(found);
+                }
+            } else if self.entries_left > 0 {
+                let around = self.to_read.pop_front()?;
+                self.read(&around);
+            } else {
+                return None;
+            }
+        }
+        None
+    }
+}
+
+pub fn work_found_nowhere_else(repository: &Path) -> anyhow::Result<Option<String>> {
     let git = |args: &[&str]| {
         let around = repository.parent().unwrap_or(repository);
         Git::new(repository, args).env(GIT_LOOKS_NO_HIGHER_THAN, around)
@@ -208,7 +212,13 @@ fn work_found_nowhere_else(repository: &Path) -> anyhow::Result<Option<String>> 
     let git_folder = repository.join(GIT_FOLDER).symlink_metadata().ok();
     let mut held = Vec::new();
     if git_folder.is_some() {
-        let status = ["status", "--porcelain=v1", "-z", "--no-renames"];
+        let status = [
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=normal",
+        ];
         let answer = git(&status).bytes()?;
         let files: Vec<PathBuf> = fields(&answer)
             .filter_map(|entry| entry.get(3..))

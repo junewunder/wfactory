@@ -4,20 +4,112 @@ use regex::Regex;
 
 pub const READ_AS_A_PATTERN: [char; 4] = ['*', '?', '[', '{'];
 const MOST_ENTRIES_READ: usize = 10_000;
+const MOST_WORDS_FROM_BRACES: usize = 1_000;
+const BETWEEN_THE_ENDS_OF_A_RANGE: &str = "..";
 
 pub fn matching(folder: &Path, pattern: &str) -> Vec<PathBuf> {
+    with_braces_filled_in(pattern)
+        .iter()
+        .flat_map(|pattern| matching_one(folder, pattern))
+        .collect()
+}
+
+pub fn with_braces_filled_in(word: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    fill_in_braces(word.to_owned(), &mut words);
+    words
+}
+
+fn fill_in_braces(word: String, words: &mut Vec<String>) {
+    if words.len() >= MOST_WORDS_FROM_BRACES {
+        return;
+    }
+    let Some((before, choices, after)) = first_choice_in_braces(&word) else {
+        words.push(word);
+        return;
+    };
+    for choice in choices {
+        fill_in_braces(format!("{before}{choice}{after}"), words);
+    }
+}
+
+fn first_choice_in_braces(word: &str) -> Option<(&str, Vec<String>, &str)> {
+    let mut from = 0;
+    while let Some(opens) = word[from..].find('{').map(|at| from + at) {
+        let inside = &word[opens + 1..];
+        let closes = closing_brace(inside);
+        if word[..opens].ends_with('$') {
+            from = opens + 1 + closes?;
+            continue;
+        }
+        if let Some(closes) = closes
+            && let Some(choices) = choices_among(&inside[..closes])
+        {
+            return Some((&word[..opens], choices, &inside[closes + 1..]));
+        }
+        from = opens + 1;
+    }
+    None
+}
+
+pub fn closing_brace(inside: &str) -> Option<usize> {
+    let mut deeper = 0_usize;
+    inside.char_indices().find_map(|(at, letter)| {
+        match letter {
+            '{' => deeper += 1,
+            '}' if deeper == 0 => return Some(at),
+            '}' => deeper -= 1,
+            _ => {}
+        }
+        None
+    })
+}
+
+fn choices_among(inside: &str) -> Option<Vec<String>> {
+    let mut deeper = 0_usize;
+    let choices: Vec<String> = inside
+        .split(|letter| {
+            match letter {
+                '{' => deeper += 1,
+                '}' => deeper = deeper.saturating_sub(1),
+                _ => {}
+            }
+            letter == ',' && deeper == 0
+        })
+        .map(str::to_owned)
+        .collect();
+    if choices.len() > 1 {
+        return Some(choices);
+    }
+    let (first, last) = inside.split_once(BETWEEN_THE_ENDS_OF_A_RANGE)?;
+    if let (Ok(first), Ok(last)) = (first.parse::<i64>(), last.parse::<i64>()) {
+        let (low, high) = (first.min(last), first.max(last));
+        let numbers = (low..=high).take(MOST_WORDS_FROM_BRACES);
+        return Some(numbers.map(|number| number.to_string()).collect());
+    }
+    let (first, last) = (first.parse::<char>().ok()?, last.parse::<char>().ok()?);
+    let are_letters = first.is_ascii_alphabetic() && last.is_ascii_alphabetic();
+    are_letters.then(|| {
+        (first.min(last)..=first.max(last))
+            .map(String::from)
+            .collect()
+    })
+}
+
+fn matching_one(folder: &Path, pattern: &str) -> Vec<PathBuf> {
     let mut found = vec![folder.to_path_buf()];
     for part in pattern.split('/').filter(|part| !part.is_empty()) {
-        if !part.contains(READ_AS_A_PATTERN) {
+        let name = part
+            .contains(READ_AS_A_PATTERN)
+            .then(|| as_a_regex(part))
+            .flatten();
+        let Some(name) = name else {
             for path in &mut found {
                 path.push(part);
             }
             continue;
-        }
-        let Some(name) = as_a_regex(part) else {
-            return Vec::new();
         };
-        let takes_hidden_ones = part.starts_with(['.', '{']);
+        let takes_hidden_ones = part.starts_with('.');
         found = found
             .iter()
             .filter_map(|above| above.read_dir().ok())
@@ -37,7 +129,6 @@ pub fn matching(folder: &Path, pattern: &str) -> Vec<PathBuf> {
 
 fn as_a_regex(part: &str) -> Option<Regex> {
     let mut regex = String::from("^");
-    let mut in_braces = 0_u32;
     let mut in_brackets = false;
     let mut opens_brackets = false;
     for letter in part.chars() {
@@ -56,20 +147,6 @@ fn as_a_regex(part: &str) -> Option<Regex> {
             }
             '?' => {
                 regex.push('.');
-                continue;
-            }
-            '{' => {
-                in_braces += 1;
-                regex.push_str("(?:");
-                continue;
-            }
-            '}' if in_braces > 0 => {
-                in_braces -= 1;
-                regex.push(')');
-                continue;
-            }
-            ',' if in_braces > 0 => {
-                regex.push('|');
                 continue;
             }
             _ => {
@@ -103,7 +180,9 @@ mod tests {
             ),
             ("h*/pre-?ush", vec!["hooks/pre-push"]),
             ("hooks/[ab].txt", vec!["hooks/a.txt"]),
-            ("hooks{,.off}", vec!["hooks"]),
+            ("hooks{,.off}", vec!["hooks", "hooks.off"]),
+            ("{hooks/*.txt,.hid*}", vec![".hidden", "hooks/a.txt"]),
+            ("hooks/[b-a]", vec!["hooks/[b-a]"]),
             (
                 "hooks/pre-{commit,push}",
                 vec!["hooks/pre-commit", "hooks/pre-push"],
@@ -118,5 +197,29 @@ mod tests {
             let names: Vec<PathBuf> = names.into_iter().map(|name| folder.join(name)).collect();
             assert_eq!(found, names, "{pattern}");
         }
+    }
+    #[test]
+    fn braces_become_words_of_their_own_before_anything_else_is_read() {
+        for (word, words) in [
+            ("{target,../b}", vec!["target", "../b"]),
+            ("~/{a/b,c}/d", vec!["~/a/b/d", "~/c/d"]),
+            (
+                "{a,b{1,2}}{,/c}",
+                vec!["a", "a/c", "b1", "b1/c", "b2", "b2/c"],
+            ),
+            ("a{1..3}", vec!["a1", "a2", "a3"]),
+            ("{c..a}", vec!["a", "b", "c"]),
+            ("${A:-{b,c}}/{d,e}", vec!["${A:-{b,c}}/d", "${A:-{b,c}}/e"]),
+            ("a/{}", vec!["a/{}"]),
+            ("{a}{b", vec!["{a}{b"]),
+            ("{a{b,c}}", vec!["{ab}", "{ac}"]),
+        ] {
+            assert_eq!(with_braces_filled_in(word), words, "{word}");
+        }
+        let endless = "{1..9999999999}{a,b}".repeat(9);
+        assert_eq!(
+            with_braces_filled_in(&endless).len(),
+            MOST_WORDS_FROM_BRACES
+        );
     }
 }

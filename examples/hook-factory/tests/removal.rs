@@ -74,6 +74,10 @@ impl World {
     }
 
     fn refusal(&self, command: &str) -> Option<String> {
+        self.refusal_with(command, &[])
+    }
+
+    fn refusal_with(&self, command: &str, settings: &[(&str, &str)]) -> Option<String> {
         let input = json!({
             "session_id": "0193b3c4-removal",
             "cwd": self.at("trees/repo"),
@@ -83,6 +87,7 @@ impl World {
         });
         let mut child = self
             .command(&["hook", "claude-code"])
+            .envs(settings.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -114,6 +119,23 @@ impl World {
         }
     }
 
+    fn path_with_a_slow_status_in(&self, slow: &Path) -> String {
+        let path = std::env::var("PATH").unwrap();
+        let git = std::env::split_paths(&path)
+            .map(|folder| folder.join("git"))
+            .find(|git| git.is_file())
+            .unwrap();
+        let bin = self.at("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let script = format!(
+            "#!/bin/sh\ncase \"$PWD $*\" in \"{} \"*\" status \"*) exec sleep 20;; esac\nexec {} \"$@\"\n",
+            slow.display(),
+            git.display()
+        );
+        os::write_program(bin.join("git"), script).unwrap();
+        format!("{}:{path}", bin.display())
+    }
+
     fn passes(&self, command: &str) {
         assert_eq!(self.refusal(command), None, "{command}");
     }
@@ -126,8 +148,21 @@ fn a_path_that_begins_with_a_variable_of_an_earlier_call_is_refused() {
         "rm -rf $S/x",
         &["$S is set neither", "becomes /x", "${S:?}"],
     );
+    for refused in [
+        "rm -rf ${S%/}/x",
+        "rm -rf ${S:-}/x",
+        "ls | xargs -I{} rm -rf $S/{}",
+    ] {
+        world.refused(refused, &["$S is set neither", "becomes /"]);
+    }
+    let home = world.at("home").display().to_string();
+    world.refused(
+        "cd $S && rm -rf *",
+        &["$S is set neither", "the home folder", &home, "notes"],
+    );
     for passes in [
         "S=/tmp/a; rm -rf $S/x",
+        "rm -rf ${S:-build}/x",
         "rm -rf $SET_OUTSIDE/x",
         "rm -rf \"${S:?}/x\"",
         "rm -rf \"$(mktemp -d)\"",
@@ -152,6 +187,17 @@ fn the_home_folder_and_the_checkout_and_all_above_them_are_refused() {
         ("rm -rf .[!.]*", vec!["git folder"]),
         ("rm -rf .git", vec!["git folder"]),
         ("cd target && rm -rf ../..", vec!["a folder above"]),
+        ("cd $HOME && rm -rf *", vec!["the home folder", "notes"]),
+        ("cd \"$HOME\" && rm -rf .", vec!["the home folder"]),
+        ("rm -rf {target,../../home}", vec!["the home folder"]),
+        (
+            "find . -not -path './.git/*' -delete",
+            vec!["the checkout of this session"],
+        ),
+        (
+            "find ~ -mindepth 1 ! -name keep -delete",
+            vec!["the home folder"],
+        ),
         (
             "find . -type f -delete",
             vec!["the checkout of this session"],
@@ -167,6 +213,7 @@ fn the_home_folder_and_the_checkout_and_all_above_them_are_refused() {
         "rm -rf target node_modules",
         "rm -rf target/* ./node_modules/",
         "cd target && rm -rf *",
+        "cd $HOME && rm -rf notes",
         "rm -rf ~/notes",
         "find . -name '*.orig' -delete",
         "rsync -a --delete .git/ target/",
@@ -191,11 +238,15 @@ fn another_repository_is_refused_only_while_it_holds_work_found_nowhere_else() {
         "rm -rf ../[ab]",
         "rm -rf ../b/*",
         "find ../b -delete",
+        "find ../b ! -name x -delete",
+        "rm -rf {target,../b}",
         "rsync -a --delete ./ ../b",
     ] {
         world.refused(refused, &[&place, "uncommitted files (draft)"]);
     }
     world.passes("rsync -an --delete ./ ../b");
+    world.git(&b, &["config", "status.showUntrackedFiles", "no"]);
+    world.refused("rm -rf ../b", &["uncommitted files (draft)"]);
     std::fs::remove_file(b.join("draft")).unwrap();
     world.passes("rm -rf ../b");
 
@@ -250,4 +301,26 @@ fn a_link_to_a_folder_goes_alone_unless_a_slash_follows_it() {
     world.refused("rm -rf link/", &["draft"]);
     world.refused("rm -rf homeward/*", &["the home folder"]);
     world.refused("rm -rf link/../b", &["draft"]);
+}
+
+#[test]
+fn what_was_found_is_answered_although_git_is_slow_in_another_target() {
+    let world = World::new();
+    let b = world.at("trees/b");
+    let slow = world.at("trees/slow");
+    std::fs::write(b.join("draft"), "a").unwrap();
+    std::fs::create_dir_all(&slow).unwrap();
+    world.git(&slow, &["init", "-q"]);
+    let path = world.path_with_a_slow_status_in(&slow);
+    let settings = [("PATH", path.as_str()), ("HOOK_LIMIT_MS", "5000")];
+    for (command, names) in [
+        ("rm -rf ../slow ~", "the home folder"),
+        ("rm -rf ../s* ../../hom?", "the home folder"),
+        ("rm -rf ../slow $S/x", "becomes /x"),
+        ("rm -rf ../b ../slow", "uncommitted files (draft)"),
+    ] {
+        let why = world.refusal_with(command, &settings);
+        let why = why.unwrap_or_else(|| panic!("{command} passes"));
+        assert!(why.contains(names), "{command}: {why}");
+    }
 }

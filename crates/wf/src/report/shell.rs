@@ -20,9 +20,13 @@ pub use public::{PublicCommand, PublicShell};
 pub use readers::only_reads;
 pub use reading::{
     Place, RanIn, Reading, Unread, WHERE_THE_CHECKOUT_BEGINS, WhyUnread, everything_ran,
-    everything_ran_from, in_the_checkout_around, read_command,
+    everything_ran_from, everything_ran_with_folders_as_named, in_the_checkout_around,
+    read_command,
 };
-pub(crate) use reading::{everything_ran_in_the_past, everything_ran_in_the_past_from};
+pub(crate) use reading::{
+    everything_ran_in_the_past, everything_ran_in_the_past_from,
+    everything_ran_in_the_past_with_folders_as_named,
+};
 use scope::Item;
 pub use scope::{Ran, Scope, Set, Variables, assigned_by, program_named};
 pub use written::{FilesWritten, files_written};
