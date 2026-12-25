@@ -130,6 +130,32 @@ impl World {
         self.hears(self.hook_in_a_lane(guides), session, "PostToolUse", &file)
     }
 
+    fn hears_as(&self, subagent: Option<&str>, mut input: Value) -> String {
+        input["session_id"] = json!("s");
+        input["cwd"] = json!(self.repo());
+        if let Some(subagent) = subagent {
+            input["agent_id"] = json!(subagent);
+        }
+        let mut child = self.hook().spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        printed(child)
+    }
+
+    fn edits_as(&self, subagent: Option<&str>, file: &str) -> String {
+        let input = json!({
+            "hook_event_name": "PostToolUse", "tool_name": "Edit",
+            "tool_input": {"file_path": self.repo().join(file)},
+        });
+        self.hears_as(subagent, input)
+    }
+
+    fn session_starts(&self, subagent: Option<&str>, source: &str) -> String {
+        let input = json!({"hook_event_name": "SessionStart", "source": source});
+        self.hears_as(subagent, input)
+    }
+
     fn asks(&self, verb: &str) -> Output {
         self.command(&["guides", verb, "--json"]).output().unwrap()
     }
@@ -177,6 +203,78 @@ fn a_lanes_session_and_one_with_no_unit_get_the_same_text_once_each() {
             }),
         ]
     );
+}
+
+const PARENT: Option<&str> = None;
+const SUBAGENT: Option<&str> = Some("a1");
+const OTHER_SUBAGENT: Option<&str> = Some("a2");
+
+#[test]
+fn a_compacted_conversation_gets_the_guide_again_at_its_next_matching_edit_and_once() {
+    let world = World::new();
+    let first = world.edits_as(PARENT, "apps/a/src/x.rs");
+    assert_eq!(context(&first), "Mind a.");
+    for _ in 0..2 {
+        assert_eq!(world.session_starts(PARENT, "compact"), "");
+        assert_eq!(world.edits_as(PARENT, "apps/b/src/x.rs"), "");
+        assert_eq!(world.edits_as(PARENT, "apps/a/src/x.rs"), first);
+        assert_eq!(world.edits_as(PARENT, "apps/a/src/x.rs"), "");
+    }
+    let compactions: Vec<Value> = world
+        .logged("guide.delivered")
+        .iter()
+        .map(|delivered| delivered["compactions"].clone())
+        .collect();
+    assert_eq!(compactions, [Value::Null, json!(1), json!(2)]);
+}
+
+#[test]
+fn a_session_resumed_without_a_compaction_does_not_get_the_guide_again() {
+    let world = World::new();
+    assert_ne!(world.edits_as(PARENT, "shared/x.rs"), "");
+    assert_eq!(world.session_starts(PARENT, "resume"), "");
+    assert_eq!(world.edits_as(PARENT, "shared/x.rs"), "");
+    world.session_starts(PARENT, "compact");
+    assert_ne!(world.edits_as(PARENT, "shared/x.rs"), "");
+    assert_eq!(world.session_starts(PARENT, "resume"), "");
+    assert_eq!(world.edits_as(PARENT, "shared/x.rs"), "");
+}
+
+#[test]
+fn a_subagent_and_its_parent_each_get_the_guide_once_whoever_edits_first() {
+    for order in [
+        [PARENT, SUBAGENT, OTHER_SUBAGENT],
+        [SUBAGENT, OTHER_SUBAGENT, PARENT],
+    ] {
+        let world = World::new();
+        for agent in order {
+            let told = world.edits_as(agent, "shared/x.rs");
+            assert_eq!(context(&told), "Share.", "{agent:?}");
+        }
+        for agent in order {
+            assert_eq!(world.edits_as(agent, "shared/x.rs"), "", "{agent:?}");
+        }
+        let told: Vec<Value> = world
+            .logged("guide.delivered")
+            .iter()
+            .map(|delivered| delivered["subagent"].clone())
+            .collect();
+        assert_eq!(told, order.map(|agent| json!(agent)));
+    }
+}
+
+#[test]
+fn a_compaction_brings_the_guide_back_to_the_context_it_happened_in_and_to_no_other() {
+    for (compacted, other) in [(PARENT, SUBAGENT), (SUBAGENT, PARENT)] {
+        let world = World::new();
+        for agent in [compacted, other] {
+            assert_ne!(world.edits_as(agent, "shared/x.rs"), "");
+        }
+        assert_eq!(world.session_starts(compacted, "compact"), "");
+        assert_eq!(world.edits_as(other, "shared/x.rs"), "", "{other:?}");
+        let again = world.edits_as(compacted, "shared/x.rs");
+        assert_eq!(context(&again), "Share.", "{compacted:?}");
+    }
 }
 
 #[test]
