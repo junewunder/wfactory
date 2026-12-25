@@ -852,6 +852,18 @@ impl Owner<'_> {
                 "session.tool"
             );
         }
+        tracing::debug!(
+            name: "session.tool",
+            unit,
+            attempt = 1,
+            thread,
+            session,
+            subagent = "a1",
+            n = 0,
+            tool = "Bash",
+            input = "just check",
+            "session.tool"
+        );
         tracing::info!(
             name: "session.ended",
             unit,

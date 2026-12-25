@@ -1039,10 +1039,13 @@ Today it does not, in these ways:
   A session holding a unit has that unit's checks instead.
 - **Its calls are logged late, and some never.**
   A lane's session has every tool call logged when it ends.
-  An owner's has them copied from T3 Code's store for a T3 Code thread, or from its transcript for a plain Claude Code session, without the calls its subagents keep in files of their own.
+  An owner's has them copied from T3 Code's store for a T3 Code thread, or from its transcript for a plain Claude Code session.
+  The calls of a plain Claude Code session's subagents are copied with them from the files Claude Code keeps beside the transcript, and each names its `subagent` and `subagent_type`.
+  `report tools` never adds them to the session's own calls: it gives their number beside it and lists them under the kind `subagent`.
   The calls from a prompt to its submit are copied at the submit, under the unit.
   The rest are copied when the session's server ends, whether or not it took a unit: `report tools` lists them under the kind `owner-session`.
   If the calls cannot be read, the log gets a `session.calls_not_copied` or `owner_session.calls_not_copied` warning.
+  One subagent's file that cannot be read gets such a warning with its name, and the rest is copied.
   Some calls are never copied: those made while no server ran, or while the server ran without the session's lock or a session id, those of a server that was killed, and those since a prompt that the session left without ever submitting.
   `report tools --checkout` reads the transcript file of a Claude Code session instead.
   A factory that registers `facts::register` has `facts show`, which reads that file too and says what one session did, whoever started it.

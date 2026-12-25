@@ -710,6 +710,7 @@ pub(crate) fn text_of(content: &Value) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptCall {
+    pub id: Option<String>,
     pub call: ToolCall,
     pub at: Option<Timestamp>,
     pub cwd: Option<PathBuf>,
@@ -741,8 +742,15 @@ pub fn parse_kept_transcript(text: &str) -> KeptTranscript {
         let cwd = value["cwd"].as_str().map(PathBuf::from);
         let calls_before = kept.calls.len();
         calls_by_id.made_on(&value, calls_before);
+        let ids = value["message"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|block| block["type"] == "tool_use")
+            .map(|block| block["id"].as_str().map(str::to_owned));
         kept.calls
-            .extend(tool_calls_on(&value).map(|call| KeptCall {
+            .extend(ids.zip(tool_calls_on(&value)).map(|(id, call)| KeptCall {
+                id,
                 call,
                 at,
                 cwd: cwd.clone(),

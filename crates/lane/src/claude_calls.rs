@@ -1,17 +1,37 @@
+use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use jiff::{SignedDuration, Timestamp};
+use serde_json::Value;
 
-use crate::claude::{TRANSCRIPT_EXTENSION, parse_kept_transcript};
+use crate::claude::{KeptCall, TRANSCRIPT_EXTENSION, parse_kept_transcript};
 use crate::clock::Clock;
 use crate::owner_calls::CallsWanted;
+use crate::session::ToolCall;
 use crate::t3::Copied;
 use crate::tools::SUBMIT_TOOL;
 
 const WAIT_FOR_ITS_SUBMIT_TO_BE_WRITTEN: SignedDuration = SignedDuration::from_millis(200);
 const MOST_WAITS_FOR_ITS_SUBMIT: usize = 10;
+const SUBAGENTS_DIR: &str = "subagents";
+const SUBAGENTS_FILE_PREFIX: &str = "agent-";
+const ABOUT_A_SUBAGENT_EXTENSION: &str = "meta.json";
+const SUBAGENTS_TYPE_FIELD: &str = "agentType";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentCalls {
+    pub id: String,
+    pub agent_type: Option<String>,
+    pub calls: Vec<ToolCall>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentNotCopied {
+    pub subagent: Option<String>,
+    pub why: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TranscriptNotCopied {
@@ -96,26 +116,148 @@ pub(crate) fn calls_in_transcript(
 ) -> Result<(PathBuf, Copied), TranscriptNotCopied> {
     let projects = projects.ok_or(TranscriptNotCopied::NoProjectsDir)?;
     let transcript = newest_transcript_of(projects, session)?;
-    let copied = calls_of(&transcript, wanted)?;
+    let (mut copied, seen) = own_calls(&transcript, wanted)?;
+    add_calls_of_subagents(&mut copied, seen, projects, session, wanted);
     Ok((transcript, copied))
 }
 
-fn calls_of(transcript: &Path, wanted: &CallsWanted) -> Result<Copied, TranscriptNotCopied> {
-    let bytes = std::fs::read(transcript).map_err(|error| TranscriptNotCopied::Unreadable {
-        path: transcript.to_path_buf(),
+fn unreadable(path: &Path, error: &std::io::Error) -> TranscriptNotCopied {
+    TranscriptNotCopied::Unreadable {
+        path: path.to_path_buf(),
         why: error.to_string(),
-    })?;
-    let mut copied = Copied::default();
-    for kept in parse_kept_transcript(&String::from_utf8_lossy(&bytes)).calls {
+    }
+}
+
+fn kept_calls(transcript: &Path) -> Result<Vec<KeptCall>, TranscriptNotCopied> {
+    let bytes = std::fs::read(transcript).map_err(|error| unreadable(transcript, &error))?;
+    Ok(parse_kept_transcript(&String::from_utf8_lossy(&bytes)).calls)
+}
+
+fn calls_wanted(kept: Vec<KeptCall>, wanted: &CallsWanted) -> (Vec<ToolCall>, Vec<String>) {
+    let mut calls = Vec::new();
+    let mut not_understood = Vec::new();
+    for kept in kept {
         match kept.at {
-            Some(at) if wanted.include(at) => copied.calls.push(kept.call),
+            Some(at) if wanted.include(at) => calls.push(kept.call),
             Some(_) => {}
-            None => copied
-                .not_understood
-                .push(format!("a {} call with no timestamp", kept.call.name)),
+            None => not_understood.push(format!("a {} call with no timestamp", kept.call.name)),
         }
     }
-    Ok(copied)
+    (calls, not_understood)
+}
+
+type SeenIds = HashSet<String>;
+
+fn own_calls(
+    transcript: &Path,
+    wanted: &CallsWanted,
+) -> Result<(Copied, SeenIds), TranscriptNotCopied> {
+    let kept = kept_calls(transcript)?;
+    let seen = kept.iter().filter_map(|kept| kept.id.clone()).collect();
+    let (calls, not_understood) = calls_wanted(kept, wanted);
+    let copied = Copied {
+        calls,
+        not_understood,
+        ..Copied::default()
+    };
+    Ok((copied, seen))
+}
+
+fn add_calls_of_subagents(
+    copied: &mut Copied,
+    mut seen: SeenIds,
+    projects: &Path,
+    session: &str,
+    wanted: &CallsWanted,
+) {
+    let SubagentFiles { files, not_listed } = subagent_files(projects, session);
+    copied.subagents_not_copied.extend(not_listed);
+    for SubagentFile { id, path } in files {
+        let mut kept = match kept_calls(&path) {
+            Ok(kept) => kept,
+            Err(why) => {
+                copied.subagents_not_copied.push(SubagentNotCopied {
+                    subagent: Some(id),
+                    why: why.to_string(),
+                });
+                continue;
+            }
+        };
+        kept.retain(|kept| kept.id.clone().is_none_or(|call| seen.insert(call)));
+        let (calls, not_understood) = calls_wanted(kept, wanted);
+        copied.not_understood.extend(
+            not_understood
+                .into_iter()
+                .map(|what| format!("{what} by the subagent {id}")),
+        );
+        if !calls.is_empty() {
+            copied.of_subagents.push(SubagentCalls {
+                agent_type: type_of_subagent(&path),
+                id,
+                calls,
+            });
+        }
+    }
+}
+
+struct SubagentFile {
+    id: String,
+    path: PathBuf,
+}
+
+#[derive(Default)]
+struct SubagentFiles {
+    files: Vec<SubagentFile>,
+    not_listed: Vec<SubagentNotCopied>,
+}
+
+fn subagent_files(projects: &Path, session: &str) -> SubagentFiles {
+    let mut found = SubagentFiles::default();
+    let mut folders: Vec<PathBuf> = std::fs::read_dir(projects)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|project| project.path().join(session).join(SUBAGENTS_DIR))
+        .filter(|folder| folder.is_dir())
+        .collect();
+    while let Some(folder) = folders.pop() {
+        let listed = std::fs::read_dir(&folder).and_then(Iterator::collect::<Result<Vec<_>, _>>);
+        let entries = match listed {
+            Ok(entries) => entries,
+            Err(error) => {
+                found.not_listed.push(SubagentNotCopied {
+                    subagent: None,
+                    why: unreadable(&folder, &error).to_string(),
+                });
+                continue;
+            }
+        };
+        for entry in entries {
+            let path = entry.path();
+            if let Some(id) = subagent_of(&path) {
+                found.files.push(SubagentFile { id, path });
+            } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                folders.push(path);
+            }
+        }
+    }
+    found.files.sort_by(|a, b| a.path.cmp(&b.path));
+    found
+}
+
+fn subagent_of(path: &Path) -> Option<String> {
+    path.file_name()?
+        .to_str()?
+        .strip_prefix(SUBAGENTS_FILE_PREFIX)?
+        .strip_suffix(TRANSCRIPT_EXTENSION)?
+        .strip_suffix('.')
+        .map(str::to_owned)
+}
+
+fn type_of_subagent(transcript: &Path) -> Option<String> {
+    let about = std::fs::read(transcript.with_extension(ABOUT_A_SUBAGENT_EXTENSION)).ok()?;
+    let about: Value = serde_json::from_slice(&about).ok()?;
+    about[SUBAGENTS_TYPE_FIELD].as_str().map(str::to_owned)
 }
 
 fn ends_with_its_submit(copied: &Copied) -> bool {
@@ -133,13 +275,15 @@ pub fn session_calls(
     to: Timestamp,
 ) -> Result<Copied, TranscriptNotCopied> {
     let wanted = CallsWanted::between(from, to);
-    let (transcript, mut copied) = calls_in_transcript(projects, session, &wanted)?;
+    let projects = projects.ok_or(TranscriptNotCopied::NoProjectsDir)?;
+    let transcript = newest_transcript_of(projects, session)?;
+    let (mut copied, mut seen) = own_calls(&transcript, &wanted)?;
     for _ in 0..MOST_WAITS_FOR_ITS_SUBMIT {
         if ends_with_its_submit(&copied) {
             break;
         }
         clock.sleep(WAIT_FOR_ITS_SUBMIT_TO_BE_WRITTEN);
-        copied = calls_of(&transcript, &wanted)?;
+        (copied, seen) = own_calls(&transcript, &wanted)?;
     }
     if copied.calls.is_empty() {
         return Err(TranscriptNotCopied::NoCalls {
@@ -147,6 +291,7 @@ pub fn session_calls(
             not_understood: copied.not_understood,
         });
     }
+    add_calls_of_subagents(&mut copied, seen, projects, session, &wanted);
     Ok(copied)
 }
 
@@ -233,6 +378,129 @@ mod tests {
         assert_eq!(
             names(&copied(&clock, projects.path()).unwrap()),
             ["Read", "mcp__wf__submit"]
+        );
+    }
+
+    fn subagents_file(transcript: &Path, name: &str, lines: &str) -> PathBuf {
+        let path = transcript
+            .with_extension("")
+            .join("subagents")
+            .join(format!("{name}.jsonl"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, lines).unwrap();
+        path
+    }
+
+    fn call_with_id(id: &str, tool: &str) -> String {
+        json!({
+            "type": "assistant", "timestamp": "2026-01-02T03:05:00Z",
+            "message": {"content": [{"type": "tool_use", "id": id, "name": tool, "input": {}}]}
+        })
+        .to_string()
+    }
+
+    fn of_subagents(copied: &Copied) -> Vec<(&str, Option<&str>, Vec<&str>)> {
+        copied
+            .of_subagents
+            .iter()
+            .map(|subagent| {
+                let names = subagent.calls.iter().map(|call| call.name.as_str());
+                let agent_type = subagent.agent_type.as_deref();
+                (subagent.id.as_str(), agent_type, names.collect())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_subagents_calls_in_time_are_copied_once_apart_from_the_sessions_own() {
+        let projects = tempfile::tempdir().unwrap();
+        let transcript = transcript_in(
+            projects.path(),
+            "-w",
+            &[
+                call_with_id("launch", "Agent"),
+                call("mcp__wf__submit", Some(SUBMITTED)),
+            ],
+        );
+        let explorer = subagents_file(
+            &transcript,
+            "agent-a1",
+            &format!(
+                "{}\n{}\n{}\n",
+                call("Glob", Some("2026-01-02T02:59:59Z")),
+                call("Grep", Some(TAKEN)),
+                call("Bash", Some("2026-01-02T03:10:00.001Z")),
+            ),
+        );
+        std::fs::write(
+            explorer.with_extension("meta.json"),
+            json!({"agentType": "Explore", "description": "a prompt"}).to_string(),
+        )
+        .unwrap();
+        subagents_file(
+            &transcript,
+            "agent-b2",
+            &format!(
+                "{}\n{}\n",
+                call_with_id("launch", "Agent"),
+                call_with_id("its own", "Read"),
+            ),
+        );
+        subagents_file(
+            &transcript,
+            "workflows/wf_1/agent-c3",
+            &call_with_id("nested", "Edit"),
+        );
+        subagents_file(
+            &transcript,
+            "workflows/wf_1/journal",
+            &call_with_id("no subagent's", "Write"),
+        );
+
+        let clock = VirtualClock::new(at(SUBMITTED));
+        let copied = copied(&clock, projects.path()).unwrap();
+        assert_eq!(names(&copied), ["Agent", "mcp__wf__submit"]);
+        assert_eq!(
+            of_subagents(&copied),
+            [
+                ("a1", Some("Explore"), vec!["Grep"]),
+                ("b2", None, vec!["Read"]),
+                ("c3", None, vec!["Edit"]),
+            ]
+        );
+        assert_eq!(copied.subagents_not_copied, []);
+        assert_eq!(copied.not_understood, [""; 0]);
+    }
+
+    #[test]
+    fn a_subagent_still_writing_is_copied_to_its_last_whole_line_and_one_unreadable_is_named() {
+        let projects = tempfile::tempdir().unwrap();
+        let transcript = transcript_in(
+            projects.path(),
+            "-w",
+            &[call("mcp__wf__submit", Some(SUBMITTED))],
+        );
+        let cut = &call_with_id("cut", "Edit")[..60];
+        subagents_file(
+            &transcript,
+            "agent-writing",
+            &format!("{}\n{cut}", call_with_id("whole", "Read")),
+        );
+        let unreadable = subagents_file(&transcript, "agent-broken", "");
+        std::fs::remove_file(&unreadable).unwrap();
+        std::fs::create_dir(&unreadable).unwrap();
+
+        let clock = VirtualClock::new(at(SUBMITTED));
+        let copied = copied(&clock, projects.path()).unwrap();
+        assert_eq!(names(&copied), ["mcp__wf__submit"]);
+        assert_eq!(of_subagents(&copied), [("writing", None, vec!["Read"])]);
+        let [not_copied] = copied.subagents_not_copied.as_slice() else {
+            panic!("not one warning: {:?}", copied.subagents_not_copied);
+        };
+        assert_eq!(not_copied.subagent.as_deref(), Some("broken"));
+        assert!(
+            not_copied.why.contains("agent-broken.jsonl"),
+            "{not_copied:?}"
         );
     }
 

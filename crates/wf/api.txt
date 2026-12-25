@@ -1471,6 +1471,7 @@ field report::KindReport::reads: Vec<report::Recurring>
 field report::KindReport::requests: Vec<report::Recurring>
 field report::KindReport::sessions: usize
 field report::KindReport::step: report::Step
+field report::KindReport::their_subagents: Option<report::TheirSubagents>
 field report::LoggedCall::at_micros: Option<i64>
 field report::LoggedCall::cwd: Option<std::path::PathBuf>
 field report::LoggedCall::event: Option<i64>
@@ -1490,6 +1491,7 @@ field report::Recurring::example: String
 field report::Recurring::sessions: usize
 field report::Recurring::shape: String
 field report::SessionKey::OfOwner::holder: usize
+field report::SessionKey::OfSubagent::subagent: usize
 field report::SessionKey::OfTranscript::by_subagent: bool
 field report::SessionKey::OfTranscript::file: usize
 field report::SessionKey::OfUnit::attempt: i64
@@ -1499,10 +1501,18 @@ field report::Sources::calls: Vec<report::LoggedCall>
 field report::Sources::ends: Vec<report::LoggedEnd>
 field report::Sources::kinds: std::collections::HashMap<i64, String>
 field report::Sources::providers: std::collections::HashMap<report::SessionKey, String>
+field report::Sources::subagents: Vec<report::Subagent>
 field report::Sources::submit_commands: std::collections::HashMap<report::SessionKey, String>
 field report::Sources::workspaces: std::collections::HashMap<report::SessionKey, std::path::PathBuf>
 field report::Spread::median: f64
 field report::Spread::p90: f64
+field report::Subagent::agent_type: Option<String>
+field report::Subagent::calls: Vec<report::LoggedCall>
+field report::Subagent::id: String
+field report::Subagent::started_by: report::SessionKey
+field report::TheirSubagents::calls: usize
+field report::TheirSubagents::calls_by_type: std::collections::BTreeMap<String, usize>
+field report::TheirSubagents::subagents: usize
 field report::ToolShare::calls: usize
 field report::ToolShare::share: f64
 field report::ToolShare::tool: String
@@ -3422,6 +3432,8 @@ impl Clone for report::SessionKey
 impl Clone for report::Sources
 impl Clone for report::Spread
 impl Clone for report::Step
+impl Clone for report::Subagent
+impl Clone for report::TheirSubagents
 impl Clone for report::ToolShare
 impl Clone for report::ToolsReport
 impl Clone for report::checkout::CheckoutFolders
@@ -3958,6 +3970,7 @@ impl Eq for report::LoggedCall
 impl Eq for report::LoggedEnd
 impl Eq for report::SessionKey
 impl Eq for report::Step
+impl Eq for report::TheirSubagents
 impl Eq for report::checkout::CheckoutFolders
 impl Eq for report::checkout::WorktreeFolder
 impl Eq for report::shell::InlineScript
@@ -4422,6 +4435,7 @@ impl PartialEq for report::Recurring
 impl PartialEq for report::SessionKey
 impl PartialEq for report::Spread
 impl PartialEq for report::Step
+impl PartialEq for report::TheirSubagents
 impl PartialEq for report::ToolShare
 impl PartialEq for report::ToolsReport
 impl PartialEq for report::checkout::CheckoutFolders
@@ -4794,6 +4808,7 @@ impl serde::Serialize for report::Recurring
 impl serde::Serialize for report::SessionKey
 impl serde::Serialize for report::Spread
 impl serde::Serialize for report::Step
+impl serde::Serialize for report::TheirSubagents
 impl serde::Serialize for report::ToolShare
 impl serde::Serialize for report::ToolsReport
 impl serde::Serialize for report::checkout::CheckoutFolders
@@ -5192,6 +5207,8 @@ impl std::fmt::Debug for report::SessionKey
 impl std::fmt::Debug for report::Sources
 impl std::fmt::Debug for report::Spread
 impl std::fmt::Debug for report::Step
+impl std::fmt::Debug for report::Subagent
+impl std::fmt::Debug for report::TheirSubagents
 impl std::fmt::Debug for report::ToolShare
 impl std::fmt::Debug for report::ToolsReport
 impl std::fmt::Debug for report::checkout::CheckoutFolders
@@ -5720,6 +5737,8 @@ struct report::LoggedEnd, open
 struct report::Recurring, open
 struct report::Sources, open
 struct report::Spread, open
+struct report::Subagent, open
+struct report::TheirSubagents, open
 struct report::ToolShare, open
 struct report::ToolsReport, open
 struct report::checkout::CheckoutFolders, open
@@ -6427,6 +6446,7 @@ variant os::services::ServiceState::GivenUp
 variant os::services::ServiceState::Runs
 variant os::services::ServiceState::WaitsToRestart
 variant report::SessionKey::OfOwner {}, open
+variant report::SessionKey::OfSubagent {}, open
 variant report::SessionKey::OfTranscript {}, open
 variant report::SessionKey::OfUnit {}, open
 variant report::Step::Review, open
