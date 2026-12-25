@@ -25,6 +25,7 @@ use crate::lane_waits::{
     LaneWait, PROGRAM_MISSING_ENDED, paused_for_the_missing_program, pauses_started,
 };
 use crate::manager_watch::manager_still_slow;
+use crate::over_budget::told_over_budget;
 use crate::planned_commands::went_wrong;
 use crate::questions::load_question;
 use crate::requeues::{RequeueEnds, Requeued, StuckAgain, requeue_ends};
@@ -55,6 +56,7 @@ pub enum NewsKind {
     PlannedCommandMissed,
     KeeperFailing,
     ServiceManagerSlow,
+    BranchOverBudget,
     ConflictsAgain,
     Landed,
     Finished,
@@ -93,6 +95,7 @@ impl NewsKind {
         NewsKind::PlannedCommandMissed,
         NewsKind::KeeperFailing,
         NewsKind::ServiceManagerSlow,
+        NewsKind::BranchOverBudget,
         NewsKind::ConflictsAgain,
         NewsKind::Landed,
         NewsKind::Finished,
@@ -123,7 +126,8 @@ impl NewsKind {
             | NewsKind::PlannedCommandFailed
             | NewsKind::PlannedCommandMissed
             | NewsKind::KeeperFailing
-            | NewsKind::ServiceManagerSlow => Tier::Wake,
+            | NewsKind::ServiceManagerSlow
+            | NewsKind::BranchOverBudget => Tier::Wake,
             NewsKind::ConflictsAgain
             | NewsKind::Landed
             | NewsKind::Finished
@@ -160,6 +164,7 @@ impl NewsKind {
             NewsKind::PlannedCommandMissed => "planned_command_missed",
             NewsKind::KeeperFailing => "keeper_failing",
             NewsKind::ServiceManagerSlow => "service_manager_slow",
+            NewsKind::BranchOverBudget => "branch_over_budget",
             NewsKind::ConflictsAgain => "conflicts_again",
             NewsKind::Landed => "landed",
             NewsKind::Finished => "finished",
@@ -213,6 +218,9 @@ impl NewsKind {
             }
             NewsKind::ServiceManagerSlow => {
                 "the user's service manager left several calls of wf unanswered within ten minutes: told by an open run, whose keeper looks every minute, once until it answers in time again, with how many units it held and the command that clears the failed ones"
+            }
+            NewsKind::BranchOverBudget => {
+                "a test file costs more on the branch itself than its budget lets it, so units are not refused for it: told by a factory that keeps them, once per file until no check has seen it for a day"
             }
             NewsKind::ConflictsAgain => {
                 "a finished pull request conflicts with its base branch for the second time, which a lane is then already repairing: told once per pull request, with the files in conflict both times, or those of either time if none were in both"
@@ -1196,6 +1204,7 @@ fn read(
     }
     items.extend(usage_pauses(conn, &unserved, after, cursor)?);
     items.extend(flaky_tests(conn, after, cursor)?);
+    items.extend(over_budget(conn, after, cursor)?);
     items.extend(folder_waits(conn, after, cursor)?);
     items.extend(conflicts_again(conn, after, cursor)?);
     let ended: Vec<(i64, i64, bool, bool)> = conn
@@ -1445,6 +1454,26 @@ fn flaky_tests(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<N
             }
             item.test = Some(flaky.test);
             item.job = Some(flaky.job);
+            item
+        })
+        .collect())
+}
+
+fn over_budget(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<NewsItem>, Error> {
+    Ok(told_over_budget(conn)?
+        .into_iter()
+        .filter(|over| {
+            let at = over.at.as_millisecond();
+            at > after.at && at <= cursor.at
+        })
+        .map(|over| {
+            let says = format!(
+                "the branch itself is over the budget of the test file {}: it {}. Units that make it no dearer pass, so nothing else brings it back within its budget",
+                over.file, over.says
+            );
+            let mut item = NewsItem::new(NewsKind::BranchOverBudget, over.at, says);
+            item.files = Some(vec![over.file]);
+            item.job = Some(over.job);
             item
         })
         .collect())

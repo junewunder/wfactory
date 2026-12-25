@@ -112,6 +112,7 @@ impl About {
                 crate::manager_watch::manager_still_slow(conn, 0, up_to)?.is_empty()
             }
             NewsKind::RunEnded
+            | NewsKind::BranchOverBudget
             | NewsKind::ConflictsAgain
             | NewsKind::Landed
             | NewsKind::Finished

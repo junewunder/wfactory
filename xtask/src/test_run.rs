@@ -1,3 +1,4 @@
+mod at_base;
 pub mod budgets;
 pub mod build;
 pub mod keys;
@@ -14,14 +15,16 @@ mod targets;
 mod times;
 mod unfinished;
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use anyhow::bail;
+use anyhow::{anyhow, bail};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
+use at_base::Base;
 use budgets::{Budgets, RefusedIn};
 use build::{Built, Executable, Workspace};
 use keys::Digests;
@@ -148,6 +151,7 @@ fn settle(
     let managers = &kept.managers;
     let failed_again =
         rerun::forgive_what_passes_alone(&mut ran, docs.passed, shape_of_the_check, managers, say);
+    let base = OnceCell::new();
     let mut over_their_budget = kept.budgets.refused(
         root,
         &ran,
@@ -155,6 +159,15 @@ fn settle(
         |executable| {
             let words = kept.words_for(executable);
             pool::run(executable, shape_of_the_check, managers, &words)
+        },
+        |executable| {
+            let words = kept.words_for(executable);
+            base.get_or_init(|| Base::of(root, &kept.folder))
+                .as_ref()
+                .map_err(|error| anyhow!("{error:#}"))?
+                .cost_of(&in_the_workspace(root, executable), |there| {
+                    pool::run(there, shape_of_the_check, managers, &words)
+                })
         },
         say,
     );
