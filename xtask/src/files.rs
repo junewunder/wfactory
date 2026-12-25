@@ -47,22 +47,22 @@ pub fn read_git(root: &Path, args: &[&str]) -> anyhow::Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
+pub fn tracked(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    listed(root, &["--cached"])
+}
+
 pub fn with_extension(root: &Path, extension: &str) -> anyhow::Result<Vec<PathBuf>> {
-    let listed = read_git(
-        root,
-        &[
-            LISTS_FILES,
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "-z",
-        ],
-    )?;
+    let mut files = listed(root, &["--cached", "--others", "--exclude-standard"])?;
+    files.retain(|path| path.extension().is_some_and(|found| found == extension));
+    Ok(files)
+}
+
+fn listed(root: &Path, which: &[&str]) -> anyhow::Result<Vec<PathBuf>> {
+    let listed = read_git(root, &[&[LISTS_FILES, "-z"], which].concat())?;
     let mut files: Vec<PathBuf> = listed
         .split(|byte| *byte == 0)
         .filter(|relative| !relative.is_empty())
         .map(|relative| root.join(OsStr::from_bytes(relative)))
-        .filter(|path| path.extension().is_some_and(|found| found == extension))
         .filter(|path| path.is_file())
         .collect();
     files.sort();
