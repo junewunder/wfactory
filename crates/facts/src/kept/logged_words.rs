@@ -31,6 +31,7 @@ pub const WORDS_IN_EVENTS: &[(&str, &[&str])] = &[
     ("git.run", &["args"]),
     ("git.stale_lock_removed", &["args"]),
     ("grade.ended", &["why"]),
+    ("guard.way", &["why"]),
     ("guide.not_found", &["question"]),
     ("handover.chosen", &["targets", "why"]),
     ("handover.failed_tests_have_no_target", &["why"]),

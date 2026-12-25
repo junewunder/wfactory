@@ -1,3 +1,3 @@
 What it gives: One guard of a pack warns where it would refuse, so the call goes through and the session is told why it was risky.
-Worth it for: factories that want to watch a guard before they let it refuse.
+Worth it for: factories whose sessions should be told of a risk and decide themselves.
 Shortest call: .softens_guard("killing")

@@ -279,7 +279,46 @@ pub fn reply(moment: &Moment, heard: &Heard) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hook::Answer;
+    use crate::hook::{Answer, CallEnd};
+
+    #[test]
+    fn a_call_failed_by_the_apps_word_or_by_the_exit_code_in_its_answer() {
+        let runs = |app: App, background: bool| {
+            let mut call = app.call_that_runs("make");
+            call.input["run_in_background"] = json!(background);
+            call
+        };
+        let codex = |code: &str| json!(format!("{code}\nWall time: 1s\nOutput:\nExit code: 7"));
+        let gemini = |rest: &str| json!({"llmContent": format!("Output: Exit Code: 7{rest}")});
+        for (app, answer, end) in [
+            (App::ClaudeCode, json!({"stdout": "x"}), CallEnd::Succeeded),
+            (App::Codex, codex("Exit code: 0"), CallEnd::Succeeded),
+            (App::Codex, codex("Exit code: 1"), CallEnd::Failed),
+            (
+                App::Codex,
+                codex("Process exited with code 2"),
+                CallEnd::Failed,
+            ),
+            (App::Codex, codex("Still going"), CallEnd::NotTold),
+            (App::Cursor, json!({"exitCode": 0}), CallEnd::Succeeded),
+            (App::Cursor, json!({"exitCode": 1}), CallEnd::Failed),
+            (App::Gemini, gemini(""), CallEnd::Succeeded),
+            (App::Gemini, gemini("\nExit Code: 1"), CallEnd::Failed),
+        ] {
+            let ended = Ended::Answered(answer.clone());
+            let found = app.how_it_ended(&runs(app, false), &ended);
+            assert_eq!(found, end, "{app}: {answer}");
+        }
+        let app = App::ClaudeCode;
+        let failed = Ended::Failed(String::from("Exit code 1"));
+        assert_eq!(
+            app.how_it_ended(&runs(app, false), &failed),
+            CallEnd::Failed
+        );
+        let left_running = Ended::Answered(json!({}));
+        let found = app.how_it_ended(&runs(app, true), &left_running);
+        assert_eq!(found, CallEnd::NotTold);
+    }
 
     fn read(fields: Value) -> Option<Event> {
         let mut input = json!({"session_id": "s1", "cwd": "/repo/sub", "transcript_path": "/t"});

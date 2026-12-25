@@ -32,6 +32,7 @@ const first_look::HANDLER: hook::Handler
 const guard::HOOK_LAUNCHER: &str
 const guard::HOOK_LAUNCHER_MARK: &str
 const guard::REFUSALS_DIR: &str
+const guard::WAYS_DIR: &str
 const last_look::HANDLER: hook::Handler
 const report::BASH_TOOL: &str
 const report::EDIT_TOOLS: [&str; _]
@@ -2474,6 +2475,7 @@ fn Factory::tells_the_person_when_tools_are_missing(self) -> Factory, in impl Fa
 fn Factory::tool(self, SessionTool) -> Factory, in impl Factory
 fn Factory::undoes_with(self, &str) -> Factory, in impl Factory
 fn Factory::updates_with(self, &str) -> Factory, in impl Factory
+fn Factory::watches_guard(self, &str) -> Factory, in impl Factory
 fn Factory::worker(self, impl Worker + Send + Sync + 'static) -> Factory, in impl Factory
 fn FailureNames::named_in(&self, impl std::io::BufRead) -> std::io::Result<Vec<String>>, in impl FailureNames
 fn FailureNames::new(&str) -> Result<FailureNames, lane::error::Error>, in impl FailureNames

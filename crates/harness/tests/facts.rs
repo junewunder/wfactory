@@ -485,6 +485,7 @@ fn guards_and_guides_come_from_the_log_by_the_sessions_id() {
         }
         drop(tracing::info_span!("hook", session = "another").entered());
         tracing::info!(name: "guide.delivered", session = OPENED, guide = "machine-first", "guide.delivered");
+        tracing::info!(name: "guard.fired", session = "another", guard = "only-watches", watching = true, "guard.fired");
     });
     let facts = checkout.show(OPENED);
     assert_eq!(facts["guards"], json!({"no-stash": 2}));

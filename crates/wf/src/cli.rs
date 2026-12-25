@@ -138,7 +138,12 @@ impl FactoryCli {
             let by = self.global.by.as_deref().unwrap_or(OWNER_ACTOR);
             return Ok(Acting::new(by, note)?);
         }
-        if let FactoryCommand::Guards(GuardsCommand::Allow(AllowArgs { why, .. })) = &self.command {
+        if let FactoryCommand::Guards(
+            GuardsCommand::Allow(AllowArgs { why, .. })
+            | GuardsCommand::Strict(WayArgs { why, .. })
+            | GuardsCommand::Watch(WayArgs { why, .. }),
+        ) = &self.command
+        {
             let by = self.global.by.as_deref().unwrap_or(OWNER_ACTOR);
             return Ok(Acting::new(by, why)?);
         }
@@ -438,7 +443,7 @@ pub enum FactoryCommand {
     Hosts(HostsCommand),
     #[command(
         subcommand,
-        about = "List the guards in force, or let a call through that one refused to a session someone opened"
+        about = "List the guards in force, let a call through that one refused, or have one only watch until you have seen what it would have stopped"
     )]
     Guards(GuardsCommand),
     #[command(hide = true)]

@@ -10,6 +10,7 @@ use tracker::Acting;
 use super::planned_checks::UP_NEEDS_THE_MAIN_CHECKOUT;
 use super::{Factory, SystemClock};
 use crate::cli::UpArgs;
+use crate::guard::ways;
 use crate::output::Output;
 use crate::up::Upped;
 
@@ -80,9 +81,7 @@ impl Factory {
         };
         let exe = os::executable()?;
         let exe = exe.canonicalize().unwrap_or(exe);
-        let built_from = std::env::var_os(crate::install::BUILT_FROM_ENV)
-            .filter(|checkout| !checkout.is_empty())
-            .map(std::path::PathBuf::from);
+        let built_from = crate::install::built_from_by_the_shim();
         let top = crate::logging::git_toplevel();
         if let Some(refused) =
             crate::install::a_worktrees_build(&exe, built_from.as_deref(), top.as_deref(), &root)
@@ -97,6 +96,7 @@ impl Factory {
         let upped = self.up_on(&os, (&root, &exe), args, acting, state_dir, &SystemClock)?;
         if !args.dry_run {
             self.guards.note_or_log(state_dir, crate::now());
+            ways::end_or_log(&self.guards, state_dir, crate::now());
         }
         match upped.having_ignored(ignored) {
             Upped::Opened(line) => out.show(&*line)?,

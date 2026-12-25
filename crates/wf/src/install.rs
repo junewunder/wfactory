@@ -18,6 +18,8 @@ use machines::stand_in::{Event, State};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::checkout_files::SurelyFound;
+use crate::logging::NoMainCheckout;
 use crate::mcp::{METHOD_NOT_FOUND, PROTOCOL_VERSIONS};
 use crate::no_state::NO_STATE_EXIT;
 use crate::output::Render;
@@ -615,6 +617,54 @@ pub fn a_worktrees_build(
     let shim_says = built_from.filter(|checkout| !same_dir(checkout, main));
     let under_a_worktree = top.filter(|top| !same_dir(top, main) && exe.starts_with(top));
     shim_says.or(under_a_worktree).map(refusal)
+}
+
+pub fn runs_the_main_checkouts_code(state_dir: &Path) -> bool {
+    let found = SurelyFound::here();
+    if found.as_ref().is_some_and(SurelyFound::is_linked) {
+        return false;
+    }
+    let main = match found.map(|found| found.top) {
+        Some(main) => Some(main),
+        None => match crate::logging::main_checkout() {
+            Err(NoMainCheckout::NotInCheckout) => None,
+            Err(NoMainCheckout::Unrecorded { .. }) => return false,
+            Ok(main) => {
+                if crate::logging::git_toplevel().is_some_and(|top| !same_dir(&top, &main)) {
+                    return false;
+                }
+                Some(main)
+            }
+        },
+    };
+    let is_said_to_be_of_another = main
+        .zip(built_from_by_the_shim())
+        .is_some_and(|(main, checkout)| !same_dir(&checkout, &main));
+    !is_said_to_be_of_another
+        && os::executable()
+            .is_ok_and(|exe| is_built_where_the_main_checkout_builds(&exe, state_dir))
+}
+
+fn is_built_where_the_main_checkout_builds(exe: &Path, state_dir: &Path) -> bool {
+    let exe = exe.canonicalize().unwrap_or_else(|_| exe.to_owned());
+    let is_a_runs_copy = state_dir
+        .join("run")
+        .canonicalize()
+        .is_ok_and(|copies| exe.starts_with(copies));
+    let is_in_a_worktree_of_this_state = || {
+        exe.parent()
+            .and_then(SurelyFound::around)
+            .filter(SurelyFound::is_linked)
+            .and_then(|tree| tree.state_dir())
+            .is_some_and(|of_the_tree| same_dir(&of_the_tree, state_dir))
+    };
+    !is_a_runs_copy && !whose::was_built_on_purpose(&exe) && !is_in_a_worktree_of_this_state()
+}
+
+pub fn built_from_by_the_shim() -> Option<PathBuf> {
+    std::env::var_os(BUILT_FROM_ENV)
+        .filter(|checkout| !checkout.is_empty())
+        .map(PathBuf::from)
 }
 
 fn same_dir(entry: &Path, dir: &Path) -> bool {
