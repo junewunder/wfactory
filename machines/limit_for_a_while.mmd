@@ -1,0 +1,6 @@
+stateDiagram-v2
+    [*] --> lasting
+    lasting --> for_a_while: set_for_a_while
+    for_a_while --> for_a_while: set_for_a_while
+    for_a_while --> lasting: replace_both
+    for_a_while --> lasting: time_is_up
