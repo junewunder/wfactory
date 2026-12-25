@@ -51,8 +51,10 @@ impl Arm {
         ));
         parts.extend(each_that_differs(
             "guide",
-            guides.given().map(|placed| (placed.guide.name, placed)),
-            other.guides.given().map(|it| (it.guide.name, it)),
+            guides
+                .given()
+                .map(|placed| (placed.guide.name.as_str(), placed)),
+            other.guides.given().map(|it| (it.guide.name.as_str(), it)),
         ));
         parts.extend(each_that_differs(
             "tool",

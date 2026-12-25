@@ -26,13 +26,32 @@ const AROUND_THE_HANDLERS: Duration = Duration::from_secs(2);
 const ENDING_DESCENDANTS: Duration = Duration::from_millis(250);
 
 impl Factory {
-    pub fn on_hook(mut self, name: &str, handler: Handler) -> Factory {
+    pub fn on_hook(self, name: &str, handler: Handler) -> Factory {
+        self.add_hook(name, None, handler)
+    }
+
+    pub fn on_hook_where(
+        self,
+        name: &str,
+        concerns: fn(&Event) -> bool,
+        handler: Handler,
+    ) -> Factory {
+        self.add_hook(name, Some(concerns), handler)
+    }
+
+    fn add_hook(
+        mut self,
+        name: &str,
+        concerns: Option<fn(&Event) -> bool>,
+        handler: Handler,
+    ) -> Factory {
         assert!(
             !self.hooks.iter().any(|hooked| hooked.name == name),
             "hook handler {name:?} is already registered, give each handler a different name"
         );
         self.hooks.push(Hooked {
             name: name.to_owned(),
+            concerns,
             handler,
         });
         self
@@ -112,8 +131,13 @@ impl Factory {
         let named = self.issues_to_tell_of(&event);
         let judging = self.judge(&event, global, limit);
         let judged = LazyCell::new(move || judging.judged());
+        let concerned: Vec<&Hooked> = self
+            .hooks
+            .iter()
+            .filter(|hooked| hooked.is_concerned_by(&event))
+            .collect();
         let asks_no_other =
-            self.hooks.is_empty() && named.is_empty() && !self.tells_the_start(&event.moment);
+            concerned.is_empty() && named.is_empty() && !self.tells_the_start(&event.moment);
         let opened = Opened::by_a_hook(&event);
         if asks_no_other && opened.is_none() && judged.has_nothing_to_log() {
             return Ok(());
@@ -141,9 +165,8 @@ impl Factory {
             }
             let standings = Standings::of(state_dir, &event);
             let left_out = standings.left_out();
-            let asked: Vec<&Hooked> = self
-                .hooks
-                .iter()
+            let asked: Vec<&Hooked> = concerned
+                .into_iter()
                 .filter(|hooked| !left_out.contains(&hooked.name))
                 .collect();
             let surroundings = self.surroundings()(state_dir.to_path_buf());

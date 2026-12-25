@@ -57,7 +57,7 @@ fn deliver(session: &str) {
 fn used(state: &Path, args: &[&str]) -> Command {
     let mut command = wfactory(state);
     command
-        .current_dir(state)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
         .env("WF_STATE_DIR", state)
         .args(["guides", "used"])
         .args(args);
@@ -223,4 +223,41 @@ fn a_guide_without_an_offer_in_the_window_is_still_listed() {
     let all = answers(used(state.path(), &["--json"]));
     assert_eq!(guide(&all)["opened"], 1);
     assert_eq!(guide(&all)["delivered"], 1);
+}
+
+#[test]
+fn a_guide_only_the_log_names_is_shown_without_a_cue_and_from_any_folder() {
+    let state = log(|| {
+        offer(1, 1, "gone");
+        deliver("first");
+    });
+    let mut elsewhere = used(state.path(), &["--json"]);
+    elsewhere.current_dir(state.path());
+    let report = answers(elsewhere);
+    let rows = report["guides"].as_array().unwrap();
+    let shown: Vec<_> = rows
+        .iter()
+        .map(|row| json!([row["name"], row["cue"], row["offered"], row["delivered"]]))
+        .collect();
+    assert_eq!(
+        shown,
+        [json!(["gone", null, 1, 0]), json!([NAME, null, 0, 1])]
+    );
+}
+
+#[test]
+fn this_repos_guides_are_listed_and_checked() {
+    let state = tempfile::tempdir().unwrap();
+    let asked = |verb: &str| {
+        let mut command = wfactory(state.path());
+        command
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .env("WF_STATE_DIR", state.path())
+            .args(["guides", verb, "--json"]);
+        answers(command)
+    };
+    let listed = asked("list");
+    assert_eq!(listed["guides"][0]["file"], "guides/machine-first.md");
+    assert_eq!(listed["guides"][0]["guide"]["cue"], CUE);
+    assert_eq!(asked("check")["guides"], 1);
 }

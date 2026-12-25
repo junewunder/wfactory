@@ -1,0 +1,97 @@
+use anyhow::bail;
+use clap::{ArgMatches, Command, FromArgMatches, Subcommand};
+use jiff::SignedDuration;
+use serde_json::json;
+use wf::{Factory, Hand};
+
+use crate::checkout::{InCheckout, in_checkout};
+use crate::guide::Guide;
+use crate::{NAME, used};
+
+#[derive(Subcommand)]
+enum GuideCommand {
+    #[command(
+        about = "List this checkout's guides and what calls for each",
+        after_help = "A guide is guides/NAME.md in any folder of the repository. Its paths are globs relative to the folder that holds guides. It begins with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"] or both, then another line +++ and a body of at most 200 words.\n\nA session gets the body once, after its first edit under the paths. A guide that is not whole is not listed: guides check says why."
+    )]
+    List,
+    #[command(about = "Say what is wrong with this checkout's guides, and fail if anything is")]
+    Check,
+    #[command(
+        about = "Show which attempts were offered each guide, which opened it and how often a hook delivered it",
+        after_help = "An attempt counts once per guide, across all its sessions. A Read or a shell command that reads the gathered guide file counts as an open. This includes commands passed to sh, bash or zsh with -c or -lc. Each delivery by an edit hook counts separately, even when the attempt had no offer, and also in a session with no unit. A guide the log names and this checkout does not have is shown without its cue."
+    )]
+    Used {
+        #[arg(
+            long,
+            value_name = "DURATION",
+            value_parser = wf::parse_report_window,
+            help = "Limit offers, opens and deliveries to the last DURATION, such as 2h or 7d"
+        )]
+        since: Option<SignedDuration>,
+    },
+}
+
+pub fn register(factory: Factory) -> Factory {
+    factory.command(
+        GuideCommand::augment_subcommands(
+            Command::new(NAME)
+                .about("List and check the repository's guides, and report on their use"),
+        )
+        .subcommand_required(true),
+        run,
+    )
+}
+
+fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    match GuideCommand::from_arg_matches(matches)? {
+        GuideCommand::List => list(hand),
+        GuideCommand::Check => check(hand),
+        GuideCommand::Used { since } => used::show(since, hand),
+    }
+}
+
+fn list(hand: &Hand<'_>) -> anyhow::Result<()> {
+    let InCheckout { guides, faults } = in_checkout(hand.root()?)?;
+    let mut human: Vec<String> = guides.iter().map(in_words).collect();
+    if !faults.is_empty() {
+        human.push(String::from(
+            "Something is wrong with the guides here: guides check says what",
+        ));
+    }
+    let shown: Vec<_> = guides
+        .iter()
+        .map(|guide| json!({ "file": guide.file(), "guide": guide }))
+        .collect();
+    hand.show(
+        &human.join("\n"),
+        &json!({ "guides": shown, "faults": faults }),
+    )
+}
+
+fn in_words(guide: &Guide) -> String {
+    let mut lines = vec![format!(
+        "{} ({})\n  {}",
+        guide.cue,
+        guide.name,
+        guide.file().display()
+    )];
+    lines.extend(
+        guide
+            .every_cue()
+            .map(|(key, written)| format!("  {key}: {}", written.join(", "))),
+    );
+    lines.join("\n")
+}
+
+fn check(hand: &Hand<'_>) -> anyhow::Result<()> {
+    let InCheckout { guides, faults } = in_checkout(hand.root()?)?;
+    if !faults.is_empty() {
+        bail!("{}", faults.join("\n"));
+    }
+    let count = guides.len();
+    hand.show(
+        &format!("Nothing is wrong with the guides here, {count} in all"),
+        &json!({ "guides": count }),
+    )
+}

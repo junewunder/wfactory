@@ -13,7 +13,16 @@ use crate::output::Output;
 #[derive(Clone)]
 pub struct Hooked {
     pub name: String,
+    pub concerns: Option<fn(&Event) -> bool>,
     pub handler: Handler,
+}
+
+impl Hooked {
+    pub fn is_concerned_by(&self, event: &Event) -> bool {
+        self.concerns.is_none_or(|concerns| {
+            catch_unwind(AssertUnwindSafe(|| concerns(event))).unwrap_or(true)
+        })
+    }
 }
 
 #[derive(Clone)]

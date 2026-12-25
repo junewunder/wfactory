@@ -498,17 +498,24 @@ pub fn in_the_shell_of(
     shell
 }
 
-pub fn hooked(checkout: &Path, state: &Path, effect: Option<&str>, input: &Value) -> Output {
-    let mut command = wfactory(state);
-    command
-        .args(["guide-on-edit", "--quiet"])
-        .current_dir(checkout)
-        .env("WF_STATE_DIR", state)
-        .env("WF_GITHUB_FILE", state.join("github.json"));
-    if let Some(effect) = effect {
-        command.env("WF_EFFECT", effect);
+pub fn hooked(checkout: &Path, state: &Path, step: Option<[&str; 3]>, input: &Value) -> Output {
+    let settings = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.claude/settings.json");
+    let settings: Value = serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
+    let event = input["hook_event_name"].as_str().unwrap();
+    let hooks = settings["hooks"][event].as_array().unwrap();
+    let [Some(command)] = hooks
+        .iter()
+        .flat_map(|group| group["hooks"].as_array().unwrap())
+        .map(|hook| hook["command"].as_str())
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("not one hook at {event}: {hooks:?}");
+    };
+    let mut shell = in_the_shell_of(checkout, state, step, command);
+    for name in ["T3CODE_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID"] {
+        shell.env_remove(name);
     }
-    told(command, input)
+    told(shell, input)
 }
 
 pub fn logged(state: &Path, name: &str) -> Vec<Value> {

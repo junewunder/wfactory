@@ -1,41 +1,16 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use jiff::SignedDuration;
 use serde::Serialize;
-use wf::clap::{self, ArgMatches, Command, FromArgMatches, Subcommand};
+use serde_json::json;
+use wf::Hand;
 use wf::report::{self, LoggedCall, SessionKey, Sources, Step, shell};
-use wf::{Factory, Hand, SignedDuration, anyhow, json};
 
-use super::{GUIDES, Guide};
-use crate::on_edit;
+use crate::checkout::in_checkout;
+use crate::given::DELIVERED;
 
-#[derive(Subcommand)]
-enum GuideCommand {
-    #[command(
-        about = "Show which attempts were offered each guide, which opened it and how often a hook delivered it",
-        after_help = "An attempt counts once per guide, across all its sessions. A Read or a shell command that reads the gathered guide file counts as an open. This includes commands passed to sh, bash or zsh with -c or -lc. Each delivery by an edit hook counts separately, even when the attempt had no offer."
-    )]
-    Used {
-        #[arg(
-            long,
-            value_name = "DURATION",
-            value_parser = wf::parse_report_window,
-            help = "Limit offers, opens and deliveries to the last DURATION, such as 2h or 7d"
-        )]
-        since: Option<SignedDuration>,
-    },
-}
-
-pub fn register(factory: Factory) -> Factory {
-    factory.command(
-        GuideCommand::augment_subcommands(Command::new("guides").about("Report on session guides"))
-            .subcommand_required(true),
-        run,
-    )
-}
-
-fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
-    let GuideCommand::Used { since } = GuideCommand::from_arg_matches(matches)?;
+pub fn show(since: Option<SignedDuration>, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     let since_micros = wf::since_micros(hand.now(), since)?;
     let reader = logdb::Reader::open(&wf::log_path(hand.state_dir()), None)?;
     let events = |name: &str| {
@@ -48,17 +23,27 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     };
     let given = events("arm.given")?;
     let mut offers = offered_by_guide(&given);
-    let deliveries = events(on_edit::DELIVERED)?;
+    let deliveries = events(DELIVERED)?;
     let sources = if offers.is_empty() {
         Sources::default()
     } else {
         report::load(&reader, false, hand.state_dir(), since_micros)?
     };
-    let guides: Vec<_> = GUIDES
-        .iter()
-        .map(|guide| {
-            let attempts = offers.remove(guide.name).unwrap_or_default();
-            usage(guide, attempts, &deliveries, &sources)
+    let mut cues: BTreeMap<String, Option<String>> = offers
+        .keys()
+        .copied()
+        .chain(deliveries.iter().filter_map(guide_of))
+        .map(|name| (name.to_owned(), None))
+        .collect();
+    if let Ok(root) = hand.root() {
+        let guides = in_checkout(root)?.guides;
+        cues.extend(guides.into_iter().map(|it| (it.name, Some(it.cue))));
+    }
+    let guides: Vec<_> = cues
+        .into_iter()
+        .map(|(name, cue)| {
+            let attempts = offers.remove(name.as_str()).unwrap_or_default();
+            usage(name, cue, attempts, &deliveries, &sources)
         })
         .collect();
     let human = guides
@@ -69,10 +54,12 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     hand.show(&human, &json!({ "guides": guides }))
 }
 
+const NOT_HERE: &str = "No guide of this checkout.";
+
 #[derive(Serialize)]
 struct Usage {
-    name: &'static str,
-    cue: &'static str,
+    name: String,
+    cue: Option<String>,
     offered: usize,
     opened: usize,
     delivered: usize,
@@ -108,13 +95,18 @@ fn offered_by_guide(given: &[logdb::EventRow]) -> BTreeMap<&str, BTreeMap<Sessio
     offers
 }
 
+fn guide_of(row: &logdb::EventRow) -> Option<&str> {
+    row.fields["guide"].as_str()
+}
+
 fn usage(
-    guide: &Guide,
+    name: String,
+    cue: Option<String>,
     mut attempts: BTreeMap<SessionKey, Attempt>,
     deliveries: &[logdb::EventRow],
     sources: &Sources,
 ) -> Usage {
-    let path = Path::new(lane::GATHERED_DIR).join(guide.file_name());
+    let path = Path::new(lane::GATHERED_DIR).join(format!("{name}.md"));
     for call in &sources.calls {
         if call.step == Step::Session
             && let Some(attempt) = attempts.get_mut(&call.session.without_job())
@@ -124,15 +116,15 @@ fn usage(
         }
     }
     Usage {
-        name: guide.name,
-        cue: guide.cue,
         offered: attempts.len(),
         opened: attempts.values().filter(|attempt| attempt.opened).count(),
         delivered: deliveries
             .iter()
-            .filter(|row| row.fields["guide"] == guide.name)
+            .filter(|row| guide_of(row) == Some(name.as_str()))
             .count(),
         attempts: attempts.into_values().collect(),
+        name,
+        cue,
     }
 }
 
@@ -163,7 +155,11 @@ impl Usage {
     fn human(&self) -> String {
         let mut lines = vec![format!(
             "{} ({})\n  {} offered, {} opened, {} delivered",
-            self.cue, self.name, self.offered, self.opened, self.delivered
+            self.cue.as_deref().unwrap_or(NOT_HERE),
+            self.name,
+            self.offered,
+            self.opened,
+            self.delivered
         )];
         for Attempt {
             unit,

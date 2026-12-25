@@ -187,9 +187,6 @@ impl From<&lane::Run> for Named {
 }
 
 pub struct Session {
-    pub unit: i64,
-    pub attempt: i64,
-    pub effect: i64,
     offered: Offered,
 }
 
@@ -329,21 +326,15 @@ fn state(state_dir: &Path) -> anyhow::Result<Connection> {
 pub fn session(state_dir: &Path, effect: i64) -> anyhow::Result<Option<Session>> {
     let found = state(state_dir)?
         .query_row(
-            "SELECT unit, attempt, input FROM effect WHERE id = ?1 AND kind = 'session'",
+            "SELECT input FROM effect WHERE id = ?1 AND kind = 'session'",
             [effect],
-            |row| {
-                let input: String = row.get(2)?;
-                Ok((row.get(0)?, row.get(1)?, input))
-            },
+            |row| row.get::<_, String>(0),
         )
         .optional()?;
-    let Some((unit, attempt, input)) = found else {
+    let Some(input) = found else {
         return Ok(None);
     };
     Ok(Some(Session {
-        unit,
-        attempt,
-        effect,
         offered: serde_json::from_str(&input)
             .with_context(|| format!("cannot read what effect {effect} offered its session"))?,
     }))
