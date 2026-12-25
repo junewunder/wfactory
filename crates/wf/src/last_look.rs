@@ -340,7 +340,7 @@ fn is_still_open(session: &OpenedSession, own_process: Option<Process>) -> bool 
 fn still_runs(job: &jobs::Job) -> bool {
     may_run(job.state)
         && matches!(
-            os::job_runner().observe(&job.name),
-            Observed::NotStarted | Observed::Starting | Observed::Running { .. }
+            jobs::job_runner().map(|runner| job.observed_by(&*runner)),
+            Ok(Observed::NotStarted | Observed::Starting | Observed::Running { .. })
         )
 }

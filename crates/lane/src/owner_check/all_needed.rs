@@ -345,6 +345,7 @@ impl OwnerScope {
             }
             let now = runner.clock.now();
             let job = runner.jobs().observe(job.id, now)?;
+            runner.jobs().refuse_one_under_another_runner(&job)?;
             let run = RunNotCounted {
                 check: check.name.clone(),
                 job: job.id,
@@ -385,9 +386,11 @@ impl OwnerScope {
 fn has_stopped(runner: &mut CheckRunner<'_>, job: JobId, budget: Budget) -> Result<bool, Error> {
     loop {
         let now = runner.clock.now();
-        if runner.jobs().observe(job, now)?.state.is_final() {
+        let seen = runner.jobs().observe(job, now)?;
+        if seen.state.is_final() {
             return Ok(true);
         }
+        runner.jobs().refuse_one_under_another_runner(&seen)?;
         let left = budget.left(runner.clock);
         if left.is_zero() {
             return Ok(false);

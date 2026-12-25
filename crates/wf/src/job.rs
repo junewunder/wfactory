@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
 use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Job, JobId, Jobs, Policy, Request, WaitForRoom};
+use jobs::{Job, JobId, Jobs, Policy, Request, UnderAnotherRunner, WaitForRoom};
 use machines::Machine;
 use os::{JobName, Ps};
 use serde::Serialize;
@@ -18,7 +18,9 @@ use crate::commands::{open_store, table};
 use crate::job_run::{self, Asked, NotRun, first_run_need};
 use crate::jobs_heard::{heard_by_this_command, holder_running_this_command};
 use crate::output::{Output, Render};
-use crate::room::{NamesFactoriesWithin, RoomShown, named_elsewhere, queue_in_log, since_in_words};
+use crate::room::{
+    NamesFactoriesWithin, RoomShown, Uncounted, named_elsewhere, queue_in_log, since_in_words,
+};
 
 mod earlier;
 mod listed;
@@ -75,6 +77,14 @@ pub fn execute(
     }
 }
 
+pub fn runner_in_use() -> &'static str {
+    match jobs::job_runner() {
+        Ok(runner) if runner.runner_name() == os::SERVICE_MANAGER => "systemd",
+        Ok(runner) => runner.runner_name(),
+        Err(_) => "the job runner of this machine, which its machine file does not tell",
+    }
+}
+
 pub fn quiet_command(factory: &str, state_dir: &Path) -> [String; 4] {
     let state_dir = std::path::absolute(state_dir).unwrap_or_else(|_| state_dir.to_path_buf());
     [
@@ -106,7 +116,7 @@ fn executed(
 ) -> anyhow::Result<ExitCode> {
     let _asked_by = span_naming_the_session().entered();
     let now = clock();
-    let os = os::job_runner();
+    let os = jobs::job_runner()?;
     if let JobCommand::Start { .. } = command
         && let Some(refused) = crate::up::no_manager_for_jobs(
             &*os,
@@ -209,9 +219,11 @@ fn executed(
         JobCommand::Show { id } => {
             let (job, transitions) = jobs.show(JobId(*id))?;
             let running = RunningFor::of(&jobs, &job, now)?;
+            let under_another_runner = jobs.under_another_runner(&job);
             out.show(&Shown {
                 job,
                 running,
+                under_another_runner,
                 transitions,
             })?;
             Ok(ExitCode::SUCCESS)
@@ -221,16 +233,18 @@ fn executed(
             Ok(ExitCode::SUCCESS)
         }
         JobCommand::Stop { id, note } => {
-            out.show(&Moved(jobs.stop_or_refuse(
-                JobId(*id),
-                OWNER_ACTOR,
-                note,
-                now,
-            )?))?;
+            out.show(&Moved {
+                job: jobs.stop_or_refuse(JobId(*id), OWNER_ACTOR, note, now)?,
+                under_another_runner: None,
+            })?;
             Ok(ExitCode::SUCCESS)
         }
         JobCommand::Observe { id: Some(id) } => {
-            out.show(&Moved(jobs.observe(JobId(*id), now)?))?;
+            let job = jobs.observe(JobId(*id), now)?;
+            out.show(&Moved {
+                under_another_runner: jobs.under_another_runner(&job),
+                job,
+            })?;
             Ok(ExitCode::SUCCESS)
         }
         JobCommand::Observe { id: None } => {
@@ -285,6 +299,7 @@ fn executed(
         }
         JobCommand::Room => {
             let room = jobs.room(now)?;
+            let uncounted = Uncounted::among(&jobs)?;
             let within = names_within.map(|names| move || names(state_dir));
             let elsewhere = named_elsewhere(&room, jobs.prefix(), within);
             out.show(
@@ -296,7 +311,8 @@ fn executed(
                     jobs.prefix(),
                     now,
                 )
-                .naming(elsewhere),
+                .naming(elsewhere)
+                .leaving_out(uncounted),
             )?;
             Ok(ExitCode::SUCCESS)
         }
@@ -482,6 +498,9 @@ fn wait_for_the_first(
         let gave_up_after = timeout
             .filter(|timeout| ended.is_empty() && clock().duration_since(started) >= *timeout);
         if ended.is_empty() && gave_up_after.is_none() {
+            for job in &running {
+                jobs.refuse_one_under_another_runner(job)?;
+            }
             std::thread::sleep(poll.unsigned_abs());
             continue;
         }
@@ -525,12 +544,20 @@ fn describe(job: &Job) -> String {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(transparent)]
-struct Moved(Job);
+struct Moved {
+    #[serde(flatten)]
+    job: Job,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    under_another_runner: Option<UnderAnotherRunner>,
+}
 
 impl Render for Moved {
     fn human(&self) -> String {
-        describe(&self.0)
+        let job = describe(&self.job);
+        match &self.under_another_runner {
+            Some(under) => format!("{job}\n{under}"),
+            None => job,
+        }
     }
 }
 
@@ -631,6 +658,8 @@ struct Shown {
     job: Job,
     #[serde(skip_serializing_if = "Option::is_none")]
     running: Option<RunningFor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    under_another_runner: Option<UnderAnotherRunner>,
     transitions: Vec<Transition>,
 }
 
@@ -643,7 +672,11 @@ impl Render for Shown {
             format!("dir: {}", job.spec.dir.display()),
             format!("output: {}", job.spec.output.display()),
             format!("launched: {}", job.launched_at),
+            format!("job runner: {}", job.started_under()),
         ];
+        if let Some(under) = &self.under_another_runner {
+            lines.push(format!("not followed: {under}"));
+        }
         if let Some(running) = &self.running {
             lines.push(format!("running: {}", running.in_words()));
         }
@@ -776,6 +809,7 @@ mod tests {
             Shown {
                 job,
                 running: None,
+                under_another_runner: None,
                 transitions,
             }
             .human()

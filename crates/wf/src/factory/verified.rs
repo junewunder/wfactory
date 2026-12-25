@@ -19,7 +19,7 @@ impl Factory {
         let (scope, repo, mut store) = self.checks_of_this_checkout(state_dir, clock)?;
         let verified = scope.verified(
             &mut store,
-            &*os::job_runner(),
+            &*jobs::job_runner()?,
             clock(),
             &repo,
             &OwnerChecks::new(),

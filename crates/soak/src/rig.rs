@@ -105,7 +105,7 @@ impl<'a> Rig<'a> {
         Ok(Rig {
             _services: toy.own_its_services(&jobs)?,
             jobs,
-            os: os::job_runner(),
+            os: jobs::job_runner()?,
             toy,
             clock,
         })

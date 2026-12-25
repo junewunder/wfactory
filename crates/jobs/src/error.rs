@@ -1,6 +1,6 @@
 use machines::Illegal;
 
-use crate::{Ended, JobId, NoRoom, SLOT_NAME_RULE};
+use crate::{Ended, JobId, NoRoom, SLOT_NAME_RULE, UnderAnotherRunner};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -20,6 +20,11 @@ pub enum Error {
     BadMachineFile(#[from] crate::BadMachineFile),
     #[error("job {id} cannot be stopped: it already ended, {ended}")]
     AlreadyEnded { id: JobId, ended: Ended },
+    #[error("job {id} cannot be followed or stopped: {under}")]
+    UnderAnotherRunner {
+        id: JobId,
+        under: UnderAnotherRunner,
+    },
     #[error("job {0} cannot be stopped: it is already stopping")]
     AlreadyStopping(JobId),
     #[error(transparent)]

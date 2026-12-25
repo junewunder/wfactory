@@ -309,10 +309,9 @@ impl Server<'_> {
             attempt = claim.attempt,
             "mcp.owner_picked_up"
         );
-        taking.handover.set(Handing::Running {
-            unit: claim.unit.id,
-            attempt: claim.attempt,
-        });
+        taking
+            .handover
+            .set(Handing::running(claim.unit.id, claim.attempt));
         if let Some(program) = &taking.program {
             program
                 .send(claim.clone())
@@ -429,15 +428,14 @@ impl Server<'_> {
                     if let Some(taking) = self.taking() {
                         taking.handover.wait_while(
                             |handing| {
-                                matches!(handing, Handing::Running { unit, attempt }
+                                matches!(handing, Handing::Running { unit, attempt, .. }
                                     if (*unit, *attempt) == (claim.unit.id, claim.attempt))
                             },
                             std_duration(wait),
                         );
-                        taking.handover.set(Handing::Running {
-                            unit: claim.unit.id,
-                            attempt: claim.attempt,
-                        });
+                        taking
+                            .handover
+                            .set(Handing::running(claim.unit.id, claim.attempt));
                         if let Some(program) = &taking.program
                             && program.send(claim.clone()).is_err()
                         {
@@ -605,6 +603,11 @@ impl Server<'_> {
                     (prompted.unit.id, prompted.attempt) != target || Some(prompted.effect) == after
                 }
                 Handing::Ended { unit, attempt, .. } => (*unit, *attempt) != target,
+                Handing::Running {
+                    unit,
+                    attempt,
+                    out_of_reach: Some(out_of_reach),
+                } => (*unit, *attempt) != target || !out_of_reach.is_still_out_of_reach_of(self.os),
                 Handing::Running { .. } | Handing::Nothing => true,
             },
             std_duration(wait),
@@ -629,11 +632,24 @@ impl Server<'_> {
                 taking.handover.hear_ending(unit, attempt);
                 how
             }
-            _ => {
+            now => {
                 let step = lane::step_in_flight(&self.store, claim.unit.id, claim.attempt)
                     .ok()
                     .flatten()
                     .map_or_else(String::new, |step| format!(", at its step {step}"));
+                if let Handing::Running {
+                    unit,
+                    attempt,
+                    out_of_reach: Some(out_of_reach),
+                } = now
+                    && (unit, attempt) == target
+                    && out_of_reach.is_still_out_of_reach_of(self.os)
+                {
+                    return format!(
+                        "the program of unit {unit} cannot go on{step}: it waits for job {}, which is neither lost nor failed: {}. Once the line is set back, call take with no unit to go on with this attempt, and do not change the tree until then.",
+                        out_of_reach.job, out_of_reach.under
+                    );
+                }
                 format!(
                     "the program of unit {} is still running{step}. Call take with no unit to keep waiting, and do not change the tree until it answers.",
                     claim.unit.id

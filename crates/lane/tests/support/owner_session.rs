@@ -64,11 +64,34 @@ impl<'a> OwnerSession<'a> {
         &mut self,
         work: impl FnOnce(&OwnerScope, &mut CheckRunner<'_>, &mut OwnerChecks, &mut Unanswered) -> T,
     ) -> T {
+        self.with_runner_on(&*self.harness.os, work)
+    }
+
+    pub fn refused_under_the_supervisor<T: std::fmt::Debug>(
+        &mut self,
+        work: impl FnOnce(
+            &OwnerScope,
+            &mut CheckRunner<'_>,
+            &mut OwnerChecks,
+            &mut Unanswered,
+        ) -> Result<T, lane::Error>,
+    ) -> String {
+        let supervisor = test_services::Scripted::called(os::JOB_SUPERVISOR);
+        let refused = self.with_runner_on(&supervisor, work).unwrap_err();
+        assert!(supervisor.starts().is_empty());
+        refused.to_string()
+    }
+
+    fn with_runner_on<T>(
+        &mut self,
+        os: &dyn os::Os,
+        work: impl FnOnce(&OwnerScope, &mut CheckRunner<'_>, &mut OwnerChecks, &mut Unanswered) -> T,
+    ) -> T {
         let mut store = self.harness.store();
         let env = BTreeMap::new();
         let mut runner = CheckRunner {
             store: &mut store,
-            os: &*self.harness.os,
+            os,
             clock: &*self.harness.clock,
             state_dir: &self.harness.state_dir,
             passed_env: &env,

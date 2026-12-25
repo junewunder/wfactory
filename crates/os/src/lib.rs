@@ -116,8 +116,8 @@ pub use crate::read::{READ_LIMITS, ReadLimits};
 pub use crate::reservation::{Reservation, Reserved};
 pub use crate::run::{Ran, RunError, call_began, run, run_given_only, version_of, version_on_path};
 pub use crate::runner::{
-    A_JOB_RUNNER, JobRunner, SERVICE_MANAGER, job_runner, job_runner_read_within,
-    stand_in_for_the_job_runner,
+    A_JOB_RUNNER, JobRunner, RunnerKind, SERVICE_MANAGER, runner_in_a_word, runner_of_kind,
+    stand_in_for_the_job_runner, what_stands_in_for_the_job_runner,
 };
 pub use crate::service::{
     InstallError, Installed, LOOK_AGAIN_EXIT, Lingering, RESTART_AFTER_SECS,
@@ -272,6 +272,9 @@ pub enum StartError {
 
 pub trait Os {
     fn runner_name(&self) -> &'static str;
+    fn picked_now(&self) -> Option<&dyn Os> {
+        None
+    }
     fn running_image(&self) -> &Path {
         Path::new(crate::RUNNING_IMAGE)
     }

@@ -802,6 +802,59 @@ fn unknown_in_each_live_state_changes_nothing_and_writes_no_transition() {
 }
 
 #[test]
+fn a_job_of_the_other_runner_is_never_asked_after_nor_lost_and_its_own_runner_follows_it_again() {
+    let fixture = Fixture::new();
+    let other = Scripted::called(os::JOB_SUPERVISOR);
+    let mut store = fixture.store();
+    let job = Jobs::new(&mut store, &fixture.os)
+        .launch(&fixture.request(), "owner", at(0))
+        .unwrap();
+    let mut jobs = Jobs::new(&mut store, &other);
+    for second in [1, 1000] {
+        let observed = jobs.observe(job.id, at(second)).unwrap();
+        assert_eq!(observed.state, State::Launching);
+    }
+    let under = jobs.under_another_runner(&job).unwrap();
+    assert_eq!(
+        (under.started_under.as_str(), under.in_use),
+        ("systemd", "supervisor")
+    );
+    let refused = jobs.stop_or_refuse(job.id, "owner", "", at(2)).unwrap_err();
+    assert!(matches!(refused, Error::UnderAnotherRunner { .. }));
+    let asked = other.calls().into_iter().any(|call| match call {
+        Call::Observe(name) | Call::Stop(name) => name == job.name,
+        _ => false,
+    });
+    assert!(!asked, "{:?}", other.calls());
+
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    assert_eq!(jobs.under_another_runner(&job), None);
+    fixture.os.set(&job.name, ended(How::Exited { code: 0 }, 3));
+    let followed = jobs.observe(job.id, at(3)).unwrap();
+    assert_eq!(followed.state, State::Exited);
+}
+
+#[test]
+fn a_job_from_before_jobs_named_their_runner_was_started_by_the_usual_one_of_its_system() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    Jobs::new(&mut store, &fixture.os)
+        .launch(&fixture.request(), "owner", at(0))
+        .unwrap();
+    rusqlite::Connection::open(fixture.path())
+        .unwrap()
+        .execute("UPDATE job SET spec = json_remove(spec, '$.runner')", [])
+        .unwrap();
+    let old = Jobs::new(&mut store, &fixture.os)
+        .list(None)
+        .unwrap()
+        .remove(0);
+    assert_eq!(old.spec.runner, None);
+    let usual = os::RunnerKind::usual_on(os::System::HERE);
+    assert_eq!(old.started_under(), usual.in_a_word());
+}
+
+#[test]
 fn absent_while_running_is_vanished_and_lost() {
     let fixture = Fixture::new();
     let mut store = fixture.store();

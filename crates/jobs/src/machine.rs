@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
+use os::{RunnerKind, System};
 use serde::Deserialize;
 
 use crate::LimitsNow;
@@ -27,15 +28,21 @@ pub struct BadMachineFile {
     pub holds: &'static str,
 }
 
-const HOLDS: &str = "a memory_reserve such as \"3G\", a merge_check_cpu_weight such as 400 and a [slots] table such as heavy = 2";
+const HOLDS: &str = "a memory_reserve such as \"3G\", a merge_check_cpu_weight such as 400, a job_runner, which is \"systemd\" or \"supervisor\", and a [slots] table such as heavy = 2";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Written {
     memory_reserve: Option<Size>,
     merge_check_cpu_weight: Option<u32>,
+    job_runner: Option<String>,
     #[serde(default)]
     slots: BTreeMap<String, u32>,
+}
+
+#[derive(Deserialize)]
+struct WrittenRunner {
+    job_runner: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -57,29 +64,61 @@ pub fn machine_file() -> PathBuf {
     config_dir().join(MACHINE_FILE)
 }
 
+fn read_with<T>(
+    path: &Path,
+    parse: impl FnOnce(&str) -> Result<T, String>,
+) -> Result<T, BadMachineFile> {
+    let text = match std::fs::read_to_string(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        text => text.map_err(|error| format!("cannot read it: {error}")),
+    };
+    text.and_then(|text| parse(&text))
+        .map_err(|why| BadMachineFile {
+            path: path.to_path_buf(),
+            why,
+            holds: HOLDS,
+        })
+}
+
+fn picked(written: Option<&str>, system: System) -> Result<RunnerKind, String> {
+    let Some(word) = written else {
+        return Ok(RunnerKind::usual_on(system));
+    };
+    let kind: RunnerKind = word
+        .parse()
+        .map_err(|why| format!("job_runner = {word:?}: {why}"))?;
+    if kind.runs_on(system) {
+        Ok(kind)
+    } else {
+        Err(format!(
+            "job_runner = {word:?} cannot run jobs on macOS, which has no systemd: take the line out, and jobs run under {:?}",
+            RunnerKind::usual_on(system).in_a_word()
+        ))
+    }
+}
+
+pub(crate) fn runner_for(path: &Path) -> Result<RunnerKind, BadMachineFile> {
+    read_with(path, |text| runner_in(text, System::HERE))
+}
+
+fn runner_in(text: &str, system: System) -> Result<RunnerKind, String> {
+    let written: WrittenRunner =
+        toml::from_str(text).map_err(|error| error.message().to_owned())?;
+    picked(written.job_runner.as_deref(), system)
+}
+
 impl MachineLimits {
     pub fn read(path: &Path, now: Timestamp) -> Result<MachineLimits, BadMachineFile> {
         LimitsNow::read(path, now).map(|limits| limits.in_effect)
     }
 
     pub(crate) fn read_lasting(path: &Path) -> Result<MachineLimits, BadMachineFile> {
-        let bad = |why: String| BadMachineFile {
-            path: path.to_path_buf(),
-            why,
-            holds: HOLDS,
-        };
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(MachineLimits::default());
-            }
-            Err(error) => return Err(bad(format!("cannot read it: {error}"))),
-        };
-        MachineLimits::parse(&text).map_err(bad)
+        read_with(path, MachineLimits::parse)
     }
 
     pub fn parse(text: &str) -> Result<MachineLimits, String> {
         let written: Written = toml::from_str(text).map_err(|error| error.message().to_owned())?;
+        picked(written.job_runner.as_deref(), System::HERE)?;
         let memory_reserve = match written.memory_reserve {
             None => None,
             Some(Size::Bytes(bytes)) => Some(bytes),
@@ -152,7 +191,59 @@ mod tests {
 
     use jiff::Timestamp;
 
-    use super::MachineLimits;
+    use os::{RunnerKind, System};
+
+    use super::{MachineLimits, runner_for, runner_in};
+
+    #[test]
+    fn the_machine_file_picks_the_job_runner_and_without_that_line_the_system_does() {
+        let picks = |text: &str, system| runner_in(text, system);
+        for (text, on_linux, on_a_mac) in [
+            ("", RunnerKind::Systemd, RunnerKind::Supervisor),
+            (
+                "memory_reserve = \"4G\"\nnot_a_key = 1\n",
+                RunnerKind::Systemd,
+                RunnerKind::Supervisor,
+            ),
+            (
+                "job_runner = \"supervisor\"\n[slots]\nheavy = 1\n",
+                RunnerKind::Supervisor,
+                RunnerKind::Supervisor,
+            ),
+        ] {
+            assert_eq!(picks(text, System::Linux), Ok(on_linux), "{text}");
+            assert_eq!(picks(text, System::MacOs), Ok(on_a_mac), "{text}");
+        }
+        let systemd = "job_runner = \"systemd\"";
+        assert_eq!(picks(systemd, System::Linux), Ok(RunnerKind::Systemd));
+        assert_eq!(
+            picks(systemd, System::MacOs).unwrap_err(),
+            "job_runner = \"systemd\" cannot run jobs on macOS, which has no systemd: take the line out, and jobs run under \"supervisor\""
+        );
+        assert_eq!(
+            picks("job_runner = \"launchd\"", System::Linux).unwrap_err(),
+            "job_runner = \"launchd\": \"launchd\" is no job runner: use \"systemd\" or \"supervisor\""
+        );
+    }
+
+    #[test]
+    fn a_file_with_a_job_runner_still_gives_its_limits_and_one_with_an_unknown_runner_none() {
+        let limits = MachineLimits::parse("job_runner = \"supervisor\"\nmemory_reserve = 5\n");
+        assert_eq!(limits.unwrap().memory_reserve, Some(5));
+        assert!(MachineLimits::parse("job_runner = \"launchd\"").is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("machine.toml");
+        assert_eq!(
+            runner_for(&path).unwrap(),
+            RunnerKind::usual_on(System::HERE)
+        );
+        std::fs::write(&path, "job_runner = \"launchd\"").unwrap();
+        let refused = runner_for(&path).unwrap_err().to_string();
+        assert!(
+            refused.starts_with(&format!("{}: job_runner = ", path.display())),
+            "{refused}"
+        );
+    }
 
     #[test]
     fn a_machine_file_names_its_reserve_and_slot_capacities() {

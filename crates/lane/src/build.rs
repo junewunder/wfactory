@@ -20,7 +20,7 @@ use crate::keyed::{KeyOf, Keyed, Keying, TreeLock, UsedKey, hold_tree, made_for}
 use crate::session::Candidate;
 use crate::session_build::{SessionBuildTag, WrittenBy};
 use crate::submit::Submitter;
-use crate::wait::run_ms;
+use crate::wait::{out_of_reach_of, run_ms};
 use crate::what_failed::failures_shown;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, ROOM_LOG_EVERY, Stop};
@@ -1095,6 +1095,9 @@ impl Cx<'_> {
             );
             waiting.logged = Some(now);
         }
+        let jobs = Jobs::new(self.store, self.os);
+        let out_of_reach = job.as_ref().and_then(|job| out_of_reach_of(&jobs, job));
+        self.tell_its_session_of(out_of_reach);
         self.record_build_wait(waiting, || waits_for_builder(&build.name, key, by));
         self.unless_the_owner_stops_it()?;
         self.keep_lease(now)?;

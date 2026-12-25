@@ -3,6 +3,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
+use jobs::{JobId, UnderAnotherRunner};
 use rusqlite::OptionalExtension;
 use store::Store;
 use tracker::{Unit, UnitId};
@@ -136,6 +137,18 @@ pub struct Prompted {
     pub workspace: PathBuf,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutOfReach {
+    pub job: JobId,
+    pub under: UnderAnotherRunner,
+}
+
+impl OutOfReach {
+    pub fn is_still_out_of_reach_of(&self, os: &dyn os::Os) -> bool {
+        os::runner_in_a_word(os) != self.under.started_under
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Handing {
     #[default]
@@ -143,6 +156,7 @@ pub enum Handing {
     Running {
         unit: UnitId,
         attempt: u32,
+        out_of_reach: Option<Box<OutOfReach>>,
     },
     Prompt(Box<Prompted>),
     Ended {
@@ -151,6 +165,16 @@ pub enum Handing {
         how: String,
         heard: bool,
     },
+}
+
+impl Handing {
+    pub fn running(unit: UnitId, attempt: u32) -> Handing {
+        Handing::Running {
+            unit,
+            attempt,
+            out_of_reach: None,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -168,6 +192,21 @@ impl Handover {
     pub fn set(&self, handing: Handing) {
         *self.now.lock().unwrap_or_else(PoisonError::into_inner) = handing;
         self.changed.notify_all();
+    }
+
+    pub fn waits_on_a_job_out_of_reach(&self, target: (UnitId, u32), job: Option<Box<OutOfReach>>) {
+        let mut now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Handing::Running {
+            unit,
+            attempt,
+            out_of_reach,
+        } = &mut *now
+            && (*unit, *attempt) == target
+            && *out_of_reach != job
+        {
+            *out_of_reach = job;
+            self.changed.notify_all();
+        }
     }
 
     pub fn now(&self) -> Handing {
@@ -201,7 +240,7 @@ impl Handover {
     pub fn unheard_ending(&self, at_most: Duration) -> Option<String> {
         let now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
         let target = match &*now {
-            Handing::Running { unit, attempt }
+            Handing::Running { unit, attempt, .. }
             | Handing::Ended {
                 unit,
                 attempt,
@@ -215,7 +254,7 @@ impl Handover {
         let (mut now, _) = self
             .changed
             .wait_timeout_while(now, at_most, |handing| {
-                matches!(handing, Handing::Running { unit, attempt } if (*unit, *attempt) == target)
+                matches!(handing, Handing::Running { unit, attempt, .. } if (*unit, *attempt) == target)
             })
             .unwrap_or_else(PoisonError::into_inner);
         Self::heard(&mut now, target)
@@ -327,10 +366,9 @@ impl Cx<'_> {
                 spans.never_copied();
             }
         })?;
-        taken.handover.set(Handing::Running {
-            unit: self.unit.id,
-            attempt: self.attempt,
-        });
+        taken
+            .handover
+            .set(Handing::running(self.unit.id, self.attempt));
         let now = self.clock.now();
         let tool_calls = self.copy_owners_calls(taken, in_flight.effect)?;
         self.stop_runs_of_session(in_flight.effect, crate::tools::SESSION_SUBMITTED, now)?;

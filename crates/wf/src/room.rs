@@ -3,9 +3,10 @@ use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::{
-    EndsByItself, FOUND_ROOM_EVENT, HeldForACheck, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, Limit,
-    MARGIN_FLOOR, PlaceFor, Promise, REFUSED_EVENT, RETURNS_HELD, Room, Slot, WAIT_HEARD_WITHIN,
-    WAITS_FOR_ROOM_EVENT, bytes_in_words, until_then_in_words,
+    EndsByItself, FOUND_ROOM_EVENT, HeldForACheck, JobId, Jobs, LAUNCHED_EVENT,
+    LEFT_WITHOUT_ROOM_EVENT, Limit, MARGIN_FLOOR, PlaceFor, Promise, REFUSED_EVENT, RETURNS_HELD,
+    Room, Slot, UnderAnotherRunner, WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT, bytes_in_words,
+    until_then_in_words,
 };
 use os::{ADMISSION_DIR_ENV, Admits, Cores, JobName, Memory, Processes, ProcessesUnread};
 use serde::Serialize;
@@ -326,10 +327,31 @@ pub struct RoomShown {
     waiting_unread: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting_may_have_ended: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    uncounted: Vec<Uncounted>,
     #[serde(skip)]
     margin_line: String,
     #[serde(skip)]
     now: Timestamp,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Uncounted {
+    job: JobId,
+    #[serde(flatten)]
+    under: UnderAnotherRunner,
+}
+
+impl Uncounted {
+    pub fn among(jobs: &Jobs<'_>) -> Result<Vec<Uncounted>, jobs::Error> {
+        let uncounted = jobs.list(None)?.into_iter().filter_map(|job| {
+            Some(Uncounted {
+                job: job.id,
+                under: jobs.under_another_runner(&job)?,
+            })
+        });
+        Ok(uncounted.collect())
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -382,6 +404,7 @@ impl RoomShown {
             cores,
             slots,
             factory_of: BTreeMap::new(),
+            uncounted: Vec::new(),
             unseen: room.unseen,
             waiting: queue.waiting,
             refused: queue.refused,
@@ -393,6 +416,11 @@ impl RoomShown {
 
     pub fn naming(mut self, factory_of: BTreeMap<JobName, String>) -> RoomShown {
         self.factory_of = factory_of;
+        self
+    }
+
+    pub fn leaving_out(mut self, uncounted: Vec<Uncounted>) -> RoomShown {
+        self.uncounted = uncounted;
         self
     }
 }
@@ -593,6 +621,9 @@ impl Render for RoomShown {
                 ]);
             }
             lines.push(table(&rows));
+        }
+        for Uncounted { job, under } in &self.uncounted {
+            lines.push(format!("job {job} is not counted here: {under}"));
         }
         lines.push(self.margin_line.clone());
         for held in &self.held_for_merge_checks {

@@ -274,6 +274,44 @@ fn no_check_starts_while_one_on_other_files_is_still_stopping() {
     }
 }
 
+#[test]
+fn a_check_on_other_files_left_under_the_other_runner_is_named_and_neither_stopped_nor_waited_for()
+{
+    let harness = on_a_changed_branch();
+    harness.check_ends(SLOW, vec![RUNNING]);
+    harness.check_ends(FAST, after(0, 0));
+    let mut session = session(&harness, &[SLOW, FAST]);
+    let left = running(&looks(&mut session)).1;
+    session.writes(NOTES, "edited\n");
+    let repo = Repo::new(&harness.root);
+    let ask = AllNeededAsk {
+        wait: SignedDuration::from_mins(5),
+        go_on: false,
+    };
+    let mut refused = || {
+        session.refused_under_the_supervisor(|scope, runner, checks, unanswered| {
+            scope.run_all_needed(runner, &repo, ask, checks, unanswered)
+        })
+    };
+    for _ in 0..2 {
+        support::left_running_under_systemd(&harness, left, &refused());
+    }
+
+    harness.os.on_stop(|_| None);
+    let stopping = looks(&mut session);
+    assert!(
+        matches!(&stopping.waits, Some(NeededWait::ToStop(run)) if run.job == left),
+        "{stopping:?}"
+    );
+    let refused = session.refused_under_the_supervisor(|scope, runner, checks, unanswered| {
+        scope.run_all_needed(runner, &repo, ask, checks, unanswered)
+    });
+    assert!(
+        refused.contains("started under the job runner systemd"),
+        "{refused}"
+    );
+}
+
 fn has_stopped_at_last(harness: &Harness) {
     let name = harness.os.stops().remove(0);
     harness

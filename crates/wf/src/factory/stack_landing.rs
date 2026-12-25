@@ -21,12 +21,15 @@ impl Factory {
         let Some((check, gate_status)) = &self.stack_lander else {
             anyhow::bail!(crate::stack_lander::NOT_SET_UP);
         };
+        let os = jobs::job_runner()?;
+        if let Some(refused) = crate::up::needs_systemd(&*os, crate::up::Starting::Lander) {
+            anyhow::bail!(refused);
+        }
         std::fs::create_dir_all(state_dir)?;
         let mut store = open_store(state_dir, clock())?;
         let kept_by = match args.run {
             Some(run) => {
                 let run = tracker::RunId(run);
-                let os = os::job_runner();
                 let member = lane::Member::StackLander;
                 Some(crate::stack_lander::KeptBy {
                     run,
@@ -52,12 +55,11 @@ impl Factory {
             "a stack lander lands on the branch of the git checkout it runs in, and this directory is not in one",
         )?;
         let state_dir = std::path::absolute(state_dir)?;
-        let os = os::job_runner();
         let mut lander = self
             .lander_of_stacks(root.clone(), &state_dir, gate_status)
             .most(args.most);
         let beside = self
-            .settles_conflicts(&root, &state_dir, gate_status)
+            .settles_conflicts(&root, &state_dir, gate_status)?
             .filter(|_| !args.once)
             .map(|settles| settles.starts(args.idle));
         if let Some(beside) = &beside {
@@ -108,10 +110,13 @@ impl Factory {
         root: &Path,
         state_dir: &Path,
         gate_status: &str,
-    ) -> Option<crate::stack_lander::SettlesConflicts> {
-        Some(crate::stack_lander::SettlesConflicts {
-            os: os::job_runner(),
-            with: self.stack_lander_settles_with.clone()?,
+    ) -> anyhow::Result<Option<crate::stack_lander::SettlesConflicts>> {
+        let Some(with) = self.stack_lander_settles_with.clone() else {
+            return Ok(None);
+        };
+        Ok(Some(crate::stack_lander::SettlesConflicts {
+            os: jobs::job_runner()?,
+            with,
             checks_reused_with: self.stack_lander_checks_reused_with.clone(),
             gh: self.gh.clone(),
             repo: self.repo(root.to_path_buf()),
@@ -122,7 +127,7 @@ impl Factory {
             policy: self.stack_lander_policy(),
             env: self.passed_env(),
             poll: *self.poll,
-        })
+        }))
     }
 
     fn stack_lander_policy(&self) -> jobs::Policy {

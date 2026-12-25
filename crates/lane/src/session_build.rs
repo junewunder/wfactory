@@ -334,6 +334,9 @@ impl SessionScope {
                             runner.clock.sleep(runner.poll.min(left));
                         }
                         BuilderIs::Working(job) => {
+                            if let Some(job) = &job {
+                                runner.jobs().refuse_one_under_another_runner(job)?;
+                            }
                             if job.as_ref().is_none_or(|job| job.state.is_final()) {
                                 crate::work::expire_claims_of_gone_holders(
                                     runner.store,
@@ -582,6 +585,7 @@ impl SessionScope {
                     judged => Got::Answer(build_ended(building.check, build, &job, judged)?),
                 });
             }
+            runner.jobs().refuse_one_under_another_runner(&job)?;
             let ran = watch.elapsed(runner.clock);
             if job.state != machines::job::State::Stopping && ran > build.time_limit {
                 runner.jobs().stop_past_limit(

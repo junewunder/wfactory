@@ -94,7 +94,7 @@ impl Factory {
             }
         })
         .passing_on(environment);
-        if os::job_runner().runner_name() == os::SERVICE_MANAGER {
+        if jobs::job_runner()?.runner_name() == os::SERVICE_MANAGER {
             keeper = keeper.watching_keepers_of(&reads_briefly);
         }
         let service = crate::up::keeper_name(&down_store)?;

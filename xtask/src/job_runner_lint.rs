@@ -7,9 +7,9 @@ use crate::files;
 use crate::program_lint::is_crate_or_example;
 use crate::test_items::{Word, regions, words};
 
-pub const MESSAGE: &str = "code that starts or reads a job picks its job runner itself, so it would go around the one this machine has: take it from os::job_runner(). Only the commands that handle the keeper's service or timers (up, down, keep, at, restore, restart and merge-here) call up::systemd(), and status reads that service through up::KeepersService. Only crates/os and up, whose persistent services are systemd's alone, construct Systemd or Supervised, and only a test calls os::stand_in_for_the_job_runner";
+pub const MESSAGE: &str = "code that starts or reads a job picks its job runner itself, so it would go around the one this machine has: take it from jobs::job_runner(), which reads the machine file, or, in a server that outlives a change of that file, from jobs::job_runner_picked_at_each_use(). Only the commands that handle the keeper's service or timers (up, down, keep, at, restore, restart and merge-here) call up::systemd(), and status reads that service through up::KeepersService. Only crates/os and up, whose persistent services are systemd's alone, construct Systemd or Supervised, only crates/jobs/src/runner.rs calls os::runner_of_kind, and only a test calls os::stand_in_for_the_job_runner";
 
-const MAY_CONSTRUCT: [&str; 2] = ["crates/os", "crates/wf/src/up"];
+const MAY_CONSTRUCT: &[&str] = &["crates/jobs/src/runner.rs", "crates/os", "crates/wf/src/up"];
 const HANDLE_SERVICES: &[&str] = &[
     "crates/wf/src/factory/at.rs",
     "crates/wf/src/factory/keeper.rs",
@@ -22,7 +22,7 @@ const HANDLE_SERVICES: &[&str] = &[
 const UPS_SYSTEMD: &str = "systemd";
 const MODULE_OF_TESTS: &str = "_tests";
 const RUNNERS: [&str; 2] = ["Systemd", "Supervised"];
-const STAND_IN: &str = "stand_in_for_the_job_runner";
+const PICKS: [&str; 2] = ["stand_in_for_the_job_runner", "runner_of_kind"];
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct PickedAt {
@@ -33,7 +33,7 @@ pub struct PickedAt {
 fn picks_a_runner(words: &[Word<'_>]) -> bool {
     let next = |after: usize| words.get(after).map(|word| word.text);
     match next(0) {
-        Some(STAND_IN) => true,
+        Some(function) if PICKS.contains(&function) => true,
         Some(runner) if RUNNERS.contains(&runner) => {
             matches!((next(1), next(2)), (Some(":"), Some(":")) | (Some("as"), _))
         }
@@ -114,12 +114,13 @@ fn takes(os: &os::Systemd) -> Systemd {}
 fn own() { let os = os::Systemd::new(); }
 fn other() { Systemd::default(); }
 fn stands_in() { os::stand_in_for_the_job_runner(mine); }
-fn asks() { os::job_runner(); let said = \"Systemd::new()\"; }
+fn asks() { jobs::job_runner(); let said = \"Systemd::new()\"; }
 fn supervises() { os::Supervised::new(); }
+fn picks() { os::runner_of_kind(kind, limits); }
 #[cfg(test)]
 mod tests { fn own() { os::Systemd::new(); } }
 ";
-        assert_eq!(runners_picked(source, false), [1, 3, 4, 5, 7]);
+        assert_eq!(runners_picked(source, false), [1, 3, 4, 5, 7, 8]);
     }
 
     #[test]
@@ -129,7 +130,7 @@ use crate::up::{keep, systemd as runner};
 fn hidden() { crate::up::systemd().with_read_limits(limits); }
 fn imported() { systemd(); }
 fn systemd() {}
-fn other() { let systemd = os::job_runner(); let said = \"up::systemd()\"; }
+fn other() { let systemd = jobs::job_runner(); let said = \"up::systemd()\"; }
 #[cfg(test)]
 mod tests { fn own() { crate::up::systemd(); } }
 ";
@@ -172,6 +173,7 @@ mod tests { fn own() { crate::up::systemd(); } }
         let root = tempfile::tempdir().unwrap();
         files::tests::git(root.path(), &["init", "-q"]).unwrap();
         for relative in [
+            "crates/jobs/src/runner.rs",
             "crates/os/src/runner.rs",
             "crates/wf/src/up/keeper.rs",
             "crates/wf/tests/jobs.rs",
@@ -187,6 +189,6 @@ mod tests { fn own() { crate::up::systemd(); } }
             check(root.path()).unwrap_err().to_string(),
             format!("crates/wf/src/job.rs:2, examples/toy/src/main.rs:2: {MESSAGE}")
         );
-        assert!(MESSAGE.contains("os::job_runner()"));
+        assert!(MESSAGE.contains("jobs::job_runner()"));
     }
 }

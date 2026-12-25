@@ -638,7 +638,7 @@ impl Factory {
     pub fn looks_at_jobs_every(mut self, poll: SignedDuration) -> Factory {
         assert!(
             poll >= crate::cli::MIN_ROOM_POLL,
-            "{poll:#} is less than {:#}, the least looks_at_jobs_every takes: every look reads each running job from systemd",
+            "{poll:#} is less than {:#}, the least looks_at_jobs_every takes: every look reads each running job from the job runner",
             crate::cli::MIN_ROOM_POLL
         );
         self.poll = Chosen::by_factory(poll);

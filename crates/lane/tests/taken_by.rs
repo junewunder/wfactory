@@ -4,8 +4,14 @@ mod support;
 
 use lane::{Clock, Handing, Outcome, Settle, Submitted};
 use machines::unit::State;
-use support::{Answer, Checkout, Harness, fix_and_hand_off, git, ref_of};
+use os::Observed;
+use support::{
+    Answer, CRASH, Checkout, Harness, exited, fix_and_hand_off, git, quiet_crashes, ref_of,
+    starts_of,
+};
 use tracker::Tracker;
+
+const PASSED: &str = "its slow gate passed";
 
 fn add(harness: &Harness) -> tracker::UnitId {
     Tracker::new(&mut harness.store())
@@ -203,6 +209,7 @@ fn a_units_ending_is_heard_once_whether_it_came_before_or_while_the_session_aske
     assert_eq!(before.unheard_ending(wait), None);
     let during = std::sync::Arc::new(lane::Handover::new());
     during.set(Handing::Running {
+        out_of_reach: None,
         unit: tracker::UnitId(1),
         attempt: 1,
     });
@@ -249,5 +256,84 @@ fn a_lane_picking_up_an_owners_unit_after_a_rebase_starts_at_the_rebased_commit(
         git(&workspace.path, &["rev-parse", "HEAD"]),
         support::remote_head(&harness),
         "rebuild the lane's tree from the latest rebase or session"
+    );
+}
+
+fn gates_slowly(cx: &mut lane::Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, lane::Stop> {
+    let gate = [support::check("slow", "slow")];
+    match support::fix_and_gate_with(cx, unit, &gate)? {
+        Ok(_) => Ok(Outcome::Cant {
+            why: String::from(PASSED),
+        }),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+#[test]
+fn a_units_check_left_under_another_runner_outlasts_its_limit_unstopped_and_then_ends_on_its_merits()
+ {
+    quiet_crashes();
+    let harness = Harness::new();
+    let claim = harness.take(add(&harness));
+    let taken = harness.owners_session();
+    let answers = vec![
+        Answer::Writes("hello, world"),
+        Answer::Says(Submitted::Done),
+    ];
+    harness.session_answers(&taken, answers);
+    let clock = std::sync::Arc::downgrade(&harness.clock);
+    harness.check_does("slow", move |_| {
+        let clock = clock.upgrade().unwrap();
+        clock.on_sleep(|_| std::panic::panic_any(CRASH));
+        vec![Observed::Running {
+            pid: 5,
+            memory_in_use: None,
+        }]
+    });
+    let runs_under = |os: &dyn os::Os| {
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.os = os;
+        setup.taken_by = Some(taken.clone());
+        lane::run(&mut setup, gates_slowly, &claim)
+    };
+    let crashes_under = |os: &dyn os::Os| {
+        let run = std::panic::AssertUnwindSafe(|| runs_under(os));
+        let ended = std::panic::catch_unwind(run);
+        assert!(ended.is_err(), "under {}: {ended:?}", os.runner_name());
+    };
+    crashes_under(&*harness.os);
+
+    let past_its_limit = harness.clock.now() + jiff::SignedDuration::from_mins(20);
+    harness.clock.on_sleep(move |now| {
+        if now > past_its_limit {
+            std::panic::panic_any(CRASH);
+        }
+    });
+    let supervisor = test_services::Scripted::called(os::JOB_SUPERVISOR);
+    taken
+        .handover
+        .set(Handing::running(claim.unit.id, claim.attempt));
+    crashes_under(&supervisor);
+    let Handing::Running {
+        out_of_reach: Some(left),
+        ..
+    } = taken.handover.now()
+    else {
+        panic!("{:?}", taken.handover.now());
+    };
+    assert_eq!(left.under.started_under, "systemd");
+    assert!(left.is_still_out_of_reach_of(&supervisor));
+    assert!(!left.is_still_out_of_reach_of(&*harness.os));
+    let job = jobs::load_job(&harness.sql(), left.job).unwrap();
+    assert_eq!(job.state, machines::job::State::Running);
+
+    harness.clock.clear_on_sleep();
+    let check = &starts_of(&harness, "slow")[0].name;
+    harness.os.set(check, exited(0));
+    let settled = runs_under(&*harness.os);
+    assert!(
+        matches!(&settled.ended, Ok(Outcome::Cant { why }) if why == PASSED),
+        "{settled:?}"
     );
 }

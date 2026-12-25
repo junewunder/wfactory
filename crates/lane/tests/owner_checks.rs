@@ -197,6 +197,25 @@ fn restart_stops_the_run_in_flight() {
 }
 
 #[test]
+fn restart_of_a_run_left_under_the_other_runner_is_refused_and_stops_and_starts_nothing() {
+    let harness = Harness::new();
+    harness.check_ends(GATE, vec![RUNNING, RUNNING, RUNNING, exited(0)]);
+    let mut session = session(&harness);
+    let left = session.looks().job().unwrap();
+    let restart = RunAsk {
+        check: String::from(GATE),
+        wait: SignedDuration::ZERO,
+        restart: true,
+    };
+    let refused = session.refused_under_the_supervisor(|scope, runner, checks, unanswered| {
+        scope.run_check(runner, &restart, checks, unanswered)
+    });
+    support::left_running_under_systemd(&harness, left, &refused);
+    assert_eq!(passed(&session.runs()).0, left);
+    assert_eq!(session.started(), 1);
+}
+
+#[test]
 fn a_check_past_its_limit_is_stopped_and_failed() {
     let harness = Harness::new();
     harness.check_ends(GATE, vec![RUNNING]);

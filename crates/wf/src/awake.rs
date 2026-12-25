@@ -14,7 +14,7 @@ pub fn stay_awake(why: &str) -> Option<os::Awake> {
     log_asked(
         &asked,
         why,
-        os::job_runner().job_of_process(std::process::id()).as_ref(),
+        jobs::job_of_process_under_any_runner(std::process::id()).as_ref(),
     );
     asked.ok()
 }

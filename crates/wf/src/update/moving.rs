@@ -624,7 +624,7 @@ impl Moving<'_> {
             env: job_env(env),
             output_dir,
             memory_max: None,
-            memory_needed: Some(job_run::first_run_need(&os::job_runner().memory_total())),
+            memory_needed: Some(job_run::first_run_need(&jobs::job_runner()?.memory_total())),
             slots: Vec::new(),
             merge_check: false,
             stop_timeout: lane::DEFAULT_STOP_TIMEOUT,

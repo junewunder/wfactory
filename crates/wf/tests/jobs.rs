@@ -982,7 +982,7 @@ fn poll_is_refused_without_wait_past_a_minute_and_under_a_tenth_of_a_second() {
     assert_eq!(fast.status.code(), Some(2), "{fast:?}");
     let said = String::from_utf8(fast.stderr).unwrap();
     assert!(
-        said.contains("is less than 100ms: every ask reads each running job from systemd"),
+        said.contains("is less than 100ms: every ask reads each running job from the job runner"),
         "{said}"
     );
     let listed = json(&factory.run(&["--json", "job", "list"]));

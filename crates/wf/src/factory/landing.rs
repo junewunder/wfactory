@@ -20,7 +20,7 @@ impl Factory {
         out: Output,
     ) -> anyhow::Result<ExitCode> {
         let of = lane::LanderOf::chosen(self.scoped.as_ref(), args.scope.as_deref())?;
-        let os = os::job_runner();
+        let os = jobs::job_runner()?;
         if let Some(refused) =
             crate::up::no_manager_for_the_jobs_of(&*os, crate::up::Starting::Lander)
         {

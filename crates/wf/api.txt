@@ -877,6 +877,8 @@ field jobs::error::Error::Sqlite::0: rusqlite::Error
 field jobs::error::Error::Store::0: store::error::Error
 field jobs::error::Error::TagTaken::job: JobId
 field jobs::error::Error::TagTaken::tag: String
+field jobs::error::Error::UnderAnotherRunner::id: JobId
+field jobs::error::Error::UnderAnotherRunner::under: jobs::runner::UnderAnotherRunner
 field jobs::error::Error::Unreachable::0: os::Unreachable
 field jobs::error::Error::Withdrawn::0: String
 field jobs::limit_for_a_while::EndsByItself::limit: jobs::machine_change::Limit
@@ -903,6 +905,8 @@ field jobs::memory_hold::HeldForACheck::size: u64
 field jobs::memory_hold::HeldForACheck::wait: os::name::JobName
 field jobs::old_outputs::OutputsKept::at_most: u64
 field jobs::old_outputs::OutputsKept::whole_for: jiff::SignedDuration
+field jobs::runner::UnderAnotherRunner::in_use: &'static str
+field jobs::runner::UnderAnotherRunner::started_under: String
 field jobs::types::Basis::EarlierRuns::peak: u64
 field jobs::types::Basis::EarlierRunsFrom::minute: u32
 field jobs::types::Basis::EarlierRunsFrom::most: u64
@@ -1229,8 +1233,11 @@ field lane::taken_by::Handing::Ended::how: String
 field lane::taken_by::Handing::Ended::unit: UnitId
 field lane::taken_by::Handing::Prompt::0: Box<lane::taken_by::Prompted>
 field lane::taken_by::Handing::Running::attempt: u32
+field lane::taken_by::Handing::Running::out_of_reach: Option<Box<lane::taken_by::OutOfReach>>
 field lane::taken_by::Handing::Running::unit: UnitId
 field lane::taken_by::Handover::units_spans: lane::owner_calls::UnitsSpans
+field lane::taken_by::OutOfReach::job: JobId
+field lane::taken_by::OutOfReach::under: jobs::runner::UnderAnotherRunner
 field lane::taken_by::Prompted::ask: Ask
 field lane::taken_by::Prompted::attempt: u32
 field lane::taken_by::Prompted::effect: i64
@@ -2941,6 +2948,8 @@ fn lane::taken_by::Handover::now(&self) -> lane::taken_by::Handing, in impl lane
 fn lane::taken_by::Handover::set(&self, lane::taken_by::Handing), in impl lane::taken_by::Handover
 fn lane::taken_by::Handover::unheard_ending(&self, std::time::Duration) -> Option<String>, in impl lane::taken_by::Handover
 fn lane::taken_by::Handover::wait_while(&self, impl Fn(&lane::taken_by::Handing) -> bool, std::time::Duration) -> lane::taken_by::Handing, in impl lane::taken_by::Handover
+fn lane::taken_by::Handover::waits_on_a_job_out_of_reach(&self, (UnitId, u32), Option<Box<lane::taken_by::OutOfReach>>), in impl lane::taken_by::Handover
+fn lane::taken_by::OutOfReach::is_still_out_of_reach_of(&self, &dyn os::Os) -> bool, in impl lane::taken_by::OutOfReach
 fn lane::taken_by::SessionIds::are_in_the_environment(&self) -> bool, in impl lane::taken_by::SessionIds
 fn lane::taken_by::SessionIds::holder(&self) -> Option<String>, in impl lane::taken_by::SessionIds
 fn lane::taken_by::SessionIds::of_a_session_in(self, &str, &str) -> lane::taken_by::SessionIds, in impl lane::taken_by::SessionIds
@@ -2994,6 +3003,7 @@ fn os::Os::memory_total(&self) -> os::memory::Memory
 fn os::Os::names(&self, &str) -> Result<Vec<os::name::JobName>, os::Unreachable>
 fn os::Os::names_other_factories(&self) -> bool
 fn os::Os::observe(&self, &os::name::JobName) -> os::Observed
+fn os::Os::picked_now(&self) -> Option<&dyn os::Os>
 fn os::Os::promised(&self) -> Result<Vec<os::promised::Promised>, os::Unreachable>
 fn os::Os::remove_timer(&self, &os::name::JobName) -> Result<(), os::service::InstallError>
 fn os::Os::reserved(&self) -> Result<Vec<os::reservation::Reserved>, os::Unreachable>
@@ -3365,6 +3375,7 @@ impl Clone for jobs::machine::MachineLimits
 impl Clone for jobs::machine_change::Limit
 impl Clone for jobs::memory_hold::HeldForACheck
 impl Clone for jobs::old_outputs::OutputsKept
+impl Clone for jobs::runner::UnderAnotherRunner
 impl Clone for jobs::types::Basis
 impl Clone for jobs::types::CountsFiles
 impl Clone for jobs::types::Ended
@@ -3404,6 +3415,7 @@ impl Clone for lane::sign_in::HeldSignIn
 impl Clone for lane::sign_in::WorkerSignIn
 impl Clone for lane::submit::Submitted
 impl Clone for lane::taken_by::Handing
+impl Clone for lane::taken_by::OutOfReach
 impl Clone for lane::taken_by::Prompted
 impl Clone for lane::taken_by::SessionIds
 impl Clone for lane::taken_by::TakenBy
@@ -3921,6 +3933,7 @@ impl Eq for jobs::machine::MachineLimits
 impl Eq for jobs::machine_change::Limit
 impl Eq for jobs::memory_hold::HeldForACheck
 impl Eq for jobs::old_outputs::OutputsKept
+impl Eq for jobs::runner::UnderAnotherRunner
 impl Eq for jobs::types::Basis
 impl Eq for jobs::types::CountsFiles
 impl Eq for jobs::types::Ended
@@ -3960,6 +3973,7 @@ impl Eq for lane::sign_in::HeldSignIn
 impl Eq for lane::sign_in::WorkerSignIn
 impl Eq for lane::submit::Submitted
 impl Eq for lane::taken_by::Handing
+impl Eq for lane::taken_by::OutOfReach
 impl Eq for lane::taken_by::Prompted
 impl Eq for lane::taken_by::SessionIds
 impl Eq for lane::text_as_of::PullRequestAsOf
@@ -4383,6 +4397,7 @@ impl PartialEq for jobs::machine::MachineLimits
 impl PartialEq for jobs::machine_change::Limit
 impl PartialEq for jobs::memory_hold::HeldForACheck
 impl PartialEq for jobs::old_outputs::OutputsKept
+impl PartialEq for jobs::runner::UnderAnotherRunner
 impl PartialEq for jobs::types::Basis
 impl PartialEq for jobs::types::CountsFiles
 impl PartialEq for jobs::types::Ended
@@ -4422,6 +4437,7 @@ impl PartialEq for lane::sign_in::HeldSignIn
 impl PartialEq for lane::sign_in::WorkerSignIn
 impl PartialEq for lane::submit::Submitted
 impl PartialEq for lane::taken_by::Handing
+impl PartialEq for lane::taken_by::OutOfReach
 impl PartialEq for lane::taken_by::Prompted
 impl PartialEq for lane::taken_by::SessionIds
 impl PartialEq for lane::text_as_of::PullRequestAsOf
@@ -4835,6 +4851,7 @@ impl serde::Serialize for jobs::line::PlaceFor
 impl serde::Serialize for jobs::line::Standing
 impl serde::Serialize for jobs::machine_change::Limit
 impl serde::Serialize for jobs::memory_hold::HeldForACheck
+impl serde::Serialize for jobs::runner::UnderAnotherRunner
 impl serde::Serialize for jobs::types::Basis
 impl serde::Serialize for jobs::types::CountsFiles
 impl serde::Serialize for jobs::types::Ended
@@ -5157,6 +5174,7 @@ impl std::fmt::Debug for jobs::machine::MachineLimits
 impl std::fmt::Debug for jobs::machine_change::Limit
 impl std::fmt::Debug for jobs::memory_hold::HeldForACheck
 impl std::fmt::Debug for jobs::old_outputs::OutputsKept
+impl std::fmt::Debug for jobs::runner::UnderAnotherRunner
 impl std::fmt::Debug for jobs::types::Basis
 impl std::fmt::Debug for jobs::types::CountsFiles
 impl std::fmt::Debug for jobs::types::Ended
@@ -5199,6 +5217,7 @@ impl std::fmt::Debug for lane::sign_in::WorkerSignIn
 impl std::fmt::Debug for lane::submit::Submitted
 impl std::fmt::Debug for lane::taken_by::Handing
 impl std::fmt::Debug for lane::taken_by::Handover
+impl std::fmt::Debug for lane::taken_by::OutOfReach
 impl std::fmt::Debug for lane::taken_by::Prompted
 impl std::fmt::Debug for lane::taken_by::SessionIds
 impl std::fmt::Debug for lane::taken_by::TakenBy
@@ -5462,6 +5481,7 @@ impl std::fmt::Display for jobs::error::Error
 impl std::fmt::Display for jobs::machine::BadMachineFile
 impl std::fmt::Display for jobs::machine_change::Limit
 impl std::fmt::Display for jobs::memory_hold::HeldForACheck
+impl std::fmt::Display for jobs::runner::UnderAnotherRunner
 impl std::fmt::Display for jobs::types::Basis
 impl std::fmt::Display for jobs::types::CountsFiles
 impl std::fmt::Display for jobs::types::Ended
@@ -5727,6 +5747,7 @@ struct jobs::machine::BadMachineFile, unnamed
 struct jobs::machine::MachineLimits, unnamed
 struct jobs::memory_hold::HeldForACheck, unnamed
 struct jobs::old_outputs::OutputsKept, unnamed
+struct jobs::runner::UnderAnotherRunner, unnamed
 struct jobs::types::Ending, unnamed
 struct jobs::types::Expected, unnamed
 struct jobs::types::NoRoom, unnamed
@@ -5761,6 +5782,7 @@ struct lane::pull_request::Review, unnamed
 struct lane::pull_request::Viewed, unnamed
 struct lane::sign_in::WorkerSignIn, unnamed
 struct lane::taken_by::Handover, unnamed
+struct lane::taken_by::OutOfReach, unnamed
 struct lane::taken_by::Prompted, unnamed
 struct lane::taken_by::SessionIds, unnamed
 struct lane::taken_by::TakenBy, unnamed
@@ -6307,6 +6329,7 @@ variant jobs::error::Error::NotReserved()
 variant jobs::error::Error::Sqlite()
 variant jobs::error::Error::Store()
 variant jobs::error::Error::TagTaken {}
+variant jobs::error::Error::UnderAnotherRunner {}
 variant jobs::error::Error::Unreachable()
 variant jobs::error::Error::Withdrawn()
 variant jobs::machine_change::Limit::MemoryReserve

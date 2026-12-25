@@ -242,6 +242,13 @@ impl CheckRunner<'_> {
         Jobs::new(self.store, self.os)
     }
 
+    pub(crate) fn stop_to_restart(&mut self, job: JobId) -> Result<(), Error> {
+        let now = self.clock.now();
+        self.jobs()
+            .stop_within_reach(job, SESSION_ACTOR, RESTARTED, now)?;
+        Ok(())
+    }
+
     pub(crate) fn admitting(&mut self) -> Jobs<'_> {
         let policy = Policy {
             memory_reserve: self.memory_reserve,
@@ -576,8 +583,7 @@ impl SessionScope {
             }
             found => {
                 if let Some(job) = found {
-                    let now = runner.clock.now();
-                    runner.jobs().stop(job.id, SESSION_ACTOR, RESTARTED, now)?;
+                    runner.stop_to_restart(job.id)?;
                     unanswered.open.remove(&job.id);
                     unanswered.ran.remove(&job.id);
                 }
@@ -942,6 +948,7 @@ fn follow(
         if job.state.is_final() {
             return ended(runner, check, &job);
         }
+        runner.jobs().refuse_one_under_another_runner(&job)?;
         let (clock, os) = (runner.clock, runner.os);
         let ran = unanswered
             .ran
@@ -1015,6 +1022,7 @@ pub(crate) fn runs_not_ended(
             let now = runner.clock.now();
             let job = runner.jobs().observe(job.id, now)?;
             if !job.state.is_final() {
+                runner.jobs().refuse_one_under_another_runner(&job)?;
                 not_ended = Some(job);
             }
         }

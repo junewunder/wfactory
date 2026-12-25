@@ -345,7 +345,7 @@ impl Run {
             caller_env: std::env::vars_os().collect(),
         };
         if let Some(begun) = cases::begun(&world)? {
-            return Ok((begun.started, trial.resume(&begun, &*os::job_runner())?));
+            return Ok((begun.started, trial.resume(&begun, &*jobs::job_runner()?)?));
         }
         place.clear()?;
         let case = cases::materialize_at(root, hand.state_dir(), &case_at, &self.case, purpose)?;

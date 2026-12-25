@@ -54,7 +54,7 @@ impl Machine for ThisMachine {
     }
 
     fn job_of(&self, process: u32) -> Option<JobName> {
-        os::job_runner().job_of_process(process)
+        jobs::job_of_process_under_any_runner(process)
     }
 }
 

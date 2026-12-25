@@ -166,12 +166,25 @@ pub fn no_manager(os: &dyn Os) -> Option<String> {
 }
 
 pub fn no_manager_for_the_jobs_of(os: &dyn Os, starting: Starting) -> Option<String> {
-    no_manager_for_jobs(
-        os,
-        starting.command(),
-        starting.did_nothing(),
-        starting.asks_the_manager_to(),
-    )
+    needs_systemd(os, starting).or_else(|| {
+        no_manager_for_jobs(
+            os,
+            starting.command(),
+            starting.did_nothing(),
+            starting.asks_the_manager_to(),
+        )
+    })
+}
+
+pub fn needs_systemd(os: &dyn Os, starting: Starting) -> Option<String> {
+    (os.runner_name() == os::JOB_SUPERVISOR).then(|| {
+        format!(
+            "{}: up, lanes and landers need Linux with systemd, and jobs on this machine run under {}. On Linux with a systemd user session, take job_runner out of {}",
+            starting.did_nothing(),
+            os::JOB_SUPERVISOR,
+            jobs::machine_file().display()
+        )
+    })
 }
 
 pub fn no_manager_for_jobs(
@@ -247,6 +260,22 @@ mod tests {
             super::no_manager(&answering("answers", "echo Version=259")),
             None
         );
+    }
+
+    #[test]
+    fn up_a_lane_and_a_lander_refuse_the_job_supervisor_with_what_to_change() {
+        for (starting, nothing) in [
+            (Starting::Run, "up started nothing"),
+            (Starting::Lane, "the lane claimed nothing"),
+            (Starting::Lander, "the lander landed nothing"),
+        ] {
+            let supervised = test_services::Scripted::called(os::JOB_SUPERVISOR);
+            let said = super::needs_systemd(&supervised, starting).unwrap();
+            assert!(said.starts_with(nothing), "{said}");
+            assert!(said.contains("take job_runner out of"), "{said}");
+            let systemd = test_services::Scripted::new();
+            assert_eq!(super::needs_systemd(&systemd, starting), None);
+        }
     }
 
     #[test]

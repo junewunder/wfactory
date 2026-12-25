@@ -50,7 +50,7 @@ fn tell_the_agent(event: &Event, hand: &mut Hand<'_>) -> anyhow::Result<Answer> 
     let heard = jobs_heard.read()?;
     let jobs = scope.jobs_of_session(
         hand.store,
-        &*os::job_runner(),
+        &*jobs::job_runner()?,
         held.as_ref(),
         |job| heard.contains(&job.id.0) || is_told_no_more(job, now),
         now,

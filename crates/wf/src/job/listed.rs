@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 
 use jiff::Timestamp;
-use jobs::{Job, Jobs};
+use jobs::{Job, Jobs, UnderAnotherRunner};
 use machines::Machine;
 use serde::Serialize;
 
@@ -29,6 +29,8 @@ struct Listed {
     job: Job,
     #[serde(skip_serializing_if = "Option::is_none")]
     running: Option<RunningFor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    under_another_runner: Option<UnderAnotherRunner>,
 }
 
 #[derive(Debug, Serialize)]
@@ -52,7 +54,12 @@ impl JobsListed {
             .into_iter()
             .map(|job| {
                 let running = RunningFor::of(jobs, &job, now)?;
-                Ok(Listed { job, running })
+                let under_another_runner = jobs.under_another_runner(&job);
+                Ok(Listed {
+                    job,
+                    running,
+                    under_another_runner,
+                })
             })
             .collect::<anyhow::Result<_>>()?;
         Ok(JobsListed {
@@ -62,7 +69,8 @@ impl JobsListed {
         })
     }
 
-    fn row(&self, Listed { job, running }: &Listed) -> [String; 8] {
+    fn row(&self, listed: &Listed) -> [String; 8] {
+        let Listed { job, running, .. } = listed;
         let dash = || String::from("-");
         let ran_for = || {
             since_in_words(
@@ -131,6 +139,16 @@ impl Render for JobsListed {
         ];
         rows.extend(going.into_iter().chain(ended).map(|job| self.row(job)));
         let mut text = table(&rows);
+        for Listed {
+            job,
+            under_another_runner,
+            ..
+        } in &self.jobs
+        {
+            if let Some(under) = under_another_runner {
+                text.push_str(&format!("\n\njob {}: {under}", job.id));
+            }
+        }
         if left_out > 0 {
             let jobs = if left_out == 1 { "job" } else { "jobs" };
             text.push_str(&format!(
@@ -164,6 +182,7 @@ mod tests {
             state: State::Running,
             spec: StoredSpec {
                 launched_by: None,
+                runner: None,
                 command: vec![String::from("make")],
                 dir: PathBuf::from("/work"),
                 output: PathBuf::from("/work/out"),

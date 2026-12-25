@@ -51,6 +51,16 @@ fn run(
     ask: &RunAsk,
     unanswered: &mut Unanswered,
 ) -> Result<CheckRun, Error> {
+    run_under(&*harness.os, harness, (claim, effect), ask, unanswered)
+}
+
+fn run_under(
+    os: &dyn os::Os,
+    harness: &Harness,
+    (claim, effect): (&Claim, i64),
+    ask: &RunAsk,
+    unanswered: &mut Unanswered,
+) -> Result<CheckRun, Error> {
     let mut store = harness.store();
     let scope = session_scope(
         &store,
@@ -63,7 +73,7 @@ fn run(
     let machine_file = harness.dir.path().join(LIMITS);
     let mut runner = CheckRunner {
         store: &mut store,
-        os: &*harness.os,
+        os,
         clock: &*harness.clock,
         state_dir: &harness.state_dir,
         passed_env: &env,
@@ -329,6 +339,38 @@ fn restart_stops_the_run_in_flight_and_starts_a_fresh_one() {
         2
     );
     assert_eq!(jobs[1].state, State::Running);
+}
+
+#[test]
+fn restart_of_a_run_left_under_the_other_runner_is_refused_and_stops_and_starts_nothing() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.check_ends("long-tests", vec![support::owner_session::RUNNING]);
+    let ask = asked(vec![check(
+        "tests",
+        "long-tests",
+        SignedDuration::from_mins(30),
+    )]);
+    let effect = open_session(&harness, &claim, &ask);
+    let mut unanswered = Unanswered::new();
+    run(&harness, &claim, effect, &wait("tests", 0), &mut unanswered).unwrap();
+    let left = runs(&harness)[0].id;
+    let restart = RunAsk {
+        restart: true,
+        ..wait("tests", 0)
+    };
+    let supervisor = test_services::Scripted::called(os::JOB_SUPERVISOR);
+    let refused = run_under(
+        &supervisor,
+        &harness,
+        (&claim, effect),
+        &restart,
+        &mut unanswered,
+    )
+    .unwrap_err();
+    support::left_running_under_systemd(&harness, left, &refused.to_string());
+    assert!(supervisor.starts().is_empty());
+    assert_eq!(runs(&harness).len(), 1);
 }
 
 #[test]

@@ -66,7 +66,7 @@ impl Factory {
     ) -> anyhow::Result<ExitCode> {
         let machine = Machine {
             services: &crate::up::systemd(),
-            jobs: &*os::job_runner(),
+            jobs: &*jobs::job_runner()?,
             clock: &SystemClock,
         };
         let line = self.restarts(&machine, args, acting, state_dir)?;

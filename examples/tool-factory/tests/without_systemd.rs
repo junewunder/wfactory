@@ -1,0 +1,456 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+
+use serde_json::{Value, json};
+use test_services::{StandIn, command_in_world};
+
+const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
+const SUPERVISOR: &str = "job_runner = \"supervisor\"\n";
+const SYSTEMDS_PROGRAMS: [&str; 2] = ["systemctl", "systemd-run"];
+
+struct Machine {
+    dir: tempfile::TempDir,
+    programs: PathBuf,
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+}
+
+fn json_of(output: &Output) -> Value {
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("{error}: {output:?}"))
+}
+
+fn said(output: &Output) -> String {
+    let words = [&output.stdout[..], &output.stderr[..]].concat();
+    String::from_utf8(words).unwrap()
+}
+
+impl Machine {
+    fn new() -> Machine {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for made in ["origin.git", "repo", "config/wf"] {
+            std::fs::create_dir_all(at(made)).unwrap();
+        }
+        git(&at("origin.git"), &["init", "-q", "--bare", "-b", "main"]);
+        let root = at("repo");
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["config", "user.name", "test"]);
+        git(&root, &["config", "user.email", "test@localhost"]);
+        std::fs::write(root.join(".gitignore"), ".wf/\n").unwrap();
+        std::fs::write(root.join("notes.txt"), "one two\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "notes"]);
+        let origin = at("origin.git");
+        git(
+            &root,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(&root, &["push", "-q", "-u", "origin", "main"]);
+        let programs = at("bin");
+        Machine { dir, programs }
+    }
+
+    fn whose_systemd_fails() -> Machine {
+        let machine = Machine::new();
+        for program in SYSTEMDS_PROGRAMS {
+            os::write_program(
+                machine.programs.join(program),
+                format!(
+                    "#!/bin/sh\necho \"{program} $*\" >> '{}'\nexit 1\n",
+                    machine.at("systemd-calls").display()
+                ),
+            )
+            .unwrap();
+        }
+        machine
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn machine_file_says(&self, text: &str) {
+        std::fs::write(self.at("config/wf/machine.toml"), text).unwrap();
+    }
+
+    fn command(&self, dir: &Path, args: &[&str]) -> Command {
+        let path = std::env::var("PATH").unwrap();
+        let mut command = command_in_world(FACTORY, self.dir.path());
+        command
+            .args(args)
+            .current_dir(dir)
+            .env("XDG_CONFIG_HOME", self.at("config"))
+            .env("PATH", format!("{}:{path}", self.programs.display()))
+            .env("CLAUDE_CONFIG_DIR", self.at("no-claude"))
+            .env("CLAUDE_CODE_SESSION_ID", "a-session")
+            .env_remove("WF_UNIT")
+            .env_remove("WF_ATTEMPT")
+            .env_remove("WF_EFFECT")
+            .env_remove("T3CODE_THREAD_ID")
+            .env_remove("T3CODE_HOME");
+        command
+    }
+
+    fn told(&self, args: &[&str]) -> Output {
+        self.command(&self.at("repo"), args).output().unwrap()
+    }
+
+    fn starts(&self, command: &[&str]) -> String {
+        let mut args = vec!["--json", "job", "start", "--memory-needed", "1M", "--"];
+        args.extend_from_slice(command);
+        let started = self.told(&args);
+        assert!(started.status.success(), "{started:?}");
+        json_of(&started)["id"].to_string()
+    }
+
+    fn systemd_calls(&self) -> String {
+        std::fs::read_to_string(self.at("systemd-calls")).unwrap_or_default()
+    }
+
+    fn session(&self) -> Session {
+        Session::begun_by(self.command(&self.at("repo"), &["mcp"]))
+    }
+
+    fn session_whose_gate_runs(&self, gate: &Path) -> Session {
+        let mut server = self.command(&self.at("repo"), &["mcp"]);
+        server.env("TOOL_FACTORY_WRAPPED_TOOL", gate);
+        Session::begun_by(server)
+    }
+
+    fn jobs(&self) -> Vec<Value> {
+        let listed = json_of(&self.told(&["--json", "job", "list"]));
+        listed.as_array().unwrap().clone()
+    }
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        let listed = self.told(&["--json", "job", "list"]);
+        let jobs: Value = serde_json::from_slice(&listed.stdout).unwrap_or_default();
+        for job in jobs.as_array().into_iter().flatten() {
+            if job["ended_at"].is_null() {
+                let id = job["id"].to_string();
+                self.told(&["job", "stop", &id]);
+                self.told(&["job", "wait", &id, "--timeout", "15s"]);
+            }
+        }
+    }
+}
+
+struct Session {
+    server: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    asked: i64,
+}
+
+impl Session {
+    fn begun_by(mut command: Command) -> Session {
+        let mut server = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut session = Session {
+            stdin: server.stdin.take().unwrap(),
+            stdout: BufReader::new(server.stdout.take().unwrap()),
+            server,
+            asked: 0,
+        };
+        session.asks(
+            "initialize",
+            json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
+        );
+        session.sends(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        session
+    }
+
+    fn sends(&mut self, message: &Value) {
+        writeln!(self.stdin, "{message}").unwrap();
+    }
+
+    fn asks(&mut self, method: &str, params: Value) -> Value {
+        self.asked += 1;
+        let id = self.asked;
+        self.sends(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"));
+        assert_eq!(reply["id"], id, "{reply}");
+        reply
+    }
+
+    fn calls(&mut self, tool: &str, arguments: Value) -> (bool, String) {
+        let reply = self.asks("tools/call", json!({"name": tool, "arguments": arguments}));
+        let result = &reply["result"];
+        let text = result["content"][0]["text"].as_str().unwrap().to_owned();
+        (result["isError"].as_bool().unwrap(), text)
+    }
+
+    fn answered(&mut self, tool: &str, arguments: Value) -> String {
+        let (refused, text) = self.calls(tool, arguments);
+        assert!(!refused, "{tool}: {text}");
+        text
+    }
+
+    fn hears_how_its_job_ends(&mut self, name: &str) -> String {
+        let started = self.answered("start_job", json!({"name": name}));
+        let (_, rest) = started.split_once("as job ").unwrap();
+        let id: i64 = rest.split_once('.').unwrap().0.parse().unwrap();
+        self.answered("job", json!({"id": id, "wait_seconds": 60}))
+    }
+}
+
+fn tree_named_in(asked: &str) -> &str {
+    asked
+        .split_whitespace()
+        .map(|word| word.trim_matches(['`', '.', ',', ':', ';']))
+        .find(|word| word.contains("/.wf/work/"))
+        .unwrap_or_else(|| panic!("{asked}"))
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.server.kill();
+        let _ = self.server.wait();
+    }
+}
+
+#[test]
+fn a_session_checks_starts_jobs_and_works_a_unit_where_systemd_fails_and_the_file_says_supervisor()
+{
+    let machine = Machine::whose_systemd_fails();
+    machine.machine_file_says(SUPERVISOR);
+    let mut session = machine.session();
+    let has_notes = json!({"check": "has_notes", "wait_seconds": 60});
+    let passed = session.answered("run_check", has_notes.clone());
+    assert!(passed.contains("passed"), "{passed}");
+    std::fs::write(machine.at("repo/notes.txt"), "none\n").unwrap();
+    let failed = session.answered("run_check", has_notes);
+    assert!(failed.contains("failed"), "{failed}");
+    git(&machine.at("repo"), &["checkout", "-q", "notes.txt"]);
+    let ended = session.hears_how_its_job_ends("count_notes");
+    assert!(ended.contains("succeeded (exit 0)"), "{ended}");
+
+    let added = machine.told(&["--json", "tracker", "add", "--kind", "notes", "Write done"]);
+    let unit = json_of(&added)["id"].to_string();
+    let asked = session.answered("take", json!({"unit": unit, "wait_seconds": 60}));
+    let tree = tree_named_in(&asked);
+    let ended = session.hears_how_its_job_ends("count_note_lines");
+    assert!(ended.contains("succeeded (exit 0)"), "{ended}");
+    std::fs::write(Path::new(tree).join("notes.txt"), "done\n").unwrap();
+    git(Path::new(tree), &["commit", "-qam", "notes"]);
+    let says_done = json!({"check": "says_done", "wait_seconds": 60});
+    let passed = session.answered("run_check", says_done);
+    assert!(passed.contains("passed"), "{passed}");
+    let done = json!({"outcome": "done", "report": "wrote it", "wait_seconds": 120});
+    let landed = session.answered("submit", done);
+    let shown = json_of(&machine.told(&["--json", "tracker", "show", &unit]));
+    assert_eq!(shown["unit"]["state"], "done", "{landed}");
+
+    let jobs = json_of(&machine.told(&["--json", "job", "list"]));
+    let jobs = jobs.as_array().unwrap();
+    assert_eq!(jobs.len(), 5, "{jobs:?}");
+    for job in jobs {
+        assert_eq!(job["spec"]["runner"], "supervisor", "{job}");
+    }
+    assert_eq!(machine.systemd_calls(), "");
+}
+
+#[test]
+fn the_shell_starts_waits_for_stops_and_counts_jobs_where_systemd_fails() {
+    let machine = Machine::whose_systemd_fails();
+    let refused = machine.told(&["job", "start", "--", "true"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert_ne!(
+        machine.systemd_calls(),
+        "",
+        "without the line it asks systemd"
+    );
+    std::fs::remove_file(machine.at("systemd-calls")).unwrap();
+
+    machine.machine_file_says(SUPERVISOR);
+    let ends = machine.starts(&["sh", "-c", "exit 3"]);
+    let waited = machine.told(&["--json", "job", "wait", &ends, "--timeout", "60s"]);
+    assert_eq!(waited.status.code(), Some(1), "{waited:?}");
+    assert_eq!(json_of(&waited)["job"]["ending"]["code"], 3);
+
+    let sleeps = machine.starts(&["sleep", "60"]);
+    let room = json_of(&machine.told(&["--json", "job", "room"]));
+    assert_eq!(room["promised"][0]["ours"].to_string(), sleeps, "{room}");
+    let stopped = machine.told(&["job", "stop", &sleeps]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    let waited = machine.told(&["--json", "job", "wait", &sleeps, "--timeout", "60s"]);
+    assert_eq!(json_of(&waited)["job"]["ending"]["how"], "stopped");
+
+    let help = said(&machine.told(&["job", "--help"]));
+    assert!(help.contains("detached under the job supervisor"), "{help}");
+    let up = machine.told(&["up"]);
+    assert!(!up.status.success(), "{up:?}");
+    let added = machine.told(&["--json", "tracker", "add", "--kind", "notes", "Write done"]);
+    let unit = json_of(&added)["id"].to_string();
+    for args in [
+        &["lane", "--name", "a", "--once"][..],
+        &["lane", "--name", "a", "--once", "--run", "1"],
+    ] {
+        let lane = machine.told(args);
+        assert!(!lane.status.success(), "{lane:?}");
+        let lane = said(&lane);
+        assert!(
+            lane.contains("the lane claimed nothing: up, lanes and landers need Linux"),
+            "{args:?}: {lane}"
+        );
+    }
+    let shown = json_of(&machine.told(&["--json", "tracker", "show", &unit]));
+    assert_eq!(shown["unit"]["state"], "queued", "{shown}");
+}
+
+#[test]
+fn a_job_left_under_systemd_when_the_file_changed_is_named_as_that_and_never_called_lost() {
+    let machine = Machine::new();
+    let systemd = StandIn::install(&machine.programs).unwrap();
+    let id = machine.starts(&["sleep", "60"]);
+    assert_eq!(
+        systemd.started().len(),
+        1,
+        "without the line it is systemd's"
+    );
+    let help = said(&machine.told(&["job", "--help"]));
+    assert!(help.contains("detached under systemd"), "{help}");
+
+    machine.machine_file_says(SUPERVISOR);
+    let names_both = |told: &Output| {
+        let said = said(told);
+        for part in [
+            "started under the job runner systemd",
+            "this machine's is supervisor now",
+            "job_runner = \"systemd\"",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+    };
+    for args in [
+        &["job", "observe", &id][..],
+        &["job", "list"],
+        &["job", "show", &id],
+        &["job", "room"],
+    ] {
+        let told = machine.told(args);
+        assert!(told.status.success(), "{told:?}");
+        names_both(&told);
+    }
+    for args in [&["job", "stop", &id][..], &["job", "wait", &id]] {
+        let refused = machine.told(args);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        names_both(&refused);
+    }
+    let shown = json_of(&machine.told(&["--json", "job", "show", &id]));
+    assert!(shown["job"]["ended_at"].is_null(), "{shown}");
+    assert_eq!(shown["under_another_runner"]["started_under"], "systemd");
+
+    machine.machine_file_says("job_runner = \"systemd\"\n");
+    let stopped = machine.told(&["job", "stop", &id]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    let waited = machine.told(&["--json", "job", "wait", &id, "--timeout", "60s"]);
+    assert_eq!(json_of(&waited)["job"]["ending"]["how"], "stopped");
+}
+
+#[test]
+fn an_open_session_starts_its_next_jobs_under_the_runner_the_changed_file_names() {
+    let machine = Machine::new();
+    let systemd = StandIn::install(&machine.programs).unwrap();
+    let mut session = machine.session();
+    let uses = |session: &mut Session, runner: &str| {
+        let before = machine.jobs().len();
+        let ended = session.hears_how_its_job_ends("count_notes");
+        assert!(ended.contains("succeeded (exit 0)"), "{runner}: {ended}");
+        let restarted = json!({"check": "has_notes", "wait_seconds": 60, "restart": true});
+        let passed = session.answered("run_check", restarted);
+        assert!(passed.contains("passed"), "{runner}: {passed}");
+        let jobs = machine.jobs();
+        assert_eq!(jobs.len(), before + 2, "{jobs:?}");
+        jobs.iter()
+            .filter(|job| job["spec"]["runner"] == runner)
+            .count()
+    };
+    assert_eq!(uses(&mut session, "systemd"), 2);
+    machine.machine_file_says(SUPERVISOR);
+    assert_eq!(uses(&mut session, "supervisor"), 2);
+    assert_eq!(systemd.started().len(), 2);
+    machine.machine_file_says("");
+    assert_eq!(uses(&mut session, "systemd"), 4);
+}
+
+#[test]
+fn a_session_hears_which_runner_its_units_check_was_left_under_and_goes_on_once_the_line_is_back() {
+    let machine = Machine::new();
+    let _systemd = StandIn::install(&machine.programs).unwrap();
+    let gate = machine.at("gate");
+    let (began, go) = (machine.at("began"), machine.at("go"));
+    let waits = test_services::wait_in_sh!(until "[ -e \"$go\" ]", "the test to let the gate end");
+    os::write_program(
+        &gate,
+        format!(
+            "#!/bin/sh\ngo='{}'\n: > '{}'\n{waits}\n",
+            go.display(),
+            began.display()
+        ),
+    )
+    .unwrap();
+    let added = machine.told(&["--json", "tracker", "add", "--kind", "notes", "Write done"]);
+    let unit = json_of(&added)["id"].to_string();
+    let mut session = machine.session_whose_gate_runs(&gate);
+    let asked = session.answered("take", json!({"unit": unit, "wait_seconds": 60}));
+    let tree = tree_named_in(&asked);
+    std::fs::write(Path::new(tree).join("notes.txt"), "done\n").unwrap();
+    git(Path::new(tree), &["commit", "-qam", "notes"]);
+    let names_the_runner = |said: &str| {
+        for part in [
+            "cannot go on, at its step check",
+            "neither lost nor failed",
+            "started under the job runner systemd",
+            "this machine's is supervisor now",
+            "job_runner = \"systemd\"",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+    };
+    let submitted = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            test_services::until("the gate to run", || began.exists());
+            machine.machine_file_says(SUPERVISOR);
+        });
+        let done = json!({"outcome": "done", "report": "wrote it", "wait_seconds": 120});
+        session.answered("submit", done)
+    });
+    names_the_runner(&submitted);
+
+    drop(session);
+    let mut session = machine.session_whose_gate_runs(&gate);
+    let waits = json!({"wait_seconds": 60});
+    names_the_runner(&session.answered("take", waits.clone()));
+    let shown = json_of(&machine.told(&["--json", "tracker", "show", &unit]));
+    assert_eq!(shown["unit"]["attempt"], 1, "{shown}");
+    let jobs = machine.jobs();
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert_eq!(jobs[0]["state"], "running", "{jobs:?}");
+
+    std::fs::write(&go, "").unwrap();
+    machine.machine_file_says("job_runner = \"systemd\"\n");
+    let landed = session.answered("take", waits);
+    let shown = json_of(&machine.told(&["--json", "tracker", "show", &unit]));
+    assert_eq!(shown["unit"]["state"], "done", "{landed}");
+    assert_eq!(shown["unit"]["attempt"], 1, "{shown}");
+}

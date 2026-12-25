@@ -85,6 +85,7 @@ impl Asked<'_> {
             joined,
         })?;
         while !job.state.is_final() {
+            jobs.refuse_one_under_another_runner(&job)?;
             match self.ended_by.recv_timeout(self.poll.unsigned_abs()) {
                 Err(RecvTimeoutError::Timeout) => {}
                 Ok(signal) => {

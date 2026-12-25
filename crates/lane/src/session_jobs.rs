@@ -639,6 +639,7 @@ pub(crate) fn follow_job(
         if job.state.is_final() {
             return ended(runner.store, run, &job);
         }
+        runner.jobs().refuse_one_under_another_runner(&job)?;
         let (clock, os) = (runner.clock, runner.os);
         let ran = unanswered
             .ran

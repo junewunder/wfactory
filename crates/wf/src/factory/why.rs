@@ -612,7 +612,7 @@ impl Factory {
         let (seen, not_read) = self.queue_seen(look, state_dir, now);
         let mut store = open_store_to_show(state_dir, now)?;
         let asking = Asking {
-            os: &*os::job_runner(),
+            os: &*jobs::job_runner()?,
             clock: &SystemClock,
             state_dir,
             root: root.as_deref(),
