@@ -7,6 +7,7 @@ use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
 
 use crate::claude::SHELL_TOOL;
+use crate::claude_calls::{SubagentCalls, SubagentNotCopied};
 use crate::owner_calls::CallsWanted;
 use crate::session::ToolCall;
 
@@ -40,6 +41,21 @@ pub const T3_ITEMS_NOT_CALLS: [&str; 14] = [
 pub struct Copied {
     pub calls: Vec<ToolCall>,
     pub not_understood: Vec<String>,
+    pub of_subagents: Vec<SubagentCalls>,
+    pub subagents_not_copied: Vec<SubagentNotCopied>,
+}
+
+impl Copied {
+    pub(crate) fn each_with_its_subagent(
+        &self,
+    ) -> impl Iterator<Item = (Option<&SubagentCalls>, usize, &ToolCall)> {
+        let own = self.calls.iter().enumerate();
+        let of_subagents = self.of_subagents.iter().flat_map(|subagent| {
+            let calls = subagent.calls.iter().enumerate();
+            calls.map(move |(n, call)| (Some(subagent), n, call))
+        });
+        own.map(|(n, call)| (None, n, call)).chain(of_subagents)
+    }
 }
 
 enum Item {

@@ -1,0 +1,2 @@
+What changed: report::Sources::subagents holds the calls a session's subagents made, apart from Sources::calls, and each has a report::SessionKey::OfSubagent. report::KindReport::their_subagents counts them beside the calls of the sessions that started them.
+What to do: A match on SessionKey needs an arm for OfSubagent. Code that writes out a Sources gives subagents an empty Vec, and one that writes out a KindReport gives their_subagents None.

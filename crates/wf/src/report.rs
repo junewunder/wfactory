@@ -37,27 +37,36 @@ pub enum SessionKey {
     OfOwner {
         holder: usize,
     },
+    OfSubagent {
+        subagent: usize,
+    },
 }
 
 impl SessionKey {
     pub fn unit(self) -> Option<i64> {
         match self {
             SessionKey::OfUnit { unit, .. } => Some(unit),
-            SessionKey::OfTranscript { .. } | SessionKey::OfOwner { .. } => None,
+            SessionKey::OfTranscript { .. }
+            | SessionKey::OfOwner { .. }
+            | SessionKey::OfSubagent { .. } => None,
         }
     }
 
     pub fn attempt(self) -> Option<i64> {
         match self {
             SessionKey::OfUnit { attempt, .. } => Some(attempt),
-            SessionKey::OfTranscript { .. } | SessionKey::OfOwner { .. } => None,
+            SessionKey::OfTranscript { .. }
+            | SessionKey::OfOwner { .. }
+            | SessionKey::OfSubagent { .. } => None,
         }
     }
 
     pub fn job(self) -> Option<i64> {
         match self {
             SessionKey::OfUnit { job, .. } => job,
-            SessionKey::OfTranscript { .. } | SessionKey::OfOwner { .. } => None,
+            SessionKey::OfTranscript { .. }
+            | SessionKey::OfOwner { .. }
+            | SessionKey::OfSubagent { .. } => None,
         }
     }
 
@@ -68,7 +77,9 @@ impl SessionKey {
                 attempt,
                 job: None,
             },
-            SessionKey::OfTranscript { .. } | SessionKey::OfOwner { .. } => self,
+            SessionKey::OfTranscript { .. }
+            | SessionKey::OfOwner { .. }
+            | SessionKey::OfSubagent { .. } => self,
         }
     }
 }
@@ -139,10 +150,19 @@ pub struct LoggedEnd {
     pub tool_calls: Option<usize>,
 }
 
+#[derive(Debug, Clone)]
+pub struct Subagent {
+    pub started_by: SessionKey,
+    pub id: String,
+    pub agent_type: Option<String>,
+    pub calls: Vec<LoggedCall>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Sources {
     pub providers: HashMap<SessionKey, String>,
     pub calls: Vec<LoggedCall>,
+    pub subagents: Vec<Subagent>,
     pub ends: Vec<LoggedEnd>,
     pub kinds: HashMap<i64, String>,
     pub workspaces: HashMap<SessionKey, PathBuf>,
@@ -150,6 +170,38 @@ pub struct Sources {
 }
 
 impl Sources {
+    fn add_subagents_call(&mut self, started_by: SessionKey, row: &logdb::EventRow) {
+        let id = text(&row.fields, SUBAGENT_FIELD);
+        let known = self
+            .subagents
+            .iter()
+            .position(|known| known.started_by == started_by && known.id == id);
+        let subagent = known.unwrap_or(self.subagents.len());
+        let session = SessionKey::OfSubagent { subagent };
+        if known.is_none() {
+            if let Some(workspace) = self.workspaces.get(&started_by).cloned() {
+                self.workspaces.insert(session, workspace);
+            }
+            self.subagents.push(Subagent {
+                started_by,
+                id,
+                agent_type: row.fields["subagent_type"].as_str().map(str::to_owned),
+                calls: Vec::new(),
+            });
+        }
+        let calls = &mut self.subagents[subagent].calls;
+        calls.push(LoggedCall {
+            event: Some(row.id),
+            at_micros: Some(row.at_micros),
+            session,
+            step: Step::Session,
+            n: i64::try_from(calls.len()).unwrap_or(i64::MAX),
+            tool: text(&row.fields, "tool"),
+            input: text(&row.fields, "input"),
+            cwd: None,
+        });
+    }
+
     fn kind_of(&self, session: SessionKey) -> &str {
         match session {
             SessionKey::OfUnit { unit, .. } => {
@@ -162,6 +214,7 @@ impl Sources {
                 by_subagent: true, ..
             } => SUBAGENT_KIND,
             SessionKey::OfOwner { .. } => OWNER_KIND,
+            SessionKey::OfSubagent { .. } => SUBAGENT_KIND,
         }
     }
 }
@@ -222,6 +275,13 @@ pub struct Recurring {
     pub example: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TheirSubagents {
+    pub subagents: usize,
+    pub calls: usize,
+    pub calls_by_type: BTreeMap<String, usize>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct KindReport {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -231,6 +291,8 @@ pub struct KindReport {
     pub sessions: usize,
     pub calls: usize,
     pub calls_per_session: Spread,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub their_subagents: Option<TheirSubagents>,
     pub by_tool: Vec<ToolShare>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before_first_edit: Option<BeforeFirstEdit>,
@@ -354,7 +416,11 @@ type SessionCalls<'a> = (Session, Vec<&'a LoggedCall>);
 pub fn tools_report(sources: &Sources, kind: Option<&str>, top: usize) -> ToolsReport {
     let mut sessions: BTreeMap<Session, Vec<&LoggedCall>> = BTreeMap::new();
     let mut last: HashMap<SessionKey, (usize, i64)> = HashMap::new();
-    for call in &sources.calls {
+    let of_subagents = sources
+        .subagents
+        .iter()
+        .flat_map(|subagent| &subagent.calls);
+    for call in sources.calls.iter().chain(of_subagents) {
         let run = match last.get(&call.session) {
             Some((run, n)) if call.n > *n => *run,
             Some((run, _)) => run + 1,
@@ -388,6 +454,25 @@ pub fn tools_report(sources: &Sources, kind: Option<&str>, top: usize) -> ToolsR
             .map(|((kind, step), sessions)| kind_report(kind, step, &sessions, sources, top))
             .collect(),
     }
+}
+
+fn their_subagents(sessions: &[SessionCalls<'_>], sources: &Sources) -> Option<TheirSubagents> {
+    let keys: BTreeSet<SessionKey> = sessions.iter().map(|(session, _)| session.key).collect();
+    let theirs: Vec<&Subagent> = sources
+        .subagents
+        .iter()
+        .filter(|subagent| keys.contains(&subagent.started_by))
+        .collect();
+    let mut calls_by_type: BTreeMap<String, usize> = BTreeMap::new();
+    for subagent in &theirs {
+        let agent_type = subagent.agent_type.as_deref().unwrap_or(UNKNOWN_KIND);
+        *calls_by_type.entry(agent_type.to_owned()).or_default() += subagent.calls.len();
+    }
+    (!theirs.is_empty()).then(|| TheirSubagents {
+        subagents: theirs.len(),
+        calls: calls_by_type.values().sum(),
+        calls_by_type,
+    })
 }
 
 fn kind_report(
@@ -527,6 +612,7 @@ fn kind_report(
                 .map(|(_, calls)| calls.len() as f64)
                 .collect(),
         ),
+        their_subagents: their_subagents(sessions, sources),
         by_tool,
         before_first_edit: (step == Step::Session).then(|| BeforeFirstEdit {
             calls: spread(before_calls),
@@ -546,6 +632,12 @@ pub const REVIEW_TOOL_EVENT: &str = "review.tool";
 pub const REVIEW_EVENT: &str = "review.ended";
 pub const OWNER_TOOL_EVENT: &str = "owner_session.tool";
 pub const OWNER_ENDED_EVENT: &str = "owner_session.ended";
+
+const SUBAGENT_FIELD: &str = "subagent";
+
+fn made_by_a_subagent(row: &logdb::EventRow) -> bool {
+    row.fields[SUBAGENT_FIELD].is_string()
+}
 
 fn integer(fields: &Value, name: &str) -> Option<i64> {
     match &fields[name] {
@@ -593,24 +685,29 @@ pub fn load(
     let mut workspaces: HashMap<SessionKey, PathBuf> = HashMap::new();
     let mut providers = HashMap::new();
     let mut submit_commands = HashMap::new();
+    let mut of_subagents: Vec<(SessionKey, logdb::EventRow)> = Vec::new();
     for step in [Step::Session, Step::Review] {
-        calls.extend(
-            reader
-                .events(&named(step.tool_event(), since_micros))?
+        let (by_subagents, own): (Vec<_>, Vec<_>) = reader
+            .events(&named(step.tool_event(), since_micros))?
+            .into_iter()
+            .partition(made_by_a_subagent);
+        of_subagents.extend(
+            by_subagents
                 .into_iter()
-                .filter_map(|row| {
-                    Some(LoggedCall {
-                        event: Some(row.id),
-                        at_micros: Some(row.at_micros),
-                        session: session_of(&row.fields)?,
-                        step,
-                        n: integer(&row.fields, "n")?,
-                        tool: text(&row.fields, "tool"),
-                        input: text(&row.fields, "input"),
-                        cwd: None,
-                    })
-                }),
+                .filter_map(|row| Some((session_of(&row.fields)?, row))),
         );
+        calls.extend(own.into_iter().filter_map(|row| {
+            Some(LoggedCall {
+                event: Some(row.id),
+                at_micros: Some(row.at_micros),
+                session: session_of(&row.fields)?,
+                step,
+                n: integer(&row.fields, "n")?,
+                tool: text(&row.fields, "tool"),
+                input: text(&row.fields, "input"),
+                cwd: None,
+            })
+        }));
         for row in reader.events(&named(step.ended_event(), None))? {
             let Some(session) = session_of(&row.fields) else {
                 continue;
@@ -641,15 +738,16 @@ pub fn load(
             }
         }
     }
-    for call in &calls {
-        let SessionKey::OfUnit { unit, attempt, .. } = call.session else {
+    let sessions = calls.iter().map(|call| call.session);
+    for session in sessions.chain(of_subagents.iter().map(|(started_by, _)| *started_by)) {
+        let SessionKey::OfUnit { unit, attempt, .. } = session else {
             continue;
         };
         let Ok(attempt) = u32::try_from(attempt) else {
             continue;
         };
         workspaces
-            .entry(call.session)
+            .entry(session)
             .or_insert_with(|| lane::work_tree(state_dir, tracker::UnitId(unit), attempt));
     }
     let kinds = if state_attached {
@@ -662,14 +760,19 @@ pub fn load(
     } else {
         HashMap::new()
     };
-    Ok(Sources {
+    let mut sources = Sources {
         providers,
         calls,
+        subagents: Vec::new(),
         ends,
         kinds,
         workspaces,
         submit_commands,
-    })
+    };
+    for (started_by, row) in &of_subagents {
+        sources.add_subagents_call(*started_by, row);
+    }
+    Ok(sources)
 }
 
 pub fn add_owner_sessions(
@@ -699,9 +802,13 @@ pub fn add_owner_sessions(
         if let Some(checkout) = checkouts.get(&holder) {
             sources.workspaces.insert(session, checkout.clone());
         }
+        let (by_subagents, own): (Vec<_>, Vec<_>) = rows.into_iter().partition(made_by_a_subagent);
+        for row in &by_subagents {
+            sources.add_subagents_call(session, row);
+        }
         sources
             .calls
-            .extend((0..).zip(rows).map(|(n, row)| LoggedCall {
+            .extend((0..).zip(own).map(|(n, row)| LoggedCall {
                 event: Some(row.id),
                 at_micros: Some(row.at_micros),
                 session,
@@ -851,6 +958,19 @@ impl KindReport {
             number(self.calls_per_session.median),
             number(self.calls_per_session.p90)
         )];
+        if let Some(theirs) = &self.their_subagents {
+            let by_type: Vec<String> = theirs
+                .calls_by_type
+                .iter()
+                .map(|(agent_type, calls)| format!("{agent_type} {calls}"))
+                .collect();
+            sections.push(format!(
+                "beside these, their {} subagents made {} tool calls ({}), listed under kind {SUBAGENT_KIND}",
+                theirs.subagents,
+                theirs.calls,
+                by_type.join(", ")
+            ));
+        }
         if !self.calls_by_provider.is_empty() {
             sections.push(
                 self.calls_by_provider

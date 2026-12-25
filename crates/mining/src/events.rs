@@ -99,7 +99,7 @@ pub const READ_EVENTS: &[ReadEvent] = &[
     },
     ReadEvent {
         name: "session.tool",
-        fields: &["unit", "attempt", "n", "tool", "input"],
+        fields: &["unit", "attempt", "subagent", "n", "tool", "input"],
         writer: TAKEN_BY,
         reader: CALLS,
     },
@@ -171,7 +171,7 @@ pub const READ_EVENTS: &[ReadEvent] = &[
     },
     ReadEvent {
         name: "session.tool",
-        fields: &["thread"],
+        fields: &["thread", "subagent"],
         writer: TAKEN_BY,
         reader: OWNER_SESSIONS,
     },

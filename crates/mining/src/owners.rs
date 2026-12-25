@@ -45,6 +45,7 @@ const COPIED_FROM_OWNER_SESSIONS: &str = "
 WITH RECURSIVE around(event, at, span) AS (
   SELECT id, at, span FROM event
   WHERE name = 'session.tool' AND COALESCE(json_extract(fields, '$.thread'), json_extract(fields, '$.session')) IS NOT NULL
+    AND json_extract(fields, '$.subagent') IS NULL
   UNION ALL
   SELECT around.event, around.at, span.parent FROM around JOIN span ON span.id = around.span
 )

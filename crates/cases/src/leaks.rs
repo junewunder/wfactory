@@ -261,7 +261,7 @@ pub fn reached(
             bounds = bounds.leaving_open(workspace);
         }
     }
-    let mut sessions: HashMap<SessionKey, calls::Session<'_>> = HashMap::new();
+    let mut agents: HashMap<(SessionKey, Option<String>), calls::Session<'_>> = HashMap::new();
     let mut found = Reached {
         calls: 0,
         calls_cut: 0,
@@ -280,7 +280,8 @@ pub fn reached(
             input: text("input"),
             cwd: None,
         };
-        let session = sessions.entry(key).or_insert_with(|| {
+        let subagent = row.fields["subagent"].as_str().map(str::to_owned);
+        let agent = agents.entry((key, subagent)).or_insert_with(|| {
             let ended = ended.get(&key);
             let began_in = ended
                 .and_then(|ended| ended.workspace.clone())
@@ -292,7 +293,7 @@ pub fn reached(
                 began_in,
             }
         });
-        let judged = session.judge(&call, &CallRefused::as_logged(&text("refused")));
+        let judged = agent.judge(&call, &CallRefused::as_logged(&text("refused")));
         found.calls += 1;
         found.calls_cut += usize::from(call.input_reached_limit());
         if judged.reasons.is_empty() {

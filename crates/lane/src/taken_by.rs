@@ -350,7 +350,7 @@ impl Cx<'_> {
         };
         if let Some(why) = ids.forgotten_on_request(self.state_dir) {
             taken.handover.units_spans.never_copied();
-            self.log_calls_not_copied((thread, session), &why);
+            self.log_calls_not_copied((thread, session), None, &why);
             return Ok(None);
         }
         let from = self.step_started_at(effect)?;
@@ -372,6 +372,13 @@ impl Cx<'_> {
         };
         match copied {
             Ok(copied) => {
+                for not_copied in &copied.subagents_not_copied {
+                    self.log_calls_not_copied(
+                        (thread, session),
+                        not_copied.subagent.as_deref(),
+                        &not_copied.why,
+                    );
+                }
                 if !copied.not_understood.is_empty() {
                     tracing::warn!(
                         name: "session.calls_not_understood",
@@ -383,18 +390,19 @@ impl Cx<'_> {
                         "session.calls_not_understood"
                     );
                 }
-                let calls = copied.calls;
                 let secrets = crate::secrets_near([
                     taken.checkout.as_path(),
                     &work_tree(self.state_dir, self.unit.id, self.attempt),
                 ]);
-                for (n, tool) in calls.iter().enumerate() {
+                for (subagent, n, tool) in copied.each_with_its_subagent() {
                     tracing::debug!(
                         name: "session.tool",
                         unit = self.unit.id.0,
                         attempt = self.attempt,
                         thread,
                         session,
+                        subagent = subagent.map(|subagent| subagent.id.as_str()),
+                        subagent_type = subagent.and_then(|subagent| subagent.agent_type.as_deref()),
                         n,
                         tool = tool.name,
                         input = tool.input_to_keep(&secrets),
@@ -403,23 +411,29 @@ impl Cx<'_> {
                     );
                 }
                 taken.handover.units_spans.copied_until(to);
-                Ok(Some(calls.len()))
+                Ok(Some(copied.calls.len()))
             }
             Err(not_copied) => {
                 taken.handover.units_spans.never_copied();
-                self.log_calls_not_copied((thread, session), &not_copied);
+                self.log_calls_not_copied((thread, session), None, &not_copied);
                 Ok(None)
             }
         }
     }
 
-    fn log_calls_not_copied(&self, (thread, session): (Option<&str>, Option<&str>), why: &str) {
+    fn log_calls_not_copied(
+        &self,
+        (thread, session): (Option<&str>, Option<&str>),
+        subagent: Option<&str>,
+        why: &str,
+    ) {
         tracing::warn!(
             name: "session.calls_not_copied",
             unit = self.unit.id.0,
             attempt = self.attempt,
             thread,
             session,
+            subagent,
             why,
             "session.calls_not_copied"
         );

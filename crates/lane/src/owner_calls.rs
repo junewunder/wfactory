@@ -5,7 +5,6 @@ use jiff::Timestamp;
 
 use crate::claude_calls::calls_in_transcript;
 use crate::env_files::secrets_near;
-use crate::session::tools_ran_in;
 use crate::t3::{Copied, calls_in_thread};
 use crate::taken_by::{CLAUDE_SESSION_VAR, SessionIds, T3_THREAD_VAR};
 
@@ -111,10 +110,7 @@ impl OwnersServer<'_> {
             );
             return;
         }
-        let Copied {
-            calls,
-            not_understood,
-        } = match self.calls() {
+        let copied = match self.calls() {
             Ok(copied) => copied,
             Err(why) => {
                 tracing::warn!(
@@ -127,21 +123,34 @@ impl OwnersServer<'_> {
                 return;
             }
         };
-        if !not_understood.is_empty() {
+        for not_copied in &copied.subagents_not_copied {
+            tracing::warn!(
+                name: "owner_session.calls_not_copied",
+                owner_session,
+                holder,
+                subagent = not_copied.subagent,
+                why = not_copied.why,
+                "owner_session.calls_not_copied"
+            );
+        }
+        if !copied.not_understood.is_empty() {
             tracing::warn!(
                 name: "owner_session.calls_not_understood",
                 owner_session,
                 holder,
-                items = not_understood.join(", "),
+                items = copied.not_understood.join(", "),
                 "owner_session.calls_not_understood"
             );
         }
-        let secrets = secrets_near(tools_ran_in(&calls, self.checkout));
-        for (n, tool) in calls.iter().enumerate() {
+        let any_ran = copied.each_with_its_subagent().next().is_some();
+        let secrets = secrets_near(any_ran.then_some(self.checkout));
+        for (subagent, n, tool) in copied.each_with_its_subagent() {
             tracing::debug!(
                 name: "owner_session.tool",
                 owner_session,
                 holder,
+                subagent = subagent.map(|subagent| subagent.id.as_str()),
+                subagent_type = subagent.and_then(|subagent| subagent.agent_type.as_deref()),
                 n,
                 tool = tool.name,
                 input = tool.input_to_keep(&secrets),
@@ -159,7 +168,7 @@ impl OwnersServer<'_> {
             owner_session,
             holder,
             workspace = %self.checkout.display(),
-            tool_calls = calls.len(),
+            tool_calls = copied.calls.len(),
             left_to_a_submit_since,
             "owner_session.ended"
         );

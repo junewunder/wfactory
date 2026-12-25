@@ -465,6 +465,30 @@ fn a_run_that_was_cut_off_is_finished_by_the_next_whatever_it_is_asked() {
 }
 
 #[test]
+fn calls_copied_from_a_sessions_subagents_go_with_the_session() {
+    let checkout = Checkout::new();
+    checkout.write_transcript(&checkout.root(), OWNERS, OTHERS_MARK);
+    let subagents = checkout
+        .projects()
+        .join(lane::project_dir_name(&checkout.root()))
+        .join(OWNERS)
+        .join("subagents");
+    std::fs::create_dir_all(&subagents).unwrap();
+    let its_call = json!({
+        "type": "assistant", "isSidechain": true, "timestamp": "2026-01-01T00:00:01Z",
+        "message": {"content": [{
+            "type": "tool_use", "id": "s1", "name": "Bash",
+            "input": {"command": format!("echo {MARK}")}
+        }]}
+    });
+    std::fs::write(subagents.join("agent-a1.jsonl"), format!("{its_call}\n")).unwrap();
+    checkout.copy_calls(OWNERS);
+    assert!(!checkout.files_with(MARK).is_empty());
+    checkout.forget(&["--session", OWNERS]);
+    assert_eq!(checkout.files_with(MARK), [""; 0]);
+}
+
+#[test]
 fn calls_copied_from_a_thread_go_with_a_session_of_it() {
     let checkout = Checkout::new();
     let thread = "a-thread";

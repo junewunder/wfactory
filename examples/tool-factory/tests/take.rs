@@ -2171,6 +2171,97 @@ fn a_claude_code_session_that_took_no_unit_has_its_calls_in_the_report_once_its_
     );
 }
 
+fn subagents_file(session: &ClaudeSession, id: &str) -> PathBuf {
+    let mut worker = wf::ClaudeCode::new("a-model");
+    worker.projects_dir = Some(session.config.join("projects"));
+    let transcript = worker
+        .transcript(SESSION, &session.checkout.join("src/deep"))
+        .unwrap();
+    let folder = transcript.with_extension("").join("subagents");
+    std::fs::create_dir_all(&folder).unwrap();
+    folder.join(format!("agent-{id}.jsonl"))
+}
+
+fn subagent_runs(session: &ClaudeSession, (id, agent_type): (&str, &str), command: &str) {
+    let path = subagents_file(session, id);
+    std::fs::write(
+        path.with_extension("meta.json"),
+        json!({"agentType": agent_type, "description": "a task"}).to_string(),
+    )
+    .unwrap();
+    let line = json!({
+        "type": "assistant", "isSidechain": true, "agentId": id, "sessionId": SESSION,
+        "timestamp": wall_clock().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+        "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": command}}]}
+    });
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    writeln!(file, "{line}").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+}
+
+#[test]
+fn a_sessions_subagents_have_their_calls_logged_once_under_its_unit_or_it_and_reported_beside_it() {
+    let mut session = ClaudeSession::new();
+    let (explorer, helper) = (("a1", "Explore"), ("b2", "general-purpose"));
+    let id = session.factory.add_notes();
+    let mut mcp = session.server();
+    session.runs("git log");
+    subagent_runs(&session, explorer, "git status");
+    let tree = session.takes(&mut mcp, id);
+    session.runs("cat notes.txt");
+    subagent_runs(&session, explorer, "git diff");
+    subagent_runs(&session, helper, "just check");
+    session.submits(&mut mcp, &tree);
+    subagent_runs(&session, helper, "git fetch");
+    std::fs::create_dir(subagents_file(&session, "broken")).unwrap();
+    mcp.end();
+
+    assert_eq!(
+        logged(
+            &session.factory,
+            "SELECT name, json_extract(fields, '$.subagent') AS subagent, json_extract(fields, '$.subagent_type') AS type, json_extract(fields, '$.input') AS ran FROM event WHERE name IN ('session.tool', 'owner_session.tool') AND json_extract(fields, '$.tool') = 'Bash' ORDER BY id",
+        ),
+        json!([
+            {"name": "session.tool", "subagent": null, "type": null, "ran": "cat notes.txt"},
+            {"name": "session.tool", "subagent": "a1", "type": "Explore", "ran": "git diff"},
+            {"name": "session.tool", "subagent": "b2", "type": "general-purpose", "ran": "just check"},
+            {"name": "owner_session.tool", "subagent": null, "type": null, "ran": "git log"},
+            {"name": "owner_session.tool", "subagent": "a1", "type": "Explore", "ran": "git status"},
+            {"name": "owner_session.tool", "subagent": "b2", "type": "general-purpose", "ran": "git fetch"},
+        ])
+    );
+    assert_eq!(
+        logged(
+            &session.factory,
+            "SELECT level, name, json_extract(fields, '$.subagent') AS subagent FROM event WHERE name LIKE '%calls_not_copied'",
+        ),
+        json!([{"level": "WARN", "name": "owner_session.calls_not_copied", "subagent": "broken"}])
+    );
+    assert_eq!(
+        sessions_and_calls_by_kind(&session.factory),
+        json!([["notes", 1, 2], ["owner-session", 1, 2], ["subagent", 4, 4]])
+    );
+    let report = session.factory.factory(&["--json", "report", "tools"]);
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    for kind in &report["kinds"].as_array().unwrap()[..2] {
+        assert_eq!(kind["calls_per_session"]["median"], 2.0, "{kind}");
+        assert_eq!(
+            kind["their_subagents"],
+            json!({"subagents": 2, "calls": 2, "calls_by_type": {"Explore": 1, "general-purpose": 1}})
+        );
+    }
+    let text = session.factory.factory(&["report", "tools"]);
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(
+        text.contains("beside these, their 2 subagents made 2 tool calls (Explore 1, general-purpose 1), listed under kind subagent"),
+        "{text}"
+    );
+}
+
 #[test]
 fn a_session_closed_after_the_store_moved_under_it_has_its_calls_in_the_report() {
     let mut session = ClaudeSession::new();
