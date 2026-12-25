@@ -36,7 +36,7 @@ impl Factory {
         let now = clock();
         let mut store = open_store(state_dir, now)?;
         let settles = RefCell::new(open_store(state_dir, now)?);
-        let settle = || settle_or_warn(state_dir, &mut settles.borrow_mut());
+        let settle = || settle_or_warn(&mut settles.borrow_mut());
         settle();
         out.show(&self.news_asked(args, &mut store, now, &settle)?)?;
         Ok(ExitCode::SUCCESS)

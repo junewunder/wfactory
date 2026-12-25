@@ -1,24 +1,28 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::Context;
 use clap::FromArgMatches;
 use jiff::Timestamp;
 use machines::Machine;
+use machines::goal_lane::Event as GoalLaneEvent;
 use machines::planned_command::State as Planned;
 use machines::unit::Event as UnitEvent;
 use os::Os;
 use store::Store;
 use tracker::{
-    Acting, Grantable, NewGoalLane, PlannedCommand, PlannedCommands, Resolved, Run, Runs, Tracker,
-    UnitId,
+    Acting, Grantable, NewGoalLane, PlannedCommand, PlannedCommands, Resolved, Run, Runs, SetFor,
+    StopTime, Tracker, UnitId, Up,
 };
 
 use super::Factory;
+use super::session_settings::settings_cleared;
 use crate::cli::{
     Command, FactoryCli, FactoryCommand, GoalLaneCommand, MachineCommand, SettingsCommand,
     TrackerCommand, UpArgs,
 };
 use crate::unit_name::{Repositories, UnitName};
+use crate::up::SettingChange;
 
 pub(super) const UP_NEEDS_THE_MAIN_CHECKOUT: &str = "up keeps lanes working the main git checkout of the directory it runs in, even from one of its worktrees";
 
@@ -31,11 +35,116 @@ pub(super) struct AtItsTime<'a> {
     pub acting: &'a Acting,
 }
 
-enum RunThen {
-    Open(Run),
-    Over { run: Run, because: String },
-    Starts(String),
-    NoneYet,
+enum Then {
+    TheOpenOne(Box<Run>),
+    AnotherOne,
+    NoneOpen,
+}
+
+struct ChangedBy {
+    up: String,
+    settings: Vec<String>,
+}
+
+struct RunThen {
+    now: Option<Run>,
+    then: Then,
+    until: Option<Timestamp>,
+    story: Vec<String>,
+    changed_by: Vec<ChangedBy>,
+}
+
+impl RunThen {
+    fn starting_from(now: Option<Run>) -> RunThen {
+        RunThen {
+            until: now.as_ref().and_then(|run| run.until),
+            then: match &now {
+                Some(run) => Then::TheOpenOne(Box::new(run.clone())),
+                None => Then::NoneOpen,
+            },
+            now,
+            story: Vec::new(),
+            changed_by: Vec::new(),
+        }
+    }
+
+    fn ends(&mut self, of_the_open_one: String, of_another: String) {
+        self.story.push(match self.then {
+            Then::TheOpenOne(_) => of_the_open_one,
+            Then::AnotherOne => of_another,
+            Then::NoneOpen => return,
+        });
+        self.then = Then::NoneOpen;
+        self.until = None;
+    }
+
+    fn comes_to(&mut self, at: Timestamp) {
+        if let Some(until) = self.until.filter(|until| *until <= at) {
+            let until = crate::up::local_time(until);
+            self.ends(
+                format!("its stop time is {until}"),
+                format!("the stop time of that one is {until}"),
+            );
+        }
+    }
+
+    fn down(&mut self, down: &PlannedCommand) {
+        let down = runs_at(down);
+        self.ends(format!("{down} ends it"), format!("{down} ends that one"));
+    }
+
+    fn up(&mut self, command: &PlannedCommand, up: &Up, args: UpArgs) {
+        match &mut self.then {
+            Then::TheOpenOne(run) => {
+                if let Ok(changed) = up.changes(run, command.at) {
+                    self.until = changed.until;
+                    **run = changed;
+                    self.changed_by.push(ChangedBy {
+                        up: runs_at(command),
+                        settings: args.change_setting,
+                    });
+                }
+            }
+            Then::AnotherOne => {
+                self.until = match up.until {
+                    StopTime::At(until) => Some(until),
+                    StopTime::Clear => None,
+                    StopTime::Keep => self.until,
+                };
+            }
+            Then::NoneOpen if up.lanes.is_some() && !args.keep_settings => {
+                self.then = Then::AnotherOne;
+                self.until = match up.until {
+                    StopTime::At(until) => Some(until),
+                    StopTime::Clear | StopTime::Keep => None,
+                };
+                let which = if self.story.is_empty() {
+                    "one"
+                } else {
+                    "another"
+                };
+                self.story
+                    .push(format!("{} is to start {which}", runs_at(command)));
+            }
+            Then::NoneOpen => {}
+        }
+    }
+
+    fn story(&self) -> String {
+        self.story.join(", and ")
+    }
+
+    fn the_open_one(&self) -> Option<&Run> {
+        match &self.then {
+            Then::TheOpenOne(run) => Some(run),
+            Then::AnotherOne | Then::NoneOpen => None,
+        }
+    }
+
+    fn changing_ups(&self) -> String {
+        let ups: Vec<&str> = self.changed_by.iter().map(|by| by.up.as_str()).collect();
+        ups.join(" and ")
+    }
 }
 
 struct Look<'a> {
@@ -51,38 +160,67 @@ impl Look<'_> {
     }
 
     fn needs_an_open_run(&mut self) {
-        let assumed = match &self.run {
-            RunThen::Open(_) => return,
-            RunThen::Over { run, because } => {
-                format!("run {} is still open then, though {because}", run.id)
-            }
-            RunThen::Starts(starts) => {
-                format!("a run is open then. None is open now, and {starts}")
-            }
-            RunThen::NoneYet => String::from("a run is open then. None is open now"),
+        let story = match (&self.run.then, &self.run.now) {
+            (Then::TheOpenOne(_), _) => return,
+            (_, Some(run)) => format!("Run {} is open now, but {}", run.id, self.run.story()),
+            (_, None) if self.run.story.is_empty() => String::from("None is open now"),
+            (_, None) => format!("None is open now, and {}", self.run.story()),
+        };
+        self.assume(format!("a run is open then. {story}"));
+    }
+
+    fn refused_by_the_open_run(
+        &mut self,
+        as_it_stands: anyhow::Result<()>,
+        once_changed: Option<anyhow::Result<()>>,
+    ) -> anyhow::Result<()> {
+        let Some(run) = &self.run.now else {
+            return as_it_stands;
+        };
+        let ups = self.run.changing_ups();
+        let assumed = match (self.run.the_open_one(), as_it_stands, once_changed) {
+            (_, Ok(()), None | Some(Ok(()))) | (None, Ok(()), _) => return Ok(()),
+            (Some(_), Err(why), None | Some(Err(_))) => return Err(why),
+            (Some(_), Err(why), Some(Ok(()))) => format!(
+                "{ups} has changed run {} by then. As it stands now this is refused: {why:#}",
+                run.id
+            ),
+            (Some(_), Ok(()), Some(Err(why))) => format!(
+                "this is allowed then, though not once {ups} has changed run {}: {why:#}",
+                run.id
+            ),
+            (None, Err(why), _) => format!(
+                "run {} has ended by then, as {}. While it is open this is refused: {why:#}",
+                run.id,
+                self.run.story()
+            ),
         };
         self.assume(assumed);
+        Ok(())
     }
 
-    fn refused_by_the_open_run(&mut self, refused: anyhow::Result<()>) -> anyhow::Result<()> {
-        match (&self.run, refused) {
-            (RunThen::Over { run, because }, Err(why)) => {
-                let assumed = format!(
-                    "run {} has ended by then, as {because}. While it is open this is refused: {why:#}",
-                    run.id
-                );
-                self.assume(assumed);
-                Ok(())
-            }
-            (_, refused) => refused,
+    fn settings_changed_first(&mut self, args: &UpArgs, changes: &[SettingChange]) -> bool {
+        let first: Vec<(String, String)> = self
+            .run
+            .changed_by
+            .iter()
+            .flat_map(|by| by.settings.iter().map(|name| (by.up.clone(), name.clone())))
+            .filter(|(_, name)| !args.change_setting.contains(name))
+            .collect();
+        let named: Vec<String> = first
+            .iter()
+            .map(|(_, name)| name.clone())
+            .chain(args.change_setting.iter().cloned())
+            .collect();
+        if !crate::up::unnamed_changes(changes, &named).is_empty() {
+            return false;
         }
-    }
-
-    fn run_now(&self) -> Option<Run> {
-        match &self.run {
-            RunThen::Open(run) | RunThen::Over { run, .. } => Some(run.clone()),
-            RunThen::Starts(_) | RunThen::NoneYet => None,
+        for (up, name) in first {
+            self.assume(format!(
+                "{up} has changed {name} by then, to the value this up passes on"
+            ));
         }
+        true
     }
 }
 
@@ -138,31 +276,24 @@ impl Factory {
             .filter(|command| command.at > plan.now && command.at <= plan.at)
             .collect();
         before.sort_by_key(|command| (command.at, command.id));
-        let last = before.iter().rev().find_map(|command| {
-            let matches = self.read_words(&command.words).ok()?;
-            match FactoryCli::from_arg_matches(&matches).ok()?.command {
-                FactoryCommand::Up(args) if !args.back => Some((true, command)),
-                FactoryCommand::Down(_) => Some((false, command)),
-                _ => None,
+        let mut run = RunThen::starting_from(Runs::new(store).open_run()?);
+        for command in &before {
+            let planned = self
+                .read_words(&command.words)
+                .and_then(|matches| FactoryCli::from_arg_matches(&matches));
+            run.comes_to(command.at);
+            match planned.map(|planned| planned.command) {
+                Ok(FactoryCommand::Up(args)) if !args.back => {
+                    if let Ok(up) = self.up_asked(&args, command.at) {
+                        run.up(command, &up, args);
+                    }
+                }
+                Ok(FactoryCommand::Down(_)) => run.down(command),
+                _ => {}
             }
-        });
-        let open = Runs::new(store).open_run()?;
-        Ok(match (open, last) {
-            (Some(run), Some((false, down))) => RunThen::Over {
-                run,
-                because: format!("{} ends it", runs_at(down)),
-            },
-            (Some(run), Some((true, _))) => RunThen::Open(run),
-            (Some(run), None) => match run.until.filter(|until| *until <= plan.at) {
-                Some(until) => RunThen::Over {
-                    run,
-                    because: format!("its stop time is {}", crate::up::local_time(until)),
-                },
-                None => RunThen::Open(run),
-            },
-            (None, Some((true, up))) => RunThen::Starts(format!("{} is to start one", runs_at(up))),
-            (None, _) => RunThen::NoneYet,
-        })
+        }
+        run.comes_to(plan.at);
+        Ok(run)
     }
 
     fn up_then(&self, args: &UpArgs, look: &mut Look<'_>) -> anyhow::Result<()> {
@@ -179,8 +310,9 @@ impl Factory {
         if let Some(refused) = self.unrunnable_requirements() {
             anyhow::bail!(refused);
         }
-        let services_env = || plan.os.environment().unwrap_or_default();
-        self.github_sign_in_for_up(plan.root, services_env)?;
+        if !args.keep_settings {
+            self.sign_in_then(plan, || self.passed_env())?;
+        }
         self.refuse_a_stack_lander_not_set_up(args)?;
         let up = self.up_asked(args, plan.at)?;
         if args.when_quiet.is_some()
@@ -191,23 +323,33 @@ impl Factory {
         if up.lanes.is_none() || args.keep_settings {
             look.needs_an_open_run();
         }
-        let Some(run) = look.run_now() else {
+        if matches!(look.run.then, Then::AnotherOne) && !args.keep_settings {
+            look.assume(String::from(
+                "the run open then has the settings this up passes on",
+            ));
+        }
+        let Some(run) = look.run.now.clone() else {
             return Ok(());
         };
-        let refused = if args.keep_settings {
-            crate::up::settings_to_keep(plan.os, plan.state_dir).map(drop)
+        if args.keep_settings {
+            self.kept_settings_then(args, look)?;
         } else {
             let settings = self.settings_that_change(plan.os, plan.state_dir, args)?;
-            settings
-                .refused
-                .map_or(Ok(()), |refused| Err(anyhow::Error::msg(refused)))
-        };
-        look.refused_by_the_open_run(refused)?;
+            let stays = look.run.the_open_one().is_some();
+            if !stays || !look.settings_changed_first(args, &settings.changes.settings) {
+                let refused = settings.refused.map(anyhow::Error::msg);
+                look.refused_by_the_open_run(refused.map_or(Ok(()), Err), None)?;
+            }
+        }
         let grants = Runs::new(&mut look.store).grants()?;
-        let needed = up.grants_needed(&run, plan.at)?;
-        let refused = tracker::grants_used(plan.acting, run.id, &needed, &grants);
-        look.refused_by_the_open_run(refused.map(drop).map_err(anyhow::Error::from))?;
-        if matches!(look.run, RunThen::Open(_))
+        let refused = |run: &Run| -> anyhow::Result<()> {
+            let needed = up.grants_needed(run, plan.at)?;
+            tracker::grants_used(plan.acting, run.id, &needed, &grants)?;
+            Ok(())
+        };
+        let once_changed = look.run.the_open_one().map(&refused);
+        look.refused_by_the_open_run(refused(&run), once_changed)?;
+        if look.run.the_open_one().is_some()
             && !args.hand_back
             && args.when_quiet.is_none()
             && !run.on_build(&os::Build::running()?)
@@ -220,8 +362,29 @@ impl Factory {
         Ok(())
     }
 
+    fn sign_in_then(
+        &self,
+        plan: &AtItsTime<'_>,
+        passed_env: impl FnOnce() -> BTreeMap<String, String>,
+    ) -> anyhow::Result<()> {
+        let services_env = || plan.os.environment().unwrap_or_default();
+        self.github_sign_in_for_up(plan.root, services_env, passed_env)
+            .map(drop)
+    }
+
+    fn kept_settings_then(&self, args: &UpArgs, look: &mut Look<'_>) -> anyhow::Result<()> {
+        let plan = look.plan;
+        let refused = crate::up::settings_to_keep(plan.os, plan.state_dir).and_then(|by_the_run| {
+            self.sign_in_then(plan, || {
+                self.env_with_the_runs_settings(&by_the_run, &args.change_setting)
+            })
+        });
+        let changes_first = look.run.changed_by.iter().any(|by| !by.settings.is_empty());
+        look.refused_by_the_open_run(refused, changes_first.then_some(Ok(())))
+    }
+
     fn goal_lane_then(&self, command: &GoalLaneCommand, look: &mut Look<'_>) -> anyhow::Result<()> {
-        match command {
+        let (name, event) = match command {
             GoalLaneCommand::Start {
                 name,
                 label,
@@ -239,13 +402,45 @@ impl Factory {
                     reading: *reading,
                 }
                 .check(look.plan.acting)?;
+                (name, GoalLaneEvent::Start)
             }
-            GoalLaneCommand::Goal { goal, .. } => {
+            GoalLaneCommand::Goal { name, goal, .. } => {
                 tracker::check_goal(goal, look.plan.acting)?;
+                (name, GoalLaneEvent::SetGoal)
             }
-            GoalLaneCommand::Reading { .. } | GoalLaneCommand::End { .. } => {}
-        }
+            GoalLaneCommand::Reading { name, .. } => (name, GoalLaneEvent::Read),
+            GoalLaneCommand::End { name, .. } => (name, GoalLaneEvent::End),
+        };
         look.needs_an_open_run();
+        let starts = event == GoalLaneEvent::Start;
+        let Some(run) = look.run.the_open_one() else {
+            if !starts {
+                look.assume(format!("that run has a goal lane {name} then"));
+            }
+            return Ok(());
+        };
+        let lane = run.goal_lanes.iter().find(|lane| lane.name == *name);
+        let assumed = match lane.map(|lane| lane.state) {
+            Some(state) if starts => format!(
+                "goal lane {name} has ended by then: run {} has one of that name now, and it is {state}",
+                run.id
+            ),
+            None if starts => return Ok(()),
+            Some(state) if state.on(event).is_some() => return Ok(()),
+            Some(state) => format!(
+                "another goal lane {name} has started by then: the one of run {} is {state} now, and {event} is refused there",
+                run.id
+            ),
+            None => format!(
+                "goal lane {name} is there then. Now: {}",
+                tracker::Error::NoSuchGoalLane {
+                    run: run.id,
+                    name: name.clone(),
+                    has: names_or_none(run.goal_lanes.iter().map(|lane| lane.name.as_str())),
+                }
+            ),
+        };
+        look.assume(assumed);
         Ok(())
     }
 
@@ -257,18 +452,84 @@ impl Factory {
         if look.plan.acting.reason().trim().is_empty() {
             return Err(tracker::Error::SettingWithoutReason.into());
         }
-        match (&of.unit, &of.kind) {
+        let clears = matches!(command, SettingsCommand::Clear { .. });
+        let (set_for, for_good) = match (&of.unit, &of.kind) {
             (Some(name), _) => {
                 let Some((id, state)) = self.unit_then(name, look)? else {
                     return Ok(());
                 };
-                if matches!(command, SettingsCommand::Set { .. }) && state.is_final() {
+                if !clears && state.is_final() {
                     return Err(tracker::Error::SettingForEndedUnit { id, state }.into());
                 }
+                (SetFor::Unit(id), state.is_final())
             }
-            (None, Some(_)) => {}
-            (None, None) => look.needs_an_open_run(),
+            (None, Some(kind)) => (SetFor::Kind(kind), self.refuse_unknown_kind(kind).is_err()),
+            (None, None) => {
+                look.needs_an_open_run();
+                if look.run.the_open_one().is_none() {
+                    if clears {
+                        look.assume(String::from("what this clears is set for that run then"));
+                    }
+                    return Ok(());
+                }
+                (SetFor::OpenRun, false)
+            }
+        };
+        if !clears {
+            return Ok(());
         }
+        match Runs::new(&mut look.store).check_clear(set_for, settings_cleared(command)) {
+            Ok(()) => Ok(()),
+            Err(why @ tracker::Error::NothingSet { .. }) if !for_good => {
+                look.assume(format!("what this clears is set by then. Now: {why}"));
+                Ok(())
+            }
+            Err(refused) => Err(refused.into()),
+        }
+    }
+
+    fn reading<T>(
+        &self,
+        look: &mut Look<'_>,
+        read: impl FnOnce(&Tracker<'_>, Repositories<'_>) -> T,
+    ) -> T {
+        let root = crate::logging::git_toplevel();
+        let repositories = Repositories {
+            issue_queues: &self.issue_queues(),
+            root: root.as_deref(),
+        };
+        read(&Tracker::new(&mut look.store), repositories)
+    }
+
+    fn exemption_then(
+        &self,
+        name: &UnitName,
+        exempts: bool,
+        look: &mut Look<'_>,
+    ) -> anyhow::Result<()> {
+        if !name.names_an_issue() && self.unit_then(name, look)?.is_none() {
+            return Ok(());
+        }
+        let acting = look.plan.acting;
+        let checked = self.reading(look, |tracker, repositories| {
+            let key = name.issue_key(tracker, repositories)?;
+            anyhow::Ok(if exempts {
+                tracker.check_exempt(&key, acting)
+            } else {
+                tracker.check_unexempt(&key)
+            })
+        })?;
+        let assumed = match checked {
+            Ok(()) => return Ok(()),
+            Err(why @ tracker::Error::AlreadyExempt { .. }) => {
+                format!("that exemption is taken back by then. Now: {why}")
+            }
+            Err(why @ tracker::Error::NotExempt { .. }) => {
+                format!("it is exempt by then. Now: {why}")
+            }
+            Err(refused) => return Err(refused.into()),
+        };
+        look.assume(assumed);
         Ok(())
     }
 
@@ -277,16 +538,13 @@ impl Factory {
         name: &UnitName,
         look: &mut Look<'_>,
     ) -> anyhow::Result<Option<(UnitId, machines::unit::State)>> {
-        let root = crate::logging::git_toplevel();
-        let repositories = Repositories {
-            issue_queues: &self.issue_queues(),
-            root: root.as_deref(),
-        };
-        let found = {
-            let tracker = Tracker::new(&mut look.store);
-            name.unit(&tracker, repositories)
-                .and_then(|id| Ok(tracker.show(id)?.0))
-        };
+        let found = self.reading(look, |tracker, repositories| {
+            name.check_whose_issue(repositories)?;
+            anyhow::Ok(
+                name.unit(tracker, repositories)
+                    .and_then(|id| Ok(tracker.show(id)?.0)),
+            )
+        })?;
         Ok(match found {
             Ok(unit) => Some((unit.id, unit.state)),
             Err(why) => {
@@ -332,13 +590,13 @@ impl Factory {
                     return Ok(());
                 }
                 look.needs_an_open_run();
-                let Some(run) = look.run_now() else {
+                let Some(run) = look.run.now.as_ref().map(|run| run.id) else {
                     return Ok(());
                 };
                 let grants = Runs::new(&mut look.store).grants()?;
                 let refused =
-                    tracker::grants_used(look.plan.acting, run.id, &[Grantable::Drop], &grants);
-                look.refused_by_the_open_run(refused.map(drop).map_err(anyhow::Error::from))
+                    tracker::grants_used(look.plan.acting, run, &[Grantable::Drop], &grants);
+                look.refused_by_the_open_run(refused.map(drop).map_err(anyhow::Error::from), None)
             }
             TrackerCommand::Tell { id, text, .. } => {
                 tracker::check_message(text)?;
@@ -347,7 +605,14 @@ impl Factory {
                 }
                 Ok(())
             }
+            TrackerCommand::Prioritize { id, .. } if id.names_an_issue() => self
+                .reading(look, |tracker, repositories| {
+                    id.unit_or_issue(tracker, repositories)
+                })
+                .map(drop),
             TrackerCommand::Prioritize { id, .. } => self.unit_then(id, look).map(drop),
+            TrackerCommand::Exempt { which, .. } => self.exemption_then(which, true, look),
+            TrackerCommand::Unexempt { which, .. } => self.exemption_then(which, false, look),
             TrackerCommand::Answer {
                 question,
                 key,
@@ -356,8 +621,30 @@ impl Factory {
             TrackerCommand::Withdraw { question, note } => {
                 question_then(question, Resolved::Withdrawn, (None, note), look)
             }
-            _ => Ok(()),
+            TrackerCommand::Add { .. }
+            | TrackerCommand::Label { .. }
+            | TrackerCommand::Need { .. }
+            | TrackerCommand::Unneed { .. }
+            | TrackerCommand::Question(_)
+            | TrackerCommand::List { .. }
+            | TrackerCommand::Show { .. }
+            | TrackerCommand::When { .. }
+            | TrackerCommand::Claim { .. }
+            | TrackerCommand::Renew { .. }
+            | TrackerCommand::Finish { .. }
+            | TrackerCommand::Release { .. }
+            | TrackerCommand::Escalate { .. }
+            | TrackerCommand::Undo { .. } => Ok(()),
         }
+    }
+}
+
+fn names_or_none<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let names: Vec<&str> = names.collect();
+    if names.is_empty() {
+        String::from("none")
+    } else {
+        names.join(", ")
     }
 }
 
@@ -384,8 +671,20 @@ fn resize_then(
         Ok(run) if run.ended_at.is_some() || !run.kinds.is_empty() => return refused(),
         Ok(run) => {
             look.needs_an_open_run();
-            (run.lanes != from)
-                .then(|| format!("run {id} has {from} lanes then. It has {} now", run.lanes))
+            let changed = look.run.the_open_one().is_some_and(|run| run.lanes != from);
+            if run.lanes != from {
+                Some(format!(
+                    "run {id} has {from} lanes then. It has {} now",
+                    run.lanes
+                ))
+            } else {
+                changed.then(|| {
+                    format!(
+                        "run {id} still has {from} lanes then, though {} changes that",
+                        look.run.changing_ups()
+                    )
+                })
+            }
         }
         Err(tracker::Error::NoSuchRun(_)) => {
             Some(format!("run {id} is open then. There is no run {id} now"))

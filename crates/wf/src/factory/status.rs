@@ -55,9 +55,7 @@ impl Factory {
                     .as_ref()
                     .map(|_| now - crate::status::LANDED_ON_THE_PAGE)
             });
-        part("settle_planned_commands", || {
-            settle_or_warn(state_dir, &mut store)
-        });
+        part("settle_planned_commands", || settle_or_warn(&mut store));
         let build = part("build", || os::Build::running().ok());
         let mut shown = crate::status::status(
             &mut store,

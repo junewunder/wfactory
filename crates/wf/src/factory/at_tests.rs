@@ -10,7 +10,7 @@ use test_services::{Call, Scripted};
 use tracker::{Acting, Cursor, NewsKind, PlannedCommand, PlannedCommands};
 
 use super::Factory;
-use super::at::{Ground, Ran, arguments, cancel, dismiss, list, run_planned, settle};
+use super::at::{Ground, Ran, arguments, cancel, dismiss, list, run_planned};
 use crate::cli::{AtArgs, FactoryCli, FactoryCommand};
 use crate::output::Render;
 use crate::up::{PLANNED_OUTPUT_DIR, PlannedLine};
@@ -157,7 +157,7 @@ impl Night {
 
     fn status(&self) -> crate::status::Status {
         let mut store = crate::commands::open_store(&self.state_dir(), self.clock.now()).unwrap();
-        self.with_ground(|ground| settle(ground, &mut store).unwrap());
+        crate::up::settle_planned(&self.os, &mut store, self.clock.now()).unwrap();
         let landers = crate::status::Landers {
             branch: "main",
             scopes: None,
@@ -819,4 +819,307 @@ fn a_command_that_went_wrong_stands_until_it_is_planned_again_or_dismissed() {
     );
     let twice = night.with_ground(|ground| dismiss(ground, 2, &overseer));
     assert!(twice.unwrap_err().to_string().contains("is dismissed"));
+}
+
+fn passing(variables: &[(&str, &str)]) -> Factory {
+    variables.iter().fold(
+        Factory::new("f").env("PATH", "/no-worker-here"),
+        |factory, (name, value)| factory.env(name, value),
+    )
+}
+
+fn assumptions(planned: &anyhow::Result<PlannedLine>, says: &str) -> usize {
+    let assumed = &planned.as_ref().unwrap().assumed;
+    assumed.iter().filter(|line| line.contains(says)).count()
+}
+
+fn assumed_in(planned: &PlannedLine, says: &[&str]) {
+    let assumed = planned.assumed.join("\n");
+    for says in says {
+        assert!(assumed.contains(says), "{says}: {assumed}");
+    }
+}
+
+#[test]
+fn a_run_that_a_planned_down_or_its_stop_time_ends_refuses_no_up_after_the_next_planned_up() {
+    let (a, b) = (passing(&[(MODEL, "a")]), passing(&[(MODEL, "b")]));
+    for (ends_it, next_up_at) in [
+        ("planned command 2 (down)", "2h"),
+        ("its stop time is", "6h"),
+    ] {
+        let night = Night::new();
+        let first = ["1h", "--", "up", "--lanes", "2", "--until", "5h"];
+        night.plan_as(&a, &first).unwrap();
+        night.step(AN_HOUR);
+        night.fire();
+        let by = ["8h", "--by", "overseer-1", "--note", "more", "--"];
+        let last = [&by[..], &["up", "--lanes", "3", "--until", "9h"]].concat();
+        if ends_it.contains("down") {
+            night.plan(&["1h", "--", "down"]).unwrap();
+        }
+        let next = [next_up_at, "--", "up", "--lanes", "2"];
+        night.plan_as(&b, &next).unwrap();
+        let says = [
+            "run 1 has ended by then, as",
+            ends_it,
+            "is to start another",
+            MODEL,
+            "`grant 1 later-stop",
+        ];
+        assumed_in(&night.plan_as(&b, &last).unwrap(), &says);
+        let down = night.plan(&["9h", "--", "down"]).unwrap();
+        assumed_in(&down, &["a run is open then. Run 1 is open now, but"]);
+    }
+}
+
+#[test]
+fn a_setting_an_earlier_planned_up_changes_refuses_no_later_one_and_any_other_still_does() {
+    const OTHER: &str = "F_OTHER";
+    let night = Night::new();
+    let a = passing(&[(MODEL, "a"), (OTHER, "a")]);
+    let b = passing(&[(MODEL, "b"), (OTHER, "a")]);
+    let neither = passing(&[(MODEL, "b"), (OTHER, "b")]);
+    night
+        .plan_as(&a, &["1h", "--", "up", "--lanes", "2"])
+        .unwrap();
+    night.step(AN_HOUR);
+    night.fire();
+    let up = ["3h", "--", "up", "--lanes", "3"];
+    night.plan_as(&b, &up).unwrap_err();
+    let first = ["2h", "--", "up", "--change-setting", MODEL];
+    night.plan_as(&b, &first).unwrap();
+    for shell in [&a, &b] {
+        let planned = night.plan_as(shell, &up).unwrap();
+        assumed_in(
+            &planned,
+            &["planned command 2 (up", "has changed F_MODEL by then"],
+        );
+    }
+    let refused = format!("{:#}", night.plan_as(&neither, &up).unwrap_err());
+    assert!(refused.contains(OTHER), "{refused}");
+}
+
+#[test]
+fn a_grant_that_an_earlier_planned_up_makes_needless_or_needed_is_assumed() {
+    let up_by_the_overseer = |earlier: Option<&str>, until: &str| {
+        let night = Night::new();
+        night.opens_a_run(&tracker::Up {
+            until: tracker::StopTime::At(night.clock.now() + AN_HOUR * 9),
+            ..two_lanes()
+        });
+        if let Some(earlier) = earlier {
+            let words = ["1h", "--", "up", "--until", earlier];
+            night.plan(&words).unwrap();
+        }
+        let by = ["4h", "--by", "overseer-1", "--note", "more", "--"];
+        night.plan(&[&by[..], &["up", "--until", until]].concat())
+    };
+    let grant = "`grant 1 later-stop";
+    up_by_the_overseer(None, "6h").unwrap_err();
+    assert_eq!(assumptions(&up_by_the_overseer(None, "4h"), grant), 0);
+    let needless = up_by_the_overseer(Some("9h"), "6h").unwrap();
+    assumed_in(&needless, &["has changed run 1 by then", grant]);
+    let needed = up_by_the_overseer(Some("5h"), "4h").unwrap();
+    assumed_in(&needed, &["this is allowed then, though not once", grant]);
+    let over = up_by_the_overseer(Some("2h"), "6h").unwrap();
+    assumed_in(
+        &over,
+        &["run 1 has ended by then, as its stop time is", grant],
+    );
+}
+
+#[test]
+fn keep_settings_asks_for_the_github_sign_in_with_the_variables_of_the_run() {
+    let night = Night::new();
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(night.dir.path())
+        .status()
+        .unwrap();
+    assert!(git.success());
+    let program = night.dir.path().join("gh");
+    os::write_program(&program, "#!/bin/sh\ntest -n \"$GH_TOKEN\"\n").unwrap();
+    let asks_gh = |factory: Factory| {
+        factory.needs_github_sign_in().gh(lane::Gh {
+            program: program.clone(),
+            ..lane::Gh::on(super::SystemClock)
+        })
+    };
+    let kept = ["2h", "--", "up", "--keep-settings"];
+    let with_token = passing(&[("GH_TOKEN", "synthetic")]);
+    night
+        .plan_as(&with_token, &["1h", "--", "up", "--lanes", "1"])
+        .unwrap();
+    night.step(AN_HOUR);
+    night.fire();
+    let without = asks_gh(passing(&[]));
+    night.plan_as(&without, &kept).unwrap();
+    let refused = night
+        .plan_as(&without, &["2h", "--", "up", "--lanes", "1"])
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("gh auth login"),
+        "{refused:#}"
+    );
+    let changed = [&kept[..], &["--change-setting", "GH_TOKEN"]].concat();
+    let refused = night.plan_as(&without, &changed).unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("gh auth login"),
+        "{refused:#}"
+    );
+}
+
+#[test]
+fn a_goal_lane_that_does_not_stand_in_the_open_run_or_already_does_is_assumed() {
+    let night = Night::new();
+    night.opens_a_run(&two_lanes());
+    let mut store = crate::commands::open_store(&night.state_dir(), night.clock.now()).unwrap();
+    let owner = Acting::new("owner", "the checks are slow").unwrap();
+    let mut runs = tracker::Runs::new(&mut store).acting(&owner);
+    let new = tracker::NewGoalLane {
+        name: "trim",
+        label: "slow",
+        kind: None,
+        goal: "under a minute",
+        reading: None,
+    };
+    runs.start_goal_lane(&new, night.clock.now()).unwrap();
+    let assumed = |words: &[&str]| {
+        let words = [&["2h", "--note", "x", "--", "goal-lane"][..], words].concat();
+        night.plan(&words).unwrap().assumed.join("\n")
+    };
+    let start = |name| {
+        assumed(&[
+            "start", name, "--label", "slow", "--goal", "g", "--note", "x",
+        ])
+    };
+    let there = "run 1 has no goal lane trmi; its goal lanes: trim";
+    for (words, fits) in [
+        (&["end", "trim"][..], true),
+        (&["reading", "trim", "3"], true),
+        (&["goal", "trim", "g", "--note", "x"], true),
+        (&["end", "trmi"], false),
+        (&["reading", "trmi", "3"], false),
+        (&["goal", "trmi", "g", "--note", "x"], false),
+    ] {
+        let assumed = assumed(words);
+        let says = if fits { "" } else { there };
+        assert!(
+            assumed.contains(says) && assumed.is_empty() == fits,
+            "{words:?}: {assumed}"
+        );
+    }
+    assert_eq!(start("other"), "");
+    assert!(start("trim").contains("goal lane trim has ended by then"));
+    runs.end_goal_lane("trim", night.clock.now()).unwrap();
+    assert!(assumed(&["end", "trim"]).contains("is ending now"));
+    night.plan(&["1h", "--", "down"]).unwrap();
+    assert!(assumed(&["end", "trim"]).contains("that run has a goal lane trim then"));
+}
+
+#[test]
+fn a_clear_of_settings_where_nothing_is_set_is_assumed_or_refused_when_nothing_can_be() {
+    let night = Night::new();
+    night.opens_a_run(&two_lanes());
+    let now = night.clock.now();
+    let mut store = crate::commands::open_store(&night.state_dir(), now).unwrap();
+    let mut tracker = tracker::Tracker::new(&mut store);
+    let unit = tracker.add("say hello", "", "unit", now).unwrap();
+    let clear = |of: &[&str]| {
+        let words = [&["1h", "--note", "x", "--", "settings", "clear"][..], of].concat();
+        night.plan(&words).map(|planned| planned.assumed.join("\n"))
+    };
+    for of in [&[][..], &["--unit", "1"]] {
+        let assumed = clear(of).unwrap();
+        assert!(
+            assumed.contains("what this clears is set by then"),
+            "{of:?}: {assumed}"
+        );
+    }
+    let unknown = format!("{:#}", clear(&["--kind", "nope"]).unwrap_err());
+    assert!(unknown.contains("kind nope"), "{unknown}");
+    let claim = tracker.claim("lane-1", AN_HOUR, now).unwrap().unwrap();
+    tracker.finish(unit, claim.attempt, "done", now).unwrap();
+    clear(&["--unit", "1"]).unwrap_err();
+    let effort = tracker::NewSetting {
+        worker: None,
+        value: tracker::SettingValue::Effort(tracker::Effort::Low),
+    };
+    let owner = Acting::new("owner", "cheaper").unwrap();
+    tracker::Runs::new(&mut store)
+        .acting(&owner)
+        .set(tracker::SetFor::OpenRun, &[effort], now)
+        .unwrap();
+    assert_eq!(clear(&["--effort"]).unwrap(), "");
+    assert!(clear(&["--model"]).unwrap().contains("effort low"));
+}
+
+#[test]
+fn exempt_unexempt_and_prioritize_take_an_issue_with_no_unit_and_refuse_what_no_time_changes() {
+    let night = Night::new();
+    let factory = passing(&[]).issue_lane(
+        "issues",
+        lane::IssueQueue {
+            kind: "k",
+            label: "l",
+            repository: |_| Ok(String::from("o/r")),
+            prerequisites: None,
+            holds: None,
+        },
+    );
+    let plan = |words: &[&str]| {
+        let words = [&["1h", "--", "tracker"][..], words].concat();
+        night
+            .plan_as(&factory, &words)
+            .map(|planned| planned.assumed.join("\n"))
+            .map_err(|refused| format!("{refused:#}"))
+    };
+    let exempt = |name| plan(&["exempt", name, "--note", "x"]);
+    assert_eq!(plan(&["prioritize", "o/r#7", "5"]).unwrap(), "");
+    assert_eq!(exempt("o/r#7").unwrap(), "");
+    assert!(
+        plan(&["unexempt", "o/r#7"])
+            .unwrap()
+            .contains("is not exempt")
+    );
+    for refused in [
+        exempt("x/y#7"),
+        plan(&["unexempt", "x/y#7"]),
+        plan(&["prioritize", "x/y#7", "5"]),
+    ] {
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.contains("no lane of this factory takes issues of x/y"),
+            "{refused}"
+        );
+    }
+    let unsaid = plan(&["exempt", "o/r#7", "--note", " "]).unwrap_err();
+    assert!(unsaid.contains("add --note WHY"), "{unsaid}");
+    assert!(exempt("5").unwrap().contains("unit 5 is there then"));
+    assert!(
+        plan(&["prioritize", "5", "1"])
+            .unwrap()
+            .contains("unit 5 is there then")
+    );
+
+    let now = night.clock.now();
+    let mut store = crate::commands::open_store(&night.state_dir(), now).unwrap();
+    let owner = Acting::new("owner", "it cannot wait").unwrap();
+    let mut tracker = tracker::Tracker::new(&mut store).acting(&owner);
+    let key = lane::issue_key("o/r", 7);
+    tracker.exempt(&key, now).unwrap();
+    assert!(exempt("o/r#7").unwrap().contains("already exempt"));
+    assert_eq!(plan(&["unexempt", "o/r#7"]).unwrap(), "");
+    let new = tracker::NewUnit {
+        title: "say hello",
+        kind: "unit",
+        ..tracker::NewUnit::default()
+    };
+    let unit = tracker.ensure_outside(&key, &new, now).unwrap().id();
+    let claim = tracker.claim("lane-1", AN_HOUR, now).unwrap().unwrap();
+    tracker.finish(unit, claim.attempt, "done", now).unwrap();
+    for name in ["o/r#7", "1"] {
+        let refused = exempt(name).unwrap_err();
+        assert!(refused.contains("there is nothing to exempt"), "{refused}");
+    }
 }

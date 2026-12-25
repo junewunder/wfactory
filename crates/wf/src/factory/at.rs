@@ -10,7 +10,7 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp, Unit};
 use lane::Clock;
 use machines::planned_command::{Event, State};
-use os::{Observed, Os, TimedCommand};
+use os::{Os, TimedCommand};
 use store::Store;
 use tracker::{Acting, OWNER_ACTOR, PlannedCommand, PlannedCommands};
 
@@ -19,7 +19,9 @@ use super::{Factory, SystemClock};
 use crate::cli::{AtArgs, AtCommand, FactoryCli, FactoryCommand, PlanArgs};
 use crate::commands::open_store_as_it_stands;
 use crate::output::Output;
-use crate::up::{ListedCommand, PlannedLine, PlannedMoved, PlannedTable, planned_output};
+use crate::up::{
+    ListedCommand, PlannedLine, PlannedMoved, PlannedTable, planned_output, settle_planned,
+};
 
 pub(super) const PLANNED_ENV: &str = "WF_PLANNED_VARIABLES";
 
@@ -36,12 +38,7 @@ impl Ground<'_> {
     }
 
     fn forget(&self, store: &Store, id: i64) {
-        let removed = crate::up::planned_command_name(store, id)
-            .map_err(anyhow::Error::from)
-            .and_then(|name| Ok(self.os.remove_timer(&name)?));
-        if let Err(error) = removed {
-            tracing::warn!(name: "at.timer_left", id, why = format!("{error:#}"), "at.timer_left: it finds its command ended and runs nothing");
-        }
+        crate::up::forget_planned(self.os, store, id);
     }
 }
 
@@ -449,38 +446,14 @@ pub(super) fn run_planned(
     Ok(Ran::Ended(ended))
 }
 
-pub(super) fn settle(ground: &Ground<'_>, store: &mut Store) -> anyhow::Result<()> {
-    for command in PlannedCommands::new(store).all()? {
-        if let Some((event, why)) = what_became_of(ground, store, &command)? {
-            let mut commands = PlannedCommands::new(store);
-            let ended = commands.end(command.id, event, &why, ground.clock.now())?;
-            if ended.is_some() {
-                ground.forget(store, command.id);
-            }
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn settle_or_warn(state_dir: &Path, store: &mut Store) {
-    let settled = std::path::absolute(state_dir)
-        .map_err(anyhow::Error::from)
-        .and_then(|state_dir| {
-            let ground = Ground {
-                os: &crate::up::systemd().with_read_limits(crate::status::SERVICE_READS),
-                clock: &super::SystemClock,
-                state_dir: &state_dir,
-            };
-            settle(&ground, store)
-        });
-    if let Err(error) = settled {
-        tracing::warn!(name: "at.not_settled", why = format!("{error:#}"), "at.not_settled: a planned command whose process is gone may still be shown as planned or running");
-    }
+pub(super) fn settle_or_warn(store: &mut Store) {
+    let os = crate::up::systemd().with_read_limits(crate::status::SERVICE_READS);
+    crate::up::settle_planned_or_warn(&os, store, SystemClock.now());
 }
 
 pub(super) fn list(ground: &Ground<'_>) -> anyhow::Result<PlannedTable> {
     let mut store = ground.open()?;
-    settle(ground, &mut store)?;
+    settle_planned(ground.os, &mut store, ground.clock.now())?;
     let listed = PlannedCommands::new(&mut store)
         .all()?
         .into_iter()
@@ -493,33 +466,4 @@ pub(super) fn list(ground: &Ground<'_>) -> anyhow::Result<PlannedTable> {
         })
         .collect();
     Ok(PlannedTable(listed))
-}
-
-fn what_became_of(
-    ground: &Ground<'_>,
-    store: &Store,
-    command: &PlannedCommand,
-) -> anyhow::Result<Option<(Event, String)>> {
-    let now = ground.clock.now();
-    let due = command.state == State::Planned && now >= command.at;
-    if !due && command.state != State::Running {
-        return Ok(None);
-    }
-    let name = crate::up::planned_command_name(store, command.id)?;
-    Ok(match (command.state, ground.os.observe(&name)) {
-        (_, Observed::Unknown { .. } | Observed::Starting | Observed::Running { .. }) => None,
-        (State::Running, _) => Some((
-            Event::CutOff,
-            String::from("its process ended without saying how it went, as when the machine stops"),
-        )),
-        (_, Observed::Ended(_)) => Some((
-            Event::CannotStart,
-            String::from("the factory's command did not get as far as starting it"),
-        )),
-        (_, Observed::Absent | Observed::NotStarted) if command.is_too_late(now) => Some((
-            Event::TooLate,
-            tracker::too_late(command, tracker::NotRun::NothingStartedIt, now),
-        )),
-        _ => None,
-    })
 }

@@ -74,9 +74,9 @@ impl Factory {
         &self,
         root: &Path,
         services_env: impl FnOnce() -> BTreeMap<String, String>,
+        passed_env: impl FnOnce() -> BTreeMap<String, String>,
     ) -> anyhow::Result<Option<SignInLostAtReboot>> {
-        let Some(question) = self.github_sign_in_question(root, services_env, || self.passed_env())
-        else {
+        let Some(question) = self.github_sign_in_question(root, services_env, passed_env) else {
             return Ok(None);
         };
         let host = question.host()?;
@@ -212,7 +212,11 @@ mod tests {
         let missing = |factory: &Factory, token: Option<&str>| {
             let services = token.map(|token| (String::from("GH_TOKEN"), token.to_owned()));
             factory
-                .github_sign_in_for_up(dir.path(), || services.into_iter().collect())
+                .github_sign_in_for_up(
+                    dir.path(),
+                    || services.into_iter().collect(),
+                    || factory.passed_env(),
+                )
                 .map(|lost| assert_eq!(lost, None))
                 .err()
                 .map(|refused| refused.to_string())

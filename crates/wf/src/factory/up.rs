@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -92,6 +93,28 @@ impl Factory {
         ))
     }
 
+    pub(super) fn env_with_the_runs_settings(
+        &self,
+        by_the_run: &BTreeMap<String, String>,
+        named: &[String],
+    ) -> BTreeMap<String, String> {
+        let mut env = self.passed_env();
+        let kept = crate::up::KeptSettings::to_start_again_with(
+            &crate::up::Passed {
+                by_the_run,
+                by_this_up: &env,
+                in_this_shell: &crate::up::variables_of_this_shell(),
+            },
+            named,
+            None,
+        );
+        if let Some(kept) = kept {
+            env.retain(|name, _| !kept.not_in_the_run.contains(name));
+            env.extend(kept.from_the_run);
+        }
+        env
+    }
+
     pub(super) fn back_on(
         &self,
         os: &dyn Os,
@@ -128,7 +151,8 @@ impl Factory {
             anyhow::bail!(refused);
         }
         let services_env = || os.environment().unwrap_or_default();
-        let sign_in_lost_at_reboot = self.github_sign_in_for_up(root, services_env)?;
+        let sign_in_lost_at_reboot =
+            self.github_sign_in_for_up(root, services_env, || self.passed_env())?;
         self.refuse_a_stack_lander_not_set_up(args)?;
         let lingering = os.lingering();
         std::fs::create_dir_all(state_dir)?;

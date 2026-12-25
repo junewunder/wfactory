@@ -339,7 +339,33 @@ fn refuse_no_model_name(value: &SettingValue) -> Result<(), Error> {
     }
 }
 
+fn what_is_cleared(
+    conn: &Connection,
+    place: &SettingPlace,
+    cleared: ClearedSettings<'_>,
+) -> Result<Vec<Setting>, Error> {
+    let mut settings = settings_at(conn, place)?;
+    let set = in_words(&settings);
+    settings.retain(|setting| cleared.covers(setting));
+    if settings.is_empty() {
+        return Err(Error::NothingSet {
+            place: place.clone(),
+            set: set.unwrap_or_else(|| String::from("nothing")),
+        });
+    }
+    Ok(settings)
+}
+
 impl Runs<'_> {
+    pub fn check_clear(
+        &self,
+        set_for: SetFor<'_>,
+        cleared: ClearedSettings<'_>,
+    ) -> Result<(), Error> {
+        let conn = self.store.sql()?;
+        what_is_cleared(conn, &set_for.place(conn)?, cleared).map(drop)
+    }
+
     pub fn settings(&self) -> Result<Vec<Setting>, Error> {
         settings_in_force(self.store.sql()?)
     }
@@ -385,16 +411,7 @@ impl Runs<'_> {
         cleared: ClearedSettings<'_>,
     ) -> Result<SettingsChanged, Error> {
         self.change_settings(set_for, OwnerAction::ClearSettings, |conn, _, place| {
-            let mut settings = settings_at(conn, place)?;
-            let set = in_words(&settings);
-            settings.retain(|setting| cleared.covers(setting));
-            if settings.is_empty() {
-                return Err(Error::NothingSet {
-                    place: place.clone(),
-                    set: set.unwrap_or_else(|| String::from("nothing")),
-                });
-            }
-            for setting in settings {
+            for setting in what_is_cleared(conn, place, cleared)? {
                 conn.execute("DELETE FROM meta WHERE key = ?1", [setting.key()])?;
             }
             Ok(())

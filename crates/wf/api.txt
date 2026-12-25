@@ -2305,6 +2305,8 @@ fn Tracker::answers(&self, UnitId) -> Result<Vec<Answer>, tracker::error::Error>
 fn Tracker::any_waiting(&self) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::broken_bases_waiting(&self, &tracker::lander_takes::LanderTakes) -> Result<Vec<String>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::candidates(&self, UnitId) -> Result<Vec<tracker::types::Candidate>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::check_exempt(&self, &str, &tracker::acting::Acting) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::check_unexempt(&self, &str) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::children(&self, UnitId) -> Result<Vec<Child>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::claim(&mut self, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::claim_outside(&mut self, &str, jiff::SignedDuration, jiff::Timestamp, &[Outside]) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>, in impl Tracker<'_>

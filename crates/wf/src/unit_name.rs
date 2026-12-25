@@ -173,6 +173,17 @@ impl UnitName {
         }
     }
 
+    pub(crate) fn names_an_issue(&self) -> bool {
+        matches!(self.0, Spelled::Issue(_) | Spelled::IssueHere(_))
+    }
+
+    pub(crate) fn check_whose_issue(&self, repositories: Repositories<'_>) -> anyhow::Result<()> {
+        match self.0 {
+            Spelled::IssueHere(number) => repositories.only(number).map(drop),
+            Spelled::Id(_) | Spelled::Key(_) | Spelled::Issue(_) => Ok(()),
+        }
+    }
+
     pub(crate) fn is_any_key(&self) -> bool {
         matches!(self.0, Spelled::Key(_))
     }

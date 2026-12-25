@@ -271,6 +271,28 @@ struct Settings {
 }
 
 impl Up {
+    pub fn changes(&self, open: &Run, now: Timestamp) -> Result<Run, Error> {
+        let Settings {
+            lanes,
+            only,
+            until,
+            hours,
+            grace,
+            kinds,
+            stack_lander,
+        } = self.settings(Some(open), now)?;
+        Ok(Run {
+            lanes,
+            only,
+            until,
+            hours,
+            grace,
+            kinds,
+            stack_lander,
+            ..open.clone()
+        })
+    }
+
     pub fn grants_needed(&self, open: &Run, now: Timestamp) -> Result<Vec<Grantable>, Error> {
         Ok(self.settings(Some(open), now)?.grants_needed(open))
     }

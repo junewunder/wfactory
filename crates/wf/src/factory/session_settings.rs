@@ -16,6 +16,26 @@ use crate::output::Output;
 use crate::unit_name::Repositories;
 use crate::up::{SettingShown, SettingsListed, SettingsNow};
 
+pub(super) fn settings_cleared(command: &SettingsCommand) -> ClearedSettings<'_> {
+    match command {
+        SettingsCommand::Clear {
+            model,
+            effort,
+            worker,
+            pause_below,
+            provider,
+            ..
+        } => ClearedSettings {
+            worker: worker.as_deref(),
+            provider: provider.as_deref(),
+            model: *model,
+            effort: *effort,
+            pause_below: *pause_below,
+        },
+        SettingsCommand::Set { .. } | SettingsCommand::List => ClearedSettings::default(),
+    }
+}
+
 impl Factory {
     pub(crate) fn session_settings(
         &self,
@@ -41,26 +61,11 @@ impl Factory {
                     .acting(acting)
                     .set(set_for, &new, now)?
             }
-            SettingsCommand::Clear {
-                of,
-                model,
-                effort,
-                worker,
-                pause_below,
-                provider,
-                ..
-            } => {
+            SettingsCommand::Clear { of, .. } => {
                 let set_for = self.set_for(of, &mut store)?;
-                let cleared = ClearedSettings {
-                    worker: worker.as_deref(),
-                    provider: provider.as_deref(),
-                    model: *model,
-                    effort: *effort,
-                    pause_below: *pause_below,
-                };
                 Runs::new(&mut store)
                     .acting(acting)
-                    .clear(set_for, cleared)?
+                    .clear(set_for, settings_cleared(command))?
             }
         };
         out.show(&SettingsNow {
@@ -112,7 +117,7 @@ impl Factory {
         })
     }
 
-    fn refuse_unknown_kind(&self, kind: &str) -> anyhow::Result<()> {
+    pub(super) fn refuse_unknown_kind(&self, kind: &str) -> anyhow::Result<()> {
         let kinds = self.program_kinds();
         anyhow::ensure!(
             kinds.iter().any(|known| known == kind),

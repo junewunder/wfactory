@@ -78,10 +78,11 @@ impl Factory {
         .with_scopes(self.scoped.as_ref())
         .passing_on(environment);
         let service = crate::up::keeper_name(&down_store)?;
+        let reads_briefly = crate::up::systemd().with_read_limits(crate::status::SERVICE_READS);
         let mut courier = match &self.sends_messages_with {
             Some(sender) => Some(crate::up::Courier::new(
                 open_store(state_dir, clock.now())?,
-                &clock,
+                (&reads_briefly, &clock),
                 &self.name,
                 &self.news_tiers,
                 sender.clone(),
