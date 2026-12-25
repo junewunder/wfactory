@@ -83,7 +83,7 @@ impl Evidence {
                 left_down.push((member, down.clone()));
             }
             let latest: Option<i64> = store.sql()?.query_row(
-                "SELECT max(at) FROM (SELECT max(at) AS at FROM transition WHERE machine = 'unit' AND event != 'note'
+                "SELECT max(at) FROM (SELECT max(at) AS at FROM transition WHERE machine = 'unit' AND event NOT IN ('note', 'edit')
                  UNION ALL SELECT max(ended_at) FROM lane_wait)",
                 [],
                 |row| row.get(0),

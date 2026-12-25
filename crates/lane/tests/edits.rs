@@ -1,0 +1,134 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use jiff::SignedDuration;
+use lane::{Clock, Cx, Mode, Outcome, Programs, Stop, Wait};
+use machines::unit::State;
+use support::{CRASH, Harness, exited, quiet_crashes};
+use tracker::{Edited, NewQuestion, NewText, On, QuestionRef, Tracker, UnitId};
+
+const OLD: &str = "Fold it once.";
+const NEW: &str = "Fold it twice.";
+const FOLD: &str = "fold";
+const WHICH_WAY: &str = "which-way";
+
+static DIES: AtomicBool = AtomicBool::new(false);
+
+fn folds_as_the_body_says(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    cx.run(
+        &workspace,
+        lane::Run {
+            name: String::from(FOLD),
+            command: vec![String::from(FOLD), unit.body.clone()],
+            time_limit: SignedDuration::from_mins(5),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+        },
+    )?;
+    if DIES.swap(false, Ordering::SeqCst) {
+        std::panic::panic_any(CRASH);
+    }
+    let which_way = On::Question(QuestionRef::Name(String::from(WHICH_WAY)));
+    cx.wait_on(Wait::on(vec![which_way]))?;
+    Ok(Outcome::Finished {
+        note: unit.body.clone(),
+    })
+}
+
+fn work(harness: &Harness) -> Vec<lane::Settled> {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let programs = Programs::new().with("unit", folds_as_the_body_says);
+    lane::work(&mut setup, &programs, Mode::Once).unwrap()
+}
+
+fn edit(harness: &Harness, id: UnitId) -> Result<Edited, tracker::Error> {
+    let new = NewText {
+        title: None,
+        body: Some(NEW),
+    };
+    Tracker::new(&mut harness.store()).edit(id, &new, "miscounted", harness.clock.now())
+}
+
+fn assert_refused(edited: Result<Edited, tracker::Error>, state: State) {
+    let refused = edited.unwrap_err();
+    assert!(
+        matches!(refused, tracker::Error::TextInUse { state: found, .. } if found == state),
+        "{refused}"
+    );
+}
+
+fn world() -> (Harness, UnitId) {
+    let harness = Harness::new();
+    for body in [OLD, NEW] {
+        harness.check_ends(&format!("{FOLD} {body}"), vec![exited(0)]);
+    }
+    let now = harness.clock.now();
+    let mut store = harness.store();
+    let mut tracker = Tracker::new(&mut store);
+    let id = tracker.add("Fold the map", OLD, "unit", now).unwrap();
+    let question = NewQuestion {
+        title: "Which way?",
+        name: Some(WHICH_WAY),
+        ..NewQuestion::default()
+    };
+    tracker.add_question(&question, now).unwrap();
+    (harness, id)
+}
+
+fn answer(harness: &Harness) {
+    let question = QuestionRef::Name(String::from(WHICH_WAY));
+    Tracker::new(&mut harness.store())
+        .answer(&question, None, "east", harness.clock.now())
+        .unwrap();
+}
+
+fn ended_on(settled: &[lane::Settled]) -> &str {
+    let [settled] = settled else {
+        panic!("{settled:?}");
+    };
+    match &settled.ended {
+        Ok(Outcome::Finished { note }) => note,
+        ended => panic!("{ended:?}"),
+    }
+}
+
+#[test]
+fn an_attempt_that_is_replayed_after_a_crash_or_a_wait_has_the_text_it_began_with() {
+    quiet_crashes();
+    let (harness, id) = world();
+    DIES.store(true, Ordering::SeqCst);
+    assert!(catch_unwind(AssertUnwindSafe(|| work(&harness))).is_err());
+    let while_claimed = edit(&harness, id);
+    let suspended = work(&harness);
+    assert!(
+        matches!(suspended[0].ended, Err(Stop::Suspended { .. })),
+        "{suspended:?}"
+    );
+    let while_waiting = edit(&harness, id);
+    answer(&harness);
+    assert_eq!(ended_on(&work(&harness)), OLD);
+    assert_refused(while_claimed, State::Claimed);
+    assert_refused(while_waiting, State::Waiting);
+}
+
+#[test]
+fn a_lane_that_claims_a_unit_after_its_edit_works_from_the_new_body() {
+    let (harness, id) = world();
+    answer(&harness);
+    let now = harness.clock.now();
+    Tracker::new(&mut harness.store())
+        .park(id, "", now)
+        .unwrap();
+    edit(&harness, id).unwrap();
+    Tracker::new(&mut harness.store())
+        .unpark(id, "", now)
+        .unwrap();
+    assert_eq!(ended_on(&work(&harness)), NEW);
+}

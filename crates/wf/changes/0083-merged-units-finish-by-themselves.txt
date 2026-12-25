@@ -1,0 +1,2 @@
+What changed: While a run is open, its keeper asks GitHub about every five minutes, in one request, whether the last pull request of each stuck or parked unit was merged into the factory's branch. If it was, the keeper settles the unit as done with the merge commit, and `news` tells it as landed. A merge from before a person last requeued or unparked the unit does not count.
+What to do: Nothing must change. Take out a scheduled function of your own that settles such units.

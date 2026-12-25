@@ -80,7 +80,8 @@ fn moves_the_work_on(event: Event) -> bool {
         | Event::Recall
         | Event::Stop
         | Event::Suspend
-        | Event::Note => false,
+        | Event::Note
+        | Event::Edit => false,
     }
 }
 

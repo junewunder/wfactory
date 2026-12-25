@@ -13,6 +13,7 @@ mod carried;
 mod checks;
 mod children;
 mod conflicts_again;
+mod edits;
 mod effort;
 mod error;
 mod exemptions;
@@ -115,6 +116,7 @@ pub use crate::checks::{
 pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };
+pub use crate::edits::{EarlierText, Edited, NewText};
 pub use crate::effort::{Effort, UnknownEffort};
 pub use crate::error::Error;
 pub use crate::exemptions::{Exemption, exemptions};
@@ -205,7 +207,7 @@ pub use crate::session_settings::{
     session_settings, settings_in_force, started_with, worker_setting,
 };
 pub use crate::session_used::{SessionUsed, UnitUsed, keep_session_used, used_since_requeue};
-pub use crate::settled::{ItsLanding, last_tries_to_land};
+pub use crate::settled::{ItsLanding, SetAsideOpened, last_tries_to_land, set_aside_opened};
 pub use crate::take_unit::NotTaken;
 pub use crate::told_messages::{
     GivenIn, GivenTo, LONGEST_MESSAGE_BYTES, ToSession, ToldMessage, ToldMessages, check_message,
@@ -2066,6 +2068,11 @@ fn typed_transition(unit: UnitId, row: store::Transition) -> Result<Transition, 
         attempt: count(unit, "transition.detail", attempt)?,
         actor: row.actor,
         note: row.note,
+        was: row
+            .detail
+            .get(edits::WAS)
+            .map(|was| serde_json::from_value(was.clone()))
+            .transpose()?,
     })
 }
 

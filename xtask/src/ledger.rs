@@ -69,6 +69,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A question waits for a person, however long that takes, unless the factory sets `Factory::questions_take_defaults_after`",
     },
     Promise {
+        name: "a-unit-set-aside-finishes-once-its-pull-request-is-merged",
+        opening: "A stuck or parked unit whose pull request someone merged finishes by itself",
+    },
+    Promise {
         name: "a-message-is-sent-until-it-is-taken",
         opening: "What needs the operator is handed to the factory's sender until the sender takes it",
     },
@@ -87,6 +91,10 @@ pub const PROMISES: &[Promise] = &[
     Promise {
         name: "outside-its-hours-a-run-starts-no-new-unit",
         opening: "`up --hours 22:00-08:00` has the run's lanes start new units only between those",
+    },
+    Promise {
+        name: "an-attempt-keeps-the-text-it-began-with",
+        opening: "An attempt has one title and body from its claim to its end",
     },
     Promise {
         name: "a-message-to-a-session-is-given-once",
@@ -111,6 +119,10 @@ pub const PROMISES: &[Promise] = &[
     Promise {
         name: "a-cache-entry-never-changes",
         opening: "A cache entry is what one writer committed under a key",
+    },
+    Promise {
+        name: "only-landed-remote-branches-go",
+        opening: "A branch on the remote is deleted only where the factory asked for it",
     },
     Promise {
         name: "a-named-backup-is-whole",
