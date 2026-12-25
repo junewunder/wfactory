@@ -877,6 +877,7 @@ field lane::Settings::builds_kept_unused: jiff::SignedDuration
 field lane::Settings::checks_run_again: u32
 field lane::Settings::download: lane::pictures::Download
 field lane::Settings::expects: std::collections::BTreeMap<String, jiff::SignedDuration>
+field lane::Settings::first_poll: jiff::SignedDuration
 field lane::Settings::gh: Gh
 field lane::Settings::git_limit: std::time::Duration
 field lane::Settings::holder: String
