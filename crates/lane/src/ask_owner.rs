@@ -80,13 +80,14 @@ pub(crate) fn log_asked(unit: UnitId, attempt: u32, effect: i64, asked: &tracker
     if let tracker::Asked::New(question) = asked {
         tracker::log_question_added(question, &[]);
     }
+    tracker::log_time_changed_by_asker(asked);
     tracing::info!(
         name: "session.asked",
         unit = unit.0,
         attempt,
         effect,
         question = asked.question().id.0,
-        already_open = matches!(asked, tracker::Asked::AlreadyOpen(_)),
+        already_open = matches!(asked, tracker::Asked::AlreadyOpen { .. }),
         "session.asked"
     );
 }

@@ -37,7 +37,7 @@ fn work(harness: &Harness) {
     .unwrap();
 }
 
-fn waiting_painter(harness: &Harness) -> UnitId {
+fn painter_who_asks(harness: &Harness, default: &str, after: Option<SignedDuration>) -> UnitId {
     let painter = Tracker::new(&mut harness.store())
         .add_unit(
             &NewUnit {
@@ -58,14 +58,19 @@ fn waiting_painter(harness: &Harness) -> UnitId {
         asks: vec![OwnerQuestion {
             question: String::from("Which colour?"),
             options: options.to_vec(),
-            default: Some(String::from("green")),
-            default_after: Some(HOUR * 2),
+            default: Some(default.to_owned()),
+            default_after: after,
             ..OwnerQuestion::default()
         }],
         submits: vec![(Submitted::Needs, String::from("Which colour?"))],
         then: vec![exited(0)],
         ..SessionPlan::default()
     });
+    painter
+}
+
+fn waiting_painter(harness: &Harness) -> UnitId {
+    let painter = painter_who_asks(harness, "green", Some(HOUR * 2));
     harness.plan(SessionPlan::writes("paint.txt", "green"));
     work(harness);
     assert_eq!(state(harness, painter), State::Waiting);
@@ -189,6 +194,55 @@ fn a_unit_whose_question_nobody_answers_goes_on_with_the_default_and_says_the_fa
     assert!(prompt.contains(SETTLED_WITHOUT_THE_OWNER), "{prompt}");
     assert!(prompt.contains(by_silence), "{prompt}");
     assert!(!prompt.contains("the owner chose"), "{prompt}");
+}
+
+fn joined_by(
+    default: &str,
+    after: Option<SignedDuration>,
+    looks: &mut dyn FnMut(&Harness, &mut dyn FnMut() -> Kept),
+) {
+    let harness = Harness::new();
+    let first = painter_who_asks(&harness, "green", Some(HOUR * 2));
+    let second = painter_who_asks(&harness, default, after);
+    work(&harness);
+    for painter in [first, second] {
+        assert_eq!(state(&harness, painter), State::Waiting);
+    }
+    let asked = Tracker::new(&mut harness.store()).questions().unwrap();
+    assert_eq!(asked.len(), 1, "the second session joined the first's");
+    up(&harness);
+    kept_by(&harness, Some(HOUR), &mut |look| {
+        look();
+        looks(&harness, look);
+    });
+}
+
+#[test]
+fn a_session_that_joins_a_question_without_allowing_its_default_leaves_it_to_the_owner() {
+    for (default, after) in [("green", None), ("red", Some(HOUR * 2))] {
+        joined_by(default, after, &mut |harness, look| {
+            harness.clock.advance(HOUR * 99);
+            look();
+            assert_eq!(resolution(harness), None, "{default} {after:?}");
+        });
+    }
+}
+
+#[test]
+fn the_longer_time_holds_for_two_sessions_that_ask_the_same() {
+    for (after, holds) in [(HOUR * 8, HOUR * 8), (HOUR, HOUR * 2)] {
+        joined_by("green", Some(after), &mut |harness, look| {
+            harness.clock.advance(holds - SignedDuration::from_mins(1));
+            look();
+            assert_eq!(resolution(harness), None, "{after:?}");
+            harness.clock.advance(SignedDuration::from_mins(1));
+            look();
+            assert!(
+                matches!(resolution(harness), Some(Resolution::Defaulted { .. })),
+                "{after:?}"
+            );
+        });
+    }
 }
 
 #[test]

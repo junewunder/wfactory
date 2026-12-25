@@ -69,6 +69,15 @@ fn how_it_waits(question: &Question) -> String {
         .unwrap_or_default()
 }
 
+fn how_a_joined_one_waits(question: &Question) -> String {
+    match &question.takes_default {
+        Some(later) => format!(
+            " It {later}: the longest time any of its askers gave, counted since it was first asked."
+        ),
+        None => String::from(" It waits for the owner, however long that takes."),
+    }
+}
+
 impl Server<'_> {
     fn ask_owner(&mut self, arguments: Value) -> Answer {
         let shape = "ask_owner takes question, the question in one line; detail, what the owner needs to know; options, none or at least two of {key, label, changes}; default, the key you would pick; and, where the factory allows it, default_after_minutes, only together with default";
@@ -111,11 +120,11 @@ impl Server<'_> {
                 question.title,
                 how_it_waits(&question)
             )),
-            Ok(tracker::Asked::AlreadyOpen(question)) => Answer::ok(format!(
-                "not asked again: {} {:?} already asks this and is still open, so this session waits on it too, as it was first asked.{} Finish what does not depend on the answer, then submit needs.",
+            Ok(tracker::Asked::AlreadyOpen { question, .. }) => Answer::ok(format!(
+                "not asked again: {} {:?} already asks this and is still open, so this session waits on it too.{} Finish what does not depend on the answer, then submit needs.",
                 question.reference(),
                 question.title,
-                how_it_waits(&question)
+                how_a_joined_one_waits(&question)
             )),
             Err(error @ lane::Error::Tracker(_)) => Answer::refused(format!("{shape}: {error}")),
             Err(error) => Answer::refused(error.to_string()),
@@ -165,7 +174,7 @@ fn ask_owner_tool(shortest: Option<SignedDuration>) -> Value {
         tool["inputSchema"]["properties"]["default_after_minutes"] = json!({
             "type": "integer",
             "minimum": 1,
-            "description": format!("Only together with default: after this many minutes with no answer the factory takes the default by itself and the work goes on. The time runs only while the factory does, and it is at least {shortest:#}. Give it when a wrong default is easy to put right. Leave it out when the owner must decide.")
+            "description": format!("Only together with default: after this many minutes with no answer the factory takes the default by itself and the work goes on. The time runs only while the factory does, and it is at least {shortest:#}. Give it when a wrong default is easy to put right. Leave it out when the owner must decide. A question already open keeps the longest time its askers gave, and waits for the owner once one of them gave none or another default.")
         });
     }
     tool
@@ -273,6 +282,33 @@ mod tests {
             .map(|question| question.takes_default.map(|takes| takes.after))
             .collect();
         assert_eq!(after, [None, Some(HOUR * 2), Some(HOUR * 3)]);
+    }
+
+    #[test]
+    fn a_session_that_joins_an_open_question_is_told_the_time_that_now_holds() {
+        let state = tempfile::tempdir().unwrap();
+        let os = test_services::Scripted::new();
+        let session = lane_session(Submitter::Session, Vec::new());
+        let mut server = serving(session, state.path(), &os);
+        in_a_session(&mut server);
+        server.questions_take_defaults_after = Some(HOUR);
+        let mut ask = |arguments| called(&mut server, ASK_OWNER_TOOL, arguments).1;
+
+        ask(colour("Which colour?", 60));
+        let longer = ask(colour("which colour", 480));
+        assert!(longer.contains("not asked again: q:1"), "{longer}");
+        assert!(longer.contains("for another 8h"), "{longer}");
+        let shorter = ask(colour("which colour", 60));
+        assert!(shorter.contains("for another 8h"), "{shorter}");
+        let mut no_time = colour("which colour", 60);
+        no_time
+            .as_object_mut()
+            .unwrap()
+            .remove("default_after_minutes");
+        for arguments in [no_time, colour("which colour", 60)] {
+            let told = ask(arguments);
+            assert!(told.contains("waits for the owner, however long"), "{told}");
+        }
     }
 
     #[test]

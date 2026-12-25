@@ -3,7 +3,10 @@ use machines::question::Event;
 use rusqlite::{Connection, params};
 
 use crate::questions::{load_question, log_resolved, millis, settle};
-use crate::{Error, FACTORY_ACTOR, Question, QuestionId, QuestionRef, Settled, Tracker};
+use crate::{
+    Asked, Error, FACTORY_ACTOR, NewQuestion, Question, QuestionId, QuestionRef, Settled,
+    TakesDefault, Tracker,
+};
 
 fn questions_with_a_time(conn: &Connection) -> Result<Vec<Question>, Error> {
     let ids: Vec<i64> = conn
@@ -15,6 +18,71 @@ fn questions_with_a_time(conn: &Connection) -> Result<Vec<Question>, Error> {
     ids.into_iter()
         .map(|id| load_question(conn, &QuestionRef::Id(QuestionId(id))))
         .collect()
+}
+
+fn set_time(
+    conn: &Connection,
+    question: QuestionId,
+    after: Option<SignedDuration>,
+) -> Result<(), Error> {
+    conn.execute(
+        "UPDATE question SET default_after_ms = ?2 WHERE id = ?1",
+        params![question.0, after.map(millis)],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn keep_the_most_careful_time(
+    conn: &Connection,
+    open: &Question,
+    asked_again: &NewQuestion<'_>,
+) -> Result<Question, Error> {
+    let Some(takes) = &open.takes_default else {
+        return Ok(open.clone());
+    };
+    let both_allow = asked_again
+        .default_after
+        .filter(|_| asked_again.default == Some(takes.key.as_str()))
+        .map(|after| after.max(takes.after));
+    if both_allow != Some(takes.after) {
+        set_time(conn, open.id, both_allow)?;
+    }
+    load_question(conn, &QuestionRef::Id(open.id))
+}
+
+fn log_time_changed(
+    question: QuestionId,
+    before: Option<&TakesDefault>,
+    after: Option<SignedDuration>,
+    set_by: &'static str,
+) {
+    tracing::info!(
+        name: "question.default_time_changed",
+        question = question.0,
+        before_ms = before.map(|takes| millis(takes.after)),
+        after_ms = after.map(millis),
+        set_by,
+        "question.default_time_changed: a more careful time replaces the one the question had"
+    );
+}
+
+pub fn log_time_changed_by_asker(asked: &Asked) {
+    let Asked::AlreadyOpen {
+        question,
+        took_default_before,
+    } = asked
+    else {
+        return;
+    };
+    let after = question.takes_default.as_ref().map(|takes| takes.after);
+    if took_default_before.as_ref().map(|takes| takes.after) != after {
+        log_time_changed(
+            question.id,
+            took_default_before.as_ref(),
+            after,
+            "another asker",
+        );
+    }
 }
 
 impl Tracker<'_> {
@@ -45,19 +113,15 @@ impl Tracker<'_> {
             .filter(not_held)
             .collect();
         for question in &changed {
-            change.sql().execute(
-                "UPDATE question SET default_after_ms = ?2 WHERE id = ?1",
-                params![question.id.0, shortest.map(millis)],
-            )?;
+            set_time(change.sql(), question.id, shortest)?;
         }
         change.commit()?;
         for question in changed {
-            tracing::info!(
-                name: "question.default_time_changed",
-                question = question.id.0,
-                before_ms = question.takes_default.map(|takes| millis(takes.after)),
-                after_ms = shortest.map(millis),
-                "question.default_time_changed: the factory's own setting replaces the time the question was asked with"
+            log_time_changed(
+                question.id,
+                question.takes_default.as_ref(),
+                shortest,
+                "the factory's setting",
             );
         }
         Ok(())

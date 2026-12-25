@@ -168,6 +168,7 @@ pub use crate::probes::{
     NextLook, OWNER_PROBE_PREFIX, Probe, ProbeCheck, ProbeFn, ProbeRan, Probes, Probing,
     STILL_BEING_ASKED, refuse_unregistered, waits_on_the_owner,
 };
+pub use crate::question_defaults::log_time_changed_by_asker;
 pub use crate::questions::{
     Asked, answers, ask_in_session, asked_in, insert_question, load_question, log_question_added,
     past_answers, same_question,

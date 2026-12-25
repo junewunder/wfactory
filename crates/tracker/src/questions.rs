@@ -9,6 +9,7 @@ use store::Change;
 
 use crate::acting::{Stood, log_owner_action};
 use crate::needs::{CLAIMABLE, insert_need, resolved};
+use crate::question_defaults::keep_the_most_careful_time;
 use crate::types::question_ref;
 use crate::{
     Answer, AskedBy, Asking, Error, NewQuestion, On, OwnerAction, Question, QuestionId,
@@ -352,13 +353,16 @@ fn stuck_askers(conn: &Connection, question: QuestionId) -> Result<Vec<Unit>, Er
 #[serde(tag = "asked", rename_all = "snake_case")]
 pub enum Asked {
     New(Question),
-    AlreadyOpen(Question),
+    AlreadyOpen {
+        question: Question,
+        took_default_before: Option<TakesDefault>,
+    },
 }
 
 impl Asked {
     pub fn question(&self) -> &Question {
         match self {
-            Asked::New(question) | Asked::AlreadyOpen(question) => question,
+            Asked::New(question) | Asked::AlreadyOpen { question, .. } => question,
         }
     }
 }
@@ -396,7 +400,10 @@ pub fn ask_in_session(
         }
     }
     let asked = match matching {
-        Some(question) => Asked::AlreadyOpen(question),
+        Some(open) => Asked::AlreadyOpen {
+            question: keep_the_most_careful_time(conn, &open, new)?,
+            took_default_before: open.takes_default,
+        },
         None => Asked::New(insert_question(conn, new, now)?),
     };
     conn.execute(

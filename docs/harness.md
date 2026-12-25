@@ -296,6 +296,7 @@ Everything it promises nothing about is the factory's own Rust.
   `ask_owner` then takes `default_after_minutes`, only together with `default`, and a shorter time than the factory's becomes the factory's.
   When that time is over with no answer, the keeper settles the question with its default as an act of the factory: it ends as `defaulted`, never as answered, and `past_answers`, `tracker show` and `cx.answers()` tell the two apart.
   The time counts only while a keeper runs for an open run on a machine that is awake.
+  A session that asks what an open question already asks waits on that one: the longer of their times holds, and the question waits for a person if this session gives no time or names another default.
   A run whose factory no longer sets it takes the time off its open questions, and they wait for a person again.
   A default settles nothing but its question: it gives no grant.
 - What needs the operator is handed to the factory's sender until the sender takes it.
