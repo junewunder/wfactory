@@ -329,6 +329,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "tidy.left_for_later",
     "tidy.not_given_back",
     "tidy.stopped",
+    "tree.starts_empty",
     "trial.candidate_log_unread",
     "trial.cannot_resume",
     "trial.friction_uncounted",

@@ -4,6 +4,7 @@ mod approach;
 mod arm;
 mod carried;
 mod chosen_tests;
+mod compiled_dependencies;
 mod corrections;
 mod culprit;
 mod defect_reports;
@@ -195,7 +196,7 @@ fn usual_factory() -> Result<Factory, String> {
         .stack_lander_sorts_by_tests(red_base::failed_tests()?, stack_named_tests())
         .stack_lander_toolchain(&["rustc", "-vV"])
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
-    Ok(parts(factory))
+    Ok(parts(compiled_dependencies::register(factory)))
 }
 
 struct Keeping;

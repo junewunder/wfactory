@@ -36,6 +36,7 @@ mod run;
 mod runner;
 mod service;
 mod services;
+mod shared_blocks;
 mod show;
 mod systemd;
 mod timer;
@@ -114,6 +115,7 @@ pub use crate::service::{
     systemd_unit_text,
 };
 pub use crate::services::{ServiceSeen, ServiceState};
+pub use crate::shared_blocks::copy_sharing_blocks;
 pub use crate::show::{
     CPU_PROPERTY, IN_USE_PROPERTIES, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_cpu_used,
     parse_held, parse_show, parse_stop_timeout,
