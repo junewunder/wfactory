@@ -234,8 +234,13 @@ fn mcp_in(dir: &Path, session: Option<&str>) -> Mcp {
 }
 
 fn mcp_with(dir: &Path, vars: &[(&str, &str)]) -> Mcp {
-    let mut command = command_in_world(FACTORY, dir);
+    mcp_run_by(FACTORY, &[], dir, vars)
+}
+
+fn mcp_run_by(program: &str, args: &[&str], dir: &Path, vars: &[(&str, &str)]) -> Mcp {
+    let mut command = command_in_world(program, dir);
     command
+        .args(args)
         .arg("mcp")
         .current_dir(dir)
         .env_remove("WF_STATE_DIR")
@@ -2019,4 +2024,55 @@ fn a_take_is_not_held_with_the_setting_off_or_with_no_usage_file() {
         assert!(asked.contains("Write the word done"), "{asked}");
         assert_eq!(factory.unit(id)["state"], "claimed");
     }
+}
+
+#[test]
+fn a_child_started_while_its_parents_server_is_down_leaves_the_unit_to_the_parents_next_server() {
+    const THREADS: (&str, &str) = ("T3CODE_THREAD_ID", THREAD);
+    let factory = Factory::new();
+    let held = factory.add_notes();
+    let free = factory.add_notes_titled("Write done too");
+    let checkout = factory.session_checkout("session");
+    let parents = [THREADS, ("CLAUDE_CODE_SESSION_ID", SESSION)];
+    let mut first = mcp_with(&checkout, &parents);
+    first.answered("take", json!({"unit": held, "wait_seconds": 60}));
+    first.kill();
+
+    let below = ["-c", "\"$@\"; exit", "sh", FACTORY];
+    let mut child = mcp_run_by(
+        "sh",
+        &below,
+        &checkout,
+        &[THREADS, ("CLAUDE_CODE_SESSION_ID", "a-child")],
+    );
+    assert!(
+        !child.instructions.contains("This session holds unit"),
+        "{}",
+        child.instructions
+    );
+    for asked in [json!({}), json!({"unit": free}), json!({"unit": held})] {
+        let (refused, text) = child.call("take", asked);
+        assert!(refused, "{text}");
+        assert!(
+            text.contains(&format!(
+                "another session, {SESSION}, started this one, and taking a unit belongs to that session"
+            )),
+            "{text}"
+        );
+    }
+    let (refused, text) = child.call("submit", json!({"outcome": "hands_back", "report": "no"}));
+    assert!(refused, "{text}");
+
+    let mut next = mcp_with(&checkout, &parents);
+    assert!(
+        next.instructions
+            .contains(&format!("This session holds unit {held}")),
+        "{}",
+        next.instructions
+    );
+    child.end();
+    let asked = next.answered("take", json!({"wait_seconds": 60}));
+    assert!(asked.contains("Write the word done"), "{asked}");
+    assert_eq!(factory.unit(held)["holder"], format!("t3-thread-{THREAD}"));
+    assert_eq!(factory.unit(free)["state"], "queued");
 }

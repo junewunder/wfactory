@@ -124,6 +124,7 @@ impl Checkout {
                 ids: &lane::SessionIds {
                     session: Some(session.to_owned()),
                     thread: None,
+                    parent: None,
                     t3_home: None,
                     claude_projects: Some(self.projects()),
                 },

@@ -51,6 +51,7 @@ pub struct OpenedSession {
     pub seen_at: Timestamp,
     pub ended_at: Option<Timestamp>,
     pub process: Option<Process>,
+    pub parent: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -60,6 +61,7 @@ pub struct Reached<'a> {
     pub thread: Option<&'a str>,
     pub checkout: &'a Path,
     pub process: Option<Process>,
+    pub parent: Option<&'a str>,
     pub by: ReachedBy,
 }
 
@@ -69,7 +71,7 @@ pub enum ServerWas {
     Called,
 }
 
-const COLUMNS: &str = "id, app, session, thread, checkout, state, reached_by, started_at, seen_at, ended_at, pid, process_started";
+const COLUMNS: &str = "id, app, session, thread, checkout, state, reached_by, started_at, seen_at, ended_at, pid, process_started, parent";
 
 struct OpenedRow {
     id: i64,
@@ -84,6 +86,7 @@ struct OpenedRow {
     ended_at: Option<i64>,
     pid: Option<u32>,
     process_started: Option<i64>,
+    parent: Option<String>,
 }
 
 impl OpenedRow {
@@ -101,6 +104,7 @@ impl OpenedRow {
             ended_at: row.get(9)?,
             pid: row.get(10)?,
             process_started: row.get(11)?,
+            parent: row.get(12)?,
         })
     }
 
@@ -133,6 +137,7 @@ impl OpenedRow {
             app: self.app,
             session: self.session,
             thread: self.thread,
+            parent: self.parent,
             checkout: PathBuf::from(self.checkout),
         })
     }
@@ -178,6 +183,76 @@ pub fn sessions_of_process(
     let sessions =
         sessions.query_map(params![app, process.pid, process.started], |row| row.get(0))?;
     Ok(sessions.collect::<Result<_, _>>()?)
+}
+
+pub fn session_that_started(
+    conn: &Connection,
+    reached: &Reached<'_>,
+    ancestors: &[Process],
+    launched_by: &[String],
+) -> Result<Option<String>, Error> {
+    let in_its_process = match reached.process {
+        Some(process) => sessions_in(conn, process)?,
+        None => Vec::new(),
+    };
+    if let Some(known) = in_its_process.iter().find_map(|found| found.parent.clone()) {
+        return Ok(Some(known));
+    }
+    for ancestor in ancestors {
+        let above = sessions_in(conn, *ancestor)?.into_iter().find(|found| {
+            found.session != reached.session && found.thread.as_deref() == reached.thread
+        });
+        if let Some(above) = above {
+            return Ok(Some(above.session));
+        }
+    }
+    let is_itself =
+        |id: &str| id == reached.session || in_its_process.iter().any(|found| found.session == id);
+    Ok(launched_by.iter().rfind(|id| !is_itself(id)).cloned())
+}
+
+pub fn other_session_running_in_its_thread(
+    conn: &Connection,
+    reached: &Reached<'_>,
+    still_runs: impl Fn(&Process) -> bool,
+) -> Result<Option<String>, Error> {
+    let Some(thread) = reached.thread else {
+        return Ok(None);
+    };
+    let of_the_thread = conn
+        .prepare_cached(&format!(
+            "SELECT {COLUMNS} FROM opened_session
+             WHERE app = ?1 AND thread = ?2 AND session != ?3 AND parent IS NULL
+               AND (state != 'ended' OR reached_by = 'tools')
+             ORDER BY id DESC"
+        ))?
+        .query_map(
+            params![reached.app, thread, reached.session],
+            OpenedRow::read,
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    for row in of_the_thread {
+        let found = row.into_opened()?;
+        let in_another_process = found
+            .process
+            .is_some_and(|process| reached.process != Some(process) && still_runs(&process));
+        if in_another_process {
+            return Ok(Some(found.session));
+        }
+    }
+    Ok(None)
+}
+
+fn sessions_in(conn: &Connection, process: Process) -> Result<Vec<OpenedSession>, Error> {
+    conn.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM opened_session WHERE pid = ?1 AND process_started = ?2
+         ORDER BY state = 'open' DESC, id DESC"
+    ))?
+    .query_map(params![process.pid, process.started], OpenedRow::read)?
+    .collect::<Result<Vec<_>, _>>()?
+    .into_iter()
+    .map(OpenedRow::into_opened)
+    .collect()
 }
 
 pub fn opened_sessions(conn: &Connection) -> Result<Vec<OpenedSession>, Error> {
@@ -345,8 +420,8 @@ fn open(change: Change<'_>, reached: &Reached<'_>, now: Timestamp) -> Result<Ope
         .query_row(
             &format!(
                 "INSERT INTO opened_session
-                   (app, session, thread, checkout, state, reached_by, started_at, seen_at, pid, process_started)
-                 VALUES (:app, :session, :thread, :checkout, :state, :by, :at, :at, :pid, :process_started)
+                   (app, session, thread, checkout, state, reached_by, started_at, seen_at, pid, process_started, parent)
+                 VALUES (:app, :session, :thread, :checkout, :state, :by, :at, :at, :pid, :process_started, :parent)
                  RETURNING {COLUMNS}"
             ),
             named_params! {
@@ -359,6 +434,7 @@ fn open(change: Change<'_>, reached: &Reached<'_>, now: Timestamp) -> Result<Ope
                 ":at": at,
                 ":pid": reached.process.map(|process| process.pid),
                 ":process_started": reached.process.map(|process| process.started),
+                ":parent": reached.parent,
             },
             OpenedRow::read,
         )?
@@ -371,6 +447,7 @@ fn open(change: Change<'_>, reached: &Reached<'_>, now: Timestamp) -> Result<Ope
         app = opened.app,
         session = opened.session,
         thread = opened.thread,
+        parent = opened.parent,
         checkout = %opened.checkout.display(),
         reached_by = %opened.reached_by,
         "opened_session.opened"
@@ -403,6 +480,13 @@ fn see(
     }
     seen.reached_by = found.reached_by.and(reached.by);
     seen.process = reached.process.or(found.process);
+    let parent = reached.parent.map(str::to_owned);
+    seen.parent = if seen.process == found.process {
+        found.parent.clone().or(parent)
+    } else {
+        parent
+    }
+    .filter(|parent| *parent != seen.session);
     seen.thread = reached
         .thread
         .map(str::to_owned)
@@ -415,7 +499,7 @@ fn see(
     }
     change.sql().execute(
         "UPDATE opened_session
-         SET reached_by = :by, thread = :thread, checkout = :checkout, seen_at = :seen_at, pid = :pid, process_started = :process_started
+         SET reached_by = :by, thread = :thread, checkout = :checkout, seen_at = :seen_at, pid = :pid, process_started = :process_started, parent = :parent
          WHERE id = :id",
         named_params! {
             ":id": seen.id.0,
@@ -425,6 +509,7 @@ fn see(
             ":seen_at": seen.seen_at.as_millisecond(),
             ":pid": seen.process.map(|process| process.pid),
             ":process_started": seen.process.map(|process| process.started),
+            ":parent": seen.parent,
         },
     )?;
     change.commit()?;

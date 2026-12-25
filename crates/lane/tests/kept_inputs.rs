@@ -134,6 +134,7 @@ fn an_owners_sessions_calls_are_logged_without_their_secrets() {
             ids: &SessionIds {
                 session: Some(SESSION.into()),
                 thread: None,
+                parent: None,
                 t3_home: None,
                 claude_projects: Some(projects.clone()),
             },

@@ -232,8 +232,16 @@ fn executed(
             let code = waited.exit_code();
             match (then_take, ids.len()) {
                 (Some(unit), _) => {
-                    let this_session =
-                        lane::SessionIds::of(|name| std::env::var(name).ok()).holder();
+                    let of_the_shell = lane::SessionIds::of(|name| std::env::var(name).ok());
+                    let this_session = match &of_the_shell.session {
+                        Some(session) => lane::SessionIds::on_record(
+                            store.sql()?,
+                            &crate::hook::App::ClaudeCode.to_string(),
+                            session,
+                        )?,
+                        None => of_the_shell,
+                    }
+                    .holder();
                     let unit = UnitAfterTheWait::read(
                         &mut store,
                         unit,

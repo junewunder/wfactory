@@ -34,6 +34,7 @@ pub const OWNER_ENV: &str = "WF_TEST_OWNER";
 pub const SERVICES_ENV: &str = "WF_TEST_SERVICES";
 pub const FILES_ENV: &str = "WF_TEST_FILES";
 const STATE_DIR_ENV: &str = "WF_STATE_DIR";
+const LAUNCHED_BY_ENV: &str = "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS";
 
 const SWEEP: &str = r#"
 printf '%s\n' "$WF_TEST_SERVICES" | while IFS= read -r service; do
@@ -56,6 +57,7 @@ pub fn command_in_world(program: impl AsRef<OsStr>, world: &Path) -> Command {
     command
         .env(os::ADMISSION_DIR_ENV, world)
         .env_remove(os::OTHER_FACTORIES_ENV)
+        .env_remove(LAUNCHED_BY_ENV)
         .env_remove(STATE_DIR_ENV);
     command
 }

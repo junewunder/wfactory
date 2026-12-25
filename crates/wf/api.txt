@@ -1232,6 +1232,7 @@ field lane::taken_by::Prompted::session: String
 field lane::taken_by::Prompted::unit: Unit
 field lane::taken_by::Prompted::workspace: std::path::PathBuf
 field lane::taken_by::SessionIds::claude_projects: Option<std::path::PathBuf>
+field lane::taken_by::SessionIds::parent: Option<String>
 field lane::taken_by::SessionIds::session: Option<String>
 field lane::taken_by::SessionIds::t3_home: Option<std::path::PathBuf>
 field lane::taken_by::SessionIds::thread: Option<String>
@@ -2892,6 +2893,7 @@ fn lane::taken_by::Handover::set(&self, lane::taken_by::Handing), in impl lane::
 fn lane::taken_by::Handover::unheard_ending(&self, std::time::Duration) -> Option<String>, in impl lane::taken_by::Handover
 fn lane::taken_by::Handover::wait_while(&self, impl Fn(&lane::taken_by::Handing) -> bool, std::time::Duration) -> lane::taken_by::Handing, in impl lane::taken_by::Handover
 fn lane::taken_by::SessionIds::holder(&self) -> Option<String>, in impl lane::taken_by::SessionIds
+fn lane::taken_by::SessionIds::thread_it_speaks_for(&self) -> Option<&str>, in impl lane::taken_by::SessionIds
 fn lane::usage::PlanWithLevel::pause(&self, &lane::Settings, jiff::Timestamp) -> Option<Pause>, in impl lane::usage::PlanWithLevel
 fn lane::usage::PlanWithLevel::pause_in(&self, &std::path::Path, jiff::Timestamp) -> Option<Pause>, in impl lane::usage::PlanWithLevel
 fn lane::usage::RateLimits::is_empty(&self) -> bool, in impl lane::usage::RateLimits
@@ -2961,6 +2963,7 @@ fn os::line::Ticket::unnamed_unless_of(self, &str) -> os::line::Ticket, in impl 
 fn os::memory::Memory::known(&self) -> Option<u64>, in impl os::memory::Memory
 fn os::name::JobName::as_str(&self) -> &str, in impl os::name::JobName
 fn os::name::JobName::systemd_unit(&self) -> String, in impl os::name::JobName
+fn os::process::Process::ancestors(&self) -> Vec<os::process::Process>, in impl os::process::Process
 fn os::process::Process::still_runs(&self) -> bool, in impl os::process::Process
 fn os::promised::Admission::clear(&self, &os::name::JobName) -> Result<(), os::Unreachable>, in impl os::promised::Admission
 fn os::promised::Admission::end_place(&self, &os::name::JobName) -> Result<(), os::Unreachable>, in impl os::promised::Admission

@@ -139,7 +139,10 @@ fn running_jobs_of(
             process,
         )?);
     }
-    let ids = SessionIds::of(|name| std::env::var(name).ok());
+    let ids = SessionIds {
+        parent: session.parent.clone(),
+        ..SessionIds::of(|name| std::env::var(name).ok())
+    };
     let holders: Vec<String> = sessions
         .into_iter()
         .filter_map(|session| {

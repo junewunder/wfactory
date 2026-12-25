@@ -1,0 +1,2 @@
+What changed: A session that another session started, as with claude -p in its shell, is on record as its child. It works under its own session id instead of its thread's, so it never gets its parent's lock, jobs or unit, and take is refused there. lane::SessionIds has the field parent, holder() leaves the thread out when it is set, and SessionIds::on_record reads it for a session wf has on record.
+What to do: Give parent: None where you build a SessionIds by hand. To know which holder a session has, use SessionIds::on_record instead of SessionIds::of, which knows no parent.

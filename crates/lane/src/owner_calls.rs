@@ -166,7 +166,7 @@ impl OwnersServer<'_> {
     }
 
     fn calls(&self) -> Result<Copied, String> {
-        match (&self.ids.thread, &self.ids.session) {
+        match (self.ids.thread_it_speaks_for(), &self.ids.session) {
             (Some(thread), _) => calls_in_thread(self.ids.t3_home.as_deref(), thread, &self.ran)
                 .map(|(_, copied)| copied)
                 .map_err(|not_copied| not_copied.to_string()),

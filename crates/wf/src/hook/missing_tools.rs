@@ -1,14 +1,18 @@
+use std::path::Path;
+
 use jiff::{SignedDuration, Timestamp};
 use lane::SessionIds;
 use machines::Machine;
 use machines::tools_watch::{Event as Change, State};
 use os::Process;
 use serde::{Deserialize, Serialize};
+use store::Store;
 
 use super::kept::KeptForSession;
 use super::{
     Answer, App, Event, Handler, Moment, StartedBy, StateDir, WayBackToTools, sent_by_a_program,
 };
+use crate::commands::DATABASE_FILE;
 use crate::hand::Hand;
 use crate::install::MCP_JSON;
 use crate::session_server::{SessionServer, Stands};
@@ -122,6 +126,7 @@ impl Watch {
         let server = SessionServer::started_by(app, hand.state_dir())?;
         let holds_the_session = SessionIds {
             session: Some(event.session.clone()),
+            parent: parent_on_record(event, hand.state_dir()),
             ..SessionIds::of(|name| std::env::var(name).ok())
         }
         .holder()
@@ -174,6 +179,13 @@ impl Watch {
         self.state = to.to_string();
         Ok(())
     }
+}
+
+fn parent_on_record(event: &Event, state_dir: &Path) -> Option<String> {
+    let state = Store::open_to_read(&state_dir.join(DATABASE_FILE)).ok()?;
+    SessionIds::on_record(state.sql().ok()?, &event.app.to_string(), &event.session)
+        .ok()?
+        .parent
 }
 
 impl Missing {

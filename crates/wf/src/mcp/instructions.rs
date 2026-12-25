@@ -84,6 +84,12 @@ impl OwnerText {
         self.takes = Some(format!("This session's server cannot take a unit: {why}."));
     }
 
+    pub fn started_by(&mut self, parent: &str) {
+        self.takes = Some(format!(
+            "Another session, {parent}, started this one: taking a unit belongs to that session, and jobs started here end with this one."
+        ));
+    }
+
     pub fn over(&self) -> usize {
         characters_over(&self.with_advice(self.advice.len()))
     }

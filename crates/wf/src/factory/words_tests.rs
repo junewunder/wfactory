@@ -114,6 +114,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
         gh: factory.gh.impatient(),
         factory: &factory.name,
         session: Served::Owner(Box::new(OwnerSession {
+            ids: lane::SessionIds::of(|_| None),
             scope: lane::OwnerScope::new(dir.to_path_buf(), Vec::new(), None),
             instructions: crate::mcp::OwnerText::default(),
             taking: None,

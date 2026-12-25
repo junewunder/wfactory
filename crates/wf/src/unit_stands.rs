@@ -7,14 +7,14 @@ use machines::unit::{Event as Change, State};
 use store::Store;
 use tracker::{Transition, Unit, UnitId};
 
-use crate::hook::Event;
+use crate::hook::{App, Event};
 
 const LONGEST_REASON: usize = 300;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AskingSession {
     started_for: Option<UnitId>,
-    holds_as: Vec<String>,
+    session: Option<(App, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,21 +25,24 @@ pub(crate) struct UnitStands {
 
 impl AskingSession {
     pub(crate) fn of(event: &Event) -> AskingSession {
-        let by_its_server = SessionIds::of(|name| std::env::var(name).ok()).holder();
         AskingSession {
             started_for: event.step.map(|step| step.unit),
-            holds_as: std::iter::once(format!("{CLAUDE_HOLDER_PREFIX}{}", event.session))
-                .chain(by_its_server)
-                .collect(),
+            session: Some((event.app, event.session.clone())),
         }
     }
 
-    pub(crate) fn works_on(&self, unit: &Unit) -> bool {
-        self.started_for == Some(unit.id)
-            || unit
-                .holder
+    pub(crate) fn works_on(&self, store: &Store, unit: &Unit) -> anyhow::Result<bool> {
+        if self.started_for == Some(unit.id) {
+            return Ok(true);
+        }
+        let Some((holder, (app, session))) = unit.holder.as_ref().zip(self.session.as_ref()) else {
+            return Ok(false);
+        };
+        Ok(*holder == format!("{CLAUDE_HOLDER_PREFIX}{session}")
+            || SessionIds::on_record(store.sql()?, &app.to_string(), session)?
+                .holder()
                 .as_ref()
-                .is_some_and(|holder| self.holds_as.contains(holder))
+                == Some(holder))
     }
 }
 
