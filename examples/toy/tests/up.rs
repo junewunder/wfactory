@@ -1321,8 +1321,9 @@ fn up_hands_a_session_back_only_when_told_and_one_killed_while_it_holds_claims_l
 fn a_session_runs_on_and_lands_during_a_hold_and_the_free_lane_claims_again_after_go_on() {
     let kept = Kept::new(&["slugify", "clamp"]);
     kept.json(&["tracker", "park", "2"]);
-    let first = kept.json(&["up", "--lanes", "2"]);
+    let first = kept.json(&["up", "--lanes", "1"]);
     works_its_first_session(&kept, &first);
+    kept.json(&["up", "--lanes", "2"]);
     let held = kept.json(&["hold", "--for", "1h", "--note", "a game"]);
     assert_eq!(
         (&held["by"], &held["why"]),
