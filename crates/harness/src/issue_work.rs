@@ -369,6 +369,7 @@ pub fn resolvers() -> Result<Vec<Resolver>, Stop> {
         lists::resolver()?,
         lock::resolver()?,
         Resolver::numbers("change notes", change_notes::DIRECTORY),
+        Resolver::numbers("call notes", change_notes::calls::DIRECTORY),
         api_listing(),
     ])
 }
@@ -412,6 +413,12 @@ mod tests {
             xtask.contains(&verb),
             "xtask/src/main.rs has no {verb}...), which a merge runs"
         );
+    }
+
+    #[test]
+    fn a_merge_numbers_the_notes_on_calls() {
+        let clash = format!("{}/0011-lamp.txt", change_notes::calls::DIRECTORY);
+        assert!(resolvers().is_ok_and(|all| all.iter().any(|by| by.settles(&clash))));
     }
 
     #[test]

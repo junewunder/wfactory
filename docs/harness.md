@@ -880,6 +880,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
   When it fails, mend and commit in the work tree it names.
   `<factory> update --check` says how far the pin is behind, and `status` repeats its last answer while the pin stays behind.
   Once the new pin is on the branch, `status` on every machine that has fetched it names the command that moves its run, until the run is on it.
+  Then `<factory> unused --since REV`, with the revision it moved from, lists the calls on `Factory` added since that it does not make, with what each gives, for which factories, and how to write it.
+  A call that leaves no trace in a running factory, such as `rehearsed`, is listed too and says so.
   If the factory no longer compiles, run plain `wf` from the newer revision instead: it prints the same notes.
   A change that compiles but follows a new rule shows up only there.
 - `facts kept` lists every place that holds something of a person's or a lane's sessions, and `facts forget` removes it, by session, by age or all.

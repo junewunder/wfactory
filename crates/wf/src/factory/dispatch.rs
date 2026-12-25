@@ -141,6 +141,10 @@ impl Factory {
             FactoryCommand::DescribeForUp => Output::of(true)
                 .show(&self.compared())
                 .map(|()| ExitCode::SUCCESS),
+            FactoryCommand::Unused { since } => self
+                .unused(since.as_deref())
+                .and_then(|unused| Output::of(cli.global.json).show(&unused))
+                .map(|()| ExitCode::SUCCESS),
             FactoryCommand::Schedule(command) => crate::run_where(
                 no_state,
                 &cli.global,

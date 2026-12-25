@@ -228,6 +228,77 @@ fn a_factory_that_builds_wf_from_its_own_tree_has_no_pin() {
 
 const NEVER_BY_STATUS: [&str; 6] = ["fetch", "pull", "clone", "ls-remote", "remote", "push"];
 
+fn toy_calls(world: &World, args: &[&str]) -> Vec<String> {
+    let notes = world.json(args)["notes"].clone();
+    let notes = notes.as_array().unwrap().iter();
+    notes
+        .map(|note| note["method"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn unused_since_a_revision_lists_only_the_calls_added_after_it() {
+    let world = World::new();
+    let wf = world.at("wf");
+    world.commits(0);
+    let no_wf = git(&wf, 0, &["rev-parse", "HEAD"]);
+    let holds = |path: &str, text: &str| {
+        let path = wf.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+        git(&wf, 1, &["add", "-A"]);
+        world.commits(1)
+    };
+    let no_listing = holds("crates/wf/Cargo.toml", "");
+    let every = toy_calls(&world, &["unused"]);
+    assert!(every.len() > 1, "{every:?}");
+    let listed = |methods: &[String]| -> String {
+        let lines = methods.iter();
+        lines
+            .map(|method| format!("fn Factory::{method}(self) -> Factory, in impl Factory\n"))
+            .collect()
+    };
+    let before_the_last = holds("crates/wf/api.txt", &listed(&every[1..]));
+    let with_the_last = holds("crates/wf/api.txt", &listed(&every));
+    world.pins(&with_the_last);
+
+    let since = |revision: &str| toy_calls(&world, &["unused", "--since", revision]);
+    assert_eq!(since(&before_the_last), every[..1]);
+    assert_eq!(since(&before_the_last[..9]), every[..1]);
+    assert_eq!(since(&no_listing), every);
+    assert!(since("trunk").is_empty());
+    let said = world.says(&["unused", "--since", "trunk"]);
+    assert!(said.contains(&with_the_last[..12]), "{said}");
+
+    for (revision, why) in [
+        ("no-such-branch", "names no commit"),
+        (&no_wf, "holds no crates/wf"),
+    ] {
+        let refused = world.runs(&["unused", "--since", revision]);
+        assert!(!refused.status.success());
+        let refused = String::from_utf8(refused.stderr).unwrap();
+        assert!(refused.contains(why), "{refused}");
+    }
+}
+
+#[test]
+fn unused_since_reads_the_checkouts_own_history_when_wf_is_built_from_a_folder() {
+    let world = World::new();
+    let every = toy_calls(&world, &["unused"]);
+    world.builds_with("{ path = \"../../crates/wf\" }");
+    let factory = world.at("factory");
+    std::fs::create_dir_all(factory.join("crates/wf")).unwrap();
+    let listing: String = every[1..]
+        .iter()
+        .map(|method| format!("fn Factory::{method}(self) -> Factory, in impl Factory\n"))
+        .collect();
+    std::fs::write(factory.join("crates/wf/api.txt"), listing).unwrap();
+    git(&factory, 1, &["add", "crates"]);
+    git(&factory, 1, &["commit", "-q", "-m", "work"]);
+    let since = toy_calls(&world, &["unused", "--since", "HEAD"]);
+    assert_eq!(since, every[..1]);
+}
+
 struct Running {
     world: World,
     build: os::Build,

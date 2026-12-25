@@ -1,0 +1,3 @@
+What it gives: The factory with its settings checked, ready for a test of its program with a scripted worker and a stand-in for GitHub. `test_factory::rehearse` calls it for you.
+Worth it for: factories with a program of their own, to test it from claim to landing.
+Shortest call: test_factory::rehearse(factory, |world| world.run_lanes()), or factory().rehearsed()
