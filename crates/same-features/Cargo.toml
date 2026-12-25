@@ -4,8 +4,11 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-[lints]
-workspace = true
+[lints.cargo]
+unused_dependencies = "allow"
+
+[lints.rust]
+unsafe_code = "forbid"
 
 [dependencies]
 aho-corasick = "1"
