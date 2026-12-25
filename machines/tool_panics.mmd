@@ -1,0 +1,6 @@
+stateDiagram-v2
+    [*] --> never_panicked
+    never_panicked --> panicked_once: panic
+    panicked_once --> panicked_twice: panic
+    panicked_twice --> out_of_use: panic
+    out_of_use --> [*]

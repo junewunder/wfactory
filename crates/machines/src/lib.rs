@@ -123,6 +123,7 @@ machines! {
     pub mod guard_refusal;
     pub mod opened_session;
     pub mod tools_watch;
+    pub mod tool_panics;
     pub mod branch_watch;
     pub mod hold_exemption;
     pub mod kept_priority;
