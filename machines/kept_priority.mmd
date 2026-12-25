@@ -1,0 +1,6 @@
+stateDiagram-v2
+    [*] --> not_kept
+    not_kept --> kept: keep
+    kept --> kept: keep
+    kept --> not_kept: give_to_unit
+    kept --> not_kept: issue_closed
