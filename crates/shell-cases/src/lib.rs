@@ -245,4 +245,92 @@ pub const SHELL_CASES: &[ShellCase] = &[
         searches: &["sub", "crates"],
         ..NOTHING
     },
+    ShellCase {
+        command: "args=(-n .wf/jobs/3.out crates); grep \"${args[@]}\"",
+        runs: &["grep -n .wf/jobs/3.out crates"],
+        searches: &["crates"],
+        sets: &[("args", Held::Items(&["-n", FILE, "crates"]))],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "f+=.wf/jobs/3.out; cat $f",
+        runs: &["cat $f"],
+        reads: &["$f"],
+        sets: &[("f", Held::Unknown)],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "!(gh issue view 7)",
+        runs: &[RUN],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "!(tail .wf/jobs/3.out)",
+        runs: &["tail .wf/jobs/3.out"],
+        reads: &[FILE],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "if !(gh issue view 7); then echo no; fi",
+        runs: &[RUN, "echo no", "fi"],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "if(gh issue view 7) then echo a; fi",
+        runs: &[RUN, "echo a", "fi"],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "while(tail .wf/jobs/3.out) do echo a; done",
+        runs: &["tail .wf/jobs/3.out", "echo a", "done"],
+        reads: &[FILE],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "((gh issue view 7) || true)",
+        runs: &[RUN, "true"],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "((tail .wf/jobs/3.out); (true))",
+        runs: &["tail .wf/jobs/3.out", "true"],
+        reads: &[FILE],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "cat <((gh issue view 7))",
+        runs: &["cat", RUN],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "echo $((gh issue view 7) || (true))",
+        runs: &["echo $((gh issue view 7) || (true))", RUN, "true"],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "echo [[ ; gh issue view 7",
+        runs: &["echo [[", RUN],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "case a in(a) gh issue view 7;; esac",
+        runs: &["case a in", RUN, "esac"],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "((gh issue view 7))",
+        runs: &[],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "((n = 1 + 2)) && tail .wf/jobs/3.out",
+        runs: &["tail .wf/jobs/3.out"],
+        reads: &[FILE],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "[[ -n a && gh issue view 7 ]]; echo a",
+        runs: &["[[ -n a", "echo a"],
+        ..NOTHING
+    },
 ];

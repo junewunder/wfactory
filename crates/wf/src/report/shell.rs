@@ -95,6 +95,7 @@ struct Lexer {
     in_a_test: bool,
     cases: Vec<CasePart>,
     is_cut_off: bool,
+    only_finds_its_end: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +118,14 @@ impl Lexer {
             in_a_test: false,
             cases: Vec::new(),
             is_cut_off: false,
+            only_finds_its_end: false,
+        }
+    }
+
+    fn finding_only_its_end(chars: Vec<char>, at: usize) -> Lexer {
+        Lexer {
+            only_finds_its_end: true,
+            ..Lexer::new(chars, at)
         }
     }
 
@@ -133,7 +142,7 @@ impl Lexer {
             word.is_data |= self.in_a_test || self.data_since_paren.is_some();
             if !word.quoted {
                 match word.text.as_str() {
-                    TEST_OPENS => self.in_a_test = true,
+                    TEST_OPENS => self.in_a_test |= self.may_open_a_test(),
                     TEST_CLOSES => self.in_a_test = false,
                     _ => {}
                 }
@@ -141,6 +150,10 @@ impl Lexer {
             self.follow_a_case(&mut word);
             self.tokens.push(Token::Word(word));
         }
+    }
+
+    fn may_open_a_test(&self) -> bool {
+        self.data_since_paren.is_none() && !self.is_in_a_pattern() && self.begins_a_command()
     }
 
     fn follow_a_case(&mut self, word: &mut Word) {
@@ -164,11 +177,19 @@ impl Lexer {
         self.cases.extend(next);
     }
 
+    fn ends_a_case_head(&self, word: &Word) -> bool {
+        self.cases.last() == Some(&CasePart::Subject { words: 1 })
+            && !word.quoted
+            && word.text == "in"
+    }
+
     fn begins_a_command(&self) -> bool {
         self.tokens
             .iter()
             .rev()
-            .find(|token| !matches!(token, Token::Word(word) if is_keyword(word)))
+            .find(|token| {
+                !matches!(token, Token::Word(word) if is_keyword(word) || word.text == TIME_FLAG)
+            })
             .is_none_or(|token| {
                 matches!(token, Token::Separator(_) | Token::Paren(_) | Token::Pipe)
             })
@@ -179,7 +200,7 @@ impl Lexer {
     }
 
     fn array_ahead(&mut self) -> Vec<Word> {
-        let mut inside = Lexer::new(std::mem::take(&mut self.chars), self.at + 1);
+        let mut inside = Lexer::finding_only_its_end(std::mem::take(&mut self.chars), self.at + 1);
         inside.scan_to_closing_paren();
         inside.end_word();
         self.chars = inside.chars;
@@ -194,18 +215,46 @@ impl Lexer {
     }
 
     fn open_paren(&mut self, already_open: usize) {
-        let follows_a_word = self.word.is_some();
-        if self.word.as_ref().is_some_and(opens_an_array) {
+        let opens_an_array = self.word.as_ref().is_some_and(opens_an_array);
+        let opens_a_glob =
+            self.word.as_ref().is_some_and(ends_as_a_glob) && !self.begins_a_command();
+        let names_a_function = self.word.is_some() && self.closes_at_once();
+        if opens_an_array && !self.only_finds_its_end {
             let items = self.array_ahead();
             self.word().array = Some(items);
         }
-        if let Some(word) = &mut self.word {
+        if (opens_an_array || opens_a_glob || names_a_function)
+            && let Some(word) = &mut self.word
+        {
             word.is_data |= !is_assignment(word);
         }
         self.end_word();
-        if follows_a_word || self.peek(1) == Some('(') {
+        if opens_an_array || opens_a_glob || self.opens_arithmetic() {
             self.data_since_paren.get_or_insert(already_open);
         }
+    }
+
+    fn closes_at_once(&self) -> bool {
+        self.chars
+            .iter()
+            .skip(self.at + 1)
+            .find(|c| !matches!(c, ' ' | '\t'))
+            == Some(&')')
+    }
+
+    fn opens_arithmetic(&mut self) -> bool {
+        let follows_a_redirect = self
+            .at
+            .checked_sub(1)
+            .is_some_and(|before| matches!(self.chars[before], '<' | '>' | '='));
+        if self.only_finds_its_end || self.peek(1) != Some('(') || follows_a_redirect {
+            return false;
+        }
+        let mut inside = Lexer::finding_only_its_end(std::mem::take(&mut self.chars), self.at + 2);
+        let is_closed = inside.scan_to_closing_paren();
+        let closes_twice = is_closed && inside.peek(0) == Some(')');
+        self.chars = inside.chars;
+        closes_twice
     }
 
     fn close_paren(&mut self, still_open: usize) {
@@ -344,19 +393,20 @@ impl Lexer {
 
     fn take_substitution(&mut self) {
         let start = self.at + 2;
-        let mut inside = Lexer::new(std::mem::take(&mut self.chars), start);
+        let mut inside = Lexer::finding_only_its_end(std::mem::take(&mut self.chars), start);
         let closed = inside.scan_to_closing_paren();
         self.chars = inside.chars;
         self.at = inside.at;
         self.is_cut_off |= inside.is_cut_off || !closed;
         let script_end = if closed { self.at - 1 } else { self.at };
         let script: String = self.chars[start..script_end].iter().collect();
+        let holds_commands = self.only_finds_its_end || !is_arithmetic(&script);
         let word = self.word();
         word.text.push_str("$(");
         word.text.push_str(&script);
         if closed {
             word.text.push(')');
-            if !is_arithmetic(&script) {
+            if holds_commands {
                 word.substitutions.push(script);
             }
         }
@@ -528,6 +578,13 @@ impl Lexer {
                         self.at += 1;
                     }
                 }
+                '(' if self
+                    .word
+                    .as_ref()
+                    .is_some_and(|word| self.ends_a_case_head(word)) =>
+                {
+                    self.end_word();
+                }
                 '(' | ')' if self.is_in_a_pattern() => {
                     if c == '(' && self.word.is_some() {
                         self.at += 1;
@@ -562,6 +619,7 @@ impl Lexer {
                         }
                         _ => {
                             self.end_word();
+                            self.in_a_test = false;
                             if self.cases.last() == Some(&CasePart::Body)
                                 && matches!(self.peek(1), Some(';' | '&'))
                             {
@@ -755,7 +813,11 @@ fn shown(word: &Word) -> String {
 }
 
 fn is_arithmetic(script: &str) -> bool {
-    script.starts_with('(') && script.ends_with(')')
+    if !script.starts_with('(') {
+        return false;
+    }
+    let mut inside = Lexer::finding_only_its_end(script.chars().collect(), 1);
+    inside.scan_to_closing_paren() && inside.at == inside.chars.len()
 }
 
 fn is_variable_name(name: &str) -> bool {
@@ -776,6 +838,10 @@ fn comes_before_the_program(word: &Word) -> bool {
 
 fn opens_an_array(word: &Word) -> bool {
     !word.quoted && word.text.ends_with('=') && assigned_by(&word.text).is_some()
+}
+
+fn ends_as_a_glob(word: &Word) -> bool {
+    word.text.ends_with(['?', '*', '+', '@', '!'])
 }
 
 fn is_keyword(word: &Word) -> bool {
@@ -1052,6 +1118,12 @@ impl Simple {
             .is_some_and(|word| word.is_pattern || (word.is_data && word.array.is_none()))
     }
 
+    pub fn only_sets_variables(&self) -> bool {
+        self.words
+            .iter()
+            .all(|word| assigned_by(&word.text).is_some())
+    }
+
     pub fn words_as_data(&self) -> Vec<&str> {
         self.words
             .iter()
@@ -1220,6 +1292,7 @@ const WRAPPER_FLAGS_WITH_A_VALUE: [(&str, &[&str]); 4] = [
     ("nice", &["-n", "--adjustment"]),
 ];
 const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
+const TIME_FLAG: &str = "-p";
 const TEST_OPENS: &str = "[[";
 const TEST_CLOSES: &str = "]]";
 
@@ -1864,6 +1937,14 @@ mod tests {
         assert_eq!(named("rg out"), Vec::<String>::new());
         assert_eq!(named("echo out"), Vec::<String>::new());
         assert_eq!(named("do cat out"), ["out"]);
+    }
+
+    #[test]
+    fn parentheses_left_open_many_times_are_read_without_starting_over_at_each() {
+        for opens in ["((", "a=(", "$((", "(($(", "f("] {
+            let command = format!("{} git status", opens.repeat(60));
+            assert!(!pipelines(&command).is_empty(), "{opens}");
+        }
     }
 
     #[test]

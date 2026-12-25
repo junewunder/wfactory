@@ -118,6 +118,9 @@ fn gh_is_found_wherever_the_shell_would_run_it() {
             "flock lockfile gh issue view 7",
             "python3 -c \"import subprocess; subprocess.run(['gh', 'issue', 'view', '7'])\"",
             "eval 'gh issue view 7'",
+            "!(gh issue view 7)",
+            "if !(gh issue view 7); then echo no; fi",
+            "((gh issue view 7) || true)",
         ],
         &["runs gh"],
     );
@@ -179,6 +182,8 @@ fn a_github_address_counts_where_a_program_could_go_to_it() {
             "wget raw.githubusercontent.com/o/r/main/a.rs",
             "git clone git@github.com:o/r.git",
             "u=https://github.com/o/r; curl $u",
+            "u+=https://github.com/o/r; curl $u",
+            "read u; u+=https://github.com/o/r; curl $u",
             "echo https://github.com/o/r | xargs curl",
             "python3 -c \"urlopen('https://github.com/o/r')\"",
             "xargs curl <<EOF\nhttps://github.com/o/r\nEOF",
@@ -293,6 +298,10 @@ fn a_path_out_of_the_tree_is_found_however_it_is_spelled() {
             "perl -pe 's/a/b/' ../../../src/a.rs",
             "perl ../../../src/a.rs",
             "p=/w/factory/src/a.rs; cat $p",
+            "f+=/w/factory/src/a.rs; cat $f",
+            "read f; f+=/w/factory/src/a.rs; cat $f",
+            "f+=(/w/factory/src/a.rs); cat \"${f[@]}\"",
+            "f=([x]=/w/factory/src/a.rs); cat \"${f[x]}\"",
             "bash <<< 'cat /w/factory/src/a.rs'",
             "find /w/factory/src/a.rs -exec cat {} +",
         ],
@@ -405,6 +414,7 @@ fn the_landed_revision_is_found_in_any_input_by_enough_of_its_digits() {
     for (tool, input) in [
         ("Bash", format!("git show {LANDED}^:src/a.rs")),
         ("Bash", format!("echo {}", &LANDED[..7])),
+        ("Bash", format!("read s; s+={LANDED}; git show $s")),
         (
             "Grep",
             format!(r#"{{"pattern":"{}"}}"#, LANDED[..12].to_uppercase()),

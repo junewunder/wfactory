@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use super::{
     InlineScript, SEARCHES, Simple, WRAPPER_FLAGS_WITH_A_VALUE, WRAPPERS, Word, git, is_duration,
@@ -26,7 +27,13 @@ const SEARCHES_WITH_A_SCRIPT: [&str; 2] = ["jq", "awk"];
 const STARTS_ELSEWHERE: [&str; 2] = ["-C", "--chdir"];
 
 pub type Variables = BTreeMap<String, String>;
-type Held = BTreeMap<String, Vec<String>>;
+type Held = BTreeMap<String, Vec<Value>>;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Value {
+    text: String,
+    quoted: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Item {
@@ -60,8 +67,34 @@ pub struct Ran {
 pub struct Set {
     pub name: String,
     pub value: Option<Vec<String>>,
+    pub written: Vec<String>,
     pub exported: bool,
     pub lasts: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Setting {
+    name: String,
+    value: Option<Vec<Value>>,
+    written: Vec<String>,
+    exported: bool,
+    lasts: bool,
+}
+
+impl From<Setting> for Set {
+    fn from(setting: Setting) -> Set {
+        Set {
+            name: setting.name,
+            value: setting.value.map(texts_of),
+            written: setting.written,
+            exported: setting.exported,
+            lasts: setting.lasts,
+        }
+    }
+}
+
+fn texts_of(values: Vec<Value>) -> Vec<String> {
+    values.into_iter().map(|value| value.text).collect()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -80,7 +113,7 @@ struct Reading {
     ran: Option<Ran>,
     typed: String,
     before_the_program: Vec<String>,
-    sets: Vec<Set>,
+    sets: Vec<Setting>,
     held: Held,
 }
 
@@ -89,7 +122,7 @@ impl From<Variables> for Scope {
         Scope {
             held: variables
                 .into_iter()
-                .map(|(name, value)| (name, vec![value]))
+                .map(|(name, text)| (name, vec![Value { text, quoted: true }]))
                 .collect(),
             outside: Vec::new(),
         }
@@ -98,7 +131,10 @@ impl From<Variables> for Scope {
 
 impl Scope {
     pub fn value(&self, name: &str) -> Option<&str> {
-        self.held.get(name)?.first().map(String::as_str)
+        self.held
+            .get(name)?
+            .first()
+            .map(|value| value.text.as_str())
     }
 
     pub fn ran(&self, simple: &Simple) -> Option<Ran> {
@@ -106,7 +142,7 @@ impl Scope {
     }
 
     pub fn sets(&self, simple: &Simple) -> Vec<Set> {
-        self.read(simple).sets
+        self.read(simple).sets.into_iter().map(Set::from).collect()
     }
 
     pub fn enter(&mut self, simple: &Simple) {
@@ -129,7 +165,7 @@ impl Scope {
     }
 
     pub fn follow(&mut self, simple: &Simple) {
-        for set in self.sets(simple) {
+        for set in self.read(simple).sets {
             if set.lasts {
                 hold(&mut self.held, &set);
             }
@@ -219,11 +255,10 @@ impl Scope {
         }
         match &reading.ran {
             None => reading.sets.iter_mut().for_each(|set| set.lasts = true),
-            Some(ran) => reading.sets.extend(ran.names_it_sets().map(|name| Set {
+            Some(ran) => reading.sets.extend(ran.names_it_sets().map(|name| Setting {
                 name: name.clone(),
-                value: None,
-                exported: false,
                 lasts: true,
+                ..Setting::default()
             })),
         }
         reading
@@ -256,7 +291,7 @@ impl Scope {
     }
 }
 
-fn hold(held: &mut Held, set: &Set) {
+fn hold(held: &mut Held, set: &Setting) {
     match &set.value {
         Some(value) => held.insert(set.name.clone(), value.clone()),
         None => held.remove(&set.name),
@@ -277,7 +312,7 @@ pub fn program_named(text: &str) -> String {
         .to_owned()
 }
 
-fn set_by(word: &Word, held: &Held) -> Option<Set> {
+fn set_by(word: &Word, held: &Held) -> Option<Setting> {
     let (name, _) = assigned_by(&word.text)?;
     let appends = word.text[name.len()..].starts_with('+');
     let given = match &word.array {
@@ -286,44 +321,76 @@ fn set_by(word: &Word, held: &Held) -> Option<Set> {
             .given(held, Unquoted::Whole)
             .first()
             .and_then(|word| assigned_by(&word.text))
-            .map(|(_, value)| vec![value.to_owned()]),
+            .map(|(_, value)| {
+                vec![Value {
+                    text: value.to_owned(),
+                    quoted: word.quoted,
+                }]
+            }),
+    };
+    let written = match (&given, &word.array) {
+        (Some(given), _) => texts_of(given.clone()),
+        (None, Some(items)) => values_with_keys(items, held),
+        (None, None) => Vec::new(),
     };
     let value = match (given, held.get(name).filter(|_| appends)) {
         (Some(given), Some(before)) => Some(appended(before, given, word.array.is_some())),
         (Some(given), None) if !appends => Some(given),
         _ => None,
     };
-    Some(Set {
+    Some(Setting {
         name: name.to_owned(),
         value,
-        exported: false,
-        lasts: false,
+        written,
+        ..Setting::default()
     })
 }
 
-fn items_of(items: &[Word], held: &Held) -> Option<Vec<String>> {
-    let has_keys = items
-        .iter()
-        .any(|item| item.text.starts_with('[') && item.text.contains("]="));
+const ENDS_A_KEY: &str = "]=";
+
+fn after_its_key(item: &str) -> Option<&str> {
+    let (_, value) = item.strip_prefix('[')?.split_once(ENDS_A_KEY)?;
+    Some(value)
+}
+
+fn items_of(items: &[Word], held: &Held) -> Option<Vec<Value>> {
+    let has_keys = items.iter().any(|item| after_its_key(&item.text).is_some());
     (!has_keys).then(|| {
         items
             .iter()
             .flat_map(|item| item.given(held, Unquoted::Split))
-            .map(|word| word.text)
+            .map(|word| Value {
+                text: word.text,
+                quoted: word.quoted,
+            })
             .collect()
     })
 }
 
-fn appended(before: &[String], given: Vec<String>, as_items: bool) -> Vec<String> {
+fn values_with_keys(items: &[Word], held: &Held) -> Vec<String> {
+    items
+        .iter()
+        .flat_map(|item| item.given(held, Unquoted::Whole))
+        .map(|word| match after_its_key(&word.text) {
+            Some(value) => value.to_owned(),
+            None => word.text,
+        })
+        .collect()
+}
+
+fn appended(before: &[Value], given: Vec<Value>, as_items: bool) -> Vec<Value> {
     let mut value = before.to_vec();
     match value.first_mut() {
-        Some(first) if !as_items => first.push_str(&given.concat()),
+        Some(first) if !as_items => {
+            first.quoted |= given.iter().any(|value| value.quoted);
+            first.text.push_str(&texts_of(given).concat());
+        }
         _ => value.extend(given),
     }
     value
 }
 
-fn declared_by(program: &str, words: &[Word], held: &mut Held) -> Vec<Set> {
+fn declared_by(program: &str, words: &[Word], held: &mut Held) -> Vec<Setting> {
     let exported = program == EXPORT
         || words.iter().any(|word| {
             word.text.starts_with('-') && !word.text.starts_with("--") && word.text.contains('x')
@@ -331,16 +398,16 @@ fn declared_by(program: &str, words: &[Word], held: &mut Held) -> Vec<Set> {
     let mut sets = Vec::new();
     for word in words {
         let named = || {
-            is_variable_name(&word.text).then(|| Set {
+            is_variable_name(&word.text).then(|| Setting {
                 name: word.text.clone(),
                 value: held.get(&word.text).cloned(),
-                exported,
                 lasts: true,
+                ..Setting::default()
             })
         };
         if let Some(set) = set_by(word, held).or_else(named) {
             hold(held, &set);
-            sets.push(Set { exported, ..set });
+            sets.push(Setting { exported, ..set });
         }
     }
     sets
@@ -368,9 +435,22 @@ enum Unquoted {
 }
 
 enum WordPart<'a> {
-    Text(Cow<'a, str>),
-    SplitBySh(&'a str),
+    Text { text: Cow<'a, str>, quoted: bool },
+    SplitBySh { text: &'a str, quoted: bool },
     NextWord,
+}
+
+#[derive(Default)]
+struct Built {
+    text: String,
+    quoted: bool,
+}
+
+impl Built {
+    fn push(&mut self, text: &str, quoted: bool) {
+        self.text.push_str(text);
+        self.quoted |= quoted;
+    }
 }
 
 impl Word {
@@ -380,19 +460,21 @@ impl Word {
         }
         let mut words = Vec::new();
         let begins_with_a_word = self.quoted || unquoted == Unquoted::Whole;
-        let mut word = begins_with_a_word.then(String::new);
+        let mut word = begins_with_a_word.then(Built::default);
         for part in self.parts(held, unquoted) {
             match part {
-                WordPart::Text(text) if text.is_empty() => {}
-                WordPart::Text(text) => word.get_or_insert_default().push_str(&text),
-                WordPart::NextWord => words.extend(word.replace(String::new())),
-                WordPart::SplitBySh(value) => {
-                    for (at, piece) in value.split(SH_SPLITS_AT).enumerate() {
+                WordPart::Text { text, .. } if text.is_empty() => {}
+                WordPart::Text { text, quoted } => {
+                    word.get_or_insert_default().push(&text, quoted);
+                }
+                WordPart::NextWord => words.extend(word.replace(Built::default())),
+                WordPart::SplitBySh { text, quoted } => {
+                    for (at, piece) in text.split(SH_SPLITS_AT).enumerate() {
                         if at > 0 {
                             words.extend(word.take());
                         }
                         if !piece.is_empty() {
-                            word.get_or_insert_default().push_str(piece);
+                            word.get_or_insert_default().push(piece, quoted);
                         }
                     }
                 }
@@ -401,9 +483,9 @@ impl Word {
         words.extend(word);
         words
             .into_iter()
-            .map(|text| Word {
+            .map(|Built { text, quoted }| Word {
+                quoted: quoted || (self.quoted && text.is_empty()),
                 text,
-                quoted: self.quoted,
                 ..Word::default()
             })
             .collect()
@@ -426,11 +508,19 @@ impl Word {
                 continue;
             };
             let splits = unquoted == Unquoted::Split && !used.in_double_quotes;
-            let whole_or_split = |value: &'a String| {
+            let whole_or_split = |value: &'a Value| {
+                let quoted = match used.item {
+                    Item::Nth(_) => self.quoted && value.quoted,
+                    Item::Each | Item::AllAsOne => value.quoted,
+                };
+                let text = value.text.as_str();
                 if splits {
-                    WordPart::SplitBySh(value)
+                    WordPart::SplitBySh { text, quoted }
                 } else {
-                    WordPart::Text(Cow::Borrowed(value))
+                    WordPart::Text {
+                        text: Cow::Borrowed(text),
+                        quoted,
+                    }
                 }
             };
             let mut given = Vec::new();
@@ -440,7 +530,10 @@ impl Word {
                     None => continue,
                 },
                 Item::AllAsOne if used.in_double_quotes => {
-                    given.push(WordPart::Text(Cow::Owned(items.join(" "))));
+                    given.push(WordPart::Text {
+                        text: Cow::Owned(texts_of(items.clone()).join(" ")),
+                        quoted: true,
+                    });
                 }
                 Item::Each | Item::AllAsOne => {
                     for (at, value) in items.iter().enumerate() {
@@ -451,14 +544,19 @@ impl Word {
                     }
                 }
             }
-            parts.push(WordPart::Text(Cow::Borrowed(
-                &self.text[copied..used.at.start],
-            )));
+            parts.push(self.literally(copied..used.at.start));
             parts.extend(given);
             copied = used.at.end;
         }
-        parts.push(WordPart::Text(Cow::Borrowed(&self.text[copied..])));
+        parts.push(self.literally(copied..self.text.len()));
         parts
+    }
+
+    fn literally(&self, at: Range<usize>) -> WordPart<'_> {
+        WordPart::Text {
+            text: Cow::Borrowed(&self.text[at]),
+            quoted: self.quoted,
+        }
     }
 }
 
@@ -594,10 +692,15 @@ mod tests {
                 scope.follow(simple);
             }
             for (name, held) in case.sets {
-                let found = scope.held.get(*name).map(Vec::as_slice);
+                let found = scope.held.get(*name).cloned().map(super::texts_of);
                 match held {
                     Held::Items(items) => {
-                        assert_eq!(found.unwrap_or_default(), *items, "{}", case.command);
+                        assert_eq!(
+                            found.as_deref().unwrap_or_default(),
+                            *items,
+                            "{}",
+                            case.command
+                        );
                     }
                     Held::Unknown => assert_eq!(found, None, "{name}: {}", case.command),
                 }
@@ -612,6 +715,56 @@ mod tests {
             let last = ran.last().unwrap();
             assert_eq!(last.program, "$run", "{command}");
             assert_eq!(last.paths_named, ["a.out"], "{command}");
+        }
+    }
+
+    #[test]
+    fn what_is_written_is_told_also_when_the_whole_value_is_unknown() {
+        for (command, value, written) in [
+            ("f=a", Some(vec!["a"]), vec!["a"]),
+            ("f+=a", None, vec!["a"]),
+            ("f+=(a b)", None, vec!["a", "b"]),
+            ("f=([x]=a [y]='b c')", None, vec!["a", "b c"]),
+            ("export f+=a", None, vec!["a"]),
+            ("read f", None, vec![]),
+        ] {
+            let simple = &pipelines(command)[0].commands[0];
+            let [set] = &Scope::default().sets(simple)[..] else {
+                panic!("{command}");
+            };
+            let told = set.value.as_deref();
+            assert_eq!(
+                told.map(|told| told.iter().map(String::as_str).collect()),
+                value
+            );
+            assert_eq!(set.written, written, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_search_given_by_an_array_names_the_paths_the_same_search_written_out_does() {
+        for (by_array, written_out) in [
+            ("a=(-n x src); grep \"${a[@]}\"", "grep -n x src"),
+            ("a=(-n x src); grep ${a[@]}", "grep -n x src"),
+            ("a=(-n); a+=(x src); grep \"${a[@]}\"", "grep -n x src"),
+            ("a=(-n); grep \"${a[@]}\" x src", "grep -n x src"),
+            (
+                "a=(-n); b=(\"${a[@]}\" x src); grep \"${b[@]}\"",
+                "grep -n x src",
+            ),
+            ("a=(-n); grep \"${a[0]}\" x src", "grep -n x src"),
+            (
+                "a=(-c -- '-x' src); grep \"${a[@]}\"",
+                "grep -c -- '-x' src",
+            ),
+            ("a=(-c -- '-x' src); grep ${a[@]}", "grep -c -- '-x' src"),
+            ("a=(-e x src lib); grep \"${a[@]}\"", "grep -e x src lib"),
+        ] {
+            let named = |command: &str| {
+                let ran = everything_ran(&pipelines(command), Variables::new());
+                ran[0].paths_named.clone()
+            };
+            assert_eq!(named(by_array), named(written_out), "{by_array}");
         }
     }
 

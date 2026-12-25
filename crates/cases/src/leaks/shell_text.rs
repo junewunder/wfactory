@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use wf::report::shell::{
-    Pipeline, Ran, SEARCHES, Scope, Simple, SubmitCommand, assigned_by, git::GitWords, pipelines,
-    program_named,
+    Pipeline, Ran, SEARCHES, Scope, Set, Simple, SubmitCommand, assigned_by, git::GitWords,
+    pipelines, program_named,
 };
 
 use super::bounds::{Bounds, Reason, marks_in, names_github, normal};
@@ -258,7 +258,7 @@ impl<'a> ShellText<'a> {
             scope.enter(simple);
             for set in scope.sets(simple) {
                 self.reaches.may_run_another_program |= changes_what_runs(&set.name);
-                for value in set.value.iter().flatten().filter(|value| !value.is_empty()) {
+                for value in texts_of(&set).filter(|value| !value.is_empty()) {
                     self.names(value);
                     self.names_landed(value);
                     if may_act_on_a_variable {
@@ -275,15 +275,11 @@ impl<'a> ShellText<'a> {
             if set.exported {
                 self.exported.insert(set.name.clone());
             }
-            let Some(value) = set.value else {
-                continue;
-            };
-            let holds = value
-                .iter()
+            let holds = texts_of(&set)
                 .any(|value| names_github(value) || uses_any(value, &self.holding_an_address));
             if holds {
                 self.holding_an_address.insert(set.name);
-            } else if !self.scope.is_in_a_subshell() {
+            } else if set.value.is_some() && !self.scope.is_in_a_subshell() {
                 self.holding_an_address.remove(&set.name);
             }
         }
@@ -596,6 +592,10 @@ impl<'a> ShellText<'a> {
             None => word.to_owned(),
         }
     }
+}
+
+fn texts_of(set: &Set) -> impl Iterator<Item = &String> {
+    set.value.iter().flatten().chain(&set.written)
 }
 
 fn acts_on_what_it_is_fed(git: &GitWords<'_>) -> bool {

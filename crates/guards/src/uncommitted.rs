@@ -56,6 +56,8 @@ pub fn guard() -> Guard {
                 "git rm -rf old",
                 "git clean -fd -ename",
                 "bash -c 'git clean -fdx'",
+                "!(git reset --hard)",
+                "((git reset --hard) || true)",
             ]
             .map(Example::runs)
             .into(),

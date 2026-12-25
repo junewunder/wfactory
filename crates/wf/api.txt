@@ -1468,6 +1468,7 @@ field report::shell::Set::exported: bool
 field report::shell::Set::lasts: bool
 field report::shell::Set::name: String
 field report::shell::Set::value: Option<Vec<String>>
+field report::shell::Set::written: Vec<String>
 field report::shell::ToldByExit::folder: Option<std::path::PathBuf>
 field report::shell::ToldByExit::other_means_it_failed: bool
 field report::shell::ToldByExit::ran: report::shell::Ran
@@ -2824,6 +2825,7 @@ fn report::shell::Scope::value(&self, &str) -> Option<&str>, in impl report::she
 fn report::shell::Simple::changes_directory_to(&self) -> Option<String>, in impl report::shell::Simple
 fn report::shell::Simple::inline_script(&self) -> Option<report::shell::InlineScript>, in impl report::shell::Simple
 fn report::shell::Simple::is_only_data(&self) -> bool, in impl report::shell::Simple
+fn report::shell::Simple::only_sets_variables(&self) -> bool, in impl report::shell::Simple
 fn report::shell::Simple::program_and_arguments(&self) -> Vec<&str>, in impl report::shell::Simple
 fn report::shell::Simple::program_and_arguments_after_keywords_and_assignments(&self) -> Vec<&str>, in impl report::shell::Simple
 fn report::shell::Simple::shape(&self) -> String, in impl report::shell::Simple
