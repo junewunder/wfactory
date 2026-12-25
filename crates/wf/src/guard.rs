@@ -1,7 +1,10 @@
+mod by_name;
 pub(crate) mod packs;
 mod past;
 pub(crate) mod refusals;
 pub(crate) mod standing;
+pub(crate) mod watched_calls;
+pub(crate) mod ways;
 
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
@@ -13,7 +16,7 @@ use anyhow::Context;
 use globset::GlobBuilder;
 use jiff::Timestamp;
 
-use self::packs::InForce;
+use self::packs::{InForce, Way};
 use self::refusals::{RefusedCall, Settled};
 use self::standing::Tried;
 use crate::hand::Hand;
@@ -30,9 +33,12 @@ use crate::report::shell::{
 pub use self::packs::Pack;
 pub use self::past::{CheckoutsThen, InThePast};
 pub use self::refusals::{DIR as REFUSALS_DIR, KeptRefusals, forget_refusals, kept_refusals};
+pub use self::ways::DIR as WAYS_DIR;
 pub use crate::install::{HOOK_LAUNCHER, HOOK_LAUNCHER_MARK, where_it_is_or_would_be};
 
 pub(crate) const FIRED_EVENT: &str = "guard.fired";
+pub(crate) const BROKE_EVENT: &str = "guard.broke";
+pub(crate) const WATCHED_CALL_ENDED_EVENT: &str = "guard.watched_call_ended";
 const SOFTENED: &str =
     "The call goes through: this guard would refuse it, but the factory has it only warn.";
 const PASSES_AGAIN: &str = "Sent again, the same call passes.";
@@ -457,12 +463,15 @@ fn how_a_person_allows(code: &str, factory: &str) -> String {
 }
 
 pub(crate) fn that_only_a_person_allows(programs: &[&str]) -> Guard {
-    let arguments = ["guards", "allow"];
-    let by_cargo = CommandLine::new("cargo", &["run", "--", "guards", "allow"]);
-    let commands = programs
-        .iter()
-        .map(|program| CommandLine::new(program, &arguments))
-        .chain([by_cargo])
+    let commands = ["allow", "watch"]
+        .into_iter()
+        .flat_map(|loosens| {
+            let by_cargo = CommandLine::new("cargo", &["run", "--", "guards", loosens]);
+            programs
+                .iter()
+                .map(move |program| CommandLine::new(program, &["guards", loosens]))
+                .chain([by_cargo])
+        })
         .collect();
     let program = programs.first().copied().unwrap_or_default();
     let each = |forms: &[&str]| {
@@ -477,7 +486,7 @@ pub(crate) fn that_only_a_person_allows(programs: &[&str]) -> Guard {
         answer: Answer::Refuse,
         advice: Advice {
             reason: String::from(
-                "Only a person lets a refused call through, never the session it was refused to.",
+                "Only a person lets a refused call through or has a guard only watch, never a session the guard holds.",
             ),
             instead: String::from(
                 "Ask the person to type this command in a terminal of their own, or do what the refusal named in place of the call.",
@@ -489,9 +498,12 @@ pub(crate) fn that_only_a_person_allows(programs: &[&str]) -> Guard {
                 "cd a && ./target/release/PROGRAM --json guards allow k7qmx --for 2h",
                 "sh -c 'PROGRAM guards allow k7qmx'",
                 "cargo run -q -p harness -- guards allow k7qmx",
+                "PROGRAM guards watch no-fold --why 'in the way'",
+                "cargo run -q -p harness -- guards watch no-fold",
             ]),
             let_through: each(&[
                 "PROGRAM guards allow-list",
+                "PROGRAM guards watched",
                 "PROGRAM status",
                 "echo 'PROGRAM guards allow k7qmx'",
                 "git commit -m 'Say when to type PROGRAM guards allow'",
@@ -505,13 +517,27 @@ pub(crate) fn that_only_a_person_allows(programs: &[&str]) -> Guard {
 
 struct Broken<'g> {
     guard: &'g Guard,
+    is_watching: bool,
     failure: Failure,
     took: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WatchedCall {
+    pub id: String,
+    is_refused: bool,
+}
+
+impl WatchedCall {
+    pub fn may_run(&self) -> bool {
+        !self.is_refused
+    }
 }
 
 pub(crate) struct Judged<'g> {
     guards: &'g [InForce],
     fired: Vec<Fired<'g>>,
+    watching: Vec<Fired<'g>>,
     broken: Vec<Broken<'g>>,
     limit: Duration,
 }
@@ -556,14 +582,20 @@ impl<'g> Judging<'g> {
         let mut judged = Judged {
             guards: self.guards,
             fired: Vec::new(),
+            watching: Vec::new(),
             broken: Vec::new(),
             limit: self.limit,
         };
-        for (InForce { guard, softened }, said) in self.guards.iter().zip(self.asking.said()) {
+        for (InForce { guard, way }, said) in self.guards.iter().zip(self.asking.said()) {
             match said.answer {
                 Ok(None) => {}
+                Ok(Some(found)) if *way == Way::Watching => judged.watching.push(Fired {
+                    guard,
+                    found,
+                    would_refuse_unsoftened: false,
+                }),
                 Ok(Some(mut found)) => {
-                    let would_refuse_unsoftened = *softened && found.answer.refuses();
+                    let would_refuse_unsoftened = *way == Way::Softened && found.answer.refuses();
                     if would_refuse_unsoftened {
                         found.answer = Answer::Warn;
                     }
@@ -575,6 +607,7 @@ impl<'g> Judging<'g> {
                 }
                 Err(failure) => judged.broken.push(Broken {
                     guard,
+                    is_watching: *way == Way::Watching,
                     failure,
                     took: said.took,
                 }),
@@ -612,7 +645,14 @@ impl Judged<'_> {
     }
 
     pub(crate) fn has_nothing_to_log(&self) -> bool {
-        self.fired.is_empty() && self.broken.is_empty()
+        self.fired.is_empty() && self.watching.is_empty() && self.broken.is_empty()
+    }
+
+    pub(crate) fn watched_call(&self, is_refused: bool, now: Timestamp) -> Option<WatchedCall> {
+        (!self.watching.is_empty()).then(|| WatchedCall {
+            id: crate::uuid_v7(now).to_string(),
+            is_refused,
+        })
     }
 
     pub(crate) fn settled(&self, event: &Event, state_dir: &Path, now: Timestamp) -> Settled {
@@ -659,7 +699,13 @@ impl Judged<'_> {
         }
     }
 
-    pub(crate) fn log(&self, event: &Event, settled: &Settled, state_dir: &Path) {
+    pub(crate) fn log(
+        &self,
+        event: &Event,
+        settled: &Settled,
+        watched: Option<&WatchedCall>,
+        state_dir: &Path,
+    ) {
         let keeps_words = lane::forgotten_on_request(state_dir, &event.session).is_none();
         let call = words_kept(event, state_dir);
         for Fired { guard, .. } in &self.fired {
@@ -672,7 +718,9 @@ impl Judged<'_> {
                 );
             }
         }
-        for Fired { guard, found, .. } in self.heard(settled) {
+        let heard = self.heard(settled).map(|fired| (fired, None));
+        let watching = self.watching.iter().map(|fired| (fired, watched));
+        for (Fired { guard, found, .. }, watched) in heard.chain(watching) {
             let answer: &str = found.answer.into();
             tracing::info!(
                 name: "guard.fired",
@@ -685,6 +733,9 @@ impl Judged<'_> {
                 effect = event.step.map(|step| step.effect),
                 call,
                 instead = keeps_words.then_some(found.advice.instead.as_str()),
+                watching = watched.map(|_| true),
+                watched = watched.map(|call| call.id.as_str()),
+                refused_by_another = watched.map(|call| call.is_refused),
                 "guard.fired"
             );
         }
@@ -692,6 +743,7 @@ impl Judged<'_> {
             tracing::warn!(
                 name: "guard.broke",
                 guard = broken.guard.name,
+                watching = broken.is_watching.then_some(true),
                 why = self.why(broken),
                 took_ms = u64::try_from(broken.took.as_millis()).unwrap_or(u64::MAX),
                 "guard.broke"
@@ -717,6 +769,7 @@ pub(crate) fn follow_commands(
         let has_spoken = judged
             .fired
             .iter()
+            .chain(&judged.watching)
             .any(|fired| fired.guard.name == guard.name);
         let followed = Followed {
             event,

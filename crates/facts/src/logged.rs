@@ -253,7 +253,11 @@ impl Log {
     }
 
     fn read_guards(&mut self, reader: &Reader) -> anyhow::Result<()> {
+        let only_watched = |row: &EventRow| row.fields["watching"] == true;
         for row in reader.events(&named(GUARD_FIRED))? {
+            if only_watched(&row) {
+                continue;
+            }
             if let Some((session, guard)) =
                 text(&row.fields, "session").zip(text(&row.fields, "guard"))
             {

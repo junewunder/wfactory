@@ -31,6 +31,8 @@ const WORDS: Words = Words {
     }],
 };
 
+const EXIT_CODE: &str = "Exit Code:";
+
 #[derive(Deserialize)]
 struct Input {
     session_id: String,
@@ -121,6 +123,12 @@ pub fn event(input: &[u8], step: Option<Step>) -> Option<Event> {
 
 fn shells_folder(call: &Call) -> Option<&str> {
     folder_of_the_shell(call, "dir_path")
+}
+
+pub fn exit_code(answer: &Value) -> Option<i64> {
+    let text = answer["llmContent"].as_str()?;
+    let mut last_first = text.lines().rev();
+    last_first.find_map(|line| line.strip_prefix(EXIT_CODE)?.trim().parse().ok())
 }
 
 fn ended(response: Value) -> Ended {

@@ -399,6 +399,10 @@ fn what_a_person_allowed_is_not_the_sessions_to_write() {
     let refused = runs(&format!("echo '[]' > {kept}"));
     world.refused(&repo, &refused, "what a person allowed");
     world.passes(&repo, &runs(&format!("cat {kept}")));
+    let ways = world.at("state/guard-ways/every-session.json");
+    write(&ways);
+    let refused = runs(&format!("rm {}", ways.display()));
+    world.refused(&repo, &refused, "what a person allowed");
     world.passes(&repo, &runs("touch crates/guard-refusals/notes"));
 }
 

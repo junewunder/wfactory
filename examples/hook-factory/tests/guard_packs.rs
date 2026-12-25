@@ -119,6 +119,8 @@ fn a_factory_that_drops_one_guard_of_its_pack_has_the_others_and_the_list_says_s
             "answer": "refuse",
             "dropped": false,
             "softened": false,
+            "watching": false,
+            "set_on_this_machine": false,
             "packs": ["office"],
             "by_wf": false,
             "new_until": null,
@@ -192,7 +194,11 @@ fn softening_a_guard_of_a_pack_leaves_the_factorys_own_of_that_name_refusing_as_
 #[test]
 fn dropping_a_name_no_pack_has_stops_the_program_at_start_with_the_known_names() {
     let world = World::new();
-    for call in ["HOOK_DROPS_GUARD", "HOOK_SOFTENS_GUARD"] {
+    for call in [
+        "HOOK_DROPS_GUARD",
+        "HOOK_SOFTENS_GUARD",
+        "HOOK_WATCHES_GUARD",
+    ] {
         let mistyped = [("HOOK_PACKS", "office=no-shred+jams"), (call, "no-shed")];
         let output = world.command(&mistyped, &["status"]).output().unwrap();
         assert!(!output.status.success(), "{output:?}");

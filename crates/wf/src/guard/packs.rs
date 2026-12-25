@@ -5,7 +5,9 @@ use std::path::Path;
 
 use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
 
+use super::ways::Ways;
 use super::{Answer, Guard};
 
 const SEEN_FILE: &str = "guard-packs.json";
@@ -24,6 +26,7 @@ pub(crate) struct Declared {
     packs: BTreeSet<String>,
     dropped: BTreeSet<String>,
     softened: BTreeSet<String>,
+    watched: BTreeSet<String>,
     in_force: Vec<Guard>,
 }
 
@@ -36,7 +39,16 @@ pub(crate) struct DeclaredGuard {
 #[derive(Debug, Clone)]
 pub(crate) struct InForce {
     pub guard: Guard,
-    pub softened: bool,
+    pub way: Way,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::Display)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum Way {
+    Strict,
+    Softened,
+    Watching,
 }
 
 type SeenSince = BTreeMap<String, BTreeMap<String, Option<Timestamp>>>;
@@ -82,31 +94,83 @@ impl Declared {
         self.choose();
     }
 
+    pub fn watch_one(&mut self, name: &str) {
+        self.watched.insert(name.to_owned());
+        self.choose();
+    }
+
     fn choose(&mut self) {
         self.in_force = self
-            .to_judge()
-            .map(
-                |InForce {
-                     mut guard,
-                     softened,
-                 }| {
-                    if softened {
-                        guard.answer = Answer::Warn;
-                    }
-                    guard
-                },
-            )
+            .to_judge(&Ways::default())
+            .map(|InForce { mut guard, way }| {
+                if way == Way::Softened {
+                    guard.answer = Answer::Warn;
+                }
+                guard
+            })
             .collect();
     }
 
-    pub fn to_judge(&self) -> impl Iterator<Item = InForce> {
+    fn not_dropped(&self) -> impl Iterator<Item = &DeclaredGuard> {
         self.all
             .iter()
             .filter(|declared| !self.is_dropped(declared))
-            .map(|declared| InForce {
-                guard: declared.guard.clone(),
-                softened: self.is_softened(declared),
-            })
+    }
+
+    pub fn to_judge(&self, here: &Ways) -> impl Iterator<Item = InForce> {
+        self.not_dropped().map(|declared| InForce {
+            guard: declared.guard.clone(),
+            way: self.way_in_force(declared, here),
+        })
+    }
+
+    pub fn way_in_force(&self, declared: &DeclaredGuard, here: &Ways) -> Way {
+        let name = &declared.guard.name;
+        self.way_of(name)
+            .and_then(|code_says| here.way_here(name, code_says))
+            .unwrap_or_else(|| self.way_in_code(declared))
+    }
+
+    fn way_in_code(&self, declared: &DeclaredGuard) -> Way {
+        if self.watched.contains(&declared.guard.name) {
+            Way::Watching
+        } else if declared.is_of_a_pack() && self.softened.contains(&declared.guard.name) {
+            Way::Softened
+        } else {
+            Way::Strict
+        }
+    }
+
+    pub fn way_of(&self, name: &str) -> Option<Way> {
+        let ways: Vec<Way> = self
+            .not_dropped()
+            .filter(|declared| declared.guard.name == name)
+            .map(|declared| self.way_in_code(declared))
+            .collect();
+        let other_than_strict = ways.iter().find(|way| **way != Way::Strict);
+        other_than_strict.or(ways.first()).copied()
+    }
+
+    pub fn is_dropped_by_name(&self, name: &str) -> bool {
+        self.dropped.contains(name) && self.way_of(name).is_none()
+    }
+
+    fn names_in_force(&self) -> BTreeSet<&str> {
+        let guards = self.in_force.iter();
+        guards.map(|guard| guard.name.as_str()).collect()
+    }
+
+    pub fn has_no_guard(&self, name: &str) -> anyhow::Error {
+        let names: Vec<&str> = self.names_in_force().into_iter().collect();
+        if names.is_empty() {
+            return anyhow::anyhow!(
+                "this factory has no guard in force, so none named {name}: declare one with Factory::guard or Factory::guard_pack first"
+            );
+        }
+        anyhow::anyhow!(
+            "this factory has no guard named {name}: name one of {}",
+            names.join(", ")
+        )
     }
 
     pub fn in_force(&self) -> &[Guard] {
@@ -129,12 +193,12 @@ impl Declared {
         !self.softened.is_empty()
     }
 
-    pub fn is_dropped(&self, declared: &DeclaredGuard) -> bool {
-        declared.is_of_a_pack() && self.dropped.contains(&declared.guard.name)
+    pub fn watches_any(&self) -> bool {
+        !self.watched.is_empty()
     }
 
-    pub fn is_softened(&self, declared: &DeclaredGuard) -> bool {
-        declared.is_of_a_pack() && self.softened.contains(&declared.guard.name)
+    pub fn is_dropped(&self, declared: &DeclaredGuard) -> bool {
+        declared.is_of_a_pack() && self.dropped.contains(&declared.guard.name)
     }
 
     pub fn checked(&self) -> Result<(), String> {
@@ -166,6 +230,17 @@ impl Declared {
         if let Some(name) = self.dropped.intersection(&self.softened).next() {
             return Err(format!(
                 "the factory sets both drops_guard({name:?}) and softens_guard({name:?}): keep the one you mean"
+            ));
+        }
+        if let Some(name) = self.softened.intersection(&self.watched).next() {
+            return Err(format!(
+                "the factory sets both softens_guard({name:?}) and watches_guard({name:?}): keep the one you mean"
+            ));
+        }
+        if let Some(name) = self.watched.iter().find(|name| self.way_of(name).is_none()) {
+            return Err(format!(
+                "the factory sets watches_guard({name:?}), but {}",
+                self.has_no_guard(name)
             ));
         }
         Ok(())
@@ -393,6 +468,37 @@ mod tests {
     }
 
     #[test]
+    fn only_a_guard_in_force_can_be_set_to_watch_also_one_of_the_factorys_own() {
+        let mut declared = of([pack("a", &["x", "y"])]);
+        declared.add(named("own"));
+        declared.watch_one("own");
+        assert_eq!(declared.checked(), Ok(()));
+        assert_eq!(declared.way_of("own"), Some(Way::Watching));
+        assert_eq!(declared.way_of("x"), Some(Way::Strict));
+        let refused = |change: fn(&mut Declared), says: &str| {
+            let mut declared = declared.clone();
+            change(&mut declared);
+            let refused = declared.checked().unwrap_err();
+            assert!(refused.contains(says), "{refused}");
+        };
+        refused(|declared| declared.watch_one("z"), "one of own, x, y");
+        refused(
+            |declared| {
+                declared.watch_one("x");
+                declared.drop_one("x");
+            },
+            "one of own, y",
+        );
+        refused(
+            |declared| {
+                declared.watch_one("x");
+                declared.soften_one("x");
+            },
+            "keep the one you mean",
+        );
+    }
+
+    #[test]
     fn a_guard_a_pack_gains_is_new_for_fourteen_days_and_a_pack_named_first_has_no_new_one() {
         let dir = tempfile::tempdir().unwrap();
         let start: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
@@ -463,7 +569,9 @@ mod tests {
         let answers =
             |guards: &[Guard]| guards.iter().map(|guard| guard.answer).collect::<Vec<_>>();
         assert_eq!(answers(declared.in_force()), [Answer::Refuse, Answer::Warn]);
-        let to_judge: Vec<bool> = declared.to_judge().map(|held| held.softened).collect();
-        assert_eq!(to_judge, [false, true]);
+        let nothing_set_here = Ways::default();
+        let to_judge = declared.to_judge(&nothing_set_here);
+        let ways: Vec<Way> = to_judge.map(|held| held.way).collect();
+        assert_eq!(ways, [Way::Strict, Way::Softened]);
     }
 }

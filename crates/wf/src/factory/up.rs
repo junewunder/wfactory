@@ -10,6 +10,7 @@ use tracker::Acting;
 use super::planned_checks::UP_NEEDS_THE_MAIN_CHECKOUT;
 use super::{Factory, SystemClock};
 use crate::cli::UpArgs;
+use crate::guard::ways;
 use crate::output::Output;
 use crate::up::Upped;
 
@@ -97,6 +98,7 @@ impl Factory {
         let upped = self.up_on(&os, (&root, &exe), args, acting, state_dir, &SystemClock)?;
         if !args.dry_run {
             self.guards.note_or_log(state_dir, crate::now());
+            ways::end_or_log(&self.guards, state_dir, crate::now());
         }
         match upped.having_ignored(ignored) {
             Upped::Opened(line) => out.show(&*line)?,

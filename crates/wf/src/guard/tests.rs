@@ -31,9 +31,10 @@ fn never_looks(_: LooksAgain, _: &Asked<'_>) -> anyhow::Result<Option<Found>> {
 }
 
 fn held(guards: &[Guard], softened: bool) -> Vec<InForce> {
+    let way = if softened { Way::Softened } else { Way::Strict };
     let held = |guard: &Guard| InForce {
         guard: guard.clone(),
-        softened,
+        way,
     };
     guards.iter().map(held).collect()
 }

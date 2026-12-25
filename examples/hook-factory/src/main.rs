@@ -162,6 +162,10 @@ fn main() -> ExitCode {
         Ok(name) => factory.softens_guard(&name),
         Err(_) => factory,
     };
+    let factory = match std::env::var("HOOK_WATCHES_GUARD") {
+        Ok(name) => factory.watches_guard(&name),
+        Err(_) => factory,
+    };
     let factory = match std::env::var("HOOK_LIMIT_MS").map(|text| text.parse()) {
         Ok(Ok(millis)) => {
             let limit = SignedDuration::from_millis(millis);

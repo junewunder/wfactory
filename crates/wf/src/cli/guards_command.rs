@@ -12,9 +12,37 @@ pub enum GuardsCommand {
     Allow(AllowArgs),
     #[command(
         about = "List the guards in force and those the factory dropped, each with what it stops, its answer, its pack, how often it fired in the last 30 days and the agent apps it holds in",
-        after_help = "The answer is the one the guard was declared with. A guard that also looks at the state may warn, refuse or say nothing about one call, and one the factory softened never refuses: where it would, the session is told that the call goes through and why it was risky.\n\nA guard is marked as new for 14 days after it was first noticed in a pack this repository already used. It is noticed at a session's start, at up and here. A pack just added marks no other guard, and one that is new through another pack stays new.\n\nA guard holds in an app when this checkout has the factory's hook for it, which mcp --install writes. Copilot CLI runs the hooks of Claude Code's file. Codex asks the person to trust the hook first, and a lane's Codex session runs it only with Codex::runs_the_factorys_hooks.\n\nWith --json it prints one object whose guards is a list of objects: guard, stops, answer, dropped, softened, packs (empty for a guard of the factory's own or of wf), by_wf, new_until (null unless it is new), fired_in_30_days and apps."
+        after_help = "The answer is the one the guard was declared with. A guard that also looks at the state may warn, refuse or say nothing about one call, and one the factory softened never refuses: where it would, the session is told that the call goes through and why it was risky. One that only watches tells the session nothing, is not counted as fired, and has its calls in guards watched.\n\nA guard is marked as new for 14 days after it was first noticed in a pack this repository already used. It is noticed at a session's start, at up and here. A pack just added marks no other guard, and one that is new through another pack stays new.\n\nA guard holds in an app when this checkout has the factory's hook for it, which mcp --install writes. Copilot CLI runs the hooks of Claude Code's file. Codex asks the person to trust the hook first, and a lane's Codex session runs it only with Codex::runs_the_factorys_hooks.\n\nWith --json it prints one object whose guards is a list of objects: guard, stops, answer, dropped, softened, watching, set_on_this_machine (whether guards strict or guards watch set it, and not the factory), packs (empty for a guard of the factory's own or of wf), by_wf, new_until (null unless it is new), fired_in_30_days and apps."
     )]
     List,
+    #[command(
+        about = "Have a guard answer as it was declared to, on this machine",
+        after_help = "Use it once guards watched has shown you what a watching guard would have stopped. It also ends a softening by the factory. It holds from the next call of every session of this checkout and its worktrees, and wins over the factory's code until the code changes how it sets that guard: then this setting ends, and the next guards watched says so. A work tree whose code sets the guard in another way than the code this ran with goes by its own code.\n\nWith --json it prints one object: guard, way (strict or watching), code_says (strict, softened or watching), by and why."
+    )]
+    Strict(WayArgs),
+    #[command(
+        about = "Have a guard only watch on this machine: it decides and logs as always, and lets every call go without a word to the session",
+        after_help = "guards watched then shows what it would have stopped, and guards strict makes it answer again. It holds from the next call of every session of this checkout and its worktrees, and wins over the factory's code until the code changes how it sets that guard: then this setting ends, and the next guards watched says so. A work tree whose code sets the guard in another way than the code this ran with goes by its own code. A session that runs this command through a tool is refused, as with guards allow.\n\nWith --json it prints one object: guard, way (strict or watching), code_says (strict, softened or watching), by and why."
+    )]
+    Watch(WayArgs),
+    #[command(
+        about = "Show for each guard that only watches how many calls and sessions it would have stopped in the last 30 days, how those calls ended, and up to five of them",
+        after_help = "A call counts as failed when the agent app said so or gave an exit code other than 0. How a call ended is not recorded when it was left running in the background, when a person refused it, or when the app does not say. A call that another guard or a hook handler refused never ran, and is counted apart.\n\nA call the guard broke on is not counted as one it would have let pass, since what it would have done is not known.\n\nIt also says, once, which settings made with guards strict or guards watch ended because the factory's code changed that guard's setting.\n\nWith --json it prints one object. Its guards is a list of objects: guard, set_on_this_machine, would_have_stopped and would_have_warned_about (each with calls, sessions, succeeded, failed, refused_by_another and end_not_recorded), broke_on and examples (each with session, at, end and call, which is null for a session forgotten on request). Its ended_by_the_code is a list of objects: guard, was, code_said, code_says (null when the factory dropped the guard), by, why and at."
+    )]
+    Watched,
+}
+
+#[derive(Debug, Args)]
+pub struct WayArgs {
+    #[arg(value_name = "NAME", help = "The guard, by the name guards list shows")]
+    pub guard: String,
+    #[arg(
+        long,
+        alias = "note",
+        default_value = "",
+        help = "Why you set it, kept in the log. Needed with --by"
+    )]
+    pub why: String,
 }
 
 #[derive(Debug, Args)]

@@ -9,6 +9,9 @@ pub const PATCH: &str = "apply_patch";
 const CHANGE_NO_FILE: [&str; 3] = ["spawn_agent", "update_plan", "view_image"];
 const ONLY_READ: [&str; 2] = ["update_plan", "view_image"];
 
+const EXIT_CODE: [&str; 2] = ["Exit code:", "Process exited with code"];
+const OUTPUT_BEGINS: &str = "Output:";
+
 const ADDS: &str = "*** Add File: ";
 const DELETES: &str = "*** Delete File: ";
 const UPDATES: &str = "*** Update File: ";
@@ -48,6 +51,18 @@ pub fn says_what_it_does_in(tool: &str) -> Option<&'static str> {
 
 pub fn what_makes_it_the_same_call(call: &Call) -> Value {
     claude_code::what_makes_it_the_same_call(call)
+}
+
+pub fn exit_code(answer: &Value) -> Option<i64> {
+    answer
+        .as_str()?
+        .lines()
+        .take_while(|line| line.trim_end() != OUTPUT_BEGINS)
+        .find_map(|line| {
+            EXIT_CODE
+                .iter()
+                .find_map(|says| line.strip_prefix(says)?.trim().parse().ok())
+        })
 }
 
 pub fn only_reads(call: &Call) -> bool {

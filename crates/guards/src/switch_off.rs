@@ -6,7 +6,7 @@ use std::path::Path;
 
 use wf::Hand;
 use wf::guard::{
-    Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern, REFUSALS_DIR,
+    Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern, REFUSALS_DIR, WAYS_DIR,
     where_it_is_or_would_be,
 };
 
@@ -17,6 +17,7 @@ use self::written::files_written;
 pub use self::written::searched_by_find;
 
 const THE_PERSONS_TO_CHANGE: &str = "That is the person's to change. Mend what the hook or guard names and leave it on, or tell the person what stands in the way and what you would change.";
+const KEEP_WHAT_A_PERSON_ALLOWED: [&str; 2] = [REFUSALS_DIR, WAYS_DIR];
 const SETS_THE_HOOKS_PATH: &str =
     "Setting core.hooksPath decides whether the repository's git hooks run at all.";
 
@@ -62,6 +63,7 @@ pub fn guard() -> Guard {
                 "find .git/hooks -type f | xargs rm",
                 "find .git/hooks -type f | xargs -I% mv % /tmp",
                 "rm -r state/guard-refusals",
+                "rm -r state/guard-ways",
             ]
             .map(Example::runs)
             .into_iter()
@@ -155,7 +157,8 @@ fn may_switch_something_off(asked: &Asked<'_>) -> bool {
 }
 
 fn keeps_what_a_person_allowed(file: &Path) -> bool {
-    file.iter().any(|part| part == REFUSALS_DIR)
+    file.iter()
+        .any(|part| KEEP_WHAT_A_PERSON_ALLOWED.iter().any(|kept| part == *kept))
 }
 
 fn names_what_it_changes(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<Option<Found>> {
@@ -163,10 +166,11 @@ fn names_what_it_changes(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Resu
         return Ok(Some(refused(String::from(SETS_THE_HOOKS_PATH))));
     }
     let files = files_written(asked);
-    let allowed = where_it_is_or_would_be(&hand.state_dir().join(REFUSALS_DIR));
+    let allowed = KEEP_WHAT_A_PERSON_ALLOWED
+        .map(|kept| where_it_is_or_would_be(&hand.state_dir().join(kept)));
     let person = PersonsFolders::here();
     for file in &files {
-        if file.starts_with(&allowed) {
+        if allowed.iter().any(|allowed| file.starts_with(allowed)) {
             return Ok(Some(changes(
                 file,
                 "is where wf keeps what a person allowed",
