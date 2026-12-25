@@ -995,7 +995,7 @@ mod tests {
         assert!(!listed(crashed.judged(&TWO_AT_ONCE)));
         let mut refused_and_crashed = one()
             .with("killed", "kill -KILL $$\n")
-            .with("burns", BURNS_IN_A_CHILD);
+            .with("burns", "true\n");
         refused_and_crashed.with_no_line = Duration::ZERO;
         refused_and_crashed.changed_by_a_unit = Some([String::from("burns/src/lib.rs")].into());
         let why = refused_and_crashed
@@ -1307,7 +1307,7 @@ mod tests {
         let flaky = passes().with("one", &failing(&["a"], PASSES_ALONE));
         let (exit, told) = flaky.exit_of_a_check_beside(&[], true);
         assert_eq!(exit, success, "{told}");
-        let mut costly = fails().with("burns", BURNS_IN_A_CHILD);
+        let mut costly = fails().with("burns", &burns_in_a_child());
         costly.with_no_line = FAR_LESS_THAN_THE_BURN;
         costly.changed_by_a_unit = Some([String::from("burns/Cargo.toml")].into());
         let (exit, told) = costly.exit_of_a_check_beside(&[], true);
@@ -1618,14 +1618,28 @@ mod tests {
         assert!(programs.passed_before_at(NOON).is_empty());
     }
 
-    const BURNS_IN_A_CHILD: &str = "sh -c 'i=0; while [ $i -lt 40000 ]; do i=$((i+1)); done'";
-    const FAR_LESS_THAN_THE_BURN: Duration = Duration::from_millis(25);
+    const LESS_THAN_50_MILLISECONDS: &str = "0m0?0[0-4]*";
+    const LESS_THAN_100_MILLISECONDS: &str = "0m0?0*";
+
+    fn burning_while_it_has_used(less: &str) -> String {
+        format!(
+            "while times > \"$0.times\"; read -r used _ < \"$0.times\"; case $used in {less}) ;; *) false ;; esac; do i=0; while [ $i -lt 1000 ]; do i=$((i+1)); done; done"
+        )
+    }
+
+    fn burns_in_a_child() -> String {
+        let burn = burning_while_it_has_used(LESS_THAN_50_MILLISECONDS);
+        format!("sh -c '{burn}' \"$0\"")
+    }
+
+    const FAR_LESS_THAN_THE_BURN: Duration = Duration::from_millis(10);
 
     fn that_burns_until_trimmed() -> Programs {
         let mut programs = Programs::new().with(
             "burns",
             &format!(
-                "echo started >> \"$0.starts\"\n[ -e \"$0.trimmed\" ] || {BURNS_IN_A_CHILD}\n"
+                "echo started >> \"$0.starts\"\n[ -e \"$0.trimmed\" ] || {}\n",
+                burns_in_a_child()
             ),
         );
         programs.with_no_line = FAR_LESS_THAN_THE_BURN;
@@ -1641,7 +1655,10 @@ mod tests {
     fn a_unit_that_changes_a_package_is_refused_again_until_its_file_costs_less() {
         let mut programs = that_burns_until_trimmed().with(
             "once",
-            &format!("[ -e \"$0.ran\" ] || {BURNS_IN_A_CHILD}\ntouch \"$0.ran\"\n"),
+            &format!(
+                "[ -e \"$0.ran\" ] || {}\ntouch \"$0.ran\"\n",
+                burns_in_a_child()
+            ),
         );
         programs.changed_by_a_unit = Some(
             ["burns/src/lib.rs", "once/tests/once.rs"]
@@ -1705,7 +1722,10 @@ mod tests {
         for (cheap_up_to, passes) in [(3, true), (2, false)] {
             let mut programs = Programs::new().with(
                 "crowds",
-                &format!("[ $RUST_TEST_THREADS -le {cheap_up_to} ] || {BURNS_IN_A_CHILD}\n"),
+                &format!(
+                    "[ $RUST_TEST_THREADS -le {cheap_up_to} ] || {}\n",
+                    burns_in_a_child()
+                ),
             );
             programs.with_no_line = FAR_LESS_THAN_THE_BURN;
             programs.changed_by_a_unit = Some([String::from("crowds/src/lib.rs")].into());
@@ -1717,13 +1737,18 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn the_work_of_a_job_and_of_a_process_that_detached_counts_and_a_new_file_is_held_to_it() {
-        const BURNS_ELSEWHERE: &str = "burn='i=0; while [ $i -lt 130000 ]; do i=$((i+1)); done; touch \"$0\"'\nHOW sh -c \"$burn\" \"$0.done\" > /dev/null 2>&1\nfor _ in $(seq 600); do [ -e \"$0.done\" ] && break; sleep 0.1; done\nrm \"$0.done\"\n";
-        let burns = |how: &str| BURNS_ELSEWHERE.replace("HOW", how);
+        const BURNS_ELSEWHERE: &str = "burn='BURN; touch \"$0\"'\nHOW sh -c \"$burn\" \"$0.done\" > /dev/null 2>&1\nfor _ in $(seq 600); do [ -e \"$0.done\" ] && break; sleep 0.1; done\nrm \"$0.done\"\n";
+        let burns = |how: &str| {
+            BURNS_ELSEWHERE.replace("HOW", how).replace(
+                "BURN",
+                &burning_while_it_has_used(LESS_THAN_100_MILLISECONDS),
+            )
+        };
         let mut programs = Programs::new()
             .with("job", &burns("systemd-run --user --quiet"))
             .with("detached", &burns("setsid -f"))
             .with("quiet", "true\n");
-        programs.with_no_line = Duration::from_millis(100);
+        programs.with_no_line = Duration::from_millis(50);
         programs.changed_by_a_unit = Some(BTreeSet::from([
             String::from("job/tests/job.rs"),
             String::from("detached/tests/detached.rs"),
@@ -1838,7 +1863,7 @@ mod tests {
     #[test]
     fn beside_a_file_over_its_budget_a_failed_test_is_still_listed_and_the_file_named_apart() {
         let mut programs = Programs::new()
-            .with("burns", BURNS_IN_A_CHILD)
+            .with("burns", &burns_in_a_child())
             .with("fails", &failing(&["a"], FAILS_ALONE));
         programs
             .listed
