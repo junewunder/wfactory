@@ -298,6 +298,17 @@ pub enum FactoryCommand {
     )]
     Clean(CleanArgs),
     #[command(
+        about = "List the branches on the remote that done units left there, and with --yes delete those whose work landed",
+        after_help = "It lists each branch on the remote whose name wf gave to a unit of this factory that is done, with the unit and why it stays when it does. Without --yes nothing changes.\n\nWith --yes it deletes a branch only while all of this holds: the factory's branch on the remote holds the commit its unit landed as; the branch is still at the commit wf last pushed there, which the remote checks again as it deletes; no open pull request comes from it or uses it as its base; and GitHub says that the issue it was made for, if there was one, is closed. Up to 50 branches go in one push.\n\nA branch of a unit in any other state, or of no unit this factory knows, such as one another machine made, is only counted, and local branches stay.\n\nTo have lanes do this every so often, the factory's program calls Factory::deletes_landed_remote_branches_every with an interval.\n\nIt exits 1 when a push failed, with the branches it left named. With --json it prints one object: deleting (false for a list), remote, branches, each with branch, unit, title, commit, deleted and kept_because (null when nothing keeps it), others (how many branches under wf/ are of no done unit) and failed (null unless a push failed). Run it inside the factory's git checkout."
+    )]
+    RemoteBranches {
+        #[arg(
+            long,
+            help = "Delete the branches that nothing keeps; without it nothing is deleted"
+        )]
+        yes: bool,
+    },
+    #[command(
         about = "Copy the factory's state into a new folder in DIR, also while its lanes work, such as before a risky step",
         after_help = "The folder is named after the factory and the time in UTC. It holds state.db and log.db, each copied whole while others write to it; git.bundle, with the branches of units that are not done, those of done units whose work is not known to have landed, and every ref under refs/wf/, each with its full history; and backup.json, with the factory's name, the wf revision, the store's schema, the time, the folders of the checkout and the state, and the commit of each ref. restore puts it back. There is no git.bundle when there is no such ref.\n\nLeft out: work trees, with any work in them that is not committed, job output and the build cache.\n\nBefore it writes, it refuses if DIR has less free space than the copy needs, and says how much that is. The folder has its name only once it is complete: one cut off leaves a hidden folder whose name ends in .partial, which the factory's next backup into DIR removes. DIR is made if only its last folder is missing. Nothing is sent anywhere, and this command removes no older backup.\n\nTo have lanes make one every so often, the factory's program calls Factory::backs_up_every with an interval, a folder and how many to keep. That removes the oldest of those it made itself, once a newer one is complete.\n\nWith --json it prints one object: path, bytes, left_out, and backup with what backup.json holds. Run it inside the factory's git checkout."
     )]

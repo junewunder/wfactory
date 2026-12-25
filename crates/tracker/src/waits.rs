@@ -371,7 +371,7 @@ pub fn wait_of(conn: &Connection, id: UnitId, now: Timestamp) -> Result<Option<W
 fn last_note(conn: &Connection, id: UnitId) -> Result<String, Error> {
     Ok(conn
         .query_row(
-            "SELECT note FROM transition WHERE machine = ?1 AND subject = ?2 AND event != 'note' ORDER BY id DESC LIMIT 1",
+            "SELECT note FROM transition WHERE machine = ?1 AND subject = ?2 AND event NOT IN ('note', 'edit') ORDER BY id DESC LIMIT 1",
             params![State::NAME, id.0],
             |row| row.get(0),
         )

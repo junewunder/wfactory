@@ -16,6 +16,7 @@ mod needed_checks;
 mod news;
 mod planned_checks;
 mod rehearsed;
+mod remote_branches;
 mod restore;
 mod run_changes;
 mod schedule;
@@ -458,6 +459,15 @@ impl Factory {
         self
     }
 
+    pub fn deletes_landed_remote_branches_every(mut self, interval: SignedDuration) -> Factory {
+        self.scheduled.push(Scheduled {
+            name: String::from(remote_branches::REMOTE_BRANCHES_FUNCTION),
+            interval,
+            run: Runs::Own(remote_branches::delete_leftovers),
+        });
+        self
+    }
+
     pub fn probe<Said: Into<tracker::Probing> + 'static>(
         mut self,
         name: &str,
@@ -878,6 +888,9 @@ mod spelling_tests;
 
 #[cfg(test)]
 mod unapproved_tests;
+
+#[cfg(test)]
+mod remote_branches_tests;
 
 #[cfg(test)]
 mod done_tests;

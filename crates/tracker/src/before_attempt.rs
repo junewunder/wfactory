@@ -25,7 +25,12 @@ fn is_for_the_owner(moved: &Transition) -> bool {
     moved.actor == OWNER_ACTOR
         || (matches!(
             moved.event,
-            Event::Requeue | Event::Park | Event::Unpark | Event::Recall | Event::Note
+            Event::Requeue
+                | Event::Park
+                | Event::Unpark
+                | Event::Recall
+                | Event::Note
+                | Event::Edit
         ) && !crate::acting::is_part_of_wf(&moved.actor))
 }
 

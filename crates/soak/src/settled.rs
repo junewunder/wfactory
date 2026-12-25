@@ -6,7 +6,7 @@ use anyhow::bail;
 use jiff::Timestamp;
 use jobs::Jobs;
 use lane::{LANDER_SEAT, Member, MemberTag};
-use machines::unit::{Event, State};
+use machines::unit::State;
 use os::{Observed, Os};
 use serde_json::Value;
 use store::Store;
@@ -499,7 +499,7 @@ fn last_note(store: &mut Store, unit: UnitId) -> anyhow::Result<String> {
     let (_, transitions) = Tracker::new(store).show(unit)?;
     Ok(transitions
         .into_iter()
-        .rfind(|moved| moved.event != Event::Note)
+        .rfind(|moved| !machines::unit::leaves_the_unit_where_it_is(moved.event))
         .map(|moved| moved.note)
         .unwrap_or_default())
 }

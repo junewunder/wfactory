@@ -89,6 +89,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "`up --hours 22:00-08:00` has the run's lanes start new units only between those",
     },
     Promise {
+        name: "an-attempt-keeps-the-text-it-began-with",
+        opening: "An attempt has one title and body from its claim to its end",
+    },
+    Promise {
         name: "a-message-to-a-session-is-given-once",
         opening: "`tracker tell UNIT TEXT` reaches the session or review running on a unit",
     },
@@ -111,6 +115,10 @@ pub const PROMISES: &[Promise] = &[
     Promise {
         name: "a-cache-entry-never-changes",
         opening: "A cache entry is what one writer committed under a key",
+    },
+    Promise {
+        name: "only-landed-remote-branches-go",
+        opening: "A branch on the remote is deleted only where the factory asked for it",
     },
     Promise {
         name: "a-named-backup-is-whole",

@@ -3,6 +3,7 @@ mod call_off;
 mod claim;
 mod done;
 mod drop;
+mod edit;
 mod exempt;
 mod history;
 mod label;
@@ -29,6 +30,7 @@ use add::add;
 use claim::{claim, escalate, finish, release, renew};
 use done::done;
 use drop::drop_unit;
+use edit::{NewTextAsked, edit};
 use exempt::{exempt, unexempt};
 use label::label;
 use lane::WhichAttempt;
@@ -47,6 +49,7 @@ use tracker::NewPriority;
 use undo::undo;
 use when::{Asked, when};
 
+pub(crate) use edit::{refuse_a_file_not_to_be_found_later, refuse_what_is_fixed};
 pub use needs::PLAIN_WF_RUNS_NO_PROBES;
 
 pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyhow::Result<()> {
@@ -133,6 +136,22 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
         } => escalate(call.unit(id)?, *attempt, reason, call),
         TrackerCommand::Requeue { id, note } => requeue(call.unit(id)?, note, call),
         TrackerCommand::Note { id, text, .. } => note(call.unit(id)?, text, call),
+        TrackerCommand::Edit {
+            id,
+            title,
+            body,
+            body_file,
+            payload,
+            note,
+        } => {
+            let asked = NewTextAsked {
+                title: title.as_deref(),
+                body: body.as_deref(),
+                body_file: body_file.as_deref(),
+                payload: payload.as_deref(),
+            };
+            edit(call.unit(id)?, &asked, note, call)
+        }
         TrackerCommand::Tell { id, text, .. } => tell(call.unit(id)?, text, call),
         TrackerCommand::Recall { id, note } => recall(call.unit(id)?, note, call),
         TrackerCommand::Park { id, note, wait } => park(call.unit(id)?, note, *wait, call),
