@@ -435,7 +435,7 @@ impl GateJobs<'_> {
             self.stop_every_gate(LEFT_BY_A_FAILED_ROUND)?;
         }
         self.round_failed = true;
-        let looked_at = (self.clock)();
+        let look = tracker::Runs::new(self.store).begin_look((self.clock)())?;
         let round = lander.round(&mut |asked: &ToGate<'_>| self.gate(asked))?;
         self.round_failed = false;
         if let Some(still_to_land) = lander.still_to_land() {
@@ -448,7 +448,7 @@ impl GateJobs<'_> {
                 tracker::Runs::new(self.store).found_nothing_to_do(
                     kept_by.run,
                     tracker::STACK_LANDER_SEAT,
-                    looked_at,
+                    &look,
                 )?;
             }
         }

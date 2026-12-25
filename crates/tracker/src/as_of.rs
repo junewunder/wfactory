@@ -109,6 +109,7 @@ pub(crate) fn as_of(store: &Store, at: Timestamp) -> Result<(Connection, Cursor)
                 ("met_at", unless_later("met_at", "met_at")),
                 ("detail", unless_later("detail", "met_at")),
                 ("why", unless_later("why", "checked_at")),
+                ("goes_on", unless_later("goes_on", "checked_at")),
             ],
             kept: String::from("1"),
         },

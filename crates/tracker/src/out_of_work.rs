@@ -5,16 +5,26 @@ use machines::unit::State;
 use rusqlite::{Connection, named_params, params};
 
 use crate::needs::CLAIMABLE;
+use crate::probes::was_ever_answered;
 use crate::runs::{corrupt_time, load as load_run, open_run};
 use crate::waits::{moving_without_the_owner, wait_of, waiting_taken};
 use crate::{
-    Error, Run, RunId, Runs, STACK_LANDER_SEAT, StopsClaiming, Tracker, UnitId, label_params, load,
+    Error, On, Run, RunId, Runs, STACK_LANDER_SEAT, Stands, StopsClaiming, Tracker, Unit, UnitId,
+    Waiting, label_params, load,
 };
 
 pub const OUT_OF_WORK_AFTER: SignedDuration = SignedDuration::from_mins(5);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    at: Timestamp,
+    claimable: BTreeSet<UnitId>,
+}
+
+type Looks = BTreeMap<u32, BTreeSet<UnitId>>;
+
 impl Run {
-    fn takes(&self, labels: &[String]) -> bool {
+    pub(crate) fn takes(&self, labels: &[String]) -> bool {
         self.wanted_lanes()
             .any(|lane| self.labels_of(lane).takes(labels))
     }
@@ -36,17 +46,24 @@ impl Run {
 }
 
 impl Runs<'_> {
-    pub fn found_nothing_to_do(
-        &mut self,
-        run: RunId,
-        seat: u32,
-        looked_at: Timestamp,
-    ) -> Result<(), Error> {
+    pub fn begin_look(&self, at: Timestamp) -> Result<Look, Error> {
+        Ok(Look {
+            at,
+            claimable: claimable_at(self.store.sql()?, at)?,
+        })
+    }
+
+    pub fn found_nothing_to_do(&mut self, run: RunId, seat: u32, look: &Look) -> Result<(), Error> {
         let change = self.store.change()?;
         change.sql().execute(
-            "INSERT INTO empty_look (run, seat, at) VALUES (?1, ?2, ?3)
-             ON CONFLICT (run, seat) DO UPDATE SET at = excluded.at",
-            params![run.0, seat, looked_at.as_millisecond()],
+            "INSERT INTO empty_look (run, seat, at, claimable) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (run, seat) DO UPDATE SET at = excluded.at, claimable = excluded.claimable",
+            params![
+                run.0,
+                seat,
+                look.at.as_millisecond(),
+                serde_json::to_string(&look.claimable)?
+            ],
         )?;
         change.commit()?;
         Ok(())
@@ -91,7 +108,7 @@ impl Tracker<'_> {
         }
         let conn = self.store.sql()?;
         let (only, not) = label_params(&self.labels);
-        let moving = moving_without_the_owner(conn, now)?;
+        let moving = going_on(conn, now)?;
         Ok(waiting_taken(conn, &only, &not, now)?
             .iter()
             .any(|waiting| moving.contains(&waiting.unit)))
@@ -106,9 +123,11 @@ pub fn why_it_stops(run: &Run, why: StopsClaiming) -> String {
 }
 
 fn is_out_of_work(conn: &Connection, run: &Run, now: Timestamp) -> Result<bool, Error> {
-    Ok(run.may_run_out_of_work(now)
-        && every_look_found_nothing(conn, run, now)?
-        && !anything_goes_on(conn, run, now)?)
+    if !run.may_run_out_of_work(now) {
+        return Ok(false);
+    }
+    let looks = looks_that_count(conn, run, now)?;
+    Ok(every_lane_looked(run, &looks) && !anything_goes_on(conn, run, &looks, now)?)
 }
 
 fn last_change(conn: &Connection, run: &Run) -> Result<Timestamp, Error> {
@@ -124,48 +143,105 @@ fn last_change(conn: &Connection, run: &Run) -> Result<Timestamp, Error> {
     Ok(of_a_unit.map_or(run.upped_at, |at| at.max(run.upped_at)))
 }
 
-fn every_look_found_nothing(conn: &Connection, run: &Run, now: Timestamp) -> Result<bool, Error> {
+fn looks_that_count(conn: &Connection, run: &Run, now: Timestamp) -> Result<Looks, Error> {
     let counts_from = last_change(conn, run)?
         .saturating_add(OUT_OF_WORK_AFTER)
         .unwrap_or(Timestamp::MAX);
-    let looked: BTreeSet<u32> = conn
-        .prepare("SELECT seat FROM empty_look WHERE run = ?1 AND at BETWEEN ?2 AND ?3")?
+    let looks: Vec<(u32, String)> = conn
+        .prepare("SELECT seat, claimable FROM empty_look WHERE run = ?1 AND at BETWEEN ?2 AND ?3")?
         .query_map(
             params![run.id.0, counts_from.as_millisecond(), now.as_millisecond()],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?
         .collect::<Result<_, _>>()?;
-    let lanes = run.lanes_that_take_alike();
-    let stack_lander_looks = run.stack_lander && !run.left_down.contains_key(&STACK_LANDER_SEAT);
-    Ok(!lanes.is_empty()
-        && lanes
-            .iter()
-            .all(|alike| alike.iter().any(|lane| looked.contains(lane)))
-        && (!stack_lander_looks || looked.contains(&STACK_LANDER_SEAT)))
+    looks
+        .into_iter()
+        .map(|(seat, claimable)| Ok((seat, serde_json::from_str(&claimable)?)))
+        .collect()
 }
 
-fn anything_goes_on(conn: &Connection, run: &Run, now: Timestamp) -> Result<bool, Error> {
-    let ids =
-        |sql: &str, params: &[(&str, &dyn rusqlite::ToSql)]| -> Result<BTreeSet<UnitId>, Error> {
-            Ok(conn
-                .prepare(sql)?
-                .query_map(params, |row| row.get(0).map(UnitId))?
-                .collect::<Result<_, _>>()?)
-        };
-    let a_lane_would_claim = ids(
-        &format!("SELECT id FROM unit WHERE {CLAIMABLE}"),
-        named_params! {":now": now.as_millisecond()},
-    )?;
+fn every_lane_looked(run: &Run, looks: &Looks) -> bool {
+    let lanes = run.lanes_that_take_alike();
+    let stack_lander_looks = run.stack_lander && !run.left_down.contains_key(&STACK_LANDER_SEAT);
+    !lanes.is_empty()
+        && lanes
+            .iter()
+            .all(|alike| alike.iter().any(|lane| looks.contains_key(lane)))
+        && (!stack_lander_looks || looks.contains_key(&STACK_LANDER_SEAT))
+}
+
+fn every_lane_that_takes_it_passed_it_over(run: &Run, looks: &Looks, unit: &Unit) -> bool {
+    run.lanes_that_take_alike()
+        .iter()
+        .filter(|alike| {
+            alike
+                .iter()
+                .any(|lane| run.labels_of(*lane).takes(&unit.labels))
+        })
+        .all(|alike| {
+            alike.iter().any(|lane| {
+                looks
+                    .get(lane)
+                    .is_some_and(|claimable| claimable.contains(&unit.id))
+            })
+        })
+}
+
+fn claimable_at(conn: &Connection, at: Timestamp) -> Result<BTreeSet<UnitId>, Error> {
+    Ok(conn
+        .prepare(&format!("SELECT id FROM unit WHERE {CLAIMABLE}"))?
+        .query_map(named_params! {":now": at.as_millisecond()}, |row| {
+            row.get(0).map(UnitId)
+        })?
+        .collect::<Result<_, _>>()?)
+}
+
+fn waits_on_a_probe_never_answered(conn: &Connection, waiting: &Waiting) -> Result<bool, Error> {
+    for thing in &waiting.things {
+        if let (On::Probe { name, arg }, Stands::Going { .. }) = (&thing.on, &thing.stands)
+            && !was_ever_answered(conn, name, arg)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn going_on(conn: &Connection, now: Timestamp) -> Result<BTreeSet<UnitId>, Error> {
     let mut going = moving_without_the_owner(conn, now)?;
-    going.extend(ids(
-        "SELECT id FROM unit WHERE state = 'queued' AND id IN (SELECT unit FROM draft_close)",
-        &[],
-    )?);
+    for waiting in waiting_taken(conn, "[]", "[]", now)? {
+        if waits_on_a_probe_never_answered(conn, &waiting)? {
+            going.insert(waiting.unit);
+        }
+    }
+    Ok(going)
+}
+
+fn anything_goes_on(
+    conn: &Connection,
+    run: &Run,
+    looks: &Looks,
+    now: Timestamp,
+) -> Result<bool, Error> {
+    let claimable = claimable_at(conn, now)?;
+    let mut going = going_on(conn, now)?;
+    let to_land_or_to_close: Vec<UnitId> = conn
+        .prepare(
+            "SELECT id FROM unit WHERE state = 'ready_to_land'
+               OR (state = 'queued' AND id IN (SELECT unit FROM draft_close))",
+        )?
+        .query_map([], |row| row.get(0).map(UnitId))?
+        .collect::<Result<_, _>>()?;
+    going.extend(to_land_or_to_close);
     for id in going {
         let unit = load(conn, id)?;
         let taken = run.takes(&unit.labels);
         let holds_the_run = match unit.state {
-            State::Queued => taken && !a_lane_would_claim.contains(&id),
+            State::Queued => {
+                let passed_over = claimable.contains(&id)
+                    && every_lane_that_takes_it_passed_it_over(run, looks, &unit);
+                taken && !passed_over
+            }
             State::Waiting => taken || !wait_of(conn, id, now)?.is_some_and(|wait| wait.over),
             _ => true,
         };

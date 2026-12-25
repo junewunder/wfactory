@@ -439,6 +439,7 @@ field PreviousAttempt::said: &'static str
 field PreviousAttempt::text: String
 field PreviousRefusal::refusal: Refusal
 field PreviousRefusal::refusals: u32
+field Probing::GoesOn::why: String
 field Probing::Met::detail: String
 field Probing::NotYet::why: String
 field PullRequest::after_review: Vec<Check>
@@ -569,6 +570,7 @@ field Stands::Defaulted::option: Option<QuestionOption>
 field Stands::Done::landed: Option<String>
 field Stands::Done::note: String
 field Stands::Dropped::note: String
+field Stands::GoesOnWithoutTheOwner::now: String
 field Stands::Going::now: String
 field Stands::JobEnded::ending: jobs::types::Ending
 field Stands::JobEnded::ms: i64
@@ -5468,6 +5470,7 @@ variant Placed::Files {}, open
 variant Placed::Refused {}, open
 variant Plan::Claude, open
 variant Plan::Codex, open
+variant Probing::GoesOn {}, open
 variant Probing::Met {}, open
 variant Probing::NotYet {}, open
 variant QuestionRef::Id(), open
@@ -5507,6 +5510,7 @@ variant Stands::Answered {}, open
 variant Stands::Defaulted {}, open
 variant Stands::Done {}, open
 variant Stands::Dropped {}, open
+variant Stands::GoesOnWithoutTheOwner {}, open
 variant Stands::Going {}, open
 variant Stands::JobEnded {}, open
 variant Stands::ProbeMet {}, open

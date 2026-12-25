@@ -11,6 +11,7 @@ const OWN_PERMISSION: &str = "viewerPermission";
 const PERMISSIONS_THAT_PUSH: [&str; 3] = ["ADMIN", "MAINTAIN", "WRITE"];
 const FIRST_COMMENT: usize = 7000;
 const CHECKS_OF_A_COMMIT: &str = "object(oid:$commit)";
+const IN_THE_MERGE_QUEUE: &str = "isInMergeQueue";
 const ONLY_THE_VIEWER: &str = "{viewer{login __typename}}";
 
 pub fn answers(github: &GitHub, path: &str, words: &Words) -> Answer {
@@ -137,6 +138,10 @@ fn graphql(github: &GitHub, words: &Words) -> Answer {
     }
     if asked.contains(ONLY_THE_VIEWER) {
         return says(format!(r#"{{"data":{{"viewer":{viewer}}}}}"#));
+    }
+    if asked.contains(IN_THE_MERGE_QUEUE) {
+        let queued = PullRequest::new(github, words.field("number")).has("queued");
+        return says(queued.to_string());
     }
     if asked.contains(CHECKS_OF_A_COMMIT) {
         return checks_of(github, words.field("commit"));

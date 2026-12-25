@@ -642,7 +642,7 @@ pub fn ask_github(
     }
     match said {
         Some(PrSaid::Moved { head: reported }) if behind(&git, dir, &reported, head) => {
-            Ok(tracker::Probing::NotYet {
+            Ok(tracker::Probing::GoesOn {
                 why: still_reports_earlier_head(number, &reported, head),
             })
         }
@@ -654,6 +654,16 @@ pub fn ask_github(
                 "GitHub says pull request #{number} conflicts, but the stack lander has it in hand: it is in a stack being checked, or the stack lander settles its conflict"
             ),
         }),
+        None if merges == Merges::Owner => {
+            let goes_on =
+                goes_on_at_github(gh, dir, &viewed, number).map_err(|error| error.to_string())?;
+            Ok(match goes_on {
+                Some(why) => tracker::Probing::GoesOn { why },
+                None => tracker::Probing::NotYet {
+                    why: not_yet(&viewed, number, merges),
+                },
+            })
+        }
         None => Ok(tracker::Probing::NotYet {
             why: match merges {
                 Merges::Factory | Merges::StackLander if viewed.awaits_a_review() => {
@@ -662,6 +672,67 @@ pub fn ask_github(
                 _ => not_yet(&viewed, number, merges),
             },
         }),
+    }
+}
+
+const IS_IN_THE_MERGE_QUEUE: &str = "query=query InMergeQueue($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){isInMergeQueue}}}";
+
+fn goes_on_at_github(
+    gh: &Gh,
+    dir: &Path,
+    viewed: &Viewed,
+    number: u64,
+) -> Result<Option<String>, Error> {
+    let running: Vec<String> = latest_of(&viewed.status_check_rollup)
+        .into_iter()
+        .filter(|check| check.standing() == Standing::Pending)
+        .map(|check| check.named_with_what_it_waits_for())
+        .collect();
+    if !running.is_empty() {
+        return Ok(Some(format!(
+            "{}; these checks still run: {}",
+            not_yet(viewed, number, Merges::Owner),
+            running.join(", ")
+        )));
+    }
+    let queued = !viewed.awaits_a_review() && is_in_the_merge_queue(gh, dir, number)?;
+    Ok(queued.then(|| {
+        format!(
+            "pull request #{number} is in GitHub's merge queue, and GitHub merges it once the queue's checks pass"
+        )
+    }))
+}
+
+fn is_in_the_merge_queue(gh: &Gh, dir: &Path, number: u64) -> Result<bool, Error> {
+    let asked = gh.asking_about("pr", [number]).run(
+        dir,
+        &[
+            "api",
+            "graphql",
+            "-f",
+            IS_IN_THE_MERGE_QUEUE,
+            "-F",
+            "owner={owner}",
+            "-F",
+            "name={repo}",
+            "-F",
+            &format!("number={number}"),
+            "--jq",
+            ".data.repository.pullRequest.isInMergeQueue",
+        ],
+    );
+    match asked.map_err(Error::from) {
+        Ok(said) => Ok(said.trim() == "true"),
+        Err(error) if may_be_read_later(&error) => Err(error),
+        Err(error) => {
+            tracing::warn!(
+                name: "pull_request.merge_queue_unknown",
+                number,
+                error = %error,
+                "pull_request.merge_queue_unknown"
+            );
+            Ok(false)
+        }
     }
 }
 

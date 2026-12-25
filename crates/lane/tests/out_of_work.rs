@@ -229,6 +229,42 @@ fn a_pull_request_that_waits_for_a_check_keeps_the_run_open_until_it_lands() {
 }
 
 #[test]
+fn a_pull_request_in_githubs_merge_queue_keeps_the_run_open_until_it_leaves_the_queue() {
+    for lands in [true, false] {
+        let factory = Factory::up(Some(true));
+        std::fs::write(factory.gh.state.join("checks"), PASSED_TEST).unwrap();
+        std::fs::write(factory.gh.state.join("queue_merge"), "").unwrap();
+        let id = add(&factory.harness, "factory");
+        factory.harness.plan(SessionPlan::done("hello, world"));
+        assert!(!factory.closes_within(30));
+        assert!(!factory.out_of_work());
+        assert_eq!(factory.state_of(id), State::Waiting);
+        let queued = factory.gh.pr(1).join("queued");
+        assert!(queued.exists());
+        std::fs::remove_file(queued).unwrap();
+        if lands {
+            factory.gh.owner_merges(1, "--squash");
+        }
+        assert!(factory.closes_within(30));
+        let ends_as = if lands { State::Done } else { State::Waiting };
+        assert_eq!(factory.state_of(id), ends_as);
+    }
+}
+
+#[test]
+fn a_pull_request_the_owner_merges_keeps_the_run_open_only_while_its_checks_run() {
+    let factory = Factory::up(Some(true));
+    std::fs::write(factory.gh.state.join("checks"), RUNNING_TEST).unwrap();
+    let id = add(&factory.harness, "owner");
+    factory.harness.plan(SessionPlan::done("hello, world"));
+    assert!(!factory.closes_within(30));
+    assert!(!factory.out_of_work());
+    factory.gh.checks_on_head(1, PASSED_TEST);
+    assert!(factory.closes_within(15), "no grace period for the owner");
+    assert_eq!(factory.state_of(id), State::Waiting);
+}
+
+#[test]
 fn a_unit_left_waiting_on_the_owner_does_not_hold_the_run_and_news_names_it() {
     let factory = Factory::up(Some(true));
     let id = add(&factory.harness, "owner");

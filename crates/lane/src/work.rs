@@ -672,7 +672,11 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 let looks_for_the_run = run
                     .as_ref()
                     .filter(|run| run.until_empty && held.is_none())
-                    .map(|run| run.id);
+                    .map(|run| {
+                        let look = tracker::Runs::new(setup.store).begin_look(now)?;
+                        Ok::<_, Error>((run.id, look))
+                    })
+                    .transpose()?;
                 let Looked {
                     claimed,
                     held_elsewhere_until,
@@ -687,10 +691,10 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                     );
                 }
                 if found_nothing
-                    && let Some(run) = looks_for_the_run
+                    && let Some((run, look)) = &looks_for_the_run
                     && let Some(seat) = tracker::lane_of_holder(&setup.settings.holder)
                 {
-                    tracker::Runs::new(setup.store).found_nothing_to_do(run, seat, now)?;
+                    tracker::Runs::new(setup.store).found_nothing_to_do(*run, seat, look)?;
                 }
                 setup.watched.quiet = held_elsewhere_until.map(|until| Quiet {
                     until,

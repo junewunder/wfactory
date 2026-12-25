@@ -859,7 +859,8 @@ fn a_round_with_nothing_to_land_lets_its_run_run_out_of_work_and_a_failed_one_do
         let mut runs = Runs::new(&mut store);
         let run = runs.up(&told, now()).unwrap().run;
         for lane in run.wanted_lanes() {
-            runs.found_nothing_to_do(run.id, lane, later()).unwrap();
+            let look = runs.begin_look(later()).unwrap();
+            runs.found_nothing_to_do(run.id, lane, &look).unwrap();
         }
         assert_eq!(runs.end_once_out_of_work(&run, later).unwrap(), None);
         fixture.kept_by = Some(kept_by);

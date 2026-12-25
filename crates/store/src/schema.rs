@@ -1595,8 +1595,10 @@ CREATE TABLE empty_look (
   run INTEGER NOT NULL REFERENCES run(id),
   seat INTEGER NOT NULL,
   at INTEGER NOT NULL,
+  claimable TEXT NOT NULL,
   PRIMARY KEY (run, seat)
 ) STRICT;
+ALTER TABLE probe ADD COLUMN goes_on INTEGER NOT NULL DEFAULT 0 CHECK (goes_on IN (0, 1));
 ",
         then: None,
     },

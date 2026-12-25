@@ -387,7 +387,10 @@ Everything it promises nothing about is the factory's own Rust.
   A time the clocks skip counts as reached when they jump over it, and of one that comes twice the first counts.
   `--until` and `down` end the run inside the hours and outside them.
 - `up --until-empty` has the run end as after `down` once it is out of work, and `news` then says so and names each unit left to the owner.
-  That is when nothing moves without the owner and every kind of lane has looked for work 5 minutes or more after the last change of any unit and found none.
+  That is when nothing waits to land, nothing moves without the owner, and every kind of lane has looked for work 5 minutes or more after the last change of any unit and found none.
+  A look counts for a unit only if the unit could be claimed when the look began, so one whose time came or whose question was answered since holds the run until a lane looks again.
+  A question that takes its default by itself, a pull request whose checks still run and one in GitHub's merge queue do not wait on the owner.
+  A unit put back because the base branch is broken still waits to land, so it holds the run until it lands or somebody drops it.
   A look that failed, or that did not read every issue, does not count, so the run stays up while GitHub does not answer.
   Lanes that may not claim do not look either: the run stays up during a hold, outside `--hours`, in a pause for the usage limit and while the landing queue is full.
   `up --until-empty=false` has it stay up again.
