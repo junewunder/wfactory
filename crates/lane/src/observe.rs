@@ -97,6 +97,22 @@ impl Cx<'_> {
         }
     }
 
+    pub fn observe_unless_begun_without<T, E: Display>(
+        &mut self,
+        workspace: &Workspace,
+        name: &str,
+        without: T,
+        observe: impl FnOnce(&Workspace) -> Result<T, E>,
+    ) -> Result<T, Stop>
+    where
+        T: Serialize + DeserializeOwned,
+    {
+        if self.went_on_without_observing(name)? {
+            return Ok(without);
+        }
+        self.observe(workspace, name, observe)
+    }
+
     pub fn went_on_without_observing(&self, name: &str) -> Result<bool, Stop> {
         self.unless_stopped()?;
         let observes = self.next_step_is(OBSERVE_STEP, &ObserveInput { name })?;

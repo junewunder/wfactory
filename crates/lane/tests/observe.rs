@@ -324,3 +324,68 @@ fn an_attempt_went_on_without_an_observation_once_its_journal_holds_another_step
     observes(&mut cx, &workspace, "checks");
     assert!(!cx.went_on_without_observing("writer").unwrap());
 }
+
+fn session_offered(
+    cx: &mut Cx<'_>,
+    workspace: &lane::Workspace,
+    unit: &Unit,
+    offered: &[String],
+) -> Result<Outcome, Stop> {
+    let mut asked = ask(&unit.body);
+    asked.may_run = checks_named(offered);
+    cx.session(workspace, &asked)?;
+    Ok(Outcome::Finished {
+        note: offered.join(","),
+    })
+}
+
+fn before_the_reading_was_added(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    session_offered(cx, &workspace, unit, &[])
+}
+
+fn with_an_added_reading(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let offered = cx.observe_unless_begun_without(&workspace, "offered", Vec::new(), |_| {
+        Ok::<_, String>(vec![String::from("added.sh")])
+    })?;
+    session_offered(cx, &workspace, unit, &offered)
+}
+
+#[test]
+fn an_attempt_begun_without_an_added_reading_goes_on_without_it_and_a_later_one_journals_it() {
+    for (begun_by, offered, readings) in [
+        (
+            before_the_reading_was_added as fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>,
+            "",
+            0,
+        ),
+        (with_an_added_reading, "added.sh", 1),
+    ] {
+        let harness = Harness::new();
+        let claim = harness.claim("fix the greeting");
+        harness.plan(SessionPlan::done("hello"));
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        begun_by(&mut Cx::new(&mut setup, &claim), &claim.unit).unwrap();
+        for _ in 0..2 {
+            let ended = with_an_added_reading(&mut Cx::new(&mut setup, &claim), &claim.unit);
+            assert_eq!(
+                ended.unwrap(),
+                Outcome::Finished {
+                    note: offered.into()
+                }
+            );
+        }
+        let journaled: i64 = harness
+            .sql()
+            .query_row(
+                "SELECT count(*) FROM effect WHERE kind = 'observe'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(journaled, readings);
+        assert_eq!(starts_of(&harness, "claude").len(), 1, "one session ran");
+    }
+}

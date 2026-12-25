@@ -2139,6 +2139,7 @@ fn Cx::measure_at(&mut self, &Workspace, &str, &[RunCheck]) -> Result<Vec<Measur
 fn Cx::name_cause(&mut self, impl Into<String>), in impl<'a> Cx<'a>
 fn Cx::new(&'a mut lane::Setup<'_>, &tracker::types::Claim) -> Cx<'a>, in impl<'a> Cx<'a>
 fn Cx::observe<T, E: std::fmt::Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<T, E>) -> Result<T, Stop> where T: serde::Serialize + serde::de::DeserializeOwned, in impl Cx<'_>
+fn Cx::observe_unless_begun_without<T, E: std::fmt::Display>(&mut self, &Workspace, &str, T, impl FnOnce(&Workspace) -> Result<T, E>) -> Result<T, Stop> where T: serde::Serialize + serde::de::DeserializeOwned, in impl Cx<'_>
 fn Cx::place(&mut self, &Workspace, &BuiltEntry) -> Result<Placed, Stop>, in impl Cx<'_>
 fn Cx::plan_pause(&mut self, &Workspace, &WorkerChoice) -> Result<Option<Pause>, Stop>, in impl Cx<'_>
 fn Cx::previous_attempt(&self) -> Result<Option<PreviousAttempt>, Stop>, in impl<'a> Cx<'a>

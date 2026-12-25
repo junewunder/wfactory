@@ -150,10 +150,7 @@ pub fn finish_as_split(
     let (Said::Done { session, .. } | Said::Cant { session, .. }) = said else {
         return Ok(None);
     };
-    if cx.went_on_without_observing(OBSERVED)? {
-        return Ok(None);
-    }
-    let Some(split) = cx.observe(workspace, OBSERVED, |tree| {
+    let Some(split) = cx.observe_unless_begun_without(workspace, OBSERVED, None, |tree| {
         declared(&tree.path, session.id(), assignment)
     })?
     else {

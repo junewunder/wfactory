@@ -381,7 +381,7 @@ Everything it promises nothing about is the factory's own Rust.
   A session or review begun by another wf build stands, finished or running, under the input it began with when that build only added settings it began without; the new input applies from the next one.
   A session stands too when the commands it is offered (`may_run`, `may_start`, `may_prove`), the tools it is asked for before `done` (`asks_once_for`), its prompt or what it reads first changed, but a review does not outlive another prompt or other things to read, since those say what was reviewed.
   Either is handed back when a setting it began with is asked otherwise or no longer asked, when it is about another commit, or when the new build names a worker, a provider or a session to continue that it began without.
-  Where an attempt went on past a merge conflict before a resolver for the file existed, it does not go back for one; a program does the same for a reading it adds, by asking `cx.went_on_without_observing` first.
+  Where an attempt went on past a merge conflict before a resolver for the file existed, it does not go back for one; a program does the same for a reading it adds, by taking it with `cx.observe_unless_begun_without`, which names what an attempt begun without it goes on with.
   Any other step another build asks otherwise hands the attempt back.
   `up` replays each unit in flight on the new build without doing any step and lists what happens to it, and moves no lane while one would be handed back or diverge unless given `--hand-back`.
   It does the same on the run's own build when a setting changes, that is, a variable the factory passes to its lanes, and it refuses to change or drop one unless `--change-setting` names it.
