@@ -23,10 +23,7 @@ pub(super) fn show_log(
             conditions_from(from)
         );
     }
-    let state = state_dir.join(DATABASE_FILE);
-    let log = log_path(state_dir);
-    let reader = logdb::Reader::open(&log, state.exists().then_some(state.as_path()))
-        .with_context(|| format!("cannot read the log at {}", log.display()))?;
+    let reader = open_both(state_dir)?.with_ago_counted_from(now.as_microsecond());
     match sql {
         Some(sql) => out.show(&QueryRows(reader.query(sql)?)),
         None => {
@@ -42,6 +39,86 @@ pub(super) fn show_log(
                     .collect(),
             ))
         }
+    }
+}
+
+fn open_both(state_dir: &Path) -> anyhow::Result<logdb::Reader> {
+    let state = state_dir.join(DATABASE_FILE);
+    let log = log_path(state_dir);
+    logdb::Reader::open(&log, state.exists().then_some(state.as_path()))
+        .with_context(|| format!("cannot read the log at {}", log.display()))
+}
+
+pub(super) fn show_tables(name: Option<&str>, state_dir: &Path, out: Output) -> anyhow::Result<()> {
+    let reader = open_both(state_dir)?;
+    let tables = match name {
+        Some(name) => reader.tables_called(name)?,
+        None => reader.tables()?,
+    };
+    out.show(&Tables(
+        tables.into_iter().map(DescribedTable::from).collect(),
+    ))
+}
+
+#[derive(Debug, Serialize)]
+struct DescribedTable {
+    name: String,
+    kind: &'static str,
+    row: Option<&'static str>,
+    columns: Vec<DescribedColumn>,
+}
+
+#[derive(Debug, Serialize)]
+struct DescribedColumn {
+    name: String,
+    time_in: Option<&'static str>,
+}
+
+impl From<logdb::Described> for DescribedTable {
+    fn from(table: logdb::Described) -> DescribedTable {
+        DescribedTable {
+            name: table.full_name(),
+            kind: if table.is_view { "view" } else { "table" },
+            row: table.row,
+            columns: table
+                .columns
+                .into_iter()
+                .map(|column| DescribedColumn {
+                    name: column.name,
+                    time_in: column.time.map(logdb::TimeUnit::in_words),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
+struct Tables(Vec<DescribedTable>);
+
+impl Render for Tables {
+    fn human(&self) -> String {
+        self.0
+            .iter()
+            .map(|table| {
+                let columns: Vec<String> = table
+                    .columns
+                    .iter()
+                    .map(|column| match column.time_in {
+                        Some(unit) => format!("{} (time in {unit})", column.name),
+                        None => column.name.clone(),
+                    })
+                    .collect();
+                let row = table.row.map_or_else(String::new, |row| format!(": {row}"));
+                format!(
+                    "{} ({}){row}\n  {}",
+                    table.name,
+                    table.kind,
+                    columns.join(", ")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 

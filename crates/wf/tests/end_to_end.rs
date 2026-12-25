@@ -491,6 +491,59 @@ fn log_sql_joins_the_state_to_the_transitions() {
 }
 
 #[test]
+fn log_tables_shows_the_columns_and_the_unit_of_each_time_in_both_databases() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    wf(state_dir, &["tracker", "add", "one"]);
+    let shown = |name: &[&str]| {
+        let words = [&["log", "--tables"], name].concat();
+        String::from_utf8(wf(state_dir, &words).stdout).unwrap()
+    };
+    let all = shown(&[]);
+    for line in [
+        "event (table): one logged event",
+        "command (view): one wf command",
+        "state.unit (table): one piece of work",
+    ] {
+        assert!(
+            all.lines().any(|shown| shown.starts_with(line)),
+            "{line}: {all}"
+        );
+    }
+    let unit = shown(&["state.unit"]);
+    assert_eq!(unit.lines().count(), 2, "{unit}");
+    assert!(unit.contains("created_at (time in milliseconds)"), "{unit}");
+    assert_eq!(shown(&["unit"]), unit);
+    let both = wf_json(state_dir, &["log", "--tables", "transition"]);
+    let units: Vec<(&str, &str)> = both
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|table| {
+            let columns = table["columns"].as_array().unwrap();
+            let at = columns.iter().find(|column| column["name"] == "at");
+            (
+                table["name"].as_str().unwrap(),
+                at.unwrap()["time_in"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        units,
+        [
+            ("transition", "microseconds"),
+            ("state.transition", "milliseconds")
+        ]
+    );
+    let refused = failing(state_dir, &["log", "--tables", "units"]);
+    let stderr = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        stderr.contains("no table or view is called units: there are state.unit, "),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn log_sql_cannot_write() {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path();

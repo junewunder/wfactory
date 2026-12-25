@@ -5,10 +5,12 @@ use rusqlite::{Connection, OpenFlags, Row, ToSql, params};
 use serde_json::{Number, Value};
 use tracing::Level;
 
-use crate::Error;
+use crate::tables::Described;
+use crate::{Error, functions, tables, unprepared};
 
 pub struct Reader {
     conn: Connection,
+    now_micros: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -71,7 +73,38 @@ impl Reader {
                 .ok_or_else(|| Error::PathNotUtf8(state.to_path_buf()))?;
             conn.execute("ATTACH DATABASE ?1 AS state", params![state])?;
         }
-        Ok(Reader { conn })
+        functions::add_local_time(&conn)?;
+        Ok(Reader {
+            conn,
+            now_micros: None,
+        })
+    }
+
+    pub fn with_ago_counted_from(self, now_micros: i64) -> Reader {
+        Reader {
+            now_micros: Some(now_micros),
+            ..self
+        }
+    }
+
+    pub fn tables(&self) -> Result<Vec<Described>, Error> {
+        tables::described(&self.conn)
+    }
+
+    pub fn tables_called(&self, name: &str) -> Result<Vec<Described>, Error> {
+        let tables = self.tables()?;
+        let called: Vec<Described> = tables
+            .iter()
+            .filter(|table| table.is_called(name))
+            .cloned()
+            .collect();
+        if called.is_empty() {
+            return Err(Error::NoTable {
+                name: name.to_owned(),
+                there_are: unprepared::closest_names(name, &tables),
+            });
+        }
+        Ok(called)
     }
 
     pub fn events(&self, filter: &Filter) -> Result<Vec<EventRow>, Error> {
@@ -87,7 +120,13 @@ impl Reader {
     }
 
     pub fn query(&self, sql: &str) -> Result<Table, Error> {
-        let mut statement = self.conn.prepare(sql)?;
+        if let Some(now_micros) = self.now_micros {
+            functions::add_ago(&self.conn, now_micros, sql)?;
+        }
+        let mut statement = self
+            .conn
+            .prepare(sql)
+            .map_err(|error| unprepared::with_what_exists(&self.conn, sql, error))?;
         let columns: Vec<String> = statement.column_names().map(String::from).collect();
         let width = columns.len();
         let rows = statement

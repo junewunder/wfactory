@@ -2,10 +2,13 @@
 
 mod clock;
 mod error;
+mod functions;
 mod layer;
 mod read;
 mod remove;
 mod schema;
+mod tables;
+mod unprepared;
 mod writer;
 
 use std::time::Duration;
@@ -15,5 +18,6 @@ pub use crate::layer::{Guard, Layer, open};
 pub use crate::read::{EventRow, Filter, Reader, Table};
 pub use crate::remove::{Row, STILL_TO_BE_WRITTEN_ANEW, cut, remove};
 pub use crate::schema::VERSION as SCHEMA_VERSION;
+pub use crate::tables::{Column, Described, TimeUnit};
 
 pub const OPEN_RETRIED_FOR: Duration = Duration::from_secs(5);
