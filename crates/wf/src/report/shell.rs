@@ -66,7 +66,8 @@ struct VariableUse {
 pub struct Simple {
     words: Vec<Word>,
     heredoc: Option<String>,
-    here_string: Option<String>,
+    here_string: Option<Word>,
+    is_fed_by_a_pipe: bool,
     redirects: Vec<(String, Option<Word>)>,
     subshells: Vec<usize>,
 }
@@ -779,7 +780,10 @@ fn parts(command: &str) -> Parts {
             Token::Separator(then) => found.end_one(&mut commands, &mut text, then),
             Token::Pipe => {
                 text.push(String::from("|"));
-                commands.push(Simple::default());
+                commands.push(Simple {
+                    is_fed_by_a_pipe: true,
+                    ..Simple::default()
+                });
             }
             Token::Heredoc(slot) => {
                 text.push(String::from("<<EOF"));
@@ -802,7 +806,7 @@ fn parts(command: &str) -> Parts {
                     None => op.clone(),
                 });
                 if op == "<<<" {
-                    simple.here_string = target.map(|word| word.text);
+                    simple.here_string = target;
                 } else {
                     simple.redirects.push((op, target));
                 }
@@ -902,6 +906,13 @@ fn placeholder(word: &Word) -> String {
 }
 
 impl Simple {
+    fn substitutions_it_runs(&self) -> impl Iterator<Item = &String> {
+        self.words
+            .iter()
+            .chain(&self.here_string)
+            .flat_map(|word| &word.substitutions)
+    }
+
     fn command_words(&self) -> &[Word] {
         let skip = self
             .words
@@ -991,7 +1002,7 @@ impl Simple {
         }
         self.heredoc
             .clone()
-            .or_else(|| self.here_string.clone())
+            .or_else(|| self.here_string.as_ref().map(|word| word.text.clone()))
             .map(script)
     }
 }
@@ -1184,9 +1195,7 @@ impl Simple {
     }
 
     pub fn substitutions(&self) -> Vec<Pipeline> {
-        self.words
-            .iter()
-            .flat_map(|word| &word.substitutions)
+        self.substitutions_it_runs()
             .flat_map(|command| pipelines(command))
             .collect()
     }

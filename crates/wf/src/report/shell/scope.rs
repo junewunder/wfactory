@@ -108,11 +108,39 @@ struct Outside {
     held: Held,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Input {
+    OfTheShell,
+    OfTheShellTakenByAWrapper,
+    Text(String),
+    FromAPipe,
+    FromElsewhere,
+}
+
+impl Input {
+    fn text(&self) -> Option<&str> {
+        match self {
+            Input::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    fn taken_by_a_wrapper(self) -> Input {
+        match self {
+            Input::OfTheShell | Input::OfTheShellTakenByAWrapper => {
+                Input::OfTheShellTakenByAWrapper
+            }
+            Input::Text(_) | Input::FromAPipe | Input::FromElsewhere => Input::FromElsewhere,
+        }
+    }
+}
+
 pub(super) struct SimpleRead {
     pub(super) ran: Option<Ran>,
     pub(super) typed: String,
     pub(super) runs_in_another_folder: bool,
     pub(super) exit: ExitOfTheWrapper,
+    pub(super) input: Input,
     sets: Vec<Setting>,
     held: Held,
 }
@@ -204,7 +232,25 @@ impl Scope {
     }
 
     pub(super) fn held_by(&self, simple: &Simple, ran: &Ran) -> Option<HeldScript> {
-        script_held_by(ran, simple.heredoc.as_ref()).filter(|_| !self.is_too_deep())
+        let input = self.read(simple).input;
+        script_held_by(ran, input.text()).filter(|_| !self.is_too_deep())
+    }
+
+    fn input_of(&self, simple: &Simple) -> Input {
+        if let Some(text) = &simple.heredoc {
+            return Input::Text(text.clone());
+        }
+        if let Some(word) = &simple.here_string {
+            let given = word.given(&self.held, Unquoted::Whole);
+            return Input::Text(given.into_iter().map(|word| word.text).collect());
+        }
+        if simple.redirects.iter().any(|(op, _)| op.ends_with('<')) {
+            Input::FromElsewhere
+        } else if simple.is_fed_by_a_pipe {
+            Input::FromAPipe
+        } else {
+            Input::OfTheShell
+        }
     }
 
     pub(super) fn words_run(&self, simple: &Simple) -> Option<Vec<String>> {
@@ -227,6 +273,7 @@ impl Scope {
             typed: String::new(),
             runs_in_another_folder: false,
             exit: ExitOfTheWrapper::IsItsOwn,
+            input: self.input_of(simple),
             sets: Vec::new(),
             held: self.held.clone(),
         };
@@ -262,6 +309,9 @@ impl Scope {
                 Wrapped::Through(through) => {
                     reading.runs_in_another_folder |= through.runs_in_another_folder;
                     reading.exit = reading.exit.max(through.exit);
+                    if through.takes_the_input {
+                        reading.input = reading.input.taken_by_a_wrapper();
+                    }
                     words = through.command;
                     at = 0;
                     continue;

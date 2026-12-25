@@ -18,6 +18,14 @@ const RUNS_CONTAINERS: [&str; 2] = ["docker", "podman"];
 const COMPOSES_CONTAINERS: [&str; 2] = ["docker-compose", "podman-compose"];
 
 pub(super) const EVAL: &str = "eval";
+const ITS_INPUT: &str = "/dev/stdin";
+const NEVER_READS_ITS_INPUT: [&str; 48] = [
+    "cd", "pushd", "popd", "pwd", "echo", "printf", "set", "unset", "shopt", "alias", "umask",
+    "ulimit", "trap", "true", "false", ":", "test", "[", "[[", "for", "case", "esac", "fi", "done",
+    "}", "break", "continue", "exit", "return", "wait", "ls", "mkdir", "rmdir", "rm", "cp", "mv",
+    "ln", "touch", "chmod", "chown", "sleep", "date", "hostname", "whoami", "id", "uname", "which",
+    "type",
+];
 
 struct Flags {
     short_with_a_value: &'static str,
@@ -156,6 +164,7 @@ const WRAPPERS: [Wrapper; 13] = [
     ),
     told("stdbuf", flags("ioe", &["input", "output", "error"]), 0),
 ];
+const SHELL_FLAGS: Flags = flags("oO", &["rcfile", "init-file"]);
 const WATCH_FLAGS: Flags = flags("nqs", &["interval", "equexit", "shotsdir"]);
 const SSH_FLAGS: Flags = flags("BbcDEeFIiJLlmOoPpQRSWw", &[]);
 const CONTAINER_PROGRAM_FLAGS: Flags = Flags {
@@ -316,6 +325,7 @@ pub(super) enum ExitOfTheWrapper {
 pub(super) struct Through {
     pub(super) command: Vec<Word>,
     pub(super) runs_in_another_folder: bool,
+    pub(super) takes_the_input: bool,
     pub(super) exit: ExitOfTheWrapper,
 }
 
@@ -353,6 +363,7 @@ pub(super) fn wrapped_by(program: &str, words: &[Word]) -> Wrapped {
     Wrapped::Through(Through {
         command,
         runs_in_another_folder: runs_in_another_folder(program, &given),
+        takes_the_input: program == XARGS,
         exit: exit_of(program, &given),
     })
 }
@@ -429,10 +440,14 @@ fn split_words(ran: &Ran) -> Vec<&str> {
         .collect()
 }
 
-pub(super) fn script_held_by(ran: &Ran, heredoc: Option<&String>) -> Option<HeldScript> {
+pub(super) fn script_held_by(ran: &Ran, input: Option<&str>) -> Option<HeldScript> {
     let program = ran.program.as_str();
     let held = match program {
-        _ if SHELLS.contains(&program) => HeldScript::here(given_to_a_shell(ran, heredoc)?),
+        _ if is_a_shell(ran) => {
+            let given_on_its_input = || input.filter(|_| is_a_shell_that_runs_its_input(ran));
+            let given = given_as_an_argument(ran).map(String::as_str);
+            HeldScript::here(given.or_else(given_on_its_input)?.to_owned())
+        }
         EVAL => {
             let words = split_words(ran);
             let after = usize::from(words.first() == Some(&ENDS_THE_FLAGS));
@@ -463,13 +478,31 @@ pub(super) fn script_held_by(ran: &Ran, heredoc: Option<&String>) -> Option<Held
     (!held.script.trim().is_empty()).then_some(held)
 }
 
-fn given_to_a_shell(ran: &Ran, heredoc: Option<&String>) -> Option<String> {
+fn is_a_shell(ran: &Ran) -> bool {
+    SHELLS.contains(&ran.program.as_str())
+}
+
+fn given_as_an_argument(ran: &Ran) -> Option<&String> {
     let takes_script =
         |arg: &String| arg.starts_with('-') && !arg.starts_with("--") && arg.ends_with('c');
-    match ran.args.iter().position(takes_script) {
-        Some(flag) => ran.args.get(flag + 1).cloned(),
-        None => heredoc.cloned(),
+    let flag = ran.args.iter().position(takes_script)?;
+    ran.args.get(flag + 1)
+}
+
+pub(super) fn is_a_shell_that_runs_its_input(ran: &Ran) -> bool {
+    if !is_a_shell(ran) || given_as_an_argument(ran).is_some() {
+        return false;
     }
+    let words = split_words(ran);
+    let given = SHELL_FLAGS.read(&words);
+    let names_a_file = words
+        .get(given.taken)
+        .is_some_and(|operand| *operand != ITS_INPUT && !operand.starts_with(['+', '$']));
+    given.has(&["s"]) || !names_a_file
+}
+
+pub(super) fn never_reads_its_input(program: &str) -> bool {
+    NEVER_READS_ITS_INPUT.contains(&program)
 }
 
 fn run_by_find(words: &[&str]) -> HeldScript {
@@ -515,7 +548,7 @@ pub(super) struct Elsewhere {
     pub(super) place: Place,
     pub(super) script: String,
     pub(super) folder: Option<PathBuf>,
-    pub(super) reads_the_heredoc: bool,
+    pub(super) is_given_the_input: bool,
 }
 
 pub(super) fn run_elsewhere_by(ran: &Ran) -> Option<Elsewhere> {
@@ -531,7 +564,7 @@ pub(super) fn run_elsewhere_by(ran: &Ran) -> Option<Elsewhere> {
                 place: runs_elsewhere(&given)?,
                 script: typed(&words[given.taken..]),
                 folder: given.value(&["working-directory"]).map(PathBuf::from),
-                reads_the_heredoc: false,
+                is_given_the_input: given.has(&["P", "pipe", "t", "pty"]),
             })
         }
         program if RUNS_CONTAINERS.contains(&program) => {
@@ -566,7 +599,7 @@ fn run_by_ssh(words: &[&str]) -> Option<Elsewhere> {
         place: Place::OtherMachine((*host).to_owned()),
         script: command.join(" "),
         folder: Some(PathBuf::new()),
-        reads_the_heredoc: true,
+        is_given_the_input: true,
     })
 }
 
@@ -592,6 +625,6 @@ fn run_in_a_container(words: &[&str]) -> Option<Elsewhere> {
         folder: Some(PathBuf::from(
             given.value(&["w", "workdir"]).unwrap_or_default(),
         )),
-        reads_the_heredoc: true,
+        is_given_the_input: true,
     })
 }

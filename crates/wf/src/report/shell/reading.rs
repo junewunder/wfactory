@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use super::through::{self, EVAL, ExitOfTheWrapper};
-use super::{Joint, Part, Parts, Pipeline, Ran, Scope, Simple, Variables, parts};
+use super::scope::Input;
+use super::through::{self, EVAL, Elsewhere, ExitOfTheWrapper};
+use super::{Joint, Part, Pipeline, Ran, Scope, Simple, Variables, parts};
 
 const MOVES_THE_SHELL: [&str; 3] = ["cd", "pushd", "popd"];
 
@@ -41,6 +42,7 @@ pub enum WhyUnread {
     SomethingIsLeftOpen,
     ItsProgramIsKnownOnlyWhenItRuns,
     ScriptsAreNestedTooDeep,
+    AnotherCommandMayReadItFirst,
 }
 
 pub(super) type IsThere = fn(&Path) -> bool;
@@ -124,9 +126,29 @@ pub(super) fn ran_in_steps<'a>(
 struct Walked {
     found: Vec<Found>,
     unread: Vec<Unread>,
+    input: InputLeft,
+}
+
+#[derive(Debug, Clone, Default)]
+struct InputLeft {
+    text: Option<String>,
+    may_be_read_already: bool,
 }
 
 impl Walked {
+    fn take_a_script(&mut self) -> Option<String> {
+        let InputLeft {
+            text,
+            may_be_read_already,
+        } = std::mem::take(&mut self.input);
+        let text = text.filter(|text| !text.trim().is_empty())?;
+        if may_be_read_already {
+            self.cannot_read(&text, WhyUnread::AnotherCommandMayReadItFirst);
+            return None;
+        }
+        Some(text)
+    }
+
     fn cannot_read(&mut self, text: &str, because: WhyUnread) {
         let unread = Unread {
             text: text.to_owned(),
@@ -157,22 +179,12 @@ impl Walk {
         Walk {
             place: self.place.clone(),
             is_there: self.is_there,
-            substituted_before: substitutions(simple).cloned().collect(),
+            substituted_before: simple.substitutions_it_runs().cloned().collect(),
         }
     }
 
     fn text(&self, text: &str, scope: Scope, folder: Option<PathBuf>, walked: &mut Walked) {
-        self.parts(text, &parts(text), scope, folder, walked);
-    }
-
-    fn parts(
-        &self,
-        text: &str,
-        read: &Parts,
-        scope: Scope,
-        folder: Option<PathBuf>,
-        walked: &mut Walked,
-    ) {
+        let read = parts(text);
         if read.is_cut_off {
             walked.cannot_read(text, WhyUnread::SomethingIsLeftOpen);
         }
@@ -243,7 +255,7 @@ impl Walk {
                 exit: read.exit,
             });
         }
-        for substitution in substitutions(simple) {
+        for substitution in simple.substitutions_it_runs() {
             if !self.substituted_before.contains(substitution) {
                 self.text(substitution, scope.inside(), folder_before(), walked);
             }
@@ -252,7 +264,7 @@ impl Walk {
             return folder_before();
         };
         let (found_before, unread_before) = (walked.found.len(), walked.unread.len());
-        self.held_by(simple, &ran, scope, its_folder, walked);
+        self.held_with_its_input(simple, &ran, scope, its_folder, read.input, walked);
         if ran.program == EVAL {
             let may_have_moved = walked.unread.len() > unread_before
                 || walked.found[found_before..]
@@ -263,6 +275,36 @@ impl Walk {
         self.leaves_the_shell_in(&ran, folder)
     }
 
+    fn held_with_its_input(
+        &self,
+        simple: &Simple,
+        ran: &Ran,
+        scope: &Scope,
+        folder: Option<PathBuf>,
+        input: Input,
+        walked: &mut Walked,
+    ) {
+        let its_own = match input {
+            Input::OfTheShell => {
+                self.held_by(simple, ran, scope, folder, walked);
+                return;
+            }
+            Input::OfTheShellTakenByAWrapper => {
+                walked.input.may_be_read_already = true;
+                InputLeft::default()
+            }
+            Input::Text(text) => InputLeft {
+                text: Some(text),
+                may_be_read_already: false,
+            },
+            Input::FromAPipe if walked.input.may_be_read_already => walked.input.clone(),
+            Input::FromAPipe | Input::FromElsewhere => InputLeft::default(),
+        };
+        let of_the_shell = std::mem::replace(&mut walked.input, its_own);
+        self.held_by(simple, ran, scope, folder, walked);
+        walked.input = of_the_shell;
+    }
+
     fn held_by(
         &self,
         simple: &Simple,
@@ -271,9 +313,15 @@ impl Walk {
         folder: Option<PathBuf>,
         walked: &mut Walked,
     ) {
-        let script = through::script_held_by(ran, simple.heredoc.as_ref());
+        let runs_its_input = through::is_a_shell_that_runs_its_input(ran);
+        let input = runs_its_input.then(|| walked.take_a_script()).flatten();
+        let script = through::script_held_by(ran, input.as_deref());
         let elsewhere = through::run_elsewhere_by(ran);
-        if (script.is_some() || elsewhere.is_some()) && scope.is_too_deep() {
+        if script.is_none() && elsewhere.is_none() {
+            walked.input.may_be_read_already |= !through::never_reads_its_input(&ran.program);
+            return;
+        }
+        if scope.is_too_deep() {
             let words: Vec<&str> = std::iter::once(&ran.program)
                 .chain(&ran.args)
                 .map(String::as_str)
@@ -287,34 +335,34 @@ impl Walk {
             inside.text(&held.script, scope.given_to(simple), folder, walked);
         }
         if let Some(elsewhere) = elsewhere {
-            let mut text = elsewhere.script;
-            let mut heredoc = simple
-                .heredoc
-                .clone()
-                .filter(|_| elsewhere.reads_the_heredoc);
-            if text.trim().is_empty() {
-                text = match elsewhere.place {
-                    Place::OtherMachine(_) => heredoc.take().unwrap_or_default(),
-                    _ => return,
-                };
-            }
-            let mut read = parts(&text);
-            let first = read
-                .parts
-                .first_mut()
-                .and_then(|part| part.pipeline.commands.first_mut());
-            if let Some(first) = first
-                && first.heredoc.is_none()
-            {
-                first.heredoc = heredoc;
-            }
-            let there = Walk {
-                place: elsewhere.place,
-                is_there: is_named_plainly,
-                ..inside
-            };
-            there.parts(&text, &read, scope.elsewhere(), elsewhere.folder, walked);
+            inside.elsewhere(elsewhere, scope, walked);
         }
+    }
+
+    fn elsewhere(self, elsewhere: Elsewhere, scope: &Scope, walked: &mut Walked) {
+        if !elsewhere.is_given_the_input {
+            let of_the_shell = std::mem::take(&mut walked.input);
+            let given_nothing = Elsewhere {
+                is_given_the_input: true,
+                ..elsewhere
+            };
+            self.elsewhere(given_nothing, scope, walked);
+            walked.input = of_the_shell;
+            return;
+        }
+        let mut script = elsewhere.script;
+        if script.trim().is_empty() {
+            if matches!(elsewhere.place, Place::Container(_)) {
+                walked.input.may_be_read_already = true;
+            }
+            script = walked.take_a_script().unwrap_or_default();
+        }
+        let there = Walk {
+            place: elsewhere.place,
+            is_there: is_named_plainly,
+            ..self
+        };
+        there.text(&script, scope.elsewhere(), elsewhere.folder, walked);
     }
 
     fn home(&self) -> Option<PathBuf> {
@@ -342,10 +390,6 @@ impl Walk {
         };
         (self.is_there)(&there).then_some(there)
     }
-}
-
-fn substitutions(simple: &Simple) -> impl Iterator<Item = &String> {
-    simple.words.iter().flat_map(|word| &word.substitutions)
 }
 
 fn is_known_only_when_it_runs(typed: &str, program: &str) -> bool {
@@ -404,6 +448,48 @@ mod tests {
                 [WhyUnread::ItsProgramIsKnownOnlyWhenItRuns],
                 "{unknown}"
             );
+        }
+    }
+
+    #[test]
+    fn a_script_on_the_input_goes_to_the_first_shell_that_reads_it_or_is_told_as_unread() {
+        let ran_and_unread = |command: &str| {
+            let reading = read_command(command, Path::new("/"));
+            let ran = reading.ran.iter().any(|found| found.ran.program == "git");
+            (ran, unread(command))
+        };
+        for read in [
+            "bash -c 'cd a && bash -s'",
+            "ssh host 'ssh other bash'",
+            "ssh host 'echo a | grep a; bash -s'",
+            "ssh host 'cat < a; bash -s'",
+            "ssh host 'ls | xargs rm; bash -s'",
+            "ssh host 'echo $(bash -s)'",
+        ] {
+            for given in ["<<< 'git reset'", "<<'EOF'\ngit reset\nEOF"] {
+                let command = format!("{read} {given}");
+                assert_eq!(ran_and_unread(&command), (true, vec![]), "{command}");
+            }
+        }
+        for not_told in [
+            "ssh host 'cat | bash'",
+            "ssh host 'xargs rm; bash -s'",
+            "ssh host './a; bash -s'",
+        ] {
+            let command = format!("{not_told} <<< 'git reset'");
+            let expected = (false, vec![WhyUnread::AnotherCommandMayReadItFirst]);
+            assert_eq!(ran_and_unread(&command), expected, "{command}");
+        }
+        for never_run in [
+            "ssh host 'echo ls | bash'",
+            "ssh host 'bash -s; ls' <<< 'ls'; cat",
+            "bash a.sh",
+            "ssh host 'bash a.sh'",
+            "xargs -I% bash",
+            "systemd-run -H host bash",
+        ] {
+            let command = format!("{never_run} <<< 'git reset'");
+            assert_eq!(ran_and_unread(&command), (false, vec![]), "{command}");
         }
     }
 

@@ -632,6 +632,98 @@ pub const SHELL_CASES: &[ShellCase] = &[
         ..NOTHING
     },
     ShellCase {
+        command: "bash <<< 'gh issue view 7'",
+        runs: &["bash", RUN],
+        places: &[here("bash", ""), here(RUN, "")],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "run='gh issue view 7'; bash <<< \"$run\"",
+        runs: &["bash", RUN],
+        sets: &[("run", HOLDS_THE_RUN)],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "bash <<< \"$x\"",
+        runs: &["bash", "$x"],
+        unread: &["$x"],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "cat <<< \"$(gh issue view 7)\"",
+        runs: &["cat", RUN],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "bash -euo pipefail <<'EOF'\ngh issue view 7\nEOF",
+        runs: &["bash -euo pipefail", RUN],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "ssh host <<< 'git reset --hard'",
+        runs: &["ssh host"],
+        places: &[here("ssh host", ""), on_host("git reset --hard", "")],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "ssh host 'cd a && bash -s' <<'EOF'\ngit reset --hard\nEOF",
+        runs: &["ssh host cd a && bash -s"],
+        places: &[
+            here("ssh host cd a && bash -s", ""),
+            on_host("cd a", ""),
+            on_host("bash -s", "a"),
+            on_host("git reset --hard", "a"),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "ssh host 'cd a && sudo bash -s' <<< 'git reset --hard'",
+        runs: &["ssh host cd a && sudo bash -s"],
+        places: &[
+            here("ssh host cd a && sudo bash -s", ""),
+            on_host("cd a", ""),
+            on_host("bash -s", "a"),
+            on_host("git reset --hard", "a"),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "ssh host 'python3 a.py; bash -s' <<'EOF'\ngit reset --hard\nEOF",
+        runs: &["ssh host python3 a.py; bash -s"],
+        places: &[
+            here("ssh host python3 a.py; bash -s", ""),
+            on_host("python3 a.py", ""),
+            on_host("bash -s", ""),
+        ],
+        unread: &["git reset --hard"],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "ssh host 'cat > a' <<'EOF'\ngit reset --hard\nEOF",
+        runs: &["ssh host cat > a"],
+        places: &[here("ssh host cat > a", ""), on_host("cat", "")],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "docker exec -i box sh -c 'cd a && sh' <<'EOF'\ngit reset --hard\nEOF",
+        runs: &["docker exec -i box sh -c cd a && sh"],
+        places: &[
+            here("docker exec -i box sh -c cd a && sh", ""),
+            in_box("sh -c cd a && sh", ""),
+            in_box("cd a", ""),
+            in_box("sh", "a"),
+            in_box("git reset --hard", "a"),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "docker run -i box <<< 'git reset --hard'",
+        runs: &["docker run -i box"],
+        places: &[here("docker run -i box", "")],
+        unread: &["git reset --hard"],
+        ..NOTHING
+    },
+    ShellCase {
         command: "ssh host \"ls $(pwd)\"",
         runs: &["ssh host ls $(pwd)", "pwd"],
         places: &[

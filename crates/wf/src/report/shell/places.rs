@@ -79,7 +79,7 @@ fn walk(
             }
             scope.enter(simple);
             let ran = scope.ran(simple);
-            for substitution in simple.words.iter().flat_map(|word| &word.substitutions) {
+            for substitution in simple.substitutions_it_runs() {
                 walk(
                     &self::pipelines(substitution),
                     folder.clone(),
