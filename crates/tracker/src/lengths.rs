@@ -25,7 +25,7 @@ struct Move {
 
 fn moves_of(conn: &Connection, unit: UnitId) -> Result<Vec<Move>, Error> {
     let rows: Vec<(i64, String, String, String)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT at, from_state, event, to_state FROM transition
              WHERE machine = ?1 AND subject = ?2 ORDER BY id",
         )?
@@ -77,7 +77,7 @@ pub(crate) fn length_so_far(
 
 pub(crate) fn finished_lengths(conn: &Connection) -> Result<BTreeMap<String, Vec<Length>>, Error> {
     let done: Vec<(i64, String)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT unit.id, unit.kind FROM unit
              JOIN transition ON transition.machine = ?1 AND transition.subject = unit.id
                AND transition.to_state = ?2

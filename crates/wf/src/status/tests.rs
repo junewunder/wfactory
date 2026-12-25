@@ -34,6 +34,7 @@ const NO_SCOPES: Landers<'static> = Landers {
 };
 const TTL: SignedDuration = SignedDuration::from_hours(2);
 const WAIT: SignedDuration = SignedDuration::from_mins(5);
+const LONG_ENOUGH_TO_SEE_OLD_NEWS: SignedDuration = SignedDuration::from_secs(30);
 
 fn at(second: i64) -> Timestamp {
     Timestamp::from_second(1_800_000_000 + second).unwrap()
@@ -57,8 +58,7 @@ impl Db {
 }
 
 fn open(path: &Path) -> Store {
-    store::copy_a_new_store_to(path, Uuid::from_u128(1)).unwrap();
-    Store::open(path, Uuid::from_u128(1)).unwrap()
+    crate::commands::open_a_store_of_a_test(path, Uuid::from_u128(1))
 }
 
 fn add(store: &mut Store, title: &str, needs: &[On], second: i64) -> UnitId {
@@ -4249,15 +4249,19 @@ fn members_that_keep_running() -> test_services::Scripted {
 
 fn keeper_looks(db: &Db, os: &test_services::Scripted, second: i64) -> super::Status {
     let mut store = db.store();
+    keeper_keeps(&mut store, db, os, second);
+    status(&mut store, os, at(second), None, &NO_SCOPES, None).unwrap()
+}
+
+fn keeper_keeps(store: &mut Store, db: &Db, os: &test_services::Scripted, second: i64) {
     let output = db.path.with_file_name("jobs");
     let build = os::Build::of(b"the build this test runs");
     let clock = VirtualClock::new(at(second));
     let launch = |_: lane::Member, _: &tracker::Run| job_request("member", "/", &output);
     let installed = |_: &Path| Ok(build.clone());
-    lane::Keeper::new(&mut store, os, &clock, &launch, build.clone(), &installed)
+    lane::Keeper::new(store, os, &clock, &launch, build.clone(), &installed)
         .keep(&mut || Ok(()))
         .unwrap();
-    status(&mut store, os, at(second), None, &NO_SCOPES, None).unwrap()
 }
 
 fn stalls_told(store: &Store, after: Cursor, second: i64) -> Vec<String> {
@@ -4317,8 +4321,15 @@ fn landing_that_stalls_with_no_stack_lander_here_wakes_a_wait_once_and_one_landi
     assert_eq!(stalls_told(&store, before, late), [stalled.says]);
     asked_github(&store, second, probe, None, late + 60);
     assert!(keeper_looks(&db, &os, late + 60).landing_stalled.is_some());
-    let again =
-        wait_for_news(&store, woken.cursor, WAIT, &clock, &BTreeMap::new(), &|| {}).unwrap();
+    let again = wait_for_news(
+        &store,
+        woken.cursor,
+        LONG_ENOUGH_TO_SEE_OLD_NEWS,
+        &clock,
+        &BTreeMap::new(),
+        &|| {},
+    )
+    .unwrap();
     assert!(!again.woke, "told once: {:?}", again.items);
 
     let landed = late + 100;
@@ -4421,8 +4432,15 @@ fn a_stall_wakes_once_however_often_its_pull_request_goes_round_until_one_lands(
             asked_github_of(repaired, &store, round.0, probe, None, second);
             assert_eq!(keeper_looks(&db, &os, second).landing_stalled, stalled);
             let clock = VirtualClock::new(at(second));
-            let again = wait_for_news(&store, woken.cursor, WAIT, &clock, &BTreeMap::new(), &|| {})
-                .unwrap();
+            let again = wait_for_news(
+                &store,
+                woken.cursor,
+                LONG_ENOUGH_TO_SEE_OLD_NEWS,
+                &clock,
+                &BTreeMap::new(),
+                &|| {},
+            )
+            .unwrap();
             assert!(!again.woke, "nothing landed: {:?}", again.items);
         }
     }
@@ -5367,7 +5385,8 @@ fn of_two_jobs_on_one_build_folder_the_second_is_a_fault_when_it_hangs_and_not_w
     let dir = tempfile::tempdir().unwrap();
     let mut id = [0u8; 16];
     std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom").unwrap(), &mut id).unwrap();
-    let mut store = Store::open(&dir.path().join("state.db"), Uuid::from_bytes(id)).unwrap();
+    let mut store =
+        crate::commands::open_a_store_of_a_test(&dir.path().join("state.db"), Uuid::from_bytes(id));
     let folder = dir.path().join("target/debug");
     std::fs::create_dir_all(&folder).unwrap();
     let lock = folder.join(".cargo-build-lock").display().to_string();
@@ -5967,13 +5986,26 @@ fn looks_each_minute(
     os: &test_services::Scripted,
     minutes: std::ops::RangeInclusive<i64>,
 ) -> Vec<i64> {
-    minutes
+    let mut store = db.store();
+    let run = Runs::new(&mut store).open_run().unwrap().unwrap().id;
+    let last = *minutes.end();
+    let overloaded: Vec<i64> = minutes
         .filter(|minute| {
             let second = u64::try_from(minute * 60).unwrap();
             os.set_cpu_used_by_all(std::time::Duration::from_secs(second * 24));
-            overload_told(&keeper_looks(db, os, minute * 60)).is_some()
+            keeper_keeps(&mut store, db, os, minute * 60);
+            tracker::overload(store.sql().unwrap(), run)
+                .unwrap()
+                .is_some()
         })
-        .collect()
+        .collect();
+    let shown = status(&mut store, os, at(last * 60), None, &NO_SCOPES, None).unwrap();
+    assert_eq!(
+        overload_told(&shown).is_some(),
+        overloaded.last() == Some(&last),
+        "status tells what the keeper keeps"
+    );
+    overloaded
 }
 
 fn times_overloaded(store: &Store) -> i64 {

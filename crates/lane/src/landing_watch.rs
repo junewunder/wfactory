@@ -36,8 +36,8 @@ fn waiting_for_the_stack_lander(
     let mut waiting = Vec::new();
     for unlanded in unlanded(store, now)? {
         let last_wait: Option<(bool, Option<i64>)> = conn
+            .prepare_cached(LAST_WAIT_FOR_THE_STACK_LANDER)?
             .query_row(
-                LAST_WAIT_FOR_THE_STACK_LANDER,
                 params![unlanded.unit.0, WAIT_STEP, STACK_LANDER_PR_PROBE],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -66,16 +66,17 @@ fn a_late_one_is_left_for_the_stack_lander(store: &Store, now: Timestamp) -> Res
     let conn = store.sql()?;
     for passed in not_over(store)? {
         if now.duration_since(passed.could_land_since()) >= LANDING_LIMIT
-            && conn.query_row(
-                WAITED_FOR_THE_STACK_LANDER,
-                params![
-                    passed.unit.0,
-                    WAIT_STEP,
-                    STACK_LANDER_PR_PROBE,
-                    passed.pull_request
-                ],
-                |row| row.get(0),
-            )?
+            && conn
+                .prepare_cached(WAITED_FOR_THE_STACK_LANDER)?
+                .query_row(
+                    params![
+                        passed.unit.0,
+                        WAIT_STEP,
+                        STACK_LANDER_PR_PROBE,
+                        passed.pull_request
+                    ],
+                    |row| row.get(0),
+                )?
         {
             return Ok(true);
         }
@@ -88,18 +89,15 @@ const MERGED: &str = "SELECT CAST(arg AS INTEGER) AS number, min(met_at) AS at F
     GROUP BY number";
 
 fn last_landing(conn: &Connection) -> Result<Option<Timestamp>, Error> {
-    let merged: Option<i64> =
-        conn.query_row(&format!("SELECT max(at) FROM ({MERGED})"), [], |row| {
-            row.get(0)
-        })?;
-    let landed_unasked: Option<i64> = conn.query_row(
-        &format!(
+    let merged: Option<i64> = conn
+        .prepare_cached(&format!("SELECT max(at) FROM ({MERGED})"))?
+        .query_row([], |row| row.get(0))?;
+    let landed_unasked: Option<i64> = conn
+        .prepare_cached(&format!(
             "SELECT max(ended_at) FROM effect WHERE kind = ?1 AND result IS NOT NULL
                AND json_extract(input, '$.number') NOT IN (SELECT number FROM ({MERGED}))"
-        ),
-        params![PULL_REQUEST_LANDED_STEP],
-        |row| row.get(0),
-    )?;
+        ))?
+        .query_row(params![PULL_REQUEST_LANDED_STEP], |row| row.get(0))?;
     let merged = merged.map(|at| time("probe", "met_at", at)).transpose()?;
     let landed_unasked = landed_unasked
         .map(|at| time("effect", "ended_at", at))
@@ -109,14 +107,16 @@ fn last_landing(conn: &Connection) -> Result<Option<Timestamp>, Error> {
 
 pub fn last_landing_of_any(store: &Store) -> Result<Option<Timestamp>, Error> {
     let conn = store.sql()?;
-    let with_no_pull_request: Option<i64> = conn.query_row(
-        "SELECT max(at) FROM (
+    let with_no_pull_request: Option<i64> = conn
+        .prepare_cached(
+            "SELECT max(at) FROM (
            SELECT max(at) AS at FROM transition WHERE machine = ?1 AND event = ?2
            UNION ALL SELECT max(ended_at) FROM effect
              WHERE kind = 'push' AND json_extract(result, '$.push') = 'landed')",
-        params![State::NAME, Event::Land.to_string()],
-        |row| row.get(0),
-    )?;
+        )?
+        .query_row(params![State::NAME, Event::Land.to_string()], |row| {
+            row.get(0)
+        })?;
     let with_no_pull_request = with_no_pull_request
         .map(|at| time("transition", "at", at))
         .transpose()?;

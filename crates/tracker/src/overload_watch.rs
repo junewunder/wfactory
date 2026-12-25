@@ -76,11 +76,8 @@ fn key(run: RunId) -> String {
 
 fn kept<T: DeserializeOwned>(conn: &Connection, key: &str) -> Result<Option<T>, Error> {
     let saved: Option<String> = conn
-        .query_row(
-            "SELECT value FROM meta WHERE key = ?1",
-            params![key],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+        .query_row(params![key], |row| row.get(0))
         .optional()?;
     Ok(saved
         .map(|saved| serde_json::from_str(&saved))

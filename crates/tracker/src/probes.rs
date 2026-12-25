@@ -364,7 +364,7 @@ impl<'store> Probes<'store> {
     pub fn wanted(&self) -> Result<Vec<(String, String)>, Error> {
         let conn = self.store.sql()?;
         let mut wanted: BTreeSet<(String, String)> = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT DISTINCT probe.name, probe.arg FROM need
                  JOIN probe ON probe.id = need.on_probe JOIN unit ON unit.id = need.unit
                  WHERE probe.met_at IS NULL AND unit.state = 'queued'",

@@ -36,7 +36,7 @@ struct Factory {
 }
 
 fn open(path: &Path) -> Store {
-    Store::open(path, uuid::Uuid::from_u128(1)).unwrap()
+    crate::commands::open_a_store_of_a_test(path, uuid::Uuid::from_u128(1))
 }
 
 fn close_the_run(path: &Path, now: Timestamp) {
@@ -227,8 +227,8 @@ fn a_question_reaches_the_sender_within_a_minute_while_the_only_lane_is_in_a_lon
     let factory = Factory::with_a_run(StopTime::Keep);
     let (asker, attempt) = factory.unit_claimed_by("Name\nthe maps", "lane-2");
     factory.unit_claimed_by("Fold the maps", "lane-1");
-    let asked_at = factory.began + SignedDuration::from_mins(10);
-    let ends_at = factory.began + SignedDuration::from_mins(20);
+    let asked_at = factory.began + SignedDuration::from_mins(5);
+    let ends_at = factory.began + SignedDuration::from_mins(8);
     let (path, asked) = (factory.path(), Mutex::new(false));
     factory.clock.on_sleep(move |now| {
         if now >= asked_at && !std::mem::replace(&mut *asked.lock().unwrap(), true) {

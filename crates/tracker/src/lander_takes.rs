@@ -61,7 +61,7 @@ impl TakesParams {
 
 pub fn scopes_to_land(conn: &Connection) -> Result<Vec<Option<String>>, Error> {
     Ok(conn
-        .prepare(
+        .prepare_cached(
             "SELECT DISTINCT candidate.scope FROM unit JOIN candidate ON candidate.id = unit.candidate
              WHERE unit.state IN ('ready_to_land', 'landing', 'recalling')
              ORDER BY candidate.scope",
@@ -79,7 +79,7 @@ pub struct HandedToALander {
 
 pub fn handed_to_a_lander(conn: &Connection) -> Result<Vec<HandedToALander>, Error> {
     let rows: Vec<(i64, Option<String>, i64)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT unit.id, candidate.scope, candidate.handed_at
              FROM unit JOIN candidate ON candidate.id = unit.candidate
              WHERE unit.state IN ('ready_to_land', 'landing', 'recalling')

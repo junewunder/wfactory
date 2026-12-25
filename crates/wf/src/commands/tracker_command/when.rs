@@ -233,8 +233,10 @@ mod tests {
     #[test]
     fn the_answer_states_its_sample_and_that_it_is_no_promise() {
         let dir = tempfile::tempdir().unwrap();
-        let mut store =
-            Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &dir.path().join("state.db"),
+            uuid::Uuid::from_u128(1),
+        );
         for _ in 0..5 {
             let mut tracker = Tracker::new(&mut store);
             let id = tracker.add("done", "", "unit", at(0)).unwrap();
@@ -290,8 +292,10 @@ mod tests {
     #[test]
     fn the_levels_of_the_plan_reach_the_estimate() {
         let dir = tempfile::tempdir().unwrap();
-        let mut store =
-            Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &dir.path().join("state.db"),
+            uuid::Uuid::from_u128(1),
+        );
         let slow = Tracker::new(&mut store)
             .add("next", "", "slow", at(0))
             .unwrap();

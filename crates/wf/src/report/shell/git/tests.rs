@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::process::{Command, Stdio};
 
+use test_services::MadeOnce;
+
 use super::super::{Variables, everything_ran, pipelines};
 use super::*;
 
@@ -50,7 +52,37 @@ impl Fixture {
         fixture
     }
 
+    fn made_once(once: &MadeOnce, make: impl FnOnce() -> Fixture) -> Fixture {
+        let folder = tempfile::tempdir().unwrap();
+        once.put_in(folder.path(), |kept| {
+            let made = make();
+            let copied = run(
+                "cp",
+                made.folder.path(),
+                &["-a", ".", kept.to_str().unwrap()],
+            );
+            assert!(copied.status.success(), "{copied:?}");
+        })
+        .unwrap();
+        Fixture { folder }
+    }
+
     fn with_two_commits() -> Fixture {
+        static MADE: MadeOnce = MadeOnce::new();
+        Fixture::made_once(&MADE, Fixture::makes_two_commits)
+    }
+
+    fn dirty() -> Fixture {
+        static MADE: MadeOnce = MadeOnce::new();
+        Fixture::made_once(&MADE, Fixture::makes_it_dirty)
+    }
+
+    fn with_a_remote() -> Fixture {
+        static MADE: MadeOnce = MadeOnce::new();
+        Fixture::made_once(&MADE, Fixture::makes_a_remote)
+    }
+
+    fn makes_two_commits() -> Fixture {
         let fixture = Fixture::empty();
         fixture.write("src/one", "1");
         fixture.write("src/two", "1");
@@ -69,7 +101,7 @@ impl Fixture {
         fixture
     }
 
-    fn dirty() -> Fixture {
+    fn makes_it_dirty() -> Fixture {
         let fixture = Fixture::with_two_commits();
         fixture.write("src/one", "staged");
         fixture.write("src/new", "staged");
@@ -86,15 +118,7 @@ impl Fixture {
         fixture
     }
 
-    fn copied(&self) -> Fixture {
-        let folder = tempfile::tempdir().unwrap();
-        let to = folder.path().to_str().unwrap();
-        let copied = run("cp", self.folder.path(), &["-a", "a", to]);
-        assert!(copied.status.success(), "{copied:?}");
-        Fixture { folder }
-    }
-
-    fn with_a_remote() -> Fixture {
+    fn makes_a_remote() -> Fixture {
         let fixture = Fixture::with_two_commits();
         fixture.git(&["init", "-q", "--bare", "remote"]);
         fixture.in_a(&["remote", "add", "origin", "../remote"]);
@@ -273,7 +297,7 @@ fn what_is_named_is_what_git_then_overwrites_or_removes() {
         "git stash --keep-index",
         "git stash -ku",
     ] {
-        let fixture = dirty.copied();
+        let fixture = Fixture::dirty();
         let named: Vec<PathBuf> = fixture
             .acts(command)
             .into_iter()
@@ -358,14 +382,14 @@ fn detaching_with_no_name_leaves_the_branch_so_it_switches() {
             vec![discards(&changed), switches("HEAD")],
         ),
     ] {
-        let fixture = dirty.copied();
+        let fixture = Fixture::dirty();
         assert_eq!(fixture.acts(command), does, "{command}");
         let ran = run("sh", &fixture.a(), &["-c", command]);
         assert!(ran.status.success(), "{command}: {ran:?}");
         assert!(!on_a_branch(&fixture), "{command} left HEAD on its branch");
     }
     for command in ["git checkout --", "git checkout --detach --no-detach"] {
-        let fixture = dirty.copied();
+        let fixture = Fixture::dirty();
         assert_eq!(fixture.does(command), Does::OnlyReads, "{command}");
         let ran = run("sh", &fixture.a(), &["-c", command]);
         assert!(ran.status.success(), "{command}: {ran:?}");

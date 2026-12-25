@@ -950,8 +950,61 @@ pub fn rewrite_as_of(path: &Path, last: &str) -> Result<(), Error> {
 }
 
 #[cfg(any(test, feature = "older-stores"))]
+struct NewStore {
+    bytes: Vec<u8>,
+    ids_at: Vec<usize>,
+    branch_tags_at: Vec<usize>,
+}
+
+#[cfg(any(test, feature = "older-stores"))]
+impl NewStore {
+    fn migrated_at(path: &Path) -> Result<NewStore, Error> {
+        let (conn, ..) = open(path, Uuid::nil(), OpenRun::KeepsItsSchema)?;
+        let branch_tag: String = conn.query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [BRANCH_TAG_KEY],
+            |row| row.get(0),
+        )?;
+        conn.close().map_err(|(_, error)| error)?;
+        let bytes = std::fs::read(path).map_err(|source| Error::Io {
+            what: "read a new store beside",
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let values_of = |key: &str, value: &str| -> Vec<usize> {
+            let row = format!("{key}{value}").into_bytes();
+            bytes
+                .windows(row.len())
+                .enumerate()
+                .filter_map(|(at, window)| (window == row).then_some(at + key.len()))
+                .collect()
+        };
+        Ok(NewStore {
+            ids_at: values_of(STORE_ID_KEY, &Uuid::nil().to_string()),
+            branch_tags_at: values_of(BRANCH_TAG_KEY, &branch_tag),
+            bytes,
+        })
+    }
+
+    fn with_an_id_and_a_tag_of_its_own(&self, id: Uuid) -> Vec<u8> {
+        let mut bytes = self.bytes.clone();
+        let mut write = |places: &[usize], value: &str| {
+            for at in places {
+                bytes[*at..at + value.len()].copy_from_slice(value.as_bytes());
+            }
+        };
+        write(&self.ids_at, &id.to_string());
+        let random = Uuid::now_v7().simple().to_string();
+        let digits = usize::try_from(BRANCH_TAG_BYTES).unwrap_or_default() * 2;
+        write(&self.branch_tags_at, &random[random.len() - digits..]);
+        bytes
+    }
+}
+
+#[cfg(any(test, feature = "older-stores"))]
 pub fn copy_a_new_store_to(path: &Path, id: Uuid) -> Result<(), Error> {
-    static MIGRATED_ONCE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    static MIGRATED_ONCE: std::sync::OnceLock<NewStore> = std::sync::OnceLock::new();
+    static MIGRATES: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let failed = |what: &'static str| {
         move |source: std::io::Error| Error::Io {
             what,
@@ -963,26 +1016,21 @@ pub fn copy_a_new_store_to(path: &Path, id: Uuid) -> Result<(), Error> {
         return Ok(());
     }
     let beside = path.with_extension(format!("new-{}", Uuid::now_v7()));
-    if let Some(new) = MIGRATED_ONCE.get() {
-        std::fs::write(&beside, new).map_err(failed("write a new store beside"))?;
-    } else {
-        let (conn, ..) = open(&beside, Uuid::nil(), OpenRun::KeepsItsSchema)?;
-        conn.close().map_err(|(_, error)| error)?;
-        let new = std::fs::read(&beside).map_err(failed("read a new store beside"))?;
-        MIGRATED_ONCE.get_or_init(|| new);
-    }
-    let conn = Connection::open(&beside)?;
-    conn.execute(
-        "UPDATE meta SET value = CASE key WHEN ?1 THEN ?2 ELSE lower(hex(randomblob(?4))) END
-         WHERE key IN (?1, ?3)",
-        params![
-            STORE_ID_KEY,
-            id.to_string(),
-            BRANCH_TAG_KEY,
-            BRANCH_TAG_BYTES
-        ],
-    )?;
-    conn.close().map_err(|(_, error)| error)?;
+    let new = match MIGRATED_ONCE.get() {
+        Some(new) => new,
+        None => {
+            let _alone = MIGRATES.lock().unwrap_or_else(|held| held.into_inner());
+            match MIGRATED_ONCE.get() {
+                Some(new) => new,
+                None => {
+                    let new = NewStore::migrated_at(&beside)?;
+                    MIGRATED_ONCE.get_or_init(|| new)
+                }
+            }
+        }
+    };
+    std::fs::write(&beside, new.with_an_id_and_a_tag_of_its_own(id))
+        .map_err(failed("write a new store beside"))?;
     let linked = std::fs::hard_link(&beside, path);
     std::fs::remove_file(&beside).map_err(failed("remove the copy beside"))?;
     match linked {
@@ -1082,6 +1130,7 @@ fn set_up(
     open_run: OpenRun,
     before: BeforeTheMove<'_>,
 ) -> Result<(Uuid, bool), Error> {
+    crate::keep_statements_prepared(conn);
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
     conn.pragma_update(None, "foreign_keys", true)?;
     let (id, migrated) = migrate_after(conn, id_if_new, MIGRATIONS, open_run, before)?;

@@ -169,7 +169,7 @@ fn shadow(conn: &Connection, stood: &Stood<'_>) -> Result<(), Error> {
         kept,
     } = stood;
     let names: Vec<String> = conn
-        .prepare("SELECT name FROM pragma_table_info(?1, 'main') ORDER BY cid")?
+        .prepare_cached("SELECT name FROM pragma_table_info(?1, 'main') ORDER BY cid")?
         .query_map(params![table], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     let shown: Vec<String> = names
@@ -190,7 +190,7 @@ fn shadow(conn: &Connection, stood: &Stood<'_>) -> Result<(), Error> {
 
 fn shadow_views(conn: &Connection) -> Result<(), Error> {
     let views: Vec<(String, String)> = conn
-        .prepare("SELECT name, substr(sql, instr(sql, ' AS') + 3) FROM main.sqlite_schema WHERE type = 'view'")?
+        .prepare_cached("SELECT name, substr(sql, instr(sql, ' AS') + 3) FROM main.sqlite_schema WHERE type = 'view'")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
     for (name, reads) in views {

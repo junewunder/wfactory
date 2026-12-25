@@ -6,7 +6,7 @@ use clap::Parser;
 use jiff::{SignedDuration, Timestamp};
 use os::{Build, End, How, JobName, Observed, Unreachable};
 use rusqlite::{Connection, OpenFlags};
-use test_services::{Call, Scripted};
+use test_services::{Call, MadeOnce, Scripted};
 use tracker::{HandOff, LanderTakes, Runs, Tracker, UnitId};
 
 use super::Factory;
@@ -60,11 +60,15 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 fn makes_a_checkout(root: &Path) {
-    git(root, &["init", "-q", "--bare", "origin.git"]);
-    git(root, &["init", "-q"]);
-    git(root, &["commit", "-q", "--allow-empty", "-m", "first"]);
-    git(root, &["remote", "add", "origin", "./origin.git"]);
-    git(root, &["push", "-q", "origin", "main"]);
+    static MADE: MadeOnce = MadeOnce::new();
+    MADE.put_in(root, |root| {
+        git(root, &["init", "-q", "--bare", "origin.git"]);
+        git(root, &["init", "-q"]);
+        git(root, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(root, &["remote", "add", "origin", "./origin.git"]);
+        git(root, &["push", "-q", "origin", "main"]);
+    })
+    .unwrap();
 }
 
 fn is_on(state: &Path, build: &[u8]) {
@@ -182,8 +186,23 @@ impl World {
     }
 
     fn moved_with_work_done_since() -> World {
-        let world = World::on_build_a_with(&["lands", "opens", "runs", "waits"])
-            .whose_build_a_cannot_read_this_schema();
+        static WITH_FOUR_UNITS: MadeOnce = MadeOnce::new();
+        let mut world = World {
+            dir: tempfile::tempdir().unwrap(),
+            os: Arc::new(Scripted::new()),
+            older: 0,
+        };
+        WITH_FOUR_UNITS
+            .put_in(world.root(), |root| {
+                let made = World::on_build_a_with(&["lands", "opens", "runs", "waits"])
+                    .whose_build_a_cannot_read_this_schema();
+                for entry in std::fs::read_dir(made.root()).unwrap() {
+                    let entry = entry.unwrap();
+                    std::fs::rename(entry.path(), root.join(entry.file_name())).unwrap();
+                }
+            })
+            .unwrap();
+        world.older = world.schema();
         world.moves_to_build_b();
         world.lands(1);
         world.opens_a_pull_request(2);

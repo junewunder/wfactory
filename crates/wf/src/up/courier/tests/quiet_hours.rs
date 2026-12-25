@@ -4,6 +4,8 @@ use tracker::QuestionRef;
 use super::*;
 
 const NIGHT: &str = "23:00-08:00";
+const LOOKED_AT_EVERY_MINUTE_FOR: SignedDuration = SignedDuration::from_mins(5);
+const A_QUARTER_OF_AN_HOUR: SignedDuration = SignedDuration::from_mins(15);
 
 fn local(zone: &TimeZone, at: &str) -> Timestamp {
     at.parse::<jiff::civil::DateTime>()
@@ -29,9 +31,15 @@ impl Factory {
 
     fn carries_until(&self, courier: &mut Courier<'_>, at: &str) {
         let until = local(&self.clock.zone(), at);
+        let first_minutes = self.clock.now() + LOOKED_AT_EVERY_MINUTE_FOR;
         while self.clock.now() < until {
+            let step = if self.clock.now() < first_minutes {
+                A_MINUTE
+            } else {
+                A_QUARTER_OF_AN_HOUR
+            };
             self.clock
-                .advance(A_MINUTE.min(until.duration_since(self.clock.now())));
+                .advance(step.min(until.duration_since(self.clock.now())));
             courier.carry();
             courier.hear_the_one_on_its_way();
         }
@@ -271,7 +279,7 @@ fn a_broken_branch_is_sent_at_once_unless_the_operator_named_other_kinds() {
 #[test]
 fn a_run_that_ends_in_the_quiet_hours_sends_all_that_is_held_with_its_last_message() {
     let factory = Factory::since_the_last_evening("02:00");
-    let ends_at = factory.began + SignedDuration::from_mins(20);
+    let ends_at = factory.began + SignedDuration::from_mins(5);
     let path = factory.path();
     factory.stick("Name the maps", Cause::NeedsOwner);
     factory.asks("Which names?");

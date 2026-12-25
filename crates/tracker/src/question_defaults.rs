@@ -10,7 +10,7 @@ use crate::{
 
 fn questions_with_a_time(conn: &Connection) -> Result<Vec<Question>, Error> {
     let ids: Vec<i64> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT id FROM question WHERE resolved_at IS NULL AND default_after_ms IS NOT NULL ORDER BY id",
         )?
         .query_map([], |row| row.get(0))?

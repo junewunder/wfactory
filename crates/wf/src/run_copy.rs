@@ -157,8 +157,10 @@ mod tests {
     impl World {
         fn new() -> World {
             let dir = tempfile::tempdir().unwrap();
-            let store =
-                Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+            let store = crate::commands::open_a_store_of_a_test(
+                &dir.path().join("state.db"),
+                uuid::Uuid::from_u128(1),
+            );
             let world = World {
                 dir,
                 store,

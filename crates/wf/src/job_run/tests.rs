@@ -50,7 +50,10 @@ impl Shell {
     }
 
     fn store(&self) -> Store {
-        Store::open(&self.dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap()
+        crate::commands::open_a_store_of_a_test(
+            &self.dir.path().join("state.db"),
+            uuid::Uuid::from_u128(1),
+        )
     }
 
     fn asked<'a>(&'a self, clock: &'a dyn Fn() -> Timestamp) -> Asked<'a> {

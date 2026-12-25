@@ -3,6 +3,7 @@ use std::process::{Command, Output};
 use std::time::{Duration, SystemTime};
 
 use jiff::{SignedDuration, Timestamp};
+use test_services::MadeOnce;
 
 use super::{
     BRANCH, DEFAULT_START_TEXT_BYTES, DISTANCE, LINES_WAIT, Says, Start, StartLine, StartText,
@@ -25,6 +26,27 @@ struct World {
 
 impl World {
     fn new() -> World {
+        static CLONED: MadeOnce = MadeOnce::new();
+        let world = World {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        CLONED
+            .put_in(world.dir.path(), |dir| {
+                let made = World::cloned();
+                for folder in ["seed", "origin.git", "work"] {
+                    std::fs::rename(made.at(folder), dir.join(folder)).unwrap();
+                }
+                let origin = dir.join("origin.git").display().to_string();
+                made.git(
+                    &dir.join("work").display().to_string(),
+                    &["remote", "set-url", "origin", &origin],
+                );
+            })
+            .unwrap();
+        world
+    }
+
+    fn cloned() -> World {
         let world = World {
             dir: tempfile::tempdir().unwrap(),
         };
@@ -32,8 +54,7 @@ impl World {
         world.commits("seed", "greeting.txt", "hello");
         world.git("", &["clone", "-q", "--bare", "seed", "origin.git"]);
         world.git("seed", &["remote", "add", "origin", "../origin.git"]);
-        let origin = world.at("origin.git").display().to_string();
-        world.git("", &["clone", "-q", &origin, "work"]);
+        world.git("", &["clone", "-q", "origin.git", "work"]);
         world
     }
 

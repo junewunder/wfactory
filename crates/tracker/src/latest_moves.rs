@@ -36,7 +36,7 @@ impl LatestMove {
 
 pub(crate) fn latest_moves(conn: &Connection, machine: &str) -> Result<Vec<LatestMove>, Error> {
     Ok(conn
-        .prepare(
+        .prepare_cached(
             "SELECT id, subject, at, to_state, actor, note, detail FROM transition
              WHERE id IN (SELECT max(id) FROM transition WHERE machine = ?1 GROUP BY subject)
              ORDER BY id",
@@ -68,7 +68,7 @@ pub(crate) fn told_and_not_over(
     (after, upto): (i64, i64),
 ) -> Result<Vec<Told>, Error> {
     Ok(conn
-        .prepare(
+        .prepare_cached(
             "SELECT began.subject, began.at, began.note FROM transition AS began
              WHERE began.machine = ?1 AND began.event = ?2 AND began.id > ?3 AND began.id <= ?4
                AND NOT EXISTS (SELECT 1 FROM transition AS ended

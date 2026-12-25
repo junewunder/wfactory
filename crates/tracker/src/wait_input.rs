@@ -39,7 +39,7 @@ pub(crate) fn read_wait_input(
 
 pub(crate) fn open_waits(conn: &Connection, states: &str) -> Result<Vec<WaitRow>, Error> {
     let rows: Vec<(i64, i64, String, Option<String>)> = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT effect.unit, effect.id, effect.input, effect.build FROM effect JOIN unit ON unit.id = effect.unit
              WHERE effect.kind = ?1 AND effect.result IS NULL AND effect.attempt = unit.attempt
                AND unit.state IN ({states})"

@@ -32,7 +32,7 @@ pub struct CarriedUnit {
 
 pub fn recorded_pull_requests(conn: &Connection, id: UnitId) -> Result<Vec<u64>, Error> {
     let opened: Vec<Option<u32>> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT json_extract(result, '$.number') FROM effect
              WHERE unit = ?1 AND kind = ?2 AND result IS NOT NULL",
         )?
@@ -60,13 +60,13 @@ pub(crate) fn last_sent_back_by_a_person(moves: &[Transition]) -> Option<Timesta
 pub fn carried_unit(conn: &Connection, id: UnitId) -> Result<CarriedUnit, Error> {
     let unit = load(conn, id)?;
     let mut commits: Vec<String> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT landed FROM candidate WHERE unit = ?1 AND landed IS NOT NULL ORDER BY id DESC",
         )?
         .query_map([id.0], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     let pushed: Vec<Option<String>> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT json_extract(input, '$.commit') FROM effect
              WHERE unit = ?1 AND kind IN (?2, ?3) ORDER BY id DESC",
         )?
@@ -190,7 +190,7 @@ pub fn settle_carried(
 
 pub fn live_job_tags(conn: &Connection) -> Result<Vec<(String, String)>, Error> {
     Ok(conn
-        .prepare(
+        .prepare_cached(
             "SELECT name, tag FROM job WHERE ended_at IS NULL AND tag IS NOT NULL ORDER BY id",
         )?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?

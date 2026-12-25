@@ -11,7 +11,7 @@ use os::{JobName, Observed};
 use serde_json::{Value, json};
 use store::Store;
 use test_github::{FakeGh, Place};
-use test_services::Scripted;
+use test_services::{MadeOnce, Scripted};
 use tracker::{
     Acting, ClaimHours, HandOff, NewQueueCap, NewUnit, On, Only, Run, RunId, Runs, StopTime,
     Tracker, Unit, UnitId, Up, WaitInput,
@@ -111,11 +111,16 @@ impl World {
         let dir = tempfile::tempdir().unwrap();
         let at = dir.path();
         std::fs::create_dir(at.join("state")).unwrap();
-        git(at, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
-        git(at, &["clone", "-q", "origin.git", "repo"]);
-        let repo = at.join("repo");
-        git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
-        git(&repo, &["push", "-q", "origin", "HEAD:main"]);
+        static CLONED: MadeOnce = MadeOnce::new();
+        CLONED
+            .put_in(at, |at| {
+                git(at, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+                git(at, &["clone", "-q", "origin.git", "repo"]);
+                let repo = at.join("repo");
+                git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+                git(&repo, &["push", "-q", "origin", "HEAD:main"]);
+            })
+            .unwrap();
         let clock = Arc::new(VirtualClock::new(start()));
         let fake = FakeGh::new(Place {
             dir: at.to_owned(),

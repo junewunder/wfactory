@@ -145,11 +145,28 @@ impl Look {
                 .ok()
                 .map(|answer| one_path(&answer)))
         };
-        let Some(git_dir) = place("--git-dir")? else {
-            return Ok(None);
+        let all = [
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--show-toplevel",
+            "--show-prefix",
+        ];
+        let answers = ask(folder, &for_git, &all, &[])?.unwrap_or_default();
+        let answers: Vec<&[u8]> = answers.split(|byte| *byte == b'\n').collect();
+        let (git_dir, work_tree, inside) = if let [git_dir, work_tree, inside, b""] = answers[..] {
+            (
+                one_path(git_dir),
+                Some(one_path(work_tree)),
+                one_path(inside),
+            )
+        } else {
+            let Some(git_dir) = place("--git-dir")? else {
+                return Ok(None);
+            };
+            let inside = place("--show-prefix")?.unwrap_or_default();
+            (git_dir, place("--show-toplevel")?, inside)
         };
-        let work_tree = place("--show-toplevel")?;
-        let inside = place("--show-prefix")?.unwrap_or_default();
         Ok(Some(Look {
             folder: folder.to_owned(),
             paths_start_at: work_tree.as_deref().unwrap_or(folder).join(inside),

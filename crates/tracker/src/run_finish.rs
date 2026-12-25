@@ -220,7 +220,7 @@ fn how_it_ends(
 
 fn units_in(conn: &Connection, condition: &str) -> Result<Vec<Unit>, Error> {
     let ids: Vec<UnitId> = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT id FROM unit WHERE {condition} ORDER BY id"
         ))?
         .query_map([], |row| row.get(0).map(UnitId))?
@@ -232,7 +232,7 @@ fn never_ends_in(conn: &Connection, run: &Run, now: Timestamp) -> Result<BTreeSe
     let looks = looks_that_count(conn, run, now)?;
     let awaited = awaited_by_work_in_flight(conn)?;
     let claimable: BTreeSet<UnitId> = conn
-        .prepare(&format!("SELECT id FROM unit WHERE {CLAIMABLE}"))?
+        .prepare_cached(&format!("SELECT id FROM unit WHERE {CLAIMABLE}"))?
         .query_map(
             rusqlite::named_params! {":now": now.as_millisecond()},
             |row| row.get(0).map(UnitId),

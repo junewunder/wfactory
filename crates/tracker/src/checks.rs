@@ -295,7 +295,7 @@ impl Tracker<'_> {
     pub fn runs_on_trees(&self, check: &str, command: &[String]) -> Result<Vec<RunOnTree>, Error> {
         let (ended_at, admits) = (Counted::RunsAlone.ended_at(), Counted::RunsAlone.admits());
         let command = serde_json::Value::from(command.to_vec()).to_string();
-        let mut statement = self.store.sql()?.prepare(&format!(
+        let mut statement = self.store.sql()?.prepare_cached(&format!(
             "SELECT check_run.effect, check_run.tree_id, check_run.verdict,
                json_extract(effect.result, '$.why'), json_extract(effect.result, '$.job'),
                {ended_at} AS run_ended_at, json_extract(effect.result, '$.failures'),
@@ -375,7 +375,7 @@ impl Tracker<'_> {
         &self,
         newest_first: impl IntoIterator<Item = CommitTree<'c>>,
     ) -> Result<Vec<LatestCheck>, Error> {
-        let mut statement = self.store.sql()?.prepare(&format!(
+        let mut statement = self.store.sql()?.prepare_cached(&format!(
             "SELECT check_run.effect, check_run.check_name, check_run.commit_id, check_run.tree_id,
                check_run.verdict, check_run.unit, check_run.attempt, check_run.ended_at,
                json_extract(effect.input, '$.command'), {IS_KEYED}

@@ -289,7 +289,7 @@ pub struct WaitingSince {
 
 pub fn waiting_since(conn: &Connection) -> Result<Vec<WaitingSince>, Error> {
     let rows: Vec<(i64, u32, i64)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT unit.id, unit.attempt, max(effect.started_at) AS since
              FROM unit JOIN effect ON effect.unit = unit.id AND effect.attempt = unit.attempt
              WHERE unit.state = ?1 AND effect.kind = ?2 AND effect.result IS NULL
@@ -317,13 +317,14 @@ pub fn waiting_since(conn: &Connection) -> Result<Vec<WaitingSince>, Error> {
 pub fn wait_of(conn: &Connection, id: UnitId, now: Timestamp) -> Result<Option<Waiting>, Error> {
     let unit = load(conn, id)?;
     let row: Option<(i64, String, i64, Option<String>)> = conn
-        .query_row(
+        .prepare_cached(
             "SELECT id, input, started_at, build FROM effect
              WHERE unit = ?1 AND attempt = ?2 AND kind = ?3 AND result IS NULL
              ORDER BY seq DESC LIMIT 1",
-            params![id.0, unit.attempt, WAIT_STEP],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
+        )?
+        .query_row(params![id.0, unit.attempt, WAIT_STEP], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
         .optional()?;
     let Some((effect, input, started_at, began_by)) = row else {
         return Ok(None);
@@ -378,8 +379,7 @@ pub fn wait_of(conn: &Connection, id: UnitId, now: Timestamp) -> Result<Option<W
 
 pub(crate) fn last_note(conn: &Connection, id: UnitId) -> Result<String, Error> {
     Ok(conn
-        .query_row(
-            "SELECT note FROM transition WHERE machine = ?1 AND subject = ?2 AND event NOT IN ('note', 'edit') ORDER BY id DESC LIMIT 1",
+        .prepare_cached("SELECT note FROM transition WHERE machine = ?1 AND subject = ?2 AND event NOT IN ('note', 'edit') ORDER BY id DESC LIMIT 1")?.query_row(
             params![State::NAME, id.0],
             |row| row.get(0),
         )
@@ -396,20 +396,17 @@ pub struct LastLanding {
 
 pub fn last_landing(conn: &Connection, id: UnitId) -> Result<Option<LastLanding>, Error> {
     Ok(conn
-        .query_row(
-            &format!(
-                "SELECT id, attempt, json_extract(input, '$.commit') FROM effect
+        .prepare_cached(&format!(
+            "SELECT id, attempt, json_extract(input, '$.commit') FROM effect
                  WHERE unit = ?1 AND {LANDED} ORDER BY id DESC LIMIT 1"
-            ),
-            params![id.0],
-            |row| {
-                Ok(LastLanding {
-                    effect: row.get(0)?,
-                    attempt: row.get(1)?,
-                    commit: row.get(2)?,
-                })
-            },
-        )
+        ))?
+        .query_row(params![id.0], |row| {
+            Ok(LastLanding {
+                effect: row.get(0)?,
+                attempt: row.get(1)?,
+                commit: row.get(2)?,
+            })
+        })
         .optional()?)
 }
 
@@ -588,7 +585,7 @@ pub fn jobs_waited_for(conn: &Connection) -> Result<BTreeSet<jobs::JobId>, Error
 fn needs_on_units(conn: &Connection) -> Result<BTreeMap<UnitId, Vec<UnitId>>, Error> {
     let mut needs: BTreeMap<UnitId, Vec<UnitId>> = BTreeMap::new();
     let rows: Vec<(i64, i64)> = conn
-        .prepare("SELECT unit, on_unit FROM need WHERE on_unit IS NOT NULL")?
+        .prepare_cached("SELECT unit, on_unit FROM need WHERE on_unit IS NOT NULL")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
     for (unit, on) in rows {
@@ -619,7 +616,7 @@ pub(crate) fn path_between(
         edges.entry(unit).or_default().extend(on);
     }
     let filed: Vec<(i64, i64)> = conn
-        .prepare("SELECT parent, unit FROM child")?
+        .prepare_cached("SELECT parent, unit FROM child")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
     for (parent, child) in filed {
@@ -693,7 +690,7 @@ pub(crate) fn moving_leaving_out(
     left_out: &BTreeSet<UnitId>,
 ) -> Result<BTreeSet<UnitId>, Error> {
     let ids = |sql: &str, at: Option<i64>| -> Result<Vec<UnitId>, Error> {
-        let mut statement = conn.prepare(sql)?;
+        let mut statement = conn.prepare_cached(sql)?;
         let read = |row: &rusqlite::Row<'_>| row.get(0).map(UnitId);
         Ok(match at {
             Some(at) => statement
@@ -772,7 +769,7 @@ pub(crate) fn waiting_taken(
     now: Timestamp,
 ) -> Result<Vec<Waiting>, Error> {
     let ids: Vec<i64> = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT id FROM unit WHERE state = 'waiting' AND {TAKEN} ORDER BY {QUEUE_ORDER}"
         ))?
         .query_map(named_params! {":only": only, ":not": not}, |row| row.get(0))?

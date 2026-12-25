@@ -77,11 +77,8 @@ impl FailedStack {
 
 fn open(conn: &Connection) -> Result<Vec<FailedStack>, Error> {
     let saved: Option<String> = conn
-        .query_row(
-            "SELECT value FROM meta WHERE key = ?1",
-            params![KEY],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+        .query_row(params![KEY], |row| row.get(0))
         .optional()?;
     Ok(saved
         .map(|saved| serde_json::from_str(&saved))
@@ -124,17 +121,20 @@ pub(crate) fn failure_was_settled(
             .keys()
             .any(|number| pull_requests.contains(number))
     });
-    let only_the_lander_ended: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM transition
+    let only_the_lander_ended: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM transition
          WHERE machine = ?1 AND event = ?2 AND note = ?3 AND id > ?4)",
-        params![
-            State::NAME,
-            Event::Settle.to_string(),
-            LANDER_ENDED,
-            told_up_to
-        ],
-        |row| row.get(0),
-    )?;
+        )?
+        .query_row(
+            params![
+                State::NAME,
+                Event::Settle.to_string(),
+                LANDER_ENDED,
+                told_up_to
+            ],
+            |row| row.get(0),
+        )?;
     Ok(!still_open && !only_the_lander_ended)
 }
 
@@ -150,7 +150,7 @@ pub(crate) fn failures_told(
     upto: i64,
 ) -> Result<Vec<FailureTold>, Error> {
     let rows: Vec<(i64, String, String)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT at, note, detail FROM transition
              WHERE machine = ?1 AND event = ?2 AND id > ?3 AND id <= ?4 ORDER BY id",
         )?

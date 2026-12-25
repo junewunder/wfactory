@@ -10,6 +10,7 @@ mod counter;
 mod counter_compiled_by_the_build_script;
 mod fake_processes;
 mod http_server;
+mod made_once;
 mod scripted;
 mod stand_in;
 mod wait;
@@ -22,6 +23,7 @@ pub use another_looks_first::AnotherLooksFirst;
 pub use counter::Counter;
 pub use fake_processes::FakeProcesses;
 pub use http_server::{HttpRequest, HttpServer};
+pub use made_once::MadeOnce;
 pub use scripted::{
     Call, NOT_SCRIPTED, OnStart, OnStop, RefusesService, RefusesStart, SavedScript, Scripted,
 };

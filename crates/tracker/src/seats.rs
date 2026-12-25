@@ -49,13 +49,14 @@ fn read_seat(run: RunId, (state, since, paused): SeatRow) -> Result<Seat, Error>
 }
 
 fn seat(conn: &Connection, run: RunId, seat: u32) -> Result<Option<Seat>, Error> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT to_state, at, json_extract(detail, '$.pause_ms') FROM transition
          WHERE machine = ?1 AND subject = ?2 AND json_extract(detail, '$.run') = ?3
          ORDER BY id DESC LIMIT 1",
-        params![State::NAME, seat, run.0],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )
+    )?
+    .query_row(params![State::NAME, seat, run.0], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })
     .optional()?
     .map(|row| read_seat(run, row))
     .transpose()
@@ -63,7 +64,7 @@ fn seat(conn: &Connection, run: RunId, seat: u32) -> Result<Option<Seat>, Error>
 
 fn seats(conn: &Connection, run: RunId) -> Result<BTreeMap<u32, Seat>, Error> {
     let rows: Vec<(i64, SeatRow)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT subject, to_state, at, json_extract(detail, '$.pause_ms') FROM transition
              WHERE id IN (SELECT max(id) FROM transition
                           WHERE machine = ?1 AND json_extract(detail, '$.run') = ?2
@@ -167,7 +168,7 @@ pub(crate) fn read_into(conn: &Connection, run: &mut Run) -> Result<(), Error> {
     let id = run.id;
     let seats = seats(conn, id)?;
     let downs: Vec<(i64, String, i64)> = conn
-        .prepare("SELECT lane, why, at FROM lane_left_down WHERE run = ?1 ORDER BY lane")?
+        .prepare_cached("SELECT lane, why, at FROM lane_left_down WHERE run = ?1 ORDER BY lane")?
         .query_map(params![id.0], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?

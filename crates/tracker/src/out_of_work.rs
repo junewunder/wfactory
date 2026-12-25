@@ -142,12 +142,12 @@ fn is_out_of_work(conn: &Connection, run: &Run, now: Timestamp) -> Result<bool, 
 }
 
 fn last_change(conn: &Connection, run: &Run) -> Result<Timestamp, Error> {
-    let of_a_unit: Option<i64> = conn.query_row(
-        "SELECT max(at) FROM (SELECT max(at) AS at FROM transition WHERE machine = 'unit'
+    let of_a_unit: Option<i64> = conn
+        .prepare_cached(
+            "SELECT max(at) FROM (SELECT max(at) AS at FROM transition WHERE machine = 'unit'
                               UNION ALL SELECT max(created_at) FROM unit)",
-        [],
-        |row| row.get(0),
-    )?;
+        )?
+        .query_row([], |row| row.get(0))?;
     let of_a_unit = of_a_unit
         .map(|at| corrupt_time(run.id, "the time of the last change of a unit", at))
         .transpose()?;
@@ -163,7 +163,9 @@ pub(crate) fn looks_that_count(
         .saturating_add(OUT_OF_WORK_AFTER)
         .unwrap_or(Timestamp::MAX);
     let looks: Vec<(u32, String)> = conn
-        .prepare("SELECT seat, claimable FROM empty_look WHERE run = ?1 AND at BETWEEN ?2 AND ?3")?
+        .prepare_cached(
+            "SELECT seat, claimable FROM empty_look WHERE run = ?1 AND at BETWEEN ?2 AND ?3",
+        )?
         .query_map(
             params![run.id.0, counts_from.as_millisecond(), now.as_millisecond()],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -204,7 +206,7 @@ pub(crate) fn passed_over_by_every_lane(run: &Run, looks: &Looks, unit: &Unit) -
 
 fn claimable_at(conn: &Connection, at: Timestamp) -> Result<BTreeSet<UnitId>, Error> {
     Ok(conn
-        .prepare(&format!("SELECT id FROM unit WHERE {CLAIMABLE}"))?
+        .prepare_cached(&format!("SELECT id FROM unit WHERE {CLAIMABLE}"))?
         .query_map(named_params! {":now": at.as_millisecond()}, |row| {
             row.get(0).map(UnitId)
         })?
@@ -247,7 +249,7 @@ fn anything_goes_on(
     let claimable = claimable_at(conn, now)?;
     let mut going = going_on(conn, now)?;
     let to_land_or_to_close: Vec<UnitId> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT id FROM unit WHERE state = 'ready_to_land'
                OR (state = 'queued' AND id IN (SELECT unit FROM draft_close))",
         )?

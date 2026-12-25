@@ -407,7 +407,7 @@ mod tests {
     use store::Store;
 
     fn store(dir: &std::path::Path) -> Store {
-        Store::open(&dir.join("state.db"), uuid::Uuid::from_u128(1)).unwrap()
+        crate::commands::open_a_store_of_a_test(&dir.join("state.db"), uuid::Uuid::from_u128(1))
     }
 
     #[test]

@@ -43,7 +43,7 @@ impl Tracker<'_> {
     pub fn made_from(&self, earlier: UnitId) -> Result<Vec<Unit>, Error> {
         let conn = self.store.sql()?;
         let made: Vec<i64> = conn
-            .prepare("SELECT unit FROM made_like WHERE earlier = ?1 ORDER BY unit")?
+            .prepare_cached("SELECT unit FROM made_like WHERE earlier = ?1 ORDER BY unit")?
             .query_map(params![earlier.0], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         made.into_iter().map(|id| load(conn, UnitId(id))).collect()

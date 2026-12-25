@@ -191,8 +191,10 @@ mod tests {
     fn read(jobs: &[Job], ended_shown: EndedShown) -> JobsListed {
         let dir = tempfile::tempdir().unwrap();
         let os = test_services::Scripted::new();
-        let mut store =
-            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &dir.path().join("state.db"),
+            uuid::Uuid::from_u128(1),
+        );
         let with_no_history = jobs::Jobs::new(&mut store, &os);
         JobsListed::read(&with_no_history, jobs.to_vec(), ended_shown, at(10_000)).unwrap()
     }

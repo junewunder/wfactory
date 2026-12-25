@@ -50,11 +50,8 @@ fn key(run: RunId) -> String {
 
 pub fn attended(conn: &Connection, run: RunId) -> Result<Option<Attended>, Error> {
     let saved: Option<String> = conn
-        .query_row(
-            "SELECT value FROM meta WHERE key = ?1",
-            params![key(run)],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+        .query_row(params![key(run)], |row| row.get(0))
         .optional()?;
     saved
         .map(|saved| {
@@ -74,16 +71,13 @@ pub(crate) struct LatestRun {
 
 pub(crate) fn latest_run(conn: &Connection) -> Result<Option<LatestRun>, Error> {
     Ok(conn
-        .query_row(
-            "SELECT id, ended_at IS NULL FROM run ORDER BY id DESC LIMIT 1",
-            [],
-            |row| {
-                Ok(LatestRun {
-                    id: RunId(row.get(0)?),
-                    open: row.get(1)?,
-                })
-            },
-        )
+        .prepare_cached("SELECT id, ended_at IS NULL FROM run ORDER BY id DESC LIMIT 1")?
+        .query_row([], |row| {
+            Ok(LatestRun {
+                id: RunId(row.get(0)?),
+                open: row.get(1)?,
+            })
+        })
         .optional()?)
 }
 

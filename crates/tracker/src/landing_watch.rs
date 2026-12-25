@@ -19,11 +19,8 @@ fn key(run: RunId) -> String {
 
 pub fn stalled_landing(conn: &Connection, run: RunId) -> Result<Option<StalledLanding>, Error> {
     let saved: Option<String> = conn
-        .query_row(
-            "SELECT value FROM meta WHERE key = ?1",
-            params![key(run)],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+        .query_row(params![key(run)], |row| row.get(0))
         .optional()?;
     saved
         .map(|saved| {
@@ -48,7 +45,7 @@ pub(crate) fn stalls_not_over(
     upto: i64,
 ) -> Result<Vec<StallTold>, Error> {
     Ok(conn
-        .prepare(
+        .prepare_cached(
             "SELECT stalled.subject, stalled.at, stalled.note FROM transition AS stalled
              WHERE stalled.machine = ?1 AND stalled.event = ?2 AND stalled.id > ?3 AND stalled.id <= ?4
                AND NOT EXISTS (SELECT 1 FROM transition AS resumed

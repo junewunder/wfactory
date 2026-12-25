@@ -950,13 +950,13 @@ impl<'a> Jobs<'a> {
         let conn = self.store.sql()?;
         let rows: Vec<JobRow> = match state {
             Some(state) => conn
-                .prepare(&format!(
+                .prepare_cached(&format!(
                     "SELECT {JOB_COLUMNS} FROM job WHERE state = ?1 ORDER BY id"
                 ))?
                 .query_map(params![state.to_string()], JobRow::read)?
                 .collect::<Result<_, _>>()?,
             None => conn
-                .prepare(&format!("SELECT {JOB_COLUMNS} FROM job ORDER BY id"))?
+                .prepare_cached(&format!("SELECT {JOB_COLUMNS} FROM job ORDER BY id"))?
                 .query_map([], JobRow::read)?
                 .collect::<Result<_, _>>()?,
         };
@@ -971,7 +971,7 @@ impl<'a> Jobs<'a> {
         let rows: Vec<JobRow> = self
             .store
             .sql()?
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT {JOB_COLUMNS} FROM job WHERE launched_at >= ?1 ORDER BY id"
             ))?
             .query_map(params![since.as_millisecond()], JobRow::read)?
@@ -984,7 +984,7 @@ impl<'a> Jobs<'a> {
             return Ok(Vec::new());
         };
         let conn = self.store.sql()?;
-        let mut statement = conn.prepare(
+        let mut statement = conn.prepare_cached(
             "SELECT json_extract(spec, '$.command'),
                max(ended_at - launched_at - coalesce(
                  (SELECT sum(waited.ended_at - waited.started_at) FROM job_folder_wait AS waited
@@ -1289,7 +1289,7 @@ fn earlier_runs(conn: &Connection, command: &[String]) -> Result<EarlierRuns, Er
     let Some(program) = command.first() else {
         return Ok(EarlierRuns::default());
     };
-    let mut statement = conn.prepare(
+    let mut statement = conn.prepare_cached(
         "SELECT json_extract(spec, '$.command'), json_extract(ending, '$.memory_peak'), json_extract(ending, '$.memory_held_peak'), id, launched_at, ended_at FROM job
          WHERE ending IS NOT NULL
            AND json_extract(ending, '$.memory_peak') IS NOT NULL
@@ -1370,7 +1370,7 @@ impl RunMinutes {
         };
         let launched = minute_of(self.launched_at);
         let ended = self.ended_at.map_or(i64::MAX, minute_of);
-        let mut statement = conn.prepare(
+        let mut statement = conn.prepare_cached(
             "SELECT minute, iif(?2, most, held) AS bytes FROM job_memory
              WHERE job = ?1 AND bytes IS NOT NULL ORDER BY minute",
         )?;
@@ -1512,7 +1512,7 @@ pub fn stopped_past_limit(conn: &Connection, id: JobId) -> Result<Option<SignedD
 
 pub fn jobs_tagged_from(conn: &Connection, prefix: &str) -> Result<Vec<Job>, Error> {
     let rows: Vec<JobRow> = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT {JOB_COLUMNS} FROM job WHERE substr(tag, 1, length(?1)) = ?1 ORDER BY id"
         ))?
         .query_map(params![prefix], JobRow::read)?

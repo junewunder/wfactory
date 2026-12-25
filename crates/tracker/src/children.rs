@@ -169,7 +169,7 @@ pub fn file_child(
 
 pub fn children(conn: &Connection, parent: UnitId) -> Result<Vec<Child>, Error> {
     let rows: Vec<(i64, String)> = conn
-        .prepare("SELECT unit, key FROM child WHERE parent = ?1 ORDER BY effect")?
+        .prepare_cached("SELECT unit, key FROM child WHERE parent = ?1 ORDER BY effect")?
         .query_map(params![parent.0], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
     rows.into_iter()

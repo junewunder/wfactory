@@ -2,10 +2,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::json;
+use test_services::MadeOnce;
 
 use super::{
     CRATES_RELEASE, Client, FINDS_NO_STATE, HAS_HOOKS, Launched, OPENS, RELEASE, RUNS_COPY,
-    a_worktrees_build, gbaa,
+    a_worktrees_build, gbaa, git_in,
 };
 
 const FORK: &str = "https://github.com/somebody/gbaa.git";
@@ -13,6 +14,26 @@ const IN_THE_TREE: &str = "../tree/target/release/gbaa-factory";
 
 impl Launched {
     fn of_a_project_with_a_pull_request(changes: &str) -> Launched {
+        static OF_THE_HARNESS: MadeOnce = MadeOnce::new();
+        static OF_THE_NOTES: MadeOnce = MadeOnce::new();
+        let once = match changes {
+            "harness/Cargo.toml" => &OF_THE_HARNESS,
+            "notes.md" => &OF_THE_NOTES,
+            other => panic!("no pull request that changes {other} is kept: give it one here"),
+        };
+        Launched::made_once(once, |main| {
+            let made = Launched::makes_a_pull_request(changes);
+            let dir = main.parent().unwrap();
+            std::fs::remove_dir(main).unwrap();
+            std::fs::rename(made.main(), main).unwrap();
+            let project = dir.join("project.git");
+            std::fs::rename(made.dir.path().join("project.git"), &project).unwrap();
+            let project = project.to_str().unwrap();
+            git_in(main, &["remote", "set-url", "origin", project]);
+        })
+    }
+
+    fn makes_a_pull_request(changes: &str) -> Launched {
         let launched = Launched::new();
         let project = launched.dir.path().join("project.git");
         launched.git(&["branch", "-M", "main"]);
@@ -101,10 +122,17 @@ impl Launched {
         told
     }
 
-    fn starts_nothing_in(&self, checkout: &Path, holds: &str) {
+    fn a_command_starts_nothing_in(&self, checkout: &Path, holds: &str) -> String {
         let (ran, said, why) = self.types(checkout, &["status"]);
         assert!(!ran, "{said}");
         assert_eq!(said, "");
+        assert!(why.contains(holds), "{holds}: {why}");
+        assert_eq!(self.cargo_ran(), Vec::<String>::new());
+        why
+    }
+
+    fn starts_nothing_in(&self, checkout: &Path, holds: &str) {
+        let why = self.a_command_starts_nothing_in(checkout, holds);
         let told = self.what_a_session_is_told(checkout);
         for reason in [&why, &told] {
             assert!(reason.contains(holds), "{holds}: {reason}");
@@ -234,7 +262,7 @@ fn a_detached_commit_is_the_projects_only_when_a_branch_of_the_project_holds_it(
 
     launched.fetches_the_pull_request();
     launched.git(&["fetch", "-q", "origin", "main"]);
-    launched.starts_nothing_in(&main, "which no branch of the project holds");
+    launched.a_command_starts_nothing_in(&main, "which no branch of the project holds");
 
     launched.git(&[
         "fetch",
@@ -249,7 +277,7 @@ fn a_detached_commit_is_the_projects_only_when_a_branch_of_the_project_holds_it(
         "+refs/pull/*/head:refs/remotes/origin/pr/*",
     ]);
     launched.git(&["fetch", "-q", "origin"]);
-    launched.starts_nothing_in(&main, "pull request 123");
+    launched.a_command_starts_nothing_in(&main, "pull request 123");
 
     launched.git(&["push", "-q", "origin", "HEAD:refs/heads/deep/taken-up"]);
     launched.git(&["fetch", "-q", "origin"]);
@@ -269,9 +297,9 @@ fn a_branch_of_a_fork_that_is_a_named_remote_is_a_strangers() {
     );
 
     launched.git(&["checkout", "-q", "--detach", "alice/feature"]);
-    launched.starts_nothing_in(&main, "which no branch of the project holds");
+    launched.a_command_starts_nothing_in(&main, "which no branch of the project holds");
     launched.git(&["branch", "-q", "-D", "feature"]);
-    launched.starts_nothing_in(&main, "which no branch of the project holds");
+    launched.a_command_starts_nothing_in(&main, "which no branch of the project holds");
 
     launched.git(&["push", "-q", "origin", "HEAD:refs/heads/taken-up"]);
     launched.git(&["fetch", "-q", "origin"]);

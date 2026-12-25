@@ -362,6 +362,7 @@ mod tests {
     use jiff::Timestamp;
     use rusqlite::params;
     use store::Store;
+    use test_services::MadeOnce;
     use tracker::{CheckVerdict, Tracker};
     use uuid::Uuid;
 
@@ -404,13 +405,17 @@ mod tests {
     }
 
     fn four_commits(root: &Path) -> Vec<(String, String)> {
+        static MADE: MadeOnce = MadeOnce::new();
         std::fs::create_dir(root).unwrap();
-        git(root, &["init", "-q", "-b", "main"]);
-        for made in ["one", "two", "three", "four"] {
-            std::fs::write(root.join("made.txt"), made).unwrap();
-            git(root, &["add", "made.txt"]);
-            git(root, &["commit", "-q", "-m", made]);
-        }
+        MADE.put_in(root, |root| {
+            git(root, &["init", "-q", "-b", "main"]);
+            for made in ["one", "two", "three", "four"] {
+                std::fs::write(root.join("made.txt"), made).unwrap();
+                git(root, &["add", "made.txt"]);
+                git(root, &["commit", "-q", "-m", made]);
+            }
+        })
+        .unwrap();
         git(root, &["log", "--format=%H %T"])
             .lines()
             .map(|line| line.split_once(' ').unwrap())
@@ -423,7 +428,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("repo");
         let commits = four_commits(&root);
-        let mut store = Store::open(&temp.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &temp.path().join("state.db"),
+            Uuid::from_u128(1),
+        );
         let (tip, tip_tree) = &commits[0];
         let (second, second_tree) = &commits[1];
         let (oldest, oldest_tree) = &commits[3];
@@ -485,7 +493,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("repo");
         let commits = four_commits(&root);
-        let mut store = Store::open(&temp.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &temp.path().join("state.db"),
+            Uuid::from_u128(1),
+        );
         let (tip, tip_tree) = &commits[0];
         ran(&mut store, tip, tip_tree, "no_verdict", 5);
         let at = checks_at(&mut store, &root, "main").unwrap();
@@ -518,7 +529,10 @@ mod tests {
         git(&root, &["checkout", "-q", "main"]);
         git(&root, &["merge", "-q", "--no-ff", "-m", "merge", "work"]);
         let merge = git(&root, &["rev-parse", "HEAD"]);
-        let mut store = Store::open(&temp.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &temp.path().join("state.db"),
+            Uuid::from_u128(1),
+        );
         ran(&mut store, &head, &tree, "pass", 5);
 
         let at = checks_at(&mut store, &root, "main").unwrap();
@@ -589,7 +603,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("repo");
         let commits = four_commits(&root);
-        let mut store = Store::open(&temp.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &temp.path().join("state.db"),
+            Uuid::from_u128(1),
+        );
         let (tip, _) = &commits[0];
         let (oldest, oldest_tree) = &commits[3];
         ran(&mut store, oldest, oldest_tree, "pass", 5);
@@ -639,7 +656,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("repo");
         let commits = four_commits(&root);
-        let mut store = Store::open(&temp.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &temp.path().join("state.db"),
+            Uuid::from_u128(1),
+        );
         let (checked, _) = &commits[0];
         git(&root, &["checkout", "-q", "-b", "other"]);
         std::fs::write(root.join("made.txt"), "elsewhere").unwrap();
@@ -676,7 +696,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("repo");
         let commits = four_commits(&root);
-        let mut store = Store::open(&temp.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &temp.path().join("state.db"),
+            Uuid::from_u128(1),
+        );
         let (second, second_tree) = &commits[1];
         let (oldest, oldest_tree) = &commits[3];
         ran(&mut store, oldest, oldest_tree, "pass", 5);

@@ -76,7 +76,7 @@ fn left_running(
             job: JobId(row.get(3)?),
         })
     };
-    let mut statement = conn.prepare(&sql)?;
+    let mut statement = conn.prepare_cached(&sql)?;
     let found = match now {
         Some(now) => statement
             .query_map(

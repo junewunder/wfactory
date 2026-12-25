@@ -126,7 +126,7 @@ pub fn branch_of(conn: &Connection, unit: UnitId) -> Result<String, Error> {
 
 pub fn branch_owners(conn: &Connection) -> Result<BTreeMap<String, UnitId>, Error> {
     let mut owners = BTreeMap::new();
-    let mut statement = conn.prepare("SELECT name, unit FROM branch ORDER BY unit")?;
+    let mut statement = conn.prepare_cached("SELECT name, unit FROM branch ORDER BY unit")?;
     let rows = statement.query_map([], |row| {
         Ok((row.get::<_, String>(0)?, UnitId(row.get(1)?)))
     })?;

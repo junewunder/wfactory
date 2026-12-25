@@ -350,7 +350,7 @@ mod tests {
         keeper_exit, keeper_name, start_keeper,
     };
 
-    const AN_HOUR: SignedDuration = SignedDuration::from_hours(1);
+    const RUN_ENDS_AFTER: SignedDuration = SignedDuration::from_mins(21);
 
     fn one_lane() -> Up {
         Up {
@@ -365,14 +365,16 @@ mod tests {
     ) -> (Kept, Vec<SignedDuration>) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let open = |path: &Path| store::Store::open(path, uuid::Uuid::from_u128(1)).unwrap();
+        let open =
+            |path: &Path| crate::commands::open_a_store_of_a_test(path, uuid::Uuid::from_u128(1));
         let (mut store, mut down_store) = (open(&path), open(&path));
         let began = Timestamp::from_second(1_800_000_000).unwrap();
         let clock = VirtualClock::new(began);
         Runs::new(&mut store).up(&one_lane(), began).unwrap();
         clock.on_sleep(move |now| {
-            if now.duration_since(began) >= AN_HOUR {
-                let mut store = store::Store::open(&path, uuid::Uuid::from_u128(1)).unwrap();
+            if now.duration_since(began) >= RUN_ENDS_AFTER {
+                let mut store =
+                    crate::commands::open_a_store_of_a_test(&path, uuid::Uuid::from_u128(1));
                 let mut runs = Runs::new(&mut store);
                 if let Some(run) = runs.open_run().unwrap() {
                     assert!(runs.close(&run, || now).unwrap());
@@ -477,8 +479,10 @@ mod tests {
     #[test]
     fn up_gives_a_unit_installed_with_one_fixed_wait_the_growing_one_and_restarts_its_keeper() {
         let dir = tempfile::tempdir().unwrap();
-        let mut store =
-            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &dir.path().join("state.db"),
+            uuid::Uuid::from_u128(1),
+        );
         let at = Timestamp::from_second(1_800_000_000).unwrap();
         let build = os::Build::of(b"first");
         let mut runs = Runs::new(&mut store);
@@ -539,8 +543,10 @@ mod tests {
     #[test]
     fn up_from_another_build_than_the_runs_restarts_the_keeper_and_from_the_runs_build_does_not() {
         let dir = tempfile::tempdir().unwrap();
-        let mut store =
-            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &dir.path().join("state.db"),
+            uuid::Uuid::from_u128(1),
+        );
         let at = jiff::Timestamp::from_second(1_800_000_000).unwrap();
         let (first, next) = (os::Build::of(b"first"), os::Build::of(b"next"));
         let run = Runs::new(&mut store)
@@ -620,8 +626,10 @@ mod tests {
     fn a_keeper_started_before_systemd_read_the_new_file_records_what_it_passes_on_and_the_next_one_starts_the_lanes_again()
      {
         let dir = tempfile::tempdir().unwrap();
-        let mut store =
-            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &dir.path().join("state.db"),
+            uuid::Uuid::from_u128(1),
+        );
         let clock = At(std::cell::Cell::new(
             jiff::Timestamp::from_second(1_800_000_000).unwrap(),
         ));
@@ -713,7 +721,7 @@ mod tests {
      {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let store = store::Store::open(&path, uuid::Uuid::from_u128(1)).unwrap();
+        let store = crate::commands::open_a_store_of_a_test(&path, uuid::Uuid::from_u128(1));
         store
             .sql()
             .unwrap()

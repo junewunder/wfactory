@@ -27,7 +27,7 @@ fn standing_undo(conn: &Connection, undone: UnitId) -> Result<Option<UnitId>, Er
 
 pub fn newest_undo_of_each(conn: &Connection) -> Result<BTreeMap<UnitId, UnitId>, Error> {
     Ok(conn
-        .prepare("SELECT undone, max(unit) FROM undoes GROUP BY undone")?
+        .prepare_cached("SELECT undone, max(unit) FROM undoes GROUP BY undone")?
         .query_map([], |row| Ok((UnitId(row.get(0)?), UnitId(row.get(1)?))))?
         .collect::<Result<_, _>>()?)
 }

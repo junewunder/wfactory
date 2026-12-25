@@ -262,11 +262,9 @@ struct Kept {
 
 impl Kept {
     fn read(conn: &Connection, id: MessageId) -> Result<Kept, Error> {
-        let (state, tries): (String, u32) = conn.query_row(
-            "SELECT state, tries FROM operator_message WHERE id = ?1",
-            params![id.0],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
+        let (state, tries): (String, u32) = conn
+            .prepare_cached("SELECT state, tries FROM operator_message WHERE id = ?1")?
+            .query_row(params![id.0], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(Kept {
             id: id.0,
             state: state
@@ -392,13 +390,15 @@ fn line_and_options(
 
 pub fn messages_not_taken(conn: &Connection) -> Result<Option<MessagesNotTaken>, Error> {
     let found: Option<(u32, String, i64, String)> = conn
-        .query_row(
+        .prepare_cached(
             "SELECT count(*) OVER (), line, min(failed_since) OVER (),
                (SELECT last_why FROM operator_message
                 WHERE state IN (?1, ?2, ?3) AND failed_since IS NOT NULL
                 ORDER BY failed_at DESC, id DESC LIMIT 1)
              FROM operator_message WHERE state IN (?1, ?2, ?3) AND failed_since IS NOT NULL
              ORDER BY id LIMIT 1",
+        )?
+        .query_row(
             params![
                 State::Waiting.to_string(),
                 State::Sending.to_string(),
@@ -598,7 +598,7 @@ impl<'store> Messages<'store> {
         let mut change = self.store.change()?;
         let left: Vec<i64> = change
             .sql()
-            .prepare("SELECT id FROM operator_message WHERE state = ?1 ORDER BY id")?
+            .prepare_cached("SELECT id FROM operator_message WHERE state = ?1 ORDER BY id")?
             .query_map(params![State::Sending.to_string()], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         for id in left {

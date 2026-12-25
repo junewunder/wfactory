@@ -60,7 +60,7 @@ struct Plan {
 fn read(conn: &Connection) -> Result<Vec<PlannedCommand>, Error> {
     type Row = (i64, i64, String, String, String, String);
     let rows: Vec<Row> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT subject, at, to_state, actor, note, detail FROM transition
              WHERE machine = ?1 ORDER BY id",
         )?
@@ -352,7 +352,7 @@ pub(crate) fn went_wrong(
     upto: i64,
 ) -> Result<Vec<WentWrong>, Error> {
     let ended: BTreeSet<i64> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT subject FROM transition
              WHERE machine = ?1 AND id > ?2 AND id <= ?3 AND to_state IN (?4, ?5)",
         )?
