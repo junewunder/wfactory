@@ -604,6 +604,18 @@ impl StackLander {
             let stacked = self.stacked(&asked, &mut round, &mut judged_alone)?;
             to_try.try_each_alone_at_the_end(judged_alone);
             let Some(mut stack) = stacked else {
+                match self.branch_under_what_is_held_back(&asked, gate)? {
+                    Base::Passes => {}
+                    Base::Fails => to_try.try_next(asked),
+                    Base::Moved => {
+                        round.started_over = true;
+                        break;
+                    }
+                    Base::NoVerdict { why } => {
+                        round.no_verdict = Some(why);
+                        break;
+                    }
+                }
                 continue;
             };
             let answer = self.answered(&stack, gate)?;
@@ -1106,6 +1118,7 @@ impl StackLander {
                 self.branch_passed_tests = None;
                 self.checked_whole_again.clear();
                 self.branch_failed_this_round = None;
+                self.forgets_that_the_branch_fails();
                 Some(since)
             }
             Looked::Unknown => None,
@@ -1778,6 +1791,7 @@ impl StackLander {
             Gated::Failed { .. } if branch_alone => {
                 self.branch_gave_a_verdict(StackGate::Full);
                 self.branch_failed_this_round = Some((stack.commit.clone(), check));
+                self.holds_nothing_back_while_the_branch_fails(&stack.commit, check);
                 self.forget_passes_ended_by_a_failure(stack, check);
             }
             Gated::Passed { .. }
@@ -1799,6 +1813,7 @@ impl StackLander {
         }
         if let Some(pass) = gated.pass_of(check) {
             raise(&mut self.passed, &stack.commit, pass);
+            self.holds_back_again_once_the_branch_passes(&stack.commit, pass.by);
             for passed in [check, pass.by] {
                 self.failed.remove(&(passed, stack.files.clone()));
             }

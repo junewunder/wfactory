@@ -1141,6 +1141,112 @@ fn a_second_conflict_keeps_its_files_still_until_it_lands_and_only_those_files()
     assert_eq!(queue.one_round().landed[0].pull_requests, [newer]);
 }
 
+type Passes = fn(&Path) -> bool;
+
+fn is_mended(tree: &Path) -> bool {
+    let list = std::fs::read_to_string(tree.join(LIST)).unwrap();
+    list.contains("mended")
+}
+
+impl Queue {
+    fn round_where(&self, lander: &mut StackLander, passes: Passes) -> StackRound {
+        lander
+            .round(&mut |asked: &ToGate<'_>| {
+                self.checked.borrow_mut().push(asked.commit.to_owned());
+                Ok::<_, Error>(if passes(asked.tree) {
+                    Gated::Passed { job: JobId(1) }
+                } else {
+                    Gated::Failed {
+                        why: String::from("exit 1"),
+                        output: String::new(),
+                        failed_tests: Vec::new(),
+                    }
+                })
+            })
+            .unwrap()
+    }
+
+    fn adds_above(&self, line: &str) -> u64 {
+        let text = format!("{line}\n{}\n", self.file(LIST));
+        self.finishes(line, LIST, &text).0
+    }
+}
+
+#[test]
+fn what_mends_a_failing_branch_is_not_held_back_behind_one_no_lane_can_finish() {
+    let queue = Queue::new();
+    let repaired = queue.conflicts_on_two_heads("repaired");
+    queue.one_round();
+    let mends = queue.adds_above("mended");
+    let mut lander = queue.lander();
+    let round = queue.round_where(&mut lander, is_mended);
+    assert_eq!(round.landed[0].pull_requests, [mends], "{round:?}");
+    queue.adds_above("newer");
+    let checked = queue.checked.borrow().len();
+    for _ in 0..2 {
+        let round = queue.round_where(&mut lander, is_mended);
+        assert!(round.landed.is_empty(), "the newer one waits: {round:?}");
+    }
+    assert_eq!(queue.checked.borrow().len(), checked, "the branch passed");
+    queue.repairs_adding(repaired, "repaired");
+    let round = queue.round_where(&mut lander, is_mended);
+    assert_eq!(round.landed[0].pull_requests, [repaired]);
+}
+
+#[test]
+fn what_mends_a_failing_branch_lands_though_the_one_kept_still_fails_with_the_branch() {
+    let queue = Queue::new();
+    let repaired = queue.conflicts_on_two_heads("repaired");
+    queue.one_round();
+    queue.repairs_adding(repaired, "repaired");
+    let mends = queue.adds_above("mended");
+    let mut lander = queue.lander();
+    let round = queue.round_where(&mut lander, is_mended);
+    assert_eq!(round.fail_with_the_branch, [repaired], "{round:?}");
+    let round = queue.round_where(&mut lander, is_mended);
+    assert_eq!(round.landed[0].pull_requests, [repaired, mends]);
+}
+
+#[test]
+fn a_conflict_of_what_mends_a_failing_branch_is_settled_though_its_files_are_kept_still() {
+    let queue = Queue::new();
+    let (mends, _) = queue.adds("mended");
+    let gate_says = |number, state| queue.gh.has_status(&queue.gh.head_of(number), GATE, state);
+    gate_says(mends, "pending");
+    let repaired = queue.conflicts_on_two_heads("repaired");
+    queue.one_round();
+    gate_says(repaired, "pending");
+    gate_says(mends, "success");
+    let (mut lander, mut settler) = (queue.lander(), queue.settler());
+    assert_eq!(turn(&mut settler, keeps_both), Turn::NothingToSettle);
+    queue.round_where(&mut lander, is_mended);
+    let settled = Turn::Settled {
+        pull_request: mends,
+    };
+    assert_eq!(turn(&mut settler, keeps_both), settled);
+    let round = queue.round_where(&mut lander, is_mended);
+    assert_eq!(round.landed[0].pull_requests, [mends]);
+}
+
+#[test]
+fn files_are_kept_still_again_once_a_branch_that_failed_passes() {
+    let queue = Queue::new();
+    queue.conflicts_on_two_heads("repaired");
+    queue.one_round();
+    let newer = queue.adds_above("newer");
+    let mut lander = queue.lander();
+    let round = queue.round_where(&mut lander, |_| false);
+    assert_eq!(round.fail_with_the_branch, [newer], "{round:?}");
+    let head = queue.gh.head_of(newer);
+    queue.gh.has_status(&head, GATE, "pending");
+    let (bad, _) = queue.finishes("bad", "bad.txt", "bad");
+    let round = queue.round_where(&mut lander, |tree| !tree.join("bad.txt").exists());
+    assert_eq!(round.sent_back, [bad], "the branch passes: {round:?}");
+    queue.gh.has_status(&head, GATE, "success");
+    let round = queue.round_where(&mut lander, |_| true);
+    assert!(round.landed.is_empty(), "{round:?}");
+}
+
 #[test]
 fn conflicts_github_names_count_where_nothing_settles_them() {
     let queue = Queue::new();
