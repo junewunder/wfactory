@@ -4,6 +4,7 @@ mod checkout;
 mod command;
 mod correction;
 mod cues;
+mod document;
 mod given;
 mod guide;
 mod used;

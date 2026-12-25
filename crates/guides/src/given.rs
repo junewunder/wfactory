@@ -109,7 +109,7 @@ fn deliver(event: &Event, hand: &Hand<'_, ()>, called: Vec<Called>) -> anyhow::R
     let keeps_words = lane::forgotten_on_request(hand.state_dir(), &event.session).is_none();
     let mut bodies = Vec::new();
     for Called { guide, by } in called {
-        if !had.insert(guide.name.clone()) {
+        if !had.insert((guide.name.clone(), guide.from.clone())) {
             continue;
         }
         let (path, words) = match by {
@@ -125,6 +125,7 @@ fn deliver(event: &Event, hand: &Hand<'_, ()>, called: Vec<Called>) -> anyhow::R
             subagent = context.subagent,
             compactions = (context.compactions > 0).then_some(context.compactions),
             guide = guide.name,
+            from = guide.from,
             path = path.filter(|_| keeps_words),
             words = words.filter(|_| keeps_words),
             "guide.delivered"
@@ -197,12 +198,13 @@ impl<'e> Context<'e> {
         row.fields["session"] == self.session && row.fields["subagent"].as_str() == self.subagent
     }
 
-    fn delivered(&self, state_dir: &Path) -> anyhow::Result<BTreeSet<String>> {
+    fn delivered(&self, state_dir: &Path) -> anyhow::Result<BTreeSet<(String, Option<String>)>> {
+        let text = |row: &EventRow, name: &str| row.fields[name].as_str().map(str::to_owned);
         Ok(logged(state_dir, DELIVERED)?
             .iter()
             .filter(|row| self.is_of_the_same_agent(row))
             .filter(|row| row.fields["compactions"].as_u64().unwrap_or(0) == self.compactions)
-            .filter_map(|row| row.fields["guide"].as_str().map(str::to_owned))
+            .filter_map(|row| Some((text(row, "guide")?, text(row, "from"))))
             .collect())
     }
 }

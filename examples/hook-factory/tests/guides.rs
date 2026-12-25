@@ -456,6 +456,112 @@ fn a_malformed_guide_fails_the_check_and_the_hook_gives_the_others() {
     );
 }
 
+const PROVIDERS: &str = "# Providers\n\nWho sends.\n\n## Retries\n\nTry twice.\n\n```sh\n# not a heading\n```\n\n### Waiting\n\nWait.\n\n## Limits\n\nTen.\n";
+const RETRIES: &str =
+    "## Retries\n\nTry twice.\n\n```sh\n# not a heading\n```\n\n### Waiting\n\nWait.";
+
+fn guide_from(paths: &str, from: &str) -> String {
+    format!("+++\ncue = \"When it applies.\"\npaths = [\"{paths}\"]\nfrom = \"{from}\"\n+++\n")
+}
+
+impl World {
+    fn is_refused_by_the_check(&self) -> String {
+        let refused = self.asks("check");
+        assert!(!refused.status.success(), "{refused:?}");
+        String::from_utf8(refused.stderr).unwrap()
+    }
+}
+
+#[test]
+fn an_edit_gives_the_named_section_as_it_stands_and_a_renamed_heading_fails_the_check() {
+    let world = World::new();
+    world.put("docs/providers.md", PROVIDERS);
+    world.put(
+        "guides/top.md",
+        &guide_from("shared/**", "docs/providers.md#retries"),
+    );
+    let checked = world.asks("check");
+    assert!(checked.status.success(), "{checked:?}");
+    assert_eq!(context(&world.edits("first", "shared/x.rs")), RETRIES);
+    let changed = PROVIDERS.replace("twice", "three times");
+    world.put("docs/providers.md", &changed);
+    assert_eq!(world.edits("first", "shared/x.rs"), "");
+    assert_eq!(
+        context(&world.edits("second", "shared/x.rs")),
+        RETRIES.replace("twice", "three times")
+    );
+    world.put(
+        "docs/providers.md",
+        &PROVIDERS.replace("Retries", "Trying again"),
+    );
+    let said = world.is_refused_by_the_check();
+    let says = "guides/top.md: docs/providers.md has no heading #retries: its headings are #providers, #trying-again, #waiting, #limits";
+    assert!(said.contains(says), "{said}");
+    assert_eq!(world.edits("third", "shared/x.rs"), "");
+    world.put(".gitignore", "docs/\n");
+    let said = world.is_refused_by_the_check();
+    assert!(
+        said.contains("git sees no file docs/providers.md"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_document_of_2000_words_gives_its_path_and_headings_in_200_words() {
+    let world = World::new();
+    let filler = "filler ".repeat(1000);
+    world.put(
+        "docs/long.md",
+        &format!("# Long\n\nWhat it is about.\n\n## One\n\n{filler}\n\n## Two\n\n{filler}\n"),
+    );
+    world.put("guides/top.md", &guide_from("shared/**", "docs/long.md"));
+    let told = context(&world.edits("s", "shared/x.rs"));
+    assert!(told.split_whitespace().count() <= 200, "{told}");
+    for part in [
+        "Read docs/long.md before you go on",
+        "What it is about.",
+        "# Long\n## One\n## Two",
+    ] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+    assert!(!told.contains("filler"), "{told}");
+}
+
+#[test]
+fn one_guide_gives_each_of_its_areas_its_own_document_once() {
+    let world = World::new();
+    world.put("docs/providers.md", PROVIDERS);
+    world.put("docs/b.md", "Mind b.\n");
+    world.put(
+        "guides/top.md",
+        "+++\ncue = \"An area has a document.\"\n\n[[areas]]\npaths = [\"shared/**\"]\nfrom = \"docs/providers.md#limits\"\n\n[[areas]]\npaths = [\"apps/b/**\"]\nfrom = \"docs/b.md\"\n+++\n",
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            context(&world.edits("s", "shared/x.rs")),
+            "## Limits\n\nTen."
+        );
+        assert_eq!(world.edits("s", "shared/x.rs"), "");
+        assert_eq!(context(&world.edits("s", "apps/b/src/x.rs")), "Mind b.");
+        assert_eq!(world.edits("s", "apps/b/src/x.rs"), "");
+        assert_eq!(world.session_starts(PARENT, "compact"), "");
+    }
+    let given = &world.logged("guide.delivered")[0];
+    let limits = json!({
+        "session": "s", "guide": "top", "from": "docs/providers.md#limits", "path": "shared/x.rs",
+    });
+    assert_eq!(given, &limits);
+    let checked: Value = serde_json::from_slice(&world.asks("check").stdout).unwrap();
+    assert_eq!(checked["guides"], 2, "a guide with areas is one guide");
+    world.put("docs/b.md", "");
+    let said = world.is_refused_by_the_check();
+    assert!(said.contains("guides/top.md: docs/b.md is empty"), "{said}");
+    assert_eq!(
+        context(&world.edits("later", "shared/x.rs")),
+        "## Limits\n\nTen."
+    );
+}
+
 #[test]
 fn a_factory_without_the_call_has_no_guides() {
     let world = World::new();

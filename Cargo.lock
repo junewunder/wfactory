@@ -543,6 +543,7 @@ dependencies = [
  "jiff",
  "lane",
  "logdb",
+ "pulldown-cmark",
  "same-features",
  "serde",
  "serde_json",
