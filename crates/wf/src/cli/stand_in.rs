@@ -76,7 +76,10 @@ impl Command {
             Command::Tracker(command) => command.only_reads(),
             Command::Job(command) => command.only_reads(),
             Command::Machine(command) => matches!(command, MachineCommand::Show),
-            Command::Submit { .. } | Command::Changes { .. } | Command::Machines => false,
+            Command::Submit { .. }
+            | Command::Changes { .. }
+            | Command::Machines
+            | Command::SuperviseJob { .. } => false,
         }
     }
 }

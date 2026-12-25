@@ -104,6 +104,7 @@ pub fn execute(
             let mut store = open_store(state_dir, now)?;
             out.show(&crate::checks::checks_at(&mut store, &root, &rev)?)
         }
+        Command::SuperviseJob { folder, detached } => Ok(os::supervise_job(folder, *detached)?),
         Command::RepoChecks(asked) => out.show(&repo_checks::list(&asked.folder)?),
         Command::Cache(command) => {
             let mut store = open_store(state_dir, now)?;

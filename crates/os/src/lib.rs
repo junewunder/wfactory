@@ -38,6 +38,9 @@ mod service;
 mod services;
 mod shared_blocks;
 mod show;
+mod supervised;
+mod supervised_record;
+mod supervisor;
 mod systemd;
 mod timer;
 
@@ -120,6 +123,8 @@ pub use crate::show::{
     CPU_PROPERTY, IN_USE_PROPERTIES, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_cpu_used,
     parse_held, parse_show, parse_stop_timeout,
 };
+pub use crate::supervised::{JOB_SUPERVISOR, Supervised};
+pub use crate::supervisor::{DETACHED, SUPERVISE_JOB, supervise_job};
 pub use crate::systemd::{
     DEFAULT_LIMIT, OOM_SCORE_ADJUST, SANDBOX_PROPERTIES, SETUP_EXIT_CODES, STOP_TIMED_OUT_KILLS,
     Systemd, start_args,
@@ -188,7 +193,7 @@ pub enum Observed {
     Ended(End),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct End {
     pub how: How,
     pub ended_at: Option<jiff::Timestamp>,
@@ -197,7 +202,7 @@ pub struct End {
     pub timed_out: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "how", rename_all = "snake_case")]
 pub enum How {
     Exited { code: i32 },
