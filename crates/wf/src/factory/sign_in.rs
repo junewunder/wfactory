@@ -56,13 +56,22 @@ impl Factory {
     }
 
     pub(super) fn unrunnable_requirements(&self, starting: Starting) -> Option<String> {
+        self.unrunnable(starting, &self.required_programs())
+    }
+
+    pub(super) fn unrunnable_whatever_the_worker(&self, starting: Starting) -> Option<String> {
+        let declared: Vec<&str> = self.requires.iter().map(String::as_str).collect();
+        self.unrunnable(starting, &declared)
+    }
+
+    fn unrunnable(&self, starting: Starting, required: &[&str]) -> Option<String> {
         let env = self.passed_env();
         let path = env.get("PATH").map(String::as_str);
         let gh = self.gh.program.to_string_lossy();
-        let required = self.required_programs();
         let asks_gh = self.needs_github_sign_in && !required.contains(&&*gh);
         let refusals: Vec<String> = required
-            .into_iter()
+            .iter()
+            .copied()
             .chain(asks_gh.then_some(&*gh))
             .filter_map(|program| crate::up::unrunnable_requirement(starting, program, path))
             .collect();
