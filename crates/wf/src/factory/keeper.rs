@@ -3,6 +3,7 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use lane::Clock;
+use os::Os;
 
 use super::{Factory, SystemClock};
 use crate::commands::open_store;
@@ -123,7 +124,10 @@ impl Factory {
             &mut run_on_down,
             |store| crate::run_image::tidy(state_dir, &exe, store, &os),
             &mut left_builds,
-            || os.forget_failed_starts(&service),
+            crate::up::OwnService {
+                forget_failed_starts: &|| os.forget_failed_starts(&service),
+                disable: &|| os.disable_service(&service),
+            },
         )?;
         tracing::info!(name: "keeper.ended", kept = ?kept, "keeper.ended");
         Ok(ExitCode::from(crate::up::keeper_exit(&kept)))

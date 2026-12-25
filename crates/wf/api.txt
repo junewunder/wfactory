@@ -2725,6 +2725,7 @@ fn os::Os::admits(&self) -> &os::admits::Admits
 fn os::Os::cores(&self) -> os::cores::Cores
 fn os::Os::cpu_used(&self, &os::name::JobName) -> Result<Option<std::time::Duration>, os::Unreachable>
 fn os::Os::cpu_used_by_all(&self) -> Result<std::time::Duration, String>
+fn os::Os::disable_service(&self, &os::name::JobName) -> Result<(), os::Unreachable>
 fn os::Os::disk(&self, &std::path::Path) -> Result<os::disk::Disk, String>
 fn os::Os::environment(&self) -> Result<std::collections::BTreeMap<String, String>, os::Unreachable>
 fn os::Os::find_program(&self, &std::path::Path, &str, Option<&str>) -> os::program::FoundProgram

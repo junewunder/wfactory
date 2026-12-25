@@ -230,6 +230,37 @@ pub fn keeper_cannot_open(error: anyhow::Error) -> anyhow::Result<u8> {
     }
 }
 
+type AsksTheManager<'a> = &'a dyn Fn() -> Result<(), Unreachable>;
+
+#[derive(Clone, Copy)]
+pub struct OwnService<'a> {
+    pub forget_failed_starts: AsksTheManager<'a>,
+    pub disable: AsksTheManager<'a>,
+}
+
+impl OwnService<'_> {
+    fn starts_at_no_login_without_a_run(self, store: &mut Store) {
+        match self.disable_unless_a_run_is_open(store) {
+            Ok(true) => tracing::info!(name: "keeper.disabled", "keeper.disabled"),
+            Ok(false) => {
+                tracing::info!(name: "keeper.left_enabled", "keeper.left_enabled: a run was opened since the keeper looked");
+            }
+            Err(error) => {
+                tracing::warn!(name: "keeper.not_disabled", why = %format!("{error:#}"), "keeper.not_disabled: no run is open, but this keeper's service still starts at every login; the next keeper that finds no open run tries again");
+            }
+        }
+    }
+
+    fn disable_unless_a_run_is_open(self, store: &mut Store) -> anyhow::Result<bool> {
+        let keeps_up_from_opening_a_run = store.change()?;
+        if tracker::open_run_in(keeps_up_from_opening_a_run.sql())?.is_some() {
+            return Ok(false);
+        }
+        (self.disable)()?;
+        Ok(true)
+    }
+}
+
 pub fn keep(
     keeper: &mut Keeper<'_>,
     store: &mut Store,
@@ -237,10 +268,10 @@ pub fn keep(
     on_down: &mut dyn FnMut(&mut Store) -> Result<(), String>,
     mut tidy: impl FnMut(&Store) -> anyhow::Result<bool>,
     left_builds: &mut LeftBuilds,
-    forget_failed_starts: impl Fn() -> Result<(), os::Unreachable>,
+    service: OwnService<'_>,
 ) -> anyhow::Result<Kept> {
     let forgets = || {
-        forget_failed_starts()
+        (service.forget_failed_starts)()
             .inspect_err(|error| {
                 tracing::warn!(name: "keeper.failed_starts_still_counted", why = %error, "keeper.failed_starts_still_counted: the service manager still counts this keeper's earlier failed starts, so it may wait minutes before it starts the keeper again");
             })
@@ -278,6 +309,9 @@ pub fn keep(
                     }
                 }
                 left_builds.look(store, &ended);
+                if matches!(ended, Kept::Closed(_) | Kept::NoRun) {
+                    service.starts_at_no_login_without_a_run(store);
+                }
                 if keeper_exit(&ended) == os::LOOK_AGAIN_EXIT {
                     forgets();
                 }
@@ -296,6 +330,9 @@ pub fn keep(
 }
 
 #[cfg(test)]
+mod own_service_tests;
+
+#[cfg(test)]
 mod tests {
     use std::cell::RefCell;
     use std::path::Path;
@@ -309,8 +346,8 @@ mod tests {
     use tracker::{RunId, Runs, Up};
 
     use super::{
-        KeeperService, KeeperStarted, Kept, LeftBuilds, keep, keeper_cannot_open, keeper_exit,
-        keeper_name, start_keeper,
+        KeeperService, KeeperStarted, Kept, LeftBuilds, OwnService, keep, keeper_cannot_open,
+        keeper_exit, keeper_name, start_keeper,
     };
 
     const AN_HOUR: SignedDuration = SignedDuration::from_hours(1);
@@ -383,10 +420,13 @@ mod tests {
             &mut |_| Ok(()),
             |_| Ok(false),
             &mut left_builds,
-            || {
-                let ran_for = clock.now().duration_since(began);
-                asked.borrow_mut().push(ran_for);
-                answers(ran_for)
+            OwnService {
+                forget_failed_starts: &|| {
+                    let ran_for = clock.now().duration_since(began);
+                    asked.borrow_mut().push(ran_for);
+                    answers(ran_for)
+                },
+                disable: &|| Ok(()),
             },
         )
         .unwrap();

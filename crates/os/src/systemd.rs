@@ -823,6 +823,10 @@ impl Os for Systemd {
         }
     }
 
+    fn disable_service(&self, name: &JobName) -> Result<(), Unreachable> {
+        self.unit_call(&self.enabling("disable"), name)
+    }
+
     fn set_timer(&self, timed: &TimedCommand) -> Result<(), InstallError> {
         if timed.command.is_empty() {
             return Err(InstallError::EmptyCommand(timed.name.clone()));

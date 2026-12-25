@@ -65,6 +65,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A keeper that fails is started again after five seconds",
     },
     Promise {
+        name: "a-keeper-with-no-open-run-starts-at-no-login",
+        opening: "A keeper that closed its run, or finds none open when it starts, disables its own service",
+    },
+    Promise {
         name: "a-failing-keeper-is-shown-by-every-factory-on-its-machine",
         opening: "`status` shows each keeper on the machine that keeps failing",
     },

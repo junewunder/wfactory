@@ -628,10 +628,14 @@ fn an_open_run_gains_and_loses_lanes_leaves_down_one_that_keeps_dying_and_down_n
         },
     );
     let keeper = first["keeper"].as_str().unwrap();
+    let file = runtime_service_dir().join(format!("{keeper}.service"));
+    assert!(file.exists());
+    let enabled = runtime_service_dir()
+        .join("default.target.wants")
+        .join(format!("{keeper}.service"));
     assert!(
-        runtime_service_dir()
-            .join(format!("{keeper}.service"))
-            .exists()
+        std::fs::symlink_metadata(&enabled).is_err(),
+        "a keeper with no open run does not start at the next login"
     );
 }
 
