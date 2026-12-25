@@ -617,6 +617,32 @@ fn a_conflict_the_resolvers_settle_alone_starts_no_review() {
 
 #[test]
 fn a_fix_pushed_before_fixes_were_reviewed_replays_and_lands_in_the_same_attempt() {
+    for before_repair_notes in [false, true] {
+        replays_a_fix_pushed_before_fixes_were_reviewed(before_repair_notes);
+    }
+}
+
+fn as_a_build_that_read_no_repair_notes_journaled_it(harness: &Harness) {
+    let sql = harness.sql();
+    let notes: i64 = sql
+        .query_row(
+            "SELECT seq FROM effect WHERE kind = 'pull_request_repair_notes'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let last: i64 = sql
+        .query_row("SELECT max(seq) FROM effect", [], |row| row.get(0))
+        .unwrap();
+    sql.execute("DELETE FROM effect WHERE seq = ?1", [notes])
+        .unwrap();
+    for seq in notes + 1..=last {
+        sql.execute("UPDATE effect SET seq = seq - 1 WHERE seq = ?1", [seq])
+            .unwrap();
+    }
+}
+
+fn replays_a_fix_pushed_before_fixes_were_reviewed(before_repair_notes: bool) {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);
     let before = Lane {
@@ -637,20 +663,26 @@ fn a_fix_pushed_before_fixes_were_reviewed_replays_and_lands_in_the_same_attempt
         "{settled:?}"
     );
     assert_ne!(gh.head_of(1), opened);
+    let mut expected = vec![
+        "pull_request_sync",
+        "pull_request_repair_notes",
+        "pull_request_findings",
+        "session",
+        "check",
+        "pull_request_push",
+    ];
+    if before_repair_notes {
+        as_a_build_that_read_no_repair_notes_journaled_it(&harness);
+        expected.remove(1);
+    }
     let journaled = steps(&harness);
     let sync = journaled
         .iter()
         .position(|step| step == "pull_request_sync")
         .unwrap();
     assert_eq!(
-        journaled[sync..sync + 5],
-        [
-            "pull_request_sync",
-            "pull_request_findings",
-            "session",
-            "check",
-            "pull_request_push"
-        ],
+        journaled[sync..sync + expected.len()],
+        expected,
         "a landing with no review named journals what it did before reviews could be named"
     );
     gh.checks_on_head(1, PASSED_TEST);
@@ -664,6 +696,10 @@ fn a_fix_pushed_before_fixes_were_reviewed_replays_and_lands_in_the_same_attempt
     landed_alone(&harness, &gh, id, &settled);
     assert_eq!(unit(&harness, id).attempt, 1);
     assert_eq!(effects(&harness, "review"), 0);
+    assert_eq!(
+        effects(&harness, "pull_request_repair_notes"),
+        i64::from(!before_repair_notes)
+    );
 }
 
 #[test]
