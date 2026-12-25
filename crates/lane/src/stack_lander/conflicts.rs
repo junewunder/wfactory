@@ -361,6 +361,7 @@ pub struct ToSettle<'a> {
     pub onto: &'a str,
     pub conflicted: &'a [String],
     pub reused: &'a [String],
+    pub free_a_low_disk_before_the_start: &'a dyn Fn(),
 }
 
 impl ToSettle<'_> {
@@ -528,6 +529,7 @@ impl ConflictSettler {
                 }
                 continue;
             }
+            self.plans.unmeasured_since_a_gate = true;
             match self.plans.merged_onto(&tree, one, false)? {
                 Merged::Onto => {}
                 Merged::Conflicts(_) => {
@@ -536,7 +538,6 @@ impl ConflictSettler {
                         .merged_as_settled(&tree, one)
                         .map_err(Error::from)?
                     {
-                        self.plans.unmeasured_since_a_gate = true;
                         let onto =
                             self.the_least_it_conflicts_with(&tree, one, under, (before, holds))?;
                         return self.settles(&tree, one, onto, settle);
@@ -810,6 +811,7 @@ impl ConflictSettler {
                 onto: merge.base,
                 conflicted,
                 reused,
+                free_a_low_disk_before_the_start: &|| self.plans.remove_ignored_files_if(false),
             })?;
             if said != Settling::BothSidesKept {
                 return Ok(Err(said));

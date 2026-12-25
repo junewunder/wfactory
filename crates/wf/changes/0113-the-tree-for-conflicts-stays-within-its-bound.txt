@@ -1,0 +1,2 @@
+What changed: The work tree where the stack lander settles conflicts loses its ignored files past Factory::stack_lander_keeps_at_most also when only a resolver's command built there, and on a low disk also while the command that settles a conflict waits to start. The log event stack_lander.removed_ignored_files has the field tree, which is tree or conflicts. lane::ToSettle has the field free_a_low_disk_before_the_start.
+What to do: A program that makes a lane::ToSettle itself sets free_a_low_disk_before_the_start to &|| {}. Otherwise nothing.

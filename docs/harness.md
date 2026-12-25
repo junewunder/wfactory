@@ -296,6 +296,7 @@ Everything it promises nothing about is the factory's own Rust.
   It moves to another wf build between gates, unless a store migration ends it at once.
   Between gates, while one waits for room included, and never during one, it removes the ignored files of its tree, such as a build folder, once they pass 40 GiB (`Factory::stack_lander_keeps_at_most` sets another size) or free disk falls below the floor `status` warns at.
   The next gate then builds from nothing, so a size below what one gate leaves costs a full build every time.
+  The work tree where conflicts are settled has the same bound of its own, and loses its ignored files only while nothing settles or checks a conflict there; `stack_lander.removed_ignored_files` in the log names the tree.
   When its run closes or no longer keeps a stack lander, those files are removed whatever their size, once no process holds the stack lander's lock, and `stack_lander.gave_back_builds` in the log says how many bytes that freed.
   A stack lander killed before that leaves them to the next keeper of a run that keeps none.
   `merge-here --from NAME` moves the job to the machine it runs on, and changes nothing else on either.

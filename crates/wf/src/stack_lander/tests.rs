@@ -1564,6 +1564,7 @@ fn settles_by(fixture: &Fixture, clock: &dyn Fn() -> Timestamp) -> Settling {
             onto: FILES,
             conflicted: &[String::from("list.txt")],
             reused: &[],
+            free_a_low_disk_before_the_start: &|| {},
         })
         .unwrap()
 }
@@ -1606,6 +1607,7 @@ fn a_conflict_that_was_all_solved_before_is_judged_by_its_own_check() {
             onto: FILES,
             conflicted,
             reused,
+            free_a_low_disk_before_the_start: &|| {},
         });
         assert_eq!(settling.unwrap(), Settling::BothSidesKept);
     }
@@ -1804,6 +1806,39 @@ fn a_conflict_the_machine_has_no_room_for_waits_no_longer_than_it_says() {
     };
     assert!(why.contains("no room for it for 10m"), "{why}");
     assert!(fixture.os.starts().is_empty());
+}
+
+#[test]
+fn a_conflict_that_waits_for_disk_space_has_it_freed_and_never_once_it_is_being_settled() {
+    let fixture = Fixture::new();
+    fixture
+        .os
+        .on_start(|_| vec![running(), ended(How::Exited { code: 0 })]);
+    let disk = |free| {
+        let total = 1000 << 30;
+        fixture.os.set_disk(Ok(os::Disk { free, total }));
+    };
+    disk(1 << 30);
+    let looks = Cell::new(0);
+    let free = || {
+        assert_eq!(fixture.os.starts().len(), 0, "a session settles it");
+        looks.set(looks.get() + 1);
+        if looks.get() == 3 {
+            disk(500 << 30);
+        }
+    };
+    let settling = fixture.jobs(&mut fixture.store(), &now).settle(&ToSettle {
+        tree: fixture.dir.path(),
+        pull_request: 3,
+        head: COMMIT,
+        onto: FILES,
+        conflicted: &[String::from("list.txt")],
+        reused: &[],
+        free_a_low_disk_before_the_start: &free,
+    });
+    assert_eq!(settling.unwrap(), Settling::BothSidesKept);
+    assert_eq!(looks.get(), 3);
+    assert_eq!(fixture.os.starts().len(), 1);
 }
 
 #[test]
