@@ -65,6 +65,12 @@ fn is_called_for_by(guide: &Guide, assignment: &Assignment) -> bool {
     guide.has_its_words_in(own.into_iter().chain(discussion))
 }
 
+pub struct Docs;
+
+impl guides::Docs for Docs {
+    const FILES: &'static [&'static str] = &["docs/**/*.md"];
+}
+
 pub struct ByArm;
 
 impl ForUnits for ByArm {

@@ -14,7 +14,7 @@ use crate::logged::from_micros;
 pub const LOGGED_WORDS: Place = Place {
     name: "logged-words",
     path: "log.db",
-    holds: "what the log quotes of a unit's sessions: the command each was started with, which ends in its prompt, and what each handed in, in commit messages, pull requests, notes and questions, and why the factory's sender refused a message about such a question. Also the command of each other job, and why one could not start",
+    holds: "what the log quotes of a unit's sessions: the command each was started with, which ends in its prompt, and what each handed in, in commit messages, pull requests, notes and questions, and why the factory's sender refused a message about such a question. Also the questions no guide answered, the command of each other job, and why one could not start",
     typed_by_a_person: true,
     count,
     remove,
@@ -31,6 +31,7 @@ pub const WORDS_IN_EVENTS: &[(&str, &[&str])] = &[
     ("git.run", &["args"]),
     ("git.stale_lock_removed", &["args"]),
     ("grade.ended", &["why"]),
+    ("guide.not_found", &["question"]),
     ("handover.chosen", &["targets", "why"]),
     ("handover.failed_tests_have_no_target", &["why"]),
     ("job.found_room", &["argv"]),

@@ -250,6 +250,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = factory.tells_a_session_what_it_still_holds();
     factory = factory.tells_the_person_when_tools_are_missing();
     factory = guides::takes_corrections(factory);
+    factory = guides::answers_questions::<guide::Docs>(factory);
     factory = factory.tool(defect_reports::tool());
     factory = factory.tool(splitting::tool());
     factory

@@ -4,6 +4,7 @@ use jiff::SignedDuration;
 use serde_json::json;
 use wf::{Factory, Hand};
 
+use crate::ask;
 use crate::checkout::{InCheckout, in_checkout};
 use crate::guide::Guide;
 use crate::{NAME, used};
@@ -11,8 +12,8 @@ use crate::{NAME, used};
 #[derive(Subcommand)]
 enum GuideCommand {
     #[command(
-        about = "List this checkout's guides and what calls for each",
-        after_help = "A guide is guides/NAME.md in any folder of the repository. Its paths are globs relative to the folder that holds guides. It begins with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"] or finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] }, one or more of them, then another line +++ and a body of at most 200 words. A line reason = \"...\" beside the cue may say why no check can hold what the guide asks.\n\nA session gets the body once in each context, after it first edits a file there under the paths. One a person opened also gets it after a shell command that changed such a file, and with a message the person typed that says one of the words. Words count whole and in their order, in any case, but not as part of a longer name such as target/release, nor in a code block, a quote or a pasted log. With finished, a session gets it when it is about to finish and changed a file under changed and none under untouched: one a person opened at its stop, which it holds once, and a lane's before its work is handed in, where the first submit with done is refused once. A subagent has a context of its own, and a compaction starts a new one. A guide that is not whole is not listed: guides check says why."
+        about = "List this checkout's guides, what calls for each and the questions nothing answered",
+        after_help = "A guide is guides/NAME.md in any folder of the repository. Its paths are globs relative to the folder that holds guides. It begins with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"] or finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] }, one or more of them, then another line +++ and a body of at most 200 words. A line reason = \"...\" beside the cue may say why no check can hold what the guide asks.\n\nA session gets the body once in each context, after it first edits a file there under the paths. One a person opened also gets it after a shell command that changed such a file, and with a message the person typed that says one of the words. Words count whole and in their order, in any case, but not as part of a longer name such as target/release, nor in a code block, a quote or a pasted log. With finished, a session gets it when it is about to finish and changed a file under changed and none under untouched: one a person opened at its stop, which it holds once, and a lane's before its work is handed in, where the first submit with done is refused once. A subagent has a context of its own, and a compaction starts a new one. A guide that is not whole is not listed: guides check says why.\n\nThe questions listed after the guides are those a session asked with the tool ask_guides, where the factory offers it, and no passage answered: they are the guides that are missing. One that a guide here would answer now is left out."
     )]
     List,
     #[command(about = "Say what is wrong with this checkout's guides, and fail if anything is")]
@@ -59,13 +60,21 @@ fn list(hand: &Hand<'_>) -> anyhow::Result<()> {
             "Something is wrong with the guides here: guides check says what",
         ));
     }
+    let missing = ask::missing(hand.state_dir(), &guides)?;
+    if !missing.is_empty() {
+        human.push(String::from("Questions nothing here answered:"));
+        human.extend(missing.iter().map(|missing| {
+            let times = if missing.asked == 1 { "time" } else { "times" };
+            format!("  {} (asked {} {times})", missing.question, missing.asked)
+        }));
+    }
     let shown: Vec<_> = guides
         .iter()
         .map(|guide| json!({ "file": guide.file(), "guide": guide }))
         .collect();
     hand.show(
         &human.join("\n"),
-        &json!({ "guides": shown, "faults": faults }),
+        &json!({ "guides": shown, "faults": faults, "not_found": missing }),
     )
 }
 

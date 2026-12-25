@@ -41,6 +41,10 @@ fn words_of(text: &str) -> Vec<Word> {
     words
 }
 
+pub fn plain(text: &str) -> impl Iterator<Item = String> {
+    words_of(text).into_iter().map(|word| word.plain)
+}
+
 fn fault(words: &str) -> Option<String> {
     words_of(words)
         .is_empty()

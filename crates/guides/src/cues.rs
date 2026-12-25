@@ -24,6 +24,7 @@ pub struct Called {
 pub enum By {
     Path(PathBuf),
     Words(String),
+    Question,
 }
 
 pub const KINDS: &[Kind] = &[paths::KIND, words::KIND];

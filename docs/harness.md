@@ -657,6 +657,9 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A guide is `guides/NAME.md` in any folder of the repository, and its paths are globs relative to the folder that holds `guides`; `guides list --help` shows the form.
      To help a session someone opened keep a correction, add `guides::takes_corrections(factory)`: it offers the tool `keep_correction`, which asks which check will refuse the mistake, and writes a guide only when the session says why none can.
      It writes no guide that only a command calls for, since no guide is given at a command: a guard refuses one.
+     To let any session ask, a review too, add `guides::answers_questions::<D>(factory)`, where `D` implements `guides::Docs` and names markdown files as globs from the top of the checkout: it offers the tool `ask_guides`, which answers a question from the guides and the headed sections of those files, with no model.
+     It matches words, so a page answers better in many headed sections than in a few long ones.
+     A guide it returns counts as given in that context, and `guides list` shows each question nothing answered: a guide that is missing.
      Run `guides check` in the gate: it fails on a malformed guide, which the hook passes over while it gives the others.
      To choose the guides of a unit's session, call `guides::register_for` with a type that implements `guides::ForUnits`.
      An edit made with an edit tool is seen in every session.
