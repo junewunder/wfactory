@@ -926,7 +926,7 @@ impl<'a> Cx<'a> {
     }
 }
 
-pub(crate) fn step_tag(unit: UnitId, attempt: u32, seq: u32) -> String {
+pub fn step_tag(unit: UnitId, attempt: u32, seq: u32) -> String {
     format!("t{unit}.a{attempt}.s{seq}")
 }
 

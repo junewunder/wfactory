@@ -173,6 +173,43 @@ fn a_job_whose_command_holds_a_long_prompt_takes_one_line_of_the_list_and_is_sho
 }
 
 #[test]
+fn a_running_job_is_listed_and_shown_with_what_its_earlier_good_runs_took() {
+    let mut factory = Factory::new();
+    let exits_with = factory.state_dir().join("exits-with");
+    let suite = format!(
+        "read -r code < '{}' && exit \"$code\"; exec sleep 60",
+        exits_with.display()
+    );
+    let suite = ["sh", "-c", &suite];
+    for (code, waited) in [("0", 0), ("3", 1), ("0", 0)] {
+        std::fs::write(&exits_with, format!("{code}\n")).unwrap();
+        let (id, _) = factory.start(&suite);
+        assert_eq!(factory.wait(&id).0, Some(waited));
+    }
+    std::fs::remove_file(&exits_with).unwrap();
+    let (id, _) = factory.start(&suite);
+
+    let shown = json(&factory.run(&["--json", "job", "show", &id]));
+    let listed = json(&factory.run(&["--json", "job", "list"]));
+    let newest = listed.as_array().unwrap().last().unwrap();
+    for figures in [&shown["running"], &newest["running"]] {
+        assert_eq!(figures["earlier_good_runs"]["count"], 2, "{figures}");
+        assert!(
+            figures["earlier_good_runs"]["longest"].is_string(),
+            "{figures}"
+        );
+    }
+    let said = |asked: &[&str]| String::from_utf8(factory.run(asked).stdout).unwrap();
+    let shown = said(&["job", "show", &id]);
+    assert!(
+        shown.contains(" so far; its last 2 good runs took "),
+        "{shown}"
+    );
+    let listed = said(&["job", "list"]);
+    assert!(listed.contains("  2 took "), "{listed}");
+}
+
+#[test]
 fn a_wait_for_several_jobs_ends_with_the_first_that_ends_and_names_the_ones_still_running() {
     let mut factory = Factory::new();
     let (long, long_name) = factory.start(&["sleep", "60"]);

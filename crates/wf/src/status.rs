@@ -17,6 +17,7 @@ use tracker::{
 };
 
 use crate::awake::MaySleep;
+use crate::job::StepJob;
 use crate::output::Render;
 
 mod attended;
@@ -132,6 +133,8 @@ pub struct LaneLine {
     pub attempt: Option<u32>,
     pub step: Option<String>,
     pub since: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step_job: Option<StepJob>,
     pub left_down: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_try: Option<Timestamp>,
@@ -154,6 +157,9 @@ impl LaneLine {
         }
         if let Some(since) = self.since {
             text.push_str(&format!(" since {}", clock_time(since)));
+        }
+        if let Some(job) = &self.step_job {
+            text.push_str(&format!(" ({})", job.in_words()));
         }
         if let Some(why) = &self.left_down {
             text.push_str(&format!(", left down: {why}"));
@@ -1757,8 +1763,8 @@ pub fn status(
             unit: unit.id.0,
             title: unit.title.clone(),
             attempt: unit.attempt,
-            since: step.as_ref().map(|(_, since)| *since),
-            step: step.map(|(kind, _)| kind),
+            since: step.as_ref().map(|step| step.since),
+            step: step.map(|step| step.kind),
             held_until: unit.lease_until,
         });
     }
@@ -2004,7 +2010,7 @@ fn running(
         .collect::<anyhow::Result<_>>()?;
     let mut goals = Runs::new(store).goal_lanes(run.id)?;
     goals.retain(|goal| run.goal_lane(goal.seat).is_some());
-    let line = |holder: String, seat: Option<u32>| -> anyhow::Result<LaneLine> {
+    let mut line = |holder: String, seat: Option<u32>| -> anyhow::Result<LaneLine> {
         let job = seat.and_then(|seat| latest.get(&seat));
         let held = claimed
             .iter()
@@ -2013,14 +2019,27 @@ fn running(
             Some(unit) => current_step(store, unit.id.0, unit.attempt)?,
             None => None,
         };
+        let mut jobs = jobs::Jobs::new(store, os);
+        let started = match &step {
+            Some(step) => jobs.by_tag(&step.tag)?,
+            None if seat == Some(tracker::STACK_LANDER_SEAT) => {
+                jobs.tagged_from(&lane::stack_gate_tag(run.id))?.pop()
+            }
+            None => None,
+        };
+        let step_job = match started {
+            Some(started) => StepJob::observed(&mut jobs, &started, now)?,
+            None => None,
+        };
         Ok(LaneLine {
             lane: holder,
             running: job.is_some_and(|job| !job.state.is_final()),
             job: job.map(|job| job.name.to_string()),
             unit: held.map(|unit| unit.id.0),
             attempt: held.map(|unit| unit.attempt),
-            since: step.as_ref().map(|(_, since)| *since),
-            step: step.map(|(kind, _)| kind),
+            step_job,
+            since: step.as_ref().map(|step| step.since),
+            step: step.map(|step| step.kind),
             left_down: seat
                 .and_then(|seat| run.left_down.get(&seat))
                 .map(|down| down.why.clone()),
@@ -2063,21 +2082,27 @@ fn running(
     })
 }
 
-fn current_step(
-    store: &Store,
-    unit: i64,
-    attempt: u32,
-) -> anyhow::Result<Option<(String, Timestamp)>> {
-    let found: Option<(String, i64)> = store
+struct CurrentStep {
+    kind: String,
+    since: Timestamp,
+    tag: String,
+}
+
+fn current_step(store: &Store, unit: i64, attempt: u32) -> anyhow::Result<Option<CurrentStep>> {
+    let found: Option<(String, i64, u32)> = store
         .sql()?
         .prepare(
-            "SELECT kind, started_at FROM effect WHERE unit = ?1 AND attempt = ?2 ORDER BY seq DESC LIMIT 1",
+            "SELECT kind, started_at, seq FROM effect WHERE unit = ?1 AND attempt = ?2 ORDER BY seq DESC LIMIT 1",
         )?
-        .query_map([unit, i64::from(attempt)], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .query_map([unit, i64::from(attempt)], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
         .next()
         .transpose()?;
     Ok(match found {
-        Some((kind, at)) => Some((kind, Timestamp::from_millisecond(at)?)),
+        Some((kind, at, seq)) => Some(CurrentStep {
+            kind,
+            since: Timestamp::from_millisecond(at)?,
+            tag: lane::step_tag(UnitId(unit), attempt, seq),
+        }),
         None => None,
     })
 }
