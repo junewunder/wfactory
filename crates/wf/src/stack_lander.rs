@@ -376,7 +376,7 @@ impl GateJobs<'_> {
             env: self.env.clone(),
             tag: format!("{CONFLICT_TAG}{}:{began}{tag_ends_with}", asked.head),
             before_the_merge: false,
-            before_each_try: &|| {},
+            before_each_try: asked.free_a_low_disk_before_the_start,
             at_each_look: &|| {},
         });
         let job = match ran {

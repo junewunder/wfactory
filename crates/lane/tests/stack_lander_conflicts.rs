@@ -2,8 +2,9 @@
 
 mod support;
 
-use std::cell::RefCell;
-use std::path::PathBuf;
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -1398,4 +1399,128 @@ fn one_from_a_root_of_its_own_is_passed_over_in_the_lander_and_the_settler() {
     assert_eq!(round.landed[0].pull_requests, [beside]);
     let named = log.named("stack_lander.shares_no_commit");
     assert_eq!(named[0]["pull_request"], own_root.to_string());
+}
+
+const BUILT: usize = 1 << 20;
+const REMOVED: &str = "stack_lander.removed_ignored_files";
+
+fn disk_with(free: u64) -> os::Disk {
+    let total = 1000 << 30;
+    os::Disk { free, total }
+}
+
+fn builds_in(tree: &Path) {
+    std::fs::create_dir_all(tree.join("target")).unwrap();
+    std::fs::write(tree.join("target/built"), vec![7; BUILT]).unwrap();
+}
+
+impl Queue {
+    fn that_ignores_its_builds() -> Queue {
+        let queue = Queue::new();
+        support::push_elsewhere(&queue.harness.origin, ".gitignore", "target/\n");
+        queue
+    }
+
+    fn tree_for_conflicts(&self) -> PathBuf {
+        let lander = self.harness.state_dir.join(lane::STACK_LANDER_DIR);
+        lander.join(lane::STACK_LANDER_CONFLICTS_TREE)
+    }
+
+    fn settler_that_keeps(&self, bytes: usize, free: &Rc<Cell<u64>>) -> ConflictSettler {
+        let free = Rc::clone(free);
+        let as_it_lands = self
+            .plain_lander()
+            .most_ignored_bytes(bytes.try_into().unwrap())
+            .reads_disk_with(move |_| Ok(disk_with(free.get())))
+            .resolve_with(vec![Resolver::writes_again(
+                "listing",
+                LISTING,
+                "sh",
+                [
+                    "-c",
+                    "mkdir -p target && head -c 1048576 /dev/zero > target/written && git ls-files -- 'part-*' > listing.txt",
+                ],
+            )]);
+        ConflictSettler::new(as_it_lands, self.conflicts.clone())
+    }
+}
+
+#[test]
+fn builds_beside_a_settled_conflict_go_past_the_bound_or_on_a_low_disk_once_it_is_settled() {
+    let roomy = 500 << 30;
+    for (bound, free_after, goes) in [
+        (BUILT / 2, roomy, true),
+        (BUILT * 4, 1 << 30, true),
+        (BUILT * 4, roomy, false),
+    ] {
+        let queue = Queue::that_ignores_its_builds();
+        queue.adds("two");
+        support::push_elsewhere(&queue.harness.origin, LIST, "first\none\n");
+        let free = Rc::new(Cell::new(roomy));
+        let mut settler = queue.settler_that_keeps(bound, &free);
+        let target = queue.tree_for_conflicts().join("target");
+        let ((), capture) = captured(|| {
+            let settled = turn(&mut settler, |asked| {
+                builds_in(asked.tree);
+                keeps_both(asked)
+            });
+            assert_eq!(settled, Turn::Settled { pull_request: 1 });
+            assert!(target.join("built").exists());
+            free.set(free_after);
+            assert_eq!(turn(&mut settler, keeps_both), Turn::NothingToSettle);
+        });
+        assert_eq!(target.exists(), !goes, "{bound} {free_after}");
+        let removals = capture.named(REMOVED);
+        assert_eq!(removals.len(), usize::from(goes));
+        for removal in removals {
+            assert_eq!(removal["tree"], lane::STACK_LANDER_CONFLICTS_TREE);
+        }
+    }
+}
+
+#[test]
+fn a_low_disk_loses_the_builds_before_a_conflict_is_settled_and_nothing_of_the_merge() {
+    let queue = Queue::that_ignores_its_builds();
+    queue.adds("two");
+    support::push_elsewhere(&queue.harness.origin, LIST, "first\none\n");
+    let free = Rc::new(Cell::new(500 << 30));
+    let mut settler = queue.settler_that_keeps(BUILT * 4, &free);
+    let settled = settler.turn(&mut |asked: &ToSettle<'_>| {
+        builds_in(asked.tree);
+        std::fs::write(asked.tree.join("new.txt"), "uncommitted").unwrap();
+        let left = || {
+            let status = support::git(asked.tree, &["status", "--porcelain"]);
+            (status, std::fs::read(asked.tree.join(LIST)).unwrap())
+        };
+        let before = left();
+        (asked.free_a_low_disk_before_the_start)();
+        assert!(asked.tree.join("target").exists(), "the disk has room");
+        free.set(1 << 30);
+        (asked.free_a_low_disk_before_the_start)();
+        assert!(!asked.tree.join("target").exists());
+        assert_eq!(left(), before);
+        std::fs::remove_file(asked.tree.join("new.txt")).unwrap();
+        Ok::<_, Error>(keeps_both(asked))
+    });
+    assert_eq!(settled.unwrap(), Turn::Settled { pull_request: 1 });
+}
+
+#[test]
+fn what_a_command_builds_to_write_a_file_again_counts_with_no_conflict_to_settle() {
+    let queue = Queue::that_ignores_its_builds();
+    support::push_elsewhere(&queue.harness.origin, LISTING, "none\n");
+    let from = support::remote_head(&queue.harness);
+    let origin = &queue.harness.origin;
+    let part = support::commits_straight_to(origin, "wf/one", &from, "part-one", "one");
+    let head = support::commits_straight_to(origin, "wf/one", &part, LISTING, "part-one\n");
+    queue.gh.has_status(&head, GATE, "success");
+    queue.gh.opened("wf/one", "one");
+    support::push_elsewhere(origin, "part-main", "main");
+    support::push_elsewhere(origin, LISTING, "part-main\n");
+    let mut settler = queue.settler_that_keeps(BUILT / 2, &Rc::new(Cell::new(500 << 30)));
+    let target = queue.tree_for_conflicts().join("target");
+    assert_eq!(turn(&mut settler, keeps_both), Turn::NothingToSettle);
+    assert!(target.join("written").exists());
+    assert_eq!(turn(&mut settler, keeps_both), Turn::NothingToSettle);
+    assert!(!target.exists());
 }
