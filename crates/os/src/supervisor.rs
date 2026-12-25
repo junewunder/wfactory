@@ -12,6 +12,7 @@ use rustix::io::{Errno, FdFlags, fcntl_dupfd_cloexec, fcntl_setfd};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, setsid, waitid};
 use serde::{Deserialize, Serialize};
 
+use crate::asleep::{Asleep, BothClocks};
 use crate::job_memory::{JobMemory, MemoryRead};
 use crate::job_processes::{JobProcesses, Left, Orphan, ThisMachine};
 use crate::machine_folder::System;
@@ -100,7 +101,7 @@ fn supervise(folder: &JobFolder) -> Result<()> {
         return end_what_its_supervisor_left(folder);
     }
     let running = Order::given().and_then(|order| {
-        let began = call_began();
+        let began = BothClocks::now();
         let around = folder
             .path_for_the_job()
             .and_then(|file| ThisMachine::with_the_job_of(&file).jobs_around_this_process())
@@ -109,13 +110,9 @@ fn supervise(folder: &JobFolder) -> Result<()> {
             .file_for_the_job()
             .map_err(|error| format!("cannot make the file its processes hold: {error}"))?;
         let command = order.runs(held)?;
-        let limit = order.time_limit.and_then(|limit| began.checked_add(limit));
-        let limits = Limits {
-            time: limit,
-            memory: order.memory_max,
-        };
+        let limits = Limits::of(&order, began);
         Ok((
-            Running::recorded(command, file, around, folder, &mut record)?,
+            Running::recorded(command, file, around, folder, &mut record, began)?,
             limits,
         ))
     });
@@ -223,6 +220,7 @@ impl Order {
 }
 
 struct Limits {
+    began: BothClocks,
     time: Option<Instant>,
     memory: Option<u64>,
 }
@@ -245,6 +243,7 @@ impl Running {
         around: Vec<FileOfAJobAround>,
         folder: &JobFolder,
         record: &mut Record,
+        began: BothClocks,
     ) -> std::result::Result<Running, String> {
         let leader = Pid::from_child(&command);
         let table = ThisMachine::with_the_job_of(&file);
@@ -253,6 +252,7 @@ impl Running {
             record.kept_by = SeenRunning::this_process();
             record.command = Some(SeenRunning::now(command.id()));
             record.around = around;
+            record.asleep = Some(Asleep::between(began, BothClocks::now()));
         });
         if let Err(error) = kept {
             processes.kill_group();
@@ -290,11 +290,11 @@ impl Running {
         limits: &Limits,
     ) -> Result<()> {
         let ending = self.until_its_command_ends(folder, record, limits);
-        let ended_at = call_ended();
+        let ended = BothClocks::now();
         end_all(&mut self.processes, folder, record.stop_timeout, || {
             for told in self.told.try_iter() {
                 if let Told::Holds(read) = told {
-                    folder.keep_memory(record, read);
+                    folder.keep_reading(record, limits.asleep_until(BothClocks::now()), read);
                 }
             }
         });
@@ -309,10 +309,11 @@ impl Running {
         folder.step(record, Event::End, |record| {
             record.end = Some(End {
                 how,
-                ended_at: Some(ended_at),
+                ended_at: Some(ended.wall),
                 memory_peak: record.memory.and_then(|memory| memory.peak()),
                 cpu_ns: None,
                 timed_out,
+                asleep: Some(limits.asleep_until(ended).so_far),
             });
         })
     }
@@ -329,8 +330,8 @@ impl Running {
         loop {
             if ending.is_none() {
                 let past_its_cap = memory.filter(|memory| limits.are_passed_by(memory));
-                ending =
-                    why_end_it(folder, limits.time).or(past_its_cap.map(|_| Event::PassMemoryCap));
+                ending = why_end_it(folder, limits, call_began())
+                    .or(past_its_cap.map(|_| Event::PassMemoryCap));
                 if let Some(event) = ending {
                     let _ = folder.step(record, event, |_| {});
                     if event == Event::PassMemoryCap {
@@ -361,7 +362,7 @@ impl Running {
             memory = match self.told.recv_timeout(next) {
                 Ok(Told::Holds(read)) => {
                     let memory = read.as_ref().ok().copied();
-                    folder.keep_memory(record, read);
+                    folder.keep_reading(record, limits.asleep_until(BothClocks::now()), read);
                     memory
                 }
                 Err(RecvTimeoutError::Timeout) => None,
@@ -403,6 +404,20 @@ fn end_all(
 }
 
 impl Limits {
+    fn of(order: &Order, began: BothClocks) -> Limits {
+        Limits {
+            began,
+            time: order
+                .time_limit
+                .and_then(|limit| began.awake.checked_add(limit)),
+            memory: order.memory_max,
+        }
+    }
+
+    fn asleep_until(&self, now: BothClocks) -> Asleep {
+        Asleep::between(self.began, now)
+    }
+
     fn are_passed_by(&self, memory: &JobMemory) -> bool {
         self.memory.is_some_and(|cap| memory.bytes > cap)
     }
@@ -419,11 +434,14 @@ fn has_come(at: Option<Instant>) -> bool {
     at.is_some_and(|at| at <= call_began())
 }
 
-fn why_end_it(folder: &JobFolder, limit: Option<Instant>) -> Option<Event> {
+fn why_end_it(folder: &JobFolder, limits: &Limits, awake: Instant) -> Option<Event> {
     if folder.is_asked_to_stop() {
         Some(Event::Stop)
     } else {
-        has_come(limit).then_some(Event::PassLimit)
+        limits
+            .time
+            .is_some_and(|at| at <= awake)
+            .then_some(Event::PassLimit)
     }
 }
 
@@ -438,7 +456,47 @@ fn how_it_ended(status: ExitStatus) -> How {
 
 #[cfg(test)]
 mod tests {
-    use super::supervises_a_job;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use machines::supervised_job::Event;
+
+    use super::{Limits, Order, supervises_a_job, why_end_it};
+    use crate::asleep::BothClocks;
+    use crate::asleep::tests::{HOUR, MINUTE};
+    use crate::supervised_record::JobFolder;
+
+    #[test]
+    fn a_time_limit_counts_awake_time_whatever_the_wall_clock_did_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = JobFolder::at(dir.path().to_owned());
+        let order = Order {
+            command: Vec::new(),
+            dir: PathBuf::new(),
+            env: BTreeMap::new(),
+            output: PathBuf::new(),
+            time_limit: Some(10 * MINUTE),
+            memory_max: None,
+        };
+        let began = BothClocks::now();
+        let limits = Limits::of(&order, began);
+        let after_four = began.after_running(4 * MINUTE);
+        for (meanwhile, asleep) in [
+            (after_four, Duration::ZERO),
+            (after_four.after_sleeping(8 * HOUR), 8 * HOUR),
+            (after_four.set_back(HOUR), Duration::ZERO),
+        ] {
+            let after_eight = meanwhile.after_running(4 * MINUTE);
+            assert_eq!(why_end_it(&folder, &limits, after_eight.awake), None);
+            assert_eq!(limits.asleep_until(after_eight).so_far, asleep);
+            let after_ten = after_eight.after_running(2 * MINUTE);
+            assert_eq!(
+                why_end_it(&folder, &limits, after_ten.awake),
+                Some(Event::PassLimit)
+            );
+        }
+    }
 
     #[test]
     fn a_supervisor_is_known_by_its_command_line_and_what_only_names_one_is_not() {

@@ -78,6 +78,7 @@ impl Fixture {
                 memory_peak: Some(peak),
                 cpu_ns: None,
                 timed_out: false,
+                asleep: None,
             }),
         );
         Jobs::new(&mut self.store, &self.os)
@@ -109,6 +110,7 @@ impl Fixture {
                 memory_peak: Some(with_files),
                 cpu_ns: None,
                 timed_out: false,
+                asleep: None,
             }),
         );
         Jobs::new(&mut self.store, &self.os)

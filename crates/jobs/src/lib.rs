@@ -725,6 +725,14 @@ impl<'a> Jobs<'a> {
         folder_wait::waited(self.store.sql()?, id, now)
     }
 
+    pub fn asleep(&self, job: &Job) -> SignedDuration {
+        job.asleep(self.os)
+    }
+
+    pub fn ran_so_far(&self, job: &Job, now: Timestamp) -> SignedDuration {
+        job.ran_so_far(self.os, now)
+    }
+
     pub fn stop_following(&self, id: JobId) {
         let stopped = self
             .store
@@ -1038,7 +1046,7 @@ impl<'a> Jobs<'a> {
         let conn = self.store.sql()?;
         let mut statement = conn.prepare_cached(
             "SELECT json_extract(spec, '$.command'),
-               max(ended_at - launched_at - coalesce(
+               max(ended_at - launched_at - coalesce(json_extract(ending, '$.asleep_ms'), 0) - coalesce(
                  (SELECT sum(waited.ended_at - waited.started_at) FROM job_folder_wait AS waited
                   WHERE waited.job = job.id), 0), 0)
              FROM job
@@ -1253,6 +1261,9 @@ fn log_refused(request: &Request, no_room: &NoRoom) {
 
 fn reached(job: &Job, limit: SignedDuration, observed: &Observed, now: Timestamp) -> bool {
     let ended_at = match observed {
+        Observed::Ended(End {
+            asleep: Some(_), ..
+        }) => return true,
         Observed::Ended(end) => end.ended_at.unwrap_or(now),
         _ => now,
     };
@@ -1286,6 +1297,9 @@ fn outcome(
             memory_peak: end.and_then(|end| end.memory_peak),
             memory_held_peak: held_peak(ended_at),
             cpu_ns: end.and_then(|end| end.cpu_ns),
+            asleep_ms: end
+                .and_then(|end| end.asleep)
+                .map(|asleep| u64::try_from(asleep.as_millis()).unwrap_or(u64::MAX)),
             full_disk: None,
         },
         ended_at,
@@ -1299,10 +1313,9 @@ fn log_ended(job: &Job, outcome: &Outcome) {
         Ended::Signaled { signal } => (None, Some(signal)),
         _ => (None, None),
     };
-    let run_ms = outcome
-        .ended_at
-        .as_millisecond()
-        .saturating_sub(job.launched_at.as_millisecond());
+    let run_ms = job
+        .ran()
+        .map(|ran| i64::try_from(ran.as_millis()).unwrap_or(i64::MAX));
     tracing::info!(
         name: "job.ended",
         machine = State::NAME,
@@ -1316,6 +1329,7 @@ fn log_ended(job: &Job, outcome: &Outcome) {
         memory_peak = outcome.ending.memory_peak,
         memory_held_peak = outcome.ending.memory_held_peak,
         cpu_ns = outcome.ending.cpu_ns,
+        asleep_ms = outcome.ending.asleep_ms,
         full_disk = outcome.ending.full_disk.as_ref().map(tracing::field::display),
         "job.ended"
     );

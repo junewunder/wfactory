@@ -915,6 +915,7 @@ field jobs::types::CountsFiles::HeldUnread::why: String
 field jobs::types::Ended::Exited::code: i32
 field jobs::types::Ended::Lost::why: String
 field jobs::types::Ended::Signaled::signal: i32
+field jobs::types::Ending::asleep_ms: Option<u64>
 field jobs::types::Ending::cpu_ns: Option<u64>
 field jobs::types::Ending::ended: jobs::types::Ended
 field jobs::types::Ending::full_disk: Option<jobs::disk::DiskSpace>
@@ -1306,6 +1307,7 @@ field logdb::tables::Described::row: Option<&'static str>
 field machines::Illegal::event: String
 field machines::Illegal::machine: &'static str
 field machines::Illegal::state: String
+field os::End::asleep: Option<std::time::Duration>
 field os::End::cpu_ns: Option<u64>
 field os::End::ended_at: Option<jiff::Timestamp>
 field os::End::how: os::How
@@ -2952,6 +2954,7 @@ fn os::JobSpec::promises(&self) -> bool, in impl os::JobSpec
 fn os::JobSpec::tells_when_launched(&self) -> bool, in impl os::JobSpec
 fn os::Os::admission(&self) -> Result<os::promised::Admission, os::promised::NotAdmitted>
 fn os::Os::admits(&self) -> &os::admits::Admits
+fn os::Os::asleep(&self, &os::name::JobName) -> Option<std::time::Duration>
 fn os::Os::cores(&self) -> os::cores::Cores
 fn os::Os::cpu_used(&self, &os::name::JobName) -> Result<Option<std::time::Duration>, os::Unreachable>
 fn os::Os::cpu_used_by_all(&self) -> Result<std::time::Duration, String>

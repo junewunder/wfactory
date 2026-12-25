@@ -815,11 +815,15 @@ fn a_job_below_its_cap_ends_by_itself_with_a_peak_near_what_it_held() {
         matches!(held, Memory::Known { bytes } if bytes >= HELD),
         "{held:?}"
     );
+    assert_eq!(unit.os.asleep(&unit.name), Some(Duration::ZERO));
     std::fs::write(unit.dir.path().join("let-go"), "").unwrap();
     unit.until(|seen| holds(seen, &|held| held < HELD));
     std::fs::write(unit.dir.path().join("go"), "").unwrap();
     let end = unit.ended();
-    assert_eq!(end.how, How::Exited { code: 3 });
+    assert_eq!(
+        (end.how, end.asleep),
+        (How::Exited { code: 3 }, Some(Duration::ZERO))
+    );
     let peak = end.memory_peak.unwrap();
     assert!((HELD..HELD * 3 / 2).contains(&peak), "{peak}");
     let held_peak = unit.os.held_peak(&unit.name).unwrap();

@@ -736,6 +736,10 @@ impl Os for Systemd {
         Ok(parse_cpu_used(&ran.stdout))
     }
 
+    fn asleep(&self, _name: &JobName) -> Option<Duration> {
+        None
+    }
+
     fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String> {
         let processes = self.followed.processes_of(name, &self.cgroups);
         read_held_folder(name, processes.as_deref())

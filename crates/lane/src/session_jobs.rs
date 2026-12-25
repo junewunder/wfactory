@@ -639,11 +639,11 @@ pub(crate) fn follow_job(
         if job.state.is_final() {
             return ended(runner.store, run, &job);
         }
-        let clock = runner.clock;
+        let (clock, os) = (runner.clock, runner.os);
         let ran = unanswered
             .ran
             .entry(id)
-            .or_insert_with(|| Stopwatch::since(clock, job.launched_at))
+            .or_insert_with(|| Stopwatch::of_a_job(clock, os, &job))
             .elapsed(clock);
         if job.state != State::Stopping && ran > run.time_limit {
             Jobs::new(runner.store, runner.os).stop_past_limit(

@@ -18,7 +18,7 @@ use crate::commands::{open_store, table};
 use crate::job_run::{self, Asked, NotRun, first_run_need};
 use crate::jobs_heard::{heard_by_this_command, holder_running_this_command};
 use crate::output::{Output, Render};
-use crate::room::{NamesFactoriesWithin, RoomShown, named_elsewhere, queue_in_log};
+use crate::room::{NamesFactoriesWithin, RoomShown, named_elsewhere, queue_in_log, since_in_words};
 
 mod earlier;
 mod listed;
@@ -29,8 +29,8 @@ use earlier::Earlier;
 pub use earlier::{COMMANDS_SHOWN, RUNS_SHOWN};
 pub use listed::LATEST_ENDED;
 use listed::{EndedShown, JobsListed};
-use running_for::RunningFor;
 pub use running_for::StepJob;
+use running_for::{RunningFor, worth_telling};
 use then_take::UnitAfterTheWait;
 
 pub const JOBS_DIR: &str = "jobs";
@@ -655,6 +655,13 @@ impl Render for Shown {
         }
         if let Some(ended_at) = job.ended_at {
             lines.push(format!("ended: {ended_at}"));
+        }
+        if let (Some(ran), Some(slept)) = (job.ran(), worth_telling(job.asleep_in_all())) {
+            lines.push(format!(
+                "ran: {}, not counting {} the machine slept",
+                since_in_words(ran),
+                since_in_words(slept)
+            ));
         }
         if let Some(ending) = &job.ending {
             let mut usage = Vec::new();

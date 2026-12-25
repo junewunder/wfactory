@@ -1439,6 +1439,7 @@ fn ran_as(
             memory_peak: None,
             cpu_ns: None,
             timed_out: false,
+            asleep: None,
         }),
     );
     jobs.observe(job.id, at(to + 1)).unwrap();
@@ -3358,6 +3359,7 @@ fn status_names_each_running_member_whose_latest_start_could_not_keep_the_machin
             memory_peak: None,
             cpu_ns: None,
             timed_out: false,
+            asleep: None,
         }),
     );
     assert_eq!(
@@ -5049,12 +5051,42 @@ fn a_job_is_a_fault_once_it_runs_over_twice_the_longest_of_its_commands_last_fiv
             memory_peak: None,
             cpu_ns: None,
             timed_out: false,
+            asleep: None,
         }),
     );
     assert_eq!(
         outlasting(&mut store, &os, 40),
         [],
         "a job that has ended is no fault, even before its lane has seen it end"
+    );
+}
+
+#[test]
+fn time_the_machine_slept_is_not_counted_against_a_job_that_runs() {
+    const HOURS_ASLEEP: i64 = 8;
+    let db = Db::new();
+    let mut store = db.store();
+    let os = test_services::Scripted::new();
+    let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
+    ran_for_minutes(&mut store, &os, &[8, 8, 8], 0);
+    let tag = format!("t{unit}.a{attempt}.e1.c0.r1");
+    let job = runs_the_gate(&mut store, &os, Some(tag));
+    let slept = HOURS_ASLEEP * 60;
+    assert_eq!(outlasting(&mut store, &os, slept + 8).len(), 1);
+    os.set_asleep(
+        &job.name,
+        std::time::Duration::from_secs(slept.unsigned_abs() * 60),
+    );
+    assert_eq!(outlasting(&mut store, &os, slept + 8), []);
+    let faults = outlasting(&mut store, &os, slept + 20);
+    assert_eq!(faults.len(), 1);
+    assert_eq!(faults[0].since, at(LAUNCHED + (slept + 16) * 60));
+    assert!(
+        faults[0]
+            .reason
+            .contains("for 20m, not counting 8h the machine slept, more than twice"),
+        "{}",
+        faults[0].reason
     );
 }
 
@@ -5126,6 +5158,7 @@ fn a_lane_whose_command_never_ran_well_says_so_and_one_on_a_session_or_an_ended_
                     memory_peak: None,
                     cpu_ns: None,
                     timed_out: false,
+                    asleep: None,
                 }),
             );
         }
@@ -5268,6 +5301,7 @@ fn time_spent_waiting_for_a_build_folder_is_no_running_time_of_this_job_or_of_ea
             memory_peak: None,
             cpu_ns: None,
             timed_out: false,
+            asleep: None,
         }),
     );
     jobs.observe(long_wait.id, at(3000 + 60 * 60)).unwrap();
@@ -5434,6 +5468,7 @@ fn of_two_jobs_on_one_build_folder_the_second_is_a_fault_when_it_hangs_and_not_w
             memory_peak: None,
             cpu_ns: None,
             timed_out: false,
+            asleep: None,
         };
         before.set(&job.name, os::Observed::Ended(ended));
         jobs.observe(job.id, at(minutes * 60)).unwrap();
@@ -6080,6 +6115,7 @@ fn an_hour_far_above_the_threads_is_told_once_with_what_used_them_until_half_an_
             memory_peak: None,
             cpu_ns: Some(u64::try_from(hours(4.8).as_nanos()).unwrap()),
             timed_out: false,
+            asleep: None,
         }),
     );
     jobs::Jobs::new(&mut store, &os)

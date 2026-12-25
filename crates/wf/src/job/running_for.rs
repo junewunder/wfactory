@@ -11,6 +11,8 @@ pub struct RunningFor {
     #[serde(skip_serializing_if = "Option::is_none")]
     waited_for_build_folders: Option<SignedDuration>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    machine_slept: Option<SignedDuration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     earlier_good_runs: Option<EarlierGoodRuns>,
 }
 
@@ -48,6 +50,12 @@ impl EarlierGoodRuns {
     }
 }
 
+const SLEEP_WORTH_TELLING: SignedDuration = SignedDuration::from_mins(1);
+
+pub(super) fn worth_telling(slept: SignedDuration) -> Option<SignedDuration> {
+    Some(slept).filter(|slept| *slept > SLEEP_WORTH_TELLING)
+}
+
 fn runs_an_agent(jobs: &Jobs<'_>, job: &Job) -> Result<bool, lane::Error> {
     job.tag.as_deref().map_or(Ok(false), |tag| {
         lane::ended_by_its_silence_limit(jobs.store(), tag)
@@ -60,10 +68,10 @@ impl RunningFor {
             return Ok(None);
         }
         let waited = jobs.waited_for_folders(job.id, now)?;
-        let since_launch = now.duration_since(job.launched_at);
         Ok(Some(RunningFor {
-            so_far: (since_launch - waited).max(SignedDuration::ZERO),
+            so_far: (jobs.ran_so_far(job, now) - waited).max(SignedDuration::ZERO),
             waited_for_build_folders: Some(waited).filter(|waited| waited.as_secs() > 0),
+            machine_slept: worth_telling(jobs.asleep(job)),
             earlier_good_runs: if runs_an_agent(jobs, job)? {
                 None
             } else {
@@ -78,6 +86,12 @@ impl RunningFor {
             text.push_str(&format!(
                 ", not counting {} it waited for a build folder",
                 since_in_words(waited)
+            ));
+        }
+        if let Some(slept) = self.machine_slept {
+            text.push_str(&format!(
+                ", not counting {} the machine slept",
+                since_in_words(slept)
             ));
         }
         match &self.earlier_good_runs {
@@ -104,11 +118,16 @@ impl RunningFor {
     }
 
     pub(super) fn time_cell(&self) -> String {
-        let so_far = since_in_words(self.so_far);
-        match self.waited_for_build_folders {
-            None => so_far,
-            Some(waited) => format!("{so_far} + {} waiting", since_in_words(waited)),
+        let mut cell = since_in_words(self.so_far);
+        for (left_out, what) in [
+            (self.waited_for_build_folders, "waiting"),
+            (self.machine_slept, "asleep"),
+        ] {
+            if let Some(left_out) = left_out {
+                cell.push_str(&format!(" + {} {what}", since_in_words(left_out)));
+            }
         }
+        cell
     }
 
     pub(super) fn earlier_cell(&self) -> Option<String> {
@@ -229,6 +248,7 @@ mod tests {
                     memory_peak: None,
                     cpu_ns: None,
                     timed_out: false,
+                    asleep: None,
                 }),
             );
             let ended = Jobs::new(&mut self.store, &self.os)
@@ -364,6 +384,42 @@ mod tests {
         assert_eq!(json, json!({ "so_far": "PT4M" }));
         let (line, _) = fixture.listed(now);
         assert!(!line.contains("none"), "{line}");
+    }
+
+    #[test]
+    fn a_job_shows_how_long_the_machine_slept_while_it_runs_and_after_only_over_a_minute() {
+        let mut fixture = Fixture::new();
+        for (slept, told) in [(60, false), (8 * 60 * MINUTE, true)] {
+            let job = fixture.starts(None, LAUNCHED);
+            let asleep = std::time::Duration::from_secs(slept.unsigned_abs());
+            fixture.os.set_asleep(&job.name, asleep);
+            let now = LAUNCHED + slept + 8 * MINUTE;
+            let (text, json) = fixture.shown(&job, now);
+            let running = "running: 8m so far, not counting 8h the machine slept; ";
+            assert_eq!(text.contains(running), told, "{text}");
+            assert!(text.contains("running: 8m so far"), "{text}");
+            assert_eq!(json["so_far"], "PT8M");
+            assert_eq!(json["machine_slept"] == "PT8H", told, "{json}");
+            let (line, _) = fixture.listed(now);
+            assert_eq!(line.contains("  8m + 8h asleep  "), told, "{line}");
+
+            let end = os::End {
+                how: How::Exited { code: 0 },
+                ended_at: Some(at(now)),
+                memory_peak: None,
+                cpu_ns: None,
+                timed_out: false,
+                asleep: Some(asleep),
+            };
+            fixture.os.set(&job.name, Observed::Ended(end));
+            Jobs::new(&mut fixture.store, &fixture.os)
+                .observe(job.id, at(now))
+                .unwrap();
+            let (text, _) = fixture.shown(&job, now);
+            let ran = "\nran: 8m, not counting 8h the machine slept\n";
+            assert_eq!(text.contains(ran), told, "{text}");
+            assert_eq!(text.contains("slept"), told, "{text}");
+        }
     }
 
     #[test]

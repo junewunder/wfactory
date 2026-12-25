@@ -424,10 +424,7 @@ fn usual_time_of_a_pass(
     let mut times = Vec::new();
     for id in passes.into_iter().rev().take(PASSES_TIMED) {
         let job = load_job(store.sql()?, id)?;
-        times.extend(
-            job.ended_at
-                .map(|ended| ended.duration_since(job.launched_at)),
-        );
+        times.extend(job.ran());
     }
     times.sort_unstable();
     Ok(times.get(times.len() / 2).copied())

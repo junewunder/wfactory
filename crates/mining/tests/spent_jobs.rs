@@ -153,6 +153,24 @@ fn gate_check() -> Work {
 }
 
 #[test]
+fn time_the_machine_slept_is_not_time_a_job_took() {
+    let mut machine = Machine::new();
+    let job = machine.job(None, &["cargo"], 0, Some(8 * 60 + 8), &[]);
+    let ending = json!({"how": "exited", "code": 0, "asleep_ms": 8 * 60 * MINUTE_MS});
+    machine
+        .store
+        .sql()
+        .unwrap()
+        .execute(
+            "UPDATE job SET ending = ?1 WHERE id = ?2",
+            params![ending.to_string(), job.0],
+        )
+        .unwrap();
+    let runs = job_runs(machine.store.sql().unwrap(), None, at(NOW)).unwrap();
+    assert_eq!(runs[0].time_ms, 8 * MINUTE_MS);
+}
+
+#[test]
 fn six_long_runs_of_a_check_rank_above_thirty_short_runs_of_a_job() {
     let mut machine = Machine::new();
     let unit = machine.unit("Greet the world");

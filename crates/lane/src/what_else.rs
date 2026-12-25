@@ -202,9 +202,6 @@ impl Cx<'_> {
             return Ok(time_limit);
         };
         let job = jobs::load_job(self.store.sql()?, JobId(job))?;
-        let ran = job.ended_at.map_or(SignedDuration::ZERO, |ended_at| {
-            ended_at.duration_since(job.launched_at)
-        });
-        Ok(time_limit.saturating_sub(ran))
+        Ok(time_limit.saturating_sub(job.ran().unwrap_or_default()))
     }
 }

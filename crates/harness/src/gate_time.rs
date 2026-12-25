@@ -160,11 +160,8 @@ fn job_took(conn: &Connection, id: JobId) -> Result<Option<SignedDuration>> {
         return Ok(Some(limit));
     }
     let job = load_job(conn, id)?;
-    let passed = job.ending.is_some_and(|ending| ending.succeeded());
-    Ok(job
-        .ended_at
-        .filter(|_| passed)
-        .map(|ended| ended.duration_since(job.launched_at)))
+    let passed = job.ending.as_ref().is_some_and(jobs::Ending::succeeded);
+    Ok(job.ran().filter(|_| passed))
 }
 
 fn step_took(conn: &Connection, step: i64) -> Result<Option<SignedDuration>> {

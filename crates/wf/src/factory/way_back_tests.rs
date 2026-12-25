@@ -37,6 +37,7 @@ fn killed() -> Observed {
         memory_peak: None,
         cpu_ns: None,
         timed_out: false,
+        asleep: None,
     })
 }
 

@@ -22,6 +22,7 @@ fn ended(how: How, memory_peak: Option<u64>) -> Observed {
         memory_peak,
         cpu_ns: None,
         timed_out: false,
+        asleep: None,
     })
 }
 

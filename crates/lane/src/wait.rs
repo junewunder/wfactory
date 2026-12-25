@@ -419,7 +419,7 @@ impl Cx<'_> {
             if let Some(watch) = session {
                 self.stop_check_runs_past_their_limit(watch, &mut runs_ran, now)?;
             }
-            let ran = *ran.get_or_insert_with(|| Stopwatch::since(self.clock, job.launched_at));
+            let ran = *ran.get_or_insert_with(|| Stopwatch::of_a_job(self.clock, self.os, &job));
             let passed = match session {
                 Some(watch) => {
                     let check_time =
@@ -684,8 +684,8 @@ impl Cx<'_> {
         runs_ran: &mut BTreeMap<JobId, Stopwatch>,
         now: Timestamp,
     ) -> Result<(), Error> {
-        let clock = self.clock;
-        let mut jobs = Jobs::new(self.store, self.os);
+        let (clock, os) = (self.clock, self.os);
+        let mut jobs = Jobs::new(self.store, os);
         for (tag, run) in live_check_runs(&mut jobs, self.unit.id, self.attempt, watch.effect, now)?
         {
             let Some(check) = watch.checks.get(tag.check) else {
@@ -693,7 +693,7 @@ impl Cx<'_> {
             };
             let ran = runs_ran
                 .entry(run.id)
-                .or_insert_with(|| Stopwatch::since(clock, run.launched_at));
+                .or_insert_with(|| Stopwatch::of_a_job(clock, os, &run));
             if ran.elapsed(clock) > check.time_limit {
                 jobs.stop_past_limit(
                     run.id,
@@ -712,7 +712,7 @@ impl Cx<'_> {
             };
             let ran = runs_ran
                 .entry(job.id)
-                .or_insert_with(|| Stopwatch::since(clock, job.launched_at));
+                .or_insert_with(|| Stopwatch::of_a_job(clock, os, &job));
             if ran.elapsed(clock) > started.time_limit {
                 jobs.stop_past_limit(
                     job.id,
@@ -788,7 +788,6 @@ pub fn ended_in_words(waited: &Waited, time_limit: SignedDuration) -> String {
 }
 
 pub fn run_ms(job: &Job) -> i64 {
-    job.ended_at.map_or(0, |ended| {
-        i64::try_from(ended.duration_since(job.launched_at).as_millis()).unwrap_or(i64::MAX)
-    })
+    job.ran()
+        .map_or(0, |ran| i64::try_from(ran.as_millis()).unwrap_or(i64::MAX))
 }

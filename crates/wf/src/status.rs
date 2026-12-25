@@ -2069,7 +2069,7 @@ fn worth_caching(
     let mut runs: BTreeMap<(Vec<String>, std::path::PathBuf), Vec<SignedDuration>> =
         BTreeMap::new();
     for job in jobs::Jobs::new(store, os).launched_since(now - REPEATS_LOOKED_AT)? {
-        let Some(ended) = job.ended_at else {
+        let Some(ran) = job.ran() else {
             continue;
         };
         let succeeded = job.ending.as_ref().is_some_and(jobs::Ending::succeeded);
@@ -2087,7 +2087,7 @@ fn worth_caching(
         }
         runs.entry((job.spec.command, job.spec.dir))
             .or_default()
-            .push(ended.duration_since(job.launched_at));
+            .push(ran);
     }
     Ok(runs
         .into_iter()

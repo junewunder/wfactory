@@ -4,8 +4,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
+use machines::Machine;
 use machines::job::State;
-use os::{EarlierPeak, JobName, Memory, Promised, Sandbox, Ticket, WithFiles};
+use os::{EarlierPeak, JobName, Memory, Os, Promised, Sandbox, Ticket, WithFiles};
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::line::Standing;
@@ -135,6 +136,8 @@ pub struct Ending {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_ns: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asleep_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_disk: Option<crate::DiskSpace>,
 }
 
@@ -145,6 +148,7 @@ impl From<Ended> for Ending {
             memory_peak: None,
             memory_held_peak: None,
             cpu_ns: None,
+            asleep_ms: None,
             full_disk: None,
         }
     }
@@ -167,6 +171,43 @@ pub struct Job {
     pub launched_at: Timestamp,
     pub ended_at: Option<Timestamp>,
     pub ending: Option<Ending>,
+}
+
+impl Job {
+    pub fn asleep(&self, os: &dyn Os) -> SignedDuration {
+        if self.state.is_final() {
+            return self.asleep_in_all();
+        }
+        os.asleep(&self.name)
+            .map_or(SignedDuration::ZERO, |asleep| {
+                asleep.try_into().unwrap_or(SignedDuration::MAX)
+            })
+    }
+
+    pub fn asleep_in_all(&self) -> SignedDuration {
+        self.ending
+            .as_ref()
+            .and_then(|ending| ending.asleep_ms)
+            .map_or(SignedDuration::ZERO, |ms| {
+                SignedDuration::from_millis(i64::try_from(ms).unwrap_or(i64::MAX))
+            })
+    }
+
+    pub fn ran(&self) -> Option<SignedDuration> {
+        let ended_at = self.ended_at?;
+        Some(self.awake_until(ended_at, self.asleep_in_all()))
+    }
+
+    pub fn ran_so_far(&self, os: &dyn Os, now: Timestamp) -> SignedDuration {
+        self.ran()
+            .unwrap_or_else(|| self.awake_until(now, self.asleep(os)))
+    }
+
+    fn awake_until(&self, at: Timestamp, asleep: SignedDuration) -> SignedDuration {
+        at.duration_since(self.launched_at)
+            .saturating_sub(asleep)
+            .max(SignedDuration::ZERO)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

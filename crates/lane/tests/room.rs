@@ -191,6 +191,7 @@ fn another_factory_takes_the_one_heavy_slot_until(
                     memory_peak: None,
                     cpu_ns: None,
                     timed_out: false,
+                    asleep: None,
                 }),
             );
         }
