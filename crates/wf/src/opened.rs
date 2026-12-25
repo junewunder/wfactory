@@ -9,8 +9,8 @@ use os::Process;
 use serde::{Deserialize, Serialize};
 use store::Store;
 use tracker::{
-    OpenedSession, OpenedSessionId, OpenedSessions, Reached, ReachedBy, SEEN_WRITTEN_EVERY,
-    ServerWas,
+    Identity, OpenedSession, OpenedSessionId, OpenedSessions, Reached, ReachedBy,
+    SEEN_WRITTEN_EVERY, ServerWas,
 };
 
 use crate::hook::{App, Event, Moment};
@@ -132,15 +132,29 @@ impl Opened {
         Ok(self.parent.clone())
     }
 
+    pub fn parent_of_a_server_that_knows_no_session(
+        store: &Store,
+        thread: Option<&str>,
+    ) -> anyhow::Result<Option<String>> {
+        let process = Process::parent();
+        let of = Identity {
+            session: None,
+            thread,
+            process,
+        };
+        Ok(tracker::session_that_started(
+            store.sql()?,
+            &of,
+            &above(process),
+            &[],
+        )?)
+    }
+
     fn find_its_parent(&mut self, store: &Store) -> anyhow::Result<()> {
-        let ancestors = self
-            .process
-            .map(|process| process.ancestors())
-            .unwrap_or_default();
         self.parent = tracker::session_that_started(
             store.sql()?,
-            &self.reached(&self.app.to_string()),
-            &ancestors,
+            &self.reached(&self.app.to_string()).identity(),
+            &above(self.process),
             &self.launched_by,
         )?;
         Ok(())
@@ -318,6 +332,12 @@ impl Opened {
             None
         })
     }
+}
+
+fn above(process: Option<Process>) -> Vec<Process> {
+    process
+        .map(|process| process.ancestors())
+        .unwrap_or_default()
 }
 
 fn forget(mark: &Path) {

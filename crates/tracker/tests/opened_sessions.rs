@@ -7,8 +7,9 @@ use machines::opened_session::State;
 use os::Process;
 use store::Store;
 use tracker::{
-    OpenedSession, OpenedSessions, Reached, ReachedBy, SEEN_WRITTEN_EVERY, SILENT_AFTER, ServerWas,
-    opened_session, opened_sessions, other_session_running_in_its_thread, session_that_started,
+    Identity, OpenedSession, OpenedSessions, Reached, ReachedBy, SEEN_WRITTEN_EVERY, SILENT_AFTER,
+    ServerWas, opened_session, opened_sessions, other_session_running_in_its_thread,
+    session_that_started,
 };
 use uuid::Uuid;
 
@@ -283,7 +284,13 @@ fn a_record_keeps_the_session_it_is_of() {
 
 fn started_by(world: &World, of: &Reached<'_>, above: &[Process], ids: &[&str]) -> Option<String> {
     let launched_by: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
-    session_that_started(world.store.sql().unwrap(), of, above, &launched_by).unwrap()
+    session_that_started(
+        world.store.sql().unwrap(),
+        &of.identity(),
+        above,
+        &launched_by,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -386,4 +393,70 @@ fn a_session_running_beside_another_of_its_thread_is_told_from_one_that_follows_
         Some("first"),
         "only its server ended"
     );
+}
+
+#[test]
+fn only_a_session_recorded_first_and_not_beside_another_counts_as_the_one_that_runs_already() {
+    let beside = |world: &World, of: &Reached<'_>| {
+        other_session_running_in_its_thread(world.store.sql().unwrap(), of, |_| true).unwrap()
+    };
+    let mut world = World::new();
+    world.hook("first", APP, secs(0));
+    world.hook("detached", ITS_NEXT_PROCESS, secs(1));
+    let first = reached("first", ReachedBy::Tools, Some(APP));
+    let detached = reached("detached", ReachedBy::Tools, Some(ITS_NEXT_PROCESS));
+    let cleared = Reached {
+        session: "after the clear",
+        ..first
+    };
+    assert_eq!(beside(&world, &first), None);
+    assert_eq!(beside(&world, &cleared), None);
+    assert_eq!(beside(&world, &detached).as_deref(), Some("first"));
+
+    let in_a_third_process = Some(Process {
+        pid: 4_002,
+        started: 11,
+    });
+    let resumed = Reached {
+        process: in_a_third_process,
+        ..first
+    };
+    let new = Reached {
+        process: in_a_third_process,
+        ..cleared
+    };
+    world
+        .sessions()
+        .end("claude-code", "first", secs(2))
+        .unwrap();
+    assert_eq!(beside(&world, &resumed), None);
+    assert_eq!(
+        beside(&world, &new),
+        None,
+        "what hooks alone recorded beside the first session is no root of the thread"
+    );
+    world.server(ServerWas::Started, "detached", ITS_NEXT_PROCESS, secs(3));
+    assert_eq!(beside(&world, &new).as_deref(), Some("detached"));
+}
+
+#[test]
+fn a_server_that_knows_no_session_is_a_child_only_below_a_recorded_one_of_its_thread() {
+    let mut world = World::new();
+    world.hook("root", APP, secs(0));
+    let started = |world: &World, process: Process, thread: &str, above: &[Process]| {
+        let of = Identity {
+            session: None,
+            thread: Some(thread),
+            process: Some(process),
+        };
+        let launched_by = [String::from("not to be told from its own")];
+        session_that_started(world.store.sql().unwrap(), &of, above, &launched_by).unwrap()
+    };
+    assert_eq!(
+        started(&world, ITS_NEXT_PROCESS, "thread", &[APP]).as_deref(),
+        Some("root")
+    );
+    assert_eq!(started(&world, ITS_NEXT_PROCESS, "another", &[APP]), None);
+    assert_eq!(started(&world, ITS_NEXT_PROCESS, "thread", &[]), None);
+    assert_eq!(started(&world, APP, "thread", &[]), None);
 }

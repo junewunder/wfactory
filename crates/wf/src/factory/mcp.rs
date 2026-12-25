@@ -165,14 +165,13 @@ impl Factory {
         let span = tracing::info_span!("owner_session", owner_session);
         let _entered = span.enter();
         if let Some(taking) = &owner.taking
+            && taking.no_program.is_none()
             && let Some(holder) = taking.holder.clone()
         {
-            let parent = owner.ids.parent.clone();
-            let lock = match (&parent, &owner.session_lock) {
-                (Some(parent), _) => Err(taking_belongs_to(parent)),
-                (None, Some(Ok(_))) => Ok(()),
-                (None, Some(Err(why))) => Err(why.clone()),
-                (None, None) => Err(String::from("it knows no session to hold")),
+            let lock = match &owner.session_lock {
+                Some(Ok(_)) => Ok(()),
+                Some(Err(why)) => Err(why.clone()),
+                None => Err(String::from("it knows no session to hold")),
             };
             let program = lock.and_then(|()| {
                 self.owners_program(state_dir, &holder, &taking.handover, span.clone())
@@ -184,10 +183,8 @@ impl Factory {
                 match program {
                     Ok(program) => taking.program = Some(program),
                     Err(why) => {
-                        if parent.is_none() {
-                            tracing::warn!(name: "mcp.program_not_started", why, "mcp.program_not_started");
-                            owner.instructions.cannot_take(&why);
-                        }
+                        tracing::warn!(name: "mcp.program_not_started", why, "mcp.program_not_started");
+                        owner.instructions.cannot_take(&why);
                         taking.no_program = Some(why);
                     }
                 }
@@ -593,14 +590,14 @@ impl Factory {
         };
         let mut ids = lane::SessionIds::of(|name| std::env::var(name).ok());
         let mut opened = Opened::by_a_server(&ids, &checkout);
-        if let Some(opened) = &mut opened {
-            ids.parent = opened
-                .parent_of_a_server(store, AN_ENDING_SESSION_HAS)
-                .unwrap_or_else(|error| {
-                    tracing::warn!(name: "mcp.parent_unread", error = format!("{error:#}"), "mcp.parent_unread");
-                    None
-                });
-        }
+        let parent = match &mut opened {
+            Some(opened) => opened.parent_of_a_server(store, AN_ENDING_SESSION_HAS),
+            None => Opened::parent_of_a_server_that_knows_no_session(store, ids.thread.as_deref()),
+        };
+        ids.parent = parent.unwrap_or_else(|error| {
+            tracing::warn!(name: "mcp.parent_unread", error = format!("{error:#}"), "mcp.parent_unread");
+            None
+        });
         let holder = ids.holder();
         let session_lock = holder
             .as_deref()
@@ -637,7 +634,7 @@ impl Factory {
             max_attempts: *self.max_attempts,
             handover: std::sync::Arc::new(lane::Handover::new()),
             program: None,
-            no_program: None,
+            no_program: ids.parent.as_deref().map(taking_belongs_to),
             kinds: self.lane_kinds(),
             repo: self.repo(main_checkout),
             git_limit: lane::DEFAULT_GIT_LIMIT,

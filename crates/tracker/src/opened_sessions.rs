@@ -65,6 +65,23 @@ pub struct Reached<'a> {
     pub by: ReachedBy,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct Identity<'a> {
+    pub session: Option<&'a str>,
+    pub thread: Option<&'a str>,
+    pub process: Option<Process>,
+}
+
+impl<'a> Reached<'a> {
+    pub fn identity(&self) -> Identity<'a> {
+        Identity {
+            session: Some(self.session),
+            thread: self.thread,
+            process: self.process,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerWas {
     Started,
@@ -187,11 +204,11 @@ pub fn sessions_of_process(
 
 pub fn session_that_started(
     conn: &Connection,
-    reached: &Reached<'_>,
+    of: &Identity<'_>,
     ancestors: &[Process],
     launched_by: &[String],
 ) -> Result<Option<String>, Error> {
-    let in_its_process = match reached.process {
+    let in_its_process = match of.process {
         Some(process) => sessions_in(conn, process)?,
         None => Vec::new(),
     };
@@ -200,14 +217,17 @@ pub fn session_that_started(
     }
     for ancestor in ancestors {
         let above = sessions_in(conn, *ancestor)?.into_iter().find(|found| {
-            found.session != reached.session && found.thread.as_deref() == reached.thread
+            of.session != Some(found.session.as_str()) && found.thread.as_deref() == of.thread
         });
         if let Some(above) = above {
             return Ok(Some(above.session));
         }
     }
+    let Some(session) = of.session else {
+        return Ok(None);
+    };
     let is_itself =
-        |id: &str| id == reached.session || in_its_process.iter().any(|found| found.session == id);
+        |id: &str| id == session || in_its_process.iter().any(|found| found.session == id);
     Ok(launched_by.iter().rfind(|id| !is_itself(id)).cloned())
 }
 
@@ -219,15 +239,24 @@ pub fn other_session_running_in_its_thread(
     let Some(thread) = reached.thread else {
         return Ok(None);
     };
+    let first_on_record = first_record_of(conn, reached)?;
     let of_the_thread = conn
         .prepare_cached(&format!(
-            "SELECT {COLUMNS} FROM opened_session
+            "SELECT {COLUMNS} FROM opened_session AS other
              WHERE app = ?1 AND thread = ?2 AND session != ?3 AND parent IS NULL
                AND (state != 'ended' OR reached_by = 'tools')
+               AND (?4 IS NULL OR id < ?4)
+               AND (reached_by != 'hooks' OR NOT EXISTS (
+                 SELECT 1 FROM opened_session AS earlier
+                 WHERE earlier.app = other.app AND earlier.thread = other.thread
+                   AND earlier.id < other.id
+                   AND (earlier.pid != other.pid OR earlier.process_started != other.process_started)
+                   AND (earlier.state != 'ended' OR earlier.reached_by = 'tools'
+                        OR earlier.ended_at > other.started_at)))
              ORDER BY id DESC"
         ))?
         .query_map(
-            params![reached.app, thread, reached.session],
+            params![reached.app, thread, reached.session, first_on_record],
             OpenedRow::read,
         )?
         .collect::<Result<Vec<_>, _>>()?;
@@ -241,6 +270,20 @@ pub fn other_session_running_in_its_thread(
         }
     }
     Ok(None)
+}
+
+fn first_record_of(conn: &Connection, reached: &Reached<'_>) -> Result<Option<i64>, Error> {
+    Ok(conn.query_row(
+        "SELECT min(id) FROM opened_session
+         WHERE app = ?1 AND (session = ?2 OR (pid = ?3 AND process_started = ?4))",
+        params![
+            reached.app,
+            reached.session,
+            reached.process.map(|process| process.pid),
+            reached.process.map(|process| process.started)
+        ],
+        |row| row.get(0),
+    )?)
 }
 
 fn sessions_in(conn: &Connection, process: Process) -> Result<Vec<OpenedSession>, Error> {

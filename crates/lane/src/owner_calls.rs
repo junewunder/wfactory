@@ -92,10 +92,18 @@ impl OwnersServer<'_> {
     pub fn log_its_end(&self) {
         let owner_session = self.owner_session;
         let Some(holder) = self.ids.holder() else {
+            let why = match &self.ids.parent {
+                Some(parent) => format!(
+                    "it had nothing to read: session {parent} started it, so the thread's calls are not its own, and {CLAUDE_SESSION_VAR} is not set where the server ran"
+                ),
+                None => format!(
+                    "it had nothing to read: neither {T3_THREAD_VAR} nor {CLAUDE_SESSION_VAR} is set where the server ran"
+                ),
+            };
             tracing::info!(
                 name: "owner_session.calls_not_copied",
                 owner_session,
-                why = format!("it had nothing to read: neither {T3_THREAD_VAR} nor {CLAUDE_SESSION_VAR} is set where the server ran"),
+                why,
                 "owner_session.calls_not_copied"
             );
             return;

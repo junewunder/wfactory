@@ -2028,6 +2028,15 @@ fn a_take_is_not_held_with_the_setting_off_or_with_no_usage_file() {
 
 #[test]
 fn a_child_started_while_its_parents_server_is_down_leaves_the_unit_to_the_parents_next_server() {
+    the_unit_stays_with_the_parent_of(&[("CLAUDE_CODE_SESSION_ID", "a-child")]);
+}
+
+#[test]
+fn a_child_whose_server_knows_no_session_leaves_the_unit_to_the_parents_next_server_too() {
+    the_unit_stays_with_the_parent_of(&[]);
+}
+
+fn the_unit_stays_with_the_parent_of(childs_own: &[(&str, &str)]) {
     const THREADS: (&str, &str) = ("T3CODE_THREAD_ID", THREAD);
     let factory = Factory::new();
     let held = factory.add_notes();
@@ -2039,12 +2048,7 @@ fn a_child_started_while_its_parents_server_is_down_leaves_the_unit_to_the_paren
     first.kill();
 
     let below = ["-c", "\"$@\"; exit", "sh", FACTORY];
-    let mut child = mcp_run_by(
-        "sh",
-        &below,
-        &checkout,
-        &[THREADS, ("CLAUDE_CODE_SESSION_ID", "a-child")],
-    );
+    let mut child = mcp_run_by("sh", &below, &checkout, &[&[THREADS], childs_own].concat());
     assert!(
         !child.instructions.contains("This session holds unit"),
         "{}",

@@ -1062,13 +1062,15 @@ Today it does not, in these ways:
   A lane may take the unit first, and starts a fresh session with the same news: the command then says that a lane has it.
   An owner's other jobs stop at its submit or its end.
   A server that replaces one for the same session reaches them, but one started anew for a session with no id does not.
+  When the state moves to a newer wf build, that build takes over the session's server, jobs and unit by itself, so nobody reconnects.
 - **A session it starts is its child.**
   A `claude -p` run from its shell inherits the thread's id, yet works under its own session id: its jobs end with it, it cannot reach its parent's, and `take` is refused, since units belong to the parent.
   It may run checks.
-  wf knows it by a recorded session of the same thread above it in the process tree, by another id in `CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS`, or by another session of the thread that still runs in another process.
+  wf knows it by a recorded session of the same thread above it in the process tree, by another id in `CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS`, or by another session of the thread that was on record first and still runs in another process.
   That variable also names the session itself, and hooks do not get it.
+  A server with no session id, as in Codex, goes by the process tree and what its app's hooks recorded: started under a recorded session of its thread it holds nothing in the thread's name, and its jobs end with that server.
+  Such a child that left its parent's process tree is not known, and works as the thread.
   A thread whose conversation gets a new id, as after clearing it, keeps its jobs and its unit.
-  When the state moves to a newer wf build, that build takes over the session's server, jobs and unit by itself, so nobody reconnects.
 - **No limits or pauses.**
   A lane's session has a time limit, is stopped after long silence, and is held back when the plan's usage runs low.
   An owner's has none of these, except that a factory can set `Factory::holds_takes_while_paused` (off by default) to refuse a `take` that would claim a unit while the default worker's plan is paused by the rule lanes use, in a mixed factory too.
