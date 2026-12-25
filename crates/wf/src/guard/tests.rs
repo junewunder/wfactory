@@ -294,7 +294,7 @@ fn a_past_call_is_judged_by_its_words_and_not_by_what_is_on_the_disk_today() {
             ..Example::runs("").event()
         };
         guard
-            .on_a_past_call(&event, std::slice::from_ref(&checkout))
+            .on_a_past_call(&event, &CheckoutsThen::new([checkout.clone()], []))
             .unwrap()
     };
     let edits = |path: &str| App::ClaudeCode.call_that_edits(Path::new(path));
@@ -339,6 +339,64 @@ fn a_guard_that_looks_again_is_not_asked_to_about_a_past_call() {
         ("echo fold", InThePast::LetsItThrough),
     ] {
         let event = Example::runs(command).event();
-        assert_eq!(looks.on_a_past_call(&event, &[]).unwrap(), wanted);
+        assert_eq!(
+            looks
+                .on_a_past_call(&event, &CheckoutsThen::default())
+                .unwrap(),
+            wanted
+        );
+    }
+}
+
+#[test]
+fn a_past_edit_is_judged_in_the_checkout_of_then_or_counted_as_depending_on_it() {
+    let made = guard(
+        "made",
+        Answer::Warn,
+        Pattern::Edits(vec![String::from("made/**")]),
+    );
+    let checkouts = CheckoutsThen::new(
+        ["/repo", "/repo/listed"].map(PathBuf::from),
+        ["src/deep/made/a"].map(PathBuf::from),
+    );
+    for (folder, file, wanted) in [
+        ("/repo", "made/a", InThePast::Stops),
+        ("/repo", "src/deep/made/a", InThePast::LetsItThrough),
+        ("/repo/src", "/repo/src/made/a", InThePast::LetsItThrough),
+        ("/repo", "listed/made/a", InThePast::Stops),
+        ("/repo", ".wf/work/unit-4-a1/made/a", InThePast::Stops),
+        (
+            "/repo",
+            ".wf/work/unit-4-a1/src/made/a",
+            InThePast::LetsItThrough,
+        ),
+        ("/repo", ".claude/worktrees/x/made/a", InThePast::Stops),
+        (
+            "/repo",
+            "trees/x/made/a",
+            InThePast::DependsOnWhichFoldersWereCheckouts,
+        ),
+        (
+            "/repo/trees/x",
+            "made/a",
+            InThePast::DependsOnWhichFoldersWereCheckouts,
+        ),
+        ("/repo", "trees/x/a", InThePast::LetsItThrough),
+        ("/beside", "made/a", InThePast::Stops),
+        (
+            "/repo",
+            "/beside/made/a",
+            InThePast::DependsOnWhichFoldersWereCheckouts,
+        ),
+    ] {
+        let event = Event {
+            folder: PathBuf::from(folder),
+            ..Example::edits(file).event()
+        };
+        assert_eq!(
+            made.on_a_past_call(&event, &checkouts).unwrap(),
+            wanted,
+            "{file} from {folder}"
+        );
     }
 }

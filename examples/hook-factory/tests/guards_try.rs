@@ -196,16 +196,11 @@ fn lines_it_cannot_read_and_calls_the_guard_fails_on_are_counted() {
 #[test]
 fn a_case_holds_a_stopped_call_in_words_known_to_be_public() {
     let world = World::new();
-    let edit = |file: PathBuf| Call {
-        tool: "Edit",
-        input: json!({"file_path": file, "new_string": "acme"}),
-        failed: Some(false),
-    };
     world.session(
         "edits",
         &[
-            edit(world.root().join("src/a.rs")),
-            edit(world.root().join("generated/a.rs")),
+            edits(&world.root().join("src/a.rs")),
+            edits(&world.root().join("generated/a.rs")),
         ],
     );
     let case = world.dir.path().join("case");
@@ -237,5 +232,100 @@ fn a_guard_that_is_not_declared_is_refused_with_the_names_of_those_that_are() {
     assert!(
         String::from_utf8_lossy(&refused.stderr).contains("no-shred, generated, jams"),
         "{refused:?}"
+    );
+}
+
+fn edits(file: &Path) -> Call {
+    Call {
+        tool: "Edit",
+        input: json!({"file_path": file, "new_string": "acme"}),
+        failed: Some(false),
+    }
+}
+
+#[test]
+fn an_edit_in_a_worktree_removed_since_is_judged_there_or_counted_as_not_known() {
+    let world = World::new();
+    let root = world.root();
+    std::fs::create_dir_all(root.join("src/generated")).unwrap();
+    std::fs::write(root.join("src/generated/a.rs"), "").unwrap();
+    for args in [
+        &["add", "."][..],
+        &[
+            "-c",
+            "user.name=a",
+            "-c",
+            "user.email=a@example.com",
+            "commit",
+            "-qm",
+            "a",
+        ],
+    ] {
+        let done = Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+    world.session(
+        "removed",
+        &[
+            edits(&root.join("src/generated/a.rs")),
+            edits(&root.join(".claude/worktrees/x/generated/a.rs")),
+            edits(&root.join("trees/y/generated/a.rs")),
+        ],
+    );
+    let case = world.dir.path().join("case");
+    let tried = world.tries(&["generated", "--json", "--case", case.to_str().unwrap()]);
+    assert!(tried.status.success(), "{tried:?}");
+    let tried: Value = serde_json::from_slice(&tried.stdout).unwrap();
+    assert_eq!(tried["would_have_stopped"]["calls"], 1, "{tried}");
+    assert_eq!(
+        tried["depends_on_which_folders_were_checkouts"]["calls"], 1,
+        "{tried}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&case).unwrap(),
+        "Example::edits(\"generated/a.rs\")\n"
+    );
+    let shown = String::from_utf8(world.tries(&["generated"]).stdout).unwrap();
+    assert!(
+        shown.contains(
+            "depends on which folders were checkouts then, which is not recorded: 1 calls"
+        ),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_session_that_took_two_units_is_judged_in_the_work_tree_of_each() {
+    let world = World::new();
+    let state = world.dir.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let (layer, guard) = logdb::open(&wf::log_path(&state), String::from("fixture"), |error| {
+        panic!("{error}")
+    })
+    .unwrap();
+    test_log::captured_by(layer, || {
+        for unit in [3, 4] {
+            let file = world
+                .root()
+                .join(format!(".wf/work/unit-{unit}-a1/generated/a.rs"));
+            let input = json!({ "file_path": file }).to_string();
+            tracing::debug!(
+                name: "session.tool",
+                unit, attempt = 1, session = "took-two", n = 0, tool = "Edit", input,
+                "session.tool"
+            );
+        }
+    });
+    drop(guard);
+    let tried = world.tried("generated");
+    let stopped = &tried["would_have_stopped"];
+    assert_eq!(
+        (&stopped["calls"], &stopped["sessions"]),
+        (&json!(2), &json!(1)),
+        "{tried}"
     );
 }

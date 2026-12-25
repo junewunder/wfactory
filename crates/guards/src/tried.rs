@@ -11,7 +11,7 @@ use wf::Handler::WithoutStore;
 use wf::guard::Guard;
 use wf::{Factory, Hand};
 
-use self::past_calls::each_session;
+use self::past_calls::{Logged, checkouts_then, each_session};
 use self::report::{Around, Tried};
 
 const COMMAND: &str = "guards";
@@ -42,7 +42,7 @@ fn try_command() -> Command {
                 .value_parser(value_parser!(PathBuf))
                 .help("Write the first shown call that the guard stops in its public form too into this new file, as an example for the guard's own examples"),
         )
-        .after_help("It asks the guard about each recorded call: those of sessions someone opened from Claude Code's transcripts of this checkout and its worktrees, subagents' included, and those of lanes and their reviewers from the log. It runs none of them, changes no file but FILE, and logs no guard.fired.\n\nA guard is judged on the words of a call and the folder it ran in. One that also looks at the state, such as at uncommitted files, cannot be answered for the past: the calls it would have looked into are counted as depending on the state then.\n\nThe log does not say how a lane's call ended, and keeps only the start of a long one. A shell command cut short there is not judged, and of another call cut short only the edited file is known.\n\nAt most ten examples are shown, each from another session, those with different words first and then the newest. With --case, words and paths not known to be public are replaced by stand-ins, so read the file before you add it.")
+        .after_help("It asks the guard about each recorded call: those of sessions someone opened from Claude Code's transcripts of this checkout and its worktrees, subagents' included, and those of lanes and their reviewers from the log. It runs none of them, changes no file but FILE, and logs no guard.fired.\n\nA guard is judged on the words of a call and the folder it ran in. One that also looks at the state, such as at uncommitted files, cannot be answered for the past: the calls it would have looked into are counted as depending on the state then.\n\nA path in a checkout is counted from the checkout the call was made in, even one removed since: those git lists, those the log names, units' work trees and Claude Code's own worktrees are known. Where another folder around an edited file may have been a checkout too, since no commit ever had a file in it, and the guard would have stopped the edit there, the call is counted as depending on which folders were checkouts then.\n\nThe log does not say how a lane's call ended, and keeps only the start of a long one. A shell command cut short there is not judged, and of another call cut short only the edited file is known.\n\nAt most ten examples are shown, each from another session, those with different words first and then the newest. With --case, words and paths not known to be public are replaced by stand-ins, so read the file before you add it.")
 }
 
 fn run(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
@@ -52,10 +52,14 @@ fn run(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
     if let Some(file) = case {
         refuse_one_that_is_there(file)?;
     }
-    let mut tried = Tried::of(guard);
-    let not_read = each_session(hand, |session| tried.judge(session))?;
+    let logged = Logged::read(hand.state_dir())?;
+    let checkouts = checkouts_then(hand, &logged)?;
+    let mut tried = Tried::of(guard, &checkouts);
+    let not_read = each_session(hand, &logged, |session| tried.judge(session))?;
     let written = case
-        .map(|file| case::write(file, guard, &tried.in_order()).map(|()| file.as_path()))
+        .map(|file| {
+            case::write(file, guard, &checkouts, &tried.in_order()).map(|()| file.as_path())
+        })
         .transpose();
     let around = Around {
         not_read: &not_read,

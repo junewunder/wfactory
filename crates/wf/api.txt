@@ -2778,11 +2778,13 @@ fn guard::Asked::event(&self) -> &hook::Event, in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran(&self) -> &[report::shell::Ran], in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::time_left(&self) -> Option<std::time::Duration>, in impl<'a> guard::Asked<'a>
+fn guard::CheckoutsThen::around<'p>(&self, &'p std::path::Path) -> Option<&'p std::path::Path>, in impl guard::CheckoutsThen
+fn guard::CheckoutsThen::new(impl IntoIterator<Item = std::path::PathBuf>, impl IntoIterator<Item = std::path::PathBuf>) -> guard::CheckoutsThen, in impl guard::CheckoutsThen
 fn guard::CommandLine::new(&str, &[&str]) -> guard::CommandLine, in impl guard::CommandLine
 fn guard::Example::edits(&str) -> guard::Example, in impl guard::Example
 fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
 fn guard::Guard::matches_example(&self, &guard::Example) -> anyhow::Result<bool>, in impl guard::Guard
-fn guard::Guard::on_a_past_call(&self, &hook::Event, &[std::path::PathBuf]) -> anyhow::Result<guard::InThePast>, in impl guard::Guard
+fn guard::Guard::on_a_past_call(&self, &hook::Event, &guard::CheckoutsThen) -> anyhow::Result<guard::InThePast>, in impl guard::Guard
 fn guard::faults(&[guard::Guard]) -> Vec<String>
 fn harness_tools() -> impl Iterator<Item = &'static str>
 fn hook::App::edited_file(self, &hook::Call) -> Option<&std::path::Path>, in impl hook::App
@@ -3228,6 +3230,7 @@ impl Clone for first_look::ChangedBefore
 impl Clone for first_look::WorkTree
 impl Clone for guard::Advice
 impl Clone for guard::Answer
+impl Clone for guard::CheckoutsThen
 impl Clone for guard::CommandLine
 impl Clone for guard::Example
 impl Clone for guard::Examples
@@ -3596,6 +3599,7 @@ impl Default for Try
 impl Default for Wait
 impl Default for WordsFrom
 impl Default for WorkerChoice
+impl Default for guard::CheckoutsThen
 impl Default for guard::Examples
 impl Default for hook::Limits
 impl Default for jobs::line::Standing
@@ -4953,6 +4957,7 @@ impl std::fmt::Debug for first_look::ChangedBefore
 impl std::fmt::Debug for first_look::WorkTree
 impl std::fmt::Debug for guard::Advice
 impl std::fmt::Debug for guard::Answer
+impl std::fmt::Debug for guard::CheckoutsThen
 impl std::fmt::Debug for guard::CommandLine
 impl std::fmt::Debug for guard::Example
 impl std::fmt::Debug for guard::Examples
@@ -5514,6 +5519,7 @@ struct executable::ExecutableUnknown, open
 struct first_look::WorkTree, open
 struct guard::Advice, open
 struct guard::Asked<'a>
+struct guard::CheckoutsThen
 struct guard::CommandLine, open
 struct guard::Examples, open
 struct guard::Found, open
@@ -6052,6 +6058,7 @@ variant guard::Answer::Warn, open
 variant guard::Example::Edits(), open
 variant guard::Example::Runs(), open
 variant guard::InThePast::DependsOnTheStateThen, open
+variant guard::InThePast::DependsOnWhichFoldersWereCheckouts, open
 variant guard::InThePast::LetsItThrough, open
 variant guard::InThePast::Stops, open
 variant guard::Pattern::Edits(), open

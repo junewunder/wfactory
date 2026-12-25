@@ -19,7 +19,7 @@ use crate::report::shell::{
     everything_ran_in_the_past_from, pipelines,
 };
 
-pub use self::past::InThePast;
+pub use self::past::{CheckoutsThen, InThePast};
 
 pub type LooksAgain = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<Found>>;
 
@@ -83,7 +83,7 @@ pub struct Asked<'a> {
     ran: OnceCell<Vec<Ran>>,
     edits: OnceCell<Option<Edited>>,
     answer_by: Option<Instant>,
-    checkouts_then: Option<&'a [PathBuf]>,
+    checkouts_then: Option<&'a CheckoutsThen>,
 }
 
 struct Edited {

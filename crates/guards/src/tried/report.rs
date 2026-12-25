@@ -5,10 +5,11 @@ use std::path::Path;
 use jiff::Timestamp;
 use secrets::Secrets;
 use serde_json::{Value, json};
-use wf::guard::{Answer, Guard, InThePast};
+use wf::guard::{Answer, CheckoutsThen, Guard, InThePast};
+use wf::hook::Event;
 use wf::report::one_line;
 
-use super::past_calls::{Asked, End, Known, NotRead, Of, PastCall, PastSession};
+use super::past_calls::{End, Known, NotRead, Of, PastCall, PastSession, known};
 
 const MOST_EXAMPLES: usize = 10;
 
@@ -22,16 +23,17 @@ struct Matched {
 }
 
 struct Example {
-    of: Of,
-    asked: Asked,
+    event: Event,
     end: End,
     at: Option<Timestamp>,
 }
 
 pub struct Tried<'g> {
     guard: &'g Guard,
+    checkouts: &'g CheckoutsThen,
     stopped: Matched,
     depends: Matched,
+    checkout_not_known: Matched,
     calls: usize,
     sessions_opened: usize,
     sessions_of_lanes: usize,
@@ -82,7 +84,7 @@ impl Matched {
 
 impl Example {
     fn call(&self, secrets: &Secrets) -> String {
-        match self.asked.known() {
+        match known(&self.event) {
             Some(Known::Command(command)) => secrets.hide(command),
             Some(Known::Edited(file)) => secrets.hide(&file.to_string_lossy()),
             None => String::from("a call of another tool"),
@@ -95,11 +97,13 @@ impl Example {
 }
 
 impl<'g> Tried<'g> {
-    pub fn of(guard: &'g Guard) -> Tried<'g> {
+    pub fn of(guard: &'g Guard, checkouts: &'g CheckoutsThen) -> Tried<'g> {
         Tried {
             guard,
+            checkouts,
             stopped: Matched::default(),
             depends: Matched::default(),
+            checkout_not_known: Matched::default(),
             calls: 0,
             sessions_opened: 0,
             sessions_of_lanes: 0,
@@ -113,16 +117,20 @@ impl<'g> Tried<'g> {
     pub fn judge(&mut self, session: PastSession) {
         match session.of {
             Of::SomeoneOpened => self.sessions_opened += 1,
-            Of::ALane { .. } => self.sessions_of_lanes += 1,
+            Of::ALane => self.sessions_of_lanes += 1,
         }
         self.cut_short += session.cut_short;
         self.calls += session.calls.len();
         for PastCall { asked_as, end, at } in session.calls {
             for event in asked_as {
-                let matched = match self.guard.on_a_past_call(&event, &session.checkouts) {
+                let matched = match self.guard.on_a_past_call(&event, self.checkouts) {
                     Ok(InThePast::LetsItThrough) => continue,
                     Ok(InThePast::Stops) => &mut self.stopped,
                     Ok(InThePast::DependsOnTheStateThen) => &mut self.depends,
+                    Ok(InThePast::DependsOnWhichFoldersWereCheckouts) => {
+                        self.checkout_not_known.count(&session.id, end);
+                        break;
+                    }
                     Err(error) => {
                         self.failed_on += 1;
                         self.first_failure.get_or_insert(format!("{error:#}"));
@@ -132,15 +140,7 @@ impl<'g> Tried<'g> {
                 matched.count(&session.id, end);
                 self.examples
                     .entry(session.id.clone())
-                    .or_insert_with(|| Example {
-                        of: session.of,
-                        asked: Asked {
-                            event,
-                            checkouts: session.checkouts.clone(),
-                        },
-                        end,
-                        at,
-                    });
+                    .or_insert(Example { event, end, at });
                 break;
             }
         }
@@ -161,10 +161,10 @@ impl<'g> Tried<'g> {
         first
     }
 
-    pub fn in_order(&self) -> Vec<&Asked> {
+    pub fn in_order(&self) -> Vec<&Event> {
         self.examples()
             .into_iter()
-            .map(|(_, example)| &example.asked)
+            .map(|(_, example)| &example.event)
             .collect()
     }
 
@@ -184,6 +184,12 @@ impl<'g> Tried<'g> {
             lines.push(format!(
                 "depends on the state then: {}",
                 self.depends.in_words()
+            ));
+        }
+        if self.checkout_not_known.calls > 0 {
+            lines.push(format!(
+                "depends on which folders were checkouts then, which is not recorded: {}",
+                self.checkout_not_known.in_words()
             ));
         }
         let left_out = [
@@ -222,9 +228,9 @@ impl<'g> Tried<'g> {
                 .into_iter()
                 .take(MOST_EXAMPLES)
                 .map(|(session, example)| {
-                    let whose = match example.of {
-                        Of::SomeoneOpened => format!("session {session}"),
-                        Of::ALane { unit, attempt } => format!("unit {unit}, attempt {attempt}"),
+                    let whose = match example.event.step {
+                        None => format!("session {session}"),
+                        Some(step) => format!("unit {}, attempt {}", step.unit, step.attempt),
                     };
                     let end = match example.end {
                         End::Succeeded => ", succeeded",
@@ -249,14 +255,11 @@ impl<'g> Tried<'g> {
             .into_iter()
             .take(MOST_EXAMPLES)
             .map(|(session, example)| {
-                let (unit, attempt) = match example.of {
-                    Of::SomeoneOpened => (None, None),
-                    Of::ALane { unit, attempt } => (Some(unit), Some(attempt)),
-                };
+                let step = example.event.step;
                 json!({
                     "session": session,
-                    "unit": unit,
-                    "attempt": attempt,
+                    "unit": step.map(|step| step.unit.0),
+                    "attempt": step.map(|step| step.attempt),
                     "at": example.at,
                     "end": example.end,
                     "call": example.call(around.secrets),
@@ -271,6 +274,7 @@ impl<'g> Tried<'g> {
             "sessions_of_lanes": self.sessions_of_lanes,
             "would_have_stopped": self.stopped.json(),
             "depends_on_the_state_then": self.depends.json(),
+            "depends_on_which_folders_were_checkouts": self.checkout_not_known.json(),
             "calls_cut_short": self.cut_short,
             "sessions_forgotten_on_request": around.not_read.forgotten_sessions,
             "broken_lines": around.not_read.broken_lines,

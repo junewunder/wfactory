@@ -9,10 +9,13 @@ use jiff::Timestamp;
 use logdb::Reader;
 use serde::Serialize;
 use serde_json::{Value, json};
+use wf::guard::CheckoutsThen;
 use wf::hook::{App, Call, Event, Moment, Step};
 use wf::report::checkout::folders_of;
 use wf::report::{BASH_TOOL, EDIT_TOOLS, LoggedCall, SessionKey, Sources, read_path};
 use wf::{Hand, UnitId};
+
+use crate::git::{Git, fields, path_of};
 
 const APP: App = App::ClaudeCode;
 
@@ -40,13 +43,7 @@ pub enum End {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Of {
     SomeoneOpened,
-    ALane { unit: i64, attempt: i64 },
-}
-
-#[derive(Debug, Clone)]
-pub struct Asked {
-    pub event: Event,
-    pub checkouts: Vec<PathBuf>,
+    ALane,
 }
 
 pub enum Known<'a> {
@@ -54,16 +51,14 @@ pub enum Known<'a> {
     Edited(&'a Path),
 }
 
-impl Asked {
-    pub fn known(&self) -> Option<Known<'_>> {
-        let Moment::BeforeTool(call) = &self.event.moment else {
-            return None;
-        };
-        let app = self.event.app;
-        app.shell_command(call)
-            .map(Known::Command)
-            .or_else(|| app.edited_file(call).map(Known::Edited))
-    }
+pub fn known(event: &Event) -> Option<Known<'_>> {
+    let Moment::BeforeTool(call) = &event.moment else {
+        return None;
+    };
+    let app = event.app;
+    app.shell_command(call)
+        .map(Known::Command)
+        .or_else(|| app.edited_file(call).map(Known::Edited))
 }
 
 pub struct PastCall {
@@ -75,7 +70,6 @@ pub struct PastCall {
 pub struct PastSession {
     pub id: String,
     pub of: Of,
-    pub checkouts: Vec<PathBuf>,
     pub calls: Vec<PastCall>,
     pub cut_short: usize,
 }
@@ -86,26 +80,41 @@ pub struct NotRead {
     pub forgotten_sessions: usize,
 }
 
+pub struct Logged {
+    reader: Reader,
+    sources: Sources,
+}
+
+impl Logged {
+    pub fn read(state_dir: &Path) -> anyhow::Result<Logged> {
+        let log = wf::log_path(state_dir);
+        let reader = Reader::open(&log, None)
+            .with_context(|| format!("cannot read the log at {}", log.display()))?;
+        let sources = wf::report::load(&reader, false, state_dir, None)?;
+        Ok(Logged { reader, sources })
+    }
+}
+
 pub fn each_session(
     hand: &Hand<'_, ()>,
+    logged: &Logged,
     mut take: impl FnMut(PastSession),
 ) -> anyhow::Result<NotRead> {
     let sessions = Sessions::find(hand, &[])?;
     let opened = sessions.opened(None)?;
-    let checkouts = checkouts(hand)?;
     let mut not_read = NotRead {
         broken_lines: 0,
         forgotten_sessions: sessions.left_out_on_request(),
     };
     let mut copied = HashSet::new();
     for found in &opened {
-        let (session, broken_lines) = read(found, &checkouts, &mut copied)?;
+        let (session, broken_lines) = read(found, &mut copied)?;
         not_read.broken_lines += broken_lines;
         take(session);
     }
     let from_transcripts: HashSet<&str> =
         opened.iter().map(|found| found.session.as_str()).collect();
-    in_the_log(hand.state_dir(), &checkouts, |id| {
+    in_the_log(hand.state_dir(), logged, |id| {
         from_transcripts.contains(id) || sessions.forgotten_since(id).is_some()
     })?
     .into_iter()
@@ -113,8 +122,29 @@ pub fn each_session(
     Ok(not_read)
 }
 
-fn checkouts(hand: &Hand<'_, ()>) -> anyhow::Result<Vec<PathBuf>> {
+pub fn checkouts_then(hand: &Hand<'_, ()>, logged: &Logged) -> anyhow::Result<CheckoutsThen> {
     let root = hand.root()?;
+    let added = Git::new(
+        root,
+        &[
+            "log",
+            "--all",
+            "--no-renames",
+            "--diff-filter=A",
+            "--format=",
+            "--name-only",
+            "-z",
+        ],
+    )
+    .bytes()?;
+    let of_units = logged.sources.workspaces.values().cloned();
+    Ok(CheckoutsThen::new(
+        listed_today(hand, root)?.into_iter().chain(of_units),
+        fields(&added).map(path_of),
+    ))
+}
+
+fn listed_today(hand: &Hand<'_, ()>, root: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let Some(projects) = lane::default_projects_dir() else {
         return Ok(vec![root.to_path_buf()]);
     };
@@ -130,7 +160,6 @@ fn checkouts(hand: &Hand<'_, ()>) -> anyhow::Result<Vec<PathBuf>> {
 
 fn read(
     found: &OpenedTranscripts,
-    checkouts: &[PathBuf],
     copied: &mut HashSet<String>,
 ) -> anyhow::Result<(PastSession, u64)> {
     let mut calls: Vec<PastCall> = Vec::new();
@@ -191,7 +220,6 @@ fn read(
     let session = PastSession {
         id: found.session.clone(),
         of: Of::SomeoneOpened,
-        checkouts: checkouts.to_vec(),
         calls,
         cut_short: 0,
     };
@@ -207,15 +235,11 @@ struct Told {
 
 fn in_the_log(
     state_dir: &Path,
-    checkouts: &[PathBuf],
+    Logged { reader, sources }: &Logged,
     leaves_out: impl Fn(&str) -> bool,
 ) -> anyhow::Result<Vec<PastSession>> {
-    let log = wf::log_path(state_dir);
-    let reader = Reader::open(&log, None)
-        .with_context(|| format!("cannot read the log at {}", log.display()))?;
-    let sources = wf::report::load(&reader, false, state_dir, None)?;
-    let of_jobs = sessions_of_jobs(&reader)?;
-    let mut told = told_of_calls(&reader)?;
+    let of_jobs = sessions_of_jobs(reader)?;
+    let mut told = told_of_calls(reader)?;
     let threads = Threads::read(state_dir)?;
     let effects: HashMap<SessionKey, i64> = sources
         .ends
@@ -248,11 +272,9 @@ fn in_the_log(
             let job = job.map(|job| format!(" job {job}")).unwrap_or_default();
             format!("unit {unit} attempt {attempt}{job}")
         });
-        let workspace = sources.workspaces.get(&logged.session);
         let session = sessions.entry(id.clone()).or_insert_with(|| PastSession {
             id: id.clone(),
-            of: Of::ALane { unit, attempt },
-            checkouts: checkouts.iter().chain(workspace).cloned().collect(),
+            of: Of::ALane,
             calls: Vec::new(),
             cut_short: 0,
         });
@@ -272,7 +294,7 @@ fn in_the_log(
                     app: APP,
                     session: id.clone(),
                     subagent: None,
-                    folder: folder_of(logged, &sources),
+                    folder: folder_of(logged, sources),
                     step,
                     moment: Moment::BeforeTool(call),
                 })

@@ -1,38 +1,103 @@
+use std::cell::OnceCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use super::{Asked, Edited, Guard, unless_it_panics};
 use crate::hook::Event;
 use crate::report::shell::normal;
 
+const WORKTREES_OF_CLAUDE_CODE: &str = ".claude/worktrees";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InThePast {
     LetsItThrough,
     Stops,
     DependsOnTheStateThen,
+    DependsOnWhichFoldersWereCheckouts,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CheckoutsThen {
+    recorded: HashSet<PathBuf>,
+    folders_ever_committed: HashSet<PathBuf>,
+}
+
+impl CheckoutsThen {
+    pub fn new(
+        recorded: impl IntoIterator<Item = PathBuf>,
+        files_ever_committed: impl IntoIterator<Item = PathBuf>,
+    ) -> CheckoutsThen {
+        let mut folders_ever_committed = HashSet::new();
+        for file in files_ever_committed {
+            for folder in file.ancestors().skip(1) {
+                if !folders_ever_committed.insert(folder.to_path_buf()) {
+                    break;
+                }
+            }
+        }
+        CheckoutsThen {
+            recorded: recorded.into_iter().collect(),
+            folders_ever_committed,
+        }
+    }
+
+    pub fn around<'p>(&self, path: &'p Path) -> Option<&'p Path> {
+        path.ancestors().find(|folder| {
+            self.recorded.contains(*folder)
+                || lane::state_dir_of(folder).is_some()
+                || folder
+                    .parent()
+                    .is_some_and(|parent| parent.ends_with(WORKTREES_OF_CLAUDE_CODE))
+        })
+    }
+
+    fn around_file<'p>(&self, file: &'p Path) -> Option<&'p Path> {
+        self.around(file.parent()?)
+    }
+
+    fn others_possible<'p>(&self, file: &'p Path) -> impl Iterator<Item = &'p Path> {
+        let known = self.around_file(file);
+        file.ancestors()
+            .skip(1)
+            .take_while(move |folder| Some(*folder) != known)
+            .filter(move |folder| {
+                !known
+                    .and_then(|known| folder.strip_prefix(known).ok())
+                    .is_some_and(|inside| self.folders_ever_committed.contains(inside))
+            })
+    }
 }
 
 impl<'a> Asked<'a> {
-    fn in_the_past(event: &'a Event, checkouts: &'a [PathBuf]) -> Option<Asked<'a>> {
+    fn in_the_past(event: &'a Event, checkouts: &'a CheckoutsThen) -> Option<Asked<'a>> {
         Asked::of(event, None).map(|asked| Asked {
             checkouts_then: Some(checkouts),
+            ..asked
+        })
+    }
+
+    fn had_the_checkout_been(&self, top: &Path) -> Option<Asked<'a>> {
+        let edited = Edited::inside(top, self.edited_file()?.to_path_buf());
+        Asked::of(self.event, None).map(|asked| Asked {
+            edits: OnceCell::from(Some(edited)),
+            checkouts_then: self.checkouts_then,
             ..asked
         })
     }
 }
 
 impl Edited {
-    pub(super) fn in_the_past(named: &Path, folder: &Path, checkouts: &[PathBuf]) -> Edited {
-        let file = normal(&folder.join(named));
-        let top = checkouts
-            .iter()
-            .map(PathBuf::as_path)
-            .filter(|checkout| file.starts_with(checkout))
-            .max_by_key(|checkout| checkout.as_os_str().len())
-            .unwrap_or(folder);
+    fn inside(top: &Path, file: PathBuf) -> Edited {
         Edited {
             in_checkout: file.strip_prefix(top).ok().map(Path::to_path_buf),
             file,
         }
+    }
+
+    pub(super) fn in_the_past(named: &Path, folder: &Path, checkouts: &CheckoutsThen) -> Edited {
+        let file = normal(&folder.join(named));
+        let top = checkouts.around_file(&file).unwrap_or(folder).to_path_buf();
+        Edited::inside(&top, file)
     }
 }
 
@@ -40,16 +105,30 @@ impl Guard {
     pub fn on_a_past_call(
         &self,
         event: &Event,
-        checkouts: &[PathBuf],
+        checkouts: &CheckoutsThen,
     ) -> anyhow::Result<InThePast> {
-        let matches = unless_it_panics(|| {
-            Asked::in_the_past(event, checkouts)
-                .map_or(Ok(false), |asked| self.stops.matches(&asked))
-        })?;
-        Ok(match (matches, self.looks_again) {
-            (false, _) => InThePast::LetsItThrough,
-            (true, None) => InThePast::Stops,
-            (true, Some(_)) => InThePast::DependsOnTheStateThen,
+        unless_it_panics(|| {
+            let Some(asked) = Asked::in_the_past(event, checkouts) else {
+                return Ok(InThePast::LetsItThrough);
+            };
+            if self.stops.matches(&asked)? {
+                return Ok(match self.looks_again {
+                    None => InThePast::Stops,
+                    Some(_) => InThePast::DependsOnTheStateThen,
+                });
+            }
+            for top in asked
+                .edited_file()
+                .into_iter()
+                .flat_map(|file| checkouts.others_possible(file))
+            {
+                if let Some(asked) = asked.had_the_checkout_been(top)
+                    && self.stops.matches(&asked)?
+                {
+                    return Ok(InThePast::DependsOnWhichFoldersWereCheckouts);
+                }
+            }
+            Ok(InThePast::LetsItThrough)
         })
     }
 }

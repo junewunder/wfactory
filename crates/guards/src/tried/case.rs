@@ -3,12 +3,18 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, bail};
-use wf::guard::{Example, Guard};
+use wf::guard::{CheckoutsThen, Example, Guard};
+use wf::hook::Event;
 use wf::report::shell::PublicShell;
 
-use super::past_calls::{Asked, Known};
+use super::past_calls::{Known, known};
 
-pub fn write(file: &Path, guard: &Guard, stopped: &[&Asked]) -> anyhow::Result<()> {
+pub fn write(
+    file: &Path,
+    guard: &Guard,
+    checkouts: &CheckoutsThen,
+    stopped: &[&Event],
+) -> anyhow::Result<()> {
     if stopped.is_empty() {
         bail!(
             "{} is not written: the guard {} matches no past call",
@@ -16,8 +22,8 @@ pub fn write(file: &Path, guard: &Guard, stopped: &[&Asked]) -> anyhow::Result<(
             guard.name
         );
     }
-    for asked in stopped {
-        if let Some(example) = in_public(asked)
+    for event in stopped {
+        if let Some(example) = in_public(event, checkouts)
             && guard.matches_example(&example)?
         {
             return File::create_new(file)
@@ -32,25 +38,24 @@ pub fn write(file: &Path, guard: &Guard, stopped: &[&Asked]) -> anyhow::Result<(
     )
 }
 
-fn in_public(asked: &Asked) -> Option<Example> {
-    let folder = asked.event.folder.as_path();
-    let checkout = asked
-        .checkouts
-        .iter()
-        .filter(|checkout| folder.starts_with(checkout))
-        .max_by_key(|checkout| checkout.as_os_str().len());
-    match asked.known()? {
+fn in_public(event: &Event, checkouts: &CheckoutsThen) -> Option<Example> {
+    let folder = event.folder.as_path();
+    match known(event)? {
         Known::Command(command) => {
+            let checkout = checkouts.around(folder);
             let mut shell = match checkout {
                 Some(checkout) if checkout == folder => PublicShell::starting_in(checkout),
-                _ => PublicShell::starting_anywhere(checkout.map(|checkout| checkout.as_path())),
+                _ => PublicShell::starting_anywhere(checkout),
             };
             let public = shell.command_with_its_paths(command);
             Some(Example::Runs(public.as_a_command()))
         }
-        Known::Edited(file) => PublicShell::starting_in(checkout?)
-            .path_inside(&folder.join(file).to_string_lossy())
-            .map(|path| Example::edits(&path)),
+        Known::Edited(file) => {
+            let file = folder.join(file);
+            PublicShell::starting_in(checkouts.around(file.parent()?).unwrap_or(folder))
+                .path_inside(&file.to_string_lossy())
+                .map(|path| Example::edits(&path))
+        }
     }
 }
 

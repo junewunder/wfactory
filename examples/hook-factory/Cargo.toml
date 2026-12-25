@@ -22,4 +22,6 @@ same-features.workspace = true
 serde_json.workspace = true
 store = { workspace = true, features = ["older-stores"] }
 tempfile.workspace = true
+test-log.workspace = true
 test-services.workspace = true
+tracing.workspace = true
