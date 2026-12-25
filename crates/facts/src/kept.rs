@@ -11,6 +11,7 @@ mod refusals;
 mod refused_calls;
 mod whose;
 
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -28,6 +29,12 @@ pub use self::prompts::PROMPTS;
 pub use self::refusals::REFUSALS;
 pub use self::refused_calls::REFUSED_CALLS;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SharedRow {
+    Logged(logdb::Row),
+    Message(i64),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held {
     pub sessions: Vec<String>,
@@ -35,6 +42,7 @@ pub struct Held {
     pub first: Option<Timestamp>,
     pub last: Option<Timestamp>,
     pub bytes: u64,
+    pub shared_bytes: BTreeMap<SharedRow, u64>,
     pub whole_file: Option<PathBuf>,
 }
 
@@ -55,6 +63,7 @@ impl Held {
             first: Some(written),
             last: Some(written),
             bytes: about.len(),
+            shared_bytes: BTreeMap::new(),
             whole_file: Some(path.to_owned()),
         }))
     }

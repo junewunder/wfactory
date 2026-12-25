@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -36,6 +37,7 @@ fn outputs(state_dir: &Path) -> anyhow::Result<Vec<(PathBuf, Held)>> {
             first: Some(job.first),
             last: Some(job.last),
             bytes,
+            shared_bytes: BTreeMap::new(),
             whole_file: Some(path.clone()),
         };
         outputs.push((path, held));

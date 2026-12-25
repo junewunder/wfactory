@@ -91,6 +91,7 @@ fn by_session(path: &Path) -> anyhow::Result<BTreeMap<Option<String>, Held>> {
                 first: None,
                 last: None,
                 bytes: 0,
+                shared_bytes: BTreeMap::new(),
                 whole_file: None,
             });
         held.first = held.first.into_iter().chain(record.at).min();

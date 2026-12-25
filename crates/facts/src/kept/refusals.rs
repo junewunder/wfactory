@@ -9,9 +9,9 @@ use store::Store;
 use tracker::{MessageId, Messages, REFUSAL_FORGOTTEN, units_whose_questions_it_tells};
 
 use super::launches::OfWhom;
-use super::logged_words::{of_whom, together};
+use super::logged_words::{held_by_each, of_whom, together};
 use super::whose::Whose;
-use super::{Goes, Held, Opened, Place, open};
+use super::{Goes, Held, Opened, Place, SharedRow, open};
 
 pub const REFUSALS: Place = Place {
     name: "refused-messages",
@@ -88,21 +88,14 @@ fn refusals(state_dir: &Path) -> anyhow::Result<Vec<(MessageId, Held)>> {
         let Some(Asked { by_units, told_at }) = asked.get(&message) else {
             continue;
         };
-        let mut bytes = u64::try_from(bytes)?;
-        for unit in by_units {
-            if !whose.a_session_ran_for(*unit) {
-                continue;
-            }
-            let held = Held {
-                sessions: whose.of_unit(*unit),
-                unit: Some(*unit),
-                first: Some(*told_at),
-                last: Some(*told_at),
-                bytes: std::mem::take(&mut bytes),
-                whole_file: None,
-            };
-            refusals.push((MessageId(message), held));
-        }
+        let of: Vec<OfWhom> = by_units
+            .iter()
+            .filter(|unit| whose.a_session_ran_for(**unit))
+            .map(|unit| (Some(*unit), whose.of_unit(*unit)))
+            .collect();
+        let row = SharedRow::Message(message);
+        let held = held_by_each(of, row, *told_at, u64::try_from(bytes)?);
+        refusals.extend(held.into_iter().map(|held| (MessageId(message), held)));
     }
     Ok(refusals)
 }

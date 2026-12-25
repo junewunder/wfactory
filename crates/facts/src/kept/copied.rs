@@ -77,6 +77,7 @@ fn groups(state_dir: &Path) -> anyhow::Result<Vec<Group>> {
                     first: Some(at),
                     last: None,
                     bytes: 0,
+                    shared_bytes: BTreeMap::new(),
                     whole_file: None,
                 },
                 events: Vec::new(),

@@ -23,16 +23,19 @@ pub(crate) struct FromPlace {
     pub bytes: u64,
 }
 
-fn bytes_counting_each_file_once(held: &[Held]) -> u64 {
+fn bytes_counting_what_is_shared_once(held: &[Held]) -> u64 {
+    let shared: BTreeMap<_, _> = held.iter().flat_map(|held| &held.shared_bytes).collect();
     let mut counted = BTreeSet::new();
-    held.iter()
+    let of_one: u64 = held
+        .iter()
         .filter(|held| {
             held.whole_file
                 .as_ref()
                 .is_none_or(|file| counted.insert(file))
         })
         .map(|held| held.bytes)
-        .sum()
+        .sum();
+    of_one + shared.into_values().sum::<u64>()
 }
 
 impl FromPlace {
@@ -42,7 +45,7 @@ impl FromPlace {
             place: place.name,
             sessions: sessions.len(),
             sessions_without_an_id: held.iter().filter(|held| held.sessions.is_empty()).count(),
-            bytes: bytes_counting_each_file_once(held),
+            bytes: bytes_counting_what_is_shared_once(held),
         }
     }
 }

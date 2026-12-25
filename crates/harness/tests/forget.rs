@@ -21,6 +21,7 @@ const PRINTED: &str = "viola-relish";
 const EVER: &str = "36500d";
 const LANES_JOB: i64 = 70;
 const LANES_UNIT: i64 = 1;
+const OTHERS_UNIT: i64 = 2;
 
 #[expect(
     clippy::disallowed_methods,
@@ -1011,7 +1012,31 @@ struct Refusals {
 
 impl Refusals {
     fn of_an_old_question_of_the_lanes_session_and_one_of_nobody() -> Refusals {
-        let checkout = Checkout::new();
+        Refusals::of_old_questions_of_the_lanes_session_and(&Checkout::new, None)
+    }
+
+    fn of_old_questions_of_two_sessions() -> Refusals {
+        let with_two_units = || {
+            let checkout = Checkout::new();
+            let unit = wf::add_unit(&checkout.state(), "Part", "", "issue").unwrap();
+            assert_eq!(unit, OTHERS_UNIT);
+            checkout.log(|| {
+                tracing::info!(name: "session.ended", unit, attempt = 1, session = OTHER, "session.ended");
+            });
+            checkout
+        };
+        let asked_by = tracker::AskedBy {
+            unit: UnitId(OTHERS_UNIT),
+            attempt: 1,
+        };
+        Refusals::of_old_questions_of_the_lanes_session_and(&with_two_units, Some(asked_by))
+    }
+
+    fn of_old_questions_of_the_lanes_session_and(
+        checkout: &dyn Fn() -> Checkout,
+        asks_the_other: Option<tracker::AskedBy>,
+    ) -> Refusals {
+        let checkout = checkout();
         let long_ago = "2020-01-01T00:00:00Z".parse::<Timestamp>().unwrap();
         let mut store = store::Store::open(
             &checkout.state().join(wf::DATABASE_FILE),
@@ -1033,7 +1058,7 @@ impl Refusals {
             attempt: 1,
         };
         asks(format!("which {MARK}?"), Some(by_the_unit));
-        asks(format!("which {OTHERS_MARK}?"), None);
+        asks(format!("which {OTHERS_MARK}?"), asks_the_other);
         let told = long_ago + tracker::SETTLED_AFTER + SignedDuration::from_secs(1);
         let news = tracker::news(
             store.sql().unwrap(),
@@ -1056,6 +1081,14 @@ impl Refusals {
         refusals.come_again(told + tracker::LONGEST_MESSAGE_PAUSE);
         refusals.come_again(now());
         refusals
+    }
+
+    fn are_held_together_and_come_again(&mut self) {
+        let night = tracker::QuietHours::new("23:00-08:00".parse().unwrap());
+        let mut messages = tracker::Messages::new(&mut self.store);
+        messages.hold(&night, false, now()).unwrap();
+        messages.gather_held(now()).unwrap();
+        self.come_again(now());
     }
 
     fn come_again(&mut self, at: Timestamp) {
@@ -1119,11 +1152,7 @@ fn why_a_sender_refused_a_message_leaves_with_the_session_whose_question_it_repe
 #[test]
 fn why_a_sender_refused_what_was_held_together_leaves_with_a_session_whose_question_is_in_it() {
     let mut refusals = Refusals::of_an_old_question_of_the_lanes_session_and_one_of_nobody();
-    let night = tracker::QuietHours::new("23:00-08:00".parse().unwrap());
-    let mut messages = tracker::Messages::new(&mut refusals.store);
-    messages.hold(&night, false, now()).unwrap();
-    messages.gather_held(now()).unwrap();
-    refusals.come_again(now());
+    refusals.are_held_together_and_come_again();
     for mark in [MARK, OTHERS_MARK] {
         assert_eq!(refusals.in_the_store(mark), (2, 3), "{mark}");
     }
@@ -1133,6 +1162,31 @@ fn why_a_sender_refused_what_was_held_together_leaves_with_a_session_whose_quest
     assert_eq!(refusals.in_the_store(MARK), (0, 0));
     assert!(!refusals.are_in_the_log(MARK));
     assert_eq!(refusals.in_the_store(OTHERS_MARK), (1, 2));
+}
+
+#[test]
+fn a_refusal_of_two_sessions_questions_is_counted_once_and_whole_for_whichever_is_forgotten() {
+    let mut refusals = Refusals::of_old_questions_of_two_sessions();
+    let would_go = |refusals: &Refusals, sessions: &[&str]| {
+        let named = sessions.iter().flat_map(|session| ["--session", session]);
+        let args: Vec<&str> = named.chain(["--dry-run"]).collect();
+        let forgot = refusals.checkout.forget(&args);
+        ["logged-words", "refused-messages"]
+            .map(|place| from_place(&forgot, place)["bytes"].as_u64().unwrap())
+    };
+    let sizes = |refusals: &Refusals| {
+        [&[LANES][..], &[OTHER], &[LANES, OTHER]].map(|sessions| would_go(refusals, sessions))
+    };
+    let apart = sizes(&refusals);
+    refusals.are_held_together_and_come_again();
+    let together = sizes(&refusals);
+
+    for place in 0..2 {
+        let [lanes, others, both] =
+            [0, 1, 2].map(|asked| together[asked][place] - apart[asked][place]);
+        assert!(lanes > 0, "{apart:?} {together:?}");
+        assert_eq!([others, both], [lanes, lanes], "{apart:?} {together:?}");
+    }
 }
 
 #[test]
@@ -1196,7 +1250,7 @@ fn from_place<'f>(forgot: &'f Value, place: &str) -> &'f Value {
 }
 
 #[test]
-fn output_two_sessions_share_is_counted_once_and_whole_for_whichever_of_them_is_forgotten() {
+fn what_two_sessions_share_is_counted_once_and_whole_for_whichever_of_them_is_forgotten() {
     let checkout = Checkout::new();
     let others_unit = wf::add_unit(&checkout.state(), "Part", "", "issue").unwrap();
     let store = Connection::open(checkout.state().join(wf::DATABASE_FILE)).unwrap();
@@ -1216,6 +1270,13 @@ fn output_two_sessions_share_is_counted_once_and_whole_for_whichever_of_them_is_
         let bytes = std::fs::metadata(&path).unwrap().len();
         (path, place, bytes)
     });
+    let argv = format!("[\"{MARK}\"]");
+    let shared = outputs
+        .each_ref()
+        .map(|(_, place, bytes)| (*place, *bytes))
+        .into_iter()
+        .chain([("logged-words", argv.len() as u64)])
+        .collect::<Vec<_>>();
     checkout.log(|| {
         tracing::info!(name: "job.launched", machine = "job", id = 80, actor = lane::KEEPER_ACTOR, "job.launched");
         for (unit, job, session) in [(LANES_UNIT, LANES_JOB, LANES), (others_unit, LANES_JOB + 1, OTHER)] {
@@ -1225,12 +1286,12 @@ fn output_two_sessions_share_is_counted_once_and_whole_for_whichever_of_them_is_
         let gate = tracing::info_span!("stack_lander.gate", pull_requests = ?[6, 7]);
         gate.in_scope(|| {
             let tag = format!("{}run1:head:0", lane::STACK_GATE_TAG);
-            tracing::info!(name: "job.launched", machine = "job", id = 91, tag, actor = "owner", "job.launched");
+            tracing::info!(name: "job.launched", machine = "job", id = 91, tag, actor = "owner", argv, "job.launched");
         });
         tracing::info!(name: "job.ended", machine = "job", id = 91, "job.ended");
     });
     let reports = |forgot: &Value, sessions: u64| {
-        for (_, place, bytes) in &outputs {
+        for (place, bytes) in &shared {
             let from = from_place(forgot, place);
             assert_eq!(
                 (&from["sessions"], &from["bytes"]),
@@ -1251,8 +1312,10 @@ fn output_two_sessions_share_is_counted_once_and_whole_for_whichever_of_them_is_
     reports(&checkout.forget(&["--session", OTHER]), 1);
 
     let removed = support::logged(&checkout.state(), "sessions.removed_from");
-    for (path, place, bytes) in &outputs {
+    for (path, ..) in &outputs {
         assert!(!path.exists(), "{}", path.display());
+    }
+    for (place, bytes) in &shared {
         let logged: Vec<&Value> = removed
             .iter()
             .filter(|from| from["place"] == *place)
