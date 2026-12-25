@@ -329,6 +329,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "up.no_way_back",
     "up.unit_carried",
     "up.way_back_not_retracted",
+    "update.tree_kept",
     "usage.not_kept",
     "usage.unreadable",
     "wait.unread_from_another_build",
