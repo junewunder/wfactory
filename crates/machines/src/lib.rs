@@ -125,6 +125,7 @@ machines! {
     pub mod look;
     pub mod planned_command;
     pub mod told_message;
+    pub mod wanted_call;
     pub mod message;
     pub mod question;
 }
