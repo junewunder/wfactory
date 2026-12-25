@@ -1,8 +1,10 @@
+use std::cell::RefCell;
 use std::path::Path;
 use std::process::ExitCode;
 
 use jiff::Timestamp;
 
+use super::at::settle_or_warn;
 use super::{Factory, SystemClock};
 use crate::cli::NewsArgs;
 use crate::commands::open_store;
@@ -33,7 +35,10 @@ impl Factory {
         std::fs::create_dir_all(state_dir)?;
         let now = clock();
         let mut store = open_store(state_dir, now)?;
-        out.show(&self.news_asked(args, &mut store, now)?)?;
+        let settles = RefCell::new(open_store(state_dir, now)?);
+        let settle = || settle_or_warn(state_dir, &mut settles.borrow_mut());
+        settle();
+        out.show(&self.news_asked(args, &mut store, now, &settle)?)?;
         Ok(ExitCode::SUCCESS)
     }
 
@@ -42,6 +47,7 @@ impl Factory {
         args: &NewsArgs,
         store: &mut store::Store,
         now: Timestamp,
+        between_looks: &dyn Fn(),
     ) -> anyhow::Result<crate::status::NewsShown> {
         let after = match args.since {
             Some(since) => Some(crate::status::cursor_since(store, since, now)?),
@@ -68,10 +74,16 @@ impl Factory {
                 wait,
                 &SystemClock,
                 &self.news_tiers,
+                between_looks,
             ),
-            (Some(wait), None) => {
-                crate::status::wait_for_news(store, after, wait, &SystemClock, &self.news_tiers)
-            }
+            (Some(wait), None) => crate::status::wait_for_news(
+                store,
+                after,
+                wait,
+                &SystemClock,
+                &self.news_tiers,
+                between_looks,
+            ),
             (None, _) => crate::status::read_news(store, after, now, &self.news_tiers),
         }
     }

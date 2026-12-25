@@ -184,6 +184,7 @@ impl<'a> Page<'a> {
         if faults.is_empty()
             && owner.no_lander.is_empty()
             && owner.questions.is_empty()
+            && owner.planned_commands.is_empty()
             && moved_by_the_owner.is_empty()
             && owner.stuck.is_empty()
         {
@@ -191,6 +192,7 @@ impl<'a> Page<'a> {
         }
         self.faults(html, &faults);
         self.no_lander(html);
+        self.planned_gone_wrong(html);
         for asked in &owner.questions {
             self.question(html, asked);
         }
@@ -251,6 +253,27 @@ impl<'a> Page<'a> {
                 .markup("</span>")
                 .quiet(&self.since(line.since));
             self.said(html, &line.what_to_do());
+            html.markup("</li>\n");
+        }
+        html.markup("</ul>\n");
+    }
+
+    fn planned_gone_wrong(&self, html: &mut Html) {
+        let commands = &self.status.needs_the_owner.planned_commands;
+        if commands.is_empty() {
+            return;
+        }
+        html.markup("<ul class=\"items\">\n");
+        for wrong in commands {
+            html.markup("<li><span class=\"title\">")
+                .text(&format!(
+                    "Planned command {} {}",
+                    wrong.command.id, wrong.command.state
+                ))
+                .markup("</span>")
+                .quiet(&format!("Planned for {}", self.at(wrong.command.at)));
+            self.said(html, &wrong.says());
+            self.said(html, &wrong.last_lines.join("\n"));
             html.markup("</li>\n");
         }
         html.markup("</ul>\n");
@@ -335,6 +358,17 @@ impl<'a> Page<'a> {
             )),
             None => html.quiet("No run is open"),
         };
+        for command in &status.planned_commands {
+            html.quiet(&match self.shows {
+                Shows::Everything => format!(
+                    "Planned command {}",
+                    super::planned::stands(command, self.now())
+                ),
+                Shows::TitlesOnly => {
+                    format!("Planned command {} at {}", command.id, self.at(command.at))
+                }
+            });
+        }
         if let Some(held) = &status.held_by_hand {
             let ends = held
                 .until

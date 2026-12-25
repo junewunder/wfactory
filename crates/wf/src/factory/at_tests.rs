@@ -7,10 +7,10 @@ use lane::Clock;
 use machines::planned_command::State;
 use os::{End, How, Lingering, Observed, Os, Unreachable};
 use test_services::{Call, Scripted};
-use tracker::{Acting, PlannedCommand, PlannedCommands};
+use tracker::{Acting, Cursor, NewsKind, PlannedCommand, PlannedCommands};
 
 use super::Factory;
-use super::at::{Ground, Ran, arguments, cancel, list, run_planned};
+use super::at::{Ground, Ran, arguments, cancel, dismiss, list, run_planned, settle};
 use crate::cli::{AtArgs, FactoryCli, FactoryCommand};
 use crate::output::Render;
 use crate::up::{PLANNED_OUTPUT_DIR, PlannedLine};
@@ -153,6 +153,37 @@ impl Night {
 
     fn times_run(&self) -> usize {
         self.ran.borrow().len()
+    }
+
+    fn status(&self) -> crate::status::Status {
+        let mut store = crate::commands::open_store(&self.state_dir(), self.clock.now()).unwrap();
+        self.with_ground(|ground| settle(ground, &mut store).unwrap());
+        let landers = crate::status::Landers {
+            branch: "main",
+            scopes: None,
+        };
+        crate::status::status(&mut store, &self.os, self.clock.now(), None, &landers, None).unwrap()
+    }
+
+    fn waits_on_the_owner(&self) -> Vec<i64> {
+        let wrong = self.status().needs_the_owner.planned_commands;
+        wrong.iter().map(|wrong| wrong.command.id).collect()
+    }
+
+    fn news(&self, after: Cursor) -> (Vec<(NewsKind, String)>, Cursor) {
+        let store = crate::commands::open_store(&self.state_dir(), self.clock.now()).unwrap();
+        let tiers = std::collections::BTreeMap::new();
+        let shown = crate::status::read_news(&store, after, self.clock.now(), &tiers).unwrap();
+        let items = shown.items.into_iter();
+        let said = items.map(|item| (item.item.kind, item.item.says)).collect();
+        (said, shown.cursor)
+    }
+
+    fn opens_a_run(&self, up: &tracker::Up) {
+        let mut store = crate::commands::open_store(&self.state_dir(), self.clock.now()).unwrap();
+        tracker::Runs::new(&mut store)
+            .up(up, self.clock.now())
+            .unwrap();
     }
 
     fn list(&self) -> String {
@@ -393,7 +424,8 @@ fn a_command_whose_timer_could_not_be_set_is_refused_and_not_left_planned() {
     });
     let refused = night.plan(&["1h", "--", "down"]).unwrap_err();
     assert!(format!("{refused:#}").contains("jammed"), "{refused:#}");
-    assert_eq!(night.command(1).state, State::Failed);
+    assert_eq!(night.command(1).state, State::Cancelled);
+    assert_eq!(night.waits_on_the_owner(), Vec::<i64>::new());
     night.os.unreachable("no bus");
     let refused = night.plan(&["1h", "--", "down"]).unwrap_err().to_string();
     assert!(refused.contains("at planned nothing"), "{refused}");
@@ -498,4 +530,293 @@ fn a_newer_factory_runs_the_planned_up_that_moves_an_older_builds_run_and_migrat
     });
     assert_eq!(schema(), store::SCHEMA_VERSION);
     assert_eq!(night.command(1).state, State::Done);
+}
+
+fn two_lanes() -> tracker::Up {
+    tracker::Up {
+        lanes: Some(2),
+        ..tracker::Up::default()
+    }
+}
+
+#[test]
+fn an_up_the_open_runs_settings_refuse_is_refused_when_it_is_planned_with_the_message_of_up() {
+    let night = Night::new();
+    let shell = |model: &str| {
+        Factory::new("f")
+            .env("PATH", "/no-worker-here")
+            .env(MODEL, model)
+    };
+    night
+        .plan_as(&shell("a"), &["1h", "--", "up", "--lanes", "2"])
+        .unwrap();
+    night.step(AN_HOUR);
+    night.fire();
+    assert_eq!(night.lanes(), Some(2));
+
+    let up = ["1h", "--", "up", "--lanes", "3"];
+    let refused = night.plan_as(&shell("b"), &up).unwrap_err();
+    let refused = format!("{refused:#}");
+    let cli = FactoryCli::try_parse_from(["f", "up", "--lanes", "3"]).unwrap();
+    let FactoryCommand::Up(args) = &cli.command else {
+        panic!("up parses as up");
+    };
+    let place = (night.dir.path(), Path::new("/bin/f"));
+    let by_up = shell("b")
+        .up_on(
+            &night.os,
+            place,
+            args,
+            &Acting::default(),
+            &night.state_dir(),
+            &night.clock,
+        )
+        .map(drop)
+        .unwrap_err()
+        .to_string();
+    assert!(by_up.contains(MODEL), "{by_up}");
+    assert!(refused.contains(&by_up), "{refused}");
+    assert!(refused.starts_with("nothing is planned"), "{refused}");
+    assert_eq!(night.status().planned_commands, []);
+    assert!(night.os.timers().is_empty());
+
+    let named = ["1h", "--", "up", "--lanes", "3", "--change-setting", MODEL];
+    night.plan_as(&shell("b"), &named).unwrap();
+
+    night.plan(&["2h", "--", "down"]).unwrap();
+    let after_the_down = ["3h", "--", "up", "--lanes", "3"];
+    let planned = night.plan_as(&shell("b"), &after_the_down).unwrap().human();
+    assert!(
+        planned.contains("assumed: run 1 has ended by then"),
+        "{planned}"
+    );
+    assert!(planned.contains("planned command 3 (down)"), "{planned}");
+}
+
+#[test]
+fn a_grant_not_given_a_missing_program_and_an_unknown_kind_refuse_a_plan_at_once() {
+    let night = Night::new();
+    night.opens_a_run(&tracker::Up {
+        until: tracker::StopTime::At(night.clock.now() + AN_HOUR * 9),
+        ..two_lanes()
+    });
+    let by = ["1h", "--by", "overseer-1", "--note", "more to do", "--"];
+    let later_stop = [&by[..], &["up", "--until", "none"]].concat();
+    let refused = format!("{:#}", night.plan(&later_stop).unwrap_err());
+    assert!(
+        refused.contains("`grant 1 later-stop --note WHY`"),
+        "{refused}"
+    );
+    let drop = [&by[..], &["tracker", "drop", "1"]].concat();
+    let refused = format!("{:#}", night.plan(&drop).unwrap_err());
+    assert!(refused.contains("`grant 1 drop --note WHY`"), "{refused}");
+
+    let needs_a_program = Factory::new("f")
+        .env("PATH", "/no-worker-here")
+        .requires("fake-worker");
+    for (words, says) in [
+        (
+            &["up", "--lanes", "1"][..],
+            "the factory requires fake-worker",
+        ),
+        (&["resize", "1", "2", "0"], "at least one lane"),
+        (&["machine", "set", "memory_reserve", "lots"], "lots"),
+        (
+            &[
+                "goal-lane",
+                "start",
+                "trim",
+                "--label",
+                "slow",
+                "--goal",
+                " ",
+                "--note",
+                "x",
+            ],
+            "goal",
+        ),
+        (
+            &[
+                "settings", "set", "--effort", "low", "--kind", "nope", "--note", "x",
+            ],
+            "nope",
+        ),
+    ] {
+        let words = [&["1h", "--"][..], words].concat();
+        let refused = night.plan_as(&needs_a_program, &words).unwrap_err();
+        let refused = format!("{refused:#}");
+        assert!(refused.contains(says), "{words:?}: {refused}");
+        assert!(refused.starts_with("nothing is planned"), "{refused}");
+    }
+    let refused = night
+        .plan(&["1h", "--", "up", "--kind", "nope=1"])
+        .unwrap_err();
+    let refused = format!("{refused:#}");
+    assert!(refused.contains("names no kind of lane"), "{refused}");
+    assert!(night.os.timers().is_empty());
+    assert_eq!(night.list(), "no command is planned");
+}
+
+#[test]
+fn a_down_planned_after_a_planned_up_is_accepted_with_no_run_open_and_says_what_it_assumed() {
+    let night = Night::new();
+    let alone = night.plan(&["9h", "--", "down"]).unwrap();
+    assert_eq!(alone.assumed, ["a run is open then. None is open now"]);
+    let up = night.plan(&["1h", "--", "up", "--lanes", "2"]).unwrap();
+    assert_eq!(up.assumed, Vec::<String>::new());
+    let down = night.plan(&["8h", "--", "down"]).unwrap();
+    assert_eq!(down.command.state, State::Planned);
+    let [assumed] = &down.assumed[..] else {
+        panic!("{:?}", down.assumed);
+    };
+    assert!(assumed.contains("None is open now"), "{assumed}");
+    assert!(
+        assumed.contains("planned command 2 (up --lanes 2)"),
+        "{assumed}"
+    );
+    assert!(down.human().contains(assumed), "{}", down.human());
+    assert_eq!(night.os.timers().len(), 3);
+
+    for words in [
+        &["resize", "7", "1", "2"][..],
+        &["tracker", "park", "99"],
+        &["go-on"],
+    ] {
+        let words = [&["2h", "--"][..], words].concat();
+        assert_eq!(night.plan(&words).unwrap().assumed.len(), 1, "{words:?}");
+    }
+}
+
+#[test]
+fn a_command_on_a_unit_says_the_state_it_assumed_and_is_refused_once_that_unit_is_done() {
+    let night = Night::new();
+    let mut store = crate::commands::open_store(&night.state_dir(), night.clock.now()).unwrap();
+    let mut tracker = tracker::Tracker::new(&mut store);
+    let now = night.clock.now();
+    let unit = tracker.add("say hello", "", "unit", now).unwrap();
+    let assumed = |words: &[&str]| {
+        let words = [&["1h", "--"][..], words].concat();
+        night.plan(&words).map(|planned| planned.assumed)
+    };
+    assert_eq!(
+        assumed(&["tracker", "park", "1"]).unwrap(),
+        Vec::<String>::new()
+    );
+    let requeue = assumed(&["tracker", "requeue", "1"]).unwrap();
+    assert!(requeue[0].contains("it is queued now"), "{requeue:?}");
+    let claim = tracker.claim("lane-1", AN_HOUR, now).unwrap().unwrap();
+    tracker.finish(unit, claim.attempt, "done", now).unwrap();
+    let refused = format!("{:#}", assumed(&["tracker", "park", "1"]).unwrap_err());
+    assert!(refused.contains("done"), "{refused}");
+}
+
+#[test]
+fn a_failed_command_stands_in_status_with_its_last_lines_and_news_gives_it_once() {
+    let night = Night::new();
+    night.plan(&["1h", "--", "down"]).unwrap();
+    let before = night.status();
+    assert_eq!(before.planned_commands.len(), 1);
+    let shown = before.human();
+    assert!(
+        shown.contains("planned commands:\n  1 (down) runs at "),
+        "{shown}"
+    );
+    assert!(shown.contains("nothing waits on the owner"), "{shown}");
+
+    night.step(AN_HOUR);
+    let output = night.state_dir().join(PLANNED_OUTPUT_DIR).join("1.out");
+    let printed: String = (1..=9).map(|n| format!("line {n}\n")).collect();
+    std::fs::write(&output, printed + "error: no run is open\n").unwrap();
+    night.run_with(1, Err(String::from("exit status: 1")));
+    let shown = night.status().human();
+    assert!(shown.contains("waits on the owner:"), "{shown}");
+    assert!(
+        shown.contains("planned command 1 (down) failed at "),
+        "{shown}"
+    );
+    assert!(shown.contains("exit status: 1"), "{shown}");
+    assert!(
+        shown.contains("    | line 9\n    | error: no run is open\n"),
+        "{shown}"
+    );
+    assert!(!shown.contains("line 5\n"), "{shown}");
+    assert!(shown.contains(&output.display().to_string()), "{shown}");
+    assert!(!shown.contains("planned commands:"), "{shown}");
+
+    let (told, cursor) = night.news(Cursor::START);
+    let [(NewsKind::PlannedCommandFailed, says)] = &told[..] else {
+        panic!("{told:?}");
+    };
+    assert!(says.contains("exit status: 1"), "{says}");
+    assert_eq!(night.news(cursor).0, []);
+}
+
+#[test]
+fn a_missed_command_says_when_it_should_have_run_and_why_it_did_not() {
+    let night = Night::new();
+    let at = night.plan(&["1h", "--", "down"]).unwrap().command.at;
+    night.step(AN_HOUR * 3);
+    let shown = night.status().human();
+    let should_have = format!("was to run at {} and was missed", crate::up::local_time(at));
+    assert!(shown.contains(&should_have), "{shown}");
+    assert!(shown.contains("nothing had started it by then"), "{shown}");
+    assert!(shown.contains("2h late"), "{shown}");
+    assert!(night.os.timers().is_empty());
+    let (told, cursor) = night.news(Cursor::START);
+    let [(NewsKind::PlannedCommandMissed, says)] = &told[..] else {
+        panic!("{told:?}");
+    };
+    assert!(says.contains(&format!("was to run at {at}")), "{says}");
+    assert!(says.contains("nothing had started it by then"), "{says}");
+    assert_eq!(night.news(cursor).0, []);
+}
+
+#[test]
+fn a_command_that_went_wrong_stands_until_it_is_planned_again_or_dismissed() {
+    let night = Night::new();
+    for words in [
+        &["1h", "--", "down"][..],
+        &["1h", "--", "up", "--lanes", "1"],
+        &["1h", "--note", "quiet", "--", "down"],
+    ] {
+        night.plan(words).unwrap();
+    }
+    assert_eq!(night.waits_on_the_owner(), Vec::<i64>::new());
+    let early = night.with_ground(|ground| dismiss(ground, 1, &Acting::default()));
+    let early = early.unwrap_err().to_string();
+    assert!(
+        early.contains("is planned") && early.contains("at cancel"),
+        "{early}"
+    );
+    night.step(AN_HOUR * 2);
+    assert_eq!(night.waits_on_the_owner(), [1, 2, 3]);
+
+    let again = night
+        .plan(&["1h", "--note", "try again", "--", "down"])
+        .unwrap();
+    assert_eq!(again.in_place_of, [1, 3]);
+    assert_eq!(night.waits_on_the_owner(), [2]);
+    assert_eq!(night.command(1).state, State::PlannedAgain);
+    let overseer = Acting::new("overseer-1", "the week is spent").unwrap();
+    night
+        .with_ground(|ground| dismiss(ground, 2, &overseer))
+        .unwrap();
+    assert_eq!(night.waits_on_the_owner(), Vec::<i64>::new());
+    assert_eq!(
+        night.news(Cursor::START).0,
+        [],
+        "what is settled wakes nobody"
+    );
+    let listed = night.list();
+    assert!(
+        listed.contains("1h late"),
+        "the first reason stays: {listed}"
+    );
+    assert!(listed.contains("dismissed at "), "{listed}");
+    assert!(
+        listed.contains("by overseer-1: the week is spent"),
+        "{listed}"
+    );
+    let twice = night.with_ground(|ground| dismiss(ground, 2, &overseer));
+    assert!(twice.unwrap_err().to_string().contains("is dismissed"));
 }

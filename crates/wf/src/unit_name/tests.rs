@@ -37,6 +37,7 @@ const U: &str = "<the unit>";
 
 const NUMBERS_THAT_NAME_NO_UNIT: &[(&str, &str)] = &[
     ("at cancel", "id"),
+    ("at dismiss", "id"),
     ("at run", "id"),
     ("grant", "run"),
     ("job observe", "id"),

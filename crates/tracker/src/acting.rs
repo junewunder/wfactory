@@ -39,6 +39,7 @@ pub enum OwnerAction {
     Unexempt,
     PlanCommand,
     CancelPlannedCommand,
+    DismissPlannedCommand,
     SetMachineLimit,
     UnsetMachineLimit,
     SetSettings,

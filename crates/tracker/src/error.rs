@@ -194,6 +194,13 @@ pub enum Error {
         id: i64,
         state: machines::planned_command::State,
     },
+    #[error(
+        "planned command {id} is {state}, so there is nothing to dismiss: only one that failed or was missed can be, and at cancel takes back one that has not started"
+    )]
+    NotToBeDismissed {
+        id: i64,
+        state: machines::planned_command::State,
+    },
     #[error("planned command {id}: its record holds {value:?}, which is not a valid value")]
     CorruptPlannedCommand { id: i64, value: String },
     #[error("{0:?} holds no word to search for: give at least one with a letter or a digit in it")]

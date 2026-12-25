@@ -135,6 +135,7 @@ fn the_news_help_names_every_field_of_an_item() {
         pull_requests: Some(Vec::new()),
         failures: Some(Vec::new()),
         output: Some(std::path::PathBuf::new()),
+        planned_command: Some(1),
         says: String::new(),
     };
     let shown = serde_json::to_value(item).unwrap();

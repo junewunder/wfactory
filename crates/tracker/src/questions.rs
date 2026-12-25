@@ -59,27 +59,13 @@ impl Tracker<'_> {
         note: &str,
         now: Timestamp,
     ) -> Result<Settled, Error> {
-        if note.is_empty() {
-            return Err(Error::EmptyResolutionNote(match how {
-                Resolved::Answered => "answering",
-                Resolved::Withdrawn => "withdrawing",
-            }));
-        }
         let action = match how {
             Resolved::Answered => OwnerAction::Answer,
             Resolved::Withdrawn => OwnerAction::Withdraw,
         };
         let actor = self.acting.name().to_owned();
         let change = self.begin()?;
-        let before = load_question(change.sql(), reference)?;
-        if let Some(first) = before.resolution_text() {
-            return Err(Error::AlreadyResolved {
-                question: before.reference(),
-                title: before.title,
-                first,
-            });
-        }
-        check_key(&before, key)?;
+        let before = check_resolution(change.sql(), reference, how, (key, note))?;
         change.sql().execute(
             "UPDATE question SET resolved_at = ?1, resolution = ?2, chosen = ?3, note = ?4 WHERE id = ?5",
             params![now.as_millisecond(), how.to_string(), key, note, before.id.0],
@@ -263,6 +249,30 @@ fn check_new(new: &NewQuestion<'_>) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+pub fn check_resolution(
+    conn: &Connection,
+    reference: &QuestionRef,
+    how: Resolved,
+    (key, note): (Option<&str>, &str),
+) -> Result<Question, Error> {
+    if note.is_empty() {
+        return Err(Error::EmptyResolutionNote(match how {
+            Resolved::Answered => "answering",
+            Resolved::Withdrawn => "withdrawing",
+        }));
+    }
+    let question = load_question(conn, reference)?;
+    if let Some(first) = question.resolution_text() {
+        return Err(Error::AlreadyResolved {
+            question: question.reference(),
+            title: question.title,
+            first,
+        });
+    }
+    check_key(&question, key)?;
+    Ok(question)
 }
 
 fn check_key(question: &Question, key: Option<&str>) -> Result<(), Error> {

@@ -12,8 +12,8 @@ use serde::Serialize;
 use store::Store;
 use strum::IntoEnumIterator;
 use tracker::{
-    Above, Blocker, BrokenAt, Cursor, LandedUnit, NewsItem, NewsKind, NotAsOf, OverseerWait, Run,
-    RunId, Runs, Tier, Tracker, Tried, UnitId, WaitGraph, WaitsOn,
+    Above, Blocker, BrokenAt, Cursor, LandedUnit, NewsItem, NewsKind, NotAsOf, OverseerWait,
+    PlannedCommand, Run, RunId, Runs, Tier, Tracker, Tried, UnitId, WaitGraph, WaitsOn,
 };
 
 use crate::awake::MaySleep;
@@ -28,6 +28,7 @@ mod no_lander;
 mod not_written;
 mod outside;
 mod page;
+mod planned;
 mod queue;
 mod sessions;
 
@@ -39,6 +40,7 @@ pub use no_lander::{NoLander, no_lander_for};
 pub use not_written::{LOG_LIMIT, NotWritten};
 pub use outside::{AsksBriefly, NotRead, OUTSIDE_LIMIT, SERVICE_READS, part, within};
 pub use page::{LANDED_ON_THE_PAGE, Page, Shows, write as write_page};
+pub use planned::WentWrong;
 
 #[cfg(test)]
 pub use queue::Listed;
@@ -121,6 +123,8 @@ pub struct NeedsTheOwner {
     pub no_lander: Vec<NoLander>,
     pub questions: Vec<AskedLine>,
     pub stuck: Vec<StuckLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub planned_commands: Vec<WentWrong>,
 }
 
 #[derive(Debug, Serialize)]
@@ -645,6 +649,8 @@ pub struct Status {
     pub disk_usage: Option<crate::disk_usage::DiskUsage>,
     pub broken_branch: Vec<BrokenAt>,
     pub run: Option<Run>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub planned_commands: Vec<PlannedCommand>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claims_held: Option<lane::ClaimsHeld>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1095,6 +1101,7 @@ impl Render for Status {
                 && !owner.low_disk
                 && owner.github_sign_in.is_none()
                 && owner.no_lander.is_empty()
+                && owner.planned_commands.is_empty()
             {
                 "nothing waits on the owner\n"
             } else {
@@ -1124,6 +1131,9 @@ impl Render for Status {
             above_lines(&mut text, &asked.above, 2);
         }
         stuck_lines(&mut text, &owner.stuck);
+        for wrong in &owner.planned_commands {
+            text.push_str(&wrong.human());
+        }
         if !owner.low_disk {
             self.disk_lines(&mut text, "");
         }
@@ -1181,6 +1191,7 @@ impl Render for Status {
             )),
             None => text.push_str("no run is open\n"),
         }
+        planned::to_come(&mut text, &self.planned_commands, self.evidence.now);
         if let Some(held) = &self.held_by_hand {
             text.push_str(&format!(
                 "  {} holds new claims {}, since {}: {}. What is started goes on and lands\n",
@@ -1506,6 +1517,7 @@ fn needs_the_owner(
         low_disk,
         github_sign_in: None,
         no_lander,
+        planned_commands: Vec::new(),
     })
 }
 
@@ -1718,8 +1730,14 @@ pub fn status(
         .and_then(|run| StrandedRun::of(run, store::SCHEMA_VERSION));
     let needs_the_owner = part("needs_the_owner", || {
         let no_lander = no_lander::no_landers(store, landers, run.as_ref())?;
-        needs_the_owner(store, stranded_run, disk.needs_owner(), no_lander)
+        let went_wrong = planned::went_wrong(store)?;
+        let needs = needs_the_owner(store, stranded_run, disk.needs_owner(), no_lander)?;
+        anyhow::Ok(NeedsTheOwner {
+            planned_commands: went_wrong,
+            ..needs
+        })
     })?;
+    let planned_commands = planned::not_ended(store)?;
     let broken_branch = tracker::broken_branch(store.sql()?)?;
     let mut waits = part("waits", || waits(store, now))?;
     let since = match (since, &run) {
@@ -1836,6 +1854,7 @@ pub fn status(
         held_by_hand: holds.by_hand,
         outside_hours: holds.by_hours,
         run,
+        planned_commands,
         unit_scopes: landers
             .scopes
             .map(lane::Scopes::unit_scope_names)
@@ -2226,8 +2245,9 @@ pub fn wait_for_news(
     wait: SignedDuration,
     clock: &dyn Clock,
     tiers: &BTreeMap<NewsKind, Tier>,
+    between_looks: &dyn Fn(),
 ) -> anyhow::Result<NewsShown> {
-    wait_until_news_or_superseded(store, None, after, wait, clock, tiers)
+    wait_until_news_or_superseded(store, None, after, wait, clock, tiers, between_looks)
 }
 
 pub fn wait_for_news_as(
@@ -2237,14 +2257,21 @@ pub fn wait_for_news_as(
     wait: SignedDuration,
     clock: &dyn Clock,
     tiers: &BTreeMap<NewsKind, Tier>,
+    between_looks: &dyn Fn(),
 ) -> anyhow::Result<NewsShown> {
     let now = clock.now();
     let until = now.checked_add(wait)?;
     match tracker::Attendance::new(store).wait(name, until, now)? {
         OverseerWait::SupersededBy(by) => Ok(NewsShown::superseded(after, by)),
-        OverseerWait::Recorded | OverseerWait::NoRunToAttend => {
-            wait_until_news_or_superseded(store, Some(name), after, wait, clock, tiers)
-        }
+        OverseerWait::Recorded | OverseerWait::NoRunToAttend => wait_until_news_or_superseded(
+            store,
+            Some(name),
+            after,
+            wait,
+            clock,
+            tiers,
+            between_looks,
+        ),
     }
 }
 
@@ -2255,6 +2282,7 @@ fn wait_until_news_or_superseded(
     wait: SignedDuration,
     clock: &dyn Clock,
     tiers: &BTreeMap<NewsKind, Tier>,
+    between_looks: &dyn Fn(),
 ) -> anyhow::Result<NewsShown> {
     let started = clock.now();
     loop {
@@ -2270,6 +2298,7 @@ fn wait_until_news_or_superseded(
             return Ok(shown);
         }
         clock.sleep(NEWS_POLL.min(left));
+        between_looks();
     }
 }
 

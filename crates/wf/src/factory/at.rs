@@ -9,12 +9,12 @@ use clap::{CommandFactory, FromArgMatches};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp, Unit};
 use lane::Clock;
-use machines::Machine;
 use machines::planned_command::{Event, State};
 use os::{Observed, Os, TimedCommand};
 use store::Store;
 use tracker::{Acting, OWNER_ACTOR, PlannedCommand, PlannedCommands};
 
+use super::planned_checks::{AtItsTime, UP_NEEDS_THE_MAIN_CHECKOUT};
 use super::{Factory, SystemClock};
 use crate::cli::{AtArgs, AtCommand, FactoryCli, FactoryCommand, PlanArgs};
 use crate::commands::open_store_as_it_stands;
@@ -69,13 +69,24 @@ impl Factory {
             (None, Some(plan)) => {
                 let dir = match crate::logging::main_checkout() {
                     Ok(root) => root,
-                    Err(_) => std::env::current_dir()?,
+                    Err(why) => {
+                        let to_plan = self.words_to_plan(plan)?;
+                        if matches!(to_plan.command, FactoryCommand::Up(_)) {
+                            return Err(anyhow::Error::new(why)
+                                .context(UP_NEEDS_THE_MAIN_CHECKOUT)
+                                .context(would_be_refused(&plan.words)));
+                        }
+                        std::env::current_dir()?
+                    }
                 };
                 let program = self.installed_command(&dir)?;
                 out.show(&self.plan_command(&ground, plan, acting, (&program, &dir))?)?;
             }
             (Some(AtCommand::Cancel { id, .. }), _) => {
                 out.show(&PlannedMoved(cancel(&ground, *id, acting)?))?;
+            }
+            (Some(AtCommand::Dismiss { id, .. }), _) => {
+                out.show(&PlannedMoved(dismiss(&ground, *id, acting)?))?;
             }
             (Some(AtCommand::Run { id }), _) => {
                 let exe = Factory::exe()?;
@@ -88,8 +99,12 @@ impl Factory {
                         false => Err(status.to_string()),
                     })
                 })?;
-                let (Ran::Ended(command) | Ran::NotToBeRun(command)) = ran;
-                out.show(&PlannedMoved(command))?;
+                match ran {
+                    Ran::Ended(command) if command.state == State::Failed => {}
+                    Ran::Ended(command) | Ran::NotToBeRun(command) => {
+                        out.show(&PlannedMoved(command))?;
+                    }
+                }
             }
             (Some(AtCommand::List), _) | (None, None) => out.show(&list(&ground)?)?,
         }
@@ -119,7 +134,7 @@ impl Factory {
         acting: &Acting,
         (program, dir): (&Path, &Path),
     ) -> anyhow::Result<PlannedLine> {
-        let words = self.words_to_plan(args)?;
+        let ToPlan { words, command } = self.words_to_plan(args)?;
         if let Some(refused) = crate::up::no_manager_for(
             ground.os,
             "at",
@@ -135,6 +150,31 @@ impl Factory {
             .and_then(|at| at.map(up_to_a_whole_second).transpose())
             .context("cannot place the time")?
             .context("a planned command needs a time")?;
+        if at <= now {
+            return Err(tracker::Error::PlannedForThePast(at).into());
+        }
+        let note = command.owner_act().map_or("", |act| act.note);
+        let runs_as = Acting::new(
+            acting.name(),
+            if note.trim().is_empty() {
+                &args.note
+            } else {
+                note
+            },
+        )?;
+        let assumed = self
+            .refused_or_assumed(
+                &command,
+                &AtItsTime {
+                    os: ground.os,
+                    state_dir: ground.state_dir,
+                    root: dir,
+                    now,
+                    at,
+                    acting: &runs_as,
+                },
+            )
+            .with_context(|| would_be_refused(&args.words))?;
         let mut store = ground.open()?;
         let planned = PlannedCommands::new(&mut store)
             .acting(acting)
@@ -172,15 +212,23 @@ impl Factory {
         if let Err(error) = set {
             PlannedCommands::new(&mut store).end(
                 id,
-                Event::CannotStart,
+                Event::Cancel,
                 &format!("its timer could not be set: {error:#}"),
                 ground.clock.now(),
             )?;
             ground.forget(&store, id);
             return Err(error.context("nothing is planned: its timer could not be set"));
         }
+        let same = without_its_note(&planned.words);
+        let in_place_of = PlannedCommands::new(&mut store).planned_again(
+            &planned,
+            |words| without_its_note(words) == same,
+            ground.clock.now(),
+        )?;
         Ok(PlannedLine {
             command: planned,
+            assumed,
+            in_place_of,
             output,
             lingering: ground.os.lingering(),
         })
@@ -214,17 +262,19 @@ impl Factory {
         self
     }
 
-    fn words_to_plan(&self, args: &PlanArgs) -> anyhow::Result<Vec<String>> {
-        let said = lane::shell_join(&args.words);
+    pub(super) fn read_words(&self, words: &[String]) -> Result<clap::ArgMatches, clap::Error> {
         let named = || FactoryCli::command().name(self.name.clone());
-        let words = std::iter::once(&self.name).chain(&args.words);
-        let matches = self
-            .asked(named(), named, words.map(OsString::from))
-            .map_err(|refused| {
-                let refused = refused.to_string();
-                let why = refused.strip_prefix("error: ").unwrap_or(&refused).trim();
-                anyhow::anyhow!("nothing is planned, as {said} cannot be run: {why}")
-            })?;
+        let words = std::iter::once(&self.name).chain(words);
+        self.asked(named(), named, words.map(OsString::from))
+    }
+
+    fn words_to_plan(&self, args: &PlanArgs) -> anyhow::Result<ToPlan> {
+        let said = lane::shell_join(&args.words);
+        let matches = self.read_words(&args.words).map_err(|refused| {
+            let refused = refused.to_string();
+            let why = refused.strip_prefix("error: ").unwrap_or(&refused).trim();
+            anyhow::anyhow!("nothing is planned, as {said} cannot be run: {why}")
+        })?;
         for (option, id) in [
             ("--state-dir", "state_dir"),
             ("--by", "by"),
@@ -272,8 +322,42 @@ impl Factory {
                 [String::from("--note"), args.note.clone()],
             );
         }
-        Ok(words)
+        Ok(ToPlan {
+            words,
+            command: cli.command,
+        })
     }
+}
+
+struct ToPlan {
+    words: Vec<String>,
+    command: FactoryCommand,
+}
+
+fn would_be_refused(words: &[String]) -> String {
+    format!(
+        "nothing is planned, as {} would be refused",
+        lane::shell_join(words)
+    )
+}
+
+fn without_its_note(words: &[String]) -> Vec<&str> {
+    let mut kept = Vec::new();
+    let mut words = words.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        match word {
+            "--" => {
+                kept.push(word);
+                kept.extend(words.by_ref());
+            }
+            "--note" | "--why" => {
+                words.next();
+            }
+            _ if word.starts_with("--note=") || word.starts_with("--why=") => {}
+            _ => kept.push(word),
+        }
+    }
+    kept
 }
 
 fn up_to_a_whole_second(at: Timestamp) -> Result<Timestamp, jiff::Error> {
@@ -309,6 +393,17 @@ pub(super) fn cancel(
     Ok(cancelled)
 }
 
+pub(super) fn dismiss(
+    ground: &Ground<'_>,
+    id: i64,
+    acting: &Acting,
+) -> anyhow::Result<PlannedCommand> {
+    let mut store = ground.open()?;
+    Ok(PlannedCommands::new(&mut store)
+        .acting(acting)
+        .dismiss(id, ground.clock.now())?)
+}
+
 type Execute<'a> = &'a mut dyn FnMut(&PlannedCommand) -> std::io::Result<Result<(), String>>;
 
 pub(super) fn run_planned(
@@ -328,7 +423,7 @@ pub(super) fn run_planned(
         }
         let Some(started) = commands.start(id, ground.clock.now())? else {
             let stands = commands.get(id)?;
-            if stands.state.is_final() {
+            if stands.state.has_ended() {
                 ground.forget(&store, id);
             }
             return Ok(Ran::NotToBeRun(stands));
@@ -354,30 +449,49 @@ pub(super) fn run_planned(
     Ok(Ran::Ended(ended))
 }
 
+pub(super) fn settle(ground: &Ground<'_>, store: &mut Store) -> anyhow::Result<()> {
+    for command in PlannedCommands::new(store).all()? {
+        if let Some((event, why)) = what_became_of(ground, store, &command)? {
+            let mut commands = PlannedCommands::new(store);
+            let ended = commands.end(command.id, event, &why, ground.clock.now())?;
+            if ended.is_some() {
+                ground.forget(store, command.id);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn settle_or_warn(state_dir: &Path, store: &mut Store) {
+    let settled = std::path::absolute(state_dir)
+        .map_err(anyhow::Error::from)
+        .and_then(|state_dir| {
+            let ground = Ground {
+                os: &crate::up::systemd().with_read_limits(crate::status::SERVICE_READS),
+                clock: &super::SystemClock,
+                state_dir: &state_dir,
+            };
+            settle(&ground, store)
+        });
+    if let Err(error) = settled {
+        tracing::warn!(name: "at.not_settled", why = format!("{error:#}"), "at.not_settled: a planned command whose process is gone may still be shown as planned or running");
+    }
+}
+
 pub(super) fn list(ground: &Ground<'_>) -> anyhow::Result<PlannedTable> {
     let mut store = ground.open()?;
-    let all = PlannedCommands::new(&mut store).all()?;
-    let mut listed = Vec::new();
-    for command in all {
-        let id = command.id;
-        let command = match what_became_of(ground, &store, &command)? {
-            None => command,
-            Some((event, why)) => {
-                let mut commands = PlannedCommands::new(&mut store);
-                let ended = commands.end(id, event, &why, ground.clock.now())?;
-                let now_stands = commands.get(id)?;
-                if ended.is_some() {
-                    ground.forget(&store, id);
-                }
-                now_stands
+    settle(ground, &mut store)?;
+    let listed = PlannedCommands::new(&mut store)
+        .all()?
+        .into_iter()
+        .map(|command| {
+            let output = planned_output(ground.state_dir, command.id);
+            ListedCommand {
+                command,
+                output: output.exists().then_some(output),
             }
-        };
-        let output = planned_output(ground.state_dir, id);
-        listed.push(ListedCommand {
-            command,
-            output: output.exists().then_some(output),
-        });
-    }
+        })
+        .collect();
     Ok(PlannedTable(listed))
 }
 
@@ -402,9 +516,10 @@ fn what_became_of(
             Event::CannotStart,
             String::from("the factory's command did not get as far as starting it"),
         )),
-        (_, Observed::Absent | Observed::NotStarted) if command.is_too_late(now) => {
-            Some((Event::TooLate, tracker::too_late(command, now)))
-        }
+        (_, Observed::Absent | Observed::NotStarted) if command.is_too_late(now) => Some((
+            Event::TooLate,
+            tracker::too_late(command, tracker::NotRun::NothingStartedIt, now),
+        )),
         _ => None,
     })
 }

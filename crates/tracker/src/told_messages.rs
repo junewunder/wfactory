@@ -14,6 +14,16 @@ use crate::{Acting, Error, OWNER_ACTOR, OwnerAction, TRACKER_ACTOR, UnitId, fenc
 
 pub const LONGEST_MESSAGE_BYTES: usize = 8 * 1024;
 
+pub fn check_message(text: &str) -> Result<(), Error> {
+    if text.trim().is_empty() {
+        return Err(Error::EmptyMessage);
+    }
+    if text.len() > LONGEST_MESSAGE_BYTES {
+        return Err(Error::MessageTooLong { bytes: text.len() });
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ToSession {
     pub unit: UnitId,
@@ -246,12 +256,7 @@ impl<'store> ToldMessages<'store> {
         acting: &Acting,
         now: Timestamp,
     ) -> Result<ToldMessage, Error> {
-        if text.trim().is_empty() {
-            return Err(Error::EmptyMessage);
-        }
-        if text.len() > LONGEST_MESSAGE_BYTES {
-            return Err(Error::MessageTooLong { bytes: text.len() });
-        }
+        check_message(text)?;
         let mut change = self.store.change()?;
         let stood = UnitStood::read(change.sql(), unit)?;
         let found = load(change.sql(), unit)?;

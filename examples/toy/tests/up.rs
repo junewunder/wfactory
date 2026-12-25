@@ -1703,6 +1703,23 @@ fn a_timer_runs_planned_commands_with_the_variables_of_the_shell_that_planned_th
     assert_eq!(failed["state"], "failed", "{failed}");
     let said = std::fs::read_to_string(failed["output"].as_str().unwrap()).unwrap();
     assert!(said.contains("error: "), "{said}");
+    let waits = kept.toy(&["status"]).output().unwrap();
+    let waits = String::from_utf8(waits.stdout).unwrap();
+    assert!(
+        waits.contains("planned command 2 (resize 99 1 2) failed at "),
+        "{waits}"
+    );
+    assert!(waits.contains("    | error: "), "{waits}");
+    let told = kept.json(&["news", "--since", "10m"]).to_string();
+    assert_eq!(
+        told.matches("\"planned_command_failed\"").count(),
+        1,
+        "{told}"
+    );
+    kept.json(&["at", "dismiss", "2", "--note", "there is no unit 99"]);
+    let waits = kept.toy(&["status"]).output().unwrap();
+    let waits = String::from_utf8(waits.stdout).unwrap();
+    assert!(!waits.contains("planned command 2"), "{waits}");
     let opened = planned(3);
     let said = std::fs::read_to_string(opened["output"].as_str().unwrap()).unwrap();
     assert_eq!(opened["state"], "done", "{opened}: {said}");

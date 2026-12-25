@@ -321,6 +321,11 @@ pub fn keep_started_with(
     Ok(())
 }
 
+pub fn check_new_settings(new: &[NewSetting]) -> Result<(), Error> {
+    new.iter()
+        .try_for_each(|setting| refuse_no_model_name(&setting.value))
+}
+
 fn refuse_no_model_name(value: &SettingValue) -> Result<(), Error> {
     match value {
         SettingValue::Model(model)
@@ -345,9 +350,7 @@ impl Runs<'_> {
         new: &[NewSetting],
         now: Timestamp,
     ) -> Result<SettingsChanged, Error> {
-        for setting in new {
-            refuse_no_model_name(&setting.value)?;
-        }
+        check_new_settings(new)?;
         self.change_settings(set_for, OwnerAction::SetSettings, |conn, acting, place| {
             if let SettingPlace::Unit(id) = place {
                 let unit = load(conn, *id)?;
