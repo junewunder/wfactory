@@ -40,6 +40,10 @@ impl Unlanded {
     pub fn could_land_since(&self) -> Timestamp {
         could_land_since(self.passed_at, self.reviewed_at)
     }
+
+    pub fn handed_over_at(&self) -> Timestamp {
+        could_land_since(self.waits_since, self.reviewed_at)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

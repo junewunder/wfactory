@@ -83,6 +83,7 @@ impl Factory {
         .with_scopes(self.scoped.as_ref())
         .questions_take_defaults_after(*self.questions_take_defaults_after)
         .landings_stall_after(self.landing_limit())
+        .landings_move(self.repo(root.clone()))
         .looking_for_merges({
             let state_dir = std::path::absolute(state_dir)?;
             let (gh, repo) = (self.gh.clone(), self.repo(root.clone()));

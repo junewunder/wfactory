@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
 use machines::unit::{Event, State};
@@ -5,13 +7,15 @@ use rusqlite::{Connection, OptionalExtension, params};
 use store::Store;
 use tracker::{LandingWatch, PULL_REQUEST_LANDED_STEP, Run, StalledLanding, WAIT_STEP};
 
-use crate::Error;
+use crate::git::Git;
 use crate::pull_request::STACK_LANDER_PR_PROBE;
 use crate::unlanded::{Unlanded, not_over, unlanded};
+use crate::{DEFAULT_GIT_LIMIT, Error, Repo};
 
 const RUN_KEEPS_THE_STACK_LANDER: &str = "the run keeps the stack lander itself now";
 const NOTHING_WAITS: &str = "no late pull request is left for a stack lander";
 const ONE_LANDED: &str = "a pull request landed";
+const BASE_MOVED: &str = "a new commit arrived on the branch pull requests land on";
 
 struct ForTheStackLander {
     unlanded: Unlanded,
@@ -109,6 +113,27 @@ fn last_landing(conn: &Connection) -> Result<Option<Timestamp>, Error> {
     Ok(merged.max(landed_unasked))
 }
 
+pub fn base_last_moved(base: &Repo, limit: Duration) -> Result<Option<Timestamp>, Error> {
+    let tracking = format!("refs/remotes/{}/{}", base.remote, base.branch);
+    let newest_move = Git::limited_to(limit).run(
+        &base.root,
+        &[
+            "reflog",
+            "show",
+            "-1",
+            "--date=unix",
+            "--format=%gd",
+            &tracking,
+        ],
+    )?;
+    Ok(moved_at(&newest_move))
+}
+
+fn moved_at(newest_move: &str) -> Option<Timestamp> {
+    let (_, at) = newest_move.trim().strip_suffix('}')?.rsplit_once("@{")?;
+    Timestamp::from_second(at.parse().ok()?).ok()
+}
+
 pub fn last_landing_of_any(store: &Store) -> Result<Option<Timestamp>, Error> {
     let conn = store.sql()?;
     let with_no_pull_request: Option<i64> = conn
@@ -151,10 +176,24 @@ fn says(waiting: &[ForTheStackLander], oldest: &Unlanded, limit: SignedDuration)
     )
 }
 
+fn known_not_landed(
+    waiting: &[ForTheStackLander],
+    since: Timestamp,
+    limit: SignedDuration,
+) -> bool {
+    let mut asked = waiting.iter().filter(|one| one.asks_github).peekable();
+    asked.peek().is_some()
+        && asked.all(|one| {
+            one.not_merged_at
+                .is_some_and(|at| at.duration_since(since) >= limit)
+        })
+}
+
 pub(crate) fn watch_landings(
     store: &mut Store,
     run: &Run,
     limit: SignedDuration,
+    base: Option<&Repo>,
     now: Timestamp,
 ) -> Result<(), Error> {
     let stalled = tracker::stalled_landing(store.sql()?, run.id)?;
@@ -166,29 +205,39 @@ pub(crate) fn watch_landings(
     }
     let waiting = waiting_for_the_stack_lander(store, now)?;
     let landed = last_landing(store.sql()?)?;
+    let base_moved = || match base {
+        Some(base) => base_last_moved(base, DEFAULT_GIT_LIMIT),
+        None => Ok(None),
+    };
     if let Some(stalled) = stalled {
-        if landed.is_some_and(|landed| landed > stalled.since) {
+        let is_new = |landed: Option<Timestamp>| landed.is_some_and(|at| at > stalled.since);
+        if is_new(landed) {
             LandingWatch::new(store).resume(run.id, ONE_LANDED, now)?;
         } else if waiting.is_empty() && !a_late_one_is_left_for_the_stack_lander(store, limit, now)?
         {
             LandingWatch::new(store).resume(run.id, NOTHING_WAITS, now)?;
+        } else if is_new(base_moved()?) {
+            LandingWatch::new(store).resume(run.id, BASE_MOVED, now)?;
         }
         return Ok(());
     }
-    let Some(oldest) = waiting.first().map(|first| &first.unlanded) else {
+    let Some(oldest) = waiting
+        .iter()
+        .map(|one| &one.unlanded)
+        .min_by_key(|unlanded| (unlanded.handed_over_at(), unlanded.unit))
+    else {
         return Ok(());
     };
     let since = landed
         .into_iter()
-        .chain([oldest.could_land_since()])
+        .chain([oldest.handed_over_at()])
         .fold(run.started_at, Timestamp::max);
-    let mut asked = waiting.iter().filter(|one| one.asks_github).peekable();
-    let known_not_landed = asked.peek().is_some()
-        && asked.all(|one| {
-            one.not_merged_at
-                .is_some_and(|at| at.duration_since(since) >= limit)
-        });
-    if known_not_landed {
+    if !known_not_landed(&waiting, since, limit) {
+        return Ok(());
+    }
+    let moved = base_moved()?;
+    let since = moved.map_or(since, |moved| moved.max(since));
+    if known_not_landed(&waiting, since, limit) {
         let says = says(&waiting, oldest, limit);
         LandingWatch::new(store).stall(run.id, &StalledLanding { since, says }, now)?;
     }

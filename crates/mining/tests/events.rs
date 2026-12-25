@@ -346,6 +346,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "stack_lander.toolchain_not_kept",
     "stack_lander.toolchain_unknown",
     "stack_lander.waits_for_another",
+    "status.base_moves_unread",
     "status.claim_hold_unread",
     "status.disk_reading_not_kept",
     "status.lander_unread",
