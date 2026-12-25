@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use jiff::Timestamp;
@@ -7,7 +8,7 @@ use machines::job::State as JobState;
 use machines::opened_session::State;
 use os::{Observed, Process};
 use store::Store;
-use tracker::{FirstLook, LastLook, LastLooks, Left, LeftBy, LeftChanged, OpenedSession};
+use tracker::{Content, FirstLook, LastLook, LastLooks, Left, LeftBy, LeftChanged, OpenedSession};
 
 use crate::commands::{DATABASE_FILE, open_store};
 use crate::first_look::ChangedBefore;
@@ -34,6 +35,7 @@ pub(crate) struct LeftHere {
     pub as_it_left_them: Vec<PathBuf>,
     pub changed_since: Vec<PathBuf>,
     pub perhaps_older: Vec<PathBuf>,
+    pub perhaps_older_and_changed_since: Vec<PathBuf>,
     pub commits_on_no_remote: usize,
     pub running_jobs: Vec<JobId>,
 }
@@ -43,6 +45,7 @@ impl LeftHere {
         self.as_it_left_them.is_empty()
             && self.changed_since.is_empty()
             && self.perhaps_older.is_empty()
+            && self.perhaps_older_and_changed_since.is_empty()
             && self.commits_on_no_remote == 0
             && self.running_jobs.is_empty()
     }
@@ -89,9 +92,13 @@ fn look_last(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
         jobs: running_jobs_of(&store, event, &session)?,
         at,
     };
-    let is_anothers =
-        tracker::last_look(store.sql()?, &tree.top)?.is_some_and(|last| last.session != session.id);
-    if is_anothers && leaves_nothing(&left, &tree, &session, first.as_ref())? {
+    let anothers =
+        tracker::last_look(store.sql()?, &tree.top)?.filter(|last| last.session != session.id);
+    if let Some(anothers) = anothers
+        && !leaves_files(&store, &tree, &left, &anothers)?
+        && left.jobs.is_empty()
+        && commits_on_no_remote(&tree, &session, first.as_ref(), left.head.as_deref(), at)? == 0
+    {
         return Ok(Answer::Nothing);
     }
     LastLooks::new(&mut store).keep(session.id, &left)?;
@@ -148,6 +155,7 @@ fn running_jobs_of(
         .into_iter()
         .filter(|job| {
             may_run(job.state)
+                && job.launched_at >= session.started_at
                 && job
                     .tag
                     .as_deref()
@@ -164,19 +172,38 @@ fn may_run(state: JobState) -> bool {
     !state.is_final() && state != JobState::Stopping
 }
 
-fn leaves_nothing(
-    left: &Left,
+fn leaves_files(
+    store: &Store,
     tree: &WorkTree,
-    session: &OpenedSession,
-    first: Option<&FirstLook>,
+    left: &Left,
+    anothers: &LastLook,
 ) -> anyhow::Result<bool> {
-    let left_files = left
+    if left
         .changed
         .iter()
-        .any(|changed| changed.by == LeftBy::ThatSession);
-    Ok(!left_files
-        && left.jobs.is_empty()
-        && commits_on_no_remote(tree, session, first, left.head.as_deref(), left.at)? == 0)
+        .any(|changed| changed.by == LeftBy::ThatSession)
+    {
+        return Ok(true);
+    }
+    let not_known: Vec<PathBuf> = left
+        .changed
+        .iter()
+        .filter(|changed| changed.by == LeftBy::NotKnown)
+        .map(|changed| path_of(&changed.file.path))
+        .collect();
+    if not_known.is_empty() {
+        return Ok(false);
+    }
+    let kept: BTreeMap<PathBuf, Content> = tracker::left_changed(store.sql()?, anothers.id)?
+        .into_iter()
+        .map(|changed| (path_of(&changed.file.path), changed.file.content))
+        .collect();
+    let on_record: Vec<_> = not_known
+        .iter()
+        .filter_map(|place| Some((place.as_path(), kept.get(place)?)))
+        .collect();
+    Ok(on_record.len() < not_known.len()
+        || content::differ_since(tree, &on_record, anothers.looked_at)?.contains(&true))
 }
 
 fn commits_on_no_remote(
@@ -258,6 +285,7 @@ impl Kept {
             as_it_left_them: Vec::new(),
             changed_since: Vec::new(),
             perhaps_older: Vec::new(),
+            perhaps_older_and_changed_since: Vec::new(),
             commits_on_no_remote: commits_on_no_remote(
                 tree,
                 &self.session,
@@ -293,7 +321,8 @@ impl Kept {
                 (LeftBy::ThatSession, false) => left.as_it_left_them.push(place),
                 (LeftBy::ThatSession, true) => left.changed_since.push(place),
                 (LeftBy::NotKnown, false) => left.perhaps_older.push(place),
-                (LeftBy::NotKnown, true) | (LeftBy::SomeoneBefore, _) => {}
+                (LeftBy::NotKnown, true) => left.perhaps_older_and_changed_since.push(place),
+                (LeftBy::SomeoneBefore, _) => {}
             }
         }
         Ok(left)

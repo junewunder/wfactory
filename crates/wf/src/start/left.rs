@@ -42,6 +42,11 @@ fn in_words(left: &LeftHere, start: &Start) -> String {
         "may be older than it",
         "may be older than it",
     ));
+    says.extend(files(
+        &left.perhaps_older_and_changed_since,
+        "may be older than it and was changed since",
+        "may be older than it and were changed since",
+    ));
     match left.commits_on_no_remote {
         0 => {}
         1 => says.push(String::from(

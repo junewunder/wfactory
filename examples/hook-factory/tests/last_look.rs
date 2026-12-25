@@ -216,7 +216,7 @@ impl World {
         });
         self.sql("state.db")
             .execute(
-                "INSERT INTO job (id, name, tag, state, spec, launched_at) VALUES (?1, ?2, ?3, 'running', ?4, 1)",
+                "INSERT INTO job (id, name, tag, state, spec, launched_at) VALUES (?1, ?2, ?3, 'running', ?4, CAST(unixepoch('subsec') * 1000 AS INTEGER))",
                 rusqlite::params![id, name, format!("oserver.h{holder}.j{id}.r1.l600000"), spec.to_string()],
             )
             .unwrap();
@@ -372,6 +372,49 @@ fn files_of_a_session_whose_start_nobody_heard_are_not_called_its_own() {
 }
 
 #[test]
+fn a_new_file_in_a_folder_that_was_untracked_is_named_whatever_was_left_before() {
+    let world = World::new();
+    let repo = world.repo();
+    world.starts(EARLIER);
+    write(&repo, "one", "left\n");
+    world.ends(EARLIER);
+    write(&repo, "drafts/theirs", "the person's\n");
+    world.starts("the-writer");
+    write(&repo, "drafts/plan.md", "left\n");
+    world.stops("the-writer");
+    world.ends("the-writer");
+    let told = world.starts(IDLE);
+    assert!(
+        told.ends_with(" ago. 1 uncommitted file may be older than it: drafts/plan.md."),
+        "{told}"
+    );
+    write(&repo, "drafts/plan.md", "again\n");
+    let told = world.starts(NEXT);
+    assert!(
+        told.ends_with(
+            " ago. 1 uncommitted file may be older than it and was changed since: drafts/plan.md."
+        ),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_session_whose_start_nobody_heard_hides_an_earlier_one_only_with_a_file_not_on_record() {
+    let world = World::new();
+    let repo = world.repo();
+    world.starts(EARLIER);
+    write(&repo, "one", "left\n");
+    world.ends(EARLIER);
+    world.stops(IDLE);
+    let told = world.starts(NEXT);
+    assert!(told.contains(" as it left it: one."), "{told}");
+    write(&repo, "one", "again\n");
+    world.stops("unheard");
+    let told = world.starts(NEXT);
+    assert!(told.contains(" may be older than it: one."), "{told}");
+}
+
+#[test]
 fn commits_made_during_the_session_count_until_a_remote_branch_holds_them() {
     let world = World::new();
     let repo = world.repo();
@@ -438,6 +481,30 @@ fn a_job_started_after_a_clear_is_that_sessions_though_its_server_is_older() {
     let told = world.starts(NEXT);
     assert!(
         told.starts_with(OPEN) && told.ends_with(" Its job 41 still runs."),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_job_started_before_a_clear_is_not_the_next_sessions_and_hides_nothing() {
+    let world = World::new();
+    let pid = std::process::id().to_string();
+    let within_the_app = || {
+        let mut command = world.command(&["hook", "claude-code"]);
+        command.env("CLAUDE_PID", &pid);
+        command
+    };
+    world.told_by(within_the_app, EARLIER, "startup");
+    write(&world.repo(), "one", "left\n");
+    world.runs_a_job_of(EARLIER, 41);
+    world.hook_of(within_the_app(), EARLIER, "Stop", &json!({}));
+    let cleared = json!({"reason": "clear"});
+    world.hook_of(within_the_app(), EARLIER, "SessionEnd", &cleared);
+    world.told_by(within_the_app, IDLE, "clear");
+    world.hook_of(within_the_app(), IDLE, "Stop", &json!({}));
+    let told = world.starts(NEXT);
+    assert!(
+        told.starts_with(ENDED) && told.ends_with(" as it left it: one. Its job 41 still runs."),
         "{told}"
     );
 }

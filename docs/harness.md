@@ -761,13 +761,16 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A text over `Factory::start_text_bytes` loses its lines of lowest rank first, and the start waits less than a second: a line left out for either reason, or since it failed, is named in the text.
      A function of the factory's own runs git through what it is given, which reaches no remote and stops git when the time is over.
    - a session that cannot know whose uncommitted files it finds → `Factory::start_line` with `wf::start::LEFT`, and `wf::first_look::HANDLER` and `wf::last_look::HANDLER` on `Factory::on_hook`.
-     At each stop and at the end of a session someone opened, the second handler keeps the `HEAD`, each uncommitted file with git's hash of it, and the jobs the session's tool server has running.
+     At each stop and at the end of a session someone opened, the second handler keeps the `HEAD`, each uncommitted file with git's hash of it, and the running jobs its tool server started since the session began.
      One such look is kept for each work tree: a later one replaces it, unless it is another session's that left nothing itself.
+     A file that may be older than that other session counts as left by it, unless the look already kept has the file with the same content.
      The line says what is still so: which files are as that session left them, which were changed since, how many commits made during it are on no remote branch, and which of its jobs run.
      It says when that session last stopped, and whether it is still open.
      A file is told by its content, so one written again with the same content is as it was left.
      What somebody else changed while that session was open, before its last stop, counts as left by it.
-     What was uncommitted before that session began is not named, and without the record of `first_look` a file is only said to be perhaps older.
+     What was uncommitted before that session began is not named.
+     A file is only said to be perhaps older where nobody can tell: without the whole record of `first_look`, and when it is new in a folder that was already untracked.
+     When such a file was changed after the session's last stop, the line says that too.
      A commit counts by `HEAD`'s reflog in that work tree while a local branch holds it, so a person's own commit made there meanwhile counts too, and in a repository with no remote none does.
      Only the work tree the session's folder is in at the stop is looked at.
      A command the session left running in its own shell is no job and is not named.
