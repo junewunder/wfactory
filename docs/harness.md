@@ -463,6 +463,12 @@ Everything it promises nothing about is the factory's own Rust.
   Tracked files, uncommitted work, gathered inputs and files a `place` step put in the tree stay.
   Before such a unit resumes, `Factory::prepare` runs again on its tree.
   An ignored file that a program or session made and still needs after a wait is gone, so have `prepare` make it.
+  For ignored files the project needs from the main checkout, `prepare` calls `link` on its `PrepareTree` for data nobody writes, or `copy` for files a session may write, as in `.prepare(|tree| tree.copy(&["settings.local"]))`.
+  Each call puts the files in place afresh, over an ignored file already there.
+  A path git tracks or does not ignore is refused, and so is a missing one unless named with `link_if_there` or `copy_if_there`.
+  Where the ignore rule matches folders only, as `data/` does, `link` makes the folder and links what it holds, so an entry added to the main checkout's folder later is not seen.
+  A fenced check or build cannot see the main checkout, so in its tree `link` makes a private copy, as `copy` does.
+  What `prepare` brings in is not part of the key of such a check or build, so a change to it alone does not run one again.
   Running jobs keep going.
   `clean`, for a factory that is not running, removes what lanes keep between units, so `prepare` runs again there too on the trees of waiting units.
 - A branch on the remote is deleted only where the factory asked for it or the owner ran `remote-branches --yes`, and only while it holds nothing but what wf pushed there and landed.

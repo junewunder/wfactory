@@ -1,4 +1,6 @@
+use std::collections::BTreeSet;
 use std::io::Read;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -9,6 +11,8 @@ use wait_timeout::ChildExt;
 use crate::stale_lock::TreesOf;
 
 const GIT_PROGRAM: &str = "git";
+const TAKEN_AS_IT_IS: &[u8] = b"./";
+const NONE_IGNORED: i32 = 1;
 const NO_SUCH_ISSUE: &str = "could not resolve to an issue";
 
 #[derive(Clone, Copy)]
@@ -282,6 +286,37 @@ impl Git<'_> {
 
     pub fn is_clean(&self, dir: &Path) -> Result<bool, ToolError> {
         Ok(self.run(dir, &["status", "--porcelain"])?.is_empty())
+    }
+
+    pub(crate) fn ignored(
+        &self,
+        dir: &Path,
+        paths: &[PathBuf],
+    ) -> Result<BTreeSet<PathBuf>, ToolError> {
+        let args = ["check-ignore", "-z", "--stdin"];
+        let mut asked = Vec::new();
+        for path in paths {
+            asked.extend_from_slice(TAKEN_AS_IT_IS);
+            asked.extend_from_slice(path.as_os_str().as_bytes());
+            asked.push(0);
+        }
+        let env = [("GIT_TERMINAL_PROMPT", "0")];
+        let ran = ran_bytes(Tool::git(), dir, &args, self.limit, &env, Some(&asked))?;
+        tracing::debug!(name: "git.run", args = shown(&args), dir = %dir.display(), code = ran.code, "git.run");
+        if !matches!(ran.code, Some(0 | NONE_IGNORED)) {
+            let ran = Ran {
+                code: ran.code,
+                stdout: String::new(),
+                stderr: String::from_utf8_lossy(&ran.stderr).into_owned(),
+            };
+            return Err(failed(dir, &args, &ran));
+        }
+        Ok(ran
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter_map(|name| name.strip_prefix(TAKEN_AS_IT_IS))
+            .map(|name| PathBuf::from(std::ffi::OsString::from_vec(name.to_vec())))
+            .collect())
     }
 
     pub fn restore(&self, dir: &Path, commit: &str) -> Result<(), ToolError> {
