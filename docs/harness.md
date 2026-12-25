@@ -409,7 +409,9 @@ Everything it promises nothing about is the factory's own Rust.
 - An attempt that ends without landing keeps a cause beside its note, and `status` counts how often a unit got stuck for the same one.
   A program names its own with `cx.name_cause` before it returns `Outcome::Cant` or `Outcome::HandedBack`.
   wf carries the name and never reads it, so keep it short and the same each time: details belong in the note.
-  A cause wf can tell itself wins over it.
+  A cause wf can tell itself wins over it, such as a store lock or rounds that ran out.
+  An ending that wf's own code returns always has a cause, such as `repair changed nothing`, `repair lost`, `issue closed` or `claimed elsewhere`, and there the program's name wins if it gave one.
+  Two or more units stuck for the same cause are listed together in `status`, under a line that counts them.
   Before a session starts, wf looks for the program of each check in its `may_run`, and when one is missing the unit gets stuck with no session spent, for a cause that names the check and the program.
   A program given by a path in the work tree is not looked for, since the session may be about to write it.
   A gate whose check could not be launched ends the attempt with the same cause.

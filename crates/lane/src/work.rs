@@ -11,6 +11,7 @@ use store::Store;
 use tracker::{Claim, LaneWaits, QueueCap, Resume, Tracker, Unit, UnitId, Wait, WaitsOn};
 
 use crate::claim_hold::{ClaimHolds, claim_holds};
+use crate::ending::EndedBy;
 use crate::git::Git;
 use crate::issues::{Listed, PassedOver};
 use crate::left_behind::{
@@ -1149,7 +1150,13 @@ fn hand_back_held_outside_labels(setup: &mut Setup<'_>) -> Result<(), Error> {
             continue;
         }
         let now = setup.clock.now();
-        let unit = Tracker::new(setup.store).let_go(claim.unit.id, claim.attempt, &reason, now)?;
+        let unit = Tracker::new(setup.store).let_go_with_cause(
+            claim.unit.id,
+            claim.attempt,
+            &reason,
+            EndedBy::OutsideLabels.into(),
+            now,
+        )?;
         tracing::info!(
             name: "lane.handed_back_outside_labels",
             holder = setup.settings.holder,

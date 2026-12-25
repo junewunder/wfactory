@@ -7,13 +7,14 @@ mod support;
 use std::time::Duration;
 
 use lane::{
-    Clock, Cx, FIX_HEADING, FixGate, Mode, OWNER_PR_PROBE, Outcome, PR_PROBE, Stop, WordsFrom,
+    Clock, Cx, FIX_HEADING, FixGate, Merges, Mode, OWNER_PR_PROBE, Outcome, PR_PROBE, Stop,
+    WordsFrom,
 };
 use machines::unit::State;
 use pull_requests::{
     BREAKS, EVERY, FAILED_TEST, Lane, NO_BREAKS, PASSED_TEST, RATE_LIMITED, add, gated,
-    no_breaks_check, on_pull_request, says_conflicting, stuck_on, the_owner_pushes_to_the_branch,
-    unit, waits_on,
+    lands_by_pull_request, named, no_breaks_check, on_pull_request, says_conflicting, stuck_on,
+    the_owner_pushes_to_the_branch, unit, waits_on,
 };
 use support::fake_gh::FakeGh;
 use support::{
@@ -407,7 +408,30 @@ fn a_fix_session_that_changes_nothing_ends_the_unit_instead_of_asking_github_aga
     };
     assert!(why.contains("changed nothing"), "{why}");
     assert_eq!(unit(&harness, id).state, State::Stuck);
+    assert_eq!(stuck_on(&harness, id), named("repair changed nothing"));
     assert_eq!(starts_of(&harness, "claude").len(), 2);
+}
+
+fn names_a_cause_then_waits_on_the_owner(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    cx.name_cause("gate failed");
+    lands_by_pull_request(cx, unit, Merges::Owner)
+}
+
+#[test]
+fn a_cause_the_program_named_wins_over_the_one_of_a_repair_that_changed_nothing() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let mut lane = Lane::new(&harness, &gh);
+    lane.owner_program = names_a_cause_then_waits_on_the_owner;
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    gh.checks_on_head(1, FAILED_TEST);
+    harness.plan(SessionPlan::says(lane::Submitted::Done, "looks fine to me"));
+    harness.clock.advance(EVERY);
+    lane.work(Mode::UntilEmpty);
+    assert_eq!(unit(&harness, id).state, State::Stuck);
+    assert_eq!(stuck_on(&harness, id), named("gate failed"));
 }
 
 #[test]

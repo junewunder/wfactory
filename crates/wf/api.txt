@@ -604,6 +604,7 @@ field Stop::Diverged::program: String
 field Stop::Diverged::seq: u32
 field Stop::Diverged::unit: UnitId
 field Stop::FenceLetGo::why: String
+field Stop::FenceLost::cause: Cause
 field Stop::FenceLost::why: String
 field Stop::FromAnotherBuild::began_by: String
 field Stop::FromAnotherBuild::build: os::build::Build
@@ -2048,6 +2049,7 @@ fn CallRefused::as_logged(&str) -> std::collections::BTreeSet<CallRefused>, in i
 fn CallRefused::name(self) -> &'static str, in impl CallRefused
 fn Candidate::commit(&self) -> &str, in impl Candidate
 fn Cause::brings_back() -> Cause, in impl Cause
+fn Cause::broken_base() -> Cause, in impl Cause
 fn Cause::is_machine_wide(&self) -> bool, in impl Cause
 fn Check::may_change(impl IntoIterator<Item = impl Into<String>>) -> Result<Check, lane::error::Error>, in impl Check
 fn Check::name(&self) -> &str, in impl Check
@@ -2476,9 +2478,11 @@ fn Tracker::landing_queue_full(&self, jiff::Timestamp) -> Result<Option<TakeWait
 fn Tracker::latest_checks<'c>(&self, impl IntoIterator<Item = CommitTree<'c>>) -> Result<Vec<LatestCheck>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::left_running(&self) -> Result<Vec<tracker::left_running::LeftRunning>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::let_go(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::let_go_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::list(&self, Option<UnitState>) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::list_labelled(&self, Option<UnitState>, &[String]) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::lose(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::lose_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::made_from(&self, UnitId) -> Result<Vec<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::made_like(&self, UnitId) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::max_attempts(&self) -> u32, in impl<'store> Tracker<'store>
@@ -2510,6 +2514,7 @@ fn Tracker::queued_for_work_in_flight(&self, jiff::Timestamp) -> Result<Vec<Unit
 fn Tracker::queued_unfenced(&self, &str, jiff::Timestamp) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::recall(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::refuse(&mut self, UnitId, CandidateId, &serde_json::Value, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::refuse_with_cause(&mut self, UnitId, CandidateId, &serde_json::Value, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::release(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::release_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::renew(&mut self, UnitId, u32, jiff::SignedDuration, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -2518,6 +2523,7 @@ fn Tracker::requeue_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Resu
 fn Tracker::resume(&mut self, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<tracker::waits::Resume, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::runs_on_trees(&self, &str, &[String]) -> Result<Vec<tracker::checks::RunOnTree>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::set_aside(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::set_aside_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::settle(&mut self, UnitId, &tracker::settled::ItsLanding, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::settle_merged(&mut self, &tracker::settled::SetAsideOpened, &str, jiff::Timestamp) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::show(&self, UnitId) -> Result<(Unit, Vec<Transition>), tracker::error::Error>, in impl<'store> Tracker<'store>

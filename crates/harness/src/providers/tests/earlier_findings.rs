@@ -4,6 +4,7 @@ use wf::Outcome;
 use super::support::{self, Reading, Readings, SessionPlan};
 use super::{ASKED_WHAT_ELSE, Factory, passes, stops};
 use crate::earlier_findings::GATHERED;
+use crate::issue_work::rounds::REVIEW_ROUNDS;
 use lane::{Clock, Submitted};
 
 const RINGS_TWICE: &str = "crates/bell/src/ring.rs:3 rings twice when the door is open.";
@@ -59,6 +60,23 @@ fn names_the_file(factory: &Factory) -> Vec<bool> {
         .iter()
         .map(|spec| support::prompt_of(spec).contains(GATHERED))
         .collect()
+}
+
+#[test]
+fn review_findings_left_over_when_the_rounds_ran_out_are_the_units_cause_in_the_store() {
+    let factory = Factory::new(&[], None);
+    for greeting in ["one", "two", "three", "four"] {
+        factory
+            .session(writes(greeting))
+            .session(asks_for(NEVER_LIT));
+    }
+    let settled = factory.work();
+    let Ok(Outcome::Cant { why }) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert!(why.contains(NEVER_LIT), "{why}");
+    let stuck = tracker::stuck_units(factory.harness.store().sql().unwrap()).unwrap();
+    assert_eq!(stuck[0].cause.to_string(), REVIEW_ROUNDS);
 }
 
 #[test]

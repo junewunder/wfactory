@@ -5,6 +5,7 @@ use serde::Deserialize;
 use store::Store;
 use tracker::{Claim, Fence, FencePullRequest, Tracker};
 
+use crate::ending::EndedBy;
 use crate::git::{AUTHOR, Git};
 use crate::pull_request::{LISTED_FOR_A_BRANCH, is_ancestor, open_for};
 use crate::{Error, Gh, Repo};
@@ -384,9 +385,9 @@ pub fn closes_line(repo: &str, number: u64) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Held {
+pub(crate) enum Hold {
     Held,
-    Lost { why: String },
+    Lost { by: EndedBy, why: String },
     LetGo { why: String },
 }
 
@@ -853,14 +854,14 @@ impl Site<'_> {
         attempt: u32,
         key: &str,
         fence: &mut Fence,
-    ) -> Result<Held, Error> {
+    ) -> Result<Hold, Error> {
         let branch = &fence.branch.clone();
         let mut refused = String::new();
         for _ in 0..FENCE_ROUNDS {
             let Some(tip) = self.remote_tip(branch)? else {
                 if self.push(&fence.claim, branch, None, &mut refused)? {
                     self.fetch_tip(branch)?;
-                    return Ok(Held::Held);
+                    return Ok(Hold::Held);
                 }
                 continue;
             };
@@ -869,7 +870,7 @@ impl Site<'_> {
                 if fetched == tip { tip } else { fetched }
             };
             if holds_at(&self.git, self.dir(), key, &fence.claim, &tip)? {
-                return Ok(Held::Held);
+                return Ok(Hold::Held);
             }
             if is_ancestor(&self.git, self.dir(), &tip, &fence.claim)? {
                 if self.push(&fence.claim, branch, Some(&tip), &mut refused)? {
@@ -882,12 +883,13 @@ impl Site<'_> {
                         claim = fence.claim,
                         "fence.extended"
                     );
-                    return Ok(Held::Held);
+                    return Ok(Hold::Held);
                 }
                 continue;
             }
             if let Some(open) = open_for(self.gh, &self.repo.root, branch)? {
-                return Ok(Held::Lost {
+                return Ok(Hold::Lost {
+                    by: EndedBy::ClaimedElsewhere,
                     why: format!(
                         "{branch} is held for {key} by another holder's claim, and its open pull request #{} ({}) says so: the unit is dropped, and the issue is taken again once that pull request is closed",
                         open.number, open.url
@@ -897,7 +899,8 @@ impl Site<'_> {
             let seen = self.claim_or_tip(key, &tip)?;
             let age = self.now.duration_since(seen.at);
             if age < YOUNG_CLAIM && !self.had_its_pull_request(store, branch, &seen)? {
-                return Ok(Held::Lost {
+                return Ok(Hold::Lost {
+                    by: EndedBy::ClaimedElsewhere,
                     why: young_claim(key, branch, age),
                 });
             }
@@ -924,7 +927,7 @@ impl Site<'_> {
                     claim = fence.claim,
                     "fence.taken_over"
                 );
-                return Ok(Held::Held);
+                return Ok(Hold::Held);
             }
         }
         Err(Error::FenceKeptMoving {
@@ -1017,10 +1020,10 @@ impl Site<'_> {
             .map_err(|error| gh_answer(&format!("api {path}"), &shown, error))
     }
 
-    pub(crate) fn hold(&self, store: &mut Store, claim: &Claim) -> Result<Held, Error> {
+    pub(crate) fn hold(&self, store: &mut Store, claim: &Claim) -> Result<Hold, Error> {
         let unit = &claim.unit;
         let Some(fence) = tracker::fence_of(store.sql()?, unit.id)? else {
-            return Ok(Held::Held);
+            return Ok(Hold::Held);
         };
         let key = fence_key(&fence);
         let span = tracing::info_span!(
@@ -1034,21 +1037,25 @@ impl Site<'_> {
         if let Some(recorded) = &fence.pull_request {
             let state = self.pull_state(recorded.number)?;
             if matches!(state, PullState::Closed { merged: true }) {
-                return Ok(Held::Held);
+                return Ok(Hold::Held);
             }
             if let Err(why) = self.holds(&key, &fence)? {
-                return Ok(Held::Lost { why });
+                return Ok(Hold::Lost {
+                    by: EndedBy::ClaimedElsewhere,
+                    why,
+                });
             }
             if matches!(state, PullState::Closed { .. }) {
-                return Ok(Held::LetGo {
+                return Ok(Hold::LetGo {
                     why: draft_closed(&key, recorded, false),
                 });
             }
-            return Ok(Held::Held);
+            return Ok(Hold::Held);
         }
         let looked = self.look(&fence.repo, fence.issue)?;
         if looked.closed {
-            return Ok(Held::Lost {
+            return Ok(Hold::Lost {
+                by: EndedBy::IssueClosed,
                 why: format!(
                     "{} ({key}) is closed. Reopen it on GitHub to take it again.",
                     unit.title
@@ -1060,21 +1067,27 @@ impl Site<'_> {
             .iter()
             .find(|closing| !closing.is_from(&fence.branch))
         {
-            return Ok(Held::Lost {
+            return Ok(Hold::Lost {
+                by: EndedBy::ClaimedElsewhere,
                 why: held_elsewhere(&key, closing, self.now),
             });
         }
         let mut fence = fence;
         match self.push_fence(store, claim.attempt, &key, &mut fence)? {
-            Held::Held => {}
+            Hold::Held => {}
             lost => return Ok(lost),
         }
         let opened = match self.open_draft(&key, &fence, &unit.title)? {
             Ok(opened) => opened,
-            Err(why) => return Ok(Held::Lost { why }),
+            Err(why) => {
+                return Ok(Hold::Lost {
+                    by: EndedBy::ClaimedElsewhere,
+                    why,
+                });
+            }
         };
         Tracker::new(store).fence_opened(unit.id, claim.attempt, &opened)?;
-        Ok(Held::Held)
+        Ok(Hold::Held)
     }
 
     pub(crate) fn close_pull_request(

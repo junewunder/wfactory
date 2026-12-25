@@ -580,6 +580,10 @@ pub fn stuck_on(harness: &Harness, id: UnitId) -> Cause {
         .cause
 }
 
+pub fn named(cause: &str) -> Cause {
+    Cause::Named(cause.to_owned())
+}
+
 pub fn waits_on(harness: &Harness, id: UnitId) -> Vec<String> {
     tracker::wait_of(&harness.sql(), id, harness.clock.now())
         .unwrap()

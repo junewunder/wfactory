@@ -28,6 +28,7 @@ mod command;
 mod commit_title;
 mod divergence;
 mod draft_close;
+mod ending;
 mod entries;
 mod env_files;
 mod error;
@@ -221,7 +222,7 @@ pub use crate::error::Error;
 pub use crate::failed_at::{FailedAt, failed_at};
 pub use crate::failed_check_steps::{FailedCheckStep, failed_check_steps};
 pub use crate::fence::{
-    CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, ClosingFrom, Drafts, FENCE_ROUNDS, Held, Looked,
+    CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, ClosingFrom, Drafts, FENCE_ROUNDS, Looked,
     YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,
 };
 pub use crate::files_copy::{
@@ -682,7 +683,7 @@ pub enum Stop {
     #[error("the child under key {key:?} was refused: {why}")]
     ChildRefused { key: String, why: String },
     #[error("{why}")]
-    FenceLost { why: String },
+    FenceLost { why: String, cause: tracker::Cause },
     #[error("{why}")]
     FenceLetGo { why: String },
     #[error("{why}")]
@@ -720,7 +721,10 @@ impl From<cache::Error> for Stop {
 impl From<Error> for Stop {
     fn from(error: Error) -> Stop {
         match error {
-            Error::FenceLost { why } => Stop::FenceLost { why },
+            Error::FenceLost { why } => Stop::FenceLost {
+                why,
+                cause: ending::EndedBy::ClaimedElsewhere.into(),
+            },
             Error::FenceLetGo { why } => Stop::FenceLetGo { why },
             error => Stop::Broken(error),
         }
@@ -735,12 +739,6 @@ impl Stop {
             other => Stop::Broken(Error::Tracker(other)),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct GaveUp {
-    outcome: Outcome,
-    cause: tracker::Cause,
 }
 
 pub struct Cx<'a> {
@@ -770,8 +768,7 @@ pub struct Cx<'a> {
     fence: Fence,
     suspended: Option<String>,
     handed_back: Option<crate::journal::HandedBack>,
-    gave_up: Option<GaveUp>,
-    named_cause: Option<String>,
+    endings: ending::Endings,
     gate_never_launched: Option<MissingCheckProgram>,
     used_up: Option<allowance::UsedUp>,
     session_used: Option<(i64, tracker::SessionUsed)>,
@@ -810,8 +807,7 @@ impl<'a> Cx<'a> {
             fence: Fence::Claim,
             suspended: None,
             handed_back: None,
-            gave_up: None,
-            named_cause: None,
+            endings: ending::Endings::default(),
             gate_never_launched: None,
             used_up: None,
             session_used: None,
@@ -858,8 +854,7 @@ impl<'a> Cx<'a> {
             fence: Fence::Candidate(entry.candidate),
             suspended: None,
             handed_back: None,
-            gave_up: None,
-            named_cause: None,
+            endings: ending::Endings::default(),
             gate_never_launched: None,
             used_up: None,
             session_used: None,
@@ -912,29 +907,11 @@ impl<'a> Cx<'a> {
     }
 
     pub fn name_cause(&mut self, name: impl Into<String>) {
-        self.named_cause = Some(name.into());
-    }
-
-    fn give_up(&mut self, cause: tracker::Cause, why: String) -> Outcome {
-        let outcome = Outcome::Cant { why };
-        self.gave_up = Some(GaveUp {
-            outcome: outcome.clone(),
-            cause,
-        });
-        outcome
+        self.endings.name(name.into());
     }
 
     pub fn add_to_why(&mut self, outcome: Outcome, more: &str) -> Outcome {
-        let said = |why: String| format!("{why}\n\n{more}");
-        let told = match outcome.clone() {
-            Outcome::Cant { why } => Outcome::Cant { why: said(why) },
-            Outcome::HandedBack { why } => Outcome::HandedBack { why: said(why) },
-            other => other,
-        };
-        if let Some(gave_up) = self.gave_up.as_mut().filter(|it| it.outcome == outcome) {
-            gave_up.outcome = told.clone();
-        }
-        told
+        self.endings.add_to_why(outcome, more)
     }
 
     pub fn answers(&self) -> Result<Vec<tracker::Answer>, Stop> {

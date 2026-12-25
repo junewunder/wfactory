@@ -17,7 +17,7 @@ use machines::Machine;
 use machines::unit::State;
 use os::{How, Observed, StartError, Unreachable};
 use pull_requests::{
-    EVERY, FAILED_TEST, Lane, add, effects, heads_in, opened_with_failing_checks,
+    EVERY, FAILED_TEST, Lane, add, effects, heads_in, named, opened_with_failing_checks,
     records_pushed_heads, unit,
 };
 use store::Store;
@@ -27,7 +27,7 @@ use support::{
     GREETING, Harness, LIMIT_TEXT_ONLY, SessionPlan, ended, ended_by_the_limit, exited, prompt_of,
     starts_of, usage_path,
 };
-use tracker::UnitId;
+use tracker::{Tracker, UnitId};
 
 fn needs_a_repair() -> (Harness, FakeGh, UnitId) {
     let harness = Harness::new();
@@ -196,6 +196,8 @@ fn repairs_lost_in_every_try_hand_the_attempt_back_with_how_each_was() {
         assert!(why.contains(lost), "{lost}: {why}");
     }
     assert_eq!(starts_of(&harness, "claude").len(), 4);
+    let moves = Tracker::new(&mut harness.store()).show(id).unwrap().1;
+    assert_eq!(moves.last().unwrap().cause, named("repair lost"));
     assert_eq!(
         effects(&harness, REPAIR_PAUSE_STEP),
         i64::try_from(REPAIRS_ASKED_AGAIN).unwrap()

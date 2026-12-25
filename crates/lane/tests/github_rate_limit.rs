@@ -762,7 +762,7 @@ fn a_handled_network_error_does_not_classify_the_closures_own_words() {
     assert!(matches!(
         unrelated,
         Err(Stop::GatherFailed {
-            cause: tracker::Cause::Unclassified,
+            cause: tracker::Cause::Named(_),
             ..
         })
     ));

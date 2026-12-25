@@ -15,6 +15,7 @@ use crate::being_checked::is_in_hand;
 use crate::brings_back::lost_in;
 use crate::check::{Check, Checked, Findings, RedAtBase, Verdict};
 use crate::clock::{Clock, SharedClock};
+use crate::ending::EndedBy;
 use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, Tool, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
@@ -1029,7 +1030,7 @@ pub const RED_AT_BASE_COMMENT: &str = "The harness's gate passed this head altho
 
 enum Gated {
     Fails(String),
-    HandsBack(Outcome),
+    HandsBack { by: EndedBy, why: String },
 }
 
 #[derive(Clone, Copy)]
@@ -1067,9 +1068,10 @@ impl Gating {
                 format!("the pull request with the base merged in and nothing else, {commit}")
             }
         };
-        Gated::HandsBack(Outcome::HandedBack {
+        Gated::HandsBack {
+            by: EndedBy::NoCheckVerdict,
             why: format!("the check {check} gave no verdict on {subject}: {why}"),
-        })
+        }
     }
 }
 
@@ -1196,7 +1198,7 @@ impl Cx<'_> {
                         findings = Some(Fix::Findings(found));
                         failed_gate = Some(pushed);
                     }
-                    Err(Gated::HandsBack(outcome)) => return Ok(outcome),
+                    Err(Gated::HandsBack { by, why }) => return Ok(self.hand_back(by, why)),
                 }
             }
             let said = match findings.take() {
@@ -1210,9 +1212,9 @@ impl Cx<'_> {
                         return self.landed(&opened, &commit, gated.as_deref());
                     }
                     PrSaid::Closed { comment } => {
-                        return Ok(Outcome::SetAside {
-                            note: closed_note(&opened, &comment),
-                        });
+                        return Ok(self
+                            .endings
+                            .aside(EndedBy::PullRequestClosed, closed_note(&opened, &comment)));
                     }
                     PrSaid::Moved { head: moved } => {
                         head = moved;
@@ -1287,12 +1289,11 @@ impl Cx<'_> {
                                             }
                                             .into());
                                         }
-                                        return Ok(Outcome::Cant {
-                                            why: format!(
-                                                "GitHub refused to merge pull request {} {undecided} times while it had not decided whether the pull request can merge: {why}",
-                                                opened.url
-                                            ),
-                                        });
+                                        let why = format!(
+                                            "GitHub refused to merge pull request {} {undecided} times while it had not decided whether the pull request can merge: {why}",
+                                            opened.url
+                                        );
+                                        return Ok(self.cant(EndedBy::MergeUndecided, why));
                                     }
                                     continue;
                                 }
@@ -1301,12 +1302,11 @@ impl Cx<'_> {
                                     continue;
                                 }
                                 MergeEnded::Refused { why } => {
-                                    return Ok(Outcome::Cant {
-                                        why: format!(
-                                            "GitHub refused to merge pull request {}: {why}",
-                                            opened.url
-                                        ),
-                                    });
+                                    let why = format!(
+                                        "GitHub refused to merge pull request {}: {why}",
+                                        opened.url
+                                    );
+                                    return Ok(self.cant(EndedBy::MergeRefused, why));
                                 }
                             }
                         }
@@ -1319,12 +1319,11 @@ impl Cx<'_> {
             }
             if matches!(said, Fix::Said(PrSaid::HoldsLostCommits)) {
                 self.refuse_if_the_pull_request_brings_back(workspace, &head, None)?;
-                return Ok(Outcome::HandedBack {
-                    why: format!(
-                        "pull request {} held commits {} dropped when wf looked, and no longer does or was let through since: the next attempt waits on it afresh",
-                        opened.url, self.repo.branch
-                    ),
-                });
+                let why = format!(
+                    "pull request {} held commits {} dropped when wf looked, and no longer does or was let through since: the next attempt waits on it afresh",
+                    opened.url, self.repo.branch
+                );
+                return Ok(self.hand_back(Cause::brings_back(), why));
             }
             let conflicts_with_the_base = matches!(said, Fix::Said(PrSaid::Conflicts { .. }));
             let fails_on_the_base = matches!(&said, Fix::Said(said) if said.fails_on_the_base());
@@ -1450,12 +1449,11 @@ impl Cx<'_> {
                     if synced.conflicted.is_empty() && notes.is_empty() =>
                 {
                     if synced.head == head {
-                        return Ok(Outcome::Cant {
-                            why: format!(
-                                "GitHub says pull request {} conflicts, but merging {} into it changes nothing",
-                                opened.url, self.repo.branch
-                            ),
-                        });
+                        let why = format!(
+                            "GitHub says pull request {} conflicts, but merging {} into it changes nothing",
+                            opened.url, self.repo.branch
+                        );
+                        return Ok(self.cant(EndedBy::ConflictNotFound, why));
                     }
                     self.keep_what_failed(workspace, &opened, &head, &said)?;
                     head = self.push_fix(
@@ -1530,7 +1528,7 @@ impl Cx<'_> {
                             continue;
                         }
                         Err(Gated::Fails(still)) => found = format!("{found}\n\n{still}"),
-                        Err(Gated::HandsBack(outcome)) => return Ok(outcome),
+                        Err(Gated::HandsBack { by, why }) => return Ok(self.hand_back(by, why)),
                     }
                 }
             }
@@ -1547,18 +1545,22 @@ impl Cx<'_> {
                 Said::Done {
                     candidate, session, ..
                 } => (candidate, session),
-                Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
+                Said::Cant { why, .. } => return Ok(self.cant(EndedBy::RepairGaveUp, why)),
                 Said::Needs { question, .. } => return Ok(Outcome::Needs { question }),
-                Said::HandsBack { why, .. } => return Ok(Outcome::HandedBack { why }),
+                Said::HandsBack { why, .. } => {
+                    return Ok(self.hand_back(EndedBy::RepairHandedBack, why));
+                }
                 Said::Lost { how } => {
-                    return Ok(Outcome::HandedBack {
-                        why: format!("the fix session for {} was lost: {how}", opened.url),
-                    });
+                    return Ok(self.hand_back(
+                        EndedBy::RepairLost,
+                        format!("the fix session for {} was lost: {how}", opened.url),
+                    ));
                 }
                 other => {
-                    return Ok(Outcome::HandedBack {
-                        why: format!("the fix session for {} ended {}", opened.url, other.name()),
-                    });
+                    return Ok(self.hand_back(
+                        EndedBy::RepairWithoutAnswer,
+                        format!("the fix session for {} ended {}", opened.url, other.name()),
+                    ));
                 }
             };
             unpushed_fix = Some(candidate.commit().to_owned());
@@ -1595,7 +1597,7 @@ impl Cx<'_> {
                     };
                     continue;
                 }
-                Err(Gated::HandsBack(outcome)) => return Ok(outcome),
+                Err(Gated::HandsBack { by, why }) => return Ok(self.hand_back(by, why)),
             };
             let a_session_changed_it = checked.commit() != synced.head;
             let a_session_chose_other_checks =
@@ -1613,19 +1615,18 @@ impl Cx<'_> {
                     head = checked.commit(),
                     "pull_request.fix_changed_nothing"
                 );
-                return Ok(Outcome::Cant {
-                    why: match &refused {
-                        Some(refused) => format!(
-                            "the fix session for pull request {} changed nothing{}",
-                            opened.url,
-                            refused.left_unpushed()
-                        ),
-                        None => format!(
-                            "the fix session for pull request {} changed nothing, so GitHub would say the same again",
-                            opened.url
-                        ),
-                    },
-                });
+                let why = match &refused {
+                    Some(refused) => format!(
+                        "the fix session for pull request {} changed nothing{}",
+                        opened.url,
+                        refused.left_unpushed()
+                    ),
+                    None => format!(
+                        "the fix session for pull request {} changed nothing, so GitHub would say the same again",
+                        opened.url
+                    ),
+                };
+                return Ok(self.cant(EndedBy::RepairChangedNothing, why));
             }
             if gate_failed_on.as_deref() == Some(checked.commit())
                 && self.next_step_kind()?.is_none()
@@ -1666,20 +1667,18 @@ impl Cx<'_> {
                         continue;
                     }
                     Reviewed::AnotherApproach { why } => {
-                        return Ok(Outcome::Cant {
-                            why: format!(
-                                "the review of the fix for pull request {} asked for another approach: {why}",
-                                opened.url
-                            ),
-                        });
+                        let why = format!(
+                            "the review of the fix for pull request {} asked for another approach: {why}",
+                            opened.url
+                        );
+                        return Ok(self.cant(EndedBy::AnotherApproachAsked, why));
                     }
                     Reviewed::NoVerdict { why } => {
-                        return Ok(Outcome::HandedBack {
-                            why: format!(
-                                "the review of the fix for pull request {} gave no verdict: {why}",
-                                opened.url
-                            ),
-                        });
+                        let why = format!(
+                            "the review of the fix for pull request {} gave no verdict: {why}",
+                            opened.url
+                        );
+                        return Ok(self.hand_back(EndedBy::NoReviewVerdict, why));
                     }
                 }
             }
@@ -1701,7 +1700,7 @@ impl Cx<'_> {
                     failed_gate = Some(candidate.commit().to_owned());
                     continue;
                 }
-                Err(Gated::HandsBack(outcome)) => return Ok(outcome),
+                Err(Gated::HandsBack { by, why }) => return Ok(self.hand_back(by, why)),
             }
             head = self.push_fix(
                 workspace,
@@ -1757,8 +1756,8 @@ impl Cx<'_> {
         let ended = self.check_after_review(workspace, candidate, checks, Gating::Reviewed)?;
         Ok(match ended {
             Ok(_) => None,
-            Err(Gated::HandsBack(outcome)) => Some(outcome),
-            Err(Gated::Fails(why)) => Some(Outcome::HandedBack { why }),
+            Err(Gated::HandsBack { by, why }) => Some(self.hand_back(by, why)),
+            Err(Gated::Fails(why)) => Some(self.hand_back(EndedBy::CheckAfterReviewFailed, why)),
         })
     }
 
@@ -1813,12 +1812,13 @@ impl Cx<'_> {
                     }
                     .into());
                 }
-                return Ok(Err(Gated::HandsBack(Outcome::HandedBack {
+                return Ok(Err(Gated::HandsBack {
+                    by: EndedBy::CheckAfterReviewFailed,
                     why: format!(
                         "the check {}, which runs after the review, failed {tries} times on {commit}, which says nothing about the change ({}):\n{}",
                         failed.check, failed.why, failed.output_tail
                     ),
-                })));
+                }));
             }
             tries += 1;
             if next.is_none() {

@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use store::Store;
 use tracker::Cause;
 
+use crate::ending::EndedBy;
 use crate::gather::{Gathered, ToolFailures, write_gathered};
 use crate::git::{Tool, ran_bytes};
 use crate::issues::IssueRef;
@@ -433,7 +434,7 @@ impl Cx<'_> {
         for picture in pictures {
             if !self.previewing {
                 let bytes = read_kept(self.state_dir, &picture.kept)
-                    .map_err(|why| failed(why, Cause::Unclassified))?;
+                    .map_err(|why| failed(why, EndedBy::GatherFailed.into()))?;
                 write_gathered(&workspace.path, &picture.name, bytes)?;
             }
             gathered.push(Gathered::picture(

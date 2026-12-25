@@ -490,7 +490,7 @@ pub(crate) fn bases_that_put_back(conn: &Connection) -> Result<BTreeMap<i64, Str
         .prepare(&format!(
             "SELECT candidate, onto FROM ({}) AS put
              WHERE candidate IS NOT NULL AND onto IS NOT NULL
-               AND coalesce(cause, ?4) = ?4 AND EXISTS (
+               AND coalesce(cause, ?4) IN (?4, ?5) AND EXISTS (
                  SELECT 1 FROM ({}) AS failing
                  WHERE failing.unit = put.unit AND failing.ended_at BETWEEN put.took_at AND put.at)
              ORDER BY id",
@@ -502,7 +502,8 @@ pub(crate) fn bases_that_put_back(conn: &Connection) -> Result<BTreeMap<i64, Str
                 State::NAME,
                 Event::PutBack.to_string(),
                 Event::Take.to_string(),
-                Cause::Unclassified.to_string()
+                Cause::Unclassified.to_string(),
+                serde_json::to_string(&Cause::broken_base())?
             ],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?

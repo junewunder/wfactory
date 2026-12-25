@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::ending::EndedBy;
 use crate::git::ToolError;
 use tracker::Cause;
 
@@ -11,21 +12,20 @@ impl crate::Stop {
             Self::GatherFailed { cause, .. } => cause.clone(),
             Self::MissingCheckProgram(missing) => missing.cause(),
             Self::Diverged { .. } | Self::Previewed { .. } => Cause::Harness,
-            Self::ClaimLost
-            | Self::Recalled
-            | Self::ObserveFailed { .. }
-            | Self::PrepareFailed { .. }
-            | Self::NoProgram { .. }
-            | Self::PayloadMisfit(_)
-            | Self::CalledOff { .. }
-            | Self::SessionsUsedUp(_)
-            | Self::AllowanceUsedUp(_)
-            | Self::Suspended { .. }
-            | Self::WaitRefused { .. }
-            | Self::ChildRefused { .. }
-            | Self::FenceLost { .. }
-            | Self::FenceLetGo { .. }
-            | Self::OutsideScope { .. } => Cause::Unclassified,
+            Self::FenceLost { cause, .. } => cause.clone(),
+            Self::ClaimLost => EndedBy::ClaimLost.into(),
+            Self::Recalled | Self::CalledOff { .. } => EndedBy::CalledOff.into(),
+            Self::ObserveFailed { .. } => EndedBy::ObserveFailed.into(),
+            Self::PrepareFailed { .. } => EndedBy::PrepareFailed.into(),
+            Self::NoProgram { .. } => EndedBy::NoProgram.into(),
+            Self::PayloadMisfit(_) => EndedBy::PayloadMisfit.into(),
+            Self::SessionsUsedUp(_) => EndedBy::SessionsUsedUp.into(),
+            Self::AllowanceUsedUp(_) => EndedBy::AllowanceUsedUp.into(),
+            Self::Suspended { .. } => EndedBy::Suspended.into(),
+            Self::WaitRefused { .. } => EndedBy::WaitRefused.into(),
+            Self::ChildRefused { .. } => EndedBy::ChildRefused.into(),
+            Self::FenceLetGo { .. } => EndedBy::PullRequestClosed.into(),
+            Self::OutsideScope { .. } => EndedBy::OutsideScope.into(),
         }
     }
 }

@@ -158,6 +158,20 @@ fn works(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     })
 }
 
+fn released_for(machine: &Machine, number: u64) -> tracker::Cause {
+    let unit = machine.unit_under(number).unwrap();
+    let moves = Tracker::new(&mut machine.store()).show(unit.id).unwrap().1;
+    moves
+        .into_iter()
+        .rfind(|moved| moved.event == machines::unit::Event::Release)
+        .unwrap()
+        .cause
+}
+
+fn named(cause: &str) -> tracker::Cause {
+    tracker::Cause::Named(cause.to_owned())
+}
+
 fn just_works() -> Programs {
     Programs::new().with(ISSUE_KIND, works)
 }
@@ -423,6 +437,7 @@ fn a_resumed_claim_on_a_closed_issue_drops_without_looking_up_its_pull_requests(
     machine.work(&harness, &fake.gh(), &[], &just_works(), Mode::Once);
     assert_eq!(fake.called("pr view"), 0, "the issue is already closed");
     assert_eq!(machine.unit_under(5).unwrap().state, State::Dropped);
+    assert_eq!(released_for(&machine, 5), named("issue closed"));
     assert_eq!(remote_tip(&harness, &issue_branch(5)), None);
     assert_eq!(fake.pull_requests(), vec![1]);
     assert_eq!(fake.pr_file(1, "state"), "OPEN");
@@ -447,6 +462,7 @@ fn a_run_whose_fence_another_machine_took_meanwhile_drops_its_unit_and_does_no_w
         .show(claimed.unit.id)
         .unwrap();
     assert_eq!(unit.0.state, State::Dropped);
+    assert_eq!(released_for(&machine, 5), named("claimed elsewhere"));
     let events: Vec<String> = unit.1.iter().map(|row| row.event.to_string()).collect();
     assert_eq!(
         events[events.len() - 2..],
@@ -1051,6 +1067,7 @@ fn a_lane_finding_the_issue_closed_after_claiming_it_drops_it_before_pushing_or_
     );
     assert_eq!(remote_tip(&harness, &issue_branch(14)), None);
     assert_eq!(machine.unit_under(14).unwrap().state, State::Dropped);
+    assert_eq!(released_for(&machine, 14), named("issue closed"));
     assert!(settled.is_empty(), "{settled:?}");
 }
 
@@ -1372,6 +1389,7 @@ fn a_holder_whose_claim_another_claim_sits_on_has_lost_the_branch() {
         "{settled:?}"
     );
     assert_eq!(machine.unit_under(19).unwrap().state, State::Dropped);
+    assert_eq!(released_for(&machine, 19), named("claimed elsewhere"));
     assert_eq!(remote_tip(&harness, &branch), Some(above));
 }
 
@@ -1977,6 +1995,7 @@ fn landing_after_the_owner_closed_the_draft_mid_run_sets_the_unit_aside_and_open
     };
     assert!(why.contains("opens no pull request in its place"), "{why}");
     assert_eq!(machine.unit_under(52).unwrap().state, State::Parked);
+    assert_eq!(released_for(&machine, 52), named("pull request closed"));
     assert_eq!(fake.pull_requests(), vec![1], "no fresh pull request");
     assert_eq!(fake.called("pr create"), 1);
 }
@@ -2615,6 +2634,7 @@ fn a_queued_issue_unit_whose_issue_closed_is_set_aside_not_looked_at_again() {
         .unwrap()
         .0;
     assert_eq!(unit.state, State::Parked);
+    assert_eq!(released_for(&machine, 65), named("issue closed"));
     let looks = fake.called("issue view");
     machine.work(&harness, &fake.gh(), &[], &just_works(), Mode::Once);
     assert_eq!(
