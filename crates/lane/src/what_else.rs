@@ -187,10 +187,8 @@ impl Cx<'_> {
                 "the reviewer's session cannot be continued: {why}"
             )));
         }
-        let pause = ask
-            .worker
-            .plan()
-            .and_then(|plan| plan.pause(self.settings, self.clock.now()));
+        let plan = self.with_level(ask.worker.plan())?;
+        let pause = plan.and_then(|plan| plan.pause(self.settings, self.clock.now()));
         Ok(pause.map(|pause| format!("the reviewer's provider is paused: {}", pause.why)))
     }
 

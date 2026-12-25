@@ -35,8 +35,11 @@ fn rows(settings: &[SettingShown]) -> String {
                 .worker
                 .clone()
                 .unwrap_or_else(|| String::from("any")),
-            setting.value.name().to_owned(),
-            setting.value.shown().to_owned(),
+            match setting.value.provider() {
+                Some(provider) => format!("{} of {provider}", setting.value.name()),
+                None => setting.value.name().to_owned(),
+            },
+            setting.value.shown(),
             setting.by.clone(),
             local_time(setting.at),
             setting.why.replace('\n', " ⏎ "),
@@ -58,7 +61,7 @@ impl Render for SettingsListed {
     fn human(&self) -> String {
         if self.settings.is_empty() {
             return String::from(
-                "nothing is set: each session runs at the model and effort its program or its worker names",
+                "nothing is set: each session runs at the model and effort its program or its worker names, and lanes pause at the factory's level",
             );
         }
         rows(&self.settings)
@@ -67,8 +70,7 @@ impl Render for SettingsListed {
 
 impl Render for SettingsNow {
     fn human(&self) -> String {
-        const WHEN: &str =
-            "Sessions that start from now on read it; one that runs keeps what it started with.";
+        const WHEN: &str = "Sessions that start from now on read it, and lanes a pause level within a minute; a session that runs keeps what it started with.";
         if self.settings.is_empty() {
             return format!("nothing is set for {} any more\n{WHEN}", self.place);
         }

@@ -272,3 +272,25 @@ fn news_tells_a_missing_program_once_however_often_it_is_tried_and_again_when_it
     pause(&mut store, "lane-1", 400, &missing("one"), 300);
     assert_eq!(pauses(&store, cursor, 310).0.len(), 1);
 }
+
+#[test]
+fn a_pause_whose_level_changed_says_so_though_it_ends_when_it_did() {
+    let (_dir, mut store) = store();
+    let mut waits = LaneWaits::new(&mut store);
+    let set = "7% of the 5-hour window is left, under the 30% the lanes keep";
+    let less_left = "3% of the 5-hour window is left, under the 30% the lanes keep";
+    let refused = "the plan refused sessions for the 5-hour window";
+    let new_rows: Vec<bool> = [LOW, set, less_left, refused, refused]
+        .into_iter()
+        .zip(1..)
+        .map(|(why, second)| {
+            waits
+                .paused_for_usage("lane-1", at(600), why, || at(second))
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(new_rows, [true, true, false, true, false]);
+    let open = open_lane_waits(store.sql().unwrap()).unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].why, refused);
+}

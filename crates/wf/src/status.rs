@@ -714,14 +714,14 @@ impl Status {
 
     pub fn with_plans(
         &mut self,
-        plans: impl IntoIterator<Item = lane::Plan>,
+        plans: impl IntoIterator<Item = lane::PlanWithLevel>,
         usage_file: Option<&std::path::Path>,
-        pause_below: u32,
     ) {
         let now = self.evidence.now;
         let usage = &mut self.waits.usage;
-        for plan in plans.into_iter().collect::<BTreeSet<_>>() {
-            let pause = usage_file.and_then(|base| plan.pause_in(base, pause_below, now));
+        for with_level in plans {
+            let plan = with_level.plan;
+            let pause = usage_file.and_then(|base| with_level.pause_in(base, now));
             match usage.iter_mut().find(|line| line.provider == Some(plan)) {
                 Some(waited_for) => waited_for.next_try = pause.and_then(|pause| pause.next_try),
                 None => usage.push(ProviderLine::with_no_lane_waiting(plan, pause)),

@@ -67,6 +67,7 @@ pub struct RoomWait {
     pub why: String,
 }
 
+pub const LEFT_UNDER_LEVEL: &str = "% of the 5-hour window is left, under the ";
 pub const USAGE_LIMIT_ENDED: &str = "the plan's usage limit ended its session";
 pub const STILL_REFUSED: &str = "a try found that the plan still refuses sessions";
 pub const PROGRAM_MISSING_ENDED: &str = "the worker's program could not be found or executed";
@@ -271,6 +272,10 @@ fn log_ended(wait: &LaneWait, at: Timestamp) {
     }
 }
 
+fn level_named_in(why: &str) -> Option<&str> {
+    why.split_once(LEFT_UNDER_LEVEL).map(|(_, level)| level)
+}
+
 impl<'s> LaneWaits<'s> {
     pub fn new(store: &'s mut Store) -> LaneWaits<'s> {
         LaneWaits { store }
@@ -384,17 +389,18 @@ impl<'s> LaneWaits<'s> {
         why: &str,
         stamp: impl FnOnce() -> Timestamp,
     ) -> Result<bool, Error> {
+        let is_this_pause = |earlier: &LaneWait| {
+            earlier.until == Some(until) && level_named_in(&earlier.why) == level_named_in(why)
+        };
         if open_of(self.store.sql()?, holder, WaitsOn::Usage)?
-            .is_some_and(|earlier| earlier.until == Some(until))
+            .as_ref()
+            .is_some_and(is_this_pause)
         {
             return Ok(false);
         }
         let change = self.store.change()?;
         let earlier = open_of(change.sql(), holder, WaitsOn::Usage)?;
-        if earlier
-            .as_ref()
-            .is_some_and(|earlier| earlier.until == Some(until))
-        {
+        if earlier.as_ref().is_some_and(is_this_pause) {
             return Ok(false);
         }
         let at = stamp();

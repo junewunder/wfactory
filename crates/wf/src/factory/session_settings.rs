@@ -39,9 +39,14 @@ impl Factory {
                 model,
                 effort,
                 worker,
+                pause_below,
+                provider,
                 ..
             } => {
-                let new = self.new_settings(model.as_deref(), *effort, worker.as_deref())?;
+                let mut new = self.new_settings(model.as_deref(), *effort, worker.as_deref())?;
+                if let Some(percent) = *pause_below {
+                    new.push(self.new_pause_level(percent, provider.as_deref())?);
+                }
                 if let Some(kind) = &of.kind {
                     self.refuse_unknown_kind(kind)?;
                 }
@@ -55,13 +60,17 @@ impl Factory {
                 model,
                 effort,
                 worker,
+                pause_below,
+                provider,
                 ..
             } => {
                 let set_for = self.set_for(of, &mut store)?;
                 let cleared = ClearedSettings {
                     worker: worker.as_deref(),
+                    provider: provider.as_deref(),
                     model: *model,
                     effort: *effort,
+                    pause_below: *pause_below,
                 };
                 Runs::new(&mut store)
                     .acting(acting)
@@ -175,6 +184,30 @@ impl Factory {
             workers.len(),
             free.join(", ")
         )
+    }
+
+    fn new_pause_level(&self, percent: u32, provider: Option<&str>) -> anyhow::Result<NewSetting> {
+        let providers: BTreeSet<&str> = self.plans().map(lane::Plan::name).collect();
+        anyhow::ensure!(
+            !providers.is_empty(),
+            "no worker of {} reports its plan's usage, so a pause level would pause nothing",
+            self.name
+        );
+        if let Some(provider) = provider {
+            anyhow::ensure!(
+                providers.contains(provider),
+                "{} has no worker on provider {provider:?}: its providers are {}",
+                self.name,
+                providers.into_iter().collect::<Vec<_>>().join(", ")
+            );
+        }
+        Ok(NewSetting {
+            worker: None,
+            value: SettingValue::PauseBelow {
+                percent,
+                provider: provider.map(str::to_owned),
+            },
+        })
     }
 
     fn new_settings(

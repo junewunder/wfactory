@@ -1146,6 +1146,10 @@ field lane::unapproved::UnapprovedIssue::filed_at: jiff::Timestamp
 field lane::unapproved::UnapprovedIssue::labels: Vec<String>
 field lane::unapproved::UnapprovedIssue::number: u64
 field lane::unapproved::UnapprovedIssue::title: String
+field lane::usage::PauseLevel::from: String
+field lane::usage::PauseLevel::percent: u32
+field lane::usage::PlanWithLevel::level: lane::usage::PauseLevel
+field lane::usage::PlanWithLevel::plan: Plan
 field lane::usage::RateLimits::five_hour: Option<lane::usage::Window>
 field lane::usage::RateLimits::seven_day: Option<lane::usage::Window>
 field lane::usage::Window::refused: bool
@@ -2179,8 +2183,7 @@ fn Plan::file(self, &std::path::Path) -> std::path::PathBuf, in impl Plan
 fn Plan::how_to_sign_in(self) -> String, in impl Plan
 fn Plan::name(self) -> &'static str, in impl Plan
 fn Plan::named_in(&str) -> Option<(Plan, &str)>, in impl Plan
-fn Plan::pause(self, &lane::Settings, jiff::Timestamp) -> Option<Pause>, in impl Plan
-fn Plan::pause_in(self, &std::path::Path, u32, jiff::Timestamp) -> Option<Pause>, in impl Plan
+fn Plan::with_level(self, &store::Store, u32) -> Result<lane::usage::PlanWithLevel, tracker::error::Error>, in impl Plan
 fn Ran::output_tail(&self) -> Result<String, lane::error::Error>, in impl Ran
 fn Ran::succeeded(&self) -> bool, in impl Ran
 fn RedAtBase::describe(&self) -> String, in impl RedAtBase
@@ -2474,6 +2477,8 @@ fn lane::taken_by::Handover::set(&self, lane::taken_by::Handing), in impl lane::
 fn lane::taken_by::Handover::unheard_ending(&self, std::time::Duration) -> Option<String>, in impl lane::taken_by::Handover
 fn lane::taken_by::Handover::wait_while(&self, impl Fn(&lane::taken_by::Handing) -> bool, std::time::Duration) -> lane::taken_by::Handing, in impl lane::taken_by::Handover
 fn lane::taken_by::SessionIds::holder(&self) -> Option<String>, in impl lane::taken_by::SessionIds
+fn lane::usage::PlanWithLevel::pause(&self, &lane::Settings, jiff::Timestamp) -> Option<Pause>, in impl lane::usage::PlanWithLevel
+fn lane::usage::PlanWithLevel::pause_in(&self, &std::path::Path, jiff::Timestamp) -> Option<Pause>, in impl lane::usage::PlanWithLevel
 fn lane::usage::RateLimits::is_empty(&self) -> bool, in impl lane::usage::RateLimits
 fn lane::usage::RateLimits::refused(&self) -> Option<lane::usage::WindowName>, in impl lane::usage::RateLimits
 fn lane::usage::RateLimits::set(&mut self, lane::usage::WindowName, lane::usage::Window), in impl lane::usage::RateLimits
@@ -2838,6 +2843,8 @@ impl Clone for lane::text_as_of::Stood
 impl Clone for lane::text_as_of::TextAsOf
 impl Clone for lane::unapproved::Unapproved
 impl Clone for lane::unapproved::UnapprovedIssue
+impl Clone for lane::usage::PauseLevel
+impl Clone for lane::usage::PlanWithLevel
 impl Clone for lane::usage::RateLimits
 impl Clone for lane::usage::Window
 impl Clone for lane::usage::WindowName
@@ -3280,6 +3287,8 @@ impl Eq for lane::text_as_of::Stood
 impl Eq for lane::text_as_of::TextAsOf
 impl Eq for lane::unapproved::Unapproved
 impl Eq for lane::unapproved::UnapprovedIssue
+impl Eq for lane::usage::PauseLevel
+impl Eq for lane::usage::PlanWithLevel
 impl Eq for lane::usage::RateLimits
 impl Eq for lane::usage::Window
 impl Eq for lane::usage::WindowName
@@ -3453,6 +3462,7 @@ impl From<store::error::Error> for tracker::error::Error
 impl From<tracker::error::Error> for TakeFailed
 impl From<tracker::error::Error> for lane::error::Error
 impl From<tracker::grants::NotGranted> for tracker::error::Error
+impl From<u32> for lane::usage::PauseLevel
 impl Ord for CallRefused
 impl Ord for CandidateId
 impl Ord for Effort
@@ -3665,6 +3675,8 @@ impl PartialEq for lane::text_as_of::Stood
 impl PartialEq for lane::text_as_of::TextAsOf
 impl PartialEq for lane::unapproved::Unapproved
 impl PartialEq for lane::unapproved::UnapprovedIssue
+impl PartialEq for lane::usage::PauseLevel
+impl PartialEq for lane::usage::PlanWithLevel
 impl PartialEq for lane::usage::RateLimits
 impl PartialEq for lane::usage::Window
 impl PartialEq for lane::usage::WindowName
@@ -4318,6 +4330,8 @@ impl std::fmt::Debug for lane::text_as_of::Stood
 impl std::fmt::Debug for lane::text_as_of::TextAsOf
 impl std::fmt::Debug for lane::unapproved::Unapproved
 impl std::fmt::Debug for lane::unapproved::UnapprovedIssue
+impl std::fmt::Debug for lane::usage::PauseLevel
+impl std::fmt::Debug for lane::usage::PlanWithLevel
 impl std::fmt::Debug for lane::usage::RateLimits
 impl std::fmt::Debug for lane::usage::Window
 impl std::fmt::Debug for lane::usage::WindowName
@@ -4514,6 +4528,7 @@ impl std::fmt::Display for jobs::wait::Lacks
 impl std::fmt::Display for lane::clean::InTheWay
 impl std::fmt::Display for lane::error::Error
 impl std::fmt::Display for lane::journal::SessionsUsedUp
+impl std::fmt::Display for lane::usage::PauseLevel
 impl std::fmt::Display for lane::usage::WindowName
 impl std::fmt::Display for logdb::error::Error
 impl std::fmt::Display for machines::Illegal
@@ -4774,6 +4789,8 @@ struct lane::text_as_of::PullRequestAsOf, unnamed
 struct lane::text_as_of::Stood, unnamed
 struct lane::unapproved::Unapproved, unnamed
 struct lane::unapproved::UnapprovedIssue, unnamed
+struct lane::usage::PauseLevel, unnamed
+struct lane::usage::PlanWithLevel, unnamed
 struct lane::usage::RateLimits, unnamed
 struct lane::usage::Window, unnamed
 struct lane::work::Watched, unnamed

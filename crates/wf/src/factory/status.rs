@@ -94,9 +94,8 @@ impl Factory {
         shown.with_github(lane::github_file().as_deref());
         shown.with_sign_ins(self.plans(), lane::usage_file().as_deref());
         shown.with_plans(
-            self.plans(),
+            self.plans_with_levels(&store)?,
             lane::usage_file().as_deref(),
-            *self.pause_below,
         );
         let first_kind = self.kind_named(None)?;
         part("looks", || {

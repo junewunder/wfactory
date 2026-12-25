@@ -253,9 +253,9 @@ impl Factory {
                     self.news(args, state_dir, clock, out)
                 })
             }
-            FactoryCommand::Usage => {
-                crate::run(&cli.global, "usage", |_, clock, out| self.usage(clock, out))
-            }
+            FactoryCommand::Usage => crate::run(&cli.global, "usage", |state_dir, clock, out| {
+                self.usage(state_dir, clock, out)
+            }),
             FactoryCommand::Update(_) => {
                 crate::run(&cli.global, "update", |state_dir, clock, out| {
                     self.checks_for_a_newer_wf(state_dir, clock, out)

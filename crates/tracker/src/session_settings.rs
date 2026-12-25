@@ -12,7 +12,8 @@ use crate::{Effort, Error, OwnerAction, RunId, Runs, Unit, UnitId, load};
 
 pub const DEFAULT_WORKER: &str = "default";
 
-const SETTING_KEYS: &str = "setting/*";
+const SETTING: &str = "setting";
+const PAUSE_SETTING: &str = "pause_setting";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "place", content = "of", rename_all = "snake_case")]
@@ -64,6 +65,10 @@ impl SetFor<'_> {
 pub enum SettingValue {
     Model(String),
     Effort(Effort),
+    PauseBelow {
+        percent: u32,
+        provider: Option<String>,
+    },
 }
 
 impl SettingValue {
@@ -71,13 +76,29 @@ impl SettingValue {
         match self {
             SettingValue::Model(_) => "model",
             SettingValue::Effort(_) => "effort",
+            SettingValue::PauseBelow { .. } => "pause_below",
         }
     }
 
-    pub fn shown(&self) -> &str {
+    pub fn shown(&self) -> String {
         match self {
-            SettingValue::Model(model) => model,
-            SettingValue::Effort(effort) => effort.name(),
+            SettingValue::Model(model) => model.clone(),
+            SettingValue::Effort(effort) => effort.name().to_owned(),
+            SettingValue::PauseBelow { percent, .. } => format!("{percent}%"),
+        }
+    }
+
+    pub fn provider(&self) -> Option<&str> {
+        match self {
+            SettingValue::PauseBelow { provider, .. } => provider.as_deref(),
+            SettingValue::Model(_) | SettingValue::Effort(_) => None,
+        }
+    }
+
+    fn kept_under(&self) -> &'static str {
+        match self {
+            SettingValue::Model(_) | SettingValue::Effort(_) => SETTING,
+            SettingValue::PauseBelow { .. } => PAUSE_SETTING,
         }
     }
 }
@@ -102,25 +123,28 @@ pub struct Setting {
 
 impl Setting {
     fn key(&self) -> String {
-        let of = json!([self.place, self.value.name(), self.worker]);
-        format!("setting/{of}")
+        let whose = self.value.provider().or(self.worker.as_deref());
+        let of = json!([self.place, self.value.name(), whose]);
+        format!("{}/{of}", self.value.kept_under())
     }
 
     fn in_words(&self) -> String {
-        let worker = self
-            .worker
-            .as_ref()
-            .map(|worker| format!(" of worker {worker}"))
-            .unwrap_or_default();
-        format!("{}{worker} {}", self.value.name(), self.value.shown())
+        let whose = match (self.value.provider(), &self.worker) {
+            (Some(provider), _) => format!(" of {provider}"),
+            (None, Some(worker)) => format!(" of worker {worker}"),
+            (None, None) => String::new(),
+        };
+        format!("{}{whose} {}", self.value.name(), self.value.shown())
     }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClearedSettings<'a> {
     pub worker: Option<&'a str>,
+    pub provider: Option<&'a str>,
     pub model: bool,
     pub effort: bool,
+    pub pause_below: bool,
 }
 
 impl ClearedSettings<'_> {
@@ -128,8 +152,12 @@ impl ClearedSettings<'_> {
         let named = match setting.value {
             SettingValue::Model(_) => self.model,
             SettingValue::Effort(_) => self.effort,
+            SettingValue::PauseBelow { .. } => self.pause_below,
         };
-        (named || !(self.model || self.effort))
+        (named || !(self.model || self.effort || self.pause_below))
+            && self
+                .provider
+                .is_none_or(|provider| setting.value.provider() == Some(provider))
             && self
                 .worker
                 .is_none_or(|worker| setting.worker.as_deref() == Some(worker))
@@ -144,14 +172,14 @@ impl SessionSettings {
     pub fn model(&self) -> Option<&str> {
         self.0.iter().find_map(|setting| match &setting.value {
             SettingValue::Model(model) => Some(model.as_str()),
-            SettingValue::Effort(_) => None,
+            SettingValue::Effort(_) | SettingValue::PauseBelow { .. } => None,
         })
     }
 
     pub fn effort(&self) -> Option<Effort> {
         self.0.iter().find_map(|setting| match setting.value {
             SettingValue::Effort(effort) => Some(effort),
-            SettingValue::Model(_) => None,
+            SettingValue::Model(_) | SettingValue::PauseBelow { .. } => None,
         })
     }
 
@@ -193,8 +221,11 @@ fn is_in_force(conn: &Connection, place: &SettingPlace) -> Result<bool, Error> {
 
 pub fn settings_in_force(conn: &Connection) -> Result<Vec<Setting>, Error> {
     let rows: Vec<(String, String)> = conn
-        .prepare("SELECT key, value FROM meta WHERE key GLOB ?1 ORDER BY key")?
-        .query_map([SETTING_KEYS], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .prepare("SELECT key, value FROM meta WHERE key GLOB ?1 OR key GLOB ?2 ORDER BY key")?
+        .query_map(
+            [SETTING, PAUSE_SETTING].map(|kept_under| format!("{kept_under}/*")),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?
         .collect::<Result<_, _>>()?;
     let mut settings = Vec::new();
     for (key, value) in rows {
@@ -240,6 +271,18 @@ pub fn session_settings(
             .filter_map(narrowest)
             .collect(),
     ))
+}
+
+pub fn pause_setting(conn: &Connection, provider: &str) -> Result<Option<Setting>, Error> {
+    let mut settings = settings_in_force(conn)?;
+    settings.retain(|setting| {
+        matches!(setting.value, SettingValue::PauseBelow { .. })
+            && matches!(setting.place, SettingPlace::Run(_))
+            && setting.value.provider().is_none_or(|of| of == provider)
+    });
+    Ok(settings
+        .into_iter()
+        .max_by_key(|setting| setting.value.provider().is_some()))
 }
 
 fn started_with_key(effect: i64) -> String {

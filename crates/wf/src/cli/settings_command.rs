@@ -19,8 +19,8 @@ pub struct SettingsOf {
 #[derive(Debug, Subcommand)]
 pub enum SettingsCommand {
     #[command(
-        about = "Set the model, the effort or both for the open run, a kind of unit or one unit",
-        after_help = "Without --kind or --unit it is for the open run, and ends with it. Setting a value again replaces it.\n\nA factory can pin a worker's model, and then the model changes by a pull request and is refused here; its effort can still be set."
+        about = "Set the model or the effort for the open run, a kind of unit or one unit, and for the open run the share of a plan's usage at which lanes pause",
+        after_help = "Without --kind or --unit it is for the open run, and ends with it. Setting a value again replaces it.\n\nA factory can pin a worker's model, and then the model changes by a pull request and is refused here; its effort can still be set.\n\n--pause-below takes the place of the factory's pause_below while the run is open. Lanes and landers read it at each look, so one that is paused goes on within a minute once more than the level is left, and a higher level stops new sessions only: what runs finishes. At 0 nothing is kept back, and lanes still pause when the provider refuses a session."
     )]
     Set {
         #[command(flatten)]
@@ -28,7 +28,7 @@ pub enum SettingsCommand {
         #[arg(
             long,
             value_name = "MODEL",
-            required_unless_present = "effort",
+            required_unless_present_any = ["effort", "pause_below"],
             help = "The model, as the worker's program takes it; in a factory with more than one worker it needs --worker"
         )]
         model: Option<String>,
@@ -44,6 +44,21 @@ pub enum SettingsCommand {
             help = "Only for sessions of this worker, by the name the factory gave it, or default for the one with no name; an effort without it is for every worker"
         )]
         worker: Option<String>,
+        #[arg(
+            long,
+            value_name = "PERCENT",
+            value_parser = clap::value_parser!(u32).range(0..=100),
+            conflicts_with_all = ["kind", "unit", "worker"],
+            help = "Start no session while less than this percent of a plan's 5-hour window is left, 0 to 100, for the open run"
+        )]
+        pause_below: Option<u32>,
+        #[arg(
+            long,
+            value_name = "PROVIDER",
+            requires = "pause_below",
+            help = "Set the pause level for this provider alone, claude or codex, over one set for all of them"
+        )]
+        provider: Option<String>,
         #[arg(long, alias = "why", default_value = "", help = "Why it is set")]
         note: String,
     },
@@ -54,7 +69,7 @@ pub enum SettingsCommand {
     List,
     #[command(
         about = "Take back what is set for the open run, a kind of unit or one unit, so the next wider setting counts again",
-        after_help = "Without --model or --effort it takes back both, and without --worker what is set for any worker."
+        after_help = "Without --model, --effort or --pause-below it takes back all of them, without --worker what is set for any worker, and without --provider what is set for any provider."
     )]
     Clear {
         #[command(flatten)]
@@ -65,10 +80,22 @@ pub enum SettingsCommand {
         effort: bool,
         #[arg(
             long,
+            help = "Take back the pause level, so the factory's counts again"
+        )]
+        pause_below: bool,
+        #[arg(
+            long,
             value_name = "WORKER",
             help = "Take back only what was set with this --worker"
         )]
         worker: Option<String>,
+        #[arg(
+            long,
+            value_name = "PROVIDER",
+            conflicts_with_all = ["model", "effort", "worker"],
+            help = "Take back only the pause level set with this --provider"
+        )]
+        provider: Option<String>,
         #[arg(long, alias = "why", default_value = "", help = "Why it is taken back")]
         note: String,
     },

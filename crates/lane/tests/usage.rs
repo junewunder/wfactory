@@ -1336,7 +1336,7 @@ fn a_mixed_lane_launches_the_available_worker_then_waits_with_the_claim_for_the_
                 .named_workers
                 .insert(name.into(), std::sync::Arc::new(lane::Codex::new("test")));
         }
-        assert!(lane::usage_pause(&setup, now).is_none());
+        assert!(lane::usage_pause(&setup, now).unwrap().is_none());
         let mut cx = Cx::new(&mut setup, &claim);
         let tree = cx.workspace().unwrap();
         for paused in [false, true] {
@@ -1528,4 +1528,178 @@ fn a_program_reads_a_hold_by_the_rule_the_wait_uses_and_a_replay_answers_the_sam
     assert_eq!(editor.as_ref().unwrap().until, reset);
     h.clock.advance(SignedDuration::from_mins(5));
     assert_eq!(read(), [default, editor]);
+}
+
+fn open_a_run(harness: &Harness) {
+    let one_lane = tracker::Up {
+        lanes: Some(1),
+        ..tracker::Up::default()
+    };
+    tracker::Runs::new(&mut harness.store())
+        .up(&one_lane, harness.clock.now())
+        .unwrap();
+}
+
+fn set_level(db: &Path, percent: u32, provider: Option<&str>, now: Timestamp) {
+    let id = uuid::Uuid::from_u128(support::STORE_ID);
+    let mut store = store::Store::open(db, id).unwrap();
+    let level = tracker::NewSetting {
+        worker: None,
+        value: tracker::SettingValue::PauseBelow {
+            percent,
+            provider: provider.map(str::to_owned),
+        },
+    };
+    tracker::Runs::new(&mut store)
+        .acting(&tracker::Acting::new("overseer-1", "the plan is mine today").unwrap())
+        .set(tracker::SetFor::OpenRun, &[level], now)
+        .unwrap();
+}
+
+fn set_level_after(harness: &Harness, minutes: i64, percent: u32) -> Timestamp {
+    let at = harness.clock.now() + SignedDuration::from_mins(minutes);
+    let db = harness.db.clone();
+    let armed = std::sync::atomic::AtomicBool::new(true);
+    harness.clock.on_sleep(move |now| {
+        if now >= at && armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            set_level(&db, percent, None, now);
+        }
+    });
+    at
+}
+
+fn left_until(harness: &Harness, percent_left: u32, reset: Timestamp) -> std::path::PathBuf {
+    let usage = usage_path(harness);
+    let now = harness.clock.now();
+    let limits = five_hour(100 - percent_left, reset);
+    lane::take_reading(lane::Plan::Claude, &usage, &limits, now, now).unwrap();
+    usage
+}
+
+fn assert_soon_after(what: &str, at: Timestamp, set: Timestamp) {
+    assert!(
+        at >= set && at <= set + SignedDuration::from_mins(2),
+        "{what} at {at}, the level was set at {set}"
+    );
+}
+
+#[test]
+fn a_level_set_over_what_is_left_stops_new_sessions_and_not_the_one_that_runs() {
+    let harness = Harness::new();
+    open_a_run(&harness);
+    let reset = reset_of(&harness);
+    let usage = left_until(&harness, 20, reset);
+    let (first, second) = (add(&harness, "greet"), add(&harness, "greet again"));
+    let mut running = SessionPlan::done("hello, world");
+    running.then = vec![Observed::Running {
+        pid: 5,
+        memory_in_use: None,
+    }];
+    harness.plan(running);
+    harness.plan(SessionPlan::done("hello, world"));
+    let (os, db) = (std::sync::Arc::clone(&harness.os), harness.db.clone());
+    let armed = std::sync::atomic::AtomicBool::new(true);
+    harness.clock.on_sleep(move |now| {
+        if let Some(session) = os.starts().last()
+            && armed.swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            set_level(&db, 30, None, now);
+            os.set(&session.name, exited(0));
+        }
+    });
+    let (_, logs) = captured(|| work(&harness, Some(&usage), 3, session_only));
+    harness.clock.clear_on_sleep();
+    assert!(done_at(&harness, first) < reset);
+    assert_eq!(sessions_launched_at(&harness, first).len(), 1);
+    let claimed = claimed_at(&harness, second);
+    assert_just_after_reset("claimed", claimed[0], reset);
+    let paused = logs.named("lane.paused_for_usage");
+    assert_eq!(paused.len(), 1, "{paused:?}");
+    assert_eq!(
+        paused[0]["why"],
+        "claude: 20% of the 5-hour window is left, under the 30% the lanes keep (set for run 1 by overseer-1)"
+    );
+}
+
+#[test]
+fn a_lane_paused_under_the_default_claims_again_once_the_level_is_set_to_0() {
+    let harness = Harness::new();
+    open_a_run(&harness);
+    let usage = left_until(&harness, 5, reset_of(&harness));
+    let unit = add(&harness, "greet");
+    harness.plan(SessionPlan::done("hello, world"));
+    let set = set_level_after(&harness, 3, 0);
+    let (_, logs) = captured(|| work(&harness, Some(&usage), 3, session_only));
+    harness.clock.clear_on_sleep();
+    assert_soon_after("claimed", claimed_at(&harness, unit)[0], set);
+    let paused = logs.named("lane.paused_for_usage");
+    let why = &paused[0]["why"];
+    assert!(why.contains("under the 8%"), "{why}");
+    assert!(why.contains("the factory's default"), "{why}");
+}
+
+#[test]
+fn a_session_that_waits_with_its_claim_starts_once_the_level_is_set_to_0() {
+    let harness = Harness::new();
+    open_a_run(&harness);
+    let usage = left_until(&harness, 5, reset_of(&harness));
+    let claim = harness.claim("greet");
+    harness.plan(SessionPlan::done("hello, world"));
+    let set = set_level_after(&harness, 3, 0);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.usage_file = Some(usage);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let tree = cx.workspace().unwrap();
+    cx.session(&tree, &ask("greet")).unwrap();
+    harness.clock.clear_on_sleep();
+    assert_soon_after("launched", harness.os.starts()[0].launched_at, set);
+}
+
+#[test]
+fn a_lander_paused_under_a_level_takes_what_waits_once_the_level_is_lowered() {
+    let harness = Harness::new();
+    open_a_run(&harness);
+    let unit = handed_off(&harness);
+    let usage = left_until(&harness, 20, reset_of(&harness));
+    set_level(&harness.db, 30, None, harness.clock.now());
+    assert!(land(&harness, &usage, Mode::Once).is_empty());
+    let set = harness.clock.now();
+    set_level(&harness.db, 0, None, set);
+    harness.plan(SessionPlan::says(Submitted::Done, "looked"));
+    assert_eq!(land(&harness, &usage, Mode::Once).len(), 1);
+    assert_soon_after("taken", times_of(&harness, unit, Event::Take)[0], set);
+}
+
+#[test]
+fn at_level_0_a_refusal_by_the_provider_still_pauses_its_sessions_until_the_window_resets() {
+    let harness = Harness::new();
+    open_a_run(&harness);
+    set_level(&harness.db, 0, None, harness.clock.now());
+    let reset = reset_of(&harness);
+    let usage = usage_path(&harness);
+    let unit = add(&harness, "greet");
+    harness.plan(ended_by_the_limit("draft", &limit_hit_output(reset)));
+    harness.plan(SessionPlan::done("hello, world"));
+    work(&harness, Some(&usage), 3, session_only);
+    let launched = sessions_launched_at(&harness, unit);
+    assert_eq!(launched.len(), 2, "{launched:?}");
+    assert!(launched[0] < reset);
+    assert_just_after_reset("launched", launched[1], reset);
+}
+
+#[test]
+fn a_level_for_one_provider_leaves_the_others_as_it_was() {
+    use lane::Plan;
+    let harness = Harness::new();
+    open_a_run(&harness);
+    let levels = || {
+        let store = harness.store();
+        [Plan::Claude, Plan::Codex].map(|plan| plan.with_level(&store, 8).unwrap().level.percent)
+    };
+    assert_eq!(levels(), [8, 8]);
+    set_level(&harness.db, 30, Some("codex"), harness.clock.now());
+    assert_eq!(levels(), [8, 30]);
+    set_level(&harness.db, 0, None, harness.clock.now());
+    assert_eq!(levels(), [0, 30], "one provider's own level counts first");
 }
