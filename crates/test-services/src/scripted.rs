@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use os::{
     ADMISSION_WAIT, Admission, Admits, Cores, Disk, ForgetError, FoundProgram, Gate, HeldFolder,
-    HeldPeak, InLine, InstallError, Installed, JobName, JobSpec, Lingering, Memory, NoManager,
-    NotAdmitted, Observed, Os, Promised, Reserved, SERVICE_MANAGER, Service, ServiceSeen,
-    SlowManager, StartError, TimedCommand, UnitsHeld, Unreachable, WithFiles, fence_refusal,
-    systemd_unit_env, systemd_unit_text,
+    HeldPeak, InLine, InstallError, Installed, JobName, JobPath, JobSpec, Lingering, Memory,
+    NoManager, NotAdmitted, Observed, Os, Promised, Reserved, SERVICE_MANAGER, Service,
+    ServiceSeen, SlowManager, StartError, TimedCommand, UnitsHeld, Unreachable, WithFiles,
+    fence_refusal, systemd_unit_env, systemd_unit_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +103,7 @@ struct Script {
     other_factories_unnamed: bool,
     jobs_of_processes: BTreeMap<u32, JobName>,
     environment: Option<BTreeMap<String, String>>,
+    added_to_path: Vec<PathBuf>,
     memory_total: Option<Memory>,
     slow_manager: Option<SlowManager>,
     units_held: Option<UnitsHeld>,
@@ -128,6 +129,7 @@ impl Default for Script {
             held_folders: BTreeMap::new(),
             held_unread: BTreeMap::new(),
             peaks: BTreeMap::new(),
+            added_to_path: Vec::new(),
             with_files: BTreeMap::new(),
             installed: BTreeMap::new(),
             enabled: BTreeSet::new(),
@@ -256,6 +258,10 @@ impl Scripted {
         refuses: impl Fn(&JobSpec) -> Option<StartError> + Send + Sync + 'static,
     ) {
         self.script().hooks.refuses_start = Some(Arc::new(refuses));
+    }
+
+    pub fn add_to_every_path(&self, folder: impl Into<PathBuf>) {
+        self.script().added_to_path.push(folder.into());
     }
 
     pub fn find_programs_with(
@@ -450,6 +456,10 @@ impl Os for Scripted {
                 runner: self.runner_name,
                 why: format!("{NOT_SCRIPTED} which environment a job starts into"),
             })
+    }
+
+    fn path_for_a_job(&self, env: &BTreeMap<String, String>) -> JobPath {
+        JobPath::as_given(env).ending_in(self.script().added_to_path.clone())
     }
 
     fn admits(&self) -> &Admits {

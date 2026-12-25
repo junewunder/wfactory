@@ -674,6 +674,14 @@ impl Render for Shown {
             format!("launched: {}", job.launched_at),
             format!("job runner: {}", job.started_under()),
         ];
+        if !job.spec.added_to_path.is_empty() {
+            let added = job.spec.added_to_path.iter();
+            let added: Vec<String> = added.map(|dir| dir.display().to_string()).collect();
+            lines.push(format!(
+                "added at the end of its PATH: {}",
+                added.join(", ")
+            ));
+        }
         if let Some(under) = &self.under_another_runner {
             lines.push(format!("not followed: {under}"));
         }
@@ -821,6 +829,54 @@ mod tests {
         );
         let other = shown(false);
         assert!(!other.contains("weight"), "{other}");
+    }
+
+    #[test]
+    fn job_show_lists_the_folders_added_to_the_path_of_the_job_and_nothing_when_none_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = test_services::Scripted::new();
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &dir.path().join("state.db"),
+            uuid::Uuid::from_u128(1),
+        );
+        let mut jobs = jobs::Jobs::new(&mut store, &os);
+        let mut shown = || {
+            let request = jobs::Request {
+                sandbox: None,
+                command: vec![String::from("run-suite")],
+                dir: dir.path().to_path_buf(),
+                env: [(String::from("PATH"), String::from("/usr/bin"))].into(),
+                output_dir: dir.path().to_path_buf(),
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+                merge_check: false,
+                stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
+                time_limit: None,
+                tag: None,
+            };
+            let job = jobs
+                .launch(&request, "test", jiff::Timestamp::UNIX_EPOCH)
+                .unwrap();
+            let (job, transitions) = jobs.show(job.id).unwrap();
+            Shown {
+                job,
+                running: None,
+                under_another_runner: None,
+                transitions,
+            }
+            .human()
+        };
+        let none = shown();
+        assert!(!none.contains("added at the end"), "{none}");
+        os.add_to_every_path("/made-up/one");
+        os.add_to_every_path("/usr/bin");
+        os.add_to_every_path("/made-up/two");
+        let added = shown();
+        assert!(
+            added.contains("\nadded at the end of its PATH: /made-up/one, /made-up/two\n"),
+            "{added}"
+        );
     }
 
     #[test]

@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::{JobSpec, StartError, program_in_dir};
+use crate::{JobSpec, Os, PATH, StartError, program_in_dir};
 
 pub const NOT_EXECUTED_EXIT: i32 = 203;
 pub const NO_EXECUTABLE_FOUND: &str = "Failed to find executable";
@@ -46,15 +46,17 @@ pub fn find_program_from(dir: &Path, program: &str, path: Option<&str>) -> Found
     find_program(Path::new(&launched), path)
 }
 
-pub fn missing_program(spec: &JobSpec, error: &StartError) -> Option<String> {
+pub fn missing_program(os: &dyn Os, spec: &JobSpec, error: &StartError) -> Option<String> {
     let StartError::Refused { message, .. } = error else {
         return None;
     };
     let launched = PathBuf::from(spec.command_in_dir().into_iter().next()?);
-    let own_path = std::env::var("PATH").ok();
-    let path = spec.env.get("PATH").or(own_path.as_ref());
+    let path = os
+        .path_for_a_job(&spec.env)
+        .path
+        .or_else(|| std::env::var(PATH).ok());
     let gone = message.contains(&format!("{NO_EXECUTABLE_FOUND} {}", launched.display()))
-        || find_program(&launched, path.map(String::as_str)) != FoundProgram::Runnable;
+        || find_program(&launched, path.as_deref()) != FoundProgram::Runnable;
     gone.then(|| spec.command.first().cloned()).flatten()
 }
 

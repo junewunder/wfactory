@@ -23,10 +23,11 @@ use crate::supervised_record::{
     JobFolder, Record, alone_with_the_records, clear_what_is_over, folder_beside, names_in,
 };
 use crate::supervisor::{Answer, Order, SUPERVISE_JOB, folder_supervised_by, own_program};
+use crate::surroundings::{from_the_caller, home_in};
 use crate::{
     ADMISSION_DIR_ENV, Admission, Admits, Cores, DEFAULT_LIMIT, ForgetError, HeldFolder, HeldPeak,
-    InLine, JobName, JobSpec, LAUNCH_LIMITS, ListedProcess, Memory, NotAdmitted,
-    OTHER_FACTORIES_ENV, Observed, Os, Processes, ProcessesUnread, Promised, Ps, Reserved,
+    InLine, JobName, JobPath, JobSpec, LAUNCH_LIMITS, ListedProcess, Memory, NotAdmitted,
+    OTHER_FACTORIES_ENV, Observed, Os, PATH, Processes, ProcessesUnread, Promised, Ps, Reserved,
     StartError, Unreachable,
 };
 
@@ -330,14 +331,16 @@ fn promise_of(name: JobName, record: &Record, listed: &[ListedProcess]) -> Optio
     Promised::started(name, &entries, with_files, held)
 }
 
+fn environment_of_every_job() -> BTreeMap<String, String> {
+    from_the_caller(|name| std::env::var(name).ok())
+}
+
 impl Order {
-    fn of(spec: &JobSpec) -> std::io::Result<Vec<u8>> {
-        let env = spec
-            .env
-            .iter()
-            .filter(|(name, _)| !PROMISE_ENV.contains(&name.as_str()))
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect();
+    fn of(spec: &JobSpec, path: JobPath) -> std::io::Result<Vec<u8>> {
+        let mut env = environment_of_every_job();
+        env.extend(spec.env.clone());
+        env.extend(path.path.map(|path| (PATH.to_owned(), path)));
+        env.retain(|name, _| !PROMISE_ENV.contains(&name.as_str()));
         let order = Order {
             command: spec.command.clone(),
             dir: std::path::absolute(&spec.dir)?,
@@ -378,7 +381,7 @@ impl Os for Supervised {
             name: name.clone(),
             message,
         };
-        let order = Order::of(spec)
+        let order = Order::of(spec, self.path_for_a_job(&spec.env))
             .map_err(|error| not_asked(format!("its command cannot be handed on: {error}")))?;
         let began = call_began();
         let launched = self.started(spec, &folder, order);
@@ -518,10 +521,15 @@ impl Os for Supervised {
     }
 
     fn environment(&self) -> Result<BTreeMap<String, String>, Unreachable> {
-        Ok(std::env::vars_os()
-            .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-            .filter(|(name, _)| !PROMISE_ENV.contains(&name.as_str()))
-            .collect())
+        Ok(environment_of_every_job())
+    }
+
+    fn path_for_a_job(&self, env: &BTreeMap<String, String>) -> JobPath {
+        let path = JobPath::or_the_usual(env);
+        match &self.mac {
+            Some(_) => path.with_the_tools_of_a_mac(home_in(env).as_deref()),
+            None => path,
+        }
     }
 
     fn admits(&self) -> &Admits {

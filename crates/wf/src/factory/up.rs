@@ -89,7 +89,7 @@ impl Factory {
         {
             anyhow::bail!(refused);
         }
-        if let Some(refused) = self.unrunnable_requirements(crate::up::Starting::Run) {
+        if let Some(refused) = self.unrunnable_requirements(&os, crate::up::Starting::Run) {
             anyhow::bail!(refused);
         }
         self.refuse_no_base_to_land_on(crate::up::Starting::Run, &root)?;

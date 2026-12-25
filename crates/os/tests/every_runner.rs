@@ -242,7 +242,7 @@ fn a_missing_program_is_refused_by_start_and_named_and_leaves_no_job<R: Runner>(
             "{refused:?}"
         );
         assert_eq!(
-            os::missing_program(&spec, &refused).as_deref(),
+            os::missing_program(&unit.os, &spec, &refused).as_deref(),
             Some(program),
             "{refused}"
         );

@@ -149,7 +149,7 @@ enum LaunchFailedOn {
 }
 
 impl LaunchFailedOn {
-    fn of(spec: &JobSpec, error: &StartError) -> Option<LaunchFailedOn> {
+    fn of(os: &dyn Os, spec: &JobSpec, error: &StartError) -> Option<LaunchFailedOn> {
         match error {
             StartError::Unreachable(unreachable) => {
                 Some(LaunchFailedOn::ManagerUnreachable(unreachable.why.clone()))
@@ -158,7 +158,7 @@ impl LaunchFailedOn {
             | StartError::Refused { .. }
             | StartError::SandboxRefused { .. }
             | StartError::NotAsked { .. } => {
-                os::missing_program(spec, error).map(LaunchFailedOn::ProgramMissing)
+                os::missing_program(os, spec, error).map(LaunchFailedOn::ProgramMissing)
             }
         }
     }
@@ -403,7 +403,7 @@ impl<'a> Jobs<'a> {
                 let outcome = Outcome {
                     ending: Ending::from(Ended::Lost { why }),
                     ended_at: launched_at,
-                    launch_failed_on: LaunchFailedOn::of(&spec, &error),
+                    launch_failed_on: LaunchFailedOn::of(self.os, &spec, &error),
                 };
                 let lost = self.apply(
                     &job,
@@ -614,6 +614,7 @@ impl<'a> Jobs<'a> {
                 .unwrap_or(SignedDuration::MAX),
             time_limit: request.time_limit,
             env_names: request.env.keys().cloned().collect(),
+            added_to_path: self.os.path_for_a_job(&request.env).added,
             sandbox: request.sandbox.clone(),
             env_sha256: request.sandbox.as_ref().map(|_| env_sha256(&request.env)),
         };

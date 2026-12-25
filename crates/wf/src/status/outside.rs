@@ -239,6 +239,10 @@ impl Os for AsksBriefly<'_> {
         self.os.find_program(dir, program, path)
     }
 
+    fn path_for_a_job(&self, env: &BTreeMap<String, String>) -> os::JobPath {
+        self.os.path_for_a_job(env)
+    }
+
     fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
         self.os.start(spec)
     }

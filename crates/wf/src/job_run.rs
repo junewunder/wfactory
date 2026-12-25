@@ -179,7 +179,12 @@ impl Gave {
             ));
         };
         if let Some(program) = jobs::program_missing(jobs.store().sql()?, job)? {
-            let path = std::env::var("PATH").ok();
+            let path = os::JobPath {
+                path: std::env::var(os::PATH).ok(),
+                added: Vec::new(),
+            }
+            .ending_in(job.spec.added_to_path.iter().cloned())
+            .path;
             let found = os::find_program_from(&job.spec.dir, &program, path.as_deref());
             return Ok(match (found, &ending.ended) {
                 (FoundProgram::NotExecutable(file), _) => gave(

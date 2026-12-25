@@ -40,7 +40,7 @@ impl Factory {
         )?;
         check_tools(&self.tools).map_err(anyhow::Error::msg)?;
         if let Some(refused) = started_by_hand
-            .then(|| self.unrunnable_requirements(crate::up::Starting::Lane))
+            .then(|| self.unrunnable_requirements(&*os, crate::up::Starting::Lane))
             .flatten()
         {
             anyhow::bail!(refused);

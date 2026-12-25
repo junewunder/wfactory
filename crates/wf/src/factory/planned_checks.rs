@@ -362,9 +362,9 @@ impl Factory {
         let starting = crate::up::Starting::Run;
         let takes_a_runs_variables = args.keep_settings || args.like_last;
         let unrunnable = if takes_a_runs_variables {
-            self.unrunnable_whatever_the_worker(starting)
+            self.unrunnable_whatever_the_worker(plan.os, starting)
         } else {
-            self.unrunnable_requirements(starting)
+            self.unrunnable_requirements(plan.os, starting)
         };
         if let Some(refused) = unrunnable {
             anyhow::bail!(refused);
