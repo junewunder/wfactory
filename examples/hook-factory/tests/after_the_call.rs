@@ -261,6 +261,50 @@ fn a_switch_of_branch_and_a_dry_run_are_not_told_as_discarding() {
 }
 
 #[test]
+fn a_deleted_branch_is_told_of_unless_another_ref_holds_its_commits() {
+    let world = World::guarded_by("uncommitted");
+    let makes_topic = || {
+        world.git("mine", &["switch", "-q", "-c", "topic"]);
+        world.git("mine", &["commit", "-q", "--allow-empty", "-m", "second"]);
+        world.git("mine", &["switch", "-q", "main"]);
+    };
+    makes_topic();
+    world.git("mine", &["branch", "held", "topic"]);
+    assert_eq!(world.runs("git branch -D topic"), None);
+    let said = world.runs("git branch -D held");
+    has(
+        said.as_ref(),
+        &[
+            "may have deleted the only copy of some commits",
+            "kept none",
+            "git fsck --unreachable --no-reflogs",
+        ],
+    );
+    let refs = world.copies();
+    let [only] = refs.lines().collect::<Vec<_>>()[..] else {
+        panic!("more than one ref is left: {refs}");
+    };
+    assert!(only.ends_with("refs/heads/main"), "{only}");
+    makes_topic();
+    let quiet = world.runs("git branch -q -D topic");
+    has(quiet.as_ref(), &["may have deleted"]);
+    world.git("mine", &["branch", "merged"]);
+    assert_eq!(world.runs("git branch -q -d merged"), None);
+}
+
+#[test]
+fn a_work_tree_removed_by_force_is_told_of_with_its_files() {
+    let world = World::guarded_by("uncommitted").with_another_tree();
+    world.write("theirs", "a", "changed\n");
+    let said = world.runs("git worktree remove --force ../theirs");
+    assert!(!world.at("theirs").exists());
+    has(
+        said.as_ref(),
+        &["may have deleted", "Uncommitted files", "Tell the person"],
+    );
+}
+
+#[test]
 fn earlier_edits_that_a_call_staged_or_committed_are_named() {
     let guards = "earlier-edits-untouched+earlier-edits-mixed";
     for (command, words) in [

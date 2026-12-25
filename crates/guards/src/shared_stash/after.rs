@@ -222,7 +222,7 @@ fn brings_back_or_drops(found: &RanIn) -> bool {
             .is_some_and(|verb| ["pop", "drop", "branch", "apply"].contains(&verb.as_str()))
 }
 
-fn printed(moment: &Moment) -> String {
+pub fn printed(moment: &Moment) -> String {
     match moment {
         Moment::AfterTool {
             ended: Ended::Answered(answer),

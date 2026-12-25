@@ -1,7 +1,9 @@
+mod deleted;
+
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
-use wf::report::shell::{Variables, everything_ran, pipelines};
+use wf::report::shell::{Variables, everything_ran};
 
 use super::*;
 use crate::kept::{KEPT_FOR, drop_old, drop_one, list, restore};
@@ -120,6 +122,10 @@ impl Fixture {
     }
 
     fn asks(&self, command: &str) -> Option<Found> {
+        self.call(command).answer().unwrap()
+    }
+
+    fn call(&self, command: &str) -> Call {
         Call {
             ran: everything_ran(&pipelines(command), Variables::new()),
             folder: self.top("a"),
@@ -130,8 +136,6 @@ impl Fixture {
             only_judges: false,
             now: now(),
         }
-        .answer()
-        .unwrap()
     }
 
     fn told(&self, command: &str) -> String {

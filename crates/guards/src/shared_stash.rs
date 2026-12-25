@@ -16,6 +16,8 @@ use wf::report::shell::git::{Act, Does, Stash, what_git_would_do};
 use wf::report::shell::{Ran, RanIn, only_reads};
 use wf::{Hand, shell_join};
 
+pub(crate) use self::after::printed;
+use self::after::says_whose_entry_it_took;
 use self::changes::{BroughtBack, Changes, PutAway};
 use self::entries::{Entry, On, entries, repository_of};
 use self::words::Words;
@@ -137,7 +139,7 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(looks_at_the_entries),
         follows_commands: None,
-        after_the_call: Some(AfterTheCall::Looks(after::says_whose_entry_it_took)),
+        after_the_call: Some(AfterTheCall::Looks(says_whose_entry_it_took)),
     }
 }
 
