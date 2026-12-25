@@ -21,6 +21,7 @@ pub enum Probing {
     NotYet { why: String },
     NothingReported { why: String },
     GoesOn { why: String },
+    NeedsAPerson { why: String },
 }
 
 impl From<Option<String>> for Probing {
@@ -69,7 +70,7 @@ pub fn waits_on_the_owner(name: &str) -> bool {
 }
 
 pub(crate) const ONLY_THE_OWNER_MEETS: &str =
-    "(substr(name, 1, 6) = 'owner-' AND goes_on IS NOT 1)";
+    "(needs_a_person IS 1 OR (substr(name, 1, 6) = 'owner-' AND goes_on IS NOT 1))";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProbeRan {
@@ -184,16 +185,26 @@ pub(crate) fn probed(conn: &Connection, name: &str, arg: &str) -> Result<Probed,
     }
 }
 
-pub(crate) fn goes_on_without_the_owner(
-    conn: &Connection,
-    name: &str,
-    arg: &str,
-) -> Result<bool, Error> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM probe WHERE name = ?1 AND arg = ?2 AND goes_on = 1)",
-        params![name, arg],
-        |row| row.get(0),
-    )?)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MovedBy {
+    NotSaid,
+    Itself,
+    APerson,
+}
+
+pub(crate) fn moved_by(conn: &Connection, name: &str, arg: &str) -> Result<MovedBy, Error> {
+    let said: Option<(Option<bool>, Option<bool>)> = conn
+        .query_row(
+            "SELECT goes_on, needs_a_person FROM probe WHERE name = ?1 AND arg = ?2",
+            params![name, arg],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(match said {
+        Some((_, Some(true))) => MovedBy::APerson,
+        Some((Some(true), _)) => MovedBy::Itself,
+        _ => MovedBy::NotSaid,
+    })
 }
 
 pub(crate) fn was_ever_answered(conn: &Connection, name: &str, arg: &str) -> Result<bool, Error> {
@@ -306,11 +317,15 @@ fn record(
 ) -> Result<Probed, Error> {
     let at = now.as_millisecond();
     let goes_on = matches!(said, Ok(Probing::GoesOn { .. }));
+    let needs_a_person = matches!(said, Ok(Probing::NeedsAPerson { .. }));
     let nothing_reported = matches!(said, Ok(Probing::NothingReported { .. }));
     let (met_at, detail, error, why) = match said {
         Ok(Probing::Met { detail }) => (Some(at), Some(detail), None, None),
         Ok(
-            Probing::NotYet { why } | Probing::NothingReported { why } | Probing::GoesOn { why },
+            Probing::NotYet { why }
+            | Probing::NothingReported { why }
+            | Probing::GoesOn { why }
+            | Probing::NeedsAPerson { why },
         ) => (None, None, None, Some(why).filter(|why| !why.is_empty())),
         Err(error) => {
             let error = match error.is_empty() {
@@ -322,11 +337,12 @@ fn record(
         }
     };
     let recorded = conn.execute(
-        "INSERT INTO probe (name, arg, checked_at, error, met_at, detail, why, goes_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        "INSERT INTO probe (name, arg, checked_at, error, met_at, detail, why, goes_on, needs_a_person) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT (name, arg) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error, met_at = excluded.met_at, detail = excluded.detail, why = excluded.why,
-           goes_on = CASE WHEN excluded.error IS NULL THEN excluded.goes_on ELSE probe.goes_on END
+           goes_on = CASE WHEN excluded.error IS NULL THEN excluded.goes_on ELSE probe.goes_on END,
+           needs_a_person = CASE WHEN excluded.error IS NULL THEN excluded.needs_a_person ELSE probe.needs_a_person END
          WHERE probe.met_at IS NULL",
-        params![name, arg, at, error, met_at, detail, why, goes_on],
+        params![name, arg, at, error, met_at, detail, why, goes_on, needs_a_person],
     )?;
     if recorded > 0 && error.is_none() {
         conn.execute(
@@ -474,7 +490,7 @@ mod tests {
         assert_eq!(
             ONLY_THE_OWNER_MEETS,
             format!(
-                "(substr(name, 1, {}) = '{OWNER_PROBE_PREFIX}' AND goes_on IS NOT 1)",
+                "(needs_a_person IS 1 OR (substr(name, 1, {}) = '{OWNER_PROBE_PREFIX}' AND goes_on IS NOT 1))",
                 OWNER_PROBE_PREFIX.len()
             )
         );

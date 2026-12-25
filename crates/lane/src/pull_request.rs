@@ -670,12 +670,29 @@ pub fn ask_github(
                 true => awaited_review(&viewed, number, gh.asked_to_review(dir, number), merges),
                 false => not_yet(&viewed, number, merges),
             };
-            Ok(match latest_of(&viewed.status_check_rollup).is_empty() {
-                true => tracker::Probing::NothingReported { why },
-                false => tracker::Probing::NotYet { why },
+            Ok(if latest_of(&viewed.status_check_rollup).is_empty() {
+                tracker::Probing::NothingReported { why }
+            } else if only_a_person_moves(&viewed) {
+                tracker::Probing::NeedsAPerson { why }
+            } else {
+                tracker::Probing::NotYet { why }
             })
         }
     }
+}
+
+fn only_a_person_moves(viewed: &Viewed) -> bool {
+    let standings: Vec<Standing> = latest_of(&viewed.status_check_rollup)
+        .into_iter()
+        .map(CheckState::standing)
+        .collect();
+    let still_settles = standings.contains(&Standing::Pending)
+        || !viewed.mergeable.eq_ignore_ascii_case("MERGEABLE");
+    let a_check_needs_a_person = standings
+        .iter()
+        .any(|standing| matches!(standing, Standing::Cancelled | Standing::NeedsApproval));
+    !still_settles
+        && (a_check_needs_a_person || (viewed.awaits_a_review() && every_check_passed(&standings)))
 }
 
 const IS_IN_THE_MERGE_QUEUE: &str = "query=query InMergeQueue($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){isInMergeQueue}}}";

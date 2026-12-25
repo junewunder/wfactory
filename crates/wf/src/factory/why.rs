@@ -146,7 +146,11 @@ fn waits_of(tracker: &Tracker<'_>, unit: &Unit, now: Timestamp) -> anyhow::Resul
             let lasts = match (&thing.on, waiting.give_up_at) {
                 (On::Time(at), gives_up) => Lasts::Until(gives_up.map_or(*at, |end| end.min(*at))),
                 (_, Some(gives_up)) => Lasts::Until(gives_up),
-                (on, None) if thing.stands.stalled() || on.waits_on_the_owner() => {
+                (on, None)
+                    if thing.stands.stalled()
+                        || on.waits_on_the_owner()
+                        || thing.waits_on_the_owner() =>
+                {
                     Lasts::UntilSomeoneActs
                 }
                 _ => Lasts::WhileOthersWork,
