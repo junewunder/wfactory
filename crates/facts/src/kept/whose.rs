@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use jiff::Timestamp;
-use lane::{CLAUDE_HOLDER_PREFIX, CONFLICT_TAG, T3_HOLDER_PREFIX};
+use lane::{CLAUDE_HOLDER_PREFIX, CODEX_HOLDER_PREFIX, CONFLICT_TAG, T3_HOLDER_PREFIX};
 use serde_json::Value;
 
 use super::Opened;
@@ -162,7 +162,10 @@ impl Whose {
     }
 
     pub fn of_holder(&self, holder: &str) -> Vec<String> {
-        if let Some(session) = holder.strip_prefix(CLAUDE_HOLDER_PREFIX) {
+        let its_own = [CLAUDE_HOLDER_PREFIX, CODEX_HOLDER_PREFIX]
+            .iter()
+            .find_map(|prefix| holder.strip_prefix(prefix));
+        if let Some(session) = its_own {
             vec![session.to_owned()]
         } else if let Some(thread) = holder.strip_prefix(T3_HOLDER_PREFIX) {
             self.of_thread(thread)

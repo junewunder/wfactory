@@ -5,7 +5,7 @@ use lane::{FollowedWith, HasEnded, JobsOfSession, LeftWaiting, OwnerScope, Sessi
 use machines::unit::State;
 use tracker::Claim;
 
-use super::{Answer, App, Event, Handler, Moment, StartedBy, StateDir};
+use super::{Answer, Event, Handler, Moment, StartedBy, StateDir};
 use crate::commands::DATABASE_FILE;
 use crate::hand::Hand;
 use crate::jobs_heard::{JobsHeard, is_told_no_more};
@@ -75,13 +75,9 @@ fn served_as(event: &Event, hand: &Hand<'_>) -> anyhow::Result<ServedAs> {
         return Ok(by_its_server);
     }
     let ids = SessionIds::on_record(hand.store.sql()?, &event.app.to_string(), &event.session)?;
-    let session = match event.app {
-        App::ClaudeCode => Some(event.session.clone()),
-        App::Codex => None,
-    };
     Ok(ServedAs {
         servers: Vec::new(),
-        holder: SessionIds { session, ..ids }.holder(),
+        holder: ids.holder(),
     })
 }
 

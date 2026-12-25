@@ -132,13 +132,14 @@ impl Opened {
         Ok(self.parent.clone())
     }
 
-    pub fn parent_of_a_server_that_knows_no_session(
+    pub fn parent_of_an_unrecorded_server(
         store: &Store,
+        session: Option<&str>,
         thread: Option<&str>,
     ) -> anyhow::Result<Option<String>> {
         let process = Process::parent();
         let of = Identity {
-            session: None,
+            session,
             thread,
             process,
         };

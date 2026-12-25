@@ -5,6 +5,8 @@ use super::{Served, Server};
 const GITHUB_READ_RULE: &str = "Read GitHub issues, pull requests and failed job logs with `github_read`. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.";
 const MESSAGE_RULE: &str = "The person who runs this factory may write to you while you work: their text then comes in front of the answer of one of these tools, headed \"Message from\". It is theirs, so follow it.";
 const HAND_OVER_RULE: &str = "Never merge a pull request yourself, with `gh pr merge`, a push or on GitHub: call hand_over with its number once it is ready. The stack lander checks it with the others and lands it, so it needs no full check first, while a merge by hand throws away the check the stack lander is running.";
+const TAKES_UNITS: &str = "To work one of the factory's units in this session, call take with its id or key: the factory claims it for this session and runs its program here, and the program asks for the work through take and submit, then checks and lands it as it would a lane's.";
+const TAKES_UNITS_ONLY_IN_CODEX: &str = "This session cannot take one of the factory's units: neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set where its server runs. Only in Codex, whose calls name their thread, can it take one all the same: call take with the unit's id or key.";
 
 pub const MOST_CHARACTERS: usize = 4096;
 const MOST_TITLE_CHARACTERS: usize = 60;
@@ -78,6 +80,10 @@ impl OwnerText {
 
     pub fn cannot_take(&mut self, why: &str) {
         self.takes = Some(format!("This session's server cannot take a unit: {why}."));
+    }
+
+    pub fn can_take(&mut self) {
+        self.takes = Some(String::from(TAKES_UNITS));
     }
 
     pub fn started_by(&mut self, parent: &str) {
@@ -223,12 +229,8 @@ pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
         other_code: rules.other_code.clone(),
         takes: match rules.takes {
             Takes::NoPrograms => None,
-            Takes::NoSessionId => Some(String::from(
-                "This session cannot take one of the factory's units: neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set where its server runs.",
-            )),
-            Takes::Units => Some(String::from(
-                "To work one of the factory's units in this session, call take with its id or key: the factory claims it for this session and runs its program here, and the program asks for the work through take and submit, then checks and lands it as it would a lane's.",
-            )),
+            Takes::NoSessionId => Some(String::from(TAKES_UNITS_ONLY_IN_CODEX)),
+            Takes::Units => Some(String::from(TAKES_UNITS)),
         },
         standing,
         ground_rules: rules.ground_rules.to_vec(),

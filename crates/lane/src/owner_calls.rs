@@ -8,6 +8,9 @@ use crate::env_files::secrets_near;
 use crate::t3::{Copied, calls_in_thread};
 use crate::taken_by::{CLAUDE_SESSION_VAR, SessionIds, T3_THREAD_VAR};
 
+pub(crate) const CODEX_CALLS_ARE_NOT_READ: &str =
+    "it is a session in plain Codex, and wf does not read Codex's own record of its calls";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnitsSpan {
     pub from: Timestamp,
@@ -93,10 +96,10 @@ impl OwnersServer<'_> {
         let Some(holder) = self.ids.holder() else {
             let why = match &self.ids.parent {
                 Some(parent) => format!(
-                    "it had nothing to read: session {parent} started it, so the thread's calls are not its own, and {CLAUDE_SESSION_VAR} is not set where the server ran"
+                    "it had nothing to read: session {parent} started it, so the thread's calls are not its own, {CLAUDE_SESSION_VAR} is not set where the server ran, and no call named a thread of Codex"
                 ),
                 None => format!(
-                    "it had nothing to read: neither {T3_THREAD_VAR} nor {CLAUDE_SESSION_VAR} is set where the server ran"
+                    "it had nothing to read: neither {T3_THREAD_VAR} nor {CLAUDE_SESSION_VAR} is set where the server ran, and no call named a thread of Codex"
                 ),
             };
             tracing::info!(
@@ -108,7 +111,14 @@ impl OwnersServer<'_> {
             return;
         };
         let forgotten = self.ids.forgotten_on_request(self.state_dir);
-        if let Some(why) = self.session_lock.err().or(forgotten.as_deref()) {
+        let not_read = (self.ids.codex_thread.is_some() && !self.ids.are_in_the_environment())
+            .then_some(CODEX_CALLS_ARE_NOT_READ);
+        if let Some(why) = self
+            .session_lock
+            .err()
+            .or(forgotten.as_deref())
+            .or(not_read)
+        {
             tracing::info!(
                 name: "owner_session.calls_not_copied",
                 owner_session,

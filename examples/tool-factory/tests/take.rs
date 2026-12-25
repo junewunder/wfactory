@@ -297,12 +297,15 @@ impl Mcp {
     }
 
     fn call(&mut self, tool: &str, arguments: Value) -> (bool, String) {
-        let reply = self.request("tools/call", json!({"name": tool, "arguments": arguments}));
+        self.answer(json!({"name": tool, "arguments": arguments}))
+    }
+
+    fn answer(&mut self, params: Value) -> (bool, String) {
+        let reply = self.request("tools/call", params);
         let result = &reply["result"];
+        let refused = result["isError"].as_bool();
         (
-            result["isError"]
-                .as_bool()
-                .unwrap_or_else(|| panic!("{reply}")),
+            refused.unwrap_or_else(|| panic!("{reply}")),
             result["content"][0]["text"].as_str().unwrap().to_owned(),
         )
     }
@@ -1638,7 +1641,11 @@ fn a_session_with_no_id_cannot_take_and_a_lapsed_lease_moves_the_unit_on() {
     );
     let (refused, text) = nameless.call("take", json!({"unit": id}));
     assert!(refused, "{text}");
-    assert!(text.contains("CLAUDE_CODE_SESSION_ID"), "{text}");
+    assert!(
+        text.contains("neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set")
+            && text.contains("start the server from T3 Code, Claude Code or Codex"),
+        "{text}"
+    );
     drop(nameless);
 
     let mut mcp = mcp_in(&tree, Some(SESSION));
@@ -2665,4 +2672,179 @@ fn the_unit_stays_with_the_parent_of(childs_own: &[(&str, &str)]) {
     assert!(asked.contains("Write the word done"), "{asked}");
     assert_eq!(factory.unit(held)["holder"], format!("t3-thread-{THREAD}"));
     assert_eq!(factory.unit(free)["state"], "queued");
+}
+
+const CODEX_THREAD: &str = "01900000-0000-7000-8000-000000000001";
+const ANOTHER_CODEX_THREAD: &str = "01900000-0000-7000-8000-000000000002";
+
+fn as_codex_0_179_0_calls(thread: &str, tool: &str, arguments: Value) -> Value {
+    json!({"name": tool, "arguments": arguments, "_meta": {"threadId": thread}})
+}
+
+impl Mcp {
+    fn in_codex(&mut self, thread: &str, tool: &str, arguments: Value) -> (bool, String) {
+        self.answer(as_codex_0_179_0_calls(thread, tool, arguments))
+    }
+
+    fn answered_in_codex(&mut self, tool: &str, arguments: Value) -> String {
+        let (refused, text) = self.in_codex(CODEX_THREAD, tool, arguments);
+        assert!(!refused, "{tool}: {text}");
+        text
+    }
+}
+
+#[test]
+fn a_codex_thread_takes_a_unit_and_lands_it_through_the_server_that_replaced_the_first() {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let checkout = factory.session_checkout("session");
+    let mut first = mcp_in(&checkout, None);
+    let asked = first.answered_in_codex("take", json!({"unit": id, "wait_seconds": 60}));
+    assert!(asked.contains("Write the word done"), "{asked}");
+    let holder = factory.unit(id)["holder"].as_str().unwrap().to_owned();
+    assert_eq!(holder, format!("codex-thread-{CODEX_THREAD}"));
+    assert!(lane::held_by_a_session(&holder));
+    first.kill();
+
+    commit_notes(&work_tree_asked(&asked), "done\n");
+    let mut next = mcp_in(&checkout, None);
+    let ended = next.answered_in_codex(
+        "submit",
+        json!({"outcome": "done", "report": "wrote done", "wait_seconds": 120}),
+    );
+    assert!(ended.contains("landed"), "{ended}");
+    assert_eq!(factory.origin_notes(), "done");
+    next.end();
+    let why = logged(
+        &factory,
+        "SELECT DISTINCT json_extract(fields, '$.why') AS why FROM event WHERE name IN ('session.calls_not_copied', 'owner_session.calls_not_copied')",
+    );
+    assert_eq!(
+        why,
+        json!([{"why": "it is a session in plain Codex, and wf does not read Codex's own record of its calls"}])
+    );
+}
+
+#[test]
+fn a_codex_thread_reaches_its_job_after_a_restart_and_another_thread_does_not() {
+    let factory = Factory::new();
+    let mut first = mcp_in(&factory.root, None);
+    let slow = job_started(&first.answered_in_codex("start_job", json!({"name": "count_slowly"})));
+    first.kill();
+    let look = json!({"id": slow, "wait_seconds": 0});
+
+    let mut anothers = mcp_in(&factory.root, None);
+    let (refused, text) = anothers.in_codex(ANOTHER_CODEX_THREAD, "job", look.clone());
+    assert!(refused, "{text}");
+    anothers.end();
+
+    let mut next = mcp_in(&factory.root, None);
+    let now = next.answered_in_codex("job", look);
+    assert!(now.contains("is still running"), "{now}");
+    next.end();
+    let listed = factory.factory(&["--json", "job", "list"]);
+    let jobs: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_ne!(
+        jobs[0]["state"], "running",
+        "the end of the session stops it: {jobs}"
+    );
+}
+
+#[test]
+fn a_thread_id_in_the_environment_names_the_session_whatever_its_calls_say() {
+    let factory = Factory::new();
+    for (var, holder) in [
+        (("T3CODE_THREAD_ID", THREAD), format!("t3-thread-{THREAD}")),
+        (
+            ("CLAUDE_CODE_SESSION_ID", SESSION),
+            format!("claude-session-{SESSION}"),
+        ),
+    ] {
+        let id = factory.add_notes();
+        let mut mcp = mcp_with(&factory.root, &[var]);
+        mcp.answered_in_codex("take", json!({"unit": id, "wait_seconds": 60}));
+        assert_eq!(factory.unit(id)["holder"], holder);
+        let (_, again) = mcp.in_codex(ANOTHER_CODEX_THREAD, "take", json!({}));
+        assert!(again.contains("Write the word done"), "{again}");
+    }
+}
+
+#[test]
+fn a_second_codex_thread_on_one_connection_gets_neither_the_unit_nor_the_jobs_of_the_first() {
+    let factory = Factory::new();
+    let [held, free] = ["held", "free"].map(|title| factory.add_notes_titled(title));
+    let mut mcp = mcp_in(&factory.root, None);
+    let asked = mcp.answered_in_codex("take", json!({"unit": held, "wait_seconds": 60}));
+    hold_open(&work_tree_asked(&asked).join("notes.txt"));
+    let job = job_started(&mcp.answered_in_codex("start_job", json!({"name": "count_note_lines"})));
+    for (tool, arguments) in [
+        ("take", json!({})),
+        ("take", json!({"unit": free})),
+        ("submit", json!({"outcome": "hands_back", "report": "no"})),
+        ("start_job", json!({"name": "count_note_lines"})),
+        ("job", json!({"id": job, "wait_seconds": 0})),
+        ("run_check", json!({"check": "says_done"})),
+    ] {
+        let (refused, text) = mcp.in_codex(ANOTHER_CODEX_THREAD, tool, arguments);
+        assert!(
+            refused
+                && text.contains(&format!("from the Codex thread {ANOTHER_CODEX_THREAD}"))
+                && text.contains(&format!("works for the thread {CODEX_THREAD}")),
+            "{tool}: {text}"
+        );
+    }
+    let (refused, text) = mcp.in_codex(
+        ANOTHER_CODEX_THREAD,
+        "past_answers",
+        json!({"words": "ending"}),
+    );
+    assert!(!refused, "{text}");
+    assert_eq!(factory.unit(free)["state"], "queued");
+    let holder = &factory.unit(held)["holder"];
+    assert_eq!(*holder, format!("codex-thread-{CODEX_THREAD}"));
+    mcp.answered_in_codex("job", json!({"id": job, "wait_seconds": 0}));
+}
+
+#[test]
+fn a_server_that_takes_over_works_for_the_codex_thread_of_the_one_before() {
+    let factory = Factory::new();
+    let mut mcp = mcp_in(&factory.root, None);
+    let slow = job_started(&mcp.answered_in_codex("start_job", json!({"name": "count_slowly"})));
+    let store = MovedStore::of(&factory.root.join(".wf"));
+    store.has_a_newer_build();
+    store.moves();
+    mcp.next_id += 1;
+    let look = as_codex_0_179_0_calls(
+        ANOTHER_CODEX_THREAD,
+        "job",
+        json!({"id": slow, "wait_seconds": 0}),
+    );
+    mcp.send(&json!({"jsonrpc": "2.0", "id": mcp.next_id, "method": "tools/call", "params": look}));
+    let mut lines = [String::new(), String::new()];
+    for line in &mut lines {
+        mcp.stdout.read_line(line).unwrap();
+    }
+    assert!(
+        lines[1].contains(&format!("works for the thread {CODEX_THREAD}")),
+        "{lines:?}"
+    );
+    mcp.answered_in_codex("job", json!({"id": slow, "wait_seconds": 0}));
+}
+
+#[test]
+fn a_resumed_codex_session_hears_of_the_job_its_next_server_accepts() {
+    let factory = Factory::new();
+    let mut mcp = mcp_in(&factory.root, None);
+    let slow = job_started(&mcp.answered_in_codex("start_job", json!({"name": "count_slowly"})));
+    mcp.kill();
+    let resumes = factory.root.parent().unwrap().join("resumes.json");
+    std::fs::write(
+        &resumes,
+        factory.start_event(CODEX_THREAD, "resume").to_string(),
+    )
+    .unwrap();
+    let codex = Codex::in_the_checkout_of(&factory);
+    let told =
+        text_for_the_agent(&codex.runs(&format!("\"$FACTORY\" hook codex <{}", resumes.display())));
+    assert_eq!(job_named_in(&told), slow, "{told}");
 }

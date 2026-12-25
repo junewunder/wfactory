@@ -5,6 +5,12 @@ use super::{Served, Server};
 
 impl Server<'_> {
     pub(super) fn with_messages_told(&mut self, call: &Value, mut reply: Value) -> Value {
+        let of_another = call
+            .get("params")
+            .is_some_and(|params| self.another_conversation(params).is_some());
+        if of_another {
+            return reply;
+        }
         let Some(content) = reply
             .pointer_mut("/result/content")
             .and_then(Value::as_array_mut)

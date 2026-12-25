@@ -7,7 +7,7 @@ use rusqlite::OptionalExtension;
 use store::Store;
 use tracker::{Unit, UnitId};
 
-use crate::owner_calls::UnitsSpans;
+use crate::owner_calls::{CODEX_CALLS_ARE_NOT_READ, UnitsSpans};
 use crate::session::{Ask, Conversation, SaidRecord, SessionRecord, Submission};
 use crate::submit::Submitted;
 use crate::tools::{JOB_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, START_JOB_TOOL};
@@ -22,11 +22,14 @@ pub const CLAUDE_SESSION_VAR: &str = "CLAUDE_CODE_SESSION_ID";
 pub const LAUNCHED_BY_VAR: &str = "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS";
 pub const T3_HOLDER_PREFIX: &str = "t3-thread-";
 pub const CLAUDE_HOLDER_PREFIX: &str = "claude-session-";
+pub const CODEX_HOLDER_PREFIX: &str = "codex-thread-";
+pub const CODEX_APP: &str = "codex";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionIds {
     pub session: Option<String>,
     pub thread: Option<String>,
+    pub codex_thread: Option<String>,
     pub parent: Option<String>,
     pub t3_home: Option<PathBuf>,
     pub claude_projects: Option<PathBuf>,
@@ -38,6 +41,7 @@ impl SessionIds {
         SessionIds {
             session: set(CLAUDE_SESSION_VAR),
             thread: set(T3_THREAD_VAR),
+            codex_thread: None,
             parent: None,
             t3_home: crate::t3::t3_home(&vars),
             claude_projects: crate::claude::projects_dir(|name| set(name).map(PathBuf::from)),
@@ -51,10 +55,26 @@ impl SessionIds {
     ) -> Result<SessionIds, tracker::Error> {
         let recorded = tracker::opened_session(state, app, session)?;
         Ok(SessionIds {
-            session: Some(session.to_owned()),
             parent: recorded.and_then(|recorded| recorded.parent),
-            ..SessionIds::of(|name| std::env::var(name).ok())
+            ..SessionIds::of(|name| std::env::var(name).ok()).of_a_session_in(app, session)
         })
+    }
+
+    pub fn of_a_session_in(self, app: &str, session: &str) -> SessionIds {
+        let id = Some(session.to_owned());
+        let (session, codex_thread) = match app {
+            CODEX_APP => (None, id),
+            _ => (id, None),
+        };
+        SessionIds {
+            session,
+            codex_thread,
+            ..self
+        }
+    }
+
+    pub fn are_in_the_environment(&self) -> bool {
+        self.session.is_some() || self.thread.is_some()
     }
 
     pub fn thread_it_speaks_for(&self) -> Option<&str> {
@@ -65,10 +85,15 @@ impl SessionIds {
     }
 
     pub fn holder(&self) -> Option<String> {
-        match (self.thread_it_speaks_for(), &self.session) {
-            (Some(thread), _) => Some(format!("{T3_HOLDER_PREFIX}{thread}")),
-            (None, Some(session)) => Some(format!("{CLAUDE_HOLDER_PREFIX}{session}")),
-            (None, None) => None,
+        match (
+            self.thread_it_speaks_for(),
+            &self.session,
+            &self.codex_thread,
+        ) {
+            (Some(thread), _, _) => Some(format!("{T3_HOLDER_PREFIX}{thread}")),
+            (None, Some(session), _) => Some(format!("{CLAUDE_HOLDER_PREFIX}{session}")),
+            (None, None, Some(thread)) => Some(format!("{CODEX_HOLDER_PREFIX}{thread}")),
+            (None, None, None) => None,
         }
     }
 }
@@ -83,7 +108,9 @@ pub fn launched_by(vars: impl Fn(&str) -> Option<String>) -> Vec<String> {
 }
 
 pub fn held_by_a_session(holder: &str) -> bool {
-    holder.starts_with(T3_HOLDER_PREFIX) || holder.starts_with(CLAUDE_HOLDER_PREFIX)
+    [T3_HOLDER_PREFIX, CLAUDE_HOLDER_PREFIX, CODEX_HOLDER_PREFIX]
+        .iter()
+        .any(|prefix| holder.starts_with(prefix))
 }
 
 #[derive(Debug, Clone)]
@@ -407,7 +434,13 @@ impl Cx<'_> {
                 to,
             )
             .map_err(|not_copied| not_copied.to_string()),
-            (None, None) => return Ok(None),
+            (None, None) => {
+                if ids.codex_thread.is_some() {
+                    taken.handover.units_spans.never_copied();
+                    self.log_calls_not_copied((None, None), None, CODEX_CALLS_ARE_NOT_READ);
+                }
+                return Ok(None);
+            }
         };
         match copied {
             Ok(copied) => {

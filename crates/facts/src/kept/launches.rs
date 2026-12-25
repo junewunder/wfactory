@@ -20,7 +20,7 @@ FROM event WHERE name IN ('job.launched', 'job.ended') ORDER BY id";
 
 const SERVERS: &str = "
 SELECT DISTINCT json_extract(fields, '$.owner_session'), json_extract(fields, '$.holder')
-FROM event WHERE name IN ('mcp.owner_session_started', 'owner_session.calls_not_copied',
+FROM event WHERE name IN ('mcp.owner_session_started', 'mcp.owner_session_named', 'owner_session.calls_not_copied',
   'owner_session.ended', 'owner_session.tool')";
 
 const PULL_REQUESTS: &str =

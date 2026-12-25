@@ -32,10 +32,8 @@ impl Opened {
             .transpose()?;
         let ids = match &state {
             Some(state) => SessionIds::on_record(state, &event.app.to_string(), &event.session)?,
-            None => SessionIds {
-                session: Some(event.session.clone()),
-                ..SessionIds::of(|name| std::env::var(name).ok())
-            },
+            None => SessionIds::of(|name| std::env::var(name).ok())
+                .of_a_session_in(&event.app.to_string(), &event.session),
         };
         let mut holders = holders(state.as_ref(), event, &ids)?;
         let mut has_its_tools = false;
@@ -142,11 +140,9 @@ fn holders(
         })?
         .collect::<Result<_, _>>()?;
     holders.extend(earlier_in_its_process.into_iter().filter_map(|session| {
-        SessionIds {
-            session: Some(session),
-            ..ids.clone()
-        }
-        .holder()
+        ids.clone()
+            .of_a_session_in(&event.app.to_string(), &session)
+            .holder()
     }));
     Ok(holders)
 }
