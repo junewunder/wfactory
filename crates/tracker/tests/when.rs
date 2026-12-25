@@ -362,7 +362,7 @@ fn the_order_the_lanes_claim_in_is_the_order_played() {
     let mut factory = Factory::with_finished(&[30; 5]);
     let older = factory.queued("unit");
     let urgent = factory.queued("unit");
-    factory.tracker().prioritize(urgent, 1).unwrap();
+    factory.tracker().prioritize(urgent, 1, at(0)).unwrap();
     factory.lanes(1);
     assert_eq!(factory.foreseen(urgent), by(30, 30));
     assert_eq!(factory.foreseen(older), by(60, 60));

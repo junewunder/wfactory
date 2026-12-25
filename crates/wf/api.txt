@@ -2319,9 +2319,9 @@ fn Tracker::park(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, track
 fn Tracker::park_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::passing_outputs_not_read(&self, &[Vec<String>]) -> Result<Vec<tracker::flaky_tests::PassingOutput>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::preview_plan(&mut self, &[tracker::plan::PlanEntry], jiff::Timestamp) -> Result<Vec<tracker::plan::PlannedUnit>, tracker::error::Error>, in impl Tracker<'_>
-fn Tracker::prioritize(&mut self, UnitId, i64) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::prioritize(&mut self, UnitId, i64, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::prioritize_issue(&mut self, &str, tracker::priorities::NewPriority, jiff::Timestamp) -> Result<tracker::priorities::Prioritized, tracker::error::Error>, in impl Tracker<'_>
-fn Tracker::prioritize_unit(&mut self, UnitId, tracker::priorities::NewPriority) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::prioritize_unit(&mut self, UnitId, tracker::priorities::NewPriority, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::put_back(&mut self, UnitId, CandidateId, &serde_json::Value, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::put_back_not_counted(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::put_back_not_counted_with_cause(&mut self, UnitId, CandidateId, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>

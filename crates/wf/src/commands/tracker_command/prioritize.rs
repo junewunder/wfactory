@@ -10,7 +10,7 @@ use crate::unit_name::{UnitName, UnitOrIssue};
 pub(super) fn prioritize(name: &UnitName, new: NewPriority, call: Call<'_>) -> anyhow::Result<()> {
     let prioritized = match call.unit_or_issue(name)? {
         UnitOrIssue::Unit(id) => {
-            let unit = call.acting_tracker(|tracker| tracker.prioritize_unit(id, new))?;
+            let unit = call.acting_tracker(|tracker| tracker.prioritize_unit(id, new, call.now))?;
             Prioritized::Unit(Box::new(unit))
         }
         UnitOrIssue::Issue(key) => {

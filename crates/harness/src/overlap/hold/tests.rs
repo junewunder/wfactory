@@ -165,7 +165,7 @@ impl World {
                 )
                 .unwrap()
                 .id();
-            tracker.prioritize(id, priority).unwrap();
+            tracker.prioritize(id, priority, now).unwrap();
             id
         })
     }

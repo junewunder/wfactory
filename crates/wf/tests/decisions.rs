@@ -78,7 +78,7 @@ impl Fixture {
         self.act(second, by, why, |store, acting| {
             Tracker::new(store)
                 .acting(acting)
-                .prioritize(tracker::UnitId(2), second)
+                .prioritize(tracker::UnitId(2), second, at(second))
                 .unwrap();
         });
     }

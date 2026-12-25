@@ -4332,7 +4332,7 @@ fn prioritized(machine: &Machine, number: u64, priority: i64, now: Timestamp) {
         )
         .unwrap()
         .id();
-    tracker.prioritize(id, priority).unwrap();
+    tracker.prioritize(id, priority, now).unwrap();
 }
 
 fn taken_in_order(harness: &Harness, gh: &Gh) -> Vec<String> {
@@ -4467,6 +4467,34 @@ fn a_priority_set_before_its_issue_was_closed_does_not_come_back_when_it_is_open
         );
         let unit = Machine::first(&harness).unit_under(73).unwrap();
         assert_eq!(unit.priority, priority);
+    }
+}
+
+#[test]
+fn a_queued_units_priority_does_not_come_back_once_its_issue_is_closed_and_opened_again() {
+    for (closed_after, order, priority) in [
+        (SignedDuration::from_mins(1), [71, 72, 73], 0),
+        (SignedDuration::from_mins(-1), [73, 71, 72], 5),
+    ] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        let machine = Machine::first(&harness);
+        ready_on_github(&fake, &[71, 72, 73], &[], &[]);
+        put(&harness, 73, tracker::NewPriority::Exactly(5));
+        let mut store = harness.store();
+        let new = tracker::NewUnit {
+            title: "issue 73",
+            kind: ISSUE_KIND,
+            labels: &[READY.to_owned()],
+            ..tracker::NewUnit::default()
+        };
+        Tracker::new(&mut store)
+            .ensure_outside(&key(73), &new, harness.clock.now())
+            .unwrap();
+        assert_eq!(machine.unit_under(73).unwrap().priority, 5);
+        closed_and_opened_again(&fake, 73, harness.clock.now() + closed_after);
+        assert_eq!(taken_in_order(&harness, &fake.gh()), order.map(key));
+        assert_eq!(machine.unit_under(73).unwrap().priority, priority);
     }
 }
 
@@ -4784,6 +4812,30 @@ fn a_lane_waiting_out_held_issues_looks_again_once_a_queued_unit_is_prioritized(
     };
     assert_eq!([looks_after_a_poll(), looks_after_a_poll()], [1, 1]);
     prioritized(&machine, 71, 5, harness.clock.now());
+    assert_eq!([looks_after_a_poll(), looks_after_a_poll()], [2, 2]);
+}
+
+#[test]
+fn a_lane_waiting_out_held_issues_looks_again_once_an_issue_with_no_unit_is_prioritized() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    hand_run_pull_request(&harness, &fake, 71);
+    ready_on_github(&fake, &[71], &[], &[]);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = fake.gh();
+    setup.kind = Some(LaneKind::issues("issues", READY_QUEUE));
+    let mut looks_after_a_poll = || {
+        assert!(
+            lane::work(&mut setup, &just_works(), Mode::Once)
+                .unwrap()
+                .is_empty()
+        );
+        harness.clock.advance(IDLE);
+        fake.called("issue list")
+    };
+    assert_eq!([looks_after_a_poll(), looks_after_a_poll()], [1, 1]);
+    put(&harness, 72, tracker::NewPriority::First);
     assert_eq!([looks_after_a_poll(), looks_after_a_poll()], [2, 2]);
 }
 

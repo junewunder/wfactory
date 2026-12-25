@@ -501,7 +501,7 @@ fn an_exemption_is_shown_with_who_and_why_and_a_unit_held_first_in_line_for_an_h
             .ensure_outside(&wf::issue_key("o/r", 1), &new, now())
             .unwrap()
             .id();
-        tracker.prioritize(unit, 5).unwrap();
+        tracker.prioritize(unit, 5, now()).unwrap();
         unit
     };
     let news = || {

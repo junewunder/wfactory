@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 use store::Change;
 
 use crate::acting::{Stood, UnitStood, log_owner_action};
+use crate::added::open_under_key;
 use crate::latest_moves::latest_moves;
-use crate::{Error, OwnerAction, TRACKER_ACTOR, Tracker, Unit, UnitId, load};
+use crate::{Acting, Error, OwnerAction, TRACKER_ACTOR, Tracker, Unit, UnitId, load};
 
 const OF_AN_ISSUE_WITH_NO_UNIT: i64 = 0;
 
@@ -45,19 +46,36 @@ struct Detail {
     priority: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unit: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    set_at: Option<Timestamp>,
 }
 
 struct Known {
     subject: i64,
     state: State,
     kept: KeptPriority,
+    unit: Option<UnitId>,
+}
+
+impl Known {
+    fn closed_since_it_was_set(&self, closed: &[ClosedIssue]) -> bool {
+        self.state.on(Event::IssueClosed).is_some()
+            && closed
+                .iter()
+                .any(|issue| issue.key == self.kept.key && issue.at > self.kept.at)
+    }
 }
 
 fn known(conn: &Connection) -> Result<Vec<Known>, Error> {
     latest_moves(conn, State::NAME)?
         .into_iter()
         .map(|moved| {
-            let Detail { key, priority, .. } = serde_json::from_str(&moved.detail)
+            let Detail {
+                key,
+                priority,
+                unit,
+                set_at,
+            } = serde_json::from_str(&moved.detail)
                 .map_err(|_| moved.unread("detail", &moved.detail))?;
             Ok(Known {
                 subject: moved.subject,
@@ -66,9 +84,10 @@ fn known(conn: &Connection) -> Result<Vec<Known>, Error> {
                     key,
                     priority,
                     by: moved.actor.clone(),
-                    at: moved.at()?,
+                    at: set_at.map_or_else(|| moved.at(), Ok)?,
                     why: moved.note.clone(),
                 },
+                unit: unit.map(UnitId),
             })
         })
         .collect()
@@ -105,6 +124,7 @@ pub(crate) fn give_kept_priority(
             key: key.to_owned(),
             priority,
             unit: Some(id.0),
+            set_at: Some(known.kept.at),
         })?,
         now,
     )?;
@@ -136,6 +156,74 @@ fn above_all_that_waits(
     Ok(own.max(above))
 }
 
+fn subject_of(all: &[Known], of_key: Option<&Known>) -> i64 {
+    of_key.map_or_else(
+        || all.iter().map(|known| known.subject).max().unwrap_or(0) + 1,
+        |known| known.subject,
+    )
+}
+
+fn remember_on_unit(
+    change: &mut Change<'_>,
+    acting: &Acting,
+    unit: &Unit,
+    priority: i64,
+    now: Timestamp,
+) -> Result<(), Error> {
+    let Some(key) = unit.key.as_deref() else {
+        return Ok(());
+    };
+    if open_under_key(change.sql(), key)? != Some(unit.id) {
+        return Ok(());
+    }
+    let all = known(change.sql())?;
+    let before = all.iter().find(|known| known.kept.key == key);
+    let from = before.map_or(State::INITIAL, |known| known.state);
+    if from.on(Event::SetOnUnit).is_none() {
+        return Ok(());
+    }
+    change.transition(
+        subject_of(&all, before),
+        from,
+        Event::SetOnUnit,
+        acting.name(),
+        acting.reason(),
+        serde_json::to_value(Detail {
+            key: key.to_owned(),
+            priority,
+            unit: Some(unit.id.0),
+            set_at: None,
+        })?,
+        now,
+    )?;
+    Ok(())
+}
+
+fn take_from_open_unit(conn: &Connection, known: &Known) -> Result<Option<UnitId>, Error> {
+    let Some(id) = known.unit else {
+        return Ok(None);
+    };
+    if open_under_key(conn, &known.kept.key)? != Some(id) {
+        return Ok(None);
+    }
+    let taken = conn.execute(
+        "UPDATE unit SET priority = 0 WHERE id = ?1 AND priority = ?2",
+        params![id.0, known.kept.priority],
+    )?;
+    Ok((taken > 0).then_some(id))
+}
+
+fn log_prioritized(id: UnitId, from: i64, to: i64) {
+    tracing::info!(
+        name: "unit.prioritized",
+        machine = unit::State::NAME,
+        id = id.0,
+        from,
+        to,
+        "unit.prioritized"
+    );
+}
+
 fn set_on_unit(change: &Change<'_>, id: UnitId, new: NewPriority) -> Result<(Unit, i64), Error> {
     let before = load(change.sql(), id)?;
     let priority = match new {
@@ -150,24 +238,23 @@ fn set_on_unit(change: &Change<'_>, id: UnitId, new: NewPriority) -> Result<(Uni
 }
 
 impl Tracker<'_> {
-    pub fn prioritize(&mut self, id: UnitId, priority: i64) -> Result<Unit, Error> {
-        self.prioritize_unit(id, NewPriority::Exactly(priority))
+    pub fn prioritize(&mut self, id: UnitId, priority: i64, now: Timestamp) -> Result<Unit, Error> {
+        self.prioritize_unit(id, NewPriority::Exactly(priority), now)
     }
 
-    pub fn prioritize_unit(&mut self, id: UnitId, new: NewPriority) -> Result<Unit, Error> {
+    pub fn prioritize_unit(
+        &mut self,
+        id: UnitId,
+        new: NewPriority,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
         let acting = self.acting.clone();
-        let change = self.begin()?;
+        let mut change = self.begin()?;
         let (before, priority) = set_on_unit(&change, id, new)?;
+        remember_on_unit(&mut change, &acting, &before, priority, now)?;
         let stood = UnitStood::read(change.sql(), id)?;
         change.commit()?;
-        tracing::info!(
-            name: "unit.prioritized",
-            machine = unit::State::NAME,
-            id = id.0,
-            from = before.priority,
-            to = priority,
-            "unit.prioritized"
-        );
+        log_prioritized(id, before.priority, priority);
         log_owner_action(
             acting.name(),
             OwnerAction::Prioritize,
@@ -196,7 +283,7 @@ impl Tracker<'_> {
             .optional()?;
         if let Some(id) = unit {
             drop(change);
-            let unit = self.prioritize_unit(id, new)?;
+            let unit = self.prioritize_unit(id, new, now)?;
             return Ok(Prioritized::Unit(Box::new(unit)));
         }
         let all = known(change.sql())?;
@@ -208,12 +295,8 @@ impl Tracker<'_> {
             NewPriority::Exactly(priority) => priority,
             NewPriority::First => above_all_that_waits(change.sql(), None, Some(key), own)?,
         };
-        let subject = match before {
-            Some(known) => known.subject,
-            None => all.iter().map(|known| known.subject).max().unwrap_or(0) + 1,
-        };
         change.transition(
-            subject,
+            subject_of(&all, before),
             before.map_or(State::INITIAL, |known| known.state),
             Event::Keep,
             acting.name(),
@@ -222,6 +305,7 @@ impl Tracker<'_> {
                 key: key.to_owned(),
                 priority,
                 unit: None,
+                set_at: None,
             })?,
             now,
         )?;
@@ -252,19 +336,21 @@ impl Tracker<'_> {
         closed: &[ClosedIssue],
         now: Timestamp,
     ) -> Result<Vec<String>, Error> {
-        let closed_since = |kept: &KeptPriority| {
-            closed
-                .iter()
-                .any(|issue| issue.key == kept.key && issue.at > kept.at)
-        };
-        if !self.kept_priorities()?.iter().any(closed_since) {
+        if !known(self.store.sql()?)?
+            .iter()
+            .any(|known| known.closed_since_it_was_set(closed))
+        {
             return Ok(Vec::new());
         }
         let mut change = self.begin()?;
         let mut ended = Vec::new();
+        let mut taken_from = Vec::new();
         for known in known(change.sql())? {
-            if known.state != State::Kept || !closed_since(&known.kept) {
+            if !known.closed_since_it_was_set(closed) {
                 continue;
+            }
+            if let Some(id) = take_from_open_unit(change.sql(), &known)? {
+                taken_from.push((id, known.kept.priority));
             }
             change.transition(
                 known.subject,
@@ -275,13 +361,17 @@ impl Tracker<'_> {
                 serde_json::to_value(Detail {
                     key: known.kept.key.clone(),
                     priority: known.kept.priority,
-                    unit: None,
+                    unit: known.unit.map(|id| id.0),
+                    set_at: Some(known.kept.at),
                 })?,
                 now,
             )?;
             ended.push(known.kept.key);
         }
         change.commit()?;
+        for (id, priority) in taken_from {
+            log_prioritized(id, priority, 0);
+        }
         Ok(ended)
     }
 }
