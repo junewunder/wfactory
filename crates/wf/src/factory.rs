@@ -16,6 +16,7 @@ mod needed_checks;
 mod news;
 mod run_changes;
 mod schedule;
+mod session;
 mod session_settings;
 mod sign_in;
 mod stack_landing;

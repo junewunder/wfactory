@@ -80,6 +80,7 @@ enum Refusal, open
 enum Reply, open
 enum Reviewed, open
 enum Said, open
+enum SaidOrDid, open
 enum SessionStart, open
 enum Stands, open
 enum Stop, open
@@ -509,7 +510,16 @@ field Said::Needs::session: SessionRef
 field Said::Waits::job: Started
 field Said::Waits::report: String
 field Said::Waits::session: SessionRef
+field SaidOrDid::Answered::answer: String
+field SaidOrDid::Answered::failed: bool
+field SaidOrDid::Answered::id: Option<String>
+field SaidOrDid::Called::call: ToolCall
+field SaidOrDid::Called::id: Option<String>
+field SaidOrDid::Said::0: String
+field SaidOrDid::Thought::0: String
 field Script::command: Vec<String>
+field SessionEntry::by_subagent: bool
+field SessionEntry::what: SaidOrDid
 field SessionEnv::choice: WorkerChoice
 field SessionEnv::may_run: Vec<RunCheck>
 field SessionEnv::session: SessionStart
@@ -2206,6 +2216,7 @@ fn Take::holder(&self) -> &str, in impl<'a> Take<'a>
 fn Take::now(&self) -> jiff::Timestamp, in impl<'a> Take<'a>
 fn Take::queued(&mut self, &LabelFilter) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
 fn Take::queued_of_kinds(&mut self, &[String]) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
+fn ToolCall::input_hiding(&self, &secrets::Secrets) -> String, in impl ToolCall
 fn ToolCall::input_shown(&self) -> String, in impl ToolCall
 fn ToolError::says_nothing_about_the_work(&self) -> bool, in impl ToolError
 fn ToolError::unanswered(&self) -> Option<String>, in impl ToolError
@@ -2339,6 +2350,7 @@ fn Worker::asked_permission_mode(&self, &WorkerChoice) -> Option<PermissionMode>
 fn Worker::assigns_native_id(&self) -> bool
 fn Worker::can_continue(&self, &str, &std::path::Path) -> Result<(), String>
 fn Worker::command(&self, &str, &SessionEnv) -> Vec<String>, required
+fn Worker::entries_on(&self, &str) -> Result<Vec<SessionEntry>, String>
 fn Worker::follows_tool_calls(&self) -> bool
 fn Worker::hear(&self, &str, &mut std::collections::BTreeSet<String>)
 fn Worker::latest_call(&self, &std::path::Path) -> Option<LatestCall>
@@ -2551,6 +2563,8 @@ fn report::shell::told_by_exit(&str) -> Vec<report::shell::ToldByExit>
 fn report::shell::words_that_run(&[String]) -> Vec<String>
 fn report::shell::writes_file(&str, Option<&std::path::Path>) -> bool
 fn report::tools_report(&report::Sources, Option<&str>, usize) -> report::ToolsReport
+fn secrets::Secrets::hide(&self, &str) -> String, in impl secrets::Secrets
+fn secrets::Secrets::hide_in(&self, &mut serde_json::Value), in impl secrets::Secrets
 fn sent_prompt_path(&std::path::Path, UnitId, u32, u32) -> std::path::PathBuf
 fn shell_join(&[String]) -> String
 fn since_micros(jiff::Timestamp, Option<jiff::SignedDuration>) -> anyhow::Result<Option<i64>>
@@ -2694,9 +2708,11 @@ impl Clone for Run
 impl Clone for RunCheck
 impl Clone for RunCopy
 impl Clone for Said
+impl Clone for SaidOrDid
 impl Clone for Scope
 impl Clone for Scopes
 impl Clone for Script
+impl Clone for SessionEntry
 impl Clone for SessionEnv
 impl Clone for SessionRef
 impl Clone for SessionStart
@@ -2878,6 +2894,7 @@ impl Clone for report::shell::git::Push
 impl Clone for report::shell::git::PushedRef
 impl Clone for report::shell::git::RefChange
 impl Clone for report::shell::git::Stash
+impl Clone for secrets::Secrets
 impl Clone for start::Says
 impl Clone for start::Start
 impl Clone for start::StartLine
@@ -3040,6 +3057,7 @@ impl Default for logdb::read::Filter
 impl Default for report::Sources
 impl Default for report::checkout::CheckoutFolders
 impl Default for report::shell::Simple
+impl Default for secrets::Secrets
 impl Default for tracker::acting::Acting
 impl Default for tracker::types::NewQuestion
 impl Default for tracker::when::ClaimRules
@@ -3138,8 +3156,10 @@ impl Eq for Run
 impl Eq for RunCheck
 impl Eq for RunCopy
 impl Eq for Said
+impl Eq for SaidOrDid
 impl Eq for Scope
 impl Eq for Script
+impl Eq for SessionEntry
 impl Eq for SessionEnv
 impl Eq for SessionRef
 impl Eq for SessionStart
@@ -3297,6 +3317,7 @@ impl Eq for report::shell::git::Push
 impl Eq for report::shell::git::PushedRef
 impl Eq for report::shell::git::RefChange
 impl Eq for report::shell::git::Stash
+impl Eq for secrets::Secrets
 impl Eq for start::Says
 impl Eq for store::Moved
 impl Eq for tracker::acting::Acting
@@ -3510,8 +3531,10 @@ impl PartialEq for Run
 impl PartialEq for RunCheck
 impl PartialEq for RunCopy
 impl PartialEq for Said
+impl PartialEq for SaidOrDid
 impl PartialEq for Scope
 impl PartialEq for Script
+impl PartialEq for SessionEntry
 impl PartialEq for SessionEnv
 impl PartialEq for SessionRef
 impl PartialEq for SessionStart
@@ -3683,6 +3706,7 @@ impl PartialEq for report::shell::git::Push
 impl PartialEq for report::shell::git::PushedRef
 impl PartialEq for report::shell::git::RefChange
 impl PartialEq for report::shell::git::Stash
+impl PartialEq for secrets::Secrets
 impl PartialEq for start::Says
 impl PartialEq for store::Moved
 impl PartialEq for store::Transition
@@ -4134,9 +4158,11 @@ impl std::fmt::Debug for Run
 impl std::fmt::Debug for RunCheck
 impl std::fmt::Debug for RunCopy
 impl std::fmt::Debug for Said
+impl std::fmt::Debug for SaidOrDid
 impl std::fmt::Debug for Scope
 impl std::fmt::Debug for Scopes
 impl std::fmt::Debug for Script
+impl std::fmt::Debug for SessionEntry
 impl std::fmt::Debug for SessionEnv
 impl std::fmt::Debug for SessionRef
 impl std::fmt::Debug for SessionStart
@@ -4330,6 +4356,7 @@ impl std::fmt::Debug for report::shell::git::Push
 impl std::fmt::Debug for report::shell::git::PushedRef
 impl std::fmt::Debug for report::shell::git::RefChange
 impl std::fmt::Debug for report::shell::git::Stash
+impl std::fmt::Debug for secrets::Secrets
 impl std::fmt::Debug for start::Says
 impl std::fmt::Debug for start::Start
 impl std::fmt::Debug for start::StartLine
@@ -4609,6 +4636,7 @@ struct RunCopy
 struct Scope
 struct Scopes
 struct Script, open
+struct SessionEntry, open
 struct SessionEnv, open
 struct SessionRef
 struct SessionTool, open
@@ -4751,6 +4779,7 @@ struct report::shell::git::GitCall
 struct report::shell::git::KnownCommit
 struct report::shell::git::Push
 struct report::shell::git::PushedRef
+struct secrets::Secrets, unnamed
 struct start::Start
 struct start::StartLine, open
 struct store::Change<'store>, unnamed
@@ -4989,6 +5018,10 @@ variant Said::Lost {}, open
 variant Said::Needs {}, open
 variant Said::Silent, open
 variant Said::Waits {}, open
+variant SaidOrDid::Answered {}, open
+variant SaidOrDid::Called {}, open
+variant SaidOrDid::Said(), open
+variant SaidOrDid::Thought(), open
 variant SessionStart::Continues {}, open
 variant SessionStart::Fresh {}, open
 variant Stands::Answered {}, open
