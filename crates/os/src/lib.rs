@@ -266,6 +266,9 @@ pub enum StartError {
 
 pub trait Os {
     fn runner_name(&self) -> &'static str;
+    fn picked_now(&self) -> Option<&dyn Os> {
+        None
+    }
     fn running_image(&self) -> &Path {
         Path::new(crate::RUNNING_IMAGE)
     }

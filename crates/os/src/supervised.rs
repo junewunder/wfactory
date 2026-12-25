@@ -383,9 +383,10 @@ impl Os for Supervised {
     }
 
     fn job_of_process(&self, pid: u32) -> Option<JobName> {
-        let group = self.processes.process(pid).ok()??.group?;
         let all = self.all_jobs().ok()?;
-        names_in(&all).ok()?.into_iter().find(|name| {
+        let names = names_in(&all).ok().filter(|names| !names.is_empty())?;
+        let group = self.processes.process(pid).ok()??.group?;
+        names.into_iter().find(|name| {
             let record = JobFolder::of(&all, name).read().ok().flatten();
             record
                 .filter(|record| record.end.is_none())

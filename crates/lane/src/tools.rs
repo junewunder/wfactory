@@ -1016,6 +1016,7 @@ pub(crate) fn runs_not_ended(
             let now = runner.clock.now();
             let job = runner.jobs().observe(job.id, now)?;
             if !job.state.is_final() {
+                runner.jobs().refuse_one_under_another_runner(&job)?;
                 not_ended = Some(job);
             }
         }

@@ -57,6 +57,7 @@ impl World {
             .args(args)
             .current_dir(self.at("mine"))
             .env("HOME", self.dir.path())
+            .env_remove("XDG_CONFIG_HOME")
             .env("WF_STATE_DIR", self.dir.path().join("state"))
             .env("HOOK_READY_GUARDS", "1")
             .env("HOOK_LIMIT_MS", "60000")
@@ -71,6 +72,17 @@ impl World {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         command
+    }
+
+    fn machine_file_says(&self, text: &str) {
+        let folder = self.at(".config/wf");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("machine.toml"), text).unwrap();
+    }
+
+    fn tells(&self, args: &[&str]) {
+        let told = self.command(args).output().unwrap();
+        assert!(told.status.success(), "{args:?}: {told:?}");
     }
 
     fn refusal(&self, command: &str) -> Option<String> {
@@ -144,4 +156,35 @@ fn a_kill_is_refused_only_when_it_would_hit_the_session_itself_or_someone_elses_
     let refused = world.refusal(&format!("kill {app}")).unwrap();
     assert!(refused.contains("the agent app this session runs in"));
     assert!(world.refusal("ssh host pkill -f NAME").is_some());
+}
+
+#[test]
+fn a_job_is_not_killed_by_a_session_when_the_machine_file_names_another_runner_or_cannot_be_read() {
+    const SUPERVISOR: &str = "job_runner = \"supervisor\"\n";
+    let world = World::new();
+    world.machine_file_says(SUPERVISOR);
+    let told = world.at("mine/process");
+    let runs = "echo $$ > process.new; mv process.new process; exec sleep 60";
+    world.tells(&["job", "start", "--", "sh", "-c", runs]);
+    test_services::until("the job to name its process", || told.exists());
+    let process = std::fs::read_to_string(&told).unwrap();
+    let kill = format!("kill {}", process.trim());
+    let refusals = [
+        SUPERVISOR,
+        "job_runner = \"systemd\"\n",
+        "",
+        "job_runner = ",
+        "job_runner = \"launchd\"\n",
+    ]
+    .map(|says| {
+        world.machine_file_says(says);
+        (says, world.refusal(&kill))
+    });
+    world.machine_file_says(SUPERVISOR);
+    world.tells(&["job", "stop", "1"]);
+    world.tells(&["job", "observe", "1"]);
+    for (says, refused) in refusals {
+        let refused = refused.unwrap_or_else(|| panic!("{says:?} let the kill through"));
+        assert!(refused.contains("part of wf's job"), "{says:?}: {refused}");
+    }
 }

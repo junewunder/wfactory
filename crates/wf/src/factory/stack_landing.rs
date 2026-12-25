@@ -21,10 +21,8 @@ impl Factory {
         let Some((check, gate_status)) = &self.stack_lander else {
             anyhow::bail!(crate::stack_lander::NOT_SET_UP);
         };
-        if args.run.is_none()
-            && let Some(refused) =
-                crate::up::needs_systemd(&*jobs::job_runner()?, crate::up::Starting::Lander)
-        {
+        let os = jobs::job_runner()?;
+        if let Some(refused) = crate::up::needs_systemd(&*os, crate::up::Starting::Lander) {
             anyhow::bail!(refused);
         }
         std::fs::create_dir_all(state_dir)?;
@@ -32,7 +30,6 @@ impl Factory {
         let kept_by = match args.run {
             Some(run) => {
                 let run = tracker::RunId(run);
-                let os = jobs::job_runner()?;
                 let member = lane::Member::StackLander;
                 Some(crate::stack_lander::KeptBy {
                     run,
@@ -58,7 +55,6 @@ impl Factory {
             "a stack lander lands on the branch of the git checkout it runs in, and this directory is not in one",
         )?;
         let state_dir = std::path::absolute(state_dir)?;
-        let os = jobs::job_runner()?;
         let mut lander = self
             .lander_of_stacks(root.clone(), &state_dir, gate_status)
             .most(args.most);

@@ -80,3 +80,31 @@ fn a_chat_session_hands_over_with_a_tool_and_is_told_what_is_refused() {
     assert!(!refused && said.contains("#1 waits"), "{said}");
     assert_eq!(state_on_github(&github), "OPEN");
 }
+
+#[test]
+fn a_stack_lander_lands_nothing_under_the_job_supervisor_also_when_a_runs_keeper_started_it() {
+    let github = GitHub::with_a_ready_issue();
+    opens_from_a_chat(&github);
+    succeeds(github.runs(&["hand-over", "1"]));
+    let config = github.world.at("config-of-a-supervisor");
+    std::fs::create_dir_all(config.join("wf")).unwrap();
+    std::fs::write(
+        config.join("wf/machine.toml"),
+        "job_runner = \"supervisor\"\n",
+    )
+    .unwrap();
+    for args in [
+        &["stack-lander", "--once"][..],
+        &["stack-lander", "--once", "--run", "1"],
+    ] {
+        let mut lander = github.runs(args);
+        let ended = lander.env("XDG_CONFIG_HOME", &config).output().unwrap();
+        assert!(!ended.status.success(), "{args:?}: {ended:?}");
+        let said = String::from_utf8(ended.stderr).unwrap();
+        assert!(
+            said.contains("the lander landed nothing: up, lanes and landers need Linux"),
+            "{args:?}: {said}"
+        );
+    }
+    assert_eq!(state_on_github(&github), "OPEN");
+}

@@ -61,7 +61,10 @@ pub use crate::old_outputs::{
 };
 pub use crate::reservation::RESERVATION_ENDED_EVENT;
 use crate::reservation::{Counted, Reservation};
-pub use crate::runner::{UnderAnotherRunner, job_runner, job_runner_read_within};
+pub use crate::runner::{
+    UnderAnotherRunner, job_of_process_under_any_runner, job_runner, job_runner_picked_at_each_use,
+    job_runner_read_within,
+};
 pub use crate::types::{
     Basis, CountsFiles, DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, DEFAULT_MEMORY_SETTLE,
     EARLIER_RUNS, Ended, Ending, Expected, Job, JobId, MARGIN_FLOOR, NoRoom, Policy, Promise,
@@ -173,7 +176,7 @@ impl<'a> Jobs<'a> {
         let prefix = name_prefix(&store.id().to_string());
         Jobs {
             store,
-            os,
+            os: os.picked_now().unwrap_or(os),
             policy: Policy::default(),
             prefix,
             room_read: Cell::new(None),

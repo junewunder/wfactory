@@ -111,7 +111,7 @@ impl Factory {
         check_tools(&self.tools).map_err(anyhow::Error::msg)?;
         let clock = SystemClock;
         let mut store = open_store(state_dir, clock.now())?.reporting_moves();
-        let os = jobs::job_runner()?;
+        let os = jobs::job_runner_picked_at_each_use()?;
         let session = match (args.unit, args.attempt, args.effect) {
             (Some(unit), Some(attempt), Some(effect)) => Served::Lane(Box::new(
                 lane::session_scope(&store, state_dir, tracker::UnitId(unit), attempt, effect)?,
@@ -449,7 +449,15 @@ impl Factory {
             owner.instructions.holding(&held);
             if waits_for_its_program && let Some(taking) = &owner.taking {
                 taking.handover.wait_while(
-                    |handing| matches!(handing, lane::Handing::Running { .. }),
+                    |handing| {
+                        matches!(
+                            handing,
+                            lane::Handing::Running {
+                                out_of_reach: None,
+                                ..
+                            }
+                        )
+                    },
                     PICKED_UP_PROGRAM_SPEAKS_WITHIN,
                 );
             }
@@ -706,7 +714,7 @@ impl Factory {
                 let clock = SystemClock;
                 let opened = || {
                     let store = open_store(&state_dir, clock.now())?.reporting_moves();
-                    anyhow::Ok((store, jobs::job_runner()?))
+                    anyhow::Ok((store, jobs::job_runner_picked_at_each_use()?))
                 };
                 let (mut store, os) = match opened() {
                     Ok(opened) => opened,
@@ -1002,7 +1010,7 @@ fn wait_out_the_move(
     while has_moved(store) {
         clock.sleep(poll);
     }
-    handover.set(lane::Handing::Running { unit, attempt });
+    handover.set(lane::Handing::running(unit, attempt));
 }
 
 fn ended_for_a_moved_store(moved: store::Moved) -> ExitCode {

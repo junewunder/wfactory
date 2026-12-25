@@ -23,6 +23,9 @@ impl Factory {
         out: Output,
     ) -> anyhow::Result<ExitCode> {
         let os = jobs::job_runner()?;
+        if let Some(refused) = crate::up::needs_systemd(&*os, crate::up::Starting::Lane) {
+            anyhow::bail!(refused);
+        }
         let started_by_hand = args.run.is_none();
         if let Some(refused) = started_by_hand
             .then(|| crate::up::no_manager_for_the_jobs_of(&*os, crate::up::Starting::Lane))

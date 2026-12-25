@@ -22,6 +22,7 @@ use crate::session::{ProviderLink, Worker};
 use crate::session_jobs::{live_session_jobs, stop_session_jobs};
 use crate::session_time::{CheckTime, check_spans, session_past_its_limit};
 use crate::start::StopAndWait;
+use crate::taken_by::OutOfReach;
 use crate::tools::{SESSION_ENDED, SESSION_SUBMITTED, live_check_runs, past_its_limit};
 use crate::usage::{PlanWithLevel, RateLimits, take_reading};
 use crate::{Cx, Error, JOBS_DIR, LANE_ACTOR, Stop};
@@ -190,6 +191,11 @@ pub fn silent_for(limit: SignedDuration) -> String {
     format!("it was silent for {limit:#} with no tool call open")
 }
 
+pub(crate) fn out_of_reach_of(jobs: &Jobs<'_>, job: &Job) -> Option<Box<OutOfReach>> {
+    let under = jobs.under_another_runner(job)?;
+    Some(Box::new(OutOfReach { job: job.id, under }))
+}
+
 impl Cx<'_> {
     pub(crate) fn found_by_tag(&mut self, seq: u32) -> Result<Option<Job>, Stop> {
         let tag = self.tag(seq);
@@ -203,6 +209,7 @@ impl Cx<'_> {
             let now = self.clock.now();
             let mut jobs = Jobs::new(self.store, self.os);
             let mut not_ended = Vec::new();
+            let mut out_of_reach = None;
             for job in jobs.list(None).map_err(Error::from)? {
                 if job.state.is_final() || !crate::keyed::writes_into(&job.spec, dir, kept) {
                     continue;
@@ -210,8 +217,10 @@ impl Cx<'_> {
                 let job = jobs.observe(job.id, now).map_err(Error::from)?;
                 if !job.state.is_final() {
                     not_ended.push(job.id.0);
+                    out_of_reach = out_of_reach.or(out_of_reach_of(&jobs, &job));
                 }
             }
+            self.tell_its_session_of(out_of_reach);
             if not_ended.is_empty() {
                 return Ok(());
             }
@@ -227,6 +236,20 @@ impl Cx<'_> {
             self.keep_lease(now)?;
             self.clock.sleep(self.settings.poll);
         }
+    }
+
+    pub(crate) fn tell_its_session_of(&self, out_of_reach: Option<Box<OutOfReach>>) {
+        if let Some(taken) = self.taken_by {
+            let target = (self.unit.id, self.attempt);
+            taken
+                .handover
+                .waits_on_a_job_out_of_reach(target, out_of_reach);
+        }
+    }
+
+    fn keep_lease_or_stop(&mut self, id: JobId, now: Timestamp) -> Result<(), Stop> {
+        self.keep_lease(now)
+            .inspect_err(|stop| self.stop_job(id, &stop.to_string()))
     }
 
     pub(crate) fn lands_for_every_lane(&self) -> bool {
@@ -396,9 +419,16 @@ impl Cx<'_> {
         let mut looks_again_in = self.settings.first_poll.min(self.settings.poll);
         loop {
             let now = self.clock.now();
-            let job = Jobs::new(self.store, self.os)
-                .observe(id, now)
-                .map_err(Error::from)?;
+            let mut jobs = Jobs::new(self.store, self.os);
+            let job = jobs.observe(id, now).map_err(Error::from)?;
+            let out_of_reach = out_of_reach_of(&jobs, &job);
+            let is_out_of_reach = out_of_reach.is_some();
+            self.tell_its_session_of(out_of_reach);
+            if is_out_of_reach {
+                self.keep_lease_or_stop(id, now)?;
+                self.clock.sleep(self.settings.poll);
+                continue;
+            }
             if job.state.is_final() {
                 past_limit = jobs::stopped_past_limit(self.store.sql()?, id)
                     .map_err(Error::from)?
@@ -505,10 +535,7 @@ impl Cx<'_> {
                         .asked;
                 }
             }
-            if let Err(stop) = self.keep_lease(now) {
-                self.stop_job(id, &stop.to_string());
-                return Err(stop);
-            }
+            self.keep_lease_or_stop(id, now)?;
             self.clock.sleep(looks_again_in);
             looks_again_in = looks_again_in.saturating_mul(2).min(self.settings.poll);
         }

@@ -130,12 +130,29 @@ fn run(
     asked: &Asked<'_>,
     unanswered: &mut Unanswered,
 ) -> CheckRun {
+    run_under(&*harness.os, harness, session, asked, unanswered).unwrap()
+}
+
+fn refused_under_the_supervisor(harness: &Harness, session: &Session, asked: &Asked<'_>) -> String {
+    let supervisor = test_services::Scripted::called(os::JOB_SUPERVISOR);
+    run_under(&supervisor, harness, session, asked, &mut Unanswered::new())
+        .unwrap_err()
+        .to_string()
+}
+
+fn run_under(
+    os: &dyn os::Os,
+    harness: &Harness,
+    session: &Session,
+    asked: &Asked<'_>,
+    unanswered: &mut Unanswered,
+) -> Result<CheckRun, lane::Error> {
     let mut store = harness.store();
     let scope = scope(harness, &store, session);
     let env = path_only();
     let mut runner = CheckRunner {
         store: &mut store,
-        os: &*harness.os,
+        os,
         clock: &*harness.clock,
         state_dir: &harness.state_dir,
         passed_env: &env,
@@ -147,17 +164,15 @@ fn run(
         prepare: asked.prepare,
         max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
     };
-    scope
-        .run_check(
-            &mut runner,
-            &RunAsk {
-                check: String::from(asked.check),
-                wait: asked.wait,
-                restart: asked.restart,
-            },
-            unanswered,
-        )
-        .unwrap()
+    scope.run_check(
+        &mut runner,
+        &RunAsk {
+            check: String::from(asked.check),
+            wait: asked.wait,
+            restart: asked.restart,
+        },
+        unanswered,
+    )
 }
 
 fn passed(answer: &CheckRun) -> bool {
@@ -1465,4 +1480,58 @@ fn a_session_waiting_on_a_lane_build_whose_lane_was_killed_expires_the_lapsed_cl
         )
         .unwrap();
     assert_ne!(lane_unit, "claimed");
+}
+
+#[test]
+fn a_build_or_a_kept_folder_held_by_a_job_of_the_other_runner_is_refused_with_that_runners_name() {
+    let running = || {
+        vec![Observed::Running {
+            pid: 3,
+            memory_in_use: None,
+        }]
+    };
+    let names_the_runner = |refused: &str, job: jobs::JobId| {
+        for part in [
+            &format!("job {job}"),
+            "started under the job runner systemd",
+            "Set job_runner = \"systemd\"",
+        ] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+    };
+    let at_once = |check| Asked {
+        wait: SignedDuration::ZERO,
+        ..Asked::of(check)
+    };
+
+    let harness = Harness::new();
+    builds(&harness, running());
+    let session = session_with_the_greeting(&harness);
+    let first = run(
+        &harness,
+        &session,
+        &at_once("uses out"),
+        &mut Unanswered::new(),
+    );
+    let CheckRun::Building { job, .. } = first else {
+        panic!("{first:?}");
+    };
+    let refused = refused_under_the_supervisor(&harness, &session, &at_once("uses out"));
+    names_the_runner(&refused, job);
+
+    let harness = Harness::new();
+    harness.check_ends("slow", running());
+    let session = open_session(
+        &harness,
+        vec![
+            keyed("slow", "slow", &["*.txt"]),
+            keyed("text", READS_TXT, &["*.txt"]),
+        ],
+    );
+    let first = run(&harness, &session, &at_once("slow"), &mut Unanswered::new());
+    let CheckRun::Running { job, .. } = first else {
+        panic!("{first:?}");
+    };
+    let refused = refused_under_the_supervisor(&harness, &session, &at_once("text"));
+    names_the_runner(&refused, job);
 }
