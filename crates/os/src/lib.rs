@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod admits;
+mod apart;
 mod awake;
 mod build;
 mod busy;
@@ -45,6 +46,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::admits::{
     ADMISSION_DIR_ENV, Admits, MEMINFO_IN_ITS_FOLDER, OTHER_FACTORIES_ENV, OTHER_FACTORIES_UNNAMED,
 };
+pub use crate::apart::Apart;
 pub use crate::awake::{AWAKE_WHAT, AWAKE_WHO, Awake, SLEEP_TARGET, sleep_is_masked, stay_awake};
 pub use crate::build::{
     BUILD_HEX_DIGITS, BUILD_SHOWN_DIGITS, Build, BuildUnread, RUNNING_IMAGE, ThisBuild,

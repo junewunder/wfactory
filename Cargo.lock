@@ -578,6 +578,7 @@ dependencies = [
  "guides",
  "logdb",
  "os",
+ "recaps",
  "rusqlite",
  "same-features",
  "serde_json",
@@ -811,6 +812,7 @@ dependencies = [
  "machines",
  "os",
  "proc-macro2",
+ "recaps",
  "regex",
  "rusqlite",
  "same-features",
@@ -823,6 +825,7 @@ dependencies = [
  "tempfile",
  "test-log",
  "thiserror",
+ "together",
  "tracing",
  "tracker",
  "uuid",
@@ -1031,6 +1034,28 @@ dependencies = [
  "unicode-script",
  "unicode-security",
  "unicode-width",
+]
+
+[[package]]
+name = "recaps"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "facts",
+ "jiff",
+ "lane",
+ "os",
+ "same-features",
+ "secrets",
+ "serde",
+ "serde_json",
+ "store",
+ "tempfile",
+ "test-services",
+ "together",
+ "tracing",
+ "wf",
 ]
 
 [[package]]
@@ -1956,6 +1981,7 @@ dependencies = [
  "proof",
  "pulldown-cmark",
  "ra-ap-rustc_lexer",
+ "recaps",
  "rusqlite",
  "same-features",
  "serde",
@@ -1968,6 +1994,7 @@ dependencies = [
  "test-github",
  "test-log",
  "test-services",
+ "together",
  "toml",
  "tracing",
  "tracing-subscriber",

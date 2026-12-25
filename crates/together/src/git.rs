@@ -4,6 +4,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wf::first_look::WorkTree;
@@ -208,6 +209,61 @@ fn files_of(tree: &WorkTree, commits: &[String]) -> anyhow::Result<Vec<u8>> {
     tree.git(&asked, None, Some(input))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commit {
+    pub id: String,
+    pub at: Timestamp,
+    pub subject: String,
+}
+
+const AMENDS: &str = "commit (amend)";
+
+pub fn commits_made(tree: &WorkTree) -> anyhow::Result<Option<Vec<Commit>>> {
+    Ok(log_of_head(tree)?.map(|log| commits_that_stand_in(&log)))
+}
+
+fn commits_that_stand_in(log: &[u8]) -> Vec<Commit> {
+    let mut made: Vec<Commit> = Vec::new();
+    for line in String::from_utf8_lossy(log).lines() {
+        let Some((moved, why)) = line.split_once('\t') else {
+            continue;
+        };
+        let mut ids = moved.split(' ');
+        let (Some(before), Some(id)) = (ids.next(), ids.next()) else {
+            continue;
+        };
+        let second = moved
+            .rsplit(' ')
+            .nth(1)
+            .and_then(|second| second.parse().ok())
+            .and_then(|second| Timestamp::from_second(second).ok());
+        let Some(at) = second.filter(|_| makes_a_commit(why)) else {
+            continue;
+        };
+        let (act, subject) = why.split_once(": ").unwrap_or((why, ""));
+        if act == AMENDS {
+            made.retain(|known| known.id != before);
+        }
+        if !made.iter().any(|known| known.id == id) {
+            made.push(Commit {
+                id: id.to_owned(),
+                at,
+                subject: subject.to_owned(),
+            });
+        }
+    }
+    made
+}
+
+pub fn uncommitted(tree: &WorkTree) -> anyhow::Result<Vec<PathBuf>> {
+    let status = status(tree)?;
+    Ok(status
+        .uncommitted
+        .into_iter()
+        .map(|listed| tree.folder().join(listed.path))
+        .collect())
+}
+
 fn commits_made_in(log: &[u8]) -> Vec<String> {
     let mut made = Vec::new();
     for line in String::from_utf8_lossy(log).lines() {
@@ -237,7 +293,24 @@ pub fn is_in(tree: &WorkTree, work_tree: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::makes_a_commit;
+    use super::{commits_that_stand_in, makes_a_commit};
+
+    #[test]
+    fn a_commit_that_was_amended_no_longer_stands_and_the_new_one_does() {
+        let log = "0 a1 A B <a@b> 100 +0000\tcommit (initial): first\n\
+                   a1 b2 A B <a@b> 200 +0100\tcommit: secnd\n\
+                   b2 c3 A B <a@b> 300 +0100\tcommit (amend): second: again\n\
+                   c3 a1 A B <a@b> 400 +0100\tcheckout: moving from main to a1\n";
+        let stand: Vec<(String, i64, String)> = commits_that_stand_in(log.as_bytes())
+            .into_iter()
+            .map(|made| (made.id, made.at.as_second(), made.subject))
+            .collect();
+        let made = |id: &str, at, subject: &str| (id.to_owned(), at, subject.to_owned());
+        assert_eq!(
+            stand,
+            [made("a1", 100, "first"), made("c3", 300, "second: again")]
+        );
+    }
 
     #[test]
     fn only_a_commit_made_here_counts_and_not_one_head_only_moved_to() {

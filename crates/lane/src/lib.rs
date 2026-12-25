@@ -98,6 +98,7 @@ mod resolver;
 mod review;
 mod reviewed_before;
 mod run;
+mod run_times;
 mod scope;
 mod script;
 mod sent_back;
@@ -320,6 +321,7 @@ pub use crate::reviewed_before::{FixRound, SINCE_REVIEW_DIFF};
 pub use crate::run::{
     DIVERGED, LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of, two_builds_at_work,
 };
+pub use crate::run_times::RunTimes;
 pub use crate::scope::{SHARED_SCOPE, Scope, ScopeOf, Scopes, outside_its_scope};
 pub use crate::script::Script;
 pub use crate::sent_back::{SentBack, SentBackFor};

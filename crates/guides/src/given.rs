@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use anyhow::Context;
 use wf::Hand;
-use wf::hook::{Answer, Event, Step};
+use wf::hook::{Answer, Event, StateDir, Step};
 
 use crate::cues::{self, Called};
 
@@ -41,7 +41,7 @@ impl Given {
     }
 }
 
-pub fn is_called_for(event: &Event) -> bool {
+pub fn is_called_for(event: &Event, _: &StateDir) -> bool {
     !event.session.is_empty() && cues::called_for(event).next().is_some()
 }
 
