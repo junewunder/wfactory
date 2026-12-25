@@ -43,7 +43,7 @@ impl StepKind {
         }
     }
 
-    fn ending_field(self) -> &'static str {
+    pub(crate) fn ending_field(self) -> &'static str {
         match self {
             StepKind::Session => "said",
             StepKind::Review => "reviewed",
@@ -161,7 +161,11 @@ fn earlier_run(result: &Value) -> Option<i64> {
     result.get("reused_session_run").and_then(Value::as_i64)
 }
 
-fn output_of(conn: &Connection, result: &Value, tag: &str) -> Result<Option<StepOutput>, Error> {
+pub(crate) fn output_of(
+    conn: &Connection,
+    result: &Value,
+    tag: &str,
+) -> Result<Option<StepOutput>, Error> {
     let mut ran = result.clone();
     if let Some(step) = earlier_step(result) {
         let earlier: Option<Option<String>> = conn
@@ -185,7 +189,7 @@ fn output_of(conn: &Connection, result: &Value, tag: &str) -> Result<Option<Step
     Ok(path.flatten().map(|path| StepOutput::at(path.into())))
 }
 
-fn parsed(result: Option<&str>) -> Value {
+pub(crate) fn parsed(result: Option<&str>) -> Value {
     result
         .and_then(|result| serde_json::from_str(result).ok())
         .unwrap_or_default()

@@ -1,0 +1,2 @@
+What changed: Findings has the field what_failed, the failures read from a failed check's or build's output when it ended, and the method output, which gives them ahead of as much of the output's end as fits in 4,000 bytes. Its Display shows the same.
+What to do: Where a prompt is written from findings.output_tail, write it from findings.output(). Where a test makes a Findings, give it what_failed: None.

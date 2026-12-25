@@ -957,7 +957,7 @@ fn refused(previous: &PreviousRefusal) -> String {
             "\nThe work tree holds that try. Bring it up to date with `git rebase origin/main`, resolve the conflicts, and keep the function correct.",
         ),
         Refusal::Failed(findings) => {
-            feedback.push_str(&format!("\n{}", findings.output_tail));
+            feedback.push_str(&format!("\n{}", findings.output()));
         }
         _ => {}
     }

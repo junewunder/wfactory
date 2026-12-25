@@ -3,6 +3,7 @@
 mod add_unit;
 mod already_passed;
 mod ask_owner;
+mod at_down;
 mod attempt_steps;
 mod base_commits;
 mod began;
@@ -101,8 +102,10 @@ mod script;
 mod sent_back;
 mod session;
 mod session_build;
+mod session_entries;
 mod session_jobs;
 mod session_time;
+mod sessions_ran;
 mod settle;
 mod settle_command;
 mod sign_in;
@@ -150,6 +153,7 @@ pub use crate::ask_owner::{
     ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, answer_in_words, ask_owner, past_answers,
     with_answers,
 };
+pub use crate::at_down::{AtDown, UnitAtDown, units_at_down};
 pub use crate::attempt_steps::{
     AttemptStep, StepKind, StepOutput, last_attempt_steps, last_failed_check,
 };
@@ -323,10 +327,12 @@ pub use crate::session::{
     sent_prompt_path, shell_join, unit_of_sent_prompt,
 };
 pub use crate::session_build::WrittenBy;
+pub use crate::session_entries::{CANNOT_READ_ITS_SESSIONS, SaidOrDid, SessionEntry};
 pub use crate::session_jobs::{
     BACKGROUND_WAIT, JobNow, JobStart, background_wait, how_it_ended, ran_in_words,
 };
 pub use crate::session_time::{session_past_its_limit, whole_session_limit};
+pub use crate::sessions_ran::{Ending, PastSession, sessions_ran};
 pub use crate::settle::{JOB_ENDED, with_jobs_ended};
 pub use crate::settle_command::{
     CONFLICTS_WAIT_FOR_THE_COMMAND, LONGEST_SETTLE_COMMAND_WAIT, NOT_SETTLED_EXIT, SettleCommand,
@@ -382,7 +388,7 @@ pub use crate::verified::{
 };
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
 pub use crate::what_else::{WhatElse, what_else_prompt};
-pub use crate::what_failed::names_of_failures;
+pub use crate::what_failed::{names_of_failures, output_of_a_failure};
 pub use crate::words::{
     GithubRead, LEFT_OUT, NOT_THE_FACTORYS_WORDS, Trusted, WordsFrom, github_read,
 };

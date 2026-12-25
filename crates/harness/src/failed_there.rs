@@ -70,6 +70,7 @@ fn files_of_every_failed_test(failure: &str) -> Option<Vec<String>> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -119,5 +120,61 @@ mod tests {
         ] {
             assert_eq!(commands(&failure), ["cargo xtask check"], "{failure}");
         }
+    }
+
+    fn comment_on(failed: &[(&str, String)]) -> String {
+        let blocks: String = failed
+            .iter()
+            .map(|(_, test)| {
+                format!(
+                    "test {test} ... FAILED\n\nfailures:\n\n---- {test} stdout ----\n\nthread '{test}' (7) panicked at src/lib.rs:7:9:\nleft and right differ\n\n\nfailures:\n    {test}\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n"
+                )
+            })
+            .collect();
+        let listed: String = failed
+            .iter()
+            .map(|(file, test)| format!("{FAILED_TEST}{file}: {test}\n"))
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output");
+        std::fs::write(
+            &output,
+            format!(
+                "{blocks}Error: tests: {}{HOW_MANY_FAILED}\n{listed}",
+                failed.len()
+            ),
+        )
+        .unwrap();
+        let printed = lane::output_of_a_failure(&output).unwrap();
+        format!("{HEADING}x failed\n\nWhat the gate printed:\n\n```text\n{printed}```\n")
+    }
+
+    #[test]
+    fn a_list_the_failures_before_it_left_no_room_for_runs_the_whole_check_again() {
+        let files = [
+            "crates/harness/tests/three_plans.rs",
+            "crates/harness/src/main.rs",
+        ];
+        let failed: Vec<(&str, String)> = (0..20)
+            .map(|number| {
+                let test = format!("test_{number}_{}", "says_what_it_expects_".repeat(3));
+                (files[number / 10], test)
+            })
+            .collect();
+
+        let cut = comment_on(&failed);
+        assert!(!cut.contains("Error: tests: "), "{cut}");
+        assert!(cut.contains(&format!("\n{FAILED_TEST}")), "{cut}");
+        assert_eq!(commands(&cut), ["cargo xtask check"], "{cut}");
+
+        let whole = comment_on(&failed[8..12]);
+        assert_eq!(
+            commands(&whole),
+            [
+                "cargo xtask test -p wfactory --bin wfactory",
+                "cargo xtask test -p wfactory --test three_plans"
+            ],
+            "{whole}"
+        );
     }
 }

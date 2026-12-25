@@ -117,11 +117,29 @@ pub struct GrantArgs {
 pub struct DownArgs {
     #[arg(
         long,
+        conflicts_with = "grace",
         help = "Skip the grace period: stop sessions still running at once"
     )]
     pub now: bool,
+    #[arg(long, value_parser = crate::up::parse_grace, help = "How long sessions still running and units still waiting get to finish, such as 90m or 0s, counted from when lanes stopped claiming; without it, what up or an earlier down gave")]
+    pub grace: Option<SignedDuration>,
+    #[arg(
+        long,
+        help = "Change nothing: list each unit in flight and what down would do to it"
+    )]
+    pub dry_run: bool,
     #[arg(long, alias = "why", default_value = "", help = "Why the run stops")]
     pub note: String,
+}
+
+impl DownArgs {
+    pub fn grace_given(&self) -> Option<SignedDuration> {
+        if self.now {
+            Some(SignedDuration::ZERO)
+        } else {
+            self.grace
+        }
+    }
 }
 
 #[derive(Debug, Args)]

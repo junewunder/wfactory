@@ -390,7 +390,9 @@ fn every_kind_of_news_is_read_from_the_state_in_its_tier() {
         .unwrap();
     let mut tracker = Tracker::new(&mut store);
     ask(&mut tracker, "which", "Which way?", 2003);
-    let down = Runs::new(&mut store).down(true, at(2004)).unwrap();
+    let down = Runs::new(&mut store)
+        .down(Some(jiff::SignedDuration::ZERO), at(2004))
+        .unwrap();
     assert!(Runs::new(&mut store).close(&down, || at(2005)).unwrap());
     let told = news(store.sql().unwrap(), Cursor::START, at(2200), USAGE).unwrap();
     let seen: Vec<(NewsKind, Tier)> = told
@@ -447,7 +449,9 @@ fn a_runs_end_counts_what_it_left_and_says_the_same_once_the_units_move_on() {
         .unwrap();
     add(&mut tracker, "rename the module", &[], 4);
     let after = Cursor::now(store.sql().unwrap(), Cursor::START, at(10)).unwrap();
-    let down = Runs::new(&mut store).down(true, at(10)).unwrap();
+    let down = Runs::new(&mut store)
+        .down(Some(jiff::SignedDuration::ZERO), at(10))
+        .unwrap();
     assert!(Runs::new(&mut store).close(&down, || at(10)).unwrap());
     let says = |store: &Store| -> Vec<String> {
         news(store.sql().unwrap(), after, at(100), USAGE)
@@ -1904,7 +1908,9 @@ const A_RUN: [Step; 19] = [
             .unwrap();
     },
     |store, second| {
-        let down = Runs::new(store).down(true, at(second)).unwrap();
+        let down = Runs::new(store)
+            .down(Some(jiff::SignedDuration::ZERO), at(second))
+            .unwrap();
         assert!(Runs::new(store).close(&down, || at(second)).unwrap());
     },
 ];

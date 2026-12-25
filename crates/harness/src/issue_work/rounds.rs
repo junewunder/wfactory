@@ -316,7 +316,7 @@ fn one_try(
                 ended = Ended::Gate;
                 feedback =
                     arm.wording
-                        .gate_failed(&findings.check, &findings.why, &findings.output_tail);
+                        .gate_failed(&findings.check, &findings.why, &findings.output());
                 continue;
             }
             Verdict::NoVerdict { why, .. } => {

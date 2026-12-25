@@ -902,8 +902,18 @@ fn a_changed_setting_or_path_starts_the_lanes_again_though_an_up_was_killed_and_
         "{same}"
     );
     until(&kept, "lane-2 runs", || kept.member(2).is_some());
-    let down = kept.json(&["down"]);
+    let foreseen = kept.json(&["down", "--grace", "90m", "--dry-run"]);
+    assert_eq!(kept.sql("SELECT count(until) FROM run"), 0, "{foreseen}");
+    let down = kept.json(&["down", "--grace", "90m"]);
     assert_eq!(down["now"], false, "{down}");
+    for (line, dry_run) in [(&foreseen, true), (&down, false)] {
+        let session = &line["in_flight"][0];
+        assert_eq!(
+            (&line["dry_run"], &session["unit"], &session["at_down"]),
+            (&dry_run.into(), &1.into(), &"session_stops".into()),
+            "{line}"
+        );
+    }
     until(&kept, "the lane with nothing to do ends", || {
         kept.member(2).is_none()
     });

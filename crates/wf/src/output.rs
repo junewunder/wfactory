@@ -1,5 +1,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+use std::io::{self, BufWriter, ErrorKind, Write};
+
 use serde::Serialize;
 
 pub trait Render: Serialize {
@@ -38,6 +40,25 @@ impl Output {
         }
         Ok(())
     }
+
+    pub fn write_as_it_goes(
+        self,
+        write: impl FnOnce(&mut dyn Write) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let mut to = BufWriter::new(io::stdout().lock());
+        let written = write(&mut to).and_then(|()| Ok(to.flush()?));
+        match written {
+            Err(error) if reader_has_left(&error) => Ok(()),
+            written => written,
+        }
+    }
+}
+
+fn reader_has_left(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<io::Error>())
+        .any(|cause| cause.kind() == ErrorKind::BrokenPipe)
 }
 
 pub fn hook_reply(reply: &serde_json::Value) {

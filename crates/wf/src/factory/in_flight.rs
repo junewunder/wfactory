@@ -46,14 +46,7 @@ impl Factory {
         if !live.exists() {
             return Ok(crate::up::InFlight::default());
         }
-        let dir = tempfile::Builder::new()
-            .prefix(crate::up::PREVIEW_DIR_PREFIX)
-            .tempdir_in(state_dir)?;
-        let mut store =
-            store::Store::read_a_copy(&live, &dir.path().join(crate::commands::DATABASE_FILE))
-                .with_context(|| {
-                    format!("cannot read a copy of the state at {}", live.display())
-                })?;
+        let (_dir, mut store) = copy_of_the_state(state_dir, &live)?;
         let runs = tracker::Runs::new(&mut store);
         let run = runs.open_run()?;
         let grants = runs.grants()?;
@@ -99,6 +92,19 @@ impl Factory {
             ..crate::up::InFlight::default()
         })
     }
+}
+
+pub(super) fn copy_of_the_state(
+    state_dir: &Path,
+    live: &Path,
+) -> anyhow::Result<(tempfile::TempDir, store::Store)> {
+    let dir = tempfile::Builder::new()
+        .prefix(crate::up::PREVIEW_DIR_PREFIX)
+        .tempdir_in(state_dir)?;
+    let copy = dir.path().join(crate::commands::DATABASE_FILE);
+    let store = store::Store::read_a_copy(live, &copy)
+        .with_context(|| format!("cannot read a copy of the state at {}", live.display()))?;
+    Ok((dir, store))
 }
 
 #[derive(Default)]
@@ -382,7 +388,7 @@ mod tests {
                         }
                         on_the_runs(dir.path(), |runs| {
                             if by_down {
-                                runs.down(false, now).unwrap();
+                                runs.down(None, now).unwrap();
                             }
                             if closed {
                                 let run = runs.open_run().unwrap().unwrap();
@@ -420,7 +426,7 @@ mod tests {
         let claim = holds_up_a_move(dir.path());
         opens_a_run_on_an_earlier_build(dir.path(), tracker::StopTime::Clear);
         on_the_runs(dir.path(), |runs| {
-            runs.down(false, jiff::Timestamp::UNIX_EPOCH).unwrap();
+            runs.down(None, jiff::Timestamp::UNIX_EPOCH).unwrap();
         });
         let factory = asks_no_worker().program("unit", works_in_a_tree);
         let said = up_sleeping(

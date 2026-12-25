@@ -208,7 +208,27 @@ fn a_gate_that_exits_red_fails_with_the_end_of_its_output() {
         panic!("a red gate passed");
     };
     assert!(why.starts_with("suite: ") && why.contains("101"), "{why}");
-    assert_eq!(output, "test a ... FAILED\n");
+    assert!(output.ends_with("test a ... FAILED\n"), "{output}");
+}
+
+#[test]
+fn a_red_gate_names_the_failure_however_much_was_printed_after_it() {
+    let fixture = Fixture::new();
+    fixture.os.on_start(|spec| {
+        let more = "and more\n".repeat(6_000);
+        let output = format!("error: no comma\n --> src/lib.rs:3:18\n\n{more}");
+        std::fs::write(&spec.output, output).unwrap();
+        vec![ended(How::Exited { code: 101 })]
+    });
+    let Gated::Failed { output, .. } = fixture.gate(&now) else {
+        panic!("a red gate passed");
+    };
+    assert!(
+        output.contains("error: no comma at src/lib.rs:3"),
+        "{output}"
+    );
+    assert!(output.ends_with("and more\n"), "{output}");
+    assert!(output.len() <= 4000, "{}", output.len());
 }
 
 #[test]
@@ -933,7 +953,9 @@ fn a_kept_stack_lander_ends_to_be_looked_at_again_once_its_run_moves_gives_it_up
             Runs::new(store).up(&up, now()).unwrap();
         },
         |store| {
-            let run = Runs::new(store).down(true, now()).unwrap();
+            let run = Runs::new(store)
+                .down(Some(jiff::SignedDuration::ZERO), now())
+                .unwrap();
             assert!(Runs::new(store).close(&run, now).unwrap());
         },
     ];
@@ -1319,7 +1341,9 @@ fn a_lander_that_ends_forgets_its_failures_unless_its_run_starts_it_again() {
         if goes_on {
             move_to(&mut store, &build('b'));
         } else {
-            let down = Runs::new(&mut store).down(true, now()).unwrap();
+            let down = Runs::new(&mut store)
+                .down(Some(jiff::SignedDuration::ZERO), now())
+                .unwrap();
             assert!(Runs::new(&mut store).close(&down, now).unwrap());
         }
         let args = StackLanderArgs {

@@ -1051,7 +1051,9 @@ impl Gating {
         };
         Gated::Fails(format!(
             "{subject} fails the check {} ({}):\n{}",
-            failed.check, failed.why, failed.output_tail
+            failed.check,
+            failed.why,
+            failed.output()
         ))
     }
 
@@ -2904,10 +2906,28 @@ pub(crate) fn tail(text: &str, chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Author, CheckState, MERGED_WITHOUT_COMMIT, MergedFiles, Merges, Oid, PrSaid, Review,
-        Viewed, job_of_link, parse_pr_arg, pr_arg, pr_said, unit_of_pr_arg,
+        Author, CheckState, Findings, Gated, Gating, MERGED_WITHOUT_COMMIT, MergedFiles, Merges,
+        Oid, PrSaid, Review, Viewed, job_of_link, parse_pr_arg, pr_arg, pr_said, unit_of_pr_arg,
     };
     use tracker::UnitId;
+
+    #[test]
+    fn a_gate_that_fails_a_pull_request_is_told_with_the_failures_before_the_end_of_its_output() {
+        let failed = Findings {
+            check: String::from("suite"),
+            exit: Some(1),
+            why: String::from("exit 1"),
+            what_failed: Some(Box::from("The output shows 1 failure:\n- greets\n")),
+            output_tail: String::from("the end\n"),
+        };
+        let Gated::Fails(told) = Gating::Fix.fails("c1", &failed) else {
+            unreachable!("a failed gate fails");
+        };
+        assert_eq!(
+            told,
+            "The fix fails the check suite (exit 1):\nThe output shows 1 failure:\n- greets\nThe output ends:\nthe end\n"
+        );
+    }
 
     fn open(head: &str) -> Viewed {
         Viewed {

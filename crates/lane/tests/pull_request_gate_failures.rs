@@ -630,27 +630,6 @@ fn a_check_compared_by_exit_code_runs_at_the_base_though_its_failure_names_nothi
     assert_eq!(suite_runs_at(&harness, &base), 1);
 }
 
-fn as_a_build_that_always_ran_the_base_journaled_it(harness: &Harness) {
-    let sql = harness.sql();
-    let ends_once: String = sql
-        .query_row(
-            "SELECT sql FROM sqlite_schema WHERE name = 'effect_ends_once'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    sql.execute_batch("DROP TRIGGER effect_ends_once").unwrap();
-    let changed = sql
-        .execute(
-            "UPDATE effect SET result = json_remove(result, '$.names_nothing')
-             WHERE kind = ?1 AND json_extract(result, '$.names_nothing')",
-            [tracker::GATE_BASE_STEP],
-        )
-        .unwrap();
-    assert_eq!(changed, 1);
-    sql.execute_batch(&ends_once).unwrap();
-}
-
 #[test]
 fn an_attempt_whose_older_build_ran_the_base_for_a_failure_that_names_nothing_replays_it() {
     support::quiet_crashes();
@@ -669,7 +648,8 @@ fn an_attempt_whose_older_build_ran_the_base_for_a_failure_that_names_nothing_re
     };
     is_killed();
     assert_eq!(suite_runs_at(&harness, &base), 0);
-    as_a_build_that_always_ran_the_base_journaled_it(&harness);
+    let changed = support::journaled_without(&harness, tracker::GATE_BASE_STEP, "$.names_nothing");
+    assert_eq!(changed, 1);
     is_killed();
     assert_eq!(suite_runs_at(&harness, &base), 1);
     let journaled = steps(&harness);

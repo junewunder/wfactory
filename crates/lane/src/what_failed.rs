@@ -4,13 +4,14 @@ use std::path::Path;
 use failures::{Failure, WhatFailed};
 
 use crate::Error;
-use crate::check::{Judged, OUTPUT_TAIL_BYTES};
+use crate::check::{Judged, OUTPUT_TAIL_BYTES, output_tail};
 
 const ANSWER_BYTES: usize = OUTPUT_TAIL_BYTES as usize;
 const TAIL_KEEPS_BYTES: usize = 1000;
 const HEADLINE_BYTES: usize = 200;
 const NAME_BYTES: usize = 200;
 const NOT_FINISHED_BYTES: usize = 600;
+const CUT_SHORT: char = '…';
 const FAILURES_BYTES: usize = ANSWER_BYTES - TAIL_KEEPS_BYTES - HEADLINE_BYTES - NOT_FINISHED_BYTES;
 
 #[derive(Debug, Clone, Copy)]
@@ -43,6 +44,10 @@ pub(crate) fn what_failed(judged: &Judged, output: &Path) -> Result<Option<WhatF
     if !matches!(judged, Judged::Fail { .. }) {
         return Ok(None);
     }
+    read_from(output)
+}
+
+fn read_from(output: &Path) -> Result<Option<WhatFailed>, Error> {
     let read =
         std::fs::File::open(output).and_then(|file| failures::read(std::io::BufReader::new(file)));
     match read {
@@ -89,12 +94,39 @@ pub fn names_of_failures(output: &Path, why: &str) -> Result<Vec<String>, Error>
         .collect())
 }
 
+pub(crate) fn failures_shown(judged: &Judged, output: &Path) -> Result<Option<Box<str>>, Error> {
+    let shown = what_failed(judged, output)?.as_ref().and_then(in_short);
+    Ok(shown.map(String::into_boxed_str))
+}
+
+pub fn output_of_a_failure(output: &Path) -> Result<String, Error> {
+    let shown = read_from(output)?.as_ref().and_then(in_short);
+    Ok(shown_then_tail(shown.as_deref(), &output_tail(output)?))
+}
+
 pub(crate) fn failures_then_tail(what_failed: Option<&WhatFailed>, output_tail: &str) -> String {
-    let Some(read) = what_failed
-        .filter(|read| !read.failures.is_empty() || !read.started_and_not_finished.is_empty())
-    else {
+    shown_then_tail(what_failed.and_then(in_short).as_deref(), output_tail)
+}
+
+pub(crate) fn shown_then_tail(shown: Option<&str>, output_tail: &str) -> String {
+    let Some(shown) = shown else {
         return output_tail.to_owned();
     };
+    let mut said = format!("{shown}The output ends:\n");
+    let left = ANSWER_BYTES.saturating_sub(said.len());
+    if output_tail.len() <= left {
+        said.push_str(output_tail);
+    } else {
+        said.push(CUT_SHORT);
+        said.push_str(end_of(
+            output_tail,
+            left.saturating_sub(CUT_SHORT.len_utf8()),
+        ));
+    }
+    said
+}
+
+fn in_short(read: &WhatFailed) -> Option<String> {
     let mut said = String::new();
     if !read.failures.is_empty() {
         said.push_str(&headline(read));
@@ -103,10 +135,7 @@ pub(crate) fn failures_then_tail(what_failed: Option<&WhatFailed>, output_tail: 
     if !read.started_and_not_finished.is_empty() {
         said.push_str(&not_finished(&read.started_and_not_finished));
     }
-    said.push_str("The output ends:\n");
-    let left = ANSWER_BYTES.saturating_sub(said.len());
-    said.push_str(end_of(output_tail, left));
-    said
+    (!said.is_empty()).then_some(said)
 }
 
 fn headline(read: &WhatFailed) -> String {
@@ -176,8 +205,8 @@ fn start_of(text: &str, bytes: usize) -> String {
     if text.len() <= bytes {
         return text.to_owned();
     }
-    let kept = text.floor_char_boundary(bytes.saturating_sub('…'.len_utf8()));
-    format!("{}…", &text[..kept])
+    let kept = text.floor_char_boundary(bytes.saturating_sub(CUT_SHORT.len_utf8()));
+    format!("{}{CUT_SHORT}", &text[..kept])
 }
 
 fn end_of(text: &str, bytes: usize) -> &str {
@@ -188,7 +217,7 @@ fn end_of(text: &str, bytes: usize) -> &str {
 mod tests {
     use failures::{Failure, Place, WhatFailed};
 
-    use super::{ANSWER_BYTES, TAIL_KEEPS_BYTES, failures_then_tail, names_of_failures};
+    use super::{ANSWER_BYTES, CUT_SHORT, TAIL_KEEPS_BYTES, failures_then_tail, names_of_failures};
 
     fn failure(name: &str, message: Vec<String>) -> Failure {
         Failure {
@@ -281,6 +310,8 @@ mod tests {
             let said = failures_then_tail(Some(&read), &tail);
             assert!(said.len() <= ANSWER_BYTES, "{count}: {}", said.len());
             let (before, end) = said.split_once("The output ends:\n").unwrap();
+            let kept = end.strip_prefix(CUT_SHORT).unwrap();
+            assert!(tail.ends_with(kept), "{count}: {end}");
             assert!(end.len() + 1 >= TAIL_KEEPS_BYTES, "{count}: {}", end.len());
             let shown = before.lines().filter(|line| line.starts_with("- ")).count();
             assert!(shown > 0, "{said}");

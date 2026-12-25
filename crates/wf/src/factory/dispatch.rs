@@ -237,6 +237,11 @@ impl Factory {
                     self.unapproved(args, state_dir, clock, out)
                 })
             }
+            FactoryCommand::Session(args) => {
+                crate::run(&cli.global, "session", |state_dir, clock, out| {
+                    self.session(args, state_dir, clock, out)
+                })
+            }
             FactoryCommand::Attend { name } => {
                 crate::run(&cli.global, "attend", |state_dir, clock, out| {
                     attend(name, state_dir, clock, out)
