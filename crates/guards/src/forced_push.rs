@@ -1,6 +1,6 @@
-mod clone;
-mod fetched;
-mod judged;
+pub(crate) mod clone;
+pub(crate) mod fetched;
+pub(crate) mod judged;
 mod words;
 
 use wf::Hand;

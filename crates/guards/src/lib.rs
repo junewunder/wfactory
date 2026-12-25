@@ -11,6 +11,7 @@ pub mod killing;
 pub mod no_verify;
 pub mod packs;
 mod patterns;
+pub mod pushed_commits;
 pub mod removal;
 pub mod shared_stash;
 pub mod switch_off;
@@ -31,6 +32,7 @@ pub fn all() -> Vec<Guard> {
         heavy::guard::<heavy::NoneListed>(),
         shared_stash::guard(),
         forced_push::guard(),
+        pushed_commits::guard(),
         waiting::guard(),
         switch_off::guard(),
         removal::guard(),
