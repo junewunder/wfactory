@@ -604,6 +604,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Read a sample of the surrounding calls.
    What was the agent trying to learn or arrange?
    How much of that work could the factory do before asking it?
+   `wf report instructions --checkout DIR` lists the instruction files the repo already has, which agent app reads each and when, and the words every session carries.
 2. **Remove work from the session.**
    Leave exploration of the checkout to the agent.
    Repeated searches for different symbols are often useful work.
