@@ -169,6 +169,7 @@ fn a_trial_that_lost_a_running_sessions_calls_counts_its_friction_as_unknown() {
     runner.wait_until("the answered session started", || {
         case.github.world.saw().len() == 2
     });
+    case.waits_until_the_log_names_sessions(2, &mut runner, 1);
     runner.dies_with_its_lane();
     let world = files_in(&case.worlds())
         .into_iter()

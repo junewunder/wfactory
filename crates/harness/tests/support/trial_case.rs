@@ -238,7 +238,28 @@ impl Case {
         runner.wait_until("a worker started", || {
             self.github.world.saw().len() > started
         });
+        self.waits_until_the_log_names_sessions(1, &mut runner, repeat);
         runner
+    }
+
+    pub fn waits_until_the_log_names_sessions(
+        &self,
+        count: usize,
+        runner: &mut Runner,
+        repeat: usize,
+    ) {
+        let state = self.world_of_repeat(repeat).join("state");
+        runner.wait_until("the trial's own log named its sessions", || {
+            super::logged(&state, "worker.selected").len() >= count
+        });
+    }
+
+    pub fn hears_late_that_a_service_started(&self) {
+        let services = self.github.world.stand_in.as_ref().unwrap();
+        self.github.world.installs(
+            "systemd-run",
+            &format!("'{}' \"$@\"\nsleep 1", services.systemd_run().display()),
+        );
     }
 
     pub fn world_of_repeat(&self, repeat: usize) -> PathBuf {

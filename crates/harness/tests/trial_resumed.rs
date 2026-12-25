@@ -104,6 +104,7 @@ fn a_second_runner_is_refused_by_the_name_of_the_first_and_changes_nothing() {
 #[test]
 fn a_world_whose_state_file_is_missing_gives_no_verdict_and_is_not_made_again() {
     let case = Case::new("development");
+    case.hears_late_that_a_service_started();
     case.starts_a_worker_that_waits().dies_with_its_lane();
     let world = files_in(&case.worlds())
         .into_iter()
