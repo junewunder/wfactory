@@ -8,7 +8,7 @@ use fixtures::{Function, LIBRARIES, Port, Ports};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use test_services::command_in_world;
 
@@ -67,6 +67,69 @@ fn seeded_with(args: &[&OsStr]) {
         .output()
         .unwrap();
     assert!(seeded.status.success(), "{seeded:?}");
+}
+
+fn seed_run_in(dir: &Path, args: &[&str]) -> Output {
+    command_in_world(env!("CARGO_BIN_EXE_py-to-rs-seed"), dir)
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap()
+}
+
+fn assert_names_every_library(said: &str) {
+    for library in LIBRARIES {
+        assert!(said.contains(library.name), "{}: {said}", library.name);
+    }
+}
+
+fn assert_empty(dir: &Path, args: &[&str]) {
+    let made: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert!(made.is_empty(), "{args:?} made {made:?}");
+}
+
+#[test]
+fn help_prints_the_usage_and_the_libraries_and_seeds_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    for flag in ["--help", "-h"] {
+        let output = seed_run_in(dir.path(), &[flag]);
+        let said = String::from_utf8(output.stdout).unwrap();
+        assert!(output.status.success(), "{flag}: {said}");
+        assert!(
+            said.contains("Usage: py-to-rs-seed <DIR> [LIBRARY]"),
+            "{said}"
+        );
+        assert_names_every_library(&said);
+        assert_empty(dir.path(), &[flag]);
+    }
+}
+
+#[test]
+fn a_command_line_the_seeder_cannot_take_is_refused_before_anything_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = LIBRARIES[0].name;
+    for (args, why, names_the_libraries) in [
+        (&[][..], "Usage: py-to-rs-seed <DIR> [LIBRARY]", true),
+        (&["--hlep"], "unexpected argument '--hlep'", false),
+        (&["world", "nosuch"], "invalid value 'nosuch'", true),
+        (
+            &["world", first, "extra"],
+            "unexpected argument 'extra'",
+            false,
+        ),
+    ] {
+        let output = seed_run_in(dir.path(), args);
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success(), "{args:?}: {said}");
+        assert!(said.contains(why), "{args:?}: {said}");
+        if names_the_libraries {
+            assert_names_every_library(&said);
+        }
+        assert_empty(dir.path(), args);
+    }
 }
 
 fn names_in(path: &str) -> impl Iterator<Item = &str> {
