@@ -157,6 +157,39 @@ fn a_guard_of_two_packs_answers_once_and_a_softened_one_warns() {
 }
 
 #[test]
+fn a_ready_made_guard_that_is_softened_says_that_the_call_goes_through() {
+    let world = World::new();
+    let pack = ("HOOK_PACKS", "ready=killing");
+    let kills = "ssh elsewhere 'pkill -f paper-feeder'";
+    let refused = world.runs(&[pack], kills);
+    assert_eq!(refused["permissionDecision"], "deny", "{refused}");
+    let reason = refused["permissionDecisionReason"].as_str().unwrap();
+    assert!(!reason.contains("goes through"), "{reason}");
+    let softened = world.runs(&[pack, ("HOOK_SOFTENS_GUARD", "killing")], kills);
+    assert_ne!(softened["permissionDecision"], "deny", "{softened}");
+    let told = softened["additionalContext"].as_str().unwrap();
+    assert!(told.starts_with("The call goes through: "), "{told}");
+    assert!(told.contains("would also kill the shell"), "{told}");
+    assert!(!told.contains("Not run"), "{told}");
+}
+
+#[test]
+fn softening_a_guard_of_a_pack_leaves_the_factorys_own_of_that_name_refusing_as_the_list_says() {
+    let world = World::new();
+    let clashes = [
+        ("HOOK_GUARDS", "1"),
+        ("HOOK_PACKS", "office=no-shred"),
+        ("HOOK_SOFTENS_GUARD", "no-shred"),
+    ];
+    let listed = world.lists(&clashes);
+    assert!(
+        listed.contains("answer   refuse\n  from     the factory's own"),
+        "{listed}"
+    );
+    assert_eq!(world.runs(&clashes, SHREDS)["permissionDecision"], "deny");
+}
+
+#[test]
 fn dropping_a_name_no_pack_has_stops_the_program_at_start_with_the_known_names() {
     let world = World::new();
     for call in ["HOOK_DROPS_GUARD", "HOOK_SOFTENS_GUARD"] {

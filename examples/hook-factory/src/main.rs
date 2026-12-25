@@ -186,6 +186,7 @@ fn with_packs(factory: Factory, packs: &str) -> Factory {
             name: name.to_owned(),
             guards: declared_guards()
                 .into_iter()
+                .chain(::guards::all())
                 .filter(|guard| guards.split('+').any(|named| named == guard.name))
                 .collect(),
         })

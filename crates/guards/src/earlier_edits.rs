@@ -373,7 +373,7 @@ fn refuses_the_untouched(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Resu
     found_in_each_tree(asked, hand, Answer::Refuse, |sorted| {
         (!sorted.untouched.is_empty()).then(|| Advice {
             reason: format!(
-                "Not run: it would take in what was changed before this session began and what the session never touched: {}.",
+                "It would take in what was changed before this session began and what the session never touched: {}.",
                 named(&sorted.untouched)
             ),
             instead: sorted.how_to_take_only_its_own(),

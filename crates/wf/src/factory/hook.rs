@@ -13,6 +13,7 @@ use crate::cli::{Global, HookArgs};
 use crate::commands::DATABASE_FILE;
 use crate::describe::wf_tools;
 use crate::first_look::work_tree::WorkTree;
+use crate::guard::packs::InForce;
 use crate::guard::refusals::Settled;
 use crate::guard::{self, Asked as AskedOf, Guard, Judging, LooksAgain, Pack};
 use crate::hook::branch_news::{self, BRANCH_NEWS, Work};
@@ -318,7 +319,7 @@ impl Factory {
         .map(|_: ExitCode| ())
     }
 
-    pub(super) fn guards_and_the_one_on_allowing(&self) -> Vec<Guard> {
+    pub(super) fn guards_and_the_one_on_allowing(&self) -> Vec<InForce> {
         if self.guards().is_empty() {
             return Vec::new();
         }
@@ -331,13 +332,16 @@ impl Factory {
             .into_iter()
             .flatten()
             .collect();
-        let on_allowing = guard::that_only_a_person_allows(&programs);
-        self.guards().iter().cloned().chain([on_allowing]).collect()
+        let on_allowing = InForce {
+            guard: guard::that_only_a_person_allows(&programs),
+            softened: false,
+        };
+        self.guards.to_judge().chain([on_allowing]).collect()
     }
 
     fn judge<'g>(
-        &'g self,
-        guards: &'g [Guard],
+        &self,
+        guards: &'g [InForce],
         event: &Arc<Event>,
         global: &Global,
         limit: Duration,
@@ -348,7 +352,7 @@ impl Factory {
             let state_dir = crate::logging::state_dir(given.as_deref())?;
             looks(asked, &surroundings(state_dir).hand())
         };
-        Judging::all_at_once(guards, self.guards.softened(), event, look_again, limit)
+        Judging::all_at_once(guards, event, look_again, limit)
     }
 
     fn surroundings(&self) -> impl Fn(PathBuf) -> Surroundings + Clone + Send + use<> {

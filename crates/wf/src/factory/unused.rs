@@ -125,7 +125,7 @@ impl Factory {
             "questions_take_defaults_after" => by_factory(&self.questions_take_defaults_after),
             "reads_replies_with" => self.reads_replies_with.is_some(),
             "refuses_up_when" => !self.refuses_up_when.is_empty(),
-            "softens_guard" => !self.guards.softened().is_empty(),
+            "softens_guard" => self.guards.softens_any(),
             "tells_a_session_what_it_still_holds" => self
                 .hooks
                 .iter()

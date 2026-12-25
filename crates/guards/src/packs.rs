@@ -42,9 +42,11 @@ fn pack(name: &str, guards: impl Into<Vec<Guard>>) -> Pack {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::path::PathBuf;
 
     use super::*;
 
+    const SAYS_IT_DID_NOT_RUN: &str = concat!("\"Not", " run");
     const LEFT_TO_THE_REPOSITORY: [&str; 0] = [];
 
     #[test]
@@ -63,5 +65,28 @@ mod tests {
             in_none, LEFT_TO_THE_REPOSITORY,
             "put a new guard into the packs it suits, or name it in LEFT_TO_THE_REPOSITORY"
         );
+    }
+
+    #[test]
+    fn no_advice_says_the_call_did_not_run_since_a_softened_guard_lets_it_through() {
+        let mut folders = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut read = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap();
+                assert!(
+                    !source.contains(SAYS_IT_DID_NOT_RUN),
+                    "{} says a call did not run: say what the call would do, which stays true when a factory softens the guard",
+                    path.display()
+                );
+                read += 1;
+            }
+        }
+        assert!(read > 1);
     }
 }

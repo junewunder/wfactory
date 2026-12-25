@@ -271,6 +271,7 @@ impl Factory {
         guards.extend(
             of_wf
                 .iter()
+                .map(|held| &held.guard)
                 .filter(|guard| guard.name == ALLOWS_ITSELF)
                 .map(|guard| shown(guard, guard.answer, None)),
         );

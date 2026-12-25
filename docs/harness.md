@@ -754,6 +754,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      `crates/guards` holds ready-made ones.
      Take them by a pack: `Factory::guard_pack` with `guards::packs::everyday()`, with `shared_checkout()` where several sessions work in one checkout, or with `pull_requests()` where work lands by pull request.
      Packs can be named together, and `Factory::drops_guard` or `Factory::softens_guard` leaves one guard out or has it only warn.
+     Where a softened guard would refuse, the session is told that the call goes through, so a `reason` says what the call would do and never that it did not run.
      `guards list` shows what is in force, what was dropped and what a newer wf added.
      A pack holds guards only, so register what each needs, as said of it below.
      The crate's two in `earlier_edits` stop a `git add` or `git commit` that takes in changes older than the session, and warn when a file holds both older changes and the session's.

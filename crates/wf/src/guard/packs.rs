@@ -33,9 +33,15 @@ pub(crate) struct DeclaredGuard {
     pub packs: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct InForce {
+    pub guard: Guard,
+    pub softened: bool,
+}
+
 type SeenSince = BTreeMap<String, BTreeMap<String, Option<Timestamp>>>;
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Seen(SeenSince);
 
 impl Declared {
@@ -78,17 +84,29 @@ impl Declared {
 
     fn choose(&mut self) {
         self.in_force = self
-            .all
+            .to_judge()
+            .map(
+                |InForce {
+                     mut guard,
+                     softened,
+                 }| {
+                    if softened {
+                        guard.answer = Answer::Warn;
+                    }
+                    guard
+                },
+            )
+            .collect();
+    }
+
+    pub fn to_judge(&self) -> impl Iterator<Item = InForce> {
+        self.all
             .iter()
             .filter(|declared| !self.is_dropped(declared))
-            .map(|declared| {
-                let mut guard = declared.guard.clone();
-                if self.is_softened(declared) {
-                    guard.answer = Answer::Warn;
-                }
-                guard
+            .map(|declared| InForce {
+                guard: declared.guard.clone(),
+                softened: self.is_softened(declared),
             })
-            .collect();
     }
 
     pub fn in_force(&self) -> &[Guard] {
@@ -107,8 +125,8 @@ impl Declared {
         !self.dropped.is_empty()
     }
 
-    pub fn softened(&self) -> &BTreeSet<String> {
-        &self.softened
+    pub fn softens_any(&self) -> bool {
+        !self.softened.is_empty()
     }
 
     pub fn is_dropped(&self, declared: &DeclaredGuard) -> bool {
@@ -175,15 +193,17 @@ impl Declared {
         }
         let _lock = lock(state_dir)?;
         seen = Seen::read(state_dir)?;
-        for (pack, guards) in names {
-            let since = seen.0.contains_key(pack).then_some(now);
-            let there = seen.0.entry(pack.to_owned()).or_default();
+        let before = seen.clone();
+        for (pack, guards) in &names {
+            let is_known = before.0.contains_key(*pack);
+            let there = seen.0.entry((*pack).to_owned()).or_default();
             for guard in guards {
-                if there.contains_key(guard) {
+                if there.contains_key(*guard) {
                     continue;
                 }
-                there.insert(guard.to_owned(), since);
-                if since.is_some() {
+                let since = before.since_when_first_noted(guard, &names, now);
+                there.insert((*guard).to_owned(), since);
+                if is_known {
                     tracing::info!(name: "guard.new_in_pack", guard, pack, "guard.new_in_pack");
                 }
             }
@@ -235,14 +255,38 @@ impl Seen {
         })
     }
 
+    fn since_when_first_noted(
+        &self,
+        guard: &str,
+        names: &BTreeMap<&str, BTreeSet<&str>>,
+        now: Timestamp,
+    ) -> Option<Timestamp> {
+        let has_it_now = |pack: &str| names.get(pack).is_some_and(|held| held.contains(guard));
+        let noted_in = |in_use: bool| {
+            self.0
+                .iter()
+                .filter(|(pack, _)| has_it_now(pack) == in_use)
+                .filter_map(|(_, noted)| noted.get(guard).copied())
+                .max()
+        };
+        let a_known_pack_gains_it = || {
+            let gains = self.0.keys().any(|pack| has_it_now(pack));
+            gains.then_some(Some(now))
+        };
+        noted_in(true)
+            .or_else(a_known_pack_gains_it)
+            .or_else(|| noted_in(false))
+            .flatten()
+    }
+
     pub fn new_until(&self, declared: &DeclaredGuard, now: Timestamp) -> Option<Timestamp> {
         let name = &declared.guard.name;
-        let since: Option<Vec<Timestamp>> = declared
+        let since = declared
             .packs
             .iter()
-            .map(|pack| self.0.get(pack)?.get(name).copied().flatten())
-            .collect();
-        let until = since?.into_iter().min()?.checked_add(IS_NEW_FOR).ok()?;
+            .filter_map(|pack| self.0.get(pack)?.get(name).copied().flatten())
+            .max()?;
+        let until = since.checked_add(IS_NEW_FOR).ok()?;
         (now < until).then_some(until)
     }
 }
@@ -369,5 +413,56 @@ mod tests {
         assert_eq!(new_ones(&before, dir.path(), start), [""; 0]);
         let after = of([pack("a", &["x", "y"]), pack("b", &["y"])]);
         assert_eq!(new_ones(&after, dir.path(), start), [""; 0]);
+    }
+
+    #[test]
+    fn a_new_guard_stays_new_for_its_fourteen_days_when_another_pack_with_it_is_named() {
+        let start: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        let days = |days: i64| start + SignedDuration::from_hours(24 * days);
+        let a = |guards: &[&str]| pack("a", guards);
+        let b = || pack("b", &["x", "y", "z"]);
+        for (named_on_day, packs) in [
+            (0, vec![a(&["x", "y"]), b()]),
+            (3, vec![a(&["x", "y"]), b()]),
+            (3, vec![b()]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let noted = |packs: Vec<Pack>, day| new_ones(&of(packs), dir.path(), days(day));
+            assert_eq!(noted(vec![a(&["x"])], -100), [""; 0]);
+            if named_on_day > 0 {
+                assert_eq!(noted(vec![a(&["x", "y"])], 0), ["y"]);
+            }
+            assert_eq!(noted(packs.clone(), named_on_day), ["y"]);
+            assert_eq!(noted(packs.clone(), 13), ["y"]);
+            assert_eq!(noted(packs, 14), [""; 0]);
+        }
+    }
+
+    #[test]
+    fn a_pack_no_longer_named_does_not_take_the_mark_from_a_guard_another_pack_gains() {
+        let dir = tempfile::tempdir().unwrap();
+        let start: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        let days = |days: i64| start + SignedDuration::from_hours(24 * days);
+        let once = pack("once", &["y"]);
+        let before = of([pack("a", &["x"]), once.clone()]);
+        assert_eq!(new_ones(&before, dir.path(), start), [""; 0]);
+        let gained = pack("a", &["x", "y"]);
+        let after = of([gained.clone()]);
+        assert_eq!(new_ones(&after, dir.path(), days(50)), ["y"]);
+        let named_again = of([gained, once]);
+        assert_eq!(new_ones(&named_again, dir.path(), days(53)), ["y"]);
+    }
+
+    #[test]
+    fn softening_goes_with_the_guard_of_the_pack_and_not_with_the_factorys_own_of_that_name() {
+        let mut declared = Declared::default();
+        declared.add(named("x"));
+        declared.add_pack(pack("a", &["x"]));
+        declared.soften_one("x");
+        let answers =
+            |guards: &[Guard]| guards.iter().map(|guard| guard.answer).collect::<Vec<_>>();
+        assert_eq!(answers(declared.in_force()), [Answer::Refuse, Answer::Warn]);
+        let to_judge: Vec<bool> = declared.to_judge().map(|held| held.softened).collect();
+        assert_eq!(to_judge, [false, true]);
     }
 }
