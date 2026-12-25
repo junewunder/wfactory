@@ -2,6 +2,7 @@
 
 pub mod earlier_edits;
 pub mod forced_push;
+pub mod generated;
 mod git;
 mod git_words;
 pub mod kept;
@@ -32,6 +33,7 @@ pub fn all() -> Vec<Guard> {
         switch_off::guard(),
         removal::guard(),
         switched_checkout::guard(),
+        generated::guard(),
     ]
 }
 

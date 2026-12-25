@@ -594,6 +594,7 @@ dependencies = [
  "anyhow",
  "clap",
  "facts",
+ "globset",
  "jiff",
  "jobs",
  "lane",

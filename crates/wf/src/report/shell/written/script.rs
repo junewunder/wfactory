@@ -13,6 +13,7 @@ const RUBY: &str = "ruby";
 const OPEN: &str = "open";
 const CHANGES_FOLDER: &str = "chdir";
 const WRITES_TO_WHAT_IT_IS_CALLED_ON: [&str; 2] = [".write_text(", ".write_bytes("];
+const REMOVES: [&str; 2] = ["os.remove(", "unlinkSync("];
 const COPIES: &str = "shutil.copy";
 const COPIES_BETWEEN_OPEN_FILES: &str = "shutil.copyfileobj(";
 const NAMES_FOR_THE_PATH: [&str; 3] = ["file", "path", "filename"];
@@ -30,6 +31,7 @@ const OPERATORS_THAT_END_IN_EQUALS: &str = "=!<>+-*/%&|^:?";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Target {
     File(String),
+    Removed(String),
     Copy { from: Option<String>, to: String },
 }
 
@@ -582,7 +584,11 @@ impl Script {
         } else {
             let path = given.nth(0).or(given.called(&NAMES_FOR_THE_PATH));
             let path = path.and_then(|path| self.value(path));
-            self.writes(path);
+            if REMOVES.contains(write) {
+                self.changes(path, Target::Removed);
+            } else {
+                self.writes(path);
+            }
         }
     }
 
@@ -615,10 +621,14 @@ impl Script {
     }
 
     fn writes(&mut self, path: Option<Value>) {
+        self.changes(path, Target::File);
+    }
+
+    fn changes(&mut self, path: Option<Value>, target: fn(String) -> Target) {
         match path {
             Some(path) => {
                 self.written.something_not_named |= !path.is_sure;
-                self.written.targets.push(Target::File(path.text));
+                self.written.targets.push(target(path.text));
             }
             None => self.written.something_not_named = true,
         }
