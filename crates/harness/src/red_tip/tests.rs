@@ -35,9 +35,7 @@ fn gates(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
     let gate = Check::Run(crate::gate(&compare()));
     let judged = cx.check(&workspace, &candidate, &[gate])?;
     assert!(matches!(judged, Verdict::Pass(_)), "{judged:?}");
-    Ok(Outcome::Finished {
-        note: String::from("gated"),
-    })
+    Ok(Outcome::finished("gated"))
 }
 
 struct Queue {

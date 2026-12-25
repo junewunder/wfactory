@@ -97,15 +97,13 @@ fn parent(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
     } else {
         cx.wait_for_all(order)?
     };
-    Ok(Outcome::Finished {
-        note: json!({ "woke": woke, "all": all, "filed": filed }).to_string(),
-    })
+    Ok(Outcome::finished(
+        json!({ "woke": woke, "all": all, "filed": filed }).to_string(),
+    ))
 }
 
 fn finisher(_: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
-    Ok(Outcome::Finished {
-        note: format!("wrote {}", unit.title),
-    })
+    Ok(Outcome::finished(format!("wrote {}", unit.title)))
 }
 
 fn sticker(_: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
@@ -141,9 +139,10 @@ fn painter(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
     else {
         panic!("the owner chose a colour: {answer:?}");
     };
-    Ok(Outcome::Finished {
-        note: format!("painted {} {}: {note}", unit.title, colour.key),
-    })
+    Ok(Outcome::finished(format!(
+        "painted {} {}: {note}",
+        unit.title, colour.key
+    )))
 }
 
 fn programs() -> Programs {

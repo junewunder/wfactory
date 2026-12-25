@@ -87,9 +87,7 @@ fn listed_issues(gh: &Gh) -> LaneKind {
 
 fn works(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
     cx.workspace()?;
-    Ok(Outcome::Finished {
-        note: String::from("worked"),
-    })
+    Ok(Outcome::finished("worked"))
 }
 
 fn lane_works_once(harness: &Harness, gh: &Gh, holder: &str) -> Vec<lane::Settled> {
@@ -186,9 +184,7 @@ fn works_long_then_opens_a_pull_request(cx: &mut Cx<'_>, _unit: &Unit) -> Result
     cx.gh()
         .run(&workspace.path, &["pr", "create"])
         .map_err(lane::Error::from)?;
-    Ok(Outcome::Finished {
-        note: String::from("opened"),
-    })
+    Ok(Outcome::finished("opened"))
 }
 
 #[test]

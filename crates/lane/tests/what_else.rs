@@ -77,9 +77,7 @@ fn fixes_until_a_review_passes(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Sto
         };
         match cx.review(&workspace, &candidate, &review_ask())? {
             Reviewed::Pass { .. } => {
-                return Ok(Outcome::Finished {
-                    note: format!("passed in review {round}"),
-                });
+                return Ok(Outcome::finished(format!("passed in review {round}")));
             }
             Reviewed::Fix { findings } => next = ask(&format!("Fix these:\n{findings}")),
             Reviewed::AnotherApproach { why } | Reviewed::NoVerdict { why } => {
@@ -108,7 +106,7 @@ fn what_a_reviewer_adds_when_asked_reaches_the_next_session_after_one_review_rou
     )
     .unwrap();
     assert!(
-        matches!(&settled[0].ended, Ok(Outcome::Finished { note }) if note == "passed in review 2"),
+        matches!(&settled[0].ended, Ok(Outcome::Finished { note, .. }) if note == "passed in review 2"),
         "{settled:?}"
     );
     let starts = starts_of(&harness, "claude");

@@ -29,7 +29,5 @@ fn main() -> ExitCode {
 }
 
 fn finish(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
-    Ok(Outcome::Finished {
-        note: String::from("nothing to do"),
-    })
+    Ok(Outcome::finished("nothing to do"))
 }

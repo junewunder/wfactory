@@ -1176,9 +1176,7 @@ fn an_up_like_a_last_run_is_not_planned_without_its_kinds_or_the_github_sign_in(
 #[test]
 fn keep_settings_leaves_the_program_of_the_worker_this_shell_chooses_to_the_up_at_its_time() {
     fn nothing(_: &mut lane::Cx<'_>, _: &tracker::Unit) -> Result<lane::Outcome, lane::Stop> {
-        Ok(lane::Outcome::Finished {
-            note: String::new(),
-        })
+        Ok(lane::Outcome::finished(String::new()))
     }
     let night = Night::new();
     let plain = ["1h", "--", "up", "--lanes", "1"];

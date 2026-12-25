@@ -357,7 +357,7 @@ fn asks_github(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let shown = gh
         .run(Path::new(&unit.body), &VIEW)
         .map_err(lane::Error::from)?;
-    Ok(Outcome::Finished { note: shown })
+    Ok(Outcome::finished(shown))
 }
 
 fn add(harness: &Harness, github: &FakeGithub) -> UnitId {
@@ -394,7 +394,7 @@ fn attempts_githubs_rate_limit_ended_are_released_without_counting_so_the_unit_i
     drop(store);
     let (answered, refused) = settled.split_last().unwrap();
     assert!(
-        matches!(&answered.ended, Ok(Outcome::Finished { note }) if note == "answered"),
+        matches!(&answered.ended, Ok(Outcome::Finished { note, .. }) if note == "answered"),
         "{answered:?}"
     );
     assert!(refused.len() >= 3, "{refused:?}");
@@ -737,9 +737,7 @@ fn gather_from_github(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         gh.run(&tree.path, &VIEW)
             .map_err(|error| format!("reading the pull request: {error}"))
     })?;
-    Ok(Outcome::Finished {
-        note: String::from("gathered"),
-    })
+    Ok(Outcome::finished("gathered"))
 }
 
 #[test]
@@ -808,9 +806,7 @@ fn gather_from_a_silent_github(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, 
         ..gh_in(Path::new(&unit.body), Duration::ZERO, cx.gh())
     };
     cx.gather(&workspace, "pr", |tree| gh.run(&tree.path, &VIEW))?;
-    Ok(Outcome::Finished {
-        note: String::from("gathered"),
-    })
+    Ok(Outcome::finished("gathered"))
 }
 
 #[test]

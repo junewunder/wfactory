@@ -126,13 +126,11 @@ pub fn grade(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         cx.observe(&workspace, KEPT, |_| readings.keep_grade(&kept))?;
         graded += usize::from(kept.result.why_invalid().is_none());
     }
-    Ok(Outcome::Finished {
-        note: format!(
-            "{graded} of {} valid readings graded, {invalid} invalid and skipped: {COMMAND} {} {of} counts them",
-            shuffled.len(),
-            super::show::NAME
-        ),
-    })
+    Ok(Outcome::finished(format!(
+        "{graded} of {} valid readings graded, {invalid} invalid and skipped: {COMMAND} {} {of} counts them",
+        shuffled.len(),
+        super::show::NAME
+    )))
 }
 
 fn shuffled(readings: &Readings, seed: UnitId) -> Result<Shuffled, String> {

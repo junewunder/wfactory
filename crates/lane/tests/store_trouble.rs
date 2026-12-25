@@ -34,9 +34,7 @@ fn locked_the_first_three_times(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome
             store::Error::Sqlite(a_busy_store()),
         ))));
     }
-    Ok(Outcome::Finished {
-        note: String::from("done"),
-    })
+    Ok(Outcome::finished("done"))
 }
 
 fn add(harness: &Harness) -> UnitId {

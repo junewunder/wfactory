@@ -56,9 +56,10 @@ fn land_recordings(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             .map_err(shown)
     })?;
     if wrote.is_empty() {
-        return Ok(Outcome::Finished {
-            note: format!("no recording changed:\n{}", ran.output_tail()?),
-        });
+        return Ok(Outcome::finished(format!(
+            "no recording changed:\n{}",
+            ran.output_tail()?
+        )));
     }
 
     let candidate = match cx.session(&workspace, &hand_in())? {

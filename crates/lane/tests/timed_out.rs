@@ -24,17 +24,15 @@ fn runs(cx: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
             slots: Vec::new(),
         },
     )?;
-    Ok(Outcome::Finished {
-        note: ran.how.to_string(),
-    })
+    Ok(Outcome::finished(ran.how.to_string()))
 }
 
 fn measures(cx: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let measured = cx.measure(&workspace, &[run_check("score", "score")])?;
-    Ok(Outcome::Finished {
-        note: serde_json::to_string(&measured[0].judged).unwrap(),
-    })
+    Ok(Outcome::finished(
+        serde_json::to_string(&measured[0].judged).unwrap(),
+    ))
 }
 
 fn world(kind: &str) -> Harness {

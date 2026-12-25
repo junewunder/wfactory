@@ -26,7 +26,7 @@ fn gate_with(cx: &mut Cx<'_>, unit: &Unit, gate: RunCheck) -> Result<Outcome, St
             }
         }
     };
-    Ok(Outcome::Finished { note })
+    Ok(Outcome::finished(note))
 }
 
 fn gates(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {

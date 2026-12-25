@@ -40,9 +40,7 @@ fn folds_as_the_body_says(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outco
     fold(cx, unit)?;
     let which_way = On::Question(QuestionRef::Name(String::from(WHICH_WAY)));
     cx.wait_on(Wait::on(vec![which_way]))?;
-    Ok(Outcome::Finished {
-        note: unit.body.clone(),
-    })
+    Ok(Outcome::finished(unit.body.clone()))
 }
 
 fn work(harness: &Harness) -> Vec<lane::Settled> {
@@ -102,7 +100,7 @@ fn ended_on(settled: &[lane::Settled]) -> &str {
         panic!("{settled:?}");
     };
     match &settled.ended {
-        Ok(Outcome::Finished { note }) => note,
+        Ok(Outcome::Finished { note, .. }) => note,
         ended => panic!("{ended:?}"),
     }
 }

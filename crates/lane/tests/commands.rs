@@ -25,9 +25,7 @@ fn run_of(command: &str) -> Run {
 fn build_and_finish(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let ran = cx.run(&workspace, run_of("build"))?;
-    Ok(Outcome::Finished {
-        note: format!("build {}", ran.how),
-    })
+    Ok(Outcome::finished(format!("build {}", ran.how)))
 }
 
 fn publish_and_finish(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
@@ -38,9 +36,7 @@ fn publish_and_finish(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
             why: format!("publish {}", ran.how),
         });
     }
-    Ok(Outcome::Finished {
-        note: String::from("published"),
-    })
+    Ok(Outcome::finished("published"))
 }
 
 fn add(harness: &Harness, title: &str) {
@@ -88,7 +84,8 @@ fn a_program_that_runs_a_command_and_finishes_is_done_with_nothing_landed() {
     assert_eq!(
         settled[0].settle,
         Settle::Finish {
-            note: String::from("finished: published")
+            note: String::from("finished: published"),
+            value: None,
         }
     );
     assert_eq!(settled[0].outcome_name(), "finished");
@@ -130,7 +127,8 @@ fn a_program_that_finishes_with_a_changed_tree_keeps_the_change_on_its_branch_an
     assert_eq!(
         settled[0].settle,
         Settle::Finish {
-            note: String::from("finished: build exit 0")
+            note: String::from("finished: build exit 0"),
+            value: None,
         }
     );
     assert_eq!(unit(&harness).state, State::Done);
@@ -360,9 +358,7 @@ fn heavy_build_and_finish(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop
             ..run_of("build")
         },
     )?;
-    Ok(Outcome::Finished {
-        note: format!("build {}", ran.how),
-    })
+    Ok(Outcome::finished(format!("build {}", ran.how)))
 }
 
 #[test]

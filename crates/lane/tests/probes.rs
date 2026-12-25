@@ -24,9 +24,7 @@ struct Plan {
 fn waiter(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
     let plan: Plan = unit.payload()?;
     let woke = cx.wait_on(Wait::on(plan.on))?;
-    Ok(Outcome::Finished {
-        note: json!({ "woke": woke }).to_string(),
-    })
+    Ok(Outcome::finished(json!({ "woke": woke }).to_string()))
 }
 
 fn files_a_child_needing_a_typo(cx: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
@@ -39,15 +37,11 @@ fn files_a_child_needing_a_typo(cx: &mut Cx<'_>, _: &tracker::Unit) -> Result<Ou
             ..NewUnit::default()
         },
     )?;
-    Ok(Outcome::Finished {
-        note: String::from("filed"),
-    })
+    Ok(Outcome::finished("filed"))
 }
 
 fn finisher(_: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
-    Ok(Outcome::Finished {
-        note: String::from("nothing to do"),
-    })
+    Ok(Outcome::finished("nothing to do"))
 }
 
 fn add(harness: &Harness, title: &str, kind: &str, plan: &Plan, needs: &[On]) -> UnitId {

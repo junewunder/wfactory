@@ -145,9 +145,7 @@ fn claim_in(harness: &Harness, scope: &str) -> tracker::Claim {
 
 fn scope_gate(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
     let gate = cx.scope_gate()?;
-    Ok(Outcome::Finished {
-        note: names(&gate).join(" "),
-    })
+    Ok(Outcome::finished(names(&gate).join(" ")))
 }
 
 #[test]
@@ -160,9 +158,7 @@ fn the_scope_gate_is_the_scopes_may_change_then_its_checks_and_nothing_without_s
     let settled = lane::run(&mut setup, scope_gate, &claim);
     assert_eq!(
         settled.ended.unwrap(),
-        Outcome::Finished {
-            note: format!("{MAY_CHANGE_CHECK} notes spelling")
-        }
+        Outcome::finished(format!("{MAY_CHANGE_CHECK} notes spelling"))
     );
     let claim = claim_in(&harness, "notes");
     let settled = lane::run(
@@ -170,12 +166,7 @@ fn the_scope_gate_is_the_scopes_may_change_then_its_checks_and_nothing_without_s
         scope_gate,
         &claim,
     );
-    assert_eq!(
-        settled.ended.unwrap(),
-        Outcome::Finished {
-            note: String::new()
-        }
-    );
+    assert_eq!(settled.ended.unwrap(), Outcome::finished(String::new()));
 }
 
 fn steps_of(harness: &Harness, unit: i64) -> Vec<(String, String)> {

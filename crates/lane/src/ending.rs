@@ -35,6 +35,8 @@ pub(crate) enum EndedBy {
     RepairWithoutAnswer,
     SessionsUsedUp,
     Suspended,
+    ValueMisfit,
+    ValueRefused,
     WaitRefused,
 }
 
@@ -72,6 +74,8 @@ impl EndedBy {
             EndedBy::RepairWithoutAnswer => "repair without an answer",
             EndedBy::SessionsUsedUp => "sessions used up",
             EndedBy::Suspended => "suspended",
+            EndedBy::ValueMisfit => "value misfit",
+            EndedBy::ValueRefused => "value refused",
             EndedBy::WaitRefused => "wait refused",
         }
     }

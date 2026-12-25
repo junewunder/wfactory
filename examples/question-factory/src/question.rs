@@ -137,14 +137,12 @@ fn answer_again(cx: &mut Cx<'_>, question: &Question) -> Result<Outcome, Stop> {
     })?;
     if changed.due.is_empty() {
         let base = &workspace.base;
-        return Ok(Outcome::Finished {
-            note: match changed.unknown {
-                0 => format!("nothing to ask again: every claim in {path} holds at {base}"),
-                unknown => format!(
-                    "nothing to ask again: no claim in {path} is due at {base}, and {unknown} could not be checked there"
-                ),
-            },
-        });
+        return Ok(Outcome::finished(match changed.unknown {
+            0 => format!("nothing to ask again: every claim in {path} holds at {base}"),
+            unknown => format!(
+                "nothing to ask again: no claim in {path} is due at {base}, and {unknown} could not be checked there"
+            ),
+        }));
     }
     let work = Work {
         prompt: prompt_again(question, &changed.due, &workspace.base),

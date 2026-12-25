@@ -940,9 +940,7 @@ fn a_job_that_will_not_stop_keeps_its_tree_and_its_unit_until_it_ends() {
 }
 
 fn finished(_cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
-    Ok(Outcome::Finished {
-        note: String::from("the job ended"),
-    })
+    Ok(Outcome::finished("the job ended"))
 }
 
 #[test]

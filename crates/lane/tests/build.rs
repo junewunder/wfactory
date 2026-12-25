@@ -836,9 +836,7 @@ fn session_then_build_with(cx: &mut Cx<'_>, build: &Build) -> Result<lane::Outco
         });
     };
     Ok(match cx.build(&candidate, build)? {
-        Built::There(entry) => lane::Outcome::Finished {
-            note: format!("built {}", entry.key),
-        },
+        Built::There(entry) => lane::Outcome::finished(format!("built {}", entry.key)),
         other => lane::Outcome::Cant {
             why: format!("{other:?}"),
         },

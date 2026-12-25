@@ -57,7 +57,7 @@ fn one_session(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     match outcome_of(cx.session(&workspace, &ask(&unit.body))?) {
         Ok(outcome) => Ok(outcome),
-        Err(Said::Done { report, .. }) => Ok(Outcome::Finished { note: report }),
+        Err(Said::Done { report, .. }) => Ok(Outcome::finished(report)),
         Err(other) => unreachable!("{other:?}"),
     }
 }
@@ -270,7 +270,7 @@ fn session_then_review(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
         another_approach: None,
     };
     Ok(match cx.review(&workspace, &candidate, &review)? {
-        Reviewed::Pass { report } => Outcome::Finished { note: report },
+        Reviewed::Pass { report } => Outcome::finished(report),
         other => Outcome::HandedBack {
             why: format!("{other:?}"),
         },

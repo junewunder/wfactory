@@ -11,9 +11,7 @@ use tracker::{HandOff, LabelFilter, Onto, RunId, Runs, Tracker, Unit, UnitId, Up
 const TTL: SignedDuration = SignedDuration::from_mins(30);
 
 fn finishes(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
-    Ok(Outcome::Finished {
-        note: String::from("said hello"),
-    })
+    Ok(Outcome::finished("said hello"))
 }
 
 fn run_on_the_first_build(harness: &Harness) -> RunId {

@@ -17,6 +17,7 @@ mod come_to;
 mod conflicts_again;
 mod edits;
 mod effort;
+mod end_value;
 mod error;
 mod exemptions;
 mod failed_stacks;
@@ -139,6 +140,10 @@ pub use crate::children::{
 pub use crate::come_to::{ComeTo, come_to};
 pub use crate::edits::{EarlierText, Edited, NewText};
 pub use crate::effort::{Effort, UnknownEffort};
+pub use crate::end_value::{
+    DEEPEST_END_VALUE_LEVELS, EndValue, HandedValue, LARGEST_END_VALUE_BYTES, ValueMisfit,
+    ValueRefused,
+};
 pub use crate::error::Error;
 pub use crate::exemptions::{Exemption, exemptions};
 pub use crate::failed_stacks::{FailedCheck, FailedStack, FailedStacks, last_failed_stack};
@@ -315,6 +320,7 @@ enum Keeps {
     Lease(Hold),
     Candidate(CandidateId),
     Attempts(NonZeroU32),
+    Value(EndValue),
 }
 
 impl<'store> Tracker<'store> {
@@ -658,14 +664,30 @@ impl<'store> Tracker<'store> {
         note: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
-        self.hand_back(
-            id,
-            attempt,
-            |_, _| Ok(Event::Finish),
+        self.finish_with(id, attempt, note, None, now)
+    }
+
+    pub fn finish_with(
+        &mut self,
+        id: UnitId,
+        attempt: u32,
+        note: &str,
+        value: Option<EndValue>,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
+        let mut change = self.begin()?;
+        let (unit, holder) = fenced(change.sql(), id, attempt)?;
+        let unit = apply(
+            &mut change,
+            unit.id,
+            Event::Finish,
+            &holder,
             note,
-            Cause::Unclassified,
             now,
-        )
+            value.map_or(Keeps::Nothing, Keeps::Value),
+        )?;
+        change.commit()?;
+        Ok(unit)
     }
 
     pub fn release(
@@ -1928,6 +1950,10 @@ fn apply(
         Keeps::Attempts(attempts) => Some(*attempts),
         _ => None,
     };
+    let value = match &keeps {
+        Keeps::Value(value) => Some(value.clone().into_json()),
+        _ => None,
+    };
     let (holder, lease_until, candidate) = match (to, keeps) {
         (to, Keeps::Lease(hold)) if is_held(to) => (Some(hold.holder), Some(hold.until), None),
         (State::Claimed, _) => return Err(Error::ClaimWithoutLease { id, event }),
@@ -1949,6 +1975,9 @@ fn apply(
     if let Some(attempts) = given {
         detail[ATTEMPTS] = json!(attempts);
     }
+    if let Some(value) = value {
+        detail[end_value::VALUE] = value;
+    }
     let pending = if is_held(before.state) && !is_held(to) && to != State::Waiting {
         runs::take_cause(change.sql(), id, attempt)?
     } else {
@@ -1964,6 +1993,7 @@ fn apply(
         detail[CANDIDATE] = json!(shown.0);
     }
     change.transition(id.0, before.state, event, actor, note, detail, now)?;
+    change.keep_out_of_the_log(end_value::VALUE);
     change.sql().execute(
         "UPDATE unit SET state = ?1, attempt = ?2, holder = ?3, lease_until = ?4, candidate = ?5 WHERE id = ?6",
         params![

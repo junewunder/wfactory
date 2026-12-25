@@ -785,12 +785,10 @@ fn port_checked(
         && !answered_before
         && wanted.landed_port_passes(cx, &workspace)?
     {
-        return Ok(Outcome::Finished {
-            note: format!(
-                "no session was needed: {} on the branch already gives the wanted answers, also to newly drawn inputs",
-                wanted.port()
-            ),
-        });
+        return Ok(Outcome::finished(format!(
+            "no session was needed: {} on the branch already gives the wanted answers, also to newly drawn inputs",
+            wanted.port()
+        )));
     }
     let since_ported = cx.observe(&workspace, SINCE_PORTED, |workspace| {
         wanted
@@ -957,9 +955,7 @@ fn already_waived(wanted: &Wanted, waiver: &Waiver) -> Outcome {
     let original = wanted.original();
     let waived = format!("the owner waived {original} (q:{question}): {words:?}");
     match unconfirmed {
-        false => Outcome::Finished {
-            note: format!("no port is needed: {waived}"),
-        },
+        false => Outcome::finished(format!("no port is needed: {waived}")),
         true => Outcome::Needs {
             question: format!(
                 "Does {original} still need no port?\n\nEarlier, {waived}. {}. If it needs none, drop this unit. If it needs one, take the waiver out of {} on the branch and requeue this unit.",

@@ -31,9 +31,7 @@ fn run(name: &str) -> Run {
 }
 
 fn finished(note: &str) -> Outcome {
-    Outcome::Finished {
-        note: note.to_owned(),
-    }
+    Outcome::finished(note.to_owned())
 }
 
 fn finishes(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {

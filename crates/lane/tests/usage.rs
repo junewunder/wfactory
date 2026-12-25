@@ -124,7 +124,7 @@ fn session_only(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     match outcome_of(cx.session(&workspace, &ask(&unit.body))?) {
         Ok(outcome) => Ok(outcome),
-        Err(Said::Done { report, .. }) => Ok(Outcome::Finished { note: report }),
+        Err(Said::Done { report, .. }) => Ok(Outcome::finished(report)),
         Err(other) => unreachable!("{other:?}"),
     }
 }
@@ -133,7 +133,7 @@ fn gives_up_when_lost(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     match cx.session(&workspace, &ask(&unit.body))? {
         Said::Lost { how } => Ok(Outcome::Cant { why: how }),
-        Said::Done { report, .. } => Ok(Outcome::Finished { note: report }),
+        Said::Done { report, .. } => Ok(Outcome::finished(report)),
         other => unreachable!("{other:?}"),
     }
 }
@@ -425,7 +425,7 @@ fn session_then_review(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         another_approach: None,
     };
     Ok(match cx.review(&workspace, &candidate, &review)? {
-        Reviewed::Pass { report } => Outcome::Finished { note: report },
+        Reviewed::Pass { report } => Outcome::finished(report),
         Reviewed::Fix { findings } => Outcome::Cant { why: findings },
         Reviewed::AnotherApproach { why } | Reviewed::NoVerdict { why } => Outcome::Cant { why },
     })
@@ -571,7 +571,7 @@ fn session_and_review(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         another_approach: None,
     };
     match cx.review(&workspace, &candidate, &review)? {
-        lane::Reviewed::Pass { report } => Ok(Outcome::Finished { note: report }),
+        lane::Reviewed::Pass { report } => Ok(Outcome::finished(report)),
         other => unreachable!("{other:?}"),
     }
 }
@@ -631,9 +631,7 @@ fn a_review_counts_and_an_attempt_at_the_ceiling_replays_what_its_journal_holds(
         let mut cx = Cx::new(&mut setup, &claim);
         assert_eq!(
             session_and_review(&mut cx, &claim.unit).unwrap(),
-            Outcome::Finished {
-                note: String::from("reads well")
-            }
+            Outcome::finished("reads well")
         );
         assert_eq!(harness.os.starts().len(), 2);
     }
@@ -655,9 +653,7 @@ fn finishes_whatever_its_session_says(cx: &mut Cx<'_>, unit: &Unit) -> Result<Ou
     for _ in 0..2 {
         let _ = cx.session(&workspace, &ask(&unit.body));
     }
-    Ok(Outcome::Finished {
-        note: String::from("no matter"),
-    })
+    Ok(Outcome::finished("no matter"))
 }
 
 #[test]
@@ -901,9 +897,7 @@ fn waits_by_title(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         )?;
     }
     if unit.title == WAITS {
-        return Ok(Outcome::Finished {
-            note: String::from("merged"),
-        });
+        return Ok(Outcome::finished("merged"));
     }
     session_only(cx, unit)
 }
@@ -1765,9 +1759,7 @@ fn two_sessions(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             Said::Done { .. }
         ));
     }
-    Ok(Outcome::Finished {
-        note: unit.title.clone(),
-    })
+    Ok(Outcome::finished(unit.title.clone()))
 }
 
 fn look_once(harness: &Harness, usage: &Path, program: lane::Program) -> Vec<lane::Settled> {

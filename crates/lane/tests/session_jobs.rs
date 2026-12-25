@@ -37,7 +37,7 @@ fn builder(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
         ask.worker = Some(lane::WorkerChoice::named("editor"));
     }
     match cx.session_until_settled(&workspace, &ask, 2)? {
-        Said::Done { report, .. } => Ok(Outcome::Finished { note: report }),
+        Said::Done { report, .. } => Ok(Outcome::finished(report)),
         other => Ok(support::outcome_of(other).unwrap()),
     }
 }
@@ -59,9 +59,7 @@ fn does_not_wait(cx: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
 }
 
 fn finisher(_: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
-    Ok(Outcome::Finished {
-        note: String::from("nothing to do"),
-    })
+    Ok(Outcome::finished("nothing to do"))
 }
 
 fn programs() -> Programs {

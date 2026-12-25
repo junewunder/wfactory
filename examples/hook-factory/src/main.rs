@@ -459,9 +459,7 @@ fn waits_for_the_registry(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop>
         name: String::from("registry-has"),
         arg: unit.title.clone(),
     }]))?;
-    Ok(Outcome::Finished {
-        note: json!({ "woke": woke }).to_string(),
-    })
+    Ok(Outcome::finished(json!({ "woke": woke }).to_string()))
 }
 
 fn count(matches: &ArgMatches, hand: &mut Hand<'_>) -> wf::anyhow::Result<()> {

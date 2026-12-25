@@ -52,13 +52,13 @@ fn ninety_minutes() -> Ask {
 
 fn one_session(cx: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
-    Ok(Outcome::Finished {
-        note: match cx.session(&workspace, &ninety_minutes())? {
+    Ok(Outcome::finished(
+        match cx.session(&workspace, &ninety_minutes())? {
             Said::Cant { why, .. } => format!("submitted: {why}"),
             Said::Lost { how } => format!("lost: {how}"),
             other => format!("{other:?}"),
         },
-    })
+    ))
 }
 
 #[derive(Debug, Clone, Copy)]

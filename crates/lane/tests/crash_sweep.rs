@@ -365,9 +365,7 @@ fn build_and_finish(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
             slots: Vec::new(),
         },
     )?;
-    Ok(Outcome::Finished {
-        note: format!("build {}", ran.how),
-    })
+    Ok(Outcome::finished(format!("build {}", ran.how)))
 }
 
 fn sessionless_world() -> Harness {
@@ -482,13 +480,11 @@ fn build_wait_and_finish(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop>
         },
     )?;
     let woke = cx.wait_on(lane::Wait::on([tracker::On::Unit(UnitId(2))]))?;
-    Ok(Outcome::Finished {
-        note: format!(
-            "build {}, then unit 2 {}",
-            ran.how,
-            woke.of(&tracker::On::Unit(UnitId(2))).unwrap()
-        ),
-    })
+    Ok(Outcome::finished(format!(
+        "build {}, then unit 2 {}",
+        ran.how,
+        woke.of(&tracker::On::Unit(UnitId(2))).unwrap()
+    )))
 }
 
 fn waiting_world() -> Harness {
@@ -663,13 +659,13 @@ fn file_two_and_wait(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
         filed.push(tracker::On::Unit(id));
     }
     let ended = cx.wait_for_all(filed)?;
-    Ok(Outcome::Finished {
-        note: ended
+    Ok(Outcome::finished(
+        ended
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("; "),
-    })
+    ))
 }
 
 fn family_world() -> Harness {
@@ -830,9 +826,10 @@ fn start_wait_and_finish(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop>
         },
     )?;
     let woke = cx.wait_on(lane::Wait::on([started.on()]))?;
-    Ok(Outcome::Finished {
-        note: format!("score {}", started.ran(&woke).unwrap().how),
-    })
+    Ok(Outcome::finished(format!(
+        "score {}",
+        started.ran(&woke).unwrap().how
+    )))
 }
 
 fn starting_world() -> Harness {
@@ -992,9 +989,10 @@ fn observe_fix_and_measure(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop
         return Ok(outcome);
     }
     let measured = cx.measure(&workspace, &[run_check("suite", "suite")])?;
-    Ok(Outcome::Finished {
-        note: measured_under(&forecast, &measured[0].judged),
-    })
+    Ok(Outcome::finished(measured_under(
+        &forecast,
+        &measured[0].judged,
+    )))
 }
 
 fn told(body: &str, forecast: &str) -> String {

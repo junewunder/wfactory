@@ -12,11 +12,13 @@ const CONFLICT_ROUNDS: u32
 const COPIED_KEY_FILE: &str
 const COULD_NOT_RUN: [i32; _]
 const DATABASE_FILE: &str
+const DEEPEST_END_VALUE_LEVELS: usize
 const DEFAULT_MODEL: &str
 const Effort::ALL: [Effort; _], in impl Effort
 const FACTORY_ACTOR: &str
 const GITHUB_KEY_PREFIX: &str
 const KEPT_DIR: &str
+const LARGEST_END_VALUE_BYTES: usize
 const MOVED_BASE_ROUNDS: u32
 const NOT_THE_FACTORYS_WORDS: &str
 const NewsKind::ALL: [NewsKind; _], in impl NewsKind
@@ -106,6 +108,7 @@ enum ToolFn, open
 enum Trust, open
 enum UnitEvent, open
 enum UnitState, open
+enum ValueRefused, open
 enum Verdict, open
 enum WhenRedAtBase, open
 enum WordsFrom, open
@@ -323,6 +326,9 @@ field Gh::clock: lane::clock::SharedClock
 field Gh::limit: std::time::Duration
 field Gh::program: std::path::PathBuf
 field Gh::words_from: WordsFrom
+field HandedValue::json: serde_json::Value
+field HandedValue::title: String
+field HandedValue::unit: UnitId
 field Handler::WithStore::0: ExitCodeFn
 field Handler::WithoutStore::0: fn(&clap::ArgMatches, &Hand<'_, ()>) -> anyhow::Result<std::process::ExitCode>
 field Holds::CannotTell::why: String
@@ -444,6 +450,7 @@ field OpenPullRequest::issue_title: Option<String>
 field OpenPullRequest::number: u64
 field Outcome::Cant::why: String
 field Outcome::Finished::note: String
+field Outcome::Finished::value: Option<EndValue>
 field Outcome::HandedBack::why: String
 field Outcome::HandedOff::0: HandedOff
 field Outcome::Landed::0: Landed
@@ -615,6 +622,7 @@ field Stands::Defaulted::note: String
 field Stands::Defaulted::option: Option<QuestionOption>
 field Stands::Done::landed: Option<String>
 field Stands::Done::note: String
+field Stands::Done::value: Option<HandedValue>
 field Stands::Dropped::note: String
 field Stands::GoesOnWithoutTheOwner::now: String
 field Stands::Going::now: String
@@ -668,6 +676,8 @@ field Stop::Previewed::kind: String
 field Stop::Previewed::seq: u32
 field Stop::SessionsUsedUp::0: lane::allowance::SessionsUsedUp
 field Stop::Suspended::on: String
+field Stop::ValueMisfit::0: ValueMisfit
+field Stop::ValueRefused::0: ValueRefused
 field Stop::WaitRefused::why: String
 field TakeFailed::GithubCall::0: String
 field TakeFailed::RateLimited::until: jiff::Timestamp
@@ -780,6 +790,14 @@ field Unit::starts_from: Option<String>
 field Unit::state: UnitState
 field Unit::title: String
 field UnitId::0: i64
+field ValueMisfit::expected: &'static str
+field ValueMisfit::field: String
+field ValueMisfit::title: String
+field ValueMisfit::unit: UnitId
+field ValueMisfit::why: String
+field ValueRefused::NotJson::why: String
+field ValueRefused::TooDeep::levels: usize
+field ValueRefused::TooLarge::bytes: usize
 field Verdict::Fail::0: Findings
 field Verdict::NoVerdict::check: String
 field Verdict::NoVerdict::why: String
@@ -2357,6 +2375,7 @@ fn Cx::workspace(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_at_tip(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_to_land(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Effort::name(self) -> &'static str, in impl Effort
+fn EndValue::of<T: serde::Serialize + ?Sized>(&T) -> Result<EndValue, ValueRefused>, in impl EndValue
 fn Ensured::id(&self) -> UnitId, in impl Ensured
 fn Factory::backs_up_every(self, jiff::SignedDuration, impl Into<std::path::PathBuf>, u32) -> Factory, in impl Factory
 fn Factory::builds_kept_unused(self, jiff::SignedDuration) -> Factory, in impl Factory
@@ -2492,6 +2511,7 @@ fn Hand::tracker(&mut self) -> Tracker<'_>, in impl Hand<'_>
 fn Hand::unit_named(&self, &UnitName) -> anyhow::Result<UnitId>, in impl<S> Hand<'_, S>
 fn HandedOff::candidate(&self) -> CandidateId, in impl HandedOff
 fn HandedOff::commit(&self) -> &str, in impl HandedOff
+fn HandedValue::read<T: serde::de::DeserializeOwned>(&self) -> Result<T, ValueMisfit>, in impl HandedValue
 fn Hit::copy_to(&self, &std::path::Path) -> Result<Vec<String>, CacheError>, in impl Hit<'_>
 fn Hit::key(&self) -> &str, in impl Hit<'_>
 fn Hours::closed(self, jiff::Timestamp, &jiff::tz::TimeZone, i64) -> Vec<tracker::hours::Closed>, in impl Hours
@@ -2593,6 +2613,8 @@ fn NewsKind::named(&str) -> Option<NewsKind>, in impl NewsKind
 fn NewsKind::tier(self) -> Tier, in impl NewsKind
 fn NewsKind::told_when(self) -> &'static str, in impl NewsKind
 fn On::waits_on_the_owner(&self) -> bool, in impl On
+fn Outcome::finished(impl Into<String>) -> Outcome, in impl Outcome
+fn Outcome::finished_with<T: serde::Serialize + ?Sized>(impl Into<String>, &T) -> Result<Outcome, ValueRefused>, in impl Outcome
 fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
 fn OwnerCheck::covered_patterns(&self) -> Option<&[String]>, in impl OwnerCheck
 fn OwnerCheck::covers(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
@@ -2731,6 +2753,7 @@ fn Tracker::fence_opened(&mut self, UnitId, u32, &tracker::fences::FencePullRequ
 fn Tracker::fence_reclaimed(&mut self, UnitId, u32, &str) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::find(&self, &str, Option<tracker::find::Place>) -> Result<tracker::find::Search, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::finish(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::finish_with(&mut self, UnitId, u32, &str, Option<EndValue>, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::flaky_tests(&self) -> Result<Vec<FlakyTest>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::hand_off(&mut self, UnitId, u32, &tracker::types::HandOff, jiff::Timestamp) -> Result<(Unit, CandidateId), tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::has_a_unit_its_level_lets_start(&self, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -3263,6 +3286,7 @@ impl Clone for Codex
 impl Clone for CommitTree
 impl Clone for EarlierText
 impl Clone for Effort
+impl Clone for EndValue
 impl Clone for EndedAttempt
 impl Clone for Ensured
 impl Clone for FailedAt
@@ -3275,6 +3299,7 @@ impl Clone for Gathered
 impl Clone for Gh
 impl Clone for Got
 impl Clone for HandedOff
+impl Clone for HandedValue
 impl Clone for Holds
 impl Clone for Hours
 impl Clone for HowItRan
@@ -3379,6 +3404,8 @@ impl Clone for UnitEvent
 impl Clone for UnitId
 impl Clone for UnitName
 impl Clone for UnitState
+impl Clone for ValueMisfit
+impl Clone for ValueRefused
 impl Clone for Verdict
 impl Clone for Wait
 impl Clone for WhenRedAtBase
@@ -3850,6 +3877,7 @@ impl Eq for ClaudeCode
 impl Eq for CommitTree
 impl Eq for EarlierText
 impl Eq for Effort
+impl Eq for EndValue
 impl Eq for EndedAttempt
 impl Eq for Ensured
 impl Eq for FailedAt
@@ -3862,6 +3890,7 @@ impl Eq for Gathered
 impl Eq for Gh
 impl Eq for Got
 impl Eq for HandedOff
+impl Eq for HandedValue
 impl Eq for Holds
 impl Eq for Hours
 impl Eq for HowItRan
@@ -3957,6 +3986,8 @@ impl Eq for UnitEvent
 impl Eq for UnitId
 impl Eq for UnitName
 impl Eq for UnitState
+impl Eq for ValueMisfit
+impl Eq for ValueRefused
 impl Eq for Verdict
 impl Eq for Wait
 impl Eq for WhenRedAtBase
@@ -4229,6 +4260,8 @@ impl From<String> for IssueHold
 impl From<String> for TakeFailed
 impl From<ToolError> for lane::error::Error
 impl From<Transition> for Tried
+impl From<ValueMisfit> for Stop
+impl From<ValueRefused> for Stop
 impl From<jobs::error::Error> for lane::error::Error
 impl From<jobs::error::Error> for tracker::error::Error
 impl From<jobs::machine::BadMachineFile> for jobs::error::Error
@@ -4316,6 +4349,7 @@ impl PartialEq for ClaudeCode
 impl PartialEq for CommitTree
 impl PartialEq for EarlierText
 impl PartialEq for Effort
+impl PartialEq for EndValue
 impl PartialEq for EndedAttempt
 impl PartialEq for Ensured
 impl PartialEq for FailedAt
@@ -4328,6 +4362,7 @@ impl PartialEq for Gathered
 impl PartialEq for Gh
 impl PartialEq for Got
 impl PartialEq for HandedOff
+impl PartialEq for HandedValue
 impl PartialEq for Holds
 impl PartialEq for Hours
 impl PartialEq for HowItRan
@@ -4424,6 +4459,8 @@ impl PartialEq for UnitEvent
 impl PartialEq for UnitId
 impl PartialEq for UnitName
 impl PartialEq for UnitState
+impl PartialEq for ValueMisfit
+impl PartialEq for ValueRefused
 impl PartialEq for Verdict
 impl PartialEq for Wait
 impl PartialEq for WhenRedAtBase
@@ -4754,6 +4791,7 @@ impl serde::Deserialize for Effort
 impl serde::Deserialize for FailureNames
 impl serde::Deserialize for Findings
 impl serde::Deserialize for Gathered
+impl serde::Deserialize for HandedValue
 impl serde::Deserialize for HowItRan
 impl serde::Deserialize for Input
 impl serde::Deserialize for InputKind
@@ -4852,6 +4890,7 @@ impl serde::Serialize for FailureNames
 impl serde::Serialize for Findings
 impl serde::Serialize for FlakyTest
 impl serde::Serialize for Gathered
+impl serde::Serialize for HandedValue
 impl serde::Serialize for Holds
 impl serde::Serialize for Hours
 impl serde::Serialize for HowItRan
@@ -5036,6 +5075,8 @@ impl std::error::Error for PayloadMisfit
 impl std::error::Error for Stop
 impl std::error::Error for TakeFailed
 impl std::error::Error for ToolError
+impl std::error::Error for ValueMisfit
+impl std::error::Error for ValueRefused
 impl std::error::Error for executable::ExecutableUnknown
 impl std::error::Error for jobs::error::Error
 impl std::error::Error for jobs::machine::BadMachineFile
@@ -5083,6 +5124,7 @@ impl std::fmt::Debug for Codex
 impl std::fmt::Debug for CommitTree
 impl std::fmt::Debug for EarlierText
 impl std::fmt::Debug for Effort
+impl std::fmt::Debug for EndValue
 impl std::fmt::Debug for EndedAttempt
 impl std::fmt::Debug for Ensured
 impl std::fmt::Debug for FailedAt
@@ -5095,6 +5137,7 @@ impl std::fmt::Debug for Gathered
 impl std::fmt::Debug for Gh
 impl std::fmt::Debug for Got
 impl std::fmt::Debug for HandedOff
+impl std::fmt::Debug for HandedValue
 impl std::fmt::Debug for Holds
 impl std::fmt::Debug for Hours
 impl std::fmt::Debug for HowItRan
@@ -5202,6 +5245,8 @@ impl std::fmt::Debug for UnitEvent
 impl std::fmt::Debug for UnitId
 impl std::fmt::Debug for UnitName
 impl std::fmt::Debug for UnitState
+impl std::fmt::Debug for ValueMisfit
+impl std::fmt::Debug for ValueRefused
 impl std::fmt::Debug for Verdict
 impl std::fmt::Debug for Wait
 impl std::fmt::Debug for WhenRedAtBase
@@ -5548,6 +5593,8 @@ impl std::fmt::Display for UnitEvent
 impl std::fmt::Display for UnitId
 impl std::fmt::Display for UnitName
 impl std::fmt::Display for UnitState
+impl std::fmt::Display for ValueMisfit
+impl std::fmt::Display for ValueRefused
 impl std::fmt::Display for executable::ExecutableUnknown
 impl std::fmt::Display for first_look::ChangedBefore
 impl std::fmt::Display for guard::Answer
@@ -5703,6 +5750,7 @@ struct Codex, open
 struct CommitTree<'c>, open
 struct Cx<'a>
 struct EarlierText, open
+struct EndValue
 struct EndedAttempt, open
 struct Factory
 struct FailedAt, open
@@ -5715,6 +5763,7 @@ struct Gathered
 struct Gh, open
 struct Hand<'a, S = &'a mut store::Store>
 struct HandedOff
+struct HandedValue, open
 struct Hit<'c>
 struct Hours
 struct Input, open
@@ -5794,6 +5843,7 @@ struct Try, open
 struct Unit, open
 struct UnitId, open
 struct UnitName
+struct ValueMisfit, open
 struct Wait, open
 struct Woke, open
 struct WorkerChoice, open
@@ -6281,6 +6331,8 @@ variant Stop::Previewed {}, open
 variant Stop::Recalled, open
 variant Stop::SessionsUsedUp(), open
 variant Stop::Suspended {}, open
+variant Stop::ValueMisfit(), open
+variant Stop::ValueRefused(), open
 variant Stop::WaitRefused {}, open
 variant Submitter::Review, open
 variant Submitter::Session, open
@@ -6350,6 +6402,9 @@ variant UnitState::Recalling, open
 variant UnitState::Requeueing, open
 variant UnitState::Stuck, open
 variant UnitState::Waiting, open
+variant ValueRefused::NotJson {}, open
+variant ValueRefused::TooDeep {}, open
+variant ValueRefused::TooLarge {}, open
 variant Verdict::Fail(), open
 variant Verdict::NoVerdict {}, open
 variant Verdict::Pass(), open

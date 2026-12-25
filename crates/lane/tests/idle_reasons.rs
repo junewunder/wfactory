@@ -18,9 +18,7 @@ const NOT_REASONS: [&str; 1] = ["lane.resumed"];
 fn waits_for_its_answer(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
     cx.workspace()?;
     cx.wait_on(Wait::on(vec![On::Question(question(&unit.title))]))?;
-    Ok(Outcome::Finished {
-        note: String::from("painted"),
-    })
+    Ok(Outcome::finished("painted"))
 }
 
 fn question(name: &str) -> QuestionRef {

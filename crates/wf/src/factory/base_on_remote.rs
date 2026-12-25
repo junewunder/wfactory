@@ -38,9 +38,7 @@ mod tests {
     #[test]
     fn only_a_factory_with_a_program_for_a_unit_needs_a_remote() {
         fn nothing(_: &mut lane::Cx<'_>, _: &tracker::Unit) -> Result<lane::Outcome, lane::Stop> {
-            Ok(lane::Outcome::Finished {
-                note: String::new(),
-            })
+            Ok(lane::Outcome::finished(String::new()))
         }
         let dir = tempfile::tempdir().unwrap();
         let git = std::process::Command::new("git")
