@@ -3,7 +3,7 @@ use std::path::Path;
 use lane::STACK_LANDER_STATUS;
 use wf::{Check, Cx};
 
-use crate::chosen_tests::{self, CheckedBy, RunAs, but_tests, target_checks};
+use crate::chosen_tests::{self, CheckedBy, RunAs, but_tests, runs_among_others, target_checks};
 use crate::issue_work::gate;
 use crate::red_base::RedBase;
 use crate::{GATE_STATUS, STACK_QUICK_CHECK, test_target};
@@ -19,17 +19,29 @@ const NO_TARGET: &str = "a failed test is in a file no test target of this works
 
 pub fn runs_again(cx: &mut Cx<'_>, by: CheckedBy, red_base: &RedBase) {
     let red_base = red_base.clone();
-    cx.run_again_what_failed(move |tree, failure| match by {
+    cx.run_again_what_failed(move |tree, failure, gate| match by {
         CheckedBy::WholeCheck => Vec::new(),
-        CheckedBy::ChosenTests => checks(tree, failure, &red_base, &chosen_tests::gated_here(tree)),
+        CheckedBy::ChosenTests => {
+            let in_the_gate = chosen_tests::gated_here(tree);
+            checks(tree, failure, &red_base, &in_the_gate, gate)
+        }
     });
 }
 
-fn checks(tree: &Path, failure: &str, red_base: &RedBase, in_the_gate: &[String]) -> Vec<Check> {
+fn checks(
+    tree: &Path,
+    failure: &str,
+    red_base: &RedBase,
+    in_the_gate: &[String],
+    gated_with: &[Check],
+) -> Vec<Check> {
     let (again, targets) = match what_failed(failure) {
         Again::Known { quick_check, files } if !files.is_empty() => {
             match test_target::of_files(tree, &files) {
-                Ok(targets) => (Again::Known { quick_check, files }, targets),
+                Ok(mut targets) => {
+                    targets.retain(|target| !runs_among_others(gated_with, target));
+                    (Again::Known { quick_check, files }, targets)
+                }
                 Err(why) => {
                     tracing::info!(
                         name: "handover.failed_tests_have_no_target",
@@ -232,6 +244,7 @@ fn is_an_error(line: &str) -> bool {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::chosen_tests::beside;
 
     const TWO_FAILED: &str = include_str!("../../../xtask/src/test_run/two_failed.txt");
     const FAILED_LINT: &str = include_str!("../../../xtask/src/failed_lint.txt");
@@ -239,13 +252,13 @@ mod tests {
     const MAIN: &str = "failed test: crates/harness/src/main.rs: b";
 
     fn commands(failure: &str) -> Vec<String> {
-        commands_beside(&[], failure)
+        commands_beside(&[], &[], failure)
     }
 
-    fn commands_beside(in_the_gate: &[&str], failure: &str) -> Vec<String> {
+    fn commands_beside(in_the_gate: &[&str], gated_with: &[Check], failure: &str) -> Vec<String> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let in_the_gate: Vec<String> = in_the_gate.iter().copied().map(String::from).collect();
-        checks(&root, failure, &RedBase::Strict, &in_the_gate)
+        checks(&root, failure, &RedBase::Strict, &in_the_gate, gated_with)
             .into_iter()
             .map(|check| match check {
                 Check::Run(run) => run.command.join(" "),
@@ -262,7 +275,11 @@ mod tests {
         );
         assert_eq!(commands(&failure), [BOTH]);
         assert_eq!(
-            commands_beside(&["-p wfactory --bin wfactory", "-p lane --lib"], &failure),
+            commands_beside(
+                &["-p wfactory --bin wfactory", "-p lane --lib"],
+                &[],
+                &failure
+            ),
             [THREE_PLANS],
             "what the gate runs already is in no second job"
         );
@@ -275,6 +292,16 @@ mod tests {
                     .into()
             }
         );
+    }
+
+    #[test]
+    fn a_failed_test_that_the_gate_runs_among_the_five_does_not_run_alone_as_well() {
+        let failure =
+            format!("Error: tests: 2 failed:\nfailed test: examples/toy/tests/up.rs: a\n{HERE}\n");
+        let both = "cargo xtask test -p toy --test up -p wfactory --test three_plans";
+        let gate = [but_tests(), beside()].map(Check::Run);
+        assert_eq!(commands_beside(&[], &gate, &failure), [THREE_PLANS]);
+        assert_eq!(commands_beside(&[], &gate[..1], &failure), [both]);
     }
 
     #[test]

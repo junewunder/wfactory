@@ -18,7 +18,8 @@ use support::{GREETING, Harness, SessionPlan, prompt_of, starts_of};
 use tracker::{Tracker, Unit};
 
 fn runs_what_failed(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
-    cx.run_again_what_failed(|_, failure| {
+    cx.run_again_what_failed(|_, failure, gate| {
+        assert_eq!(gate, support::greeting_checks());
         assert!(failure.contains("expected the greeting"), "{failure}");
         vec![support::check(EXPECTS, EXPECTS)]
     });

@@ -1,5 +1,7 @@
 mod judged_elsewhere;
 
+pub use judged_elsewhere::runs_beside_together;
+
 use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
@@ -21,6 +23,7 @@ pub const TOOL: &str = "choose_tests";
 pub const OBSERVED: &str = "chosen_tests";
 pub const BUT_TESTS: &str = "xtask_check_but_tests";
 pub const TESTS: &str = "chosen_tests";
+pub const BESIDE: &str = "tests_beside_wf_and_lane";
 pub const RULES_OF_THE_WHOLE_CHECK: [&str; 2] =
     ["check-at-every-commit", "whole-suite-never-in-the-shell"];
 pub const HEADING: &str = "## What it was checked with before the merge check";
@@ -28,8 +31,9 @@ pub const CHOSEN_PASSED: &str =
     "The lints, Clippy and the tests its session chose passed. The merge check runs everything";
 pub const CHOSEN_NO_NEW_FAILURES: &str = "The lints and Clippy passed, and the tests its session chose fail only where the merge base fails too";
 pub const NOTHING_CHOSEN: &str = "This change was not checked and not handed over, because the session that handed it in did not say which tests it needs. What an earlier session chose was for the files as they were then. Run the tests it can break, then call choose_tests with their targets and why they are enough. If it can break none, such as a change to prose only, call choose_tests with no target and say so in why.";
-pub const HOW: &str = "This unit is handed over after the lints, Clippy and the tests you choose. The whole cargo xtask check runs only at the merge, whatever AGENTS.md says of every commit, so it is not offered here: do not run it, or the whole test suite. Run xtask_check_but_tests with run_check for the lints and Clippy. Run the tests your change can break with start_job. Before you submit done, call choose_tests with those targets and why they are enough, and call it again when a later change can break others. What an earlier session chose does not count for what you change. The harness runs xtask_check_but_tests and the targets you chose on what you hand in, and a short test in another package that judges a file you changed, such as README.md. Fixing a pull request, choose each target whose test failed. Say in your report what you ran and why that is enough.";
+pub const HOW: &str = "This unit is handed over after the lints, Clippy and the tests you choose. The whole cargo xtask check runs only at the merge, whatever AGENTS.md says of every commit, so it is not offered here: do not run it, or the whole test suite. Run xtask_check_but_tests with run_check for the lints and Clippy. Run the tests your change can break with start_job. Before you submit done, call choose_tests with those targets and why they are enough, and call it again when a later change can break others. What an earlier session chose does not count for what you change. The harness runs xtask_check_but_tests and the targets you chose on what you hand in, and a short test in another package that judges a file you changed, such as README.md. When you changed code under crates/wf/src/ or crates/lane/src/, and not only its tests, it also runs tests_beside_wf_and_lane: five test files of other packages that such a change tends to break. If run_check offers it, run it on the files you hand in, after your last edit, and do not start those five with start_job as well: a pass there is not run again on the same files. If run_check does not offer it, start the five with start_job: -p toy --test up -p tool-factory --test take -p tool-factory --test owner -p wfactory --test follow_ups -p test-factory --test own_runner. Fixing a pull request, choose each target whose test failed. Say in your report what you ran and why that is enough.";
 
+const BY_XTASK: [&str; 3] = ["cargo", "xtask", "test"];
 const TAKES_SEVERAL_TARGETS: &str = "xtask/src/test_run/targets.rs";
 const OFF: &str = "off";
 const HALF: &str = "half";
@@ -137,8 +141,29 @@ impl Default for RunAs {
     fn default() -> RunAs {
         RunAs {
             but_tests: but_tests(),
-            a_target: ["cargo", "xtask", "test"].map(String::from).into(),
+            a_target: BY_XTASK.map(String::from).into(),
         }
+    }
+}
+
+impl RunAs {
+    pub fn is_by_xtask(&self) -> bool {
+        self.a_target == BY_XTASK
+    }
+}
+
+pub fn runs_among_others(checks: &[Check], target: &str) -> bool {
+    judged_elsewhere::is_run_beside(target) && checks.iter().any(|check| check.name() == BESIDE)
+}
+
+pub fn beside() -> RunCheck {
+    RunCheck {
+        name: BESIDE.into(),
+        ..one_job(
+            &[&judged_elsewhere::beside_together()],
+            &RedBase::Strict,
+            &RunAs::default(),
+        )
     }
 }
 
@@ -154,6 +179,8 @@ pub struct Chosen {
     pub why: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub brought: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beside: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_one_job: bool,
 }
@@ -183,19 +210,23 @@ pub fn target_checks(
     let targets_of_a_job = if in_one_job { targets.len() } else { 1 };
     targets
         .chunks(targets_of_a_job.max(1))
-        .map(|targets| RunCheck {
-            name: TESTS.into(),
-            command: run_as
-                .a_target
-                .iter()
-                .map(String::as_str)
-                .chain(targets.iter().flat_map(|target| target.split_whitespace()))
-                .map(String::from)
-                .collect(),
-            red_at_base: red_base.when_red(),
-            ..but_tests()
-        })
+        .map(|targets| one_job(targets, red_base, run_as))
         .collect()
+}
+
+fn one_job(targets: &[&str], red_base: &RedBase, run_as: &RunAs) -> RunCheck {
+    RunCheck {
+        name: TESTS.into(),
+        command: run_as
+            .a_target
+            .iter()
+            .map(String::as_str)
+            .chain(targets.iter().flat_map(|target| target.split_whitespace()))
+            .map(String::from)
+            .collect(),
+        red_at_base: red_base.when_red(),
+        ..but_tests()
+    }
 }
 
 pub fn takes_several_targets(tree: &Path) -> bool {
@@ -221,10 +252,22 @@ pub fn gated_here(tree: &Path) -> Vec<String> {
 
 impl Chosen {
     fn checks(&self, red_base: &RedBase, run_as: &RunAs) -> Vec<Check> {
+        let together = self.beside == [judged_elsewhere::beside_together()];
+        let each_alone = self.beside.iter().filter(|_| !together);
         let chosen = self.targets.iter().map(|chosen| &chosen.target);
-        let targets: Vec<&str> = chosen.chain(&self.brought).map(String::as_str).collect();
+        let targets: Vec<&str> = chosen
+            .filter(|target| !(together && judged_elsewhere::is_run_beside(target)))
+            .chain(&self.brought)
+            .chain(each_alone)
+            .map(String::as_str)
+            .collect();
+        let beside = together.then(|| RunCheck {
+            red_at_base: red_base.when_red(),
+            ..self::beside()
+        });
         std::iter::once(run_as.but_tests.clone())
             .chain(target_checks(&targets, self.in_one_job, red_base, run_as))
+            .chain(beside)
             .map(Check::Run)
             .collect()
     }
@@ -245,13 +288,22 @@ impl Chosen {
     }
 
     fn told_of_the_brought(&self) -> String {
-        if self.brought.is_empty() {
-            return String::new();
-        }
-        format!(
-            " The harness added these, because the change touches a file they judge: {}.",
-            in_code(&self.brought)
-        )
+        [
+            ("the change touches a file they judge", &self.brought),
+            (
+                "a change to the code of wf or the lane tends to break them",
+                &self.beside,
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, brought)| !brought.is_empty())
+        .map(|(why, brought)| {
+            format!(
+                " The harness added these, because {why}: {}.",
+                in_code(brought)
+            )
+        })
+        .collect()
     }
 
     pub fn below(&self, report: &str) -> String {
@@ -359,12 +411,13 @@ pub fn gate_chosen(
         let since = repo
             .own_changes_start(&tree.base, commit)
             .map_err(|error| error.to_string())?;
-        let brought = judged_elsewhere::brought_by(&tree.path, since.trim(), commit)?
-            .into_iter()
-            .filter(|target| !chosen.runs(target))
-            .collect();
+        let brought =
+            judged_elsewhere::brought_by(&tree.path, since.trim(), commit, run_as, |target| {
+                chosen.runs(target)
+            })?;
         Ok(Some(Chosen {
-            brought,
+            brought: brought.judging,
+            beside: brought.beside,
             in_one_job: takes_several_targets(&tree.path),
             ..chosen
         }))
@@ -375,7 +428,7 @@ pub fn gate_chosen(
         attempt = cx.attempt(),
         said_which = chosen.is_some(),
         targets = chosen.as_ref().map(Chosen::listed),
-        brought = chosen.as_ref().map(|chosen| chosen.brought.join(", ")),
+        brought = chosen.as_ref().map(|chosen| [&chosen.brought[..], &chosen.beside].concat().join(", ")),
         why = chosen.as_ref().map(|chosen| chosen.why.as_str()),
         "handover.chosen"
     );
@@ -511,6 +564,7 @@ fn chosen_by(work_tree: &Path, arguments: &Value) -> Result<Chosen, String> {
         targets,
         why,
         brought: Vec::new(),
+        beside: Vec::new(),
         in_one_job: false,
     })
 }
