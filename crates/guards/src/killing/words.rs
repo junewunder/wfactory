@@ -51,6 +51,7 @@ pub struct Selection {
     pub exact: bool,
     pub newest: bool,
     pub oldest: bool,
+    pub inverts: bool,
     pub leaves_out_ancestors: bool,
     pub whole_groups: bool,
     pub can_leave_out_ancestors: bool,
@@ -69,6 +70,7 @@ enum Role {
     Exact,
     Newest,
     Oldest,
+    Inverts,
     LeavesOutAncestors,
     TakesInAncestors,
     Regexp,
@@ -79,6 +81,7 @@ enum Role {
     Signal,
     ChoosesNothing,
     ChoosesNothingByAValue,
+    ListsNothing,
 }
 
 impl Role {
@@ -95,7 +98,7 @@ impl Role {
 
 type Flag = (&'static str, &'static str, Role);
 
-const PKILL_ON_LINUX: &[Flag] = &[
+const PKILL_AND_PGREP_ON_LINUX: &[Flag] = &[
     ("-f", "--full", Role::Full),
     ("-i", "--ignore-case", Role::IgnoresCase),
     ("-x", "--exact", Role::Exact),
@@ -119,16 +122,28 @@ const PKILL_ON_LINUX: &[Flag] = &[
     ("", "--nslist", Role::NarrowsByAValue),
     ("", "--env", Role::NarrowsByAValue),
     ("", "--signal", Role::Signal),
-    ("-e", "--echo", Role::ChoosesNothing),
-    ("-m", "--mrelease", Role::ChoosesNothing),
+    ("", "--inverse", Role::Inverts),
     ("-c", "--count", Role::ChoosesNothing),
     ("-H", "--require-handler", Role::ChoosesNothing),
     ("-Q", "--shell-quote", Role::ChoosesNothing),
-    ("-q", "--queue", Role::ChoosesNothingByAValue),
-    ("-d", "--delimiter", Role::ChoosesNothingByAValue),
 ];
 
-const PKILL_ON_MACOS: &[Flag] = &[
+const ONLY_PKILL_ON_LINUX: &[Flag] = &[
+    ("-e", "--echo", Role::ChoosesNothing),
+    ("-m", "--mrelease", Role::ChoosesNothing),
+    ("-q", "--queue", Role::ChoosesNothingByAValue),
+];
+
+const ONLY_PGREP_ON_LINUX: &[Flag] = &[
+    ("-v", "", Role::Inverts),
+    ("-l", "--list-name", Role::ChoosesNothing),
+    ("-a", "--list-full", Role::ChoosesNothing),
+    ("-w", "--lightweight", Role::ChoosesNothing),
+    ("-d", "--delimiter", Role::ChoosesNothingByAValue),
+    ("", "--quiet", Role::ListsNothing),
+];
+
+const PKILL_AND_PGREP_ON_MACOS: &[Flag] = &[
     ("-f", "", Role::Full),
     ("-i", "", Role::IgnoresCase),
     ("-x", "", Role::Exact),
@@ -143,9 +158,15 @@ const PKILL_ON_MACOS: &[Flag] = &[
     ("-t", "", Role::NarrowsByAValue),
     ("-u", "", Role::NarrowsByAValue),
     ("-U", "", Role::NarrowsByAValue),
-    ("-I", "", Role::ChoosesNothing),
+    ("-v", "", Role::Inverts),
     ("-l", "", Role::ChoosesNothing),
+];
+
+const ONLY_PKILL_ON_MACOS: &[Flag] = &[("-I", "", Role::ChoosesNothing)];
+
+const ONLY_PGREP_ON_MACOS: &[Flag] = &[
     ("-d", "", Role::ChoosesNothingByAValue),
+    ("-q", "", Role::ListsNothing),
 ];
 
 const KILLALL_ON_LINUX: &[Flag] = &[
@@ -175,7 +196,9 @@ struct Given {
     operands: Vec<String>,
 }
 
-fn read(words: &[String], known: &'static [Flag], system: System) -> Option<Given> {
+fn read(words: &[String], known: &[&'static [Flag]], system: System) -> Option<Given> {
+    let flag_where =
+        |is_it: &dyn Fn(&Flag) -> bool| known.iter().copied().flatten().find(|flag| is_it(flag));
     let mut given = Given {
         flags: Vec::new(),
         operands: Vec::new(),
@@ -196,7 +219,7 @@ fn read(words: &[String], known: &'static [Flag], system: System) -> Option<Give
                 Some((name, value)) => (name, Some(value.to_owned())),
                 None => (word.as_str(), None),
             };
-            let flag = known.iter().find(|(_, long, _)| *long == name)?;
+            let flag = flag_where(&|(_, long, _)| *long == name)?;
             let value = match attached {
                 Some(value) => value,
                 None if flag.2.takes_a_value() => rest.next()?.clone(),
@@ -207,9 +230,9 @@ fn read(words: &[String], known: &'static [Flag], system: System) -> Option<Give
         }
         let letters = &word[1..];
         for (at, letter) in letters.char_indices() {
-            let flag = known
-                .iter()
-                .find(|(short, ..)| short.strip_prefix('-') == Some(letter.to_string().as_str()))?;
+            let flag = flag_where(&|(short, ..)| {
+                short.strip_prefix('-') == Some(letter.to_string().as_str())
+            })?;
             if flag.2.takes_a_value() {
                 let attached = &letters[at + letter.len_utf8()..];
                 let value = if attached.is_empty() {
@@ -249,13 +272,13 @@ fn without_its_signal(args: &[String]) -> (Option<String>, Vec<String>) {
 }
 
 fn selected_by(
-    args: &[String],
-    known: &'static [Flag],
+    words: &[String],
+    known: &[&'static [Flag]],
     system: System,
     folder: Option<&Path>,
 ) -> Option<(Option<String>, Selection, bool)> {
-    let (mut signal, words) = without_its_signal(args);
-    let given = read(&words, known, system)?;
+    let given = read(words, known, system)?;
+    let mut signal = None;
     let mut is_a_regexp = false;
     let mut selection = Selection {
         patterns: given.operands,
@@ -270,6 +293,7 @@ fn selected_by(
             Role::Exact => selection.exact = true,
             Role::Newest => selection.newest = true,
             Role::Oldest => selection.oldest = true,
+            Role::Inverts => selection.inverts = true,
             Role::LeavesOutAncestors => selection.leaves_out_ancestors = true,
             Role::TakesInAncestors => selection.leaves_out_ancestors = false,
             Role::Regexp => is_a_regexp = true,
@@ -282,6 +306,7 @@ fn selected_by(
             }
             Role::Signal => signal = Some(value),
             Role::ChoosesNothing | Role::ChoosesNothingByAValue => {}
+            Role::ListsNothing => return None,
         }
     }
     let chooses = !selection.patterns.is_empty() || !selection.narrowed_by.is_empty();
@@ -289,20 +314,41 @@ fn selected_by(
 }
 
 fn selected_by_pattern(
+    words: &[String],
+    known: [&'static [Flag]; 2],
+    system: System,
+    folder: Option<&Path>,
+) -> Option<(Option<String>, Selection)> {
+    let (signal, mut selection, _) = selected_by(words, &known, system, folder)?;
+    let inverts_one = selection.inverts && (selection.newest || selection.oldest);
+    if system == System::Linux && (selection.patterns.len() > 1 || inverts_one) {
+        return None;
+    }
+    selection.can_leave_out_ancestors = system == System::Linux;
+    Some((signal, selection))
+}
+
+fn selected_by_pkill(
     args: &[String],
     system: System,
     folder: Option<&Path>,
 ) -> Option<(Option<String>, Selection)> {
     let known = match system {
-        System::Linux => PKILL_ON_LINUX,
-        System::MacOs => PKILL_ON_MACOS,
+        System::Linux => [PKILL_AND_PGREP_ON_LINUX, ONLY_PKILL_ON_LINUX],
+        System::MacOs => [PKILL_AND_PGREP_ON_MACOS, ONLY_PKILL_ON_MACOS],
     };
-    let (signal, mut selection, _) = selected_by(args, known, system, folder)?;
-    if system == System::Linux && selection.patterns.len() > 1 {
-        return None;
-    }
-    selection.can_leave_out_ancestors = system == System::Linux;
-    Some((signal, selection))
+    let (first, words) = without_its_signal(args);
+    let (named, selection) = selected_by_pattern(&words, known, system, folder)?;
+    Some((named.or(first), selection))
+}
+
+fn selected_by_pgrep(args: &[String], system: System, folder: Option<&Path>) -> Option<Selection> {
+    let known = match system {
+        System::Linux => [PKILL_AND_PGREP_ON_LINUX, ONLY_PGREP_ON_LINUX],
+        System::MacOs => [PKILL_AND_PGREP_ON_MACOS, ONLY_PGREP_ON_MACOS],
+    };
+    let (_, selection) = selected_by_pattern(args, known, system, folder)?;
+    Some(selection)
 }
 
 pub fn as_the_system_keeps_it(name: &str, system: System) -> String {
@@ -333,7 +379,9 @@ fn selected_by_name(
         System::Linux => KILLALL_ON_LINUX,
         System::MacOs => KILLALL_ON_MACOS,
     };
-    let (signal, all, is_a_regexp) = selected_by(args, known, system, folder)?;
+    let (first, words) = without_its_signal(args);
+    let (named, all, is_a_regexp) = selected_by(&words, &[known], system, folder)?;
+    let signal = named.or(first);
     let all = Selection {
         leaves_out_ancestors: false,
         ..all
@@ -418,8 +466,7 @@ fn listed_by_pgrep(
     if program != PGREP || args.iter().any(|arg| is_filled_in_by_the_shell(arg)) {
         return None;
     }
-    let (_, selection) = selected_by_pattern(&args, system, folder)?;
-    Some(Target::Selected(selection))
+    selected_by_pgrep(&args, system, folder).map(Target::Selected)
 }
 
 fn killed_by_id(
@@ -477,7 +524,7 @@ fn killed_by(ran: &RanIn, before: Option<&RanIn>, system: System) -> Option<Kill
             return None;
         }
         let (signal, selections) = if program == PKILL {
-            let (signal, selection) = selected_by_pattern(&args, system, folder)?;
+            let (signal, selection) = selected_by_pkill(&args, system, folder)?;
             (signal, vec![selection])
         } else {
             selected_by_name(&args, system, folder)?

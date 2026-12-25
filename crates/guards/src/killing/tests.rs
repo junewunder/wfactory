@@ -1,5 +1,6 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
@@ -73,6 +74,24 @@ impl Fixture {
         let id = child.id();
         self.running.push(child);
         id
+    }
+
+    fn starts_an_app_with_a_child_of_its_name(&mut self) -> (u32, u32) {
+        let mut app = Command::new("sh")
+            .args(["-c", "sh -c 'echo $$; read -r _' \"$NAME\"; true"])
+            .env("NAME", &self.name)
+            .current_dir(self.at("mine"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut child = String::new();
+        BufReader::new(app.stdout.as_mut().unwrap())
+            .read_line(&mut child)
+            .unwrap();
+        let id = app.id();
+        self.running.push(app);
+        (id, child.trim().parse().unwrap())
     }
 
     fn session(&self, command: &str) -> Session {
@@ -149,6 +168,13 @@ fn a_pattern_no_process_holds_yet_is_refused_as_the_calls_own_shell_will_hold_it
         "kill -9 `pgrep -f NAME`",
         "p=$(pgrep -f NAME); kill $p",
         "pgrep -f NAME | xargs kill -9",
+        "kill $(pgrep -fl NAME)",
+        "kill $(pgrep --list-name -w -d ' ' -f NAME)",
+        "pgrep -fa NAME | xargs kill",
+        "kill $(pgrep -v -f '[s]REST')",
+        "kill $(pgrep --inverse -f '[s]REST')",
+        "kill $(pgrep -v -P 1 -f NAME)",
+        "pkill --inverse -f '[s]REST'",
         "pkill -n -f NAME",
         "pkill -x bash",
         "killall bash",
@@ -170,6 +196,12 @@ fn a_call_whose_own_shell_does_not_match_and_that_hits_nothing_else_passes() {
     for command in [
         "pkill -A -f NAME",
         "kill $(pgrep -Af NAME)",
+        "kill $(pgrep -Afl NAME)",
+        "kill $(pgrep --quiet -f NAME)",
+        "kill $(pgrep -v -n -f NAME)",
+        "kill $(pgrep -9 -f NAME)",
+        "pkill -v -f NAME",
+        "pkill -l -f NAME",
         "pkill -f '[s]REST'",
         "pkill -f '^NAME'",
         "pkill -x NAME",
@@ -244,8 +276,38 @@ fn an_id_is_judged_as_a_match_is() {
 }
 
 #[test]
+fn an_inverted_selection_hits_what_does_not_match() {
+    let mut fixture = Fixture::new();
+    let app = fixture.starts_in("mine");
+    let reason = |command: &str| {
+        let command = command
+            .replace("NAME", &fixture.name)
+            .replace("REST", &fixture.name[1..]);
+        let session = Session {
+            app: Some(app),
+            ..fixture.session(&command)
+        };
+        let advice = fixture.judges(&session);
+        advice.map_or_else(String::new, |advice| advice.reason)
+    };
+    let the_app = "the agent app this session runs in";
+    let shell = "the shell that will run this call";
+    for (command, hits_the_app, hits_the_shell) in [
+        ("kill $(pgrep -v -f NAME)", false, false),
+        ("kill $(pgrep -v -f NAME-of-none)", true, false),
+        ("pgrep -v -f '[s]REST-of-none' | xargs kill", true, true),
+        ("kill $(pgrep -A -v -f '[s]REST-of-none')", true, false),
+    ] {
+        let reason = reason(command);
+        assert_eq!(reason.contains(the_app), hits_the_app, "{command}");
+        assert_eq!(reason.contains(shell), hits_the_shell, "{command}");
+    }
+}
+
+#[test]
 fn on_a_mac_the_calls_own_shell_is_left_out_unless_ancestors_are_asked_for() {
     let fixture = Fixture::new();
+    let machine = MacWhereOnlyTheAskerRuns::default();
     let on_a_mac = |command: &str| {
         let session = Session {
             system: System::MacOs,
@@ -254,22 +316,53 @@ fn on_a_mac_the_calls_own_shell_is_left_out_unless_ancestors_are_asked_for() {
         let ran = everything_ran_from(&session.command, &session.folder);
         let kills = kills_here(&ran, session.system);
         assert!(!kills.is_empty(), "{command}");
-        judged(&kills, &session, &NothingMatches).unwrap()
+        judged(&kills, &session, &machine).unwrap()
     };
-    assert_eq!(on_a_mac("pkill -f NAME"), None);
-    assert!(on_a_mac("pkill -a -f NAME").is_some());
-    assert!(on_a_mac("killall bash").is_some());
+    for passes in [
+        "pkill -f NAME",
+        "pkill -u me -f NAME",
+        "kill $(pgrep -fl NAME)",
+        "kill $(pgrep -a -v -f NAME)",
+    ] {
+        assert_eq!(on_a_mac(passes), None, "{passes}");
+    }
+    for refused in [
+        "pkill -a -f NAME",
+        "killall bash",
+        "kill $(pgrep -v -f NAME)",
+    ] {
+        assert!(on_a_mac(refused).is_some(), "{refused}");
+    }
+    for narrowed in ["pkill -a -u me -f NAME", "killall -u me bash"] {
+        assert!(on_a_mac(narrowed).is_some(), "{narrowed}");
+        assert_eq!(
+            machine.asked.borrow().last().unwrap(),
+            &["-a", "-u", "me"],
+            "{narrowed}"
+        );
+    }
+    let session = fixture.session("kill $(pgrep -q -f NAME)");
+    let ran = everything_ran_from(&session.command, &session.folder);
+    assert_eq!(kills_here(&ran, System::MacOs), []);
 }
 
-struct NothingMatches;
+#[derive(Default)]
+struct MacWhereOnlyTheAskerRuns {
+    asked: RefCell<Vec<Vec<String>>>,
+}
 
-impl Machine for NothingMatches {
+impl Machine for MacWhereOnlyTheAskerRuns {
     fn processes(&self) -> anyhow::Result<Vec<ListedProcess>> {
         Ok(Vec::new())
     }
 
-    fn selected(&self, _: &[String]) -> anyhow::Result<BTreeSet<u32>> {
-        Ok(BTreeSet::new())
+    fn selected(&self, words: &[String]) -> anyhow::Result<BTreeSet<u32>> {
+        self.asked.borrow_mut().push(words.to_vec());
+        let takes_in_ancestors = words.iter().any(|word| word == "-a");
+        Ok(takes_in_ancestors
+            .then_some(NO_PROCESS)
+            .into_iter()
+            .collect())
     }
 
     fn folders(&self, _: &BTreeSet<u32>) -> BTreeMap<u32, PathBuf> {
@@ -304,6 +397,26 @@ fn the_agent_app_what_it_runs_under_and_another_session_are_never_offered() {
     };
     let advice = fixture.judges(&another).unwrap();
     assert!(advice.reason.contains("part of another agent session"));
+}
+
+#[test]
+fn an_agent_this_session_started_is_its_own_to_kill() {
+    let mut fixture = Fixture::new();
+    let (app, child) = fixture.starts_an_app_with_a_child_of_its_name();
+    let judged = |command: &str| {
+        let session = Session {
+            app: Some(app),
+            app_program: Some("sh"),
+            ..fixture.session(command)
+        };
+        fixture.judges(&session)
+    };
+    assert_eq!(judged(&format!("kill {child}")), None);
+    let advice = judged(&format!("pkill -f {}", fixture.name)).unwrap();
+    assert!(
+        advice.instead.contains(&format!("run: kill {child}")),
+        "{advice:?}"
+    );
 }
 
 #[test]
@@ -353,11 +466,15 @@ fn over_ssh_only_a_match_with_the_shell_ssh_starts_is_refused() {
         "ssh host pkill -f abc",
         "ssh -p 22 host \"pkill -9 -f 'abc'\"",
         "ssh host 'cd a && kill $(pgrep -f abc)'",
+        "ssh host 'kill $(pgrep -fl abc)'",
+        "ssh host 'kill $(pgrep -v node)'",
     ] {
         assert!(refuses(command), "{command}");
     }
     for command in [
         "ssh host pkill -A -f abc",
+        "ssh host 'kill $(pgrep -v -f abc)'",
+        "ssh host 'kill $(pgrep -A -v node)'",
         "ssh abc \"pkill -f '[a]bc'\"",
         "ssh host pkill node",
         "ssh host kill 4242",

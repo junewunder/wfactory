@@ -12,6 +12,7 @@ use super::words::{Kill, OnAnotherMachine, Selection, Target, as_the_system_keep
 use super::{USUAL_SHELL, checkout_around};
 
 const NAMED_AT_MOST: usize = 20;
+const TAKES_IN_ANCESTORS_ON_MACOS: &str = "-a";
 const LEAVE_THE_SHELL_OUT: &str =
     "With -A, pkill and pgrep leave out the shell that runs them and all it runs under.";
 
@@ -53,22 +54,21 @@ impl NotToBeKilled {
     }
 }
 
-fn is_hit(selection: &Selection, name: &str, command_line: &str) -> bool {
+fn matches(selection: &Selection, name: &str, command_line: &str) -> bool {
     let text = if selection.full { command_line } else { name };
-    !selection.leaves_out_ancestors
-        && (selection.patterns.is_empty()
-            || selection.patterns.iter().any(|pattern| {
-                let whole = if selection.exact {
-                    format!("^(?:{pattern})$")
-                } else {
-                    pattern.clone()
-                };
-                RegexBuilder::new(&whole)
-                    .case_insensitive(selection.ignores_case)
-                    .dot_matches_new_line(true)
-                    .build()
-                    .map_or_else(|_| text.contains(pattern), |regex| regex.is_match(text))
-            }))
+    selection.patterns.is_empty()
+        || selection.patterns.iter().any(|pattern| {
+            let whole = if selection.exact {
+                format!("^(?:{pattern})$")
+            } else {
+                pattern.clone()
+            };
+            RegexBuilder::new(&whole)
+                .case_insensitive(selection.ignores_case)
+                .dot_matches_new_line(true)
+                .build()
+                .map_or_else(|_| text.contains(pattern), |regex| regex.is_match(text))
+        })
 }
 
 fn name_of(program: &str) -> &str {
@@ -82,7 +82,7 @@ fn program_of(process: &ListedProcess) -> &str {
 fn asks_pgrep(selection: &Selection, system: System) -> Vec<String> {
     let takes_or_leaves_ancestors = match (system, selection.leaves_out_ancestors) {
         (System::Linux, true) => Some("-A"),
-        (System::MacOs, false) => Some("-a"),
+        (System::MacOs, false) => Some(TAKES_IN_ANCESTORS_ON_MACOS),
         _ => None,
     };
     let flags = [
@@ -91,6 +91,7 @@ fn asks_pgrep(selection: &Selection, system: System) -> Vec<String> {
         (selection.exact, "-x"),
         (selection.newest, "-n"),
         (selection.oldest, "-o"),
+        (selection.inverts, "-v"),
     ];
     let flags = flags.iter().filter(|(given, _)| *given);
     let mut words: Vec<String> = flags
@@ -205,8 +206,8 @@ impl<'a> Look<'a> {
         });
         processes.retain(|id| !self.asks_for_this_call.contains(id));
         let own_shell = self.hits_the_shell_of_this_call(selection)?
-            && (!selection.oldest || processes.is_empty());
-        if own_shell && selection.newest {
+            && (!selection.oldest || selection.inverts || processes.is_empty());
+        if own_shell && selection.newest && !selection.inverts {
             processes.clear();
         }
         if selection.whole_groups {
@@ -221,32 +222,50 @@ impl<'a> Look<'a> {
     }
 
     fn hits_the_shell_of_this_call(&self, selection: &Selection) -> anyhow::Result<bool> {
-        let Session { shell, command, .. } = self.session;
+        let Session {
+            shell,
+            command,
+            system,
+            ..
+        } = self.session;
+        if selection.leaves_out_ancestors {
+            let lists_what_it_leaves_out = *system == System::MacOs && selection.inverts;
+            return Ok(lists_what_it_leaves_out);
+        }
         let command_line = format!("{shell} -c eval '{command}'");
-        if !is_hit(selection, name_of(shell), &command_line) {
-            return Ok(false);
-        }
-        if selection.narrowed_by.is_empty() {
-            return Ok(true);
-        }
-        let alike = self.machine.selected(&selection.narrowed_by)?;
+        let is_chosen = matches(selection, name_of(shell), &command_line)
+            && (selection.narrowed_by.is_empty() || self.is_narrowed_to_this_call(selection)?);
+        Ok(is_chosen != selection.inverts)
+    }
+
+    fn is_narrowed_to_this_call(&self, selection: &Selection) -> anyhow::Result<bool> {
+        let takes_in_ancestors =
+            (self.session.system == System::MacOs).then(|| TAKES_IN_ANCESTORS_ON_MACOS.to_owned());
+        let words: Vec<String> = takes_in_ancestors
+            .into_iter()
+            .chain(selection.narrowed_by.iter().cloned())
+            .collect();
+        let alike = self.machine.selected(&words)?;
         Ok(!alike.is_disjoint(&self.asks_for_this_call))
     }
 
+    fn is_below_the_app(&self, process: u32) -> bool {
+        self.session
+            .app
+            .is_some_and(|app| self.above(process).contains(&app))
+    }
+
     fn is_of_another_session(&self, process: u32) -> bool {
-        std::iter::once(process)
-            .chain(self.above(process))
-            .take_while(|id| Some(*id) != self.session.app && !self.under_the_app.contains(id))
-            .filter_map(|id| self.running.get(&id))
-            .any(|listed| Some(program_of(listed)) == self.session.app_program)
+        !self.is_below_the_app(process)
+            && std::iter::once(process)
+                .chain(self.above(process))
+                .take_while(|id| !self.under_the_app.contains(id))
+                .filter_map(|id| self.running.get(&id))
+                .any(|listed| Some(program_of(listed)) == self.session.app_program)
     }
 
     fn is_of_this_session(&self, process: u32, folder: Option<&Path>) -> bool {
-        let is_below_the_app = self
-            .session
-            .app
-            .is_some_and(|app| self.above(process).contains(&app));
-        is_below_the_app || self.is_in_this_checkout(folder)
+        self.is_below_the_app(process) || self.is_in_this_checkout(folder)
     }
 
     fn is_in_this_checkout(&self, folder: Option<&Path>) -> bool {
@@ -436,9 +455,12 @@ pub fn judged_over_ssh(there: &OnAnotherMachine) -> Option<Found> {
     let command_line = format!("{USUAL_SHELL} -c {}", there.command);
     let hits_its_shell = there.kill.targets.iter().any(|target| match target {
         Target::Selected(selection) => {
-            selection.narrowed_by.is_empty()
-                && !selection.oldest
-                && is_hit(selection, name_of(USUAL_SHELL), &command_line)
+            let is_chosen = if matches(selection, name_of(USUAL_SHELL), &command_line) {
+                !selection.inverts && selection.narrowed_by.is_empty()
+            } else {
+                selection.inverts
+            };
+            is_chosen && !selection.oldest && !selection.leaves_out_ancestors
         }
         Target::OwnShell | Target::Every => true,
         Target::Process(_) | Target::Group(_) => false,

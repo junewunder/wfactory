@@ -78,9 +78,7 @@ pub use crate::held::{
 pub use crate::jobs_slice::JOBS_SLICE;
 pub use crate::launch::{LAUNCH_LIMITS, LaunchLimits, Placed, STALL_A_CALL_OUTLASTS};
 pub use crate::line::{InLine, MemoryHeld, Place, SaidInLine, Ticket};
-pub use crate::locks::{
-    FlockHolders, PROC_LOCKS, parse_flock_holders, read_flock_holders, read_job_of_process,
-};
+pub use crate::locks::{FlockHolders, PROC_LOCKS, parse_flock_holders, read_flock_holders};
 pub use crate::logged::{LOGGED_START_BYTES, LOGGED_WHOLE_BYTES, logged_argv};
 pub use crate::machine_folder::{System, machine_folder, runtime_dir};
 pub use crate::machine_name::machine_name;

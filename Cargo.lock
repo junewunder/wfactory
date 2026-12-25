@@ -1530,6 +1530,7 @@ dependencies = [
 name = "test-factory"
 version = "0.1.0"
 dependencies = [
+ "guards",
  "jiff",
  "lane",
  "machines",
