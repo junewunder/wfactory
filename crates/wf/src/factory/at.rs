@@ -288,12 +288,7 @@ impl Factory {
                 "nothing is planned: {said} is not a command at takes. It takes those that change the run or its units and record who used them and why, such as up, down, resize, goal-lane and tracker park"
             )
         };
-        let own = matches.subcommand_name().is_some_and(|name| {
-            self.commands
-                .iter()
-                .any(|own| own.command.get_name() == name)
-        });
-        if own {
+        if self.is_its_own_command(&matches) {
             return Err(not_planned());
         }
         let cli = FactoryCli::from_arg_matches(&matches)?;

@@ -120,7 +120,9 @@ myfactory mcp --install   # writes .mcp.json, .claude/settings.json and their la
 
 `install` puts a shim at `~/.local/bin/myfactory` that builds and runs
 the factory from whichever checkout you stand in, main or a worktree, so
-it is never stale. On a stranger's branch, such as `gh pr checkout`
+it is never stale. While that checkout does not compile, `down` and the
+commands that only read, such as `status`, run from the newest older
+build and say so on stderr. On a stranger's branch, such as `gh pr checkout`
 leaves, it runs the main checkout's build and nothing of the branch, or
 stops and says how to run the branch on purpose. A branch that follows
 any remote but the factory's own, `origin` unless `Factory::remote` names
