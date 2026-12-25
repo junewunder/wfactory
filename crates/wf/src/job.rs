@@ -11,6 +11,7 @@ use machines::Machine;
 use os::{JobName, Ps};
 use serde::Serialize;
 use store::Transition;
+use tracker::UnitId;
 
 use crate::cli::JobCommand;
 use crate::commands::{open_store, table};
@@ -21,6 +22,7 @@ use crate::room::{NamesFactoriesWithin, RoomShown, named_elsewhere, queue_in_log
 mod earlier;
 mod listed;
 mod running_for;
+mod then_take;
 
 use earlier::Earlier;
 pub use earlier::{COMMANDS_SHOWN, RUNS_SHOWN};
@@ -28,6 +30,7 @@ pub use listed::LATEST_ENDED;
 use listed::{EndedShown, JobsListed};
 use running_for::RunningFor;
 pub use running_for::StepJob;
+use then_take::UnitAfterTheWait;
 
 pub const JOBS_DIR: &str = "jobs";
 pub const OWNER_ACTOR: &str = "owner";
@@ -53,9 +56,18 @@ pub fn execute(
     clock: &dyn Fn() -> Timestamp,
     memory_reserve: u64,
     names_within: Option<NamesFactoriesWithin>,
+    then_take: Option<UnitId>,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
-    let ended = executed(command, state_dir, clock, memory_reserve, names_within, out);
+    let ended = executed(
+        command,
+        state_dir,
+        clock,
+        memory_reserve,
+        names_within,
+        then_take,
+        out,
+    );
     match command {
         JobCommand::Run { .. } => ended.context(NotRun),
         _ => ended,
@@ -75,6 +87,7 @@ fn executed(
     clock: &dyn Fn() -> Timestamp,
     memory_reserve: u64,
     names_within: Option<NamesFactoriesWithin>,
+    then_take: Option<UnitId>,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
     let _asked_by = span_naming_the_session().entered();
@@ -91,6 +104,9 @@ fn executed(
         anyhow::bail!(refused);
     }
     let mut store = open_store(state_dir, now)?;
+    if let Some(unit) = then_take {
+        then_take::check_there_is(&mut store, unit)?;
+    }
     let policy = Policy {
         memory_reserve,
         machine_file: Some(jobs::machine_file()),
@@ -208,12 +224,29 @@ fn executed(
             out.show(&JobsListed::read(&jobs, observed, EndedShown::All, now)?)?;
             Ok(ExitCode::SUCCESS)
         }
-        JobCommand::Wait { ids, timeout, poll } => {
+        JobCommand::Wait {
+            ids, timeout, poll, ..
+        } => {
             let ids: BTreeSet<JobId> = ids.iter().copied().map(JobId).collect();
             let waited = wait_for_the_first(&mut jobs, &ids, *timeout, *poll, clock)?;
             let code = waited.exit_code();
-            match ids.len() {
-                1 => {
+            match (then_take, ids.len()) {
+                (Some(unit), _) => {
+                    let this_session =
+                        lane::SessionIds::of(|name| std::env::var(name).ok()).holder();
+                    let unit = UnitAfterTheWait::read(
+                        &mut store,
+                        unit,
+                        &waited.ended,
+                        &waited.running,
+                        this_session.as_deref(),
+                        clock(),
+                    )?;
+                    let mut shown = WaitedForTheFirst::read(&store, waited)?;
+                    shown.unit = Some(unit);
+                    out.show(&shown)?;
+                }
+                (None, 1) => {
                     for job in waited.ended.into_iter().chain(waited.running) {
                         out.show(&Waited {
                             job,
@@ -221,7 +254,7 @@ fn executed(
                         })?;
                     }
                 }
-                _ => out.show(&WaitedForTheFirst::read(&store, waited)?)?,
+                (None, _) => out.show(&WaitedForTheFirst::read(&store, waited)?)?,
             }
             Ok(code)
         }
@@ -527,6 +560,8 @@ struct WaitedForTheFirst {
     still_running: Vec<Job>,
     #[serde(skip_serializing_if = "Option::is_none")]
     still_running_after: Option<SignedDuration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unit: Option<UnitAfterTheWait>,
 }
 
 impl WaitedForTheFirst {
@@ -540,6 +575,7 @@ impl WaitedForTheFirst {
             ended,
             still_running: waited.running,
             still_running_after: waited.gave_up_after,
+            unit: None,
         })
     }
 }
@@ -564,6 +600,7 @@ impl Render for WaitedForTheFirst {
                 .map(|after| format!("no job ended within {after:#}")),
         );
         parts.push(format!("still running: {running}"));
+        parts.extend(self.unit.as_ref().map(UnitAfterTheWait::in_words));
         parts.join("\n\n")
     }
 }

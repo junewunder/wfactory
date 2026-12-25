@@ -1039,12 +1039,14 @@ Today it does not, in these ways:
   Some calls are never copied: those made while no server ran, or while the server ran without the session's lock or a session id, those of a server that was killed, and those since a prompt that the session left without ever submitting.
   `report tools --checkout` reads the transcript file of a Claude Code session instead.
   A factory that registers `facts::register` has `facts show`, which reads that file too and says what one session did, whoever started it.
-- **Its waits are picked up by hand.**
+- **Its waits need a command in the background.**
   A lane's session that submits `waits` on a job is continued when it ends.
   An owner's can submit `waits` on a job it started for the unit it took, if its server holds the session's lock: the job keeps running, the unit waits, and the session holds none.
-  Nothing wakes the session after that submit.
-  Once the job has ended, it takes the unit again and its prompt says how the job ended.
-  A lane may take the unit first, and starts a fresh session with the same news.
+  wf cannot continue that session, so the answer to the submit gives a command for it to run in the background, and the app wakes the session when that command exits.
+  This is a `job wait` with `--then-take`: it ends with the job, says how the job ended, and reads only then whether to take the unit again or leave it.
+  It gives up after 25 minutes with exit code 2 while the job runs on: run it again.
+  A `take` of the unit then gives a prompt that says how the job ended.
+  A lane may take the unit first, and starts a fresh session with the same news: the command then says that a lane has it.
   An owner's other jobs stop at its submit or its end.
   A server that replaces one for the same session reaches them, but a `claude -p` inside a thread does not, and neither does a server started anew for a session with no id.
   When the state moves to a newer wf build, that build takes over the session's server, jobs and unit by itself, so nobody reconnects.
