@@ -132,9 +132,9 @@ fn keep_pictures(state_dir: &Path, files: &[PathBuf]) -> anyhow::Result<Vec<Stri
     Ok(links)
 }
 
-pub(super) struct Start {
-    pub(super) checkout: PathBuf,
-    pub(super) commit: String,
+pub(crate) struct Start {
+    pub(crate) checkout: PathBuf,
+    pub(crate) commit: String,
 }
 
 pub(super) fn resolve_start(named_by: &str, rev: &str) -> anyhow::Result<Start> {
@@ -159,7 +159,7 @@ pub(super) fn resolve_start(named_by: &str, rev: &str) -> anyhow::Result<Start> 
     Ok(Start { checkout, commit })
 }
 
-pub(super) fn pin_start(start: &Start, id: UnitId) -> anyhow::Result<()> {
+pub(crate) fn pin_start(start: &Start, id: UnitId) -> anyhow::Result<()> {
     let name = lane::start_ref(id);
     let pinned = std::process::Command::new("git")
         .args(["update-ref", &name, &start.commit])

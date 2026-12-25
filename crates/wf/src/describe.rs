@@ -96,6 +96,7 @@ pub struct KindShown {
     pub lanes_that_may_take_it: Vec<Printable>,
     pub expected_to_take: Option<Time>,
     pub undoes_landed_units: bool,
+    pub mends_updates: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -360,6 +361,9 @@ impl KindShown {
         }
         if self.undoes_landed_units {
             says.push_str("; tracker undo adds units of it");
+        }
+        if self.mends_updates {
+            says.push_str("; update --queue adds units of it");
         }
         if !self.has_program {
             says.push_str("; the factory has no program for it");

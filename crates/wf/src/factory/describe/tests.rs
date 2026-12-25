@@ -154,6 +154,7 @@ const EXAMPLES: &[(&str, Sets)] = &[
         f.stack_lander_checks_reused_conflicts_with(check("reused"))
     }),
     ("undoes_with", |f| f.undoes_with("unfold")),
+    ("updates_with", |f| f.updates_with("mend")),
 ];
 
 const NOT_SHOWN: &[(&str, &str)] = &[

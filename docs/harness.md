@@ -870,6 +870,9 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
   Each note says what changed and what to do.
   Land that branch as you land any change: it pushes nothing and moves no run.
   When it fails, mend and commit in the work tree it names.
+  With `--queue`, a failed build or test becomes a unit instead: it starts from the moved pin and its body holds the change notes and the first errors.
+  Name the kind for such units with `Factory::updates_with`, and give it a program that works from the unit's body, may change the harness and checks that it builds.
+  Only one such unit is open at a time, so a newer wf waits until that unit has landed or is dropped.
   `<factory> update --check` says how far the pin is behind, and `status` repeats its last answer while the pin stays behind.
   Once the new pin is on the branch, `status` on every machine that has fetched it names the command that moves its run, until the run is on it.
   If the factory no longer compiles, run plain `wf` from the newer revision instead: it prints the same notes.

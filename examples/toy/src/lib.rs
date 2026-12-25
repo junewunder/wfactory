@@ -730,6 +730,8 @@ pub const KEEPER_PATH_ENV: &str = "TOY_KEEPER_PATH";
 pub const SHARED_CHANGE: &str = "shared-change";
 pub const GATED_BY_TESTS: &str = "gated-by-tests";
 pub const UNDOES: &str = "undo";
+pub const UPDATES: &str = "update-harness";
+pub const MANIFEST: &str = "examples/toy/Cargo.toml";
 pub const SHARED_PATTERNS: [&str; 4] = [
     "src/toy/__init__.py",
     "src/toy/_*.py",

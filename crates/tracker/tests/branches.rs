@@ -4,7 +4,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 use store::{BRANCH_TAG_BYTES, Store};
 use tracker::{
-    AddUnitInput, Claim, NewUnit, Outside, Tracker, Wait, branch_from_key, branch_of,
+    AddUnitInput, Claim, Ensured, NewUnit, Outside, Tracker, Wait, branch_from_key, branch_of,
     branch_owners, branch_tag, file_child,
 };
 use uuid::Uuid;
@@ -313,4 +313,32 @@ fn keys_spelled_in_another_case_name_one_branch() {
         branch_from_key("github:Owner/Repo#3"),
         "wf/github-owner-repo-3"
     );
+}
+
+#[test]
+fn only_one_unit_under_a_prefix_is_open_at_a_time_whatever_the_rest_of_its_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+    let mut tracker = Tracker::new(&mut store);
+    tracker.ensure("move", &ISSUE_UNIT, at(0)).unwrap();
+    assert_eq!(tracker.open_under_prefix("move/").unwrap(), None);
+    let only_one = |tracker: &mut Tracker<'_>, rest: &str| {
+        tracker
+            .ensure_only_one("move/", rest, &ISSUE_UNIT, at(1))
+            .unwrap()
+    };
+    let Ensured::Added(first) = only_one(&mut tracker, "a") else {
+        panic!("nothing is open under the prefix");
+    };
+    for rest in ["a", "b"] {
+        let Ensured::Exists(open) = only_one(&mut tracker, rest) else {
+            panic!("{rest} was added beside unit {first}");
+        };
+        assert_eq!((open.id, open.key.as_deref()), (first, Some("move/a")));
+    }
+    tracker.drop_unit(first, "not wanted", at(2)).unwrap();
+    assert!(matches!(
+        only_one(&mut tracker, "b"),
+        Ensured::Added(second) if second != first
+    ));
 }

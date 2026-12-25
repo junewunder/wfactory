@@ -2310,6 +2310,7 @@ fn Factory::tells_of_named_issues(self) -> Factory, in impl Factory
 fn Factory::tells_the_person_what_was_checked(self) -> Factory, in impl Factory
 fn Factory::tool(self, SessionTool) -> Factory, in impl Factory
 fn Factory::undoes_with(self, &str) -> Factory, in impl Factory
+fn Factory::updates_with(self, &str) -> Factory, in impl Factory
 fn Factory::worker(self, impl Worker + Send + Sync + 'static) -> Factory, in impl Factory
 fn FailureNames::named_in(&self, impl std::io::BufRead) -> std::io::Result<Vec<String>>, in impl FailureNames
 fn FailureNames::new(&str) -> Result<FailureNames, lane::error::Error>, in impl FailureNames
@@ -2573,6 +2574,7 @@ fn Tracker::edit(&mut self, UnitId, &tracker::edits::NewText<'_>, &str, jiff::Ti
 fn Tracker::end_kept_priorities(&mut self, &[tracker::priorities::ClosedIssue], jiff::Timestamp) -> Result<Vec<String>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::end_parks_whose_time_is_up(&mut self, jiff::Timestamp) -> Result<Vec<String>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::ensure(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::ensure_only_one(&mut self, &str, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::ensure_outside(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::escalate(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::escalate_landing(&mut self, UnitId, CandidateId, &serde_json::Value, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -2616,6 +2618,7 @@ fn Tracker::needs(&self, UnitId, jiff::Timestamp) -> Result<Vec<tracker::types::
 fn Tracker::new(&'store mut store::Store) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::note(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::on_its_way(&self, jiff::Timestamp) -> Result<u32, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::open_under_prefix(&self, &str) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::parent_of(&self, UnitId) -> Result<Option<Parent>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::park(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::park_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>

@@ -100,6 +100,12 @@ pub struct UpdateArgs {
         help = "Move to this commit, tag or branch of wf's repository, not to the newest commit of its default branch"
     )]
     pub to: Option<String>,
+    #[arg(
+        long,
+        conflicts_with = "check",
+        help = "When the build or the tests fail, add a unit that starts from the moved pin and holds the change notes and the errors, so that a session makes the edits"
+    )]
+    pub queue: bool,
 }
 
 #[derive(Debug, Args)]

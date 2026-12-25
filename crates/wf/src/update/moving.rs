@@ -10,6 +10,7 @@ use machines::Machine;
 use serde::{Deserialize, Serialize};
 
 use super::pins::{held_more_than_once, locked_from, with_pins_moved};
+use super::queued::{AlreadyOpen, Broken, Queue, Queued};
 use super::{ASKING_LIMIT, History, WHOLE};
 use crate::changes::Change;
 use crate::checks::{resolve, short};
@@ -25,7 +26,7 @@ const TREE: &str = "tree";
 const TARGET: &str = "target";
 const LOCK_FILE: &str = "Cargo.lock";
 const WHOLE_ID: std::ops::RangeInclusive<usize> = 40..=64;
-const CARGOS_OWN_FOLDERS: [&str; 2] = ["CARGO_HOME", "RUSTUP_HOME"];
+pub(super) const CARGOS_OWN_FOLDERS: [&str; 2] = ["CARGO_HOME", "RUSTUP_HOME"];
 const TARGET_DIR_ENV: &str = "CARGO_TARGET_DIR";
 const TOOLCHAIN_OF_THE_OPERATORS_CHECKOUT: &str = "RUSTUP_TOOLCHAIN";
 
@@ -54,7 +55,7 @@ pub enum Notes {
 }
 
 impl Notes {
-    fn in_words(&self, from: &str, to: &str) -> String {
+    pub(super) fn in_words(&self, from: &str, to: &str) -> String {
         match self {
             Notes::CannotTell { why } => format!(
                 "Which change notes lie between wf {} and {} cannot be told: {why}\n",
@@ -73,21 +74,38 @@ impl Notes {
 
 #[derive(Debug, Serialize)]
 pub struct Move {
-    repository: String,
-    from: String,
-    to: String,
-    branch: String,
+    pub(super) repository: String,
+    pub(super) from: String,
+    pub(super) to: String,
     base: String,
-    notes: Notes,
+    pub(super) notes: Notes,
 }
 
 impl Move {
-    fn aim(&self) -> String {
+    pub(super) fn aim(&self) -> String {
         if self.from == self.to {
             format!("pin every crate of wf at {} alike", short(&self.to))
         } else {
             format!("move wf from {} to {}", short(&self.from), short(&self.to))
         }
+    }
+
+    pub(super) fn title(&self) -> String {
+        format!("Update the harness: {}", self.aim())
+    }
+
+    pub(super) fn message(&self, made: &str) -> String {
+        let notes = match &self.notes {
+            Notes::Between {
+                after,
+                latest,
+                notes,
+            } if !notes.is_empty() => {
+                format!("\n\nChange notes after {after}, up to {latest}, apply.")
+            }
+            Notes::Between { .. } | Notes::CannotTell { .. } => String::new(),
+        };
+        format!("{}\n\n{made}{notes}", self.title())
     }
 }
 
@@ -101,6 +119,7 @@ pub enum Outcome {
     Committed {
         #[serde(flatten)]
         moved: Move,
+        branch: String,
         commit: String,
         files: Vec<PathBuf>,
         land: String,
@@ -109,13 +128,18 @@ pub enum Outcome {
     Failed {
         #[serde(flatten)]
         moved: Move,
+        branch: String,
         step: Step,
         why: String,
         errors: String,
         output: Option<PathBuf>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        not_queued: Option<&'static str>,
         work_tree: PathBuf,
         remove: String,
     },
+    Queued(Queued),
+    AlreadyOpen(AlreadyOpen),
 }
 
 impl Outcome {
@@ -133,6 +157,7 @@ impl Render for Outcome {
             ),
             Outcome::Committed {
                 moved,
+                branch,
                 commit,
                 files,
                 land,
@@ -147,7 +172,7 @@ impl Render for Outcome {
                     moved.notes.in_words(&moved.from, &moved.to),
                     short(&moved.to),
                     short(commit),
-                    moved.branch,
+                    branch,
                     short(&moved.base),
                     files.join(", "),
                     moved.aim(),
@@ -155,10 +180,12 @@ impl Render for Outcome {
             }
             Outcome::Failed {
                 moved,
+                branch,
                 step,
                 why,
                 errors,
                 output,
+                not_queued,
                 work_tree,
                 remove,
             } => {
@@ -166,15 +193,20 @@ impl Render for Outcome {
                     .as_ref()
                     .map(|output| format!("The full output is {}.\n", output.display()))
                     .unwrap_or_default();
+                let not_queued = not_queued
+                    .map(|why| format!("No unit was added: {why}.\n"))
+                    .unwrap_or_default();
                 format!(
-                    "{}\nThe update to {} failed at {step}: {why}\n{}\n{output}Nothing was committed. The work tree, on branch {}, is left with the change in it, to mend and commit there:\n  {}\nTo give it up:\n  {remove}\n",
+                    "{}\nThe update to {} failed at {step}: {why}\n{}\n{output}{not_queued}Nothing was committed. The work tree, on branch {}, is left with the change in it, to mend and commit there:\n  {}\nTo give it up:\n  {remove}\n",
                     moved.notes.in_words(&moved.from, &moved.to),
                     moved.aim(),
                     errors.trim_end(),
-                    moved.branch,
+                    branch,
                     work_tree.display(),
                 )
             }
+            Outcome::Queued(queued) => queued.human(),
+            Outcome::AlreadyOpen(open) => open.human(),
         }
     }
 }
@@ -192,11 +224,12 @@ fn say(what: String) -> anyhow::Result<()> {
     Output::ASIDE.show(&Doing(what))
 }
 
-struct Failure {
-    step: Step,
-    why: String,
-    errors: String,
-    output: Option<PathBuf>,
+pub(super) struct Failure {
+    pub(super) step: Step,
+    pub(super) why: String,
+    pub(super) errors: String,
+    pub(super) output: Option<PathBuf>,
+    not_for_a_session: Option<&'static str>,
 }
 
 enum Ended {
@@ -220,9 +253,9 @@ struct Member {
     manifest_path: PathBuf,
 }
 
-struct WorkTree {
-    folder: PathBuf,
-    tree: PathBuf,
+pub(super) struct WorkTree {
+    pub(super) folder: PathBuf,
+    pub(super) tree: PathBuf,
     branch: String,
 }
 
@@ -243,6 +276,7 @@ pub struct Moving<'a> {
     pub branch: &'a str,
     pub root: &'a Path,
     pub state_dir: &'a Path,
+    pub queue: Option<Queue<'a>>,
     pub ended_by: &'a Receiver<i32>,
     pub clock: &'a dyn Fn() -> Timestamp,
 }
@@ -281,6 +315,11 @@ impl Moving<'_> {
                 ),
                 None => format!("the default branch of {} is empty", pin.repository),
             })?;
+        if let Some(queue) = &self.queue
+            && let Some(open) = queue.open(self, &to, asked.is_none())?
+        {
+            return Ok(Outcome::AlreadyOpen(open));
+        }
         let from = history.commit(&pin.revision)?;
         let work = self.work_tree_for(&to, &base)?;
         let moved = Move {
@@ -288,10 +327,9 @@ impl Moving<'_> {
             from: from.unwrap_or(pin.revision),
             repository: pin.repository,
             to,
-            branch: work.branch.clone(),
             base,
         };
-        self.moved_in(&work, moved, jobs)
+        self.moved_in(&work, moved, asked.is_none(), jobs)
         .with_context(|| {
             format!(
                 "the update did not finish, and its work tree {} is left on branch {}; to give it up: {}",
@@ -351,6 +389,7 @@ impl Moving<'_> {
         &self,
         work: &WorkTree,
         moved: Move,
+        to_the_newest: bool,
         jobs: &mut Jobs<'_>,
     ) -> anyhow::Result<Outcome> {
         let tree = &work.tree;
@@ -371,18 +410,37 @@ impl Moving<'_> {
             files.push(manifest);
         }
         if files.is_empty() {
-            self.remove(work)?;
-            self.git()
-                .run(self.root, &["branch", "-q", "-D", &work.branch])?;
+            self.remove_with_its_branch(work)?;
             return Ok(Outcome::NothingToMove {
                 manifest: self.install.manifest.clone(),
                 revision: moved.to,
             });
         }
         let ended = self.checked(tree, &env, &workspace, &moved, jobs)?;
+        files.push(within(tree, &workspace.workspace_root.join(LOCK_FILE))?);
         if let Ended::Failed(failure) = ended {
+            let not_queued = match &self.queue {
+                Some(queue) if failure.not_for_a_session.is_none() => {
+                    let message = queue.message(self, &moved, &failure);
+                    let commit = self.commit(tree, &self.tracked(tree, &files)?, &message)?;
+                    let package = self.package(tree, &workspace)?;
+                    let broken = Broken {
+                        moved,
+                        failure,
+                        commit,
+                        checked_with: self.checks(package).map(|(_, command)| command),
+                    };
+                    let ended = queue.add(self, work, broken, to_the_newest)?;
+                    self.tidied(|| self.remove_with_its_branch(work))?;
+                    return Ok(ended);
+                }
+                Some(_) => failure.not_for_a_session,
+                None => None,
+            };
             return Ok(Outcome::Failed {
                 moved,
+                branch: work.branch.clone(),
+                not_queued,
                 step: failure.step,
                 why: failure.why,
                 errors: failure.errors,
@@ -391,17 +449,16 @@ impl Moving<'_> {
                 remove: work.removed_by(),
             });
         }
-        files.push(within(tree, &workspace.workspace_root.join(LOCK_FILE))?);
         let files = self.tracked(tree, &files)?;
-        let commit = self.commit(tree, &files, &moved)?;
-        if let Err(why) = self.remove(work) {
-            tracing::warn!(name: "update.tree_kept", why = format!("{why:#}"), "update.tree_kept");
-            say(format!(
-                "the work tree is no longer needed and could not be removed: {why:#}"
-            ))?;
-        }
+        let message = moved.message(&format!(
+            "Made by {} update, after the build and the harness crate's own tests passed.",
+            self.install.name
+        ));
+        let commit = self.commit(tree, &files, &message)?;
+        self.tidied(|| self.remove(work))?;
         let remote = &self.install.remote;
         Ok(Outcome::Committed {
+            branch: work.branch.clone(),
             commit,
             files,
             land: format!("git push {remote} {}", work.branch),
@@ -465,6 +522,9 @@ impl Moving<'_> {
                 why,
                 errors,
                 output: None,
+                not_for_a_session: Some(
+                    "only a build or a test that failed becomes one, and this update stopped before the build",
+                ),
             }))
         };
         let only_what_moved = ["update", "--workspace", "--manifest-path", manifest];
@@ -517,26 +577,33 @@ impl Moving<'_> {
                 String::from("Something, such as a [patch] table, puts another in its place."),
             );
         }
-        let own = tree.join(manifest);
-        let package = workspace
-            .packages
-            .iter()
-            .find(|member| member.manifest_path == own)
-            .with_context(|| format!("{manifest} is the manifest of no package"))?;
-        let build = self.install.build_words();
-        let test = ["cargo", "test", "--manifest-path", manifest, "-p"]
-            .map(String::from)
-            .to_vec();
-        for (step, words) in [
-            (Step::Build, build),
-            (Step::Tests, [test, vec![package.name.clone()]].concat()),
-        ] {
-            let command = [words, vec![String::from("--locked")]].concat();
+        for (step, command) in self.checks(self.package(tree, workspace)?) {
             if let Ended::Failed(failure) = self.ran(step, command, tree, env, jobs)? {
                 return Ok(Ended::Failed(failure));
             }
         }
         Ok(Ended::Passed)
+    }
+
+    fn package<'w>(&self, tree: &Path, workspace: &'w Metadata) -> anyhow::Result<&'w Member> {
+        let own = tree.join(&self.install.manifest);
+        workspace
+            .packages
+            .iter()
+            .find(|member| member.manifest_path == own)
+            .with_context(|| format!("{} is the manifest of no package", self.install.manifest))
+    }
+
+    fn checks(&self, package: &Member) -> [(Step, Vec<String>); 2] {
+        let manifest = &self.install.manifest;
+        let test = ["cargo", "test", "--manifest-path", manifest, "-p"]
+            .map(String::from)
+            .to_vec();
+        [
+            (Step::Build, self.install.build_words()),
+            (Step::Tests, [test, vec![package.name.clone()]].concat()),
+        ]
+        .map(|(step, words)| (step, [words, vec![String::from("--locked")]].concat()))
     }
 
     fn ran(
@@ -591,6 +658,12 @@ impl Moving<'_> {
             why,
             errors: lane::output_of_a_failure(&job.spec.output)?,
             output: Some(job.spec.output),
+            not_for_a_session: match job.ending.map(|ending| ending.ended) {
+                Some(jobs::Ended::Exited { .. }) => None,
+                _ => Some(
+                    "the command was cut off before it could say what is wrong, so there is nothing for a session to mend: give the work tree up as below and run update --queue again",
+                ),
+            },
         }))
     }
 
@@ -626,31 +699,33 @@ impl Moving<'_> {
             .collect())
     }
 
-    fn commit(&self, tree: &Path, files: &[PathBuf], moved: &Move) -> anyhow::Result<String> {
+    fn commit(&self, tree: &Path, files: &[PathBuf], message: &str) -> anyhow::Result<String> {
         let names: Vec<_> = files.iter().map(|file| file.to_string_lossy()).collect();
         let mut add = vec!["--literal-pathspecs", "add", "--"];
         add.extend(names.iter().map(AsRef::as_ref));
         let git = self.git();
         git.run(tree, &add)?;
-        let notes = match &moved.notes {
-            Notes::Between {
-                after,
-                latest,
-                notes,
-            } if !notes.is_empty() => {
-                format!("\n\nChange notes after {after}, up to {latest}, apply.")
-            }
-            Notes::Between { .. } | Notes::CannotTell { .. } => String::new(),
-        };
-        let message = format!(
-            "Update the harness: {}\n\nMade by {} update, after the build and the harness crate's own tests passed.{notes}",
-            moved.aim(),
-            self.install.name
-        );
         let mut commit = lane::AUTHOR.to_vec();
-        commit.extend(["commit", "-q", "-m", &message]);
+        commit.extend(["commit", "-q", "-m", message]);
         git.run(tree, &commit)?;
         Ok(git.head(tree)?)
+    }
+
+    fn tidied(&self, tidy: impl FnOnce() -> anyhow::Result<()>) -> anyhow::Result<()> {
+        let Err(why) = tidy() else {
+            return Ok(());
+        };
+        tracing::warn!(name: "update.tree_kept", why = format!("{why:#}"), "update.tree_kept");
+        say(format!(
+            "the work tree is no longer needed and could not be removed: {why:#}"
+        ))
+    }
+
+    fn remove_with_its_branch(&self, work: &WorkTree) -> anyhow::Result<()> {
+        self.remove(work)?;
+        self.git()
+            .run(self.root, &["branch", "-q", "-D", &work.branch])?;
+        Ok(())
     }
 
     fn remove(&self, work: &WorkTree) -> anyhow::Result<()> {

@@ -297,7 +297,7 @@ impl Factory {
                     if args.check {
                         return self.checks_for_a_newer_wf(state_dir, clock, out);
                     }
-                    self.moves_to_another_wf(args.to.as_deref(), state_dir, clock, out)
+                    self.moves_to_another_wf(args, state_dir, clock, out)
                 })
             }
             FactoryCommand::NeededChecks => crate::run_where(
@@ -340,7 +340,7 @@ impl Factory {
 
     pub(super) fn checked(mut self) -> Result<Factory, String> {
         self.checked_queue_cap()?;
-        self.checked_undoes_with()?;
+        self.checked_kinds_worked_from_a_body()?;
         self.checked_question_defaults()?;
         crate::schedule::check_own_names(&FactoryCli::command(), &self.commands, &self.scheduled)?;
         crate::schedule::check_own_help(&self.commands)?;

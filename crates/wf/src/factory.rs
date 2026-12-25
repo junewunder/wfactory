@@ -132,6 +132,7 @@ pub struct Factory {
     start_text_bytes: Chosen<usize>,
     tells_of_named_issues: bool,
     undoes_with: Option<String>,
+    updates_with: Option<String>,
     planned_env: BTreeMap<String, String>,
 }
 
@@ -208,6 +209,7 @@ impl Factory {
             start_text_bytes: Chosen::by_wf(DEFAULT_START_TEXT_BYTES),
             tells_of_named_issues: false,
             undoes_with: None,
+            updates_with: None,
             planned_env: BTreeMap::new(),
         }
     }
@@ -264,19 +266,37 @@ impl Factory {
         }
     }
 
-    fn checked_undoes_with(&self) -> Result<(), String> {
-        let Some(kind) = &self.undoes_with else {
+    fn checked_kinds_worked_from_a_body(&self) -> Result<(), String> {
+        self.checked_works_from_a_body(
+            "undoes_with",
+            self.undoes_with.as_deref(),
+            "read an issue and build the change again",
+        )?;
+        self.checked_works_from_a_body(
+            "updates_with",
+            self.updates_with.as_deref(),
+            "look for an issue and not find the change notes and the errors",
+        )
+    }
+
+    fn checked_works_from_a_body(
+        &self,
+        setting: &str,
+        kind: Option<&str>,
+        would: &str,
+    ) -> Result<(), String> {
+        let Some(kind) = kind else {
             return Ok(());
         };
-        if self.issue_kinds().contains(kind) {
+        if self.issue_kinds().iter().any(|issues| issues == kind) {
             return Err(format!(
-                "the factory sets undoes_with({kind:?}), whose units come from GitHub issues, so its program would read an issue and build the change again: name a kind whose program works from the unit's body"
+                "the factory sets {setting}({kind:?}), whose units come from GitHub issues, so its program would {would}: name a kind whose program works from the unit's body"
             ));
         }
         let kinds = self.program_kinds();
-        if !kinds.contains(kind) {
+        if !kinds.iter().any(|worked| worked == kind) {
             return Err(format!(
-                "the factory sets undoes_with({kind:?}), and no program works that kind: add .program({kind:?}, ...), or name one of {}",
+                "the factory sets {setting}({kind:?}), and no program works that kind: add .program({kind:?}, ...), or name one of {}",
                 kinds.join(", ")
             ));
         }
@@ -337,6 +357,11 @@ impl Factory {
 
     pub fn undoes_with(mut self, kind: &str) -> Factory {
         self.undoes_with = Some(kind.to_owned());
+        self
+    }
+
+    pub fn updates_with(mut self, kind: &str) -> Factory {
+        self.updates_with = Some(kind.to_owned());
         self
     }
 
@@ -988,7 +1013,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kind_that_undoes_needs_a_program_that_works_from_the_units_body() {
+    fn a_kind_that_undoes_or_updates_needs_a_program_that_works_from_the_units_body() {
         fn nothing(_: &mut lane::Cx<'_>, _: &tracker::Unit) -> Result<lane::Outcome, lane::Stop> {
             Ok(lane::Outcome::Finished {
                 note: String::new(),
@@ -1007,8 +1032,10 @@ mod tests {
                 .program("undo", nothing)
                 .issue_lane("issues", ISSUES)
         };
-        assert_eq!(factory().checked_undoes_with(), Ok(()));
-        assert_eq!(factory().undoes_with("undo").checked_undoes_with(), Ok(()));
+        let checked = |factory: Factory| factory.checked_kinds_worked_from_a_body();
+        assert_eq!(checked(factory()), Ok(()));
+        assert_eq!(checked(factory().undoes_with("undo")), Ok(()));
+        assert_eq!(checked(factory().updates_with("undo")), Ok(()));
         for (kind, fix) in [
             (
                 "issue",
@@ -1016,9 +1043,17 @@ mod tests {
             ),
             ("udno", "or name one of issue, undo"),
         ] {
-            let refused = factory().undoes_with(kind).checked_undoes_with();
-            let refused = refused.unwrap_err();
-            assert!(refused.contains(fix), "{refused}");
+            for (setting, set) in [
+                ("undoes_with", factory().undoes_with(kind)),
+                ("updates_with", factory().updates_with(kind)),
+            ] {
+                let refused = checked(set).unwrap_err();
+                let named = format!("{setting}({kind:?})");
+                assert!(
+                    refused.contains(&named) && refused.contains(fix),
+                    "{refused}"
+                );
+            }
         }
     }
 

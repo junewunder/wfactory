@@ -57,6 +57,7 @@ impl Factory {
             .chain(named_by_lanes)
             .chain(self.expects.keys().map(String::as_str))
             .chain(self.undoes_with.as_deref())
+            .chain(self.updates_with.as_deref())
             .collect();
         let lanes_where = |takes: &dyn Fn(&lane::LaneKind) -> bool| -> Vec<Printable> {
             lanes
@@ -80,6 +81,7 @@ impl Factory {
                     }),
                     expected_to_take: self.expects.get(kind).copied().map(Time::from),
                     undoes_landed_units: self.undoes_with.as_deref() == Some(kind),
+                    mends_updates: self.updates_with.as_deref() == Some(kind),
                 })
                 .collect(),
             lanes: lanes
