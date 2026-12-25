@@ -206,15 +206,15 @@ fn moved(git: &Start, watch: &Watch, tip: &str) -> anyhow::Result<Option<Moved>>
     let Some(head) = git.commit_at("HEAD")? else {
         return Ok(None);
     };
-    let not_new: Vec<&str> = std::iter::once(head.as_str())
+    let lacking = [tip, "--not", head.as_str()];
+    let since_the_start: Vec<&str> = lacking
+        .into_iter()
         .chain(watch.started_from.as_deref())
         .collect();
-    let new = [&[tip, "--not"][..], &not_new].concat();
-    let count = git.git(&[&["rev-list", "--count"][..], &new].concat())?;
-    let commits: usize = count.parse()?;
-    if commits == 0 {
+    if count(git, &since_the_start)? == 0 {
         return Ok(None);
     }
+    let commits = count(git, &lacking)?;
     let left_at = git
         .unless_none(&["merge-base", &head, tip])?
         .unwrap_or_else(|| head.clone());
@@ -230,13 +230,18 @@ fn moved(git: &Start, watch: &Watch, tip: &str) -> anyhow::Result<Option<Moved>>
             "--name-only",
             ONE_COMMIT,
         ];
-        touching = commits_in(&git.git(&[&log[..], &new, &["--"]].concat())?);
+        touching = commits_in(&git.git(&[&log[..], &lacking, &["--"]].concat())?);
         for commit in &mut touching {
             commit.files.retain(|file| changed.contains(file));
         }
         touching.retain(|commit| !commit.files.is_empty() && !watch.named.contains(&commit.id));
     }
     Ok(Some(Moved { commits, touching }))
+}
+
+fn count(git: &Start, range: &[&str]) -> anyhow::Result<usize> {
+    let count = git.git(&[&["rev-list", "--count"][..], range].concat())?;
+    Ok(count.parse()?)
 }
 
 fn changed_since(git: &Start, left_at: &str) -> anyhow::Result<BTreeSet<String>> {

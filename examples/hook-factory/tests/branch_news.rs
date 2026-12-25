@@ -262,6 +262,33 @@ fn after_the_first_move_only_commits_onto_the_checkouts_files_are_told() {
 }
 
 #[test]
+fn a_checkout_behind_at_the_start_is_told_of_all_it_lacks_once_the_branch_moves() {
+    let world = World::new();
+    world.git("repo", &["checkout", "-q", "-b", "side"]);
+    world.commits("repo", &["a.txt"], "Mine");
+    let onto_a = world.origin_gets("a.txt", "Before the session");
+    world.origin_gets("b.txt", "Also before the session");
+    world.git("repo", &["fetch", "-q", "origin"]);
+    let start = world.starts();
+    assert!(start.contains("2 behind"), "{start}");
+    world.fetch_ends_as("branch_fetch.fetched");
+    assert_eq!(world.calls_a_tool(), None, "the branch has not moved yet");
+
+    world.origin_gets("b.txt", "During the session");
+    world.is_fetched_again();
+    assert_eq!(
+        world.calls_a_tool().unwrap(),
+        format!(
+            "origin/main has moved since this session started: this checkout lacks 3 commits, and 1 touches files changed here: {onto_a} \"Before the session\" (a.txt)."
+        )
+    );
+
+    world.origin_gets("b.txt", "Later in the session");
+    world.is_fetched_again();
+    assert_eq!(world.calls_a_tool(), None, "a commit is named once");
+}
+
+#[test]
 fn a_fetch_that_brings_nothing_new_or_what_the_checkout_has_is_not_told() {
     let world = World::new();
     world.starts();

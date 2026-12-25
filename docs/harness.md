@@ -764,7 +764,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      The default branch is fetched at a session's start and then, while a person's session is active, at most once per interval for all sessions of the repository together.
      The fetch runs as a unit of the service manager, so no hook waits for the remote; it asks nobody for a password, ends after two minutes, and one that failed is not tried again before the interval has passed.
      It moves the branch's remote-tracking ref and leaves `FETCH_HEAD` alone, and the age `DISTANCE` tells counts it.
-     When the branch has moved, the next tool call's answer says how many commits since the session's start the checkout lacks, and names those that touch files changed there, committed or not.
+     When the branch has moved since the session's start, the next tool call's answer says how many of its commits the checkout lacks, those from before the start included, and names those that touch files changed there, committed or not.
      The first move is told whatever it touches, later ones only when a commit not named before touches such a file.
      A file changed after a look counts at the next move.
      A subagent and a lane's session are told nothing, and wf never rebases, merges or pulls for it.
