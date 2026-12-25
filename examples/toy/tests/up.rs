@@ -375,6 +375,13 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
         self.member(seat).is_some_and(|job| job != before)
     }
 
+    fn output_of(&self, job: &str) -> String {
+        let output: String = self.read(&format!(
+            "SELECT json_extract(spec, '$.output') FROM job WHERE name = '{job}'"
+        ));
+        std::fs::read_to_string(output).unwrap()
+    }
+
     fn times_logged_by_lane(&self, lane: &str, event: &str) -> i64 {
         let mut log = rusqlite::Connection::open(self.repo.join(".wf").join("log.db")).unwrap();
         log.busy_handler(Some(os::retry_while_busy)).unwrap();
@@ -1361,16 +1368,22 @@ fn a_session_runs_on_and_lands_during_a_hold_and_the_free_lane_claims_again_afte
     until(&kept, "the unit in flight lands during the hold", || {
         kept.is_done(1)
     });
-    for (seat, event) in [(1, "run.ended"), (THE_LANDERS_SEAT, "land.ended")] {
+    for (seat, outcome) in [(1, "handed_off"), (THE_LANDERS_SEAT, "landed")] {
         let member = kept.running_member(seat);
+        let says_its_outcome = || {
+            kept.output_of(&member)
+                .lines()
+                .any(|line| line.starts_with("unit 1 at attempt 1") && line.contains(outcome))
+        };
         until(
             &kept,
-            &format!("{member} writes {event} to its output file"),
-            || {
-                kept.output_of(&member)
-                    .lines()
-                    .any(|line| line.contains("INFO") && line.contains(event))
-            },
+            &format!("{member} writes {outcome} to its output file"),
+            says_its_outcome,
+        );
+        let output = kept.output_of(&member);
+        assert!(
+            !output.contains(" INFO "),
+            "the output file of {member} is kept, so no info line with a session's prompt belongs there:\n{output}"
         );
     }
     assert_eq!((kept.sessions_of(1), kept.attempt_of(1)), (1, 1));
