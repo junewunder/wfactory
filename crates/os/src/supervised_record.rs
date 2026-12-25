@@ -19,6 +19,7 @@ const STOP_ASKED: &str = "stop";
 const BEING_WRITTEN: &str = ".new-";
 const BEING_REMOVED: &str = ".gone-";
 const INSIDE: &str = "job";
+const GIVEN_TO_THE_JOB: &str = "given-to-the-job";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SeenRunning {
@@ -101,6 +102,29 @@ pub(crate) fn names_in(all: &Path) -> Result<Vec<JobName>> {
     }
     names.sort();
     Ok(names)
+}
+
+pub(crate) fn is_folder_of_a_job(path: &Path) -> bool {
+    path.is_absolute()
+        && path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|all| all == FOLDER)
+}
+
+pub(crate) fn is_given_to_a_job(file: &Path) -> bool {
+    file.file_name()
+        .is_some_and(|name| name == GIVEN_TO_THE_JOB)
+        && file.parent().is_some_and(is_folder_of_a_job)
+}
+
+pub(crate) fn files_given_to_jobs(all: &Path) -> Result<Vec<PathBuf>> {
+    let names = names_in(all)?;
+    Ok(names
+        .iter()
+        .map(|name| JobFolder::of(all, name).path.join(GIVEN_TO_THE_JOB))
+        .filter(|file| file.exists())
+        .collect())
 }
 
 #[derive(Debug, Clone)]
@@ -206,6 +230,13 @@ impl JobFolder {
         kept?;
         *record = next;
         Ok(())
+    }
+
+    pub(crate) fn file_for_the_job(&self) -> Result<(PathBuf, File)> {
+        let path = self.path.canonicalize()?.join(GIVEN_TO_THE_JOB);
+        File::create(&path)?;
+        let file = File::open(&path)?;
+        Ok((path, file))
     }
 
     pub(crate) fn note(&self, line: &str) {

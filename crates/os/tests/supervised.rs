@@ -17,6 +17,7 @@ type Unit = support::Unit<Supervised>;
 
 const STARTS_A_JOB_IN: &str = "WF_TEST_STARTS_A_JOB_IN";
 const STARTS_IT_NAMED: &str = "WF_TEST_STARTS_A_JOB_NAMED";
+const STARTS_THE_SCRIPT: &str = "WF_TEST_STARTS_THE_SCRIPT";
 const STARTED: &str = "the job was started";
 const COUNTS: &str = "n=0; while :; do n=$((n+1)); echo tick-$n; sleep 0.1; done";
 
@@ -30,10 +31,11 @@ fn a_process_made_only_to_start_a_job_for_the_test_that_kills_it() {
         name: JobName::new(std::env::var(STARTS_IT_NAMED).unwrap()).unwrap(),
         dir: tempfile::tempdir_in(&dir).unwrap(),
     });
+    let script = std::env::var(STARTS_THE_SCRIPT).unwrap_or_else(|_| String::from(COUNTS));
     let spec = JobSpec {
         dir: dir.clone().into(),
         output: Path::new(&dir).join("job.out"),
-        ..unit.spec(&["sh", "-c", COUNTS])
+        ..unit.spec(&["sh", "-c", &script])
     };
     unit.os.start(&spec).unwrap();
     println!("\n{STARTED}");
@@ -288,4 +290,143 @@ fn a_record_holds_neither_the_command_nor_the_environment_of_its_job() {
         }
     }
     assert!(read >= 2, "the record and the log of the job were read");
+}
+
+fn runs(pid: u32) -> bool {
+    os::Processes::process(&os::Ps::default(), pid)
+        .unwrap()
+        .is_some_and(|listed| !listed.ended)
+}
+
+fn pids_said(unit: &Unit, how_many: usize) -> Vec<u32> {
+    let said = || {
+        let output = std::fs::read_to_string(unit.output()).unwrap_or_default();
+        let pids = output.lines().filter_map(|line| line.strip_prefix("left-"));
+        pids.map(|pid| pid.parse().unwrap()).collect::<Vec<u32>>()
+    };
+    test_services::until("the job to say what it left", || said().len() == how_many);
+    said()
+}
+
+fn log_of(unit: &Unit) -> String {
+    let jobs = unit.dir.path().join("supervised-jobs");
+    std::fs::read_to_string(jobs.join(unit.name.as_str()).join("supervisor.log")).unwrap()
+}
+
+const LEAVES_TWO_IN_A_SESSION_OF_THEIR_OWN: &str =
+    "(setsid sh -c 'sleep 300 & echo left-$!; echo left-$$; exec sleep 300' &)";
+const WAITS_FOR_BOTH: &str =
+    test_services::wait_in_sh!(until "[ $(grep -c left- job.out) = 2 ]", "both to say their pids");
+
+fn started_leaving_two(unit: &Unit, then: &str) -> Vec<u32> {
+    let script = format!("{LEAVES_TWO_IN_A_SESSION_OF_THEIR_OWN}; {WAITS_FOR_BOTH}; {then}");
+    unit.start(&["sh", "-c", &script]);
+    pids_said(unit, 2)
+}
+
+#[test]
+fn what_left_the_process_group_and_lost_its_parent_is_gone_once_a_stopped_job_ended() {
+    let unit = Unit::new("escapedstop");
+    let left = started_leaving_two(&unit, "sleep 300");
+    assert!(left.iter().all(|pid| runs(*pid)), "{left:?}");
+    unit.os.stop(&unit.name).unwrap();
+    assert_eq!(unit.ended().how, How::Signaled { signal: 15 });
+    assert!(!left.iter().any(|pid| runs(*pid)), "{left:?}");
+}
+
+#[test]
+fn what_left_the_process_group_and_lost_its_parent_is_gone_once_a_job_ended_by_itself() {
+    let unit = Unit::new("escapedend");
+    let left = started_leaving_two(&unit, "exit 3");
+    assert_eq!(unit.ended().how, How::Exited { code: 3 });
+    assert!(!left.iter().any(|pid| runs(*pid)), "{left:?}");
+}
+
+#[test]
+fn a_child_that_ignores_its_stop_is_killed_at_the_timeout_and_the_job_reads_as_stopped() {
+    let unit = Unit::new("escapedignores");
+    let ignores = "trap \"\" TERM; echo left-$$; while :; do sleep 0.1; done";
+    let script = format!("(setsid sh -c '{ignores}' &); exec sleep 300");
+    let spec = JobSpec {
+        stop_timeout: Duration::from_secs(2),
+        ..unit.spec(&["sh", "-c", &script])
+    };
+    unit.os.start(&spec).unwrap();
+    let left = pids_said(&unit, 1)[0];
+    unit.os.stop(&unit.name).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(runs(left), "it has its stop timeout to end by itself");
+    let end = unit.ended();
+    assert_eq!(
+        (end.how, end.timed_out),
+        (How::Signaled { signal: 15 }, false)
+    );
+    assert!(!runs(left));
+    let log = log_of(&unit);
+    assert!(log.contains("running --> stopping: stop"), "{log}");
+    assert!(!log.contains("outlived"), "{log}");
+}
+
+fn a_job_started_inside_goes_on_after(end: impl Fn(&Unit), then: &str) {
+    let outer = Unit::new("outer");
+    let inner = outer.beside(format!("{}-inner", outer.name));
+    let script = format!(
+        "\"$0\" --exact a_process_made_only_to_start_a_job_for_the_test_that_kills_it --nocapture > started.out 2>&1; {then}"
+    );
+    let program = std::env::args().next().unwrap();
+    let mut spec = outer.spec(&["sh", "-c", &script, &program]);
+    let leaves_one =
+        "(setsid sh -c 'echo left-$$; exec sleep 300' &); echo left-$$; exec sleep 300";
+    for (name, value) in [
+        (STARTS_A_JOB_IN, outer.dir.path().to_str().unwrap()),
+        (STARTS_IT_NAMED, inner.name.as_str()),
+        (STARTS_THE_SCRIPT, leaves_one),
+    ] {
+        spec.env.insert(name.to_owned(), value.to_owned());
+    }
+    outer.os.start(&spec).unwrap();
+    let of_the_inner = pids_said(&outer, 2);
+    end(&outer);
+    outer.ended();
+    assert!(
+        matches!(inner.observe(), Observed::Running { .. }),
+        "{:?}",
+        inner.observe()
+    );
+    assert!(
+        of_the_inner.iter().all(|pid| runs(*pid)),
+        "{of_the_inner:?}"
+    );
+    inner.os.stop(&inner.name).unwrap();
+    inner.ended();
+    assert!(!of_the_inner.iter().any(|pid| runs(*pid)));
+}
+
+#[test]
+fn a_job_started_from_inside_a_job_goes_on_after_that_job_is_stopped() {
+    a_job_started_inside_goes_on_after(|outer| outer.os.stop(&outer.name).unwrap(), "sleep 300");
+}
+
+#[test]
+fn a_job_started_from_inside_a_job_goes_on_after_that_job_ended_by_itself() {
+    a_job_started_inside_goes_on_after(|_| {}, "exit 0");
+}
+
+#[test]
+fn what_closed_the_jobs_file_and_lost_its_parent_after_a_look_saw_it_is_gone_too() {
+    let unit = Unit::new("escapedseen");
+    let closes_the_file = "for file in /proc/$$/fd/*; do case $(readlink $file) in *given-to-the-job) eval \"exec ${file##*/}<&-\";; esac; done";
+    let looks_come_meanwhile = "sleep 3";
+    let script = format!(
+        "{closes_the_file}; setsid sh -c 'echo left-$$; exec sleep 300' & {looks_come_meanwhile}"
+    );
+    unit.start(&["bash", "-c", &script]);
+    let left = pids_said(&unit, 1)[0];
+    let holds_the_file = std::fs::read_dir(format!("/proc/{left}/fd"))
+        .unwrap()
+        .filter_map(|fd| std::fs::read_link(fd.unwrap().path()).ok())
+        .any(|file| file.ends_with("given-to-the-job"));
+    assert!(!holds_the_file);
+    assert_eq!(unit.ended().how, How::Exited { code: 0 });
+    assert!(!runs(left));
 }

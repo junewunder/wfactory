@@ -14,6 +14,7 @@ mod fence;
 mod folder_lock;
 mod followed;
 mod held;
+mod job_processes;
 mod jobs_slice;
 mod kept_digests;
 mod kept_file;
