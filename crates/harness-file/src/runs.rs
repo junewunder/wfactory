@@ -11,7 +11,7 @@ const TIME: &str = "time";
 const MEMORY: &str = "memory";
 const SLOTS: &str = "slots";
 const ENV: &str = "env";
-const KEYS: &[&str] = &[COMMAND, TIME, MEMORY, SLOTS, ENV];
+pub(crate) const KEYS: &[&str] = &[COMMAND, TIME, MEMORY, SLOTS, ENV];
 
 const WRITE_COMMAND: &str = "write command = [\"make\", \"test\"], or one text for sh -c such as command = \"make lint && make test\"";
 const WRITE_TIME: &str =

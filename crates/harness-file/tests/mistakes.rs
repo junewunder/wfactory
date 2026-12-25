@@ -251,6 +251,7 @@ fn a_line_that_is_no_toml_hides_no_key_that_is_missing() {
         &[
             "wf.toml:1: check.lint: unclosed table",
             "wf.toml:1: format: this is missing; ",
+            "wf.toml:1: check.lint.time: this is missing; ",
             "wf.toml:3: job.build.command: this is missing; ",
         ],
     );
@@ -261,6 +262,159 @@ fn a_line_that_is_no_toml_hides_no_key_that_is_missing() {
             "wf.toml:3: check.lint.command: key with no value",
         ],
     );
+    for comment in [
+        "# time = \"10m\"\nmemory = 2G",
+        "\nmemory = 2G # time = \"10m\"",
+    ] {
+        assert_told(
+            &check(&format!("command = \"make\"\n{comment}")),
+            &[
+                "wf.toml:2: check.lint.time: this is missing; ",
+                "wf.toml:5: check.lint.memory: string values must be quoted",
+            ],
+        );
+    }
+    assert_told(
+        "# format = 1\n[check.time\ncommand = \"make\"\n",
+        &[
+            "wf.toml:1: format: this is missing; ",
+            "wf.toml:2: check.time: unclosed table",
+            "wf.toml:2: check.time.time: this is missing; ",
+        ],
+    );
+}
+
+#[test]
+fn a_line_without_an_equals_sign_hides_no_mistake_below_it() {
+    let below = "[check.a]\ncommand = \"\"\ntime = 10\nretries = 3\n[check.A]\ncommand = \"make\"\ntiem = \"1m\"\ntiem = \"1m\"";
+    for line in [
+        "time: \"10m\"",
+        "\"time\": \"10m\",",
+        "time \"10m\"",
+        "time",
+    ] {
+        assert_told(
+            &check(&format!("command = \"make\"\n{line}\n{below}")),
+            &[
+                "wf.toml:4: check.lint.",
+                "wf.toml:6: check.a.command: this names no program",
+                "wf.toml:7: check.a.time: 10 has no unit",
+                "wf.toml:8: check.a.retries: there is no such key",
+                "wf.toml:9: check.A: only upper and lower case",
+                "wf.toml:11: check.A.tiem: there is no such key; write time",
+                "wf.toml:12: check.A.tiem: this is given twice",
+            ],
+        );
+    }
+    assert_told(
+        &check("command[ = \"\"\"\nmake\n\"\"\"\ntime = 10"),
+        &[
+            "wf.toml:3: check.lint.command[: key with no value",
+            "wf.toml:6: check.lint.time: 10 has no unit",
+        ],
+    );
+    assert_told(
+        &check("command: [\n  \"make\",\n]\ntime = 10"),
+        &[
+            "wf.toml:3: check.lint.command: key with no value",
+            "wf.toml:6: check.lint.time: 10 has no unit",
+        ],
+    );
+}
+
+#[test]
+fn a_broken_header_hides_no_mistake_above_or_below_it() {
+    for header in [
+        "[check.lint",
+        "check.lint]",
+        "[[check.lint]",
+        "[check.lint # all",
+        "- [check.lint]",
+        "{[check.lint]",
+        "[check.lint=]",
+    ] {
+        assert_told(
+            &format!(
+                "format = 1\nrules = \"be kind\"\n{header}\ncommand = \"\"\ntime = 10\nretries = 3\n[checks.unit]\n"
+            ),
+            &[
+                "wf.toml:2: rules: there is no such key",
+                "wf.toml:3: check.lint: ",
+                "wf.toml:4: check.lint.command: this names no program",
+                "wf.toml:5: check.lint.time: 10 has no unit",
+                "wf.toml:6: check.lint.retries: there is no such key",
+                "wf.toml:7: checks: there is no such key; write check",
+            ],
+        );
+    }
+    assert_told(
+        "format = 1\n[check.my lint]\ntime = 10\n[check.my test]\ntime = 20\ncommand = \"make\"\n",
+        &[
+            "wf.toml:2: check.my lint: unclosed table",
+            "wf.toml:2: check.\"my lint\".command: this is missing",
+            "wf.toml:3: check.\"my lint\".time: 10 has no unit",
+            "wf.toml:4: check.my test: unclosed table",
+            "wf.toml:5: check.\"my test\".time: 20 has no unit",
+        ],
+    );
+}
+
+#[test]
+fn a_header_without_a_name_leaves_out_only_the_typed_mistakes_of_its_own_keys() {
+    for header in ["[check", "check]", "[check lint]", "[", "[check.", "[lint"] {
+        assert_told(
+            &format!(
+                "format = 1\nrules = 3\n{header}\ncommand = make\ntime = 10\n[job.build]\ncommand = \"make\"\ntime = 10\n"
+            ),
+            &[
+                "wf.toml:2: rules: there is no such key",
+                "wf.toml:3: ",
+                "wf.toml:4: ",
+                "wf.toml:8: job.build.time: 10 has no unit",
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_value_without_an_end_is_told_once_and_hides_no_mistake_below_it() {
+    for (value, wrong) in [
+        (
+            "command = [\"make\", # all",
+            "command: this list has no end; close it with ]",
+        ),
+        ("command: [\"make\"", "command: key with no value"),
+        ("command = [\"a\", \"make]", "command: this list has no end"),
+        (
+            "env = { CI = \"1\"",
+            "env: this table has no end; close it with }",
+        ),
+        (
+            "command = \"\"\"make",
+            "command: this text has no end; close it with \"\"\"",
+        ),
+        (
+            "command = '''make",
+            "command: this text has no end; close it with '''",
+        ),
+    ] {
+        let command = if value.starts_with("env") {
+            "command = \"make\""
+        } else {
+            ""
+        };
+        assert_told(
+            &check(&format!(
+                "{command}\n{value}\ntime = 10\n[job.build]\ntime = 20"
+            )),
+            &[
+                &format!("wf.toml:4: check.lint.{wrong}"),
+                "wf.toml:5: check.lint.time: 10 has no unit",
+                "wf.toml:6: job.build.command: this is missing",
+                "wf.toml:7: job.build.time: 20 has no unit",
+            ],
+        );
+    }
 }
 
 #[test]
@@ -270,7 +424,10 @@ fn a_key_that_was_written_where_toml_cannot_read_it_is_not_told_to_be_missing() 
         "command\ntiem = \"1m\"",
         "command = \"make\"\ntime: \"1m\"",
         "command = \"make\" time = \"1m\"",
+        "command = \"make\"\n[time = \"1m\"",
+        "command = \"make\"\ntime] = \"1m\"",
         "command = \"\"\"make\ntime = \"1m\"",
+        "command = \"\"\"make\ntime = \"1m\"\nenv = { A = \"\"\"b\"\"\" }",
     ] {
         let told = told(&check(lines));
         assert!(!told.is_empty(), "{lines}");
@@ -307,7 +464,7 @@ fn a_line_inside_a_longer_value_is_told_under_the_key_that_holds_it() {
 fn a_list_without_an_end_is_told_once_where_it_starts() {
     let no_end = "wf.toml:3: check.lint.command: this list has no end; close it with ]";
     for lines in [
-        "command = [\"make\", \"lint\"\ntime = \"1m\"\n[job.build]\ntime = \"1m\"",
+        "command = [\"make\", \"lint\"\ntime = \"1m\"\n[job.build]\ncommand = [\"make\"]\ntime = \"1m\"",
         "command = [\n\"make\",\n\ntime = \"1m\"",
     ] {
         assert_eq!(told(&check(lines)), [no_end], "{lines}");
@@ -361,7 +518,8 @@ fn a_good_file_with_any_one_character_gone_or_cut_short_names_only_lines_it_has(
     assert_eq!(told(GOOD), Vec::<String>::new());
     for at in 0..GOOD.len() {
         let without = format!("{}{}", &GOOD[..at], &GOOD[at + 1..]);
-        for text in [&without, &GOOD[..at]] {
+        let as_yaml = without.replace(" =", ":");
+        for text in [&without, &as_yaml, &GOOD[..at]] {
             let Err(Mistakes(mistakes)) = HarnessFile::parse(text) else {
                 continue;
             };

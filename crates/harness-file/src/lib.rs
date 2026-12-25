@@ -3,6 +3,7 @@
 mod check;
 mod format;
 mod job;
+mod mended;
 mod mistake;
 mod open_value;
 mod runs;
@@ -17,6 +18,7 @@ pub use crate::mistake::{FILE, Mistake, Mistakes};
 pub use crate::runs::{Command, Runs};
 
 use crate::format::Format;
+use crate::mended::Mended;
 use crate::mistake::Found;
 use crate::table::Table;
 
@@ -30,15 +32,14 @@ pub struct HarnessFile {
 
 impl HarnessFile {
     pub fn parse(text: &str) -> Result<HarnessFile, Mistakes> {
-        let (root, unreadable) = DeTable::parse_recoverable(text);
+        let mended = Mended::new(text);
+        let (root, unreadable) = DeTable::parse_recoverable(&mended.text);
         let root = Table::root(root.get_ref());
-        let mut found = Found::new(text, &unreadable);
+        let mut found = Found::new(text, &mended, &unreadable);
         if let Format::Newer(mistake) = format::read(&root, &mut found) {
             return Err(Mistakes(vec![mistake]));
         }
-        if !found.has_unreadable_header() {
-            root.allow_only(KEYS, &mut found);
-        }
+        root.allow_only(KEYS, &mut found);
         let read = HarnessFile {
             checks: check::read(&root, &mut found),
             jobs: job::read(&root, &mut found),
