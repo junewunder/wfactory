@@ -1,10 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use serde_json::Value;
-use test_services::command_in_world;
+use test_services::{StandIn, command_in_world};
 
 const MANIFEST: &str = "examples/toy/Cargo.toml";
 
@@ -75,18 +75,23 @@ impl World {
     }
 
     fn says(&self, args: &[&str]) -> String {
-        let mut path = vec![self.at("bin")];
+        let output = self.runs(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn runs(&self, args: &[&str]) -> Output {
+        let mut path = vec![self.at("bin"), self.at("services")];
         path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-        let output = command_in_world(env!("CARGO_BIN_EXE_toy"), self.dir.path())
+        command_in_world(env!("CARGO_BIN_EXE_toy"), self.dir.path())
             .args(args)
             .current_dir(self.at("factory"))
             .env("PATH", std::env::join_paths(path).unwrap())
             .env("TZ", "UTC")
+            .env("CARGO_HOME", self.at("cargo"))
             .env_remove(toy::SCOPES_ENV)
             .output()
-            .unwrap();
-        assert!(output.status.success(), "{args:?}: {output:?}");
-        String::from_utf8(output.stdout).unwrap()
+            .unwrap()
     }
 
     fn json(&self, args: &[&str]) -> Value {
@@ -444,4 +449,362 @@ fn a_run_built_from_the_factorys_own_tree_is_told_of_the_last_change_to_the_code
     running.is_told_nothing();
     running.copy_is_built_from(&"a".repeat(40));
     running.cannot_tell("lacks aaaaaaaaaaaa");
+}
+
+const LOCK_FILE: &str = "examples/toy/Cargo.lock";
+const HARNESS: &str = "examples/toy/src/main.rs";
+const LAMP: &str =
+    "pub struct Lamp;\npub fn lamp() -> Lamp { Lamp }\npub fn brightness() -> u32 { 1 }\n";
+const MOVED_BRANCH: &str = "wf-update/";
+
+struct Movable {
+    world: World,
+    services: StandIn,
+    pinned: String,
+}
+
+impl Movable {
+    fn new() -> Movable {
+        let world = World::new();
+        let services = StandIn::install(world.at("services")).unwrap();
+        let movable = Movable {
+            world,
+            services,
+            pinned: String::new(),
+        };
+        movable.write(
+            "wf/Cargo.toml",
+            "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
+        );
+        movable.write("wf/crates/wf/Cargo.toml", &package("wf", ""));
+        movable.write(
+            "wf/crates/guards/Cargo.toml",
+            &package("guards", "wf = { path = \"../wf\" }"),
+        );
+        movable.write(
+            "wf/crates/guards/src/lib.rs",
+            "pub fn watches(_: &wf::Lamp) {}\n",
+        );
+        movable.note(1, "a desk");
+        let pinned = movable.releases(LAMP);
+
+        std::fs::create_dir(movable.world.at("other")).unwrap();
+        git(
+            &movable.world.at("other"),
+            0,
+            &["init", "-q", "-b", "trunk"],
+        );
+        movable.write("other/Cargo.toml", &package("other", ""));
+        movable.write("other/src/lib.rs", "");
+        movable.commit("other");
+
+        let from_wf = |name: &str| format!("{name} = {}", movable.source("wf", &pinned));
+        movable.write(
+            &format!("factory/{MANIFEST}"),
+            &format!(
+                "{}\nother = {{ git = \"file://{}\", branch = \"trunk\" }}\n[workspace]\n",
+                package("toy", &format!("{}\n{}", from_wf("wf"), from_wf("guards"))),
+                movable.world.at("other").display()
+            ),
+        );
+        movable.write(
+            &format!("factory/{HARNESS}"),
+            "fn main() { guards::watches(&wf::lamp()); }\n#[test]\nfn it_is_dim() { assert_eq!(wf::brightness(), 1); }\n",
+        );
+        movable.write("factory/.gitignore", ".wf/\ntarget/\n");
+        Movable { pinned, ..movable }.published()
+    }
+
+    fn published(self) -> Movable {
+        let factory = self.world.at("factory");
+        self.locks();
+        git(
+            self.world.dir.path(),
+            0,
+            &["init", "-q", "--bare", "origin"],
+        );
+        git(&factory, 0, &["remote", "add", "origin", "../origin"]);
+        self.commit("factory");
+        git(&factory, 0, &["push", "-q", "origin", "trunk:main"]);
+        self
+    }
+
+    fn locks(&self) {
+        let locked = Command::new("cargo")
+            .args(["generate-lockfile", "--manifest-path", MANIFEST])
+            .current_dir(self.world.at("factory"))
+            .env("CARGO_HOME", self.world.at("cargo"))
+            .output()
+            .unwrap();
+        assert!(locked.status.success(), "{locked:?}");
+    }
+
+    fn lands_in_the_factory(&self) {
+        self.locks();
+        self.commit("factory");
+        self.factory_git(&["push", "-q", "origin", "trunk:main"]);
+    }
+
+    fn other_asks_for(&self, wf: &str) {
+        self.write("other/Cargo.toml", &package("other", &format!("wf = {wf}")));
+        self.commit("other");
+        self.lands_in_the_factory();
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.world.at(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn source(&self, repository: &str, revision: &str) -> String {
+        format!(
+            "{{ git = \"file://{}\", rev = \"{revision}\" }}",
+            self.world.at(repository).display()
+        )
+    }
+
+    fn commit(&self, repository: &str) -> String {
+        let at = self.world.at(repository);
+        git(&at, 1, &["add", "-A"]);
+        git(&at, 1, &["commit", "-q", "-m", "work"]);
+        git(&at, 1, &["rev-parse", "HEAD"])
+    }
+
+    fn note(&self, number: u32, changed: &str) {
+        self.write(
+            &format!("wf/crates/wf/changes/{number:04}-note.txt"),
+            &format!("What changed: {changed} is new.\nWhat to do: use {changed}.\n"),
+        );
+    }
+
+    fn releases(&self, library: &str) -> String {
+        self.write("wf/crates/wf/src/lib.rs", library);
+        self.commit("wf")
+    }
+
+    fn factory_git(&self, args: &[&str]) -> String {
+        git(&self.world.at("factory"), 2, args)
+    }
+
+    fn tree(&self, revision: &str) -> PathBuf {
+        self.world
+            .state_dir()
+            .join("update")
+            .join(&revision[..12])
+            .join("tree")
+    }
+
+    fn fails(&self, args: &[&str]) -> String {
+        let output = self.world.runs(args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        String::from_utf8([output.stdout, output.stderr].concat()).unwrap()
+    }
+
+    fn committed_nothing(&self, revision: &str) {
+        let branch = format!("{MOVED_BRANCH}{}", &revision[..12]);
+        assert_eq!(
+            self.factory_git(&["rev-parse", &branch]),
+            self.factory_git(&["rev-parse", "origin/main"])
+        );
+        let left = std::fs::read_to_string(self.tree(revision).join(MANIFEST)).unwrap();
+        assert_eq!(left.matches(revision).count(), 2, "{left}");
+    }
+}
+
+fn package(name: &str, dependencies: &str) -> String {
+    format!(
+        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n{dependencies}\n"
+    )
+}
+
+#[test]
+fn an_update_leaves_one_commit_on_a_branch_and_the_operators_checkout_and_the_open_run_as_they_were()
+ {
+    let movable = Movable::new();
+    movable.note(2, "a lamp");
+    let newest = movable.releases(&format!("{LAMP}pub fn colour() {{}}\n"));
+    movable.write("other/src/lib.rs", "pub fn later() {}\n");
+    movable.commit("other");
+    let Movable {
+        world,
+        services,
+        pinned,
+    } = movable;
+    let running = Running::on(&pinned, world);
+    let run_before = running.world.json(&["status"])["run"].clone();
+    assert!(run_before.is_object(), "{run_before}");
+    let movable = Movable {
+        world: running.world,
+        services,
+        pinned,
+    };
+    movable.write(&format!("factory/{HARNESS}"), "an edit under way");
+    movable.write("factory/notes.txt", "untracked");
+    let operators = || {
+        (
+            movable.factory_git(&["status", "--porcelain", "--branch"]),
+            movable.factory_git(&["rev-parse", "HEAD"]),
+            movable.factory_git(&["diff"]),
+            movable.factory_git(&["worktree", "list"]),
+            std::fs::read(
+                movable
+                    .world
+                    .state_dir()
+                    .join("run")
+                    .join(running.build.hex())
+                    .join("toy"),
+            )
+            .unwrap(),
+        )
+    };
+    let before = operators();
+
+    let said = movable.world.says(&["update"]);
+    assert_eq!(operators(), before);
+    assert_eq!(movable.world.json(&["status"])["run"], run_before);
+    assert_eq!(movable.services.started().len(), 2, "a build and a test");
+    assert!(
+        said.contains("a lamp is new") && !said.contains("a desk is new"),
+        "{said}"
+    );
+    let branch = format!("{MOVED_BRANCH}{}", &newest[..12]);
+    assert!(
+        said.contains(&format!("git push origin {branch}")),
+        "{said}"
+    );
+    let on_it = format!("origin/main..{branch}");
+    assert_eq!(movable.factory_git(&["rev-list", "--count", &on_it]), "1");
+    assert_eq!(
+        movable.factory_git(&["diff", "--name-only", "origin/main", &branch]),
+        format!("{LOCK_FILE}\n{MANIFEST}")
+    );
+    let show = |file: &str| movable.factory_git(&["show", &format!("{branch}:{file}")]);
+    let (manifest, lock) = (show(MANIFEST), show(LOCK_FILE));
+    for moved in [&manifest, &lock] {
+        assert!(!moved.contains(&movable.pinned), "{moved}");
+    }
+    assert_eq!(manifest.matches(&newest).count(), 2, "{manifest}");
+    let other = |lock: &str| {
+        lock.lines()
+            .find(|line| line.contains("/other?"))
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(
+        other(&lock),
+        other(&movable.factory_git(&["show", &format!("origin/main:{LOCK_FILE}")])),
+        "a package of another repository stays at its commit"
+    );
+    assert_eq!(
+        git(
+            &movable.world.at("origin"),
+            0,
+            &["for-each-ref", "--format=%(refname)"]
+        ),
+        "refs/heads/main",
+        "nothing is pushed"
+    );
+
+    let again = movable.fails(&["update"]);
+    assert!(again.contains("land it, or remove it"), "{again}");
+    let there = movable
+        .world
+        .json(&["update", "--to", &movable.pinned[..9]]);
+    assert_eq!(there["answer"], "nothing_to_move", "{there}");
+    assert_eq!(operators(), before);
+}
+
+#[test]
+fn a_wf_that_breaks_the_build_or_the_harness_tests_commits_nothing_and_shows_the_notes_beside_the_errors()
+ {
+    let movable = Movable::new();
+    movable.note(2, "a lamp");
+    let brighter = movable.releases(&LAMP.replace("{ 1 }", "{ 2 }"));
+    movable.note(3, "a door");
+    let broken = movable.releases(&LAMP.replace("lamp()", "lantern()"));
+
+    let build = movable.fails(&["update"]);
+    for words in [
+        "a lamp is new",
+        "a door is new",
+        "failed at the build",
+        "cannot find function `lamp`",
+        "git worktree remove --force",
+    ] {
+        assert!(build.contains(words), "{words}: {build}");
+    }
+    movable.committed_nothing(&broken);
+    let again = movable.fails(&["update"]);
+    assert!(again.contains("left its work tree"), "{again}");
+
+    let output = movable.world.runs(&["--json", "update", "--to", &brighter]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let told: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(told["answer"], "failed", "{told:#}");
+    assert_eq!(told["step"], "tests", "{told:#}");
+    assert!(
+        told["errors"].as_str().unwrap().contains("it_is_dim"),
+        "{told:#}"
+    );
+    assert_eq!(told["notes"]["notes"].as_array().unwrap().len(), 1);
+    movable.committed_nothing(&brighter);
+}
+
+#[test]
+fn a_dependency_that_keeps_the_old_wf_fails_the_update_before_anything_is_built() {
+    let movable = Movable::new();
+    movable.other_asks_for(&movable.source("wf", &movable.pinned));
+    let newest = movable.releases(&format!("{LAMP}pub fn colour() {{}}\n"));
+    let said = movable.fails(&["update"]);
+    for words in [
+        "two copies of the library",
+        &format!("wf at {}", &movable.pinned[..12]),
+        "has no change note after 1",
+    ] {
+        assert!(said.contains(words), "{words}: {said}");
+    }
+    movable.committed_nothing(&newest);
+    assert_eq!(movable.services.started(), Vec::<String>::new());
+
+    let unknown = movable.fails(&["update", "--to", "no-such-branch"]);
+    assert!(unknown.contains("names no commit"), "{unknown}");
+}
+
+#[test]
+fn a_pin_already_moved_by_hand_and_written_short_ends_up_spelled_as_the_others() {
+    let movable = Movable::new();
+    let newest = movable.releases(&format!("{LAMP}pub fn colour() {{}}\n"));
+    let manifest = format!("factory/{MANIFEST}");
+    let by_hand = std::fs::read_to_string(movable.world.at(&manifest))
+        .unwrap()
+        .replacen(&movable.pinned, &newest[..7], 1);
+    movable.write(&manifest, &by_hand);
+    movable.lands_in_the_factory();
+
+    movable.world.says(&["update"]);
+    let branch = format!("{MOVED_BRANCH}{}", &newest[..12]);
+    let show = |file: &str| movable.factory_git(&["show", &format!("{branch}:{file}")]);
+    let (manifest, lock) = (show(MANIFEST), show(LOCK_FILE));
+    let whole = format!("rev = \"{newest}\"");
+    assert_eq!(manifest.matches(&whole).count(), 2, "{manifest}");
+    assert_eq!(lock.matches("name = \"wf\"").count(), 1, "{lock}");
+}
+
+#[test]
+fn a_dependency_that_names_the_new_commit_differently_fails_the_update_as_a_second_copy() {
+    let movable = Movable::new();
+    let newest = movable.releases(&format!("{LAMP}pub fn colour() {{}}\n"));
+    let wf = format!("file://{}", movable.world.at("wf").display());
+    movable.other_asks_for(&format!("{{ git = \"{wf}\", branch = \"trunk\" }}"));
+    let said = movable.fails(&["update"]);
+    for words in [
+        "two copies of the library",
+        &format!("wf from {wf}?branch=trunk"),
+        &format!("wf from {wf}?rev={newest}"),
+    ] {
+        assert!(said.contains(words), "{words}: {said}");
+    }
+    movable.committed_nothing(&newest);
+    assert_eq!(movable.services.started(), Vec::<String>::new());
 }

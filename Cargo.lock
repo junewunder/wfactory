@@ -1965,6 +1965,7 @@ dependencies = [
  "test-services",
  "thiserror",
  "toml",
+ "toml_edit",
  "tracing",
  "tracing-subscriber",
  "tracker",

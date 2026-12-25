@@ -194,6 +194,19 @@ fn code_of(crates: impl IntoIterator<Item = PathBuf>) -> Vec<String> {
         .collect()
 }
 
+pub fn manifests_at(
+    root: &Path,
+    commit: &str,
+    limit: Duration,
+) -> anyhow::Result<Manifests<'static>> {
+    Fetched {
+        git: lane::Git::limited_to(limit),
+        root,
+        tip: commit.to_owned(),
+    }
+    .manifests_at(commit)
+}
+
 struct Fetched<'a> {
     git: lane::Git<'static>,
     root: &'a Path,

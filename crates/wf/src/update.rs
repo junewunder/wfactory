@@ -1,3 +1,6 @@
+mod moving;
+mod pins;
+
 use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Duration;
@@ -10,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::checks::short;
 use crate::output::Render;
 use crate::wf_source::{Manifests, PACKAGE, Pin, Source};
+pub use moving::{Interrupted, Moving};
 
 const KEPT_FILE: &str = "wf-behind.json";
 const ASKING_LIMIT: Duration = Duration::from_secs(300);
@@ -65,8 +69,11 @@ struct History {
     dir: tempfile::TempDir,
 }
 
+const NAMES_OF_THE_DEFAULT_BRANCH: [&str; 3] = ["--single-branch", "--no-tags", "--filter=tree:0"];
+const WHOLE: [&str; 0] = [];
+
 impl History {
-    fn of_the_default_branch(repository: &str) -> anyhow::Result<History> {
+    fn cloned(repository: &str, how: &[&str]) -> anyhow::Result<History> {
         let history = History {
             git: lane::Git::limited_to(ASKING_LIMIT),
             dir: tempfile::tempdir().context("cannot make a folder for wf's history")?,
@@ -76,16 +83,11 @@ impl History {
             .run(
                 history.dir.path(),
                 &[
-                    "clone",
-                    "--quiet",
-                    "--bare",
-                    "--single-branch",
-                    "--no-tags",
-                    "--filter=tree:0",
-                    "--",
-                    repository,
-                    "wf.git",
-                ],
+                    &["clone", "--quiet", "--bare"],
+                    how,
+                    &["--", repository, "wf.git"],
+                ]
+                .concat(),
             )
             .with_context(|| format!("cannot read the history of {repository}"))?;
         Ok(history)
@@ -120,7 +122,7 @@ impl History {
 
 impl Checked {
     fn asked(manifest: &str, pin: &Pin, checked_at: Timestamp) -> anyhow::Result<Checked> {
-        let history = History::of_the_default_branch(&pin.repository)?;
+        let history = History::cloned(&pin.repository, &NAMES_OF_THE_DEFAULT_BRANCH)?;
         let commits = history.commits()?;
         let newest = commits
             .first()

@@ -239,9 +239,12 @@ impl Factory {
             FactoryCommand::Usage => crate::run(&cli.global, "usage", |state_dir, clock, out| {
                 self.usage(state_dir, clock, out)
             }),
-            FactoryCommand::Update(_) => {
+            FactoryCommand::Update(args) => {
                 crate::run(&cli.global, "update", |state_dir, clock, out| {
-                    self.checks_for_a_newer_wf(state_dir, clock, out)
+                    if args.check {
+                        return self.checks_for_a_newer_wf(state_dir, clock, out);
+                    }
+                    self.moves_to_another_wf(args.to.as_deref(), state_dir, clock, out)
                 })
             }
             FactoryCommand::NeededChecks => {
