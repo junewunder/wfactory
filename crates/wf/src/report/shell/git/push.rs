@@ -278,6 +278,13 @@ impl Pushing<'_> {
         let mut refs = Vec::new();
         for refspec in named {
             let (plus, plain) = without_the_plus(refspec);
+            if plain.contains('*') && !plain.starts_with('^') {
+                let Some(each) = self.each_matching(plain, plus)? else {
+                    return Ok(None);
+                };
+                refs.extend(each);
+                continue;
+            }
             match plain.rsplit_once(':') {
                 _ if plain.is_empty() || plain.starts_with('^') => return Ok(None),
                 Some(("", "")) => refs.extend(self.matching(plus)?),
@@ -300,10 +307,23 @@ impl Pushing<'_> {
         Ok(Some(refs))
     }
 
-    fn source(&self, named: &str) -> anyhow::Result<String> {
-        if named.contains('*') {
-            return Ok(named.to_owned());
+    fn each_matching(&self, plain: &str, plus: bool) -> Refs {
+        let (from, to) = plain.rsplit_once(':').unwrap_or((plain, plain));
+        if [from, to].iter().any(|side| side.matches('*').count() != 1) {
+            return Ok(None);
         }
+        let every = self.look.refs("refs/")?.into_iter();
+        Ok(Some(
+            every
+                .filter_map(|full| {
+                    let to = renamed(from, to, &full)?;
+                    Some(self.updates(full, to, plus))
+                })
+                .collect(),
+        ))
+    }
+
+    fn source(&self, named: &str) -> anyhow::Result<String> {
         Ok(self
             .look
             .full_name(named)?
@@ -355,15 +375,19 @@ fn without_the_plus(refspec: &str) -> (bool, &str) {
 fn mapped_by(configured: &str, full: &str) -> Option<String> {
     let (plus, plain) = without_the_plus(configured);
     let (from, to) = plain.rsplit_once(':')?;
-    let to = match from.split_once('*') {
-        None => (from == full).then(|| to.to_owned())?,
-        Some((before, after)) => {
-            let matched = full.strip_prefix(before)?.strip_suffix(after)?;
-            to.replacen('*', matched, 1)
-        }
-    };
+    let to = renamed(from, to, full)?;
     let plus = if plus { "+" } else { "" };
     Some(format!("{plus}{full}:{to}"))
+}
+
+fn renamed(from: &str, to: &str, full: &str) -> Option<String> {
+    match from.split_once('*') {
+        None => (from == full).then(|| to.to_owned()),
+        Some((before, after)) => {
+            let matched = full.strip_prefix(before)?.strip_suffix(after)?;
+            Some(to.replacen('*', matched, 1))
+        }
+    }
 }
 
 fn full_name(named: &str, kind: &str) -> String {

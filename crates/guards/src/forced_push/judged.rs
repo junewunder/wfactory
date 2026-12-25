@@ -7,16 +7,14 @@ use wf::report::shell::git::{
 use wf::report::shell::{Place, Ran, RanIn};
 use wf::shell_join;
 
-use super::clone::{CloneHere, Commit, Tracked, USUAL_DEFAULTS};
+use super::clone::{BRANCHES, CloneHere, Commit, Tracked, USUAL_DEFAULTS};
+use super::fetched::{Fetch, Renewed};
 use super::words::PushWords;
-use crate::git_words::subcommand;
 
 const GIT: &str = "git";
-const BRANCHES: &str = "refs/heads/";
 const TAGS: &str = "refs/tags/";
 const LAST_FETCHED: &str = "FETCH_HEAD";
 const NAMED_AT_MOST: usize = 10;
-const ALL_REMOTES: &str = "--all";
 const PLAINLY: &str = "Give git the checkout, the remote and the branch in plain words, as in `git -C CHECKOUT push origin BRANCH`, since this call's text does not say what it would overwrite.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,6 +210,13 @@ struct Overwritten {
     dropped: Option<Vec<Commit>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeaseGoesBy {
+    OneCommit,
+    TheLastFetch,
+    AnotherName,
+}
+
 impl Pushing<'_> {
     fn judged(&self, pushed: &PushedRef) -> anyhow::Result<Option<Advice>> {
         let full_name = pushed.on_the_remote.as_str();
@@ -283,10 +288,12 @@ impl Pushing<'_> {
             );
             return Ok(Some(self.advice(&why, branch, &overwritten, false)));
         }
-        if expected.is_none() && self.before.iter().any(|ran| self.renews(ran, branch)) {
+        let tracked = overwritten.tracked.as_ref();
+        let goes_by = self.lease_goes_by(expected, expected_tip.as_deref(), tracked)?;
+        if self.is_renewed_before(goes_by, full_name, tracked)? {
             return Ok(Some(Advice {
                 reason: format!(
-                    "This call fetches {branch} from {} and then forces a push over it. The fetch renews the lease, so commits it brings would be dropped unseen.",
+                    "This call fetches and then forces a push over {branch} on {}. The fetch renews the lease, so commits it brings would be dropped unseen.",
                     self.push.remote
                 ),
                 instead: String::from(
@@ -333,27 +340,55 @@ impl Pushing<'_> {
         })
     }
 
-    fn renews(&self, ran: &Ran, branch: &str) -> bool {
-        let Some((name, args)) = subcommand(&ran.args) else {
-            return false;
+    fn lease_goes_by(
+        &self,
+        expected: Option<&str>,
+        expected_tip: Option<&str>,
+        tracked: Option<&Tracked>,
+    ) -> anyhow::Result<LeaseGoesBy> {
+        let (Some(expected), Some(tip)) = (expected, expected_tip) else {
+            return Ok(LeaseGoesBy::TheLastFetch);
         };
-        let mut operands = args
+        if tip.starts_with(&expected.to_ascii_lowercase()) {
+            return Ok(LeaseGoesBy::OneCommit);
+        }
+        let named = self.clone.ref_called(expected)?;
+        let is_tracked =
+            named.is_some() && named.as_ref() == tracked.map(|tracked| &tracked.full_name);
+        Ok(if is_tracked {
+            LeaseGoesBy::TheLastFetch
+        } else {
+            LeaseGoesBy::AnotherName
+        })
+    }
+
+    fn is_renewed_before(
+        &self,
+        goes_by: LeaseGoesBy,
+        full_name: &str,
+        tracked: Option<&Tracked>,
+    ) -> anyhow::Result<bool> {
+        let mut fetches = self
+            .before
             .iter()
-            .map(String::as_str)
-            .filter(|word| !word.starts_with('-') && word.parse::<u32>().is_err());
-        match name {
-            "remote" => operands.next() == Some("update"),
-            "fetch" => {
-                let is_of_this_remote = operands
-                    .next()
-                    .is_none_or(|remote| remote == self.push.remote);
-                let mut refspecs = operands.peekable();
-                args.iter().any(|arg| arg == ALL_REMOTES)
-                    || (is_of_this_remote
-                        && (refspecs.peek().is_none()
-                            || refspecs.any(|refspec| refspec.contains(branch))))
+            .flat_map(|ran| [&ran.args, &ran.args_as_sh_splits_them])
+            .filter_map(|args| Fetch::of(args));
+        match goes_by {
+            LeaseGoesBy::OneCommit => Ok(false),
+            LeaseGoesBy::AnotherName => Ok(fetches.next().is_some()),
+            LeaseGoesBy::TheLastFetch => {
+                let lease = Renewed {
+                    remote: &self.push.remote,
+                    full_name,
+                    tracked_as: tracked.map(|tracked| tracked.full_name.as_str()),
+                };
+                for fetch in fetches {
+                    if fetch.renews(&lease, &self.clone)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
             }
-            _ => false,
         }
     }
 

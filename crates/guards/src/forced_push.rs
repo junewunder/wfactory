@@ -1,4 +1,5 @@
 mod clone;
+mod fetched;
 mod judged;
 mod words;
 

@@ -252,21 +252,101 @@ fn a_lease_that_cannot_be_judged_is_refused_with_what_to_write_instead() {
 #[test]
 fn a_fetch_in_the_same_call_that_renews_the_lease_is_refused() {
     let clones = Clones::new();
+    clones.git_in("mine", &["fetch", "-q", "origin", "topic"]);
+    clones.git_in("mine", &["config", "remotes.both", "upstream origin"]);
     clones.amend();
     for fetch in [
         "git fetch",
         "git fetch -q origin",
         "git fetch origin topic",
+        "git fetch origin main topic",
+        "git fetch origin '+refs/heads/*:refs/remotes/origin/*'",
+        "git fetch origin 'refs/heads/to*'",
+        "git fetch ../remote '+refs/heads/*:refs/remotes/origin/*'",
+        "git fetch origin \"$BRANCH\"",
+        "git fetch --multiple upstream origin",
+        "git fetch -m upstream origin",
+        "git fetch --all",
+        "git fetch both",
         "git remote update",
+        "git remote update upstream origin",
+        "git pull --rebase",
+        "git pull --rebase origin",
+        "git pull -s ort origin topic",
     ] {
         let command = format!("{fetch} && git rebase origin/main && git push --force-with-lease");
         let reason = clones.refused(&command).reason;
         assert!(reason.contains("renews the lease"), "{command}: {reason}");
     }
-    for passes in ["git fetch origin main", "git fetch upstream"] {
+    for passes in [
+        "git fetch origin main",
+        "git fetch origin topical",
+        "git fetch origin '+refs/heads/ma*:refs/remotes/origin/ma*'",
+        "git fetch upstream",
+        "git fetch --multiple upstream",
+        "git remote update upstream",
+        "git pull --rebase origin main",
+    ] {
         clones.passes(&format!("{passes} && git push --force-with-lease"));
     }
+    let own = clones.git_in("mine", &["rev-parse", "origin/topic"]);
+    let expecting =
+        |expected: &str| format!("git push --force-with-lease=topic:{expected} origin topic");
+    for moves in [
+        "origin/topic",
+        "refs/remotes/origin/topic",
+        "origin/topic~0",
+        "FETCH_HEAD",
+    ] {
+        let command = format!("git fetch && {}", expecting(moves));
+        let reason = clones.refused(&command).reason;
+        assert!(reason.contains("renews the lease"), "{command}: {reason}");
+    }
+    for stays in [&own, &own[..12]] {
+        clones.passes(&format!("git fetch && {}", expecting(stays)));
+    }
+    clones.passes(&format!(
+        "git fetch origin main && {}",
+        expecting("origin/topic")
+    ));
     clones.passes("git push --force-with-lease && git fetch");
+}
+
+#[test]
+fn a_pull_of_the_upstream_branch_renews_the_lease_on_every_branch_of_the_remote() {
+    let clones = Clones::new();
+    let args = ["branch", "-q", "--set-upstream-to=origin/main"];
+    clones.git_in("mine", &args);
+    clones.amend();
+    let command = "git pull --rebase && git push --force-with-lease origin topic";
+    let reason = clones.refused(command).reason;
+    assert!(reason.contains("renews the lease"), "{reason}");
+}
+
+#[test]
+fn a_leased_push_of_a_pattern_is_judged_for_each_branch_it_names() {
+    let every = "'refs/heads/*:refs/heads/*'";
+    let clones = Clones::where_theirs_was_fetched();
+    let refused_for = |command: &str, why: &str| {
+        let reason = clones.refused(command).reason;
+        assert!(reason.contains(why), "{command}: {reason}");
+    };
+    let to_topic = "git push --force-with-lease origin 'refs/heads/to*:refs/heads/to*'";
+    refused_for(to_topic, "\"Explain the login\" by Theirs (");
+    for lease in ["--force-with-lease", "--force-with-lease=main"] {
+        let command = format!("git push {lease} origin {every}");
+        refused_for(&command, "main, the default branch");
+    }
+    let settings = ["config", "remote.origin.push", "refs/heads/*:refs/heads/*"];
+    clones.git_in("mine", &settings);
+    refused_for("git push --force-with-lease", "main, the default branch");
+    clones.git_in("mine", &["checkout", "-q", "--detach"]);
+    clones.git_in("mine", &["branch", "-q", "-D", "main"]);
+    refused_for("git push --force-with-lease", "\"Explain the login\"");
+
+    let clones = Clones::new();
+    clones.amend();
+    clones.passes(to_topic);
 }
 
 #[test]

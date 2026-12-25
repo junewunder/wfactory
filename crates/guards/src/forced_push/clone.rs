@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::git::Git;
 
-const BRANCHES: &str = "refs/heads/";
+pub const BRANCHES: &str = "refs/heads/";
 const REMOTE_BRANCHES: &str = "refs/remotes/";
 const HEAD: &str = "HEAD";
 pub const USUAL_DEFAULTS: [&str; 2] = ["main", "master"];
@@ -17,6 +17,7 @@ pub struct CloneHere<'a> {
 }
 
 pub struct Tracked {
+    pub full_name: String,
     pub short_name: String,
     pub tip: String,
 }
@@ -94,8 +95,28 @@ impl CloneHere<'_> {
                 .strip_prefix(REMOTE_BRANCHES)
                 .unwrap_or(&name)
                 .to_owned(),
+            full_name: name,
             tip,
         }))
+    }
+
+    pub fn ref_called(&self, revision: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .lines(&["rev-parse", "--symbolic-full-name", revision])?
+            .pop())
+    }
+
+    pub fn groups_with(&self, remote: &str) -> anyhow::Result<Vec<String>> {
+        let groups = self
+            .git(&["config", "--get-regexp", r"^remotes\."])
+            .bytes_or_none_at_exit_1()?
+            .unwrap_or_default();
+        Ok(lines_of(&groups)
+            .iter()
+            .filter_map(|line| line.strip_prefix("remotes.")?.split_once(' '))
+            .filter(|(_, remotes)| remotes.split_whitespace().any(|named| named == remote))
+            .map(|(group, _)| group.to_owned())
+            .collect())
     }
 
     pub fn never_had(
@@ -164,9 +185,12 @@ fn mapped_by(refspec: &str, full_name: &str) -> Option<String> {
         .strip_prefix('+')
         .unwrap_or(refspec)
         .split_once(':')?;
-    let Some((before, after)) = from.split_once('*') else {
-        return (from == full_name).then(|| to.to_owned());
-    };
-    let matched = full_name.strip_prefix(before)?.strip_suffix(after)?;
-    Some(to.replacen('*', matched, 1))
+    Some(to.replacen('*', matched(from, full_name)?, 1))
+}
+
+pub fn matched<'a>(pattern: &str, full_name: &'a str) -> Option<&'a str> {
+    match pattern.split_once('*') {
+        Some((before, after)) => full_name.strip_prefix(before)?.strip_suffix(after),
+        None => (pattern == full_name).then_some(""),
+    }
 }
