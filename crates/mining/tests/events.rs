@@ -148,6 +148,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "goals.experiments_unread",
     "goals.list_unread",
     "guard.failed",
+    "guard.packs_not_noted",
     "guard.refusal_not_kept",
     "guard.refusals_unread",
     "hook.failed",
@@ -567,6 +568,10 @@ const WRITERS: &[(&str, Words)] = &[
     (
         "crates/wf/src/factory/words_tests.rs",
         Words::NotKept("a test's own files"),
+    ),
+    (
+        "crates/wf/src/guard/packs.rs",
+        Words::NotKept("the names of the guards in each pack and when each was first there"),
     ),
 ];
 

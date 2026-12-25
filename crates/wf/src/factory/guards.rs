@@ -1,14 +1,26 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
-use jiff::Timestamp;
+use anyhow::Context;
+use clap::ValueEnum;
+use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 use tracker::Acting;
 
+use super::Factory;
 use crate::cli::{AllowArgs, GuardsCommand};
+use crate::describe::first_sentence;
+use crate::guard::packs::DeclaredGuard;
 use crate::guard::refusals::{Allowance, AllowedBy, Refusal, allow};
+use crate::guard::{ALLOWS_ITSELF, Answer, FIRED_EVENT, Guard};
+use crate::hook::App;
+use crate::log_path;
 use crate::output::{Output, Render};
 use crate::up::local_time;
+
+const FIRED_WITHIN: SignedDuration = SignedDuration::from_hours(30 * 24);
+const DROPPED: &str = "dropped";
 
 #[derive(Serialize)]
 struct Allowed {
@@ -55,16 +67,16 @@ impl Render for Allowed {
     }
 }
 
-pub(super) fn guards(
-    command: &GuardsCommand,
+fn allow_one(
+    args: &AllowArgs,
     acting: &Acting,
     state_dir: &Path,
     now: Timestamp,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
-    let GuardsCommand::Allow(AllowArgs {
+    let AllowArgs {
         code, quiet_for, ..
-    }) = command;
+    } = args;
     let allowance = quiet_for.map_or(Allowance::Once, Allowance::QuietFor);
     let by = AllowedBy {
         name: acting.name(),
@@ -73,4 +85,204 @@ pub(super) fn guards(
     let refusal = allow(state_dir, code, allowance, by, now)?;
     out.show(&Allowed::of(refusal, quiet_for.is_some()))?;
     Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Serialize)]
+struct GuardsShown {
+    guards: Vec<GuardShown>,
+    #[serde(skip)]
+    in_no_app: Vec<String>,
+    #[serde(skip)]
+    has_no_guard: bool,
+}
+
+#[derive(Serialize)]
+struct GuardShown {
+    guard: String,
+    stops: String,
+    answer: String,
+    dropped: bool,
+    softened: bool,
+    packs: Vec<String>,
+    by_wf: bool,
+    new_until: Option<Timestamp>,
+    fired_in_30_days: usize,
+    apps: Vec<String>,
+}
+
+impl GuardShown {
+    fn heading(&self) -> String {
+        let mut marks = Vec::new();
+        if self.dropped {
+            marks.push(String::from(DROPPED));
+        }
+        if let Some(until) = self.new_until {
+            marks.push(format!("new until {}", local_time(until)));
+        }
+        if marks.is_empty() {
+            self.guard.clone()
+        } else {
+            format!("{} ({})", self.guard, marks.join(", "))
+        }
+    }
+
+    fn answers(&self) -> String {
+        if self.dropped {
+            String::from("nothing, since the factory drops it")
+        } else if self.softened {
+            format!("{}, softened by the factory", self.answer)
+        } else {
+            self.answer.clone()
+        }
+    }
+
+    fn comes_from(&self) -> String {
+        match self.packs.as_slice() {
+            [] if self.by_wf => String::from("wf, beside any other guard"),
+            [] => String::from("the factory's own"),
+            [pack] => format!("the pack {pack}"),
+            packs => format!("the packs {}", packs.join(", ")),
+        }
+    }
+
+    fn lines(&self) -> String {
+        let fired = match self.fired_in_30_days {
+            0 => String::from("never"),
+            1 => String::from("once"),
+            times => format!("{times} times"),
+        };
+        let apps = if self.apps.is_empty() {
+            String::from("no app")
+        } else {
+            self.apps.join(", ")
+        };
+        format!(
+            "{}\n  stops    {}\n  answer   {}\n  from     {}\n  fired    {fired} in the last 30 days\n  holds in {apps}",
+            self.heading(),
+            self.stops,
+            self.answers(),
+            self.comes_from(),
+        )
+    }
+}
+
+impl Render for GuardsShown {
+    fn human(&self) -> String {
+        if self.has_no_guard {
+            return String::from(
+                "This factory has no guard: name a pack with Factory::guard_pack, or declare one with Factory::guard.",
+            );
+        }
+        let mut parts: Vec<String> = self.guards.iter().map(GuardShown::lines).collect();
+        if !self.in_no_app.is_empty() {
+            parts.push(format!(
+                "No guard holds in {}: this checkout has no hook of this factory for it, which mcp --install writes.",
+                self.in_no_app.join(" or ")
+            ));
+        }
+        parts.join("\n\n")
+    }
+}
+
+fn times_fired(state_dir: &Path, now: Timestamp) -> anyhow::Result<BTreeMap<String, usize>> {
+    let log = log_path(state_dir);
+    let mut fired = BTreeMap::new();
+    if !log.exists() {
+        return Ok(fired);
+    }
+    let since = now.checked_sub(FIRED_WITHIN)?;
+    let events = logdb::Reader::open(&log, None)
+        .and_then(|reader| {
+            reader.events(&logdb::Filter {
+                name: Some(FIRED_EVENT.to_owned()),
+                since_micros: Some(since.as_microsecond()),
+                limit: u32::MAX,
+                ..logdb::Filter::default()
+            })
+        })
+        .with_context(|| format!("cannot read the log at {}", log.display()))?;
+    for event in events {
+        if let Some(guard) = event.fields["guard"].as_str() {
+            *fired.entry(guard.to_owned()).or_default() += 1;
+        }
+    }
+    Ok(fired)
+}
+
+impl Factory {
+    pub(super) fn guards_command(
+        &self,
+        command: &GuardsCommand,
+        acting: &Acting,
+        state_dir: &Path,
+        now: Timestamp,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        match command {
+            GuardsCommand::Allow(args) => allow_one(args, acting, state_dir, now, out),
+            GuardsCommand::List => {
+                out.show(&self.guards_shown(state_dir, now)?)?;
+                Ok(ExitCode::SUCCESS)
+            }
+        }
+    }
+
+    fn guards_shown(&self, state_dir: &Path, now: Timestamp) -> anyhow::Result<GuardsShown> {
+        let fired = times_fired(state_dir, now)?;
+        let seen = self.guards.note_what_is_new(state_dir, now)?;
+        let top = crate::logging::toplevel_by_files_or_git();
+        let hooked = top
+            .zip(self.install().ok())
+            .map(|(top, install)| install.apps_asked_before_a_tool(&top))
+            .unwrap_or_default();
+        let shown = |guard: &Guard, answer: Answer, from: Option<&DeclaredGuard>| {
+            let dropped = from.is_some_and(|declared| self.guards.is_dropped(declared));
+            GuardShown {
+                guard: guard.name.clone(),
+                stops: first_sentence(&guard.advice.reason),
+                answer: answer.to_string(),
+                dropped,
+                softened: from.is_some_and(|declared| self.guards.is_softened(declared)),
+                packs: from.map_or_else(Vec::new, |declared| declared.packs.clone()),
+                by_wf: from.is_none(),
+                new_until: from.and_then(|declared| seen.new_until(declared, now)),
+                fired_in_30_days: fired.get(&guard.name).copied().unwrap_or_default(),
+                apps: if dropped {
+                    Vec::new()
+                } else {
+                    hooked.iter().map(App::to_string).collect()
+                },
+            }
+        };
+        let mut guards: Vec<GuardShown> = self
+            .guards
+            .all()
+            .iter()
+            .map(|declared| {
+                let answer = if self.guards.is_softened(declared) {
+                    Answer::Warn
+                } else {
+                    declared.guard.answer
+                };
+                shown(&declared.guard, answer, Some(declared))
+            })
+            .collect();
+        let of_wf = self.guards_and_the_one_on_allowing();
+        guards.extend(
+            of_wf
+                .iter()
+                .map(|held| &held.guard)
+                .filter(|guard| guard.name == ALLOWS_ITSELF)
+                .map(|guard| shown(guard, guard.answer, None)),
+        );
+        Ok(GuardsShown {
+            has_no_guard: guards.is_empty(),
+            in_no_app: App::value_variants()
+                .iter()
+                .filter(|app| !hooked.contains(app))
+                .map(App::to_string)
+                .collect(),
+            guards,
+        })
+    }
 }

@@ -1565,6 +1565,7 @@ dependencies = [
 name = "starter"
 version = "0.1.0"
 dependencies = [
+ "guards",
  "same-features",
  "serde_json",
  "store",

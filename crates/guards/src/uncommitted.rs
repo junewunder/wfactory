@@ -704,7 +704,7 @@ impl LostHere {
             answer: Answer::Refuse,
             advice: Advice {
                 reason: format!(
-                    "Not run: the untracked files it may remove in {} hold {} MB, and wf copies at most {} MB before git removes them. The largest: {}.",
+                    "The untracked files it may remove in {} hold {} MB, and wf copied none of them, since it copies at most {} MB before git removes them. The largest: {}.",
                     top.display(),
                     megabytes(whole),
                     megabytes(MOST_UNTRACKED_BYTES),

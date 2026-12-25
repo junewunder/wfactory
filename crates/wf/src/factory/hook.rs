@@ -13,8 +13,9 @@ use crate::cli::{Global, HookArgs};
 use crate::commands::DATABASE_FILE;
 use crate::describe::wf_tools;
 use crate::first_look::work_tree::WorkTree;
+use crate::guard::packs::InForce;
 use crate::guard::refusals::Settled;
-use crate::guard::{self, Asked as AskedOf, Guard, Judging, LooksAgain};
+use crate::guard::{self, Asked as AskedOf, Guard, Judging, LooksAgain, Pack};
 use crate::hook::branch_news::{self, BRANCH_NEWS, Work};
 use crate::hook::checked_line;
 use crate::hook::hearing::{self, Ask, Failure, Hearing, Hooked, Said, Surroundings};
@@ -101,12 +102,27 @@ impl Factory {
     }
 
     pub fn guard(mut self, guard: Guard) -> Factory {
-        self.guards.push(guard);
+        self.guards.add(guard);
+        self
+    }
+
+    pub fn guard_pack(mut self, pack: Pack) -> Factory {
+        self.guards.add_pack(pack);
+        self
+    }
+
+    pub fn drops_guard(mut self, name: &str) -> Factory {
+        self.guards.drop_one(name);
+        self
+    }
+
+    pub fn softens_guard(mut self, name: &str) -> Factory {
+        self.guards.soften_one(name);
         self
     }
 
     pub fn guards(&self) -> &[Guard] {
-        &self.guards
+        self.guards.in_force()
     }
 
     pub fn hook_limits(mut self, limits: Limits) -> Factory {
@@ -184,7 +200,7 @@ impl Factory {
     pub(super) fn answer_hook(&self, args: &HookArgs, global: &Global) -> ExitCode {
         let in_a_lane = std::env::var_os(lane::WF_UNIT).is_some();
         let answers_nothing =
-            self.hooks.is_empty() && self.guards.is_empty() && self.start_lines.is_empty();
+            self.hooks.is_empty() && self.guards().is_empty() && self.start_lines.is_empty();
         let reply = Arc::new(Reply::to(args.app));
         if in_a_lane && answers_nothing {
             reply.give_once(&[]);
@@ -299,6 +315,9 @@ impl Factory {
                 log_start_text(start_text);
             }
             judged.log(&event, &settled, state_dir);
+            if matches!(event.moment, Moment::SessionStarts(_)) {
+                self.guards.note_or_log(state_dir, clock());
+            }
             log(&hearing, limit);
             standings.note(&hearing.said, clock());
             Ok(ExitCode::SUCCESS)
@@ -316,8 +335,8 @@ impl Factory {
                 .is_some_and(|(install, top)| install.has_cursors_own_hooks(&top))
     }
 
-    fn guards_and_the_one_on_allowing(&self) -> Vec<Guard> {
-        if self.guards.is_empty() {
+    pub(super) fn guards_and_the_one_on_allowing(&self) -> Vec<InForce> {
+        if self.guards().is_empty() {
             return Vec::new();
         }
         let runs = os::executable().ok();
@@ -329,13 +348,16 @@ impl Factory {
             .into_iter()
             .flatten()
             .collect();
-        let on_allowing = guard::that_only_a_person_allows(&programs);
-        self.guards.iter().cloned().chain([on_allowing]).collect()
+        let on_allowing = InForce {
+            guard: guard::that_only_a_person_allows(&programs),
+            softened: false,
+        };
+        self.guards.to_judge().chain([on_allowing]).collect()
     }
 
     fn judge<'g>(
         &self,
-        guards: &'g [Guard],
+        guards: &'g [InForce],
         event: &Arc<Event>,
         global: &Global,
         limit: Duration,
@@ -356,7 +378,7 @@ impl Factory {
         let issue_queues = self.issue_queues();
         let memory_reserve = *self.memory_reserve;
         let offers = self.tools_offered();
-        let guards = self.guards.clone();
+        let guards = self.guards.in_force().to_vec();
         move |state_dir| Surroundings {
             state_dir,
             root: crate::logging::toplevel_by_files_or_git(),

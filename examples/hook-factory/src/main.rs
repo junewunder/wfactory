@@ -5,7 +5,7 @@ use guides::{EveryGuide, ForUnits, Given, WithInstructions};
 use together::{Notes, Session};
 use wf::clap::{Arg, ArgMatches, Command};
 use wf::first_look::{self, changed_before};
-use wf::guard::{self, Advice, CommandLine, Example, Examples, Guard, Pattern};
+use wf::guard::{self, Advice, CommandLine, Example, Examples, Guard, Pack, Pattern};
 use wf::hook::{Answer, App, Event, Handler, Limits, Moment, Step};
 use wf::last_look;
 use wf::start::{LEFT, Says, Start, StartLine};
@@ -140,6 +140,18 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = match std::env::var("HOOK_PACKS") {
+        Ok(packs) => with_packs(factory, &packs),
+        Err(_) => factory,
+    };
+    let factory = match std::env::var("HOOK_DROPS_GUARD") {
+        Ok(name) => factory.drops_guard(&name),
+        Err(_) => factory,
+    };
+    let factory = match std::env::var("HOOK_SOFTENS_GUARD") {
+        Ok(name) => factory.softens_guard(&name),
+        Err(_) => factory,
+    };
     let factory = match std::env::var("HOOK_LIMIT_MS").map(|text| text.parse()) {
         Ok(Ok(millis)) => {
             let limit = SignedDuration::from_millis(millis);
@@ -166,6 +178,20 @@ fn main() -> ExitCode {
     } else {
         factory.main(wf::revision!())
     }
+}
+
+fn with_packs(factory: Factory, packs: &str) -> Factory {
+    packs.split(',').fold(factory, |factory, pack| {
+        let (name, guards) = pack.split_once('=').unwrap_or((pack, ""));
+        factory.guard_pack(Pack {
+            name: name.to_owned(),
+            guards: declared_guards()
+                .into_iter()
+                .chain(::guards::all())
+                .filter(|guard| guards.split('+').any(|named| named == guard.name))
+                .collect(),
+        })
+    })
 }
 
 struct Handbook;

@@ -1,3 +1,4 @@
+pub(crate) mod packs;
 mod past;
 pub(crate) mod refusals;
 
@@ -11,6 +12,7 @@ use anyhow::Context;
 use globset::GlobBuilder;
 use jiff::Timestamp;
 
+use self::packs::InForce;
 use self::refusals::{RefusedCall, Settled};
 use crate::hand::Hand;
 use crate::hook::hearing::{Ask, Asking, Failure};
@@ -21,10 +23,14 @@ use crate::report::shell::{
     everything_ran_in_the_past_from, pipelines,
 };
 
+pub use self::packs::Pack;
 pub use self::past::{CheckoutsThen, InThePast};
 pub use self::refusals::{DIR as REFUSALS_DIR, KeptRefusals, forget_refusals, kept_refusals};
 
-const ALLOWS_ITSELF: &str = "allows-itself";
+pub(crate) const FIRED_EVENT: &str = "guard.fired";
+const SOFTENED: &str =
+    "The call goes through: this guard would refuse it, but the factory has it only warn.";
+pub(crate) const ALLOWS_ITSELF: &str = "allows-itself";
 
 pub type LooksAgain = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<Found>>;
 
@@ -293,11 +299,21 @@ fn unless_it_panics<T>(run: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Resul
 struct Fired<'g> {
     guard: &'g Guard,
     found: Found,
+    would_refuse_unsoftened: bool,
 }
 
 impl Fired<'_> {
     fn refuses(&self) -> bool {
         self.found.answer == Answer::Refuse
+    }
+
+    fn words(&self, call_goes_through: bool) -> String {
+        let Advice { reason, instead } = &self.found.advice;
+        if self.would_refuse_unsoftened && call_goes_through {
+            format!("{SOFTENED} {reason} {instead}")
+        } else {
+            format!("{reason} {instead}")
+        }
     }
 }
 
@@ -372,14 +388,14 @@ pub(crate) struct Judged<'g> {
 }
 
 pub(crate) struct Judging<'g> {
-    guards: &'g [Guard],
+    guards: &'g [InForce],
     asking: Asking<Option<Found>>,
     limit: Duration,
 }
 
 impl<'g> Judging<'g> {
     pub(crate) fn all_at_once<L>(
-        guards: &'g [Guard],
+        guards: &'g [InForce],
         event: &Arc<Event>,
         look_again: L,
         limit: Duration,
@@ -392,7 +408,7 @@ impl<'g> Judging<'g> {
             _ => &[],
         };
         let answer_by = os::call_began() + limit;
-        let asked = guards.iter().map(|guard| {
+        let asked = guards.iter().map(|InForce { guard, .. }| {
             let name = guard.name.clone();
             let (guard, event, look_again) = (guard.clone(), Arc::clone(event), look_again.clone());
             let ask: Ask<Option<Found>> =
@@ -412,10 +428,20 @@ impl<'g> Judging<'g> {
             broken: Vec::new(),
             limit: self.limit,
         };
-        for (guard, said) in self.guards.iter().zip(self.asking.said()) {
+        for (InForce { guard, softened }, said) in self.guards.iter().zip(self.asking.said()) {
             match said.answer {
                 Ok(None) => {}
-                Ok(Some(found)) => judged.fired.push(Fired { guard, found }),
+                Ok(Some(mut found)) => {
+                    let would_refuse_unsoftened = *softened && found.answer == Answer::Refuse;
+                    if would_refuse_unsoftened {
+                        found.answer = Answer::Warn;
+                    }
+                    judged.fired.push(Fired {
+                        guard,
+                        found,
+                        would_refuse_unsoftened,
+                    });
+                }
                 Err(failure) => judged.broken.push(Broken { guard, failure }),
             }
         }
@@ -450,9 +476,10 @@ impl Judged<'_> {
     }
 
     pub(crate) fn answer(&self, settled: &Settled, factory: &str) -> hook::Answer {
+        let is_refused = self.heard(settled).any(Fired::refuses);
         let words: Vec<String> = self
             .heard(settled)
-            .map(|Fired { found, .. }| format!("{} {}", found.advice.reason, found.advice.instead))
+            .map(|fired| fired.words(!is_refused))
             .chain(
                 settled
                     .code
@@ -464,7 +491,7 @@ impl Judged<'_> {
             return hook::Answer::Nothing;
         }
         let words = words.join("\n\n");
-        if self.heard(settled).any(Fired::refuses) {
+        if is_refused {
             hook::Answer::Refusal(words)
         } else {
             hook::Answer::ForAgent(words)
@@ -484,7 +511,7 @@ impl Judged<'_> {
                 );
             }
         }
-        for Fired { guard, found } in self.heard(settled) {
+        for Fired { guard, found, .. } in self.heard(settled) {
             let answer: &str = found.answer.into();
             tracing::info!(
                 name: "guard.fired",

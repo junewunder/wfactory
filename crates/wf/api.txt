@@ -816,6 +816,8 @@ field guard::Guard::name: String
 field guard::Guard::stops: guard::Pattern
 field guard::KeptRefusals::file: std::path::PathBuf
 field guard::KeptRefusals::session: String
+field guard::Pack::guards: Vec<guard::Guard>
+field guard::Pack::name: String
 field guard::Pattern::Edits::0: Vec<String>
 field guard::Pattern::Runs::0: Vec<guard::CommandLine>
 field guard::Pattern::Where::0: fn(&guard::Asked<'_>) -> bool
@@ -2312,6 +2314,7 @@ fn Factory::checks_run_again(self, u32) -> Factory, in impl Factory
 fn Factory::command(self, clap::Command, CommandFn) -> Factory, in impl Factory
 fn Factory::command_with_exit_code(self, clap::Command, u8, ExitCodeFn) -> Factory, in impl Factory
 fn Factory::deletes_landed_remote_branches_every(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::drops_guard(self, &str) -> Factory, in impl Factory
 fn Factory::env(self, &str, &str) -> Factory, in impl Factory
 fn Factory::every(self, &str, jiff::SignedDuration, EveryFn) -> Factory, in impl Factory
 fn Factory::expects(self, &str, jiff::SignedDuration) -> Factory, in impl Factory
@@ -2319,6 +2322,7 @@ fn Factory::fetches_the_branch_every(self, jiff::SignedDuration) -> Factory, in 
 fn Factory::gh(self, Gh) -> Factory, in impl Factory
 fn Factory::ground_rules(self, &str) -> Factory, in impl Factory
 fn Factory::guard(self, guard::Guard) -> Factory, in impl Factory
+fn Factory::guard_pack(self, guard::Pack) -> Factory, in impl Factory
 fn Factory::guards(&self) -> &[guard::Guard], in impl Factory
 fn Factory::has_hook(&self, &str) -> bool, in impl Factory
 fn Factory::holds_messages_in(self, impl Fn() -> Option<QuietHours> + Send + Sync + 'static) -> Factory, in impl Factory
@@ -2371,6 +2375,7 @@ fn Factory::scope(self, Scope) -> Factory, in impl Factory
 fn Factory::scope_of(self, ScopeOf) -> Factory, in impl Factory
 fn Factory::sends_messages_with(self, impl Fn(&Message) -> Result<(), String> + Send + Sync + 'static) -> Factory, in impl Factory
 fn Factory::session_tools(self, bool) -> Factory, in impl Factory
+fn Factory::softens_guard(self, &str) -> Factory, in impl Factory
 fn Factory::stack_lander(self, RunCheck, &str) -> Factory, in impl Factory
 fn Factory::stack_lander_checks_reused_conflicts_with(self, RunCheck) -> Factory, in impl Factory
 fn Factory::stack_lander_keeps_at_most(self, u64) -> Factory, in impl Factory
@@ -3323,6 +3328,7 @@ impl Clone for guard::Found
 impl Clone for guard::Guard
 impl Clone for guard::InThePast
 impl Clone for guard::KeptRefusals
+impl Clone for guard::Pack
 impl Clone for guard::Pattern
 impl Clone for hook::Answer
 impl Clone for hook::App
@@ -5099,6 +5105,7 @@ impl std::fmt::Debug for guard::Found
 impl std::fmt::Debug for guard::Guard
 impl std::fmt::Debug for guard::InThePast
 impl std::fmt::Debug for guard::KeptRefusals
+impl std::fmt::Debug for guard::Pack
 impl std::fmt::Debug for guard::Pattern
 impl std::fmt::Debug for hook::Answer
 impl std::fmt::Debug for hook::App
@@ -5673,6 +5680,7 @@ struct guard::Examples, open
 struct guard::Found, open
 struct guard::Guard, open
 struct guard::KeptRefusals, open
+struct guard::Pack, open
 struct hook::Call, open
 struct hook::Event, open
 struct hook::Limits, open

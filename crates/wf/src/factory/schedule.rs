@@ -77,7 +77,7 @@ impl Factory {
                     self.tools_offered(),
                     self.owner_jobs.clone(),
                     self.issue_queues(),
-                    self.guards.clone(),
+                    self.guards.in_force().to_vec(),
                 );
                 let factory = self.name.clone();
                 let run = by_hand.taken.clone();

@@ -4,13 +4,15 @@ use serde_json::{Map, Value, json};
 
 use super::json_in_place::{Form, Unfit};
 use super::{HOOK_LAUNCHER, HOOK_LAUNCHER_MARK, Install, Planned, Written, read_json_object};
+use crate::hook::App;
 
 pub const CLAUDE_SETTINGS: &str = ".claude/settings.json";
 pub const CODEX_HOOKS: &str = ".codex/hooks.json";
+const BEFORE_A_TOOL: &str = "PreToolUse";
 const CLAUDE_EVENTS: [&str; 7] = [
     "SessionStart",
     "UserPromptSubmit",
-    "PreToolUse",
+    BEFORE_A_TOOL,
     "PostToolUse",
     "PostToolUseFailure",
     "Stop",
@@ -18,10 +20,11 @@ const CLAUDE_EVENTS: [&str; 7] = [
 ];
 
 pub(super) const CURSOR_HOOKS: &str = ".cursor/hooks.json";
+const CURSOR_BEFORE_A_TOOL: &str = "preToolUse";
 const CURSOR_EVENTS: [&str; 7] = [
     "sessionStart",
     "beforeSubmitPrompt",
-    "preToolUse",
+    CURSOR_BEFORE_A_TOOL,
     "postToolUse",
     "postToolUseFailure",
     "stop",
@@ -29,10 +32,11 @@ const CURSOR_EVENTS: [&str; 7] = [
 ];
 const CURSOR_FORMAT_VERSION: u32 = 1;
 pub(super) const GEMINI_SETTINGS: &str = ".gemini/settings.json";
+const GEMINI_BEFORE_A_TOOL: &str = "BeforeTool";
 const GEMINI_EVENTS: [&str; 6] = [
     "SessionStart",
     "BeforeAgent",
-    "BeforeTool",
+    GEMINI_BEFORE_A_TOOL,
     "AfterTool",
     "AfterAgent",
     "SessionEnd",
@@ -102,6 +106,24 @@ impl Install {
             "\"$(git rev-parse --show-toplevel)/{}\"",
             self.hook_launcher_path().display()
         )
+    }
+
+    pub(crate) fn apps_asked_before_a_tool(&self, top: &Path) -> Vec<App> {
+        let that_copilot_can_run = HookFile {
+            launchers: vec![self.claude_launcher()],
+            ..self.claude_hooks()
+        };
+        [
+            (App::ClaudeCode, self.claude_hooks(), BEFORE_A_TOOL),
+            (App::Codex, self.codex_hooks(), BEFORE_A_TOOL),
+            (App::Copilot, that_copilot_can_run, BEFORE_A_TOOL),
+            (App::Cursor, self.cursor_hooks(), CURSOR_BEFORE_A_TOOL),
+            (App::Gemini, self.gemini_hooks(), GEMINI_BEFORE_A_TOOL),
+        ]
+        .into_iter()
+        .filter(|(_, file, event)| file.is_asked_at(event, top))
+        .map(|(app, _, _)| app)
+        .collect()
     }
 
     pub(super) fn codex_hook(&self) -> Value {
@@ -225,6 +247,23 @@ impl HookFile {
             done.push(one);
         }
         Ok((text, all_told(&done)))
+    }
+
+    fn is_asked_at(&self, event: &str, top: &Path) -> bool {
+        let text = std::fs::read_to_string(top.join(self.path)).unwrap_or_default();
+        let Ok(Some(Value::Array(listed))) =
+            Form::JsonWithComments.value_at(&text, &["hooks", event])
+        else {
+            return false;
+        };
+        match self.listed {
+            Listed::Directly { .. } => listed.iter().any(|hook| self.is_own(hook)),
+            Listed::InGroups => listed
+                .iter()
+                .filter_map(|group| group["hooks"].as_array())
+                .flatten()
+                .any(|hook| self.is_own(hook)),
+        }
     }
 
     pub(super) fn are_all_there_are_in(&self, top: &Path) -> bool {

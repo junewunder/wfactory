@@ -119,7 +119,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 2. **Remove work from the session.**
    Leave exploration of the checkout to the agent: repeated searches for different symbols are often useful work.
    Start with what is missing from the checkout and with decisions that depend on other sessions.
-   Create the crate with `cargo run -p starter --bin write-factory -- REPO NAME --git URL --rev REV` in a checkout of wfactory, run the `install` and `mcp --install` it prints, and replace its samples with the repo's own:
+   Create the crate with `cargo run -p starter --bin write-factory -- REPO NAME --git URL --rev REV` in a checkout of wfactory, run the `install` and `mcp --install` it prints, keep its everyday guards, and replace its other samples with the repo's own:
    - an assignment spread across a tracker and its discussion → `cx.gather`, given to sessions through `Ask::read_first`;
    - a lookup of something the agent cannot get locally → `Factory::tool`;
    - several `gh` calls to learn why a pull request is not merged → `pulls::register` of `crates/pulls`;
@@ -127,7 +127,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    - a heavy command → a `Run` in `Ask::may_start`, and `Factory::owner_job` for an owner's session;
    - a slow command whose result depends only on its inputs → `wf::Cache`, as in `examples/cache-factory`;
    - a mistake sessions repeat → a check whose message names the fix;
-   - one kind of command or edit to stop before it runs → `Factory::guard`, with ready ones in `crates/guards`;
+   - one kind of command or edit to stop before it runs → `Factory::guard_pack` with a pack of `guards::packs`, or `Factory::guard` for one of the repo's own;
    - what a session must know when it changes certain files → a guide, with `guides::register` of `crates/guides`;
    - something to tell at a set moment in every session → `Factory::on_hook`, as in `examples/hook-factory`, or `Factory::start_line`;
    - which files each session changed, and what one did that nobody remembers → `crates/together` and `crates/recaps`;
@@ -167,6 +167,19 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Then see whether the detour is gone.
 
 To move a factory to a newer wf later, run `<factory> update`.
+
+### Whether a rule is a guard, a check or a guide
+
+Ask when the mistake can be seen, and what it costs by then.
+
+- **A guard** is for a call that does its harm as it runs, such as one that discards uncommitted work.
+  The call, or a quick look at the state, must tell wrong from right, and the refusal must name a way that works.
+  Let it warn where the call is sometimes right, and refuse where it hardly ever is.
+- **A check** is for a mistake that shows in the files and can still be mended there.
+  It judges the result whoever made it, where a guard sees only calls of sessions with hooks and misses what a script does.
+  When both could hold a rule, take the check; one that is also costly at once can have both.
+- **A guide** is for what no command can judge: why a part is built as it is, or what to weigh.
+  It stops nothing, so never leave a rule that must hold to a guide alone.
 
 ## Where an owner's session gets less
 
