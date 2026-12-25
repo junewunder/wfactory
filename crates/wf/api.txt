@@ -2285,6 +2285,7 @@ fn Factory::gh(self, Gh) -> Factory, in impl Factory
 fn Factory::ground_rules(self, &str) -> Factory, in impl Factory
 fn Factory::guard(self, guard::Guard) -> Factory, in impl Factory
 fn Factory::guards(&self) -> &[guard::Guard], in impl Factory
+fn Factory::has_hook(&self, &str) -> bool, in impl Factory
 fn Factory::holds_messages_in(self, impl Fn() -> Option<QuietHours> + Send + Sync + 'static) -> Factory, in impl Factory
 fn Factory::holds_takes_while_paused(self, bool) -> Factory, in impl Factory
 fn Factory::hook_limits(self, hook::Limits) -> Factory, in impl Factory

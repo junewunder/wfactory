@@ -220,7 +220,7 @@ mod tests {
         ("updates_with", |f| f.updates_with("mend")),
     ];
 
-    const LEAVES_NO_TRACE: [&str; 1] = ["rehearsed"];
+    const LEAVES_NO_TRACE: &[&str] = &["has_hook", "rehearsed"];
 
     #[test]
     fn a_call_that_leaves_no_trace_in_the_factory_is_listed_and_said_to_be_unknown() {

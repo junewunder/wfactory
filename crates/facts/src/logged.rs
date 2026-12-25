@@ -22,7 +22,9 @@ const REFUSED_BEFORE_THERE_WERE_GUARDS: &str = "shell.refused";
 const GUARD_THAT_REFUSES_IT_NOW: &str = "offered";
 const REFUSED: &str = "refusal";
 const TOLD_THE_AGENT: &str = "for_agent";
-const TELL_NO_GUIDE_BY_ANSWERING: [&str; 2] = [wf::start::START_TEXT, guides::NAME];
+pub const GUIDES: &str = "guides";
+pub const GUIDES_AFTER_SHELL: &str = "guides-after-shell";
+const TELL_NO_GUIDE_BY_ANSWERING: &[&str] = &[wf::start::START_TEXT, GUIDES, GUIDES_AFTER_SHELL];
 const CLAUDE: &str = "claude";
 
 const HOOKS_HEARD: &str = "

@@ -33,11 +33,19 @@ pub const NAME: &str = "together";
 pub const HANDLER: Handler = Handler::WithoutStore(note);
 
 pub fn register(factory: Factory) -> Factory {
+    if factory.has_hook(NAME) {
+        return factory;
+    }
     factory.on_hook_where(NAME, is_concerned_by, HANDLER)
 }
 
 pub fn may_change_files(app: App, call: &Call) -> bool {
     command::may_change_files(app, call)
+}
+
+pub fn looks_after(event: &Event) -> bool {
+    matches!(&event.moment, Moment::AfterTool { call, .. } if may_change_files(event.app, call))
+        && !is_of_a_lane(event)
 }
 
 fn is_concerned_by(event: &Event, state_dir: &StateDir) -> bool {
@@ -94,7 +102,9 @@ fn note(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
     Ok(Answer::Nothing)
 }
 
-static LOOKED: Mutex<Option<(Event, Vec<Changed>)>> = Mutex::new(None);
+type Seen = Result<Vec<Changed>, String>;
+
+static LOOKED: Mutex<Option<(Event, Seen)>> = Mutex::new(None);
 
 pub fn changed_by_this_call<S>(event: &Event, hand: &Hand<'_, S>) -> anyhow::Result<Vec<Changed>> {
     let Moment::AfterTool { call, ended } = &event.moment else {
@@ -104,14 +114,12 @@ pub fn changed_by_this_call<S>(event: &Event, hand: &Hand<'_, S>) -> anyhow::Res
         return Ok(Vec::new());
     }
     let mut looked = LOOKED.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((of, changed)) = &*looked
-        && of == event
-    {
-        return Ok(changed.clone());
-    }
-    let changed = after(event, call, ended, hand)?;
-    *looked = Some((event.clone(), changed.clone()));
-    Ok(changed)
+    let seen = match looked.take() {
+        Some((of, seen)) if of == *event => seen,
+        _ => after(event, call, ended, hand).map_err(|error| format!("{error:#}")),
+    };
+    *looked = Some((event.clone(), seen.clone()));
+    seen.map_err(anyhow::Error::msg)
 }
 
 fn after<S>(

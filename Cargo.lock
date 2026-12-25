@@ -334,7 +334,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "guides",
  "jiff",
  "jobs",
  "lane",
@@ -536,6 +535,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "facts",
  "globset",
  "jiff",
  "lane",
@@ -546,6 +546,7 @@ dependencies = [
  "shell-cases",
  "store",
  "tempfile",
+ "together",
  "toml",
  "tracing",
  "wf",
