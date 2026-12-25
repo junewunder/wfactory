@@ -19,7 +19,7 @@ enum GuideCommand {
     Check,
     #[command(
         about = "Show which attempts were offered each guide, which opened it and how often a hook delivered it",
-        after_help = "An attempt counts once per guide, across all its sessions. A Read or a shell command that reads the gathered guide file counts as an open. This includes commands passed to sh, bash or zsh with -c or -lc. Each delivery by an edit hook counts separately, even when the attempt had no offer, and also in a session with no unit. A guide the log names and this checkout does not have is shown without its cue."
+        after_help = "An attempt counts once per guide, across all its sessions. A Read or a shell command that reads or searches the gathered guide file counts as an open. This includes commands passed to sh, bash or zsh with -c or -lc. Each delivery by an edit hook counts separately, even when the attempt had no offer, and also in a session with no unit. A guide the log names and this checkout does not have is shown without its cue."
     )]
     Used {
         #[arg(

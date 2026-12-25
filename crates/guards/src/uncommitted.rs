@@ -56,6 +56,8 @@ pub fn guard() -> Guard {
                 "git rm -rf old",
                 "git clean -fd -ename",
                 "bash -c 'git clean -fdx'",
+                "!(git reset --hard)",
+                "((git reset --hard) || true)",
             ]
             .map(Example::runs)
             .into(),
@@ -621,6 +623,7 @@ impl LostHere {
             args,
             paths_named: Vec::new(),
             read_from: Vec::new(),
+            code: None,
         };
         let call = what_git_would_do(&widest, top)?;
         let Some(Does::Acts(acts)) = call.map(|call| call.does) else {

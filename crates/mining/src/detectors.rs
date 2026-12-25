@@ -1,5 +1,5 @@
 use serde_json::Value;
-use wf::report::shell::{InlineScript, Pipeline, Simple, normalize_code};
+use wf::report::shell::{InlineScript, Pipeline, Ran, Simple, everything_ran, normalize_code};
 use wf::report::{BASH_TOOL, GREP_TOOL, READ_TOOL, Step, read_path};
 
 use crate::assignment::rereads;
@@ -170,13 +170,15 @@ fn reads(calls: &Calls, call: &Call) -> Vec<String> {
     let by_tool = (call.logged.tool == READ_TOOL)
         .then(|| read_path(&call.logged.input))
         .flatten();
-    call.pipelines_besides_submit
-        .iter()
-        .flat_map(|pipeline| &pipeline.commands)
-        .flat_map(Simple::reads)
-        .chain(by_tool)
-        .map(|path| calls.in_work_tree(call, &path))
-        .collect()
+    everything_ran(
+        &call.pipelines_besides_submit,
+        calls.variables_given_to_the_shell(),
+    )
+    .iter()
+    .flat_map(Ran::reads)
+    .chain(by_tool)
+    .map(|path| calls.in_work_tree(call, &path))
+    .collect()
 }
 
 fn jobs_directory_searches(calls: &Calls, call: &Call) -> Vec<String> {
@@ -212,4 +214,144 @@ fn requests(_: &Calls, call: &Call) -> Vec<String> {
         })
         .into_iter()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use lane::IssueRef;
+    use shell_cases::{FILE, RUN, SHELL_CASES};
+    use wf::report::{LoggedCall, SessionKey, Step};
+
+    use super::*;
+    use crate::calls::{Session, StateLog, call_of};
+    use crate::offers::{NamedCommand, Offered};
+
+    const SESSION: Session = Session {
+        key: SessionKey::OfUnit {
+            unit: 1,
+            attempt: 1,
+            job: None,
+        },
+        step: Step::Session,
+        run: 0,
+    };
+    const OFFERED: &str = "just gate";
+
+    fn calls() -> (tempfile::TempDir, Calls) {
+        let state = tempfile::tempdir().unwrap();
+        wf::add_unit(state.path(), "one", "", "fix").unwrap();
+        let (layer, guard) = logdb::open(
+            &wf::log_path(state.path()),
+            String::from("fixture"),
+            |error| panic!("{error}"),
+        )
+        .unwrap();
+        test_log::captured_by(layer, || {});
+        drop(guard);
+        let mut calls = StateLog::open(state.path())
+            .unwrap()
+            .calls(None, &[])
+            .unwrap();
+        let issue = IssueRef {
+            repo: String::from("o/r"),
+            number: 7,
+        };
+        calls.unit_issues.insert(1, issue);
+        let gate = NamedCommand {
+            name: String::from("gate"),
+            command: OFFERED.split(' ').map(str::to_owned).collect(),
+        };
+        let offered = Offered {
+            checks: vec![gate],
+            jobs: Vec::new(),
+            inputs: Vec::new(),
+        };
+        calls.offers.insert(SESSION, offered);
+        (state, calls)
+    }
+
+    fn called(tool: &str, input: &str) -> Call {
+        let logged = LoggedCall {
+            event: None,
+            at_micros: None,
+            session: SESSION.key,
+            step: SESSION.step,
+            n: 0,
+            tool: tool.to_owned(),
+            input: input.to_owned(),
+            cwd: None,
+        };
+        call_of(SESSION, &logged, None)
+    }
+
+    #[test]
+    fn each_shell_case_reads_the_file_it_shows() {
+        let (_state, calls) = calls();
+        for case in SHELL_CASES {
+            let asked = case.asked_of(&format!("tail {FILE}"), FILE);
+            let found = reads(&calls, &called(BASH_TOOL, &asked.command));
+            assert_eq!(
+                found.iter().any(|path| path == FILE),
+                asked.runs_it || asked.reads_it,
+                "{}",
+                asked.command
+            );
+        }
+    }
+
+    #[test]
+    fn each_shell_case_looks_at_a_job_when_it_opens_its_output() {
+        let (_state, calls) = calls();
+        for case in SHELL_CASES {
+            let asked = case.asked_of(&format!("tail {FILE}"), FILE);
+            let polls =
+                |command: &str| sleep_poll::is_loop(&calls, &called(BASH_TOOL, command), None);
+            let after_a_sleep = format!("sleep 1\n{}", asked.command);
+            assert_eq!(polls(&after_a_sleep), asked.opens_it(), "{after_a_sleep}");
+            assert!(!polls(&asked.command), "{}", asked.command);
+        }
+    }
+
+    #[test]
+    fn each_shell_case_searches_the_jobs_directory_when_it_opens_every_output() {
+        let (_state, calls) = calls();
+        let every_output = calls.state_dir.join(lane::JOBS_DIR).join("*.out");
+        let every_output = every_output.display().to_string();
+        for case in SHELL_CASES {
+            let asked = case.asked_of(&format!("tail {every_output}"), &every_output);
+            assert_eq!(
+                jobs_directory::is_searched_by(&calls, &called(BASH_TOOL, &asked.command)),
+                asked.opens_it(),
+                "{}",
+                asked.command
+            );
+        }
+    }
+
+    #[test]
+    fn each_shell_case_fetches_the_assignment_when_it_opens_it_or_views_the_issue() {
+        let (_state, calls) = calls();
+        let first = called(&lane::served_name(lane::READ_INPUTS_TOOL), "{}");
+        let gathered = format!("{}/assignment.json", lane::GATHERED_DIR);
+        for case in SHELL_CASES {
+            let asked = case.asked_of(RUN, &gathered);
+            let call = called(BASH_TOOL, &asked.command);
+            assert_eq!(
+                rereads(&calls, &[&first, &call]).len(),
+                usize::from(asked.opens_it()),
+                "{}",
+                asked.command
+            );
+        }
+    }
+
+    #[test]
+    fn each_shell_case_runs_an_offered_command_where_it_runs_it() {
+        let (_state, calls) = calls();
+        for case in SHELL_CASES {
+            let asked = case.asked_of(OFFERED, FILE);
+            let found = offered_commands::detours(&calls, &called(BASH_TOOL, &asked.command));
+            assert_eq!(!found.is_empty(), asked.runs_it, "{}", asked.command);
+        }
+    }
 }

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use wf::first_look::{WorkTree, work_tree_holding};
 use wf::hook::{App, Call, Ended, Event};
-use wf::report::shell::{Simple, git, pipelines};
+use wf::report::shell::{Pipeline, Scope, Simple, git, pipelines};
 
 const HOME: &str = "~/";
 const RUNS_HIDDEN_WORDS: [&str; 6] = ["$(", "`", "<(", ">(", "()", "<<"];
@@ -38,7 +38,7 @@ fn only_reads(command: &str) -> bool {
 fn runs_a_reader(simple: &Simple) -> bool {
     let words = simple.program_and_arguments_after_keywords_and_assignments();
     let Some((program, args)) = words.split_first() else {
-        return true;
+        return simple.is_only_data() || simple.only_sets_variables();
     };
     match *program {
         "find" => !args.iter().any(|arg| {
@@ -131,20 +131,56 @@ pub fn files_read(event: &Event, call: &Call, ended: &Ended) -> Vec<PathBuf> {
 }
 
 fn files_named(command: &str, folder: &Path) -> Vec<PathBuf> {
-    let mut at = folder.to_path_buf();
     let mut files = Vec::new();
-    for simple in pipelines(command).iter().flat_map(|line| &line.commands) {
-        if let Some(to) = simple.changes_directory_to() {
-            at = entered(&to, &at);
-        }
-        files.extend(simple.reads().iter().map(|word| placed(word, &at)));
-    }
+    name_files(
+        &pipelines(command),
+        folder.to_path_buf(),
+        Scope::default(),
+        &mut files,
+    );
     files
+}
+
+fn name_files(pipelines: &[Pipeline], mut at: PathBuf, mut scope: Scope, files: &mut Vec<PathBuf>) {
+    for simple in pipelines.iter().flat_map(|line| &line.commands) {
+        scope.enter(simple);
+        name_files(&simple.substitutions(), at.clone(), scope.inside(), files);
+        if let Some(script) = scope.script_of(simple) {
+            let given = scope.given_to(simple);
+            name_files(&self::pipelines(&script), at.clone(), given, files);
+        }
+        if let Some(ran) = scope.ran(simple) {
+            if let Some(to) = ran.changes_directory_to() {
+                at = entered(to, &at);
+            }
+            files.extend(ran.reads().iter().map(|word| placed(word, &at)));
+        }
+        scope.follow(simple);
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::only_reads;
+    use std::path::{Path, PathBuf};
+
+    use shell_cases::SHELL_CASES;
+
+    use super::{files_named, only_reads};
+
+    #[test]
+    fn each_shell_case_names_the_file_it_reads() {
+        const FILE: &str = "src/a.rs";
+        for case in SHELL_CASES {
+            let asked = case.asked_of("make", FILE);
+            assert_eq!(
+                files_named(&asked.command, Path::new("/w"))
+                    .contains(&PathBuf::from("/w/src/a.rs")),
+                asked.reads_it,
+                "{}",
+                asked.command
+            );
+        }
+    }
 
     #[test]
     fn a_command_that_may_write_is_never_taken_for_one_that_only_reads() {
@@ -157,6 +193,9 @@ mod tests {
             "git -C ../a diff",
             "find . -name '*.rs'",
             "LC_ALL=C ls",
+            "files=(a cargo); f=a; cat \"${files[@]}\" $f",
+            "((n = 1 + 2)); ls",
+            "[[ -f a && -f cargo ]] && ls",
         ] {
             assert!(only_reads(reads), "{reads}");
         }
@@ -181,6 +220,11 @@ mod tests {
             "git diff --output=a",
             "sh -c 'rm a'",
             "timeout 5 rm a",
+            "!(cargo fmt)",
+            "((cargo fmt) || true)",
+            "if(cargo fmt) then ls; fi",
+            "ls [[ ; cargo fmt",
+            "case a in(a) cargo fmt;; esac",
         ] {
             assert!(!only_reads(may_write), "{may_write}");
         }

@@ -138,17 +138,10 @@ fn reads(call: &LoggedCall, workspace: Option<&Path>, guide: &Path) -> bool {
 }
 
 fn shell_reads(command: &str, matches: &impl Fn(String) -> bool) -> bool {
-    shell::pipelines(command)
+    shell::everything_ran(&shell::pipelines(command), shell::Variables::new())
         .iter()
-        .flat_map(|pipeline| &pipeline.commands)
-        .any(|simple| {
-            if let [program, "-c" | "-lc", script, ..] = simple.program_and_arguments().as_slice()
-                && matches!(program.rsplit('/').next(), Some("sh" | "bash" | "zsh"))
-            {
-                return shell_reads(script, matches);
-            }
-            simple.reads().into_iter().any(matches)
-        })
+        .flat_map(|ran| ran.reads().into_iter().chain(ran.searches_in()))
+        .any(matches)
 }
 
 impl Usage {
@@ -171,5 +164,27 @@ impl Usage {
             lines.push(format!("  unit {unit}, attempt {attempt}  {read}"));
         }
         lines.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use shell_cases::SHELL_CASES;
+
+    use super::shell_reads;
+
+    const GUIDE: &str = ".wf-gathered/machine-first.md";
+
+    #[test]
+    fn each_shell_case_opens_a_guide_when_it_reads_or_searches_it() {
+        for case in SHELL_CASES {
+            let asked = case.asked_of(&format!("tail {GUIDE}"), GUIDE);
+            assert_eq!(
+                shell_reads(&asked.command, &|path| path == GUIDE),
+                asked.opens_it(),
+                "{}",
+                asked.command
+            );
+        }
     }
 }

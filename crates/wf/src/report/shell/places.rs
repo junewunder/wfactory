@@ -1,10 +1,8 @@
 use std::path::{Component, Path, PathBuf};
 
-use super::{Lexer, Pipeline, Simple, Variables, Word, pipelines};
+use super::{Lexer, Pipeline, Ran, Scope, Simple, Variables, Word, pipelines};
 
-const CHANGES_FOLDER: [&str; 2] = ["cd", "pushd"];
 const MAY_LEAVE_IT_ANYWHERE: [&str; 6] = ["popd", "eval", "source", ".", "chdir", "trap"];
-const STARTS_ELSEWHERE: [&str; 2] = ["-C", "--chdir"];
 const HOME: &str = "HOME";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,12 +40,17 @@ pub fn words_that_run(command: &[String]) -> Vec<String> {
             .collect(),
         ..Simple::default()
     };
-    simple.words_run(&Variables::new()).unwrap_or_default()
+    Scope::default().words_run(&simple).unwrap_or_default()
 }
 
 pub fn placed(pipelines: &[Pipeline], folder: &Path, variables: Variables) -> Vec<Placed> {
     let mut found = Vec::new();
-    walk(pipelines, Some(without_dots(folder)), variables, &mut found);
+    walk(
+        pipelines,
+        Some(without_dots(folder)),
+        Scope::from(variables),
+        &mut found,
+    );
     found
 }
 
@@ -59,7 +62,7 @@ struct Subshell {
 fn walk(
     pipelines: &[Pipeline],
     mut folder: Option<PathBuf>,
-    mut variables: Variables,
+    mut scope: Scope,
     found: &mut Vec<Placed>,
 ) {
     let mut inside: Vec<Subshell> = Vec::new();
@@ -74,59 +77,54 @@ fn walk(
                     folder_outside: folder.clone(),
                 });
             }
-            if simple.words.first().is_some_and(|word| word.is_data) {
-                continue;
-            }
-            let (ran, assigned) = simple.ran(&variables);
+            scope.enter(simple);
+            let ran = scope.ran(simple);
             for substitution in simple.words.iter().flat_map(|word| &word.substitutions) {
                 walk(
                     &self::pipelines(substitution),
                     folder.clone(),
-                    variables.clone(),
+                    scope.inside(),
                     found,
                 );
             }
             let Some(ran) = ran else {
-                variables = assigned;
+                scope.follow(simple);
                 continue;
             };
-            let its_folder = folder.clone().filter(|_| !simple.starts_elsewhere());
+            let its_folder = folder.clone().filter(|_| !scope.starts_elsewhere(simple));
             found.push(Placed {
-                words: simple.words_run(&variables).unwrap_or_default(),
+                words: scope.words_run(simple).unwrap_or_default(),
                 folder: its_folder.clone(),
             });
             if let Some(script) = simple
                 .shell_script(&ran)
                 .filter(|script| is_complete(script))
             {
-                walk(&self::pipelines(&script), its_folder, assigned, found);
+                walk(
+                    &self::pipelines(&script),
+                    its_folder,
+                    scope.given_to(simple),
+                    found,
+                );
             }
             if let [_] = pipeline.commands.as_slice() {
-                folder = after(&ran.program, &ran.args, folder, &variables);
+                folder = after(&ran, folder, &scope);
             }
+            scope.follow(simple);
         }
     }
 }
 
-fn after(
-    program: &str,
-    args: &[String],
-    folder: Option<PathBuf>,
-    variables: &Variables,
-) -> Option<PathBuf> {
-    if MAY_LEAVE_IT_ANYWHERE.contains(&program) {
+fn after(ran: &Ran, folder: Option<PathBuf>, scope: &Scope) -> Option<PathBuf> {
+    if MAY_LEAVE_IT_ANYWHERE.contains(&ran.program.as_str()) {
         return None;
     }
-    if !CHANGES_FOLDER.contains(&program) {
+    let Some(target) = ran.changes_directory_to() else {
         return folder;
-    }
-    let target = args
-        .iter()
-        .find(|arg| *arg == "-" || !arg.starts_with('-'))
-        .map_or("~", String::as_str);
+    };
     let target = match target.strip_prefix('~') {
         Some(below) if below.is_empty() || below.starts_with('/') => {
-            format!("{}{below}", variables.get(HOME)?)
+            format!("{}{below}", scope.value(HOME)?)
         }
         _ => target.to_owned(),
     };
@@ -155,32 +153,6 @@ fn without_dots(path: &Path) -> PathBuf {
         }
     }
     found
-}
-
-impl Simple {
-    fn words_run(&self, variables: &Variables) -> Option<Vec<String>> {
-        let (ran, _) = self.ran(variables);
-        let ran = ran?;
-        let program = self.words.len().checked_sub(ran.args.len() + 1)?;
-        let program = self.words.get(program)?.expanded(variables);
-        Some(
-            std::iter::once(program)
-                .chain(ran.args_as_sh_splits_them)
-                .collect(),
-        )
-    }
-
-    pub(super) fn starts_elsewhere(&self) -> bool {
-        let before_the_program = self
-            .ran(&Variables::new())
-            .0
-            .map_or(0, |ran| self.words.len().saturating_sub(ran.args.len() + 1));
-        self.words[..before_the_program].iter().any(|word| {
-            STARTS_ELSEWHERE
-                .iter()
-                .any(|flag| word.text.starts_with(flag))
-        })
-    }
 }
 
 #[cfg(test)]

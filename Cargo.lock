@@ -148,6 +148,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "shell-cases",
  "store",
  "tempfile",
  "test-log",
@@ -539,6 +540,7 @@ dependencies = [
  "same-features",
  "serde",
  "serde_json",
+ "shell-cases",
  "store",
  "tempfile",
  "toml",
@@ -832,6 +834,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "shell-cases",
  "store",
  "strum",
  "tempfile",
@@ -1305,6 +1308,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "shell-cases"
+version = "0.1.0"
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1605,6 +1612,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "shell-cases",
  "store",
  "tempfile",
  "tracing",
@@ -1980,6 +1988,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "shell-cases",
  "signal-hook",
  "store",
  "strum",

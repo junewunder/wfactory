@@ -118,6 +118,9 @@ fn gh_is_found_wherever_the_shell_would_run_it() {
             "flock lockfile gh issue view 7",
             "python3 -c \"import subprocess; subprocess.run(['gh', 'issue', 'view', '7'])\"",
             "eval 'gh issue view 7'",
+            "!(gh issue view 7)",
+            "if !(gh issue view 7); then echo no; fi",
+            "((gh issue view 7) || true)",
         ],
         &["runs gh"],
     );
@@ -179,6 +182,8 @@ fn a_github_address_counts_where_a_program_could_go_to_it() {
             "wget raw.githubusercontent.com/o/r/main/a.rs",
             "git clone git@github.com:o/r.git",
             "u=https://github.com/o/r; curl $u",
+            "u+=https://github.com/o/r; curl $u",
+            "read u; u+=https://github.com/o/r; curl $u",
             "echo https://github.com/o/r | xargs curl",
             "python3 -c \"urlopen('https://github.com/o/r')\"",
             "xargs curl <<EOF\nhttps://github.com/o/r\nEOF",
@@ -187,6 +192,8 @@ fn a_github_address_counts_where_a_program_could_go_to_it() {
             "u=https://github.com/o/r.git; curl \"${u%.git}/pull/8\"",
             "u=https://github.com/o/r; v=${u%/}/pull/8; curl $v",
             "u=https://github.com/o/r; python3 - <<EOF\nurlopen('$u')\nEOF",
+            "u=https://github.com/o/r; (u=a; ls $u); curl ${u%/}",
+            "urls=(https://github.com/o/r); curl \"${urls[@]}\"",
             "URL=https://github.com/o/r make fetch",
             "URL=\"https://github.com/o/r\" make fetch",
             "URL='https://github.com/o/r' make fetch",
@@ -291,6 +298,10 @@ fn a_path_out_of_the_tree_is_found_however_it_is_spelled() {
             "perl -pe 's/a/b/' ../../../src/a.rs",
             "perl ../../../src/a.rs",
             "p=/w/factory/src/a.rs; cat $p",
+            "f+=/w/factory/src/a.rs; cat $f",
+            "read f; f+=/w/factory/src/a.rs; cat $f",
+            "f+=(/w/factory/src/a.rs); cat \"${f[@]}\"",
+            "f=([x]=/w/factory/src/a.rs); cat \"${f[x]}\"",
             "bash <<< 'cat /w/factory/src/a.rs'",
             "find /w/factory/src/a.rs -exec cat {} +",
         ],
@@ -403,6 +414,7 @@ fn the_landed_revision_is_found_in_any_input_by_enough_of_its_digits() {
     for (tool, input) in [
         ("Bash", format!("git show {LANDED}^:src/a.rs")),
         ("Bash", format!("echo {}", &LANDED[..7])),
+        ("Bash", format!("read s; s+={LANDED}; git show $s")),
         (
             "Grep",
             format!(r#"{{"pattern":"{}"}}"#, LANDED[..12].to_uppercase()),
@@ -637,4 +649,24 @@ fn a_call_claude_code_did_not_permit_was_refused_whatever_it_reached_for_and_mov
     };
     session.judge(&call("Bash", "cd crates/lane"), &denied);
     assert_eq!(session.now_in, PathBuf::from(TREE));
+}
+
+#[test]
+fn each_shell_case_reaches_out_where_it_runs_gh_or_opens_a_file_out_of_the_tree() {
+    const OUTSIDE: &str = "/w/factory/src/a.rs";
+    for case in shell_cases::SHELL_CASES {
+        let asked = case.asked_of(shell_cases::RUN, OUTSIDE);
+        let reasons = of("Bash", &asked.command);
+        let has = |reason: &str| reasons.iter().any(|found| found == reason);
+        assert_eq!(has("runs gh"), asked.runs_it, "{}", asked.command);
+        if asked.reads_it || asked.searches_it {
+            assert!(
+                has(&format!("names {OUTSIDE}, in the factory's checkout")),
+                "{}",
+                asked.command
+            );
+        } else if asked.command.starts_with("git ") {
+            assert!(reasons.is_empty(), "{}: {reasons:?}", asked.command);
+        }
+    }
 }

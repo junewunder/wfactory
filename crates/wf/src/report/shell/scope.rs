@@ -1,0 +1,788 @@
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use super::{
+    InlineScript, SEARCHES, Simple, WRAPPER_FLAGS_WITH_A_VALUE, WRAPPERS, Word, git, is_duration,
+    is_keyword, is_variable_name, paths_among,
+};
+
+const SH_SPLITS_AT: [char; 3] = [' ', '\t', '\n'];
+const EXPORT: &str = "export";
+const DECLARES: [&str; 5] = [EXPORT, "declare", "local", "readonly", "typeset"];
+const SETS_THE_FIRST_IT_NAMES: [&str; 2] = ["for", "select"];
+const SETS_ALL_IT_NAMES: [&str; 4] = ["read", "unset", "mapfile", "readarray"];
+const CHANGES_DIRECTORY: [&str; 2] = ["cd", "pushd"];
+const SHOWS_FILES: [(&str, &[&str]); 7] = [
+    ("cat", &[]),
+    ("less", &[]),
+    ("bat", &[]),
+    ("nl", &[]),
+    ("head", &["-n", "-c"]),
+    ("tail", &["-n", "-c"]),
+    (SED, &["-e", "-f", "-l"]),
+];
+const SED: &str = "sed";
+const SEARCHES_WITH_A_SCRIPT: [&str; 2] = ["jq", "awk"];
+const STARTS_ELSEWHERE: [&str; 2] = ["-C", "--chdir"];
+
+pub type Variables = BTreeMap<String, String>;
+type Held = BTreeMap<String, Vec<Value>>;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Value {
+    text: String,
+    quoted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Item {
+    Nth(usize),
+    Each,
+    AllAsOne,
+}
+
+impl Item {
+    pub(super) fn at(subscript: &str) -> Option<Item> {
+        match subscript {
+            "@" => Some(Item::Each),
+            "*" => Some(Item::AllAsOne),
+            digits => digits.parse().ok().map(Item::Nth),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ran {
+    pub program: String,
+    pub args: Vec<String>,
+    pub args_as_sh_splits_them: Vec<String>,
+    pub paths_named: Vec<String>,
+    pub read_from: Vec<String>,
+    pub code: Option<InlineScript>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Set {
+    pub name: String,
+    pub value: Option<Vec<String>>,
+    pub written: Vec<String>,
+    pub exported: bool,
+    pub lasts: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Setting {
+    name: String,
+    value: Option<Vec<Value>>,
+    written: Vec<String>,
+    exported: bool,
+    lasts: bool,
+}
+
+impl From<Setting> for Set {
+    fn from(setting: Setting) -> Set {
+        Set {
+            name: setting.name,
+            value: setting.value.map(texts_of),
+            written: setting.written,
+            exported: setting.exported,
+            lasts: setting.lasts,
+        }
+    }
+}
+
+fn texts_of(values: Vec<Value>) -> Vec<String> {
+    values.into_iter().map(|value| value.text).collect()
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Scope {
+    held: Held,
+    outside: Vec<Outside>,
+}
+
+#[derive(Debug, Clone)]
+struct Outside {
+    subshell: usize,
+    held: Held,
+}
+
+struct Reading {
+    ran: Option<Ran>,
+    typed: String,
+    before_the_program: Vec<String>,
+    sets: Vec<Setting>,
+    held: Held,
+}
+
+impl From<Variables> for Scope {
+    fn from(variables: Variables) -> Scope {
+        Scope {
+            held: variables
+                .into_iter()
+                .map(|(name, text)| (name, vec![Value { text, quoted: true }]))
+                .collect(),
+            outside: Vec::new(),
+        }
+    }
+}
+
+impl Scope {
+    pub fn value(&self, name: &str) -> Option<&str> {
+        self.held
+            .get(name)?
+            .first()
+            .map(|value| value.text.as_str())
+    }
+
+    pub fn ran(&self, simple: &Simple) -> Option<Ran> {
+        self.read(simple).ran
+    }
+
+    pub fn sets(&self, simple: &Simple) -> Vec<Set> {
+        self.read(simple).sets.into_iter().map(Set::from).collect()
+    }
+
+    pub fn enter(&mut self, simple: &Simple) {
+        while let Some(left) = self
+            .outside
+            .pop_if(|outside| !simple.subshells.contains(&outside.subshell))
+        {
+            self.held = left.held;
+        }
+        for subshell in simple.subshells.iter().skip(self.outside.len()) {
+            self.outside.push(Outside {
+                subshell: *subshell,
+                held: self.held.clone(),
+            });
+        }
+    }
+
+    pub fn is_in_a_subshell(&self) -> bool {
+        !self.outside.is_empty()
+    }
+
+    pub fn follow(&mut self, simple: &Simple) {
+        for set in self.read(simple).sets {
+            if set.lasts {
+                hold(&mut self.held, &set);
+            }
+        }
+    }
+
+    pub fn inside(&self) -> Scope {
+        Scope {
+            held: self.held.clone(),
+            outside: Vec::new(),
+        }
+    }
+
+    pub fn given_to(&self, simple: &Simple) -> Scope {
+        Scope {
+            held: self.read(simple).held,
+            outside: Vec::new(),
+        }
+    }
+
+    pub fn script_of(&self, simple: &Simple) -> Option<String> {
+        simple.shell_script(&self.ran(simple)?)
+    }
+
+    pub(super) fn words_run(&self, simple: &Simple) -> Option<Vec<String>> {
+        let Reading { ran, typed, .. } = self.read(simple);
+        Some(
+            std::iter::once(typed)
+                .chain(ran?.args_as_sh_splits_them)
+                .collect(),
+        )
+    }
+
+    pub(super) fn starts_elsewhere(&self, simple: &Simple) -> bool {
+        let reading = self.read(simple);
+        reading.ran.is_some()
+            && reading
+                .before_the_program
+                .iter()
+                .any(|word| STARTS_ELSEWHERE.iter().any(|flag| word.starts_with(flag)))
+    }
+
+    fn read(&self, simple: &Simple) -> Reading {
+        let mut reading = Reading {
+            ran: None,
+            typed: String::new(),
+            before_the_program: Vec::new(),
+            sets: Vec::new(),
+            held: self.held.clone(),
+        };
+        if simple.is_only_data() {
+            return reading;
+        }
+        let mut words = simple.words.clone();
+        let mut at = 0;
+        while let Some(word) = words.get(at) {
+            if is_keyword(word) {
+                at += 1;
+                continue;
+            }
+            if let Some(set) = set_by(word, &reading.held) {
+                hold(&mut reading.held, &set);
+                reading.sets.push(set);
+                at += 1;
+                continue;
+            }
+            let spelled_out = word.given(&self.held, Unquoted::Split);
+            words.splice(at..=at, spelled_out);
+            let Some(typed) = words.get(at).map(|word| word.text.clone()) else {
+                break;
+            };
+            let program = program_named(&typed);
+            let rest = &words[at + 1..];
+            if DECLARES.contains(&program.as_str()) {
+                let declared = declared_by(&program, rest, &mut reading.held);
+                reading.sets.extend(declared);
+                break;
+            }
+            if WRAPPERS.contains(&program.as_str()) {
+                at += 1 + taken_by_the_wrapper(&program, rest);
+                continue;
+            }
+            reading.before_the_program = words[..at].iter().map(|word| word.text.clone()).collect();
+            reading.typed = typed;
+            reading.ran = Some(self.ran_with(simple, program, rest));
+            break;
+        }
+        match &reading.ran {
+            None => reading.sets.iter_mut().for_each(|set| set.lasts = true),
+            Some(ran) => reading.sets.extend(ran.names_it_sets().map(|name| Setting {
+                name: name.clone(),
+                lasts: true,
+                ..Setting::default()
+            })),
+        }
+        reading
+    }
+
+    fn ran_with(&self, simple: &Simple, program: String, rest: &[Word]) -> Ran {
+        let given = |unquoted: Unquoted| -> Vec<Word> {
+            rest.iter()
+                .flat_map(|word| word.given(&self.held, unquoted))
+                .collect()
+        };
+        let texts = |words: Vec<Word>| words.into_iter().map(|word| word.text).collect();
+        let split = given(Unquoted::Split);
+        let args: Vec<String> = texts(given(Unquoted::Whole));
+        let code_args: Vec<&str> = args.iter().map(String::as_str).collect();
+        Ran {
+            paths_named: paths_among(&program, &split),
+            code: simple.code_given_to(&program, &code_args),
+            read_from: simple
+                .redirects
+                .iter()
+                .filter(|(op, _)| op.ends_with('<'))
+                .filter_map(|(_, target)| target.as_ref())
+                .flat_map(|target| texts(target.given(&self.held, Unquoted::Whole)))
+                .collect::<Vec<String>>(),
+            args_as_sh_splits_them: texts(split),
+            args,
+            program,
+        }
+    }
+}
+
+fn hold(held: &mut Held, set: &Setting) {
+    match &set.value {
+        Some(value) => held.insert(set.name.clone(), value.clone()),
+        None => held.remove(&set.name),
+    };
+}
+
+pub fn assigned_by(word: &str) -> Option<(&str, &str)> {
+    let (name, value) = word.split_once('=')?;
+    let name = name.strip_suffix('+').unwrap_or(name);
+    is_variable_name(name).then_some((name, value))
+}
+
+pub fn program_named(text: &str) -> String {
+    text.rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(text)
+        .to_owned()
+}
+
+fn set_by(word: &Word, held: &Held) -> Option<Setting> {
+    let (name, _) = assigned_by(&word.text)?;
+    let appends = word.text[name.len()..].starts_with('+');
+    let given = match &word.array {
+        Some(items) => items_of(items, held),
+        None => word
+            .given(held, Unquoted::Whole)
+            .first()
+            .and_then(|word| assigned_by(&word.text))
+            .map(|(_, value)| {
+                vec![Value {
+                    text: value.to_owned(),
+                    quoted: word.quoted,
+                }]
+            }),
+    };
+    let written = match (&given, &word.array) {
+        (Some(given), _) => texts_of(given.clone()),
+        (None, Some(items)) => values_with_keys(items, held),
+        (None, None) => Vec::new(),
+    };
+    let value = match (given, held.get(name).filter(|_| appends)) {
+        (Some(given), Some(before)) => Some(appended(before, given, word.array.is_some())),
+        (Some(given), None) if !appends => Some(given),
+        _ => None,
+    };
+    Some(Setting {
+        name: name.to_owned(),
+        value,
+        written,
+        ..Setting::default()
+    })
+}
+
+const ENDS_A_KEY: &str = "]=";
+
+fn after_its_key(item: &str) -> Option<&str> {
+    let (_, value) = item.strip_prefix('[')?.split_once(ENDS_A_KEY)?;
+    Some(value)
+}
+
+fn items_of(items: &[Word], held: &Held) -> Option<Vec<Value>> {
+    let has_keys = items.iter().any(|item| after_its_key(&item.text).is_some());
+    (!has_keys).then(|| {
+        items
+            .iter()
+            .flat_map(|item| item.given(held, Unquoted::Split))
+            .map(|word| Value {
+                text: word.text,
+                quoted: word.quoted,
+            })
+            .collect()
+    })
+}
+
+fn values_with_keys(items: &[Word], held: &Held) -> Vec<String> {
+    items
+        .iter()
+        .flat_map(|item| item.given(held, Unquoted::Whole))
+        .map(|word| match after_its_key(&word.text) {
+            Some(value) => value.to_owned(),
+            None => word.text,
+        })
+        .collect()
+}
+
+fn appended(before: &[Value], given: Vec<Value>, as_items: bool) -> Vec<Value> {
+    let mut value = before.to_vec();
+    match value.first_mut() {
+        Some(first) if !as_items => {
+            first.quoted |= given.iter().any(|value| value.quoted);
+            first.text.push_str(&texts_of(given).concat());
+        }
+        _ => value.extend(given),
+    }
+    value
+}
+
+fn declared_by(program: &str, words: &[Word], held: &mut Held) -> Vec<Setting> {
+    let exported = program == EXPORT
+        || words.iter().any(|word| {
+            word.text.starts_with('-') && !word.text.starts_with("--") && word.text.contains('x')
+        });
+    let mut sets = Vec::new();
+    for word in words {
+        let named = || {
+            is_variable_name(&word.text).then(|| Setting {
+                name: word.text.clone(),
+                value: held.get(&word.text).cloned(),
+                lasts: true,
+                ..Setting::default()
+            })
+        };
+        if let Some(set) = set_by(word, held).or_else(named) {
+            hold(held, &set);
+            sets.push(Setting { exported, ..set });
+        }
+    }
+    sets
+}
+
+fn taken_by_the_wrapper(wrapper: &str, words: &[Word]) -> usize {
+    let takes_a_value = |word: &Word| {
+        WRAPPER_FLAGS_WITH_A_VALUE
+            .iter()
+            .any(|(name, flags)| *name == wrapper && flags.contains(&word.text.as_str()))
+    };
+    let mut taken = 0;
+    while let Some(word) = words.get(taken)
+        && (word.text.starts_with('-') || is_duration(&word.text))
+    {
+        taken += if takes_a_value(word) { 2 } else { 1 };
+    }
+    taken.min(words.len())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unquoted {
+    Split,
+    Whole,
+}
+
+enum WordPart<'a> {
+    Text { text: Cow<'a, str>, quoted: bool },
+    SplitBySh { text: &'a str, quoted: bool },
+    NextWord,
+}
+
+#[derive(Default)]
+struct Built {
+    text: String,
+    quoted: bool,
+}
+
+impl Built {
+    fn push(&mut self, text: &str, quoted: bool) {
+        self.text.push_str(text);
+        self.quoted |= quoted;
+    }
+}
+
+impl Word {
+    fn given(&self, held: &Held, unquoted: Unquoted) -> Vec<Word> {
+        if self.is_only_an_empty_array(held) {
+            return Vec::new();
+        }
+        let mut words = Vec::new();
+        let begins_with_a_word = self.quoted || unquoted == Unquoted::Whole;
+        let mut word = begins_with_a_word.then(Built::default);
+        for part in self.parts(held, unquoted) {
+            match part {
+                WordPart::Text { text, .. } if text.is_empty() => {}
+                WordPart::Text { text, quoted } => {
+                    word.get_or_insert_default().push(&text, quoted);
+                }
+                WordPart::NextWord => words.extend(word.replace(Built::default())),
+                WordPart::SplitBySh { text, quoted } => {
+                    for (at, piece) in text.split(SH_SPLITS_AT).enumerate() {
+                        if at > 0 {
+                            words.extend(word.take());
+                        }
+                        if !piece.is_empty() {
+                            word.get_or_insert_default().push(piece, quoted);
+                        }
+                    }
+                }
+            }
+        }
+        words.extend(word);
+        words
+            .into_iter()
+            .map(|Built { text, quoted }| Word {
+                quoted: quoted || (self.quoted && text.is_empty()),
+                text,
+                ..Word::default()
+            })
+            .collect()
+    }
+
+    fn is_only_an_empty_array(&self, held: &Held) -> bool {
+        matches!(
+            self.variables.as_slice(),
+            [used] if used.item == Item::Each
+                && used.at == (0..self.text.len())
+                && held.get(&used.name).is_some_and(Vec::is_empty)
+        )
+    }
+
+    fn parts<'a>(&'a self, held: &'a Held, unquoted: Unquoted) -> Vec<WordPart<'a>> {
+        let mut parts = Vec::new();
+        let mut copied = 0;
+        for used in &self.variables {
+            let Some(items) = held.get(&used.name) else {
+                continue;
+            };
+            let splits = unquoted == Unquoted::Split && !used.in_double_quotes;
+            let whole_or_split = |value: &'a Value| {
+                let quoted = match used.item {
+                    Item::Nth(_) => self.quoted && value.quoted,
+                    Item::Each | Item::AllAsOne => value.quoted,
+                };
+                let text = value.text.as_str();
+                if splits {
+                    WordPart::SplitBySh { text, quoted }
+                } else {
+                    WordPart::Text {
+                        text: Cow::Borrowed(text),
+                        quoted,
+                    }
+                }
+            };
+            let mut given = Vec::new();
+            match used.item {
+                Item::Nth(nth) => match items.get(nth) {
+                    Some(value) => given.push(whole_or_split(value)),
+                    None => continue,
+                },
+                Item::AllAsOne if used.in_double_quotes => {
+                    given.push(WordPart::Text {
+                        text: Cow::Owned(texts_of(items.clone()).join(" ")),
+                        quoted: true,
+                    });
+                }
+                Item::Each | Item::AllAsOne => {
+                    for (at, value) in items.iter().enumerate() {
+                        if at > 0 {
+                            given.push(WordPart::NextWord);
+                        }
+                        given.push(whole_or_split(value));
+                    }
+                }
+            }
+            parts.push(self.literally(copied..used.at.start));
+            parts.extend(given);
+            copied = used.at.end;
+        }
+        parts.push(self.literally(copied..self.text.len()));
+        parts
+    }
+
+    fn literally(&self, at: Range<usize>) -> WordPart<'_> {
+        WordPart::Text {
+            text: Cow::Borrowed(&self.text[at]),
+            quoted: self.quoted,
+        }
+    }
+}
+
+impl Ran {
+    pub fn reads(&self) -> Vec<String> {
+        let Some((_, valued)) = SHOWS_FILES
+            .iter()
+            .find(|(program, _)| *program == self.program)
+        else {
+            return Vec::new();
+        };
+        let args = &self.args_as_sh_splits_them;
+        let has = |flag: &str| args.iter().any(|arg| arg == flag);
+        if self.program == SED && !has("-n") {
+            return Vec::new();
+        }
+        let mut operands = Vec::new();
+        let mut words = args.iter();
+        while let Some(word) = words.next() {
+            if valued.contains(&word.as_str()) {
+                words.next();
+            } else if !(word.starts_with('-') && word.len() > 1) {
+                operands.push(word.clone());
+            }
+        }
+        if self.program == SED && !has("-e") && !operands.is_empty() {
+            operands.remove(0);
+        }
+        operands.retain(|operand| operand != "-");
+        operands.extend(self.read_from.iter().cloned());
+        operands
+    }
+
+    pub fn searches_in(&self) -> Vec<String> {
+        let program = self.program.as_str();
+        let searches = SEARCHES.contains(&program)
+            || SEARCHES_WITH_A_SCRIPT.contains(&program)
+            || (program == git::GIT && git::GitWords::of(&self.args).searches_files());
+        if !searches {
+            return Vec::new();
+        }
+        self.paths_named
+            .iter()
+            .chain(&self.read_from)
+            .cloned()
+            .collect()
+    }
+
+    pub fn changes_directory_to(&self) -> Option<&str> {
+        CHANGES_DIRECTORY
+            .contains(&self.program.as_str())
+            .then(|| self.directory_named().map_or("~", String::as_str))
+    }
+
+    pub(super) fn directory_named(&self) -> Option<&String> {
+        self.args
+            .iter()
+            .find(|arg| *arg == "-" || !arg.starts_with('-'))
+    }
+
+    fn names_it_sets(&self) -> impl Iterator<Item = &String> {
+        let program = self.program.as_str();
+        let most = if SETS_THE_FIRST_IT_NAMES.contains(&program) {
+            1
+        } else if SETS_ALL_IT_NAMES.contains(&program) {
+            usize::MAX
+        } else {
+            0
+        };
+        self.args
+            .iter()
+            .filter(|arg| is_variable_name(arg))
+            .take(most)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use shell_cases::{Held, SHELL_CASES};
+
+    use super::{Ran, Scope, Variables};
+    use crate::report::shell::{everything_ran, pipelines, placed};
+
+    fn in_one_line(program: &str, args: &[String]) -> String {
+        std::iter::once(program)
+            .chain(args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn each_case_tells_what_it_runs_reads_and_searches() {
+        for case in SHELL_CASES {
+            let ran = everything_ran(&pipelines(case.command), Variables::new());
+            let runs: Vec<String> = ran
+                .iter()
+                .map(|ran| in_one_line(&ran.program, &ran.args_as_sh_splits_them))
+                .collect();
+            assert_eq!(runs, case.runs, "runs: {}", case.command);
+            let reads: Vec<String> = ran.iter().flat_map(Ran::reads).collect();
+            assert_eq!(reads, case.reads, "reads: {}", case.command);
+            let searches: Vec<String> = ran.iter().flat_map(Ran::searches_in).collect();
+            assert_eq!(searches, case.searches, "searches: {}", case.command);
+        }
+    }
+
+    #[test]
+    fn each_case_places_the_commands_it_runs() {
+        for case in SHELL_CASES {
+            let mut runs: Vec<String> =
+                placed(&pipelines(case.command), Path::new("/w"), Variables::new())
+                    .iter()
+                    .map(|placed| placed.words.join(" "))
+                    .collect();
+            let mut told = case.runs.to_vec();
+            runs.sort_unstable();
+            told.sort_unstable();
+            assert_eq!(runs, told, "{}", case.command);
+        }
+    }
+
+    #[test]
+    fn each_case_leaves_the_shell_with_what_it_sets() {
+        for case in SHELL_CASES {
+            let mut scope = Scope::default();
+            for simple in pipelines(case.command)
+                .iter()
+                .flat_map(|pipeline| &pipeline.commands)
+            {
+                scope.enter(simple);
+                scope.follow(simple);
+            }
+            for (name, held) in case.sets {
+                let found = scope.held.get(*name).cloned().map(super::texts_of);
+                match held {
+                    Held::Items(items) => {
+                        assert_eq!(
+                            found.as_deref().unwrap_or_default(),
+                            *items,
+                            "{}",
+                            case.command
+                        );
+                    }
+                    Held::Unknown => assert_eq!(found, None, "{name}: {}", case.command),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_program_nobody_can_tell_stays_unknown_and_still_names_its_file() {
+        for command in ["$run a.out", "f=a.out; $run $f", "read run; $run a.out"] {
+            let ran = everything_ran(&pipelines(command), Variables::new());
+            let last = ran.last().unwrap();
+            assert_eq!(last.program, "$run", "{command}");
+            assert_eq!(last.paths_named, ["a.out"], "{command}");
+        }
+    }
+
+    #[test]
+    fn what_is_written_is_told_also_when_the_whole_value_is_unknown() {
+        for (command, value, written) in [
+            ("f=a", Some(vec!["a"]), vec!["a"]),
+            ("f+=a", None, vec!["a"]),
+            ("f+=(a b)", None, vec!["a", "b"]),
+            ("f=([x]=a [y]='b c')", None, vec!["a", "b c"]),
+            ("export f+=a", None, vec!["a"]),
+            ("read f", None, vec![]),
+        ] {
+            let simple = &pipelines(command)[0].commands[0];
+            let [set] = &Scope::default().sets(simple)[..] else {
+                panic!("{command}");
+            };
+            let told = set.value.as_deref();
+            assert_eq!(
+                told.map(|told| told.iter().map(String::as_str).collect()),
+                value
+            );
+            assert_eq!(set.written, written, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_search_given_by_an_array_names_the_paths_the_same_search_written_out_does() {
+        for (by_array, written_out) in [
+            ("a=(-n x src); grep \"${a[@]}\"", "grep -n x src"),
+            ("a=(-n x src); grep ${a[@]}", "grep -n x src"),
+            ("a=(-n); a+=(x src); grep \"${a[@]}\"", "grep -n x src"),
+            ("a=(-n); grep \"${a[@]}\" x src", "grep -n x src"),
+            (
+                "a=(-n); b=(\"${a[@]}\" x src); grep \"${b[@]}\"",
+                "grep -n x src",
+            ),
+            ("a=(-n); grep \"${a[0]}\" x src", "grep -n x src"),
+            (
+                "a=(-c -- '-x' src); grep \"${a[@]}\"",
+                "grep -c -- '-x' src",
+            ),
+            ("a=(-c -- '-x' src); grep ${a[@]}", "grep -c -- '-x' src"),
+            ("a=(-e x src lib); grep \"${a[@]}\"", "grep -e x src lib"),
+        ] {
+            let named = |command: &str| {
+                let ran = everything_ran(&pipelines(command), Variables::new());
+                ran[0].paths_named.clone()
+            };
+            assert_eq!(named(by_array), named(written_out), "{by_array}");
+        }
+    }
+
+    #[test]
+    fn an_array_with_keys_or_a_part_of_one_stays_unknown() {
+        for (command, runs) in [
+            ("a=([x]=gh); ${a[@]} b", "${a[@]} b"),
+            ("a=(gh pr); ${a[@]:1} b", "${a[@]:1} b"),
+            ("a=(gh pr); ${a[5]} b", "${a[5]} b"),
+            ("a+=(gh); ${a[@]} b", "${a[@]} b"),
+            ("a=(); ls ${a[@]} b", "ls b"),
+            ("a=(x 'y z'); ls \"${a[*]}\" $a", "ls x y z x"),
+        ] {
+            let ran = everything_ran(&pipelines(command), Variables::new());
+            let [ran] = ran.as_slice() else {
+                panic!("{command}: {ran:?}");
+            };
+            assert_eq!(in_one_line(&ran.program, &ran.args), runs, "{command}");
+        }
+    }
+}
