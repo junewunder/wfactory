@@ -1,30 +1,50 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use wf::clap::builder::{PossibleValue, PossibleValuesParser};
+use wf::clap::{self, Parser};
+
+#[derive(Parser)]
+#[command(
+    name = "toy-seed",
+    about = "Make a toy repository for the toy factory to work in",
+    long_about = "Make a toy repository for the toy factory to work in: DIR/origin.git, a bare origin, and DIR/repo, a clone of it with a stub and tests for each function",
+    arg_required_else_help = true
+)]
+struct Args {
+    #[arg(
+        value_name = "DIR",
+        help = "The directory to make origin.git and repo in, itself made if it is missing"
+    )]
+    dir: PathBuf,
+    #[arg(
+        value_name = "FUNCTION",
+        value_parser = known_functions(),
+        help = "The functions to seed; with none named, all but those seeded only when named"
+    )]
+    functions: Vec<String>,
+}
+
+fn known_functions() -> PossibleValuesParser {
+    let always = toy::FUNCTIONS
+        .iter()
+        .map(|function| PossibleValue::new(function.name));
+    let only_when_named = toy::FOLDER_FUNCTIONS
+        .iter()
+        .map(|function| PossibleValue::new(function.name).help("Seeded only when named"));
+    PossibleValuesParser::new(always.chain(only_when_named))
+}
+
 #[allow(clippy::print_stdout, clippy::print_stderr)]
 fn main() -> ExitCode {
-    let mut args = std::env::args_os().skip(1);
-    let Some(dir) = args.next().map(PathBuf::from) else {
-        let only_when_named: Vec<&str> = toy::FOLDER_FUNCTIONS
-            .iter()
-            .map(|function| function.name)
-            .collect();
-        eprintln!(
-            "usage: toy-seed <dir> [function...]: makes <dir>/origin.git and <dir>/repo with a stub and tests per toy function, or per function named; seeded only when named: {}",
-            only_when_named.join(", ")
-        );
-        return ExitCode::FAILURE;
-    };
-    let named: Vec<String> = args
-        .map(|name| name.to_string_lossy().into_owned())
-        .collect();
-    let names: Vec<&str> = if named.is_empty() {
+    let Args { dir, functions } = Args::parse();
+    let names: Vec<&str> = if functions.is_empty() {
         toy::FUNCTIONS
             .iter()
             .map(|function| function.name)
             .collect()
     } else {
-        named.iter().map(String::as_str).collect()
+        functions.iter().map(String::as_str).collect()
     };
     match toy::seed(&dir, &names) {
         Ok(seeded) => {
