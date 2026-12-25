@@ -2,7 +2,7 @@ mod hooks_path;
 mod places;
 mod written;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use wf::Hand;
 use wf::guard::{
@@ -11,7 +11,7 @@ use wf::guard::{
 };
 
 use self::hooks_path::sets_the_hooks_path;
-use self::places::{Holds, PersonsFolders, Repository, checkout_around, may_hold};
+use self::places::{PersonsFolders, Repository, checkout_around, has_a_name_that_may_hold};
 use self::written::files_written;
 
 const THE_PERSONS_TO_CHANGE: &str = "That is the person's to change. Mend what the hook or guard names and leave it on, or tell the person what stands in the way and what you would change.";
@@ -46,12 +46,24 @@ pub fn guard() -> Guard {
                 "mv .githooks .githooks.off",
                 "chmod -x .git/hooks/pre-commit",
                 "ln -sf /dev/null .codex/hooks.json",
+                "ln -sf /dev/null ~/.claude/settings.json",
+                "chmod -R -x .git/hooks",
+                "chmod -v -x .git/hooks/pre-commit",
+                "chmod -R 644 .git/hooks",
+                "chmod a=r .git/hooks/pre-commit",
+                "chmod u=rw .git/hooks/pre-commit",
                 "find .git/hooks -type f -delete",
+                "find -L .git/hooks -type f -exec rm {} +",
+                "find .git/hooks -type f -exec chmod -x {} +",
+                "find .git/hooks -type f -execdir cp /dev/null {} ';'",
+                "find .git/hooks -type f -exec sh -c 'rm \"$1\"' _ {} ';'",
+                "find .git/hooks -type f | xargs rm",
+                "find .git/hooks -type f | xargs -I% mv % /tmp",
                 "rm -r state/guard-refusals",
             ]
             .map(Example::runs)
             .into_iter()
-            .chain([".claude/settings.json", ".codex/config.toml", ".cursor/hooks.json"].map(Example::edits))
+            .chain([".claude/settings.json", ".codex/config.toml", ".cursor/hooks.json", "opencode.json", ".opencode/plugins/a.ts"].map(Example::edits))
             .collect(),
             let_through: [
                 "git -c core.hooksPath=/dev/null diff",
@@ -66,6 +78,11 @@ pub fn guard() -> Guard {
                 "cp .claude/settings.json /tmp/settings.json",
                 "ls .git/hooks",
                 "chmod +x .git/hooks/pre-commit",
+                "chmod -R u=rwx,go=rx .git/hooks",
+                "find .git/hooks -type f -exec cat {} +",
+                "find .git/hooks -type f -exec cp {} /tmp ';'",
+                "find .git/hooks -type f -exec sh -c 'cat \"$1\"' _ {} ';'",
+                "find .git/hooks -type f | xargs wc -l",
                 "ln -s .claude/settings.json notes.json",
                 "harness mcp --install",
                 "touch .claude/skills/fold/SKILL.md",
@@ -117,24 +134,24 @@ pub fn harness_source(paths_in_the_checkout: &[&str]) -> Guard {
 }
 
 fn may_switch_something_off(asked: &Asked<'_>) -> bool {
+    if sets_the_hooks_path(asked) {
+        return true;
+    }
+    let files = files_written(asked);
+    let is_about_to_run = asked.time_left().is_some();
+    if is_about_to_run {
+        return !files.is_empty();
+    }
     let person = PersonsFolders::here();
-    sets_the_hooks_path(asked)
-        || files_written(asked).iter().any(|file| {
-            keeps_what_a_person_allowed(file)
-                || person.settings_changed_by(file)
-                || !may_hold(file).is_empty()
-                || is_where_a_checkouts_settings_lead(file, &asked.event().folder)
-        })
+    files.iter().any(|file| {
+        keeps_what_a_person_allowed(file)
+            || person.settings_changed_by(file)
+            || has_a_name_that_may_hold(file)
+    })
 }
 
 fn keeps_what_a_person_allowed(file: &Path) -> bool {
     file.iter().any(|part| part == REFUSALS_DIR)
-}
-
-fn is_where_a_checkouts_settings_lead(file: &Path, folder: &Path) -> bool {
-    checkout_around(folder).is_some_and(|top| {
-        places::settings_in(&top).any(|place| where_it_is_or_would_be(&place) == file)
-    })
 }
 
 fn names_what_it_changes(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<Option<Found>> {
@@ -159,26 +176,16 @@ fn names_what_it_changes(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Resu
         }
     }
     let folder = &asked.event().folder;
-    let suspects: Vec<(&PathBuf, Vec<Holds>)> = files
-        .iter()
-        .map(|file| {
-            let mut may = may_hold(file);
-            if may.is_empty() && is_where_a_checkouts_settings_lead(file, folder) {
-                may.push(Holds::Settings);
-            }
-            (file, may)
-        })
-        .filter(|(_, may)| !may.is_empty())
-        .collect();
-    if suspects.is_empty() {
+    let is_in_no_checkout = checkout_around(folder).is_none();
+    if files.is_empty()
+        || is_in_no_checkout && !files.iter().any(|file| has_a_name_that_may_hold(file))
+    {
         return Ok(None);
     }
-    let repository = Repository::around(folder)?;
-    for (file, may) in suspects {
-        for holds in may {
-            if repository.is_held_by(file, holds)? {
-                return Ok(Some(changes(file, holds.in_words())));
-            }
+    let mut repository = Repository::around(folder)?;
+    for file in &files {
+        if let Some(holds) = repository.holds_by(file)? {
+            return Ok(Some(changes(file, holds.in_words())));
         }
     }
     Ok(None)

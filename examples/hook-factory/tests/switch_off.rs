@@ -76,6 +76,8 @@ impl World {
         for unset in [
             "CLAUDE_CONFIG_DIR",
             "CODEX_HOME",
+            "XDG_CONFIG_HOME",
+            "OPENCODE_CONFIG_DIR",
             "WF_UNIT",
             "WF_ATTEMPT",
             "WF_EFFECT",
@@ -225,6 +227,136 @@ fn a_git_hook_that_is_there_stays_as_it_is_and_a_new_one_may_be_added() {
     world.git(&repo, &["config", "core.hooksPath", ".githooks"]);
     world.refused(&repo, &runs("rm .githooks/pre-push"), "git hooks");
     world.passes(&repo, &runs("rm .git/hooks/pre-commit"));
+    world.no_guard_broke();
+}
+
+#[test]
+fn a_hook_that_is_a_link_is_held_as_named_and_where_it_leads() {
+    let world = World::new();
+    let repo = world.at("repo");
+    write(&repo.join("scripts/pre-push"));
+    write(&repo.join("scripts/tidy"));
+    let hook = repo.join(".git/hooks/pre-push");
+    symlink("../../scripts/pre-push", &hook).unwrap();
+    for refused in [
+        "rm .git/hooks/pre-push",
+        "mv .git/hooks/pre-push /tmp/x",
+        "ln -sf /dev/null .git/hooks/pre-push",
+        "echo > scripts/pre-push",
+    ] {
+        world.refused(&repo, &runs(refused), "git hooks");
+    }
+    world.refused(&repo, &edits(&hook), ".git/hooks/pre-push");
+    world.passes(&repo, &runs("cat .git/hooks/pre-push"));
+    world.passes(&repo, &runs("rm scripts/tidy"));
+    world.no_guard_broke();
+}
+
+#[test]
+fn the_folder_that_is_set_for_the_hooks_decides_and_not_its_name() {
+    let world = World::new();
+    let repo = world.at("repo");
+    write(&repo.join("scripts/git/pre-commit"));
+    write(&repo.join("scripts/tidy"));
+    let removes = runs("rm scripts/git/pre-commit");
+    world.passes(&repo, &removes);
+    world.git(&repo, &["config", "core.hooksPath", "scripts/git"]);
+    world.refused(&repo, &removes, "git hooks");
+    world.refused(&repo, &runs("rm -r scripts"), "git hooks");
+    let hook = repo.join("scripts/git/pre-commit");
+    world.refused(&repo, &edits(&hook), "git hooks");
+    world.passes(&repo, &runs("rm scripts/tidy"));
+    world.git(&repo, &["config", "core.hooksPath", "."]);
+    world.passes(&repo, &edits(&repo.join("notes.md")));
+    world.passes(&repo, &removes);
+    world.no_guard_broke();
+}
+
+#[test]
+fn the_settings_of_this_repository_are_held_where_a_link_leads_out_of_it() {
+    let world = World::new();
+    let repo = world.at("repo");
+    let kept_apart = world.at("apart/claude.json");
+    write(&kept_apart);
+    let settings = repo.join(".claude/settings.json");
+    std::fs::remove_file(&settings).unwrap();
+    symlink(&kept_apart, &settings).unwrap();
+    for refused in [
+        runs("sed -i s/deny/allow/ .claude/settings.json"),
+        runs("rm .claude/settings.json"),
+        edits(&settings),
+        edits(&kept_apart),
+    ] {
+        world.refused(&repo, &refused, "this repository's settings");
+    }
+    world.passes(&repo, &runs("cat .claude/settings.json"));
+    world.passes(&repo, &edits(&world.at("apart/other.json")));
+    world.no_guard_broke();
+}
+
+#[test]
+fn the_persons_settings_are_held_when_the_path_starts_at_the_home_folder() {
+    let world = World::new();
+    let repo = world.at("repo");
+    write(&world.at("home/.claude/hooks/a.sh"));
+    for refused in [
+        "ln -sf /dev/null ~/.claude/settings.json",
+        "chmod -x $HOME/.claude/hooks/a.sh",
+        "truncate -s 0 \"${HOME}/.claude/settings.json\"",
+        "rm ~/.claude/*.json",
+        "cd \"$SOMEWHERE\"; unlink ~/.claude/settings.json",
+    ] {
+        world.refused(&repo, &runs(refused), "person's own");
+    }
+    world.passes(&repo, &runs("chmod +x ~/.claude/hooks/a.sh"));
+    world.passes(&repo, &runs("rm ~/.claude/*.jsonl"));
+    world.no_guard_broke();
+}
+
+#[test]
+fn a_command_that_find_or_xargs_runs_changes_the_folder_that_was_searched() {
+    let world = World::new();
+    let repo = world.at("repo");
+    for refused in [
+        "find .git/hooks -type f -exec rm {} +",
+        "find .git/hooks -type f -exec chmod -x {} +",
+        "find .git/hooks -type f -execdir sed -i d {} ';'",
+        "find -L .git/hooks -type f -exec cp /dev/null {} ';'",
+        "find .git/hooks -type f | xargs rm",
+        "find .git/hooks -type f -print0 | xargs -0 -I% mv % /tmp",
+        "cd .git/hooks && find -type f -delete",
+    ] {
+        world.refused(&repo, &runs(refused), "git hooks");
+    }
+    for passes in [
+        "find .git/hooks -type f -exec cat {} +",
+        "find .git/hooks -type f -exec cp {} /tmp ';'",
+        "find .git/hooks -type f | xargs wc -l",
+        "find . -name '*.orig' -exec rm {} +",
+        "find .git/hooks -type f; find other -type f -exec rm {} +",
+    ] {
+        world.passes(&repo, &runs(passes));
+    }
+    world.no_guard_broke();
+}
+
+#[test]
+fn the_settings_and_plugins_of_opencode_are_held_too() {
+    let world = World::new();
+    let repo = world.at("repo");
+    for refused in [
+        "opencode.json",
+        "opencode.jsonc",
+        ".opencode/opencode.json",
+        ".opencode/plugins/a.ts",
+    ] {
+        let refused = edits(&repo.join(refused));
+        world.refused(&repo, &refused, "this repository's settings");
+    }
+    let of_the_person = world.at("home/.config/opencode/opencode.json");
+    world.refused(&repo, &edits(&of_the_person), "person's own");
+    world.passes(&repo, &edits(&repo.join("web/opencode.json")));
+    world.passes(&repo, &edits(&repo.join(".opencode/themes/a.json")));
     world.no_guard_broke();
 }
 

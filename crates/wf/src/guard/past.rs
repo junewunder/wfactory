@@ -82,14 +82,12 @@ impl<'a> Asked<'a> {
         checkouts: &'a CheckoutsThen,
     ) -> Option<Asked<'a>> {
         let seen_from_there = |files: &[Edited]| -> Vec<Edited> {
-            let from_there = |Edited { file, in_checkout }: &Edited| {
+            let from_there = |edited: &Edited| {
+                let file = &edited.file;
                 if checkouts.others_possible(file).any(|other| other == top) {
                     Edited::inside(top, file.clone())
                 } else {
-                    Edited {
-                        file: file.clone(),
-                        in_checkout: in_checkout.clone(),
-                    }
+                    edited.clone()
                 }
             };
             files.iter().map(from_there).collect()
@@ -108,6 +106,7 @@ impl Edited {
     fn inside(top: &Path, file: PathBuf) -> Edited {
         Edited {
             in_checkout: file.strip_prefix(top).ok().map(Path::to_path_buf),
+            named: file.clone(),
             file,
         }
     }

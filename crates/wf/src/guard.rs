@@ -103,7 +103,9 @@ pub struct Asked<'a> {
     checkouts_then: Option<&'a CheckoutsThen>,
 }
 
+#[derive(Clone)]
 struct Edited {
+    named: PathBuf,
     file: PathBuf,
     in_checkout: Option<PathBuf>,
 }
@@ -119,6 +121,7 @@ impl Edited {
         Edited {
             in_checkout: file.strip_prefix(top).ok().map(Path::to_path_buf),
             file,
+            named,
         }
     }
 }
@@ -240,6 +243,13 @@ impl<'a> Asked<'a> {
         self.written()
             .iter()
             .map(|written| written.file.as_path())
+            .collect()
+    }
+
+    pub fn written_files_as_named(&self) -> Vec<&Path> {
+        self.written()
+            .iter()
+            .map(|written| written.named.as_path())
             .collect()
     }
 

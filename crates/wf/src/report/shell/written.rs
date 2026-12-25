@@ -399,7 +399,7 @@ impl<'a> Writes<'a> {
             is_sure: found.is_sure,
             ..At::new(
                 found.ran_in.folder.as_deref(),
-                &found.filled_in_later,
+                &found.ran_in.filled_in_later,
                 found.folder_is_in_doubt,
             )
         };
@@ -407,7 +407,7 @@ impl<'a> Writes<'a> {
         if args.iter().all(|arg| ONLY_TELLS.contains(&arg.as_str())) && !args.is_empty() {
             return;
         }
-        let filled_in = |text: &String| with_what_is_filled_in(text, &found.filled_in_later);
+        let filled_in = |text: &String| with_what_is_filled_in(text, &found.ran_in.filled_in_later);
         let args: Vec<String> = args.iter().map(filled_in).collect();
         let input = |writes: &mut Writes<'_>| {
             input.or_else(|| writes.text_of(&filled_in(read_from.last()?), at))

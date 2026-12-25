@@ -1554,6 +1554,7 @@ field report::shell::Ran::code: Option<report::shell::InlineScript>
 field report::shell::Ran::paths_named: Vec<String>
 field report::shell::Ran::program: String
 field report::shell::Ran::read_from: Vec<String>
+field report::shell::RanIn::filled_in_later: Vec<String>
 field report::shell::RanIn::folder: Option<std::path::PathBuf>
 field report::shell::RanIn::place: report::shell::Place
 field report::shell::RanIn::ran: report::shell::Ran
@@ -2869,6 +2870,7 @@ fn guard::Asked::ran(&self) -> &[report::shell::Ran], in impl<'a> guard::Asked<'
 fn guard::Asked::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::time_left(&self) -> Option<std::time::Duration>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::written_files(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
+fn guard::Asked::written_files_as_named(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::CheckoutsThen::around<'p>(&self, &'p std::path::Path) -> Option<&'p std::path::Path>, in impl guard::CheckoutsThen
 fn guard::CheckoutsThen::new(impl IntoIterator<Item = std::path::PathBuf>, impl IntoIterator<Item = std::path::PathBuf>) -> guard::CheckoutsThen, in impl guard::CheckoutsThen
 fn guard::CommandLine::new(&str, &[&str]) -> guard::CommandLine, in impl guard::CommandLine
