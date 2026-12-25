@@ -350,7 +350,7 @@ mod tests {
         keeper_exit, keeper_name, start_keeper,
     };
 
-    const AN_HOUR: SignedDuration = SignedDuration::from_hours(1);
+    const LONG_ENOUGH_TO_ASK_THREE_TIMES: SignedDuration = SignedDuration::from_mins(31);
 
     fn one_lane() -> Up {
         Up {
@@ -371,7 +371,7 @@ mod tests {
         let clock = VirtualClock::new(began);
         Runs::new(&mut store).up(&one_lane(), began).unwrap();
         clock.on_sleep(move |now| {
-            if now.duration_since(began) >= AN_HOUR {
+            if now.duration_since(began) >= LONG_ENOUGH_TO_ASK_THREE_TIMES {
                 let mut store = store::Store::open(&path, uuid::Uuid::from_u128(1)).unwrap();
                 let mut runs = Runs::new(&mut store);
                 if let Some(run) = runs.open_run().unwrap() {

@@ -2869,6 +2869,7 @@ fn os::Os::promised(&self) -> Result<Vec<os::promised::Promised>, os::Unreachabl
 fn os::Os::remove_timer(&self, &os::name::JobName) -> Result<(), os::service::InstallError>
 fn os::Os::reserved(&self) -> Result<Vec<os::reservation::Reserved>, os::Unreachable>
 fn os::Os::runner_name(&self) -> &'static str
+fn os::Os::running_image(&self) -> &std::path::Path
 fn os::Os::service_env(&self, &os::name::JobName) -> Result<Option<std::collections::BTreeMap<String, String>>, os::service::InstallError>
 fn os::Os::services(&self, &str) -> Result<Vec<os::services::ServiceSeen>, os::Unreachable>
 fn os::Os::set_timer(&self, &os::timer::TimedCommand) -> Result<(), os::service::InstallError>

@@ -14,10 +14,6 @@ pub struct RunImage {
     _lock: File,
 }
 
-pub fn copy(state_dir: &Path, build: &Build, exe: &Path) -> anyhow::Result<RunImage> {
-    copy_of(state_dir, build, exe, Path::new(os::RUNNING_IMAGE))
-}
-
 pub fn copy_of(
     state_dir: &Path,
     build: &Build,
@@ -186,31 +182,33 @@ fn remove_unused(path: &Path, build: &Build) -> anyhow::Result<bool> {
 mod tests {
     use std::fs;
     use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
     use std::process::Command;
 
     use os::Build;
     use store::Store;
 
-    use super::{copy, tidy};
+    use super::{copy_of, tidy};
 
     #[test]
     fn up_copies_the_running_image_even_if_the_checkout_changed_and_reuses_it() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("factory");
         fs::write(&exe, b"another build").unwrap();
-        let build = Build::running().unwrap();
-        let path = copy(dir.path(), &build, &exe)
+        let image = Path::new("/bin/sleep");
+        let build = Build::of_file(image).unwrap();
+        let path = copy_of(dir.path(), &build, &exe, image)
             .unwrap()
             .publish()
             .unwrap()
             .to_owned();
         assert_eq!(Build::of_file(&path).unwrap(), build);
         let inode = fs::metadata(&path).unwrap().ino();
-        let mut again = copy(dir.path(), &build, &exe).unwrap();
+        let mut again = copy_of(dir.path(), &build, &exe, image).unwrap();
         assert_eq!(fs::metadata(again.publish().unwrap()).unwrap().ino(), inode);
         drop(again);
         fs::write(&path, b"damaged").unwrap();
-        let mut restored = copy(dir.path(), &build, &exe).unwrap();
+        let mut restored = copy_of(dir.path(), &build, &exe, image).unwrap();
         assert_eq!(Build::of_file(restored.publish().unwrap()).unwrap(), build);
     }
 
@@ -221,7 +219,7 @@ mod tests {
         let store = Store::open(&state.join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
         let os = os::Systemd::new().with_runtime_systemd_unit_dir(state);
         let service = state.join(crate::up::keeper_name(&store).unwrap().systemd_unit());
-        let build = Build::of_file(std::path::Path::new("/bin/sleep")).unwrap();
+        let build = Build::of_file(Path::new("/bin/sleep")).unwrap();
         let folder = state.join("run").join(build.hex());
         fs::create_dir_all(&folder).unwrap();
         let old = folder.join("factory");

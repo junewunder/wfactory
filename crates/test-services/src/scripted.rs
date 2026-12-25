@@ -155,9 +155,12 @@ impl Default for Script {
 #[derive(Clone)]
 pub struct SavedScript(Script);
 
+const A_SMALL_PROGRAM: &str = "/bin/sleep";
+
 #[derive(Debug)]
 pub struct Scripted {
     runner_name: &'static str,
+    running_image: &'static Path,
     admits: Admits,
     script: Mutex<Script>,
     gate: Arc<Gate>,
@@ -173,9 +176,18 @@ impl Scripted {
     pub fn called(runner_name: &'static str) -> Scripted {
         Scripted {
             runner_name,
+            running_image: Path::new(A_SMALL_PROGRAM),
             admits: Admits::WithTheMachine,
             script: Mutex::default(),
             gate: Arc::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_the_real_running_image(self) -> Scripted {
+        Scripted {
+            running_image: Path::new(os::RUNNING_IMAGE),
+            ..self
         }
     }
 
@@ -414,6 +426,10 @@ impl Scripted {
 impl Os for Scripted {
     fn runner_name(&self) -> &'static str {
         self.runner_name
+    }
+
+    fn running_image(&self) -> &Path {
+        self.running_image
     }
 
     fn job_of_process(&self, pid: u32) -> Option<JobName> {

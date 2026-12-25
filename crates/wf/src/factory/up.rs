@@ -372,7 +372,7 @@ impl Factory {
             if let Some(until) = waited.and_then(|_| until.passed(now)) {
                 return Err(tracker::Error::StopTimePassedInTheWait(until).into());
             }
-            let mut image = crate::run_image::copy(&state_dir, &build, exe)?;
+            let mut image = crate::run_image::copy_of(&state_dir, &build, exe, os.running_image())?;
             let running_keeper = crate::up::open_runs_keeper(&state_dir)?;
             let mut leaving =
                 crate::way_back::Leaving::new(&image, os, clock, &state_dir, running_keeper);

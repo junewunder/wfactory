@@ -256,6 +256,9 @@ pub enum StartError {
 
 pub trait Os {
     fn runner_name(&self) -> &'static str;
+    fn running_image(&self) -> &Path {
+        Path::new(crate::RUNNING_IMAGE)
+    }
     fn start(&self, spec: &JobSpec) -> Result<(), StartError>;
     fn observe(&self, name: &JobName) -> Observed;
     fn find_program(&self, dir: &Path, program: &str, path: Option<&str>) -> FoundProgram {
