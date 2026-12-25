@@ -263,10 +263,7 @@ impl Bench {
             .scratch_in
             .canonicalize()
             .map_err(|error| format!("{}: {error}", self.scratch_in.display()))?;
-        if let Some(tree) = scratch_in
-            .ancestors()
-            .find(|parent| parent.join(".git").exists())
-        {
+        if let Some(tree) = scratch_in.ancestors().find(|parent| is_work_tree(parent)) {
             return Err(format!(
                 "{} is inside the work tree {}, where a worker could read the tests: point TMPDIR or Bench::scratch_in outside it",
                 scratch_in.display(),
@@ -297,6 +294,14 @@ impl Bench {
             _ => None,
         }
     }
+}
+
+fn is_work_tree(folder: &Path) -> bool {
+    let git = folder.join(".git");
+    let is_empty_folder = git
+        .read_dir()
+        .is_ok_and(|mut entries| entries.next().is_none());
+    git.exists() && !is_empty_folder
 }
 
 fn lay_out(scratch: &Path, function: &Function, code: &str, body: &str) -> std::io::Result<()> {
