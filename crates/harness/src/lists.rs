@@ -37,11 +37,11 @@ const REASONS_NOW_IN_COMMIT_MESSAGES: &str = "docs/decisions.md";
 pub fn resolver() -> Result<Resolver, Stop> {
     Ok(Resolver::new(
         "lists",
-        manifest::IN_WORKSPACE.into_iter().chain(GUIDES).chain([
-            REASONS_NOW_IN_COMMIT_MESSAGES,
-            budgets::FILE,
-            LISTS_OF_NAMES,
-        ]),
+        manifest::IN_WORKSPACE
+            .into_iter()
+            .chain(GUIDES)
+            .chain(budgets::FILES)
+            .chain([REASONS_NOW_IN_COMMIT_MESSAGES, LISTS_OF_NAMES]),
         resolve,
     )?)
 }
@@ -74,7 +74,7 @@ fn settle(tree: &Path, file: &str) -> io::Result<()> {
     }
     let settled = if GUIDES.contains(&file) {
         prose::merged(tree, sides)?
-    } else if file == budgets::FILE {
+    } else if budgets::FILES.contains(&file) {
         merged_by_entry(sides, |sides| {
             budgets::merged(sides, |test| tree.join(test).is_file())
         })
@@ -1110,13 +1110,14 @@ mod tests {
     #[test]
     fn the_budgets_this_repository_lists_are_read_and_written_back_as_they_are() -> io::Result<()> {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let listed = fs::read_to_string(source.join(budgets::FILE))?;
-        assert_eq!(
-            budgets::merged([&listed; 3], |test| source.join(test).is_file()).as_ref(),
-            Some(&listed),
-            "keep {} to one \"path\" = seconds a line, sorted by path, then most_together, with no comment or blank line: a merge settles nothing else in it",
-            budgets::FILE
-        );
+        for file in budgets::FILES {
+            let listed = fs::read_to_string(source.join(file))?;
+            assert_eq!(
+                budgets::merged([&listed; 3], |test| source.join(test).is_file()).as_ref(),
+                Some(&listed),
+                "keep {file} to one \"path\" = number a line, sorted by path, then most_together if it has one, with no comment or blank line: a merge settles nothing else in it"
+            );
+        }
         Ok(())
     }
 

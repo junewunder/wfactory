@@ -8,6 +8,7 @@ pub mod passes;
 pub mod pool;
 pub mod repeat;
 mod rerun;
+pub mod services;
 pub mod silence;
 mod targets;
 mod times;
@@ -35,6 +36,7 @@ use times::Times;
 
 const DOC_TESTS: [&str; 4] = ["test", "--workspace", "--doc", "--no-fail-fast"];
 const LISTED_WHOLE: &str = "failed test: ";
+const REFUSED: &str = "refused: ";
 pub const PASSED_BEFORE: &str = "     Passed before, at ";
 const RUNS_EVERY_TIME: &str = "     Runs every time: ";
 const PACKAGE: &str = "-p";
@@ -145,7 +147,7 @@ fn settle(
     let managers = &kept.managers;
     let failed_again =
         rerun::forgive_what_passes_alone(&mut ran, docs.passed, shape_of_the_check, managers, say);
-    let over_their_budget = kept.budgets.refused(
+    let mut over_their_budget = kept.budgets.refused(
         root,
         &ran,
         |executable| kept.words_for(executable).is_empty(),
@@ -155,7 +157,9 @@ fn settle(
         },
         say,
     );
+    over_their_budget.extend(kept.budgets.services.refused(root, &ran));
     say(&pool::told_of_the_processor_time(root, &ran));
+    say(&kept.budgets.services.told(root, &ran));
     let lacking = targets.map_or(&[][..], |targets| &targets.lacking);
     judge(
         root,
@@ -413,7 +417,9 @@ pub fn set_apart_from_the_list(printed: &str) -> String {
     printed
         .split_inclusive('\n')
         .flat_map(|line| {
-            let quotes_the_list = line.starts_with(LISTED_WHOLE);
+            let quotes_the_list = [LISTED_WHOLE, REFUSED]
+                .iter()
+                .any(|tag| line.starts_with(tag));
             [if quotes_the_list { "    " } else { "" }, line]
         })
         .collect()
@@ -430,7 +436,8 @@ fn judge(
 ) -> anyhow::Result<()> {
     let fails_the_change = failed_again.while_the_manager_answered || !over_their_budget.is_empty();
     let mut tests = Vec::new();
-    let mut without_a_test = over_their_budget;
+    let mut refused = over_their_budget;
+    let mut without_a_test = Vec::new();
     for ran in ran {
         let test = in_the_workspace(root, ran.executable);
         match &ran.ended {
@@ -467,10 +474,13 @@ fn judge(
         .into());
     }
     if without_a_test.is_empty() {
-        for test in &mut tests {
-            test.insert_str(0, LISTED_WHOLE);
+        for (tag, listed) in [(LISTED_WHOLE, &mut tests), (REFUSED, &mut refused)] {
+            for one in listed {
+                one.insert_str(0, tag);
+            }
         }
     }
+    tests.append(&mut refused);
     tests.append(&mut without_a_test);
     if tests.is_empty() {
         return Ok(());
@@ -507,6 +517,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use services::Numbers;
     use silence::Questions;
 
     const NOON: Timestamp = Timestamp::constant(1_000_000_000, 0);
@@ -544,6 +555,7 @@ mod tests {
         changed_by_a_unit: Option<BTreeSet<String>>,
         added_by_a_unit: BTreeSet<String>,
         counts_jobs: bool,
+        services: BTreeMap<String, usize>,
         systemctl: Option<PathBuf>,
     }
 
@@ -560,6 +572,7 @@ mod tests {
                 changed_by_a_unit: None,
                 added_by_a_unit: BTreeSet::new(),
                 counts_jobs: false,
+                services: BTreeMap::new(),
                 systemctl: None,
             }
         }
@@ -684,6 +697,7 @@ mod tests {
                         added: self.added_by_a_unit.clone(),
                     },
                 ),
+                services: Numbers(self.services.clone()),
             }
         }
 
@@ -870,6 +884,20 @@ mod tests {
         assert!(listed(one().judged(&TWO_AT_ONCE)));
         let crashed = one().with("killed", "kill -KILL $$\n");
         assert!(!listed(crashed.judged(&TWO_AT_ONCE)));
+        let mut refused_and_crashed = one()
+            .with("killed", "kill -KILL $$\n")
+            .with("burns", BURNS_IN_A_CHILD);
+        refused_and_crashed.with_no_line = Duration::ZERO;
+        refused_and_crashed.changed_by_a_unit = Some([String::from("burns/src/lib.rs")].into());
+        let why = refused_and_crashed
+            .judged(&TWO_AT_ONCE)
+            .0
+            .unwrap_err()
+            .to_string();
+        assert!(
+            why.starts_with("3 failed:\n") && !why.contains(REFUSED),
+            "a refused file named beside a crash that is not hides the crash: {why}"
+        );
         assert!(
             !listed(one().judged_beside_docs(&TWO_AT_ONCE, false)),
             "a factory that compares with the merge base lands a change whose listed tests all fail there, so a list that leaves something out would hide it"
@@ -1514,7 +1542,7 @@ mod tests {
             let (judged, said) = programs.judged_while(false, NOON, &TWO_AT_ONCE, &NO_DOCS);
             let why = judged.unwrap_err().to_string();
             assert!(
-                why.starts_with("1 failed:\nburns/tests/burns.rs: took "),
+                why.starts_with("1 failed:\nrefused: burns/tests/burns.rs: took "),
                 "{why}"
             );
             let starts = std::fs::read_to_string(format!("{burns}.starts")).unwrap();
@@ -1546,7 +1574,7 @@ mod tests {
             let why = programs.judged_as_targets(&TWO_AT_ONCE).unwrap_err();
             let why = why.to_string();
             assert!(
-                why.starts_with(&format!("1 failed:\n{file}: took ")),
+                why.starts_with(&format!("1 failed:\nrefused: {file}: took ")),
                 "a refused file keeps no pass, round {round}: {why}"
             );
         }
@@ -1606,6 +1634,54 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn a_file_that_starts_six_services_is_refused_at_the_number_four_and_passes_at_five() {
+        let starts = |times: usize| "systemd-run --user --quiet true\n".repeat(times);
+        let six_one_of_them_by_a_job = format!(
+            "{}systemd-run --user --quiet sh -c 'systemd-run --user --quiet true; touch \"$0\"' \"$0.done\"\nfor _ in $(seq 600); do [ -e \"$0.done\" ] && break; sleep 0.1; done\nrm \"$0.done\"\n",
+            starts(4)
+        );
+        let mut programs = Programs::new()
+            .with("six", &six_one_of_them_by_a_job)
+            .with("two", &starts(2));
+        programs.counts_jobs = true;
+        let six = String::from("six/tests/six.rs");
+        let elsewhere = || {
+            let started = std::process::Command::new("systemd-run")
+                .args(["--user", "--quiet", "--collect", "true"])
+                .status()
+                .unwrap();
+            Docs {
+                passed: started.success(),
+                output: String::new(),
+            }
+        };
+        programs.services.insert(six.clone(), 4);
+        for _ in 0..2 {
+            let (judged, said) = programs.judged_while(false, NOON, &TWO_AT_ONCE, &elsewhere);
+            let why = judged.unwrap_err().to_string();
+            for part in [
+                "1 failed:\nrefused: six/tests/six.rs: started 6 services",
+                "test_services::StandIn",
+                "write \"six/tests/six.rs\" = 6 in xtask/test_services.toml",
+            ] {
+                assert!(why.contains(part), "{part}: {why}");
+            }
+            assert!(
+                said.contains("     Started 6 service(s), its number is 4: six/tests/six.rs\n"),
+                "a refused file keeps no pass and is counted again: {said}"
+            );
+        }
+        programs.services.insert(six, 5);
+        let (judged, said) = programs.judged_with_docs(&TWO_AT_ONCE, &elsewhere);
+        judged.unwrap();
+        assert!(
+            said.contains("     Started 8 service(s) in the 2 test file(s)"),
+            "only what the two files started counts: {said}"
+        );
+    }
+
+    #[test]
     fn a_check_that_can_start_no_user_manager_says_that_jobs_are_not_counted() {
         let told = Managers::none(String::from("XDG_RUNTIME_DIR is not set")).told();
         assert!(
@@ -1649,7 +1725,7 @@ mod tests {
     }
 
     #[test]
-    fn beside_a_file_over_its_budget_no_failed_test_is_listed_as_if_that_were_all() {
+    fn beside_a_file_over_its_budget_a_failed_test_is_still_listed_and_the_file_named_apart() {
         let mut programs = Programs::new()
             .with("burns", BURNS_IN_A_CHILD)
             .with("fails", &failing(&["a"], FAILS_ALONE));
@@ -1660,7 +1736,7 @@ mod tests {
         programs.changed_by_a_unit = Some([String::from("burns/Cargo.toml")].into());
         let why = programs.judged(&TWO_AT_ONCE).0.unwrap_err().to_string();
         assert!(
-            why.starts_with("2 failed:\nfails/tests/fails.rs: a\nburns/"),
+            why.starts_with("2 failed:\nfailed test: fails/tests/fails.rs: a\nrefused: burns/"),
             "{why}"
         );
     }

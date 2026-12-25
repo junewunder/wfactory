@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const FILE: &str = "xtask/test_budgets.toml";
+pub const FILES: [&str; 2] = [FILE, "xtask/test_services.toml"];
 
 const MOST_TOGETHER: &str = "most_together";
 

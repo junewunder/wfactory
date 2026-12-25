@@ -82,6 +82,7 @@ pub struct Ran<'a> {
     pub took: Duration,
     pub used: Duration,
     pub counts_its_jobs: bool,
+    pub services: Option<usize>,
     pub silences: Vec<Silence>,
 }
 
@@ -286,20 +287,27 @@ pub fn run_command<'a>(
 ) -> Ran<'a> {
     let beside = executable.path.parent().unwrap_or(Path::new("."));
     let began = now();
-    let (manager, mut not_counted) = match managers.take() {
-        Ok(manager) => (manager, None),
-        Err(error) => (None, Some(error)),
+    let given = managers.take().and_then(|manager| {
+        let asked = command();
+        Ok(match manager {
+            Some(manager) => (manager.holding(&asked)?, Some(manager)),
+            None => (asked, None),
+        })
+    });
+    let (mut asked, manager, mut not_counted) = match given {
+        Ok((asked, manager)) => (asked, manager, None),
+        Err(error) => (command(), None, Some(error)),
     };
-    let mut asked = command();
-    if let Some(manager) = &manager {
-        asked = manager.holding(&asked);
-    }
-    let before = manager.as_ref().map(Manager::used);
+    let measured = |manager: &Manager| Ok((manager.used()?, manager.services_started()?));
+    let before = manager.as_ref().map(measured);
     let (done, silences) =
         managers.silences_during(manager.as_ref(), || output_of(&mut asked, beside, limit));
-    let after = manager.as_ref().map(Manager::used);
-    let with_its_jobs = match (before, after) {
-        (Some(Ok(before)), Some(Ok(after))) => Some(after.saturating_sub(before)),
+    let after = manager.as_ref().map(measured);
+    let with_its_jobs: Option<(Duration, usize)> = match (before, after) {
+        (Some(Ok((used_before, started_before))), Some(Ok((used, started)))) => Some((
+            used.saturating_sub(used_before),
+            started.saturating_sub(started_before),
+        )),
         (Some(Err(error)), _) | (_, Some(Err(error))) => {
             not_counted = Some(error);
             None
@@ -335,15 +343,18 @@ pub fn run_command<'a>(
         ),
     };
     if let Some(error) = not_counted {
-        output += &format!("the jobs it started are not in its processor time: {error:#}\n");
+        output += &format!(
+            "the jobs it started are not in its processor time, nor its services in their count: {error:#}\n"
+        );
     }
     Ran {
         executable,
         ended,
         output,
         took: began.elapsed(),
-        used: with_its_jobs.unwrap_or(by_itself),
+        used: with_its_jobs.map_or(by_itself, |(used, _)| used),
         counts_its_jobs: with_its_jobs.is_some(),
+        services: with_its_jobs.map(|(_, services)| services),
         silences,
     }
 }
@@ -570,6 +581,7 @@ mod tests {
                 took: Duration::ZERO,
                 used: Duration::from_secs(seconds),
                 counts_its_jobs: true,
+                services: None,
                 silences: Vec::new(),
             })
             .collect();
