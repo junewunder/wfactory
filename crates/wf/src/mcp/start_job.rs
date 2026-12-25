@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 
+use jiff::SignedDuration;
 use lane::{
     DEFAULT_CHECK_WAIT, JOB_TOOL, MAX_CHECK_WAIT, OwnerScope, START_JOB_TOOL, SessionScope,
-    Submitter,
+    Submitter, Unanswered,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -186,43 +187,41 @@ impl Server<'_> {
         };
         let id = jobs::JobId(args.id);
         let held = self.held_scope();
-        let mut unanswered = std::mem::take(&mut self.unanswered);
+        self.lending_what_it_follows(|server, followed| {
+            server.job_stands(held, id, wait, &mut followed.unanswered)
+        })
+        .map_or_else(|error| Answer::refused(error.to_string()), Answer::ok)
+    }
+
+    fn job_stands(
+        &mut self,
+        held: Option<SessionScope>,
+        id: jobs::JobId,
+        wait: SignedDuration,
+        unanswered: &mut Unanswered,
+    ) -> Result<String, lane::Error> {
         if let Some(held) = held {
-            match held.job(&mut self.runner(), id, wait, &mut unanswered) {
+            match held.job(&mut self.runner(), id, wait, unanswered) {
                 Err(lane::Error::NotStartedBySession { .. }) => {}
                 answered => {
-                    self.unanswered = unanswered;
-                    return match answered {
-                        Ok(now) => {
-                            self.session_heard(id, &now);
-                            Answer::ok(now.in_taken_unit_words())
-                        }
-                        Err(error) => Answer::refused(error.to_string()),
-                    };
+                    let now = answered?;
+                    self.session_heard(id, &now);
+                    return Ok(now.in_taken_unit_words());
                 }
             }
         }
-        let answer = match &self.session {
+        match &self.session {
             Served::Lane(scope) => {
                 let scope = scope.clone();
-                scope
-                    .job(&mut self.runner(), id, wait, &mut unanswered)
-                    .map(|now| now.in_words())
+                let now = scope.job(&mut self.runner(), id, wait, unanswered)?;
+                Ok(now.in_words())
             }
             Served::Owner(owner) => {
                 let scope = owner.scope.clone();
-                scope
-                    .job(&mut self.runner(), id, wait, &mut unanswered)
-                    .map(|now| {
-                        self.session_heard(id, &now);
-                        now.in_owner_words()
-                    })
+                let now = scope.job(&mut self.runner(), id, wait, unanswered)?;
+                self.session_heard(id, &now);
+                Ok(now.in_owner_words())
             }
-        };
-        self.unanswered = unanswered;
-        match answer {
-            Ok(text) => Answer::ok(text),
-            Err(error) => Answer::refused(error.to_string()),
         }
     }
 }

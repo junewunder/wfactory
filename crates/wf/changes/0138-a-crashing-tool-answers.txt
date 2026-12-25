@@ -1,0 +1,2 @@
+What changed: A session tool that panics, the factory's or wf's own, answers with an error that holds the panic's message and place, and the server goes on with the session's other tools. A transaction the call left open in wf's store is undone. The third panic of one tool puts it out of use in that session, and every later call of it answers so with the first message. The log gets the event tool.panicked.
+What to do: Nothing. A factory built with panic = "abort" still loses its server to a panic: take that out of the Cargo profile it is built with.

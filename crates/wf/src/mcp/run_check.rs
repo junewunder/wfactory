@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::harness_tool::{HarnessTool, Place};
 use super::start_job::listed_runs;
-use super::{NEEDS_A_UNIT, Served, Server};
+use super::{Followed, NEEDS_A_UNIT, Served, Server};
 use crate::tool_answer::Answer;
 
 pub(super) const TOOL: HarnessTool = HarnessTool {
@@ -57,9 +57,9 @@ impl Server<'_> {
             Ok(ask) => ask,
             Err(text) => return Answer::refused(text),
         };
-        let mut unanswered = std::mem::take(&mut self.unanswered);
-        let ran = scope.run_check(&mut self.runner(), &ask, &mut unanswered);
-        self.unanswered = unanswered;
+        let ran = self.lending_what_it_follows(|server, followed| {
+            scope.run_check(&mut server.runner(), &ask, &mut followed.unanswered)
+        });
         match ran {
             Ok(run) => {
                 if let lane::CheckRun::Ended(finished) = &run {
@@ -72,7 +72,7 @@ impl Server<'_> {
     }
 
     fn run_owner_check(&mut self, arguments: Value) -> Answer {
-        let Served::Owner(owner) = &mut self.session else {
+        let Served::Owner(owner) = &self.session else {
             return Answer::refused(format!("run_check {NEEDS_A_UNIT}"));
         };
         let scope = owner.scope.clone();
@@ -93,13 +93,12 @@ impl Server<'_> {
                 self.no_unit_words()
             ));
         }
-        let mut checks = std::mem::take(&mut owner.checks);
-        let mut unanswered = std::mem::take(&mut self.unanswered);
-        let ran = scope.run_check(&mut self.runner(), &ask, &mut checks, &mut unanswered);
-        self.unanswered = unanswered;
-        if let Served::Owner(owner) = &mut self.session {
-            owner.checks = checks;
-        }
+        let ran = self.lending_what_it_follows(|server, followed| {
+            let Followed {
+                checks, unanswered, ..
+            } = followed;
+            scope.run_check(&mut server.runner(), &ask, checks, unanswered)
+        });
         match ran {
             Ok(run) => {
                 match &run {
@@ -122,18 +121,16 @@ impl Server<'_> {
             Ok(ask) => ask,
             Err(text) => return Answer::refused(text),
         };
-        let Served::Owner(owner) = &mut self.session else {
+        let Served::Owner(owner) = &self.session else {
             return Answer::refused(format!("run_check {NEEDS_A_UNIT}"));
         };
         let (scope, repo) = (owner.scope.clone(), owner.repo.clone());
-        let mut checks = std::mem::take(&mut owner.checks);
-        let mut unanswered = std::mem::take(&mut self.unanswered);
-        let ran =
-            scope.run_all_needed(&mut self.runner(), &repo, ask, &mut checks, &mut unanswered);
-        self.unanswered = unanswered;
-        if let Served::Owner(owner) = &mut self.session {
-            owner.checks = checks;
-        }
+        let ran = self.lending_what_it_follows(|server, followed| {
+            let Followed {
+                checks, unanswered, ..
+            } = followed;
+            scope.run_all_needed(&mut server.runner(), &repo, ask, checks, unanswered)
+        });
         let ran = match ran {
             Ok(ran) => ran,
             Err(error) => return Answer::refused(error.to_string()),

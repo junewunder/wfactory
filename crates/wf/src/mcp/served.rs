@@ -1,4 +1,6 @@
-use lane::{FilesCopies, OwnerChecks, OwnerScope, SessionScope};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
+use lane::{FilesCopies, OwnerChecks, OwnerScope, SessionScope, Unanswered};
 use os::Os;
 use tracker::ServerWas;
 
@@ -44,7 +46,33 @@ impl StartedHere {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Followed {
+    pub(crate) unanswered: Unanswered,
+    pub(crate) checks: OwnerChecks,
+    pub(crate) copies: FilesCopies,
+}
+
 impl Server<'_> {
+    pub(crate) fn lending_what_it_follows<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self, &mut Followed) -> T,
+    ) -> T {
+        let mut lent = Followed::default();
+        self.swap_what_it_follows(&mut lent);
+        let ended = catch_unwind(AssertUnwindSafe(|| run(self, &mut lent)));
+        self.swap_what_it_follows(&mut lent);
+        ended.unwrap_or_else(|panic| resume_unwind(panic))
+    }
+
+    fn swap_what_it_follows(&mut self, with: &mut Followed) {
+        std::mem::swap(&mut self.unanswered, &mut with.unanswered);
+        std::mem::swap(&mut self.copies, &mut with.copies);
+        if let Served::Owner(owner) = &mut self.session {
+            std::mem::swap(&mut owner.checks, &mut with.checks);
+        }
+    }
+
     pub fn remove_copies_left(&mut self) {
         if let Served::Owner(owner) = &self.session {
             self.copies = FilesCopies::new();

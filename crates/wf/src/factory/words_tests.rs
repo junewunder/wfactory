@@ -146,6 +146,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
         copies: lane::FilesCopies::new(),
         moves: None,
         proving: crate::new_tests::Proving::default(),
+        panics: crate::mcp::ToolPanics::default(),
     };
     let asked = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call});
     let mut answered = Vec::new();

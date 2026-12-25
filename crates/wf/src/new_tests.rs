@@ -13,7 +13,7 @@ use proof::{NewTests, Reading, new_tests, readings_table, tests_added};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::mcp::{HarnessTool, JobTarget, Place, Served, Server, TargetOf, target_args};
+use crate::mcp::{Followed, HarnessTool, JobTarget, Place, Served, Server, TargetOf, target_args};
 use crate::output;
 use crate::tool_answer::Answer;
 
@@ -202,12 +202,13 @@ impl Server<'_> {
         let Some(copied_for) = self.proves_new_tests_for() else {
             return Answer::refused(format!("{NEW_TESTS_TOOL} is not offered to this session"));
         };
-        let mut copies = std::mem::take(&mut self.copies);
-        let mut unanswered = std::mem::take(&mut self.unanswered);
-        let answer = self.new_tests_in(&copied_for, &mut copies, &mut unanswered, arguments);
-        self.unanswered = unanswered;
-        self.copies = copies;
-        answer.unwrap_or_else(Answer::refused)
+        self.lending_what_it_follows(|server, followed| {
+            let Followed {
+                copies, unanswered, ..
+            } = followed;
+            server.new_tests_in(&copied_for, copies, unanswered, arguments)
+        })
+        .unwrap_or_else(Answer::refused)
     }
 
     fn new_tests_in(

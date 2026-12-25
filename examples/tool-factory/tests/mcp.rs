@@ -1462,3 +1462,45 @@ fn a_wanted_call_is_asked_for_once_before_done_and_only_an_accepted_one_counts()
     let (refused, taken) = called_first.call("submit", done);
     assert!(!refused, "{taken}");
 }
+
+#[test]
+fn a_tool_that_panics_answers_with_the_panic_and_the_lanes_session_keeps_its_other_tools() {
+    let session = Session::new();
+    let mut mcp = session.mcp_with(1, 1, &[("TOOL_FACTORY_CRASHING_TOOL", OsStr::new("1"))]);
+    let says = |index: usize| format!("index out of bounds: the len is 3 but the index is {index}");
+    for index in [3, 4] {
+        let (refused, text) = mcp.call("letter_at", json!({"index": index}));
+        assert!(refused, "{text}");
+        assert!(
+            text.starts_with("letter_at panicked at examples/tool-factory/src/crashing_tool.rs:")
+                && text.contains(&says(index)),
+            "{text}"
+        );
+        let (refused, text) = mcp.call("run_check", json!({"check": "passes"}));
+        assert!(!refused && text.contains("passed"), "{text}");
+        assert_eq!(
+            mcp.call("letter_at", json!({"index": 1})),
+            (false, String::from("b"))
+        );
+    }
+    let (refused, third) = mcp.call("letter_at", json!({"index": 5}));
+    assert!(
+        refused && third.contains("out of use") && third.contains(&says(3)),
+        "{third}"
+    );
+    assert_eq!(mcp.call("letter_at", json!({"index": 1})), (true, third));
+    let (refused, text) = mcp.call("count_lines", json!({"path": "notes.txt"}));
+    assert!(!refused, "{text}");
+    drop(mcp.stdin.take());
+    let mut left = String::new();
+    std::io::Read::read_to_string(&mut mcp.stdout, &mut left).unwrap();
+    assert_eq!(left, "", "only the answers go to standard output");
+    mcp.end_session();
+
+    let logged = session.logged("tool.panicked");
+    let states: Vec<&Value> = logged.iter().map(|panicked| &panicked["to"]).collect();
+    assert_eq!(states, ["panicked_once", "panicked_twice", "out_of_use"]);
+    assert_eq!(logged[0]["tool"], "letter_at");
+    assert_eq!(logged[0]["unit"], 1);
+    assert_eq!(logged[0]["panic"], says(3));
+}

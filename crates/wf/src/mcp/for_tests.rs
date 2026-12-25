@@ -149,6 +149,7 @@ pub(crate) fn serving<'a>(
             in_owners_sessions: true,
             ..Proving::default()
         },
+        panics: super::ToolPanics::default(),
     }
 }
 

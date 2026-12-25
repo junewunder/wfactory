@@ -480,6 +480,14 @@ impl Store {
         })
     }
 
+    pub fn undo_an_unfinished_change(&self) -> Result<bool, Error> {
+        let unfinished = !self.conn.is_autocommit();
+        if unfinished {
+            self.conn.execute_batch("ROLLBACK")?;
+        }
+        Ok(unfinished)
+    }
+
     pub fn transitions(&self, machine: &str, subject: i64) -> Result<Vec<Transition>, Error> {
         transitions(self.sql()?, machine, subject)
     }

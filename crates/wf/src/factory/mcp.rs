@@ -186,6 +186,7 @@ impl Factory {
             copies: lane::FilesCopies::new(),
             moves: self.moves_to_its_own_build(),
             proving: self.proving()?,
+            panics: crate::mcp::ToolPanics::default(),
         };
         let Served::Owner(owner) = &server.session else {
             return self.serve_lane(&mut server, read_before(held.as_deref(), handed), handed);
