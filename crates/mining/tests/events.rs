@@ -165,6 +165,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "hook.untold_not_kept",
     "hook.standing_unread",
     "hook.start_line_left_out",
+    "hook.state_not_opened_not_kept",
     "issue.branch_held_elsewhere",
     "issue.deferred",
     "issue.fence_lost",

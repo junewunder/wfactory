@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use super::{Answer, Concerns, Event, Handler, StateDir};
+use super::{Answer, Concerns, Event, Handler, StateDir, state_not_opened};
 use crate::hand::{DefaultBranch, Hand};
 use crate::mcp::ToolsOffered;
 use crate::opened::WAITS_FOR_THE_STORE;
@@ -67,6 +67,7 @@ pub type Ask<T> = Box<dyn FnOnce() -> anyhow::Result<T> + Send>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
     Error(String),
+    StateNotOpened(String),
     Panicked { at: String },
     OverTime,
 }
@@ -186,6 +187,9 @@ impl<T: Send + 'static> Asking<T> {
 fn answer<T>(ask: Ask<T>) -> Result<T, Failure> {
     match caught(ask) {
         Ok(Ok(answer)) => Ok(answer),
+        Ok(Err(error)) if state_not_opened::is_why(&error) => {
+            Err(Failure::StateNotOpened(format!("{error:#}")))
+        }
         Ok(Err(error)) => Err(Failure::Error(format!("{error:#}"))),
         Err(panicked) => Err(Failure::Panicked { at: panicked.at }),
     }

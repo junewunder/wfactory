@@ -118,6 +118,11 @@ impl Install {
             ("@OF_MAIN@", &self.releases_under("main")),
             ("@ON_PURPOSE@", whose::ON_PURPOSE),
             ("@ANSWERS_ITSELF@", crate::factory::ANSWERS_ITSELF_ENV),
+            ("@MAY_PASS@", crate::hook::which_build::MAY_PASS_ENV),
+            (
+                "@PASSES_EXIT@",
+                &crate::hook::which_build::PASSES_EXIT.to_string(),
+            ),
             ("@NO_STATE_EXIT@", &NO_STATE_EXIT.to_string()),
             ("@MANIFEST@", &self.manifest),
             ("@NAME@", &self.name),

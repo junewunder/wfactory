@@ -1193,8 +1193,8 @@ impl Render for Status {
         if let Some(drift) = &self.codex_config {
             text.push_str(&drift.human());
         }
-        if let Some(line) = self.opened_sessions.as_ref().and_then(OpenedSessions::line) {
-            text.push_str(&line);
+        if let Some(opened) = &self.opened_sessions {
+            text.push_str(&opened.lines());
         }
         text.push_str(&broken_guards::lines(
             &self.broken_guards,

@@ -76,6 +76,9 @@ fn open_store_with(
         }
         opened => opened.with_context(|| format!("cannot open the state at {}", path.display()))?,
     };
+    if store.migrated_on_open() {
+        crate::hook::which_build::ask_again(state_dir);
+    }
     if let Ok(build) = os::Build::running() {
         store.tell_build(&build)?;
     }

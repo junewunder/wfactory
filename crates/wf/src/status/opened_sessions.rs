@@ -51,6 +51,7 @@ pub struct OpenedSessions {
     pub reasons: Vec<WithoutTools>,
     pub seen_only_by_their_server: u32,
     pub tools_not_known: u32,
+    pub guards_without_state: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -184,6 +185,25 @@ SELECT app, how, only_by_its_server, count(*) FROM judged GROUP BY 1, 2, 3 ORDER
     )
 }
 
+fn hooks_without_state(state_dir: &Path, since: Timestamp) -> anyhow::Result<u32> {
+    let asks = format!(
+        "SELECT count(DISTINCT json_array(json_extract(fields, '$.app'), json_extract(fields, '$.session')))
+         FROM event
+         WHERE name = 'opened_session.not_recorded' AND at >= {}
+           AND json_extract(fields, '$.reached_by') = 'hooks'
+           AND json_extract(fields, '$.state_not_opened')",
+        since.as_microsecond()
+    );
+    let found = os::busy_for_at_most(WAITS_FOR_THE_STORE, || {
+        logdb::Reader::open(&log_path(state_dir), None)?.query(&asks)
+    })?;
+    found
+        .rows
+        .first()
+        .and_then(|row| u32::try_from(row.first()?.as_i64()?).ok())
+        .ok_or_else(|| anyhow::anyhow!("a count of sessions is not one: {:?}", found.rows))
+}
+
 fn groups(state_dir: &Path, since: Timestamp) -> anyhow::Result<Vec<Group>> {
     let state = state_dir.join(DATABASE_FILE);
     let found = os::busy_for_at_most(WAITS_FOR_THE_STORE, || {
@@ -202,7 +222,10 @@ fn groups(state_dir: &Path, since: Timestamp) -> anyhow::Result<Vec<Group>> {
 impl OpenedSessions {
     pub fn read(state_dir: &Path, now: Timestamp, fixes: &Fixes) -> anyhow::Result<OpenedSessions> {
         let since = now - LOOKS_BACK;
-        Ok(OpenedSessions::of(&groups(state_dir, since)?, since, fixes))
+        Ok(OpenedSessions {
+            guards_without_state: hooks_without_state(state_dir, since)?,
+            ..OpenedSessions::of(&groups(state_dir, since)?, since, fixes)
+        })
     }
 
     fn of(groups: &[Group], since: Timestamp, fixes: &Fixes) -> OpenedSessions {
@@ -213,6 +236,7 @@ impl OpenedSessions {
             reasons: Vec::new(),
             seen_only_by_their_server: 0,
             tools_not_known: 0,
+            guards_without_state: 0,
         };
         for group in groups {
             if let Ok(reason) = group.how.parse::<Reason>() {
@@ -245,7 +269,20 @@ impl OpenedSessions {
         }
     }
 
-    pub(super) fn line(&self) -> Option<String> {
+    pub(super) fn lines(&self) -> String {
+        let without_state = match self.guards_without_state {
+            0 => String::new(),
+            1 => String::from(
+                "1 session in the last 7 days had hooks that could not open the state, so its guards that need the state let calls through.\n",
+            ),
+            sessions => format!(
+                "{sessions} sessions in the last 7 days had hooks that could not open the state, so their guards that need the state let calls through.\n"
+            ),
+        };
+        self.line().unwrap_or_default() + &without_state
+    }
+
+    fn line(&self) -> Option<String> {
         let commonest = self.reasons.first()?;
         let unseen = if self.seen_only_by_their_server > 0 {
             " An app without hooks shows a session only through its server, so more may have had none."
@@ -465,6 +502,11 @@ mod tests {
         let read = world.read();
         assert_eq!((read.without_tools, read.opened), (2, 3));
         assert_eq!(reasons(&read), [(Reason::StateNotOpened, 2)]);
+        assert_eq!(read.guards_without_state, 3);
+        assert!(
+            read.lines()
+                .contains("\n3 sessions in the last 7 days had hooks")
+        );
     }
 
     #[test]

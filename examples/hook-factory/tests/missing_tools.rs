@@ -367,7 +367,10 @@ fn status_counts_a_session_whose_hooks_could_not_open_the_state() {
         .unwrap();
     sql.pragma_update(None, "user_version", understood + 1)
         .unwrap();
-    world.starts(SESSION, "startup");
+    let hook = world.command(&["hook", "claude-code"]);
+    let told = world.answer(hook, SESSION, "SessionStart", &json!({"source": "startup"}));
+    let told = told["systemMessage"].as_str().unwrap();
+    assert!(told.contains("need its state do not work"), "{told}");
     rusqlite::Connection::open(world.state_dir().join("log.db"))
         .unwrap()
         .execute("UPDATE event SET at = at - 3600000000", [])
@@ -381,7 +384,8 @@ fn status_counts_a_session_whose_hooks_could_not_open_the_state() {
         "{figures}"
     );
     assert!(
-        text.contains("no build here could open the state"),
+        text.contains("no build here could open the state")
+            && text.contains("1 session in the last 7 days had hooks that could not open"),
         "{text}"
     );
 }

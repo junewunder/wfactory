@@ -1,0 +1,2 @@
+What changed: In a session someone opened, a hook of a build that cannot open the state is answered by the open run's own build, and hook.sh goes on to the next build when there is no such run. When no build can open the state, the session is told once that its guards that need the state do not work, and status counts such sessions, as opened_sessions.guards_without_state in --json. store has opened_by, which says which build opens a state.
+What to do: Run the factory's mcp --install and commit hook.sh, which changes in every repository.
