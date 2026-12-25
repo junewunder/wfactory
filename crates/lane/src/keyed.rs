@@ -1180,6 +1180,7 @@ impl Cx<'_> {
             }
         };
         let waited = self.wait(job.id, check.time_limit, None)?;
+        let never_launched = self.never_launched(check, &waited.job)?;
         if let Err(error) = keying.place.remove_tree() {
             tracing::warn!(
                 name: "check.tree_kept",
@@ -1190,7 +1191,7 @@ impl Cx<'_> {
                 "check.tree_kept"
             );
         }
-        self.record_of(check, tree, &waited, Some(keying.key))
+        self.record_of(check, tree, &waited, never_launched, Some(keying.key))
     }
 
     pub(crate) fn passed_under(&self, key: &str) -> Result<Option<i64>, Error> {

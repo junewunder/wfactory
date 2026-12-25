@@ -1093,6 +1093,35 @@ fn waited(change: Change, tiers: &BTreeMap<NewsKind, Tier>) -> (super::NewsShown
 }
 
 #[test]
+fn units_stuck_for_one_checks_missing_program_are_one_incident() {
+    let db = Db::new();
+    let mut store = db.store();
+    for (title, second) in [("fetch the parser", 1), ("read the grammar", 2)] {
+        let unit = add(&mut store, title, &[], second);
+        let claimed = claim(&mut store, second);
+        let cause = tracker::Cause::MissingCheckProgram {
+            check: String::from("tests"),
+            program: String::from("carg0"),
+        };
+        Tracker::new(&mut store)
+            .escalate_with_cause(unit, claimed.attempt, "no carg0", cause, at(second))
+            .unwrap();
+    }
+    let os = test_services::Scripted::new();
+    let shown = status(&mut store, &os, at(3), None, &NO_SCOPES, None).unwrap();
+    let text = crate::output::Render::human(&shown);
+    let headings: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("  incident "))
+        .collect();
+    assert_eq!(headings.len(), 1, "{text}");
+    assert!(
+        headings[0].contains("missing program carg0 of the check tests: 2 units stuck"),
+        "{text}"
+    );
+}
+
+#[test]
 fn an_incident_marks_the_unit_that_is_stuck_again_with_its_requeue() {
     let db = Db::new();
     let mut store = db.store();

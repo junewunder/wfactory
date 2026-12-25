@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use os::{
-    ADMISSION_WAIT, Admission, Admits, Cores, Disk, ForgetError, Gate, HeldFolder, HeldPeak,
-    InLine, InstallError, Installed, JobName, JobSpec, Lingering, Memory, NotAdmitted, Observed,
-    Os, Promised, Reserved, SERVICE_MANAGER, Service, StartError, TimedCommand, Unreachable,
-    WithFiles, fence_refusal, systemd_unit_env, systemd_unit_text,
+    ADMISSION_WAIT, Admission, Admits, Cores, Disk, ForgetError, FoundProgram, Gate, HeldFolder,
+    HeldPeak, InLine, InstallError, Installed, JobName, JobSpec, Lingering, Memory, NotAdmitted,
+    Observed, Os, Promised, Reserved, SERVICE_MANAGER, Service, StartError, TimedCommand,
+    Unreachable, WithFiles, fence_refusal, systemd_unit_env, systemd_unit_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +41,7 @@ pub type OnStart = Arc<dyn Fn(&JobSpec) -> Vec<Observed> + Send + Sync>;
 pub type RefusesStart = Arc<dyn Fn(&JobSpec) -> Option<StartError> + Send + Sync>;
 pub type RefusesService = Arc<dyn Fn(&Call) -> Option<Unreachable> + Send + Sync>;
 pub type OnDisk = Arc<dyn Fn() -> Result<Disk, String> + Send + Sync>;
+pub type FindsProgram = Arc<dyn Fn(&Path, &str, Option<&str>) -> FoundProgram + Send + Sync>;
 pub type OnStop = Arc<dyn Fn(&JobName) -> Option<Observed> + Send + Sync>;
 
 #[derive(Clone)]
@@ -51,6 +52,7 @@ struct Hooks {
     refuses_start: Option<RefusesStart>,
     refuses_service: Option<RefusesService>,
     on_disk: Option<OnDisk>,
+    finds_program: Option<FindsProgram>,
 }
 
 impl Debug for Hooks {
@@ -62,6 +64,7 @@ impl Debug for Hooks {
             .field("refuses_start", &self.refuses_start.is_some())
             .field("refuses_service", &self.refuses_service.is_some())
             .field("on_disk", &self.on_disk.is_some())
+            .field("finds_program", &self.finds_program.is_some())
             .finish()
     }
 }
@@ -131,6 +134,7 @@ impl Default for Script {
                 refuses_start: None,
                 refuses_service: None,
                 on_disk: None,
+                finds_program: None,
             },
         }
     }
@@ -218,6 +222,13 @@ impl Scripted {
         refuses: impl Fn(&JobSpec) -> Option<StartError> + Send + Sync + 'static,
     ) {
         self.script().hooks.refuses_start = Some(Arc::new(refuses));
+    }
+
+    pub fn find_programs_with(
+        &self,
+        finds: impl Fn(&Path, &str, Option<&str>) -> FoundProgram + Send + Sync + 'static,
+    ) {
+        self.script().hooks.finds_program = Some(Arc::new(finds));
     }
 
     pub fn refuse_service_once_installed(
@@ -389,6 +400,11 @@ impl Os for Scripted {
 
     fn admits(&self) -> &Admits {
         &self.admits
+    }
+
+    fn find_program(&self, dir: &Path, program: &str, path: Option<&str>) -> FoundProgram {
+        let finds = self.script().hooks.finds_program.clone();
+        finds.map_or(FoundProgram::Runnable, |finds| finds(dir, program, path))
     }
 
     fn memory_total(&self) -> Memory {

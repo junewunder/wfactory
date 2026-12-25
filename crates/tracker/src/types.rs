@@ -227,6 +227,10 @@ pub enum Cause {
     MovedBaseRounds,
     BaseKeptMoving,
     NeedsOwner,
+    MissingCheckProgram {
+        check: String,
+        program: String,
+    },
     Named(String),
     #[default]
     Unclassified,
@@ -245,7 +249,8 @@ impl Cause {
             | Cause::ProviderLimit
             | Cause::ProviderSignIn
             | Cause::Disk
-            | Cause::Network => true,
+            | Cause::Network
+            | Cause::MissingCheckProgram { .. } => true,
             Cause::ProviderUnreachable
             | Cause::StopTime
             | Cause::Harness
@@ -278,6 +283,9 @@ impl Display for Cause {
             Cause::MovedBaseRounds => "moved base rounds",
             Cause::BaseKeptMoving => "base kept moving",
             Cause::NeedsOwner => "needs the owner",
+            Cause::MissingCheckProgram { check, program } => {
+                return write!(f, "missing program {program} of the check {check}");
+            }
             Cause::Named(name) => name,
             Cause::Unclassified => "unclassified",
         })

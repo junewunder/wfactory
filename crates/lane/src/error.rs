@@ -9,6 +9,7 @@ impl crate::Stop {
             Self::Broken(error) => error.cause(),
             Self::FromAnotherBuild { .. } => Cause::AnotherBuild,
             Self::GatherFailed { cause, .. } => cause.clone(),
+            Self::MissingCheckProgram(missing) => missing.cause(),
             Self::Diverged { .. } | Self::Previewed { .. } => Cause::Harness,
             Self::ClaimLost
             | Self::Recalled

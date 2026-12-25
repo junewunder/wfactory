@@ -158,6 +158,7 @@ impl SettledLine {
                 | Err(Stop::ClaimLost
                     | Stop::Recalled
                     | Stop::NoProgram { .. }
+                    | Stop::MissingCheckProgram(_)
                     | Stop::SessionsUsedUp(_)
                     | Stop::AllowanceUsedUp(_))
         );

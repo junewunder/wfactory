@@ -71,6 +71,7 @@ mod look_outside;
 mod looks;
 mod lost_tools;
 mod measure;
+mod missing_check_program;
 mod missing_program;
 mod name_pattern;
 mod named_issues;
@@ -275,6 +276,7 @@ pub use crate::look_outside::{FoundOutside, LookOutside, LookedForLanding};
 pub use crate::looks::{FailedLook, LOOKS_FILE, Looks, looks};
 pub use crate::lost_tools::{REVIEW_STANDS, SESSION_STANDS, TOOL_SERVER_ENDS};
 pub use crate::measure::Measured;
+pub use crate::missing_check_program::{CHECK_PROGRAMS_STEP, MissingCheckProgram};
 pub use crate::missing_program::MISSING_PROGRAMS_FILE;
 pub use crate::name_pattern::{BadNamePattern, NamePattern};
 pub use crate::named_issues::{NamedIssue, issues_named_in, typed_by_hand};
@@ -655,6 +657,8 @@ pub enum Stop {
     #[error(transparent)]
     SessionsUsedUp(SessionsUsedUp),
     #[error(transparent)]
+    MissingCheckProgram(MissingCheckProgram),
+    #[error(transparent)]
     AllowanceUsedUp(AllowanceUsedUp),
     #[error("the unit {on}: its lane let it go, and a lane resumes it when the wait is over")]
     Suspended { on: String },
@@ -753,6 +757,7 @@ pub struct Cx<'a> {
     handed_back: Option<crate::journal::HandedBack>,
     gave_up: Option<GaveUp>,
     named_cause: Option<String>,
+    gate_never_launched: Option<MissingCheckProgram>,
     used_up: Option<allowance::UsedUp>,
     session_used: Option<(i64, tracker::SessionUsed)>,
     started_gh: BTreeMap<jobs::JobId, Gh>,
@@ -792,6 +797,7 @@ impl<'a> Cx<'a> {
             handed_back: None,
             gave_up: None,
             named_cause: None,
+            gate_never_launched: None,
             used_up: None,
             session_used: None,
             started_gh: BTreeMap::new(),
@@ -839,6 +845,7 @@ impl<'a> Cx<'a> {
             handed_back: None,
             gave_up: None,
             named_cause: None,
+            gate_never_launched: None,
             used_up: None,
             session_used: None,
             started_gh: BTreeMap::new(),

@@ -81,6 +81,7 @@ fn passing(cause: &Cause) -> Option<&'static str> {
         | Cause::MovedBaseRounds
         | Cause::BaseKeptMoving
         | Cause::NeedsOwner
+        | Cause::MissingCheckProgram { .. }
         | Cause::Named(_)
         | Cause::Unclassified => None,
     }

@@ -17,6 +17,7 @@ use crate::files_here::{
 };
 use crate::journal::InFlight;
 use crate::keyed::{KeyOf, Keyed};
+use crate::missing_check_program::MissingCheckProgram;
 use crate::name_pattern::{BadNamePattern, NamePattern};
 use crate::needed_checks::changed_files;
 use crate::session::{Candidate, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
@@ -480,6 +481,8 @@ pub(crate) struct CheckRecord {
     pub(crate) failures: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) stopped: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) never_launched: Option<Box<MissingCheckProgram>>,
 }
 
 impl CheckRecord {
@@ -504,6 +507,7 @@ impl CheckRecord {
             outside: Vec::new(),
             failures: None,
             stopped: false,
+            never_launched: None,
         }
     }
 }
@@ -537,6 +541,7 @@ impl Cx<'_> {
                 why: String::from(NO_CHECKS),
             });
         }
+        self.gate_never_launched = None;
         let mut passed = Vec::new();
         let mut red_at_base = Vec::new();
         for check in checks {
@@ -571,6 +576,7 @@ impl Cx<'_> {
                     }
                 }
                 Judged::NoVerdict { why } => {
+                    self.gate_never_launched = record.never_launched.map(|missing| *missing);
                     return Ok(Verdict::NoVerdict {
                         check: check.name().to_owned(),
                         why,
@@ -787,6 +793,7 @@ impl Cx<'_> {
             }
         };
         let waited = self.wait(job.id, check.time_limit, None)?;
+        let never_launched = self.never_launched(check, &waited.job)?;
         let trees = self.hold_tree_while_claimed()?;
         self.git()
             .restore(&workspace.path, candidate.commit())
@@ -795,7 +802,7 @@ impl Cx<'_> {
         let tree = self.tree_of(candidate.commit())?;
         Ok(CheckRecord {
             files,
-            ..self.record_of(check, tree, &waited, None)?
+            ..self.record_of(check, tree, &waited, never_launched, None)?
         })
     }
 
@@ -848,6 +855,7 @@ impl Cx<'_> {
         check: &RunCheck,
         tree: String,
         waited: &Waited,
+        never_launched: Option<MissingCheckProgram>,
         key: Option<String>,
     ) -> Result<CheckRecord, Stop> {
         let ending = ending_of(&waited.job);
@@ -856,6 +864,14 @@ impl Cx<'_> {
             fenced_verdict(&ending.ended, judged)
         } else {
             judged
+        };
+        let judged = match (&never_launched, judged) {
+            (Some(missing), Judged::Fail { why, .. } | Judged::NoVerdict { why }) => {
+                Judged::NoVerdict {
+                    why: format!("{missing} ({why})"),
+                }
+            }
+            (_, judged) => judged,
         };
         let output_tail = match judged {
             Judged::Fail { .. } => Some(output_tail(&waited.job.spec.output)?),
@@ -874,6 +890,7 @@ impl Cx<'_> {
             what_failed,
             failures,
             stopped: !waited.timed_out() && was_stopped(&waited.job),
+            never_launched: never_launched.map(Box::new),
             ..CheckRecord::of(check, tree, judged, key)
         };
         self.log_check(&check.name, &record, run_ms(&waited.job));
@@ -1036,6 +1053,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
             key: None,
             failures: None,
             stopped: false,
+            never_launched: None,
         };
     }
     let mut listed = String::from("Changed outside what this unit may change:\n");
@@ -1064,6 +1082,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
         outside: outside.iter().map(|path| String::from(*path)).collect(),
         failures: None,
         stopped: false,
+        never_launched: None,
     }
 }
 
