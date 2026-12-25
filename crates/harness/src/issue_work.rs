@@ -19,8 +19,8 @@ use crate::providers::CodexShare;
 use crate::red_base::RedBase;
 use crate::second_arm::{self, Compared, SecondArm};
 use crate::{
-    READINESS, READY, check, corrections, experiment, failed_there, further_findings, lists, lock,
-    settings, trial, unit_usage,
+    GATE_STATUS, READINESS, READY, check, corrections, experiment, failed_there, further_findings,
+    lists, lock, settings, trial, unit_usage,
 };
 
 use rounds::{Rounds, rounds};
@@ -32,21 +32,7 @@ pub const NO_NEW_FAILURES: &str =
     "cargo xtask check passed, or every test it fails also fails at the merge base";
 
 pub fn post_status(repo: &str, description: &str) -> RunCheck {
-    let script = format!(
-        r#"set -e
-head=$(git rev-parse HEAD)
-git push -q origin "$head:refs/wf-checked/$head"
-gh api --silent -X POST "repos/$1/statuses/$head" -f state=success -f context=wfactory/xtask -f 'description={description}'"#
-    );
-    RunCheck {
-        name: "post-checks-status".into(),
-        command: ["sh", "-c", &script, "post-checks-status", repo]
-            .map(String::from)
-            .into(),
-        time_limit: SignedDuration::from_mins(3),
-        slots: Vec::new(),
-        ..check()
-    }
+    RunCheck::posts_status(repo, GATE_STATUS, description)
 }
 
 #[derive(Clone)]
@@ -390,7 +376,7 @@ mod tests {
     use std::process::Command;
 
     use super::*;
-    use crate::{GATE_STATUS, STACK_GATE_MEMORY, judge_changes, stack_gate, tell_owner};
+    use crate::{STACK_GATE_MEMORY, judge_changes, stack_gate, tell_owner};
 
     const MAIN: &str = include_str!("main.rs");
 

@@ -104,7 +104,7 @@ pub use lane::{
     SessionEnv, SessionRef, SessionStart, SincePass, Standing, Stands, Started, Stop, Submitter,
     Take, TakeFailed, Took, ToolCall, ToolError, Transcript, Trusted, Try, Verdict, Wait,
     WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice, Workspace, as_one_list, fence_around,
-    issue_in_output, issue_key, parse_issue, sent_prompt_path, shell_join,
+    github_repository, issue_in_output, issue_key, parse_issue, sent_prompt_path, shell_join,
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;

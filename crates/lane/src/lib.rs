@@ -46,6 +46,7 @@ mod gather;
 mod gh_log;
 mod git;
 mod github;
+mod github_repository;
 mod give_back;
 mod hand_hold;
 mod hand_off;
@@ -94,6 +95,7 @@ mod picture_links;
 mod pictures;
 mod places;
 mod plan_try;
+mod posts_status;
 mod preview;
 mod pull_request;
 mod question_defaults;
@@ -243,6 +245,7 @@ pub use crate::github::{
     REFUSALS_FORGOTTEN_AFTER, Refused, github_file, read_github, refused_for_rate_limit,
     share_github_file,
 };
+pub use crate::github_repository::github_repository;
 pub use crate::give_back::{give_back_builds, give_back_builds_for_room};
 pub use crate::hand_hold::{HeldByHand, go_on, hold_by_hand};
 pub use crate::hand_off::HandedOff;

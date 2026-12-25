@@ -28,7 +28,7 @@ pub fn without_scheme(url: &str) -> &str {
     url.split_once("://").map_or(url, |(_, rest)| rest)
 }
 
-fn is_repository_name(name: &str) -> bool {
+pub(crate) fn is_repository_name(name: &str) -> bool {
     name.split_once('/').is_some_and(|(owner, repository)| {
         !owner.is_empty() && !repository.is_empty() && !repository.contains('/')
     })
