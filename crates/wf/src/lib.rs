@@ -115,7 +115,7 @@ pub use tracker::{
     UnitId,
 };
 pub use tracker::{EndedAttempt, Tried};
-pub use tracker::{Message, MessageOption, NewsKind, Tier};
+pub use tracker::{Hours, Message, MessageKind, MessageOption, NewsKind, QuietHours, Tier};
 pub use tracker::{ProbeFn, Probing};
 
 #[macro_export]

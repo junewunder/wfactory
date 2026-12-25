@@ -94,6 +94,7 @@ pub struct Factory {
     pull_requests_every: Option<SignedDuration>,
     news_tiers: BTreeMap<tracker::NewsKind, tracker::Tier>,
     sends_messages_with: Option<crate::up::Sender>,
+    quiet_hours: Option<crate::up::ReadsQuietHours>,
     builds_kept_unused: Chosen<SignedDuration>,
     job_outputs_whole_for: Chosen<SignedDuration>,
     job_outputs_at_most: Chosen<u64>,
@@ -169,6 +170,7 @@ impl Factory {
             pull_requests_every: None,
             news_tiers: BTreeMap::new(),
             sends_messages_with: None,
+            quiet_hours: None,
             builds_kept_unused: Chosen::by_wf(lane::DEFAULT_BUILDS_KEPT_UNUSED),
             job_outputs_whole_for: Chosen::by_wf(jobs::DEFAULT_OUTPUTS_KEPT.whole_for),
             job_outputs_at_most: Chosen::by_wf(jobs::DEFAULT_OUTPUTS_KEPT.at_most),
@@ -363,6 +365,14 @@ impl Factory {
         sender: impl Fn(&tracker::Message) -> Result<(), String> + Send + Sync + 'static,
     ) -> Factory {
         self.sends_messages_with = Some(std::sync::Arc::new(sender));
+        self
+    }
+
+    pub fn holds_messages_in(
+        mut self,
+        quiet_hours: impl Fn() -> Option<tracker::QuietHours> + Send + Sync + 'static,
+    ) -> Factory {
+        self.quiet_hours = Some(std::sync::Arc::new(quiet_hours));
         self
     }
 

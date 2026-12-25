@@ -110,8 +110,10 @@ fn text_of(message: &Message) -> String {
         .options
         .iter()
         .map(|option| format!("\n- {}", option.label));
+    let held = message.held.iter().map(|line| format!("\n- {line}"));
     std::iter::once(message.line.clone())
         .chain(options)
+        .chain(held)
         .collect()
 }
 

@@ -243,6 +243,7 @@ pub struct Setup {
     pub tells_of_named_issues: bool,
     pub news_moved: Vec<NewsMoved>,
     pub sends_messages: bool,
+    pub holds_messages: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -790,6 +791,12 @@ impl Setup {
             rows.push(fact(
                 "messages",
                 "a run's keeper hands each news that wakes to the factory's own sender",
+            ));
+        }
+        if self.holds_messages {
+            rows.push(fact(
+                "quiet hours",
+                "in the hours the factory reads before each send, messages that can wait are held and then go out as one",
             ));
         }
         group("Setup", &rows)

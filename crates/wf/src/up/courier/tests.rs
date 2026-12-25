@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender as Told, channel};
 use std::sync::{Arc, Mutex};
 
+use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use lane::{Clock, Keeper, Kept, VirtualClock};
 use machines::planned_command::State;
@@ -10,12 +11,14 @@ use os::Observed;
 use store::Store;
 use test_services::Scripted;
 use tracker::{
-    AskedBy, Cause, LONGEST_MESSAGE_PAUSE, Message, MessageOption, NewQuestion, NewsKind,
-    PlannedCommands, QuestionOption, Runs, StopTime, Tracker, UnitId, Up,
+    AskedBy, Cause, LONGEST_MESSAGE_PAUSE, Message, MessageKind, MessageOption, NewQuestion,
+    NewsKind, PlannedCommands, QuestionOption, QuietHours, Runs, StopTime, Tracker, UnitId, Up,
 };
 
 use super::{ANSWERS_WITHIN, Courier, LAST_ONES_WITHIN, LOOKS_FOR_NEWS_EVERY, Sender};
 use crate::up::{KEEP_EVERY, keep};
+
+mod quiet_hours;
 
 const LEASE: SignedDuration = SignedDuration::from_hours(12);
 const A_MINUTE: SignedDuration = SignedDuration::from_mins(1);
@@ -29,6 +32,7 @@ struct Factory {
     os: Scripted,
     sent: Sent,
     began: Timestamp,
+    quiet: Option<QuietHours>,
 }
 
 fn open(path: &Path) -> Store {
@@ -52,12 +56,17 @@ impl Factory {
 
     fn at_rest() -> Factory {
         let began = Timestamp::from_second(1_800_000_000).unwrap();
+        Factory::resting_since(began, TimeZone::UTC)
+    }
+
+    fn resting_since(began: Timestamp, zone: TimeZone) -> Factory {
         let factory = Factory {
             dir: tempfile::tempdir().unwrap(),
-            clock: Arc::new(VirtualClock::new(began)),
+            clock: Arc::new(VirtualClock::new(began).in_zone(zone)),
             os: Scripted::new(),
             sent: Sent::default(),
             began,
+            quiet: None,
         };
         factory.os.on_start(|_| {
             vec![Observed::Running {
@@ -140,14 +149,16 @@ impl Factory {
         tiers: &'a BTreeMap<NewsKind, tracker::Tier>,
         sender: Sender,
     ) -> Courier<'a> {
+        let quiet = self.quiet.clone();
         Courier::new(self.store(), (&self.os, &*self.clock), "toy", tiers, sender)
+            .quiet_in(Some(Arc::new(move || quiet.clone())))
     }
 
     fn sent(&self) -> Vec<(Timestamp, Message)> {
         self.sent.lock().unwrap().clone()
     }
 
-    fn kinds_sent(&self) -> Vec<NewsKind> {
+    fn kinds_sent(&self) -> Vec<MessageKind> {
         self.sent().iter().map(|(_, sent)| sent.kind).collect()
     }
 
@@ -247,7 +258,7 @@ fn a_question_reaches_the_sender_within_a_minute_while_the_only_lane_is_in_a_lon
     let sent = factory.sent();
     assert_eq!(
         factory.kinds_sent(),
-        [NewsKind::QuestionAsked, NewsKind::RunEnded]
+        [NewsKind::QuestionAsked, NewsKind::RunEnded].map(MessageKind::News)
     );
     let waited = sent[0].0.duration_since(asked_at);
     assert!(waited <= A_MINUTE, "the question waited {waited:#}");
@@ -258,10 +269,11 @@ fn a_question_reaches_the_sender_within_a_minute_while_the_only_lane_is_in_a_lon
     assert_eq!(
         sent[0].1,
         Message {
-            kind: NewsKind::QuestionAsked,
+            kind: MessageKind::News(NewsKind::QuestionAsked),
             factory: String::from("toy"),
             line: format!("question asked by unit {asker} \"Name the maps\": Which names?"),
             options: vec![option("short", "Short ones"), option("long", "Long ones")],
+            held: Vec::new(),
         }
     );
     assert_eq!(
@@ -317,7 +329,10 @@ fn a_keeper_gives_up_on_the_last_messages_after_a_minute_and_the_next_one_sends_
         .courier(&tiers, factory.sender(|_| Ok(())))
         .carry_the_last_ones();
     let since = factory.kinds_sent().split_off(tries);
-    assert!(since.contains(&NewsKind::UnitStuck), "{since:?}");
+    assert!(
+        since.contains(&MessageKind::News(NewsKind::UnitStuck)),
+        "{since:?}"
+    );
     assert_eq!(factory.fault(), None);
 }
 

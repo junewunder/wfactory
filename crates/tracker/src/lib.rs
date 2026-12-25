@@ -36,6 +36,7 @@ mod left;
 mod left_running;
 mod lengths;
 mod made_like;
+mod message_about;
 mod messages;
 mod needs;
 mod news;
@@ -51,6 +52,7 @@ mod question_defaults;
 mod questions;
 mod queue_cap;
 mod queued_drops;
+mod quiet_hours;
 mod requeues;
 mod restored;
 mod run_move;
@@ -143,9 +145,9 @@ pub use crate::lane_waits::{
 pub use crate::left_running::LeftRunning;
 pub use crate::lengths::{LAST_FINISHED, LEAST_FINISHED};
 pub use crate::messages::{
-    FIRST_MESSAGE_PAUSE, HandedOver, LONGEST_MESSAGE_PAUSE, Message, MessageId, MessageOption,
-    Messages, MessagesNotTaken, REFUSAL_FORGOTTEN, messages_not_taken,
-    unit_whose_question_it_tells,
+    Due, FIRST_MESSAGE_PAUSE, HandedOver, LONGEST_MESSAGE_PAUSE, Message, MessageId, MessageKind,
+    MessageOption, Messages, MessagesNotTaken, REFUSAL_FORGOTTEN, messages_not_taken,
+    units_whose_questions_it_tells,
 };
 pub use crate::news::{
     BrokenAt, Cursor, LANDER_SEAT, LONG_FOLDER_WAIT, LONG_WAIT, LandedUnit, News, NewsItem,
@@ -179,6 +181,7 @@ pub use crate::questions::{
 };
 pub use crate::queue_cap::{NewQueueCap, QueueCap};
 pub use crate::queued_drops::QueuedDrop;
+pub use crate::quiet_hours::{QuietHours, RINGS_ANYWAY};
 pub use crate::requeues::Requeued;
 pub use crate::restored::{HandedBack, settle_restored};
 pub use crate::run_move::{Onto, ReplayedUpTo, RunMove};

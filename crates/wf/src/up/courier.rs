@@ -7,9 +7,11 @@ use jiff::SignedDuration;
 use lane::{Clock, Stopwatch};
 use os::Os;
 use store::Store;
-use tracker::{Cursor, HandedOver, Message, MessageId, Messages, NewsKind, Tier};
+use tracker::{Cursor, Due, HandedOver, Message, MessageId, Messages, NewsKind, QuietHours, Tier};
 
 pub type Sender = Arc<dyn Fn(&Message) -> Result<(), String> + Send + Sync>;
+
+pub type ReadsQuietHours = Arc<dyn Fn() -> Option<QuietHours> + Send + Sync>;
 
 pub const LOOKS_FOR_NEWS_EVERY: SignedDuration = SignedDuration::from_secs(10);
 pub const ANSWERS_WITHIN: SignedDuration = SignedDuration::from_secs(30);
@@ -17,6 +19,13 @@ pub const LAST_ONES_WITHIN: SignedDuration = SignedDuration::from_mins(1);
 const WAITS_FOR_A_QUICK_ANSWER: Duration = Duration::from_millis(100);
 const LOOKS_AT_THE_LAST_ONES_EVERY: SignedDuration = SignedDuration::from_secs(1);
 const SENDS_AT_ONCE: usize = 10;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TheRun {
+    GoesOn,
+    IsEnding,
+    ToldItsEnd,
+}
 
 struct OnItsWay {
     message: MessageId,
@@ -53,6 +62,8 @@ pub struct Courier<'a> {
     factory: &'a str,
     tiers: &'a BTreeMap<NewsKind, Tier>,
     sender: Sender,
+    quiet_hours: Option<ReadsQuietHours>,
+    the_run: TheRun,
     took_over: bool,
     cursor: Option<Cursor>,
     looked: Option<Stopwatch>,
@@ -74,11 +85,18 @@ impl<'a> Courier<'a> {
             factory,
             tiers,
             sender,
+            quiet_hours: None,
+            the_run: TheRun::GoesOn,
             took_over: false,
             cursor: None,
             looked: None,
             on_its_way: None,
         }
+    }
+
+    pub fn quiet_in(mut self, quiet_hours: Option<ReadsQuietHours>) -> Courier<'a> {
+        self.quiet_hours = quiet_hours;
+        self
     }
 
     pub fn carry(&mut self) {
@@ -95,9 +113,18 @@ impl<'a> Courier<'a> {
     }
 
     pub fn carry_the_last_ones(&mut self) {
+        self.the_run = TheRun::IsEnding;
+        self.carry_until_all_are_taken();
+        self.the_run = TheRun::GoesOn;
+    }
+
+    fn carry_until_all_are_taken(&mut self) {
         let watch = Stopwatch::start(self.clock);
         loop {
             let everything_is_news = watch.elapsed(self.clock) > tracker::SETTLED_AFTER;
+            if everything_is_news {
+                self.the_run = TheRun::ToldItsEnd;
+            }
             self.looked = None;
             self.carry();
             let all_taken = Messages::new(&mut self.store).all_taken().unwrap_or(false);
@@ -159,12 +186,13 @@ impl<'a> Courier<'a> {
             Messages::new(&mut self.store).take_over(self.clock.now())?;
             self.took_over = true;
         }
+        let due = self.hold_or_gather()?;
         for _ in 0..SENDS_AT_ONCE {
             if !self.hear() {
                 return Ok(());
             }
             let now = self.clock.now();
-            let next = Messages::new(&mut self.store).send_next(self.factory, now)?;
+            let next = Messages::new(&mut self.store).send_next(self.factory, due, now)?;
             let Some(next) = next else {
                 return Ok(());
             };
@@ -172,6 +200,26 @@ impl<'a> Courier<'a> {
         }
         self.hear();
         Ok(())
+    }
+
+    fn hold_or_gather(&mut self) -> anyhow::Result<Due> {
+        let mut messages = Messages::new(&mut self.store);
+        if messages.all_taken()? {
+            return Ok(Due::All);
+        }
+        let now = self.clock.now();
+        let quiet = self
+            .quiet_hours
+            .as_ref()
+            .filter(|_| self.the_run != TheRun::ToldItsEnd)
+            .and_then(|read| read())
+            .filter(|quiet| quiet.are_on(now, &self.clock.zone()));
+        if let Some(quiet) = quiet {
+            messages.hold(&quiet, self.the_run == TheRun::IsEnding, now)?;
+            return Ok(Due::AllButWhatWasHeld);
+        }
+        messages.gather_held(now)?;
+        Ok(Due::All)
     }
 
     fn hand_over(&mut self, HandedOver { id, tries, message }: HandedOver) {
