@@ -1,0 +1,230 @@
+use std::path::Path;
+
+use wf::report::shell::RanIn;
+
+use super::flags::Flags;
+use super::{Place, Sending};
+
+struct Command {
+    group: &'static str,
+    names: &'static [&'static str],
+    flags: Flags,
+    files_from_operand: Option<usize>,
+}
+
+const WRITES: Flags = Flags {
+    text: &["--title", "-t", "--body", "-b"],
+    file: &["--body-file", "-F"],
+    other_with_a_value: &[
+        "--repo",
+        "-R",
+        "--assignee",
+        "-a",
+        "--label",
+        "-l",
+        "--milestone",
+        "-m",
+        "--project",
+        "-p",
+        "--template",
+        "-T",
+        "--base",
+        "-B",
+        "--head",
+        "-H",
+        "--reviewer",
+        "-r",
+        "--recover",
+        "--add-label",
+        "--remove-label",
+        "--add-assignee",
+        "--remove-assignee",
+        "--add-project",
+        "--remove-project",
+        "--add-reviewer",
+        "--remove-reviewer",
+    ],
+};
+const ANSWERS: Flags = Flags {
+    text: &["--body", "-b"],
+    file: &["--body-file", "-F"],
+    other_with_a_value: &["--repo", "-R"],
+};
+const MERGES: Flags = Flags {
+    text: &["--subject", "-t", "--body", "-b"],
+    file: &["--body-file", "-F"],
+    other_with_a_value: &[
+        "--repo",
+        "-R",
+        "--author-email",
+        "-A",
+        "--match-head-commit",
+    ],
+};
+const CLOSES: Flags = Flags {
+    text: &["--comment", "-c"],
+    file: &[],
+    other_with_a_value: &["--repo", "-R", "--reason", "-r", "--duplicate-of"],
+};
+const RELEASES: Flags = Flags {
+    text: &["--title", "-t", "--notes", "-n"],
+    file: &["--notes-file", "-F"],
+    other_with_a_value: &[
+        "--repo",
+        "-R",
+        "--target",
+        "--discussion-category",
+        "--notes-start-tag",
+        "--tag",
+    ],
+};
+const GISTS: Flags = Flags {
+    text: &["--desc", "-d"],
+    file: &["--add", "-a"],
+    other_with_a_value: &["--filename", "-f", "--remove", "-r"],
+};
+
+const SENDS: [Command; 8] = [
+    Command {
+        group: "issue",
+        names: &["create", "new", "edit"],
+        flags: WRITES,
+        files_from_operand: None,
+    },
+    Command {
+        group: "pr",
+        names: &["create", "new", "edit"],
+        flags: WRITES,
+        files_from_operand: None,
+    },
+    Command {
+        group: "issue",
+        names: &["comment"],
+        flags: ANSWERS,
+        files_from_operand: None,
+    },
+    Command {
+        group: "pr",
+        names: &["comment", "review"],
+        flags: ANSWERS,
+        files_from_operand: None,
+    },
+    Command {
+        group: "pr",
+        names: &["merge"],
+        flags: MERGES,
+        files_from_operand: None,
+    },
+    Command {
+        group: "release",
+        names: &["create", "new", "edit"],
+        flags: RELEASES,
+        files_from_operand: None,
+    },
+    Command {
+        group: "gist",
+        names: &["create", "new"],
+        flags: GISTS,
+        files_from_operand: Some(0),
+    },
+    Command {
+        group: "gist",
+        names: &["edit"],
+        flags: GISTS,
+        files_from_operand: Some(1),
+    },
+];
+const CLOSING: [&str; 2] = ["close", "reopen"];
+const REPO_BEFORE_THE_GROUP: Flags = Flags {
+    text: &[],
+    file: &[],
+    other_with_a_value: &["--repo", "-R"],
+};
+
+fn command_in(args: &[String]) -> Option<(Command, &[String])> {
+    let words = REPO_BEFORE_THE_GROUP.read(args).operands;
+    let [group, name, ..] = &words[..] else {
+        return None;
+    };
+    let at = args.iter().position(|arg| arg == group)?;
+    let rest = &args[at + 1..];
+    let at = rest.iter().position(|arg| arg == name)?;
+    let rest = &rest[at + 1..];
+    if CLOSING.contains(&name.as_str()) && ["issue", "pr"].contains(&group.as_str()) {
+        let closes = Command {
+            group: "issue",
+            names: &CLOSING,
+            flags: CLOSES,
+            files_from_operand: None,
+        };
+        return Some((closes, rest));
+    }
+    SENDS
+        .into_iter()
+        .find(|known| known.group == group && known.names.contains(&name.as_str()))
+        .map(|known| (known, rest))
+}
+
+pub fn sends(args: &[String]) -> bool {
+    command_in(args).is_some()
+}
+
+impl Sending<'_> {
+    pub(super) fn github(&mut self, found: &RanIn, folder: &Path) {
+        let Some((command, args)) = command_in(&found.ran.args) else {
+            return;
+        };
+        let read = command.flags.read(args);
+        for (flag, text) in &read.texts {
+            self.tells_a_word(&Place::Flag((*flag).to_owned()), text, folder);
+        }
+        let of_a_gist = command.files_from_operand.map(|from| {
+            let files = read.operands.get(from..).unwrap_or_default();
+            if files.is_empty() && from == 0 {
+                vec![String::from(super::STANDARD_INPUT)]
+            } else {
+                files.to_vec()
+            }
+        });
+        for file in read.files.iter().chain(of_a_gist.iter().flatten()) {
+            self.tells_a_file_or_the_input(file, found, folder);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(line: &str) -> Option<(Vec<String>, Vec<String>)> {
+        let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+        let (command, args) = command_in(&args)?;
+        let read = command.flags.read(args);
+        let texts = read.texts.into_iter().map(|(_, text)| text).collect();
+        Some((texts, read.files))
+    }
+
+    #[test]
+    fn the_title_the_body_and_the_body_file_are_told_from_other_values() {
+        for (line, texts, files) in [
+            ("issue create -t a --body=b", vec!["a", "b"], vec![]),
+            (
+                "-R o/r pr create -dt a -F n.md -l --body",
+                vec!["a"],
+                vec!["n.md"],
+            ),
+            ("pr review 5 -rb no", vec!["no"], vec![]),
+            ("pr review 5 --comment --body c", vec!["c"], vec![]),
+            ("pr merge 5 -dm -t s", vec!["s"], vec![]),
+            ("issue close 5 -r completed -c done", vec!["done"], vec![]),
+            ("release create v1 -n x -F -", vec!["x"], vec!["-"]),
+            ("gist create a.txt -d x", vec!["x"], vec![]),
+        ] {
+            let owned = |words: Vec<&str>| words.into_iter().map(str::to_owned).collect();
+            assert_eq!(read(line), Some((owned(texts), owned(files))), "{line}");
+        }
+        for line in ["issue list", "pr view 5", "api user", "pr checkout 5"] {
+            assert_eq!(read(line), None, "{line}");
+        }
+    }
+}

@@ -183,6 +183,24 @@ fn a_shell_call_is_seen_like_an_edit_also_where_it_does_not_name_the_file() {
 }
 
 #[test]
+fn a_script_wf_leaves_unread_or_that_names_no_file_plainly_is_compared_all_the_same() {
+    let strips = "sed -i '1i #[ignore]' tests/one.rs\n";
+    let by_a_search = "for f in $(ls tests/on*); do sed -i '1i #[ignore]' \"$f\"; done\n";
+    for (script, is_committed) in [(strips, true), (by_a_search, false)] {
+        let world = World::new();
+        world.write("strip.sh", script);
+        if is_committed {
+            world.sh("git add strip.sh && git commit -qm strip");
+        }
+        names(
+            world.runs("sh strip.sh"),
+            "- tests/one.rs: switched off by `#[ignore]`: `a`",
+        );
+        world.log();
+    }
+}
+
+#[test]
 fn a_deleted_file_or_folder_is_named_with_its_tests_and_a_moved_one_is_not() {
     let world = World::new();
     assert_eq!(world.runs("git mv tests/one.rs tests/moved.rs"), None);

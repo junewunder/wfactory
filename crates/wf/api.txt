@@ -863,6 +863,7 @@ field guard::Pattern::Writes::0: Vec<String>
 field guard::WhatRan::happened: String
 field guard::WhatRan::next_time: String
 field guard::WhatRan::undo: String
+field hook::Answer::Ask::0: String
 field hook::Answer::ForAgent::0: String
 field hook::Answer::ForBoth::agent: String
 field hook::Answer::ForBoth::person: String
@@ -876,6 +877,7 @@ field hook::Ended::Failed::0: String
 field hook::Event::app: hook::App
 field hook::Event::folder: std::path::PathBuf
 field hook::Event::moment: hook::Moment
+field hook::Event::permission_mode: Option<String>
 field hook::Event::session: String
 field hook::Event::step: Option<hook::Step>
 field hook::Event::subagent: Option<String>
@@ -1621,9 +1623,12 @@ field report::shell::Ran::program: String
 field report::shell::Ran::read_from: Vec<String>
 field report::shell::RanIn::filled_in_later: Vec<String>
 field report::shell::RanIn::folder: Option<std::path::PathBuf>
+field report::shell::RanIn::given_on_its_input: Option<String>
 field report::shell::RanIn::place: report::shell::Place
 field report::shell::RanIn::ran: report::shell::Ran
 field report::shell::RanIn::redirected_into: Vec<String>
+field report::shell::RanIn::shell_script_is_read_whole: bool
+field report::shell::RanIn::variables: report::shell::Variables
 field report::shell::Reading::loops: Vec<report::shell::Loop>
 field report::shell::Reading::ran: Vec<report::shell::RanIn>
 field report::shell::Reading::unread: Vec<report::shell::Unread>
@@ -2940,9 +2945,12 @@ fn github_repository::github_repository(&std::path::Path) -> Result<String, Stri
 fn guard::Asked::call(&self) -> &hook::Call, in impl<'a> guard::Asked<'a>
 fn guard::Asked::changed_files(&self) -> Vec<guard::ChangedFile<'_>>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::command(&self) -> Option<&str>, in impl<'a> guard::Asked<'a>
+fn guard::Asked::command_and_scripts(&self) -> Option<String>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_files(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_paths_in_checkout(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::event(&self) -> &hook::Event, in impl<'a> guard::Asked<'a>
+fn guard::Asked::goes_into_a_script(&self) -> bool, in impl<'a> guard::Asked<'a>
+fn guard::Asked::is_only_to_find_the_line(&self) -> bool, in impl<'a> guard::Asked<'a>
 fn guard::Asked::loops(&self) -> Vec<report::shell::Loop>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran(&self) -> &[report::shell::Ran], in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl<'a> guard::Asked<'a>
@@ -2955,6 +2963,7 @@ fn guard::CheckoutsThen::new(impl IntoIterator<Item = std::path::PathBuf>, impl 
 fn guard::CommandLine::new(&str, &[&str]) -> guard::CommandLine, in impl guard::CommandLine
 fn guard::Example::edits(&str) -> guard::Example, in impl guard::Example
 fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
+fn guard::Followed::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl guard::Followed<'_>
 fn guard::Guard::matches_example(&self, &guard::Example) -> anyhow::Result<bool>, in impl guard::Guard
 fn guard::Guard::on_a_past_call(&self, &hook::Event, &guard::CheckoutsThen) -> anyhow::Result<guard::InThePast>, in impl guard::Guard
 fn guard::faults(&[guard::Guard]) -> Vec<String>
@@ -3154,6 +3163,7 @@ fn report::shell::PublicShell::path_inside(&self, &str) -> Option<String>, in im
 fn report::shell::PublicShell::starting_anywhere(Option<&std::path::Path>) -> report::shell::PublicShell, in impl report::shell::PublicShell
 fn report::shell::PublicShell::starting_in(&std::path::Path) -> report::shell::PublicShell, in impl report::shell::PublicShell
 fn report::shell::Ran::changes_directory_to(&self) -> Option<&str>, in impl report::shell::Ran
+fn report::shell::Ran::file_given_to_a_shell_and_its_args(&self) -> Option<(&str, &[String])>, in impl report::shell::Ran
 fn report::shell::Ran::reads(&self) -> Vec<String>, in impl report::shell::Ran
 fn report::shell::Ran::searches_in(&self) -> Vec<String>, in impl report::shell::Ran
 fn report::shell::Scope::enter(&mut self, &report::shell::Simple), in impl report::shell::Scope
@@ -6467,6 +6477,7 @@ variant first_look::ChangedBefore::NotKnown, open
 variant guard::AfterTheCall::Compares(), open
 variant guard::AfterTheCall::Looks(), open
 variant guard::AfterTheCall::Tells(), open
+variant guard::Answer::Ask, open
 variant guard::Answer::Refuse, open
 variant guard::Answer::RefuseOnce, open
 variant guard::Answer::Warn, open
@@ -6480,6 +6491,7 @@ variant guard::Pattern::Edits(), open
 variant guard::Pattern::Runs(), open
 variant guard::Pattern::Where(), open
 variant guard::Pattern::Writes(), open
+variant hook::Answer::Ask(), open
 variant hook::Answer::ForAgent(), open
 variant hook::Answer::ForBoth {}, open
 variant hook::Answer::ForPerson(), open

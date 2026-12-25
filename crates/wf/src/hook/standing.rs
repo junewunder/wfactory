@@ -146,6 +146,7 @@ mod tests {
                 subagent: None,
                 folder: PathBuf::from("/repo"),
                 step: None,
+                permission_mode: None,
                 moment,
             },
         )

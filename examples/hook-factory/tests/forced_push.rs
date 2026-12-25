@@ -124,3 +124,39 @@ fn a_session_is_told_what_its_forced_push_would_drop_and_how_to_merge_it() {
     let said = world.refusal("git push").unwrap();
     assert!(said.contains("mirroring push"), "{said}");
 }
+
+#[test]
+fn a_forced_push_inside_a_script_is_refused_with_its_line_unless_the_script_is_committed() {
+    let world = World::new();
+    let script = "#!/bin/sh\nset -e\ngit push --force origin main\n";
+    let in_one_call = format!("cat > a.sh <<'E'\n{script}E\nbash a.sh");
+    let said = world.refusal(&in_one_call).unwrap();
+    assert!(said.starts_with("Found in a.sh:3, a script"), "{said}");
+    assert!(said.contains("main, the default branch"), "{said}");
+
+    let release = world.mine().join("release.sh");
+    std::fs::write(&release, script).unwrap();
+    let said = world.refusal("sh release.sh").unwrap();
+    assert!(
+        said.starts_with("Found in release.sh:3, a script"),
+        "{said}"
+    );
+    git(&world.mine(), &["add", "release.sh"]);
+    git(&world.mine(), &["commit", "-qm", "Release"]);
+    assert_eq!(world.refusal("sh release.sh"), None);
+    std::fs::write(&release, format!("{script}echo done\n")).unwrap();
+    assert!(world.refusal("sh release.sh").is_some());
+
+    assert_eq!(world.refusal("sh missing.sh"), None);
+    let log = world.command(&["log", "--json"]).output().unwrap();
+    let log = String::from_utf8(log.stdout).unwrap();
+    let not_read: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("guard.script_not_read"))
+        .collect();
+    assert!(
+        matches!(not_read.as_slice(), [one] if one.contains("missing.sh") && one.contains("\"missing\"")),
+        "{not_read:?}"
+    );
+    assert!(log.contains("a.sh:3"), "{log}");
+}

@@ -162,6 +162,7 @@ impl Night {
             branch: "main",
             scopes: None,
             landing_limit: lane::LANDING_LIMIT,
+            fetched_base: None,
         };
         crate::status::status(&mut store, &self.os, self.clock.now(), None, &landers, None).unwrap()
     }

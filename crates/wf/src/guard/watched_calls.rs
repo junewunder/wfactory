@@ -12,26 +12,35 @@ const MAY_END_WITHIN: SignedDuration = SignedDuration::from_hours(24);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Running {
     watched: String,
-    id: Option<String>,
-    call: String,
+    #[serde(flatten)]
+    call: KnownAgain,
     since: Timestamp,
 }
 
-impl Running {
-    fn is_of(&self, call: &Call, same_call: &str) -> bool {
-        match (&self.id, &call.id) {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownAgain {
+    id: Option<String>,
+    call: String,
+}
+
+impl KnownAgain {
+    pub fn of(event: &Event, call: &Call) -> KnownAgain {
+        KnownAgain {
+            id: call.id.clone(),
+            call: super::refusals::digest_of(event.app.what_makes_it_the_same_call(call)),
+        }
+    }
+
+    pub fn is(&self, ended: &KnownAgain) -> bool {
+        match (&self.id, &ended.id) {
             (Some(began), Some(ended)) => began == ended,
-            _ => self.call == same_call,
+            _ => self.call == ended.call,
         }
     }
 }
 
 fn kept_for(state_dir: &Path, session: &str) -> KeptForSession {
     KeptForSession::in_folder(state_dir, DIR, session)
-}
-
-fn same_call(event: &Event, call: &Call) -> String {
-    super::refusals::digest_of(event.app.what_makes_it_the_same_call(call))
 }
 
 pub fn has_any(state_dir: &Path, session: &str) -> bool {
@@ -59,8 +68,7 @@ fn begins_under_the_lock(
     running.retain(|running| now.duration_since(running.since) < MAY_END_WITHIN);
     running.push(Running {
         watched: watched.to_owned(),
-        id: call.id.clone(),
-        call: same_call(event, call),
+        call: KnownAgain::of(event, call),
         since: now,
     });
     kept.write(&running, now)
@@ -100,11 +108,8 @@ fn ended_under_the_lock(
     let kept = kept_for(state_dir, &event.session);
     let _lock = kept.lock()?;
     let mut running: Vec<Running> = kept.read()?;
-    let same_call = same_call(event, call);
-    let Some(at) = running
-        .iter()
-        .position(|running| running.is_of(call, &same_call))
-    else {
+    let ending = KnownAgain::of(event, call);
+    let Some(at) = running.iter().position(|running| running.call.is(&ending)) else {
         return Ok(None);
     };
     let Running { watched, .. } = running.remove(at);

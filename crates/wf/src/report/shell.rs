@@ -4,6 +4,7 @@ use std::path::Path;
 
 mod escapes;
 mod exit;
+mod files_run;
 pub mod git;
 mod loops;
 mod options;
@@ -17,20 +18,21 @@ mod through;
 mod written;
 
 pub use exit::{ToldByExit, told_by_exit};
+pub(crate) use files_run::{FilesRun, ScriptRun, Scripts, UpTo};
 pub use loops::{Asks, Called, GoesOn, Loop};
 pub use places::{Placed, is_complete, placed, words_that_run};
 pub(crate) use public::normal;
 pub use public::{PublicCommand, PublicShell};
 pub use readers::only_reads;
-pub(crate) use reading::read_command_in_the_past;
 pub use reading::{
     Place, RanIn, Reading, Unread, WHERE_THE_CHECKOUT_BEGINS, WhyUnread, everything_ran,
     everything_ran_from, everything_ran_in_the_past_with_folders_as_named,
     everything_ran_with_folders_as_named, in_the_checkout_around, read_command,
 };
-pub(crate) use reading::{everything_ran_in_the_past, everything_ran_in_the_past_from};
+pub(crate) use reading::{Sight, ran_here, read_through, was_there};
 use scope::Item;
 pub use scope::{Ran, Scope, Set, Variables, assigned_by, program_named};
+pub(crate) use written::files_written_seen;
 pub use written::{FilesWritten, files_written};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -427,6 +429,17 @@ impl Lexer {
         });
     }
 
+    fn is_at_a_home_folder(&self) -> bool {
+        let begins_here = self.word.as_ref().is_none_or(|word| {
+            let begins_a_value = assigned_by(&word.text).is_some_and(|(_, value)| value.is_empty());
+            !word.quoted && (word.text.is_empty() || begins_a_value)
+        });
+        let is_the_persons_own = self
+            .peek(1)
+            .is_none_or(|next| next.is_whitespace() || "/;&|<>()".contains(next));
+        begins_here && is_the_persons_own
+    }
+
     fn subscript(&self, ahead: usize, braced: bool) -> (Item, usize) {
         let written: String = self
             .chars
@@ -623,6 +636,18 @@ impl Lexer {
                 '`' => self.take_backticks(),
                 '$' if self.peek(1) == Some('\'') => self.take_dollar_quoted(),
                 '$' => self.take_dollar(false),
+                '~' if self.is_at_a_home_folder() => {
+                    self.at += 1;
+                    let word = self.word();
+                    let start = word.text.len();
+                    word.text.push(c);
+                    word.variables.push(VariableUse {
+                        name: scope::HOME.to_owned(),
+                        item: Item::Nth(0),
+                        at: start..word.text.len(),
+                        in_double_quotes: true,
+                    });
+                }
                 '#' if self.word.is_none() => {
                     while self.peek(0).is_some_and(|c| c != '\n') {
                         self.at += 1;

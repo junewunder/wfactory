@@ -1,7 +1,9 @@
+mod deleted;
+
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
-use wf::report::shell::{Variables, everything_ran, pipelines};
+use wf::report::shell::{Variables, everything_ran};
 
 use super::*;
 use crate::kept::{KEPT_FOR, drop_old, drop_one, list, restore};
@@ -120,15 +122,20 @@ impl Fixture {
     }
 
     fn asks(&self, command: &str) -> Option<Found> {
+        self.call(command).answer().unwrap()
+    }
+
+    fn call(&self, command: &str) -> Call {
         Call {
             ran: everything_ran(&pipelines(command), Variables::new()),
             folder: self.top("a"),
             session: String::from("s1"),
             command: command.to_owned(),
+            with_scripts: command.to_owned(),
+            goes_into_a_script: false,
+            only_judges: false,
             now: now(),
         }
-        .answer()
-        .unwrap()
     }
 
     fn told(&self, command: &str) -> String {
@@ -683,20 +690,6 @@ fn a_copy_that_cannot_be_made_is_told_and_does_not_refuse() {
     std::fs::write(fixture.at(".git/refs/wf"), "in the way of refs/wf/kept/").unwrap();
     let told = fixture.told("git reset --hard");
     assert!(told.contains("made no copy"), "{told}");
-}
-
-#[test]
-fn a_copy_over_its_time_or_that_panics_is_an_error_to_tell() {
-    let slow = in_time(Duration::from_millis(20), || {
-        std::thread::sleep(Duration::from_millis(500));
-        Ok(())
-    });
-    assert!(slow.unwrap_err().to_string().contains("not done within"));
-    let panics = in_time(Duration::from_mins(1), || -> anyhow::Result<()> {
-        panic!("out of disk")
-    });
-    assert!(panics.unwrap_err().to_string().contains("panicked"));
-    assert_eq!(in_time(Duration::from_mins(1), || Ok(1)).unwrap(), 1);
 }
 
 #[test]

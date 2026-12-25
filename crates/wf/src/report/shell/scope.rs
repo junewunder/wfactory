@@ -8,6 +8,7 @@ use super::{InlineScript, SEARCHES, Simple, Word, git, is_keyword, is_variable_n
 
 const SH_SPLITS_AT: [char; 3] = [' ', '\t', '\n'];
 const FOLDER_OF_THE_SHELL: &str = "PWD";
+pub(super) const HOME: &str = "HOME";
 const EXPORT: &str = "export";
 const DECLARES: [&str; 5] = [EXPORT, "declare", "local", "readonly", "typeset"];
 const SETS_THE_FIRST_IT_NAMES: [&str; 2] = ["for", "select"];
@@ -130,7 +131,7 @@ pub(super) enum Input {
 }
 
 impl Input {
-    fn text(&self) -> Option<&str> {
+    pub(super) fn text(&self) -> Option<&str> {
         match self {
             Input::Text(text) => Some(text),
             _ => None,
@@ -157,6 +158,20 @@ pub(super) struct SimpleRead {
     before_the_program: Vec<String>,
     sets: Vec<Setting>,
     held: Held,
+}
+
+impl SimpleRead {
+    pub(super) fn home_the_call_sets(&self) -> Option<&str> {
+        let home = self.held.get(HOME)?.first()?;
+        Some(home.text.as_str())
+    }
+
+    pub(super) fn variables(&self) -> Variables {
+        self.held
+            .iter()
+            .filter_map(|(name, values)| Some((name.clone(), values.first()?.text.clone())))
+            .collect()
+    }
 }
 
 impl From<Variables> for Scope {

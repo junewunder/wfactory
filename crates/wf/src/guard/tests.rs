@@ -312,6 +312,7 @@ fn a_softened_guard_says_that_the_call_goes_through_only_where_it_would_refuse()
     for (answer, before) in [
         (Answer::Refuse, format!("{SOFTENED} ")),
         (Answer::RefuseOnce, format!("{SOFTENED} ")),
+        (Answer::Ask, format!("{SOFTENED_FROM_ASKING} ")),
         (Answer::Warn, String::new()),
     ] {
         let softened = held(&[guard("g", answer, runs("fold", &[]))], true);
@@ -554,14 +555,15 @@ fn told_after(guard: Guard, command: &str) -> Option<WhatRan> {
         },
         ..event
     };
-    guard
-        .finds_what_ran(&event, os::call_began() + LONG_ENOUGH, |_, _| Ok(None))
-        .unwrap()
-        .map(|Spoken { found, undo }| WhatRan {
-            happened: found.advice.reason,
-            undo: undo.unwrap_or_default(),
-            next_time: found.advice.instead,
-        })
+    let answer_by = os::call_began() + LONG_ENOUGH;
+    let spoken = guard
+        .finds_what_ran(&event, &Scripts::default(), answer_by, |_, _| Ok(None))
+        .unwrap()?;
+    Some(WhatRan {
+        happened: spoken.found.advice.reason,
+        undo: spoken.undo.unwrap(),
+        next_time: spoken.found.advice.instead,
+    })
 }
 
 #[test]
@@ -600,5 +602,56 @@ fn a_guard_that_speaks_of_a_call_to_come_after_it_ran_is_at_fault() {
     assert!(
         wrong.len() == 1 && wrong[0].contains("say what it did or may have done"),
         "{wrong:?}"
+    );
+}
+
+#[test]
+fn a_question_is_a_refusal_where_nobody_can_be_asked_and_beside_a_guard_that_refuses() {
+    let guards = |answers: &[(&str, Answer)]| {
+        let guards: Vec<Guard> = answers
+            .iter()
+            .map(|(name, answer)| guard(name, *answer, runs("fold", &[])))
+            .collect();
+        held(&guards, false)
+    };
+    let event = Arc::new(Example::runs("fold --wet").event());
+    let answers = |guards: &[InForce], can_be_asked: bool| {
+        let judged = Judging::all_at_once(guards, &event, never_looks, LONG_ENOUGH)
+            .where_a_person_can_be_asked(can_be_asked)
+            .judged();
+        let settled = Settled::default();
+        [
+            judged.answer(&settled, "f"),
+            judged.warnings_beside_a_question(&settled),
+        ]
+    };
+    let says = |names: &[&str]| {
+        let words = names
+            .iter()
+            .map(|name| format!("{name} forbids it. Do as {name} says."));
+        words.collect::<Vec<_>>().join("\n\n")
+    };
+    let asks = guards(&[("asks", Answer::Ask), ("warns", Answer::Warn)]);
+    assert_eq!(
+        answers(&asks, true),
+        [
+            hook::Answer::Ask(says(&["asks"])),
+            hook::Answer::ForAgent(says(&["warns"]))
+        ]
+    );
+    assert_eq!(
+        answers(&asks, false),
+        [
+            hook::Answer::Refusal(says(&["asks", "warns"])),
+            hook::Answer::Nothing
+        ]
+    );
+    let refuses = guards(&[("asks", Answer::Ask), ("refuses", Answer::Refuse)]);
+    assert_eq!(
+        answers(&refuses, true),
+        [
+            hook::Answer::Refusal(says(&["asks", "refuses"])),
+            hook::Answer::Nothing
+        ]
     );
 }

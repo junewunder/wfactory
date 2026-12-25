@@ -56,6 +56,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "guard.kept_silent",
     "guard.refusal",
     "guard.standing",
+    "guard.asked_call",
     "guard.watched_call_ended",
     "guide.context_compacted",
     "handover.runs_again",
@@ -159,6 +160,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "guard.standing_unread",
     "guard.refusal_not_kept",
     "guard.refusals_unread",
+    "guard.asked_call_not_kept",
     "guard.watched_call_not_kept",
     "guard.ways_not_noted",
     "guards_watch.not_kept",
@@ -214,6 +216,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "keeper.tidy_failed",
     "keeper.units_not_counted",
     "kept.dropped",
+    "kept.not_compared",
     "kept.not_dropped",
     "kept_still.changes_not_read",
     "kept_still.conflicts_not_read",
@@ -346,6 +349,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "stack_lander.toolchain_not_kept",
     "stack_lander.toolchain_unknown",
     "stack_lander.waits_for_another",
+    "status.base_moves_unread",
     "status.claim_hold_unread",
     "status.disk_reading_not_kept",
     "status.lander_unread",
@@ -480,6 +484,10 @@ const WRITERS: &[(&str, Words)] = &[
         Words::NotKept("files of the checkout, put back where they were"),
     ),
     (
+        "crates/guards/src/sent_out/ignored.rs",
+        Words::NotKept("a .gitignore as one call would leave it, removed once git has read it"),
+    ),
+    (
         "crates/guards/src/tried/case.rs",
         Words::NotKept("the public words of one call, in a file someone asks for"),
     ),
@@ -587,6 +595,10 @@ const WRITERS: &[(&str, Words)] = &[
     (
         "crates/wf/src/guard/packs.rs",
         Words::NotKept("the names of the guards in each pack and when each was first there"),
+    ),
+    (
+        "crates/wf/src/guard/script_tests.rs",
+        Words::NotKept("a test's own files"),
     ),
 ];
 

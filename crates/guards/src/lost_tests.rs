@@ -116,13 +116,14 @@ fn may_lose_a_test(asked: &Asked<'_>) -> bool {
 }
 
 fn writes_what_it_does_not_name(asked: &Asked<'_>) -> bool {
-    asked.command().is_some_and(|command| {
-        files_written(command, &asked.event().folder).something_not_named
-            || asked.ran().iter().any(may_write_unseen)
+    asked.command_and_scripts().is_some_and(|text| {
+        files_written(&text, &asked.event().folder).something_not_named
+            || asked.ran_in_folders().iter().any(may_write_unseen)
     })
 }
 
-fn may_write_unseen(ran: &Ran) -> bool {
+fn may_write_unseen(found: &RanIn) -> bool {
+    let ran = &found.ran;
     let args: Vec<&str> = ran.args.iter().map(String::as_str).collect();
     let has = |wanted: &[&str]| args.iter().any(|arg| wanted.contains(arg));
     match ran.program.as_str() {
@@ -130,7 +131,8 @@ fn may_write_unseen(ran: &Ran) -> bool {
         FINDS => has(&FIND_CHANGES_FILES),
         GIT => subcommand(&ran.args).is_some_and(|(name, args)| name == CLEAN && !only_shows(args)),
         program => {
-            runs_a_script(program, &args, GivenCode::IsReadElsewhere)
+            !found.shell_script_is_read_whole
+                && runs_a_script(program, &args, GivenCode::IsReadElsewhere)
                 || launched_by(program, &args)
                     .and_then(<[&str]>::split_first)
                     .is_some_and(|(launched, args)| {

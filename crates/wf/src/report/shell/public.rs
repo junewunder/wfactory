@@ -977,8 +977,7 @@ impl PublicShell {
             return place;
         }
         let target = args.iter().find(|word| !is_flag(word))?;
-        let unclear = !target.variables.is_empty()
-            || target.text.contains(['$', '`', '{', '*', '?'])
+        let unclear = target.text.contains(['$', '`', '{', '*', '?'])
             || target.text.starts_with(['-', '+'])
             || target.text.is_empty();
         if unclear {

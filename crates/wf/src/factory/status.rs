@@ -84,6 +84,7 @@ impl Factory {
             });
         part("settle_planned_commands", || settle_or_warn(&mut store));
         let build = part("build", || os::Build::running().ok());
+        let repo = look.checkout().map(|root| self.repo(root.to_path_buf()));
         let mut shown = crate::status::status(
             &mut store,
             &os,
@@ -93,6 +94,10 @@ impl Factory {
                 branch: &self.branch,
                 scopes: self.scoped.as_ref(),
                 landing_limit: self.landing_limit(),
+                fetched_base: repo.as_ref().map(|repo| crate::status::FetchedBase {
+                    repo,
+                    read_within: OUTSIDE_LIMIT.saturating_sub(began.elapsed()),
+                }),
             },
             build.as_ref(),
         )?;

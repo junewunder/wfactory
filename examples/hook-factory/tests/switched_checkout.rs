@@ -28,6 +28,7 @@ struct Session<'a> {
     subagent: Option<&'a str>,
     folder: PathBuf,
     guards: &'a str,
+    handlers: &'a str,
 }
 
 fn git(folder: &Path, args: &[&str]) {
@@ -75,6 +76,7 @@ impl World {
             subagent: None,
             folder: self.checkout(),
             guards: GUARD,
+            handlers: "",
         }
     }
 
@@ -137,7 +139,9 @@ impl Session<'_> {
     }
 
     fn hook(&self) -> Command {
-        self.world.command(&["hook", "claude-code"], self.guards)
+        let mut hook = self.world.command(&["hook", "claude-code"], self.guards);
+        hook.env("HOOK_HANDLERS", self.handlers);
+        hook
     }
 
     fn sends<'c>(&self, command: &'c str) -> Sent<'c> {
@@ -374,14 +378,17 @@ fn a_call_refused_by_any_guard_is_not_taken_to_run_on() {
     for (id, switched_first, refused) in [
         ("by this guard", "topic", COMMIT),
         ("by another", "main", "shred --all"),
+        ("by a handler that cannot ask", "main", "burn draft"),
     ] {
         let parent = Session {
             guards: "guards=switched-checkout+no-shred",
+            handlers: "asks",
             ..world.session(id)
         };
         let subagent = Session {
             subagent: Some("helper"),
             guards: parent.guards,
+            handlers: parent.handlers,
             ..world.session(id)
         };
         parent.runs("ls", || {});

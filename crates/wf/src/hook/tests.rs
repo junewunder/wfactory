@@ -3,7 +3,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::told::{Told, Untold};
-use super::{Answer, App, Event, Moment};
+use super::{Answer, App, Event, Moment, Step};
 
 const OTHER_APPS: [(App, &str); 3] = [
     (App::Copilot, include_str!("copilot/fixtures.json")),
@@ -313,4 +313,71 @@ fn a_call_of_wfs_own_tool_has_its_served_name_unless_the_app_leaves_the_server_o
         let event = read(app, "before_one_of_wfs_tools");
         assert_eq!(event.moment.call().unwrap().tool, tool, "{app}");
     }
+}
+
+fn before_a_command_in(app: App, mode: Option<&str>, step: Option<Step>) -> Event {
+    let mut input = match app {
+        App::ClaudeCode | App::Codex => json!({
+            "session_id": "s1", "cwd": "/repo", "hook_event_name": "PreToolUse",
+            "tool_name": "Bash", "tool_input": {"command": "a"},
+        }),
+        app => moments_of(app)["before_a_command"]["input"].clone(),
+    };
+    if let Some(mode) = mode {
+        input["permission_mode"] = json!(mode);
+    }
+    Event::read(app, input.to_string().as_bytes(), step).unwrap()
+}
+
+#[test]
+fn a_question_reaches_a_person_only_where_the_app_is_known_to_prompt_and_is_a_refusal_elsewhere() {
+    let of_a_lane = Step {
+        unit: tracker::UnitId(1),
+        attempt: 1,
+        effect: 1,
+    };
+    let modes = [
+        (Some("default"), true),
+        (Some("acceptEdits"), true),
+        (Some("plan"), true),
+        (Some("auto"), true),
+        (Some("dontAsk"), false),
+        (Some("bypassPermissions"), false),
+        (Some("a mode to come"), false),
+        (None, false),
+    ];
+    for app in [
+        App::ClaudeCode,
+        App::Codex,
+        App::Copilot,
+        App::Cursor,
+        App::Gemini,
+    ] {
+        for (mode, is_known_to_prompt) in modes {
+            for step in [None, Some(of_a_lane)] {
+                let asks = Answer::Ask(String::from("sure?"));
+                let event = before_a_command_in(app, mode, step);
+                let is_refused = event.is_refused_by(std::slice::from_ref(&asks));
+                let said = event.tell(&[asks]).reply.unwrap().to_string();
+                let prompts = app == App::ClaudeCode && is_known_to_prompt && step.is_none();
+                let context = format!("{app} {mode:?} {step:?}: {said}");
+                assert_eq!(is_refused, !prompts, "{context}");
+                assert_eq!(said.contains("\"ask\""), prompts, "{context}");
+                assert_eq!(said.contains("\"deny\""), !prompts, "{context}");
+                assert!(said.contains("sure?"), "{context}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_refusal_beside_a_question_wins_and_tells_both() {
+    let answers = [
+        Answer::Ask(String::from("sure?")),
+        Answer::Refusal(String::from("no")),
+    ];
+    let told = before_a_command_in(App::ClaudeCode, Some("default"), None).tell(&answers);
+    let said = &told.reply.unwrap()["hookSpecificOutput"];
+    assert_eq!(said["permissionDecision"], "deny");
+    assert_eq!(said["permissionDecisionReason"], "no\n\nsure?");
 }

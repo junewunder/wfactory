@@ -61,6 +61,7 @@ fn runs(session: &str, input: Value) -> Event {
         subagent: None,
         folder: PathBuf::from("/repo"),
         step: None,
+        permission_mode: None,
         moment: Moment::BeforeTool(Call {
             id: None,
             tool: String::from("Bash"),

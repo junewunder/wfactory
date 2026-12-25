@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use test_services::command_in_world;
 
 const SESSION: &str = "0193b3c4-after";
+const TOKEN: &str = concat!("gh", "p_Ab3dE5gH7jK9mN1pQ3sT5vW7xY9zB1cD3fG5");
 const OF_A_CALL_STILL_TO_COME: [&str; 5] =
     ["would", "refuse", "will run", "kept restore", "copied"];
 
@@ -261,6 +262,50 @@ fn a_switch_of_branch_and_a_dry_run_are_not_told_as_discarding() {
 }
 
 #[test]
+fn a_deleted_branch_is_told_of_unless_another_ref_holds_its_commits() {
+    let world = World::guarded_by("uncommitted");
+    let makes_topic = || {
+        world.git("mine", &["switch", "-q", "-c", "topic"]);
+        world.git("mine", &["commit", "-q", "--allow-empty", "-m", "second"]);
+        world.git("mine", &["switch", "-q", "main"]);
+    };
+    makes_topic();
+    world.git("mine", &["branch", "held", "topic"]);
+    assert_eq!(world.runs("git branch -D topic"), None);
+    let said = world.runs("git branch -D held");
+    has(
+        said.as_ref(),
+        &[
+            "may have deleted the only copy of some commits",
+            "kept none",
+            "git fsck --unreachable --no-reflogs",
+        ],
+    );
+    let refs = world.copies();
+    let [only] = refs.lines().collect::<Vec<_>>()[..] else {
+        panic!("more than one ref is left: {refs}");
+    };
+    assert!(only.ends_with("refs/heads/main"), "{only}");
+    makes_topic();
+    let quiet = world.runs("git branch -q -D topic");
+    has(quiet.as_ref(), &["may have deleted"]);
+    world.git("mine", &["branch", "merged"]);
+    assert_eq!(world.runs("git branch -q -d merged"), None);
+}
+
+#[test]
+fn a_work_tree_removed_by_force_is_told_of_with_its_files() {
+    let world = World::guarded_by("uncommitted").with_another_tree();
+    world.write("theirs", "a", "changed\n");
+    let said = world.runs("git worktree remove --force ../theirs");
+    assert!(!world.at("theirs").exists());
+    has(
+        said.as_ref(),
+        &["may have deleted", "Uncommitted files", "Tell the person"],
+    );
+}
+
+#[test]
 fn earlier_edits_that_a_call_staged_or_committed_are_named() {
     let guards = "earlier-edits-untouched+earlier-edits-mixed";
     for (command, words) in [
@@ -441,4 +486,102 @@ fn a_skipped_hook_is_told_as_skipped() {
     let world = World::guarded_by("no-verify");
     let said = world.runs("git commit -q --allow-empty --no-verify -m x");
     has(said.as_ref(), &["--no-verify skipped", "Run the hooks now"]);
+}
+
+fn with_a_remote() -> World {
+    let world = World::guarded_by("sent-secret");
+    std::fs::create_dir(world.at("remote")).unwrap();
+    world.git("remote", &["init", "-q", "--bare", "-b", "main"]);
+    world.git("mine", &["remote", "add", "origin", "../remote"]);
+    world.git("mine", &["push", "-q", "-u", "origin", "main"]);
+    world.git("mine", &["remote", "set-head", "origin", "main"]);
+    world
+}
+
+fn names_the_token_and_shows_nothing_of_it(said: Option<&String>, words: &[&str]) {
+    has(said, words);
+    for start in 0..=TOKEN.len() - 8 {
+        assert!(!said.unwrap().contains(&TOKEN[start..start + 8]));
+    }
+}
+
+#[test]
+fn a_secret_in_a_commit_that_was_made_is_told_with_its_place_until_a_clean_one_follows() {
+    let world = with_a_remote();
+    world.write("mine", "a", &format!("first\n{TOKEN}\n"));
+    assert_eq!(world.runs("git commit -a --dry-run"), None);
+    let said = world.runs("git commit -qam x");
+    let commit = world.git("mine", &["rev-parse", "--short=10", "HEAD"]);
+    let place = format!("in a in commit {}, line 2", commit.trim());
+    names_the_token_and_shows_nothing_of_it(
+        said.as_ref(),
+        &["newest commits here", &place, "Before anything is pushed"],
+    );
+    assert!(!said.unwrap().contains("sent out"));
+    world.write("mine", "a", "first\n");
+    assert_eq!(
+        world.runs("git commit -qa --amend --allow-empty -m x"),
+        None
+    );
+}
+
+#[test]
+fn a_secret_that_a_push_sent_is_told_even_if_a_later_commit_removed_it() {
+    for (branch, push) in [
+        ("main", "git push -q"),
+        ("topic", "git push -q -u origin topic"),
+        ("topic", "git push -q --all origin"),
+        ("topic", "git push -q ../remote topic"),
+    ] {
+        let world = with_a_remote();
+        world.git("mine", &["switch", "-q", "-C", branch]);
+        if branch == "main" {
+            world.git("mine", &["branch", "-q", "-u", "origin/main"]);
+        }
+        world.write("mine", "a", &format!("{TOKEN}\n"));
+        world.git("mine", &["commit", "-qam", "adds"]);
+        let commit = world.git("mine", &["rev-parse", "--short=10", "HEAD"]);
+        world.write("mine", "a", "first\n");
+        world.git("mine", &["commit", "-qam", "removes"]);
+        let said = world.runs(push);
+        let place = format!("in a in commit {}, line 1", commit.trim());
+        names_the_token_and_shows_nothing_of_it(
+            said.as_ref(),
+            &["may have sent out", &place, "has to be replaced"],
+        );
+        if push == "git push -q" {
+            world.write("mine", "b", "clean\n");
+            assert_eq!(world.runs("git commit -qam clean && git push -q"), None);
+        }
+    }
+}
+
+#[test]
+fn a_commit_and_its_push_in_one_call_are_told_once_as_sent() {
+    let world = with_a_remote();
+    world.write("mine", "a", &format!("{TOKEN}\n"));
+    let said = world.runs("git commit -qam x && git push -q");
+    names_the_token_and_shows_nothing_of_it(said.as_ref(), &["may have sent out"]);
+    assert_eq!(said.unwrap().matches("in commit").count(), 1);
+}
+
+#[test]
+fn a_text_that_went_to_github_is_told_of_only_if_it_holds_a_secret() {
+    let world = with_a_remote();
+    let posts = |command: &str| {
+        world.told(&json!({
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "tool_response": {"stdout": "", "stderr": ""},
+        }))
+    };
+    let command = "gh issue create --title a --body-file notes.md";
+    world.write("mine", "notes.md", "nothing\n");
+    assert_eq!(posts(command), None);
+    world.write("mine", "notes.md", &format!("one\n{TOKEN}\n"));
+    let said = posts(command);
+    names_the_token_and_shows_nothing_of_it(
+        said.as_ref(),
+        &["may have sent out", "in notes.md, line 2"],
+    );
 }

@@ -475,7 +475,16 @@ pub(crate) fn closes_a_backtick_before_the_name(text: &str, named_at: usize, at:
     is_open_before_the_name && !text[named_at..at].contains('`')
 }
 
-pub(crate) fn secrets_in(text: &str) -> Vec<Range<usize>> {
+pub(crate) struct Named {
+    pub name: Range<usize>,
+    pub value: Range<usize>,
+}
+
+pub(crate) fn secrets_in(text: &str) -> impl Iterator<Item = Range<usize>> {
+    named_in(text).into_iter().map(|named| named.value)
+}
+
+pub(crate) fn named_in(text: &str) -> Vec<Named> {
     let mut open = OpenQuote::new(text);
     let mut hidden_to = 0;
     NAMED
@@ -511,7 +520,10 @@ pub(crate) fn secrets_in(text: &str) -> Vec<Range<usize>> {
             }
             .filter(|range| !text[range.clone()].trim().is_empty())?;
             hidden_to = secret.end;
-            Some(secret)
+            Some(Named {
+                name: found.get(1)?.range(),
+                value: secret,
+            })
         })
         .collect()
 }

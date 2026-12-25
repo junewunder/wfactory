@@ -1,9 +1,9 @@
 use std::path::{Component, Path, PathBuf};
 
+use super::scope::HOME;
 use super::{Lexer, Pipeline, Ran, SHELLS, Scope, Simple, Variables, Word, pipelines};
 
 const MAY_LEAVE_IT_ANYWHERE: [&str; 6] = ["popd", "eval", "source", ".", "chdir", "trap"];
-const HOME: &str = "HOME";
 const ALL_IT_IS_GIVEN: &str = "$@";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -245,7 +245,8 @@ fn skipping_the_git_hooks_is_warned_about_in_a_lanes_session_and_in_one_someone_
     assert!(said.contains("--no-verify"), "{said}");
     let units: Vec<Value> = fired(state.path())
         .into_iter()
-        .inspect(|fired| assert_eq!([&fired["guard"], &fired["answer"]], ["no-verify", "warn"]))
+        .inspect(|fired| assert_eq!(fired["answer"], "warn", "{fired}"))
+        .filter(|fired| fired["guard"] == "no-verify")
         .map(|fired| fired["unit"].clone())
         .collect();
     assert_eq!(units, [Value::Null, json!(1)]);

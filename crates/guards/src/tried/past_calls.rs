@@ -194,6 +194,7 @@ fn read(
                         subagent: subagent.clone(),
                         folder: cwd.or(event.folder).unwrap_or_default(),
                         step: None,
+                        permission_mode: None,
                         moment: Moment::BeforeTool(Call { id, tool, input }),
                     }],
                     end: End::NotRecorded,
@@ -297,6 +298,7 @@ fn in_the_log(
                     subagent: None,
                     folder: folder_of(logged, sources),
                     step,
+                    permission_mode: None,
                     moment: Moment::BeforeTool(call),
                 })
                 .collect(),
