@@ -301,6 +301,7 @@ Everything it promises nothing about is the factory's own Rust.
   A unit that it finds stuck for that cause later is a message of its own.
   A sender that fails, panics or gives no answer within 30 seconds is tried again after 10 seconds, and then after pauses that double up to 15 minutes, while `status` shows the standing fault `messages_not_taken` with what it last said.
   A sender that answers later than that has its message sent again, so give it a shorter time limit of its own.
+  `ntfy::register(factory)` of `crates/ntfy` is a sender for an ntfy server the operator runs, and adds `ntfy test`, whose `--help` shows the file each operator writes for themselves.
   A message can also come twice when the keeper was killed before it recorded the answer.
   At the end of a run the keeper keeps trying for a minute, and leaves the rest to the next run's keeper.
 - A run keeps its own copy of the factory.

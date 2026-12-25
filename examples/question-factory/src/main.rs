@@ -45,6 +45,7 @@ fn main() -> ExitCode {
                 (renews_command(), Handler::WithoutStore(check_renews)),
             ],
         );
+    let factory = ntfy::register(factory);
     let factory = match std::env::var(WORKER_ENV) {
         Ok(command) => factory.env(WORKER_ENV, &command).worker(Script {
             command: vec![command],
