@@ -49,6 +49,10 @@ impl Fixture {
                 .collect()
         };
         let input = json!({"may_run": named(checks), "may_start": named(jobs)});
+        self.offered_as_logged(unit, job, &input)
+    }
+
+    fn offered_as_logged(self, unit: i64, job: i64, input: &Value) -> Fixture {
         let store = rusqlite::Connection::open(self.state_dir.join(wf::DATABASE_FILE)).unwrap();
         store
             .execute(
@@ -1390,4 +1394,17 @@ fn a_command_that_begins_with_two_offered_commands_counts_under_the_longer() {
         ],
     );
     assert_eq!(shell_calls_of(&found), [("pull_request", 2), ("test", 1)]);
+}
+
+#[test]
+fn a_test_command_typed_in_the_shell_is_the_test_job_whose_script_hands_its_words_on() {
+    let script = include_str!("../../harness/src/test_target/keeps_what_passed.sh").trim_end();
+    let job = json!({"name": "test", "command": ["sh", "-c", script, "test"]});
+    let typed = bash("cargo test -p lane --test check_runs");
+    let found = Fixture::with_units(&["one"])
+        .offered_as_logged(1, 10, &json!({"may_run": [], "may_start": [job]}))
+        .log_with_offers_as_they_are(&[(1, 10, vec![typed; 2])])
+        .found();
+    assert_eq!(found.named(IN_SHELL).unwrap().calls, 2);
+    assert_eq!(shell_calls_of(&found), [("test", 2)]);
 }

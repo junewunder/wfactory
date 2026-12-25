@@ -4,13 +4,11 @@ use std::process::Command;
 
 use serde::Deserialize;
 use wf::JobTarget;
-use wf::report::shell::words_that_run;
 
 use crate::chosen_tests;
 
 pub const TEST_JOB: &str = "test";
 pub const ONE_TARGET: &str = "one Cargo target in this workspace, as -p PACKAGE --test NAME, -p PACKAGE --lib or -p PACKAGE --bin NAME";
-const RUNS_THEM: [&str; 2] = ["cargo", "test"];
 const KEEPS_WHAT_PASSED: &str = include_str!("test_target/keeps_what_passed.sh");
 const STARTS_A_TARGET: &str = "-p";
 const PICKS_A_TARGET: [&str; 3] = ["--lib", "--test", "--bin"];
@@ -89,14 +87,6 @@ pub fn keeps_what_passed() -> Vec<String> {
     ["sh", "-c", KEEPS_WHAT_PASSED.trim_end(), TEST_JOB]
         .map(String::from)
         .into()
-}
-
-pub fn as_typed(job: &str, command: &[String]) -> Vec<String> {
-    if job == TEST_JOB {
-        RUNS_THEM.map(String::from).into()
-    } else {
-        words_that_run(command)
-    }
 }
 
 pub fn has_the_form_of_targets(words: &[String]) -> bool {

@@ -4,6 +4,7 @@ use super::{Lexer, Pipeline, Ran, Scope, Simple, Variables, Word, pipelines};
 
 const MAY_LEAVE_IT_ANYWHERE: [&str; 6] = ["popd", "eval", "source", ".", "chdir", "trap"];
 const HOME: &str = "HOME";
+const ALL_IT_IS_GIVEN: &str = "$@";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Placed {
@@ -40,7 +41,25 @@ pub fn words_that_run(command: &[String]) -> Vec<String> {
             .collect(),
         ..Simple::default()
     };
-    Scope::default().words_run(&simple).unwrap_or_default()
+    words_handed_on(&simple)
+        .unwrap_or_else(|| Scope::default().words_run(&simple).unwrap_or_default())
+}
+
+fn words_handed_on(simple: &Simple) -> Option<Vec<String>> {
+    let ran = Scope::default().ran(simple)?;
+    let script = simple.shell_script(&ran)?;
+    let after_the_script = ran.args.iter().position(|arg| *arg == script)? + 1;
+    let its_name = 1;
+    let given = ran.args.iter().skip(after_the_script + its_name);
+    let pipeline = pipelines(&script).pop()?;
+    let [last] = pipeline.commands.as_slice() else {
+        return None;
+    };
+    let words: Vec<String> = last.words.iter().map(|word| word.text.clone()).collect();
+    let before = words.strip_suffix(&[String::from(ALL_IT_IS_GIVEN)])?;
+    Some(words_that_run(
+        &before.iter().chain(given).cloned().collect::<Vec<_>>(),
+    ))
 }
 
 pub fn placed(pipelines: &[Pipeline], folder: &Path, variables: Variables) -> Vec<Placed> {
@@ -255,5 +274,22 @@ mod tests {
             assert_eq!(typed[0].words, words_that_run(&same));
         }
         assert_eq!(words_that_run(&[]), [""; 0]);
+    }
+
+    #[test]
+    fn a_script_that_hands_on_what_it_is_given_is_read_as_the_command_it_ends_in() {
+        let read = |script: &str, given: &[&str]| {
+            let command = [&["sh", "-c", script], given].concat();
+            words_that_run(&command.into_iter().map(String::from).collect::<Vec<_>>()).join(" ")
+        };
+        let either = "test -f a.rs && exec cargo run -- test \"$@\"; exec cargo test \"$@\"";
+        assert_eq!(read(either, &["test"]), "cargo test");
+        assert_eq!(read(either, &["test", "-p", "lane"]), "cargo test -p lane");
+        for keeps_them in ["cargo test", "cargo test \"$@\" | tail"] {
+            assert_eq!(
+                read(keeps_them, &["test"]),
+                format!("sh -c {keeps_them} test")
+            );
+        }
     }
 }

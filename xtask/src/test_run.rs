@@ -1998,12 +1998,22 @@ mod tests {
     #[test]
     fn targets_named_in_either_form_run_again_only_after_a_file_changed_and_not_after_a_commit() {
         let checkout = Checkout::of_packages_that_depend_on_each_other();
-        let commits = |to: &str| checkout.write(".git/committed", to);
+        let git = |args: &[&str]| crate::files::tests::git(checkout.0.path(), args).unwrap();
+        let commits = || {
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "-m", "work"]);
+        };
+        git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
         checkout.write(
             "high/src/main.rs",
-            "fn main() { println!(\"{}{}\", low::word(), include_str!(\"../../.git/committed\")) }\n",
+            "fn main() { println!(\"{}{}\", low::word(), include_str!(\"../../.git/refs/heads/main\")) }\n",
         );
-        commits("one");
+        checkout.write("gone.md", "one\n");
+        commits();
+        checkout.write("low/a_new_file.md", "one\n");
+        std::fs::remove_file(checkout.0.path().join("gone.md")).unwrap();
         let as_cargo_test =
             "--no-fail-fast -p low -p high -p apart --lib --test starts --test reads";
         let asked = "-p low --lib -p apart --test reads -p high --test starts";
@@ -2016,7 +2026,7 @@ mod tests {
         ];
         assert_eq!(ran, all, "the library of high has tests too: {said}");
 
-        commits("two");
+        commits();
         let (judged, ran, said) = checkout.targets(as_cargo_test);
         judged.unwrap();
         assert_eq!(

@@ -72,15 +72,16 @@ pub fn files_of_the_checkout(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
             "--cached",
             "--others",
             "--exclude-standard",
-            "--deduplicate",
             "-z",
         ],
     )?;
-    Ok(listed
+    let the_same_before_and_after_a_commit: BTreeSet<PathBuf> = listed
         .split(|byte| *byte == 0)
         .filter(|relative| !relative.is_empty())
         .map(|relative| root.join(OsStr::from_bytes(relative)))
-        .collect())
+        .filter(|path| path.symlink_metadata().is_ok())
+        .collect();
+    Ok(the_same_before_and_after_a_commit.into_iter().collect())
 }
 
 pub fn of<'a>(
