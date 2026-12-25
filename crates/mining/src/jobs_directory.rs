@@ -1,6 +1,6 @@
 use std::path::{Component, Path, PathBuf};
 
-use wf::report::shell::{Pipeline, Variables};
+use wf::report::shell::{Pipeline, Ran, Scope, pipelines};
 
 use crate::calls::{Call, Calls, HOME};
 
@@ -16,7 +16,7 @@ pub fn is_searched_by(calls: &Calls, call: &Call) -> bool {
 struct Shell {
     jobs_directory: PathBuf,
     may_be_in: Vec<PathBuf>,
-    variables: Variables,
+    scope: Scope,
 }
 
 impl Shell {
@@ -24,7 +24,7 @@ impl Shell {
         Shell {
             jobs_directory: jobs_directory_of(calls),
             may_be_in: may_start_in(calls, call),
-            variables: calls.variables_given_to_the_shell(),
+            scope: Scope::from(calls.variables_given_to_the_shell()),
         }
     }
 
@@ -33,29 +33,41 @@ impl Shell {
     }
 
     fn search_in(&mut self, pipeline: &Pipeline) -> bool {
+        let is_alone = pipeline.commands.len() == 1;
         for command in &pipeline.commands {
-            let in_a_subshell = self.clone().searches(&command.substitutions());
-            if in_a_subshell
-                || command
-                    .paths_named()
+            self.scope.enter(command);
+            let substituted = command.substitutions();
+            if self.with(self.scope.inside()).searches(&substituted) {
+                return true;
+            }
+            let ran = self.scope.ran(command);
+            let script = self.scope.script_of(command).unwrap_or_default();
+            let names_it = ran.as_ref().is_some_and(|ran| {
+                ran.paths_named
                     .iter()
+                    .chain(&ran.read_from)
                     .any(|path| self.names_the_jobs_directory(path))
+            });
+            if names_it
+                || self
+                    .with(self.scope.given_to(command))
+                    .searches(&pipelines(&script))
             {
                 return true;
             }
-        }
-        if let [command] = pipeline.commands.as_slice() {
-            for (name, value) in command.shell_variables_set() {
-                match self.expanded(&value) {
-                    Some(value) => self.variables.insert(name, value),
-                    None => self.variables.remove(&name),
-                };
-            }
-            if let Some(target) = command.changes_directory_to() {
-                self.may_be_in = self.places(&target);
+            self.scope.follow(command);
+            if is_alone && let Some(target) = ran.as_ref().and_then(Ran::changes_directory_to) {
+                self.may_be_in = self.places(target);
             }
         }
         false
+    }
+
+    fn with(&self, scope: Scope) -> Shell {
+        Shell {
+            scope,
+            ..self.clone()
+        }
     }
 
     fn names_the_jobs_directory(&self, path: &str) -> bool {
@@ -79,30 +91,16 @@ impl Shell {
     }
 
     fn expanded(&self, text: &str) -> Option<String> {
-        let mut found = String::new();
-        let mut rest = text;
-        if let Some(below_home) = text.strip_prefix('~') {
-            if !(below_home.is_empty() || below_home.starts_with('/')) {
-                return None;
+        if text.contains(['$', '`']) {
+            return None;
+        }
+        match text.strip_prefix('~') {
+            Some(below) if below.is_empty() || below.starts_with('/') => {
+                Some(format!("{}{below}", self.scope.value(HOME)?))
             }
-            found.push_str(self.variables.get(HOME)?);
-            rest = below_home;
+            Some(_) => None,
+            None => Some(text.to_owned()),
         }
-        while let Some((before, after)) = rest.split_once('$') {
-            found.push_str(before);
-            let (name, left) = match after.strip_prefix('{') {
-                Some(braced) => braced.split_once('}')?,
-                None => after.split_at(
-                    after
-                        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                        .unwrap_or(after.len()),
-                ),
-            };
-            found.push_str(self.variables.get(name)?);
-            rest = left;
-        }
-        found.push_str(rest);
-        Some(found)
     }
 }
 

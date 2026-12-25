@@ -1,0 +1,2 @@
+What changed: report::shell::Simple::paths_named, report::shell::Simple::reads and report::shell::Simple::shell_variables_set are gone. A command is now read through report::shell::Scope, which knows the value each variable has at that point, or through everything_ran. report::shell::Ran::code is a new field: the code the command gives to an interpreter inline.
+What to do: Take paths_named and reads() from the Ran that everything_ran or Scope::ran answers with, and what a command sets from Scope::sets. Where you write a Ran out yourself, set code to None.

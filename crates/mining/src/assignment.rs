@@ -1,11 +1,10 @@
 use lane::{GithubRead, IssueRef};
 use serde::Deserialize;
-use wf::report::shell::Simple;
+use wf::report::shell::{Ran, everything_ran};
 use wf::report::{READ_TOOL, read_path};
 
 use crate::calls::{Call, Calls};
 
-const SEARCHES_A_FILE: [&str; 4] = ["jq", "grep", "rg", "awk"];
 const GH_FLAGS_WITH_A_VALUE: [&str; 5] = ["--json", "-q", "--jq", "-t", "--template"];
 const GH_REPO_FLAGS: [&str; 2] = ["-R", "--repo"];
 
@@ -155,24 +154,26 @@ fn assignments_fetched(calls: &Calls, call: &Call) -> Vec<Fetched> {
             .into_iter()
             .collect();
     }
-    call.pipelines_besides_submit
-        .iter()
-        .flat_map(|pipeline| &pipeline.commands)
-        .flat_map(|simple| {
-            let viewed = || {
-                let viewed = issue_viewed(&simple.program_and_arguments())?;
-                unit_of(&|issue| viewed.is(issue)).map(whole)
-            };
-            let parts = gathered_parts_read(calls, call, simple);
-            if parts.is_empty() {
-                return viewed().into_iter().collect();
-            }
-            parts
-                .into_iter()
-                .filter_map(of_the_unit_held)
-                .collect::<Vec<_>>()
-        })
-        .collect()
+    everything_ran(
+        &call.pipelines_besides_submit,
+        calls.variables_given_to_the_shell(),
+    )
+    .iter()
+    .flat_map(|ran| {
+        let viewed = || {
+            let viewed = issue_viewed(ran)?;
+            unit_of(&|issue| viewed.is(issue)).map(whole)
+        };
+        let parts = gathered_parts_read(calls, call, ran);
+        if parts.is_empty() {
+            return viewed().into_iter().collect();
+        }
+        parts
+            .into_iter()
+            .filter_map(of_the_unit_held)
+            .collect::<Vec<_>>()
+    })
+    .collect()
 }
 
 fn gathered_part(calls: &Calls, call: &Call, path: &str) -> Option<Part> {
@@ -181,31 +182,24 @@ fn gathered_part(calls: &Calls, call: &Call, path: &str) -> Option<Part> {
         .part_at(&calls.in_work_tree(call, path))
 }
 
-fn gathered_parts_read(calls: &Calls, call: &Call, simple: &Simple) -> Vec<Part> {
-    if let Some(script) = simple.inline_script() {
+fn gathered_parts_read(calls: &Calls, call: &Call, ran: &Ran) -> Vec<Part> {
+    if let Some(script) = &ran.code {
         return calls.assignment_files.parts_in_code(&script.code);
     }
-    let words = simple.program_and_arguments();
-    let searched = match words.split_first() {
-        Some((program, arguments)) if SEARCHES_A_FILE.contains(program) => arguments,
-        _ => &[],
-    };
-    simple
-        .reads()
+    ran.reads()
         .iter()
-        .map(String::as_str)
-        .chain(searched.iter().copied())
+        .chain(&ran.searches_in())
         .filter_map(|path| gathered_part(calls, call, path))
         .collect()
 }
 
-fn issue_viewed(words: &[&str]) -> Option<ViewedIssue> {
-    let (&"gh", arguments) = words.split_first()? else {
+fn issue_viewed(ran: &Ran) -> Option<ViewedIssue> {
+    if ran.program != "gh" {
         return None;
-    };
+    }
     let mut repo = None;
     let mut operands = Vec::new();
-    let mut arguments = arguments.iter().copied();
+    let mut arguments = ran.args_as_sh_splits_them.iter().map(String::as_str);
     while let Some(word) = arguments.next() {
         if GH_REPO_FLAGS.contains(&word) {
             repo = arguments.next();
@@ -244,7 +238,7 @@ fn issue_viewed(words: &[&str]) -> Option<ViewedIssue> {
 #[cfg(test)]
 mod tests {
     use lane::IssueRef;
-    use wf::report::shell::pipelines;
+    use wf::report::shell::{Variables, everything_ran, pipelines};
 
     use super::issue_viewed;
 
@@ -255,9 +249,9 @@ mod tests {
             number: 42,
         };
         let views = |command: &str| {
-            pipelines(command)[0].commands.iter().any(|simple| {
-                issue_viewed(&simple.program_and_arguments()).is_some_and(|viewed| viewed.is(&own))
-            })
+            everything_ran(&pipelines(command), Variables::new())
+                .iter()
+                .any(|ran| issue_viewed(ran).is_some_and(|viewed| viewed.is(&own)))
         };
         for own in [
             "gh issue view 42",

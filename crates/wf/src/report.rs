@@ -486,12 +486,17 @@ fn kind_report(
                         &pipeline.text,
                     ),
                 }
-                for simple in &pipeline.commands {
-                    for path in simple.reads() {
-                        let path = relative(&path, workspace);
-                        reads.count(path.clone(), *session, &path);
-                    }
-                }
+            }
+            let besides_submit: Vec<shell::Pipeline> = shell::pipelines(&call.input)
+                .into_iter()
+                .filter(|pipeline| !submit.as_ref().is_some_and(|submit| submit.runs(pipeline)))
+                .collect();
+            for path in shell::everything_ran(&besides_submit, shell::Variables::new())
+                .iter()
+                .flat_map(shell::Ran::reads)
+            {
+                let path = relative(&path, workspace);
+                reads.count(path.clone(), *session, &path);
             }
         }
     }

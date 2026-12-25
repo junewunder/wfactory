@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    Joint, Part, Ran, Simple, Step, Variables, is_named_plainly, parts, program_of, ran_in_steps,
+    Joint, Part, Ran, Scope, Simple, Step, is_named_plainly, parts, program_of, ran_in_steps,
 };
 
 const STEERS: [&str; 14] = [
@@ -43,7 +43,7 @@ pub fn told_by_exit(command: &str, folder: Option<&Path>) -> Vec<ToldByExit> {
     };
     ran_in_steps(
         parts.iter().map(Step::of),
-        Variables::new(),
+        Scope::default(),
         folder.map(Path::to_path_buf),
         is_named_plainly,
     )

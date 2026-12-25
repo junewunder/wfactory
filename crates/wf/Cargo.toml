@@ -47,6 +47,7 @@ change-notes.workspace = true
 public-api.workspace = true
 rusqlite.workspace = true
 same-features.workspace = true
+shell-cases.workspace = true
 store = { workspace = true, features = ["older-stores"] }
 syn.workspace = true
 test-github.workspace = true
