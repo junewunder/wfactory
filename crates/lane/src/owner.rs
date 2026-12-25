@@ -7,7 +7,7 @@ use machines::job::State;
 use os::Os;
 use store::Store;
 
-use crate::clock::Clock;
+use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
 use crate::needed_checks::OwnerCheck;
 use crate::session::WF_STATE_DIR;
@@ -95,6 +95,10 @@ fn holder_from_hex(hex: &str) -> Option<String> {
         .collect::<Option<Vec<u8>>>()?;
     String::from_utf8(bytes).ok()
 }
+
+const A_START_ARRIVES_WITHIN: SignedDuration =
+    SignedDuration::from_millis(os::LAUNCH_LIMITS.first_try.as_millis() as i64);
+const LOOKS_FOR_A_LATE_START_EVERY: SignedDuration = SignedDuration::from_millis(250);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerScope {
@@ -409,9 +413,19 @@ impl OwnerScope {
         os: &dyn Os,
         clock: &dyn Clock,
     ) -> Result<Vec<JobId>, Error> {
+        self.stop_those(|job| !job.state.is_final(), store, os, clock)
+    }
+
+    fn stop_those(
+        &self,
+        wanted: impl Fn(&Job) -> bool,
+        store: &mut Store,
+        os: &dyn Os,
+        clock: &dyn Clock,
+    ) -> Result<Vec<JobId>, Error> {
         let mut stopped = Vec::new();
         for (_, job) in self.started(&Jobs::new(store, os))? {
-            if job.state.is_final() {
+            if !wanted(&job) {
                 continue;
             }
             let now = clock.now();
@@ -421,6 +435,42 @@ impl OwnerScope {
                     Jobs::new(store, os).stop(job.id, SESSION_ACTOR, OWNER_SESSION_ENDED, now)?;
                 stopped.extend(after.asked.then_some(job.id));
             }
+        }
+        Ok(stopped)
+    }
+
+    pub fn stop_what_the_ended_server_still_started(
+        &self,
+        runner: &mut CheckRunner<'_>,
+    ) -> Result<Vec<JobId>, Error> {
+        let mut stopped =
+            self.stop_those(OwnerScope::live, runner.store, runner.os, runner.clock)?;
+        let now = runner.clock.now();
+        let jobs = Jobs::new(runner.store, runner.os);
+        let mut starting = Vec::new();
+        for (_, job) in self.started(&jobs)? {
+            if jobs.may_still_start(&job, now)? {
+                starting.push(job.id);
+            }
+        }
+        let waited = Stopwatch::start(runner.clock);
+        loop {
+            let mut not_there_yet = Vec::new();
+            for id in starting {
+                if !jobs.stop_if_it_started_late(id)? {
+                    not_there_yet.push(id);
+                } else if !stopped.contains(&id) {
+                    stopped.push(id);
+                }
+            }
+            starting = not_there_yet;
+            if starting.is_empty() || waited.elapsed(runner.clock) >= A_START_ARRIVES_WITHIN {
+                break;
+            }
+            runner.clock.sleep(LOOKS_FOR_A_LATE_START_EVERY);
+        }
+        for id in &stopped {
+            log_stopped_left(&self.server, *id);
         }
         Ok(stopped)
     }
@@ -449,17 +499,21 @@ impl OwnerScope {
                 if !after.asked {
                     continue;
                 }
-                tracing::info!(
-                    name: "job.stopped_left_by_owner_session",
-                    owner_session = tag.server,
-                    job = job.id.0,
-                    "job.stopped_left_by_owner_session"
-                );
+                log_stopped_left(&tag.server, job.id);
                 stopped.push(job.id);
             }
         }
         Ok(stopped)
     }
+}
+
+fn log_stopped_left(server: &str, job: JobId) {
+    tracing::info!(
+        name: "job.stopped_left_by_owner_session",
+        owner_session = server,
+        job = job.0,
+        "job.stopped_left_by_owner_session"
+    );
 }
 
 fn launch(

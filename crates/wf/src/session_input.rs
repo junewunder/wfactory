@@ -7,6 +7,7 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use lane::Clock;
 use rustix::event::{PollFd, PollFlags, poll};
+use rustix::io::Errno;
 
 use crate::SystemClock;
 
@@ -134,14 +135,32 @@ impl SessionInput {
             }
         });
         let read = self.clone();
-        std::thread::spawn(move || read.read_to_the_end(stdin));
+        std::thread::spawn(move || {
+            read.read_to_the_end(stdin, |stdin| {
+                poll(&mut [PollFd::new(stdin, PollFlags::IN)], None)
+            });
+        });
         Ok(())
     }
 
-    fn read_to_the_end(&self, mut from: File) {
+    fn read_to_the_end(
+        &self,
+        mut from: File,
+        mut ready: impl FnMut(&File) -> rustix::io::Result<usize>,
+    ) {
         let mut chunk = [0; READ_AT_ONCE];
         loop {
-            let _ = poll(&mut [PollFd::new(&from, PollFlags::IN)], None);
+            match ready(&from) {
+                Ok(0) | Err(Errno::INTR) => continue,
+                Ok(_) => {}
+                Err(error) => {
+                    self.change(|heard| {
+                        heard.failed = Some(error.into());
+                        heard.ended = true;
+                    });
+                    return;
+                }
+            }
             let mut heard = self
                 .changed
                 .wait_while(self.lock(), |heard| {
@@ -266,9 +285,13 @@ impl Clock for UntilClosed {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
     use std::io::{Cursor, Read};
-
+    use std::os::fd::OwnedFd;
+    use std::sync::mpsc;
     use std::time::Duration;
+
+    use rustix::io::Errno;
 
     use super::{Closed, Lines, SessionInput};
 
@@ -305,6 +328,38 @@ mod tests {
         assert!(!watching.is_finished(), "no call has begun");
         assert_eq!(line(&input).as_deref(), Some("quick"));
         assert_eq!(watching.join().unwrap(), Closed::InputEnded);
+    }
+
+    #[test]
+    fn a_wait_for_input_that_a_signal_interrupts_is_begun_again_and_holds_nothing_up() {
+        let (idle, mut writes) = std::io::pipe().unwrap();
+        let input = SessionInput::after(Vec::new());
+        let (waits, waited) = mpsc::channel();
+        let (answers, answer) = mpsc::channel();
+        let reads = input.clone();
+        let reading = std::thread::spawn(move || {
+            reads.read_to_the_end(File::from(OwnedFd::from(idle)), |_| {
+                waits.send(()).unwrap();
+                answer.recv().unwrap()
+            });
+        });
+        let waits_again = || {
+            waited
+                .recv_timeout(Duration::from_secs(20))
+                .expect("it reads from an input that has nothing to give, and holds the lock");
+        };
+        waits_again();
+        answers.send(Err(Errno::INTR)).unwrap();
+        waits_again();
+        assert_eq!(input.closed(), None);
+        std::io::Write::write_all(&mut writes, b"a line\n").unwrap();
+        answers.send(Ok(1)).unwrap();
+        waits_again();
+        assert_eq!(line(&input).as_deref(), Some("a line"));
+        drop(writes);
+        answers.send(Ok(1)).unwrap();
+        reading.join().unwrap();
+        assert_eq!(input.closed(), Some(Closed::InputEnded));
     }
 
     #[test]

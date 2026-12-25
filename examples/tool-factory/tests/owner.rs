@@ -783,7 +783,7 @@ fn a_job_a_killed_owners_server_left_running_is_stopped_at_its_limit_without_it(
 fn a_state_dir_given_to_an_owners_session_is_the_one_it_names() {
     let checkout = Checkout::new();
     let elsewhere = checkout.root.join("elsewhere");
-    let output = command_in_world(FACTORY, &checkout.root)
+    let mut child = command_in_world(FACTORY, &checkout.root)
         .arg("mcp")
         .current_dir(&checkout.root)
         .env("WF_STATE_DIR", &elsewhere)
@@ -796,18 +796,17 @@ fn a_state_dir_given_to_an_owners_session_is_the_one_it_names() {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .and_then(|mut child| {
-            let mut stdin = child.stdin.take().unwrap();
-            writeln!(
-                stdin,
-                "{}",
-                json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
-            )?;
-            drop(stdin);
-            child.wait_with_output()
-        })
         .unwrap();
-    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}});
+    writeln!(stdin, "{initialize}").unwrap();
+    let mut said = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut said)
+        .unwrap();
+    drop(stdin);
+    child.wait().unwrap();
+    let reply: Value = serde_json::from_str(&said).unwrap();
     let instructions = reply["result"]["instructions"].as_str().unwrap();
     assert!(
         instructions.contains(&format!("the state directory {} and", elsewhere.display())),
@@ -1205,6 +1204,71 @@ fn a_session_closed_while_a_check_waits_asks_its_jobs_to_stop_and_is_gone_at_onc
 #[test]
 fn a_session_closed_while_a_tool_hangs_asks_its_jobs_to_stop_and_is_gone_at_once() {
     closes_in_time_during("count_words", &json!({"path": "notes.txt"}));
+}
+
+const STARTS_LATE: &str = r#"#!/bin/sh
+case "$*" in *"sleep 30"*) ;; *) exec "$REAL_SYSTEMD_RUN" "$@" ;; esac
+touch "$LAUNCHES/asked"
+sleep 1.5
+"$REAL_SYSTEMD_RUN" "$@" >/dev/null 2>&1
+echo $? > "$LAUNCHES/answered"
+"#;
+const STOPPED_WITHIN: Duration = Duration::from_secs(10);
+
+fn is_active(service: &str) -> bool {
+    let said = Command::new("systemctl")
+        .args(["--user", "is-active", &format!("{service}.service")])
+        .output()
+        .unwrap();
+    said.status.success()
+}
+
+#[test]
+fn a_job_still_being_launched_as_its_session_closes_is_stopped_once_it_starts() {
+    let path = std::env::var("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|folder| folder.join("systemd-run"))
+        .find(|program| program.is_file())
+        .unwrap();
+    for how in [Closes::ByASignal, Closes::ItsInput] {
+        let checkout = Checkout::new();
+        let launches = checkout.root.parent().unwrap().join("launches");
+        std::fs::create_dir_all(&launches).unwrap();
+        os::write_program(launches.join("systemd-run"), STARTS_LATE).unwrap();
+        let mut command = command_in_world(FACTORY, &checkout.root);
+        command
+            .arg("mcp")
+            .env("PATH", format!("{}:{path}", launches.display()))
+            .env("REAL_SYSTEMD_RUN", &real)
+            .env("LAUNCHES", &launches);
+        let mut mcp = mcp_from(command, &checkout.root, None);
+        mcp.send_at_once(&[("start_job", json!({"name": "count_slowly"}))]);
+        wait_for("the launch", || launches.join("asked").exists());
+        closed(&checkout, &mut mcp, how);
+        assert!(
+            !launches.join("answered").exists(),
+            "the server ends before the job starts: {how:?}"
+        );
+
+        wait_for("the job to start", || {
+            std::fs::read_to_string(launches.join("answered"))
+                .is_ok_and(|answered| !answered.is_empty())
+        });
+        let answered = std::fs::read_to_string(launches.join("answered")).unwrap();
+        assert_eq!(answered.trim(), "0", "the service manager started the job");
+        let service: String = rusqlite::Connection::open(checkout.state_dir().join("state.db"))
+            .unwrap()
+            .query_row("SELECT name FROM job", [], |row| row.get(0))
+            .unwrap();
+        let started = os::call_began();
+        while is_active(&service) {
+            assert!(
+                started.elapsed() < STOPPED_WITHIN,
+                "the job runs on without its session: {how:?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
 
 fn logged_of_sessions(checkout: &Checkout, name: &str) -> Vec<String> {

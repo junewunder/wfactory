@@ -458,7 +458,7 @@ pub enum FactoryCommand {
         hide = true,
         name = crate::session_end::COPY_CALLS,
         about = "Copy the calls of an owner's session into the log, once its tool server has ended or changed over",
-        after_help = "Started by the session's tool server, not by hand. It outlives that server and holds none of its locks, so the server can end at once and the next one can serve the session while a long transcript is still read."
+        after_help = "Started by the session's tool server, not by hand. Once that server has ended, it first stops the jobs the server was still starting. It outlives that server and holds none of its locks, so the server can end at once and the next one can serve the session while a long transcript is still read."
     )]
     CopyCalls {
         #[arg(value_parser = parsers::calls_left, help = "What is left to copy, as JSON")]

@@ -1,8 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::LazyLock;
 
 use serde_json::{Value, json};
 use test_services::command_in_world;
@@ -13,6 +14,21 @@ const ONE_FOR_UNITS: &str = "one-for-units";
 const NAMES_NO_PATH: &str = "python3 fix.py";
 const GIT_THAT_COUNTS: &str =
     "#!/bin/sh\necho \"$*\" >> \"$GIT_CALLS\"\nexec \"$REAL_GIT\" \"$@\"\n";
+
+static HOLDS_THE_DIGEST_OF_THE_FACTORY: LazyLock<PathBuf> = LazyLock::new(|| {
+    let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join("guides_cache");
+    let aside = tempfile::tempdir().unwrap();
+    let made = command_in_world(env!("CARGO_BIN_EXE_hook-factory"), aside.path())
+        .args(["job", "sweep"])
+        .current_dir(aside.path())
+        .env("HOME", aside.path())
+        .env("WF_STATE_DIR", aside.path().join("state"))
+        .env("XDG_CACHE_HOME", &cache)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    cache
+});
 
 struct World {
     dir: tempfile::TempDir,
@@ -82,6 +98,7 @@ impl World {
             .args(args)
             .current_dir(self.repo())
             .env("HOME", self.at(""))
+            .env("XDG_CACHE_HOME", &*HOLDS_THE_DIGEST_OF_THE_FACTORY)
             .env("WF_STATE_DIR", self.at("state"))
             .env("HOOK_GUIDES", EVERY)
             .env("HOOK_LIMIT_MS", "60000")
@@ -873,11 +890,16 @@ impl World {
             .envs(offers.map(|name| (name, "1")));
         let mut server = command.spawn().unwrap();
         let asked = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-        writeln!(server.stdin.take().unwrap(), "{asked}").unwrap();
+        let mut stdin = server.stdin.take().unwrap();
+        writeln!(stdin, "{asked}").unwrap();
+        let mut said = String::new();
+        BufReader::new(server.stdout.take().unwrap())
+            .read_line(&mut said)
+            .unwrap();
+        drop(stdin);
         let output = server.wait_with_output().unwrap();
-        let said = String::from_utf8(output.stdout.clone()).unwrap();
-        let reply: Value = serde_json::from_str(said.lines().next().unwrap_or_default())
-            .unwrap_or_else(|_| panic!("{output:?}"));
+        let reply: Value =
+            serde_json::from_str(&said).unwrap_or_else(|_| panic!("{said:?} {output:?}"));
         reply["result"].clone()
     }
 

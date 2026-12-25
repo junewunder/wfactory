@@ -1,3 +1,4 @@
+use std::os::fd::IntoRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
@@ -43,12 +44,18 @@ impl CallsLeft {
             .arg(std::path::absolute(state_dir)?)
             .arg(COPY_CALLS)
             .arg(serde_json::to_string(self)?)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .process_group(NOT_REACHED_BY_SIGNALS_TO_THE_SERVERS_GROUP)
             .spawn()
             .context("cannot start the process that copies the session's calls")
+    }
+
+    fn copied_once_this_process_is_gone(&self, state_dir: &Path) -> anyhow::Result<()> {
+        let copying = self.copied_by_a_process_of_its_own(state_dir)?;
+        let _closed_as_this_process_ends = copying.stdin.map(IntoRawFd::into_raw_fd);
+        Ok(())
     }
 
     pub fn copy(&self, state_dir: &Path) {
@@ -117,7 +124,7 @@ impl SessionEnd {
             "mcp.owner_session_ended"
         );
         let left = self.calls_left(ended_at, true);
-        if let Err(error) = left.copied_by_a_process_of_its_own(&self.state_dir) {
+        if let Err(error) = left.copied_once_this_process_is_gone(&self.state_dir) {
             not_copied(&left, &error);
         }
         if let (Some(opened), Some(store)) = (&self.opened, store) {
@@ -125,6 +132,10 @@ impl SessionEnd {
         }
         stopped.map(|_| ())
     }
+}
+
+pub fn wait_until_the_server_is_gone() -> std::io::Result<()> {
+    std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()).map(|_| ())
 }
 
 fn not_copied(left: &CallsLeft, error: &anyhow::Error) {

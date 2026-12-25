@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use jiff::SignedDuration;
 use lane::{CheckRunner, JobStart, OwnerScope, Run};
+use machines::Machine;
 use os::Observed;
 use support::Harness;
 
@@ -330,4 +331,72 @@ fn an_owners_launch_the_service_manager_never_answered_is_not_called_started_and
     let ((_, already_running), log) = support::captured(|| start(&harness, &scope));
     assert!(!already_running);
     assert_eq!(log.named("job.started_by_owner_session").len(), 1);
+}
+
+fn absent(_: &os::JobName) -> Option<Observed> {
+    Some(Observed::Absent)
+}
+
+#[test]
+fn a_job_that_starts_after_its_server_ended_is_stopped_also_when_it_was_already_taken_for_gone() {
+    for seen_by_another in [false, true] {
+        let harness = Harness::new();
+        harness.check_ends("serve", vec![Observed::Absent]);
+        let scope = server(&harness, false);
+        let (job, _) = start(&harness, &scope);
+        let name = harness.os.starts()[0].name.clone();
+        harness.os.on_stop(absent);
+        let asked = with_runner(&harness, |runner| scope.stop_started(runner).unwrap());
+        assert_eq!(asked, [job], "asked before there is anything to stop");
+        if seen_by_another {
+            let now = lane::Clock::now(&*harness.clock);
+            let gone = jobs::Jobs::new(&mut harness.store(), &*harness.os)
+                .observe(job, now)
+                .unwrap();
+            assert!(gone.state.is_final(), "{gone:?}");
+        }
+        let before = (harness.os.stops().len(), harness.os.forgets().len());
+        let (os, late) = (harness.os.clone(), name.clone());
+        harness.clock.on_sleep(move |_| {
+            let running = Observed::Running {
+                pid: 9,
+                memory_in_use: None,
+            };
+            os.set(&late, running);
+        });
+
+        let stopped = with_runner(&harness, |runner| {
+            scope
+                .stop_what_the_ended_server_still_started(runner)
+                .unwrap()
+        });
+
+        assert_eq!(stopped, [job], "{seen_by_another}");
+        let asked_since = [
+            &harness.os.stops()[before.0..],
+            &harness.os.forgets()[before.1..],
+        ]
+        .concat();
+        assert!(asked_since.contains(&name), "{seen_by_another}");
+    }
+}
+
+#[test]
+fn a_job_that_was_never_started_is_waited_for_no_longer_than_a_start_can_take() {
+    let harness = Harness::new();
+    harness.check_ends("serve", vec![Observed::Absent]);
+    harness.os.on_stop(absent);
+    let scope = server(&harness, false);
+    let (job, _) = start(&harness, &scope);
+    let stopped = with_runner(&harness, |runner| {
+        scope
+            .stop_what_the_ended_server_still_started(runner)
+            .unwrap()
+    });
+    assert_eq!(stopped, [job]);
+    let waited = lane::Clock::awake(&*harness.clock).unsigned_abs();
+    assert!(
+        (os::LAUNCH_LIMITS.first_try..os::LAUNCH_LIMITS.total()).contains(&waited),
+        "{waited:?}"
+    );
 }

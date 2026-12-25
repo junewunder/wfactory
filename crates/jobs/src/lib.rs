@@ -814,6 +814,31 @@ impl<'a> Jobs<'a> {
         self.stop_noting(id, actor, note, json!({}), now)
     }
 
+    pub fn may_still_start(&self, job: &Job, now: Timestamp) -> Result<bool, Error> {
+        let start_unseen = matches!(
+            job.state,
+            State::Launching | State::Stopping | State::Stopped
+        ) && !has_seen(self.store.sql()?, job.id, Event::Started)?;
+        Ok(start_unseen && now.duration_since(job.launched_at) <= self.policy.launch_timeout)
+    }
+
+    pub fn stop_if_it_started_late(&self, id: JobId) -> Result<bool, Error> {
+        let job = load_job(self.store.sql()?, id)?;
+        match self.os.observe(&job.name) {
+            Observed::Absent | Observed::Unknown { .. } => return Ok(false),
+            Observed::NotStarted
+            | Observed::Starting
+            | Observed::Running { .. }
+            | Observed::Ended(_) => {}
+        }
+        if job.state.is_final() {
+            self.forget(&job);
+        } else {
+            self.ask_to_stop(&job);
+        }
+        Ok(true)
+    }
+
     pub fn stop_or_refuse(
         &mut self,
         id: JobId,

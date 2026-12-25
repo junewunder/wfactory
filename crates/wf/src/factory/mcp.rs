@@ -369,29 +369,50 @@ impl Factory {
     ) -> anyhow::Result<ExitCode> {
         let owner_session = &left.owner_session;
         let _entered = tracing::info_span!("owner_session", owner_session).entered();
-        left.copy(state_dir);
-        if left.server_ended {
-            let clock = SystemClock;
-            let mut store = open_store(state_dir, clock.now())?;
-            let os = os::job_runner();
-            let settings = self.settings(crate::session_end::COPY_CALLS, Vec::new());
-            lane::OwnerScope::new(left.checkout.clone(), Vec::new(), None).remove_copies_left(
-                &mut lane::CheckRunner {
-                    store: &mut store,
-                    os: &*os,
-                    clock: &clock,
-                    state_dir,
-                    passed_env: &self.passed_env(),
-                    memory_reserve: settings.memory_reserve,
-                    machine_file: settings.machine_file.as_deref(),
-                    stop_timeout: settings.stop_timeout,
-                    poll: settings.poll,
-                    room_poll: settings.room_poll,
-                    prepare: self.prepare,
-                    max_attempts: settings.max_attempts,
-                },
-            )?;
+        if !left.server_ended {
+            left.copy(state_dir);
+            return Ok(ExitCode::SUCCESS);
         }
+        let clock = SystemClock;
+        let store = open_store(state_dir, clock.now());
+        crate::session_end::wait_until_the_server_is_gone()?;
+        let mut store = match store {
+            Ok(store) => store,
+            Err(error) => {
+                left.copy(state_dir);
+                return Err(error);
+            }
+        };
+        let os = os::job_runner();
+        let settings = self.settings(crate::session_end::COPY_CALLS, Vec::new());
+        let passed_env = self.passed_env();
+        let mut runner = lane::CheckRunner {
+            store: &mut store,
+            os: &*os,
+            clock: &clock,
+            state_dir,
+            passed_env: &passed_env,
+            memory_reserve: settings.memory_reserve,
+            machine_file: settings.machine_file.as_deref(),
+            stop_timeout: settings.stop_timeout,
+            poll: settings.poll,
+            room_poll: settings.room_poll,
+            prepare: self.prepare,
+            max_attempts: settings.max_attempts,
+        };
+        let ended = lane::OwnerScope {
+            server: owner_session.clone(),
+            ..lane::OwnerScope::new(left.checkout.clone(), Vec::new(), None)
+        };
+        if let Err(error) = ended.stop_what_the_ended_server_still_started(&mut runner) {
+            tracing::warn!(
+                name: "mcp.left_jobs_not_stopped",
+                error = %error,
+                "mcp.left_jobs_not_stopped"
+            );
+        }
+        left.copy(state_dir);
+        ended.remove_copies_left(&mut runner)?;
         Ok(ExitCode::SUCCESS)
     }
 
