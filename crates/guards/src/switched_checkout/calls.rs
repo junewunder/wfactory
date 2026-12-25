@@ -73,7 +73,7 @@ pub fn may_switch(ran: &[RanIn], top: &str) -> bool {
         .any(|call| tree_of(call).is_none_or(|tree| tree.top == top))
 }
 
-fn may_move_the_head(ran: &Ran) -> bool {
+pub fn may_move_the_head(ran: &Ran) -> bool {
     let Some((name, args)) = subcommand(&ran.args).filter(|_| ran.program == GIT) else {
         return false;
     };
