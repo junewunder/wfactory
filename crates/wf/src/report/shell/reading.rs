@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::scope::Input;
+use super::sure::Sure;
 use super::through::{self, EVAL, Elsewhere, ExitOfTheWrapper};
 use super::{Joint, Part, Pipeline, Ran, Scope, Simple, Variables, parts};
 
@@ -58,20 +59,36 @@ pub(super) struct Found {
     pub(super) ran_in: RanIn,
     pub(super) itself_in_step: Option<usize>,
     pub(super) exit: ExitOfTheWrapper,
+    pub(super) input: Input,
+    pub(super) filled_in_later: Option<String>,
+    pub(super) is_sure: bool,
 }
 
+pub(super) struct Opened {
+    pub(super) targets: Vec<String>,
+    pub(super) folder: Option<PathBuf>,
+    pub(super) place: Place,
+    pub(super) text: Option<String>,
+    pub(super) is_sure: bool,
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Step<'a> {
-    commands: &'a [Simple],
+    pub(super) commands: &'a [Simple],
+    redirects_alone: &'a [Simple],
     subshells: &'a [usize],
     can_move_the_shell: bool,
+    pub(super) decides_the_next: bool,
 }
 
 impl<'a> Step<'a> {
     pub(super) fn of(part: &'a Part) -> Step<'a> {
         Step {
             commands: &part.pipeline.commands,
+            redirects_alone: &part.redirects_alone,
             subshells: &part.subshells,
             can_move_the_shell: !part.piped && part.then != Joint::Background,
+            decides_the_next: matches!(part.then, Joint::And | Joint::Or),
         }
     }
 }
@@ -91,8 +108,10 @@ fn was_there(_: &Path) -> bool {
 fn ran_in_pipelines(pipelines: &[Pipeline], variables: Variables, is_there: IsThere) -> Vec<Ran> {
     let steps = pipelines.iter().map(|pipeline| Step {
         commands: &pipeline.commands,
+        redirects_alone: &[],
         subshells: &[],
         can_move_the_shell: false,
+        decides_the_next: false,
     });
     ran_in_steps(steps, Scope::from(variables), None, is_there)
         .into_iter()
@@ -119,6 +138,14 @@ pub fn read_command(command: &str, folder: &Path) -> Reading {
 }
 
 fn read_where(command: &str, folder: &Path, is_there: IsThere) -> Reading {
+    let walked = walk(command, folder, is_there);
+    Reading {
+        ran: walked.found.into_iter().map(|found| found.ran_in).collect(),
+        unread: walked.unread,
+    }
+}
+
+pub(super) fn walk(command: &str, folder: &Path, is_there: IsThere) -> Walked {
     let mut walked = Walked::default();
     Walk::here(is_there).text(
         command,
@@ -126,10 +153,7 @@ fn read_where(command: &str, folder: &Path, is_there: IsThere) -> Reading {
         Some(folder.to_path_buf()),
         &mut walked,
     );
-    Reading {
-        ran: walked.found.into_iter().map(|found| found.ran_in).collect(),
-        unread: walked.unread,
-    }
+    walked
 }
 
 pub(super) fn ran_in_steps<'a>(
@@ -147,8 +171,9 @@ pub(super) fn ran_in_steps<'a>(
 }
 
 #[derive(Default)]
-struct Walked {
-    found: Vec<Found>,
+pub(super) struct Walked {
+    pub(super) found: Vec<Found>,
+    pub(super) opened: Vec<Opened>,
     unread: Vec<Unread>,
     input: InputLeft,
 }
@@ -226,9 +251,11 @@ impl Walk {
         mut folder: Option<PathBuf>,
         walked: &mut Walked,
     ) {
+        let steps: Vec<Step<'a>> = steps.collect();
+        let sure = Sure::of(&steps);
         let mut open: &[usize] = &[];
         let mut folders_outside: Vec<Option<PathBuf>> = Vec::new();
-        for (nth, step) in steps.enumerate() {
+        for (nth, step) in steps.into_iter().enumerate() {
             let still_open = open
                 .iter()
                 .zip(step.subshells)
@@ -239,15 +266,52 @@ impl Walk {
             }
             folders_outside.resize(step.subshells.len(), folder.clone());
             open = step.subshells;
+            for simple in step.redirects_alone {
+                scope.enter(simple);
+                self.opens(simple, &scope, folder.as_deref(), &sure, walked);
+            }
             for simple in step.commands {
                 scope.enter(simple);
+                self.opens(simple, &scope, folder.as_deref(), &sure, walked);
+                let found_before = walked.found.len();
                 let next = self.simple(simple, nth, &scope, folder.as_deref(), walked);
+                if !sure.is_sure_of(simple) {
+                    for found in &mut walked.found[found_before..] {
+                        found.is_sure = false;
+                    }
+                }
                 if step.can_move_the_shell {
                     folder = next;
                 }
                 scope.follow(simple);
             }
         }
+    }
+
+    fn opens(
+        &self,
+        simple: &Simple,
+        scope: &Scope,
+        folder: Option<&Path>,
+        sure: &Sure,
+        walked: &mut Walked,
+    ) {
+        let targets = scope.opened_to_write(simple);
+        if targets.is_empty() {
+            return;
+        }
+        let read = scope.read(simple);
+        let text = match (read.ran, read.input) {
+            (Some(ran), Input::Text(text)) if through::only_passes_its_input_on(&ran) => Some(text),
+            _ => None,
+        };
+        walked.opened.push(Opened {
+            targets,
+            folder: folder.map(Path::to_path_buf),
+            place: self.place.clone(),
+            text,
+            is_sure: sure.is_sure_of(simple),
+        });
     }
 
     fn simple(
@@ -277,6 +341,9 @@ impl Walk {
                 },
                 itself_in_step: Some(nth),
                 exit: read.exit,
+                input: read.input.clone(),
+                filled_in_later: read.filled_in_later,
+                is_sure: true,
             });
         }
         for substitution in simple.substitutions_it_runs() {

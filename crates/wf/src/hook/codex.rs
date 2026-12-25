@@ -58,6 +58,10 @@ pub fn begins_a_patch(text: &str) -> bool {
     text.lines().any(|line| line.trim() == PATCH_BEGINS)
 }
 
+pub fn files_in_a_patch(text: &str) -> Vec<&Path> {
+    named_in(text).edited
+}
+
 pub fn edited_files(call: &Call) -> Vec<&Path> {
     named_in_the_patch_of(call).edited
 }

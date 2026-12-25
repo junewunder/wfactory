@@ -1,7 +1,6 @@
 mod acts;
 mod look;
 mod only_reads;
-mod options;
 mod push;
 mod words;
 

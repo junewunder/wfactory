@@ -103,6 +103,13 @@ impl Options {
     }
 
     pub(super) fn read(self, args: &[String]) -> Option<Words> {
+        let words = self.read_as_written(args)?;
+        let is_whole = words.given.iter().all(|given| given.option.is_read_here)
+            && !words.operands.iter().any(|word| the_shell_changes(word));
+        is_whole.then_some(words)
+    }
+
+    pub(super) fn read_as_written(self, args: &[String]) -> Option<Words> {
         let mut words = Words::default();
         let mut args = args.iter();
         while let Some(arg) = args.next() {
@@ -132,9 +139,7 @@ impl Options {
                 words.operands.push(arg.clone());
             }
         }
-        let is_whole = words.given.iter().all(|given| given.option.is_read_here)
-            && !words.operands.iter().any(|word| the_shell_changes(word));
-        is_whole.then_some(words)
+        Some(words)
     }
 
     fn read_letters<'a>(
@@ -168,7 +173,7 @@ impl Options {
     }
 }
 
-fn the_shell_changes(word: &str) -> bool {
+pub(super) fn the_shell_changes(word: &str) -> bool {
     let expands_a_variable = word.match_indices('$').any(|(at, _)| {
         word[at + 1..]
             .starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '{' | '(' | '@'))

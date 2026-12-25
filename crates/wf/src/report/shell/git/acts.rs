@@ -6,8 +6,8 @@ use super::look::{
     Untracked,
 };
 use super::only_reads::writes_a_file_or_runs_a_program;
-use super::options::{Options, Words};
 use super::{Act, Acts, Stash, push};
+use crate::report::shell::options::{Options, Words};
 
 pub(super) type Reader = fn(&Look, &[String]) -> Acts;
 

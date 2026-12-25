@@ -3,11 +3,14 @@ use std::path::Path;
 
 mod exit;
 pub mod git;
+mod options;
 mod places;
 mod public;
 mod reading;
 mod scope;
+mod sure;
 mod through;
+mod written;
 
 pub use exit::{ToldByExit, told_by_exit};
 pub use places::{Placed, is_complete, placed, words_that_run};
@@ -19,6 +22,7 @@ pub use reading::{
 pub(crate) use reading::{everything_ran_in_the_past, everything_ran_in_the_past_from};
 use scope::Item;
 pub use scope::{Ran, Scope, Set, Variables, assigned_by, program_named};
+pub use written::{FilesWritten, files_written};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
@@ -693,6 +697,7 @@ impl Lexer {
 
 struct Part {
     pipeline: Pipeline,
+    redirects_alone: Vec<Simple>,
     piped: bool,
     then: Joint,
     subshells: Vec<usize>,
@@ -710,17 +715,18 @@ struct Parts {
 impl Parts {
     fn end_one(&mut self, commands: &mut Vec<Simple>, text: &mut Vec<String>, then: Joint) {
         let piped = commands.len() > 1;
-        let taken: Vec<Simple> = std::mem::take(commands)
+        let (taken, mut redirects_alone): (Vec<Simple>, Vec<Simple>) = std::mem::take(commands)
             .into_iter()
-            .filter(|simple| !simple.words.is_empty())
-            .collect();
+            .partition(|simple| !simple.words.is_empty());
+        redirects_alone.retain(|simple| !simple.redirects.is_empty());
         self.grouped |= then == Joint::Group;
-        if !taken.is_empty() {
+        if !taken.is_empty() || !redirects_alone.is_empty() {
             self.parts.push(Part {
                 pipeline: Pipeline {
                     text: text.join(" "),
                     commands: taken,
                 },
+                redirects_alone,
                 piped,
                 then,
                 subshells: self.subshells_open.clone(),
@@ -738,6 +744,7 @@ pub fn pipelines(command: &str) -> Vec<Pipeline> {
         .parts
         .into_iter()
         .map(|part| part.pipeline)
+        .filter(|pipeline| !pipeline.commands.is_empty())
         .collect()
 }
 
@@ -807,6 +814,7 @@ fn parts(command: &str) -> Parts {
                     Some(word) => format!("{op}{}", shown(word)),
                     None => op.clone(),
                 });
+                simple.subshells.clone_from(&found.subshells_open);
                 if op == "<<<" {
                     simple.here_string = target;
                 } else {

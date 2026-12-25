@@ -141,6 +141,7 @@ pub(super) struct SimpleRead {
     pub(super) runs_in_another_folder: bool,
     pub(super) exit: ExitOfTheWrapper,
     pub(super) input: Input,
+    pub(super) filled_in_later: Option<String>,
     before_the_program: Vec<String>,
     sets: Vec<Setting>,
     held: Held,
@@ -273,6 +274,24 @@ impl Scope {
         )
     }
 
+    pub(super) fn opened_to_write(&self, simple: &Simple) -> Vec<String> {
+        simple
+            .redirects
+            .iter()
+            .filter(|(op, _)| op.contains('>'))
+            .filter_map(|(op, target)| Some((op, target.as_ref()?)))
+            .filter(|(_, target)| !target.is_data)
+            .flat_map(|(op, target)| {
+                let may_be_a_stream = op.ends_with('&');
+                target
+                    .given(&self.held, Unquoted::Whole)
+                    .into_iter()
+                    .map(|word| word.text)
+                    .filter(move |text| !may_be_a_stream || !names_a_stream(text))
+            })
+            .collect()
+    }
+
     pub(super) fn starts_elsewhere(&self, simple: &Simple) -> bool {
         let read = self.read(simple);
         read.ran.is_some() && read.runs_in_another_folder
@@ -285,6 +304,7 @@ impl Scope {
             runs_in_another_folder: false,
             exit: ExitOfTheWrapper::IsItsOwn,
             input: self.input_of(simple),
+            filled_in_later: None,
             before_the_program: Vec::new(),
             sets: Vec::new(),
             held: self.held.clone(),
@@ -324,6 +344,8 @@ impl Scope {
                     if through.takes_the_input {
                         reading.input = reading.input.taken_by_a_wrapper();
                     }
+                    reading.filled_in_later =
+                        through.filled_in_later.or(reading.filled_in_later.take());
                     reading.before_the_program.push(typed);
                     let taken = through.taken_by_the_wrapper.iter();
                     reading.before_the_program.extend(
@@ -378,6 +400,14 @@ impl Scope {
             program,
         }
     }
+}
+
+fn names_a_stream(text: &str) -> bool {
+    text.starts_with('$')
+        || text
+            .trim_end_matches('-')
+            .chars()
+            .all(|c| c.is_ascii_digit())
 }
 
 fn hold(held: &mut Held, set: &Setting) {

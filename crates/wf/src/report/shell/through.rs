@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use super::reading::Place;
 use super::{Ran, SHELLS, Word};
 
-const FILLED_IN_LATER: &str = "{}";
+pub(super) const FILLED_IN_LATER: &str = "{}";
 const ENDS_THE_FLAGS: &str = "--";
 const XARGS: &str = "xargs";
 const FLOCK: &str = "flock";
@@ -327,6 +327,7 @@ pub(super) struct Through {
     pub(super) command: Vec<Word>,
     pub(super) runs_in_another_folder: bool,
     pub(super) takes_the_input: bool,
+    pub(super) filled_in_later: Option<String>,
     pub(super) exit: ExitOfTheWrapper,
 }
 
@@ -365,6 +366,10 @@ pub(super) fn wrapped_by(program: &str, words: &[Word]) -> Wrapped {
         command,
         runs_in_another_folder: runs_in_another_folder(program, &given),
         takes_the_input: program == XARGS,
+        filled_in_later: given
+            .value(&["I"])
+            .filter(|_| program == XARGS)
+            .map(str::to_owned),
         exit: exit_of(program, &given),
     })
 }
@@ -500,6 +505,10 @@ pub(super) fn is_a_shell_that_runs_its_input(ran: &Ran) -> bool {
         .get(given.taken)
         .is_some_and(|operand| *operand != ITS_INPUT && !operand.starts_with(['+', '$']));
     given.has(&["s"]) || !names_a_file
+}
+
+pub(super) fn only_passes_its_input_on(ran: &Ran) -> bool {
+    ran.program == "cat" && ran.args.iter().all(|arg| arg == "-")
 }
 
 pub(super) fn never_reads_its_input(program: &str) -> bool {
