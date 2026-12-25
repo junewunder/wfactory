@@ -65,7 +65,7 @@ pub struct Base {
     commit: String,
     workspace: Workspace,
     budgets: Budgets,
-    target_folder: PathBuf,
+    builds: PathBuf,
     tree: PathBuf,
     _held: File,
 }
@@ -90,7 +90,7 @@ impl Base {
             budgets: Budgets::of(&workspace.root, RefusedIn::NoPackage)?,
             commit: commit.chars().take(SHOWN_OF_A_COMMIT).collect(),
             workspace,
-            target_folder: target_folder.to_owned(),
+            builds: tree.with_extension("build"),
             tree,
             _held: held,
         })
@@ -106,12 +106,8 @@ impl Base {
         let Some(((package, flags), _)) = targets.find(|(_, path)| **path == source) else {
             return Ok(None);
         };
-        let mut which = vec![
-            String::from("--target-dir"),
-            self.target_folder.display().to_string(),
-            String::from(super::PACKAGE),
-            package.clone(),
-        ];
+        let mut which = builds_only_in(&self.builds)?;
+        which.extend([String::from(super::PACKAGE), package.clone()]);
         which.extend(flags.iter().cloned());
         let executables = build::executables(&self.workspace.root, &which)?;
         let executable = executables
@@ -132,6 +128,16 @@ impl Base {
             allowed: self.budgets.most_for(test),
         }))
     }
+}
+
+fn builds_only_in(folder: &Path) -> anyhow::Result<Vec<String>> {
+    let quoted = toml::Value::try_from(folder)?;
+    Ok(vec![
+        String::from("--target-dir"),
+        folder.display().to_string(),
+        String::from("--config"),
+        format!("build.build-dir={quoted}"),
+    ])
 }
 
 fn newest_commit_this_work_started_from(root: &Path) -> anyhow::Result<String> {
@@ -179,6 +185,8 @@ mod tests {
 
     const TEST: &str = "a/tests/costs.rs";
     const PASSES_ONLY_WITH_ITS_OWN_FILES: &str = "#[test]\nfn reads() { assert_eq!(std::fs::read_to_string(\"word.txt\").unwrap(), \"base\") }\n";
+
+    const CALLS_WHAT_ONLY_THE_UNIT_HAS: &str = "#[test]\nfn calls() { a::added() }\n";
 
     fn checkout() -> Checkout {
         let checkout = Checkout::on_main(&[
@@ -231,8 +239,33 @@ mod tests {
         assert!(why.contains("does not pass at"), "{why}");
         let tree = base.tree.clone();
         assert!(tree.exists());
+        assert!(
+            !tree.join("target").exists() && !target_folder.join("debug").exists(),
+            "the base is built only in {}, whatever folder cargo is told to use",
+            base.builds.display()
+        );
         drop(base);
         assert!(!tree.exists());
+    }
+
+    #[test]
+    fn a_unit_builds_its_own_files_though_a_check_was_stopped_before_it_removed_the_base() {
+        let checkout = checkout();
+        checkout.put("a/src/lib.rs", "pub fn added() {}\n");
+        checkout.put(TEST, CALLS_WHAT_ONLY_THE_UNIT_HAS);
+        let target_folder = checkout.root().join("target");
+        std::fs::create_dir_all(&target_folder).unwrap();
+        let base = Base::of(checkout.root(), &target_folder).unwrap();
+        let managers = Managers::none(String::from("this test needs none"));
+        base.cost_of(TEST, |there| {
+            pool::run(there, &Shape::of(2), &managers, &[])
+        })
+        .unwrap()
+        .unwrap();
+        assert!(base.tree.exists());
+        let words = ["-p", "a", "--test", "costs"].map(String::from);
+        let of_the_unit = build::executables(checkout.root(), &words).unwrap();
+        assert_eq!(of_the_unit[0].tests_listed(&[]).unwrap(), ["calls"]);
     }
 
     fn costing(milliseconds: u32) -> String {
@@ -277,7 +310,8 @@ mod tests {
         assert_eq!(judged, Ok(()), "{said}");
         assert!(said.contains(&told), "{said}");
 
-        checkout.put(TEST, &costing(1200));
+        let dearer = costing(1200) + CALLS_WHAT_ONLY_THE_UNIT_HAS;
+        checkout.put(TEST, &dearer);
         let (judged, said) = checked_as_a_unit(&checkout);
         let why = judged.unwrap_err();
         assert!(why.contains("clearly dearer"), "{why}");
