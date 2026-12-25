@@ -58,6 +58,13 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = if let Ok(dir) = std::env::var(toy::BACKUPS_ENV) {
+        factory
+            .backs_up_every(SignedDuration::from_hours(24), &dir, 2)
+            .env(toy::BACKUPS_ENV, &dir)
+    } else {
+        factory
+    };
     let factory = if let Ok(path) = std::env::var(toy::KEEPER_PATH_ENV) {
         factory.env("PATH", &path).env(toy::KEEPER_PATH_ENV, &path)
     } else {

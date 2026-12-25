@@ -32,6 +32,9 @@ The person the factory works for is its **owner**.
   The stack lander leaves out one that conflicts, unless the resolvers named with `Factory::stack_lander_resolves_with` settle every conflicted file.
   The command named with `Factory::stack_lander_settles_conflicts_with` settles the rest beside the check, for the next stack: it runs in a work tree of its own with the merge under way, onto the stack being checked, and leaves both sides kept and staged.
   A command that exits 3, or leaves markers or unstaged files, leaves that conflict to the pull request's lane.
+  Once a pull request was left out for conflicts at two different heads, the stack lander holds back every other one that changes the files it conflicted in, until it lands, is closed or set apart for getting no verdict alone, or an hour has passed; the rest land meanwhile.
+  Files a resolver settles hold nothing back, and of two that conflict so, the first goes first.
+  `stack_lander.held_back` in the log names what waits, behind which one and until when.
   A file a command writes from the others, such as a listing, is named with `Resolver::writes_again`: a lane or stack lander that merges writes it again in the merge commit, whether or not it conflicted.
   A directory whose files are numbered, such as change notes or migrations, is named with `Resolver::numbers`: a merge keeps the numbers of the files on the base branch and gives the files the pull request adds the numbers after them, whether or not two names clash.
   A conflict that goes to a session is handed over with those files numbered.
@@ -299,6 +302,8 @@ Everything it promises nothing about is the factory's own Rust.
   A session or review that runs in a lane keeps its tools over such a move: at its next call, its tool server is replaced by one of the run's new build on the same connection.
   A call the store moves under is refused and answered when made again.
   `up --dry-run` names each unit whose session this will happen to.
+  `up` and `up --dry-run` replay each unit's program on a copy of the store, migrated if it has to be.
+  A program that reads the store itself outside a step does so with `Cx::store_to_read`, which reads that copy in such a replay: the database in `Cx::state_dir` is still the run's own, at the schema of the run's wf build.
   Never run a wf build from a branch that has not landed on a store you keep: its migration can take the number that another gets when it lands, and the landed build would then skip that one.
   Before `up` moves a run to another wf build, it keeps the one the run was on and a copy of the store as it stood, together in `way-back` in the state directory, and `status` names them.
   If the store's schema stays the same, the stack lander runs on until its gate ends, and what it writes after the copy is not in it.
@@ -343,6 +348,9 @@ Everything it promises nothing about is the factory's own Rust.
   Asking a reviewer what else it would refuse belongs to its review and does not count.
   Steps already in the journal still replay.
   GitHub can refuse calls with most of the hourly budget left, so after a refusal no factory on the machine calls it for a minute, doubling to 8, or until a spent budget resets.
+- `hold` keeps lanes from claiming a unit none has started, until `go-on` or for the length given with `--for`, and everything started goes on and lands.
+  Unlike `--hold-claims`, it leaves a unit that was never started in the queue also when one in flight waits for it.
+  Lanes claim once neither hold stands, and a hold ends with its run.
 - `tracker tell UNIT TEXT` reaches the session or review running on a unit, once and only there.
   The text comes in front of the next answer any wf tool gives it, marked as from the person who runs the factory.
   It counts as given before that answer is sent, so calls answered at once give it once, and a tool server that dies right then takes it along.
@@ -376,6 +384,9 @@ Everything it promises nothing about is the factory's own Rust.
   An ignored file that a program or session made and still needs after a wait is gone, so have `prepare` make it.
   Running jobs keep going.
   `clean`, for a factory that is not running, removes what lanes keep between units, so `prepare` runs again there too on the trees of waiting units.
+- A backup has its name only once it is whole.
+  `backup DIR` copies the state, the log and the commits of unfinished units into a new folder in DIR while lanes work, and `Factory::backs_up_every` has lanes do it and keep the newest few.
+  Uncommitted work is in no backup.
 - Text on GitHub reaches a session only from the accounts `Gh::words_from` names, by default everyone.
   The value covers `github_read`, the command and tool `pr`, the reviews and comments a pull request says back, the log of a run another account started or whose code came from a fork, the titles `status` lists for issues with no unit, and issues taken by a queue or `Issues`.
   A program's own gather asks `Gh::trusted` with the ids of what it read, using `cx.gh()`.
@@ -571,6 +582,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    For lanes that take only some kinds of unit from wf's queue, use `Factory::queued_lane`.
    For a GitHub queue like this repo’s, use `Factory::issue_lane` and schedule `Hand::issue_needs` for status and local waits.
    Only an open issue with the configured label is eligible.
+   The factory's command `unapproved` lists the open issues without it, newest first; an overseer asks it with `--since run` when the queue runs low.
    Its lanes take issues by the priority of their unit in this machine's store, highest first, then by number; `status` shows that order.
    A lane lists a hundred issues at a time, oldest first, and reads the next page only when the pages so far gave it nothing to take, up to `ISSUE_PAGES_LIMIT` pages.
    A listing that stops there logs `issues.listing_cut_short`, and `status` says it is not complete.
@@ -625,6 +637,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    `spent unit` says where one unit's wall time went: look there before making a step faster, since the time may be in a queue.
    `spent lanes` says the same of each lane over a period, and lists where one sat idle beside a queued unit: look there before adding a lane.
    `spent jobs --since 7d` ranks the checks, jobs and sessions of a period by machine time, or by memory with `--by memory`: start with the top one when lanes wait for room.
+   `spent machine` says how much memory a run's jobs really held together, beside what the machine has for them, and how long lanes waited for memory and each slot: read it before you change the number of lanes.
    `spent trend` compares the last hours with the day before them, so a check that costs more each day shows before anyone asks.
    It also shows the machine's load over the last hour beside its threads, which the run's keeper reads every minute.
    `status` shows a load above 1.5 times the threads for an hour as the standing fault `machine_overloaded`, with what used the processors, until it was below the threads for half an hour.
@@ -638,6 +651,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 - To move a factory to a newer wf, read the change note number at the end of what the old build's `--version` prints, move the pin, and run `<factory> changes --after 1` on the new build with that number.
   Each note says what changed and what to do.
   `<factory> update --check` says how far the pin is behind, and `status` repeats its last answer while the pin stays behind.
+  Once the new pin is on the branch, `status` on every machine that has fetched it names the command that moves its run, until the run is on it.
   If the factory no longer compiles, run plain `wf` from the newer revision instead: it prints the same notes.
   A change that compiles but follows a new rule shows up only there.
 - `facts kept` lists every place that holds something of a person's or a lane's sessions, and `facts forget` removes it, by session, by age or all.

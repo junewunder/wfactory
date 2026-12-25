@@ -21,7 +21,7 @@ use crate::ignored_files::IgnoredFiles;
 use crate::latest_checks::holding_a_landing;
 use crate::pull_request::{
     LOG_TAIL_CHARS, Standing, Viewed, comment_of_link, is_ancestor,
-    push_refused_for_a_moved_branch, said_of_open, tail, unmerged,
+    push_refused_for_a_moved_branch, said_of_open, shares_a_commit, tail, unmerged,
 };
 use crate::resolver::{CleanMerge, Merge, NotWritten, Resolver, Settlement, mend_a_clean_merge};
 use crate::stack_check::{StackCheck, stack_check};
@@ -31,6 +31,7 @@ use crate::{Error, Gh, Merges, Repo};
 
 mod by_named_tests;
 mod conflicts;
+mod kept_still;
 mod moved;
 mod solved_before;
 mod to_try;
@@ -40,6 +41,8 @@ pub use conflicts::{
     ConflictSettler, Conflicts, FAILED_LOOKS_BORNE, MOST_TRIES_AT_A_CONFLICT,
     STACK_LANDER_CONFLICTS_TREE, Settling, ToSettle, Turn,
 };
+use kept_still::KeptStill;
+pub use kept_still::{KEPT_STILL_AT_MOST, KEPT_STILL_DIR};
 use moved::Lands;
 pub use solved_before::SOLVED_CONFLICTS_DIR;
 use to_try::ToTry;
@@ -381,11 +384,13 @@ pub struct StackLander {
     not_fetchable: BTreeSet<String>,
     tree_name: &'static str,
     conflicts: Option<Conflicts>,
+    kept_still: KeptStill,
 }
 
 impl StackLander {
     pub fn new(gh: Gh, repo: Repo, state_dir: &Path, gate_status: &str) -> StackLander {
         let clock = gh.clock.clone();
+        let kept_still = KeptStill::of_branch(state_dir, &repo.branch);
         StackLander {
             gh,
             repo,
@@ -423,10 +428,12 @@ impl StackLander {
             not_fetchable: BTreeSet::new(),
             tree_name: STACK_LANDER_TREE,
             conflicts: None,
+            kept_still,
         }
     }
 
     pub fn takes_settled_conflicts_from(mut self, conflicts: Conflicts) -> StackLander {
+        conflicts.keeps_still(self.kept_still.clone());
         self.conflicts = Some(conflicts);
         self
     }
@@ -698,6 +705,7 @@ impl StackLander {
                     (Base::Passes | Base::Fails, Gated::NoVerdict { why }) => {
                         tracing::warn!(name: "stack_lander.set_apart", pull_request = one.number(), head = one.head(), base = stack.base, why, "stack_lander.set_apart");
                         self.set_apart.insert(one.key(), stack.base.clone());
+                        self.frees_what_is_set_apart(one.number());
                         if let Some(conflicts) = &self.conflicts {
                             conflicts.sets_apart(one.head());
                         }
@@ -822,6 +830,7 @@ impl StackLander {
         };
         tracing::info!(name: "stack_lander.landed", pull_requests = ?landed.pull_requests, commit = landed.commit, checked = stack.commit, "stack_lander.landed");
         self.no_longer_waits(&landed.pull_requests);
+        self.frees_what_landed(&landed.pull_requests);
         round.landed.push(landed);
         if let Some(conflicts) = &self.conflicts {
             conflicts.landed(&stack.on);
@@ -1132,7 +1141,10 @@ impl StackLander {
     }
 
     fn next_to_try(&mut self) -> Result<Vec<Finished>, Error> {
-        let finished = self.finished()?;
+        let (finished, not_finished) = self.finished_and_not()?;
+        let open = finished.iter().chain(&not_finished);
+        self.frees_what_closed(&open.map(Finished::number).collect());
+        self.counts_conflicts_github_names(&not_finished)?;
         self.still_to_land = Some(finished.iter().map(Finished::key).collect());
         let (apart, others): (Vec<_>, Vec<_>) = finished
             .into_iter()
@@ -1145,10 +1157,6 @@ impl StackLander {
             .into_iter()
             .filter(|one| self.set_apart.get(&one.key()) != Some(&tip))
             .collect())
-    }
-
-    fn finished(&self) -> Result<Vec<Finished>, Error> {
-        Ok(self.finished_and_not()?.0)
     }
 
     fn finished_and_not(&self) -> Result<(Vec<Finished>, Vec<Finished>), Error> {
@@ -1216,11 +1224,16 @@ impl StackLander {
         Ok(top.code == Some(0) && Path::new(top.stdout.trim_end()) == at)
     }
 
-    fn at_the_branch(&self) -> Result<(PathBuf, String), Error> {
+    fn fetched_tip(&self) -> Result<String, ToolError> {
         let root = &self.repo.root;
         self.git.run(root, &["fetch", "-q", &self.repo.remote])?;
         let tip = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);
-        let base = self.git.run(root, &["rev-parse", "--verify", &tip])?;
+        self.git.run(root, &["rev-parse", "--verify", &tip])
+    }
+
+    fn at_the_branch(&self) -> Result<(PathBuf, String), Error> {
+        let root = &self.repo.root;
+        let base = self.fetched_tip()?;
         let tree = self.tree();
         if !self.is_a_work_tree(&tree)? {
             let trees = hold_trees(&self.state_dir)?;
@@ -1366,6 +1379,9 @@ impl StackLander {
         }
         let (tree, base) = self.at_the_branch()?;
         let moved_back_from = self.moved_back_from(&tree)?;
+        self.frees_what_took_too_long();
+        let judged_alone_before = judged_alone.len();
+        let mut any_conflicts = false;
         let mut on: Vec<Finished> = Vec::new();
         for one in asked {
             if on.len() == self.most {
@@ -1396,6 +1412,13 @@ impl StackLander {
                 }
                 continue;
             }
+            if !shares_a_commit(&self.git, &tree, one.head(), "HEAD")? {
+                tracing::warn!(name: "stack_lander.shares_no_commit", pull_request = one.number(), head = one.head(), "stack_lander.shares_no_commit");
+                continue;
+            }
+            if self.is_held_back(&tree, &base, one) {
+                continue;
+            }
             round.conflicts.remove(&one.number());
             round.not_written_again.remove(&one.number());
             let merged = self.merged_onto(&tree, one, asked.len() == 1)?;
@@ -1408,6 +1431,8 @@ impl StackLander {
                 && let Some(refused) = self.conflicts_with_the_branch(&tree, &base, one, &merged)?
             {
                 self.send_back_unmerged(one, &base, &refused)?;
+                self.conflicts_at_this_head(one, &refused.conflicted);
+                any_conflicts = true;
                 round.sent_back.push(one.number());
                 continue;
             }
@@ -1425,7 +1450,17 @@ impl StackLander {
                 }
                 Merged::Conflicts(files) => {
                     tracing::info!(name: "stack_lander.left_out", pull_request = one.number(), head = one.head(), conflicts = ?files, after = ?numbers(&on), "stack_lander.left_out");
+                    self.conflicts_at_this_head(one, &files);
+                    any_conflicts = true;
                     round.conflicts.insert(one.number(), files);
+                }
+            }
+        }
+        if any_conflicts {
+            for one in &on {
+                if self.is_held_back(&tree, &base, one) {
+                    judged_alone.truncate(judged_alone_before);
+                    return self.stacked(asked, round, judged_alone);
                 }
             }
         }

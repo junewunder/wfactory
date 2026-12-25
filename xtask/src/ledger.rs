@@ -77,6 +77,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A crash loses nothing",
     },
     Promise {
+        name: "a-hold-starts-no-new-unit",
+        opening: "`hold` keeps lanes from claiming a unit none has started",
+    },
+    Promise {
         name: "a-message-to-a-session-is-given-once",
         opening: "`tracker tell UNIT TEXT` reaches the session or review running on a unit",
     },
@@ -99,6 +103,10 @@ pub const PROMISES: &[Promise] = &[
     Promise {
         name: "a-cache-entry-never-changes",
         opening: "A cache entry is what one writer committed under a key",
+    },
+    Promise {
+        name: "a-named-backup-is-whole",
+        opening: "A backup has its name only once it is whole",
     },
 ];
 

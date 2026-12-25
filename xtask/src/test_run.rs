@@ -8,6 +8,7 @@ pub mod passes;
 pub mod pool;
 pub mod repeat;
 mod rerun;
+pub mod silence;
 mod times;
 mod unfinished;
 
@@ -26,6 +27,8 @@ use managers::Managers;
 use outside::Seen;
 use passes::Passes;
 use pool::{Docs, Ended, Ran, Shape};
+use rerun::FailedAgain;
+use silence::{ManagerWasSilent, Silence};
 use times::Times;
 
 const DOC_TESTS: [&str; 4] = ["test", "--workspace", "--doc", "--no-fail-fast"];
@@ -169,7 +172,8 @@ fn settle(
     budgets: &Budgets,
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
-    rerun::forgive_what_passes_alone(&mut ran, docs.passed, shape_of_the_check, managers, say);
+    let failed_again =
+        rerun::forgive_what_passes_alone(&mut ran, docs.passed, shape_of_the_check, managers, say);
     let over_their_budget = budgets.refused(
         root,
         &ran,
@@ -178,7 +182,7 @@ fn settle(
         say,
     );
     say(&pool::told_of_the_processor_time(root, &ran));
-    judge(root, &ran, &docs, over_their_budget, say)
+    judge(root, &ran, &docs, &failed_again, over_their_budget, say)
 }
 
 fn forget_what_failed(
@@ -409,9 +413,11 @@ fn judge(
     root: &Path,
     ran: &[Ran<'_>],
     docs: &Docs,
+    failed_again: &FailedAgain,
     over_their_budget: Vec<String>,
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
+    let fails_the_change = failed_again.while_the_manager_answered || !over_their_budget.is_empty();
     let mut tests = Vec::new();
     let mut without_a_test = over_their_budget;
     for ran in ran {
@@ -431,6 +437,19 @@ fn judge(
     if !docs.passed {
         say(&docs.output);
         without_a_test.push(String::from("a doc test, shown above"));
+    }
+    let silences: Vec<Silence> = ran
+        .iter()
+        .flat_map(|ran| ran.silences.iter().copied())
+        .collect();
+    if !silences.is_empty() && !fails_the_change && !(tests.is_empty() && without_a_test.is_empty())
+    {
+        tests.append(&mut without_a_test);
+        return Err(ManagerWasSilent {
+            silences,
+            failed: tests,
+        }
+        .into());
     }
     if without_a_test.is_empty() {
         for test in &mut tests {
@@ -473,6 +492,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use silence::Questions;
 
     const NOON: Timestamp = Timestamp::constant(1_000_000_000, 0);
 
@@ -509,6 +529,7 @@ mod tests {
         changed_by_a_unit: Option<BTreeSet<String>>,
         added_by_a_unit: BTreeSet<String>,
         counts_jobs: bool,
+        systemctl: Option<PathBuf>,
     }
 
     impl Programs {
@@ -524,6 +545,35 @@ mod tests {
                 changed_by_a_unit: None,
                 added_by_a_unit: BTreeSet::new(),
                 counts_jobs: false,
+                systemctl: None,
+            }
+        }
+
+        fn asking(mut self, answers: &str) -> Programs {
+            let systemctl = self.target.path().join("systemctl");
+            os::write_program(&systemctl, format!("#!/bin/sh\n{answers}\n")).unwrap();
+            self.systemctl = Some(systemctl);
+            self
+        }
+
+        fn exit_of_a_check_beside(
+            &self,
+            beside: &[crate::Step],
+            docs_passed: bool,
+        ) -> (std::process::ExitCode, String) {
+            let (judged, said) = self.judged_beside_docs(&TWO_AT_ONCE, docs_passed);
+            let tests = crate::Step::builds(crate::TESTS, run_what_changed);
+            let mut failed: Vec<_> = beside
+                .iter()
+                .filter_map(|step| Some((step, (step.run)(self.root.path()).err()?)))
+                .collect();
+            failed.extend(judged.err().map(|error| (&tests, error)));
+            match crate::reported_together(failed) {
+                Ok(()) => (std::process::ExitCode::SUCCESS, said),
+                Err(error) => (
+                    crate::error_exit(&error),
+                    format!("{said}{}", crate::told(&error)),
+                ),
             }
         }
 
@@ -619,9 +669,16 @@ mod tests {
 
         fn managers(&self) -> Managers {
             if self.counts_jobs {
-                Managers::here()
-            } else {
-                Managers::none(String::from("this test needs none"))
+                return Managers::here();
+            }
+            let none = Managers::none(String::from("this test needs none"));
+            match &self.systemctl {
+                Some(systemctl) => none.asked(Questions {
+                    systemctl: systemctl.clone(),
+                    answers_within: Duration::from_secs(1),
+                    between: Duration::from_millis(100),
+                }),
+                None => none,
             }
         }
 
@@ -1009,6 +1066,101 @@ mod tests {
             assert!(judged.is_err());
             assert_eq!(programs.starts("one"), 1, "{said}");
         }
+    }
+
+    const STALLS: &str = "exec sleep 600";
+    const ANSWERS: &str = "echo Version=258";
+    const SAYS_IT_WAS_SILENT: &str =
+        "echo 'the service manager gave no answer: systemctl did not answer within 5s'\n";
+    const NO_VERDICT: u8 = 75;
+
+    #[test]
+    fn tests_that_fail_while_the_service_manager_is_silent_give_no_verdict() {
+        let four = failing(&["a", "b", "c", "d"], FAILS_ALONE);
+        for (fails, docs_passed, named) in [
+            (failing(&["a"], FAILS_ALONE), true, "one/tests/one.rs: a"),
+            (four, true, "one/tests/one.rs: d"),
+            (
+                String::from("kill -KILL $$\n"),
+                true,
+                "one/tests/one.rs: signal: 9",
+            ),
+            (String::from("true\n"), false, "a doc test, shown above"),
+        ] {
+            let programs = Programs::new().with("one", &fails).asking(STALLS);
+            let (exit, told) = programs.exit_of_a_check_beside(&[], docs_passed);
+            assert_eq!(exit, NO_VERDICT.into(), "{told}");
+            assert!(
+                told.contains("the service manager gave no answer from ") && told.contains(named),
+                "{told}"
+            );
+            assert!(
+                told.lines().all(|line| !line.starts_with(LISTED_WHOLE)),
+                "a listed test counts as one that failed the change: {told}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_same_failures_fail_the_change_when_the_manager_answered_whatever_a_test_prints() {
+        for names in [&["a"][..], &["a", "b", "c", "d"]] {
+            let fails = format!("{SAYS_IT_WAS_SILENT}{}", failing(names, FAILS_ALONE));
+            let programs = Programs::new().with("one", &fails).asking(ANSWERS);
+            let (exit, told) = programs.exit_of_a_check_beside(&[], true);
+            assert_eq!(exit, std::process::ExitCode::FAILURE, "{told}");
+            assert!(told.contains("failed test: one/tests/one.rs: a"), "{told}");
+        }
+    }
+
+    #[test]
+    fn a_test_that_fails_again_alone_fails_the_change_only_if_the_manager_answers_by_then() {
+        const SILENT_UNTIL_THE_FIRST_RUN_ENDS: [&str; 2] = [
+            "[ -e \"$0.turned\" ] && exit 0; touch \"$0.silent\"; exec sleep 600",
+            "for _ in $(seq 600); do [ -e SYSTEMCTL.silent ] && break; sleep 0.1; done; touch SYSTEMCTL.turned",
+        ];
+        const SILENT_FROM_THE_RUN_ALONE_ON: [&str; 2] = [
+            "[ -e \"$0.turned\" ] || exit 0; exec sleep 600",
+            "[ \"$1\" = --exact ] && touch SYSTEMCTL.turned",
+        ];
+        for ([answers, turns], exit) in [
+            (
+                SILENT_UNTIL_THE_FIRST_RUN_ENDS,
+                std::process::ExitCode::FAILURE,
+            ),
+            (SILENT_FROM_THE_RUN_ALONE_ON, NO_VERDICT.into()),
+        ] {
+            let programs = Programs::new().asking(answers);
+            let systemctl = programs.target.path().join("systemctl");
+            let turns = turns.replace("SYSTEMCTL", &systemctl.display().to_string());
+            let programs =
+                programs.with("one", &format!("{turns}\n{}", failing(&["a"], FAILS_ALONE)));
+            let (ended, told) = programs.exit_of_a_check_beside(&[], true);
+            assert_eq!(ended, exit, "{answers}: {told}");
+        }
+    }
+
+    #[test]
+    fn a_silent_manager_takes_no_finding_back_and_fails_nothing_that_passed() {
+        let clippy = crate::Step::builds("cargo clippy", |_| bail!("cargo clippy found warnings"));
+        let passes = || Programs::new().with("passes", "true\n").asking(STALLS);
+        let fails = || passes().with("one", &failing(&["a"], FAILS_ALONE));
+        let failure = std::process::ExitCode::FAILURE;
+        let success = std::process::ExitCode::SUCCESS;
+        let (exit, told) = passes().exit_of_a_check_beside(&[], true);
+        assert_eq!(exit, success, "{told}");
+        for programs in [passes(), fails()] {
+            let (exit, told) = programs.exit_of_a_check_beside(std::slice::from_ref(&clippy), true);
+            assert_eq!(exit, failure, "{told}");
+            assert!(told.contains("cargo clippy found warnings"), "{told}");
+        }
+        let flaky = passes().with("one", &failing(&["a"], PASSES_ALONE));
+        let (exit, told) = flaky.exit_of_a_check_beside(&[], true);
+        assert_eq!(exit, success, "{told}");
+        let mut costly = fails().with("burns", BURNS_IN_A_CHILD);
+        costly.with_no_line = FAR_LESS_THAN_THE_BURN;
+        costly.changed_by_a_unit = Some([String::from("burns/Cargo.toml")].into());
+        let (exit, told) = costly.exit_of_a_check_beside(&[], true);
+        assert_eq!(exit, failure, "{told}");
     }
 
     fn workspace_of(members: &[&str]) -> String {

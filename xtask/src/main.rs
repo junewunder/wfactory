@@ -36,6 +36,7 @@ use std::process::{Child, Command, ExitCode};
 use anyhow::{Context, bail};
 use clap::Parser;
 use quick_pass::ReliedOn;
+use test_run::silence::ManagerWasSilent;
 
 const CHECK: &str = "check";
 const LINT: &str = "lint";
@@ -194,6 +195,7 @@ impl std::fmt::Display for CouldNotStart {
 #[derive(Debug)]
 struct Failed {
     a_lint: bool,
+    says_nothing_of_the_change: bool,
     every_message: String,
 }
 
@@ -212,8 +214,16 @@ fn start(command: &mut Command, remedy: &'static str) -> anyhow::Result<Child> {
     })
 }
 
+fn says_nothing_of_the_change(error: &anyhow::Error) -> bool {
+    error.is::<CouldNotStart>()
+        || error.is::<ManagerWasSilent>()
+        || error
+            .downcast_ref::<Failed>()
+            .is_some_and(|failed| failed.says_nothing_of_the_change)
+}
+
 fn error_exit(error: &anyhow::Error) -> ExitCode {
-    if error.is::<CouldNotStart>() {
+    if says_nothing_of_the_change(error) {
         ExitCode::from(75)
     } else {
         ExitCode::FAILURE
@@ -298,7 +308,7 @@ fn workspace_root() -> anyhow::Result<PathBuf> {
 #[command(
     bin_name = "cargo xtask check",
     about = "The gate: every lint, clippy and the tests",
-    after_help = "Right after cargo xtask quick passed on the same files, the stack lander's check runs only the steps that one left out, and names each step it did not repeat and the pass it relies on. With another toolchain or another build of xtask every step runs, and so it does for a check anyone else starts.\n\nThe bridge's test runs beside Clippy and the tests, and its failure is told with theirs at the end.\n\nA test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The bridge's test is kept the same way, by the files of tools/wf-t3, its guide and the version of python3. The output lists each one, and each that runs every time because it may read files outside its package.\n\nA test program still running after 10 minutes is ended, and the check fails: it names the tests that had not finished and goes on with the other programs.\n\nEach test file that ran is held to a budget of processor time, its own and that of every job it started: 15 seconds, or its number in xtask/test_budgets.toml. Where no user manager can be started for the tests, the jobs they start through systemd are not counted, and the output says so. A file that takes more than twice its budget fails only the check of a unit that changes the file's package, and only if it does so again when run once more alone. A file such a unit adds without a number is refused above 15 seconds. cargo xtask test, which runs each target a unit chose before the unit is handed over, refuses both in the same way: it runs the target with up to 6 threads, which can cost more, and a file over its budget is run again with the threads the full check gives it, and that run decides. The numbers may add up to no more than most_together in the same file, in every check, and no unit may raise that. Everywhere else, the merge included, the output says so and nothing fails. A file that takes less than half its number never fails: the output says what to write to keep the saving. The output ends its list of tests with the total and the ten costliest files."
+    after_help = "Right after cargo xtask quick passed on the same files, the stack lander's check runs only the steps that one left out, and names each step it did not repeat and the pass it relies on. With another toolchain or another build of xtask every step runs, and so it does for a check anyone else starts.\n\nThe bridge's test runs beside Clippy and the tests, and its failure is told with theirs at the end.\n\nA test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The bridge's test is kept the same way, by the files of tools/wf-t3, its guide and the version of python3. The output lists each one, and each that runs every time because it may read files outside its package.\n\nWhile a test program runs, the check asks the service manager its jobs go to something small every few seconds. When tests failed and that manager gave no answer in time during the run, the check exits 75, no verdict, and says when the manager was silent and what failed. It still exits 1 when a test failed again alone while the manager answered, when a file is refused over its budget, and when another step failed. cargo xtask test and cargo xtask named-tests judge a silence in the same way.\n\nA test program still running after 10 minutes is ended, and the check fails: it names the tests that had not finished and goes on with the other programs.\n\nEach test file that ran is held to a budget of processor time, its own and that of every job it started: 15 seconds, or its number in xtask/test_budgets.toml. Where no user manager can be started for the tests, the jobs they start through systemd are not counted, and the output says so. A file that takes more than twice its budget fails only the check of a unit that changes the file's package, and only if it does so again when run once more alone. A file such a unit adds without a number is refused above 15 seconds. cargo xtask test, which runs each target a unit chose before the unit is handed over, refuses both in the same way: it runs the target with up to 6 threads, which can cost more, and a file over its budget is run again with the threads the full check gives it, and that run decides. The numbers may add up to no more than most_together in the same file, in every check, and no unit may raise that. Everywhere else, the merge included, the output says so and nothing fails. A file that takes less than half its number never fails: the output says what to write to keep the saving. The output ends its list of tests with the total and the ten costliest files."
 )]
 struct AskedToCheck {
     #[arg(long, help = "Run every test program, also those that passed before")]
@@ -398,6 +408,9 @@ fn reported_together(failed: Vec<(&Step, anyhow::Error)>) -> anyhow::Result<()> 
         return Ok(());
     }
     let together = Failed {
+        says_nothing_of_the_change: failed
+            .iter()
+            .all(|(_, error)| says_nothing_of_the_change(error)),
         a_lint: failed.iter().any(|(step, _)| step.does == Does::OnlyReads),
         every_message: failed
             .iter()
@@ -412,13 +425,7 @@ fn reported_together(failed: Vec<(&Step, anyhow::Error)>) -> anyhow::Result<()> 
             .collect::<Vec<_>>()
             .join("\n"),
     };
-    let mut errors = failed.into_iter().map(|(_, error)| error);
-    match errors.next() {
-        Some(first) if first.is::<CouldNotStart>() && errors.all(|e| e.is::<CouldNotStart>()) => {
-            Err(first.context(together))
-        }
-        _ => Err(together.into()),
-    }
+    Err(together.into())
 }
 
 fn check_format(root: &Path) -> anyhow::Result<()> {

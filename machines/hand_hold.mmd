@@ -1,0 +1,7 @@
+stateDiagram-v2
+    [*] --> not_held
+    not_held --> held: hold
+    held --> held: hold
+    held --> not_held: go_on
+    held --> not_held: time_is_up
+    held --> not_held: run_ended

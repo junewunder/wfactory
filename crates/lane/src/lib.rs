@@ -42,6 +42,7 @@ mod gh_log;
 mod git;
 mod github;
 mod give_back;
+mod hand_hold;
 mod hand_off;
 mod hand_over;
 mod ignored_files;
@@ -119,6 +120,7 @@ mod text_as_of;
 mod told;
 mod tools;
 mod tries;
+mod unapproved;
 mod undo;
 mod unit_refs;
 mod unlanded;
@@ -176,8 +178,8 @@ pub use crate::check_again::{
 };
 pub use crate::check_answer::CheckAnswer;
 pub use crate::claim_hold::{
-    CLAIM_HOLD_DIR, ClaimHold, ClaimsHeld, HELD_RELOOK, LAST_LOOK_TAKES, THE_MOVE_TAKES,
-    claims_held, last_claim_hold,
+    CLAIM_HOLD_DIR, ClaimHold, ClaimHolds, ClaimsHeld, HELD_RELOOK, LAST_LOOK_TAKES,
+    THE_MOVE_TAKES, claim_holds, claims_last_held_at,
 };
 pub use crate::claude::{
     BASH_COMMAND_CHARS, CLAUDE_SIGN_IN_ENV, CONFIG_DIR_VAR, ClaudeCode, KeptCall, KeptTranscript,
@@ -221,6 +223,7 @@ pub use crate::github::{
     share_github_file,
 };
 pub use crate::give_back::{give_back_builds, give_back_builds_for_room};
+pub use crate::hand_hold::{HeldByHand, go_on, hold_by_hand};
 pub use crate::hand_off::HandedOff;
 pub use crate::hand_over::{HANDED_OVER_STATUS, HandedOver, StackLanderSeen, hand_over};
 pub use crate::in_flight_sessions::{SessionInFlight, sessions_in_flight};
@@ -335,10 +338,10 @@ pub use crate::stack_check::{
 };
 pub use crate::stack_lander::{
     ConflictSettler, Conflicts, DEFAULT_MOST_IGNORED_BYTES, DEFAULT_MOST_STACKED, EarlierPasses,
-    FAILED_LOOKS_BORNE, Gated, MOST_TRIES_AT_A_CONFLICT, QUICK_CHECK_PASSED_ON,
-    SOLVED_CONFLICTS_DIR, STACK_LANDER_CONFLICTS_TREE, STACK_LANDER_DIR, STACK_LANDER_STATUS,
-    STACK_LANDER_TREE, Settling, StackGate, StackLanded, StackLander, StackRound, ToGate, ToSettle,
-    Turn, fence_around,
+    FAILED_LOOKS_BORNE, Gated, KEPT_STILL_AT_MOST, KEPT_STILL_DIR, MOST_TRIES_AT_A_CONFLICT,
+    QUICK_CHECK_PASSED_ON, SOLVED_CONFLICTS_DIR, STACK_LANDER_CONFLICTS_TREE, STACK_LANDER_DIR,
+    STACK_LANDER_STATUS, STACK_LANDER_TREE, Settling, StackGate, StackLanded, StackLander,
+    StackRound, ToGate, ToSettle, Turn, fence_around,
 };
 pub use crate::stack_toolchain::STACK_TOOLCHAIN_FILE;
 pub use crate::start::{
@@ -361,6 +364,7 @@ pub use crate::tools::{
     VERIFIED_TOOL, all_served_tools, no_room_within, past_its_limit, served_name, session_scope,
 };
 pub use crate::tries::{RefusedTry, START_OVER_STEP, Try};
+pub use crate::unapproved::{Unapproved, UnapprovedIssue};
 pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};
 pub use crate::unlanded::{LANDING_LIMIT, NotOver, Unlanded, not_over, unlanded};
 pub use crate::usage::{
@@ -880,6 +884,10 @@ impl<'a> Cx<'a> {
 
     pub fn state_dir(&self) -> &'a std::path::Path {
         self.state_dir
+    }
+
+    pub fn store_to_read(&self) -> Result<rusqlite::Connection, store::Error> {
+        self.store.read_only()
     }
 
     fn git(&self) -> git::Git<'_> {

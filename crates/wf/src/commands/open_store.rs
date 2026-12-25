@@ -36,7 +36,10 @@ fn open_store_with(
     open: impl FnOnce(&Path, uuid::Uuid) -> Result<Store, store::Error>,
 ) -> anyhow::Result<Store> {
     let path = state_dir.join(DATABASE_FILE);
-    let store = match open(&path, crate::uuid_v7(now)) {
+    let id_if_new = crate::uuid_v7(now);
+    #[cfg(test)]
+    store::copy_a_new_store_to(&path, id_if_new).ok();
+    let store = match open(&path, id_if_new) {
         Err(error @ (store::Error::SchemaTooNew { .. } | store::Error::BeforeTheMove(_))) => {
             return Err(error.into());
         }

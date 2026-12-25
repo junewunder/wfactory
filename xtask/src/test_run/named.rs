@@ -9,6 +9,7 @@ use super::build::{self, Workspace};
 use super::managers::Managers;
 use super::pool::{self, Docs, Ended, Ran, Shape};
 use super::rerun;
+use super::silence::ManagerWasSilent;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -101,6 +102,13 @@ pub fn run_them(
         passed: true,
         output: String::new(),
     };
-    rerun::forgive_what_passes_alone(&mut ran, docs.passed, shape, &managers, say);
-    super::judge(root, &ran, &docs, Vec::new(), say).map_err(|error| anyhow!("tests: {error:#}"))
+    let failed_again =
+        rerun::forgive_what_passes_alone(&mut ran, docs.passed, shape, &managers, say);
+    super::judge(root, &ran, &docs, &failed_again, Vec::new(), say).map_err(|error| {
+        if error.is::<ManagerWasSilent>() {
+            error
+        } else {
+            anyhow!("tests: {error:#}")
+        }
+    })
 }

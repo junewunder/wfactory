@@ -119,9 +119,10 @@ impl Factory {
                 for one in &settled {
                     out.show(&SettledLine::of_a_lane(one))?;
                 }
+                let open_run = tracker::Runs::new(setup.store).open_run()?;
                 if settled.is_empty()
                     && !ran_scheduled
-                    && lane::claims_held(state_dir, clock.now()).is_some()
+                    && lane::claim_holds(state_dir, open_run.map(|run| run.id), clock.now()).any()
                 {
                     clock.sleep(args.idle.unwrap_or(*self.idle).min(lane::HELD_RELOOK));
                     continue;

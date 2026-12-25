@@ -2806,6 +2806,21 @@ pub(crate) fn is_ancestor(
     }
 }
 
+pub(crate) fn shares_a_commit(
+    git: &crate::git::Git,
+    path: &Path,
+    one: &str,
+    other: &str,
+) -> Result<bool, ToolError> {
+    let args = ["merge-base", one, other];
+    let ran = git.ran(path, &args)?;
+    match ran.code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(crate::git::failed(path, &args, &ran)),
+    }
+}
+
 pub(crate) fn still_held(
     git: &crate::git::Git,
     path: &Path,

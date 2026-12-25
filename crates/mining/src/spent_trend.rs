@@ -267,7 +267,7 @@ fn figures(runs: &[RunTook], cheapest_pass_cpu_ms: Option<i64>) -> CheckRuns {
     }
 }
 
-fn median(mut figures: Vec<i64>) -> Option<i64> {
+pub(crate) fn median(mut figures: Vec<i64>) -> Option<i64> {
     figures.sort_unstable();
     let upper = figures.get(figures.len() / 2)?;
     let lower = figures.get(figures.len().saturating_sub(1) / 2)?;

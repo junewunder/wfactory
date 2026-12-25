@@ -947,6 +947,50 @@ pub fn rewrite_as_of(path: &Path, last: &str) -> Result<(), Error> {
     Ok(())
 }
 
+#[cfg(any(test, feature = "older-stores"))]
+pub fn copy_a_new_store_to(path: &Path, id: Uuid) -> Result<(), Error> {
+    static MIGRATED_ONCE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let failed = |what: &'static str| {
+        move |source: std::io::Error| Error::Io {
+            what,
+            path: path.to_path_buf(),
+            source,
+        }
+    };
+    if path.exists() {
+        return Ok(());
+    }
+    let beside = path.with_extension(format!("new-{}", Uuid::now_v7()));
+    if let Some(new) = MIGRATED_ONCE.get() {
+        std::fs::write(&beside, new).map_err(failed("write a new store beside"))?;
+    } else {
+        let (conn, ..) = open(&beside, Uuid::nil(), OpenRun::KeepsItsSchema)?;
+        conn.close().map_err(|(_, error)| error)?;
+        let new = std::fs::read(&beside).map_err(failed("read a new store beside"))?;
+        MIGRATED_ONCE.get_or_init(|| new);
+    }
+    let conn = Connection::open(&beside)?;
+    conn.execute(
+        "UPDATE meta SET value = CASE key WHEN ?1 THEN ?2 ELSE lower(hex(randomblob(?4))) END
+         WHERE key IN (?1, ?3)",
+        params![
+            STORE_ID_KEY,
+            id.to_string(),
+            BRANCH_TAG_KEY,
+            BRANCH_TAG_BYTES
+        ],
+    )?;
+    conn.close().map_err(|(_, error)| error)?;
+    let linked = std::fs::hard_link(&beside, path);
+    std::fs::remove_file(&beside).map_err(failed("remove the copy beside"))?;
+    match linked {
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+            Err(failed("put a new store at")(error))
+        }
+        _ => Ok(()),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenRun {
     KeepsItsSchema,
@@ -1986,6 +2030,42 @@ mod tests {
                 "{last}"
             );
         }
+    }
+
+    #[test]
+    fn a_copied_new_store_is_a_migrated_one_with_an_id_and_a_branch_tag_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tags = std::collections::BTreeSet::new();
+        let (migrated, _) = open(&dir.path().join("migrated.db"), Uuid::from_u128(9)).unwrap();
+        let rows = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT count(*) FROM meta", [], |row| row.get(0))
+                .unwrap()
+        };
+        for n in 1..=3 {
+            let path = dir.path().join(format!("{n}.db"));
+            super::copy_a_new_store_to(&path, Uuid::from_u128(n)).unwrap();
+            super::copy_a_new_store_to(&path, Uuid::from_u128(8)).unwrap();
+            let (copied, id) = open(&path, Uuid::from_u128(7)).unwrap();
+            assert_eq!(id, Uuid::from_u128(n), "a store that is there stays");
+            assert_eq!(schema(&copied), schema(&migrated));
+            assert_eq!(user_version(&copied), user_version(&migrated));
+            assert_eq!(rows(&copied), rows(&migrated));
+            let tag: String = copied
+                .query_row(
+                    "SELECT value FROM meta WHERE key = ?1",
+                    [super::BRANCH_TAG_KEY],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(tag.len(), 6, "{tag}");
+            tags.insert(tag);
+        }
+        assert_eq!(tags.len(), 3, "{tags:?}");
+        let mut left = std::fs::read_dir(dir.path()).unwrap().flatten();
+        assert!(
+            left.all(|file| !file.file_name().to_string_lossy().contains(".new-")),
+            "no copy stays beside the store"
+        );
     }
 
     #[test]

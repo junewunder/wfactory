@@ -6,7 +6,7 @@ use anyhow::Context;
 use serde::Serialize;
 use store::Store;
 
-use crate::checks::{resolve, short};
+use crate::checks::{NEVER_FETCHES, resolve, short};
 
 const VERSION_LIMIT: Duration = Duration::from_secs(20);
 
@@ -67,8 +67,12 @@ fn read_revision(store: &mut Store, state_dir: &Path) -> anyhow::Result<String> 
     let on = run.build.context(
         "the open run has not recorded its build yet: its keeper does so when it starts",
     )?;
-    let copy = crate::run_image::kept(state_dir, &on.build)?;
-    let ran = os::version_of(&copy, VERSION_LIMIT).map_err(|error| anyhow::anyhow!(error.why()))?;
+    revision_of(state_dir, &on.build, VERSION_LIMIT)
+}
+
+pub fn revision_of(state_dir: &Path, build: &os::Build, limit: Duration) -> anyhow::Result<String> {
+    let copy = crate::run_image::kept(state_dir, build)?;
+    let ran = os::version_of(&copy, limit).map_err(|error| anyhow::anyhow!(error.why()))?;
     if !ran.succeeded() {
         anyhow::bail!("{} --version failed: {}", copy.display(), ran.stderr.trim());
     }
@@ -83,7 +87,7 @@ fn read_revision(store: &mut Store, state_dir: &Path) -> anyhow::Result<String> 
         })
 }
 
-fn is_in(checkout: &Path, commit: &str, revision: &str) -> anyhow::Result<bool> {
+pub fn is_in(checkout: &Path, commit: &str, revision: &str) -> anyhow::Result<bool> {
     let revision = resolve(checkout, revision)?.with_context(|| {
         format!(
             "{} lacks {}, the revision the run's copy was built from: fetch it",
@@ -126,6 +130,7 @@ fn is_in(checkout: &Path, commit: &str, revision: &str) -> anyhow::Result<bool> 
 fn git(checkout: &Path, args: &[&str]) -> anyhow::Result<(Option<i32>, String)> {
     let output = Command::new("git")
         .args(args)
+        .env(NEVER_FETCHES.0, NEVER_FETCHES.1)
         .current_dir(checkout)
         .output()
         .with_context(|| format!("cannot run git in {}", checkout.display()))?;

@@ -124,6 +124,24 @@ pub struct DownArgs {
     pub note: String,
 }
 
+#[derive(Debug, Args)]
+pub struct HoldArgs {
+    #[arg(
+        long = "for",
+        value_name = "LENGTH",
+        value_parser = crate::up::parse_hold_length,
+        help = "How long lanes claim nothing new, such as 1h; without it, until go-on"
+    )]
+    pub length: Option<SignedDuration>,
+    #[arg(
+        long,
+        alias = "why",
+        default_value = "",
+        help = "Why lanes claim nothing new"
+    )]
+    pub note: String,
+}
+
 #[cfg(test)]
 mod tests {
     use jiff::SignedDuration;

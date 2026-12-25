@@ -280,6 +280,10 @@ pub enum Error {
         "another up is already holding claims here while it waits: let it finish, or stop it and lanes claim again"
     )]
     ClaimsAlreadyHeld,
+    #[error(
+        "no hold set by hand stands: there is nothing to go on from, and status says what else keeps lanes from claiming"
+    )]
+    NotHeldByHand,
     #[error("a claim hold was moved out of turn: {0}")]
     ClaimHoldIllegal(#[from] machines::Illegal),
     #[error("a lane named {holder} is already running here")]

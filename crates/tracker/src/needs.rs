@@ -85,6 +85,19 @@ impl Tracker<'_> {
             })?
             .collect::<Result<_, _>>()?)
     }
+
+    pub fn queued_and_started_before(&self, now: Timestamp) -> Result<BTreeSet<UnitId>, Error> {
+        Ok(self
+            .store
+            .sql()?
+            .prepare(&format!(
+                "SELECT id FROM unit WHERE attempt > 0 AND {CLAIMABLE}"
+            ))?
+            .query_map(named_params! {":now": now.as_millisecond()}, |row| {
+                row.get(0).map(UnitId)
+            })?
+            .collect::<Result<_, _>>()?)
+    }
 }
 
 macro_rules! needs_met {

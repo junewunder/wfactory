@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 
+use super::silence::{Questions, Silence};
+
 const CGROUPS: &str = "/sys/fs/cgroup";
 const OWN_CGROUP: &str = "/proc/self/cgroup";
 const RUNTIME_DIR: &str = "XDG_RUNTIME_DIR";
@@ -53,24 +55,54 @@ static STARTED: AtomicUsize = AtomicUsize::new(0);
 pub struct Managers {
     idle: Mutex<Vec<Manager>>,
     why_none: Option<String>,
+    questions: Option<Questions>,
 }
 
 impl Managers {
     pub fn here() -> Managers {
-        match Manager::started() {
+        let managers = match Manager::started() {
             Ok(first) => Managers {
                 idle: Mutex::new(vec![first]),
                 why_none: None,
+                questions: None,
             },
             Err(error) => Managers::none(format!("{error:#}")),
-        }
+        };
+        managers.asked(Questions::default())
     }
 
     pub fn none(why: String) -> Managers {
         Managers {
             idle: Mutex::default(),
             why_none: Some(why),
+            questions: None,
         }
+    }
+
+    pub fn asked(self, questions: Questions) -> Managers {
+        Managers {
+            questions: Some(questions),
+            ..self
+        }
+    }
+
+    pub fn silences_during<T>(
+        &self,
+        manager: Option<&Manager>,
+        work: impl FnOnce() -> T,
+    ) -> (T, Vec<Silence>) {
+        let Some(questions) = &self.questions else {
+            return (work(), Vec::new());
+        };
+        let runtime = manager.map(|manager| manager.runtime.as_path());
+        questions.asked_during(
+            |question| {
+                if let Some(runtime) = runtime {
+                    reach_the_manager_in(runtime, question);
+                }
+            },
+            work,
+        )
     }
 
     pub fn told(&self) -> String {
@@ -174,7 +206,7 @@ impl Manager {
                 None => held.env_remove(name),
             };
         }
-        held.env(RUNTIME_DIR, &self.runtime).env_remove(SESSION_BUS);
+        reach_the_manager_in(&self.runtime, &mut held);
         held
     }
 
@@ -192,6 +224,10 @@ impl Manager {
             .is_ok_and(|units| units.count() == NEEDED_TARGETS.len());
         started_no_unit && installed_none
     }
+}
+
+fn reach_the_manager_in(runtime: &Path, command: &mut Command) {
+    command.env(RUNTIME_DIR, runtime).env_remove(SESSION_BUS);
 }
 
 fn start_service(name: &str, runtime: &Path, programs: &Path) -> anyhow::Result<()> {
@@ -309,6 +345,20 @@ mod tests {
             &manager,
             "[ -z \"${DBUS_SESSION_BUS_ADDRESS+set}\" ] && [ -z \"$(systemctl --user list-unit-files --no-legend | grep -v -e '^basic.target' -e '^default.target' -e '^shutdown.target' -e '\\.mount ' -e '\\.slice ' -e '\\.scope ')\" ]",
         );
+    }
+
+    #[test]
+    fn the_manager_a_test_program_was_given_is_the_one_asked_for_an_answer() {
+        let managers = Managers::here().asked(Questions {
+            answers_within: Duration::from_secs(1),
+            ..Questions::default()
+        });
+        let manager = managers.take().unwrap().unwrap();
+        let freezes = manager.group.join(ITS_OWN_SCOPE).join("cgroup.freeze");
+        std::fs::write(&freezes, "1").unwrap();
+        let ((), silences) = managers.silences_during(Some(&manager), || {});
+        std::fs::write(&freezes, "0").unwrap();
+        assert!(!silences.is_empty());
     }
 
     #[test]

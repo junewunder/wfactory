@@ -18,6 +18,7 @@ mod jobs_directory;
 mod judged;
 mod lanes_spent;
 mod looks;
+mod machine_spent;
 mod measured;
 mod offered;
 mod offered_commands;
@@ -63,6 +64,9 @@ pub use crate::lanes_spent::{
     IDLE_FLOOR_MS, Idle, IdleBesideWork, LaneParts, LaneSpent, LanesSpent, QueuedUnit, lanes_spent,
 };
 pub use crate::looks::{LookedInOn, LookedWith};
+pub use crate::machine_spent::{
+    JobMemory, LanesRan, MachineMemory, MachineSpent, SlotWaits, Waits, WaitsForRoom, machine_spent,
+};
 pub use crate::measured::Measured;
 pub use crate::offered::{OfferKind, OfferUse, OfferedReport};
 pub use crate::offered_commands::{OFFERED_COMMAND_IN_SHELL, OfferedCommandUse};

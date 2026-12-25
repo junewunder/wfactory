@@ -378,6 +378,7 @@ mod tests {
             owner_checks: Vec::new(),
             issue_queues: Vec::new(),
             default_branch: crate::hand::DefaultBranch::default(),
+            memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             owner_jobs: Vec::new(),
             out: crate::output::Output::of(false),
         };
@@ -519,6 +520,7 @@ mod tests {
             owner_checks: Vec::new(),
             issue_queues: Vec::new(),
             default_branch: crate::hand::DefaultBranch::default(),
+            memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             owner_jobs: Vec::new(),
             out: crate::output::Output::of(false),
         };
@@ -665,6 +667,7 @@ mod tests {
             owner_checks: Vec::new(),
             issue_queues: Vec::new(),
             default_branch: crate::hand::DefaultBranch::default(),
+            memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             owner_jobs: Vec::new(),
             out: crate::output::Output::of(false),
         };

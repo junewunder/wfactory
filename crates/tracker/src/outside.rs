@@ -211,6 +211,17 @@ pub fn under_key(conn: &Connection, key: &str, now: Timestamp) -> Result<UnderKe
     })
 }
 
+pub fn last_unit_under(conn: &Connection, key: &str) -> Result<Option<Unit>, Error> {
+    let id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM unit WHERE key = :key ORDER BY id DESC LIMIT 1",
+            named_params! {":key": key},
+            |row| row.get(0),
+        )
+        .optional()?;
+    id.map(|id| load(conn, UnitId(id))).transpose()
+}
+
 fn found_under(conn: &Connection, key: &str, now: Timestamp) -> Result<Found, Error> {
     let open: Option<(i64, String, bool)> = conn
         .query_row(

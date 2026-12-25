@@ -1,6 +1,8 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod asked_for;
 mod awake;
+mod backup;
 mod cache_view;
 mod changes;
 mod checkout_files;
@@ -50,6 +52,7 @@ mod update;
 mod usage;
 mod verified;
 mod way_back;
+mod wf_source;
 
 use std::path::Path;
 use std::process::ExitCode;

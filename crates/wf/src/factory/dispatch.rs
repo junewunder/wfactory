@@ -8,7 +8,7 @@ use jiff::Timestamp;
 
 use super::Factory;
 use super::news::attend;
-use super::run_changes::{grant, resize};
+use super::run_changes::{go_on, grant, hold, resize};
 use crate::cli::{FactoryCli, FactoryCommand, Global};
 use crate::hand::Hand;
 use crate::output::{self, Output};
@@ -206,6 +206,16 @@ impl Factory {
                     self.down(&crate::up::systemd(), args, &acting, state_dir, clock, out)
                 })
             }
+            FactoryCommand::Hold(args) => {
+                crate::run(&cli.global, "hold", |state_dir, clock, out| {
+                    hold(args, &acting, state_dir, clock, out)
+                })
+            }
+            FactoryCommand::GoOn { .. } => {
+                crate::run(&cli.global, "go-on", |state_dir, clock, out| {
+                    go_on(&acting, state_dir, clock, out)
+                })
+            }
             FactoryCommand::Clean(args) => {
                 crate::run(&cli.global, "clean", |state_dir, clock, out| {
                     let root = crate::logging::main_checkout().context(
@@ -216,7 +226,17 @@ impl Factory {
                     Ok(ExitCode::SUCCESS)
                 })
             }
+            FactoryCommand::Backup { dir } => {
+                crate::run(&cli.global, "backup", |state_dir, clock, out| {
+                    self.back_up(&os::Systemd::new(), dir, state_dir, clock(), out)
+                })
+            }
             FactoryCommand::Status(args) => self.answers_status(args, &cli.global),
+            FactoryCommand::Unapproved(args) => {
+                crate::run(&cli.global, "unapproved", |state_dir, clock, out| {
+                    self.unapproved(args, state_dir, clock, out)
+                })
+            }
             FactoryCommand::Attend { name } => {
                 crate::run(&cli.global, "attend", |state_dir, clock, out| {
                     attend(name, state_dir, clock, out)
@@ -307,6 +327,7 @@ impl Factory {
             scopes: self.scoped.clone(),
             owner_checks: self.owner_checks.clone(),
             default_branch: self.default_branch(),
+            memory_reserve: *self.memory_reserve,
             owner_jobs: self.owner_jobs.clone(),
             issue_queues: self.issue_queues(),
             out,

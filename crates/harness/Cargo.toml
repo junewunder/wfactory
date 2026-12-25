@@ -39,6 +39,7 @@ uuid.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
+store = { workspace = true, features = ["older-stores"] }
 synthetic.workspace = true
 tempfile.workspace = true
 test-github.workspace = true
