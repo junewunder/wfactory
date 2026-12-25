@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use experiments::{FrictionCount, Record};
-use mining::{FrictionName, StateLog};
+use mining::FrictionName;
 use wf::anyhow::{Context, Result};
 
 pub fn targeted_by(experiment: &Record) -> Result<Option<FrictionName>> {
@@ -20,8 +20,8 @@ pub fn targeted_by(experiment: &Record) -> Result<Option<FrictionName>> {
 }
 
 pub fn count(trials_own_state_dir: &Path, friction: &FrictionName) -> FrictionCount {
-    let counted =
-        StateLog::open(trials_own_state_dir).and_then(|log| log.count_in_worker_sessions(friction));
+    let counted = crate::friction_log::open(trials_own_state_dir)
+        .and_then(|log| log.count_in_worker_sessions(friction));
     let count = match counted {
         Ok(counted) => FrictionCount {
             matching: counted.matching.map(|it| it as u64),

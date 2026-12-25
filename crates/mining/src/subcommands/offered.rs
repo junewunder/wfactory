@@ -5,8 +5,7 @@ use clap::{Arg, ArgMatches, Command};
 use jiff::SignedDuration;
 use wf::Hand;
 
-use crate::calls::StateLog;
-use crate::command::Subcommand;
+use crate::command::{InThisFactory, Subcommand};
 
 pub const SUBCOMMAND: Subcommand = Subcommand { declare, run };
 
@@ -29,8 +28,8 @@ fn declare() -> Command {
         )
 }
 
-fn run(asked: &ArgMatches, _: &[String], hand: &mut Hand<'_>) -> anyhow::Result<()> {
-    let log = StateLog::open(hand.state_dir())?;
+fn run(asked: &ArgMatches, here: &InThisFactory, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    let log = here.log(hand)?;
     let since = asked.get_one::<SignedDuration>("since").copied();
     let since_micros = wf::since_micros(hand.now(), since)?;
     let min_sessions = asked

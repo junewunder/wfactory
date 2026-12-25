@@ -4,8 +4,7 @@ use anyhow::Context;
 use clap::{Arg, ArgGroup, ArgMatches, Command};
 use wf::Hand;
 
-use crate::calls::StateLog;
-use crate::command::Subcommand;
+use crate::command::{InThisFactory, Subcommand};
 use crate::comparison::{Asked, Period, Sides, ToolName, parse_friction};
 use crate::count::FrictionName;
 use crate::picked::{picked_calls, sessions_arg};
@@ -64,10 +63,10 @@ fn declare() -> Command {
         .arg(sessions_arg())
 }
 
-fn run(asked: &ArgMatches, owner_jobs: &[String], hand: &mut Hand<'_>) -> anyhow::Result<()> {
-    let log = StateLog::open(hand.state_dir())?;
+fn run(asked: &ArgMatches, here: &InThisFactory, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    let log = here.log(hand)?;
     let found = log.compare_in(
-        &picked_calls(asked, &log, None, owner_jobs, hand)?,
+        &picked_calls(asked, &log, None, &here.owner_jobs, hand)?,
         &asked_to_compare(asked)?,
     )?;
     hand.show(&found.human(), &serde_json::to_value(&found)?)

@@ -1,13 +1,9 @@
-use std::collections::BTreeSet;
-
 use lane::{GithubRead, IssueRef};
 use serde::Deserialize;
 use wf::report::shell::Simple;
 use wf::report::{READ_TOOL, read_path};
 
 use crate::calls::{Call, Calls};
-
-pub const ASSIGNMENT_FILES: [&str; 2] = ["assignment.json", "issue.json"];
 
 const SEARCHES_A_FILE: [&str; 4] = ["jq", "grep", "rg", "awk"];
 const GH_FLAGS_WITH_A_VALUE: [&str; 5] = ["--json", "-q", "--jq", "-t", "--template"];
@@ -35,24 +31,105 @@ impl ViewedIssue {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum AssignmentFiles {
+    #[default]
+    EveryGathered,
+    Named(Vec<String>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Part {
+    Whole,
+    File(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Fetched {
+    unit: i64,
+    part: Part,
+}
+
+impl AssignmentFiles {
+    pub fn named(names: &[String]) -> AssignmentFiles {
+        if names.is_empty() {
+            return AssignmentFiles::EveryGathered;
+        }
+        AssignmentFiles::Named(names.to_vec())
+    }
+
+    fn part(&self, name: &str) -> Option<Part> {
+        match self {
+            AssignmentFiles::EveryGathered => {
+                (!name.is_empty()).then(|| Part::File(name.to_owned()))
+            }
+            AssignmentFiles::Named(names) => names
+                .iter()
+                .any(|named| named == name)
+                .then_some(Part::Whole),
+        }
+    }
+
+    fn part_at(&self, path: &str) -> Option<Part> {
+        let name = path.strip_prefix(lane::GATHERED_DIR)?.strip_prefix('/')?;
+        self.part(name)
+    }
+
+    fn parts_in_code(&self, code: &str) -> Vec<Part> {
+        let gathered = format!("{}/", lane::GATHERED_DIR);
+        let after = || code.split(gathered.as_str()).skip(1);
+        match self {
+            AssignmentFiles::EveryGathered => after()
+                .filter_map(|rest| rest.split(ends_a_path).next())
+                .filter_map(|name| self.part(name))
+                .collect(),
+            AssignmentFiles::Named(names) => after()
+                .any(|rest| names.iter().any(|name| rest.starts_with(name.as_str())))
+                .then_some(Part::Whole)
+                .into_iter()
+                .collect(),
+        }
+    }
+}
+
+fn ends_a_path(letter: char) -> bool {
+    letter.is_whitespace() || "'\"`()[]{},;:|&<>\\".contains(letter)
+}
+
+impl Fetched {
+    fn again(&self, earlier: &Fetched) -> bool {
+        self.unit == earlier.unit
+            && (self.part == earlier.part
+                || self.part == Part::Whole
+                || earlier.part == Part::Whole)
+    }
+}
+
 pub(crate) fn rereads<'a>(calls: &Calls, before_first_edit: &[&'a Call]) -> Vec<&'a Call> {
-    let mut read = BTreeSet::new();
+    let mut read: Vec<Fetched> = Vec::new();
     before_first_edit
         .iter()
         .copied()
         .filter(|call| {
-            let mut units = units_whose_assignment_is_read(calls, call);
-            let read_before = !units.is_disjoint(&read);
-            read.append(&mut units);
+            let fetched = assignments_fetched(calls, call);
+            let read_before = fetched
+                .iter()
+                .any(|fetched| read.iter().any(|earlier| fetched.again(earlier)));
+            read.extend(fetched);
             read_before
         })
         .collect()
 }
 
-fn units_whose_assignment_is_read(calls: &Calls, call: &Call) -> BTreeSet<i64> {
+fn assignments_fetched(calls: &Calls, call: &Call) -> Vec<Fetched> {
+    let whole = |unit| Fetched {
+        unit,
+        part: Part::Whole,
+    };
+    let of_the_unit_held = |part| call.unit_held.map(|unit| Fetched { unit, part });
     let tool = call.logged.tool.as_str();
     if tool == lane::served_name(lane::READ_INPUTS_TOOL) {
-        return call.unit_held.into_iter().collect();
+        return call.unit_held.map(whole).into_iter().collect();
     }
     let units = calls.units_of(call.session);
     let unit_of = |is_the_one: &dyn Fn(&IssueRef) -> bool| {
@@ -67,43 +144,46 @@ fn units_whose_assignment_is_read(calls: &Calls, call: &Call) -> BTreeSet<i64> {
             .ok()
             .filter(|asked: &GithubReadInput| asked.kind == GithubRead::Issue)
             .and_then(|asked| unit_of(&|issue| issue.number == asked.number))
+            .map(whole)
             .into_iter()
             .collect();
     }
     if tool == READ_TOOL {
         return read_path(&call.logged.input)
-            .filter(|path| is_the_gathered_file(calls, call, path))
-            .and(call.unit_held)
+            .and_then(|path| gathered_part(calls, call, &path))
+            .and_then(of_the_unit_held)
             .into_iter()
             .collect();
     }
     call.pipelines_besides_submit
         .iter()
         .flat_map(|pipeline| &pipeline.commands)
-        .filter_map(|simple| {
-            if reads_the_gathered_file(calls, call, simple) {
-                return call.unit_held;
+        .flat_map(|simple| {
+            let viewed = || {
+                let viewed = issue_viewed(&simple.program_and_arguments())?;
+                unit_of(&|issue| viewed.is(issue)).map(whole)
+            };
+            let parts = gathered_parts_read(calls, call, simple);
+            if parts.is_empty() {
+                return viewed().into_iter().collect();
             }
-            let viewed = issue_viewed(&simple.program_and_arguments())?;
-            unit_of(&|issue| viewed.is(issue))
+            parts
+                .into_iter()
+                .filter_map(of_the_unit_held)
+                .collect::<Vec<_>>()
         })
         .collect()
 }
 
-fn is_the_gathered_file(calls: &Calls, call: &Call, path: &str) -> bool {
-    let path = calls.in_work_tree(call, path);
-    ASSIGNMENT_FILES
-        .iter()
-        .any(|name| path == format!("{}/{name}", lane::GATHERED_DIR))
+fn gathered_part(calls: &Calls, call: &Call, path: &str) -> Option<Part> {
+    calls
+        .assignment_files
+        .part_at(&calls.in_work_tree(call, path))
 }
 
-fn reads_the_gathered_file(calls: &Calls, call: &Call, simple: &Simple) -> bool {
+fn gathered_parts_read(calls: &Calls, call: &Call, simple: &Simple) -> Vec<Part> {
     if let Some(script) = simple.inline_script() {
-        return ASSIGNMENT_FILES.iter().any(|name| {
-            script
-                .code
-                .contains(&format!("{}/{name}", lane::GATHERED_DIR))
-        });
+        return calls.assignment_files.parts_in_code(&script.code);
     }
     let words = simple.program_and_arguments();
     let searched = match words.split_first() {
@@ -115,7 +195,8 @@ fn reads_the_gathered_file(calls: &Calls, call: &Call, simple: &Simple) -> bool 
         .iter()
         .map(String::as_str)
         .chain(searched.iter().copied())
-        .any(|path| is_the_gathered_file(calls, call, path))
+        .filter_map(|path| gathered_part(calls, call, path))
+        .collect()
 }
 
 fn issue_viewed(words: &[&str]) -> Option<ViewedIssue> {

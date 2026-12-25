@@ -32,6 +32,8 @@ fn main() -> ExitCode {
             SignedDuration::from_secs(30),
             toy::file_unwritten,
         );
+    let factory = cost::register(factory);
+    let factory = mining::register(factory);
     let factory = match std::env::var(toy::SCOPES_ENV) {
         Ok(on) => match with_scopes(factory) {
             Ok(scoped) => scoped.env(toy::SCOPES_ENV, &on),
