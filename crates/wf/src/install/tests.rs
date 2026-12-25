@@ -1,4 +1,5 @@
 mod apps;
+mod asks;
 mod codex_config;
 mod mcp_json;
 mod pinned;
@@ -1597,7 +1598,7 @@ fn the_codex_definition_is_the_same_everywhere_since_a_change_asks_every_person_
         let again = gbaa().write_mcp_json(dir.path()).unwrap();
         assert_eq!(codex_hooks_done(&again), Some(Written::Unchanged));
         for said in [installed.human(), again.human()] {
-            for step in [CODEX_HOOKS, "trust the project and the hooks", "/hooks"] {
+            for step in [CODEX_HOOKS, "whether to trust the folder", "/hooks"] {
                 assert!(said.contains(step), "say {step}: {said}");
             }
         }

@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use super::super::asks::{self, Asks};
 use super::super::codex_entry::longer_than_any_wait;
 use super::super::hooks::HookFile;
 use super::{AgentApp, App, Install, MCP_SERVER, Shape, Variable};
@@ -82,6 +83,10 @@ impl AgentApp for OpenCode {
 
     fn tried_in_a_real_session(&self) -> bool {
         false
+    }
+
+    fn asks(&self) -> Asks {
+        asks::OPENCODE
     }
 }
 

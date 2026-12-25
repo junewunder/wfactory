@@ -4,6 +4,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{App, Call, Ended, Event, Heard, Moment, StartedBy, Step, WayBackToTools};
+use crate::install::asks::CLAUDE_CODE;
 
 #[derive(Deserialize)]
 struct Input {
@@ -82,7 +83,7 @@ impl From<Source> for StartedBy {
 
 pub const WAY_BACK_TO_ITS_TOOLS: WayBackToTools = WayBackToTools {
     after_a_loss: "Reconnect the server wf under /mcp, or start a new session",
-    to_be_asked_for_approval: "Approve or reconnect the server wf under /mcp; if it is not listed there, run `claude mcp reset-project-choices` in this checkout and start a new session, which asks again",
+    to_be_asked_for_approval: CLAUDE_CODE.after_a_no,
 };
 const SHELL: &str = "Bash";
 const CHANGE_NOTHING_A_COMMAND_DOES: [&str; 2] = ["description", "timeout"];

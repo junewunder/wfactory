@@ -8,6 +8,7 @@ use anyhow::Context;
 use serde::Serialize;
 use serde_json::Value;
 
+use super::asks::Asks;
 use super::codex_entry::is_in_or_linked_from;
 use super::hooks::HookFile;
 use super::json_in_place::{Form, Unfit};
@@ -33,6 +34,7 @@ pub(super) trait AgentApp {
     fn hooks(&self, install: &Install) -> Option<HookFile>;
     fn to_know_of_its_hooks(&self) -> &'static str;
     fn tried_in_a_real_session(&self) -> bool;
+    fn asks(&self) -> Asks;
 }
 
 pub(super) struct Shape {
@@ -56,6 +58,10 @@ pub(super) struct PlannedFor {
 }
 
 impl PlannedFor {
+    pub(super) fn asks(&self) -> Asks {
+        self.app.asks()
+    }
+
     pub(super) fn installed(self) -> AppInstalled {
         AppInstalled {
             app: self.app.name(),

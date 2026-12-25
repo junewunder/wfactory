@@ -177,7 +177,7 @@ fn codex_gets_its_entry_when_named_and_status_says_when_it_differs_but_never_a_p
     assert!(!config.exists());
     let named = toy(&repo, home.path(), &["mcp", "--install", "--app", "codex"]);
     assert!(
-        said(&named).contains("Codex asks each person once whether to trust the project"),
+        said(&named).contains("What Codex asks you before the harness works"),
         "{}",
         said(&named)
     );
