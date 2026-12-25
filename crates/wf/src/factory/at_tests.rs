@@ -161,6 +161,7 @@ impl Night {
         let landers = crate::status::Landers {
             branch: "main",
             scopes: None,
+            landing_limit: lane::LANDING_LIMIT,
         };
         crate::status::status(&mut store, &self.os, self.clock.now(), None, &landers, None).unwrap()
     }

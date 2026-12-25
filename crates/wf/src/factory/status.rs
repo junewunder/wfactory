@@ -92,6 +92,7 @@ impl Factory {
             &crate::status::Landers {
                 branch: &self.branch,
                 scopes: self.scoped.as_ref(),
+                landing_limit: self.landing_limit(),
             },
             build.as_ref(),
         )?;

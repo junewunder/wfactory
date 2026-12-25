@@ -376,10 +376,11 @@ impl FakeGh {
         let at = self.state.join("statuses").join(head);
         std::fs::create_dir_all(&at).unwrap();
         let state = state.to_uppercase();
+        let now = self.clock.now();
         std::fs::write(
             at.join(context.replace('/', "-")),
             format!(
-                r#"{{"__typename":"StatusContext","context":"{context}","state":"{state}","targetUrl":""}}"#
+                r#"{{"__typename":"StatusContext","context":"{context}","state":"{state}","targetUrl":"","startedAt":"{now}"}}"#
             ),
         )
         .unwrap();

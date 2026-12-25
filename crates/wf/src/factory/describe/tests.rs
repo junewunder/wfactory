@@ -154,6 +154,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("stack_lander_keeps", |f| {
         f.stack_lander_keeps_at_most(87 << 30)
     }),
+    ("stack_lander_waits_for_company", |f| {
+        f.stack_lander_waits_for_company(SignedDuration::from_mins(94))
+    }),
     ("stack_lander_resolvers", |f| {
         f.stack_lander_resolves_with(vec![
             lane::Resolver::new("list", ["list.txt"], |_, _| Ok(())).unwrap(),

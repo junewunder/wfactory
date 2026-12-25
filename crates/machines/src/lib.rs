@@ -110,6 +110,7 @@ machines! {
     pub mod run_finish;
     pub mod migration_route;
     pub mod stack_check;
+    pub mod company_wait;
     pub mod failed_stack;
     pub mod conflict;
     pub mod kept_still;

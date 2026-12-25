@@ -1,0 +1,6 @@
+stateDiagram-v2
+    [*] --> none_waits
+    none_waits --> waits: wait_alone
+    waits --> waits: wait_alone
+    waits --> none_waits: over
+    waits --> none_waits: lander_ended

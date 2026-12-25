@@ -417,6 +417,15 @@ impl Factory {
                 bytes,
             ),
             limit(
+                "stack_lander_waits_for_company",
+                "longest time a lone finished change waits for another before its full check",
+                &self.stack_lander_waits_for_company,
+                |at_most| match at_most {
+                    Some(at_most) => time(at_most),
+                    None => Amount::Whether(false),
+                },
+            ),
+            limit(
                 "hook_limits.session_starts",
                 "time all hook handlers get together when a session starts",
                 &self.hook_limits,

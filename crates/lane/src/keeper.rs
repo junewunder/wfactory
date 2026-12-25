@@ -238,6 +238,7 @@ pub struct Keeper<'a> {
     keepers: WatchesKeepers<'a>,
     manager: WatchesManager,
     merge_looks: Option<MergeLooks>,
+    landing_limit: SignedDuration,
 }
 
 #[derive(Debug, Default)]
@@ -355,7 +356,13 @@ impl<'a> Keeper<'a> {
             keepers: WatchesKeepers::default(),
             manager: WatchesManager::default(),
             merge_looks: None,
+            landing_limit: crate::LANDING_LIMIT,
         }
+    }
+
+    pub fn landings_stall_after(mut self, limit: SignedDuration) -> Keeper<'a> {
+        self.landing_limit = limit;
+        self
     }
 
     pub fn with_scopes(mut self, scopes: Option<&'a Scopes>) -> Keeper<'a> {
@@ -480,7 +487,9 @@ impl<'a> Keeper<'a> {
             ControlFlow::Continue(wanted) => wanted,
             ControlFlow::Break(ended) => return Ok(ended),
         };
-        if let Err(why) = crate::landing_watch::watch_landings(self.store, &run, now) {
+        if let Err(why) =
+            crate::landing_watch::watch_landings(self.store, &run, self.landing_limit, now)
+        {
             tracing::warn!(name: "keeper.landings_unread", run = run.id.0, why = %why, "keeper.landings_unread");
         }
         if let Err(why) = crate::overload_watch::watch_load(self.store, self.os, &run, now) {

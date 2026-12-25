@@ -1,0 +1,2 @@
+What changed: Factory::stack_lander_waits_for_company(at_most) is new and off unless called. With it the stack lander starts a full check once two changes that merge cleanly are ready, or once the oldest has been ready for at_most. status names the change that waits and until when, in waits_for_company. Late and stalled landings are told that much later, so that the wait does not count.
+What to do: Nothing, a factory that does not call it lands as before.

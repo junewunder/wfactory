@@ -57,7 +57,8 @@ impl Factory {
         let state_dir = std::path::absolute(state_dir)?;
         let mut lander = self
             .lander_of_stacks(root.clone(), &state_dir, gate_status)
-            .most(args.most);
+            .most(args.most)
+            .a_lone_change_waits(self.stack_lander_waits_for_company.filter(|_| !args.once));
         let beside = self
             .settles_conflicts(&root, &state_dir, gate_status)?
             .filter(|_| !args.once)
@@ -128,6 +129,10 @@ impl Factory {
             env: self.passed_env(),
             poll: *self.poll,
         }))
+    }
+
+    pub(super) fn landing_limit(&self) -> jiff::SignedDuration {
+        lane::landing_limit(*self.stack_lander_waits_for_company)
     }
 
     fn stack_lander_policy(&self) -> jobs::Policy {

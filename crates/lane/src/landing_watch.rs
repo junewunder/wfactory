@@ -1,4 +1,4 @@
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
 use machines::unit::{Event, State};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -7,7 +7,7 @@ use tracker::{LandingWatch, PULL_REQUEST_LANDED_STEP, Run, StalledLanding, WAIT_
 
 use crate::Error;
 use crate::pull_request::STACK_LANDER_PR_PROBE;
-use crate::unlanded::{LANDING_LIMIT, Unlanded, not_over, unlanded};
+use crate::unlanded::{Unlanded, not_over, unlanded};
 
 const RUN_KEEPS_THE_STACK_LANDER: &str = "the run keeps the stack lander itself now";
 const NOTHING_WAITS: &str = "no late pull request is left for a stack lander";
@@ -62,10 +62,14 @@ const WAITED_FOR_THE_STACK_LANDER: &str = "
         AND json_extract(thing.value, '$.probe.name') = ?3
         AND json_extract(thing.value, '$.probe.arg') GLOB ?4 || '@*')";
 
-fn a_late_one_is_left_for_the_stack_lander(store: &Store, now: Timestamp) -> Result<bool, Error> {
+fn a_late_one_is_left_for_the_stack_lander(
+    store: &Store,
+    limit: SignedDuration,
+    now: Timestamp,
+) -> Result<bool, Error> {
     let conn = store.sql()?;
     for passed in not_over(store)? {
-        if now.duration_since(passed.could_land_since()) >= LANDING_LIMIT
+        if now.duration_since(passed.could_land_since()) >= limit
             && conn
                 .prepare_cached(WAITED_FOR_THE_STACK_LANDER)?
                 .query_row(
@@ -133,21 +137,26 @@ fn time(table: &'static str, column: &'static str, millis: i64) -> Result<Timest
     )
 }
 
-fn says(waiting: &[ForTheStackLander], oldest: &Unlanded) -> String {
+fn says(waiting: &[ForTheStackLander], oldest: &Unlanded, limit: SignedDuration) -> String {
     let wait = match waiting.len() {
         1 => String::from("1 finished pull request was waiting"),
         n => format!("{n} finished pull requests were waiting"),
     };
     format!(
         "after {} minutes with none landed, {wait} for a stack lander, the oldest #{} {:?} (unit {}). This run keeps no stack lander: check that the machine whose run does is awake and on the network, and that its stack lander is up and not stuck.",
-        LANDING_LIMIT.as_mins(),
+        limit.as_mins(),
         oldest.pull_request,
         oldest.title,
         oldest.unit
     )
 }
 
-pub(crate) fn watch_landings(store: &mut Store, run: &Run, now: Timestamp) -> Result<(), Error> {
+pub(crate) fn watch_landings(
+    store: &mut Store,
+    run: &Run,
+    limit: SignedDuration,
+    now: Timestamp,
+) -> Result<(), Error> {
     let stalled = tracker::stalled_landing(store.sql()?, run.id)?;
     if run.stack_lander {
         if stalled.is_some() {
@@ -160,7 +169,8 @@ pub(crate) fn watch_landings(store: &mut Store, run: &Run, now: Timestamp) -> Re
     if let Some(stalled) = stalled {
         if landed.is_some_and(|landed| landed > stalled.since) {
             LandingWatch::new(store).resume(run.id, ONE_LANDED, now)?;
-        } else if waiting.is_empty() && !a_late_one_is_left_for_the_stack_lander(store, now)? {
+        } else if waiting.is_empty() && !a_late_one_is_left_for_the_stack_lander(store, limit, now)?
+        {
             LandingWatch::new(store).resume(run.id, NOTHING_WAITS, now)?;
         }
         return Ok(());
@@ -176,10 +186,10 @@ pub(crate) fn watch_landings(store: &mut Store, run: &Run, now: Timestamp) -> Re
     let known_not_landed = asked.peek().is_some()
         && asked.all(|one| {
             one.not_merged_at
-                .is_some_and(|at| at.duration_since(since) >= LANDING_LIMIT)
+                .is_some_and(|at| at.duration_since(since) >= limit)
         });
     if known_not_landed {
-        let says = says(&waiting, oldest);
+        let says = says(&waiting, oldest, limit);
         LandingWatch::new(store).stall(run.id, &StalledLanding { since, says }, now)?;
     }
     Ok(())

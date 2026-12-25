@@ -31,6 +31,7 @@ fn at_8_percent(plans: &[lane::Plan]) -> impl Iterator<Item = lane::PlanWithLeve
 const NO_SCOPES: Landers<'static> = Landers {
     branch: "main",
     scopes: None,
+    landing_limit: lane::LANDING_LIMIT,
 };
 const TTL: SignedDuration = SignedDuration::from_hours(2);
 const WAIT: SignedDuration = SignedDuration::from_mins(5);
@@ -562,6 +563,7 @@ fn with_scopes_status_shows_the_shared_lander_each_scope_lander_with_work_or_lef
         &Landers {
             branch: "main",
             scopes: Some(&scopes),
+            landing_limit: lane::LANDING_LIMIT,
         },
         None,
     )
@@ -725,6 +727,7 @@ fn status_shows_a_running_scope_lander_even_after_its_queue_empties() {
         &Landers {
             branch: "main",
             scopes: Some(&zelda_and_link()),
+            landing_limit: lane::LANDING_LIMIT,
         },
         None,
     )
@@ -4501,6 +4504,47 @@ fn a_stall_is_over_once_the_late_pull_request_it_told_of_is_over() {
         None,
         "the one left never waited for a stack lander"
     );
+}
+
+#[test]
+fn the_time_a_lone_change_may_wait_for_company_does_not_count_as_a_stall() {
+    const COMPANY: SignedDuration = SignedDuration::from_mins(10);
+    let limit = lane::landing_limit(Some(COMPANY));
+    assert_eq!(limit, lane::LANDING_LIMIT + COMPANY);
+    assert_eq!(lane::landing_limit(None), lane::LANDING_LIMIT);
+    let landers = Landers {
+        landing_limit: limit,
+        ..NO_SCOPES
+    };
+    let db = Db::new();
+    let mut store = db.store();
+    let os = members_that_keep_running();
+    up(&mut store, 0);
+    let probe = lane::STACK_LANDER_PR_PROBE;
+    let (unit, _) = passes_and_waits(&mut store, "Repair parser", probe, 10);
+    let company = 10 + LATE + COMPANY.as_secs();
+    for (second, stalls) in [(company - 1, false), (company, true)] {
+        asked_github(&store, unit, probe, None, second);
+        let clock = VirtualClock::new(at(second));
+        let output = db.path.with_file_name("jobs");
+        let build = os::Build::of(b"the build this test runs");
+        let launch = |_: lane::Member, _: &tracker::Run| job_request("member", "/", &output);
+        let installed = |_: &Path| Ok(build.clone());
+        lane::Keeper::new(&mut store, &os, &clock, &launch, build.clone(), &installed)
+            .landings_stall_after(limit)
+            .keep(&mut || Ok(()))
+            .unwrap();
+        let shown = status(&mut store, &os, at(second), None, &landers, None).unwrap();
+        let late = shown
+            .faults
+            .iter()
+            .any(|fault| fault.key == "finished_not_landing:7");
+        assert_eq!(
+            (shown.landing_stalled.is_some(), late),
+            (stalls, stalls),
+            "{second}"
+        );
+    }
 }
 
 #[test]

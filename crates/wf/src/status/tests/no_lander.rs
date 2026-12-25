@@ -85,6 +85,7 @@ fn a_lander_of_another_branch_or_scope_does_not_hide_a_unit_that_waits() {
     let landers = Landers {
         branch: "main",
         scopes: Some(&scopes),
+        landing_limit: lane::LANDING_LIMIT,
     };
     let state_dir = store.state_dir().to_path_buf();
     let _elsewhere = lane::hold_lander(&state_dir, "release", Some("link")).unwrap();
@@ -120,6 +121,7 @@ fn an_open_run_starts_its_landers_so_only_one_left_down_waits_on_the_owner() {
     let landers = Landers {
         branch: "main",
         scopes: Some(&scopes),
+        landing_limit: lane::LANDING_LIMIT,
     };
     assert!(waiting(&shown(&mut store, &landers)).is_empty());
 

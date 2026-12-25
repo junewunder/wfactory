@@ -47,6 +47,7 @@ impl Fault {
 #[derive(Debug)]
 pub(super) struct Evidence {
     pub(super) now: Timestamp,
+    landing_limit: SignedDuration,
     pub(super) github_since: Option<Timestamp>,
     pub(super) outage_since: Option<Timestamp>,
     pub(super) sign_ins_refused: Vec<(lane::Plan, lane::SignInRefused)>,
@@ -74,6 +75,7 @@ impl Evidence {
         store: &mut Store,
         os: &dyn Os,
         now: Timestamp,
+        landing_limit: SignedDuration,
         run: Option<&Run>,
         owner: &NeedsTheOwner,
         disk: &jobs::DiskSpace,
@@ -111,7 +113,7 @@ impl Evidence {
         }
         let mut late_and_not_over = lane::not_over(store)?;
         late_and_not_over
-            .retain(|passed| now.duration_since(passed.could_land_since()) >= lane::LANDING_LIMIT);
+            .retain(|passed| now.duration_since(passed.could_land_since()) >= landing_limit);
         let last_landing = match late_and_not_over.as_slice() {
             [] => None,
             _ => lane::last_landing_of_any(store)?,
@@ -171,6 +173,7 @@ impl Evidence {
         );
         Ok(Self {
             now,
+            landing_limit,
             github_since: None,
             outage_since: None,
             sign_ins_refused: Vec::new(),
@@ -414,7 +417,7 @@ pub(super) fn not_over(status: &Status) -> Vec<String> {
     let landing_may_still_be_stopped = !evidence.late_and_not_over.is_empty()
         && evidence
             .last_landing
-            .is_none_or(|at| evidence.now.duration_since(at) >= lane::LANDING_LIMIT);
+            .is_none_or(|at| evidence.now.duration_since(at) >= evidence.landing_limit);
     evidence
         .late_and_not_over
         .iter()
@@ -550,7 +553,7 @@ fn late(evidence: &Evidence) -> impl Iterator<Item = &lane::Unlanded> {
     evidence.unlanded.iter().filter(|unit| {
         unit.seen_unlanded_at
             .duration_since(unit.could_land_since())
-            >= lane::LANDING_LIMIT
+            >= evidence.landing_limit
     })
 }
 
@@ -612,7 +615,7 @@ fn finished_not_landing(status: &Status) -> Vec<Fault> {
                     unit.pull_request,
                     unit.title,
                     unit.unit,
-                    lane::LANDING_LIMIT.as_mins(),
+                    status.evidence.landing_limit.as_mins(),
                     unit.sent_back,
                 ),
             }
@@ -632,7 +635,9 @@ fn landing_stopped(status: &Status) -> Option<Fault> {
     let (since, unit) = late(evidence)
         .filter(|unit| landed_since_it_passed(evidence, unit))
         .map(|unit| (landed.max(unit.waits_since).max(run.started_at), unit))
-        .filter(|(since, unit)| unit.seen_unlanded_at.duration_since(*since) >= lane::LANDING_LIMIT)
+        .filter(|(since, unit)| {
+            unit.seen_unlanded_at.duration_since(*since) >= evidence.landing_limit
+        })
         .min_by_key(|(since, unit)| (unit.no_check.is_some(), *since))?;
     Some(Fault {
         key: LANDING_STOPPED.into(),
@@ -642,7 +647,7 @@ fn landing_stopped(status: &Status) -> Option<Fault> {
             unit.pull_request,
             unit.title,
             unit.unit,
-            lane::LANDING_LIMIT.as_mins(),
+            evidence.landing_limit.as_mins(),
             add_the_missing_check(unit).unwrap_or_else(|| check_the_lander(status).to_owned())
         ),
     })
