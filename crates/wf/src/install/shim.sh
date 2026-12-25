@@ -10,6 +10,20 @@ top=$(git rev-parse --show-toplevel 2>/dev/null) || {
 }
 
 @WHOSE@
+if [ "$1" = --running ]; then
+  shift
+  main=$(main_checkout)
+  if [ "$(whose "$main")" = own ] || brings_no_copies "$main"; then
+    IFS='
+'
+    for built in $(ls -t "$main"/.wf/run/*/@BIN@ 2>/dev/null); do
+      exec "$built" "$@"
+    done
+  fi
+  echo "@NAME@: no run has a copy of the factory under ${main:-$top}/.wf/run: start one with @NAME@ up, or leave out --running to build and run this checkout's factory" >&2
+  exit 1
+fi
+
 holds=$(whose "$top")
 if [ "$holds" != own ]; then
   main=$(main_checkout)

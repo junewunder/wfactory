@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use mining::{FrictionName, StateLog, friction};
+use mining::{FrictionName, StateLog, friction_and_the_everyday};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
@@ -97,7 +97,7 @@ fn logged(titles: &[&str], sessions: &[Ran]) -> (tempfile::TempDir, StateLog) {
 }
 
 fn name_of(log: &StateLog, title: &str) -> FrictionName {
-    let listed = friction(&log.calls(None, &[]).unwrap());
+    let listed = friction_and_the_everyday(&log.calls(None, &[]).unwrap());
     let found = listed.friction.iter().find(|found| found.title == title);
     let found = found.unwrap_or_else(|| panic!("no friction titled {title} in {listed:#?}"));
     found.name.parse().unwrap()
@@ -180,7 +180,7 @@ fn no_absolute_path_and_no_quoted_text_of_a_call_is_in_any_draft() {
         ]);
     }
     let (_state, log) = logged(&TITLES, &sessions);
-    let listed = friction(&log.calls(None, &[]).unwrap()).friction;
+    let listed = friction_and_the_everyday(&log.calls(None, &[]).unwrap()).friction;
     let titles: Vec<&str> = listed.iter().map(|found| found.title.as_str()).collect();
     for expected in [
         private_file.as_str(),
