@@ -73,6 +73,7 @@ fn call_off(harness: &Harness, id: UnitId, to: State) -> Unit {
     let now = harness.clock.now();
     match to {
         State::Dropped => tracker.drop_unit(id, WRONG_TRACK, now).unwrap(),
+        State::Queued => tracker.requeue(id, WRONG_TRACK, now).unwrap(),
         _ => tracker.park(id, WRONG_TRACK, now).unwrap(),
     }
 }
@@ -89,6 +90,7 @@ fn called_off_at_the_first_sleep(harness: &Harness, id: UnitId, to: State) {
             let mut tracker = Tracker::new(&mut store);
             let called = match to {
                 State::Dropped => tracker.drop_unit(id, WRONG_TRACK, clock.now()),
+                State::Queued => tracker.requeue(id, WRONG_TRACK, clock.now()),
                 _ => tracker.park(id, WRONG_TRACK, clock.now()),
             };
             assert!(machines::unit::is_called_off(called.unwrap().state));
@@ -241,7 +243,7 @@ fn a_called_off_unit_whose_landing_was_recorded_is_done_when_its_lease_lapses() 
         std::panic::panic_any(support::CRASH);
     }
     support::quiet_crashes();
-    for to in [State::Parked, State::Dropped] {
+    for to in [State::Parked, State::Dropped, State::Queued] {
         let harness = Harness::new();
         let id = add(&harness, "landed");
         harness.plan(SessionPlan::done("hello, world"));
@@ -331,7 +333,7 @@ fn a_lane_killed_anywhere_settles_the_called_off_unit_when_it_comes_back() {
 
 #[test]
 fn a_called_off_unit_whose_lane_never_comes_back_ends_once_its_lease_lapses() {
-    for to in [State::Parked, State::Dropped] {
+    for to in [State::Parked, State::Dropped, State::Queued] {
         let harness = Harness::new();
         let claim = harness.claim("wrong");
         call_off(&harness, claim.unit.id, to);
@@ -346,4 +348,134 @@ fn a_called_off_unit_whose_lane_never_comes_back_ends_once_its_lease_lapses() {
             0
         );
     }
+}
+
+fn is_told_what_the_owner_said(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let said: Vec<String> = cx
+        .previous_attempt()?
+        .into_iter()
+        .flat_map(|previous| previous.owner_said)
+        .map(|said| said.note)
+        .collect();
+    let prompt = format!("{}\n{}", unit.title, said.join("\n"));
+    Ok(match cx.session(&workspace, &ask(&prompt))? {
+        lane::Said::Done { .. } => Outcome::Finished {
+            note: String::from("written"),
+        },
+        other => Outcome::Cant {
+            why: format!("the session ended {}", other.name()),
+        },
+    })
+}
+
+#[test]
+fn a_unit_requeued_at_work_is_begun_again_at_once_with_the_note_and_the_files() {
+    let harness = Harness::new();
+    let (older, wrong) = (add(&harness, "older"), add(&harness, "wrong"));
+    let now = harness.clock.now();
+    Tracker::new(&mut harness.store())
+        .prioritize(wrong, 1, now)
+        .unwrap();
+    harness.plan(runs_until_stopped("half a draft"));
+    harness.plan(SessionPlan {
+        copies: vec![(String::from("draft.txt"), String::from("whole.txt"))],
+        ..SessionPlan::done("hello, world")
+    });
+    harness.plan(SessionPlan::done("hello, world"));
+    let (db, clock) = (harness.db.clone(), harness.clock.clone());
+    let armed = AtomicBool::new(true);
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    harness.clock.on_sleep(move |_| {
+        if armed.swap(false, Ordering::SeqCst) {
+            let mut store =
+                store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
+            let mut tracker = Tracker::new(&mut store);
+            tracker.prioritize(wrong, 0, clock.now()).unwrap();
+            let called = tracker.requeue(wrong, WRONG_TRACK, clock.now()).unwrap();
+            assert_eq!(called.state, State::Requeueing);
+        }
+    });
+    let settled = work_on(&harness, &*harness.clock, is_told_what_the_owner_said);
+    let worked: Vec<(UnitId, u32)> = settled.iter().map(|one| (one.unit, one.attempt)).collect();
+    assert_eq!(worked, [(wrong, 1), (wrong, 2), (older, 1)], "{settled:?}");
+    assert!(
+        matches!(&settled[0].ended, Err(Stop::CalledOff { why }) if why.contains(WRONG_TRACK)),
+        "{settled:?}"
+    );
+    let sessions = starts_of(&harness, "claude");
+    assert!(!support::prompt_of(&sessions[0]).contains(WRONG_TRACK));
+    assert!(support::prompt_of(&sessions[1]).contains(WRONG_TRACK));
+    assert!(!support::prompt_of(&sessions[2]).contains(WRONG_TRACK));
+    assert_eq!(
+        git(
+            &harness.root,
+            &["show", &format!("{}:whole.txt", harness.branch(wrong.0))]
+        ),
+        "half a draft",
+        "the second session had the first one's file"
+    );
+    assert_eq!(
+        events(&harness, wrong),
+        [
+            Event::Claim,
+            Event::Requeue,
+            Event::Stop,
+            Event::Claim,
+            Event::Finish
+        ]
+    );
+}
+
+#[test]
+fn a_unit_requeued_at_work_as_often_as_it_has_attempts_still_has_them_all() {
+    let harness = Harness::new();
+    let id = add(&harness, "wrong");
+    let times = tracker::DEFAULT_MAX_ATTEMPTS;
+    let requeues = std::sync::atomic::AtomicU32::new(0);
+    for time in 1..=times {
+        harness.plan(runs_until_stopped(&format!("draft {time}")));
+    }
+    for _ in 1..=times {
+        harness.plan(SessionPlan::says(
+            lane::Submitted::HandsBack,
+            "ran out of road",
+        ));
+    }
+    let (db, clock) = (harness.db.clone(), harness.clock.clone());
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    harness.clock.on_sleep(move |_| {
+        let mut store = store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
+        let mut tracker = Tracker::new(&mut store);
+        if requeues.load(Ordering::SeqCst) < times
+            && tracker.show(id).unwrap().0.state == State::Claimed
+        {
+            requeues.fetch_add(1, Ordering::SeqCst);
+            tracker.requeue(id, WRONG_TRACK, clock.now()).unwrap();
+        }
+    });
+    fn hands_back(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+        let workspace = cx.workspace()?;
+        let said = cx.session(&workspace, &ask(&unit.title))?;
+        Ok(Outcome::HandedBack {
+            why: format!("the session ended {}", said.name()),
+        })
+    }
+    let settled = work_on(&harness, &*harness.clock, hands_back);
+    let called_off = settled
+        .iter()
+        .filter(|one| matches!(one.ended, Err(Stop::CalledOff { .. })))
+        .count();
+    assert_eq!(called_off, times as usize, "{settled:?}");
+    assert_eq!(
+        settled.len(),
+        2 * times as usize,
+        "each of its attempts was left to it: {settled:?}"
+    );
+    let (stuck, _) = shown(&harness, id);
+    assert_eq!((stuck.state, stuck.attempt), (State::Stuck, 2 * times));
+    assert_eq!(
+        tracker::counted_attempts(&harness.sql(), id, stuck.attempt).unwrap(),
+        times
+    );
 }

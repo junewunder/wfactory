@@ -41,6 +41,7 @@ pub(crate) fn lane_session(submitter: Submitter, may_start: Vec<Run>) -> Served 
             key: None,
             labels: Vec::new(),
             priority: 0,
+            requeued_at_work: false,
         },
         attempt: 1,
         effect: 1,

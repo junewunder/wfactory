@@ -1614,6 +1614,32 @@ fn a_requeue_has_worked_when_the_unit_finishes_or_lands_through_its_pull_request
 }
 
 #[test]
+fn a_requeue_of_a_unit_at_work_was_for_no_stick_so_news_tells_neither_that_it_worked_nor_failed() {
+    for sticks in [true, false] {
+        let db = Db::new();
+        let mut store = db.store();
+        let mut tracker = Tracker::new(&mut store);
+        let id = add(&mut tracker, "fix the parser", &[], 0);
+        let claimed = claim(&mut tracker, 1);
+        tracker.requeue(id, "look at the lexer", at(2)).unwrap();
+        tracker
+            .release(id, claimed.attempt, "stopped", at(3))
+            .unwrap();
+        let requeued = Cursor::now(store.sql().unwrap(), Cursor::START, at(3)).unwrap();
+        let mut tracker = Tracker::new(&mut store);
+        let kind = if sticks {
+            stick(&mut tracker, Cause::Unclassified, "it is ambiguous", 4);
+            NewsKind::UnitStuck
+        } else {
+            let claimed = claim(&mut tracker, 4);
+            tracker.finish(id, claimed.attempt, "", at(5)).unwrap();
+            NewsKind::Finished
+        };
+        assert_eq!(kinds_of(&moves_told(&store, requeued, 6)), [kind]);
+    }
+}
+
+#[test]
 fn a_unit_stuck_after_a_requeue_is_stuck_again_only_for_the_cause_it_had_before() {
     for (cause, kind) in [
         (Cause::Harness, NewsKind::StuckAgain),

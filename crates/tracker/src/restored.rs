@@ -59,7 +59,14 @@ fn hand_back_units(
     let mut handed_back = Vec::new();
     for unit in Tracker::new(store).list(None)? {
         let settled = match (unit.state, unit.candidate) {
-            (State::Claimed | State::Waiting | State::Parking | State::Dropping, _) => {
+            (
+                State::Claimed
+                | State::Waiting
+                | State::Parking
+                | State::Dropping
+                | State::Requeueing,
+                _,
+            ) => {
                 let mut change = store.change()?;
                 let settled = settle_carried(&mut change, unit.id, &Settles::Resumes, note, now)?;
                 change.commit()?;

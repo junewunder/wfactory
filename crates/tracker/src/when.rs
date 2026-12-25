@@ -215,6 +215,7 @@ impl Foresight<'_> {
             }),
             state @ (State::Parking
             | State::Dropping
+            | State::Requeueing
             | State::Recalling
             | State::Done
             | State::Stuck

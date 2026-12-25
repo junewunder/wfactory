@@ -456,14 +456,17 @@ fn illegal_owner_verbs_leave_no_trace() {
     let requeue_queued = tracker.requeue(queued, "", at(1)).unwrap_err();
     assert_eq!(
         requeue_queued.to_string(),
-        "unit: cannot requeue while queued"
+        format!(
+            "unit {queued} is queued, so it was not requeued and nothing was changed: it is in the queue already. `tracker note {queued} TEXT` keeps a note for its next attempt, and `tracker prioritize {queued}` moves it in the queue"
+        )
     );
-    let requeue_claimed = tracker.requeue(busy, "", at(1)).unwrap_err();
+    let requeue_claimed = tracker.requeue_by_factory(busy, "", at(1)).unwrap_err();
     let note_claimed = tracker.note(busy, "looked at it", at(1)).unwrap_err();
     assert_eq!(note_claimed.to_string(), "unit: cannot note while claimed");
-    for refused in [requeue_queued, requeue_claimed] {
-        assert!(matches!(refused, Error::Illegal(_)), "{refused:?}");
-    }
+    assert!(
+        matches!(requeue_claimed, Error::Illegal(_)),
+        "{requeue_claimed:?}"
+    );
     assert_eq!(db.transition_count(), transitions);
     assert_eq!(unit(&tracker, busy).state, State::Claimed);
 }
@@ -962,7 +965,7 @@ fn a_called_off_unit_keeps_its_holder_until_its_attempt_ends_and_that_attempt_do
         ("let go", |tracker, id| tracker.let_go(id, 1, "x", at(3))),
     ];
     for (way, settles) in ways {
-        for ends in [State::Parked, State::Dropped] {
+        for ends in [State::Parked, State::Dropped, State::Queued] {
             let db = Db::new();
             let mut store = db.store();
             let mut tracker = Tracker::new(&mut store);
@@ -970,6 +973,7 @@ fn a_called_off_unit_keeps_its_holder_until_its_attempt_ends_and_that_attempt_do
             claimed(tracker.claim("lane", TTL, at(0)).unwrap());
             let called_off = match ends {
                 State::Dropped => tracker.drop_unit(id, "wrong", at(1)),
+                State::Queued => tracker.requeue(id, "wrong", at(1)),
                 _ => tracker.park(id, "wrong", at(1)),
             }
             .unwrap();
@@ -1029,4 +1033,158 @@ fn a_called_off_unit_is_neither_handed_to_a_lander_nor_suspended() {
         );
     }
     assert_eq!(unit(&tracker, id).state, State::Parking);
+}
+
+#[test]
+fn a_unit_requeued_at_work_is_claimed_first_among_its_priority_and_only_that_once() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let add = |tracker: &mut Tracker<'_>, title: &str| tracker.add(title, "", "unit", at(0));
+    let first = add(&mut tracker, "first").unwrap();
+    let busy = add(&mut tracker, "busy").unwrap();
+    let urgent = add(&mut tracker, "urgent").unwrap();
+    tracker.prioritize(busy, 1, at(0)).unwrap();
+    assert_eq!(
+        claimed(tracker.claim("lane", TTL, at(1)).unwrap()).unit.id,
+        busy
+    );
+    tracker.prioritize(busy, 0, at(1)).unwrap();
+    tracker.requeue(busy, "look at the parser", at(2)).unwrap();
+    let queued = tracker.release(busy, 1, "stopped", at(3)).unwrap();
+    assert_eq!(queued, unit(&tracker, busy));
+    let noted = tracker.note(busy, "and at the printer", at(4)).unwrap();
+    assert!(noted.requeued_at_work);
+    assert_eq!(noted, unit(&tracker, busy));
+    tracker.prioritize(urgent, 1, at(4)).unwrap();
+    let listed: Vec<UnitId> = tracker
+        .list(Some(State::Queued))
+        .unwrap()
+        .iter()
+        .map(|unit| unit.id)
+        .collect();
+    assert_eq!(listed, [urgent, busy, first]);
+    for (attempt, next) in [(1, urgent), (2, busy)] {
+        let claim = claimed(tracker.claim("lane", TTL, at(5)).unwrap());
+        assert_eq!((claim.unit.id, claim.attempt), (next, attempt));
+        assert!(!claim.unit.requeued_at_work);
+    }
+    tracker.release(busy, 2, "tired", at(6)).unwrap();
+    assert_eq!(
+        claimed(tracker.claim("lane", TTL, at(7)).unwrap()).unit.id,
+        first,
+        "a release after that puts it back in its own place"
+    );
+}
+
+#[test]
+fn a_unit_requeued_at_work_can_still_be_parked_or_dropped_and_a_lost_one_is_dropped() {
+    type Ends = fn(&mut Tracker<'_>, UnitId) -> Result<Unit, Error>;
+    let ways: [(Ends, State); 3] = [
+        (|tracker, id| tracker.park(id, "", at(3)), State::Parked),
+        (
+            |tracker, id| tracker.drop_unit(id, "", at(3)),
+            State::Dropped,
+        ),
+        (
+            |tracker, id| tracker.lose(id, 1, "its issue was closed", at(3)),
+            State::Dropped,
+        ),
+    ];
+    for (asked, end) in ways {
+        let db = Db::new();
+        let mut store = db.store();
+        let mut tracker = Tracker::new(&mut store);
+        let id = tracker.add("busy", "", "unit", at(0)).unwrap();
+        claimed(tracker.claim("lane", TTL, at(1)).unwrap());
+        tracker.requeue(id, "again", at(2)).unwrap();
+        if asked(&mut tracker, id).unwrap().state != end {
+            tracker.release(id, 1, "stopped", at(4)).unwrap();
+        }
+        assert_eq!(unit(&tracker, id).state, end);
+    }
+}
+
+#[test]
+fn a_requeue_that_does_not_fit_changes_nothing_and_names_the_command_that_does() {
+    type Brings = fn(&mut Tracker<'_>, UnitId);
+    fn hands_off(tracker: &mut Tracker<'_>, id: UnitId) {
+        claimed(tracker.claim("lane", TTL, at(1)).unwrap());
+        let hand_off = tracker::HandOff {
+            commit: String::from("c"),
+            base: String::from("b"),
+            checked: serde_json::json!({}),
+            checks: serde_json::json!([]),
+            scope: None,
+        };
+        tracker.hand_off(id, 1, &hand_off, at(2)).unwrap();
+    }
+    fn lands(tracker: &mut Tracker<'_>, id: UnitId) {
+        hands_off(tracker, id);
+        let taken = tracker.take(at(3), None, &tracker::LanderTakes::Every);
+        assert!(taken.unwrap().is_some());
+    }
+    let cases: [(Brings, State, &str); 9] = [
+        (|_, _| {}, State::Queued, "tracker note 1 TEXT"),
+        (hands_off, State::ReadyToLand, "tracker park 1"),
+        (lands, State::Landing, "tracker recall 1"),
+        (
+            |tracker, id| {
+                lands(tracker, id);
+                tracker.recall(id, "", at(4)).unwrap();
+            },
+            State::Recalling,
+            "tracker unpark 1",
+        ),
+        (
+            |tracker, id| {
+                claimed(tracker.claim("lane", TTL, at(1)).unwrap());
+                tracker.suspend(id, 1, "", at(2)).unwrap();
+            },
+            State::Waiting,
+            "tracker park 1",
+        ),
+        (
+            |tracker, id| {
+                claimed(tracker.claim("lane", TTL, at(1)).unwrap());
+                tracker.requeue(id, "", at(2)).unwrap();
+            },
+            State::Requeueing,
+            "requeued already",
+        ),
+        (
+            |tracker, id| drop(tracker.park(id, "", at(1)).unwrap()),
+            State::Parked,
+            "tracker unpark 1",
+        ),
+        (
+            |tracker, id| {
+                claimed(tracker.claim("lane", TTL, at(1)).unwrap());
+                tracker.finish(id, 1, "", at(2)).unwrap();
+            },
+            State::Done,
+            "tracker undo 1",
+        ),
+        (
+            |tracker, id| drop(tracker.drop_unit(id, "", at(1)).unwrap()),
+            State::Dropped,
+            "tracker add --like 1",
+        ),
+    ];
+    for (brings, state, names) in cases {
+        let db = Db::new();
+        let mut store = db.store();
+        let mut tracker = Tracker::new(&mut store);
+        let id = tracker.add("busy", "", "unit", at(0)).unwrap();
+        brings(&mut tracker, id);
+        let before = tracker.show(id).unwrap();
+        assert_eq!(before.0.state, state);
+        let refused = tracker.requeue(id, "again", at(5)).unwrap_err();
+        assert!(
+            matches!(refused, Error::NotRequeued { state: found, .. } if found == state),
+            "{refused:?}"
+        );
+        assert!(refused.to_string().contains(names), "{refused}");
+        assert_eq!(tracker.show(id).unwrap(), before);
+    }
 }

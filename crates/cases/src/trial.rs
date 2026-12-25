@@ -555,7 +555,9 @@ fn wait_out_a_lane_left_running(
 fn a_lane_moves_it_on(state: UnitState, attempt: u32, waiting: Option<&Waiting>) -> bool {
     match state {
         UnitState::Queued => attempt == 0,
-        UnitState::Claimed | UnitState::Parking | UnitState::Dropping => true,
+        UnitState::Claimed | UnitState::Parking | UnitState::Dropping | UnitState::Requeueing => {
+            true
+        }
         UnitState::Waiting => {
             waiting.is_some_and(|waiting| waiting.only_the_owner_moves().is_none())
         }

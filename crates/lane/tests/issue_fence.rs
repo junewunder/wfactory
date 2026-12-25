@@ -4797,6 +4797,43 @@ fn a_prioritized_issue_past_the_listing_limit_is_still_taken_first() {
     );
 }
 
+fn requeued_at_work(harness: &Harness, number: u64) {
+    let now = harness.clock.now();
+    let machine = Machine::first(harness);
+    prioritized(&machine, number, 1, now);
+    let mut store = machine.store();
+    let mut tracker = Tracker::new(&mut store);
+    let claim = tracker.claim("lane", support::TTL, now).unwrap().unwrap();
+    assert_eq!(claim.unit.key, Some(key(number)));
+    tracker.prioritize(claim.unit.id, 0, now).unwrap();
+    tracker.requeue(claim.unit.id, "again", now).unwrap();
+    tracker.release(claim.unit.id, 1, "stopped", now).unwrap();
+}
+
+#[test]
+fn an_issue_requeued_at_work_is_taken_before_those_with_a_lower_number_also_past_the_listing() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    ready_on_github(&fake, &[71, 72, 73], &[], &[]);
+    requeued_at_work(&harness, 73);
+    assert_eq!(
+        taken_in_order(&harness, &fake.gh()),
+        [73, 71, 72].map(key),
+        "listed"
+    );
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let full: Vec<u64> = (1..=u64::from(lane::ISSUE_LIST_LIMIT)).collect();
+    ready_on_github(&fake, &full, &[], &[500]);
+    created_in_order(&fake, &full);
+    requeued_at_work(&harness, 500);
+    assert_eq!(
+        taken_in_order(&harness, &fake.gh()),
+        [500, 1, 2].map(key),
+        "past the listing"
+    );
+}
+
 fn put(harness: &Harness, number: u64, new: tracker::NewPriority) -> i64 {
     let mut store = harness.store();
     let set = Tracker::new(&mut store).prioritize_issue(&key(number), new, harness.clock.now());

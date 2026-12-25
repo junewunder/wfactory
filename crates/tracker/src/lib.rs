@@ -86,6 +86,7 @@ use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
 use machines::unit::{
     Event, State, after_handback, after_refusal, holds_a_candidate, is_called_off, is_held,
+    leaves_the_unit_where_it_is,
 };
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use serde_json::{Value, json};
@@ -237,9 +238,9 @@ pub use crate::types::{
     Answer, AskedBy, Asking, Candidate, CandidateId, Cause, Claim, EVERY_LABEL, Ensured, HandOff,
     JOB_PREFIX, LABEL_NAME_RULE, LabelChange, LabelFilter, Need, Needed, NewQuestion, NewUnit,
     OPTION_KEY_RULE, On, PROBE_NAME_RULE, PROBE_PREFIX, PayloadMisfit, Probed, QUESTION_NAME_RULE,
-    QUESTION_PREFIX, Question, QuestionId, QuestionOption, QuestionRef, QueueHeld, Reply,
-    Resolution, Resolved, Settled, TIME_PREFIX, Taken, TakesDefault, Transition, Unit, UnitId,
-    Wait, is_commit_id, is_label_name, is_option_key, is_probe_name, is_question_name,
+    QUESTION_PREFIX, Question, QuestionId, QuestionOption, QuestionRef, QueueHeld, QueuePlace,
+    Reply, Resolution, Resolved, Settled, TIME_PREFIX, Taken, TakesDefault, Transition, Unit,
+    UnitId, Wait, is_commit_id, is_label_name, is_option_key, is_probe_name, is_question_name,
     is_spelled_as_no_unit,
 };
 pub use crate::undoes::newest_undo_of_each;
@@ -1221,6 +1222,13 @@ impl<'store> Tracker<'store> {
 
     pub fn requeue(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
         self.owner(id, OwnerAction::Requeue, Event::Requeue, note, now)
+            .map_err(|error| match error {
+                Error::Illegal(refused) => match parse(id, "state", &refused.state) {
+                    Ok(state) => Error::NotRequeued { id, state },
+                    Err(corrupt) => corrupt,
+                },
+                other => other,
+            })
     }
 
     pub fn requeue_by_factory(
@@ -1417,15 +1425,23 @@ fn label_params(labels: &LabelFilter) -> (String, String) {
 
 pub(crate) const TAKEN: &str = "(json_array_length(:only) = 0 OR id IN (SELECT unit FROM label WHERE name IN (SELECT value FROM json_each(:only)))) AND id NOT IN (SELECT unit FROM label WHERE name IN (SELECT value FROM json_each(:not)))";
 
+macro_rules! requeued_at_work {
+    () => {
+        "(state = 'queued' AND coalesce((SELECT moved.from_state FROM transition AS moved
+    WHERE moved.machine = 'unit' AND moved.subject = unit.id AND moved.event NOT IN ('note', 'edit')
+    ORDER BY moved.id DESC LIMIT 1) = 'requeueing', 0))"
+    };
+}
+
 const OF_KINDS: &str = "(:kinds IS NULL OR kind IN (SELECT value FROM json_each(:kinds)))";
 
 const OF_UNITS: &str = "(:units IS NULL OR id IN (SELECT value FROM json_each(:units)))";
 
 const FITS: &str = "kind NOT IN (SELECT value FROM json_each(:too_long))";
 
-pub(crate) const HELD: &str = "state IN ('claimed', 'parking', 'dropping')";
+pub(crate) const HELD: &str = "state IN ('claimed', 'parking', 'dropping', 'requeueing')";
 
-const QUEUE_ORDER: &str = "priority DESC, id";
+const QUEUE_ORDER: &str = concat!("priority DESC, ", requeued_at_work!(), " DESC, id");
 
 const UNFENCED_UNDER: &str = "(key IS NOT NULL AND substr(key, 1, length(:fenced)) = :fenced AND id NOT IN (SELECT unit FROM fence))";
 
@@ -1936,6 +1952,10 @@ fn apply(
         holder,
         lease_until,
         candidate,
+        requeued_at_work: match before.state {
+            State::Requeueing => to == State::Queued,
+            _ => leaves_the_unit_where_it_is(event) && before.requeued_at_work,
+        },
         ..before
     })
 }
@@ -1943,8 +1963,11 @@ fn apply(
 const ATTEMPT: &str = "attempt";
 const CANDIDATE: &str = "candidate";
 
-const UNIT_COLUMNS: &str = "id, title, body, kind, state, attempt, holder, lease_until, created_at, refusals, candidate, starts_from, payload, key, priority,
-  (SELECT json_group_array(name) FROM (SELECT name FROM label WHERE label.unit = unit.id ORDER BY name))";
+const UNIT_COLUMNS: &str = concat!(
+    "id, title, body, kind, state, attempt, holder, lease_until, created_at, refusals, candidate, starts_from, payload, key, priority,
+  (SELECT json_group_array(name) FROM (SELECT name FROM label WHERE label.unit = unit.id ORDER BY name)), ",
+    requeued_at_work!()
+);
 
 const CANDIDATE_COLUMNS: &str = "id, unit, attempt, commit_sha, base, handed_at, checked, checks, refusal, landed, put_backs, steps_from, broken_base, scope";
 
@@ -2059,6 +2082,7 @@ struct UnitRow {
     key: Option<String>,
     priority: i64,
     labels: String,
+    requeued_at_work: bool,
 }
 
 impl UnitRow {
@@ -2080,6 +2104,7 @@ impl UnitRow {
             key: row.get(13)?,
             priority: row.get(14)?,
             labels: row.get(15)?,
+            requeued_at_work: row.get(16)?,
         })
     }
 
@@ -2109,6 +2134,7 @@ impl UnitRow {
             })?,
             key: self.key,
             priority: self.priority,
+            requeued_at_work: self.requeued_at_work,
         })
     }
 }

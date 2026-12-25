@@ -107,7 +107,11 @@ fn still_runs(session: &Session, unit: &Row, state: UnitState) -> bool {
         && session.attempt == i64::from(unit.attempt)
         && matches!(
             state,
-            UnitState::Claimed | UnitState::Parking | UnitState::Dropping | UnitState::Waiting
+            UnitState::Claimed
+                | UnitState::Parking
+                | UnitState::Dropping
+                | UnitState::Requeueing
+                | UnitState::Waiting
         )
 }
 

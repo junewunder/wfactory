@@ -7,7 +7,7 @@ use machines::unit::State;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use store::Store;
-use tracker::{Exemption, HeldByLevel, LabelFilter, ParkedIssue, Tracker, UnitId};
+use tracker::{Exemption, HeldByLevel, LabelFilter, ParkedIssue, QueuePlace, Tracker, UnitId};
 
 use super::clock_time;
 use super::held_back::{HeldIssue, in_short};
@@ -278,6 +278,8 @@ pub struct NextIssue {
     pub title: String,
     #[serde(skip)]
     pub(super) labels: Vec<String>,
+    #[serde(skip)]
+    pub(super) place: QueuePlace,
 }
 
 impl NextIssue {
@@ -882,6 +884,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
                 priority: unit.priority,
                 title: unit.title.clone(),
                 labels: unit.labels.clone(),
+                place: unit.queue_place(),
             })
             .collect();
         for issue in &listed.listing.issues {
@@ -928,10 +931,12 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
                     });
                 }
                 (None, None, None) => {
+                    let priority = kept_priorities.get(&key).copied().unwrap_or_default();
                     next.push(NextIssue {
                         number: issue.number,
                         unit: None,
-                        priority: kept_priorities.get(&key).copied().unwrap_or_default(),
+                        priority,
+                        place: QueuePlace::at_priority(priority),
                         title: issue.title.clone(),
                         labels: vec![listed.label.clone()],
                     });
@@ -944,7 +949,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             }
         }
         if !next.is_empty() {
-            next.sort_by_key(|issue| lane::issue_order(issue.priority, issue.number));
+            next.sort_by_key(|issue| lane::issue_order(issue.place, issue.number));
             shown.next.push(IssuesInOrder {
                 repo: listed.repo.clone(),
                 label: listed.label.clone(),
