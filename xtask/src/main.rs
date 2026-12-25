@@ -16,6 +16,7 @@ mod feature_lint;
 mod files;
 mod job_runner_lint;
 mod ledger;
+mod mac_check;
 mod machine_diagrams;
 mod machine_first;
 mod machine_list;
@@ -66,6 +67,7 @@ const VERBS: &[Verb] = &[
     Verb::new("repeat", test_run::repeat::run),
     Verb::new("pack", pack::run),
     Verb::new("named-tests", test_run::named::run),
+    Verb::new("mac-check", mac_check::run),
 ];
 
 const STEPS: &[Step] = &[

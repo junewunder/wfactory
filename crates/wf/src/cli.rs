@@ -630,6 +630,21 @@ pub enum Command {
     Machines,
     #[command(about = "Print the state directory this invocation resolves to")]
     StateDir,
+    #[command(
+        hide = true,
+        name = os::SUPERVISE_JOB,
+        about = "Run one job without systemd, end it at its limit or when it is asked to stop, and record how it ended",
+        after_help = "Started by wf, not by hand: it reads what to run on stdin and answers on stdout once the command runs or could not. It opens no factory state."
+    )]
+    SuperviseJob {
+        #[arg(help = "The folder that holds the job's record")]
+        folder: std::path::PathBuf,
+        #[arg(
+            long,
+            help = "Supervise the job here instead of in a process left on its own"
+        )]
+        detached: bool,
+    },
 }
 
 impl Command {
@@ -661,6 +676,7 @@ impl Command {
             Command::Machine(machine) => machine.name(),
             Command::Machines => "machines",
             Command::StateDir => "state-dir",
+            Command::SuperviseJob { .. } => os::SUPERVISE_JOB,
         }
     }
 }

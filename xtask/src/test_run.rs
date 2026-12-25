@@ -1619,6 +1619,7 @@ mod tests {
     }
 
     const LESS_THAN_50_MILLISECONDS: &str = "0m0?0[0-4]*";
+    #[cfg(target_os = "linux")]
     const LESS_THAN_100_MILLISECONDS: &str = "0m0?0*";
 
     fn burning_while_it_has_used(less: &str) -> String {

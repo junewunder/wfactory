@@ -69,6 +69,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "mcp.took_over",
     "opened_session.not_recorded",
     "opened_session.opened",
+    "os.supervised_job",
     "owner_session.calls_not_copied",
     "owner_session.calls_not_understood",
     "owner_session.ended",
@@ -230,6 +231,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "mcp.outputs_not_cut",
     "mcp.own_build_unread",
     "mcp.owner_take_held",
+    "mcp.parent_unread",
     "mcp.program_not_started",
     "mcp.running_jobs_not_listed",
     "mcp.server_not_noted",
@@ -522,6 +524,10 @@ const WRITERS: &[(&str, Words)] = &[
         Words::NotKept("the roles GitHub says accounts have in a repository"),
     ),
     ("crates/lane/src/session.rs", Words::KeptIn("prompts")),
+    (
+        "crates/os/src/supervisor.rs",
+        Words::NotKept("the output file of a job, which its command writes"),
+    ),
     (
         "crates/os/src/systemd.rs",
         Words::NotKept("the unit file of a service"),

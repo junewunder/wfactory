@@ -356,7 +356,7 @@ const STATE: &[Line] = &[
     Line {
         name: "opened_session",
         row: "one agent session a person opened in a checkout",
-        columns: "id app session thread checkout state reached_by started_at:ms seen_at:ms ended_at:ms pid process_started",
+        columns: "id app session thread checkout state reached_by started_at:ms seen_at:ms ended_at:ms pid process_started parent",
     },
     Line {
         name: "operator_message",

@@ -19,6 +19,7 @@ pub const DEFAULT_OWNER_LEASE: SignedDuration = SignedDuration::from_hours(24 * 
 pub const TAKE_TOOL: &str = "take";
 pub const T3_THREAD_VAR: &str = "T3CODE_THREAD_ID";
 pub const CLAUDE_SESSION_VAR: &str = "CLAUDE_CODE_SESSION_ID";
+pub const LAUNCHED_BY_VAR: &str = "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS";
 pub const T3_HOLDER_PREFIX: &str = "t3-thread-";
 pub const CLAUDE_HOLDER_PREFIX: &str = "claude-session-";
 
@@ -26,6 +27,7 @@ pub const CLAUDE_HOLDER_PREFIX: &str = "claude-session-";
 pub struct SessionIds {
     pub session: Option<String>,
     pub thread: Option<String>,
+    pub parent: Option<String>,
     pub t3_home: Option<PathBuf>,
     pub claude_projects: Option<PathBuf>,
 }
@@ -36,18 +38,48 @@ impl SessionIds {
         SessionIds {
             session: set(CLAUDE_SESSION_VAR),
             thread: set(T3_THREAD_VAR),
+            parent: None,
             t3_home: crate::t3::t3_home(&vars),
             claude_projects: crate::claude::projects_dir(|name| set(name).map(PathBuf::from)),
         }
     }
 
+    pub fn on_record(
+        state: &rusqlite::Connection,
+        app: &str,
+        session: &str,
+    ) -> Result<SessionIds, tracker::Error> {
+        let recorded = tracker::opened_session(state, app, session)?;
+        Ok(SessionIds {
+            session: Some(session.to_owned()),
+            parent: recorded.and_then(|recorded| recorded.parent),
+            ..SessionIds::of(|name| std::env::var(name).ok())
+        })
+    }
+
+    pub fn thread_it_speaks_for(&self) -> Option<&str> {
+        match self.parent {
+            Some(_) => None,
+            None => self.thread.as_deref(),
+        }
+    }
+
     pub fn holder(&self) -> Option<String> {
-        match (&self.thread, &self.session) {
+        match (self.thread_it_speaks_for(), &self.session) {
             (Some(thread), _) => Some(format!("{T3_HOLDER_PREFIX}{thread}")),
             (None, Some(session)) => Some(format!("{CLAUDE_HOLDER_PREFIX}{session}")),
             (None, None) => None,
         }
     }
+}
+
+pub fn launched_by(vars: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    vars(LAUNCHED_BY_VAR)
+        .unwrap_or_default()
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 pub fn held_by_a_session(holder: &str) -> bool {
