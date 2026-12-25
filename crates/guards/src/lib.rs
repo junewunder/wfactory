@@ -12,6 +12,7 @@ pub mod killing;
 pub mod no_verify;
 pub mod packs;
 mod patterns;
+pub mod persons_settings;
 pub mod removal;
 pub mod shared_stash;
 pub mod switch_off;
@@ -37,6 +38,7 @@ pub fn all() -> Vec<Guard> {
         removal::guard(),
         switched_checkout::guard(),
         generated::guard(),
+        persons_settings::guard(),
     ]
 }
 

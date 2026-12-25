@@ -16,13 +16,22 @@ const CHMODS_OWN_LETTERS: [char; 8] = ['R', 'v', 'c', 'f', 'h', 'H', 'L', 'P'];
 const TAKES_THE_MODE_OF_ANOTHER_FILE: &str = "--ref";
 
 pub fn files_written(asked: &Asked<'_>) -> Vec<PathBuf> {
+    files_changed_as_named(asked, &[])
+        .iter()
+        .flat_map(|path| places_of(path))
+        .collect()
+}
+
+pub fn files_changed_as_named(asked: &Asked<'_>, leaves_out: &[&str]) -> Vec<PathBuf> {
     let mut named: Vec<PathBuf> = asked
         .written_files_as_named()
         .into_iter()
         .map(Path::to_path_buf)
         .collect();
     let mut searched: Vec<PathBuf> = Vec::new();
-    for found in asked.ran_in_folders() {
+    let mut ran = asked.ran_in_folders();
+    ran.retain(|found| !leaves_out.contains(&found.ran.program.as_str()));
+    for found in ran {
         let folder = found.folder.as_deref();
         let (program, args) = (found.ran.program.as_str(), &found.ran.args);
         if program == FIND {
@@ -43,7 +52,7 @@ pub fn files_written(asked: &Asked<'_>) -> Vec<PathBuf> {
                 .cloned(),
         );
     }
-    named.iter().flat_map(|path| places_of(path)).collect()
+    named
 }
 
 fn places_of(named: &Path) -> Vec<PathBuf> {
@@ -66,7 +75,7 @@ fn places_of(named: &Path) -> Vec<PathBuf> {
     places
 }
 
-fn named_by(word: &str, folder: Option<&Path>) -> Vec<PathBuf> {
+pub fn named_by(word: &str, folder: Option<&Path>) -> Vec<PathBuf> {
     let below_home = HOME
         .iter()
         .filter_map(|home| word.strip_prefix(home))

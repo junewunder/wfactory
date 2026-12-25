@@ -1623,6 +1623,7 @@ field report::shell::RanIn::folder: Option<std::path::PathBuf>
 field report::shell::RanIn::place: report::shell::Place
 field report::shell::RanIn::ran: report::shell::Ran
 field report::shell::RanIn::redirected_into: Vec<String>
+field report::shell::RanIn::variables: report::shell::Variables
 field report::shell::Reading::loops: Vec<report::shell::Loop>
 field report::shell::Reading::ran: Vec<report::shell::RanIn>
 field report::shell::Reading::unread: Vec<report::shell::Unread>

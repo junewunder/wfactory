@@ -26,6 +26,9 @@ const JOINS_PATHS: [&str; 4] = [
     "posixpath.join",
     "path.resolve",
 ];
+const HOME_OF_THE_PERSON: [&str; 2] = ["Path.home", "pathlib.Path.home"];
+const PUTS_THE_HOME_IN: [&str; 2] = ["os.path.expanduser", "posixpath.expanduser"];
+const PUTS_THE_HOME_IN_WHAT_IT_IS_CALLED_ON: &str = "expanduser";
 const KEEPS_A_PATH: [&str; 3] = ["str", "os.fspath", "String"];
 const MAY_STAND_BEFORE_A_REGEX: [&str; 4] = ["return", "typeof", "case", "in"];
 const OPERATORS_THAT_END_IN_EQUALS: &str = "=!<>+-*/%&|^:?";
@@ -52,7 +55,7 @@ enum Token {
     NewLine { indent: usize },
 }
 
-pub(super) fn written_by(code: &str, interpreter: &str) -> Written {
+pub(super) fn written_by(code: &str, interpreter: &str, home: Option<&str>) -> Written {
     let mut lexer = Lexer {
         chars: code.chars().collect(),
         at: 0,
@@ -63,6 +66,7 @@ pub(super) fn written_by(code: &str, interpreter: &str) -> Written {
     lexer.scan();
     let lost_its_place = lexer.lost_its_place;
     let mut script = Script::of(lexer.tokens, interpreter);
+    script.home = home.map(str::to_owned);
     script.follow();
     script.known.clear();
     script.written = Written::default();
@@ -247,6 +251,7 @@ impl Lexer<'_> {
 
 struct Script {
     tokens: Vec<Token>,
+    home: Option<String>,
     partner: Vec<Option<usize>>,
     opened_by: Vec<Option<usize>>,
     is_node: bool,
@@ -295,6 +300,7 @@ impl Script {
         }
         let mut script = Script {
             tokens,
+            home: None,
             partner,
             opened_by,
             is_node: interpreter == NODE,
@@ -800,8 +806,33 @@ impl Expression<'_> {
                 }
                 Some(value)
             }
-            Token::Name(name) => self.named(name),
+            Token::Name(name) => {
+                let mut value = self.named(name)?;
+                while self.takes(".") {
+                    if !self.takes_a_call_without_words(PUTS_THE_HOME_IN_WHAT_IT_IS_CALLED_ON) {
+                        return None;
+                    }
+                    value = self.with_the_home_in(value)?;
+                }
+                Some(value)
+            }
             _ => None,
+        }
+    }
+
+    fn takes_a_call_without_words(&mut self, method: &str) -> bool {
+        let is_it = matches!(self.tokens.get(self.at), Some(Token::Name(name)) if name == method);
+        self.at += usize::from(is_it);
+        is_it && self.takes("(") && self.takes(")")
+    }
+
+    fn with_the_home_in(&self, path: String) -> Option<String> {
+        match path.strip_prefix('~') {
+            None => Some(path),
+            Some(below) if below.is_empty() || below.starts_with('/') => {
+                Some(format!("{}{below}", self.script.home.as_deref()?))
+            }
+            Some(_) => None,
         }
     }
 
@@ -821,6 +852,9 @@ impl Expression<'_> {
                 value.is_sure && self.script.is_the_same_whenever_it_is_read(&name, read_at);
             return Some(value.text.clone());
         }
+        if HOME_OF_THE_PERSON.contains(&name.as_str()) {
+            return self.script.home.clone().filter(|_| self.takes(")"));
+        }
         let mut values = vec![self.sum()?];
         while self.takes(",") {
             if matches!(self.tokens.get(self.at), Some(Token::Mark(mark)) if mark == ")") {
@@ -830,6 +864,9 @@ impl Expression<'_> {
         }
         if !self.takes(")") {
             return None;
+        }
+        if PUTS_THE_HOME_IN.contains(&name.as_str()) && values.len() == 1 {
+            return self.with_the_home_in(values.pop()?);
         }
         let last = name.rsplit('.').next().unwrap_or_default();
         let joins = NAMES_A_PATH.contains(&last) || JOINS_PATHS.contains(&name.as_str());

@@ -1,11 +1,13 @@
 use std::collections::BTreeSet;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use wf::report::shell::{
     Pipeline, Ran, RanIn, Scope, WHERE_THE_CHECKOUT_BEGINS, in_the_checkout_around, pipelines,
 };
 
-use crate::patterns::{READ_AS_A_PATTERN, closing_brace, matching, with_braces_filled_in};
+use crate::patterns::{
+    READ_AS_A_PATTERN, closing_brace, matching, with_braces_filled_in, without_dots,
+};
 use crate::switch_off::searched_by_find;
 
 const ENDS_THE_FLAGS: &str = "--";
@@ -298,20 +300,6 @@ impl Target {
             }
         }
     }
-}
-
-fn without_dots(path: &Path) -> PathBuf {
-    let mut plain = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                plain.pop();
-            }
-            part => plain.push(part),
-        }
-    }
-    plain
 }
 
 pub fn targets(command: &str, ran: &[RanIn], environment: Environment<'_>) -> Vec<Target> {

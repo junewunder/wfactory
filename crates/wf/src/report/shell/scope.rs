@@ -8,6 +8,7 @@ use super::{InlineScript, SEARCHES, Simple, Word, git, is_keyword, is_variable_n
 
 const SH_SPLITS_AT: [char; 3] = [' ', '\t', '\n'];
 const FOLDER_OF_THE_SHELL: &str = "PWD";
+pub(super) const HOME: &str = "HOME";
 const EXPORT: &str = "export";
 const DECLARES: [&str; 5] = [EXPORT, "declare", "local", "readonly", "typeset"];
 const SETS_THE_FIRST_IT_NAMES: [&str; 2] = ["for", "select"];
@@ -157,6 +158,15 @@ pub(super) struct SimpleRead {
     before_the_program: Vec<String>,
     sets: Vec<Setting>,
     held: Held,
+}
+
+impl SimpleRead {
+    pub(super) fn variables(&self) -> Variables {
+        self.held
+            .iter()
+            .filter_map(|(name, values)| Some((name.clone(), values.first()?.text.clone())))
+            .collect()
+    }
 }
 
 impl From<Variables> for Scope {
@@ -661,6 +671,13 @@ impl Word {
     fn parts<'a>(&'a self, held: &'a Held, unquoted: Unquoted) -> Vec<WordPart<'a>> {
         let mut parts = Vec::new();
         let mut copied = 0;
+        if let Some(home) = self.home_it_begins_with(held) {
+            parts.push(WordPart::Text {
+                text: Cow::Borrowed(home),
+                quoted: false,
+            });
+            copied = 1;
+        }
         for used in &self.variables {
             let Some(items) = held.get(&used.name) else {
                 continue;
@@ -708,6 +725,14 @@ impl Word {
         }
         parts.push(self.literally(copied..self.text.len()));
         parts
+    }
+
+    fn home_it_begins_with<'a>(&self, held: &'a Held) -> Option<&'a str> {
+        let below = self.text.strip_prefix('~').filter(|_| !self.quoted)?;
+        if !below.is_empty() && !below.starts_with('/') {
+            return None;
+        }
+        Some(held.get(HOME)?.first()?.text.as_str())
     }
 
     fn literally(&self, at: Range<usize>) -> WordPart<'_> {

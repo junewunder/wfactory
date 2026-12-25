@@ -127,6 +127,37 @@ fn each_program_that_changes_files_names_them() {
 }
 
 #[test]
+fn a_python_script_that_asks_for_the_home_folder_names_files_there() {
+    let home = std::env::home_dir().unwrap().join("a/b");
+    for code in [
+        "open(os.path.expanduser('~/a/b'), 'a')",
+        "(Path.home() / 'a' / 'b').write_text('x')",
+        "p = pathlib.Path('~/a/b').expanduser()\np.write_text('x')",
+        "Path('~/a/b').expanduser().write_text('x')",
+    ] {
+        names(&python(code), &[home.to_str().unwrap()]);
+        let moved = format!("export HOME=/h\n{}", python(code));
+        names(&moved, &["/h/a/b"]);
+    }
+    names(&python("open('~/a', 'w')"), &["~/a"]);
+}
+
+#[test]
+fn a_home_folder_the_call_sets_is_the_one_its_files_are_in() {
+    for command in [
+        "HOME=/h; echo x > ~/a",
+        "export HOME=/h && touch ~/a",
+        "HOME=/h bash -c 'echo x >> ~/a'",
+        "env HOME=/h sh -c 'rm $HOME/a'",
+    ] {
+        names(command, &["/h/a"]);
+    }
+    let home = std::env::home_dir().unwrap().join("a");
+    names("HOME=/h touch ~/a", &[home.to_str().unwrap()]);
+    names_some_of("HOME=$(mktemp -d); echo x > ~/a", &[]);
+}
+
+#[test]
 fn a_copy_names_the_files_it_makes_and_a_move_also_those_that_go() {
     for (command, files) in [
         ("cp a b", vec!["b"]),

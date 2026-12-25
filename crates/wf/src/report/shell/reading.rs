@@ -27,6 +27,7 @@ pub struct RanIn {
     pub place: Place,
     pub redirected_into: Vec<String>,
     pub filled_in_later: Vec<String>,
+    pub variables: Variables,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -511,6 +512,7 @@ impl<'s> Walk<'s> {
         let read = scope.read(simple);
         let its_folder = folder_before().filter(|_| !read.runs_in_another_folder);
         if let Some(ran) = &read.ran {
+            let variables = read.variables();
             if is_known_only_when_it_runs(&read.typed, &ran.program) {
                 let words: Vec<&str> = std::iter::once(&read.typed)
                     .chain(&ran.args)
@@ -530,6 +532,7 @@ impl<'s> Walk<'s> {
                         .cloned()
                         .chain(read.filled_in_later)
                         .collect(),
+                    variables,
                 },
                 itself_in_step: Some(nth),
                 exit: read.exit,
