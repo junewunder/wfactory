@@ -1,0 +1,2 @@
+What changed: Every factory has the command session UNIT, which prints what a unit's last session said and did as a conversation, or another session or review with --attempt, --step or --all. Worker has the method entries_on, which reads one line of a session's output into SessionEntry values. Claude Code and Codex have a reading of their own, and any other worker says it cannot.
+What to do: Rename a command of the factory's own named session: the factory refuses to start with it. For a worker of your own, write entries_on to have its sessions shown.

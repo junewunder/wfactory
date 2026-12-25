@@ -16,6 +16,8 @@ pub const DEFAULT_OUTPUTS_KEPT: OutputsKept = OutputsKept {
 };
 
 const NOTE_AT_MOST: u64 = 200;
+const CUT_NOTE_STARTS: &str = "wf took ";
+const CUT_NOTE_GOES_ON: &str = " bytes out of the start of this output at ";
 const BEING_CUT: &str = "being-cut";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +169,7 @@ fn cut_to_its_end(output: &Path, being_cut: &Path, now: Timestamp) -> io::Result
     let taken_out = found.len().saturating_sub(CUT_KEEPS_BYTES);
     whole.seek(SeekFrom::Start(taken_out))?;
     let mut left = format!(
-        "wf took {taken_out} bytes out of the start of this output at {now}, and its last {CUT_KEEPS_BYTES} bytes follow\n"
+        "{CUT_NOTE_STARTS}{taken_out}{CUT_NOTE_GOES_ON}{now}, and its last {CUT_KEEPS_BYTES} bytes follow\n"
     )
     .into_bytes();
     whole.take(CUT_KEEPS_BYTES).read_to_end(&mut left)?;
@@ -176,6 +178,12 @@ fn cut_to_its_end(output: &Path, being_cut: &Path, now: Timestamp) -> io::Result
     end.set_permissions(found.permissions())?;
     std::fs::rename(being_cut, output)?;
     Ok(left.len() as u64)
+}
+
+pub fn is_cut_note(line: &str) -> bool {
+    line.strip_prefix(CUT_NOTE_STARTS)
+        .and_then(|rest| rest.split_once(CUT_NOTE_GOES_ON))
+        .is_some_and(|(taken_out, _)| taken_out.parse::<u64>().is_ok())
 }
 
 fn not_cut(path: &Path, why: &io::Error) {
@@ -189,7 +197,7 @@ fn not_cut(path: &Path, why: &io::Error) {
 
 #[cfg(test)]
 mod tests {
-    use super::{CUT_KEEPS_BYTES, cut_to_its_end, is_worth_cutting, job_of};
+    use super::{CUT_KEEPS_BYTES, cut_to_its_end, is_cut_note, is_worth_cutting, job_of};
     use crate::JobId;
 
     #[test]
@@ -205,6 +213,10 @@ mod tests {
         let left = cut_to_its_end(&output, &dir.path().join("cut"), latest).unwrap();
         assert!(left > CUT_KEEPS_BYTES);
         assert!(!is_worth_cutting(left), "{left}");
+        let kept = std::fs::read(&output).unwrap();
+        let first = String::from_utf8_lossy(&kept);
+        assert!(is_cut_note(first.lines().next().unwrap()));
+        assert!(!is_cut_note("wf took a look"));
     }
 
     #[test]

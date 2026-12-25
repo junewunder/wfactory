@@ -12,6 +12,7 @@ use crate::lost_tools;
 use crate::session::{
     SessionEnv, SessionStart, ToolCall, Transcript, Worker, WorkerChoice, shell_join,
 };
+use crate::session_entries::{SaidOrDid, SessionEntry, unless_blank};
 use crate::sign_in::WorkerSignIn;
 use crate::tools::{TOOLS_SERVER, all_served_tools};
 use crate::usage::{RateLimits, Window, WindowName, used_percent};
@@ -344,6 +345,12 @@ impl Worker for ClaudeCode {
             .unwrap_or_default()
     }
 
+    fn entries_on(&self, line: &str) -> Result<Vec<SessionEntry>, String> {
+        Ok(serde_json::from_str::<Value>(line)
+            .map(|line| entries_of(&line))
+            .unwrap_or_default())
+    }
+
     fn hear(&self, line: &str, open_calls: &mut BTreeSet<String>) {
         follow_tool_calls(line, open_calls);
     }
@@ -591,22 +598,56 @@ impl Tokens {
     }
 }
 
+fn tool_call(block: &Value) -> ToolCall {
+    let name = block["name"].as_str().unwrap_or_default().to_owned();
+    let input = match (name.as_str(), block["input"]["command"].as_str()) {
+        (SHELL_TOOL, Some(command)) => command.to_owned(),
+        _ => block["input"].to_string(),
+    };
+    ToolCall {
+        name,
+        input,
+        ..ToolCall::default()
+    }
+}
+
 fn tool_calls_on(line: &Value) -> impl Iterator<Item = ToolCall> {
     let blocks = line["message"]["content"].as_array().into_iter().flatten();
     blocks
         .filter(|block| block["type"] == "tool_use")
-        .map(|block| {
-            let name = block["name"].as_str().unwrap_or_default().to_owned();
-            let input = match (name.as_str(), block["input"]["command"].as_str()) {
-                (SHELL_TOOL, Some(command)) => command.to_owned(),
-                _ => block["input"].to_string(),
-            };
-            ToolCall {
-                name,
-                input,
-                ..ToolCall::default()
-            }
+        .map(tool_call)
+}
+
+fn said_or_did(line_type: &str, block: &Value) -> Option<SaidOrDid> {
+    let id = |field: &str| block[field].as_str().map(str::to_owned);
+    match (line_type, block["type"].as_str()?) {
+        ("assistant", "text") => unless_blank(block["text"].as_str()).map(SaidOrDid::Said),
+        ("assistant", "thinking") => {
+            unless_blank(block["thinking"].as_str()).map(SaidOrDid::Thought)
+        }
+        ("assistant", "tool_use") => Some(SaidOrDid::Called {
+            id: id("id"),
+            call: tool_call(block),
+        }),
+        ("user", "tool_result") => Some(SaidOrDid::Answered {
+            id: id("tool_use_id"),
+            failed: block["is_error"] == true,
+            answer: text_of(&block["content"]),
+        }),
+        _ => None,
+    }
+}
+
+fn entries_of(line: &Value) -> Vec<SessionEntry> {
+    let line_type = line["type"].as_str().unwrap_or_default();
+    let blocks = line["message"]["content"].as_array().into_iter().flatten();
+    blocks
+        .filter_map(|block| said_or_did(line_type, block))
+        .map(|what| SessionEntry {
+            by_subagent: line["parent_tool_use_id"].is_string(),
+            what,
         })
+        .collect()
 }
 
 #[derive(Default)]

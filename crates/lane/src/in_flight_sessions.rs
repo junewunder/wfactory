@@ -22,7 +22,7 @@ pub struct SessionInFlight {
     pub worker: Option<WorkerChoice>,
 }
 
-fn worker_asked_for(kind: &str, input: &str) -> Option<WorkerChoice> {
+pub(crate) fn worker_asked_for(kind: &str, input: &str) -> Option<WorkerChoice> {
     match kind {
         SESSION_STEP => serde_json::from_str::<Ask>(input)
             .ok()
