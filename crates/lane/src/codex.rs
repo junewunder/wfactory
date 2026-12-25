@@ -163,6 +163,8 @@ fn server(command: &[String]) -> String {
     )
 }
 
+const PROGRAM: &str = "codex";
+
 impl Worker for Codex {
     fn accepts_legacy_step(&self, _command: Option<&[String]>, _finished: bool) -> bool {
         false
@@ -192,6 +194,9 @@ impl Worker for Codex {
     }
     fn plan(&self) -> Option<Plan> {
         Some(Plan::Codex)
+    }
+    fn program(&self) -> Option<&str> {
+        Some(PROGRAM)
     }
     fn speaks_mcp(&self) -> bool {
         true
@@ -224,7 +229,7 @@ impl Worker for Codex {
             "workspace-write"
         };
         let mut args = [
-            "codex",
+            PROGRAM,
             "exec",
             "--json",
             "--ignore-user-config",

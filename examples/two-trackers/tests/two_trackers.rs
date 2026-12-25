@@ -75,6 +75,7 @@ impl World {
             ),
         )
         .unwrap();
+        os::write_program(root.join("bin/claude"), "#!/bin/sh\nexit 1\n").unwrap();
         World {
             _services: None,
             _dir: dir,
@@ -129,7 +130,10 @@ impl World {
 
     fn factory_in(&self, checkout: &Path, args: &[&str]) -> Command {
         let mut command = command_in_world("timeout", &self.root);
+        let inherited = std::env::var_os("PATH").unwrap();
+        let path = std::iter::once(self.root.join("bin")).chain(std::env::split_paths(&inherited));
         command
+            .env("PATH", std::env::join_paths(path).unwrap())
             .args(["--kill-after=10", "240", env!("CARGO_BIN_EXE_two-trackers")])
             .args(args)
             .current_dir(checkout)

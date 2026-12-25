@@ -76,7 +76,7 @@ impl Factory {
         {
             anyhow::bail!(refused);
         }
-        if let Some(refused) = self.unrunnable_requirements() {
+        if let Some(refused) = self.unrunnable_requirements(crate::up::Starting::Run) {
             anyhow::bail!(refused);
         }
         let upped = self.up_on(&os, (&root, &exe), args, acting, state_dir, &SystemClock)?;

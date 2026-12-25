@@ -8,7 +8,9 @@ use wf::first_look::{self, changed_before};
 use wf::guard::{self, Advice, CommandLine, Example, Examples, Guard, Pattern};
 use wf::hook::{Answer, App, Event, Handler, Limits, Moment, Step};
 use wf::start::{Says, Start, StartLine};
-use wf::{Cx, Factory, Hand, On, Outcome, RunCheck, SignedDuration, Stop, Unit, Wait, json};
+use wf::{
+    Cx, Factory, Hand, On, Outcome, RunCheck, Script, SignedDuration, Stop, Unit, Wait, json,
+};
 
 pub const NOTHING_TO_WORK: &str = "this factory exists to test a factory's own commands and scheduled functions, and works no unit";
 pub const MISSING: &str = "the planner's data is missing";
@@ -21,6 +23,9 @@ fn main() -> ExitCode {
         .unwrap_or(2);
     let factory = Factory::new("hook-factory")
         .built_from("examples/hook-factory/Cargo.toml", env!("CARGO_BIN_NAME"))
+        .worker(Script {
+            command: vec![String::from("true")],
+        })
         .program("unit", works_nothing)
         .program("waits", waits_for_the_registry)
         .command(

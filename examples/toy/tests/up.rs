@@ -337,6 +337,23 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
         db.query_row(query, [], |row| row.get(0)).unwrap()
     }
 
+    fn path_of(&self, programs: &[&str]) -> PathBuf {
+        let bin = self.root.join(format!("only-{}", programs.join("-")));
+        if bin.exists() {
+            return bin;
+        }
+        std::fs::create_dir_all(&bin).unwrap();
+        let inherited = std::env::var_os("PATH").unwrap();
+        for program in programs {
+            let found = std::env::split_paths(&inherited)
+                .map(|dir| dir.join(program))
+                .find(|path| path.exists())
+                .unwrap();
+            std::os::unix::fs::symlink(found, bin.join(program)).unwrap();
+        }
+        bin
+    }
+
     fn sql(&self, query: &str) -> i64 {
         self.read(query)
     }
@@ -719,19 +736,82 @@ fn up_refuses_a_required_worker_the_keepers_path_cannot_run_and_leaves_an_open_r
     );
 }
 
+const PROGRAMS_OF_THE_TOY: [&str; 7] = [
+    "bash",
+    "env",
+    "git",
+    "python3",
+    "sh",
+    "systemctl",
+    "systemd-run",
+];
+
+#[test]
+fn a_lane_by_hand_and_up_refuse_without_the_default_workers_program_and_claim_nothing() {
+    let kept = Kept::new(&["slugify"]);
+    let bin = kept.path_of(&PROGRAMS_OF_THE_TOY);
+    let on_that_path = |args: &[&str]| {
+        let mut command = kept.toy(args);
+        command.env("PATH", &bin).env_remove("TOY_WORKER");
+        command
+    };
+    for (args, did_nothing) in [
+        (
+            &["lane", "--name", "a", "--until-empty"][..],
+            "the lane claimed nothing",
+        ),
+        (&["up", "--dry-run"], "up started nothing"),
+    ] {
+        let refused = on_that_path(args).output().unwrap();
+        assert!(!refused.status.success(), "{args:?}: {refused:?}");
+        let said = String::from_utf8_lossy(&refused.stderr);
+        for part in [did_nothing, "requires claude", &bin.display().to_string()] {
+            assert!(said.contains(part), "{args:?}: {part}: {said}");
+        }
+        assert!(!said.contains("requires python3"), "{args:?}: {said}");
+    }
+    assert_eq!(
+        (kept.state_of(1).as_str(), kept.attempt_of(1)),
+        ("queued", 0)
+    );
+
+    kept.journal(
+        "INSERT INTO run (started_at, upped_at, lanes, grace_ms, until) VALUES (0, 0, 1, 0, 1)",
+    );
+    let of_the_run = on_that_path(&["lane", "--name", "lane-1", "--run", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        of_the_run.status.success(),
+        "a lane the keeper starts is not refused: {of_the_run:?}"
+    );
+}
+
+#[test]
+fn a_named_workers_missing_program_refuses_nothing_and_a_missing_python3_does() {
+    let kept = Kept::new(&["slugify"]);
+    let with_a_named_worker = |programs: &[&str], args: &[&str]| {
+        kept.toy(args)
+            .env("PATH", kept.path_of(programs))
+            .env(toy::IMPLEMENTER_ENV, "no-such-implementer")
+            .output()
+            .unwrap()
+    };
+    let lane = ["lane", "--name", "a", "--once", "--only", "unused"];
+    for args in [&lane[..], &["up", "--dry-run"]] {
+        let output = with_a_named_worker(&PROGRAMS_OF_THE_TOY, args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        let refused = with_a_named_worker(&["git", "sh"], args);
+        assert!(!refused.status.success(), "{args:?}: {refused:?}");
+        let said = String::from_utf8_lossy(&refused.stderr);
+        assert!(said.contains("requires python3"), "{args:?}: {said}");
+    }
+}
+
 #[test]
 fn a_factory_that_never_asks_github_starts_with_no_gh_on_its_path() {
     let kept = Kept::new(&["slugify"]);
-    let bin = kept.root.join("no-gh");
-    std::fs::create_dir_all(&bin).unwrap();
-    let inherited = std::env::var_os("PATH").unwrap();
-    for tool in ["bash", "env", "git", "sh", "systemctl", "systemd-run"] {
-        let found = std::env::split_paths(&inherited)
-            .map(|dir| dir.join(tool))
-            .find(|path| path.exists())
-            .unwrap();
-        std::os::unix::fs::symlink(found, bin.join(tool)).unwrap();
-    }
+    let bin = kept.path_of(&PROGRAMS_OF_THE_TOY);
     for args in [&["up", "--dry-run"][..], &["up", "--lanes", "1"]] {
         let output = kept.toy(args).env("PATH", &bin).output().unwrap();
         assert!(output.status.success(), "{args:?}: {output:?}");
@@ -944,7 +1024,19 @@ const SET_BY_THE_CODE: &str = "TOY_LANDING_TESTS";
 fn up_keeping_settings_changes_only_the_stop_time_and_what_is_named_from_a_shell_without_the_runs()
 {
     let kept = Kept::new(&["slugify"]);
-    let first = kept.json(&["up", "--lanes", "1"]);
+    let claude = kept.root.join("bin/claude");
+    os::write_program(&claude, "#!/bin/sh\nexit 1\n").unwrap();
+    let inherited = std::env::var_os("PATH").unwrap();
+    let path = std::iter::once(claude.parent().unwrap().to_owned())
+        .chain(std::env::split_paths(&inherited));
+    let path = std::env::join_paths(path).unwrap();
+    let first = kept
+        .toy(&["--json", "up", "--lanes", "1"])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(first.status.success(), "{first:?}");
+    let first: Value = serde_json::from_slice(&first.stdout).unwrap();
     works_its_first_session(&kept, &first);
     let another_shell = |words: &[&str]| {
         kept.toy(&[&["--json", "up"], words].concat())
@@ -954,6 +1046,7 @@ fn up_keeping_settings_changes_only_the_stop_time_and_what_is_named_from_a_shell
             .env(toy::SCOPES_ENV, "1")
             .env(toy::IMPLEMENTER_ENV, "/hides-the-model")
             .env(HIDDEN_MODEL, "read-only-without-an-implementer")
+            .env("PATH", &path)
             .output()
             .unwrap()
     };

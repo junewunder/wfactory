@@ -758,7 +758,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Park or drop the units that stay stale.
    Done when a take claims the item the owner expects.
 6. **Start lanes.**
-   Name each executable the lanes cannot run without, such as the worker's `claude`, with `Factory::requires`: `up` and `up --dry-run` then refuse, before they open or move a run, while it is not executable on the PATH the keeper gets.
+   Name each executable the lanes cannot run without, such as a check's `python3`, with `Factory::requires`: `up` and `up --dry-run` then refuse, before they open or move a run, while it is not executable on the PATH the keeper gets.
+   `lane` started by hand refuses the same way before it claims a unit; a lane the keeper starts does not.
+   Once a kind of unit has a program, the program the factory's default worker starts, as `Worker::program` names it, is required without being declared.
+   A worker given to `Factory::named_worker` is not, since some attempts never use it: declare its program if every run needs it.
    With `Factory::refuses_up_when` they also refuse, in the factory's own words, a shell the factory cannot start from, such as one that sets a variable it stopped reading; no other command does, so lanes an older build started with that variable go on, and neither does `up --back`, which starts the lanes with what the run's keeper already has.
    They refuse the same way while `gh` holds no sign-in for the checkout's host, if the factory uses `Factory::issue_lane` or `Factory::pull_requests`.
    While only a login session can read that sign-in, as from a desktop keyring, `up` starts the run and warns, as `status` does while the run is open, that the lanes lose it at a reboot, with the command that keeps it in a plain text file.
