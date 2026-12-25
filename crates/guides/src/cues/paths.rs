@@ -101,7 +101,7 @@ fn called_for_by_an_edit_of(named: PathBuf, own: &WorkTree) -> Option<Called> {
     Some(Called { path, guides })
 }
 
-fn what_it_is_about(guide: &Guide) -> impl Fn(&Path) -> bool + use<> {
+pub fn what_it_is_about(guide: &Guide) -> impl Fn(&Path) -> bool + use<> {
     let folder = guide.folder().to_path_buf();
     let matchers: Vec<GlobMatcher> = guide
         .called_for_by(KIND.key)
@@ -112,6 +112,16 @@ fn what_it_is_about(guide: &Guide) -> impl Fn(&Path) -> bool + use<> {
         path.strip_prefix(&folder)
             .is_ok_and(|below| matchers.iter().any(|matcher| matcher.is_match(below)))
     }
+}
+
+pub fn that_match_none_of<'a>(globs: &'a [String], files: &[PathBuf]) -> Vec<&'a str> {
+    globs
+        .iter()
+        .filter(|glob| {
+            matcher(glob).is_ok_and(|matcher| !files.iter().any(|file| matcher.is_match(file)))
+        })
+        .map(String::as_str)
+        .collect()
 }
 
 #[cfg(test)]

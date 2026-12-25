@@ -93,6 +93,11 @@ fn main() -> ExitCode {
         Ok(_) => guides::register(factory),
         Err(_) => factory,
     };
+    let factory = if std::env::var_os("HOOK_CORRECTIONS").is_some() {
+        guides::takes_corrections(factory)
+    } else {
+        factory
+    };
     let factory = if std::env::var_os("HOOK_START_LINES").is_some() {
         START_LINES.into_iter().fold(factory, Factory::start_line)
     } else {

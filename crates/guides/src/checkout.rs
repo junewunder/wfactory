@@ -19,31 +19,15 @@ pub struct InCheckout {
 }
 
 pub fn in_checkout(root: &Path) -> anyhow::Result<InCheckout> {
-    let tree = WorkTree::around(root)
-        .with_context(|| format!("{} is in no git checkout", root.display()))?;
-    let listed = tree.git(
-        &[
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ],
-        None,
-        None,
-    )?;
-    let mut files: Vec<&Path> = listed
-        .split(|byte| *byte == 0)
-        .map(|file| Path::new(OsStr::from_bytes(file)))
-        .filter(|file| is_a_guides_file(file) && tree.folder().join(file).is_file())
-        .collect();
-    files.sort_unstable();
-    files.dedup();
+    let tree = tree_around(root)?;
     let mut found = InCheckout {
         guides: Vec::new(),
         faults: Vec::new(),
     };
-    for file in files {
+    for file in files_in(&tree)?
+        .iter()
+        .filter(|file| is_a_guides_file(file))
+    {
         match read(tree.folder(), file) {
             Ok(guide) => found.guides.push(guide),
             Err(faults) => found.faults.extend(
@@ -55,6 +39,34 @@ pub fn in_checkout(root: &Path) -> anyhow::Result<InCheckout> {
     }
     found.faults.extend(names_given_twice(&found.guides));
     Ok(found)
+}
+
+pub fn tree_around(root: &Path) -> anyhow::Result<WorkTree> {
+    WorkTree::around(root).with_context(|| format!("{} is in no git checkout", root.display()))
+}
+
+pub fn files_in(tree: &WorkTree) -> anyhow::Result<Vec<PathBuf>> {
+    let listed = tree.git(
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ],
+        None,
+        None,
+    )?;
+    let files: BTreeSet<PathBuf> = listed
+        .split(|byte| *byte == 0)
+        .map(|file| PathBuf::from(OsStr::from_bytes(file)))
+        .filter(|file| tree.folder().join(file).is_file())
+        .collect();
+    Ok(files.into_iter().collect())
+}
+
+pub fn file_of(name: &str) -> PathBuf {
+    Path::new(FOLDER).join(format!("{name}.{EXTENSION}"))
 }
 
 fn names_given_twice(guides: &[Guide]) -> Vec<String> {

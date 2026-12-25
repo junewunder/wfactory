@@ -403,6 +403,23 @@ fn a_test_that_panics_leaves_no_service_of_its_factorys_running_or_failed_jobs()
 }
 
 #[test]
+fn a_tool_for_opened_sessions_gets_the_checkout_and_then_the_work_tree_of_the_unit_it_holds() {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let checkout = factory.session_checkout("session");
+    let vars = [
+        ("CLAUDE_CODE_SESSION_ID", SESSION),
+        ("TOOL_FACTORY_OPENED_TOOL", "1"),
+    ];
+    let mut mcp = mcp_with(&checkout, &vars);
+    let before = mcp.answered("where_to_write", json!({}));
+    assert_eq!(before, checkout.display().to_string());
+    let asked = mcp.answered("take", json!({"unit": id.to_string(), "wait_seconds": 60}));
+    let held = mcp.answered("where_to_write", json!({}));
+    assert_eq!(held, work_tree_asked(&asked).display().to_string());
+}
+
+#[test]
 fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
     let factory = Factory::new();
     let id = factory.add_notes();

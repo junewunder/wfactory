@@ -1,3 +1,4 @@
+mod opened_tool;
 mod wrapped_tool;
 
 use std::process::ExitCode;
@@ -86,6 +87,7 @@ fn main() -> ExitCode {
         Err(_) => factory,
     };
     let factory = wrapped_tool::register(factory);
+    let factory = opened_tool::register(factory);
     let factory = match std::env::var(MORE_GROUND_RULES_ENV) {
         Ok(rules) => factory.ground_rules(&rules),
         Err(_) => factory,

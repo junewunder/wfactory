@@ -617,7 +617,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Replay restores the recorded bytes.
      Pictures uploaded to the issue come with `cx.gather_pictures`, given the texts the program trusts and `Gh::rendered_issue`; add what it returns to `Ask::read_first`.
      It also returns the pictures a unit was added with (`tracker add --picture`), and it fetches from GitHub's own picture hosts only: a link to any other host stays text.
-   - a lookup requiring information the agent cannot get locally → consider `Factory::tool`, with `ToolFn::Anywhere` when it needs no unit and `ToolFn::OnWork` when no review should call it;
+   - a lookup requiring information the agent cannot get locally → consider `Factory::tool`, with `ToolFn::Anywhere` when it needs no unit, `ToolFn::OnWork` when no review should call it, and `ToolFn::InOpenedSessions` when no lane's session should;
+     the last is called with the work tree of the unit the session holds, if it holds one;
    - a tool every session should call before it hands in, and few do → name it in `Ask::asks_once_for`.
      The first `done` of a session that has not called it is not recorded, and the answer names the tool; the second is always taken.
      Any other outcome is taken at once, and a review or a session that repairs a pull request is never asked;
@@ -653,6 +654,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      When it is about few events, register it with `Factory::on_hook_where` and a function that says whether it is concerned, from the event and, when that does not settle it, a cheap look at a file of its own in the state directory it can ask for: for any other event the hook then opens neither store nor log on its account.
    - what a session needs to know when it changes certain files → a guide, which `guides::register(factory)` of `crates/guides` gives any session, a lane's or one someone opened, once after it first changes a file under the guide's paths.
      A guide is `guides/NAME.md` in any folder of the repository, and its paths are globs relative to the folder that holds `guides`; `guides list --help` shows the form.
+     To help a session someone opened keep a correction, add `guides::takes_corrections(factory)`: it offers the tool `keep_correction`, which asks which check will refuse the mistake, and writes a guide only when the session says why none can.
+     It writes no guide that only a command calls for, since no guide is given at a command: a guard refuses one.
      Run `guides check` in the gate: it fails on a malformed guide, which the hook passes over while it gives the others.
      To choose the guides of a unit's session, call `guides::register_for` with a type that implements `guides::ForUnits`.
      An edit made with an edit tool is seen in every session.

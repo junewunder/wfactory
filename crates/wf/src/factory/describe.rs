@@ -187,7 +187,7 @@ impl Factory {
             tool: unprinted.prose(&tool.name),
             says: unprinted.first_sentence(&tool.description),
             chosen_by: ChosenBy::Factory,
-            lanes_sessions: served_to_lanes,
+            lanes_sessions: served_to_lanes && tool.call.is_for_lanes(),
             owners_sessions: takes_units || !tool.call.needs_a_unit(),
         });
         let of_wf = wf_tools(&OwnersSession {

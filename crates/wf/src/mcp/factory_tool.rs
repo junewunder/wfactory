@@ -14,6 +14,7 @@ pub enum ToolFn {
     OnUnit(fn(&ToolScope<'_>, &Value) -> Result<String, String>),
     OnWork(fn(&ToolScope<'_>, &Value) -> Result<String, String>),
     Anywhere(fn(&Checkout<'_>, &Value) -> Result<String, String>),
+    InOpenedSessions(fn(&Checkout<'_>, &Value) -> Result<String, String>),
 }
 
 impl ToolFn {
@@ -21,10 +22,15 @@ impl ToolFn {
         matches!(self, ToolFn::OnUnit(_) | ToolFn::OnWork(_))
     }
 
+    pub fn is_for_lanes(self) -> bool {
+        !matches!(self, ToolFn::InOpenedSessions(_))
+    }
+
     fn is_offered_to(self, session: &Served) -> bool {
         match session {
             Served::Lane(scope) => {
-                scope.submitter == Submitter::Session || !matches!(self, ToolFn::OnWork(_))
+                self.is_for_lanes()
+                    && (scope.submitter == Submitter::Session || !matches!(self, ToolFn::OnWork(_)))
             }
             Served::Owner(owner) => owner.taking.is_some() || !self.needs_a_unit(),
         }
@@ -107,6 +113,10 @@ impl Server<'_> {
         let Some(tool) = self.tools.iter().find(|tool| tool.name == name) else {
             return Answer::refused(format!("no tool named {name:?}"));
         };
+        let held = match tool.call {
+            ToolFn::InOpenedSessions(_) => self.held_scope(),
+            ToolFn::OnUnit(_) | ToolFn::OnWork(_) | ToolFn::Anywhere(_) => None,
+        };
         let answered = match (tool.call, &self.session) {
             (ToolFn::OnUnit(call) | ToolFn::OnWork(call), _) => self.unit_scope().map_or_else(
                 |text| Err(format!("{name} {text}")),
@@ -127,11 +137,12 @@ impl Server<'_> {
                     )
                 },
             ),
-            (ToolFn::Anywhere(call), session) => call(
+            (ToolFn::Anywhere(call) | ToolFn::InOpenedSessions(call), session) => call(
                 &Checkout {
-                    root: match session {
-                        Served::Lane(scope) => &scope.workspace,
-                        Served::Owner(owner) => &owner.scope.checkout,
+                    root: match (&held, session) {
+                        (Some(scope), _) => &scope.workspace,
+                        (None, Served::Lane(scope)) => &scope.workspace,
+                        (None, Served::Owner(owner)) => &owner.scope.checkout,
                     },
                     gh: &self.gh,
                     state_dir: &self.state_dir,
@@ -203,21 +214,25 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_for_work_is_offered_to_every_session_one_on_a_unit_is_but_a_review() {
+    fn each_kind_of_tool_is_offered_to_the_sessions_it_is_for() {
         let anywhere = |_: &Checkout<'_>, _: &Value| Ok(String::new());
         let kinds = [
             ToolFn::OnUnit(nothing),
             ToolFn::OnWork(nothing),
             ToolFn::Anywhere(anywhere),
+            ToolFn::InOpenedSessions(anywhere),
         ];
         for (session, offered) in [
-            (lane_session(Submitter::Session, Vec::new()), [true; 3]),
+            (
+                lane_session(Submitter::Session, Vec::new()),
+                [true, true, true, false],
+            ),
             (
                 lane_session(Submitter::Review, Vec::new()),
-                [true, false, true],
+                [true, false, true, false],
             ),
-            (owner_session(true), [true; 3]),
-            (owner_session(false), [false, false, true]),
+            (owner_session(true), [true; 4]),
+            (owner_session(false), [false, false, true, true]),
         ] {
             assert_eq!(kinds.map(|kind| kind.is_offered_to(&session)), offered);
         }

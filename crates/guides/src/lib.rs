@@ -2,6 +2,7 @@
 
 mod checkout;
 mod command;
+mod correction;
 mod cues;
 mod given;
 mod guide;
@@ -18,6 +19,10 @@ pub const NAME: &str = facts::GUIDES;
 
 pub fn register(factory: Factory) -> Factory {
     register_for::<EveryGuide>(factory)
+}
+
+pub fn takes_corrections(factory: Factory) -> Factory {
+    factory.tool(correction::tool())
 }
 
 pub fn register_for<U: ForUnits>(factory: Factory) -> Factory {
