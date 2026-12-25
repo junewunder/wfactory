@@ -12,6 +12,8 @@ const LONGEST_TOPIC: usize = 64;
 const HIDDEN: &str = "(hidden)";
 pub const EXAMPLE: &str =
     "server = \"https://ntfy.example.org\"\ntopic = \"my-factory\"\ntoken_file = \"ntfy-token\"\n";
+pub const REPLY_EXAMPLE: &str =
+    "reply_topic = \"my-factory-replies\"\nreply_token_file = \"ntfy-reply-token\"\n";
 pub const QUIET_EXAMPLE: &str =
     "quiet_hours = \"23:00-08:00\"\nring_anyway = [\"branch_broken\", \"run_ended\"]\n";
 
@@ -21,6 +23,8 @@ struct Written {
     server: String,
     topic: String,
     token_file: Option<String>,
+    reply_topic: Option<String>,
+    reply_token_file: Option<String>,
     quiet_hours: Option<String>,
     ring_anyway: Option<Vec<String>>,
 }
@@ -29,10 +33,41 @@ impl Written {
     fn read(text: &str) -> anyhow::Result<Written> {
         toml::from_str(text).map_err(|error| {
             anyhow::anyhow!(
-                "{}. It holds a server, a topic, the token_file, quiet_hours and ring_anyway",
+                "{}. It holds a server, a topic, the token_file, reply_topic, reply_token_file, quiet_hours and ring_anyway",
                 error.message()
             )
         })
+    }
+
+    fn replies(&self, file: &Path, token: Option<&Token>) -> anyhow::Result<Option<ReplyTopic>> {
+        let Some(topic) = &self.reply_topic else {
+            if self.reply_token_file.is_some() {
+                bail!(
+                    "reply_token_file names the token that buttons carry, and there are none: add reply_topic, such as \"my-factory-replies\""
+                );
+            }
+            return Ok(None);
+        };
+        let topic = checked_topic("reply_topic", topic)?;
+        if topic == self.topic {
+            bail!(
+                "reply_topic is the topic that messages go to: name a second one that only you and this factory may use"
+            );
+        }
+        let button_token = self
+            .reply_token_file
+            .as_ref()
+            .map(|named| Token::read(&token_path("reply_token_file", named, file)?))
+            .transpose()?;
+        if button_token.is_some() && button_token.as_ref() == token {
+            bail!(
+                "reply_token_file and token_file hold the same token, and each button carries the first to your phone: make a second one that may only write to reply_topic"
+            );
+        }
+        Ok(Some(ReplyTopic {
+            topic,
+            button_token,
+        }))
     }
 
     fn quiet(&self) -> anyhow::Result<Option<QuietHours>> {
@@ -79,6 +114,7 @@ pub fn quiet_hours(file: &Path) -> Option<QuietHours> {
     }
 }
 
+#[derive(PartialEq, Eq)]
 pub struct Token(String);
 
 impl Token {
@@ -100,18 +136,28 @@ impl Token {
     }
 
     pub fn authorization(&self) -> String {
-        format!("Authorization: Bearer {}", self.0)
+        format!("Authorization: {}", self.bearer())
     }
 
-    pub fn hide_in(&self, text: &str) -> String {
+    pub fn bearer(&self) -> String {
+        format!("Bearer {}", self.0)
+    }
+
+    fn hide_in(&self, text: &str) -> String {
         text.replace(&self.0, HIDDEN)
     }
+}
+
+pub struct ReplyTopic {
+    pub topic: String,
+    pub button_token: Option<Token>,
 }
 
 pub struct Destination {
     pub server: String,
     pub topic: String,
     pub token: Option<Token>,
+    pub replies: Option<ReplyTopic>,
 }
 
 pub fn path() -> PathBuf {
@@ -136,14 +182,26 @@ impl Destination {
         let written = Written::read(text)?;
         written.quiet()?;
         let token = match &written.token_file {
-            Some(named) => Some(Token::read(&token_path(named, file)?)?),
+            Some(named) => Some(Token::read(&token_path("token_file", named, file)?)?),
             None => None,
         };
         Ok(Destination {
             server: checked_server(&written.server)?,
-            topic: checked_topic(written.topic)?,
+            topic: checked_topic("topic", &written.topic)?,
+            replies: written.replies(file, token.as_ref())?,
             token,
         })
+    }
+
+    pub fn without_tokens(&self, text: &str) -> String {
+        let of_buttons = self
+            .replies
+            .as_ref()
+            .and_then(|replies| replies.button_token.as_ref());
+        self.token
+            .iter()
+            .chain(of_buttons)
+            .fold(text.to_owned(), |text, token| token.hide_in(&text))
     }
 }
 
@@ -164,26 +222,28 @@ fn checked_server(server: &str) -> anyhow::Result<String> {
     Ok(server.trim_end_matches('/').to_owned())
 }
 
-fn checked_topic(topic: String) -> anyhow::Result<String> {
+fn checked_topic(setting: &str, topic: &str) -> anyhow::Result<String> {
     let fits = (1..=LONGEST_TOPIC).contains(&topic.len())
         && topic
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
     if !fits {
-        bail!("topic is not a name ntfy takes: use 1 to {LONGEST_TOPIC} of a-z, A-Z, 0-9, - and _");
+        bail!(
+            "{setting} is not a name ntfy takes: use 1 to {LONGEST_TOPIC} of a-z, A-Z, 0-9, - and _"
+        );
     }
-    Ok(topic)
+    Ok(topic.to_owned())
 }
 
-fn token_path(named: &str, file: &Path) -> anyhow::Result<PathBuf> {
+fn token_path(setting: &str, named: &str, file: &Path) -> anyhow::Result<PathBuf> {
     if named.starts_with(TOKENS_BEGIN_WITH) {
         bail!(
-            "token_file holds an access token: write the token to a file of its own and give that file's path"
+            "{setting} holds an access token: write the token to a file of its own and give that file's path"
         );
     }
     if let Some(below_home) = named.strip_prefix("~/") {
-        let home =
-            std::env::var_os("HOME").context("token_file begins with ~/ and HOME is not set")?;
+        let home = std::env::var_os("HOME")
+            .with_context(|| format!("{setting} begins with ~/ and HOME is not set"))?;
         return Ok(PathBuf::from(home).join(below_home));
     }
     Ok(file.parent().unwrap_or(Path::new("")).join(named))

@@ -19,21 +19,23 @@ impl Answered {
     }
 }
 
-pub fn post_json(
+pub fn request(
     curl: &Path,
     url: &str,
     authorization: Option<&str>,
-    body: &str,
+    json_to_post: Option<&str>,
 ) -> anyhow::Result<Answered> {
     let mut options = vec![
         option("url", url),
-        option("header", "Content-Type: application/json"),
-        option("data-raw", body),
         option("max-time", GIVES_UP_AFTER_SECONDS),
         option("max-filesize", LONGEST_ANSWER_BYTES),
         option("write-out", "\n%{http_code}"),
         String::from("globoff\nsilent\nshow-error\n"),
     ];
+    if let Some(body) = json_to_post {
+        options.push(option("header", "Content-Type: application/json"));
+        options.push(option("data-raw", body));
+    }
     options.extend(authorization.map(|header| option("header", header)));
     let mut child = Command::new(curl)
         .args(READS_NO_CURLRC_AND_ITS_OPTIONS_FROM_STDIN)
@@ -41,7 +43,7 @@ pub fn post_json(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .with_context(|| format!("cannot run {}, which sends the message", curl.display()))?;
+        .with_context(|| format!("cannot run {}, which speaks to the server", curl.display()))?;
     let written = child.stdin.take().map_or(Ok(()), |mut stdin| {
         stdin.write_all(options.concat().as_bytes())
     });
@@ -50,7 +52,7 @@ pub fn post_json(
         let said = String::from_utf8_lossy(&output.stderr);
         bail!("{} ({})", said.trim(), output.status);
     }
-    written.context("curl did not read what to send")?;
+    written.context("curl did not read what to ask")?;
     let printed = String::from_utf8_lossy(&output.stdout);
     let (body, status) = printed
         .rsplit_once('\n')

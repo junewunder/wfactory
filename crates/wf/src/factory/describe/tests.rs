@@ -105,6 +105,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
     }),
     ("sends_messages_with", |f| f.sends_messages_with(|_| Ok(()))),
     ("quiet_hours", |f| f.holds_messages_in(|| None)),
+    ("reads_replies_with", |f| {
+        f.reads_replies_with(|_| Ok(tracker::Replies::default()))
+    }),
     ("builds_kept_unused", |f| {
         f.builds_kept_unused(SignedDuration::from_secs(86))
     }),

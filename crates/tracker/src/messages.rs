@@ -8,6 +8,7 @@ use store::{Change, Store};
 use crate::message_about::About;
 use crate::news::NewsKind;
 use crate::questions::load_question;
+use crate::replies::{new_code, reply_text};
 use crate::{
     Cursor, Error, KEEPER_ACTOR, NewsItem, QuestionId, QuestionRef, QuietHours, UnitId, load,
 };
@@ -76,6 +77,8 @@ pub enum Due {
 pub struct MessageOption {
     pub key: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,10 +368,12 @@ fn line_and_options(
                 }
                 None => String::new(),
             };
+            let code = new_code(conn)?;
             let options = question
                 .options
                 .into_iter()
                 .map(|option| MessageOption {
+                    reply: Some(reply_text(question.id, &option.key, &code)),
                     key: option.key,
                     label: option.label,
                 })

@@ -396,6 +396,7 @@ field Message::options: Vec<MessageOption>
 field MessageKind::News::0: NewsKind
 field MessageOption::key: String
 field MessageOption::label: String
+field MessageOption::reply: Option<String>
 field NewUnit::body: &'a str
 field NewUnit::kind: &'a str
 field NewUnit::labels: &'a [String]
@@ -511,6 +512,8 @@ field RefusedTry::attempt: u32
 field RefusedTry::commit: String
 field RefusedTry::put_back: bool
 field RefusedTry::why: String
+field Replies::read_up_to: Option<String>
+field Replies::texts: Vec<String>
 field Reply::Answered::note: String
 field Reply::Answered::option: Option<QuestionOption>
 field Reply::Defaulted::note: String
@@ -2269,6 +2272,7 @@ fn Factory::pull_requests(self, jiff::SignedDuration) -> Factory, in impl Factor
 fn Factory::questions_take_defaults_after(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::queue_cap(self, u32) -> Factory, in impl Factory
 fn Factory::queued_lane(self, &str, &[&str]) -> Factory, in impl Factory
+fn Factory::reads_replies_with(self, impl Fn(Option<&str>) -> Result<Replies, String> + Send + Sync + 'static) -> Factory, in impl Factory
 fn Factory::refuses_up_when(self, fn() -> Option<String>) -> Factory, in impl Factory
 fn Factory::rehearsed(self) -> Result<Rehearsed, String>, in impl Factory
 fn Factory::remote(self, &str, &str) -> Factory, in impl Factory
@@ -3121,6 +3125,7 @@ impl Clone for Rebase
 impl Clone for RedAtBase
 impl Clone for Refusal
 impl Clone for RefusedTry
+impl Clone for Replies
 impl Clone for Reply
 impl Clone for Resolver
 impl Clone for ReviewAsk
@@ -3523,6 +3528,7 @@ impl Default for MergeMethod
 impl Default for NewUnit
 impl Default for PermissionMode
 impl Default for QueueHeld
+impl Default for Replies
 impl Default for ToolCall
 impl Default for Transcript
 impl Default for Try
@@ -3651,6 +3657,7 @@ impl Eq for Rebase
 impl Eq for RedAtBase
 impl Eq for Refusal
 impl Eq for RefusedTry
+impl Eq for Replies
 impl Eq for Reply
 impl Eq for Resolver
 impl Eq for ReviewAsk
@@ -4085,6 +4092,7 @@ impl PartialEq for Rebase
 impl PartialEq for RedAtBase
 impl PartialEq for Refusal
 impl PartialEq for RefusedTry
+impl PartialEq for Replies
 impl PartialEq for Reply
 impl PartialEq for Resolver
 impl PartialEq for ReviewAsk
@@ -4805,6 +4813,7 @@ impl std::fmt::Debug for Rebase
 impl std::fmt::Debug for RedAtBase
 impl std::fmt::Debug for Refusal
 impl std::fmt::Debug for RefusedTry
+impl std::fmt::Debug for Replies
 impl std::fmt::Debug for Reply
 impl std::fmt::Debug for Resolver
 impl std::fmt::Debug for ReviewAsk
@@ -5368,6 +5377,7 @@ struct Ran, open
 struct RedAtBase, open
 struct RefusedTry, open
 struct Rehearsed
+struct Replies, open
 struct Resolver
 struct ReviewAsk, open
 struct Revision

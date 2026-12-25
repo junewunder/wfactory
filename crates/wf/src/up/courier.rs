@@ -7,13 +7,18 @@ use jiff::SignedDuration;
 use lane::{Clock, Stopwatch};
 use os::Os;
 use store::Store;
-use tracker::{Cursor, Due, HandedOver, Message, MessageId, Messages, NewsKind, QuietHours, Tier};
+use tracker::{
+    Cursor, Due, HandedOver, Message, MessageId, Messages, NewsKind, QuietHours, Replies, Tier,
+};
 
 pub type Sender = Arc<dyn Fn(&Message) -> Result<(), String> + Send + Sync>;
 
 pub type ReadsQuietHours = Arc<dyn Fn() -> Option<QuietHours> + Send + Sync>;
 
+pub type ReadsReplies = Arc<dyn Fn(Option<&str>) -> Result<Replies, String> + Send + Sync>;
+
 pub const LOOKS_FOR_NEWS_EVERY: SignedDuration = SignedDuration::from_secs(10);
+pub const READS_REPLIES_EVERY: SignedDuration = SignedDuration::from_secs(10);
 pub const ANSWERS_WITHIN: SignedDuration = SignedDuration::from_secs(30);
 pub const LAST_ONES_WITHIN: SignedDuration = SignedDuration::from_mins(1);
 const WAITS_FOR_A_QUICK_ANSWER: Duration = Duration::from_millis(100);
@@ -38,20 +43,46 @@ struct OnItsWay {
 impl OnItsWay {
     fn listen(&mut self, clock: &dyn Clock) -> Option<&Result<(), String>> {
         if self.answer.is_none() {
-            self.answer = match self.answers.recv_timeout(WAITS_FOR_A_QUICK_ANSWER) {
-                Ok(answer) => Some(answer),
-                Err(RecvTimeoutError::Disconnected) => {
-                    Some(Err(String::from("the sender panicked")))
-                }
-                Err(RecvTimeoutError::Timeout) => (self.since.elapsed(clock) >= ANSWERS_WITHIN)
-                    .then(|| {
-                        Err(format!(
-                            "the sender gave no answer within {ANSWERS_WITHIN:#}"
-                        ))
-                    }),
-            };
+            self.answer = answer_of("sender", &self.answers, &self.since, clock);
         }
         self.answer.as_ref()
+    }
+}
+
+struct Reading {
+    answers: Receiver<Result<Replies, String>>,
+    since: Stopwatch,
+}
+
+struct LastRead {
+    ended: Stopwatch,
+    failures: u32,
+}
+
+impl LastRead {
+    fn is_long_ago(&self, clock: &dyn Clock) -> bool {
+        let pause = match self.failures {
+            0 => READS_REPLIES_EVERY,
+            failures => tracker::pause_after(failures),
+        };
+        self.ended.elapsed(clock) >= pause
+    }
+}
+
+fn answer_of<T>(
+    who: &str,
+    answers: &Receiver<Result<T, String>>,
+    since: &Stopwatch,
+    clock: &dyn Clock,
+) -> Option<Result<T, String>> {
+    match answers.recv_timeout(WAITS_FOR_A_QUICK_ANSWER) {
+        Ok(answer) => Some(answer),
+        Err(RecvTimeoutError::Disconnected) => Some(Err(format!("the {who} panicked"))),
+        Err(RecvTimeoutError::Timeout) => (since.elapsed(clock) >= ANSWERS_WITHIN).then(|| {
+            Err(format!(
+                "the {who} gave no answer within {ANSWERS_WITHIN:#}"
+            ))
+        }),
     }
 }
 
@@ -63,11 +94,14 @@ pub struct Courier<'a> {
     tiers: &'a BTreeMap<NewsKind, Tier>,
     sender: Sender,
     quiet_hours: Option<ReadsQuietHours>,
+    reads_replies: Option<ReadsReplies>,
     the_run: TheRun,
     took_over: bool,
     cursor: Option<Cursor>,
     looked: Option<Stopwatch>,
     on_its_way: Option<OnItsWay>,
+    reading: Option<Reading>,
+    last_read: Option<LastRead>,
 }
 
 impl<'a> Courier<'a> {
@@ -86,16 +120,24 @@ impl<'a> Courier<'a> {
             tiers,
             sender,
             quiet_hours: None,
+            reads_replies: None,
             the_run: TheRun::GoesOn,
             took_over: false,
             cursor: None,
             looked: None,
             on_its_way: None,
+            reading: None,
+            last_read: None,
         }
     }
 
     pub fn quiet_in(mut self, quiet_hours: Option<ReadsQuietHours>) -> Courier<'a> {
         self.quiet_hours = quiet_hours;
+        self
+    }
+
+    pub fn reading_replies_with(mut self, reads: Option<ReadsReplies>) -> Courier<'a> {
+        self.reads_replies = reads;
         self
     }
 
@@ -110,6 +152,71 @@ impl<'a> Courier<'a> {
             Ok(())
         });
         self.try_to(Courier::send);
+        self.read_replies();
+    }
+
+    fn read_replies(&mut self) {
+        let Some(reads) = self.reads_replies.clone() else {
+            return;
+        };
+        let due = self
+            .last_read
+            .as_ref()
+            .is_none_or(|last| last.is_long_ago(self.clock));
+        if self.reading.is_none() && !due {
+            return;
+        }
+        let Some(taken) = self.replies_heard(&reads) else {
+            return;
+        };
+        self.reading = None;
+        let failures = match taken {
+            Ok(()) => 0,
+            Err(why) => {
+                tracing::warn!(name: "replies.failed", why = %format!("{why:#}"), "replies.failed: replies to messages were not read, and are read again later from the same place");
+                let before = self.last_read.as_ref().map_or(0, |last| last.failures);
+                before.saturating_add(1)
+            }
+        };
+        self.last_read = Some(LastRead {
+            ended: Stopwatch::start(self.clock),
+            failures,
+        });
+    }
+
+    fn replies_heard(&mut self, reads: &ReadsReplies) -> Option<anyhow::Result<()>> {
+        let reading = match &self.reading {
+            Some(reading) => reading,
+            None => match self.start_reading(reads) {
+                Ok(reading) => self.reading.insert(reading),
+                Err(why) => return Some(Err(why)),
+            },
+        };
+        let replies = answer_of(
+            "reader of replies",
+            &reading.answers,
+            &reading.since,
+            self.clock,
+        )?;
+        Some(replies.map_err(anyhow::Error::msg).and_then(|replies| {
+            let now = self.clock.now();
+            Ok(tracker::take_replies(&mut self.store, &replies, now)?)
+        }))
+    }
+
+    fn start_reading(&self, reads: &ReadsReplies) -> anyhow::Result<Reading> {
+        let after = tracker::replies_read_up_to(self.store.sql()?)?;
+        let reads = Arc::clone(reads);
+        let (answered, answers) = channel();
+        std::thread::Builder::new()
+            .name(String::from("replies"))
+            .spawn(move || {
+                let _ = answered.send(reads(after.as_deref()));
+            })?;
+        Ok(Reading {
+            answers,
+            since: Stopwatch::start(self.clock),
+        })
     }
 
     pub fn carry_the_last_ones(&mut self) {

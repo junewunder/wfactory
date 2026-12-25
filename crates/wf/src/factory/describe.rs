@@ -574,6 +574,7 @@ impl Factory {
             tells_of_named_issues: self.tells_of_named_issues,
             sends_messages: self.sends_messages_with.is_some(),
             holds_messages: self.quiet_hours.is_some(),
+            reads_replies: self.reads_replies_with.is_some(),
             news_moved: self
                 .news_tiers
                 .iter()
