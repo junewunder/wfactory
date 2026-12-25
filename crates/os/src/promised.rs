@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::held::{EarlierPeak, HeldPeak, ReadStat, WithFiles, held_in, held_or_in_use};
 use crate::line::{InLine, Place, Ticket, end_in, hear_in, join_at, join_in, line_beside};
+use crate::machine_folder::create_for_owner_alone;
 use crate::reservation::{
     Reservation, Reserved, clear_in, reservations_beside, reserve_at, reserve_in,
 };
@@ -446,7 +447,7 @@ impl Admission {
     pub fn take(path: &Path, wait: Duration) -> Result<Admission, NotAdmitted> {
         let shown = path.display();
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|error| Unreachable {
+            create_for_owner_alone(dir).map_err(|error| Unreachable {
                 runner: crate::A_JOB_RUNNER,
                 why: format!("cannot create {}: {error}", dir.display()),
             })?;
@@ -493,25 +494,6 @@ impl Admission {
             }
         }
     }
-}
-
-pub fn runtime_dir() -> PathBuf {
-    use std::os::unix::fs::MetadataExt;
-    let from_env = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute());
-    let uid = std::fs::metadata("/proc/self").map(|own| own.uid());
-    from_env
-        .or_else(|| {
-            uid.as_ref()
-                .ok()
-                .map(|uid| PathBuf::from(format!("/run/user/{uid}")))
-                .filter(|dir| dir.is_dir())
-        })
-        .unwrap_or_else(|| {
-            let who = uid.map_or_else(|_| String::from("unknown"), |uid| uid.to_string());
-            std::env::temp_dir().join(format!("wf-{who}"))
-        })
 }
 
 #[cfg(test)]

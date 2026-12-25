@@ -4,6 +4,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::Unreachable;
+use crate::machine_folder::create_for_owner_alone;
 
 const NOT_IN_PLACE_YET: &str = ".keeping-";
 
@@ -38,7 +39,7 @@ impl Kind {
         let path = dir.join(name);
         let failed =
             |error: std::io::Error| cannot(&format!("write the {}", self.one), &path, &error);
-        std::fs::create_dir_all(dir).map_err(failed)?;
+        create_for_owner_alone(dir).map_err(failed)?;
         let mut file = tempfile::Builder::new()
             .prefix(NOT_IN_PLACE_YET)
             .tempfile_in(dir)

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::machine_folder::create_for_owner_alone;
 use crate::{JobName, Memory, Unreachable};
 
 pub const CGROUPS: &str = "/sys/fs/cgroup";
@@ -110,7 +111,7 @@ pub(crate) fn write_held_peak(
             _ => Ok(()),
         };
     };
-    std::fs::create_dir_all(dir).map_err(failed)?;
+    create_for_owner_alone(dir).map_err(failed)?;
     let mut file = tempfile::Builder::new()
         .prefix(".writing-")
         .tempfile_in(dir)
