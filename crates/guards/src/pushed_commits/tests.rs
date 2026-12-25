@@ -77,7 +77,11 @@ impl Clone {
     }
 
     fn found(&self, command: &str, custom: &Custom) -> Option<Advice> {
-        let folder = self.at("mine");
+        self.found_from("mine", command, custom)
+    }
+
+    fn found_from(&self, name: &str, command: &str, custom: &Custom) -> Option<Advice> {
+        let folder = self.at(name);
         let calls = everything_ran_from(command, &folder);
         let here: Vec<_> = calls.iter().filter(|found| is_here(found)).collect();
         judged(&here, calls.len(), &folder, custom).unwrap()
@@ -323,6 +327,171 @@ fn the_way_out_is_given_for_the_checkout_the_command_runs_in() {
     let merge = format!("git -C {} merge origin/main", clone.at("mine").display());
     let instead = advice.unwrap().instead;
     assert!(instead.contains(&merge), "{instead}");
+}
+
+#[test]
+fn a_rebase_is_judged_in_the_checkout_that_relative_flags_lead_to() {
+    let clone = Clone::on_a_pushed_branch();
+    std::fs::create_dir(clone.at("mine").join("inner")).unwrap();
+    for (from, flags) in [
+        (".", "-C mine"),
+        (".", "--git-dir=mine/.git --work-tree=mine"),
+        (".", "--git-dir mine/.git"),
+        ("mine/inner", "-C .."),
+        ("mine/inner", "--git-dir=../.git"),
+    ] {
+        for command in ["rebase origin/main", "pull --rebase origin main"] {
+            let command = format!("git {flags} {command}");
+            let found = clone.found_from(from, &command, &nothing_custom());
+            assert!(found.is_some(), "{command} in {from}");
+        }
+    }
+    let command = "git --git-dir=mine/.git rebase origin/main";
+    let found = clone.found_from(".", command, &nothing_custom()).unwrap();
+    let git_dir = format!("git --git-dir={}", clone.at("mine/.git").display());
+    assert!(found.instead.contains(&git_dir), "{}", found.instead);
+}
+
+#[test]
+fn a_branch_named_like_a_tracked_file_is_judged() {
+    let clone = Clone::on_a_pushed_branch();
+    clone.git(&["checkout", "-q", "-b", "docs"]);
+    clone.commit("docs");
+    clone.git(&["push", "-q", "-u", "origin", "docs"]);
+    clone.refused("git rebase --root docs");
+    clone.git(&["checkout", "-q", "--detach"]);
+    for command in [
+        "git checkout docs && git commit --amend --no-edit",
+        "git checkout docs && git reset --hard HEAD~1",
+        "git checkout docs && git rebase --root",
+        "git checkout docs && git rebase origin/main",
+    ] {
+        clone.refused(command);
+    }
+}
+
+#[test]
+fn the_way_out_after_a_switch_switches_first() {
+    let clone = Clone::on_a_pushed_branch();
+    let pushed = clone.git(&["rev-parse", "HEAD"]);
+    clone.commit("Third");
+    clone.git(&["checkout", "-q", "main"]);
+    let first = "`git switch topic && git";
+    let rebase = format!("{first} rebase -i {pushed}`");
+    for (command, ways) in [
+        (
+            "git switch topic && git reset --hard HEAD~2",
+            vec![
+                format!("{first} reset --hard {pushed}`"),
+                format!("{first} revert --no-edit 'topic~2..HEAD'`"),
+                String::from("`git switch -c NEW-BRANCH 'topic~2'`"),
+            ],
+        ),
+        (
+            "git switch topic && git rebase -i HEAD~2",
+            vec![rebase.clone()],
+        ),
+        ("git rebase -i topic~2 topic", vec![rebase]),
+        (
+            "git rebase HEAD topic",
+            vec![format!("{first} merge main`")],
+        ),
+        (
+            "git switch topic && git pull --rebase origin main",
+            vec![format!("{first} pull --no-rebase origin main`")],
+        ),
+    ] {
+        let instead = clone.refused(command).instead;
+        for way in ways {
+            assert!(instead.contains(&way), "{command}: {instead}");
+        }
+    }
+    clone.git(&["branch", "-q", "-f", "topic", &pushed]);
+    let amend = "git switch topic && git add . && git commit --amend --no-edit";
+    let instead = clone.refused(amend).instead;
+    assert!(instead.contains(&format!("{first} commit -m")), "{instead}");
+    clone.git(&["checkout", "-q", "topic"]);
+    let instead = clone
+        .refused("git switch topic && git reset HEAD~1")
+        .instead;
+    assert!(!instead.contains("git switch topic"), "{instead}");
+}
+
+#[test]
+fn what_the_call_itself_pushes_first_counts_as_pushed() {
+    let clone = Clone::on_a_pushed_branch();
+    clone.commit("Third");
+    for command in [
+        "git push && git commit --amend --no-edit",
+        "git push origin HEAD && git commit --amend --no-edit",
+        "git commit -am Fourth && git push && git commit --amend --no-edit",
+        "git commit -am Fourth && git push && git reset --soft HEAD~1",
+        "git commit -am Fourth && git push && git rebase -i HEAD~1",
+        "git push && git commit -am Fourth && git reset --soft HEAD~2",
+        "git push && git reset --soft HEAD~1",
+        "git push && git rebase -i HEAD~1",
+        "git switch -c next && git push -u origin next && git commit --amend --no-edit",
+    ] {
+        let Advice { reason, instead } = clone.refused(command);
+        assert!(reason.contains("same call pushes"), "{command}: {reason}");
+        assert!(instead.contains("push once"), "{command}: {instead}");
+    }
+    for command in [
+        "git push --dry-run && git commit --amend --no-edit",
+        "git push origin main && git commit --amend --no-edit",
+        "git push && git commit -am Fourth && git commit --amend --no-edit",
+        "git push && git commit -am Fourth && git reset --soft HEAD~1",
+        "git push && git reset --hard origin/topic",
+        "git push && git pull --rebase",
+        "git push && git rebase",
+        "git commit -am Fourth && git push && git pull --rebase origin topic",
+    ] {
+        clone.passes(command);
+    }
+    clone.git(&["checkout", "-q", "main"]);
+    let after_a_switch = "git switch topic && git push && git commit --amend --no-edit";
+    clone.refused(after_a_switch);
+    clone.refused("git switch topic && git push && git rebase origin/main");
+}
+
+#[test]
+fn a_push_that_sets_the_upstream_moves_what_a_plain_rebase_starts_from() {
+    let clone = Clone::on_a_new_branch();
+    clone.passes("git rebase");
+    clone.passes("git push origin new && git rebase");
+    clone.git(&["branch", "-q", "-u", "origin/main"]);
+    clone.passes("git push -u origin new && git pull --rebase");
+    clone.passes("git push -u origin new && git rebase");
+    clone.refused("git push origin new && git pull --rebase");
+}
+
+#[test]
+fn commits_the_call_makes_are_counted_off_before_the_pushed_ones() {
+    let clone = Clone::on_a_pushed_branch();
+    for command in [
+        "git commit -am wip && git reset --soft HEAD~3",
+        "git commit -am wip && git reset --soft topic~3",
+        "git commit -am wip && git rebase -i HEAD~3",
+        "git commit -am wip && git commit -am more && git reset HEAD~3",
+        "git commit -am wip && git commit --amend --no-edit && git reset HEAD~2",
+    ] {
+        clone.refused(command);
+    }
+    let squash = "git commit -am wip && git reset --soft HEAD~3";
+    let instead = clone.refused(squash).instead;
+    let revert = "`git revert --no-edit 'HEAD~2..HEAD'`";
+    assert!(instead.contains(revert), "{instead}");
+    for command in [
+        "git commit -am wip && git commit -am more && git reset --soft HEAD~2",
+        "git commit -am wip && git rebase -i HEAD~1",
+        "git merge main && git reset --hard HEAD~1",
+        "git cherry-pick main && git rebase -i HEAD~1",
+    ] {
+        clone.passes(command);
+    }
+    clone.git(&["checkout", "-q", "main"]);
+    clone.refused("git switch topic && git commit -am wip && git reset --soft HEAD~3");
+    clone.passes("git switch topic && git commit -am wip && git reset --soft HEAD~1");
 }
 
 #[test]
