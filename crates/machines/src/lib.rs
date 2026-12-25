@@ -120,6 +120,7 @@ machines! {
     pub mod kept_priority;
     pub mod held_watch;
     pub mod folder_wait;
+    pub mod lane_idle;
     pub mod agent_call;
     pub mod look;
     pub mod planned_command;

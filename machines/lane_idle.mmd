@@ -1,0 +1,5 @@
+stateDiagram-v2
+    [*] --> busy
+    busy --> idle: took_nothing
+    idle --> idle: took_nothing
+    idle --> busy: took_a_unit
