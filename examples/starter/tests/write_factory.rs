@@ -139,6 +139,56 @@ fn cargo_reads_the_manifest_under_every_kind_of_name_a_shim_can_carry() {
 }
 
 #[test]
+fn cargo_reads_the_manifest_whatever_the_repositorys_own_manifest_is() {
+    let package = "[package]\nname = \"project\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    for (kind, top) in [
+        ("a workspace", Some("[workspace]\nmembers = []\n")),
+        ("a single package", Some(package)),
+        ("no manifest", None),
+    ] {
+        let world = World::new();
+        let project = world.repo.join("Cargo.toml");
+        if let Some(top) = top {
+            std::fs::write(&project, top).unwrap();
+            std::fs::create_dir(world.repo.join("src")).unwrap();
+            std::fs::write(world.repo.join("src/lib.rs"), "").unwrap();
+        }
+        world.written("sample", &FROM_GIT);
+        let manifest = world.harness().join("Cargo.toml");
+        let metadata = cargo_reads(&manifest);
+        assert!(metadata.status.success(), "{kind}: {}", said(&metadata));
+        let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout).unwrap();
+        assert_eq!(
+            metadata["workspace_root"].as_str(),
+            world.harness().to_str(),
+            "{kind}"
+        );
+        assert_eq!(project.exists().then(|| read(&project)).as_deref(), top);
+    }
+}
+
+#[test]
+fn git_lists_what_was_written_and_the_lock_file_but_nothing_of_the_build() {
+    let world = World::new();
+    world.written("sample", &FROM_GIT);
+    std::fs::create_dir(world.harness().join("target")).unwrap();
+    std::fs::write(world.harness().join("target/built"), "").unwrap();
+    std::fs::write(world.harness().join("Cargo.lock"), "").unwrap();
+    let status = Command::new("git")
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .current_dir(&world.repo)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("XDG_CONFIG_HOME", world.dir.path())
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{}", said(&status));
+    assert_eq!(
+        said(&status),
+        "?? harness/.gitignore\n?? harness/Cargo.lock\n?? harness/Cargo.toml\n?? harness/src/main.rs\n"
+    );
+}
+
+#[test]
 fn cargo_refuses_the_starters_own_manifest_there_because_it_inherits_from_a_workspace() {
     let world = World::new();
     world.written("sample", &FROM_GIT);
