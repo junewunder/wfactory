@@ -27,5 +27,24 @@ command -v cargo >/dev/null 2>&1 || {
   echo "@NAME@: the factory is a Rust program built where it runs, and there is no cargo on the PATH: install a Rust toolchain with rustup (https://rustup.rs), or put ~/.cargo/bin on the PATH if it is installed" >&2
   exit 127
 }
+
+# This shell becomes cargo, and cargo becomes the factory once it is built, all in one
+# process: while that process is named cargo, the factory is being built. The watch ends as
+# soon as it is not, since whoever reads stderr to its end waits for the watch too.
+say_when_the_build_is_long() {
+  was_cargo=
+  for tenth in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    sleep 0.1 && read -r process <"/proc/$$/stat" || return
+    case $process in
+    *') '[ZX]' '*) return ;;
+    *' (cargo) '*) was_cargo=yes ;;
+    *) [ -z "$was_cargo" ] || return ;;
+    esac
+  done 2>/dev/null
+  [ -z "$was_cargo" ] ||
+    echo "@NAME@: building the factory from this checkout, $top: the command follows when it is built" >&2
+}
+
 export @BUILT_FROM@="$top"
+(say_when_the_build_is_long </dev/null >&2 &)
 exec cargo run -q --release --manifest-path "$top/@MANIFEST@" --bin @BIN@ -- "$@"
