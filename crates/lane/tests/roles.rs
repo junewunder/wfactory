@@ -190,6 +190,57 @@ fn a_token_refused_the_call_still_learns_what_its_own_account_may_do() {
 }
 
 #[test]
+fn a_token_refused_both_calls_leaves_every_account_unknown_and_that_is_kept() {
+    for refusal in [
+        "gh: Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization.\n",
+        "gh: Resource not accessible by personal access token\n",
+        "gh: Forbidden (HTTP 403)\n",
+    ] {
+        let world = World::new();
+        world.gh.refuses_permissions(
+            "gh: Resource protected by organization SAML enforcement. (HTTP 403)\n",
+        );
+        world.gh.refuses_own_permission(refusal);
+        for login in ["wim", "keeper"] {
+            let role = world.role(login);
+            assert_eq!(role.may, May::Unknown, "{refusal}");
+            let calls = world.gh.calls().len();
+            assert_eq!(world.role(login), role);
+            assert_eq!(world.gh.calls().len(), calls, "the unknown is kept");
+        }
+    }
+}
+
+#[test]
+fn a_second_call_github_does_not_answer_is_an_error_and_is_not_kept() {
+    let world = World::new();
+    world
+        .gh
+        .refuses_permissions("gh: Resource not accessible by personal access token (HTTP 403)\n");
+    let ask = || world.asks(|roles| roles.of("keeper"));
+    for fault in [
+        "gh: Bad Gateway (HTTP 502)\n",
+        "error connecting to api.github.com\n",
+        "gh: Something went wrong while executing your query. Please include `A1:B2` when reporting this issue.\n",
+        "gh: Bad credentials (HTTP 401)\n",
+    ] {
+        world.gh.refuses_own_permission(fault);
+        let error = ask().unwrap_err();
+        assert!(!error.is_githubs_rate_limit(), "{error}");
+        assert!(error.to_string().contains(fault.trim()), "{error}");
+    }
+    world
+        .gh
+        .refuses_own_permission("gh: API rate limit exceeded for user ID 1.\n");
+    let error = ask().unwrap_err();
+    assert!(error.is_githubs_rate_limit(), "{error}");
+
+    std::fs::remove_file(world.gh.state.join("refuse-own-permission")).unwrap();
+    world.gh.clock.sleep(SignedDuration::from_mins(1));
+    assert_eq!(ask().unwrap().may, May::ApproveAndMerge);
+}
+
+#[test]
 fn a_rate_limit_and_an_outage_are_errors_and_are_not_kept_as_answers() {
     let world = World::new();
     world.gh.gives_role("wim", "write", "write");

@@ -13,6 +13,9 @@ use crate::{Error, Gh, ToolError};
 pub const ROLES_KEPT: SignedDuration = SignedDuration::from_mins(5);
 const FORBIDDEN: &str = "HTTP 403";
 const NOT_FOUND: &str = "HTTP 404";
+const GITHUBS_WORDS_SHOWN_BY_GH: &str = "gh: ";
+const ANY_STATUS: &str = "(HTTP ";
+const GITHUBS_OWN_FAULT: &str = "Something went wrong while executing your query";
 const NO_ROLE: &str = "none";
 const BASE_ROLES_THAT_PUSH: [&str; 2] = ["admin", "write"];
 const VIEWER_PERMISSIONS_THAT_PUSH: [&str; 3] = ["ADMIN", "MAINTAIN", "WRITE"];
@@ -304,7 +307,7 @@ impl<'a> Roles<'a> {
         let name = format!("name={name}");
         let args = ["api", "graphql", "-f", &query, "-f", &owner, "-f", &name];
         let said = match self.gh.run(self.dir, &args) {
-            Err(error) if refused_with(&error, FORBIDDEN) => return Ok(unknown()),
+            Err(error) if refuses_the_query(&error) => return Ok(unknown()),
             said => said?,
         };
         let own = self
@@ -349,6 +352,17 @@ impl<'a> Roles<'a> {
 fn can_be_a_login(name: &str) -> bool {
     name.chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+fn refuses_the_query(error: &ToolError) -> bool {
+    let ToolError::Failed { stderr, .. } = error else {
+        return false;
+    };
+    let answered = stderr
+        .lines()
+        .any(|line| line.starts_with(GITHUBS_WORDS_SHOWN_BY_GH));
+    let refused = stderr.contains(FORBIDDEN) || !stderr.contains(ANY_STATUS);
+    answered && refused && !stderr.contains(GITHUBS_OWN_FAULT) && error.unanswered().is_none()
 }
 
 fn refused_with(error: &ToolError, status: &str) -> bool {

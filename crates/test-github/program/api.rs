@@ -104,6 +104,7 @@ fn graphql(github: &GitHub, words: &Words) -> Answer {
         return held_issues::records(github, words, &viewer);
     }
     if asked.contains(OWN_PERMISSION) {
+        github.refuses_as_told_in("refuse-own-permission")?;
         let own = github.text_or("viewer-permission", "WRITE")?;
         return says(format!(
             r#"{{"data":{{"viewer":{viewer},"repository":{{"viewerPermission":"{own}"}}}}}}"#

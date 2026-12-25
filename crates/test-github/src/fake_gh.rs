@@ -151,6 +151,10 @@ impl FakeGh {
         std::fs::write(self.state.join("refuse-permission"), saying).unwrap();
     }
 
+    pub fn refuses_own_permission(&self, saying: &str) {
+        std::fs::write(self.state.join("refuse-own-permission"), saying).unwrap();
+    }
+
     pub fn decides_on_reviews(&self, number: u64, decision: &str) {
         std::fs::write(self.pr(number).join("review_decision"), decision).unwrap();
     }
