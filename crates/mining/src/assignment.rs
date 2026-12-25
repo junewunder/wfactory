@@ -47,15 +47,15 @@ fn reads_the_assignment(calls: &Calls, call: &Call) -> bool {
     if tool == lane::served_name(lane::READ_INPUTS_TOOL) {
         return true;
     }
-    let own_issue = call
-        .session
-        .key
-        .unit()
-        .and_then(|unit| calls.unit_issues.get(&unit));
+    let own_issues: Vec<&IssueRef> = calls
+        .units_of(call.session)
+        .iter()
+        .filter_map(|unit| calls.unit_issues.get(unit))
+        .collect();
     if tool == lane::served_name(lane::GITHUB_READ_TOOL) {
         return serde_json::from_str(&call.logged.input).is_ok_and(|asked: GithubReadInput| {
             asked.kind == GithubRead::Issue
-                && own_issue.is_some_and(|issue| issue.number == asked.number)
+                && own_issues.iter().any(|issue| issue.number == asked.number)
         });
     }
     if tool == READ_TOOL {
@@ -67,10 +67,8 @@ fn reads_the_assignment(calls: &Calls, call: &Call) -> bool {
         .flat_map(|pipeline| &pipeline.commands)
         .any(|simple| {
             reads_the_gathered_file(calls, call, simple)
-                || own_issue.is_some_and(|issue| {
-                    issue_viewed(&simple.program_and_arguments())
-                        .is_some_and(|viewed| viewed.is(issue))
-                })
+                || issue_viewed(&simple.program_and_arguments())
+                    .is_some_and(|viewed| own_issues.iter().any(|issue| viewed.is(issue)))
         })
 }
 

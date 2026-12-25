@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use serde_json::Value;
 use wf::report::shell::{PublicCommand, PublicShell};
@@ -108,12 +108,17 @@ fn sampled(
         .filter(|(_, call)| of_the_friction.contains(&call.logged.n))
         .map(|(at, _)| at)
         .collect();
-    let mut shell = shell_of(calls, session);
+    let mut shells: HashMap<usize, PublicShell> = HashMap::new();
     session
         .calls
         .iter()
         .enumerate()
-        .map(|(position, call)| (position, public(call, &mut shell).text))
+        .map(|(position, call)| {
+            let shell = shells
+                .entry(call.agent)
+                .or_insert_with(|| shell_of(calls, session));
+            (position, public(call, shell).text)
+        })
         .filter(|(position, _)| at.iter().any(|at| at.abs_diff(*position) <= around))
         .map(|(position, public)| Sampled {
             position,
@@ -129,6 +134,7 @@ pub(crate) fn public_call(calls: &Calls, session: &SessionCalls, shown: &Call) -
         .calls
         .iter()
         .take_while(|call| call.logged.n != shown.logged.n)
+        .filter(|call| call.agent == shown.agent)
     {
         public(call, &mut shell);
     }

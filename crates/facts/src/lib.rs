@@ -17,10 +17,10 @@ pub use crate::event::{Event, What};
 pub use crate::facts::{Ended, Facts, Source, StartedBy};
 pub use crate::kept::{
     COPIED_CALLS, COPIED_EVENTS, Goes, Held, JOB_OUTPUT, Keeping, LANE_OUTPUT, LOGGED_WORDS,
-    PRINTED, PROMPTS, Place, WORDS_IN_EVENTS, WORDS_IN_SPANS,
+    PRINTED, PROMPTS, Place, Threads, WORDS_IN_EVENTS, WORDS_IN_SPANS,
 };
 pub use crate::line::{Sender, Usage};
 pub use crate::read::{LINE_LIMIT_BYTES, read};
 pub use crate::reading::{Reading, facts_of};
-pub use crate::sessions::Sessions;
+pub use crate::sessions::{OpenedTranscripts, Sessions};
 pub use crate::view::{View, register, register_with};

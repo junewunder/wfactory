@@ -158,7 +158,7 @@ Bash cat src/lib.rs src/main.rs
 
 **Done when**
 
-- `friction compare {name} --before {period} --after FROM..TO --min-sessions 5`, with the period since the change as FROM..TO, gives the verdict \"gone\": no session had it, over at least as many judged sessions as the 5 here.
+- `friction compare {name} --before {period} --after FROM..TO --min-sessions 5 --sessions lanes`, with the period since the change as FROM..TO, gives the verdict \"gone\": no session had it, over at least as many judged sessions as the 5 here.
 - **REPLACE THIS LINE:** say what someone can see or run that shows the work is done, and what fails without it.
 "
         )

@@ -12,8 +12,10 @@ use crate::judged::{Coverage, session_in_words};
 use crate::measured::whole_seconds_around;
 use crate::offered::{OfferKind, counted};
 use crate::offered_commands::offered_and_used;
+use crate::opened::Picked;
 use crate::sample::{public_call, public_tool};
 
+const SESSIONS_FLAG: &str = "--sessions";
 pub const MAX_DRAFTED_EXAMPLES: usize = 3;
 const WHOLE_WORK_TREE: &str = ".";
 const HIDDEN_PATH: &str = "${before}[path]";
@@ -23,6 +25,7 @@ const FOR_A_PERSON: &str = "**REPLACE THIS LINE:** say what someone can see or r
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
     name: String,
+    picked: Picked,
     sessions_do: &'static str,
     sessions: usize,
     calls: usize,
@@ -72,6 +75,7 @@ impl Draft {
         }
         Ok(Draft {
             name: name.to_owned(),
+            picked: calls.picked,
             sessions_do: friction.sessions_do(),
             sessions: sessions.len(),
             calls: behind.len(),
@@ -156,8 +160,12 @@ impl Draft {
 
     fn gone(&self) -> String {
         let judged = self.coverage.sessions_judged;
+        let picked = match self.picked {
+            Picked::Both => String::new(),
+            one => format!(" {SESSIONS_FLAG} {one}"),
+        };
         format!(
-            "`friction compare {} --before {} --after FROM..TO --min-sessions {judged}`, with the period since the change as FROM..TO, gives the verdict \"gone\": no session had it, over at least as many judged sessions as the {judged} here.",
+            "`friction compare {} --before {} --after FROM..TO --min-sessions {judged}{picked}`, with the period since the change as FROM..TO, gives the verdict \"gone\": no session had it, over at least as many judged sessions as the {judged} here.",
             self.name, self.over
         )
     }
@@ -165,18 +173,15 @@ impl Draft {
 
 fn units_in_words(calls: &Calls, sessions: &BTreeSet<Session>) -> anyhow::Result<Vec<String>> {
     let absolute_path = Regex::new(ABSOLUTE_PATH)?;
-    let units: BTreeSet<i64> = sessions
-        .iter()
-        .filter_map(|session| session.key.unit())
-        .collect();
-    Ok(units
+    Ok(calls
+        .units_among(sessions)
         .into_iter()
         .map(|unit| {
             let title = calls
                 .unit_titles
                 .get(&unit)
                 .map(|title| one_line(&absolute_path.replace_all(title, HIDDEN_PATH)));
-            session_in_words(title.as_deref(), Some(unit), None, None)
+            session_in_words(None, title.as_deref(), Some(unit), None, None)
         })
         .collect())
 }

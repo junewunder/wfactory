@@ -86,6 +86,21 @@ pub(crate) fn places<K: Keeping>() -> impl Iterator<Item = &'static Place> + Clo
     OWN.iter().chain(K::ADDED)
 }
 
+pub struct Threads(whose::Whose);
+
+impl Threads {
+    pub fn read(state_dir: &Path) -> anyhow::Result<Threads> {
+        Ok(Threads(match open(state_dir)? {
+            Some(opened) => whose::Whose::read(&opened)?,
+            None => whose::Whose::default(),
+        }))
+    }
+
+    pub fn sessions_of(&self, thread: &str) -> Vec<String> {
+        self.0.of_thread(thread)
+    }
+}
+
 struct Opened {
     reader: Reader,
     has_store: bool,

@@ -49,6 +49,8 @@ pub struct Coverage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UnjudgedSession {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened_session: Option<String>,
     pub unit_title: Option<String>,
     pub unit: Option<i64>,
     pub attempt: Option<i64>,
@@ -71,8 +73,10 @@ pub(crate) struct Findings<'a> {
 }
 
 fn unreadable(detector: &Detector, session: &SessionCalls, calls: &Calls) -> Option<Reason> {
+    let is_logged = session.session.key.unit().is_some();
     let unwritten = (detector.reads_events)(session.session.step)
         .into_iter()
+        .filter(|_| is_logged)
         .find(|event| {
             calls
                 .first_logged_micros
@@ -116,9 +120,7 @@ impl<'a> Findings<'a> {
             let cut: Vec<&Call> = looked_at
                 .iter()
                 .copied()
-                .filter(|call| {
-                    (detector.reads_tool)(&call.logged.tool) && call.logged.input_reached_limit()
-                })
+                .filter(|call| (detector.reads_tool)(&call.logged.tool) && call.input_was_cut)
                 .collect();
             if !cut.is_empty() {
                 found.cut.insert(session.session, cut);
@@ -137,7 +139,13 @@ impl<'a> Findings<'a> {
                     let behind: Vec<&Call> = looked_at
                         .iter()
                         .enumerate()
-                        .filter(|(at, call)| is_taken(calls, call, looked_at.get(at + 1).copied()))
+                        .filter(|(at, call)| {
+                            let next = looked_at
+                                .iter()
+                                .skip(at + 1)
+                                .find(|next| next.agent == call.agent);
+                            is_taken(calls, call, next.copied())
+                        })
                         .map(|(_, call)| *call)
                         .collect();
                     if !behind.is_empty() {
@@ -267,6 +275,7 @@ pub(crate) fn of_the_list(
         .map(|((session, reason), not_judged_by)| {
             let of_session = logged.get(&session);
             UnjudgedSession {
+                opened_session: calls.opened_session(session),
                 unit_title: session
                     .key
                     .unit()
@@ -288,6 +297,7 @@ pub(crate) fn of_the_list(
 impl UnjudgedSession {
     fn human(&self) -> String {
         let session = session_in_words(
+            self.opened_session.as_deref(),
             self.unit_title.as_deref(),
             self.unit,
             self.attempt,
@@ -311,6 +321,7 @@ impl UnjudgedSession {
 }
 
 pub(crate) fn session_in_words(
+    opened: Option<&str>,
     title: Option<&str>,
     unit: Option<i64>,
     attempt: Option<i64>,
@@ -318,7 +329,10 @@ pub(crate) fn session_in_words(
 ) -> String {
     let unit = match unit {
         Some(unit) => format!("{} (unit {unit})", title.unwrap_or("no unit in the store")),
-        None => String::from("a session in no unit"),
+        None => opened.map_or_else(
+            || String::from("a session in no unit"),
+            |id| format!("session {id}, which someone opened"),
+        ),
     };
     let attempt = attempt
         .map(|attempt| format!(", attempt {attempt}"))

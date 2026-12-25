@@ -7,6 +7,8 @@ use wf::Hand;
 use crate::calls::StateLog;
 use crate::command::{Subcommand, parse_with_calls, write_new};
 use crate::count::FrictionName;
+use crate::picked::{picked_calls, sessions_arg};
+use crate::sample::Sample;
 
 pub const SUBCOMMAND: Subcommand = Subcommand { declare, run };
 
@@ -37,6 +39,7 @@ fn declare() -> Command {
                 .default_value("5")
                 .help("How many calls to write before and after each call of the friction"),
         )
+        .arg(sessions_arg())
 }
 
 fn run(asked: &ArgMatches, _: &[String], hand: &mut Hand<'_>) -> anyhow::Result<()> {
@@ -50,12 +53,13 @@ fn run(asked: &ArgMatches, _: &[String], hand: &mut Hand<'_>) -> anyhow::Result<
         .get_one::<usize>("around")
         .context("friction sample needs a number of calls")?;
     let log = StateLog::open(hand.state_dir())?;
-    let sample = log.sample(name, *around)?.with_context(|| {
-        format!(
-            "no session has the friction {}: friction list shows every name",
-            name.as_str()
-        )
-    })?;
+    let sample = Sample::of(&picked_calls(asked, &log, None, &[], hand)?, name, *around)
+        .with_context(|| {
+            format!(
+                "no session has the friction {}: friction list shows every name",
+                name.as_str()
+            )
+        })?;
     write_new("sample", file, &sample.text())?;
     let (sessions, calls) = (sample.sessions(), sample.calls());
     hand.show(

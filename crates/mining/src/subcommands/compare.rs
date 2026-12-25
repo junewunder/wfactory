@@ -8,6 +8,7 @@ use crate::calls::StateLog;
 use crate::command::Subcommand;
 use crate::comparison::{Asked, Period, Sides, ToolName, parse_friction};
 use crate::count::FrictionName;
+use crate::picked::{picked_calls, sessions_arg};
 
 const BEFORE: &str = "before";
 const AFTER: &str = "after";
@@ -33,7 +34,7 @@ fn declare() -> Command {
     };
     Command::new("compare")
         .about("Compare one friction across two periods or two wf builds and say whether it went away")
-        .after_help("Each side gives the sessions judged, how many of them had the friction, and the units of those. One call is enough for a session to have it, also where friction list names a shape only from its second call. A session is judged as friction list judges it for that one friction, and only judged sessions count toward --min-sessions. A session logged twice counts once.\n\nThe verdict is \"too few sessions to say\" when either side has fewer than --min-sessions judged sessions, \"gone\" when no judged session after had the friction, and otherwise \"still there\". It says what changed, not why.\n\nIn a period, a session belongs to the side in which it ended, FROM included and TO not. With builds, it belongs to the wf build that began its step, whenever it ran, and sessions of an unknown build are on neither side and counted.\n\nWith --tool, each side also gives the sessions offered that check, job or tool and those that called it, counted as friction offered counts them, sessions and reviews together. It reads \"used\" when a session after called it, and otherwise \"not used\".\n\ndetour:check-rerun-unchanged, empty-input:NAME, gate-failure:NAME and review-finding:NAME count runs, gathers, failed steps and findings, not sessions, and cannot be compared.\n\nWith --json it prints one object: verdict is too_few_sessions_to_say, gone or still_there, before and after each have sessions_judged, sessions and units, and tool.verdict is used or not_used.")
+        .after_help("Each side gives the sessions judged, how many of them had the friction, and the units of those. One call is enough for a session to have it, also where friction list names a shape only from its second call. A session is judged as friction list judges it for that one friction, and only judged sessions count toward --min-sessions. A session logged twice counts once.\n\nThe verdict is \"too few sessions to say\" when either side has fewer than --min-sessions judged sessions, \"gone\" when no judged session after had the friction, and otherwise \"still there\". It says what changed, not why.\n\nIn a period, a session belongs to the side in which it ended, FROM included and TO not. With builds, it belongs to the wf build that began its step, whenever it ran, and sessions of an unknown build, such as those someone opened, are on neither side and counted.\n\nWith --tool, each side also gives the sessions offered that check, job or tool and those that called it, counted as friction offered counts them, sessions and reviews together. It reads \"used\" when a session after called it, and otherwise \"not used\".\n\ndetour:check-rerun-unchanged, empty-input:NAME, gate-failure:NAME and review-finding:NAME count runs, gathers, failed steps and findings, not sessions, and cannot be compared.\n\nWith --json it prints one object: verdict is too_few_sessions_to_say, gone or still_there, before and after each have sessions_judged, sessions and units, and tool.verdict is used or not_used.")
         .arg(
             Arg::new("name")
                 .value_name("NAME")
@@ -60,11 +61,15 @@ fn declare() -> Command {
                 .default_value("8")
                 .help("How many judged sessions each side needs for a verdict"),
         )
+        .arg(sessions_arg())
 }
 
 fn run(asked: &ArgMatches, owner_jobs: &[String], hand: &mut Hand<'_>) -> anyhow::Result<()> {
     let log = StateLog::open(hand.state_dir())?;
-    let found = log.compare(&asked_to_compare(asked)?, owner_jobs)?;
+    let found = log.compare_in(
+        &picked_calls(asked, &log, None, owner_jobs, hand)?,
+        &asked_to_compare(asked)?,
+    )?;
     hand.show(&found.human(), &serde_json::to_value(&found)?)
 }
 

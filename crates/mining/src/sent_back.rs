@@ -182,6 +182,7 @@ impl SentBackExample {
 
     pub(crate) fn human(&self) -> String {
         let unit = session_in_words(
+            None,
             Some(&self.unit_title),
             Some(self.unit),
             Some(self.attempt),

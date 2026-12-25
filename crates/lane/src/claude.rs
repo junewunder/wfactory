@@ -605,15 +605,23 @@ impl Tokens {
 }
 
 fn tool_call(block: &Value) -> ToolCall {
-    let name = block["name"].as_str().unwrap_or_default().to_owned();
-    let input = match (name.as_str(), block["input"]["command"].as_str()) {
-        (SHELL_TOOL, Some(command)) => command.to_owned(),
-        _ => block["input"].to_string(),
-    };
-    ToolCall {
-        name,
-        input,
-        ..ToolCall::default()
+    ToolCall::made(
+        block["name"].as_str().unwrap_or_default().to_owned(),
+        &block["input"],
+    )
+}
+
+impl ToolCall {
+    pub fn made(name: String, input: &Value) -> ToolCall {
+        let input = match (name.as_str(), input["command"].as_str()) {
+            (SHELL_TOOL, Some(command)) => command.to_owned(),
+            _ => input.to_string(),
+        };
+        ToolCall {
+            name,
+            input,
+            ..ToolCall::default()
+        }
     }
 }
 
