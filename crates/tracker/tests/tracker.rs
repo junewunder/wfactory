@@ -1,12 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
 use machines::unit::{Event, State};
 use store::Store;
-use tracker::{Claim, Error, NewUnit, On, QueuedDrop, Tracker, Unit, UnitId, Wait};
+use tracker::{
+    AttemptsLeft, Claim, CountedSince, Error, NewUnit, On, QueuedDrop, Tracker, Unit, UnitId, Wait,
+};
 use uuid::Uuid;
 
 const TTL: SignedDuration = SignedDuration::from_secs(60);
@@ -1186,5 +1189,131 @@ fn a_requeue_that_does_not_fit_changes_nothing_and_names_the_command_that_does()
         );
         assert!(refused.to_string().contains(names), "{refused}");
         assert_eq!(tracker.show(id).unwrap(), before);
+    }
+}
+
+fn fails(store: &mut Store, id: UnitId, second: i64) -> State {
+    let mut tracker = Tracker::new(store);
+    let claim = claimed(tracker.claim("lane", TTL, at(second)).unwrap());
+    tracker
+        .release(id, claim.attempt, "it failed", at(second))
+        .unwrap()
+        .state
+}
+
+fn gives(store: &mut Store, id: UnitId, attempts: u32, second: i64) {
+    Tracker::new(store)
+        .requeue_with_attempts(id, NonZeroU32::new(attempts).unwrap(), "", at(second))
+        .unwrap();
+}
+
+fn left(store: &mut Store, id: UnitId) -> AttemptsLeft {
+    let unit = unit(&Tracker::new(store), id);
+    AttemptsLeft::of(store.sql().unwrap(), &unit, Some(3))
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn a_unit_requeued_with_three_attempts_is_stuck_after_the_third_and_a_plain_requeue_gives_one() {
+    let db = Db::new();
+    let mut store = db.store();
+    let id = requeued_with_its_attempts_used_up(&mut store);
+    assert_eq!(left(&mut store, id).left, Some(1));
+    assert_eq!(fails(&mut store, id, 5), State::Stuck);
+    let before = left(&mut store, id);
+    assert_eq!((before.left, before.counted), (Some(0), 4));
+    assert_eq!(
+        (before.counted_since, before.since),
+        (CountedSince::Added, at(0))
+    );
+
+    gives(&mut store, id, 3, 6);
+    let given = left(&mut store, id);
+    assert_eq!((given.left, given.counted), (Some(3), 0));
+    assert_eq!(
+        (given.counted_since, given.since),
+        (CountedSince::Requeued, at(6))
+    );
+    assert_eq!(fails(&mut store, id, 7), State::Queued);
+    assert_eq!(fails(&mut store, id, 8), State::Queued);
+    assert_eq!(left(&mut store, id).left, Some(1));
+    assert_eq!(fails(&mut store, id, 9), State::Stuck);
+
+    Tracker::new(&mut store).requeue(id, "", at(10)).unwrap();
+    assert_eq!(left(&mut store, id).left, Some(1));
+    assert_eq!(fails(&mut store, id, 11), State::Stuck);
+    assert_eq!(
+        tracker::counted_attempts(&db.raw(), id, 8).unwrap(),
+        8,
+        "every attempt still counts for the unit's history"
+    );
+    let given: Vec<Option<u32>> = Tracker::new(&mut store)
+        .show(id)
+        .unwrap()
+        .1
+        .into_iter()
+        .filter(|moved| moved.event == Event::Requeue)
+        .map(|moved| moved.attempts.map(NonZeroU32::get))
+        .collect();
+    assert_eq!(given, [None, Some(3), None]);
+}
+
+#[test]
+fn a_second_number_of_attempts_replaces_what_the_first_left() {
+    let db = Db::new();
+    let mut store = db.store();
+    let id = requeued_with_its_attempts_used_up(&mut store);
+    assert_eq!(fails(&mut store, id, 5), State::Stuck);
+    gives(&mut store, id, 3, 6);
+    let mut tracker = Tracker::new(&mut store);
+    let claim = claimed(tracker.claim("lane", TTL, at(7)).unwrap());
+    tracker.escalate(id, claim.attempt, "", at(7)).unwrap();
+    gives(&mut store, id, 2, 8);
+    assert_eq!(left(&mut store, id).left, Some(2));
+    assert_eq!(fails(&mut store, id, 9), State::Queued);
+    assert_eq!(fails(&mut store, id, 10), State::Stuck);
+}
+
+#[test]
+fn attempts_not_counted_take_nothing_from_a_number_above_the_factorys_limit() {
+    let db = Db::new();
+    let mut store = db.store();
+    let id = requeued_with_its_attempts_used_up(&mut store);
+    let not_counted = |store: &mut Store, second| {
+        let claim = claimed(Tracker::new(store).claim("lane", TTL, at(second)).unwrap());
+        tracker::Runs::new(store)
+            .do_not_count(id, claim.attempt, "the disk was full", at(second))
+            .unwrap();
+        claim.attempt
+    };
+    let earlier = not_counted(&mut store, 5);
+    Tracker::new(&mut store)
+        .escalate(id, earlier, "", at(5))
+        .unwrap();
+    gives(&mut store, id, 5, 6);
+    let later = not_counted(&mut store, 7);
+    Tracker::new(&mut store)
+        .release(id, later, "", at(7))
+        .unwrap();
+    assert_eq!(left(&mut store, id).left, Some(5));
+    for second in 8..12 {
+        assert_eq!(fails(&mut store, id, second), State::Queued);
+    }
+    let claim = claimed(Tracker::new(&mut store).claim("lane", TTL, at(12)).unwrap());
+    let last = left(&mut store, id);
+    assert!(last.one_is_under_way);
+    assert_eq!(last.left, Some(0));
+    let ended = Tracker::new(&mut store)
+        .release(id, claim.attempt, "", at(12))
+        .unwrap();
+    assert_eq!(ended.state, State::Stuck);
+    for attempt in [earlier, later] {
+        assert_eq!(
+            tracker::not_counted(&db.raw(), id, attempt)
+                .unwrap()
+                .as_deref(),
+            Some("the disk was full")
+        );
     }
 }

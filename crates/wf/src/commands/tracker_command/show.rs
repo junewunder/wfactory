@@ -1,6 +1,6 @@
 use serde::Serialize;
 use tracker::{
-    Candidate, Child, Need, Parent, ToldMessage, Tracker, Transition, Unit, UnitId,
+    AttemptsLeft, Candidate, Child, Need, Parent, ToldMessage, Tracker, Transition, Unit, UnitId,
     Waiting as UnitWait,
 };
 
@@ -21,10 +21,12 @@ pub(super) fn show(id: UnitId, call: Call<'_>) -> anyhow::Result<()> {
         .into_iter()
         .map(SessionRan::from)
         .collect();
+    let (unit, transitions) = Tracker::new(&mut store).show(id)?;
+    let attempts = AttemptsLeft::of(store.sql()?, &unit, call.factory.max_attempts)?;
     let tracker = Tracker::new(&mut store);
-    let (unit, transitions) = tracker.show(id)?;
     let shown = Shown {
         unit,
+        attempts,
         needs: tracker.needs(id, now)?,
         waiting: tracker.wait_of(id, now)?,
         parent: tracker.parent_of(id)?,
@@ -45,6 +47,8 @@ pub(super) fn show(id: UnitId, call: Call<'_>) -> anyhow::Result<()> {
 #[derive(Debug, Serialize)]
 struct Shown {
     unit: Unit,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attempts: Option<AttemptsLeft>,
     needs: Vec<Need>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting: Option<UnitWait>,
@@ -128,6 +132,9 @@ impl Render for Shown {
             format!("priority: {}", self.unit.priority),
             format!("labels: {}", labels_cell(&self.unit)),
         ];
+        if let Some(attempts) = &self.attempts {
+            lines.push(format!("attempts left: {attempts}"));
+        }
         if let Some(key) = &self.unit.key {
             lines.push(format!("key: {key}"));
         }

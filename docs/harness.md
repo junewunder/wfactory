@@ -417,6 +417,7 @@ Everything it promises nothing about is the factory's own Rust.
   With `--hold-claims` lanes claim nothing new during that wait, except a queued unit that one in flight waits for, so a busy run gets to that moment.
   A run that stops during the wait stays stopped, and nothing moves.
   An attempt that ended on the store's lock, on GitHub's rate limit, on a server error, a failed connection or no answer in time from `gh`, a push or a fetch, on another wf build's journal, or on a session that submitted nothing and whose job the service manager did not start in time or gave no answer about, does not count toward the unit's attempts.
+  `tracker requeue --attempts N` gives a stuck unit, or one a lane works on, N attempts from then on, also more than `Factory::max_attempts`, in place of what an earlier requeue left; later requeues without a number go on counting from there.
   `Factory::max_sessions` bounds those too: once a unit has started that many sessions and reviews over all its attempts since it was added or last requeued, wf refuses the next one and the unit goes stuck.
   Asking a reviewer what else it would refuse belongs to its review and does not count.
   `Factory::max_tokens` and `Factory::max_session_time` bound what those sessions and reviews used, over the same attempts: once the unit has used that many tokens, or its sessions and reviews have run that long added up, wf refuses the next one and the unit goes stuck, with what it used and what a requeue allows as its reason.

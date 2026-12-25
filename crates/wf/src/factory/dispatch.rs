@@ -102,6 +102,7 @@ impl Factory {
                         *self.memory_reserve,
                         &crate::commands::FactoryKnows {
                             branch: Some(&tracked),
+                            max_attempts: Some(*self.max_attempts),
                             probes: Some(&self.probe_names()),
                             drafts: drafts.as_ref(),
                             gh: Some(&self.gh),

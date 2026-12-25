@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::num::NonZeroU32;
+
 use cost::Usage;
 use support::{
     Factory, Partial, Ran, Reported, Review, ReviewWithoutReviewer, Session, SessionInFlight,
@@ -313,4 +315,26 @@ fn a_session_logged_twice_after_a_crash_counts_once() {
     factory.logging(|| log_ended(unit, attempt, effect, Session(Reported(1, 2, 3))));
     let figures = factory.units(None).in_flight.units[0].figures;
     assert_eq!(figures.total, used(1, 1, 2, 3));
+}
+
+#[test]
+fn a_requeue_with_a_number_of_attempts_keeps_the_usage_of_the_attempts_before_it() {
+    let mut factory = Factory::new();
+    let unit = factory.adds("Greet the world");
+    let first = factory.attempts(unit, 1, &[Session(Reported(1, 1, 1))]);
+    factory
+        .tracker()
+        .escalate(unit, first, "it failed", at(2))
+        .unwrap();
+    factory
+        .tracker()
+        .requeue_with_attempts(unit, NonZeroU32::new(3).unwrap(), "", at(3))
+        .unwrap();
+    factory.attempts(unit, 4, &[Session(Reported(2, 2, 2))]);
+    let figures = factory.units(None).in_flight.units[0].figures;
+    assert_eq!(
+        (figures.attempts_counted, figures.attempts_not_counted),
+        (2, 0)
+    );
+    assert_eq!(figures.total, used(2, 3, 3, 3));
 }
