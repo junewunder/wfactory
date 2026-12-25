@@ -121,6 +121,8 @@ struct Task {
 
 struct Served {
     name: String,
+    job: Option<String>,
+    call_without_an_answer: Option<Timestamp>,
     asked: Timestamp,
     began: Option<Between>,
     ran_still: Option<Timestamp>,
@@ -159,6 +161,8 @@ impl Served {
     fn asked_for(name: String, asked: Timestamp, answered: Option<Timestamp>) -> Served {
         Served {
             name,
+            job: None,
+            call_without_an_answer: None,
             asked,
             began: answered.map(|latest| Between {
                 earliest: asked,
@@ -166,6 +170,21 @@ impl Served {
             }),
             ran_still: None,
             ended: None,
+        }
+    }
+
+    fn without_an_answer(name: String, asked: Timestamp) -> Served {
+        let mut run = Served::asked_for(name, asked, None);
+        run.ran_still = Some(asked);
+        run
+    }
+
+    fn unless_another_than(self, job: Option<&str>) -> Option<Served> {
+        match (self.job.as_deref(), job) {
+            (Some(its), Some(told)) if its != told => self
+                .call_without_an_answer
+                .map(|asked| Served::without_an_answer(self.name, asked)),
+            _ => Some(self),
         }
     }
 
@@ -475,6 +494,7 @@ impl Reading<'_> {
 
     fn check_said(&mut self, name: String, asked: Timestamp, at: Timestamp, said: &str) {
         let times = RunTimes::in_words(said);
+        let job = CheckAnswer::job_in_words(said);
         let verdict = match CheckAnswer::in_words(said) {
             Some(CheckAnswer::Passed) => Verdict::Passed,
             Some(CheckAnswer::AlreadyPassed) => {
@@ -485,10 +505,13 @@ impl Reading<'_> {
             Some(CheckAnswer::NoVerdict) => Verdict::NotKnown,
             Some(CheckAnswer::NotStarted) => return,
             Some(CheckAnswer::Running) => {
-                self.asked_checks
-                    .entry(name)
-                    .or_insert_with_key(|name| Served::asked_for(name.clone(), asked, Some(at)))
-                    .runs_still(at, times);
+                let mut run = self
+                    .asked_before(&name, job)
+                    .unwrap_or_else(|| Served::asked_for(name.clone(), asked, Some(at)));
+                run.runs_still(at, times);
+                run.call_without_an_answer = None;
+                run.job = job.map(str::to_owned).or(run.job);
+                self.asked_checks.insert(name, run);
                 return;
             }
             None => {
@@ -496,7 +519,7 @@ impl Reading<'_> {
                 return;
             }
         };
-        let (mut run, ended) = match self.asked_checks.remove(&name) {
+        let (mut run, ended) = match self.asked_before(&name, job) {
             Some(run) => {
                 let ended = run.end_told(at, times);
                 (run, ended)
@@ -511,11 +534,15 @@ impl Reading<'_> {
     }
 
     fn no_answer_to(&mut self, check: String, asked: Timestamp) {
-        self.asked_checks.entry(check).or_insert_with_key(|name| {
-            let mut run = Served::asked_for(name.clone(), asked, None);
-            run.ran_still = Some(asked);
-            run
-        });
+        self.asked_checks
+            .entry(check)
+            .or_insert_with_key(|name| Served::without_an_answer(name.clone(), asked))
+            .call_without_an_answer
+            .get_or_insert(asked);
+    }
+
+    fn asked_before(&mut self, check: &str, job: Option<&str>) -> Option<Served> {
+        self.asked_checks.remove(check)?.unless_another_than(job)
     }
 
     fn job_said(&mut self, at: Timestamp, said: &str) {
