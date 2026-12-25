@@ -23,7 +23,7 @@ pub enum JobCommand {
         dir: Option<PathBuf>,
         #[arg(long = "env", value_name = "K=V", value_parser = parse_env, help = "Set a variable for the job; repeat for more")]
         env: Vec<(String, String)>,
-        #[arg(long, value_parser = parse_size, help = "Kill the job past this much memory, such as 512M or 2G; no swap")]
+        #[arg(long, value_parser = parse_size, help = "Kill the job past this much memory, such as 512M or 2G; no swap. On a machine without systemd, such as a Mac, wf adds up the memory of the job's processes once a second and ends the job when that is past the cap, so the job can pass it for a moment")]
         memory_max: Option<u64>,
         #[arg(long, value_parser = parse_size, help = "The memory the job will hold at its most, such as 2G, without the files the system keeps in memory for it: a peak you measured (job earlier -- COMMAND finds those of its earlier runs), or a guess you say is one, never the cap or another command's number. A first run starts only if that much is free after the reserve, what running jobs hold back and the one margin; once earlier runs of the same command recorded a peak, it is counted at the highest of the last five instead, and a running job at what it has shown after its first two minutes, above or below this. Refused otherwise, with the numbers")]
         memory_needed: Option<u64>,

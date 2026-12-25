@@ -1,7 +1,7 @@
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::machine_folder::create_for_owner_alone;
@@ -9,6 +9,7 @@ use crate::{JobName, Memory, Unreachable};
 
 pub const CGROUPS: &str = "/sys/fs/cgroup";
 pub const MEMORY_STAT: &str = "memory.stat";
+pub const READINGS_APART: SignedDuration = SignedDuration::from_secs(10);
 const CHARGED: [&str; 4] = ["anon", "file", "kernel", "sock"];
 const GIVEN_BACK_WHEN_NEEDED: [&str; 3] = ["active_file", "inactive_file", "slab_reclaimable"];
 const HELD_PEAKS: &str = "held-peaks";

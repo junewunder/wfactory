@@ -8,6 +8,7 @@ use machines::Machine;
 use machines::supervised_job::{Event, State};
 use serde::{Deserialize, Serialize};
 
+use crate::job_memory::{JobMemory, MemoryRead};
 use crate::machine_folder::create_for_owner_alone;
 use crate::run::call_ended;
 use crate::{End, JobName, Processes, ProcessesUnread};
@@ -54,6 +55,7 @@ pub(crate) struct Record {
     pub(crate) kept_by: SeenRunning,
     pub(crate) command: Option<SeenRunning>,
     pub(crate) stop_timeout: Duration,
+    pub(crate) memory: Option<MemoryRead>,
     pub(crate) end: Option<End>,
 }
 
@@ -64,6 +66,7 @@ impl Record {
             kept_by: SeenRunning::this_process(),
             command: None,
             stop_timeout,
+            memory: None,
             end: None,
         }
     }
@@ -206,6 +209,36 @@ impl JobFolder {
         kept?;
         *record = next;
         Ok(())
+    }
+
+    pub(crate) fn keep_memory(
+        &self,
+        record: &mut Record,
+        read: std::result::Result<JobMemory, String>,
+    ) {
+        let before = record.memory;
+        record.memory = match &read {
+            Ok(memory) => {
+                let launched_at = record.command.map_or(memory.read_at, |command| command.at);
+                Some(before.map_or_else(
+                    || MemoryRead::first(memory, launched_at),
+                    |before| before.and(memory),
+                ))
+            }
+            Err(_) => before.map(MemoryRead::unread_now),
+        };
+        if let Err(why) = read
+            && before.is_none_or(|before| before.now().is_some())
+        {
+            self.note(&format!(
+                "its memory is not known, so no cap can hold: {why}"
+            ));
+        }
+        if record.memory != before
+            && let Err(error) = self.write(record)
+        {
+            self.note(&format!("its memory could not be recorded: {error}"));
+        }
     }
 
     pub(crate) fn note(&self, line: &str) {

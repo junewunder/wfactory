@@ -189,7 +189,7 @@ pub const DEFAULT_MEMORY_SETTLE: SignedDuration = SignedDuration::from_mins(2);
 pub const MARGIN_FLOOR: u64 = 512 << 20;
 pub const EARLIER_RUNS: usize = 5;
 pub const RETURNS_HELD: usize = 2;
-pub const READINGS_APART: SignedDuration = SignedDuration::from_secs(10);
+pub use os::READINGS_APART;
 
 impl Default for Policy {
     fn default() -> Policy {
