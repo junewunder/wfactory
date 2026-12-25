@@ -816,6 +816,8 @@ field guard::Guard::name: String
 field guard::Guard::stops: guard::Pattern
 field guard::KeptRefusals::file: std::path::PathBuf
 field guard::KeptRefusals::session: String
+field guard::Pack::guards: Vec<guard::Guard>
+field guard::Pack::name: String
 field guard::Pattern::Edits::0: Vec<String>
 field guard::Pattern::Runs::0: Vec<guard::CommandLine>
 field guard::Pattern::Where::0: fn(&guard::Asked<'_>) -> bool
@@ -1336,6 +1338,7 @@ field os::JobSpec::until_stopped: bool
 field os::NoManager::Missing::why: String
 field os::NoManager::NoAnswer::0: os::Unreachable
 field os::Observed::Ended::0: os::End
+field os::Observed::Lost::why: String
 field os::Observed::Running::memory_in_use: Option<os::held::InUse>
 field os::Observed::Running::pid: u32
 field os::Observed::Unknown::why: String
@@ -2191,6 +2194,7 @@ field wf::install::HooksInstalled::done: wf::install::Written
 field wf::install::HooksInstalled::launcher: std::path::PathBuf
 field wf::install::HooksInstalled::path: std::path::PathBuf
 field wf::install::McpInstalled::apps: Vec<wf::install::apps::AppInstalled>
+field wf::install::McpInstalled::asks: Vec<wf::install::asks::Asks>
 field wf::install::McpInstalled::checked_line: Option<String>
 field wf::install::McpInstalled::codex: Option<wf::install::codex_entry::CodexInstalled>
 field wf::install::McpInstalled::codex_hooks: Option<wf::install::CodexHooksInstalled>
@@ -2205,9 +2209,21 @@ field wf::install::ShimInstalled::on_path: bool
 field wf::install::ShimInstalled::path: std::path::PathBuf
 field wf::install::apps::AppInstalled::app: &'static str
 field wf::install::apps::AppInstalled::done: wf::install::Written
+field wf::install::apps::AppInstalled::hooks: Option<wf::install::HooksInstalled>
 field wf::install::apps::AppInstalled::path: std::path::PathBuf
 field wf::install::apps::AppInstalled::to_know: &'static str
+field wf::install::apps::AppInstalled::to_know_of_its_hooks: &'static str
 field wf::install::apps::AppInstalled::tried_in_a_real_session: bool
+field wf::install::asks::Asks::after_a_no: &'static str
+field wf::install::asks::Asks::app: &'static str
+field wf::install::asks::Asks::first: &'static str
+field wf::install::asks::Asks::headless: &'static str
+field wf::install::asks::Asks::new_worktree: &'static str
+field wf::install::asks::Asks::seen_in_version: Option<&'static str>
+field wf::install::asks::Asks::shown_by: Option<wf::install::asks::ShownBy>
+field wf::install::asks::Asks::when_the_hooks_change: &'static str
+field wf::install::asks::ShownBy::command: &'static str
+field wf::install::asks::ShownBy::says: &'static str
 field wf::install::codex_entry::CodexDrift::found: wf::install::Found
 field wf::install::codex_entry::CodexDrift::run: String
 field wf::install::codex_entry::CodexInstalled::done: wf::install::Written
@@ -2309,6 +2325,7 @@ fn Factory::checks_run_again(self, u32) -> Factory, in impl Factory
 fn Factory::command(self, clap::Command, CommandFn) -> Factory, in impl Factory
 fn Factory::command_with_exit_code(self, clap::Command, u8, ExitCodeFn) -> Factory, in impl Factory
 fn Factory::deletes_landed_remote_branches_every(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::drops_guard(self, &str) -> Factory, in impl Factory
 fn Factory::env(self, &str, &str) -> Factory, in impl Factory
 fn Factory::every(self, &str, jiff::SignedDuration, EveryFn) -> Factory, in impl Factory
 fn Factory::expects(self, &str, jiff::SignedDuration) -> Factory, in impl Factory
@@ -2316,6 +2333,7 @@ fn Factory::fetches_the_branch_every(self, jiff::SignedDuration) -> Factory, in 
 fn Factory::gh(self, Gh) -> Factory, in impl Factory
 fn Factory::ground_rules(self, &str) -> Factory, in impl Factory
 fn Factory::guard(self, guard::Guard) -> Factory, in impl Factory
+fn Factory::guard_pack(self, guard::Pack) -> Factory, in impl Factory
 fn Factory::guards(&self) -> &[guard::Guard], in impl Factory
 fn Factory::has_hook(&self, &str) -> bool, in impl Factory
 fn Factory::holds_messages_in(self, impl Fn() -> Option<QuietHours> + Send + Sync + 'static) -> Factory, in impl Factory
@@ -2368,6 +2386,7 @@ fn Factory::scope(self, Scope) -> Factory, in impl Factory
 fn Factory::scope_of(self, ScopeOf) -> Factory, in impl Factory
 fn Factory::sends_messages_with(self, impl Fn(&Message) -> Result<(), String> + Send + Sync + 'static) -> Factory, in impl Factory
 fn Factory::session_tools(self, bool) -> Factory, in impl Factory
+fn Factory::softens_guard(self, &str) -> Factory, in impl Factory
 fn Factory::stack_lander(self, RunCheck, &str) -> Factory, in impl Factory
 fn Factory::stack_lander_checks_reused_conflicts_with(self, RunCheck) -> Factory, in impl Factory
 fn Factory::stack_lander_keeps_at_most(self, u64) -> Factory, in impl Factory
@@ -3320,6 +3339,7 @@ impl Clone for guard::Found
 impl Clone for guard::Guard
 impl Clone for guard::InThePast
 impl Clone for guard::KeptRefusals
+impl Clone for guard::Pack
 impl Clone for guard::Pattern
 impl Clone for hook::Answer
 impl Clone for hook::App
@@ -3582,6 +3602,8 @@ impl Clone for wf::install::App
 impl Clone for wf::install::Found
 impl Clone for wf::install::McpJsonDrift
 impl Clone for wf::install::Written
+impl Clone for wf::install::asks::Asks
+impl Clone for wf::install::asks::ShownBy
 impl Clone for wf::install::codex_entry::CodexDrift
 impl Copy for AnotherApproach
 impl Copy for BaseMoved
@@ -3680,6 +3702,8 @@ impl Copy for tracker::waits::StalledIn
 impl Copy for wf::install::App
 impl Copy for wf::install::Found
 impl Copy for wf::install::Written
+impl Copy for wf::install::asks::Asks
+impl Copy for wf::install::asks::ShownBy
 impl Default for BaseMoved
 impl Default for Cause
 impl Default for EarlierText
@@ -4103,6 +4127,8 @@ impl Eq for wf::install::App
 impl Eq for wf::install::Found
 impl Eq for wf::install::McpJsonDrift
 impl Eq for wf::install::Written
+impl Eq for wf::install::asks::Asks
+impl Eq for wf::install::asks::ShownBy
 impl Eq for wf::install::codex_entry::CodexDrift
 impl From<&Build> for Run
 impl From<&RunCheck> for Run
@@ -4581,6 +4607,8 @@ impl PartialEq for wf::install::App
 impl PartialEq for wf::install::Found
 impl PartialEq for wf::install::McpJsonDrift
 impl PartialEq for wf::install::Written
+impl PartialEq for wf::install::asks::Asks
+impl PartialEq for wf::install::asks::ShownBy
 impl PartialEq for wf::install::codex_entry::CodexDrift
 impl PartialOrd for CallRefused
 impl PartialOrd for CandidateId
@@ -4903,6 +4931,8 @@ impl serde::Serialize for wf::install::McpJsonDrift
 impl serde::Serialize for wf::install::ShimInstalled
 impl serde::Serialize for wf::install::Written
 impl serde::Serialize for wf::install::apps::AppInstalled
+impl serde::Serialize for wf::install::asks::Asks
+impl serde::Serialize for wf::install::asks::ShownBy
 impl serde::Serialize for wf::install::codex_entry::CodexDrift
 impl serde::Serialize for wf::install::codex_entry::CodexInstalled
 impl std::error::Error for CacheError
@@ -5096,6 +5126,7 @@ impl std::fmt::Debug for guard::Found
 impl std::fmt::Debug for guard::Guard
 impl std::fmt::Debug for guard::InThePast
 impl std::fmt::Debug for guard::KeptRefusals
+impl std::fmt::Debug for guard::Pack
 impl std::fmt::Debug for guard::Pattern
 impl std::fmt::Debug for hook::Answer
 impl std::fmt::Debug for hook::App
@@ -5377,6 +5408,8 @@ impl std::fmt::Debug for wf::install::McpJsonDrift
 impl std::fmt::Debug for wf::install::ShimInstalled
 impl std::fmt::Debug for wf::install::Written
 impl std::fmt::Debug for wf::install::apps::AppInstalled
+impl std::fmt::Debug for wf::install::asks::Asks
+impl std::fmt::Debug for wf::install::asks::ShownBy
 impl std::fmt::Debug for wf::install::codex_entry::CodexDrift
 impl std::fmt::Debug for wf::install::codex_entry::CodexInstalled
 impl std::fmt::Display for CacheError
@@ -5670,6 +5703,7 @@ struct guard::Examples, open
 struct guard::Found, open
 struct guard::Guard, open
 struct guard::KeptRefusals, open
+struct guard::Pack, open
 struct hook::Call, open
 struct hook::Event, open
 struct hook::Limits, open
@@ -5875,6 +5909,8 @@ struct wf::install::McpInstalled, unnamed
 struct wf::install::McpJsonDrift, unnamed
 struct wf::install::ShimInstalled, unnamed
 struct wf::install::apps::AppInstalled, unnamed
+struct wf::install::asks::Asks, unnamed
+struct wf::install::asks::ShownBy, unnamed
 struct wf::install::codex_entry::CodexDrift, unnamed
 struct wf::install::codex_entry::CodexInstalled, unnamed
 trait Worker
@@ -6227,6 +6263,9 @@ variant hook::Answer::Nothing, open
 variant hook::Answer::Refusal(), open
 variant hook::App::ClaudeCode, open
 variant hook::App::Codex, open
+variant hook::App::Copilot, open
+variant hook::App::Cursor, open
+variant hook::App::Gemini, open
 variant hook::Ended::Answered(), open
 variant hook::Ended::Failed(), open
 variant hook::Handler::WithStore(), open
@@ -6446,6 +6485,7 @@ variant os::NoManager::Missing {}
 variant os::NoManager::NoAnswer()
 variant os::Observed::Absent
 variant os::Observed::Ended()
+variant os::Observed::Lost {}
 variant os::Observed::NotStarted
 variant os::Observed::Running {}
 variant os::Observed::Starting

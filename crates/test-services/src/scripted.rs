@@ -729,7 +729,7 @@ impl Os for Scripted {
                 Observed::Starting | Observed::Running { .. } | Observed::Unknown { .. } => {
                     Some((spec, true))
                 }
-                Observed::Absent | Observed::Ended(_) => None,
+                Observed::Absent | Observed::Ended(_) | Observed::Lost { .. } => None,
             })
             .map(|(spec, started)| {
                 let held = match script.held.get(&spec.name) {

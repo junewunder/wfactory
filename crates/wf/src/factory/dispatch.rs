@@ -7,7 +7,6 @@ use clap::{CommandFactory, FromArgMatches};
 use jiff::Timestamp;
 
 use super::Factory;
-use super::guards::guards;
 use super::news::attend;
 use super::run_changes::{go_on, grant, hold, resize};
 use super::run_check::NO_VERDICT_EXIT;
@@ -214,7 +213,7 @@ impl Factory {
             }
             FactoryCommand::Guards(command) => {
                 crate::run(&cli.global, "guards", |state_dir, clock, out| {
-                    guards(command, &acting, state_dir, clock(), out)
+                    self.guards_command(command, &acting, state_dir, clock(), out)
                 })
             }
             FactoryCommand::Down(args) => {
@@ -383,6 +382,7 @@ impl Factory {
         self.scoped = self.checked_scopes()?;
         self.refused_owner_checks()?;
         self.checked_own_build()?;
+        self.guards.checked()?;
         self.probes = self.all_probes();
         self.pull_requests_every = None;
         crate::schedule::check_probes(&self.probes, &self.scheduled)?;
@@ -448,7 +448,7 @@ impl Factory {
             memory_reserve: *self.memory_reserve,
             offers: self.tools_offered(),
             answer_by: None,
-            guards: self.guards.clone(),
+            guards: self.guards.in_force().to_vec(),
             owner_jobs: self.owner_jobs.clone(),
             issue_queues: self.issue_queues(),
             out,

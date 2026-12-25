@@ -1,4 +1,5 @@
 mod apps;
+mod beside;
 mod files;
 mod front;
 mod markdown;
@@ -9,6 +10,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::Serialize;
+
+pub use crate::beside::{BesideCode, Session, beside_code, not_loaded};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, strum::Display)]
 #[serde(rename_all = "snake_case")]

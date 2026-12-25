@@ -141,17 +141,22 @@ Where the repo has files of Cursor, OpenCode or Gemini CLI, or with
 that app's project settings too. OpenCode's entry is in the form that
 OpenCode 1 and 2 both read, unless the file already keeps its servers under
 `mcp.servers`. Nobody has run these three in a real session yet.
-It also sets the Claude Code and Codex hooks that call what the factory
+It also sets the hooks of Claude Code and Codex, and those of Cursor and
+Gemini CLI where the repo uses them. Copilot CLI runs Claude Code's by
+itself. For these last three the hooks are written from the apps'
+documentation and tried in no real session yet. The hooks call what the factory
 registers with `on_hook` and `guard`, tell each session the lines it adds
 with `start_line`, and with `tells_of_named_issues` say where an issue
-stands when a prompt names it. Codex runs them only after you trust the
-project and then each hook, with `/hooks` in a Codex session there.
+stands when a prompt names it. That news does not reach a session in Cursor
+or Copilot CLI, which take no text for the session at a prompt. Codex runs
+the hooks only after you trust the project and then each hook, with `/hooks`
+in a Codex session there.
 With `tells_a_session_what_it_still_holds` a session whose conversation was
 compacted or resumed is told its unit, its running jobs and the jobs that
 ended unheard.
 With `tells_the_person_when_tools_are_missing` the Claude Code hooks tell
 you when wf's tools do not reach your session, and why. With
-`fetches_the_branch_every` the hooks of both apps fetch the default branch
+`fetches_the_branch_every` the hooks fetch the default branch
 in the background and tell your session when it moved.
 The toy below is the exception: it works a repo of its own seeding, so it
 is installed with `cargo install`.

@@ -9,7 +9,7 @@ use crate::propose::tests::fake::Fake;
 
 const PRIVATE_FILE: &str = "/home/made-up/checks.log";
 const MOST_WIDESPREAD: &str = "just check ><path>";
-const NEXT: &str = "git status";
+const NEXT: &str = "cargo fmt";
 const IN_TOO_FEW_UNITS: &str = "cargo doc";
 const DAYS: [&str; 3] = [
     "2026-01-05T01:00:00Z",

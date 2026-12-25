@@ -90,6 +90,9 @@ impl Factory {
         self.refuse_no_base_to_land_on(crate::up::Starting::Run, &root)?;
         self.refuse_another_factory_in_the_lanes(&os, &root, &exe)?;
         let upped = self.up_on(&os, (&root, &exe), args, acting, state_dir, &SystemClock)?;
+        if !args.dry_run {
+            self.guards.note_or_log(state_dir, crate::now());
+        }
         match upped.having_ignored(ignored) {
             Upped::Opened(line) => out.show(&*line)?,
             Upped::Previewed(line) => out.show(&line)?,

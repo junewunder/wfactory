@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+globset.workspace = true
 proof.workspace = true
 pulldown-cmark.workspace = true
 serde.workspace = true

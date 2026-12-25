@@ -107,6 +107,7 @@ impl Group {
             .iter()
             .find(|app| app.to_string() == self.app)?;
         let (reason, fix) = match (app.way_back_to_its_tools(), reason) {
+            (None, _) if *app != App::Codex => return None,
             (None, _) => (Reason::AppWithoutTools, {
                 let install = fixes.codex_install.as_ref()?;
                 format!("Run `{install}` and commit what it writes")

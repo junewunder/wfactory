@@ -9,5 +9,20 @@ stateDiagram-v2
     stopping --> ended: end
     past_its_limit --> ended: end
     past_its_memory_cap --> ended: end
+    running --> running: take_over
+    stopping --> stopping: take_over
+    past_its_limit --> past_its_limit: take_over
+    past_its_memory_cap --> past_its_memory_cap: take_over
+    stopping --> lost: lose
+    past_its_limit --> lost: lose
+    past_its_memory_cap --> lost: lose
     ended --> gone: forget
+    lost --> gone: forget
+    starting --> gone: restart
+    running --> gone: restart
+    stopping --> gone: restart
+    past_its_limit --> gone: restart
+    past_its_memory_cap --> gone: restart
+    ended --> gone: restart
+    lost --> gone: restart
     gone --> [*]

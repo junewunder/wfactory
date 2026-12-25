@@ -37,9 +37,13 @@ pub fn where_it_shows() -> String {
         .filter(|app| app.shows_the_person_a_line_at_a_stop())
         .map(ToString::to_string)
         .collect();
+    let shown_in = match shown_in.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, others)) => format!("{} and {last}", others.join(", ")),
+        None => String::from("no app"),
+    };
     format!(
-        "the line a person sees on what was checked when a session stops appears in {} only: another app has no hook of wf's that can show it, so there nothing appears\n",
-        shown_in.join(" and ")
+        "the line a person sees on what was checked when a session stops appears in {shown_in} only: another app has no hook of wf's that can show it, so there nothing appears\n"
     )
 }
 

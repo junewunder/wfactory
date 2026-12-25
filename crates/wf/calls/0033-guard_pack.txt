@@ -1,0 +1,3 @@
+What it gives: A ready-made set of guards for one way of working, which stop or question a tool call before it costs work.
+Worth it for: factories whose sessions share a machine or a checkout with other people's work.
+Shortest call: .guard_pack(guards::packs::everyday())

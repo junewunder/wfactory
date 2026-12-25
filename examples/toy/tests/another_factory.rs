@@ -26,9 +26,7 @@ fn runtime_service_dir() -> PathBuf {
 impl World {
     fn new() -> World {
         let dir = tempfile::tempdir().unwrap();
-        let repo = toy::seed(&dir.path().join("world"), &["clamp"])
-            .unwrap()
-            .repo;
+        let repo = toy::seed(&dir.path().join("world"), &[]).unwrap().repo;
         let bin = dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         os::write_program(bin.join("claude"), FAILS_AT_ONCE).unwrap();

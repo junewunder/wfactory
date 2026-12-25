@@ -1,5 +1,7 @@
+pub(crate) mod packs;
 mod past;
 pub(crate) mod refusals;
+pub(crate) mod standing;
 
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
@@ -11,7 +13,9 @@ use anyhow::Context;
 use globset::GlobBuilder;
 use jiff::Timestamp;
 
+use self::packs::InForce;
 use self::refusals::{RefusedCall, Settled};
+use self::standing::Tried;
 use crate::hand::Hand;
 use crate::hook::hearing::{Ask, Asking, Failure};
 use crate::hook::{self, App, Call, Event, Moment};
@@ -21,10 +25,15 @@ use crate::report::shell::{
     everything_ran_in_the_past_from, pipelines,
 };
 
+pub use self::packs::Pack;
 pub use self::past::{CheckoutsThen, InThePast};
 pub use self::refusals::{DIR as REFUSALS_DIR, KeptRefusals, forget_refusals, kept_refusals};
 
-const ALLOWS_ITSELF: &str = "allows-itself";
+pub(crate) const FIRED_EVENT: &str = "guard.fired";
+const SOFTENED: &str =
+    "The call goes through: this guard would refuse it, but the factory has it only warn.";
+pub(crate) const ALLOWS_ITSELF: &str = "allows-itself";
+const GIT_FOUND_NO_REPOSITORY: &str = "not a git repository";
 
 pub type LooksAgain = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<Found>>;
 
@@ -290,14 +299,37 @@ fn unless_it_panics<T>(run: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Resul
     caught(run).unwrap_or_else(|panicked| Err(anyhow::anyhow!("it panicked: {}", panicked.words)))
 }
 
+fn nothing_where_there_is_no_repository(
+    found: anyhow::Result<Option<Found>>,
+) -> anyhow::Result<Option<Found>> {
+    found.or_else(|error| {
+        let asked_git_elsewhere = format!("{error:#}").contains(GIT_FOUND_NO_REPOSITORY);
+        if asked_git_elsewhere {
+            Ok(None)
+        } else {
+            Err(error)
+        }
+    })
+}
+
 struct Fired<'g> {
     guard: &'g Guard,
     found: Found,
+    would_refuse_unsoftened: bool,
 }
 
 impl Fired<'_> {
     fn refuses(&self) -> bool {
         self.found.answer == Answer::Refuse
+    }
+
+    fn words(&self, call_goes_through: bool) -> String {
+        let Advice { reason, instead } = &self.found.advice;
+        if self.would_refuse_unsoftened && call_goes_through {
+            format!("{SOFTENED} {reason} {instead}")
+        } else {
+            format!("{reason} {instead}")
+        }
     }
 }
 
@@ -363,23 +395,25 @@ pub(crate) fn that_only_a_person_allows(programs: &[&str]) -> Guard {
 struct Broken<'g> {
     guard: &'g Guard,
     failure: Failure,
+    took: Duration,
 }
 
 pub(crate) struct Judged<'g> {
+    guards: &'g [InForce],
     fired: Vec<Fired<'g>>,
     broken: Vec<Broken<'g>>,
     limit: Duration,
 }
 
 pub(crate) struct Judging<'g> {
-    guards: &'g [Guard],
+    guards: &'g [InForce],
     asking: Asking<Option<Found>>,
     limit: Duration,
 }
 
 impl<'g> Judging<'g> {
     pub(crate) fn all_at_once<L>(
-        guards: &'g [Guard],
+        guards: &'g [InForce],
         event: &Arc<Event>,
         look_again: L,
         limit: Duration,
@@ -392,11 +426,12 @@ impl<'g> Judging<'g> {
             _ => &[],
         };
         let answer_by = os::call_began() + limit;
-        let asked = guards.iter().map(|guard| {
+        let asked = guards.iter().map(|InForce { guard, .. }| {
             let name = guard.name.clone();
             let (guard, event, look_again) = (guard.clone(), Arc::clone(event), look_again.clone());
-            let ask: Ask<Option<Found>> =
-                Box::new(move || guard.finds(&event, answer_by, look_again));
+            let ask: Ask<Option<Found>> = Box::new(move || {
+                nothing_where_there_is_no_repository(guard.finds(&event, answer_by, look_again))
+            });
             (name, ask)
         });
         Judging {
@@ -408,15 +443,30 @@ impl<'g> Judging<'g> {
 
     pub(crate) fn judged(self) -> Judged<'g> {
         let mut judged = Judged {
+            guards: self.guards,
             fired: Vec::new(),
             broken: Vec::new(),
             limit: self.limit,
         };
-        for (guard, said) in self.guards.iter().zip(self.asking.said()) {
+        for (InForce { guard, softened }, said) in self.guards.iter().zip(self.asking.said()) {
             match said.answer {
                 Ok(None) => {}
-                Ok(Some(found)) => judged.fired.push(Fired { guard, found }),
-                Err(failure) => judged.broken.push(Broken { guard, failure }),
+                Ok(Some(mut found)) => {
+                    let would_refuse_unsoftened = *softened && found.answer == Answer::Refuse;
+                    if would_refuse_unsoftened {
+                        found.answer = Answer::Warn;
+                    }
+                    judged.fired.push(Fired {
+                        guard,
+                        found,
+                        would_refuse_unsoftened,
+                    });
+                }
+                Err(failure) => judged.broken.push(Broken {
+                    guard,
+                    failure,
+                    took: said.took,
+                }),
             }
         }
         judged
@@ -424,6 +474,32 @@ impl<'g> Judging<'g> {
 }
 
 impl Judged<'_> {
+    pub(crate) fn tried(&self, input_of: Option<(App, Result<(), String>)>) -> Tried {
+        let how_it_went = |guard: &Guard| {
+            let broken = self
+                .broken
+                .iter()
+                .find(|broken| broken.guard.name == guard.name);
+            broken.map_or(Ok(()), |broken| Err(self.why(broken)))
+        };
+        Tried {
+            guards: self
+                .guards
+                .iter()
+                .map(|InForce { guard, .. }| (guard.name.clone(), how_it_went(guard)))
+                .collect(),
+            input_of,
+        }
+    }
+
+    fn why(&self, broken: &Broken<'_>) -> String {
+        match &broken.failure {
+            Failure::Error(error) => error.clone(),
+            Failure::Panicked { at } => format!("it panicked at {at}"),
+            Failure::OverTime => format!("it gave no answer within {:?}", self.limit),
+        }
+    }
+
     pub(crate) fn has_nothing_to_log(&self) -> bool {
         self.fired.is_empty() && self.broken.is_empty()
     }
@@ -450,9 +526,10 @@ impl Judged<'_> {
     }
 
     pub(crate) fn answer(&self, settled: &Settled, factory: &str) -> hook::Answer {
+        let is_refused = self.heard(settled).any(Fired::refuses);
         let words: Vec<String> = self
             .heard(settled)
-            .map(|Fired { found, .. }| format!("{} {}", found.advice.reason, found.advice.instead))
+            .map(|fired| fired.words(!is_refused))
             .chain(
                 settled
                     .code
@@ -464,7 +541,7 @@ impl Judged<'_> {
             return hook::Answer::Nothing;
         }
         let words = words.join("\n\n");
-        if self.heard(settled).any(Fired::refuses) {
+        if is_refused {
             hook::Answer::Refusal(words)
         } else {
             hook::Answer::ForAgent(words)
@@ -484,7 +561,7 @@ impl Judged<'_> {
                 );
             }
         }
-        for Fired { guard, found } in self.heard(settled) {
+        for Fired { guard, found, .. } in self.heard(settled) {
             let answer: &str = found.answer.into();
             tracing::info!(
                 name: "guard.fired",
@@ -500,17 +577,13 @@ impl Judged<'_> {
                 "guard.fired"
             );
         }
-        for Broken { guard, failure } in &self.broken {
-            let error = match failure {
-                Failure::Error(error) => error.clone(),
-                Failure::Panicked { at } => format!("it panicked at {at}"),
-                Failure::OverTime => format!("it gave no answer within {:?}", self.limit),
-            };
+        for broken in &self.broken {
             tracing::warn!(
-                name: "guard.failed",
-                guard = guard.name,
-                error,
-                "guard.failed"
+                name: "guard.broke",
+                guard = broken.guard.name,
+                why = self.why(broken),
+                took_ms = u64::try_from(broken.took.as_millis()).unwrap_or(u64::MAX),
+                "guard.broke"
             );
         }
     }

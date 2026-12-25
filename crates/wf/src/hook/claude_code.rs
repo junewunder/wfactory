@@ -4,6 +4,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{App, Call, Ended, Event, Heard, Moment, StartedBy, Step, WayBackToTools};
+use crate::install::asks::CLAUDE_CODE;
 
 #[derive(Deserialize)]
 struct Input {
@@ -27,7 +28,7 @@ enum At {
     PostToolUse {
         #[serde(flatten)]
         ran: ToolUse,
-        #[serde(default)]
+        #[serde(default, alias = "tool_result")]
         tool_response: Value,
     },
     PostToolUseFailure {
@@ -82,7 +83,7 @@ impl From<Source> for StartedBy {
 
 pub const WAY_BACK_TO_ITS_TOOLS: WayBackToTools = WayBackToTools {
     after_a_loss: "Reconnect the server wf under /mcp, or start a new session",
-    to_be_asked_for_approval: "Approve or reconnect the server wf under /mcp; if it is not listed there, run `claude mcp reset-project-choices` in this checkout and start a new session, which asks again",
+    to_be_asked_for_approval: CLAUDE_CODE.after_a_no,
 };
 const SHELL: &str = "Bash";
 const CHANGE_NOTHING_A_COMMAND_DOES: [&str; 2] = ["description", "timeout"];
@@ -166,13 +167,24 @@ pub fn only_reads(call: &Call) -> bool {
     ONLY_READ.contains(&call.tool.as_str())
 }
 
+fn names_the_edited_file(tool: &str) -> Option<&'static str> {
+    match tool {
+        "Edit" | "MultiEdit" | WRITE => Some("file_path"),
+        "NotebookEdit" => Some("notebook_path"),
+        _ => None,
+    }
+}
+
 pub fn edited_file(call: &Call) -> Option<&Path> {
-    let file = match call.tool.as_str() {
-        "Edit" | "MultiEdit" | WRITE => &call.input["file_path"],
-        "NotebookEdit" => &call.input["notebook_path"],
-        _ => return None,
-    };
-    file.as_str().map(Path::new)
+    let field = names_the_edited_file(&call.tool)?;
+    call.input[field].as_str().map(Path::new)
+}
+
+pub fn says_what_it_does_in(tool: &str) -> Option<&'static str> {
+    match tool {
+        SHELL => Some("command"),
+        tool => names_the_edited_file(tool),
+    }
 }
 
 pub fn read_file(call: &Call) -> Option<&Path> {
@@ -390,7 +402,7 @@ mod tests {
             fields["hook_event_name"] = json!(event);
             fields["prompt"] = json!("p");
             fields["source"] = json!("startup");
-            read(fields).unwrap().reply(&answers()).unwrap()
+            read(fields).unwrap().tell(&answers()).reply.unwrap()
         };
         assert_eq!(
             at("PreToolUse"),
@@ -429,13 +441,13 @@ mod tests {
     fn a_session_that_ends_hears_nothing_whatever_the_handlers_say() {
         let ends = read(json!({"hook_event_name": "SessionEnd", "reason": "clear"})).unwrap();
         assert_eq!(ends.moment, Moment::SessionEnds);
-        assert_eq!(ends.reply(&answers()), None);
+        assert_eq!(ends.tell(&answers()).reply, None);
     }
 
     #[test]
     fn at_a_stop_every_text_makes_one_message_and_a_session_held_before_hears_none() {
         assert_eq!(
-            stop(false).reply(&answers()),
+            stop(false).tell(&answers()).reply,
             Some(json!({
                 "systemMessage": "seen",
                 "decision": "block",
@@ -443,16 +455,19 @@ mod tests {
             }))
         );
         assert_eq!(
-            stop(true).reply(&answers()),
+            stop(true).tell(&answers()).reply,
             Some(json!({"systemMessage": "seen"}))
         );
-        assert_eq!(stop(true).reply(&[Answer::ForAgent("one".into())]), None);
+        assert_eq!(
+            stop(true).tell(&[Answer::ForAgent("one".into())]).reply,
+            None
+        );
         for blank in [
             Answer::Nothing,
             Answer::ForAgent(String::from(" \n")),
             Answer::ForPerson(String::new()),
         ] {
-            assert_eq!(stop(false).reply(&[blank]), None);
+            assert_eq!(stop(false).tell(&[blank]).reply, None);
         }
     }
 }

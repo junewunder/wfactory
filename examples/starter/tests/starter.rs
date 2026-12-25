@@ -297,3 +297,35 @@ fn the_job_runs_in_the_checkout() {
     );
     assert!(ended.contains(&format!("dangling blob {loose}")), "{ended}");
 }
+
+#[test]
+fn the_everyday_pack_refuses_a_kill_that_would_hit_the_sessions_own_shell() {
+    let world = World::new();
+    let call = json!({
+        "session_id": "synthetic-session",
+        "cwd": world.repo,
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": "pkill -f synthetic-server-of-the-starter"},
+    });
+    let mut hook = world
+        .command(&["hook", "claude-code"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = hook.stdin.take().unwrap();
+    stdin.write_all(call.to_string().as_bytes()).unwrap();
+    drop(stdin);
+    let output = hook.wait_with_output().unwrap();
+    let said: Value =
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
+    let said = &said["hookSpecificOutput"];
+    assert_eq!(said["permissionDecision"], "deny", "{said}");
+    let listed = world.starter(&["guards", "list"]);
+    assert!(listed.contains("the pack everyday"), "{listed}");
+    assert!(
+        listed.contains("fired    once in the last 30 days"),
+        "{listed}"
+    );
+}

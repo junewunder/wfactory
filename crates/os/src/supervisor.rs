@@ -7,16 +7,18 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use machines::supervised_job::Event;
+use machines::supervised_job::{Event, State};
 use rustix::io::{Errno, FdFlags, fcntl_dupfd_cloexec, fcntl_setfd};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, setsid, waitid};
 use serde::{Deserialize, Serialize};
 
-use crate::job_memory::JobMemory;
-use crate::job_processes::{JobProcesses, Left, ThisMachine};
+use crate::job_memory::{JobMemory, MemoryRead};
+use crate::job_processes::{JobProcesses, Left, Orphan, ThisMachine};
 use crate::machine_folder::System;
 use crate::run::{call_began, call_ended};
-use crate::supervised_record::{JobFolder, Record, SeenRunning, is_folder_of_a_job};
+use crate::supervised_record::{
+    FileOfAJobAround, JobFolder, Record, SeenRunning, alone_with_the_records, is_folder_of_a_job,
+};
 use crate::{End, How, Ps, RUNNING_IMAGE, program_in_dir};
 
 pub const SUPERVISE_JOB: &str = "supervise-job";
@@ -72,21 +74,37 @@ pub fn supervise_job(folder: &Path, detached: bool) -> Result<()> {
 }
 
 pub(crate) fn supervises_a_job(command: &str) -> bool {
+    folder_supervised_by(command).is_some()
+}
+
+pub(crate) fn folder_supervised_by(command: &str) -> Option<&Path> {
     command
         .split_once(&format!(" {SUPERVISE_JOB} "))
         .map(|(_, words)| words.strip_prefix(DETACHED).unwrap_or(words))
-        .is_some_and(|folder| is_folder_of_a_job(Path::new(folder.trim())))
+        .map(|folder| Path::new(folder.trim()))
+        .filter(|folder| is_folder_of_a_job(folder))
 }
 
-fn supervise(folder: &JobFolder) -> Result<()> {
-    let mut record = folder.read()?.ok_or_else(|| {
+fn record_in(folder: &JobFolder) -> Result<Record> {
+    folder.read()?.ok_or_else(|| {
         Error::other(format!(
             "{} holds no record of a job",
             folder.path().display()
         ))
-    })?;
+    })
+}
+
+fn supervise(folder: &JobFolder) -> Result<()> {
+    let mut record = record_in(folder)?;
+    if record.state != State::Starting {
+        return end_what_its_supervisor_left(folder);
+    }
     let running = Order::given().and_then(|order| {
         let began = call_began();
+        let around = folder
+            .path_for_the_job()
+            .and_then(|file| ThisMachine::with_the_job_of(&file).jobs_around_this_process())
+            .map_err(|error| format!("cannot read which jobs it is started inside of: {error}"))?;
         let (file, held) = folder
             .file_for_the_job()
             .map_err(|error| format!("cannot make the file its processes hold: {error}"))?;
@@ -97,7 +115,7 @@ fn supervise(folder: &JobFolder) -> Result<()> {
             memory: order.memory_max,
         };
         Ok((
-            Running::recorded(command, file, folder, &mut record)?,
+            Running::recorded(command, file, around, folder, &mut record)?,
             limits,
         ))
     });
@@ -112,6 +130,49 @@ fn supervise(folder: &JobFolder) -> Result<()> {
             gone
         }
     }
+}
+
+fn taken_over(folder: &JobFolder) -> Result<Option<Record>> {
+    let _alone = alone_with_the_records(folder.all()?)?;
+    let mut record = record_in(folder)?;
+    let is_kept = || record.kept_by.still_runs(&Ps::default());
+    if record.is_over() || is_kept().map_err(Error::other)? {
+        return Ok(None);
+    }
+    folder.step(&mut record, Event::TakeOver, |record| {
+        record.kept_by = SeenRunning::this_process();
+        record.memory = record.memory.map(MemoryRead::unread_now);
+    })?;
+    Ok(Some(record))
+}
+
+fn end_what_its_supervisor_left(folder: &JobFolder) -> Result<()> {
+    let taken = taken_over(folder)?;
+    answer(&Answer::Runs);
+    let Some(mut record) = taken else {
+        return Ok(());
+    };
+    if record.state == State::Running {
+        folder.step(&mut record, Event::Stop, |_| {})?;
+    }
+    let command = record
+        .command
+        .ok_or_else(|| Error::other("its record names no process of the job"))?;
+    let file = folder.path_for_the_job()?;
+    let table = ThisMachine::with_the_job_of(&file);
+    let around = record.around.clone();
+    let orphan = Orphan { command, around };
+    let mut processes = JobProcesses::of_an_orphan(table, std::process::id(), orphan, file);
+    end_all(&mut processes, folder, record.stop_timeout, || {});
+    if command.still_runs(&Ps::default()).map_err(Error::other)? {
+        return Err(Error::other(format!(
+            "process {} of the job still runs, so the job is not over",
+            command.pid
+        )));
+    }
+    folder.step(&mut record, Event::Lose, |record| {
+        record.lost_at = Some(call_ended());
+    })
 }
 
 fn answer(answer: &Answer) {
@@ -181,16 +242,17 @@ impl Running {
     fn recorded(
         mut command: Child,
         file: PathBuf,
+        around: Vec<FileOfAJobAround>,
         folder: &JobFolder,
         record: &mut Record,
     ) -> std::result::Result<Running, String> {
         let leader = Pid::from_child(&command);
-        let all_jobs = file.ancestors().nth(2).unwrap_or(&file);
-        let table = ThisMachine::with_jobs_in(all_jobs);
+        let table = ThisMachine::with_the_job_of(&file);
         let processes = JobProcesses::of(table, std::process::id(), leader, file);
         let kept = folder.step(record, Event::Run, |record| {
             record.kept_by = SeenRunning::this_process();
             record.command = Some(SeenRunning::now(command.id()));
+            record.around = around;
         });
         if let Err(error) = kept {
             processes.kill_group();
@@ -229,7 +291,13 @@ impl Running {
     ) -> Result<()> {
         let ending = self.until_its_command_ends(folder, record, limits);
         let ended_at = call_ended();
-        self.end_what_it_left(folder, record);
+        end_all(&mut self.processes, folder, record.stop_timeout, || {
+            for told in self.told.try_iter() {
+                if let Told::Holds(read) = told {
+                    folder.keep_memory(record, read);
+                }
+            }
+        });
         self.processes.kill_group();
         let status = self.command.wait()?;
         let how = if ending == Some(Event::PassMemoryCap) {
@@ -301,36 +369,36 @@ impl Running {
             };
         }
     }
+}
 
-    fn end_what_it_left(&mut self, folder: &JobFolder, record: &mut Record) {
-        self.processes
-            .end_and_kill_at(call_began().checked_add(record.stop_timeout));
-        let given_up_at = self.processes.kill_at().and_then(|at| {
-            at.max(call_began())
-                .checked_add(KILLED_PROCESSES_END_WITHIN)
-        });
-        loop {
-            let left = self.processes.look(call_began());
-            if left == Left::Nothing {
-                break;
-            }
-            if has_come(given_up_at) {
-                folder.note(&match left {
-                    Left::Processes(pids) => format!("these processes outlived SIGKILL: {pids:?}"),
-                    _ => String::from("it is not known whether every process of the job ended"),
-                });
-                break;
-            }
-            for told in self.told.try_iter() {
-                if let Told::Holds(read) = told {
-                    folder.keep_memory(record, read);
-                }
-            }
-            std::thread::sleep(LOOKS_WHILE_ENDING_EVERY);
+fn end_all(
+    processes: &mut JobProcesses<ThisMachine>,
+    folder: &JobFolder,
+    stop_timeout: Duration,
+    mut between_looks: impl FnMut(),
+) {
+    processes.end_and_kill_at(call_began().checked_add(stop_timeout));
+    let given_up_at = processes.kill_at().and_then(|at| {
+        at.max(call_began())
+            .checked_add(KILLED_PROCESSES_END_WITHIN)
+    });
+    loop {
+        let left = processes.look(call_began());
+        if left == Left::Nothing {
+            break;
         }
-        if let Some(why) = self.processes.why_unread() {
-            folder.note(&format!("a look at the processes of the job failed: {why}"));
+        if has_come(given_up_at) {
+            folder.note(&match left {
+                Left::Processes(pids) => format!("these processes outlived SIGKILL: {pids:?}"),
+                _ => String::from("it is not known whether every process of the job ended"),
+            });
+            break;
         }
+        between_looks();
+        std::thread::sleep(LOOKS_WHILE_ENDING_EVERY);
+    }
+    if let Some(why) = processes.why_unread() {
+        folder.note(&format!("a look at the processes of the job failed: {why}"));
     }
 }
 

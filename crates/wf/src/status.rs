@@ -18,10 +18,12 @@ use tracker::{
 };
 
 use crate::awake::MaySleep;
+use crate::guard::standing::Broken;
 use crate::job::StepJob;
 use crate::output::Render;
 
 mod attended;
+mod broken_guards;
 mod faults;
 mod held_back;
 mod look;
@@ -654,6 +656,10 @@ pub struct Status {
     pub codex_config: Option<crate::install::CodexDrift>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opened_sessions: Option<OpenedSessions>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub broken_guards: Vec<Broken>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unread_input: Vec<Broken>,
     pub on_another_build: Option<OnAnotherBuild>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch_asks_for: Option<crate::asked_for::AsksForAnother>,
@@ -1187,6 +1193,10 @@ impl Render for Status {
         if let Some(line) = self.opened_sessions.as_ref().and_then(OpenedSessions::line) {
             text.push_str(&line);
         }
+        text.push_str(&broken_guards::lines(
+            &self.broken_guards,
+            &self.unread_input,
+        ));
         text.push_str(&match &self.on_another_build {
             Some(another) if owner.stranded_run.is_none() => format!(
                 "the installed wf build {} is not the run's: lanes and lander still run wf build {}; up moves them onto it, and sessions keep running\n",
@@ -1974,6 +1984,8 @@ pub fn status(
         mcp_json: None,
         codex_config: None,
         opened_sessions: None,
+        broken_guards: Vec::new(),
+        unread_input: Vec::new(),
         on_another_build,
         branch_asks_for: None,
         way_back: crate::way_back::newest(store.state_dir())?,

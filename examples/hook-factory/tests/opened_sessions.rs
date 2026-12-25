@@ -87,7 +87,7 @@ impl World {
         self.hook(
             session,
             "PreToolUse",
-            json!({"tool_name": "Bash", "tool_input": {}}),
+            json!({"tool_name": "Bash", "tool_input": {"command": "true"}}),
         );
     }
 

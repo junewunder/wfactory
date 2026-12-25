@@ -411,11 +411,11 @@ fn a_factory_with_no_issue_lane_never_looks_for_an_issue_a_prompt_names() {
     assert_eq!(left, [recorded], "the hook opened the state to look");
 }
 
-fn why_the_one_guard_failed(world: &World) -> String {
-    let failed = world.logged("guard.failed");
+fn why_the_one_guard_broke(world: &World) -> String {
+    let failed = world.logged("guard.broke");
     assert_eq!(failed.len(), 1, "{failed:?}");
     assert_eq!(failed[0]["fields"]["guard"], "jams");
-    failed[0]["fields"]["error"].as_str().unwrap().to_owned()
+    failed[0]["fields"]["why"].as_str().unwrap().to_owned()
 }
 
 #[test]
@@ -423,7 +423,7 @@ fn a_guard_whose_function_panics_lets_the_call_through_and_the_log_says_where_it
     let world = World::new();
     let output = answer(world.guarded(), &before("jam").to_string());
     assert!(output.stdout.is_empty(), "{output:?}");
-    let error = why_the_one_guard_failed(&world);
+    let error = why_the_one_guard_broke(&world);
     assert!(
         error.contains("main.rs:") && !error.contains("the printer is jammed"),
         "{error}"
@@ -447,9 +447,150 @@ fn a_guard_that_hangs_costs_the_limit_and_the_others_and_the_handlers_still_answ
             handlers.map_or(Value::Null, |_| json!(GREETED))
         );
         assert!(took < Duration::from_secs(30), "{took:?}");
-        let error = why_the_one_guard_failed(&world);
+        let error = why_the_one_guard_broke(&world);
         assert!(error.contains("no answer within 1s"), "{error}");
     }
+}
+
+fn status(world: &World) -> Value {
+    let status = world.command(&world.state_dir(), &["status", "--json"]);
+    serde_json::from_slice(&answer(status, "").stdout).unwrap()
+}
+
+fn status_in_words(world: &World) -> String {
+    let status = world.command(&world.state_dir(), &["status"]);
+    String::from_utf8(answer(status, "").stdout).unwrap()
+}
+
+#[test]
+fn guards_registered_before_and_after_one_that_sleeps_for_a_minute_still_refuse() {
+    let world = World::new();
+    let mut hook = world.guarded();
+    hook.env("HOOK_LIMIT_MS", "1000");
+    let (reply, took) = timed(|| told(hook, &before("shred --all; burn; stick")));
+    let why = reply["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(
+        why.contains("Shredded paper cannot") && why.contains("Burnt paper cannot"),
+        "{why}"
+    );
+    assert!(took < Duration::from_secs(30), "{took:?}");
+    let broke = world.logged("guard.broke");
+    assert_eq!(broke.len(), 1, "{broke:?}");
+    assert!(broke[0]["fields"]["took_ms"].as_u64().unwrap() >= 1000);
+}
+
+#[test]
+fn a_guard_that_broke_five_times_in_a_row_is_left_out_named_by_status_and_comes_back_by_itself() {
+    let world = World::new();
+    let jam = || answer(world.guarded(), &before("jam").to_string());
+    for _ in 0..7 {
+        jam();
+    }
+    assert_eq!(world.logged("guard.broke").len(), 5);
+    assert_eq!(world.logged("guard.left_out").len(), 1);
+    let refused = told(world.guarded(), &before("shred --all; print"));
+    let said = &refused["hookSpecificOutput"];
+    assert_eq!(said["permissionDecision"], "deny");
+    assert!(!said.to_string().contains("The printer is slow"), "{said}");
+
+    let shown = status(&world);
+    let [broken] = shown["broken_guards"].as_array().unwrap().as_slice() else {
+        panic!("{shown}");
+    };
+    assert_eq!(
+        (&broken["name"], &broken["times"]),
+        (&json!("jams"), &json!(5))
+    );
+    assert!(broken["reason"].as_str().unwrap().contains("panicked at"));
+    assert!(broken["last_worked"].is_null() && broken["not_worked_since"].is_string());
+    let words = status_in_words(&world);
+    assert!(words.contains("jams broke 5 times, last at "), "{words}");
+
+    let kept = world.state_dir().join("guard-standings/every-session.json");
+    let mut standings: Value = serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap();
+    standings["guards"]["jams"]["left_out_until"] = json!("2026-01-01T00:00:00Z");
+    std::fs::write(&kept, standings.to_string()).unwrap();
+    let warned = told(world.guarded(), &before("print"));
+    let said = warned["hookSpecificOutput"]["additionalContext"].as_str();
+    assert_eq!(said, Some("The printer is slow. Read it on the screen."));
+    let broken = &status(&world)["broken_guards"][0];
+    assert!(broken["last_worked"].is_string() && broken["left_out_until"].is_null());
+    jam();
+    assert_eq!(world.logged("guard.left_out").len(), 1);
+}
+
+#[test]
+fn input_whose_fields_were_renamed_passes_and_status_counts_it_under_the_apps_name() {
+    let world = World::new();
+    let renamed_command = at(
+        "PreToolUse",
+        json!({"tool_name": "Bash", "tool_input": {"cmd": "shred --all"}}),
+    );
+    let renamed_tool = at("PreToolUse", json!({"tool": "Bash"}));
+    for input in [&renamed_command, &renamed_tool] {
+        let output = answer(world.guarded(), &input.to_string());
+        assert!(output.stdout.is_empty(), "{output:?}");
+    }
+    let mut gemini = world.command(&world.state_dir(), &["hook", "gemini"]);
+    gemini.env_remove("HOOK_HANDLERS").env("HOOK_GUARDS", "1");
+    answer(gemini, "{");
+    let counted: Vec<Value> = status(&world)["unread_input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|input| json!([input["name"], input["times"], input["reason"]]))
+        .collect();
+    assert_eq!(
+        counted,
+        [
+            json!([
+                "claude-code",
+                2,
+                "PreToolUse has the fields cwd, hook_event_name, session_id, tool"
+            ]),
+            json!(["gemini", 1, "it is no JSON object"]),
+        ]
+    );
+    let words = status_in_words(&world);
+    assert!(
+        words.contains("most likely since the app was updated"),
+        "{words}"
+    );
+    let log = world.logged("hook.input_unread");
+    assert_eq!(log.len(), 3, "{log:?}");
+    assert!(!format!("{log:?}").contains("shred"), "{log:?}");
+}
+
+#[test]
+fn a_guard_that_asks_git_where_there_is_no_repository_has_nothing_to_say_and_is_not_broken() {
+    let world = World::new();
+    let away = |folder: &Path| {
+        let mut input = before("file away");
+        input["cwd"] = json!(folder);
+        let output = answer(world.guarded(), &input.to_string());
+        assert!(output.stdout.is_empty(), "{output:?}");
+    };
+    away(world.dir.path());
+    assert_eq!(world.logged("guard.broke"), [Value::Null; 0]);
+    assert!(status(&world)["broken_guards"].is_null());
+    away(&world.dir.path().join("gone"));
+    assert_eq!(world.logged("guard.broke").len(), 1);
+}
+
+#[test]
+fn no_ready_guard_breaks_on_a_git_command_where_there_is_no_repository() {
+    let world = World::new();
+    for command in ["git add -A", "git commit -am x", "git reset --hard"] {
+        let mut hook = world.hook();
+        hook.env_remove("HOOK_HANDLERS")
+            .env("HOOK_READY_GUARDS", "1");
+        let mut input = before(command);
+        input["cwd"] = json!(world.dir.path());
+        answer(hook, &input.to_string());
+    }
+    assert_eq!(world.logged("guard.broke"), [Value::Null; 0]);
 }
 
 const GREETED: &str = "greets s1 of unit None";
@@ -652,4 +793,103 @@ fn a_log_that_stays_locked_holds_a_session_for_seconds_and_not_until_it_is_free(
     let (_, took) = timed(|| answer(hook(), &before("true").to_string()));
     log.execute_batch("ROLLBACK").unwrap();
     assert!(took < Duration::from_secs(15), "{took:?}");
+}
+
+fn copilots(event: &str, fields: Value) -> Value {
+    let mut input = at(event, fields);
+    input["timestamp"] = json!("2026-12-25T10:00:00.000Z");
+    input
+}
+
+fn cursors(event: &str, fields: Value) -> Value {
+    let mut input = json!({
+        "conversation_id": "s1", "cursor_version": "1.7.2",
+        "workspace_roots": ["/repo"], "hook_event_name": event,
+    });
+    input
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    input
+}
+
+#[test]
+fn one_handlers_refusal_reaches_copilot_cursor_and_gemini_in_the_form_of_each() {
+    let call = |tool: &str| json!({"tool_name": tool, "tool_input": {"command": "forbidden"}});
+    for (asked_as, input, refused) in [
+        (
+            "claude-code",
+            copilots("PreToolUse", call("Bash")),
+            json!({"permissionDecision": "deny", "permissionDecisionReason": "Bash may not run that"}),
+        ),
+        (
+            "claude-code",
+            cursors("preToolUse", call("Shell")),
+            json!({"permission": "deny", "agent_message": "Bash may not run that"}),
+        ),
+        (
+            "cursor",
+            cursors("preToolUse", call("Shell")),
+            json!({"permission": "deny", "agent_message": "Bash may not run that"}),
+        ),
+        (
+            "gemini",
+            at("BeforeTool", call("run_shell_command")),
+            json!({"decision": "deny", "reason": "Bash may not run that"}),
+        ),
+    ] {
+        let world = World::new();
+        let mut hook = world.command(&world.state_dir(), &["hook", asked_as]);
+        hook.env("HOOK_HANDLERS", "guards");
+        assert_eq!(told(hook, &input), refused, "{asked_as}: {input}");
+    }
+}
+
+#[test]
+fn what_an_app_cannot_show_is_left_out_and_logged_once_a_session() {
+    let world = World::new();
+    let stops = |session: &str| {
+        let mut input = cursors("stop", json!({"status": "completed", "loop_count": 1}));
+        input["conversation_id"] = json!(session);
+        let mut hook = world.command(&world.state_dir(), &["hook", "cursor"]);
+        hook.env("HOOK_HANDLERS", "tells");
+        let output = answer(hook, &input.to_string());
+        assert!(output.stdout.is_empty(), "{output:?}");
+    };
+    stops("s1");
+    stops("s1");
+    let untold = world.logged("hook.untold");
+    assert_eq!(untold.len(), 1, "{untold:?}");
+    assert_eq!(untold[0]["fields"]["answered"], "for_person");
+    stops("s2");
+    assert_eq!(world.logged("hook.untold").len(), 2);
+}
+
+#[test]
+fn an_event_cursor_sends_through_both_its_files_is_answered_through_its_own_alone() {
+    let world = World::new();
+    let input = cursors(
+        "preToolUse",
+        json!({"tool_name": "Shell", "tool_input": {"command": "forbidden"}}),
+    );
+    let asked_as = |app: &str| {
+        let mut hook = world.command(&world.state_dir(), &["hook", app]);
+        hook.env("HOOK_HANDLERS", "guards");
+        answer(hook, &input.to_string()).stdout
+    };
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(world.dir.path())
+        .status();
+    assert!(git.unwrap().success());
+    assert!(!asked_as("claude-code").is_empty());
+    let own = world.dir.path().join(".cursor");
+    std::fs::create_dir(&own).unwrap();
+    std::fs::write(
+        own.join("hooks.json"),
+        r#"{"version": 1, "hooks": {"preToolUse": [{"command": "sh examples/hook-factory/hook.sh cursor || :"}]}}"#,
+    )
+    .unwrap();
+    assert!(asked_as("claude-code").is_empty());
+    assert!(!asked_as("cursor").is_empty());
 }

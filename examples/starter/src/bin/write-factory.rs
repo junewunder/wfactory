@@ -12,6 +12,7 @@ const STARTER_MANIFEST: &str = "\"examples/starter/Cargo.toml\"";
 const CRATE: &str = "harness";
 const MANIFEST: &str = "harness/Cargo.toml";
 const IGNORED: &str = "/target\n";
+const GUARDS_BESIDE_WF: &str = "../guards";
 const FETCHED_ANYWHERE: [&str; 3] = ["https://", "http://", "ssh://"];
 
 #[derive(Parser)]
@@ -31,7 +32,7 @@ struct Args {
         requires = "rev",
         required_unless_present = "wf_path",
         conflicts_with = "wf_path",
-        help = "The git URL of wfactory, which the crate takes wf from"
+        help = "The git URL of wfactory, which the crate takes wf and its guards from"
     )]
     git: Option<String>,
     #[arg(
@@ -44,7 +45,7 @@ struct Args {
     #[arg(
         long,
         value_name = "DIR",
-        help = "The wf crate on this machine, crates/wf in a checkout of wfactory, in place of --git and --rev: the crate then builds on this machine only"
+        help = "The wf crate on this machine, crates/wf in a checkout of wfactory with crates/guards beside it, in place of --git and --rev: the crate then builds on this machine only"
     )]
     wf_path: Option<PathBuf>,
 }
@@ -64,7 +65,7 @@ fn main() -> ExitCode {
 
 fn write_factory(args: &Args) -> anyhow::Result<String> {
     let install = Install::new(&args.name, MANIFEST, CRATE)?;
-    let manifest = manifest(&wf_dependency(args)?);
+    let manifest = manifest(&dependencies(args)?);
     let source = source(&install)?;
     if !args.repo.join(".git").exists() {
         bail!(
@@ -81,9 +82,20 @@ fn write_factory(args: &Args) -> anyhow::Result<String> {
     ))
 }
 
-fn wf_dependency(args: &Args) -> anyhow::Result<String> {
+struct Dependencies {
+    guards: String,
+    wf: String,
+}
+
+fn dependencies(args: &Args) -> anyhow::Result<Dependencies> {
     match (&args.wf_path, &args.git, &args.rev) {
-        (Some(path), _, _) => Ok(format!("{{ path = {} }}", quoted(&wf_crate(path)?))),
+        (Some(path), _, _) => {
+            let at = |dir: &str| format!("{{ path = {} }}", quoted(dir));
+            Ok(Dependencies {
+                guards: at(&crate_at(&path.join(GUARDS_BESIDE_WF), "guards")?),
+                wf: at(&crate_at(path, "wf")?),
+            })
+        }
         (None, Some(url), Some(rev)) => {
             if !FETCHED_ANYWHERE
                 .iter()
@@ -94,22 +106,23 @@ fn wf_dependency(args: &Args) -> anyhow::Result<String> {
                     FETCHED_ANYWHERE.join(", ")
                 );
             }
-            Ok(format!(
-                "{{ git = {}, rev = {} }}",
-                quoted(url),
-                quoted(rev)
-            ))
+            let fetched = format!("{{ git = {}, rev = {} }}", quoted(url), quoted(rev));
+            Ok(Dependencies {
+                guards: fetched.clone(),
+                wf: fetched,
+            })
         }
         _ => bail!("say where wf comes from: --git with --rev, or --wf-path"),
     }
 }
 
-fn wf_crate(path: &Path) -> anyhow::Result<String> {
-    let is_wf = std::fs::read_to_string(path.join("Cargo.toml"))
-        .is_ok_and(|manifest| manifest.lines().any(|line| line == "name = \"wf\""));
-    if !is_wf {
+fn crate_at(path: &Path, name: &str) -> anyhow::Result<String> {
+    let line_that_names_it = format!("name = \"{name}\"");
+    let is_it = std::fs::read_to_string(path.join("Cargo.toml"))
+        .is_ok_and(|manifest| manifest.lines().any(|line| line == line_that_names_it));
+    if !is_it {
         bail!(
-            "--wf-path {} does not hold the wf crate: give crates/wf in a checkout of wfactory",
+            "--wf-path leads to {}, which does not hold the {name} crate: give crates/wf in a checkout of wfactory",
             path.display()
         );
     }
@@ -128,9 +141,9 @@ fn quoted(text: &str) -> String {
     json!(text).to_string()
 }
 
-fn manifest(wf: &str) -> String {
+fn manifest(Dependencies { guards, wf }: &Dependencies) -> String {
     format!(
-        "[package]\nname = \"{CRATE}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[dependencies]\nwf = {wf}\n\n[workspace]\n"
+        "[package]\nname = \"{CRATE}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[dependencies]\nguards = {guards}\nwf = {wf}\n\n[workspace]\n"
     )
 }
 

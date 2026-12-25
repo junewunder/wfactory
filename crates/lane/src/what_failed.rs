@@ -61,7 +61,11 @@ fn read_from(output: &Path) -> Result<Option<WhatFailed>, Error> {
     }
 }
 
-pub fn names_of_failures(output: &Path, why: &str) -> Result<Vec<String>, Error> {
+pub fn names_of_failures(
+    output: &Path,
+    listed: &[String],
+    why: &str,
+) -> Result<Vec<String>, Error> {
     let io = |source| Error::Io {
         what: "read",
         path: output.to_path_buf(),
@@ -78,6 +82,18 @@ pub fn names_of_failures(output: &Path, why: &str) -> Result<Vec<String>, Error>
         .map_err(io)?
         .unwrap_or_default();
     let mut names: Vec<String> = read.failures.into_iter().map(|one| one.name).collect();
+    let not_read: Vec<String> = listed
+        .iter()
+        .filter(|listed| {
+            !names.iter().any(|name| {
+                listed
+                    .strip_suffix(name.as_str())
+                    .is_some_and(|file| file.is_empty() || file.ends_with(": "))
+            })
+        })
+        .cloned()
+        .collect();
+    names.extend(not_read);
     if names.is_empty() {
         names = read.started_and_not_finished;
     }
@@ -270,7 +286,10 @@ mod tests {
     fn a_failure_is_named_by_its_tests_or_else_the_first_error_or_else_how_it_ended() {
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("output");
-        assert_eq!(names_of_failures(&output, "exit 1").unwrap(), ["exit 1"]);
+        assert_eq!(
+            names_of_failures(&output, &[], "exit 1").unwrap(),
+            ["exit 1"]
+        );
         for (printed, named) in [
             (
                 "test a::b ... FAILED\ntest c ... FAILED\n\nfailures:\n    a::b\n    c\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out\n",
@@ -283,8 +302,31 @@ mod tests {
             ("all quiet\n", &["exit 1"]),
         ] {
             std::fs::write(&output, printed).unwrap();
-            assert_eq!(names_of_failures(&output, "exit 1").unwrap(), named);
+            assert_eq!(names_of_failures(&output, &[], "exit 1").unwrap(), named);
         }
+    }
+
+    #[test]
+    fn what_the_check_lists_is_named_beside_the_tests_read_and_before_a_line_a_test_printed() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output");
+        let refused = String::from("a/tests/a.rs: starts too many services");
+        let named = |printed: &str, listed: &[String]| {
+            std::fs::write(&output, printed).unwrap();
+            names_of_failures(&output, listed, "exit 1").unwrap()
+        };
+        let passes = "test fine ... ok\nerror: printed by a test that passed\n";
+        assert_eq!(
+            named(passes, std::slice::from_ref(&refused)),
+            [refused.as_str()]
+        );
+        assert_eq!(
+            named(
+                "test m::b ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n",
+                &[String::from("b/tests/b.rs: m::b"), refused.clone()]
+            ),
+            ["m::b", refused.as_str()]
+        );
     }
 
     #[test]

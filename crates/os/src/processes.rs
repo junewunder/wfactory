@@ -39,6 +39,13 @@ pub struct ListedProcess {
     pub command: String,
 }
 
+impl StartedProcess {
+    pub(crate) fn is_the_one(self, seen: StartedProcess) -> bool {
+        let apart = self.started_at.duration_since(seen.started_at).abs();
+        self.pid == seen.pid && apart <= START_READ_LATE_BY_AT_MOST
+    }
+}
+
 impl ListedProcess {
     pub fn has_run_since(&self, at: Timestamp) -> bool {
         let started_after = self.process.started_at.duration_since(at);

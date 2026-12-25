@@ -1,4 +1,5 @@
 mod apps;
+mod asks;
 mod codex_config;
 mod mcp_json;
 mod pinned;
@@ -12,6 +13,7 @@ use test_services::MadeOnce;
 
 use super::hooks::{CLAUDE_SETTINGS, CODEX_HOOKS};
 use super::{Found, Install, MCP_JSON, Written, a_worktrees_build};
+use crate::cli::FOR_ITS_RUN;
 use crate::output::Render;
 
 fn gbaa() -> Install {
@@ -249,6 +251,25 @@ fn a_failed_build_leaves_the_words_to_the_newest_older_build_that_says_it_stands
     assert_eq!(said, "");
     assert_eq!(why, compiler_said);
     assert_eq!(launched.cargo_ran(), ["build", "build"]);
+}
+
+#[test]
+fn running_starts_the_newest_copy_a_run_keeps_and_builds_nothing() {
+    let launched = Launched::new();
+    let main = launched.main().canonicalize().unwrap();
+    let asks = ["--running", "status", "a b"];
+
+    let (ran, said, why) = launched.types(&main, &asks);
+    assert!(!ran, "{said}");
+    assert!(why.contains("no run has a copy of the factory"), "{why}");
+
+    launched.built(RELEASE, "", 0);
+    launched.built(".wf/run/0b/gbaa-factory", "", 9);
+    launched.built(RUNS_COPY, "", 5);
+    let (ran, said, why) = launched.types(&main, &asks);
+    assert!(ran, "{why}");
+    assert_eq!(said, format!("{RUNS_COPY} status a b heard \n"));
+    assert_eq!(launched.cargo_ran(), Vec::<String>::new());
 }
 
 #[test]
@@ -766,7 +787,7 @@ impl Launched {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         os::write_program(
             &path,
-            format!("#!/bin/sh\n{probed}\nread -r line\ncase $0 in */.git/*) exit 1;; esac\necho \"{at} $* heard $line\"\n"),
+            format!("#!/bin/sh\n{probed}\n[ \"$1\" = {FOR_ITS_RUN} ] && exit 1\nread -r line\ncase $0 in */.git/*) exit 1;; esac\necho \"{at} $* heard $line\"\n"),
         )
         .unwrap();
         let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000_000)
@@ -1537,6 +1558,49 @@ fn a_codex_hook_finds_the_build_from_the_folder_codex_is_in_and_says_nothing_as_
     assert_eq!(launched.hooked_by_codex(&main, None), nothing);
 }
 
+#[test]
+fn copilot_which_sets_no_project_folder_finds_the_build_through_claude_codes_hook() {
+    let launched = Launched::new();
+    let main = launched.main();
+    launched.built(RELEASE, HAS_HOOKS, 0);
+    let hook = gbaa().claude_hook();
+    for from in [&main, &main.join("harness")] {
+        assert_eq!(
+            launched.hooked_as(&hook, Path::new(""), from, None),
+            format!("{RELEASE} hook claude-code heard hello\n")
+        );
+    }
+    let outside = launched.dir.path().join("bin");
+    assert_eq!(launched.hooked_as(&hook, Path::new(""), &outside, None), "");
+}
+
+#[test]
+fn with_no_build_an_old_one_a_crash_or_no_launcher_every_apps_call_goes_through() {
+    const CRASHES: [&str; 3] = ["echo half; exit 101", "echo half; kill -SEGV $$", "exit 2"];
+    let install = gbaa();
+    for (hook, from_nothing, from_no_launcher) in [
+        (install.claude_hook(), "", ""),
+        (install.codex_hook(), "{}\n", "{}\n"),
+        (install.cursor_hook(), "", ""),
+        (install.gemini_hook(), "", "{}\n"),
+    ] {
+        let launched = Launched::new();
+        let main = launched.main();
+        let said = || launched.hooked_as(&hook, Path::new(""), &main, None);
+        assert_eq!(said(), from_nothing, "{hook} with no build");
+        for unfit in [FROM_BEFORE_HOOKS].into_iter().chain(CRASHES) {
+            launched.built(RELEASE, unfit, 0);
+            assert_eq!(
+                said(),
+                from_nothing,
+                "{hook} with a build that runs {unfit}"
+            );
+        }
+        std::fs::remove_file(main.join("harness/hook.sh")).unwrap();
+        assert_eq!(said(), from_no_launcher, "{hook} with no launcher");
+    }
+}
+
 fn codex_hooks_done(installed: &super::McpInstalled) -> Option<Written> {
     installed.codex_hooks.as_ref().map(|hooks| hooks.done)
 }
@@ -1554,7 +1618,7 @@ fn the_codex_definition_is_the_same_everywhere_since_a_change_asks_every_person_
         let again = gbaa().write_mcp_json(dir.path()).unwrap();
         assert_eq!(codex_hooks_done(&again), Some(Written::Unchanged));
         for said in [installed.human(), again.human()] {
-            for step in [CODEX_HOOKS, "trust the project and the hooks", "/hooks"] {
+            for step in [CODEX_HOOKS, "whether to trust the folder", "/hooks"] {
                 assert!(said.contains(step), "say {step}: {said}");
             }
         }

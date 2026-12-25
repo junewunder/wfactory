@@ -10,6 +10,8 @@ pub(super) enum Unfit {
     NotJson(#[source] serde_json::Error),
     #[error("{} is not an object", if at.is_empty() { "its top" } else { at })]
     NotAnObject { at: String },
+    #[error("{at} is not a list")]
+    NotAList { at: String },
     #[error("it holds the key {key:?} twice")]
     Twice { key: String },
 }

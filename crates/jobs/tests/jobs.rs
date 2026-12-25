@@ -748,6 +748,22 @@ fn absent_while_running_is_vanished_and_lost() {
 }
 
 #[test]
+fn a_job_whose_end_nobody_saw_is_lost_and_says_so_and_is_never_taken_for_one_that_did_not_start() {
+    let why = String::from("nobody saw how it ended");
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let job = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
+    let unseen = Observed::Lost { why: why.clone() };
+    fixture.os.set(&job.name, unseen);
+    let started = jobs.observe(job.id, at(100)).unwrap();
+    assert_eq!(started.state, State::Running);
+    let lost = jobs.observe(job.id, at(101)).unwrap();
+    assert_eq!(lost.state, State::Lost);
+    assert_eq!(lost.ending.unwrap().ended, Ended::Lost { why });
+}
+
+#[test]
 fn out_of_memory_is_killed() {
     let fixture = Fixture::new();
     let mut store = fixture.store();

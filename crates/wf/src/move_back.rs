@@ -311,7 +311,10 @@ impl Going<'_> {
     fn alive(&self, name: &JobName) -> anyhow::Result<bool> {
         match self.ground.os.observe(name) {
             Observed::Starting | Observed::Running { .. } => Ok(true),
-            Observed::Absent | Observed::NotStarted | Observed::Ended(_) => Ok(false),
+            Observed::Absent
+            | Observed::NotStarted
+            | Observed::Ended(_)
+            | Observed::Lost { .. } => Ok(false),
             Observed::Unknown { why } => anyhow::bail!("cannot tell whether {name} runs: {why}"),
         }
     }

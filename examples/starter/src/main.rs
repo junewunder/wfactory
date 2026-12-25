@@ -1,12 +1,16 @@
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
+use guards::{kept, packs};
+use wf::hook::Limits;
 use wf::{Checkout, Factory, Run, SessionTool, SignedDuration, ToolFn, Value, json};
 
 const GROUND_RULES: &str = "Call where_work_stands before the first edit, so the work builds on what is already under way.";
 
+const LONGEST_LOOK_OF_A_GUARD: SignedDuration = SignedDuration::from_secs(5);
+
 fn main() -> ExitCode {
-    Factory::new("starter")
+    let factory = Factory::new("starter")
         .built_from("examples/starter/Cargo.toml", env!("CARGO_BIN_NAME"))
         .ground_rules(GROUND_RULES)
         .tool(SessionTool {
@@ -31,7 +35,12 @@ fn main() -> ExitCode {
             memory_needed: None,
             slots: Vec::new(),
         })
-        .main(wf::revision!())
+        .guard_pack(packs::everyday())
+        .hook_limits(Limits {
+            before_tool: LONGEST_LOOK_OF_A_GUARD,
+            ..Limits::default()
+        });
+    kept::register(factory).main(wf::revision!())
 }
 
 fn where_work_stands(checkout: &Checkout<'_>, _: &Value) -> Result<String, String> {

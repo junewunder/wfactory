@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::{App, Call, Event, Heard, Moment, Step, claude_code};
 
 const SHELL: &str = "Bash";
-const PATCH: &str = "apply_patch";
+pub const PATCH: &str = "apply_patch";
 const CHANGE_NO_FILE: [&str; 3] = ["spawn_agent", "update_plan", "view_image"];
 const ONLY_READ: [&str; 2] = ["update_plan", "view_image"];
 
@@ -13,6 +13,7 @@ const ADDS: &str = "*** Add File: ";
 const DELETES: &str = "*** Delete File: ";
 const UPDATES: &str = "*** Update File: ";
 const MOVES_TO: &str = "*** Move to: ";
+const PATCH_BEGINS: &str = "*** Begin Patch";
 const PATCH_ENDS: &str = "*** End Patch";
 
 pub fn call_that_runs(command: &str) -> Call {
@@ -29,7 +30,7 @@ pub fn call_that_edits(file: &Path) -> Call {
         id: None,
         tool: PATCH.to_owned(),
         input: json!({
-            "command": format!("*** Begin Patch\n{UPDATES}{file}\n@@\n+\n{PATCH_ENDS}\n"),
+            "command": format!("{PATCH_BEGINS}\n{UPDATES}{file}\n@@\n+\n{PATCH_ENDS}\n"),
         }),
     }
 }
@@ -39,6 +40,10 @@ pub fn shell_command(call: &Call) -> Option<&str> {
         SHELL => call.input["command"].as_str(),
         _ => None,
     }
+}
+
+pub fn says_what_it_does_in(tool: &str) -> Option<&'static str> {
+    matches!(tool, SHELL | PATCH).then_some("command")
 }
 
 pub fn what_makes_it_the_same_call(call: &Call) -> Value {
@@ -51,6 +56,10 @@ pub fn only_reads(call: &Call) -> bool {
 
 pub fn changes_no_file(call: &Call) -> bool {
     CHANGE_NO_FILE.contains(&call.tool.as_str())
+}
+
+pub fn begins_a_patch(text: &str) -> bool {
+    text.lines().any(|line| line.trim() == PATCH_BEGINS)
 }
 
 pub fn edited_files(call: &Call) -> Vec<&Path> {

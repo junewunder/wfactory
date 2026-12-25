@@ -1,5 +1,5 @@
 use serde_json::Value;
-use wf::report::shell::{InlineScript, Pipeline, Ran, Simple, everything_ran, normalize_code};
+use wf::report::shell::{Pipeline, Ran, Simple, everything_ran};
 use wf::report::{BASH_TOOL, GREP_TOOL, READ_TOOL, Step, read_path};
 
 use crate::assignment::rereads;
@@ -7,6 +7,7 @@ use crate::calls::{Call, Calls};
 use crate::friction::Kind;
 use crate::jobs_directory;
 use crate::offered_commands;
+use crate::script_work::work_of;
 use crate::sleep_poll;
 
 #[derive(Debug)]
@@ -52,7 +53,7 @@ pub const DETECTORS: &[Detector] = &[
         reads_tool: is_bash,
         reads_offer: false,
         finds: Finds::InEachCall(inline_scripts),
-        sessions_do: "write the same inline script again",
+        sessions_do: "write another inline script for the same work",
     },
     Detector {
         kind: Kind::Read,
@@ -133,14 +134,21 @@ fn is_bash(tool: &str) -> bool {
     tool == BASH_TOOL
 }
 
-fn inline_script(pipeline: &Pipeline) -> Option<InlineScript> {
-    pipeline.commands.iter().find_map(Simple::inline_script)
+fn holds_a_script(pipeline: &Pipeline) -> bool {
+    pipeline
+        .commands
+        .iter()
+        .any(|command| command.inline_script().is_some())
+}
+
+fn only_sets_variables(pipeline: &Pipeline) -> bool {
+    pipeline.commands.iter().all(Simple::only_sets_variables)
 }
 
 fn commands(_: &Calls, call: &Call) -> Vec<String> {
     call.pipelines_besides_submit
         .iter()
-        .filter(|pipeline| inline_script(pipeline).is_none())
+        .filter(|pipeline| !holds_a_script(pipeline) && !only_sets_variables(pipeline))
         .map(|pipeline| {
             pipeline
                 .commands
@@ -155,14 +163,9 @@ fn commands(_: &Calls, call: &Call) -> Vec<String> {
 fn inline_scripts(_: &Calls, call: &Call) -> Vec<String> {
     call.pipelines_besides_submit
         .iter()
-        .filter_map(inline_script)
-        .map(|script| {
-            format!(
-                "{}: {}",
-                script.interpreter,
-                normalize_code(&script.code, &script.interpreter)
-            )
-        })
+        .flat_map(|pipeline| &pipeline.commands)
+        .filter_map(|command| Some((command.inline_script()?, command.writes_file(None))))
+        .flat_map(|(script, changes_files)| work_of(&script, changes_files))
         .collect()
 }
 

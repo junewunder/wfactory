@@ -437,7 +437,7 @@ pub fn judged(
     }
     Ok(Some(refusal(
         format!(
-            "Not run: this would kill what is not this session's to kill. It hits:\n- {}\n",
+            "This would kill what is not this session's to kill. It hits:\n- {}\n",
             named.join("\n- ")
         ),
         instead.join("\n"),
@@ -468,7 +468,7 @@ pub fn judged_over_ssh(there: &OnAnotherMachine) -> Option<Found> {
     hits_its_shell.then(|| {
         refusal(
             format!(
-                "Not run: on the other machine this would also kill the shell that ssh starts there, `{}`, before it is done.",
+                "On the other machine this would also kill the shell that ssh starts there, `{}`, before it is done.",
                 one_line(&there.command)
             ),
             format!(

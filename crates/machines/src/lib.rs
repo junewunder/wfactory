@@ -121,6 +121,7 @@ machines! {
     pub mod own_build;
     pub mod hook_handler;
     pub mod guard_refusal;
+    pub mod guard_standing;
     pub mod opened_session;
     pub mod tools_watch;
     pub mod tool_panics;

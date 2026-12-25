@@ -310,7 +310,9 @@ mod tests {
             String::from(FAILED_LINT),
             String::from("error: could not compile `made` (lib test)"),
             format!("Error: tests: 2 failed:\n{HERE}\n"),
-            format!("Error: tests: 2 failed:\n{HERE}\nrefused: a/tests/a.rs: started 6 services\n"),
+            format!(
+                "Error: tests: 2 failed:\n{HERE}\nrefused: a/tests/a.rs: starts too many services: 6\n"
+            ),
             format!("…st: cut/tests/cut.rs: c\n{HERE}\n"),
             format!("{HEADING}x failed\n{HERE}\n{HEADING}y failed\nerror: a lint\n"),
             String::from("Error: tests: 1 failed:\nfailed test: gone/tests/gone.rs: a\n"),

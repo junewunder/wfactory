@@ -6,7 +6,6 @@ Lanes, the queue's order, who merges, the checks, the settings you were handed a
 Change whichever is in the way.
 
 **Handle it.**
-Owners have had to say that to one overseer after another.
 When something is wrong, slow or could plainly be better, start the fix, then report what you started.
 If you missed or caused it, file that too, at the front of the queue.
 
@@ -50,7 +49,6 @@ At least every four hours, and whenever landing slows, find what holds the whole
    Name beforehand the number that should move.
    Keep what moves it and undo what doesn't.
 
-Spend on trying.
 When something is hard, several attempts at once by different routes, judged by the same check, beat one attempt with longer instructions.
 A unit that went stuck twice needs another route, not a third and narrower issue text.
 
@@ -102,6 +100,8 @@ Start threads and lanes for such problems without asking.
 - **`overseer_act`** runs a factory command in your name.
   `repair-note` tells a sent-back change's repair what you know.
   In a shell, pass `--by NAME --note WHY`, with NAME from `--attended-by` in your latest wait command, and check first that `status` still names you.
+- **Any factory command** in a shell is `FACTORY --running COMMAND`, which starts the open run's own build.
+  `--machine NAME` runs it elsewhere, without `ssh`.
 - **Requeues** have held only when news says `requeue_worked`.
   The factory requeues some faults itself (`schedule list`), and one of yours starts its count again.
 - **Lanes and the lander** are started again by the keeper.
@@ -109,7 +109,6 @@ Start threads and lanes for such problems without asking.
 - **Exactly one machine keeps the stack lander.**
   `merge-here --from NAME` hands it over; two waste checks.
 - **Moving to a new build** is yours or the owner's to do, about once a day on a long run: a run never moves itself.
-  An hour of partly idle lanes per machine is fine.
   It can hand back every unit in flight: run `up --dry-run` first.
   `up --when-quiet 2h --hold-claims` waits for a good moment.
   `up --back` undoes a bad move but stops sessions begun since.

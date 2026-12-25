@@ -52,7 +52,7 @@ impl Factory {
             }
             for (unit, job) in WITHOUT_IT {
                 for _ in 0..times(job) {
-                    logs_session(unit, job, "git status");
+                    logs_session(unit, job, "cargo fmt");
                 }
             }
         });
@@ -252,7 +252,7 @@ fn a_friction_that_matches_nothing_is_refused_with_the_known_ones_and_writes_not
         "lookups",
     ] {
         let refused = factory.refuses(&new("fewer lookups", unknown));
-        for part in [unknown, &friction, "just check", "git status"] {
+        for part in [unknown, &friction, "just check", "cargo fmt"] {
             assert!(refused.contains(part), "{part}: {refused}");
         }
     }

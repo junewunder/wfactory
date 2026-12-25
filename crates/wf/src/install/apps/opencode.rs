@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use super::super::asks::{self, Asks};
 use super::super::codex_entry::longer_than_any_wait;
+use super::super::hooks::HookFile;
 use super::{AgentApp, App, Install, MCP_SERVER, Shape, Variable};
 
 const WITH_COMMENTS: &str = "opencode.jsonc";
@@ -71,8 +73,20 @@ impl AgentApp for OpenCode {
         "By its published source, every OpenCode 1 and OpenCode 2 read a server directly under mcp, where this one goes. Only in a file that already has mcp.servers does it go there, which OpenCode 1 reads from 1.19 on. The entry lets a call run longer than any of wf's tools waits"
     }
 
+    fn hooks(&self, _install: &Install) -> Option<HookFile> {
+        None
+    }
+
+    fn to_know_of_its_hooks(&self) -> &'static str {
+        ""
+    }
+
     fn tried_in_a_real_session(&self) -> bool {
         false
+    }
+
+    fn asks(&self) -> Asks {
+        asks::OPENCODE
     }
 }
 

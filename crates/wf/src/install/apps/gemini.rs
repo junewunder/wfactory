@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use super::super::asks::{self, Asks};
 use super::super::codex_entry::{longer_than_any_wait, passed_on};
+use super::super::hooks::{GEMINI_SETTINGS, HookFile};
 use super::{AgentApp, App, Install, Shape, Variable};
 
 const LEFT_OUT_UNLESS_NAMED: [&str; 10] = [
@@ -30,7 +32,7 @@ impl AgentApp for GeminiCli {
     }
 
     fn settings(&self, _top: &Path) -> &'static str {
-        ".gemini/settings.json"
+        GEMINI_SETTINGS
     }
 
     fn signs_of_use(&self) -> &'static [&'static str] {
@@ -67,10 +69,22 @@ impl AgentApp for GeminiCli {
     }
 
     fn to_know(&self) -> &'static str {
-        "Gemini CLI reads this file in a session started at the top of the checkout and, where a person switched folder trust on, only once they trust the folder. The entry lets a call run longer than any of wf's tools waits"
+        "Gemini CLI reads this file in a session started at the top of the checkout. The entry lets a call run longer than any of wf's tools waits"
+    }
+
+    fn hooks(&self, install: &Install) -> Option<HookFile> {
+        Some(install.gemini_hooks())
+    }
+
+    fn to_know_of_its_hooks(&self) -> &'static str {
+        "Gemini CLI gives the agent no text before a call: that is left out, and the log says so once a session"
     }
 
     fn tried_in_a_real_session(&self) -> bool {
         false
+    }
+
+    fn asks(&self) -> Asks {
+        asks::GEMINI
     }
 }

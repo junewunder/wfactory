@@ -8,6 +8,7 @@ use super::Factory;
 use super::at::settle_or_warn;
 use crate::cli::{Global, StatusArgs};
 use crate::commands::open_store_to_show;
+use crate::guard::standing::{BrokenLately, broken_lately};
 use crate::no_state::WhereNoStateIs;
 use crate::output::Output;
 use crate::status::{
@@ -161,6 +162,17 @@ impl Factory {
                 })
                 .ok()
         });
+        match part("broken_guards", || broken_lately(state_dir, now)) {
+            Ok(BrokenLately { guards, inputs }) => {
+                shown.broken_guards = guards;
+                shown.unread_input = inputs;
+            }
+            Err(error) => tracing::warn!(
+                name: "status.broken_guards_not_read",
+                error = format!("{error:#}"),
+                "status.broken_guards_not_read"
+            ),
+        }
         if shown.run.is_some()
             && let Some(root) = look.checkout()
         {

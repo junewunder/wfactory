@@ -1,11 +1,11 @@
 use std::io::Write;
 use std::process::ExitCode;
 
-use guides::{ForUnits, Given};
+use guides::{EveryGuide, ForUnits, Given, WithInstructions};
 use together::{Notes, Session};
 use wf::clap::{Arg, ArgMatches, Command};
 use wf::first_look::{self, changed_before};
-use wf::guard::{self, Advice, CommandLine, Example, Examples, Guard, Pattern};
+use wf::guard::{self, Advice, Asked, CommandLine, Example, Examples, Found, Guard, Pack, Pattern};
 use wf::hook::{Answer, App, Event, Handler, Limits, Moment, Step};
 use wf::last_look;
 use wf::start::{LEFT, Says, Start, StartLine};
@@ -90,6 +90,7 @@ fn main() -> ExitCode {
     };
     let factory = match std::env::var("HOOK_GUIDES").as_deref() {
         Ok("one-for-units") => guides::register_for::<OneForUnits>(factory),
+        Ok("with-instructions") => guides::register_for::<WithInstructions<EveryGuide>>(factory),
         Ok(_) => guides::register(factory),
         Err(_) => factory,
     };
@@ -139,6 +140,18 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = match std::env::var("HOOK_PACKS") {
+        Ok(packs) => with_packs(factory, &packs),
+        Err(_) => factory,
+    };
+    let factory = match std::env::var("HOOK_DROPS_GUARD") {
+        Ok(name) => factory.drops_guard(&name),
+        Err(_) => factory,
+    };
+    let factory = match std::env::var("HOOK_SOFTENS_GUARD") {
+        Ok(name) => factory.softens_guard(&name),
+        Err(_) => factory,
+    };
     let factory = match std::env::var("HOOK_LIMIT_MS").map(|text| text.parse()) {
         Ok(Ok(millis)) => {
             let limit = SignedDuration::from_millis(millis);
@@ -165,6 +178,20 @@ fn main() -> ExitCode {
     } else {
         factory.main(wf::revision!())
     }
+}
+
+fn with_packs(factory: Factory, packs: &str) -> Factory {
+    packs.split(',').fold(factory, |factory, pack| {
+        let (name, guards) = pack.split_once('=').unwrap_or((pack, ""));
+        factory.guard_pack(Pack {
+            name: name.to_owned(),
+            guards: declared_guards()
+                .into_iter()
+                .chain(::guards::all())
+                .filter(|guard| guards.split('+').any(|named| named == guard.name))
+                .collect(),
+        })
+    })
 }
 
 struct Handbook;
@@ -282,7 +309,21 @@ fn leaves_and_panics(event: &Event, hand: &Hand<'_, ()>) -> wf::anyhow::Result<A
     panics(event, hand)
 }
 
-fn declared_guards() -> [Guard; 3] {
+fn asks_git(asked: &Asked<'_>, _: &Hand<'_, ()>) -> wf::anyhow::Result<Option<Found>> {
+    let asked_git = std::process::Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(&asked.event().folder)
+        .env("LC_ALL", "C")
+        .output()?;
+    wf::anyhow::ensure!(
+        asked_git.status.success(),
+        "git failed: {}",
+        String::from_utf8_lossy(&asked_git.stderr)
+    );
+    Ok(None)
+}
+
+fn declared_guards() -> [Guard; 5] {
     [
         Guard {
             name: String::from("no-shred"),
@@ -316,7 +357,7 @@ fn declared_guards() -> [Guard; 3] {
             name: String::from("jams"),
             stops: Pattern::Where(|asked| match asked.command() {
                 Some("jam") => unreachable!("the printer is jammed"),
-                Some("shred --all; stick") => {
+                Some(command) if command.ends_with("; stick") => {
                     std::thread::sleep(std::time::Duration::from_mins(1));
                     false
                 }
@@ -332,6 +373,34 @@ fn declared_guards() -> [Guard; 3] {
                 let_through: vec![Example::runs("ls")],
             },
             looks_again: None,
+        },
+        Guard {
+            name: String::from("no-burn"),
+            stops: Pattern::Runs(vec![CommandLine::new("burn", &[])]),
+            answer: guard::Answer::Refuse,
+            advice: Advice {
+                reason: String::from("Burnt paper cannot be put back."),
+                instead: String::from("Put it in the bin."),
+            },
+            examples: Examples {
+                stopped: vec![Example::runs("burn draft")],
+                let_through: vec![Example::runs("ls")],
+            },
+            looks_again: None,
+        },
+        Guard {
+            name: String::from("asks-git"),
+            stops: Pattern::Runs(vec![CommandLine::new("file", &["away"])]),
+            answer: guard::Answer::Warn,
+            advice: Advice {
+                reason: String::from("Paper filed away is hard to find."),
+                instead: String::from("Leave it on the desk."),
+            },
+            examples: Examples {
+                stopped: vec![Example::runs("file away draft")],
+                let_through: vec![Example::runs("file draft")],
+            },
+            looks_again: Some(asks_git),
         },
     ]
 }

@@ -5,7 +5,7 @@ pub const RED_BASE: &str = "WFACTORY_RED_BASE";
 
 const STRICT: &str = "strict";
 const COMPARE: &str = "compare";
-const FAILED_TESTS: &str = r"^failed test: (.+)$";
+const TO_RUN_AGAIN: &str = r"^(?:failed test|refused): (\S+: (?:starts too many services|\S+$))";
 const FAILED_TESTS_AND_REFUSED_FILES: &str = r"^(?:failed test|refused): (.+)$";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,8 +48,8 @@ impl Mode {
     }
 }
 
-pub fn failed_tests() -> Result<FailureNames, String> {
-    names(FAILED_TESTS)
+pub fn to_run_again() -> Result<FailureNames, String> {
+    names(TO_RUN_AGAIN)
 }
 
 fn names(pattern: &str) -> Result<FailureNames, String> {
@@ -129,15 +129,31 @@ mod tests {
     }
 
     #[test]
-    fn a_file_refused_beside_a_test_that_fails_at_the_base_is_new_and_only_tests_can_be_run_by_name()
-    -> wf::anyhow::Result<()> {
-        let refused = "a/tests/a.rs: started 13 services, and its number is 4";
+    fn a_file_refused_beside_a_test_that_fails_at_the_base_is_new() -> wf::anyhow::Result<()> {
+        let refused = "a/tests/a.rs: starts too many services: 13, and 12 when run again alone, and its number is 4";
         let output = TWO_FAILED.replace("2 failed:", "3 failed:") + "refused: " + refused + "\n";
         let mut added = named(&output)?;
         added.retain(|name| ![FIRST, SECOND].contains(&name.as_str()));
         assert_eq!(added, [refused]);
-        let run_by_name = failed_tests().map_err(wf::anyhow::Error::msg)?;
-        assert_eq!(run_by_name.named_in(output.as_bytes())?, [FIRST, SECOND]);
+        Ok(())
+    }
+
+    #[test]
+    fn what_named_tests_can_judge_is_named_by_its_file_and_not_by_a_count_that_varies()
+    -> wf::anyhow::Result<()> {
+        assert!(
+            include_str!("../../../xtask/src/test_run/services.rs")
+                .contains("pub const TOO_MANY: &str = \"starts too many services\";"),
+            "TO_RUN_AGAIN must name a file refused for its services in the words cargo xtask named-tests knows it by"
+        );
+        let output = format!(
+            "{TWO_FAILED}refused: a/tests/a.rs: starts too many services: 13, and 12 when run again alone, and its number is 4\nrefused: b/tests/b.rs: took 40.0s of processor time\n    refused: q/tests/q.rs: starts too many services: quoted\n"
+        );
+        let again = to_run_again().map_err(wf::anyhow::Error::msg)?;
+        assert_eq!(
+            again.named_in(output.as_bytes())?,
+            ["a/tests/a.rs: starts too many services", FIRST, SECOND]
+        );
         Ok(())
     }
 

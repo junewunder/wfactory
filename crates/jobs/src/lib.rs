@@ -829,7 +829,8 @@ impl<'a> Jobs<'a> {
             Observed::NotStarted
             | Observed::Starting
             | Observed::Running { .. }
-            | Observed::Ended(_) => {}
+            | Observed::Ended(_)
+            | Observed::Lost { .. } => {}
         }
         if job.state.is_final() {
             self.forget(&job);
@@ -1271,12 +1272,11 @@ fn outcome(
     let ended = match (event, end) {
         (Event::Exited | Event::Oom, Some(end)) => Ended::from(end.how),
         (Event::Gone | Event::PastItsLimit, _) => Ended::Stopped,
-        (Event::Vanished, _) => Ended::Lost {
-            why: String::from("vanished"),
-        },
-        (Event::LaunchTimedOut, _) => Ended::Lost {
-            why: String::from("launch_timed_out"),
-        },
+        (Event::Vanished, _) => lost(match observed {
+            Observed::Lost { why } => why,
+            _ => "vanished",
+        }),
+        (Event::LaunchTimedOut, _) => lost("launch_timed_out"),
         _ => return None,
     };
     let ended_at = end.and_then(|end| end.ended_at).unwrap_or(now);
