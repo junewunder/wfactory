@@ -5726,7 +5726,8 @@ fn status_says_how_many_pull_requests_and_candidates_hold_the_lanes_at_the_cap()
     let json = serde_json::to_value(&full).unwrap();
     assert_eq!(json["landing_queue_full"]["open_pull_requests"], 1);
     assert_eq!(json["landing_queue_full"]["lander_candidates"], 1);
-
+    assert_eq!(json["landing_queue_full"]["on_the_owner"], json!([]));
+    assert!(!text.contains("only the owner can empty it"), "{text}");
     assert_eq!(json["landing_queue_full"]["cap"], 2);
     assert_eq!(json["landing_queue_full"]["cap_is_the_runs"], false);
 
@@ -5755,6 +5756,35 @@ fn status_says_how_many_pull_requests_and_candidates_hold_the_lanes_at_the_cap()
             .unwrap()
             .contains("a lane takes one at its next look")
     );
+}
+
+#[test]
+fn status_says_when_only_the_owner_can_empty_the_full_landing_queue() {
+    let db = Db::new();
+    let mut store = db.store();
+    up_with_lanes(&mut store, 2, 0);
+    let (asks, _) = passes_and_waits(&mut store, "open a pull request", lane::OWNER_PR_PROBE, 1);
+    add(&mut store, "Repair parser", &[], 11);
+    let said = "held by 1 open pull request, and only the owner can empty it";
+    let waits = format!("unit {asks}: ");
+
+    let full = with_looks(&mut store, 700, 1);
+    let idle = full.lanes[0].idle.as_ref().unwrap();
+    assert!(idle.contains(said) && idle.contains(&waits), "{idle}");
+    let text = crate::output::Render::human(&full);
+    assert!(
+        text.contains(&format!(
+            "no lane takes new work: the landing queue is full at the factory's cap of 1, {said}: {waits}"
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("at its next look"), "{text}");
+    let json = serde_json::to_value(&full).unwrap();
+    let on_the_owner = json["landing_queue_full"]["on_the_owner"]
+        .as_array()
+        .unwrap();
+    assert_eq!(on_the_owner.len(), 1, "{json}");
+    assert!(on_the_owner[0].as_str().unwrap().starts_with(&waits));
 }
 
 const THREADS: usize = 24;
