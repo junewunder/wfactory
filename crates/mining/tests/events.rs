@@ -55,6 +55,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "copy.made",
     "guard.kept_silent",
     "guard.refusal",
+    "guide.context_compacted",
     "handover.runs_again",
     "job.looked_in_on",
     "job.stopped_left_by_owner_session",

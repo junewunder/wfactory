@@ -3,13 +3,15 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Mutex;
 
-use anyhow::Context;
+use anyhow::Context as _;
+use logdb::EventRow;
 use wf::Hand;
-use wf::hook::{Answer, Event, Moment, StateDir, Step};
+use wf::hook::{Answer, Event, Moment, StartedBy, StateDir, Step};
 
 use crate::cues::{self, Called};
 
 pub const DELIVERED: &str = "guide.delivered";
+const COMPACTED: &str = "guide.context_compacted";
 const LOCK: &str = "guides.lock";
 
 static HELD_UNTIL_THE_HOOK_ENDS: Mutex<Option<File>> = Mutex::new(None);
@@ -42,7 +44,12 @@ impl Given {
 }
 
 pub fn is_called_for(event: &Event, _: &StateDir) -> bool {
-    !event.session.is_empty() && cues::called_for(event).next().is_some()
+    !event.session.is_empty()
+        && (is_after_a_compaction(event) || cues::called_for(event).next().is_some())
+}
+
+fn is_after_a_compaction(event: &Event) -> bool {
+    event.moment == Moment::SessionStarts(StartedBy::Compacted)
 }
 
 pub fn may_be_called_for_by_a_shell_call(event: &Event, _: &StateDir) -> bool {
@@ -58,6 +65,9 @@ pub fn give_after_a_shell_call(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Re
 }
 
 pub fn give<U: ForUnits>(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
+    if is_after_a_compaction(event) {
+        return note_the_compaction(event, hand.state_dir());
+    }
     let given = match &event.step {
         Some(step) => U::given_in(step, hand)?,
         None => Given::Every,
@@ -74,7 +84,8 @@ fn deliver(event: &Event, hand: &Hand<'_, ()>, called: Vec<Called>) -> anyhow::R
         return Ok(Answer::Nothing);
     }
     let lock = locked(hand.state_dir())?;
-    let mut had = delivered_to(hand.state_dir(), &event.session)?;
+    let context = Context::of(event, hand.state_dir())?;
+    let mut had = context.delivered(hand.state_dir())?;
     let keeps_words = lane::forgotten_on_request(hand.state_dir(), &event.session).is_none();
     let mut bodies = Vec::new();
     for Called { path, guides } in called {
@@ -87,7 +98,9 @@ fn deliver(event: &Event, hand: &Hand<'_, ()>, called: Vec<Called>) -> anyhow::R
                 unit = event.step.map(|step| step.unit.0),
                 attempt = event.step.map(|step| step.attempt),
                 effect = event.step.map(|step| step.effect),
-                session = event.session,
+                session = context.session,
+                subagent = context.subagent,
+                compactions = (context.compactions > 0).then_some(context.compactions),
                 guide = guide.name,
                 path = keeps_words.then(|| path.display().to_string()),
                 "guide.delivered"
@@ -98,10 +111,29 @@ fn deliver(event: &Event, hand: &Hand<'_, ()>, called: Vec<Called>) -> anyhow::R
     if bodies.is_empty() {
         return Ok(Answer::Nothing);
     }
+    hold_until_the_hook_ends(lock);
+    Ok(Answer::ForAgent(bodies.join("\n\n")))
+}
+
+fn note_the_compaction(event: &Event, state_dir: &Path) -> anyhow::Result<Answer> {
+    let lock = locked(state_dir)?;
+    tracing::info!(
+        name: COMPACTED,
+        unit = event.step.map(|step| step.unit.0),
+        attempt = event.step.map(|step| step.attempt),
+        effect = event.step.map(|step| step.effect),
+        session = event.session,
+        subagent = event.subagent,
+        "guide.context_compacted"
+    );
+    hold_until_the_hook_ends(lock);
+    Ok(Answer::Nothing)
+}
+
+fn hold_until_the_hook_ends(lock: File) {
     if let Ok(mut held) = HELD_UNTIL_THE_HOOK_ENDS.lock() {
         *held = Some(lock);
     }
-    Ok(Answer::ForAgent(bodies.join("\n\n")))
 }
 
 fn locked(state_dir: &Path) -> anyhow::Result<File> {
@@ -117,19 +149,49 @@ fn locked(state_dir: &Path) -> anyhow::Result<File> {
     Ok(lock)
 }
 
-fn delivered_to(state_dir: &Path, session: &str) -> anyhow::Result<BTreeSet<String>> {
-    let events = logdb::Reader::open(&wf::log_path(state_dir), None)
+struct Context<'e> {
+    session: &'e str,
+    subagent: Option<&'e str>,
+    compactions: u64,
+}
+
+impl<'e> Context<'e> {
+    fn of(event: &'e Event, state_dir: &Path) -> anyhow::Result<Context<'e>> {
+        let mut context = Context {
+            session: &event.session,
+            subagent: event.subagent.as_deref(),
+            compactions: 0,
+        };
+        for row in logged(state_dir, COMPACTED)? {
+            if context.is_of_the_same_agent(&row) {
+                context.compactions += 1;
+            }
+        }
+        Ok(context)
+    }
+
+    fn is_of_the_same_agent(&self, row: &EventRow) -> bool {
+        row.fields["session"] == self.session && row.fields["subagent"].as_str() == self.subagent
+    }
+
+    fn delivered(&self, state_dir: &Path) -> anyhow::Result<BTreeSet<String>> {
+        Ok(logged(state_dir, DELIVERED)?
+            .iter()
+            .filter(|row| self.is_of_the_same_agent(row))
+            .filter(|row| row.fields["compactions"].as_u64().unwrap_or(0) == self.compactions)
+            .filter_map(|row| row.fields["guide"].as_str().map(str::to_owned))
+            .collect())
+    }
+}
+
+fn logged(state_dir: &Path, name: &str) -> anyhow::Result<Vec<EventRow>> {
+    logdb::Reader::open(&wf::log_path(state_dir), None)
         .and_then(|log| {
             log.events(&logdb::Filter {
-                name: Some(DELIVERED.to_owned()),
+                name: Some(name.to_owned()),
                 limit: u32::MAX,
                 ..logdb::Filter::default()
             })
         })
-        .context("cannot read which guides the session was given")?;
-    Ok(events
-        .iter()
-        .filter(|event| event.fields["session"] == session)
-        .filter_map(|event| event.fields["guide"].as_str().map(str::to_owned))
-        .collect())
+        .context("cannot read which guides the session was given")
 }
