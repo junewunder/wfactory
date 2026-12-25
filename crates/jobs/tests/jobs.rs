@@ -3205,21 +3205,43 @@ fn a_refusal_because_the_lock_was_busy_says_so_and_not_that_there_is_no_room() {
 }
 
 const LAUNCHES_UNTIL_KILLED: &str = "WF_TEST_LAUNCHES_UNTIL_KILLED_IN";
+const LAUNCHES_UNDER: &str = "WF_TEST_LAUNCHES_UNDER";
 const ASKED: &str = "asked";
 
-fn machine_in(dir: &std::path::Path, systemd_run: &str, systemctl: &str) -> Systemd {
-    let program = |name: &str, body: &str| {
-        let path = dir.join(name);
-        os::write_program(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        path
-    };
-    let meminfo = dir.join("meminfo");
+fn program_in(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    os::write_program(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    path
+}
+
+fn thirteen_gib_are_available_in(dir: &std::path::Path) -> PathBuf {
+    let meminfo = dir.join(os::MEMINFO_IN_ITS_FOLDER);
     std::fs::write(&meminfo, "MemTotal: 1 kB\nMemAvailable: 13631488 kB\n").unwrap();
+    meminfo
+}
+
+fn machine_in(dir: &std::path::Path, systemd_run: &str, systemctl: &str) -> Systemd {
     Systemd::new()
-        .with_systemctl(program("systemctl", systemctl))
-        .with_systemd_run(program("systemd-run", systemd_run))
-        .with_meminfo(meminfo)
+        .with_systemctl(program_in(dir, "systemctl", systemctl))
+        .with_systemd_run(program_in(dir, "systemd-run", systemd_run))
+        .with_meminfo(thirteen_gib_are_available_in(dir))
         .admitting_apart_in(dir)
+}
+
+fn supervised_in(dir: &std::path::Path) -> Supervised {
+    Supervised::new()
+        .by_the_program(env!("CARGO_BIN_EXE_supervise-job-of-jobs"))
+        .admitting_apart_in(dir)
+}
+
+fn that_every_runner_can_run(request: Request, dir: &std::path::Path) -> Request {
+    std::fs::create_dir(&request.output_dir).unwrap();
+    Request {
+        command: vec![String::from("true")],
+        dir: dir.to_owned(),
+        memory_max: None,
+        ..request
+    }
 }
 
 fn with_a_prompt(request: Request, ending: &str) -> Request {
@@ -3366,58 +3388,79 @@ fn a_launch_made_only_to_be_killed_by_the_test_that_starts_it() {
     let Some(dir) = std::env::var_os(LAUNCHES_UNTIL_KILLED).map(PathBuf::from) else {
         return;
     };
-    let machine = machine_in(
+    let stalls = program_in(
         &dir,
+        "stalls",
         &format!("touch {}/{ASKED}\nexec sleep 30", dir.display()),
-        "exit 0",
     );
+    let machine: Box<dyn Os> = if std::env::var(LAUNCHES_UNDER).unwrap() == os::JOB_SUPERVISOR {
+        Box::new(supervised_in(&dir).by_the_program(stalls))
+    } else {
+        Box::new(machine_in(&dir, "exit 0", "exit 0").with_systemd_run(stalls))
+    };
     let fixture = Fixture::new();
     let mut store = fixture.other_store();
-    let _ = Jobs::new(&mut store, &machine).launch(&fixture.needing(10), "killed", at(0));
+    let request = that_every_runner_can_run(fixture.needing(10), &dir);
+    let _ = Jobs::new(&mut store, &*machine).launch(&request, "killed", at(0));
 }
 
 #[test]
 fn a_launcher_killed_before_its_job_started_gives_back_what_it_reserved_once_its_launch_is_too_old()
 {
     let shared = tempfile::tempdir().unwrap();
-    let mut launcher = command_in_world(std::env::args_os().next().unwrap(), shared.path())
+    let machine = machine_in(shared.path(), "exit 0", "exit 0");
+    a_killed_launcher_gives_back_what_it_reserved(shared.path(), &machine);
+}
+
+#[test]
+fn a_launcher_killed_before_its_job_started_gives_it_back_under_the_job_supervisor_too() {
+    let shared = tempfile::tempdir().unwrap();
+    thirteen_gib_are_available_in(shared.path());
+    a_killed_launcher_gives_back_what_it_reserved(shared.path(), &supervised_in(shared.path()));
+}
+
+fn a_killed_launcher_gives_back_what_it_reserved(shared: &std::path::Path, machine: &dyn Os) {
+    let mut launcher = command_in_world(std::env::args_os().next().unwrap(), shared)
         .args([
             "--exact",
             "a_launch_made_only_to_be_killed_by_the_test_that_starts_it",
         ])
-        .env(LAUNCHES_UNTIL_KILLED, shared.path())
+        .env(LAUNCHES_UNTIL_KILLED, shared)
+        .env(LAUNCHES_UNDER, machine.runner_name())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let asked = shared.path().join(ASKED);
+    let asked = shared.join(ASKED);
     let mut looks_left = 1500;
     while !asked.exists() && looks_left > 0 {
         looks_left -= 1;
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(asked.exists(), "the launcher never asked for its job");
-    let machine = Systemd::new()
-        .with_systemctl(shared.path().join("systemctl"))
-        .with_meminfo(shared.path().join("meminfo"))
-        .admitting_apart_in(shared.path());
     assert!(!machine.reserved().unwrap()[0].launcher_gone);
     launcher.kill().unwrap();
     launcher.wait().unwrap();
     assert!(machine.reserved().unwrap()[0].launcher_gone);
+    assert_eq!(
+        machine.promised(),
+        Ok(Vec::new()),
+        "only the reservation holds the memory now"
+    );
 
-    let machine = machine_in(shared.path(), "exit 0", "exit 0");
     let fixture = Fixture::new();
     let mut store = fixture.store();
-    let mut jobs = Jobs::new(&mut store, &machine);
-    let refused = no_room(jobs.launch(&fixture.needing(10), "lane", at(30)));
+    let mut jobs = Jobs::new(&mut store, machine);
+    let request = that_every_runner_can_run(fixture.needing(10), shared);
+    let refused = no_room(jobs.launch(&request, "lane", at(30)));
     assert_eq!(
         refused.room.promised.len(),
         1,
-        "the service manager may still start what a killed launcher asked it for"
+        "the job runner may still start what a killed launcher asked it for"
     );
-    let (launched, capture) = captured(|| jobs.launch(&fixture.needing(10), "lane", at(31)));
-    launched.unwrap();
+    let (launched, capture) = captured(|| jobs.launch(&request, "lane", at(31)));
+    let launched = launched.unwrap();
+    assert_eq!(launched.state, State::Launching, "{:?}", launched.ending);
     let ended = capture.named(jobs::RESERVATION_ENDED_EVENT);
     assert_eq!(ended[0]["event"], "launcher_gone");
     assert_eq!(ended[0]["to"], "given_back");
@@ -5382,18 +5425,8 @@ fn the_room_tells_each_waiting_commands_place_among_those_of_every_factory() {
 const WAITS_UNTIL_KILLED: &str = "WF_TEST_WAITS_UNTIL_KILLED_IN";
 const WAITS_UNDER: &str = "WF_TEST_WAITS_UNDER";
 
-fn supervised_in(dir: &std::path::Path) -> Supervised {
-    Supervised::new()
-        .by_the_program(env!("CARGO_BIN_EXE_supervise-job-of-jobs"))
-        .admitting_apart_in(dir)
-}
-
 fn heavy_is_taken_by_a_supervised_job(dir: &std::path::Path) -> (Supervised, JobName) {
-    std::fs::write(
-        dir.join(os::MEMINFO_IN_ITS_FOLDER),
-        "MemTotal: 1 kB\nMemAvailable: 13631488 kB\n",
-    )
-    .unwrap();
+    thirteen_gib_are_available_in(dir);
     let machine = supervised_in(dir);
     let name = JobName::new("wf-other-1").unwrap();
     machine
@@ -5506,13 +5539,7 @@ fn a_killed_waiter_holds_nobody_back(
         os: machine,
         policy: heavy_slots(1),
     };
-    let heavy = Request {
-        command: vec![String::from("true")],
-        dir: shared.to_owned(),
-        memory_max: None,
-        ..fixture.taking(&["heavy"])
-    };
-    std::fs::create_dir(&heavy.output_dir).unwrap();
+    let heavy = that_every_runner_can_run(fixture.taking(&["heavy"]), shared);
     let refused = no_room(factory.launches(&heavy, 1));
     assert_eq!(refused.standing.goes_first.len(), 1, "{refused}");
     waiter.kill().unwrap();

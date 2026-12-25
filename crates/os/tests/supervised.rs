@@ -20,7 +20,9 @@ type Unit = support::Unit<Supervised>;
 
 const STARTS_A_JOB_IN: &str = "WF_TEST_STARTS_A_JOB_IN";
 const STARTS_IT_NAMED: &str = "WF_TEST_STARTS_A_JOB_NAMED";
+const STARTS_IT_BY: &str = "WF_TEST_STARTS_A_JOB_BY";
 const STARTED: &str = "the job was started";
+const SUPERVISOR: &str = env!("CARGO_BIN_EXE_supervise-job");
 const COUNTS: &str = "n=0; while :; do n=$((n+1)); echo tick-$n; sleep 0.1; done";
 
 #[test]
@@ -29,22 +31,23 @@ fn a_process_made_only_to_start_a_job_for_the_test_that_kills_it() {
         return;
     };
     let unit = std::mem::ManuallyDrop::new(Unit {
-        os: Supervised::apart_in(Path::new(&dir)),
+        os: Supervised::apart_in(Path::new(&dir))
+            .by_the_program(std::env::var_os(STARTS_IT_BY).unwrap()),
         name: JobName::new(std::env::var(STARTS_IT_NAMED).unwrap()).unwrap(),
         dir: tempfile::tempdir_in(&dir).unwrap(),
     });
     let spec = JobSpec {
         dir: dir.clone().into(),
         output: Path::new(&dir).join("job.out"),
-        ..unit.spec(&["sh", "-c", COUNTS])
+        ..promising(&unit, &["sh", "-c", COUNTS])
     };
     unit.os.start(&spec).unwrap();
     println!("\n{STARTED}");
     std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
 }
 
-fn started_by_another_process(unit: &Unit) -> Child {
-    let mut starter = command_in_world(std::env::args_os().next().unwrap(), unit.dir.path())
+fn another_process_starting(unit: &Unit, by_the_program: &Path) -> Child {
+    command_in_world(std::env::args_os().next().unwrap(), unit.dir.path())
         .args([
             "--exact",
             "a_process_made_only_to_start_a_job_for_the_test_that_kills_it",
@@ -52,11 +55,16 @@ fn started_by_another_process(unit: &Unit) -> Child {
         ])
         .env(STARTS_A_JOB_IN, unit.dir.path())
         .env(STARTS_IT_NAMED, unit.name.as_str())
+        .env(STARTS_IT_BY, by_the_program)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .process_group(0)
         .spawn()
-        .unwrap();
+        .unwrap()
+}
+
+fn started_by_another_process(unit: &Unit) -> Child {
+    let mut starter = another_process_starting(unit, Path::new(SUPERVISOR));
     let mut lines = BufReader::new(starter.stdout.take().unwrap()).lines();
     assert!(lines.any(|line| line.unwrap() == STARTED));
     starter
@@ -189,6 +197,84 @@ fn promising(unit: &Unit, command: &[&str]) -> JobSpec {
         launched_at: jiff::Timestamp::from_second(1_800_000_000).unwrap(),
         ..unit.spec(command)
     }
+}
+
+struct StallingSupervisor {
+    program: PathBuf,
+    asked: PathBuf,
+    may_go_on: PathBuf,
+}
+
+impl StallingSupervisor {
+    fn of(unit: &Unit) -> StallingSupervisor {
+        let dir = unit.dir.path();
+        let stalling = StallingSupervisor {
+            program: dir.join("stalling-supervisor"),
+            asked: dir.join("asked"),
+            may_go_on: dir.join("may-go-on"),
+        };
+        let script = format!(
+            "#!/bin/sh\ntouch {asked}\nwhile [ ! -e {may_go_on} ]; do [ -e {asked} ] || exit 1; sleep 0.05; done\nexec {SUPERVISOR} \"$@\"\n",
+            asked = stalling.asked.display(),
+            may_go_on = stalling.may_go_on.display(),
+        );
+        os::write_program(&stalling.program, script).unwrap();
+        stalling
+    }
+
+    fn until_asked(&self) {
+        test_services::until("the supervisor to be asked for the job", || {
+            self.asked.exists()
+        });
+    }
+}
+
+fn assert_holds_as_a_starting_job(unit: &Unit) {
+    let spec = promising(unit, &[]);
+    let promised = unit.os.promised().unwrap();
+    let [held] = promised.as_slice() else {
+        panic!("{promised:?}");
+    };
+    assert_eq!(held.name, unit.name);
+    assert!(!held.started);
+    assert_eq!(held.memory_needed, spec.memory_needed);
+    assert_eq!(held.slots, spec.slots);
+    assert_eq!(held.launched_at, Some(spec.launched_at));
+}
+
+#[test]
+fn a_job_holds_what_it_promised_before_its_supervisor_has_answered() {
+    let unit = Unit::new("startingholds");
+    let stalling = StallingSupervisor::of(&unit);
+    let os = unit.os.clone().by_the_program(&stalling.program);
+    let spec = promising(&unit, &["sleep", "60"]);
+    std::thread::scope(|scope| {
+        let start = scope.spawn(move || os.start(&spec));
+        stalling.until_asked();
+        assert_eq!(unit.observe(), Observed::Starting);
+        assert_holds_as_a_starting_job(&unit);
+        std::fs::write(&stalling.may_go_on, "").unwrap();
+        start.join().unwrap().unwrap();
+    });
+    let promised = unit.os.promised().unwrap();
+    assert!(
+        matches!(promised.as_slice(), [held] if held.started),
+        "{promised:?}"
+    );
+}
+
+#[test]
+fn a_starting_job_whose_launcher_is_gone_holds_nothing() {
+    let unit = Unit::new("launchergone");
+    let stalling = StallingSupervisor::of(&unit);
+    let mut starter = another_process_starting(&unit, &stalling.program);
+    stalling.until_asked();
+    assert_holds_as_a_starting_job(&unit);
+    starter.kill().unwrap();
+    starter.wait().unwrap();
+    assert_eq!(unit.os.promised(), Ok(Vec::new()));
+    let record = std::fs::read_to_string(record_of(&unit)).unwrap();
+    assert!(record.contains("\"starting\""), "{record}");
 }
 
 #[test]
