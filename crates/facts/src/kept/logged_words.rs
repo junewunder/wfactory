@@ -5,6 +5,7 @@ use logdb::Row;
 use serde_json::Value;
 
 use super::launches::{Launches, OfWhom};
+use super::refusals::{askers, tells_why_refused};
 use super::whose::Whose;
 use super::{Goes, Held, Opened, Place, open};
 use crate::logged::from_micros;
@@ -12,7 +13,7 @@ use crate::logged::from_micros;
 pub const LOGGED_WORDS: Place = Place {
     name: "logged-words",
     path: "log.db",
-    holds: "what the log quotes of a unit's sessions: the command each was started with, which ends in its prompt, and what each handed in, in commit messages, pull requests, notes and questions. Also the command of each other job, and why one could not start",
+    holds: "what the log quotes of a unit's sessions: the command each was started with, which ends in its prompt, and what each handed in, in commit messages, pull requests, notes and questions, and why the factory's sender refused a message about such a question. Also the command of each other job, and why one could not start",
     typed_by_a_person: true,
     count,
     remove,
@@ -277,6 +278,7 @@ fn quotes(state_dir: &Path) -> anyhow::Result<Vec<Quote>> {
     };
     let whose = Whose::read(&opened)?;
     let launches = Launches::read(&opened, &whose)?;
+    let askers = askers(&opened)?;
     let mut asked_by: HashMap<i64, i64> = HashMap::new();
     let mut quotes = quotes_in_spans(&opened, &launches)?;
     for row in opened.reader.query(&rows_wanted())?.rows {
@@ -315,7 +317,12 @@ fn quotes(state_dir: &Path) -> anyhow::Result<Vec<Quote>> {
             job_named_in(name, &fields)
         };
         let its_session = its_job.and_then(|job| whose.jobs.get(&job));
+        let told_of = || {
+            let message = number(&fields, "id").filter(|_| tells_why_refused(&fields))?;
+            askers.get(&message).copied()
+        };
         let unit = unit_named_in(&fields)
+            .or_else(told_of)
             .or_else(|| asked_by.get(&question?).copied())
             .or_else(|| around.and_then(|around| around.unit))
             .or_else(|| {
@@ -364,11 +371,11 @@ fn quotes(state_dir: &Path) -> anyhow::Result<Vec<Quote>> {
     Ok(quotes)
 }
 
-fn of_whom(held: &Held) -> OfWhom {
+pub(super) fn of_whom(held: &Held) -> OfWhom {
     (held.unit, held.sessions.clone())
 }
 
-fn together(quotes: impl IntoIterator<Item = Held>) -> Vec<Held> {
+pub(super) fn together(quotes: impl IntoIterator<Item = Held>) -> Vec<Held> {
     let mut units: BTreeMap<OfWhom, Held> = BTreeMap::new();
     for held in quotes {
         match units.get_mut(&of_whom(&held)) {

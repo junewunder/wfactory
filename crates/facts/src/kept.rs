@@ -7,6 +7,7 @@ mod launches;
 mod logged_words;
 mod printed;
 mod prompts;
+mod refusals;
 mod whose;
 
 use std::io::ErrorKind;
@@ -23,6 +24,7 @@ pub use self::lane_output::LANE_OUTPUT;
 pub use self::logged_words::{LOGGED_WORDS, WORDS_IN_EVENTS, WORDS_IN_SPANS};
 pub use self::printed::PRINTED;
 pub use self::prompts::PROMPTS;
+pub use self::refusals::REFUSALS;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held {
@@ -69,6 +71,7 @@ pub struct Place {
 const OWN: &[Place] = &[
     COPIED_CALLS,
     LOGGED_WORDS,
+    REFUSALS,
     PRINTED,
     JOB_OUTPUT,
     LANE_OUTPUT,
@@ -87,6 +90,17 @@ pub(crate) fn places<K: Keeping>() -> impl Iterator<Item = &'static Place> + Clo
 struct Opened {
     reader: Reader,
     has_store: bool,
+}
+
+impl Opened {
+    fn store_has(&self, table: &str) -> anyhow::Result<bool> {
+        if !self.has_store {
+            return Ok(false);
+        }
+        let named =
+            format!("SELECT 1 FROM state.sqlite_master WHERE type = 'table' AND name = '{table}'");
+        Ok(!self.reader.query(&named)?.rows.is_empty())
+    }
 }
 
 fn open(state_dir: &Path) -> anyhow::Result<Option<Opened>> {

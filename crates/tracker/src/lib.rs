@@ -137,7 +137,8 @@ pub use crate::left_running::LeftRunning;
 pub use crate::lengths::{LAST_FINISHED, LEAST_FINISHED};
 pub use crate::messages::{
     FIRST_MESSAGE_PAUSE, HandedOver, LONGEST_MESSAGE_PAUSE, Message, MessageId, MessageOption,
-    Messages, MessagesNotTaken, messages_not_taken,
+    Messages, MessagesNotTaken, REFUSAL_FORGOTTEN, messages_not_taken,
+    unit_whose_question_it_tells,
 };
 pub use crate::news::{
     BrokenAt, Cursor, LANDER_SEAT, LONG_FOLDER_WAIT, LONG_WAIT, LandedUnit, News, NewsItem,

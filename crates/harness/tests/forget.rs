@@ -529,6 +529,7 @@ fn what_is_kept_is_listed_by_place_goes_by_itself_nowhere_and_an_unknown_session
         [
             ("copied-calls", 3, false),
             ("logged-words", 0, true),
+            ("refused-messages", 0, false),
             ("session-output", 1, false),
             ("job-output", 0, false),
             ("lane-output", 0, true),
@@ -871,6 +872,87 @@ fn what_a_unit_handed_in_leaves_with_a_session_known_only_by_its_thread_or_by_no
     assert_eq!(checkout.files_with(OTHERS_MARK), [""; 0]);
     let stays = support::logged(&checkout.state(), "transition");
     assert_eq!(stays[2]["note"], "no session ran");
+}
+
+#[test]
+fn why_a_sender_refused_a_message_leaves_with_the_session_whose_question_it_repeats() {
+    let checkout = Checkout::new();
+    let now = "2026-01-01T00:00:00Z".parse::<Timestamp>().unwrap();
+    let mut store = store::Store::open(
+        &checkout.state().join(wf::DATABASE_FILE),
+        uuid::Uuid::now_v7(),
+    )
+    .unwrap();
+    let mut asks = |title: String, asked_by| {
+        let question = tracker::NewQuestion {
+            title: &title,
+            asked_by,
+            ..tracker::NewQuestion::default()
+        };
+        tracker::Tracker::new(&mut store)
+            .add_question(&question, now)
+            .unwrap();
+    };
+    let by_the_unit = tracker::AskedBy {
+        unit: UnitId(LANES_UNIT),
+        attempt: 1,
+    };
+    asks(format!("which {MARK}?"), Some(by_the_unit));
+    asks(format!("which {OTHERS_MARK}?"), None);
+    let later = now + tracker::SETTLED_AFTER + SignedDuration::from_secs(1);
+    let news = tracker::news(
+        store.sql().unwrap(),
+        tracker::Cursor::START,
+        later,
+        lane::USAGE_LIMIT_ENDED,
+    )
+    .unwrap();
+    let repeats_it = |message: &tracker::Message| Err(format!("no route for {:?}", message.line));
+    checkout.log(|| {
+        tracing::info!(name: "session.ended", unit = LANES_UNIT, attempt = 1, session = LANES, "session.ended");
+        let mut messages = tracker::Messages::new(&mut store);
+        messages.record(&news.items, news.cursor, later).unwrap();
+        for tries in [1, 2] {
+            let at = later + tracker::LONGEST_MESSAGE_PAUSE * tries;
+            while let Some(next) = messages.send_next("toy", at).unwrap() {
+                messages
+                    .answered(next.id, &repeats_it(&next.message), at)
+                    .unwrap();
+            }
+        }
+    });
+    let reasons_in_the_store = |mark: &str| {
+        let query = "SELECT (SELECT count(*) FROM operator_message WHERE instr(last_why, ?1)),
+                       (SELECT count(*) FROM transition WHERE instr(note, ?1))";
+        let read = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
+        let store = Connection::open(checkout.state().join(wf::DATABASE_FILE)).unwrap();
+        store
+            .query_row(query, [mark], read)
+            .map(|found: (i64, i64)| found)
+            .unwrap()
+    };
+    let in_the_log = |mark: &str| {
+        let mut files = checkout.files_with(mark);
+        files.retain(|file| !is_of_the_store(file));
+        files.len()
+    };
+    for mark in [MARK, OTHERS_MARK] {
+        assert_eq!(reasons_in_the_store(mark), (1, 2), "{mark}");
+        assert!(in_the_log(mark) > 0, "{mark}");
+    }
+    for place in &checkout.kept()["places"].as_array().unwrap()[1..=2] {
+        assert_eq!(place["sessions"], 1, "{place}");
+        assert!(place["bytes"].as_u64().unwrap() > 0, "{place}");
+    }
+
+    checkout.forget(&["--session", LANES]);
+
+    assert_eq!((reasons_in_the_store(MARK), in_the_log(MARK)), ((0, 0), 0));
+    assert_eq!(reasons_in_the_store(OTHERS_MARK), (1, 2));
+    assert!(in_the_log(OTHERS_MARK) > 0);
+    for place in &checkout.kept()["places"].as_array().unwrap()[1..=2] {
+        assert_eq!(place["bytes"], 0, "{place}");
+    }
 }
 
 #[test]
