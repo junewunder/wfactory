@@ -24,6 +24,7 @@ mod install;
 mod issue_needs;
 mod job;
 mod job_run;
+mod jobs_heard;
 pub mod last_look;
 mod like;
 mod logging;

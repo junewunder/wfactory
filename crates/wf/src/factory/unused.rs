@@ -5,7 +5,7 @@ use serde::Serialize;
 use super::remote_branches::REMOTE_BRANCHES_FUNCTION;
 use super::{Chosen, ChosenBy, Factory};
 use crate::checks::short;
-use crate::hook::missing_tools;
+use crate::hook::{missing_tools, still_held};
 use crate::output::Render;
 use crate::update::Earlier;
 
@@ -115,13 +115,17 @@ impl Factory {
             "max_session_time" => by_factory(&self.max_session_time),
             "max_sessions" => by_factory(&self.max_sessions),
             "max_tokens" => by_factory(&self.max_tokens),
-            "on_hook_where" => self
-                .hooks
-                .iter()
-                .any(|hooked| hooked.concerns.is_some() && hooked.name != missing_tools::NAME),
+            "on_hook_where" => self.hooks.iter().any(|hooked| {
+                hooked.concerns.is_some()
+                    && ![missing_tools::NAME, still_held::NAME].contains(&hooked.name.as_str())
+            }),
             "questions_take_defaults_after" => by_factory(&self.questions_take_defaults_after),
             "reads_replies_with" => self.reads_replies_with.is_some(),
             "refuses_up_when" => !self.refuses_up_when.is_empty(),
+            "tells_a_session_what_it_still_holds" => self
+                .hooks
+                .iter()
+                .any(|hooked| hooked.name == still_held::NAME),
             "tells_the_person_when_tools_are_missing" => self
                 .hooks
                 .iter()
@@ -217,6 +221,10 @@ mod tests {
             f.reads_replies_with(|_| Ok(tracker::Replies::default()))
         }),
         ("refuses_up_when", |f| f.refuses_up_when(|| None)),
+        (
+            "tells_a_session_what_it_still_holds",
+            Factory::tells_a_session_what_it_still_holds,
+        ),
         (
             "tells_the_person_when_tools_are_missing",
             Factory::tells_the_person_when_tools_are_missing,

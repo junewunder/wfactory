@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use jiff::Timestamp;
+use lane::OwnerScope;
 use os::Process;
 use serde::{Deserialize, Serialize};
 
@@ -8,10 +9,38 @@ use crate::hook::kept::KeptForSession;
 
 const DIR: &str = "session-servers";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionServer {
     pub process: Process,
     ended_for_a_newer_build: bool,
+    #[serde(default)]
+    pub served_as: Option<ServedAs>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServedAs {
+    pub servers: Vec<String>,
+    pub holder: Option<String>,
+}
+
+impl ServedAs {
+    pub fn of(scope: &OwnerScope) -> ServedAs {
+        ServedAs {
+            servers: scope
+                .took_over_from
+                .iter()
+                .chain([&scope.server])
+                .cloned()
+                .collect(),
+            holder: scope.holder.clone(),
+        }
+    }
+
+    pub fn to_the_app(app: Process, state_dir: &Path) -> anyhow::Result<Option<ServedAs>> {
+        Ok(SessionServer::started_by(app, state_dir)?
+            .filter(|server| server.stands() == Stands::Serves)
+            .and_then(|server| server.served_as))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,11 +70,12 @@ fn kept_for(app: Process, state_dir: &Path) -> KeptForSession {
     KeptForSession::in_folder(state_dir, DIR, &format!("{}-{}", app.pid, app.started))
 }
 
-pub fn serves(state_dir: &Path, now: Timestamp) {
+pub fn serves(state_dir: &Path, served_as: ServedAs, now: Timestamp) {
     note(state_dir, now, |process, _| {
         Some(SessionServer {
             process,
             ended_for_a_newer_build: false,
+            served_as: Some(served_as),
         })
     });
 }

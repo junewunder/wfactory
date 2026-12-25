@@ -215,6 +215,7 @@ impl Factory {
             Some(Ok(_)) | None => Ok(()),
         };
         let checkout = owner.scope.checkout.clone();
+        let served_as = session_server::ServedAs::of(&owner.scope);
         let handover = owner.taking.as_ref().map(|taking| taking.handover.clone());
         let log_its_end = |to: Timestamp| {
             lane::OwnersServer {
@@ -237,7 +238,7 @@ impl Factory {
             None => ServerWas::Started,
             Some(_) => ServerWas::Called,
         });
-        session_server::serves(state_dir, clock.now());
+        session_server::serves(state_dir, served_as, clock.now());
         tracing::info!(
             name: "mcp.owner_session_started",
             owner_session,

@@ -11,6 +11,7 @@ use super::{Chosen, Factory};
 use crate::branch_fetch::{Fetched, Fetches, SHORTEST_INTERVAL};
 use crate::cli::{Global, HookArgs};
 use crate::commands::DATABASE_FILE;
+use crate::describe::wf_tools;
 use crate::first_look::work_tree::WorkTree;
 use crate::guard::refusals::Settled;
 use crate::guard::{self, Asked as AskedOf, Guard, Judging, LooksAgain};
@@ -21,6 +22,7 @@ use crate::hook::issue_news::{self, ISSUE_NEWS};
 use crate::hook::missing_tools;
 use crate::hook::reply::Reply;
 use crate::hook::standing::Standings;
+use crate::hook::still_held;
 use crate::hook::{Answer, Concerns, Event, Handler, Limits, Moment, StateDir, Step};
 use crate::last_look::AskedBy;
 use crate::mcp::ToolsOffered;
@@ -72,12 +74,21 @@ impl Factory {
         )
     }
 
+    pub fn tells_a_session_what_it_still_holds(self) -> Factory {
+        self.on_hook_where(still_held::NAME, still_held::concerns, still_held::HANDLER)
+    }
+
     pub(super) fn tools_offered(&self) -> ToolsOffered {
         ToolsOffered {
             factory: self.name.clone(),
             install: self.install().ok(),
             ground_rules: self.ground_rules.clone(),
             tools: self.tools.iter().map(|tool| tool.name.clone()).collect(),
+            to_owners_sessions: wf_tools(&self.of_an_owners_session())
+                .into_iter()
+                .filter(|tool| tool.owners_sessions)
+                .map(|tool| tool.name)
+                .collect(),
         }
     }
 

@@ -23,6 +23,8 @@ pub const PULLS_ENV: &str = "TOOL_FACTORY_PULLS";
 pub const WRAPPED_TOOL_ENV: &str = "TOOL_FACTORY_WRAPPED_TOOL";
 pub const CHECKS_RUN_AGAIN_ENV: &str = "TOOL_FACTORY_CHECKS_RUN_AGAIN";
 pub const MORE_GROUND_RULES_ENV: &str = "TOOL_FACTORY_MORE_GROUND_RULES";
+pub const TELLS_HOLDINGS_ENV: &str = "TOOL_FACTORY_TELLS_HOLDINGS";
+pub const CHECKS_ONLY_ENV: &str = "TOOL_FACTORY_CHECKS_ONLY";
 pub const RUN_TESTS: &str = "run_tests";
 pub const STARTS_NOTHING: &str = "starts_nothing";
 pub const PREPARED: &str = "prepared.txt";
@@ -31,6 +33,13 @@ pub const NOTES_ROUNDS: usize = 3;
 fn main() -> ExitCode {
     let factory = Factory::new("tool-factory")
         .built_from("examples/tool-factory/Cargo.toml", env!("CARGO_BIN_NAME"))
+        .owner_check(has_notes());
+    if std::env::var_os(CHECKS_ONLY_ENV).is_some() {
+        return factory
+            .tells_a_session_what_it_still_holds()
+            .main(wf::revision!());
+    }
+    let factory = factory
         .program("unit", works_nothing)
         .program(NOTES, write_notes)
         .program(NOTES_WITHOUT_JOBS, write_notes)
@@ -74,7 +83,6 @@ fn main() -> ExitCode {
         .owner_job(shell_run("count_notes", "wc -l < notes.txt", SignedDuration::from_mins(1)))
         .owner_job(shell_run("count_slowly", "sleep 30", SignedDuration::from_mins(1)))
         .owner_job(shell_run("count_too_long", "sleep 30", SignedDuration::from_secs(1)))
-        .owner_check(shell_check(HAS_NOTES, "cat notes.txt && grep -q two notes.txt"))
         .job_target(JobTarget {
             job: String::from(COUNT_IN),
             description: String::from("a file in the work tree"),
@@ -98,6 +106,10 @@ fn main() -> ExitCode {
     };
     let factory = match std::env::var_os(PROVES_NEW_TESTS_ENV) {
         Some(_) => proves_new_tests(factory),
+        None => factory,
+    };
+    let factory = match std::env::var_os(TELLS_HOLDINGS_ENV) {
+        Some(_) => factory.tells_a_session_what_it_still_holds(),
         None => factory,
     };
     let factory = match std::env::var_os(PULLS_ENV) {
@@ -159,6 +171,10 @@ fn works_nothing(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
     Ok(Outcome::Cant {
         why: String::from(SERVES_TOOLS_ONLY),
     })
+}
+
+fn has_notes() -> RunCheck {
+    shell_check(HAS_NOTES, "cat notes.txt && grep -q two notes.txt")
 }
 
 fn says_done() -> RunCheck {

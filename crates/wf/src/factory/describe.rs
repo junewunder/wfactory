@@ -180,25 +180,27 @@ impl Factory {
         owners.chain(only_in_programs).collect()
     }
 
+    pub(super) fn of_an_owners_session(&self) -> OwnersSession {
+        OwnersSession {
+            takes_units: self.programs.kinds().next().is_some(),
+            has_checks: !self.owner_checks.is_empty(),
+            has_jobs: !self.owner_jobs.is_empty(),
+            proves_new_tests: self.proves_new_tests,
+            hands_over: self.stack_lander.is_some(),
+        }
+    }
+
     fn tools_shown(&self, unprinted: &Unprinted) -> Tools {
-        let takes_units = self.programs.kinds().next().is_some();
+        let owners = self.of_an_owners_session();
         let served_to_lanes = *self.session_tools;
         let own = self.tools.iter().map(|tool| ToolShown {
             tool: unprinted.prose(&tool.name),
             says: unprinted.first_sentence(&tool.description),
             chosen_by: ChosenBy::Factory,
             lanes_sessions: served_to_lanes && tool.call.is_for_lanes(),
-            owners_sessions: takes_units || !tool.call.needs_a_unit(),
+            owners_sessions: owners.takes_units || !tool.call.needs_a_unit(),
         });
-        let of_wf = wf_tools(&OwnersSession {
-            takes_units,
-            has_checks: !self.owner_checks.is_empty(),
-            has_jobs: !self.owner_jobs.is_empty(),
-            proves_new_tests: self.proves_new_tests,
-            hands_over: self.stack_lander.is_some(),
-        })
-        .into_iter()
-        .map(|tool| ToolShown {
+        let of_wf = wf_tools(&owners).into_iter().map(|tool| ToolShown {
             tool: Printable::of_wf(tool.name),
             says: Printable::of_wf(tool.says),
             chosen_by: ChosenBy::Wf,

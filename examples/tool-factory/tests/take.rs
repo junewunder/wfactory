@@ -867,6 +867,501 @@ fn an_owners_session_waits_on_a_job_holding_nothing_then_takes_the_unit_again_an
     assert_eq!(factory.origin_notes(), "done");
 }
 
+impl Factory {
+    fn told_at_a_start(&self, session: &str, source: &str) -> String {
+        self.told_with(session, source, ("TOOL_FACTORY_TELLS_HOLDINGS", "1"))
+    }
+
+    fn told_with(&self, session: &str, source: &str, setting: (&str, &str)) -> String {
+        let mut hook = self
+            .command(&["hook", "claude-code"])
+            .env(setting.0, setting.1)
+            .env("CLAUDE_CODE_SESSION_ID", session)
+            .env("CLAUDE_PID", std::process::id().to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = self.start_event(session, source);
+        let mut stdin = hook.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        let output = hook.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        if output.stdout.is_empty() {
+            return String::new();
+        }
+        text_for_the_agent(&output.stdout)
+    }
+
+    fn start_event(&self, session: &str, source: &str) -> Value {
+        json!({
+            "session_id": session,
+            "cwd": self.root,
+            "hook_event_name": "SessionStart",
+            "source": source,
+        })
+    }
+
+    fn waited_in_the_app(&self, id: i64, session: &str) -> Output {
+        self.command(&["job", "wait", &id.to_string(), "--timeout", "30s"])
+            .env("CLAUDE_PID", std::process::id().to_string())
+            .env("CLAUDE_CODE_SESSION_ID", session)
+            .output()
+            .unwrap()
+    }
+
+    fn wait_for_job(&self, id: i64) {
+        let waited = self.factory(&["job", "wait", &id.to_string(), "--timeout", "30s"]);
+        assert!(waited.status.success(), "{waited:?}");
+    }
+}
+
+fn text_for_the_agent(answer: &[u8]) -> String {
+    let answer: Value = serde_json::from_slice(answer).unwrap();
+    answer["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{answer}"))
+        .to_owned()
+}
+
+fn job_named_in(told: &str) -> i64 {
+    told.split("(job ")
+        .nth(1)
+        .and_then(|rest| rest.split(')').next())
+        .and_then(|id| id.parse().ok())
+        .unwrap_or_else(|| panic!("{told}"))
+}
+
+#[test]
+fn a_session_compacted_while_its_unit_waits_on_its_job_hears_of_the_job_and_to_take_the_unit_again()
+{
+    let factory = Factory::new();
+    let unit = factory.add_notes();
+    let mut mcp = mcp_in(&factory.root, Some(SESSION));
+    let asked = mcp.answered("take", json!({"unit": unit, "wait_seconds": 60}));
+    let notes = work_tree_asked(&asked).join("notes.txt");
+    hold_open(&notes);
+    let job = job_started(&mcp.answered("start_job", json!({"name": "count_note_lines"})));
+    mcp.answered("submit", waits_on(json!(job)));
+    assert_eq!(factory.unit(unit)["state"], "waiting");
+
+    let other = mcp_in(&factory.root, Some("another-session"));
+    assert_eq!(factory.told_at_a_start("another-session", "compact"), "");
+    other.end();
+    let told = factory.told_at_a_start(SESSION, "compact");
+    assert!(
+        told.starts_with(&format!(
+            "Unit {unit} (Write done), which this session no longer holds, waits on the job count_note_lines (job {job}) that this session started, running since 20"
+        )) && told.contains(&format!("Once that job has ended, call take with unit {unit} to"))
+            && told.contains(&format!(" job wait {job} --timeout "))
+            && !told.contains("call job with")
+            && told.lines().count() == 1,
+        "{told}"
+    );
+
+    open_once_job_reads(&notes, job)
+        .write_all(b"one\ntwo\n")
+        .unwrap();
+    factory.wait_for_job(job);
+    let told = factory.told_at_a_start(SESSION, "compact");
+    let lines: Vec<&str> = told.lines().collect();
+    let [take, ended] = lines[..] else {
+        panic!("{told}");
+    };
+    assert!(
+        take.contains(&format!("has ended: call take with unit {unit} to")),
+        "{told}"
+    );
+    assert!(
+        ended.contains(&format!(
+            "the job count_note_lines (job {job}) succeeded (exit 0)"
+        )),
+        "{told}"
+    );
+    assert_eq!(
+        factory.told_at_a_start(SESSION, "compact"),
+        take,
+        "how a job ended is told once, and the unit is still to be taken"
+    );
+
+    std::fs::remove_file(&notes).unwrap();
+    std::fs::write(&notes, "not yet\n").unwrap();
+    mcp.answered("take", json!({"unit": unit, "wait_seconds": 60}));
+    let told = factory.told_at_a_start(SESSION, "compact");
+    assert!(
+        told.starts_with(&format!("This session holds unit {unit} ")) && told.lines().count() == 1,
+        "{told}"
+    );
+}
+
+#[test]
+fn a_compacted_session_hears_of_the_check_of_its_unit_as_run_check_knows_it_and_once_how_it_ended()
+{
+    let factory = Factory::new();
+    let unit = factory.add_notes();
+    let mut mcp = mcp_in(&factory.root, Some(SESSION));
+    let asked = mcp.answered("take", json!({"unit": unit, "wait_seconds": 60}));
+    let notes = work_tree_asked(&asked).join("notes.txt");
+    let check = |mcp: &mut Mcp, wait: u64| {
+        mcp.answered(
+            "run_check",
+            json!({"check": "says_done", "wait_seconds": wait}),
+        )
+    };
+    let answered = check(&mut mcp, 30);
+    assert!(answered.contains("failed"), "{answered}");
+    let holds = factory.told_at_a_start(SESSION, "compact");
+    assert!(
+        holds.starts_with(&format!("This session holds unit {unit} "))
+            && holds.lines().count() == 1,
+        "a verdict run_check answered is not told again: {holds}"
+    );
+
+    hold_open(&notes);
+    let running = check(&mut mcp, 0);
+    assert!(running.contains("is still running"), "{running}");
+    let told = factory.told_at_a_start(SESSION, "compact");
+    let runs = told
+        .strip_prefix(&format!("{holds}\n"))
+        .unwrap_or_else(|| panic!("{told}"));
+    let job = job_named_in(runs);
+    assert!(
+        runs.starts_with(&format!(
+            "The check says_done of this session's unit (job {job}) has been running since 20"
+        )) && runs.contains("call run_check with check says_done to hear")
+            && runs.lines().count() == 1,
+        "{told}"
+    );
+    assert!(running.contains(&format!("job {job}")), "{running}");
+
+    let first_read =
+        open_once_read(&notes, "the check says_done", A_JOB_OPENS_ITS_PIPE_WITHIN).unwrap();
+    std::fs::remove_file(&notes).unwrap();
+    std::fs::write(&notes, "not yet\n").unwrap();
+    drop(first_read);
+    let waited = factory.factory(&["job", "wait", &job.to_string(), "--timeout", "30s"]);
+    assert_eq!(waited.status.code(), Some(1), "{waited:?}");
+    let told = factory.told_at_a_start(SESSION, "compact");
+    assert!(
+        told.starts_with(&format!(
+            "{holds}\nEnded since you last heard of it: the job says_done (job {job}) failed (exit 1)"
+        )),
+        "{told}"
+    );
+    assert_eq!(factory.told_at_a_start(SESSION, "compact"), holds);
+}
+
+#[test]
+fn a_session_with_checks_only_is_sent_to_run_check_and_not_to_a_tool_it_does_not_have() {
+    const CHECKS_ONLY: (&str, &str) = ("TOOL_FACTORY_CHECKS_ONLY", "1");
+    let factory = Factory::new();
+    let notes = factory.root.join("notes.txt");
+    let mut mcp = mcp_with(
+        &factory.root,
+        &[CHECKS_ONLY, ("CLAUDE_CODE_SESSION_ID", SESSION)],
+    );
+    let tools = mcp.names();
+    assert!(
+        tools.contains(&String::from("run_check")) && !tools.contains(&String::from("job")),
+        "{tools:?}"
+    );
+    hold_open(&notes);
+    let check = json!({"check": "has_notes", "wait_seconds": 0});
+    let running = mcp.answered("run_check", check.clone());
+    assert!(running.contains("is still running"), "{running}");
+    let told = factory.told_with(SESSION, "compact", CHECKS_ONLY);
+    let job = job_named_in(&told);
+    assert!(
+        told.starts_with(&format!(
+            "This session's check has_notes (job {job}) has been running since 20"
+        )) && told.ends_with("call run_check with check has_notes to hear how it ends."),
+        "{told}"
+    );
+    let followed = mcp.answered("run_check", check);
+    assert!(
+        followed.contains("is still running") && followed.contains(&format!("job {job}")),
+        "{followed}"
+    );
+}
+
+#[test]
+fn how_a_job_ended_is_not_told_again_when_the_sessions_lock_is_another_servers() {
+    let factory = Factory::new();
+    let _holds_the_lock = mcp_in(&factory.root, Some(SESSION));
+    let mut mcp = mcp_in(&factory.root, Some(SESSION));
+    let job = job_started(&mcp.answered("start_job", json!({"name": "count_notes"})));
+    let waited = factory.waited_in_the_app(job, SESSION);
+    assert!(waited.status.success(), "{waited:?}");
+    assert_eq!(factory.told_at_a_start(SESSION, "compact"), "");
+}
+
+const RUNS_WHAT_IT_READS: &str =
+    r#"while read -r line <"$ORDERS"; do eval "$line" >"$ANSWERS"; done"#;
+
+struct Codex {
+    child: Child,
+    orders: PathBuf,
+    answers: PathBuf,
+}
+
+impl Codex {
+    fn in_the_checkout_of(factory: &Factory) -> Codex {
+        let dir = factory.root.parent().unwrap();
+        let program = dir.join("codex");
+        std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+        let [orders, answers] = ["orders", "answers"].map(|name| {
+            let pipe = dir.join(name);
+            assert!(
+                Command::new("mkfifo")
+                    .arg(&pipe)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            pipe
+        });
+        let child = command_in_world(program.to_str().unwrap(), &factory.root)
+            .args(["-c", RUNS_WHAT_IT_READS])
+            .current_dir(&factory.root)
+            .env("ORDERS", &orders)
+            .env("ANSWERS", &answers)
+            .env("FACTORY", FACTORY)
+            .env("TOOL_FACTORY_TELLS_HOLDINGS", "1")
+            .env_remove("WF_STATE_DIR")
+            .env_remove("WF_UNIT")
+            .env_remove("WF_ATTEMPT")
+            .env_remove("WF_EFFECT")
+            .env_remove("T3CODE_THREAD_ID")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("CLAUDE_PID")
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        Codex {
+            child,
+            orders,
+            answers,
+        }
+    }
+
+    fn runs(&self, line: &str) -> Vec<u8> {
+        let (orders, answers) = (self.orders.clone(), self.answers.clone());
+        let order = format!("{line}\n");
+        let (sent, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            std::fs::write(orders, order).unwrap();
+            let _ = sent.send(std::fs::read(answers).unwrap());
+        });
+        answered
+            .recv_timeout(A_JOB_OPENS_ITS_PIPE_WITHIN)
+            .unwrap_or_else(|why| panic!("{line} did not end in the Codex session: {why}"))
+    }
+}
+
+impl Drop for Codex {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn how_a_job_ended_is_not_told_again_to_a_codex_session_with_no_holder_that_waited_for_it() {
+    let factory = Factory::new();
+    let dir = factory.root.parent().unwrap();
+    let [calls, replies] = ["calls", "replies"].map(|name| dir.join(name));
+    assert!(
+        Command::new("mkfifo")
+            .arg(&calls)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let compacts = dir.join("compacts.json");
+    std::fs::write(
+        &compacts,
+        factory
+            .start_event("a-codex-session", "compact")
+            .to_string(),
+    )
+    .unwrap();
+    let mut server = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&calls)
+        .unwrap();
+    let codex = Codex::in_the_checkout_of(&factory);
+    codex.runs(&format!(
+        "\"$FACTORY\" mcp <{} >{} 2>/dev/null &",
+        calls.display(),
+        replies.display()
+    ));
+    let mut starts_a_job = |id: i64| -> i64 {
+        let call = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "start_job", "arguments": {"name": "count_notes"}}});
+        writeln!(server, "{call}").unwrap();
+        let asked = os::call_began();
+        while asked.elapsed() < A_JOB_OPENS_ITS_PIPE_WITHIN {
+            let answered = std::fs::read_to_string(&replies)
+                .unwrap()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|reply| reply["id"] == id);
+            if let Some(reply) = answered {
+                return job_started(reply["result"]["content"][0]["text"].as_str().unwrap());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("the server in the Codex session did not answer the call {id}");
+    };
+    let is_told = || codex.runs(&format!("\"$FACTORY\" hook codex <{}", compacts.display()));
+
+    let waited_for = starts_a_job(1);
+    codex.runs(&format!("\"$FACTORY\" job wait {waited_for}"));
+    assert_eq!(String::from_utf8(is_told()).unwrap().trim(), "{}");
+
+    let unheard = starts_a_job(2);
+    factory.wait_for_job(unheard);
+    let told = text_for_the_agent(&is_told());
+    assert_eq!(job_named_in(&told), unheard, "{told}");
+}
+
+#[test]
+fn a_compacted_session_hears_of_its_unit_and_its_own_jobs_until_it_no_longer_has_them() {
+    let factory = Factory::new();
+    let unit = factory.add_notes();
+    let mut other = mcp_in(&factory.root, Some("another-session"));
+    let others = job_started(&other.answered("start_job", json!({"name": "count_slowly"})));
+    let mut mcp = mcp_in(&factory.root, Some(SESSION));
+    assert_eq!(factory.told_at_a_start(SESSION, "compact"), "");
+
+    let asked = mcp.answered("take", json!({"unit": unit.to_string()}));
+    let tree = work_tree_asked(&asked);
+    let slow = job_started(&mcp.answered("start_job", json!({"name": "count_slowly"})));
+    let counted = job_started(&mcp.answered("start_job", json!({"name": "count_note_lines"})));
+    factory.wait_for_job(counted);
+    assert_ne!(slow, others);
+
+    assert_eq!(factory.told_at_a_start(SESSION, "startup"), "");
+    assert_eq!(factory.told_at_a_start(SESSION, "clear"), "");
+    let told = factory.told_at_a_start(SESSION, "compact");
+    let lines: Vec<&str> = told.lines().collect();
+    let [holds, runs, ended] = lines[..] else {
+        panic!("{told}");
+    };
+    assert!(
+        holds.starts_with(&format!(
+            "This session holds unit {unit} (Write done) at attempt 1: call take"
+        )) && holds.ends_with(&format!("Its work tree is {}.", tree.display())),
+        "{told}"
+    );
+    assert!(
+        runs.starts_with(&format!(
+            "This session's job count_slowly (job {slow}) has been running since 20"
+        )),
+        "{told}"
+    );
+    assert!(
+        ended.contains(&format!(
+            "the job count_note_lines (job {counted}) succeeded (exit 0)"
+        )),
+        "{told}"
+    );
+    mcp.answered("job", json!({"id": slow, "wait_seconds": 0}));
+    assert!(mcp.answered("take", json!({})).contains("Its program asks"));
+
+    let resumed = factory.told_at_a_start(SESSION, "resume");
+    assert_eq!(
+        resumed.lines().collect::<Vec<_>>(),
+        [holds, runs],
+        "how a job ended is told once"
+    );
+
+    mcp.answered(
+        "submit",
+        json!({"outcome": "hands_back", "report": "later"}),
+    );
+    assert_eq!(factory.told_at_a_start(SESSION, "compact"), runs);
+}
+
+#[test]
+fn a_session_resumed_after_its_server_died_hears_of_the_job_its_new_server_accepts() {
+    let factory = Factory::new();
+    let mut mcp = mcp_in(&factory.root, Some(SESSION));
+    let slow = job_started(&mcp.answered("start_job", json!({"name": "count_slowly"})));
+    mcp.kill();
+    assert_eq!(factory.told_at_a_start("another-session", "resume"), "");
+    let told = factory.told_at_a_start(SESSION, "resume");
+    assert!(
+        told.contains(&format!("job count_slowly (job {slow}) has been running")),
+        "{told}"
+    );
+    let mut next = mcp_in(&factory.root, Some(SESSION));
+    next.answered("job", json!({"id": slow, "wait_seconds": 0}));
+    next.end();
+    let told = factory.told_at_a_start(SESSION, "resume");
+    assert!(
+        told.contains(&format!(
+            "the job count_slowly (job {slow}) was stopped: the owner's session that started it has ended"
+        )),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_compacted_session_hears_of_a_failed_check_unless_an_answer_already_told_it() {
+    let factory = Factory::new();
+    let mut mcp = mcp_in(&factory.root, Some(SESSION));
+    let check = |mcp: &mut Mcp, wait: u64| {
+        mcp.answered(
+            "run_check",
+            json!({"check": "has_notes", "wait_seconds": wait}),
+        )
+    };
+    let answered = check(&mut mcp, 30);
+    assert!(answered.contains("failed"), "{answered}");
+    let counted = job_started(&mcp.answered("start_job", json!({"name": "count_notes"})));
+    let answered = mcp.answered("job", json!({"id": counted, "wait_seconds": 30}));
+    assert!(answered.contains("succeeded"), "{answered}");
+    assert_eq!(factory.told_at_a_start(SESSION, "compact"), "");
+
+    let heard_by_a_command =
+        job_started(&mcp.answered("start_job", json!({"name": "count_notes"})));
+    let waited = factory
+        .command(&["job", "wait", &heard_by_a_command.to_string()])
+        .env("CLAUDE_CODE_SESSION_ID", SESSION)
+        .output()
+        .unwrap();
+    assert!(waited.status.success(), "{waited:?}");
+    assert_eq!(factory.told_at_a_start(SESSION, "compact"), "");
+
+    let notes = factory.root.join("notes.txt");
+    hold_open(&notes);
+    let running = check(&mut mcp, 0);
+    assert!(running.contains("is still running"), "{running}");
+    let told = factory.told_at_a_start(SESSION, "compact");
+    let job: i64 = told
+        .strip_prefix("This session's job has_notes (job ")
+        .and_then(|rest| rest.split(')').next())
+        .and_then(|id| id.parse().ok())
+        .unwrap_or_else(|| panic!("{told}"));
+    let first_read =
+        open_once_read(&notes, "the check has_notes", A_JOB_OPENS_ITS_PIPE_WITHIN).unwrap();
+    std::fs::remove_file(&notes).unwrap();
+    std::fs::write(&notes, "not yet\n").unwrap();
+    drop(first_read);
+    let waited = factory.factory(&["job", "wait", &job.to_string(), "--timeout", "30s"]);
+    assert!(!waited.status.success(), "{waited:?}");
+    let told = factory.told_at_a_start(SESSION, "compact");
+    assert!(
+        told.starts_with(&format!(
+            "Ended since you last heard of it: the job has_notes (job {job}) failed"
+        )),
+        "{told}"
+    );
+}
+
 #[test]
 fn the_command_that_wakes_a_session_leaves_the_unit_to_the_lane_that_took_it_first() {
     let factory = Factory::new();

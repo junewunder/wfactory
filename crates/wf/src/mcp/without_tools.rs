@@ -10,9 +10,14 @@ pub struct ToolsOffered {
     pub install: Option<Install>,
     pub ground_rules: Vec<String>,
     pub tools: Vec<String>,
+    pub to_owners_sessions: Vec<&'static str>,
 }
 
 impl ToolsOffered {
+    pub fn follows_jobs_with_a_tool(&self) -> bool {
+        self.to_owners_sessions.contains(&lane::JOB_TOOL)
+    }
+
     pub fn rules_without_tools(&self) -> Option<String> {
         let mut names: Vec<&str> = super::harness_tools().collect();
         names.extend(self.tools.iter().map(String::as_str));

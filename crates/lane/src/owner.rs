@@ -165,7 +165,7 @@ impl OwnerScope {
         !job.state.is_final() && job.state != State::Stopping
     }
 
-    fn offer_of(&self, tag: &OwnerJobTag, job: &Job) -> Option<(usize, Run)> {
+    pub(crate) fn offer_of(&self, tag: &OwnerJobTag, job: &Job) -> Option<(usize, Run)> {
         let command = &job.spec.command;
         let offers = self.offers();
         let at_its_offer = |fits: &dyn Fn(&Run) -> bool| {

@@ -247,6 +247,7 @@ fn parts(mut factory: Factory) -> Factory {
         .copied()
         .fold(factory, Factory::start_line);
     factory = factory.tells_of_named_issues();
+    factory = factory.tells_a_session_what_it_still_holds();
     factory = factory.tells_the_person_when_tools_are_missing();
     factory = guides::takes_corrections(factory);
     factory = factory.tool(defect_reports::tool());

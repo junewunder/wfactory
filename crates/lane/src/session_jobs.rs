@@ -311,7 +311,7 @@ struct MayStart {
     may_start: Vec<Run>,
 }
 
-fn run_as_recorded(sql: &Connection, job: &Job) -> Result<Run, Error> {
+pub(crate) fn run_as_recorded(sql: &Connection, job: &Job) -> Result<Run, Error> {
     let tag = job.tag.as_deref().and_then(SessionJobTag::parse);
     let input: Option<String> = match &tag {
         Some(tag) => sql
@@ -340,7 +340,7 @@ fn run_as_recorded(sql: &Connection, job: &Job) -> Result<Run, Error> {
     })
 }
 
-fn why_stopped(store: &Store, job: &Job) -> Result<Option<String>, Error> {
+pub(crate) fn why_stopped(store: &Store, job: &Job) -> Result<Option<String>, Error> {
     if !matches!(job.state, State::Stopping | State::Stopped)
         || jobs::stopped_past_limit(store.sql()?, job.id)?.is_some()
     {

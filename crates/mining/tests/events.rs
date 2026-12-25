@@ -179,6 +179,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "job.stopped_with_its_program",
     "job.sweep_gave_up: the service manager gave no answer, so this sweep asks it nothing more",
     "job.unknown",
+    "jobs_heard.not_kept",
     "keeper.failed",
     "keeper.failed_starts_still_counted: the service manager still counts this keeper's earlier failed starts, so it may wait minutes before it starts the keeper again",
     "keeper.hand_hold_not_ended",

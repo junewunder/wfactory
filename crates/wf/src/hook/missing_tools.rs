@@ -128,8 +128,10 @@ impl Watch {
         .map_or(Ok(false), |holder| {
             lane::session_is_served(hand.state_dir(), &holder)
         })?;
-        let is_another = server.is_some_and(|server| self.last_server != Some(server.process));
-        if let Some(server) = server {
+        let is_another = server
+            .as_ref()
+            .is_some_and(|server| self.last_server != Some(server.process));
+        if let Some(server) = &server {
             self.last_server = Some(server.process);
         }
         if (is_another || holds_the_session) && self.state() != State::Served {

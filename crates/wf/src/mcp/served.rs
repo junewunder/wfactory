@@ -3,6 +3,7 @@ use os::Os;
 use tracker::ServerWas;
 
 use super::{OwnerText, Server};
+use crate::jobs_heard::JobsHeard;
 use crate::opened::Opened;
 use crate::owner_take::Taking;
 
@@ -128,6 +129,13 @@ impl Server<'_> {
         match &self.session {
             Served::Owner(owner) if owner.taking.is_some() => self.owners_unit_scope().ok(),
             _ => None,
+        }
+    }
+
+    pub(super) fn session_heard_the_end_of(&self, job: jobs::JobId) {
+        if let Served::Owner(owner) = &self.session {
+            JobsHeard::by_the_session_of(&self.state_dir, &owner.scope)
+                .add_or_log([job], self.clock.now());
         }
     }
 

@@ -27,11 +27,15 @@ impl Process {
     }
 
     pub fn nearest_ancestor_named(program: &str) -> Option<Process> {
+        Process::nearest_ancestor(|name, _| name == program)
+    }
+
+    pub fn nearest_ancestor(is_it: impl Fn(&str, u32) -> bool) -> Option<Process> {
         let mut pid = std::os::unix::process::parent_id();
         while pid > INIT {
             let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
             let (name, parent) = parse_name_and_parent(&String::from_utf8_lossy(&stat))?;
-            if name == program {
+            if is_it(&name, pid) {
                 return Process::running(pid);
             }
             pid = parent;

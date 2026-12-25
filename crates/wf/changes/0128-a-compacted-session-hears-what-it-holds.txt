@@ -1,0 +1,2 @@
+What changed: Factory::tells_a_session_what_it_still_holds tells a session someone opened, after its conversation was compacted and when it is resumed, the unit it holds with its attempt and work tree, its jobs that still run, and those that ended without an answer telling it. The hooks carry it, so a repository without them hears nothing.
+What to do: Call it on the factory where people take units or start jobs in sessions of their own, and run mcp --install if the hooks are not there yet.

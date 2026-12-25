@@ -33,6 +33,7 @@ use crate::new_tests::Proving;
 
 pub use self::factory_tool::{Checkout, SessionTool, ToolFn, ToolScope, check_tools};
 pub use self::harness_tool::{HarnessTool, Place};
+pub(crate) use self::instructions::holds_line;
 pub use self::instructions::{
     Fitted, OwnerRules, OwnerText, Takes, owner_text, some_variables_missing, unheard,
 };
