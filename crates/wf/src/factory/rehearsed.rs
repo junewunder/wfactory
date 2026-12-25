@@ -50,10 +50,15 @@ impl Rehearsed {
         (&self.factory.remote, &self.factory.branch)
     }
 
-    pub fn asks_probes(&self, stage: &Stage<'_>) -> anyhow::Result<()> {
+    pub fn asks_probes(&self, stage: &Stage<'_>) -> anyhow::Result<Vec<tracker::ProbeRan>> {
         let mut store = open_store(stage.state_dir, stage.clock.now())?;
-        tracker::Probes::new(&mut store).run_due(&self.factory.probes, &|| stage.clock.now())?;
-        Ok(())
+        let probes = &self.factory.probes;
+        Ok(tracker::Probes::new(&mut store).run_due(probes, &|| stage.clock.now())?)
+    }
+
+    pub fn next_looks(&self, stage: &Stage<'_>) -> anyhow::Result<Vec<tracker::NextLook>> {
+        let mut store = open_store(stage.state_dir, stage.clock.now())?;
+        Ok(tracker::Probes::new(&mut store).next_looks(&self.factory.probes)?)
     }
 
     pub fn works_once(&self, kind: &str, stage: &Stage<'_>) -> anyhow::Result<Vec<String>> {
@@ -65,7 +70,7 @@ impl Rehearsed {
         let mut setup = self.setup(stage, &mut store, &holder, command("submit"));
         setup.settings.tools_command = tools_command;
         setup.kind = Some(kind);
-        let settled = lane::work(&mut setup, &self.factory.programs, Mode::Once)?;
+        let settled = lane::work(&mut setup, &self.factory.programs, Mode::WithoutWaiting)?;
         Ok(settled
             .iter()
             .map(|one| SettledLine::from(one).human())
@@ -86,7 +91,8 @@ impl Rehearsed {
         for of in landers {
             let mut store = open_store(stage.state_dir, stage.clock.now())?;
             let mut setup = self.setup(stage, &mut store, &of.holder(), Vec::new());
-            let settled = lane::land_queue(&mut setup, *self.factory.lander, &of, Mode::Once)?;
+            let settled =
+                lane::land_queue(&mut setup, *self.factory.lander, &of, Mode::WithoutWaiting)?;
             said.extend(settled.iter().map(|one| LandingLine::from(one).human()));
         }
         Ok(said)

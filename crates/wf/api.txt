@@ -1702,6 +1702,12 @@ field tracker::plan::PlannedUnit::needs: Vec<tracker::plan::PlannedNeed>
 field tracker::plan::PlannedUnit::priority: i64
 field tracker::plan::PlannedUnit::starts_from: Option<String>
 field tracker::plan::PlannedUnit::title: String
+field tracker::probes::NextLook::arg: String
+field tracker::probes::NextLook::at: jiff::Timestamp
+field tracker::probes::NextLook::name: String
+field tracker::probes::ProbeRan::arg: String
+field tracker::probes::ProbeRan::name: String
+field tracker::probes::ProbeRan::probed: tracker::types::Probed
 field tracker::runs::RunId::0: i64
 field tracker::session_settings::SettingPlace::Kind::0: String
 field tracker::session_settings::SettingPlace::Run::0: tracker::runs::RunId
@@ -2162,10 +2168,11 @@ fn RedAtBase::describe(&self) -> String, in impl RedAtBase
 fn Refusal::describe(&self) -> String, in impl Refusal
 fn Refusal::is_verdict_on_the_work(&self) -> bool, in impl Refusal
 fn Refusal::name(&self) -> &'static str, in impl Refusal
-fn Rehearsed::asks_probes(&self, &Stage<'_>) -> anyhow::Result<()>, in impl Rehearsed
+fn Rehearsed::asks_probes(&self, &Stage<'_>) -> anyhow::Result<Vec<tracker::probes::ProbeRan>>, in impl Rehearsed
 fn Rehearsed::branch(&self) -> (&str, &str), in impl Rehearsed
 fn Rehearsed::lands_once(&self, &Stage<'_>) -> anyhow::Result<Vec<String>>, in impl Rehearsed
 fn Rehearsed::lane_kinds(&self) -> Vec<String>, in impl Rehearsed
+fn Rehearsed::next_looks(&self, &Stage<'_>) -> anyhow::Result<Vec<tracker::probes::NextLook>>, in impl Rehearsed
 fn Rehearsed::program_kinds(&self) -> Vec<String>, in impl Rehearsed
 fn Rehearsed::works_once(&self, &str, &Stage<'_>) -> anyhow::Result<Vec<String>>, in impl Rehearsed
 fn Resolver::name(&self) -> &str, in impl Resolver
@@ -2914,6 +2921,8 @@ impl Clone for tracker::plan::PlanEntry
 impl Clone for tracker::plan::PlanNeed
 impl Clone for tracker::plan::PlannedNeed
 impl Clone for tracker::plan::PlannedUnit
+impl Clone for tracker::probes::NextLook
+impl Clone for tracker::probes::ProbeRan
 impl Clone for tracker::runs::RunId
 impl Clone for tracker::session_settings::SettingPlace
 impl Clone for tracker::take_unit::NotTaken
@@ -3329,6 +3338,8 @@ impl Eq for tracker::left_running::LeftRunning
 impl Eq for tracker::plan::PlanNeed
 impl Eq for tracker::plan::PlannedNeed
 impl Eq for tracker::plan::PlannedUnit
+impl Eq for tracker::probes::NextLook
+impl Eq for tracker::probes::ProbeRan
 impl Eq for tracker::runs::RunId
 impl Eq for tracker::session_settings::SettingPlace
 impl Eq for tracker::take_unit::NotTaken
@@ -3717,6 +3728,8 @@ impl PartialEq for tracker::plan::PlanEntry
 impl PartialEq for tracker::plan::PlanNeed
 impl PartialEq for tracker::plan::PlannedNeed
 impl PartialEq for tracker::plan::PlannedUnit
+impl PartialEq for tracker::probes::NextLook
+impl PartialEq for tracker::probes::ProbeRan
 impl PartialEq for tracker::runs::RunId
 impl PartialEq for tracker::session_settings::SettingPlace
 impl PartialEq for tracker::take_unit::NotTaken
@@ -3992,6 +4005,7 @@ impl serde::Serialize for tracker::grants::Grantable
 impl serde::Serialize for tracker::left_running::LeftRunning
 impl serde::Serialize for tracker::plan::PlannedNeed
 impl serde::Serialize for tracker::plan::PlannedUnit
+impl serde::Serialize for tracker::probes::ProbeRan
 impl serde::Serialize for tracker::runs::RunId
 impl serde::Serialize for tracker::session_settings::SettingPlace
 impl serde::Serialize for tracker::told_messages::GivenIn
@@ -4370,6 +4384,8 @@ impl std::fmt::Debug for tracker::plan::PlanFault
 impl std::fmt::Debug for tracker::plan::PlanNeed
 impl std::fmt::Debug for tracker::plan::PlannedNeed
 impl std::fmt::Debug for tracker::plan::PlannedUnit
+impl std::fmt::Debug for tracker::probes::NextLook
+impl std::fmt::Debug for tracker::probes::ProbeRan
 impl std::fmt::Debug for tracker::runs::RunId
 impl std::fmt::Debug for tracker::session_settings::SettingPlace
 impl std::fmt::Debug for tracker::take_unit::NotTaken
@@ -4788,6 +4804,8 @@ struct tracker::left_running::LeftRunning, unnamed
 struct tracker::plan::PlanEntry, unnamed
 struct tracker::plan::PlannedNeed, unnamed
 struct tracker::plan::PlannedUnit, unnamed
+struct tracker::probes::NextLook, unnamed
+struct tracker::probes::ProbeRan, unnamed
 struct tracker::runs::RunId, unnamed
 struct tracker::told_messages::GivenTo, unnamed
 struct tracker::told_messages::ToldMessage, unnamed

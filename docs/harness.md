@@ -582,6 +582,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Give the factory a test of the program first: name the crate `test-factory` as a dev-dependency, make the `Factory` in a function of the package's library, and hand that to `test_factory::rehearse`, as `examples/two-trackers/tests/change.rs` does.
    The test says what each session does and how each check ends, runs the lanes and the lander until nothing moves, and reads what landed, what each session was told and each unit's state.
    It runs in a process of its own whose PATH holds only git and a stand-in for `gh`, so the program meets no systemd, no network and no agent app; a command the test gave no answer for fails it, and so does a program that never ends, each with the step it was on.
+   Answers given to `world.check` are taken in turn: one stands for as long as the files it judged are the same, and the next is taken for other files, for each command of `cx.run`, and after an answer that gave no verdict.
+   At the base of a change such a check passes, unless `world.check_at_base` says what it answers there; a function given to `world.check_judges` is handed the base's tree like any other.
+   Time there is made up: once nothing else can move, it goes on to the next look at a probe, at most ten looks at each, and to a time that a unit waits for or needs, and nothing else besides.
+   A unit whose probe is still not met then rests in `Waiting`, so the test can change the world, or let a wait's limit pass with `world.time_passes`, and run the lanes again.
    Scheduled functions and the stack lander do not run there.
    Add a few units and `take` each in an owner's session, so the program, its gate and its landing run before any lane does.
    Done when units have landed this way with no fix to the factory between them.

@@ -183,7 +183,7 @@ fn a_unit_of_a_kind_no_program_works_is_refused() {
 }
 
 #[test]
-fn a_command_run_again_gets_its_next_answer_and_a_unit_handed_back_another_attempt() {
+fn a_command_run_again_in_one_attempt_gets_its_next_answer() {
     rehearse(
         || with(runs_until_it_passes),
         |world| {
@@ -192,6 +192,7 @@ fn a_command_run_again_gets_its_next_answer_and_a_unit_handed_back_another_attem
             world.check(COMMAND, [fails(), fails(), Answer::passes()]);
             world.run_lanes();
             let settled = world.settled();
+            assert_eq!(settled.len(), 1, "{settled:?}");
             assert!(settled[0].contains("passed at run 3"), "{settled:?}");
         },
     );

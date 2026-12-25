@@ -1,10 +1,12 @@
 use crate::github::GitHub;
 use crate::json::{Json, null, number, object, text};
 use crate::pull_request::PullRequest;
-use crate::words::Words;
+use crate::words::{Words, last_part};
 use crate::{Answer, Refused, says};
 
 const FOLDER: &str = "issue";
+const BEFORE_THE_FIRST: u64 = 100;
+const CLOSES: &str = "Closes ";
 const ASKED_BY_NUMBER: &str = "issue(number:";
 pub const ASKS_FOR_RECORDS: &str = "query IssueRecords";
 
@@ -38,7 +40,7 @@ pub fn list(github: &GitHub, words: &Words) -> Answer {
 pub fn view(github: &GitHub, words: &Words, mut issue: Json) -> Answer {
     let repo = words.flag("--repo")?.unwrap_or_default();
     let mut closed_by = Vec::new();
-    for pull_request in closing(github, repo, words.get(0))? {
+    for pull_request in closing(github, repo, last_part(words.get(0)))? {
         closed_by.push(object([
             ("number", Json::Word(pull_request.number.clone())),
             ("url", text(pull_request.url()?)),
@@ -49,13 +51,57 @@ pub fn view(github: &GitHub, words: &Words, mut issue: Json) -> Answer {
     says(issue.to_string())
 }
 
+pub fn create(github: &GitHub, words: &Words) -> Answer {
+    let held = github.entries(FOLDER)?;
+    let numbers = held.iter().filter_map(|entry| entry.name.parse().ok());
+    let created = numbers.max().unwrap_or(BEFORE_THE_FIRST) + 1;
+    let given = |flag| -> Answer<Json> {
+        let given = words.flag(flag)?.unwrap_or_default();
+        Ok(text(given.trim_end_matches('\n')))
+    };
+    let labels = words.every("--label");
+    let labels = labels
+        .map(|label| object([("name", text(label))]))
+        .collect();
+    let url = format!("https://github.test/o/r/issues/{created}");
+    let issue = object([
+        ("number", number(created)),
+        ("title", given("--title")?),
+        ("body", given("--body")?),
+        ("state", text("OPEN")),
+        ("url", text(&url)),
+        ("labels", Json::List(labels)),
+        ("assignees", Json::List(Vec::new())),
+        ("createdAt", text(github.now()?)),
+    ]);
+    github.write(&format!("{FOLDER}/{created}"), &issue.to_string())?;
+    says(url)
+}
+
+pub fn close_named_in(github: &GitHub, body: &str) -> Answer {
+    let named = body.lines().filter_map(|line| {
+        let (_, number) = line.strip_prefix(CLOSES)?.rsplit_once('#')?;
+        Some(number)
+    });
+    for number in named {
+        if let Some(mut issue) = numbered(github, number)? {
+            is_closed(github, number, &mut issue)?;
+        }
+    }
+    Ok(())
+}
+
+fn is_closed(github: &GitHub, number: &str, issue: &mut Json) -> Answer {
+    issue.set("state", text("CLOSED"));
+    github.write(&format!("{FOLDER}/{number}"), &issue.to_string())
+}
+
 pub fn close(github: &GitHub, words: &Words) -> Answer {
-    let number = words.get(0);
+    let number = last_part(words.get(0));
     let Some(mut issue) = numbered(github, number)? else {
         return Err(Refused::because(format!("no issue {number}")));
     };
-    issue.set("state", text("CLOSED"));
-    github.write(&format!("{FOLDER}/{number}"), &issue.to_string())?;
+    is_closed(github, number, &mut issue)?;
     match words.flag("--comment")? {
         Some(said) => github.append(
             &format!("issue_comments-{number}"),
@@ -108,7 +154,7 @@ fn record(github: &GitHub, repo: &str, asked: &str, mut issue: Json, author: Jso
 }
 
 fn closing<'a>(github: &'a GitHub, repo: &str, number: &str) -> Answer<Vec<PullRequest<'a>>> {
-    let closes = format!("Closes {repo}#{number}");
+    let closes = format!("{CLOSES}{repo}#{number}");
     let mut closing = Vec::new();
     for pull_request in github.pull_requests()? {
         let body = pull_request.text("body")?;

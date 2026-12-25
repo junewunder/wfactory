@@ -4,8 +4,8 @@ use std::process::Command;
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use lane::{Clock, VirtualClock};
-use os::{End, How, JobSpec, Observed};
+use lane::{COULD_NOT_RUN, Clock, VirtualClock};
+use os::{End, How, JobSpec, Observed, SETUP_EXIT_CODES};
 use store::Store;
 use tracker::UnitId;
 use uuid::Uuid;
@@ -38,6 +38,11 @@ impl Answer {
             output: output.to_owned(),
         }
     }
+
+    fn no_verdict(&self, spec: &JobSpec) -> bool {
+        let fence_failed = spec.sandbox.is_some() && SETUP_EXIT_CODES.contains(&self.code);
+        fence_failed || COULD_NOT_RUN.contains(&self.code)
+    }
 }
 
 type Judges = Arc<dyn Fn(&Path) -> Answer + Send + Sync>;
@@ -57,20 +62,23 @@ pub struct Told {
 
 pub struct Plans {
     pub db: PathBuf,
-    pub state_dir: PathBuf,
+    pub root: PathBuf,
     pub clock: Arc<VirtualClock>,
     pub sessions: VecDeque<Session>,
     pub answers: BTreeMap<String, Answers>,
+    pub at_base: BTreeMap<String, Answer>,
     pub told: Vec<Told>,
-    pub jobs: u32,
+    pub jobs: BTreeMap<Option<(i64, u32)>, u32>,
 }
 
 impl Plans {
     pub fn play(&mut self, spec: &JobSpec) -> Vec<Observed> {
-        self.jobs += 1;
+        let attempt = Step::latest(&self.db).map(|step| (step.unit, step.attempt));
+        let jobs = self.jobs.entry(attempt).or_default();
+        *jobs += 1;
         assert!(
-            self.jobs <= MOST_JOBS,
-            "the factory started {MOST_JOBS} jobs and did not come to rest: it was on {}. Give the program an end",
+            *jobs <= MOST_JOBS,
+            "one attempt started {MOST_JOBS} jobs and did not come to rest: it was on {}. Give the program an end",
             Step::told(&self.db)
         );
         let program = spec.command.first().map_or("", String::as_str);
@@ -124,9 +132,17 @@ impl Plans {
         let name = [named.as_deref(), Some(&command)]
             .into_iter()
             .flatten()
-            .find(|name| self.answers.contains_key(*name))
+            .find(|name| self.answers.contains_key(*name) || self.at_base.contains_key(*name))
             .map(str::to_owned);
-        let Some(name) = name else {
+        let step = Step::latest(&self.db);
+        let at_base = step
+            .as_ref()
+            .is_some_and(|step| step.judges_the_base(&self.db));
+        if at_base && let Some(answer) = name.as_ref().and_then(|name| self.at_base.get(name)) {
+            return answer.clone();
+        }
+        let answers = name.and_then(|name| self.answers.get_mut(&name));
+        let Some(answers) = answers else {
             let called = Path::new(program)
                 .file_name()
                 .and_then(|name| name.to_str());
@@ -139,19 +155,19 @@ impl Plans {
                 named.as_deref().unwrap_or(&command)
             );
         };
-        if spec.dir.starts_with(self.state_dir.join(lane::BASE_DIR)) {
-            return Answer::passes();
-        }
-        let answered_once =
-            Step::latest(&self.db).is_some_and(|step| step.kind == STEPS_ANSWERED_ONCE);
-        match self.answers.get_mut(&name).unwrap() {
+        match answers {
             Answers::Judged(judges) => judges(&spec.dir),
+            Answers::InTurn { .. } if at_base => Answer::passes(),
             Answers::InTurn { left, last } => {
-                let files = files_in(&spec.dir);
-                if let Some((judged, answer)) = last
-                    && (left.is_empty() || (!answered_once && *judged == files))
-                {
-                    return answer.clone();
+                let answered_once = step
+                    .as_ref()
+                    .is_some_and(|step| step.kind == STEPS_ANSWERED_ONCE);
+                let files = files_judged(step.as_ref(), &self.root, &spec.dir);
+                if let Some((judged, answer)) = last {
+                    let stands = !answered_once && !answer.no_verdict(spec) && *judged == files;
+                    if left.is_empty() || stands {
+                        return answer.clone();
+                    }
                 }
                 let answer = left.pop_front().unwrap();
                 *last = Some((files, answer.clone()));
@@ -177,10 +193,14 @@ fn runs(spec: &JobSpec) -> Answer {
     )
 }
 
-fn files_in(tree: &Path) -> String {
+fn files_judged(step: Option<&Step>, root: &Path, tree: &Path) -> String {
+    let (dir, commit) = match step.and_then(Step::commit) {
+        Some(commit) => (root, commit),
+        None => (tree, "HEAD"),
+    };
     let shown = Command::new("git")
-        .args(["rev-parse", "HEAD^{tree}"])
-        .current_dir(tree)
+        .args(["rev-parse", &format!("{commit}^{{tree}}")])
+        .current_dir(dir)
         .output()
         .unwrap();
     String::from_utf8_lossy(&shown.stdout).into_owned()

@@ -2,6 +2,10 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::Arc;
+
+use lane::VirtualClock;
+use test_github::{FakeGh, Place};
 
 struct Fake {
     dir: tempfile::TempDir,
@@ -239,4 +243,107 @@ fn an_issue_the_state_folder_holds_is_listed_by_its_label_until_it_is_closed() {
     assert_eq!(said, "\"done\"\n");
     let unknown = fake.answers(&["issue", "close", "7"]);
     assert_eq!(unknown.status.code(), Some(1), "{unknown:?}");
+}
+
+fn with_held_issues() -> (tempfile::TempDir, FakeGh) {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = dir.path().join("origin.git");
+    let made = Command::new("git")
+        .args(["init", "-q", "--bare", "-b", "main"])
+        .arg(&origin)
+        .status();
+    assert!(made.unwrap().success());
+    let gh = FakeGh::new(Place {
+        dir: dir.path().to_owned(),
+        origin,
+        clock: Arc::new(VirtualClock::new(jiff::Timestamp::UNIX_EPOCH)),
+    });
+    gh.holds_issues();
+    (dir, gh)
+}
+
+fn listed(gh: &FakeGh, label: &str) -> Vec<u64> {
+    let search = format!("label:{label}");
+    let listed = gh.run(&["issue", "list", "--repo", "o/r", "--search", &search]);
+    let listed: Vec<serde_json::Value> = serde_json::from_str(&listed).unwrap();
+    let numbers = listed.iter().map(|issue| issue["number"].as_u64().unwrap());
+    numbers.collect()
+}
+
+#[test]
+fn an_issue_a_program_creates_is_held_beside_the_ones_a_test_opened() {
+    let (_dir, gh) = with_held_issues();
+    assert_eq!(gh.issue_opened("Greet", "", &["ready"]), 101);
+    let create = |title: &str| {
+        let words = ["issue", "create", "--repo", "o/r", "--title", title];
+        let labels = [
+            "--body",
+            "Say \"bye\".",
+            "--label",
+            "ready",
+            "--label",
+            "late",
+        ];
+        gh.run(&[&words[..], &labels].concat())
+    };
+    let url = create("Part");
+    assert_eq!(url, "https://github.test/o/r/issues/102");
+    assert!(create("Wave").ends_with("/103"));
+    assert_eq!(gh.issue_opened("Bow", "", &["late"]), 104);
+    assert_eq!(listed(&gh, "ready"), [101, 102, 103]);
+    assert_eq!(listed(&gh, "late"), [102, 103, 104]);
+
+    let viewed = gh.run(&["issue", "view", &url, "--repo", "o/r"]);
+    let viewed: serde_json::Value = serde_json::from_str(&viewed).unwrap();
+    assert_eq!(viewed["title"], "Part");
+    assert_eq!(viewed["body"], "Say \"bye\".");
+    assert_eq!(viewed["labels"][1]["name"], "late");
+    gh.run(&["issue", "close", "102", "--repo", "o/r"]);
+    assert_eq!(listed(&gh, "ready"), [101, 103]);
+    assert_eq!(gh.issue(101)["state"], "OPEN");
+    assert_eq!(gh.issue(102)["state"], "CLOSED");
+}
+
+fn git(gh: &FakeGh, args: &[&str]) -> String {
+    let ran = Command::new("git")
+        .arg("--git-dir")
+        .arg(&gh.origin)
+        .args(["-c", "user.name=t", "-c", "user.email=t@test"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "git {args:?}: {ran:?}");
+    text(&ran.stdout).trim().to_owned()
+}
+
+#[test]
+fn a_merge_closes_the_held_issues_its_pull_request_names_however_it_was_merged() {
+    let (_dir, gh) = with_held_issues();
+    let tree = git(&gh, &["hash-object", "-t", "tree", "-w", "/dev/null"]);
+    let seed = git(&gh, &["commit-tree", &tree, "-m", "seed"]);
+    git(&gh, &["update-ref", "refs/heads/main", &seed]);
+    let issues = ["Greet", "Part", "Stay"].map(|title| gh.issue_opened(title, "", &["ready"]));
+    let opens = |branch: &str, issue: u64| {
+        let work = git(&gh, &["commit-tree", &tree, "-p", &seed, "-m", branch]);
+        git(&gh, &["update-ref", &format!("refs/heads/{branch}"), &work]);
+        let body = format!("Some work.\n\nCloses o/r#{issue}");
+        let create = ["pr", "create", "--head", branch, "--title", branch];
+        gh.run(&[&create[..], &["--body", &body]].concat());
+        work
+    };
+    opens("merged", issues[0]);
+    let pushed = opens("pushed", issues[1]);
+    assert_eq!(listed(&gh, "ready"), issues);
+
+    gh.owner_merges(1, "--merge");
+    assert_eq!(gh.issue(issues[0])["state"], "CLOSED");
+    assert_eq!(listed(&gh, "ready"), issues[1..]);
+
+    let main = git(&gh, &["rev-parse", "refs/heads/main"]);
+    let parents = ["commit-tree", &tree, "-p", &main, "-p", &pushed];
+    let merge = git(&gh, &[&parents[..], &["-m", "merge"]].concat());
+    git(&gh, &["update-ref", "refs/heads/main", &merge]);
+    gh.notices_pushed_merges();
+    assert_eq!(listed(&gh, "ready"), issues[2..]);
+    assert_eq!(gh.issue(issues[1])["state"], "CLOSED");
 }

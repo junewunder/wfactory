@@ -3,13 +3,19 @@ use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
+use tracker::{AT_BASE_STEP, GATE_BASE_STEP};
 
 const LATEST: &str = "SELECT unit, attempt, seq, kind, input FROM effect
     ORDER BY result IS NOT NULL, id DESC LIMIT 1";
 
+const ASKED_FOR_THIS_RUN: &str = "SELECT kind, input, result FROM effect
+    WHERE unit = ?1 AND attempt = ?2 AND seq < ?3
+        AND kind NOT IN ('base_workspace', 'build', 'check', 'check_pause')
+    ORDER BY seq DESC LIMIT 1";
+
 pub struct Step {
-    unit: i64,
-    attempt: u32,
+    pub unit: i64,
+    pub attempt: u32,
     seq: u32,
     pub kind: String,
     input: Value,
@@ -29,6 +35,37 @@ impl Step {
         })
         .optional()
         .ok()?
+    }
+
+    pub fn commit(&self) -> Option<&str> {
+        self.input.get("commit").and_then(Value::as_str)
+    }
+
+    pub fn judges_the_base(&self, db: &Path) -> bool {
+        let Some(commit) = self.commit() else {
+            return false;
+        };
+        let asked = opened(db).and_then(|sql| {
+            let position = (self.unit, self.attempt, self.seq);
+            sql.query_row(ASKED_FOR_THIS_RUN, position, |row| {
+                let read = |text: String| serde_json::from_str(&text).unwrap_or_default();
+                Ok((
+                    row.get(0)?,
+                    read(row.get(1)?),
+                    read(row.get::<_, Option<String>>(2)?.unwrap_or_default()),
+                ))
+            })
+            .optional()
+            .ok()?
+        });
+        let Some((kind, input, result)): Option<(String, Value, Value)> = asked else {
+            return false;
+        };
+        match kind.as_str() {
+            AT_BASE_STEP => input["commit"] == commit,
+            GATE_BASE_STEP => result["base"] == commit && input["commit"] != commit,
+            _ => false,
+        }
     }
 
     pub fn told(db: &Path) -> String {

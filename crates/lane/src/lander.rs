@@ -253,7 +253,7 @@ pub fn land_queue(
                 setup.clock.sleep(wake);
                 match mode {
                     Mode::Forever { .. } => continue,
-                    Mode::Once | Mode::UntilEmpty => return Ok(settled),
+                    Mode::Once | Mode::WithoutWaiting | Mode::UntilEmpty => return Ok(settled),
                 }
             }
             if let Some(wait) = crate::outage::wait(setup, now) {
@@ -278,7 +278,7 @@ pub fn land_queue(
                 None => {
                     give_back(setup);
                     match mode {
-                        Mode::Once => return Ok(settled),
+                        Mode::Once | Mode::WithoutWaiting => return Ok(settled),
                         Mode::UntilEmpty if of.is_quiet(setup.store, setup.clock.now())? => {
                             return Ok(settled);
                         }
@@ -293,7 +293,7 @@ pub fn land_queue(
         };
         settled.extend(land_batch(setup, lander, &of, batch, fresh, &mut branch));
         give_back(setup);
-        if mode == Mode::Once {
+        if mode.takes_one() {
             return Ok(settled);
         }
     }

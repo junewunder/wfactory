@@ -1,4 +1,5 @@
 use crate::github::{GitHub, MAIN};
+use crate::held_issues;
 use crate::words::quoted;
 use crate::{Answer, Refused};
 
@@ -49,7 +50,8 @@ impl PullRequest<'_> {
 
     pub fn is_merged_by(&self, merge: &str) -> Answer {
         self.write("merge_commit", &format!("{merge}\n"))?;
-        self.write("state", "MERGED\n")
+        self.write("state", "MERGED\n")?;
+        held_issues::close_named_in(self.github, &self.text("body")?)
     }
 
     pub fn url(&self) -> Answer<String> {

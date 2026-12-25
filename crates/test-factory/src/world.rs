@@ -11,19 +11,20 @@ use os::{Cores, Disk, Memory};
 use store::Store;
 use test_github::{FakeGh, Place};
 use test_services::Scripted;
-use tracker::{NewUnit, Tracker, Unit, UnitId};
+use tracker::{Needed, NewUnit, On, Tracker, Unit, UnitId};
 use wf::{Factory, Rehearsed, Stage};
 
 use crate::apart::{origin_in, stand_in_for_github};
 use crate::plans::{Answer, Answers, Plans};
 use crate::session::{Player, Session};
-use crate::step::Step;
 use crate::watch::Watch;
 
 const PATIENCE: Duration = Duration::from_secs(60);
-const MOST_ROUNDS: u32 = 100;
+const MOST_LOOKS: u32 = 10;
 const PLENTY: u64 = 1 << 40;
 const CHECKOUT: &str = "factory";
+
+type Looks = BTreeMap<(String, String), u32>;
 
 pub struct World {
     folder: PathBuf,
@@ -69,12 +70,13 @@ impl World {
         std::fs::create_dir(&state_dir).unwrap();
         let plans = Arc::new(Mutex::new(Plans {
             db: state_dir.join(wf::DATABASE_FILE),
-            state_dir,
+            root: root.clone(),
             clock: clock.clone(),
             sessions: VecDeque::new(),
             answers: BTreeMap::new(),
+            at_base: BTreeMap::new(),
             told: Vec::new(),
-            jobs: 0,
+            jobs: BTreeMap::new(),
         }));
         let os = Scripted::new();
         let bytes = PLENTY;
@@ -167,6 +169,10 @@ impl World {
         self.plans().answers.insert(name.to_owned(), answers);
     }
 
+    pub fn check_at_base(&mut self, name: &str, answer: Answer) {
+        self.plans().at_base.insert(name.to_owned(), answer);
+    }
+
     pub fn time_passes(&mut self, duration: SignedDuration) {
         self.clock.advance(duration);
         self.gh.now(self.clock.now());
@@ -174,37 +180,98 @@ impl World {
 
     pub fn run_lanes(&mut self) {
         let _watch = Watch::starts(self.db(), self.patience);
-        for _ in 0..MOST_ROUNDS {
+        self.plans().jobs.clear();
+        let mut looks = Looks::new();
+        loop {
             self.gh.now(self.clock.now());
-            let settled = self.goes_round();
-            if settled.is_empty() {
-                return;
+            let settled = self.goes_round(&mut looks);
+            if !settled.is_empty() {
+                self.settled.extend(settled);
+                continue;
             }
-            self.settled.extend(settled);
+            let Some(at) = self.next_moment(&looks) else {
+                return;
+            };
+            let ahead = at.duration_since(self.clock.now());
+            self.clock.advance(ahead.max(SignedDuration::ZERO));
         }
-        panic!(
-            "the lanes went round {MOST_ROUNDS} times and units still settled: the last step was {}, and the last to settle was {}",
-            Step::told(&self.db()),
-            self.settled.last().map_or("none", String::as_str)
-        );
     }
 
-    fn goes_round(&self) -> Vec<String> {
+    fn goes_round(&self, looks: &mut Looks) -> Vec<String> {
+        self.on_stage(|stage| {
+            for ran in self.factory.asks_probes(stage).unwrap() {
+                *looks.entry((ran.name, ran.arg)).or_default() += 1;
+            }
+            let mut settled = Vec::new();
+            for kind in self.factory.lane_kinds() {
+                settled.extend(self.factory.works_once(&kind, stage).unwrap());
+            }
+            settled.extend(self.factory.lands_once(stage).unwrap());
+            settled
+        })
+    }
+
+    fn next_moment(&self, looks: &Looks) -> Option<Timestamp> {
+        let next = self.on_stage(|stage| self.factory.next_looks(stage).unwrap());
+        next.into_iter()
+            .filter(|look| {
+                let looked = looks.get(&(look.name.clone(), look.arg.clone()));
+                looked.is_none_or(|looked| *looked < MOST_LOOKS)
+            })
+            .map(|look| look.at)
+            .chain(self.times_waited_for())
+            .chain(self.times_needed())
+            .min()
+    }
+
+    fn times_waited_for(&self) -> Vec<Timestamp> {
+        let (store, now) = (self.store(), self.clock.now());
+        let conn = store.sql().unwrap();
+        let mut times = Vec::new();
+        for waiting in tracker::waiting_since(conn).unwrap() {
+            let waits = tracker::wait_of(conn, waiting.unit, now).unwrap();
+            let Some(waits) = waits.filter(|waits| !waits.over) else {
+                continue;
+            };
+            let only_times = waits.things.iter().map(|thing| match thing.on {
+                On::Time(at) => Some(at),
+                _ => None,
+            });
+            if let Some(only_times) = only_times.collect::<Option<Vec<_>>>() {
+                times.extend(only_times.into_iter().chain(waits.give_up_at));
+            }
+        }
+        times
+    }
+
+    fn times_needed(&self) -> Vec<Timestamp> {
+        let mut store = self.store();
+        let tracker = Tracker::new(&mut store);
+        let mut unmet: BTreeMap<UnitId, Vec<Option<Timestamp>>> = BTreeMap::new();
+        for need in tracker.all_needs(self.clock.now()).unwrap() {
+            if !need.met && tracker.show(need.unit).unwrap().0.state == State::Queued {
+                unmet.entry(need.unit).or_default().push(match need.on {
+                    Needed::Time { at, .. } => Some(at),
+                    _ => None,
+                });
+            }
+        }
+        let only_times = unmet.into_values().filter_map(|needs| {
+            let times: Option<Vec<_>> = needs.into_iter().collect();
+            times
+        });
+        only_times.flatten().collect()
+    }
+
+    fn on_stage<T>(&self, plays: impl FnOnce(&Stage<'_>) -> T) -> T {
         let (root, state_dir) = (self.root(), self.state_dir());
-        let stage = Stage {
+        plays(&Stage {
             root: &root,
             state_dir: &state_dir,
             os: &self.os,
             clock: &*self.clock,
             worker: Arc::new(Player::new()),
-        };
-        self.factory.asks_probes(&stage).unwrap();
-        let mut settled = Vec::new();
-        for kind in self.factory.lane_kinds() {
-            settled.extend(self.factory.works_once(&kind, &stage).unwrap());
-        }
-        settled.extend(self.factory.lands_once(&stage).unwrap());
-        settled
+        })
     }
 
     pub fn github(&self) -> &FakeGh {
