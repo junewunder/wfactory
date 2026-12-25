@@ -2,8 +2,7 @@ use std::time::Duration;
 
 use rustix::io::Errno;
 use rustix::process::{
-    Pid, Resource, Rlimit, Signal, WaitOptions, getpid, getrlimit, kill_process,
-    set_child_subreaper, setrlimit, wait,
+    Pid, Resource, Rlimit, Signal, WaitOptions, getrlimit, kill_process, setrlimit, wait,
 };
 
 use crate::run::call_began;
@@ -17,8 +16,15 @@ pub enum Descendants {
     SomeLeft,
 }
 
+#[cfg(target_os = "linux")]
 pub fn adopt_orphans() -> std::io::Result<()> {
+    use rustix::process::{getpid, set_child_subreaper};
     Ok(set_child_subreaper(Some(getpid()))?)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn adopt_orphans() -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 pub fn start_nothing_more_and_end_descendants(limit: Duration) -> Descendants {
