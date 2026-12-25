@@ -13,7 +13,7 @@ use crate::stack_lander::LeftBuilds;
 
 pub const KEEPER_OUTPUT: &str = "keeper.out";
 pub const KEEP_EVERY: SignedDuration = SignedDuration::from_secs(2);
-pub const RUNS_WELL_AFTER: SignedDuration = SignedDuration::from_mins(10);
+pub const RUNS_WELL_AFTER: SignedDuration = lane::KEEPER_RUNS_WELL_AFTER;
 pub const SERVICE_DIR_ENV: &str = "WF_SERVICE_DIR";
 pub const ENVIRONMENT_ENV: &str = "WF_ENVIRONMENT_SHA256";
 pub const KEEPERS_OWN: [&str; 2] = [SERVICE_DIR_ENV, ENVIRONMENT_ENV];
@@ -127,6 +127,10 @@ impl KeepersService {
 
     pub fn env(&self, keeper: &JobName) -> Result<Option<BTreeMap<String, String>>, InstallError> {
         self.manager.service_env(keeper)
+    }
+
+    pub fn services(&self, prefix: &str) -> Result<Vec<os::ServiceSeen>, Unreachable> {
+        self.manager.services(prefix)
     }
 
     pub fn environment(&self) -> Result<BTreeMap<String, String>, Unreachable> {

@@ -561,7 +561,14 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
         if let Some((run, why)) = stops
             && !only_finishes_waits
         {
-            idles(setup, Idles::StopsClaiming { run: run.id, why });
+            let why = tracker::why_it_stops(run, why);
+            idles(
+                setup,
+                Idles::StopsClaiming {
+                    run: run.id,
+                    why: &why,
+                },
+            );
             return Ok(settled);
         }
         let held = if only_finishes_waits {
@@ -667,8 +674,25 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             _ => {
                 let queue_cap = QueueCap::of(run.as_ref(), setup.settings.queue_cap);
                 let among = held.as_ref().map(|held| held.claimable.as_slice());
-                let (claimed, nothing_because) =
-                    take_next(setup, &kind, (too_long, among, queue_cap), now)?;
+                let looks_for_the_run = run
+                    .as_ref()
+                    .filter(|run| run.until_empty && held.is_none())
+                    .map(|run| {
+                        let look = tracker::Runs::new(setup.store).begin_look(now)?;
+                        Ok::<_, Error>((run.id, look))
+                    })
+                    .transpose()?;
+                let Looked {
+                    claimed,
+                    nothing_because,
+                    found_nothing,
+                } = take_next(setup, &kind, (too_long, among, queue_cap), now)?;
+                if found_nothing
+                    && let Some((run, look)) = &looks_for_the_run
+                    && let Some(seat) = tracker::lane_of_holder(&setup.settings.holder)
+                {
+                    tracker::Runs::new(setup.store).found_nothing_to_do(*run, seat, look)?;
+                }
                 setup.watched.quiet = match &nothing_because {
                     NothingBecause::HeldElsewhere { until } => Some(Quiet {
                         until: *until,
@@ -894,12 +918,42 @@ impl NothingBecause {
     }
 }
 
+struct Looked {
+    claimed: Result<Claim, Wait>,
+    nothing_because: NothingBecause,
+    found_nothing: bool,
+}
+
+impl Looked {
+    fn failed(nothing_because: NothingBecause) -> Looked {
+        Looked {
+            claimed: Err(Wait::Empty),
+            nothing_because,
+            found_nothing: false,
+        }
+    }
+}
+
+fn leaves_nothing_to_take(wait: &Wait) -> bool {
+    match wait {
+        Wait::Empty
+        | Wait::OnlyOtherLabels { .. }
+        | Wait::Blocked { .. }
+        | Wait::Waiting { .. } => true,
+        Wait::QueueFull { .. }
+        | Wait::QueueFullOnTheOwner { .. }
+        | Wait::NothingFits { .. }
+        | Wait::RunMoves { .. }
+        | Wait::LeftRunning { .. } => false,
+    }
+}
+
 fn take_next(
     setup: &mut Setup<'_>,
     kind: &LaneKind,
     (too_long, among, queue_cap): (Vec<String>, Option<&[UnitId]>, QueueCap),
     now: Timestamp,
-) -> Result<(Result<Claim, Wait>, NothingBecause), Error> {
+) -> Result<Looked, Error> {
     setup.watched.passed_over.retain(|_, until| *until > now);
     let gh = setup.settings.gh.impatient();
     let works_on = build_of_a_kept_lane(setup)?;
@@ -929,15 +983,19 @@ fn take_next(
     } else {
         take.landing_queue_full()?
     };
-    let took = match full_before_looking_outside {
-        Some(full) => Ok(Took::Nothing(full)),
-        None => kind.take(&mut take),
-    };
+    let (took, read_everything) =
+        crate::unread::reads_everything(|| match full_before_looking_outside {
+            Some(full) => Ok(Took::Nothing(full)),
+            None => kind.take(&mut take),
+        });
     let held_elsewhere_until = match &took {
         Ok(Took::Nothing(Wait::Empty)) => take.listed().every_one_held_elsewhere_until(),
         _ => None,
     };
     let passed_on_github = std::mem::take(&mut take.passed_on_github);
+    let found_nothing = read_everything
+        && passed_on_github == PassedOnGithub::Nothing
+        && matches!(&took, Ok(Took::Nothing(wait)) if leaves_nothing_to_take(wait));
     match (&took, passed_on_github) {
         (Ok(Took::Nothing(_)), PassedOnGithub::Failed { why }) => {
             crate::looks::failed(setup, kind.name(), &why);
@@ -952,17 +1010,17 @@ fn take_next(
         Ok(Took::Nothing(wait)) => Err(wait),
         Err(TakeFailed::Store(error)) => return Err(Error::Tracker(error)),
         Err(TakeFailed::RateLimited { until, why }) => {
-            return Ok((Err(Wait::Empty), NothingBecause::RateLimited { until, why }));
+            return Ok(Looked::failed(NothingBecause::RateLimited { until, why }));
         }
         Err(TakeFailed::Unanswered { said, why }) => {
             crate::looks::failed(setup, kind.name(), &why);
             let now = setup.clock.now();
             crate::outage::began(setup, &said, now);
-            return Ok((Err(Wait::Empty), NothingBecause::Unanswered { why }));
+            return Ok(Looked::failed(NothingBecause::Unanswered { why }));
         }
         Err(TakeFailed::Tracker(error) | TakeFailed::GithubCall(error)) => {
             crate::looks::failed(setup, kind.name(), &error);
-            return Ok((Err(Wait::Empty), NothingBecause::TakeFailed { error }));
+            return Ok(Looked::failed(NothingBecause::TakeFailed { error }));
         }
     };
     setup.watched.found_nothing =
@@ -970,7 +1028,11 @@ fn take_next(
     let nothing_because = held_elsewhere_until.map_or(NothingBecause::NothingListed, |until| {
         NothingBecause::HeldElsewhere { until }
     });
-    Ok((claimed, nothing_because))
+    Ok(Looked {
+        claimed,
+        nothing_because,
+        found_nothing,
+    })
 }
 
 pub(crate) fn record_pause(setup: &mut Setup<'_>, pause: Option<&Pause>) {
@@ -1049,12 +1111,13 @@ pub fn stops_claiming(
 }
 
 pub fn finishes_waits(setup: &mut Setup<'_>, run: &tracker::Run) -> Result<bool, Error> {
-    let why = stops_claiming(&setup.settings.holder, run, setup.clock.now());
+    let now = setup.clock.now();
+    let why = stops_claiming(&setup.settings.holder, run, now);
     Ok(why == Some(tracker::StopsClaiming::StopTime)
         && !setup.watched.grace.past(run, setup.clock)
         && Tracker::new(setup.store)
             .with_labels(setup.settings.labels.clone())
-            .any_waiting()?)
+            .any_waiting_to_finish(run, now)?)
 }
 
 pub fn expected_length(setup: &Setup<'_>, kind: &str) -> Result<SignedDuration, Error> {

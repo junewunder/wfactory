@@ -19,6 +19,7 @@ use crate::failed_stacks::failures_told;
 use crate::flaky_tests::told_flaky;
 use crate::held_watch::holds_told;
 use crate::incidents::{Incident, IncidentUnit, incidents};
+use crate::keeper_watch::keepers_still_failing;
 use crate::landing_watch::stalls_not_over;
 use crate::lane_waits::{
     LaneWait, PROGRAM_MISSING_ENDED, paused_for_the_missing_program, pauses_started,
@@ -51,6 +52,7 @@ pub enum NewsKind {
     HeldLong,
     PlannedCommandFailed,
     PlannedCommandMissed,
+    KeeperFailing,
     ConflictsAgain,
     Landed,
     Finished,
@@ -87,6 +89,7 @@ impl NewsKind {
         NewsKind::HeldLong,
         NewsKind::PlannedCommandFailed,
         NewsKind::PlannedCommandMissed,
+        NewsKind::KeeperFailing,
         NewsKind::ConflictsAgain,
         NewsKind::Landed,
         NewsKind::Finished,
@@ -115,7 +118,8 @@ impl NewsKind {
             | NewsKind::AllWaitOnTheOwner
             | NewsKind::HeldLong
             | NewsKind::PlannedCommandFailed
-            | NewsKind::PlannedCommandMissed => Tier::Wake,
+            | NewsKind::PlannedCommandMissed
+            | NewsKind::KeeperFailing => Tier::Wake,
             NewsKind::ConflictsAgain
             | NewsKind::Landed
             | NewsKind::Finished
@@ -150,6 +154,7 @@ impl NewsKind {
             NewsKind::HeldLong => "held_long",
             NewsKind::PlannedCommandFailed => "planned_command_failed",
             NewsKind::PlannedCommandMissed => "planned_command_missed",
+            NewsKind::KeeperFailing => "keeper_failing",
             NewsKind::ConflictsAgain => "conflicts_again",
             NewsKind::Landed => "landed",
             NewsKind::Finished => "finished",
@@ -300,6 +305,8 @@ pub struct NewsItem {
     pub output: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub planned_command: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keeper: Option<String>,
     pub says: String,
 }
 
@@ -331,6 +338,7 @@ impl NewsItem {
             failures: None,
             output: None,
             planned_command: None,
+            keeper: None,
             says,
         }
     }
@@ -1098,23 +1106,37 @@ fn read(
         item.planned_command = Some(wrong.command.id);
         items.push(item);
     }
+    for told in keepers_still_failing(conn, after.transition, cursor.transition)? {
+        let mut item = NewsItem::new(
+            NewsKind::KeeperFailing,
+            time("transition", "at", told.at)?,
+            told.says,
+        );
+        item.keeper = Some(told.keeper);
+        items.push(item);
+    }
     items.extend(usage_pauses(conn, &unserved, after, cursor)?);
     items.extend(flaky_tests(conn, after, cursor)?);
     items.extend(folder_waits(conn, after, cursor)?);
     items.extend(conflicts_again(conn, after, cursor)?);
-    let ended: Vec<(i64, i64)> = conn
-        .prepare("SELECT id, ended_at FROM run WHERE ended_at > ?1 AND ended_at <= ?2")?
+    let ended: Vec<(i64, i64, bool)> = conn
+        .prepare("SELECT id, ended_at, out_of_work_at IS NOT NULL FROM run WHERE ended_at > ?1 AND ended_at <= ?2")?
         .query_map(params![after.at, cursor.at], |row| {
-            Ok((row.get(0)?, row.get(1)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?
         .collect::<Result<_, _>>()?;
-    for (run, at) in ended {
+    for (run, at, out_of_work) in ended {
+        let ended = if out_of_work {
+            "ran out of work and ended"
+        } else {
+            "ended"
+        };
         let mut item = NewsItem::new(
             NewsKind::RunEnded,
             time("run", "ended_at", at)?,
             match crate::left::read(conn, RunId(run))? {
-                Some(left) => format!("run {run} ended. {left}"),
-                None => format!("run {run} ended"),
+                Some(left) => format!("run {run} {ended}. {left}"),
+                None => format!("run {run} {ended}"),
             },
         );
         item.run = Some(RunId(run));

@@ -1,7 +1,7 @@
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
 use machines::lane_idle::{Event, State};
-use tracker::{Claim, LabelFilter, QueueCap, RunId, StopsClaiming, Wait};
+use tracker::{Claim, LabelFilter, QueueCap, RunId, Wait};
 
 use crate::Setup;
 use crate::claim_hold::ClaimHolds;
@@ -25,7 +25,7 @@ pub(crate) enum Idles<'w> {
     NothingFits(&'w Wait),
     StopsClaiming {
         run: RunId,
-        why: StopsClaiming,
+        why: &'w str,
     },
     FinishesWaits,
     RunMoves(&'w Wait),
@@ -118,7 +118,7 @@ impl Idles<'_> {
                 )
             ),
             told: match self {
-                Idles::StopsClaiming { why, .. } => Some(why.to_string()),
+                Idles::StopsClaiming { why, .. } => Some(why.to_owned()),
                 Idles::RunMoves(wait) => Some(wait.to_string()),
                 Idles::ClaimsHeld(holds) => {
                     Some(format!("{} until {}", holds.why(), holds.until()))
@@ -173,7 +173,7 @@ impl Idles<'_> {
                 holder,
                 idle_ms,
                 run = run.0,
-                why = %why,
+                why,
                 "lane.stops_claiming"
             ),
             Idles::FinishesWaits => tracing::info!(

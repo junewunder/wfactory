@@ -47,7 +47,7 @@ pub enum TrackerCommand {
         body: Option<String>,
         #[arg(
             long,
-            help = "Which program works the unit, such as unit or review; unit if neither this nor --like is given"
+            help = "Which program works the unit, such as unit or review; a factory refuses a kind it has no program for. If neither this nor --like is given, it is unit, or the factory's only kind if it does not work unit; a factory with several kinds and no unit refuses and lists them"
         )]
         kind: Option<String>,
         #[arg(

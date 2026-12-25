@@ -20,7 +20,7 @@ use crate::providers::{Attempt, CodexShare};
 use crate::splitting::finish_as_split;
 use crate::tell_owner;
 use crate::three_plans::{Asked, Planned, Plans};
-use crate::{PREVIOUS, acceptance, earlier_findings, test_proofs};
+use crate::{PREVIOUS, acceptance, earlier_findings, gate_shown, test_proofs};
 
 const ROUNDS: u32 = 3;
 
@@ -53,6 +53,7 @@ pub struct Passed {
     observed: Observed,
     reviewer: ReviewAsk,
     attempt: Attempt,
+    offers_beside: bool,
     began: Began,
     plans: Option<Plans>,
     earlier_tries: Option<Gathered>,
@@ -69,6 +70,10 @@ impl Passed {
 
     pub fn writer(&self) -> Option<WorkerChoice> {
         self.attempt.writer()
+    }
+
+    pub fn offers_beside(&self) -> bool {
+        self.offers_beside
     }
 
     pub fn gate_result(&self) -> &'static str {
@@ -228,6 +233,7 @@ fn one_try(
     if let Some(plan_first) = &arm.plan_first {
         plan_first.begin(cx, workspace)?;
     }
+    let offers_beside = given.may_offer_beside(cx, workspace, began.assignment.checked_by)?;
     let mut fixes = approach.fixes_asked();
     let mut rounds_left = ROUNDS;
     while rounds_left > 0 {
@@ -236,7 +242,7 @@ fn one_try(
             Some(plans) => plans.before_a_repair(&feedback),
             None => feedback.clone(),
         };
-        let mut ask = given.offers(arm.ask(Session {
+        let ask = arm.ask(Session {
             unit: cx.unit(),
             attempt: cx.attempt(),
             task: Task::Work {
@@ -250,7 +256,8 @@ fn one_try(
             previous: previous.take(),
             guides_called_for: &began.guides_called_for,
             plans: plans.as_ref(),
-        }));
+        });
+        let mut ask = given.offers(ask, offers_beside);
         ask.read_first.extend(approach.earlier_tries().cloned());
         let mut learned = Learned::default();
         let said = cx.session_until_settled(workspace, &ask, 2)?;
@@ -363,12 +370,22 @@ fn one_try(
             }
         }
         let judge_changes = gather_judge_changes(cx, workspace, &candidate, &mut observed)?;
+        let shown = gate_shown::gather(
+            cx,
+            workspace,
+            &checked,
+            &gate.checks,
+            learned.chosen.is_some(),
+        )?;
         let mut reviewer = ReviewAsk {
             worker: attempt.next_reviewer(cx, workspace)?,
             ..test_proofs::shown_to_the_reviewer(review(at, given, &judge_changes), base_tests)
         };
         approach.tell_the_reviewer(&mut reviewer);
         reviewer.read_first.extend(since_review);
+        if let Some(shown) = shown {
+            gate_shown::tell_the_reviewer(&mut reviewer, shown);
+        }
         let mut asked = reviewer.clone();
         if let Some(chosen) = &learned.chosen {
             asked.prompt = format!("{} {}", asked.prompt, chosen.told_to_the_reviewer());
@@ -403,6 +420,7 @@ fn one_try(
             observed,
             reviewer,
             attempt,
+            offers_beside,
             began,
             plans,
             earlier_tries: approach.earlier_tries().cloned(),

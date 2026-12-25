@@ -122,6 +122,8 @@ pub(crate) const LEFT_RUNNING: &str = left_running!();
 
 pub(crate) const CLAIMABLE: &str = concat!(needs_met!(), " AND NOT ", left_running!());
 
+pub(crate) const TAKES_ITS_DEFAULT: &str = "SELECT id FROM question WHERE resolved_at IS NULL AND default_after_ms IS NOT NULL AND EXISTS (SELECT 1 FROM run WHERE ended_at IS NULL)";
+
 pub(crate) const IN_FLIGHT: &str =
     "state IN ('claimed', 'parking', 'dropping', 'ready_to_land', 'landing', 'recalling')";
 

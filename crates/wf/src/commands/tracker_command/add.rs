@@ -2,9 +2,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use machines::Machine;
 use serde::Serialize;
 use tracker::{Ensured, Need, NewUnit, On, Unit, UnitId};
 
+use super::kinds::{kind_when_none_is_given, refuse_a_kind_with_no_program};
 use super::needs::{need_line, refuse_unregistered_probes};
 use super::units::describe;
 use crate::commands::Call;
@@ -27,6 +29,13 @@ pub(super) fn add(
         .map(|id| call.tracker(|tracker| Ok(tracker.show(id)?.0)))
         .transpose()?;
     let mut filled = given.filled_from(earlier.as_ref())?;
+    let kind = match kind_to_add(filled.kind, call.factory.kinds) {
+        Ok(kind) => kind,
+        Err(refused) => {
+            let open = key.map(|key| kind_open_under(key, call)).transpose()?;
+            open.flatten().ok_or(refused)?
+        }
+    };
     for link in keep_pictures(call.state_dir, pictures)? {
         if !filled.body.is_empty() {
             filled.body.push_str("\n\n");
@@ -36,7 +45,7 @@ pub(super) fn add(
     let new = NewUnit {
         title: &filled.title,
         body: &filled.body,
-        kind: &filled.kind,
+        kind: &kind,
         needs,
         starts_from: start.as_ref().map(|start| start.commit.as_str()),
         payload: filled.payload.as_ref(),
@@ -69,12 +78,29 @@ pub(super) fn add(
                 key: key.map(str::to_owned),
                 like: earlier.map(|earlier| Earlier::of(earlier, key)),
                 title: filled.title,
-                kind: filled.kind,
+                kind,
                 labels: filled.labels,
                 priority: filled.priority,
             })
         }
     }
+}
+
+fn kind_to_add(named: Option<String>, kinds: Option<&[String]>) -> anyhow::Result<String> {
+    let Some(kind) = named else {
+        return kind_when_none_is_given(kinds).map(str::to_owned);
+    };
+    refuse_a_kind_with_no_program(&kind, kinds)?;
+    Ok(kind)
+}
+
+fn kind_open_under(key: &str, call: Call<'_>) -> anyhow::Result<Option<String>> {
+    let units = call.tracker(|tracker| tracker.list(None))?;
+    Ok(units
+        .into_iter()
+        .filter(|unit| unit.key.as_deref() == Some(key) && !unit.state.is_final())
+        .max_by_key(|unit| unit.id)
+        .map(|unit| unit.kind))
 }
 
 fn keep_pictures(state_dir: &Path, files: &[PathBuf]) -> anyhow::Result<Vec<String>> {

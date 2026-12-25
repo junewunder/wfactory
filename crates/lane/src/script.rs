@@ -12,6 +12,12 @@ impl Worker for Script {
         command.map_or(finished, |command| self.command == command)
     }
 
+    fn program(&self) -> Option<&str> {
+        let program = self.command.first()?;
+        let in_the_work_tree = program.contains('/') && Path::new(program).is_relative();
+        (!in_the_work_tree).then_some(program)
+    }
+
     fn command(&self, _prompt: &str, _env: &SessionEnv) -> Vec<String> {
         self.command.clone()
     }
@@ -49,5 +55,21 @@ mod tests {
         };
         assert_eq!(script.command("the prompt", &env), ["./agent.sh", "--fast"]);
         assert_eq!(script.read(Path::new("/nowhere")), Default::default());
+    }
+
+    #[test]
+    fn a_script_names_its_program_unless_only_the_work_tree_holds_it() {
+        for (command, named) in [
+            (vec!["agent", "--fast"], Some("agent")),
+            (vec!["/opt/agent"], Some("/opt/agent")),
+            (vec!["./agent.sh"], None),
+            (vec!["tools/agent.sh"], None),
+            (vec![], None),
+        ] {
+            let script = Script {
+                command: command.into_iter().map(String::from).collect(),
+            };
+            assert_eq!(script.program(), named, "{script:?}");
+        }
     }
 }

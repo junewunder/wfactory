@@ -17,7 +17,7 @@ pub const RUN_AGAIN_STEP: &str = "pull_request_run_again";
 #[derive(Clone)]
 pub(crate) struct RunsAgain(Arc<ChoosesChecks>);
 
-type ChoosesChecks = dyn Fn(&Path, &str) -> Vec<Check> + Send + Sync;
+type ChoosesChecks = dyn Fn(&Path, &str, &[Check]) -> Vec<Check> + Send + Sync;
 
 #[derive(Serialize)]
 struct RunAgainInput<'a> {
@@ -27,7 +27,7 @@ struct RunAgainInput<'a> {
 impl Cx<'_> {
     pub fn run_again_what_failed(
         &mut self,
-        choose: impl Fn(&Path, &str) -> Vec<Check> + Send + Sync + 'static,
+        choose: impl Fn(&Path, &str, &[Check]) -> Vec<Check> + Send + Sync + 'static,
     ) {
         self.runs_again = Some(RunsAgain(Arc::new(choose)));
     }
@@ -64,7 +64,7 @@ impl Cx<'_> {
         let commit = candidate.commit();
         let failed: Vec<Check> =
             self.step(RUN_AGAIN_STEP, &RunAgainInput { commit }, |cx, _| {
-                let failed = choose(&workspace.path, &failure);
+                let failed = choose(&workspace.path, &failure, checks);
                 let names: Vec<&str> = failed.iter().map(Check::name).collect();
                 tracing::info!(
                     name: "pull_request.runs_again_what_failed",

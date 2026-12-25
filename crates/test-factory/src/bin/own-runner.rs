@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use os::{HeldFolder, JobName, JobSpec, Observed};
 use test_services::Scripted;
-use wf::{Cx, Factory, Outcome, Run, SignedDuration, Stop, Unit};
+use wf::{Cx, Factory, Outcome, Run, Script, SignedDuration, Stop, Unit};
 
 const STARTS_ENV: &str = "WF_TEST_STARTS";
 const BUILD_FOLDER: &str = "the-build-folder";
@@ -64,6 +64,9 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     Factory::new("own-runner")
+        .worker(Script {
+            command: vec![String::from("true")],
+        })
         .program("unit", works_nothing)
         .owner_job(Run {
             name: String::from("build"),

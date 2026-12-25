@@ -24,6 +24,7 @@ const LANDING_STOPPED: &str = "landing_stopped";
 const MACHINE_OVERLOADED: &str = "machine_overloaded";
 const STRANDED: &str = "stranded:";
 const SIGN_IN_REFUSED: &str = "sign_in:";
+const KEEPER_FAILING: &str = "keeper_failing:";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Fault {
@@ -37,6 +38,7 @@ impl Fault {
         self.key == LOW_DISK
             || self.key.starts_with(STRANDED)
             || self.key.starts_with(SIGN_IN_REFUSED)
+            || self.key.starts_with(KEEPER_FAILING)
     }
 }
 
@@ -60,6 +62,8 @@ pub(super) struct Evidence {
     overload: Option<tracker::Overload>,
     pub(super) messages_not_taken: Option<tracker::MessagesNotTaken>,
     pub(super) lane_claims: Option<LaneClaims>,
+    failing_keepers: Vec<Fault>,
+    keepers_not_judged: Vec<String>,
 }
 
 impl Evidence {
@@ -111,7 +115,12 @@ impl Evidence {
         };
         let stranded = owner.stranded_run.as_ref().map(|s| s.run.0);
         let disk_unread = matches!(disk, jobs::DiskSpace::Unknown { .. });
-        let previous = if owner.low_disk || disk_unread || stranded.is_some() {
+        let failing_keepers = lane::failing_keepers(os, now).ok();
+        let previous = if owner.low_disk
+            || disk_unread
+            || stranded.is_some()
+            || failing_keepers.is_none()
+        {
             last_observation(store).unwrap_or_else(|error| {
                 tracing::warn!(name: "status.observation_unread", why = %error, "status.observation_unread");
                 Observation::default()
@@ -131,8 +140,27 @@ impl Evidence {
         } else {
             low_since
         };
+        let own_keeper = crate::up::keeper_name(store)?;
+        let mut keepers_not_judged = Vec::new();
+        let failing_keepers: Vec<Fault> = match failing_keepers {
+            Some(failing) => failing
+                .iter()
+                .filter(|keeper| stranded.is_none() || keeper.name != own_keeper)
+                .map(keeper_failing)
+                .collect(),
+            None => {
+                keepers_not_judged = previous.keepers_failing;
+                Vec::new()
+            }
+        };
+        let last_keepers_failing: Vec<&String> = failing_keepers
+            .iter()
+            .map(|fault| &fault.key)
+            .chain(&keepers_not_judged)
+            .collect();
         tracing::info!(
             name: "status.observed",
+            keepers_failing = serde_json::to_string(&last_keepers_failing)?,
             low_since = last_low_since.map(|at| at.to_string()),
             stranded,
             stranded_since = stranded_since.map(|at| at.to_string()),
@@ -159,6 +187,8 @@ impl Evidence {
             overload,
             messages_not_taken: None,
             lane_claims,
+            failing_keepers,
+            keepers_not_judged,
         })
     }
 }
@@ -264,6 +294,13 @@ struct Observation {
     low_since: Option<Timestamp>,
     stranded: Option<i64>,
     stranded_since: Option<Timestamp>,
+    #[serde(default, deserialize_with = "keys_in_a_field")]
+    keepers_failing: Vec<String>,
+}
+
+fn keys_in_a_field<'de, D: serde::Deserializer<'de>>(field: D) -> Result<Vec<String>, D::Error> {
+    let keys = String::deserialize(field)?;
+    serde_json::from_str(&keys).map_err(serde::de::Error::custom)
 }
 
 fn last_observation(store: &Store) -> anyhow::Result<Observation> {
@@ -319,18 +356,19 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
     faults.extend(evidence.overload.as_ref().map(machine_overloaded));
     faults.extend(evidence.messages_not_taken.as_ref().map(messages_not_taken));
     faults.extend(evidence.outlasting.iter().cloned());
+    faults.extend(evidence.failing_keepers.iter().cloned());
     faults
 }
 
-pub(super) fn not_judged(status: &Status) -> Vec<&'static str> {
+pub(super) fn not_judged(status: &Status) -> Vec<String> {
     let work_unread = status.queue.not_all_read;
-    let mut keys = Vec::new();
+    let mut keys = status.evidence.keepers_not_judged.clone();
     if matches!(status.disk, jobs::DiskSpace::Unknown { .. }) && status.evidence.low_since.is_none()
     {
-        keys.push(LOW_DISK);
+        keys.push(LOW_DISK.to_owned());
     }
     if work_unread && idle_since(status).is_some() && idle_with_work(status).is_none() {
-        keys.push(IDLE_WITH_WORK);
+        keys.push(IDLE_WITH_WORK.to_owned());
     }
     if work_unread
         && run_with_an_idle_lane(status).is_some()
@@ -339,12 +377,12 @@ pub(super) fn not_judged(status: &Status) -> Vec<&'static str> {
             .factory_holds_since
             .is_some_and(|since| idles_too_long(status, since))
     {
-        keys.push(FACTORY_HOLD);
+        keys.push(FACTORY_HOLD.to_owned());
     }
     if work_unread
         && run_that_needs_a_queue(status).is_some_and(|run| status.lanes_that_claim(run) > 0)
     {
-        keys.push(QUEUE_SHORT);
+        keys.push(QUEUE_SHORT.to_owned());
     }
     keys
 }
@@ -721,6 +759,14 @@ fn messages_not_taken(not_taken: &tracker::MessagesNotTaken) -> Fault {
             not_taken.why,
             tracker::LONGEST_MESSAGE_PAUSE.as_mins()
         ),
+    }
+}
+
+fn keeper_failing(keeper: &lane::FailingKeeper) -> Fault {
+    Fault {
+        key: format!("{KEEPER_FAILING}{}", keeper.name),
+        since: keeper.since,
+        reason: keeper.says_with_its_last_output(),
     }
 }
 

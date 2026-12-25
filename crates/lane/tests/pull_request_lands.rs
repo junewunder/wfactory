@@ -793,20 +793,28 @@ fn a_merge_github_queues_is_waited_for_until_github_makes_it() {
     std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
     std::fs::write(gh.state.join("queue_merge"), "").unwrap();
     harness.plan(SessionPlan::done("hello, world"));
-    let settled = lane.work(Mode::UntilEmpty);
-    assert!(
-        matches!(settled.last().unwrap().ended, Err(Stop::Suspended { .. })),
-        "{settled:?}"
-    );
-    assert!(gh.pr(1).join("queued").exists());
-    assert_eq!(
-        waits_on(&harness, id),
-        on_pull_request(&harness, id, OWNER_PR_PROBE, 1, &gh.head_of(1))
-    );
-    gh.owner_merges(1, "--squash");
-    harness.clock.advance(EVERY);
-    let settled = lane.work(Mode::UntilEmpty);
-    let Ok(Outcome::Landed(landed)) = &settled[0].ended else {
+    let polls_in_the_queue = Cell::new(0);
+    let merges_on_the_third = |_: &mut Store| {
+        if gh.pr(1).join("queued").exists() {
+            polls_in_the_queue.set(polls_in_the_queue.get() + 1);
+        }
+        if polls_in_the_queue.get() == 3 {
+            assert_eq!(
+                waits_on(&harness, id),
+                on_pull_request(&harness, id, OWNER_PR_PROBE, 1, &gh.head_of(1))
+            );
+            gh.owner_merges(1, "--squash");
+        }
+        Between::NothingDue
+    };
+    let settled = lane
+        .work_with(
+            Mode::UntilEmpty,
+            harness.clock.as_ref(),
+            &merges_on_the_third,
+        )
+        .unwrap();
+    let Ok(Outcome::Landed(landed)) = &settled.last().unwrap().ended else {
         panic!("{settled:?}");
     };
     assert_eq!(landed.commit(), gh.merge_commit(1));

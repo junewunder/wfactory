@@ -19,6 +19,7 @@ pub type ProbeCheck = Arc<dyn Fn(&str) -> Result<Probing, String> + Send + Sync>
 pub enum Probing {
     Met { detail: String },
     NotYet { why: String },
+    GoesOn { why: String },
 }
 
 impl From<Option<String>> for Probing {
@@ -66,7 +67,8 @@ pub fn waits_on_the_owner(name: &str) -> bool {
     name.starts_with(OWNER_PROBE_PREFIX)
 }
 
-pub(crate) const OWNER_PROBE: &str = "substr(name, 1, 6) = 'owner-'";
+pub(crate) const ONLY_THE_OWNER_MEETS: &str =
+    "(substr(name, 1, 6) = 'owner-' AND goes_on IS NOT 1)";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProbeRan {
@@ -181,6 +183,27 @@ pub(crate) fn probed(conn: &Connection, name: &str, arg: &str) -> Result<Probed,
     }
 }
 
+pub(crate) fn goes_on_without_the_owner(
+    conn: &Connection,
+    name: &str,
+    arg: &str,
+) -> Result<bool, Error> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM probe WHERE name = ?1 AND arg = ?2 AND goes_on = 1)",
+        params![name, arg],
+        |row| row.get(0),
+    )?)
+}
+
+pub(crate) fn was_ever_answered(conn: &Connection, name: &str, arg: &str) -> Result<bool, Error> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM probe WHERE name = ?1 AND arg = ?2
+           AND (met_at IS NOT NULL OR id IN (SELECT probe FROM probe_answer)))",
+        params![name, arg],
+        |row| row.get(0),
+    )?)
+}
+
 fn due(probed: &Probed, every: SignedDuration, now: Timestamp) -> bool {
     match probed {
         Probed::Met { .. } => false,
@@ -256,9 +279,12 @@ fn record(
     now: Timestamp,
 ) -> Result<Probed, Error> {
     let at = now.as_millisecond();
+    let goes_on = matches!(said, Ok(Probing::GoesOn { .. }));
     let (met_at, detail, error, why) = match said {
         Ok(Probing::Met { detail }) => (Some(at), Some(detail), None, None),
-        Ok(Probing::NotYet { why }) => (None, None, None, Some(why).filter(|why| !why.is_empty())),
+        Ok(Probing::NotYet { why } | Probing::GoesOn { why }) => {
+            (None, None, None, Some(why).filter(|why| !why.is_empty()))
+        }
         Err(error) => {
             let error = match error.is_empty() {
                 true => "it said nothing",
@@ -269,10 +295,11 @@ fn record(
         }
     };
     let recorded = conn.execute(
-        "INSERT INTO probe (name, arg, checked_at, error, met_at, detail, why) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT (name, arg) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error, met_at = excluded.met_at, detail = excluded.detail, why = excluded.why
+        "INSERT INTO probe (name, arg, checked_at, error, met_at, detail, why, goes_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT (name, arg) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error, met_at = excluded.met_at, detail = excluded.detail, why = excluded.why,
+           goes_on = CASE WHEN excluded.error IS NULL THEN excluded.goes_on ELSE probe.goes_on END
          WHERE probe.met_at IS NULL",
-        params![name, arg, at, error, met_at, detail, why],
+        params![name, arg, at, error, met_at, detail, why, goes_on],
     )?;
     if recorded > 0 && error.is_none() {
         conn.execute(KEEP_AN_ANSWER_THAT_DIFFERS, params![name, arg, at, why])?;
@@ -410,14 +437,14 @@ impl<'store> Probes<'store> {
 
 #[cfg(test)]
 mod tests {
-    use super::{OWNER_PROBE, OWNER_PROBE_PREFIX};
+    use super::{ONLY_THE_OWNER_MEETS, OWNER_PROBE_PREFIX};
 
     #[test]
     fn the_sql_for_an_owner_probe_matches_its_prefix() {
         assert_eq!(
-            OWNER_PROBE,
+            ONLY_THE_OWNER_MEETS,
             format!(
-                "substr(name, 1, {}) = '{OWNER_PROBE_PREFIX}'",
+                "(substr(name, 1, {}) = '{OWNER_PROBE_PREFIX}' AND goes_on IS NOT 1)",
                 OWNER_PROBE_PREFIX.len()
             )
         );

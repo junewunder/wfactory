@@ -17,6 +17,7 @@ mod call_refused;
 mod check;
 mod check_again;
 mod check_answer;
+mod checks_ran;
 mod claim_hold;
 mod claude;
 mod claude_calls;
@@ -34,6 +35,7 @@ mod env_files;
 mod error;
 mod failed_at;
 mod failed_check_steps;
+mod failing_keepers;
 mod fence;
 mod files_copy;
 mod files_here;
@@ -145,6 +147,7 @@ mod undo;
 mod unit_refs;
 mod unit_time;
 mod unlanded;
+mod unread;
 mod usage;
 mod verified;
 mod wait;
@@ -200,6 +203,7 @@ pub use crate::check_again::{
     check_pause_after, no_verdict_in,
 };
 pub use crate::check_answer::CheckAnswer;
+pub use crate::checks_ran::{CheckRan, RanAs, checks_ran};
 pub use crate::claim_hold::{
     CLAIM_HOLD_DIR, ClaimHold, ClaimHolds, ClaimsHeld, LAST_LOOK_TAKES, OutsideHours,
     THE_MOVE_TAKES, claim_holds, claims_last_held_at,
@@ -224,6 +228,9 @@ pub use crate::env_files::secrets_near;
 pub use crate::error::Error;
 pub use crate::failed_at::{FailedAt, failed_at};
 pub use crate::failed_check_steps::{FailedCheckStep, failed_check_steps};
+pub use crate::failing_keepers::{
+    FailingKeeper, KEEPER_RESTARTS_THAT_SHOW_A_FAILURE, KEEPER_RUNS_WELL_AFTER, failing_keepers,
+};
 pub use crate::fence::{
     CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, ClosingFrom, Drafts, FENCE_ROUNDS, Looked,
     YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,

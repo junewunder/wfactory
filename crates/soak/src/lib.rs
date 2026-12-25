@@ -35,7 +35,6 @@ pub use landed::{Remote, unchecked_landings};
 pub use plan::{Number, Plan};
 pub use promises::breaches;
 pub use report::{Ended, Report};
-pub use rig::scripted_worker;
 pub use solutions::functions;
 
 use fault::Run;

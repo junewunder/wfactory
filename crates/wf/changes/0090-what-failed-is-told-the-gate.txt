@@ -1,0 +1,2 @@
+What changed: the function given to Cx::run_again_what_failed takes a third argument, the checks the gate runs on that head anyway. With it a factory leaves out a test that a check of its gate already runs under another name. A check equal to one of the gate's is still added only once.
+What to do: Take the third argument in that function, as in |tree, failure, _| where the gate does not matter.

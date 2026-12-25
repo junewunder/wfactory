@@ -1,4 +1,5 @@
-use std::io::IsTerminal;
+use std::io::{ErrorKind, IsTerminal, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
@@ -16,6 +17,8 @@ use crate::steps::Steps;
 
 pub const STATE_DIR_NAME: &str = ".wf";
 pub const LOG_FILE: &str = "log.db";
+pub const IGNORE_FILE: &str = ".gitignore";
+const READABLE_BY_ALL: u32 = 0o644;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Verbosity {
@@ -89,7 +92,28 @@ pub fn resolve_state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> 
 
 pub fn create_state_dir(dir: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)
-        .with_context(|| format!("cannot create the state directory {}", dir.display()))
+        .with_context(|| format!("cannot create the state directory {}", dir.display()))?;
+    if let Err(error) = keep_out_of_git(dir) {
+        crate::output::state_dir_not_ignored(&dir.join(IGNORE_FILE), &error);
+    }
+    Ok(())
+}
+
+fn keep_out_of_git(dir: &Path) -> std::io::Result<()> {
+    let is_there = |name: &str| dir.join(name).symlink_metadata().is_ok();
+    let is_the_top_of_a_checkout = is_there(".git");
+    if is_the_top_of_a_checkout || is_there(IGNORE_FILE) {
+        return Ok(());
+    }
+    let mut whole = tempfile::Builder::new()
+        .prefix(IGNORE_FILE)
+        .permissions(std::fs::Permissions::from_mode(READABLE_BY_ALL))
+        .tempfile_in(dir)?;
+    whole.write_all(lane::IGNORES_ITSELF_AND_ALL_IT_HOLDS.as_bytes())?;
+    match whole.persist_noclobber(dir.join(IGNORE_FILE)) {
+        Err(error) if error.error.kind() != ErrorKind::AlreadyExists => Err(error.error),
+        _ => Ok(()),
+    }
 }
 
 pub fn state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> {
@@ -585,6 +609,14 @@ mod tests {
         let resolved = super::resolve_state_dir(Some(&wanted)).unwrap();
         assert_eq!(resolved, wanted);
         assert!(wanted.is_dir());
+    }
+
+    #[test]
+    fn a_state_dir_that_is_the_top_of_a_checkout_does_not_make_git_ignore_the_checkout() {
+        let temp = tempfile::tempdir().unwrap();
+        git(temp.path(), &["init", "-q"]);
+        super::create_state_dir(temp.path()).unwrap();
+        assert!(!temp.path().join(super::IGNORE_FILE).exists());
     }
 
     fn git(dir: &std::path::Path, args: &[&str]) {

@@ -6,6 +6,7 @@ pub const RED_BASE: &str = "WFACTORY_RED_BASE";
 const STRICT: &str = "strict";
 const COMPARE: &str = "compare";
 const FAILED_TESTS: &str = r"^failed test: (.+)$";
+const FAILED_TESTS_AND_REFUSED_FILES: &str = r"^(?:failed test|refused): (.+)$";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -42,13 +43,17 @@ impl Mode {
     fn red_base(self) -> Result<RedBase, String> {
         match self {
             Mode::Strict => Ok(RedBase::Strict),
-            Mode::Compare => failed_tests().map(RedBase::Compare),
+            Mode::Compare => names(FAILED_TESTS_AND_REFUSED_FILES).map(RedBase::Compare),
         }
     }
 }
 
 pub fn failed_tests() -> Result<FailureNames, String> {
-    FailureNames::new(FAILED_TESTS).map_err(|error| error.to_string())
+    names(FAILED_TESTS)
+}
+
+fn names(pattern: &str) -> Result<FailureNames, String> {
+    FailureNames::new(pattern).map_err(|error| error.to_string())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +125,19 @@ mod tests {
         let mut added = named(TWO_FAILED)?;
         added.retain(|name| !base.contains(name));
         assert_eq!(added, [SECOND]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_refused_beside_a_test_that_fails_at_the_base_is_new_and_only_tests_can_be_run_by_name()
+    -> wf::anyhow::Result<()> {
+        let refused = "a/tests/a.rs: started 13 services, and its number is 4";
+        let output = TWO_FAILED.replace("2 failed:", "3 failed:") + "refused: " + refused + "\n";
+        let mut added = named(&output)?;
+        added.retain(|name| ![FIRST, SECOND].contains(&name.as_str()));
+        assert_eq!(added, [refused]);
+        let run_by_name = failed_tests().map_err(wf::anyhow::Error::msg)?;
+        assert_eq!(run_by_name.named_in(output.as_bytes())?, [FIRST, SECOND]);
         Ok(())
     }
 

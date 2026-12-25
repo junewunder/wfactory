@@ -68,6 +68,7 @@ impl Factory {
             hook(&mut hand)
         };
         let file_build = |file: &Path| os::Build::of_program_to_start(file);
+        let reads_briefly = crate::up::systemd().with_read_limits(crate::status::SERVICE_READS);
         let mut keeper = lane::Keeper::new(
             &mut store,
             &os,
@@ -90,8 +91,10 @@ impl Factory {
             }
         })
         .passing_on(environment);
+        if os::job_runner().runner_name() == os::SERVICE_MANAGER {
+            keeper = keeper.watching_keepers_of(&reads_briefly);
+        }
         let service = crate::up::keeper_name(&down_store)?;
-        let reads_briefly = crate::up::systemd().with_read_limits(crate::status::SERVICE_READS);
         let mut courier = match &self.sends_messages_with {
             Some(sender) => Some(
                 crate::up::Courier::new(

@@ -125,6 +125,7 @@ mod tests {
                         took: Duration::from_secs(seconds),
                         used: Duration::ZERO,
                         counts_its_jobs: true,
+                        services: None,
                         silences: Vec::new(),
                     }
                 })

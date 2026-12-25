@@ -55,7 +55,7 @@ const ENTRIES: &[Entry] = &[
     },
     Entry {
         command: "cargo install --path examples/toy",
-        readme_says: "puts toy and toy-seed on the PATH",
+        readme_says: "puts toy, toy-seed and toy-worker on the PATH",
         offline: the_built_toy_goes_on_the_path,
     },
     Entry {
@@ -69,7 +69,7 @@ const ENTRIES: &[Entry] = &[
         offline: the_stranger_moves,
     },
     Entry {
-        command: "toy lane --name a",
+        command: "TOY_WORKER=toy-worker toy lane --name a",
         readme_says: "in one terminal",
         offline: the_lane_hands_off_every_function,
     },
@@ -82,6 +82,11 @@ const ENTRIES: &[Entry] = &[
         command: "toy status",
         readme_says: "units claimed, queued, done",
         offline: status_shows_every_function_done,
+    },
+    Entry {
+        command: "toy tracker show 1",
+        readme_says: "one unit's history: a failed check, the repair, the landing",
+        offline: every_unit_landed_after_one_failed_check,
     },
 ];
 
@@ -161,7 +166,6 @@ struct Stranger {
     home: PathBuf,
     factory_repo: PathBuf,
     here: PathBuf,
-    worker: PathBuf,
 }
 
 impl Stranger {
@@ -170,8 +174,7 @@ impl Stranger {
         let root = dir.path().canonicalize().unwrap();
         let home = root.join("home");
         let factory_repo = root.join("factory");
-        let script = root.join("script");
-        for made in [&home, &script, &factory_repo.join("examples/toy")] {
+        for made in [&home, &factory_repo.join("examples/toy")] {
             std::fs::create_dir_all(made).unwrap();
         }
         std::fs::write(factory_repo.join("examples/toy/Cargo.toml"), "").unwrap();
@@ -181,7 +184,6 @@ impl Stranger {
             home,
             factory_repo,
             here: root.clone(),
-            worker: soak::scripted_worker(&script, &[]).unwrap(),
             root,
         }
     }
@@ -195,7 +197,13 @@ impl Stranger {
             .map_or_else(|| PathBuf::from(word), |below| self.root.join(below))
     }
 
-    fn run(&self, program: &Path, args: &[&str], dir: &Path) -> Result<String, String> {
+    fn run(
+        &self,
+        program: &Path,
+        args: &[&str],
+        dir: &Path,
+        set: &[(&str, &str)],
+    ) -> Result<String, String> {
         let mut path = vec![self.bin()];
         path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
         let mut command = command_in_world("timeout", &self.root);
@@ -215,11 +223,16 @@ impl Stranger {
             .env("HOME", &self.home)
             .env(toy::POLL_MS_ENV, "100")
             .env(toy::IDLE_MS_ENV, "100")
-            .env("TOY_WORKER", &self.worker);
+            .envs(set.iter().copied());
         printed(&mut command)
     }
 
     fn run_installed(&self, words: &[&str], added: &[&str]) -> Result<String, String> {
+        let set: Vec<(&str, &str)> = words
+            .iter()
+            .map_while(|word| word.split_once('='))
+            .collect();
+        let words = &words[set.len()..];
         let program = self.bin().join(words[0]);
         if !program.exists() {
             return Err(format!(
@@ -227,7 +240,7 @@ impl Stranger {
                 words[0]
             ));
         }
-        self.run(&program, &[&words[1..], added].concat(), &self.here)
+        self.run(&program, &[&words[1..], added].concat(), &self.here, &set)
     }
 
     fn run_as_the_factory(&self, args: &[&str]) -> Result<String, String> {
@@ -235,6 +248,7 @@ impl Stranger {
             Path::new(env!("CARGO_BIN_EXE_toy")),
             args,
             &self.factory_repo,
+            &[],
         )
     }
 }
@@ -401,7 +415,7 @@ fn the_built_toy_goes_on_the_path(stranger: &mut Stranger, words: &[&str]) -> Re
             symlink(built.join(name), stranger.bin().join(name)).unwrap();
         }
     }
-    for name in ["toy", "toy-seed"] {
+    for name in ["toy", "toy-seed", "toy-worker"] {
         ensure(stranger.bin().join(name).is_file(), || {
             format!("{path} installs no {name}")
         })?;
@@ -444,6 +458,13 @@ fn the_lane_hands_off_every_function(
     stranger: &mut Stranger,
     words: &[&str],
 ) -> Result<(), String> {
+    let worker = words
+        .iter()
+        .find_map(|word| word.strip_prefix("TOY_WORKER="))
+        .ok_or("it names no TOY_WORKER, so its sessions would need a model")?;
+    ensure(stranger.bin().join(worker).is_file(), || {
+        format!("cargo install puts no binary named {worker} on the PATH")
+    })?;
     let said = stranger.run_installed(words, &["--until-empty"])?;
     let handed_off = said.matches(": handed off candidate ").count();
     ensure(handed_off == toy::FUNCTIONS.len(), || {
@@ -485,6 +506,44 @@ fn status_shows_every_function_done(stranger: &mut Stranger, words: &[&str]) -> 
     })
 }
 
+fn every_unit_landed_after_one_failed_check(
+    stranger: &mut Stranger,
+    words: &[&str],
+) -> Result<(), String> {
+    let shown = stranger.run_installed(words, &[])?;
+    ensure(
+        shown.contains("check tests: fail") && shown.contains("landing --land--> done"),
+        || format!("it shows no failed check and landing:\n{shown}"),
+    )?;
+    for unit in 1..=toy::FUNCTIONS.len() {
+        let unit = unit.to_string();
+        let shown = stranger.run_installed(&["toy", "--json", "tracker", "show", &unit], &[])?;
+        let shown: Value = serde_json::from_str(&shown).unwrap();
+        let judged: Vec<&str> = shown["last_attempt"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|step| step["check"] == "tests")
+            .map(|step| step["ended"].as_str().unwrap())
+            .collect();
+        let events: Vec<&str> = shown["transitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|transition| transition["event"].as_str().unwrap())
+            .collect();
+        ensure(
+            judged == ["fail", "pass"] && events == ["claim", "hand_off", "take", "land"],
+            || {
+                format!(
+                    "unit {unit} is to fail its tests once, pass them and land, and they said {judged:?} and it went through {events:?}"
+                )
+            },
+        )?;
+    }
+    Ok(())
+}
+
 fn split(command: &str) -> Vec<&str> {
     command.split_whitespace().collect()
 }
@@ -511,6 +570,24 @@ fn the_readme_counts_the_functions_the_toy_has() {
         assert!(
             prose.contains(&claim),
             "toy::FUNCTIONS holds {count}, and README.md does not say \"{claim}\""
+        );
+    }
+}
+
+#[test]
+fn a_readme_paragraph_that_starts_a_lane_starts_a_lander_too() {
+    let starting_a_lane: Vec<&str> = README
+        .split("\n\n")
+        .filter(|paragraph| paragraph.contains("`toy lane "))
+        .collect();
+    assert!(
+        !starting_a_lane.is_empty(),
+        "no paragraph of README.md starts `toy lane`: remove this test if the live walkthrough is gone"
+    );
+    for paragraph in starting_a_lane {
+        assert!(
+            paragraph.contains("`toy lander`"),
+            "a lane only hands units off, so nothing lands here: say to start `toy lander` in the same repo in\n{paragraph}"
         );
     }
 }
@@ -580,9 +657,19 @@ fn an_entry_edited_along_with_the_readme_still_fails_on_a_flag_or_binary_that_is
             "no binary named toy-sow",
         ),
         ("cd /tmp/toy/repo", "cd /tmp/gone/repo", "/tmp/gone/repo"),
-        ("toy lane --name a", "toy lane --gone a", "--gone"),
+        (
+            "TOY_WORKER=toy-worker toy lane --name a",
+            "TOY_WORKER=toy-worker toy lane --gone a",
+            "--gone",
+        ),
+        (
+            "TOY_WORKER=toy-worker toy lane --name a",
+            "TOY_WORKER=toy-model toy lane --name a",
+            "no binary named toy-model",
+        ),
         ("toy lander", "toy lands", "lands"),
         ("toy status", "toy status --gone", "--gone"),
+        ("toy tracker show 1", "toy tracker shown 1", "shown"),
     ] {
         let said = (entry_of(command).offline)(&mut stranger, &split(edited)).unwrap_err();
         assert!(said.contains(why), "`{edited}`: {said}");

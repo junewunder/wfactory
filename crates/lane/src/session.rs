@@ -800,6 +800,9 @@ pub trait Worker {
     fn plan(&self) -> Option<crate::Plan> {
         None
     }
+    fn program(&self) -> Option<&str> {
+        None
+    }
     fn sign_in(
         &self,
         _dir: &Path,

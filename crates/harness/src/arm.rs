@@ -305,7 +305,7 @@ impl Arm {
         let mut arm = self.clone();
         arm.checked_by = by;
         if by == CheckedBy::ChosenTests {
-            arm.checks = vec![chosen_tests::but_tests()];
+            arm.checks = vec![chosen_tests::but_tests(), chosen_tests::beside()];
             for rule in chosen_tests::RULES_OF_THE_WHOLE_CHECK {
                 arm.rules.take_away(rule);
             }

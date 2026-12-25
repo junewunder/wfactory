@@ -19,8 +19,9 @@ fn factory(state_dir: &Path, trial: &str) -> Command {
 }
 
 fn open_a_session(state_dir: &Path, trial: &str) {
+    let kind = if trial == "on" { "trial" } else { "issue" };
     for args in [
-        &["tracker", "add", "say hello"][..],
+        &["tracker", "add", "say hello", "--kind", kind][..],
         &["tracker", "claim", "--holder", "lane"],
     ] {
         let ran = factory(state_dir, trial).args(args).output().unwrap();

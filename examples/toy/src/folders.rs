@@ -113,6 +113,29 @@ def tidy_names(folder, apply=False):
     wrong: &[
         Wrong {
             implementation: Implementation {
+                name: "never applies",
+                code: r#"import os
+
+
+def tidy_names(folder, apply=False):
+    taken = set(os.listdir(folder))
+    renames = []
+    for old in sorted(taken):
+        if " " not in old or not os.path.isfile(os.path.join(folder, old)):
+            continue
+        new = old.replace(" ", "_")
+        if new in taken:
+            raise FileExistsError(new)
+        taken.add(new)
+        renames.append((old, new))
+    return renames
+"#,
+            },
+            mistake: "It lists the renames and never makes them, even when apply is true.",
+            own_tests: OwnTests::Catch,
+        },
+        Wrong {
+            implementation: Implementation {
                 name: "writes in preview",
                 code: r#"import os
 

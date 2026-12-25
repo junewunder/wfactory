@@ -15,7 +15,7 @@ pub(crate) struct Given<'a> {
 pub(crate) struct Filled {
     pub(crate) title: String,
     pub(crate) body: String,
-    pub(crate) kind: String,
+    pub(crate) kind: Option<String>,
     pub(crate) payload: Option<Value>,
     pub(crate) labels: Vec<String>,
     pub(crate) priority: i64,
@@ -26,10 +26,10 @@ impl Given<'_> {
         if let Some(earlier) = earlier {
             refuse_an_issue(earlier)?;
         }
-        let text = |given: Option<&str>, kept: fn(&Unit) -> &String, otherwise: &str| {
+        let text = |given: Option<&str>, kept: fn(&Unit) -> &String| {
             given
                 .or(earlier.map(|earlier| kept(earlier).as_str()))
-                .unwrap_or(otherwise)
+                .unwrap_or_default()
                 .to_owned()
         };
         let mut labels = earlier.map_or_else(Vec::new, |earlier| earlier.labels.clone());
@@ -39,9 +39,12 @@ impl Given<'_> {
             }
         }
         Ok(Filled {
-            title: text(self.title, |earlier| &earlier.title, ""),
-            body: text(self.body, |earlier| &earlier.body, ""),
-            kind: text(self.kind, |earlier| &earlier.kind, tracker::DEFAULT_KIND),
+            title: text(self.title, |earlier| &earlier.title),
+            body: text(self.body, |earlier| &earlier.body),
+            kind: self
+                .kind
+                .or(earlier.map(|earlier| earlier.kind.as_str()))
+                .map(str::to_owned),
             payload: self
                 .payload
                 .or(earlier.map(|earlier| &earlier.payload))

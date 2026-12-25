@@ -13,6 +13,7 @@ fn main() -> ExitCode {
     let factory = Factory::new("toy")
         .env(LANDING_TESTS_ENV, &landing_tests_bin())
         .built_from("examples/toy/Cargo.toml", env!("CARGO_BIN_NAME"))
+        .requires("python3")
         .program("unit", solve)
         .program(toy::REVIEWED, solve_reviewed)
         .program(toy::GATED_BY_TESTS, solve_gated_by_tests)
@@ -433,12 +434,14 @@ fn solve_behind(
     for _ in 0..rounds {
         let prompt = match &continues {
             None => format!(
-                "Implement the function `{name}` in src/toy/{name}.py.\n\n{}{feedback}",
+                "{} `{name}` in src/toy/{name}.py.\n\n{}{feedback}",
+                toy::ASKS_FOR,
                 unit.body
             ),
             Some(_) => {
                 format!(
-                    "Keep working on the function `{name}` in src/toy/{name}.py.\n\n{}{feedback}",
+                    "{} `{name}` in src/toy/{name}.py.\n\n{}{feedback}",
+                    toy::ASKS_AGAIN_FOR,
                     unit.body
                 )
             }
@@ -617,7 +620,8 @@ fn check_with_a_build(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     })?;
     let ask = Ask {
         prompt: format!(
-            "Implement the function `{name}` in src/toy/{name}.py.\n\n{}",
+            "{} `{name}` in src/toy/{name}.py.\n\n{}",
+            toy::ASKS_FOR,
             unit.body
         ),
         time_limit: SignedDuration::from_mins(15),
@@ -947,7 +951,8 @@ fn write_every_function(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
 
 fn refused(previous: &PreviousRefusal) -> String {
     let mut feedback = format!(
-        "\n\nThe last try did not pass when it was landed ({} so far): {}.",
+        "\n\n{} when it was landed ({} so far): {}.",
+        toy::DID_NOT_PASS,
         match previous.refusals {
             1 => String::from("once"),
             n => format!("{n} times"),
@@ -970,5 +975,5 @@ fn refused(previous: &PreviousRefusal) -> String {
 }
 
 fn failed(findings: &Findings) -> String {
-    format!("\n\nThe last try did not pass: {findings}")
+    format!("\n\n{}: {findings}", toy::DID_NOT_PASS)
 }

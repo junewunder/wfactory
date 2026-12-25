@@ -368,7 +368,7 @@ impl Looks {
     }
 }
 
-pub fn scripted_worker(root: &Path, to_hold: &[String]) -> anyhow::Result<PathBuf> {
+fn scripted_worker(root: &Path, to_hold: &[String]) -> anyhow::Result<PathBuf> {
     let solutions = root.join("solutions");
     std::fs::create_dir_all(&solutions)?;
     std::fs::create_dir_all(root.join("held"))?;

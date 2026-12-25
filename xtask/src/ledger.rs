@@ -65,6 +65,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A keeper that fails is started again after five seconds",
     },
     Promise {
+        name: "a-failing-keeper-is-shown-by-every-factory-on-its-machine",
+        opening: "`status` shows each keeper on the machine that keeps failing",
+    },
+    Promise {
         name: "a-question-waits-for-a-person",
         opening: "A question waits for a person, however long that takes, unless the factory sets `Factory::questions_take_defaults_after`",
     },
@@ -91,6 +95,10 @@ pub const PROMISES: &[Promise] = &[
     Promise {
         name: "outside-its-hours-a-run-starts-no-new-unit",
         opening: "`up --hours 22:00-08:00` has the run's lanes start new units only between those",
+    },
+    Promise {
+        name: "a-run-ends-once-out-of-work-when-told-to",
+        opening: "`up --until-empty` has the run end as after `down` once it is out of work",
     },
     Promise {
         name: "an-attempt-keeps-the-text-it-began-with",
@@ -127,6 +135,10 @@ pub const PROMISES: &[Promise] = &[
     Promise {
         name: "looking-at-every-factory-changes-none",
         opening: "`status --machine`, with no name after it, changes no file of any factory it shows",
+    },
+    Promise {
+        name: "git-ignores-the-state-directory",
+        opening: "Git ignores the state directory",
     },
     Promise {
         name: "a-named-backup-is-whole",

@@ -27,6 +27,7 @@ mod grants;
 mod held_watch;
 mod hours;
 mod incidents;
+mod keeper_watch;
 mod labels;
 mod lander_takes;
 mod landing_watch;
@@ -42,6 +43,7 @@ mod messages;
 mod needs;
 mod news;
 mod opened_sessions;
+mod out_of_work;
 mod outside;
 mod overload_watch;
 mod plan;
@@ -136,6 +138,7 @@ pub use crate::grants::{Grant, Grantable, NotGranted, grants_used};
 pub use crate::held_watch::HELD_LONG;
 pub use crate::hours::{ClaimHours, Closed, Hours};
 pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
+pub use crate::keeper_watch::{KEEPER_PREFIX, KeeperTold, KeeperWatch};
 pub use crate::lander_takes::{HandedToALander, LanderTakes, handed_to_a_lander, scopes_to_land};
 pub use crate::landing_watch::{LandingWatch, StalledLanding, stalled_landing};
 pub use crate::landings::{LandingStep, landings, unanswered_pushes};
@@ -160,6 +163,7 @@ pub use crate::opened_sessions::{
     OpenedSession, OpenedSessionId, OpenedSessions, Reached, ReachedBy, SEEN_WRITTEN_EVERY,
     SILENT_AFTER, ServerWas, opened_session, opened_sessions,
 };
+pub use crate::out_of_work::{Look, OUT_OF_WORK_AFTER, why_it_stops};
 pub use crate::outside::{Outside, UnderKey, last_unit_under, under_key};
 pub use crate::overload_watch::{
     LOAD_READ_EVERY, LOAD_READINGS_KEPT, LOAD_SHOWN_OVER, Load, LoadOver, LoadReading, Overload,

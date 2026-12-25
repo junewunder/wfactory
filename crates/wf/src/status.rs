@@ -706,7 +706,7 @@ pub struct Status {
     pub queue: Queue,
     pub faults: Vec<Fault>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub faults_not_judged: Vec<&'static str>,
+    pub faults_not_judged: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub faults_not_over: Vec<String>,
     #[serde(skip)]

@@ -16,7 +16,7 @@ use tracker::{Acting, HandOff, LanderTakes, OWNER_ACTOR, PlannedCommands, Runs, 
 use super::{Restore, Restored};
 use crate::backup::{ABOUT_FILE, Backup};
 use crate::commands::{DATABASE_FILE, open_store};
-use crate::logging::LOG_FILE;
+use crate::logging::{IGNORE_FILE, LOG_FILE};
 use crate::output::Render;
 
 const HALF_AN_HOUR: SignedDuration = SignedDuration::from_mins(30);
@@ -347,6 +347,8 @@ fn a_state_here_stays_unless_it_is_replaced_and_is_then_set_aside_whole() {
     let kept = world.old.state().join("jobs");
     std::fs::create_dir_all(&kept).unwrap();
     std::fs::write(kept.join("1.out"), "said").unwrap();
+    let ignore = world.old.state().join(IGNORE_FILE);
+    std::fs::write(&ignore, "own").unwrap();
 
     let refused = world.refused(&backup, &world.old, false);
     assert!(refused.contains("Add --replace"), "{refused}");
@@ -358,6 +360,7 @@ fn a_state_here_stays_unless_it_is_replaced_and_is_then_set_aside_whole() {
         .restores(&backup, &world.old, (true, false), hour(3))
         .unwrap();
     assert!(world.os.timers().is_empty());
+    assert_eq!(std::fs::read_to_string(&ignore).unwrap(), "own");
     let aside = restored.set_aside.unwrap();
     assert!(aside.starts_with(world.old.state().join("set-aside")));
     assert_eq!(

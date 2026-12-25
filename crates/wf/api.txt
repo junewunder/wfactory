@@ -146,6 +146,7 @@ enum os::promised::NotAdmitted, unnamed
 enum os::service::InstallError, unnamed
 enum os::service::Installed, unnamed
 enum os::service::Lingering, unnamed
+enum os::services::ServiceState, unnamed
 enum report::SessionKey, open
 enum report::Step, open
 enum report::shell::git::Act
@@ -445,6 +446,7 @@ field PreviousAttempt::said: &'static str
 field PreviousAttempt::text: String
 field PreviousRefusal::refusal: Refusal
 field PreviousRefusal::refusals: u32
+field Probing::GoesOn::why: String
 field Probing::Met::detail: String
 field Probing::NotYet::why: String
 field PullRequest::after_review: Vec<Check>
@@ -577,6 +579,7 @@ field Stands::Defaulted::option: Option<QuestionOption>
 field Stands::Done::landed: Option<String>
 field Stands::Done::note: String
 field Stands::Dropped::note: String
+field Stands::GoesOnWithoutTheOwner::now: String
 field Stands::Going::now: String
 field Stands::JobEnded::ending: jobs::types::Ending
 field Stands::JobEnded::ms: i64
@@ -1369,6 +1372,15 @@ field os::service::Service::dir: std::path::PathBuf
 field os::service::Service::env: std::collections::BTreeMap<String, String>
 field os::service::Service::name: os::name::JobName
 field os::service::Service::output: std::path::PathBuf
+field os::services::ServiceSeen::changed_at: Option<jiff::Timestamp>
+field os::services::ServiceSeen::command: Vec<String>
+field os::services::ServiceSeen::dir: std::path::PathBuf
+field os::services::ServiceSeen::name: os::name::JobName
+field os::services::ServiceSeen::output: Option<std::path::PathBuf>
+field os::services::ServiceSeen::restarts: u32
+field os::services::ServiceSeen::started_at: Option<jiff::Timestamp>
+field os::services::ServiceSeen::state: os::services::ServiceState
+field os::services::ServiceSeen::waited_to_restart: std::time::Duration
 field os::timer::TimedCommand::at: jiff::Timestamp
 field os::timer::TimedCommand::command: Vec<String>
 field os::timer::TimedCommand::description: String
@@ -1856,11 +1868,13 @@ field tracker::runs::Run::lanes: u32
 field tracker::runs::Run::left_down: std::collections::BTreeMap<u32, tracker::runs::LeftDown>
 field tracker::runs::Run::moving: Option<tracker::run_move::RunMove>
 field tracker::runs::Run::only: Vec<String>
+field tracker::runs::Run::out_of_work_at: Option<jiff::Timestamp>
 field tracker::runs::Run::queue_cap: Option<std::num::NonZeroU32>
 field tracker::runs::Run::retrying: std::collections::BTreeMap<u32, tracker::seats::Retrying>
 field tracker::runs::Run::stack_lander: bool
 field tracker::runs::Run::started_at: jiff::Timestamp
 field tracker::runs::Run::until: Option<jiff::Timestamp>
+field tracker::runs::Run::until_empty: bool
 field tracker::runs::Run::upped_at: jiff::Timestamp
 field tracker::runs::RunBuild::build: os::build::Build
 field tracker::runs::RunBuild::schema: Option<i64>
@@ -2103,7 +2117,7 @@ fn Cx::rebase_onto_tip(&mut self, &Workspace) -> Result<Rebase, Stop>, in impl C
 fn Cx::repo(&self) -> &lane::Repo, in impl<'a> Cx<'a>
 fn Cx::review(&mut self, &Workspace, &Candidate, &ReviewAsk) -> Result<Reviewed, Stop>, in impl Cx<'_>
 fn Cx::run(&mut self, &Workspace, Run) -> Result<Ran, Stop>, in impl Cx<'_>
-fn Cx::run_again_what_failed(&mut self, impl Fn(&std::path::Path, &str) -> Vec<Check> + Send + Sync + 'static), in impl Cx<'_>
+fn Cx::run_again_what_failed(&mut self, impl Fn(&std::path::Path, &str, &[Check]) -> Vec<Check> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::run_leaving_out(&mut self, &Workspace, Run, &dyn Fn(jiff::Timestamp, jiff::Timestamp) -> jiff::SignedDuration) -> Result<Ran, Stop>, in impl Cx<'_>
 fn Cx::scope_gate(&self) -> Result<Vec<Check>, Stop>, in impl<'a> Cx<'a>
 fn Cx::session(&mut self, &Workspace, &Ask) -> Result<Said, Stop>, in impl<'a> Cx<'a>
@@ -2438,6 +2452,7 @@ fn Tracker::all_needs(&self, jiff::Timestamp) -> Result<Vec<tracker::types::Need
 fn Tracker::answer(&mut self, &QuestionRef, Option<&str>, &str, jiff::Timestamp) -> Result<tracker::types::Settled, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::answers(&self, UnitId) -> Result<Vec<Answer>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::any_waiting(&self) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::any_waiting_to_finish(&self, &tracker::runs::Run, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::broken_bases_waiting(&self, &tracker::lander_takes::LanderTakes) -> Result<Vec<String>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::candidates(&self, UnitId) -> Result<Vec<tracker::types::Candidate>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::check_exempt(&self, &str, &tracker::acting::Acting) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
@@ -2585,6 +2600,7 @@ fn Worker::latest_call(&self, &std::path::Path) -> Option<LatestCall>
 fn Worker::leaves_permission_mode_to_wf(&self) -> bool
 fn Worker::pinned_model(&self) -> Option<&str>
 fn Worker::plan(&self) -> Option<Plan>
+fn Worker::program(&self) -> Option<&str>
 fn Worker::provider(&self) -> &str
 fn Worker::provider_link(&self, &str) -> Option<lane::session::ProviderLink>
 fn Worker::rate_limits(&self, &str) -> lane::usage::RateLimits
@@ -2730,6 +2746,7 @@ fn os::Os::remove_timer(&self, &os::name::JobName) -> Result<(), os::service::In
 fn os::Os::reserved(&self) -> Result<Vec<os::reservation::Reserved>, os::Unreachable>
 fn os::Os::runner_name(&self) -> &'static str
 fn os::Os::service_env(&self, &os::name::JobName) -> Result<Option<std::collections::BTreeMap<String, String>>, os::service::InstallError>
+fn os::Os::services(&self, &str) -> Result<Vec<os::services::ServiceSeen>, os::Unreachable>
 fn os::Os::set_timer(&self, &os::timer::TimedCommand) -> Result<(), os::service::InstallError>
 fn os::Os::start(&self, &os::JobSpec) -> Result<(), os::StartError>
 fn os::Os::start_service(&self, &os::name::JobName, bool) -> Result<(), os::Unreachable>
@@ -3143,6 +3160,8 @@ impl Clone for os::service::InstallError
 impl Clone for os::service::Installed
 impl Clone for os::service::Lingering
 impl Clone for os::service::Service
+impl Clone for os::services::ServiceSeen
+impl Clone for os::services::ServiceState
 impl Clone for os::timer::TimedCommand
 impl Clone for report::BeforeFirstEdit
 impl Clone for report::KindReport
@@ -3325,6 +3344,7 @@ impl Copy for os::held::EarlierPeak
 impl Copy for os::held::HeldPeak
 impl Copy for os::held::InUse
 impl Copy for os::service::Installed
+impl Copy for os::services::ServiceState
 impl Copy for report::LoggedEnd
 impl Copy for report::SessionKey
 impl Copy for report::Spread
@@ -3634,6 +3654,8 @@ impl Eq for os::service::InstallError
 impl Eq for os::service::Installed
 impl Eq for os::service::Lingering
 impl Eq for os::service::Service
+impl Eq for os::services::ServiceSeen
+impl Eq for os::services::ServiceState
 impl Eq for os::timer::TimedCommand
 impl Eq for report::LoggedCall
 impl Eq for report::LoggedEnd
@@ -4059,6 +4081,8 @@ impl PartialEq for os::service::InstallError
 impl PartialEq for os::service::Installed
 impl PartialEq for os::service::Lingering
 impl PartialEq for os::service::Service
+impl PartialEq for os::services::ServiceSeen
+impl PartialEq for os::services::ServiceState
 impl PartialEq for os::timer::TimedCommand
 impl PartialEq for report::BeforeFirstEdit
 impl PartialEq for report::KindReport
@@ -4776,6 +4800,8 @@ impl std::fmt::Debug for os::service::InstallError
 impl std::fmt::Debug for os::service::Installed
 impl std::fmt::Debug for os::service::Lingering
 impl std::fmt::Debug for os::service::Service
+impl std::fmt::Debug for os::services::ServiceSeen
+impl std::fmt::Debug for os::services::ServiceState
 impl std::fmt::Debug for os::timer::TimedCommand
 impl std::fmt::Debug for report::BeforeFirstEdit
 impl std::fmt::Debug for report::KindReport
@@ -5270,6 +5296,7 @@ struct os::promised::Promised, unnamed
 struct os::reservation::Reservation, unnamed
 struct os::reservation::Reserved, unnamed
 struct os::service::Service, unnamed
+struct os::services::ServiceSeen, unnamed
 struct os::timer::TimedCommand, unnamed
 struct report::BeforeFirstEdit, open
 struct report::KindReport, open
@@ -5505,6 +5532,7 @@ variant NewsKind::FlakyTest, open
 variant NewsKind::FolderWait, open
 variant NewsKind::HandedBack, open
 variant NewsKind::HeldLong, open
+variant NewsKind::KeeperFailing, open
 variant NewsKind::Landed, open
 variant NewsKind::LandingStalled, open
 variant NewsKind::LaneLeftDown, open
@@ -5540,6 +5568,7 @@ variant Placed::Files {}, open
 variant Placed::Refused {}, open
 variant Plan::Claude, open
 variant Plan::Codex, open
+variant Probing::GoesOn {}, open
 variant Probing::Met {}, open
 variant Probing::NotYet {}, open
 variant QuestionRef::Id(), open
@@ -5579,6 +5608,7 @@ variant Stands::Answered {}, open
 variant Stands::Defaulted {}, open
 variant Stands::Done {}, open
 variant Stands::Dropped {}, open
+variant Stands::GoesOnWithoutTheOwner {}, open
 variant Stands::Going {}, open
 variant Stands::JobEnded {}, open
 variant Stands::ProbeMet {}, open
@@ -5938,6 +5968,10 @@ variant os::service::Installed::Unchanged
 variant os::service::Lingering::Off
 variant os::service::Lingering::On
 variant os::service::Lingering::Unknown {}
+variant os::services::ServiceState::Down
+variant os::services::ServiceState::GivenUp
+variant os::services::ServiceState::Runs
+variant os::services::ServiceState::WaitsToRestart
 variant report::SessionKey::OfOwner {}, open
 variant report::SessionKey::OfTranscript {}, open
 variant report::SessionKey::OfUnit {}, open

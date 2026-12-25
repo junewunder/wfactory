@@ -5,6 +5,7 @@ mod arms;
 mod corrections;
 mod earlier_findings;
 mod effort;
+mod gate_shown;
 mod guides;
 mod second_arm;
 #[path = "../../../lane/tests/support/mod.rs"]

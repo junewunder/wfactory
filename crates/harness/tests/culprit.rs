@@ -78,10 +78,14 @@ impl Branch {
     }
 
     fn records_the_pass(&self) {
-        answers(
-            self.world
-                .usual(&["--json", "tracker", "add", "gated before"]),
-        );
+        answers(self.world.usual(&[
+            "--json",
+            "tracker",
+            "add",
+            "gated before",
+            "--kind",
+            "issue",
+        ]));
         let commit = &self.passed;
         let tree = git(
             &self.world.repo(),

@@ -6,6 +6,7 @@ const SHOULD_PANIC: &str = " - should panic";
 pub enum Result {
     Ok,
     Failed,
+    Ignored,
     Unread,
 }
 
@@ -25,6 +26,7 @@ impl<'a> Results<'a> {
             found.entry(name).or_default().push(match result.trim() {
                 "ok" => Result::Ok,
                 "FAILED" => Result::Failed,
+                said if said.split([' ', ',']).next() == Some("ignored") => Result::Ignored,
                 _ => Result::Unread,
             });
         }
@@ -56,7 +58,7 @@ mod tests {
         for (name, read) in [
             ("a::one", vec![Result::Ok]),
             ("boom", vec![Result::Ok]),
-            ("left", vec![Result::Unread]),
+            ("left", vec![Result::Ignored]),
             ("loud", vec![Result::Unread]),
             ("two", vec![Result::Failed]),
             ("slow", vec![]),

@@ -48,6 +48,8 @@ A session reaches the harness in one of two ways, through the same server, `<fac
 
 - A **lane's session** runs a headless worker as one step of a unit's program.
   A factory can choose Claude Code, Codex CLI or its own worker for each step.
+  `examples/toy/src/bin/toy-worker.rs` is the example of a factory's own worker: a program that `Script` starts in the unit's work tree, with no model.
+  It reads its prompt from the file `WF_PROMPT_FILE` names, and hands in by running the shell command in `WF_SUBMIT` with `--outcome` and `--report`.
   A model alias such as `opus` lets the provider change the model between two sessions of one unit, so name a full model id when a change in quality or usage must have a commit behind it.
   `settings set` changes the model or effort for the open run, a kind of unit or one unit, over what the program and the worker name; each session reads it as it starts, and one that runs or has ended keeps its own.
   `up --model` and `up --effort` set the same for the run they open or change, before its first lane claims.
@@ -108,7 +110,7 @@ Everything it promises nothing about is the factory's own Rust.
   A check on the host counts by the latest run of each workflow's job.
   When that run was cancelled or waits for a person's approval, the pull request waits, no session starts to fix that check, and the wait names the check and which of the two it is.
   A stack lander does not wait for a check that still runs, unless it runs again after a run that failed, was cancelled or waited for approval.
-  To have a failed check of a pull request run again before the next head is handed over, give `cx.run_again_what_failed` a function that is told the work tree and what was found, and answers with the checks; it stays asked for, also in later attempts and when a conflict came too, until a head has passed them.
+  To have a failed check of a pull request run again before the next head is handed over, give `cx.run_again_what_failed` a function that is told the work tree, what was found and the checks the gate runs anyway, and answers with the checks to add; it stays asked for, also in later attempts and when a conflict came too, until a head has passed them.
   A failure of the stack lander then needs no session when merging the base alone passes them, unless the last such pass was followed by a failure with the same checks.
   A program that gates its candidate itself adds them with `cx.with_what_failed`.
   The merge itself is GitHub's, so the base can move in between, or an owner can merge a head no gate passed: `Landed::merged_files` and the `pull_request.merged` log line say whether the merge holds the files of the last head a gate of its unit passed on.
@@ -295,6 +297,11 @@ Everything it promises nothing about is the factory's own Rust.
 - A keeper that fails is started again after five seconds, and after each further failure the wait grows, up to five minutes.
   Ten minutes of running bring the wait back to five seconds, and `up` starts a waiting keeper at once.
   A systemd older than version 254 knows no growing wait and starts it every five seconds.
+- `status` shows each keeper on the machine that keeps failing, of any factory, as the standing fault `keeper_failing:` with its service's name: one started again 5 times or more without ten minutes of running since, or one the service manager has given up on.
+  The fault gives the folder, the last line of the keeper's output and the command to run there, and wf leaves the keeper itself alone.
+  It ends once that keeper ran for ten minutes, was started by `up` or was removed.
+  A factory whose jobs another job runner than the service manager runs looks for no such keeper.
+  The keeper of an open run looks every minute, and its `news --wait` wakes once for each such keeper until that one recovers.
 - A question waits for a person, however long that takes, unless the factory sets `Factory::questions_take_defaults_after` with the shortest time it accepts.
   `ask_owner` then takes `default_after_minutes`, only together with `default`, and a shorter time than the factory's becomes the factory's.
   When that time is over with no answer, the keeper settles the question with its default as an act of the factory: it ends as `defaulted`, never as answered, and `past_answers`, `tracker show` and `cx.answers()` tell the two apart.
@@ -402,6 +409,14 @@ Everything it promises nothing about is the factory's own Rust.
   `tracker edit UNIT` corrects them while the unit is queued, stuck or parked, and the unit's history keeps the text as it was.
   A claimed or waiting unit is refused, since its program is replayed from that text.
   The payload and the key never change, and the text of a unit made from a GitHub issue is edited on GitHub.
+- `up --until-empty` has the run end as after `down` once it is out of work, and `news` then says so and names each unit left to the owner.
+  That is when nothing waits to land, nothing moves without the owner, and every kind of lane has looked for work 5 minutes or more after the last change of any unit and found none.
+  A look counts for a unit only if the unit could be claimed when the look began, so one whose time came or whose question was answered since holds the run until a lane looks again.
+  A question that takes its default by itself, a pull request whose checks still run and one in GitHub's merge queue do not wait on the owner.
+  A unit put back because the base branch is broken still waits to land, so it holds the run until it lands or somebody drops it.
+  A look that failed, or that did not read every issue, does not count, so the run stays up while GitHub does not answer.
+  Lanes that may not claim do not look either: the run stays up during a hold, outside `--hours`, in a pause for the usage limit and while the landing queue is full.
+  `up --until-empty=false` has it stay up again.
 - `tracker tell UNIT TEXT` reaches the session or review running on a unit, once and only there.
   The text comes in front of the next answer any wf tool gives it, marked as from the person who runs the factory.
   It counts as given before that answer is sent, so calls answered at once give it once, and a tool server that dies right then takes it along.
@@ -454,6 +469,10 @@ Everything it promises nothing about is the factory's own Rust.
   It reads this machine's list, one file for each factory in `~/.local/state/wf/factories`, which a command writes when it opens a factory's state.
   A state in a temporary folder or inside another factory's state directory is not entered, and neither is that of a trial.
   A test that sets `WF_ADMISSION_DIR` has a list of its own in that folder, and none when the folder is inside a git checkout, where the list would count as a change of the work.
+- Git ignores the state directory, wherever in the repository it is.
+  A command that opens one without a `.gitignore` writes one inside it that ignores everything there, and leaves one it finds as it is.
+  Where it cannot write the file, it warns and goes on.
+  Not covered: a state directory that is itself the top of a checkout, and `git clean -x`, which removes ignored files.
 - A backup has its name only once it is whole.
   `backup DIR` copies the state, the log and the commits of unfinished units into a new folder in DIR while lanes work, and `Factory::backs_up_every` has lanes do it and keep the newest few.
   Uncommitted work is in no backup.
@@ -461,7 +480,7 @@ Everything it promises nothing about is the factory's own Rust.
   `restore DIR` puts one back in the same checkout or in another, on this machine or another, for a wf at the backup's schema or a newer one.
   Units that were claimed or waited are queued again with the attempt not counted, and go on from their branches.
   The run is closed, planned commands are cancelled and the build cache starts empty; the log keeps the paths it was written with.
-  A state that is there already stays unless `--replace` is given, and is then set aside whole under `set-aside` in the state directory.
+  A state that is there already stays unless `--replace` is given, and is then set aside whole, but for its `.gitignore`, under `set-aside` in the state directory.
   `--replace` is refused while a run is open there, a unit is held or a job runs.
   With `--moved` the copy has an id of its own, so its services and jobs are not those of the original on one account.
   Not covered: the original itself.
@@ -739,7 +758,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Park or drop the units that stay stale.
    Done when a take claims the item the owner expects.
 6. **Start lanes.**
-   Name each executable the lanes cannot run without, such as the worker's `claude`, with `Factory::requires`: `up` and `up --dry-run` then refuse, before they open or move a run, while it is not executable on the PATH the keeper gets.
+   Name each executable the lanes cannot run without, such as a check's `python3`, with `Factory::requires`: `up` and `up --dry-run` then refuse, before they open or move a run, while it is not executable on the PATH the keeper gets.
+   `lane` started by hand refuses the same way before it claims a unit; a lane the keeper starts does not.
+   Once a kind of unit has a program, the program the factory's default worker starts, as `Worker::program` names it, is required without being declared.
+   A worker given to `Factory::named_worker` is not, since some attempts never use it: declare its program if every run needs it.
    With `Factory::refuses_up_when` they also refuse, in the factory's own words, a shell the factory cannot start from, such as one that sets a variable it stopped reading; no other command does, so lanes an older build started with that variable go on, and neither does `up --back`, which starts the lanes with what the run's keeper already has.
    They refuse the same way while `gh` holds no sign-in for the checkout's host, if the factory uses `Factory::issue_lane` or `Factory::pull_requests`.
    While only a login session can read that sign-in, as from a desktop keyring, `up` starts the run and warns, as `status` does while the run is open, that the lanes lose it at a reboot, with the command that keeps it in a plain text file.

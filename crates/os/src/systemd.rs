@@ -15,12 +15,14 @@ use crate::launch::{LAUNCH_LIMITS, Launch, LaunchLimits, Placed};
 use crate::line::{line_beside, read_line};
 use crate::locks::read_job_of_process;
 use crate::memory::{read_meminfo, read_total, read_within};
+use crate::program::{FoundProgram, find_program};
 use crate::promised::{
     ADMISSION_WAIT, ADMITTED_IN_ENV, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
 };
 use crate::read::{READ_LIMITS, ReadLimits, read};
 use crate::reservation::{read_reservations, reservations_beside};
 use crate::run::{BEFORE_THE_JOBS_COMMAND, Ran, RunError, run};
+use crate::services::{SERVICE_PROPERTIES, parse_services};
 use crate::show::{
     CPU_PROPERTY, IN_USE_PROPERTIES, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_cpu_used,
     parse_held, parse_show, parse_stop_timeout,
@@ -28,8 +30,8 @@ use crate::show::{
 use crate::{
     ADMISSION_DIR_ENV, Admission, Admits, ForgetError, HeldFolder, InLine, InstallError, Installed,
     JobName, JobSpec, Lingering, Memory, NotAdmitted, OTHER_FACTORIES_ENV, Observed, Os, Promised,
-    Reserved, SERVICE_MANAGER, Service, StartError, TimedCommand, Unreachable, systemd_unit_env,
-    systemd_unit_text, timed_service_text, timer_unit, timer_unit_text,
+    Reserved, SERVICE_MANAGER, Service, ServiceSeen, StartError, TimedCommand, Unreachable,
+    systemd_unit_env, systemd_unit_text, timed_service_text, timer_unit, timer_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
@@ -418,6 +420,11 @@ pub(crate) fn refusal(what: &str, ran: &Ran) -> String {
     format!("{what} failed with {code}: {}", ran.stderr.trim())
 }
 
+fn is_same_folder(one: &Path, other: &Path) -> bool {
+    let resolved = |dir: &Path| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    resolved(one) == resolved(other)
+}
+
 fn unit_file_error(what: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> InstallError {
     let path = path.to_path_buf();
     move |error| InstallError::File {
@@ -771,6 +778,35 @@ impl Os for Systemd {
                 why: error.to_string(),
             }),
         }
+    }
+
+    fn services(&self, prefix: &str) -> Result<Vec<ServiceSeen>, Unreachable> {
+        let path = std::env::var("PATH").ok();
+        if find_program(&self.systemctl, path.as_deref()) != FoundProgram::Runnable {
+            return Ok(Vec::new());
+        }
+        let pattern = format!("{prefix}*.service");
+        let args = [
+            "show",
+            "--all",
+            "--timestamp=us+utc",
+            "-p",
+            SERVICE_PROPERTIES,
+        ];
+        let ran = self.systemctl_reads(&args, &pattern).map_err(unanswered)?;
+        if !ran.succeeded() {
+            return Err(Unreachable {
+                runner: SERVICE_MANAGER,
+                why: refusal(&format!("systemctl show {pattern}"), &ran),
+            });
+        }
+        let Ok(installs_in) = self.unit_dir() else {
+            return Ok(Vec::new());
+        };
+        Ok(parse_services(&ran.stdout, prefix, &|unit| {
+            is_same_folder(unit.parent()?, &installs_in)
+                .then(|| std::fs::read_to_string(unit).unwrap_or_default())
+        }))
     }
 
     fn start_service(&self, name: &JobName, restart: bool) -> Result<(), Unreachable> {

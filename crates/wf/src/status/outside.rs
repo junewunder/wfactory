@@ -335,6 +335,16 @@ impl Os for AsksBriefly<'_> {
         })
     }
 
+    fn names_other_factories(&self) -> bool {
+        self.os.names_other_factories()
+    }
+
+    fn services(&self, prefix: &str) -> Result<Vec<os::ServiceSeen>, Unreachable> {
+        self.reachable_by(self.keepers_service.manager_name(), || {
+            self.keepers_service.services(prefix)
+        })
+    }
+
     fn service_env(
         &self,
         name: &JobName,

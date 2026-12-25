@@ -127,6 +127,12 @@ fn shown(
         "CPUUsageNSec" => unit.cpu_ns.clone(),
         "ExecMainExitTimestamp" => unit.ended_at.clone(),
         "TimeoutStopUSec" => format!("{}ms", unit.stop_timeout.as_millis()),
+        "NRestarts" | "RestartSteps" => String::from("0"),
+        "RestartUSec" => String::from("100ms"),
+        "RestartMaxDelayUSec" => String::from("infinity"),
+        "WorkingDirectory" | "FragmentPath" | "ExecMainStartTimestamp" | "StateChangeTimestamp" => {
+            String::new()
+        }
         "Environment" => {
             let entries: Vec<String> = unit.environment.iter().map(|entry| quoted(entry)).collect();
             entries.join(" ")
