@@ -6,6 +6,7 @@ mod env_file;
 mod holds;
 mod quotes;
 mod shape;
+mod sure;
 
 use std::fmt;
 use std::ops::Range;
@@ -15,6 +16,7 @@ use serde_json::Value;
 pub use crate::assignment::names_a_secret;
 use crate::holds::is_a_command_field;
 use crate::shape::Holds;
+pub use crate::sure::{Kind, Sure, sure_secrets_in};
 
 pub const HIDDEN: &str = "(hidden)";
 

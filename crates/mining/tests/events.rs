@@ -484,6 +484,10 @@ const WRITERS: &[(&str, Words)] = &[
         Words::NotKept("files of the checkout, put back where they were"),
     ),
     (
+        "crates/guards/src/sent_out/ignored.rs",
+        Words::NotKept("a .gitignore as one call would leave it, removed once git has read it"),
+    ),
+    (
         "crates/guards/src/tried/case.rs",
         Words::NotKept("the public words of one call, in a file someone asks for"),
     ),

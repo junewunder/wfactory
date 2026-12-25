@@ -27,6 +27,7 @@ pub struct RanIn {
     pub place: Place,
     pub redirected_into: Vec<String>,
     pub filled_in_later: Vec<String>,
+    pub given_on_its_input: Option<String>,
     pub variables: Variables,
 }
 
@@ -533,6 +534,7 @@ impl<'s> Walk<'s> {
                         .cloned()
                         .chain(read.filled_in_later)
                         .collect(),
+                    given_on_its_input: read.input.text().map(str::to_owned),
                     variables,
                 },
                 itself_in_step: Some(nth),
@@ -1077,6 +1079,25 @@ mod tests {
         ] {
             let ran = everything_ran_from(command, Path::new("/"));
             assert_eq!(ran[0].redirected_into, files, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_command_is_told_with_the_text_it_is_given_on_its_input() {
+        for (command, text) in [
+            ("tool -F - <<'EOF'\na\nb\nEOF", Some("a\nb\n")),
+            ("x=a; tool <<< \"$x\"", Some("a")),
+            ("echo a | tool", None),
+            ("tool < a", None),
+        ] {
+            let ran = everything_ran_from(command, Path::new("/"));
+            let tool = ran.iter().find(|found| found.ran.program == "tool");
+            let given = tool.unwrap().given_on_its_input.as_deref();
+            assert_eq!(
+                given.map(str::trim_end),
+                text.map(str::trim_end),
+                "{command}"
+            );
         }
     }
 

@@ -14,6 +14,7 @@ const SESSION: &str = "s1";
 const GATE: &str = "cargo xtask check";
 const HEAVY: &str = "make a-world-simulation";
 const MORE_THAN_ANY_MACHINE_HAS: u64 = 1 << 50;
+const TOKEN: &str = concat!("gh", "p_Ab3dE5gH7jK9mN1pQ3sT5vW7xY9zB1cD3fG5");
 const LONGEST_FOR_A_PLAIN_CALL: Duration = Duration::from_millis(100);
 const TRIES_ON_A_BUSY_MACHINE: usize = 40;
 
@@ -293,6 +294,17 @@ fn recorded() -> Vec<Recorded> {
             |_| runs("wfactory guards allow k7qmx"),
             Refuses("Only a person"),
         ),
+        Recorded {
+            before: |world| {
+                world.write("settings", &format!("first\n{TOKEN}\n"));
+                world.git(&["add", "settings"]);
+            },
+            ..same(
+                "sent-secret",
+                |_| runs("git commit -m 'Greet'"),
+                Refuses("in settings, line 2"),
+            )
+        },
         same(
             "persons-settings",
             |_| runs("echo '127.0.0.1 a.test' >> /etc/hosts"),

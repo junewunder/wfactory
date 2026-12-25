@@ -693,20 +693,6 @@ fn a_copy_that_cannot_be_made_is_told_and_does_not_refuse() {
 }
 
 #[test]
-fn a_copy_over_its_time_or_that_panics_is_an_error_to_tell() {
-    let slow = in_time(Duration::from_millis(20), || {
-        std::thread::sleep(Duration::from_millis(500));
-        Ok(())
-    });
-    assert!(slow.unwrap_err().to_string().contains("not done within"));
-    let panics = in_time(Duration::from_mins(1), || -> anyhow::Result<()> {
-        panic!("out of disk")
-    });
-    assert!(panics.unwrap_err().to_string().contains("panicked"));
-    assert_eq!(in_time(Duration::from_mins(1), || Ok(1)).unwrap(), 1);
-}
-
-#[test]
 fn a_restore_writes_nothing_over_newer_uncommitted_changes() {
     let fixture = Fixture::dirty();
     fixture.told("git reset --hard");

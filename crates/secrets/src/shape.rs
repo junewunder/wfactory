@@ -92,16 +92,24 @@ pub(crate) fn passwords_in_urls(text: &str, holds: Holds) -> impl Iterator<Item 
     })
 }
 
-pub(crate) fn secrets_in(text: &str, holds: Holds) -> Vec<Range<usize>> {
+pub(crate) fn tokens_in(text: &str) -> impl Iterator<Item = Range<usize>> {
     let at_a_words_start = AT_A_WORDS_START
         .captures_iter(text)
         .filter_map(|found| found.get(1))
         .filter(|token| token.as_str().bytes().any(|byte| byte.is_ascii_digit()));
     DISTINCT
         .find_iter(text)
-        .chain(KEY_BLOCK.find_iter(text))
         .chain(at_a_words_start)
         .map(|found| found.range())
+}
+
+pub(crate) fn private_keys_in(text: &str) -> impl Iterator<Item = Range<usize>> {
+    KEY_BLOCK.find_iter(text).map(|found| found.range())
+}
+
+pub(crate) fn secrets_in(text: &str, holds: Holds) -> Vec<Range<usize>> {
+    tokens_in(text)
+        .chain(private_keys_in(text))
         .chain(passwords_in_urls(text, holds))
         .collect()
 }

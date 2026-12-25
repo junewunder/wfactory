@@ -131,7 +131,7 @@ pub(super) enum Input {
 }
 
 impl Input {
-    fn text(&self) -> Option<&str> {
+    pub(super) fn text(&self) -> Option<&str> {
         match self {
             Input::Text(text) => Some(text),
             _ => None,

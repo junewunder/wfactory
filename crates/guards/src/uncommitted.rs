@@ -7,8 +7,6 @@ mod on_the_default;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::time::Duration;
 
 use anyhow::Context;
 use jiff::Timestamp;
@@ -25,14 +23,13 @@ use self::counted::Counted;
 use self::deleted::{Deleted, LostCommits, LostTree, deletes, deletes_a_tag};
 use crate::git::{Git, fields, path_of};
 use crate::git_words::{NAMED_AT_MOST, subcommand};
+use crate::in_time::in_time;
 use crate::kept::{self, Before};
 
 pub const MOST_UNTRACKED_BYTES: u64 = 200 * BYTES_IN_A_MEGABYTE;
 const BYTES_IN_A_MEGABYTE: u64 = 1_000_000;
 const LARGEST_NAMED: usize = 5;
 const NOT_KEPT_NAMED: usize = 5;
-const LONGEST_TIME_TO_ANSWER: Duration = Duration::from_millis(200);
-const SHARE_OF_THE_TIME_TO_ANSWER: u32 = 5;
 const HERE: &[u8] = b"./";
 const RUNS_A_SCRIPT: [&str; 8] = [
     "bash", "sh", "zsh", "dash", "eval", "find", "flock", "watch",
@@ -364,30 +361,10 @@ fn copies_what_is_lost(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result
         now: hand.now(),
     };
     Ok(match asked.time_left() {
-        Some(left) => in_time(left, move || call.answer()),
+        Some(left) => in_time(left, move |_| call.answer()),
         None => call.answer(),
     }
     .unwrap_or_else(|error| Some(no_copy(&format!("{error:#}")))))
-}
-
-fn in_time<T: Send + 'static>(
-    left: Duration,
-    look: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
-) -> anyhow::Result<T> {
-    let to_answer = LONGEST_TIME_TO_ANSWER.min(left / SHARE_OF_THE_TIME_TO_ANSWER);
-    let limit = left.saturating_sub(to_answer);
-    let (sender, answers) = mpsc::channel();
-    std::thread::Builder::new()
-        .name(String::from("uncommitted copy"))
-        .spawn(move || sender.send(look()))
-        .context("cannot start the thread that makes the copy")?;
-    match answers.recv_timeout(limit) {
-        Ok(answer) => answer,
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            anyhow::bail!("it was not done within the {limit:.1?} this hook has")
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => anyhow::bail!("making it panicked"),
-    }
 }
 
 fn no_copy(why: &str) -> Found {

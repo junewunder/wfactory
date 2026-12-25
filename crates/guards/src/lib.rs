@@ -7,6 +7,7 @@ pub mod generated;
 mod git;
 mod git_words;
 pub mod heavy;
+mod in_time;
 pub mod kept;
 pub mod killing;
 pub mod no_verify;
@@ -16,6 +17,8 @@ mod patterns;
 pub mod persons_settings;
 pub mod pushed_commits;
 pub mod removal;
+pub mod sent_out;
+pub mod sent_secret;
 pub mod shared_stash;
 pub mod switch_off;
 pub mod switched_checkout;
@@ -40,6 +43,7 @@ pub fn all() -> Vec<Guard> {
         switch_off::guard(),
         removal::guard(),
         switched_checkout::guard(),
+        sent_secret::guard(),
         generated::guard(),
         no_way_back::guard(),
         persons_settings::guard(),
