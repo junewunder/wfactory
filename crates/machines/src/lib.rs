@@ -118,6 +118,7 @@ machines! {
     pub mod goal_lane;
     pub mod stand_in;
     pub mod hook_handler;
+    pub mod guard_refusal;
     pub mod opened_session;
     pub mod tools_watch;
     pub mod hold_exemption;

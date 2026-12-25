@@ -1,0 +1,12 @@
+stateDiagram-v2
+    [*] --> refused
+    refused --> allowed_once: allow_once
+    refused --> quiet: keep_quiet
+    refused --> expired: expire
+    allowed_once --> used: use
+    allowed_once --> quiet: keep_quiet
+    allowed_once --> expired: expire
+    quiet --> quiet: keep_quiet
+    quiet --> expired: expire
+    used --> [*]
+    expired --> [*]
