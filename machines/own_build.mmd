@@ -1,0 +1,9 @@
+stateDiagram-v2
+    [*] --> idle
+    idle --> building: start
+    building --> in_place: answered
+    building --> failed: fail
+    building --> idle: lapse
+    in_place --> idle: code_changed
+    failed --> idle: code_changed
+    failed --> idle: lapse
