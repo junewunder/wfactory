@@ -155,6 +155,8 @@ enum os::service::Lingering, unnamed
 enum os::services::ServiceState, unnamed
 enum report::SessionKey, open
 enum report::Step, open
+enum report::shell::Place
+enum report::shell::WhyUnread
 enum report::shell::git::Act
 enum report::shell::git::Does
 enum report::shell::git::Force, open
@@ -1509,6 +1511,8 @@ field report::shell::InlineScript::code: String
 field report::shell::InlineScript::interpreter: String
 field report::shell::Pipeline::commands: Vec<report::shell::Simple>
 field report::shell::Pipeline::text: String
+field report::shell::Place::Container::0: String
+field report::shell::Place::OtherMachine::0: String
 field report::shell::Placed::folder: Option<std::path::PathBuf>
 field report::shell::Placed::words: Vec<String>
 field report::shell::PublicCommand::paths: std::collections::BTreeSet<String>
@@ -1520,7 +1524,10 @@ field report::shell::Ran::paths_named: Vec<String>
 field report::shell::Ran::program: String
 field report::shell::Ran::read_from: Vec<String>
 field report::shell::RanIn::folder: Option<std::path::PathBuf>
+field report::shell::RanIn::place: report::shell::Place
 field report::shell::RanIn::ran: report::shell::Ran
+field report::shell::Reading::ran: Vec<report::shell::RanIn>
+field report::shell::Reading::unread: Vec<report::shell::Unread>
 field report::shell::Set::exported: bool
 field report::shell::Set::lasts: bool
 field report::shell::Set::name: String
@@ -1530,6 +1537,8 @@ field report::shell::ToldByExit::folder: Option<std::path::PathBuf>
 field report::shell::ToldByExit::other_means_it_failed: bool
 field report::shell::ToldByExit::ran: report::shell::Ran
 field report::shell::ToldByExit::zero_means_it_passed: bool
+field report::shell::Unread::because: report::shell::WhyUnread
+field report::shell::Unread::text: String
 field report::shell::git::Act::Commits::files: Vec<std::path::PathBuf>
 field report::shell::git::Act::Commits::only_as_staged: Vec<std::path::PathBuf>
 field report::shell::git::Act::DeletesRefs::refs: Vec<String>
@@ -2992,6 +3001,7 @@ fn report::shell::Scope::ran(&self, &report::shell::Simple) -> Option<report::sh
 fn report::shell::Scope::script_of(&self, &report::shell::Simple) -> Option<String>, in impl report::shell::Scope
 fn report::shell::Scope::sets(&self, &report::shell::Simple) -> Vec<report::shell::Set>, in impl report::shell::Scope
 fn report::shell::Scope::value(&self, &str) -> Option<&str>, in impl report::shell::Scope
+fn report::shell::Scope::words_from_the_first_wrapper_to_the_program(&self, &report::shell::Simple) -> Vec<String>, in impl report::shell::Scope
 fn report::shell::Simple::changes_directory_to(&self) -> Option<String>, in impl report::shell::Simple
 fn report::shell::Simple::inline_script(&self) -> Option<report::shell::InlineScript>, in impl report::shell::Simple
 fn report::shell::Simple::is_only_data(&self) -> bool, in impl report::shell::Simple
@@ -3018,6 +3028,7 @@ fn report::shell::normalize_code(&str, &str) -> String
 fn report::shell::pipelines(&str) -> Vec<report::shell::Pipeline>
 fn report::shell::placed(&[report::shell::Pipeline], &std::path::Path, report::shell::Variables) -> Vec<report::shell::Placed>
 fn report::shell::program_named(&str) -> String
+fn report::shell::read_command(&str, &std::path::Path) -> report::shell::Reading
 fn report::shell::told_by_exit(&str, Option<&std::path::Path>) -> Vec<report::shell::ToldByExit>
 fn report::shell::words_that_run(&[String]) -> Vec<String>
 fn report::shell::writes_file(&str, Option<&std::path::Path>) -> bool
@@ -3403,16 +3414,20 @@ impl Clone for report::checkout::WorktreeFolder
 impl Clone for report::decisions::Decisions
 impl Clone for report::shell::InlineScript
 impl Clone for report::shell::Pipeline
+impl Clone for report::shell::Place
 impl Clone for report::shell::Placed
 impl Clone for report::shell::PublicCommand
 impl Clone for report::shell::PublicShell
 impl Clone for report::shell::Ran
 impl Clone for report::shell::RanIn
+impl Clone for report::shell::Reading
 impl Clone for report::shell::Scope
 impl Clone for report::shell::Set
 impl Clone for report::shell::Simple
 impl Clone for report::shell::SubmitCommand
 impl Clone for report::shell::ToldByExit
+impl Clone for report::shell::Unread
+impl Clone for report::shell::WhyUnread
 impl Clone for report::shell::git::Act
 impl Clone for report::shell::git::Checkout
 impl Clone for report::shell::git::Does
@@ -3591,6 +3606,7 @@ impl Copy for report::LoggedEnd
 impl Copy for report::SessionKey
 impl Copy for report::Spread
 impl Copy for report::Step
+impl Copy for report::shell::WhyUnread
 impl Copy for report::shell::git::Force
 impl Copy for report::shell::git::GitWords
 impl Copy for start::StartLine
@@ -3649,6 +3665,7 @@ impl Default for lane::work::Watched
 impl Default for logdb::read::Filter
 impl Default for report::Sources
 impl Default for report::checkout::CheckoutFolders
+impl Default for report::shell::Reading
 impl Default for report::shell::Scope
 impl Default for report::shell::Simple
 impl Default for secrets::Secrets
@@ -3929,14 +3946,18 @@ impl Eq for report::checkout::CheckoutFolders
 impl Eq for report::checkout::WorktreeFolder
 impl Eq for report::shell::InlineScript
 impl Eq for report::shell::Pipeline
+impl Eq for report::shell::Place
 impl Eq for report::shell::Placed
 impl Eq for report::shell::PublicCommand
 impl Eq for report::shell::Ran
 impl Eq for report::shell::RanIn
+impl Eq for report::shell::Reading
 impl Eq for report::shell::Set
 impl Eq for report::shell::Simple
 impl Eq for report::shell::SubmitCommand
 impl Eq for report::shell::ToldByExit
+impl Eq for report::shell::Unread
+impl Eq for report::shell::WhyUnread
 impl Eq for report::shell::git::Act
 impl Eq for report::shell::git::Checkout
 impl Eq for report::shell::git::Does
@@ -4391,14 +4412,18 @@ impl PartialEq for report::checkout::WorktreeFolder
 impl PartialEq for report::decisions::Decisions
 impl PartialEq for report::shell::InlineScript
 impl PartialEq for report::shell::Pipeline
+impl PartialEq for report::shell::Place
 impl PartialEq for report::shell::Placed
 impl PartialEq for report::shell::PublicCommand
 impl PartialEq for report::shell::Ran
 impl PartialEq for report::shell::RanIn
+impl PartialEq for report::shell::Reading
 impl PartialEq for report::shell::Set
 impl PartialEq for report::shell::Simple
 impl PartialEq for report::shell::SubmitCommand
 impl PartialEq for report::shell::ToldByExit
+impl PartialEq for report::shell::Unread
+impl PartialEq for report::shell::WhyUnread
 impl PartialEq for report::shell::git::Act
 impl PartialEq for report::shell::git::Checkout
 impl PartialEq for report::shell::git::Does
@@ -5156,16 +5181,20 @@ impl std::fmt::Debug for report::checkout::WorktreeFolder
 impl std::fmt::Debug for report::decisions::Decisions
 impl std::fmt::Debug for report::shell::InlineScript
 impl std::fmt::Debug for report::shell::Pipeline
+impl std::fmt::Debug for report::shell::Place
 impl std::fmt::Debug for report::shell::Placed
 impl std::fmt::Debug for report::shell::PublicCommand
 impl std::fmt::Debug for report::shell::PublicShell
 impl std::fmt::Debug for report::shell::Ran
 impl std::fmt::Debug for report::shell::RanIn
+impl std::fmt::Debug for report::shell::Reading
 impl std::fmt::Debug for report::shell::Scope
 impl std::fmt::Debug for report::shell::Set
 impl std::fmt::Debug for report::shell::Simple
 impl std::fmt::Debug for report::shell::SubmitCommand
 impl std::fmt::Debug for report::shell::ToldByExit
+impl std::fmt::Debug for report::shell::Unread
+impl std::fmt::Debug for report::shell::WhyUnread
 impl std::fmt::Debug for report::shell::git::Act
 impl std::fmt::Debug for report::shell::git::Checkout
 impl std::fmt::Debug for report::shell::git::Does
@@ -5684,11 +5713,13 @@ struct report::shell::PublicCommand, open
 struct report::shell::PublicShell
 struct report::shell::Ran, open
 struct report::shell::RanIn
+struct report::shell::Reading
 struct report::shell::Scope
 struct report::shell::Set
 struct report::shell::Simple
 struct report::shell::SubmitCommand
 struct report::shell::ToldByExit, open
+struct report::shell::Unread
 struct report::shell::git::Checkout
 struct report::shell::git::GitCall
 struct report::shell::git::GitWords<'a>, open
@@ -6380,6 +6411,13 @@ variant report::SessionKey::OfTranscript {}, open
 variant report::SessionKey::OfUnit {}, open
 variant report::Step::Review, open
 variant report::Step::Session, open
+variant report::shell::Place::Container(), open
+variant report::shell::Place::OtherMachine(), open
+variant report::shell::Place::ThisMachine, open
+variant report::shell::WhyUnread::AnotherCommandMayReadItFirst, open
+variant report::shell::WhyUnread::ItsProgramIsKnownOnlyWhenItRuns, open
+variant report::shell::WhyUnread::ScriptsAreNestedTooDeep, open
+variant report::shell::WhyUnread::SomethingIsLeftOpen, open
 variant report::shell::git::Act::Commits {}, open
 variant report::shell::git::Act::DeletesRefs {}, open
 variant report::shell::git::Act::Discards {}, open

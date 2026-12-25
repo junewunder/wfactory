@@ -1,16 +1,22 @@
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 mod exit;
 pub mod git;
 mod places;
 mod public;
+mod reading;
 mod scope;
+mod through;
 
 pub use exit::{ToldByExit, told_by_exit};
 pub use places::{Placed, is_complete, placed, words_that_run};
 pub(crate) use public::normal;
 pub use public::{PublicCommand, PublicShell};
+pub use reading::{
+    Place, RanIn, Reading, Unread, WhyUnread, everything_ran, everything_ran_from, read_command,
+};
+pub(crate) use reading::{everything_ran_in_the_past, everything_ran_in_the_past_from};
 use scope::Item;
 pub use scope::{Ran, Scope, Set, Variables, assigned_by, program_named};
 
@@ -62,7 +68,8 @@ struct VariableUse {
 pub struct Simple {
     words: Vec<Word>,
     heredoc: Option<String>,
-    here_string: Option<String>,
+    here_string: Option<Word>,
+    is_fed_by_a_pipe: bool,
     redirects: Vec<(String, Option<Word>)>,
     subshells: Vec<usize>,
 }
@@ -533,11 +540,6 @@ impl Lexer {
         self.read_bodies();
     }
 
-    fn run(mut self) -> (Vec<Token>, Vec<String>) {
-        self.scan_all();
-        (self.tokens, self.bodies)
-    }
-
     fn scan_to_closing_paren(&mut self) -> bool {
         let mut open = 0;
         while let Some(c) = self.peek(0) {
@@ -702,6 +704,7 @@ struct Parts {
     grouped: bool,
     subshells_open: Vec<usize>,
     subshells_seen: usize,
+    is_cut_off: bool,
 }
 
 impl Parts {
@@ -739,8 +742,18 @@ pub fn pipelines(command: &str) -> Vec<Pipeline> {
 }
 
 fn parts(command: &str) -> Parts {
-    let (tokens, bodies) = Lexer::new(command.chars().collect(), 0).run();
-    let mut found = Parts::default();
+    let mut lexer = Lexer::new(command.chars().collect(), 0);
+    lexer.scan_all();
+    let Lexer {
+        tokens,
+        bodies,
+        is_cut_off,
+        ..
+    } = lexer;
+    let mut found = Parts {
+        is_cut_off,
+        ..Parts::default()
+    };
     let mut commands = vec![Simple::default()];
     let mut text: Vec<String> = Vec::new();
     let mut tokens = tokens.into_iter().peekable();
@@ -769,7 +782,10 @@ fn parts(command: &str) -> Parts {
             Token::Separator(then) => found.end_one(&mut commands, &mut text, then),
             Token::Pipe => {
                 text.push(String::from("|"));
-                commands.push(Simple::default());
+                commands.push(Simple {
+                    is_fed_by_a_pipe: true,
+                    ..Simple::default()
+                });
             }
             Token::Heredoc(slot) => {
                 text.push(String::from("<<EOF"));
@@ -792,7 +808,7 @@ fn parts(command: &str) -> Parts {
                     None => op.clone(),
                 });
                 if op == "<<<" {
-                    simple.here_string = target.map(|word| word.text);
+                    simple.here_string = target;
                 } else {
                     simple.redirects.push((op, target));
                 }
@@ -892,6 +908,13 @@ fn placeholder(word: &Word) -> String {
 }
 
 impl Simple {
+    fn substitutions_it_runs(&self) -> impl Iterator<Item = &String> {
+        self.words
+            .iter()
+            .chain(&self.here_string)
+            .flat_map(|word| &word.substitutions)
+    }
+
     fn command_words(&self) -> &[Word] {
         let skip = self
             .words
@@ -981,7 +1004,7 @@ impl Simple {
         }
         self.heredoc
             .clone()
-            .or_else(|| self.here_string.clone())
+            .or_else(|| self.here_string.as_ref().map(|word| word.text.clone()))
             .map(script)
     }
 }
@@ -1174,9 +1197,7 @@ impl Simple {
     }
 
     pub fn substitutions(&self) -> Vec<Pipeline> {
-        self.words
-            .iter()
-            .flat_map(|word| &word.substitutions)
+        self.substitutions_it_runs()
             .flat_map(|command| pipelines(command))
             .collect()
     }
@@ -1314,209 +1335,10 @@ impl SubmitCommand {
 const LEADING_KEYWORDS: [&str; 10] = [
     "do", "then", "else", "elif", "if", "while", "until", "!", "{", "time",
 ];
-const WRAPPERS: [&str; 6] = ["timeout", "nohup", "env", "command", "exec", "nice"];
-const WRAPPER_FLAGS_WITH_A_VALUE: [(&str, &[&str]); 4] = [
-    ("timeout", &["-s", "--signal", "-k", "--kill-after"]),
-    ("env", &["-u", "--unset", "-C", "--chdir"]),
-    ("exec", &["-a"]),
-    ("nice", &["-n", "--adjustment"]),
-];
 const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
 const TIME_FLAG: &str = "-p";
 const TEST_OPENS: &str = "[[";
 const TEST_CLOSES: &str = "]]";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct RanIn {
-    pub ran: Ran,
-    pub folder: Option<PathBuf>,
-}
-
-type IsThere = fn(&Path) -> bool;
-
-fn is_named_plainly(folder: &Path) -> bool {
-    folder.components().all(|part| {
-        let name = part.as_os_str().to_string_lossy();
-        !name.starts_with('-') && !name.contains(['$', '`', '*', '?'])
-    })
-}
-
-struct Found {
-    ran_in: RanIn,
-    itself_in_step: Option<usize>,
-}
-
-impl Found {
-    fn deeper(ran_in: RanIn) -> Found {
-        Found {
-            ran_in,
-            itself_in_step: None,
-        }
-    }
-}
-
-struct Step<'a> {
-    commands: &'a [Simple],
-    subshells: &'a [usize],
-    can_move_the_shell: bool,
-}
-
-impl<'a> Step<'a> {
-    fn of(part: &'a Part) -> Step<'a> {
-        Step {
-            commands: &part.pipeline.commands,
-            subshells: &part.subshells,
-            can_move_the_shell: !part.piped && part.then != Joint::Background,
-        }
-    }
-}
-
-pub fn everything_ran(pipelines: &[Pipeline], variables: Variables) -> Vec<Ran> {
-    ran_in_pipelines(pipelines, variables, Path::is_dir)
-}
-
-pub(crate) fn everything_ran_in_the_past(pipelines: &[Pipeline], variables: Variables) -> Vec<Ran> {
-    ran_in_pipelines(pipelines, variables, was_there)
-}
-
-fn was_there(_: &Path) -> bool {
-    true
-}
-
-fn ran_in_pipelines(pipelines: &[Pipeline], variables: Variables, is_there: IsThere) -> Vec<Ran> {
-    let steps = pipelines.iter().map(|pipeline| Step {
-        commands: &pipeline.commands,
-        subshells: &[],
-        can_move_the_shell: false,
-    });
-    ran_in_steps(steps, Scope::from(variables), None, is_there)
-        .into_iter()
-        .map(|found| found.ran_in.ran)
-        .collect()
-}
-
-pub fn everything_ran_from(command: &str, folder: &Path) -> Vec<RanIn> {
-    ran_by_text(
-        command,
-        Scope::default(),
-        Some(folder.to_path_buf()),
-        Path::is_dir,
-    )
-}
-
-pub(crate) fn everything_ran_in_the_past_from(command: &str, folder: &Path) -> Vec<RanIn> {
-    ran_by_text(
-        command,
-        Scope::default(),
-        Some(folder.to_path_buf()),
-        was_there,
-    )
-}
-
-fn ran_by_text(
-    command: &str,
-    scope: Scope,
-    folder: Option<PathBuf>,
-    is_there: IsThere,
-) -> Vec<RanIn> {
-    let parts = parts(command).parts;
-    ran_in_steps(parts.iter().map(Step::of), scope, folder, is_there)
-        .into_iter()
-        .map(|found| found.ran_in)
-        .collect()
-}
-
-fn ran_in_steps<'a>(
-    steps: impl Iterator<Item = Step<'a>>,
-    mut scope: Scope,
-    mut folder: Option<PathBuf>,
-    is_there: IsThere,
-) -> Vec<Found> {
-    let mut everything = Vec::new();
-    let mut open: &[usize] = &[];
-    let mut folders_outside: Vec<Option<PathBuf>> = Vec::new();
-    for (nth, step) in steps.enumerate() {
-        let still_open = open
-            .iter()
-            .zip(step.subshells)
-            .take_while(|(before, now)| before == now)
-            .count();
-        if let Some(outside) = folders_outside.drain(still_open..).next() {
-            folder = outside;
-        }
-        folders_outside.resize(step.subshells.len(), folder.clone());
-        open = step.subshells;
-        for simple in step.commands {
-            scope.enter(simple);
-            let ran = scope.ran(simple);
-            let script = ran.as_ref().and_then(|ran| simple.shell_script(ran));
-            let next_folder = match &ran {
-                Some(ran) if step.can_move_the_shell => {
-                    ran.leaves_the_shell_in(folder.as_deref(), is_there)
-                }
-                _ => folder.clone(),
-            };
-            let its_folder = folder.clone().filter(|_| !scope.starts_elsewhere(simple));
-            everything.extend(ran.map(|ran| Found {
-                ran_in: RanIn {
-                    ran,
-                    folder: its_folder.clone(),
-                },
-                itself_in_step: Some(nth),
-            }));
-            for substitution in simple.words.iter().flat_map(|word| &word.substitutions) {
-                let ran = ran_by_text(substitution, scope.inside(), folder.clone(), is_there);
-                everything.extend(ran.into_iter().map(Found::deeper));
-            }
-            if let Some(script) = script {
-                let ran = ran_by_text(&script, scope.given_to(simple), its_folder, is_there);
-                everything.extend(ran.into_iter().map(Found::deeper));
-            }
-            scope.follow(simple);
-            folder = next_folder;
-        }
-    }
-    everything
-}
-
-impl Ran {
-    fn leaves_the_shell_in(&self, folder: Option<&Path>, is_there: IsThere) -> Option<PathBuf> {
-        if !matches!(self.program.as_str(), "cd" | "pushd" | "popd") {
-            return folder.map(Path::to_path_buf);
-        }
-        let target = self.directory_named();
-        let named = match (self.program.as_str(), target) {
-            ("cd", None) => std::env::home_dir()?,
-            (_, None) | ("popd", _) => return None,
-            (_, Some(target)) => match target.strip_prefix('~') {
-                Some("") => std::env::home_dir()?,
-                Some(rest) => std::env::home_dir()?.join(rest.strip_prefix('/')?),
-                None => PathBuf::from(target),
-            },
-        };
-        let there = match folder {
-            Some(folder) => folder.join(named),
-            None if named.is_absolute() => named,
-            None => return None,
-        };
-        is_there(&there).then_some(there)
-    }
-}
-
-impl Simple {
-    fn shell_script(&self, ran: &Ran) -> Option<String> {
-        if !SHELLS.contains(&ran.program.as_str()) {
-            return None;
-        }
-        let takes_script =
-            |arg: &String| arg.starts_with('-') && !arg.starts_with("--") && arg.ends_with('c');
-        match ran.args.iter().position(takes_script) {
-            Some(flag) => ran.args.get(flag + 1).cloned(),
-            None => self.heredoc.clone(),
-        }
-    }
-}
 
 fn is_duration(text: &str) -> bool {
     let number = text.strip_suffix(['s', 'm', 'h', 'd']).unwrap_or(text);

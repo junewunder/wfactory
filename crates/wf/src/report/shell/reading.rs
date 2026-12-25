@@ -1,0 +1,544 @@
+use std::path::{Path, PathBuf};
+
+use super::scope::Input;
+use super::through::{self, EVAL, Elsewhere, ExitOfTheWrapper};
+use super::{Joint, Part, Pipeline, Ran, Scope, Simple, Variables, parts};
+
+const MOVES_THE_SHELL: [&str; 3] = ["cd", "pushd", "popd"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RanIn {
+    pub ran: Ran,
+    pub folder: Option<PathBuf>,
+    pub place: Place,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Place {
+    ThisMachine,
+    OtherMachine(String),
+    Container(String),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Reading {
+    pub ran: Vec<RanIn>,
+    pub unread: Vec<Unread>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Unread {
+    pub text: String,
+    pub because: WhyUnread,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WhyUnread {
+    SomethingIsLeftOpen,
+    ItsProgramIsKnownOnlyWhenItRuns,
+    ScriptsAreNestedTooDeep,
+    AnotherCommandMayReadItFirst,
+}
+
+pub(super) type IsThere = fn(&Path) -> bool;
+
+pub(super) fn is_named_plainly(folder: &Path) -> bool {
+    folder.components().all(|part| {
+        let name = part.as_os_str().to_string_lossy();
+        !name.starts_with('-') && !name.contains(['$', '`', '*', '?'])
+    })
+}
+
+pub(super) struct Found {
+    pub(super) ran_in: RanIn,
+    pub(super) itself_in_step: Option<usize>,
+    pub(super) exit: ExitOfTheWrapper,
+}
+
+pub(super) struct Step<'a> {
+    commands: &'a [Simple],
+    subshells: &'a [usize],
+    can_move_the_shell: bool,
+}
+
+impl<'a> Step<'a> {
+    pub(super) fn of(part: &'a Part) -> Step<'a> {
+        Step {
+            commands: &part.pipeline.commands,
+            subshells: &part.subshells,
+            can_move_the_shell: !part.piped && part.then != Joint::Background,
+        }
+    }
+}
+
+pub fn everything_ran(pipelines: &[Pipeline], variables: Variables) -> Vec<Ran> {
+    ran_in_pipelines(pipelines, variables, Path::is_dir)
+}
+
+pub(crate) fn everything_ran_in_the_past(pipelines: &[Pipeline], variables: Variables) -> Vec<Ran> {
+    ran_in_pipelines(pipelines, variables, was_there)
+}
+
+fn was_there(_: &Path) -> bool {
+    true
+}
+
+fn ran_in_pipelines(pipelines: &[Pipeline], variables: Variables, is_there: IsThere) -> Vec<Ran> {
+    let steps = pipelines.iter().map(|pipeline| Step {
+        commands: &pipeline.commands,
+        subshells: &[],
+        can_move_the_shell: false,
+    });
+    ran_in_steps(steps, Scope::from(variables), None, is_there)
+        .into_iter()
+        .map(|found| found.ran_in.ran)
+        .collect()
+}
+
+pub fn everything_ran_from(command: &str, folder: &Path) -> Vec<RanIn> {
+    ran_here(read_command(command, folder))
+}
+
+pub(crate) fn everything_ran_in_the_past_from(command: &str, folder: &Path) -> Vec<RanIn> {
+    ran_here(read_where(command, folder, was_there))
+}
+
+fn ran_here(reading: Reading) -> Vec<RanIn> {
+    let mut ran = reading.ran;
+    ran.retain(|found| found.place == Place::ThisMachine);
+    ran
+}
+
+pub fn read_command(command: &str, folder: &Path) -> Reading {
+    read_where(command, folder, Path::is_dir)
+}
+
+fn read_where(command: &str, folder: &Path, is_there: IsThere) -> Reading {
+    let mut walked = Walked::default();
+    Walk::here(is_there).text(
+        command,
+        Scope::default(),
+        Some(folder.to_path_buf()),
+        &mut walked,
+    );
+    Reading {
+        ran: walked.found.into_iter().map(|found| found.ran_in).collect(),
+        unread: walked.unread,
+    }
+}
+
+pub(super) fn ran_in_steps<'a>(
+    steps: impl Iterator<Item = Step<'a>>,
+    scope: Scope,
+    folder: Option<PathBuf>,
+    is_there: IsThere,
+) -> Vec<Found> {
+    let mut walked = Walked::default();
+    Walk::here(is_there).steps(steps, scope, folder, &mut walked);
+    walked
+        .found
+        .retain(|found| found.ran_in.place == Place::ThisMachine);
+    walked.found
+}
+
+#[derive(Default)]
+struct Walked {
+    found: Vec<Found>,
+    unread: Vec<Unread>,
+    input: InputLeft,
+}
+
+#[derive(Debug, Clone, Default)]
+struct InputLeft {
+    text: Option<String>,
+    may_be_read_already: bool,
+}
+
+impl Walked {
+    fn take_a_script(&mut self) -> Option<String> {
+        let InputLeft {
+            text,
+            may_be_read_already,
+        } = std::mem::take(&mut self.input);
+        let text = text.filter(|text| !text.trim().is_empty())?;
+        if may_be_read_already {
+            self.cannot_read(&text, WhyUnread::AnotherCommandMayReadItFirst);
+            return None;
+        }
+        Some(text)
+    }
+
+    fn cannot_read(&mut self, text: &str, because: WhyUnread) {
+        let unread = Unread {
+            text: text.to_owned(),
+            because,
+        };
+        if !self.unread.contains(&unread) {
+            self.unread.push(unread);
+        }
+    }
+}
+
+struct Walk {
+    place: Place,
+    is_there: IsThere,
+    substituted_before: Vec<String>,
+}
+
+impl Walk {
+    fn here(is_there: IsThere) -> Walk {
+        Walk {
+            place: Place::ThisMachine,
+            is_there,
+            substituted_before: Vec::new(),
+        }
+    }
+
+    fn of_what_is_given_to(&self, simple: &Simple) -> Walk {
+        Walk {
+            place: self.place.clone(),
+            is_there: self.is_there,
+            substituted_before: simple.substitutions_it_runs().cloned().collect(),
+        }
+    }
+
+    fn text(&self, text: &str, scope: Scope, folder: Option<PathBuf>, walked: &mut Walked) {
+        let read = parts(text);
+        if read.is_cut_off {
+            walked.cannot_read(text, WhyUnread::SomethingIsLeftOpen);
+        }
+        let before = walked.found.len();
+        self.steps(read.parts.iter().map(Step::of), scope, folder, walked);
+        for deeper in &mut walked.found[before..] {
+            deeper.itself_in_step = None;
+        }
+    }
+
+    fn steps<'a>(
+        &self,
+        steps: impl Iterator<Item = Step<'a>>,
+        mut scope: Scope,
+        mut folder: Option<PathBuf>,
+        walked: &mut Walked,
+    ) {
+        let mut open: &[usize] = &[];
+        let mut folders_outside: Vec<Option<PathBuf>> = Vec::new();
+        for (nth, step) in steps.enumerate() {
+            let still_open = open
+                .iter()
+                .zip(step.subshells)
+                .take_while(|(before, now)| before == now)
+                .count();
+            if let Some(outside) = folders_outside.drain(still_open..).next() {
+                folder = outside;
+            }
+            folders_outside.resize(step.subshells.len(), folder.clone());
+            open = step.subshells;
+            for simple in step.commands {
+                scope.enter(simple);
+                let next = self.simple(simple, nth, &scope, folder.as_deref(), walked);
+                if step.can_move_the_shell {
+                    folder = next;
+                }
+                scope.follow(simple);
+            }
+        }
+    }
+
+    fn simple(
+        &self,
+        simple: &Simple,
+        nth: usize,
+        scope: &Scope,
+        folder: Option<&Path>,
+        walked: &mut Walked,
+    ) -> Option<PathBuf> {
+        let folder_before = || folder.map(Path::to_path_buf);
+        let read = scope.read(simple);
+        let its_folder = folder_before().filter(|_| !read.runs_in_another_folder);
+        if let Some(ran) = &read.ran {
+            if is_known_only_when_it_runs(&read.typed, &ran.program) {
+                let words: Vec<&str> = std::iter::once(&read.typed)
+                    .chain(&ran.args)
+                    .map(String::as_str)
+                    .collect();
+                walked.cannot_read(&words.join(" "), WhyUnread::ItsProgramIsKnownOnlyWhenItRuns);
+            }
+            walked.found.push(Found {
+                ran_in: RanIn {
+                    ran: ran.clone(),
+                    folder: its_folder.clone(),
+                    place: self.place.clone(),
+                },
+                itself_in_step: Some(nth),
+                exit: read.exit,
+            });
+        }
+        for substitution in simple.substitutions_it_runs() {
+            if !self.substituted_before.contains(substitution) {
+                self.text(substitution, scope.inside(), folder_before(), walked);
+            }
+        }
+        let Some(ran) = read.ran else {
+            return folder_before();
+        };
+        let (found_before, unread_before) = (walked.found.len(), walked.unread.len());
+        self.held_with_its_input(simple, &ran, scope, its_folder, read.input, walked);
+        if ran.program == EVAL {
+            let may_have_moved = walked.unread.len() > unread_before
+                || walked.found[found_before..]
+                    .iter()
+                    .any(|found| MOVES_THE_SHELL.contains(&found.ran_in.ran.program.as_str()));
+            return folder_before().filter(|_| !may_have_moved);
+        }
+        self.leaves_the_shell_in(&ran, folder)
+    }
+
+    fn held_with_its_input(
+        &self,
+        simple: &Simple,
+        ran: &Ran,
+        scope: &Scope,
+        folder: Option<PathBuf>,
+        input: Input,
+        walked: &mut Walked,
+    ) {
+        let its_own = match input {
+            Input::OfTheShell => {
+                self.held_by(simple, ran, scope, folder, walked);
+                return;
+            }
+            Input::OfTheShellTakenByAWrapper => {
+                walked.input.may_be_read_already = true;
+                InputLeft::default()
+            }
+            Input::Text(text) => InputLeft {
+                text: Some(text),
+                may_be_read_already: false,
+            },
+            Input::FromAPipe if walked.input.may_be_read_already => walked.input.clone(),
+            Input::FromAPipe | Input::FromElsewhere => InputLeft::default(),
+        };
+        let of_the_shell = std::mem::replace(&mut walked.input, its_own);
+        self.held_by(simple, ran, scope, folder, walked);
+        walked.input = of_the_shell;
+    }
+
+    fn held_by(
+        &self,
+        simple: &Simple,
+        ran: &Ran,
+        scope: &Scope,
+        folder: Option<PathBuf>,
+        walked: &mut Walked,
+    ) {
+        let runs_its_input = through::is_a_shell_that_runs_its_input(ran);
+        let input = runs_its_input.then(|| walked.take_a_script()).flatten();
+        let script = through::script_held_by(ran, input.as_deref());
+        let elsewhere = through::run_elsewhere_by(ran);
+        if script.is_none() && elsewhere.is_none() {
+            walked.input.may_be_read_already |= !through::never_reads_its_input(&ran.program);
+            return;
+        }
+        if scope.is_too_deep() {
+            let words: Vec<&str> = std::iter::once(&ran.program)
+                .chain(&ran.args)
+                .map(String::as_str)
+                .collect();
+            walked.cannot_read(&words.join(" "), WhyUnread::ScriptsAreNestedTooDeep);
+            return;
+        }
+        let inside = self.of_what_is_given_to(simple);
+        if let Some(held) = script {
+            let folder = folder.filter(|_| !held.runs_in_another_folder);
+            inside.text(&held.script, scope.given_to(simple), folder, walked);
+        }
+        if let Some(elsewhere) = elsewhere {
+            inside.elsewhere(elsewhere, scope, walked);
+        }
+    }
+
+    fn elsewhere(self, elsewhere: Elsewhere, scope: &Scope, walked: &mut Walked) {
+        if !elsewhere.is_given_the_input {
+            let of_the_shell = std::mem::take(&mut walked.input);
+            let given_nothing = Elsewhere {
+                is_given_the_input: true,
+                ..elsewhere
+            };
+            self.elsewhere(given_nothing, scope, walked);
+            walked.input = of_the_shell;
+            return;
+        }
+        let mut script = elsewhere.script;
+        if script.trim().is_empty() {
+            if matches!(elsewhere.place, Place::Container(_)) {
+                walked.input.may_be_read_already = true;
+            }
+            script = walked.take_a_script().unwrap_or_default();
+        }
+        let there = Walk {
+            place: elsewhere.place,
+            is_there: is_named_plainly,
+            ..self
+        };
+        there.text(&script, scope.elsewhere(), elsewhere.folder, walked);
+    }
+
+    fn home(&self) -> Option<PathBuf> {
+        match self.place {
+            Place::ThisMachine => std::env::home_dir(),
+            Place::OtherMachine(_) => Some(PathBuf::new()),
+            Place::Container(_) => None,
+        }
+    }
+
+    fn leaves_the_shell_in(&self, ran: &Ran, folder: Option<&Path>) -> Option<PathBuf> {
+        if !MOVES_THE_SHELL.contains(&ran.program.as_str()) {
+            return folder.map(Path::to_path_buf);
+        }
+        let target = ran.directory_named().map(String::as_str);
+        let there = match (ran.program.as_str(), target) {
+            ("cd", None) => self.home()?,
+            (_, None) | ("popd", _) => return None,
+            (_, Some(target)) => match target.strip_prefix('~') {
+                Some("") => self.home()?,
+                Some(rest) => self.home()?.join(rest.strip_prefix('/')?),
+                None if Path::new(target).is_absolute() => PathBuf::from(target),
+                None => folder?.join(target),
+            },
+        };
+        (self.is_there)(&there).then_some(there)
+    }
+}
+
+fn is_known_only_when_it_runs(typed: &str, program: &str) -> bool {
+    let ends_a_substitution = typed.contains("$(") && program.ends_with(')');
+    ends_a_substitution || program.contains(['$', '`']) || program.contains("{}")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{WhyUnread, everything_ran_from, read_command};
+
+    fn unread(command: &str) -> Vec<WhyUnread> {
+        read_command(command, Path::new("/"))
+            .unread
+            .into_iter()
+            .map(|part| part.because)
+            .collect()
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_told_apart_from_finding_nothing() {
+        for read in [
+            "",
+            "# rm a",
+            "A=1",
+            "[[ -n a ]]",
+            "x=ls; eval \"$x\"",
+            "$HOME/bin/tool a",
+            "echo \"$x\"",
+        ] {
+            assert_eq!(unread(read), [], "{read}");
+        }
+        for open in [
+            "ls 'a",
+            "echo $(ls",
+            "bash -c \"ls 'a\"",
+            "ssh host \"ls 'a\"",
+        ] {
+            assert_eq!(unread(open), [WhyUnread::SomethingIsLeftOpen], "{open}");
+        }
+        for unknown in [
+            "eval \"$x\"",
+            "$x a",
+            "sudo \"$x\"",
+            "bash -c \"$x\"",
+            "ssh host \"$x\"",
+            "$(which ls) a",
+            "$(which /bin/ls) a",
+            "`which ls`",
+            "ls | xargs -I{} {} a",
+        ] {
+            assert_eq!(
+                unread(unknown),
+                [WhyUnread::ItsProgramIsKnownOnlyWhenItRuns],
+                "{unknown}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_script_on_the_input_goes_to_the_first_shell_that_reads_it_or_is_told_as_unread() {
+        let ran_and_unread = |command: &str| {
+            let reading = read_command(command, Path::new("/"));
+            let ran = reading.ran.iter().any(|found| found.ran.program == "git");
+            (ran, unread(command))
+        };
+        for read in [
+            "bash -c 'cd a && bash -s'",
+            "ssh host 'ssh other bash'",
+            "ssh host 'echo a | grep a; bash -s'",
+            "ssh host 'cat < a; bash -s'",
+            "ssh host 'ls | xargs rm; bash -s'",
+            "ssh host 'echo $(bash -s)'",
+        ] {
+            for given in ["<<< 'git reset'", "<<'EOF'\ngit reset\nEOF"] {
+                let command = format!("{read} {given}");
+                assert_eq!(ran_and_unread(&command), (true, vec![]), "{command}");
+            }
+        }
+        for not_told in [
+            "ssh host 'cat | bash'",
+            "ssh host 'xargs rm; bash -s'",
+            "ssh host './a; bash -s'",
+        ] {
+            let command = format!("{not_told} <<< 'git reset'");
+            let expected = (false, vec![WhyUnread::AnotherCommandMayReadItFirst]);
+            assert_eq!(ran_and_unread(&command), expected, "{command}");
+        }
+        for never_run in [
+            "ssh host 'echo ls | bash'",
+            "ssh host 'bash -s; ls' <<< 'ls'; cat",
+            "bash a.sh",
+            "ssh host 'bash a.sh'",
+            "xargs -I% bash",
+            "systemd-run -H host bash",
+        ] {
+            let command = format!("{never_run} <<< 'git reset'");
+            assert_eq!(ran_and_unread(&command), (false, vec![]), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_script_that_runs_itself_is_read_a_few_times_and_then_told_as_unread() {
+        for command in [
+            "x='eval \"$x\"'; eval \"$x\"",
+            "x='bash -c \"$x\"'; bash -c \"$x\"",
+        ] {
+            assert_eq!(
+                unread(command),
+                [WhyUnread::ScriptsAreNestedTooDeep],
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_runs_in_another_place_is_not_among_what_ran_here() {
+        for command in ["ssh host git reset --hard", "docker exec box git reset"] {
+            let ran = everything_ran_from(command, Path::new("/"));
+            assert!(
+                ran.iter().all(|found| found.ran.program != "git"),
+                "{command}"
+            );
+        }
+    }
+}

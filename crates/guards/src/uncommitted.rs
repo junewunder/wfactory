@@ -23,7 +23,9 @@ const LONGEST_TIME_TO_ANSWER: Duration = Duration::from_millis(200);
 const SHARE_OF_THE_TIME_TO_ANSWER: u32 = 5;
 const WHERE_THE_CHECKOUT_BEGINS: &str = "$(git rev-parse --show-toplevel)";
 const HERE: &[u8] = b"./";
-const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
+const RUNS_A_SCRIPT: [&str; 8] = [
+    "bash", "sh", "zsh", "dash", "eval", "find", "flock", "watch",
+];
 const FILLED_IN_BY_THE_SHELL: [char; 3] = ['$', '`', '{'];
 const RUNS_AGAIN_OR_LATER: [&str; 3] = ["done", "function", "trap"];
 const DEFINES_A_FUNCTION: &str = "()";
@@ -58,6 +60,9 @@ pub fn guard() -> Guard {
                 "bash -c 'git clean -fdx'",
                 "!(git reset --hard)",
                 "((git reset --hard) || true)",
+                "flock build.lock git reset --hard",
+                "git ls-files -m | xargs git checkout --",
+                "find . -name a -exec git checkout -- {} +",
             ]
             .map(Example::runs)
             .into(),
@@ -75,6 +80,8 @@ pub fn guard() -> Guard {
                 "git rm -rfn old",
                 "git commit -m 'git reset --hard'",
                 "echo git clean -fd",
+                "ssh host git reset --hard",
+                "docker exec box git clean -fd",
             ]
             .map(Example::runs)
             .into(),
@@ -482,7 +489,7 @@ impl Call {
             || self
                 .ran
                 .iter()
-                .any(|ran| SHELLS.contains(&ran.program.as_str()))
+                .any(|ran| RUNS_A_SCRIPT.contains(&ran.program.as_str()))
     }
 }
 

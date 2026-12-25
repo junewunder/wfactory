@@ -770,3 +770,17 @@ fn a_copy_goes_after_its_time_or_when_dropped() {
     drop_one(&top, &id).unwrap();
     assert_eq!(fixture.copies("a"), []);
 }
+
+#[test]
+fn a_reset_is_copied_behind_programs_that_run_their_arguments_and_after_scripts_that_move() {
+    for command in [
+        "flock build.lock git reset --hard",
+        "git ls-files -m | xargs git checkout --",
+        "find . -name unstaged -exec git checkout -- {} +",
+        "flock build.lock -c 'cd / && ls'; git reset --hard",
+    ] {
+        let fixture = Fixture::dirty();
+        let told = fixture.told(command);
+        assert!(told.contains("wf copied"), "{command}: {told}");
+    }
+}

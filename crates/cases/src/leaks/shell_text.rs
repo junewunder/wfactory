@@ -233,10 +233,8 @@ impl<'a> ShellText<'a> {
                     .filter(|simple| could_act_on_what_it_is_fed(simple))
                     .filter_map(program_of)
                     .collect();
-                let here_string = here_string_of(pipeline, at, written).and_then(|echoed| {
-                    self.walk_apart(&echoed.substitutions(), written);
-                    self.scope.ran(&echoed)?.args.into_iter().next()
-                });
+                let here_string = here_string_of(pipeline, at, written)
+                    .and_then(|echoed| self.scope.ran(&echoed)?.args.into_iter().next());
                 let given = Given {
                     feeds: &feeds,
                     written,
@@ -372,7 +370,7 @@ impl<'a> ShellText<'a> {
         }
         let Some(Ran {
             program,
-            args,
+            mut args,
             mut paths_named,
             read_from,
             ..
@@ -382,14 +380,28 @@ impl<'a> ShellText<'a> {
         };
         paths_named.extend(read_from);
         let program = program.as_str();
+        for word in self
+            .scope
+            .words_from_the_first_wrapper_to_the_program(simple)
+        {
+            self.names(&word);
+            self.names_landed(&word);
+            self.names_an_address(&word);
+        }
         let script = args
             .iter()
             .position(|arg| arg.starts_with('-') && !arg.starts_with("--") && arg.ends_with('c'))
             .and_then(|flag| args.get(flag + 1))
-            .filter(|_| is_shell(program));
+            .filter(|_| is_shell(program))
+            .cloned();
         if let Some(script) = script {
-            self.walk_script(script);
+            self.walk_script(&script);
             return;
+        }
+        if let Some(script) = self.scope.script_of(simple).filter(|_| !is_shell(program)) {
+            self.walk_script(&script);
+            args.retain(|arg| *arg != script);
+            paths_named.retain(|path| *path != script);
         }
         let git = (program == GIT).then(|| GitWords::of(&args));
         let printed = PRINTS.contains(&program);

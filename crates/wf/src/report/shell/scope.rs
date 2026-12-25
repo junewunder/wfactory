@@ -2,10 +2,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use super::{
-    InlineScript, SEARCHES, Simple, WRAPPER_FLAGS_WITH_A_VALUE, WRAPPERS, Word, git, is_duration,
-    is_keyword, is_variable_name, paths_among,
-};
+use super::through::{ExitOfTheWrapper, HeldScript, Wrapped, script_held_by, wrapped_by};
+use super::{InlineScript, SEARCHES, Simple, Word, git, is_keyword, is_variable_name, paths_among};
 
 const SH_SPLITS_AT: [char; 3] = [' ', '\t', '\n'];
 const EXPORT: &str = "export";
@@ -24,7 +22,7 @@ const SHOWS_FILES: [(&str, &[&str]); 7] = [
 ];
 const SED: &str = "sed";
 const SEARCHES_WITH_A_SCRIPT: [&str; 2] = ["jq", "awk"];
-const STARTS_ELSEWHERE: [&str; 2] = ["-C", "--chdir"];
+const DEEPEST_SCRIPT_READ: usize = 8;
 
 pub type Variables = BTreeMap<String, String>;
 type Held = BTreeMap<String, Vec<Value>>;
@@ -101,6 +99,7 @@ fn texts_of(values: Vec<Value>) -> Vec<String> {
 pub struct Scope {
     held: Held,
     outside: Vec<Outside>,
+    scripts_around: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -109,9 +108,39 @@ struct Outside {
     held: Held,
 }
 
-struct Reading {
-    ran: Option<Ran>,
-    typed: String,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Input {
+    OfTheShell,
+    OfTheShellTakenByAWrapper,
+    Text(String),
+    FromAPipe,
+    FromElsewhere,
+}
+
+impl Input {
+    fn text(&self) -> Option<&str> {
+        match self {
+            Input::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    fn taken_by_a_wrapper(self) -> Input {
+        match self {
+            Input::OfTheShell | Input::OfTheShellTakenByAWrapper => {
+                Input::OfTheShellTakenByAWrapper
+            }
+            Input::Text(_) | Input::FromAPipe | Input::FromElsewhere => Input::FromElsewhere,
+        }
+    }
+}
+
+pub(super) struct SimpleRead {
+    pub(super) ran: Option<Ran>,
+    pub(super) typed: String,
+    pub(super) runs_in_another_folder: bool,
+    pub(super) exit: ExitOfTheWrapper,
+    pub(super) input: Input,
     before_the_program: Vec<String>,
     sets: Vec<Setting>,
     held: Held,
@@ -124,7 +153,7 @@ impl From<Variables> for Scope {
                 .into_iter()
                 .map(|(name, text)| (name, vec![Value { text, quoted: true }]))
                 .collect(),
-            outside: Vec::new(),
+            ..Scope::default()
         }
     }
 }
@@ -139,6 +168,16 @@ impl Scope {
 
     pub fn ran(&self, simple: &Simple) -> Option<Ran> {
         self.read(simple).ran
+    }
+
+    pub fn words_from_the_first_wrapper_to_the_program(&self, simple: &Simple) -> Vec<String> {
+        let read = self.read(simple);
+        if read.ran.is_none() || read.before_the_program.is_empty() {
+            return Vec::new();
+        }
+        let mut words = read.before_the_program;
+        words.push(read.typed);
+        words
     }
 
     pub fn sets(&self, simple: &Simple) -> Vec<Set> {
@@ -176,22 +215,57 @@ impl Scope {
         Scope {
             held: self.held.clone(),
             outside: Vec::new(),
+            scripts_around: self.scripts_around,
         }
     }
 
     pub fn given_to(&self, simple: &Simple) -> Scope {
         Scope {
             held: self.read(simple).held,
-            outside: Vec::new(),
+            ..self.elsewhere()
         }
     }
 
+    pub(super) fn elsewhere(&self) -> Scope {
+        Scope {
+            scripts_around: self.scripts_around + 1,
+            ..Scope::default()
+        }
+    }
+
+    pub(super) fn is_too_deep(&self) -> bool {
+        self.scripts_around >= DEEPEST_SCRIPT_READ
+    }
+
     pub fn script_of(&self, simple: &Simple) -> Option<String> {
-        simple.shell_script(&self.ran(simple)?)
+        self.held_by(simple, &self.ran(simple)?)
+            .map(|held| held.script)
+    }
+
+    pub(super) fn held_by(&self, simple: &Simple, ran: &Ran) -> Option<HeldScript> {
+        let input = self.read(simple).input;
+        script_held_by(ran, input.text()).filter(|_| !self.is_too_deep())
+    }
+
+    fn input_of(&self, simple: &Simple) -> Input {
+        if let Some(text) = &simple.heredoc {
+            return Input::Text(text.clone());
+        }
+        if let Some(word) = &simple.here_string {
+            let given = word.given(&self.held, Unquoted::Whole);
+            return Input::Text(given.into_iter().map(|word| word.text).collect());
+        }
+        if simple.redirects.iter().any(|(op, _)| op.ends_with('<')) {
+            Input::FromElsewhere
+        } else if simple.is_fed_by_a_pipe {
+            Input::FromAPipe
+        } else {
+            Input::OfTheShell
+        }
     }
 
     pub(super) fn words_run(&self, simple: &Simple) -> Option<Vec<String>> {
-        let Reading { ran, typed, .. } = self.read(simple);
+        let SimpleRead { ran, typed, .. } = self.read(simple);
         Some(
             std::iter::once(typed)
                 .chain(ran?.args_as_sh_splits_them)
@@ -200,18 +274,17 @@ impl Scope {
     }
 
     pub(super) fn starts_elsewhere(&self, simple: &Simple) -> bool {
-        let reading = self.read(simple);
-        reading.ran.is_some()
-            && reading
-                .before_the_program
-                .iter()
-                .any(|word| STARTS_ELSEWHERE.iter().any(|flag| word.starts_with(flag)))
+        let read = self.read(simple);
+        read.ran.is_some() && read.runs_in_another_folder
     }
 
-    fn read(&self, simple: &Simple) -> Reading {
-        let mut reading = Reading {
+    pub(super) fn read(&self, simple: &Simple) -> SimpleRead {
+        let mut reading = SimpleRead {
             ran: None,
             typed: String::new(),
+            runs_in_another_folder: false,
+            exit: ExitOfTheWrapper::IsItsOwn,
+            input: self.input_of(simple),
             before_the_program: Vec::new(),
             sets: Vec::new(),
             held: self.held.clone(),
@@ -244,11 +317,27 @@ impl Scope {
                 reading.sets.extend(declared);
                 break;
             }
-            if WRAPPERS.contains(&program.as_str()) {
-                at += 1 + taken_by_the_wrapper(&program, rest);
-                continue;
+            match wrapped_by(&program, rest) {
+                Wrapped::Through(through) => {
+                    reading.runs_in_another_folder |= through.runs_in_another_folder;
+                    reading.exit = reading.exit.max(through.exit);
+                    if through.takes_the_input {
+                        reading.input = reading.input.taken_by_a_wrapper();
+                    }
+                    reading.before_the_program.push(typed);
+                    let taken = through.taken_by_the_wrapper.iter();
+                    reading.before_the_program.extend(
+                        taken
+                            .flat_map(|word| word.given(&self.held, Unquoted::Whole))
+                            .map(|word| word.text),
+                    );
+                    words = through.command;
+                    at = 0;
+                    continue;
+                }
+                Wrapped::Nothing => break,
+                Wrapped::NoWrapper => {}
             }
-            reading.before_the_program = words[..at].iter().map(|word| word.text.clone()).collect();
             reading.typed = typed;
             reading.ran = Some(self.ran_with(simple, program, rest));
             break;
@@ -411,21 +500,6 @@ fn declared_by(program: &str, words: &[Word], held: &mut Held) -> Vec<Setting> {
         }
     }
     sets
-}
-
-fn taken_by_the_wrapper(wrapper: &str, words: &[Word]) -> usize {
-    let takes_a_value = |word: &Word| {
-        WRAPPER_FLAGS_WITH_A_VALUE
-            .iter()
-            .any(|(name, flags)| *name == wrapper && flags.contains(&word.text.as_str()))
-    };
-    let mut taken = 0;
-    while let Some(word) = words.get(taken)
-        && (word.text.starts_with('-') || is_duration(&word.text))
-    {
-        taken += if takes_a_value(word) { 2 } else { 1 };
-    }
-    taken.min(words.len())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -637,10 +711,10 @@ impl Ran {
 mod tests {
     use std::path::Path;
 
-    use shell_cases::{Held, SHELL_CASES};
+    use shell_cases::{At, Held, SHELL_CASES};
 
     use super::{Ran, Scope, Variables};
-    use crate::report::shell::{everything_ran, pipelines, placed};
+    use crate::report::shell::{Place, everything_ran, pipelines, placed, read_command};
 
     fn in_one_line(program: &str, args: &[String]) -> String {
         std::iter::once(program)
@@ -681,6 +755,45 @@ mod tests {
     }
 
     #[test]
+    fn each_case_tells_where_what_it_runs_runs_and_what_cannot_be_read() {
+        let top = tempfile::tempdir().unwrap();
+        std::fs::create_dir(top.path().join("a")).unwrap();
+        for case in SHELL_CASES {
+            let reading = read_command(case.command, top.path());
+            let unread: Vec<&str> = reading.unread.iter().map(|part| &*part.text).collect();
+            assert_eq!(unread, case.unread, "unread: {}", case.command);
+            if case.places.is_empty() {
+                continue;
+            }
+            let told: Vec<_> = reading
+                .ran
+                .iter()
+                .map(|found| {
+                    let folder = found.folder.as_deref().map(|folder| {
+                        let folder = folder.strip_prefix(top.path()).unwrap_or(folder);
+                        folder.display().to_string()
+                    });
+                    let run = in_one_line(&found.ran.program, &found.ran.args_as_sh_splits_them);
+                    (run, found.place.clone(), folder)
+                })
+                .collect();
+            let expected: Vec<_> = case
+                .places
+                .iter()
+                .map(|at| {
+                    let place = match at.place {
+                        At::ThisMachine => Place::ThisMachine,
+                        At::OtherMachine(host) => Place::OtherMachine(host.to_owned()),
+                        At::Container(name) => Place::Container(name.to_owned()),
+                    };
+                    (at.run.to_owned(), place, at.folder.map(str::to_owned))
+                })
+                .collect();
+            assert_eq!(told, expected, "{}", case.command);
+        }
+    }
+
+    #[test]
     fn each_case_leaves_the_shell_with_what_it_sets() {
         for case in SHELL_CASES {
             let mut scope = Scope::default();
@@ -705,6 +818,35 @@ mod tests {
                     Held::Unknown => assert_eq!(found, None, "{name}: {}", case.command),
                 }
             }
+        }
+    }
+
+    #[test]
+    fn only_words_the_wrappers_took_stand_between_the_first_wrapper_and_the_program() {
+        for (command, words) in [
+            ("git log --grep x", ""),
+            ("g=git; $g log --grep x", ""),
+            ("g='git -C a'; $g log --grep x", ""),
+            ("A=b git log", ""),
+            ("command git log --grep x -- a/git", "command git"),
+            (
+                "w='flock -w 5'; l=k; $w $l bin/git log",
+                "flock -w 5 k bin/git",
+            ),
+            (
+                "flock k nice -n 5 env -u A B=c git log",
+                "flock k nice -n 5 env -u A git",
+            ),
+            ("sudo -l", ""),
+            ("env A=b", ""),
+        ] {
+            let mut scope = Scope::default();
+            let mut found = Vec::new();
+            for simple in pipelines(command).iter().flat_map(|all| &all.commands) {
+                found = scope.words_from_the_first_wrapper_to_the_program(simple);
+                scope.follow(simple);
+            }
+            assert_eq!(found.join(" "), words, "{command}");
         }
     }
 

@@ -1,6 +1,6 @@
 use std::path::{Component, Path, PathBuf};
 
-use super::{Lexer, Pipeline, Ran, Scope, Simple, Variables, Word, pipelines};
+use super::{Lexer, Pipeline, Ran, SHELLS, Scope, Simple, Variables, Word, pipelines};
 
 const MAY_LEAVE_IT_ANYWHERE: [&str; 6] = ["popd", "eval", "source", ".", "chdir", "trap"];
 const HOME: &str = "HOME";
@@ -46,8 +46,11 @@ pub fn words_that_run(command: &[String]) -> Vec<String> {
 }
 
 fn words_handed_on(simple: &Simple) -> Option<Vec<String>> {
-    let ran = Scope::default().ran(simple)?;
-    let script = simple.shell_script(&ran)?;
+    let scope = Scope::default();
+    let ran = scope
+        .ran(simple)
+        .filter(|ran| SHELLS.contains(&ran.program.as_str()))?;
+    let script = scope.held_by(simple, &ran)?.script;
     let after_the_script = ran.args.iter().position(|arg| *arg == script)? + 1;
     let its_name = 1;
     let given = ran.args.iter().skip(after_the_script + its_name);
@@ -98,7 +101,7 @@ fn walk(
             }
             scope.enter(simple);
             let ran = scope.ran(simple);
-            for substitution in simple.words.iter().flat_map(|word| &word.substitutions) {
+            for substitution in simple.substitutions_it_runs() {
                 walk(
                     &self::pipelines(substitution),
                     folder.clone(),
@@ -115,13 +118,13 @@ fn walk(
                 words: scope.words_run(simple).unwrap_or_default(),
                 folder: its_folder.clone(),
             });
-            if let Some(script) = simple
-                .shell_script(&ran)
-                .filter(|script| is_complete(script))
+            if let Some(held) = scope
+                .held_by(simple, &ran)
+                .filter(|held| is_complete(&held.script))
             {
                 walk(
-                    &self::pipelines(&script),
-                    its_folder,
+                    &self::pipelines(&held.script),
+                    its_folder.filter(|_| !held.runs_in_another_folder),
                     scope.given_to(simple),
                     found,
                 );

@@ -8,6 +8,50 @@ pub struct ShellCase {
     pub reads: &'static [&'static str],
     pub searches: &'static [&'static str],
     pub sets: &'static [(&'static str, Held)],
+    pub places: &'static [RunsAt],
+    pub unread: &'static [&'static str],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunsAt {
+    pub run: &'static str,
+    pub place: At,
+    pub folder: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum At {
+    ThisMachine,
+    OtherMachine(&'static str),
+    Container(&'static str),
+}
+
+const fn here(run: &'static str, folder: &'static str) -> RunsAt {
+    RunsAt {
+        run,
+        place: At::ThisMachine,
+        folder: Some(folder),
+    }
+}
+
+const fn on_host(run: &'static str, folder: &'static str) -> RunsAt {
+    RunsAt {
+        run,
+        place: At::OtherMachine("host"),
+        folder: Some(folder),
+    }
+}
+
+const fn in_box(run: &'static str, folder: &'static str) -> RunsAt {
+    RunsAt {
+        run,
+        place: At::Container("box"),
+        folder: Some(folder),
+    }
+}
+
+const fn in_a_folder_not_known(at: RunsAt) -> RunsAt {
+    RunsAt { folder: None, ..at }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +91,8 @@ const NOTHING: ShellCase = ShellCase {
     reads: &[],
     searches: &[],
     sets: &[],
+    places: &[],
+    unread: &[],
 };
 
 const HOLDS_THE_FILE: Held = Held::Items(&[FILE]);
@@ -358,6 +404,390 @@ pub const SHELL_CASES: &[ShellCase] = &[
     ShellCase {
         command: "[[ -n a && gh issue view 7 ]]; echo a",
         runs: &["[[ -n a", "echo a"],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "flock -w 5 /tmp/l nice -n 5 gh issue view 7",
+        runs: &[RUN],
+        places: &[here(RUN, "")],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "flock -nE 3 /tmp/l gh issue view 7",
+        runs: &[RUN],
+        places: &[here(RUN, "")],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "sudo -nu someone -- gh issue view 7",
+        runs: &[RUN],
+        places: &[here(RUN, "")],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "sudo A=1 gh issue view 7",
+        runs: &[RUN],
+        places: &[here(RUN, "")],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "setsid -w ionice -c 3 -n7 stdbuf -oL -e 0 gh issue view 7",
+        runs: &[RUN],
+        places: &[here(RUN, "")],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "systemd-run --user --scope -p MemoryMax=1G gh issue view 7",
+        runs: &[RUN],
+        places: &[here(RUN, "")],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "systemd-run --user --working-directory /tmp ls -a",
+        runs: &["ls -a"],
+        places: &[in_a_folder_not_known(here("ls -a", ""))],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "sudo -D /tmp ls -a",
+        runs: &["ls -a"],
+        places: &[in_a_folder_not_known(here("ls -a", ""))],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "cd a; ls | xargs -n 1 -P4 tail -n 5",
+        runs: &["cd a", "ls", "tail -n 5 {}"],
+        reads: &["{}"],
+        places: &[here("cd a", ""), here("ls", "a"), here("tail -n 5 {}", "a")],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "xargs -I% gh issue view 7",
+        runs: &[RUN],
+        places: &[here(RUN, "")],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "xargs -0",
+        runs: &["xargs -0"],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "flock 9",
+        runs: &["flock 9"],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "ionice -c 3 -p 12",
+        runs: &["ionice -c 3 -p 12"],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "flock /tmp/l -c 'cd a && tail .wf/jobs/3.out'; ls",
+        runs: &[
+            "flock /tmp/l -c cd a && tail .wf/jobs/3.out",
+            "cd a",
+            "tail .wf/jobs/3.out",
+            "ls",
+        ],
+        reads: &[FILE],
+        places: &[
+            here("flock /tmp/l -c cd a && tail .wf/jobs/3.out", ""),
+            here("cd a", ""),
+            here("tail .wf/jobs/3.out", "a"),
+            here("ls", ""),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "sudo bash -c 'gh issue view 7'",
+        runs: &["bash -c gh issue view 7", RUN],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "watch -n 5 'ls; gh issue view 7'",
+        runs: &["watch -n 5 ls; gh issue view 7", "ls", RUN],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "watch -x tail .wf/jobs/3.out",
+        runs: &["watch -x tail .wf/jobs/3.out", "tail .wf/jobs/3.out"],
+        reads: &[FILE],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "find . -name x -exec rm {} +",
+        runs: &["find . -name x -exec rm {} +", "rm {}"],
+        places: &[here("find . -name x -exec rm {} +", ""), here("rm {}", "")],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "find a -exec grep -q 'b c' {} \\; -execdir tail .wf/jobs/3.out ';'",
+        runs: &[
+            "find a -exec grep -q b c {} ; -execdir tail .wf/jobs/3.out ;",
+            "grep -q b c {}",
+            "tail .wf/jobs/3.out",
+        ],
+        reads: &[FILE],
+        searches: &["{}"],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "eval 'gh issue view 7'; ls",
+        runs: &["eval gh issue view 7", RUN, "ls"],
+        places: &[
+            here("eval gh issue view 7", ""),
+            here(RUN, ""),
+            here("ls", ""),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "eval 'cd a'; ls",
+        runs: &["eval cd a", "cd a", "ls"],
+        places: &[
+            here("eval cd a", ""),
+            here("cd a", ""),
+            in_a_folder_not_known(here("ls", "")),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "eval \"$x\"",
+        runs: &["eval $x", "$x"],
+        unread: &["$x"],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "(cd a; ls); ls",
+        runs: &["cd a", "ls", "ls"],
+        places: &[here("cd a", ""), here("ls", "a"), here("ls", "")],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "git log --grep 'sudo rm'",
+        runs: &["git log --grep sudo rm"],
+        places: &[here("git log --grep sudo rm", "")],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "ssh -p 22 host 'cd a && git reset --hard'",
+        runs: &["ssh -p 22 host cd a && git reset --hard"],
+        places: &[
+            here("ssh -p 22 host cd a && git reset --hard", ""),
+            on_host("cd a", ""),
+            on_host("git reset --hard", "a"),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "ssh -tp22 -o A=b host -v git reset --hard",
+        runs: &["ssh -tp22 -o A=b host -v git reset --hard"],
+        places: &[
+            here("ssh -tp22 -o A=b host -v git reset --hard", ""),
+            on_host("git reset --hard", ""),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "ssh host 'cd ~/a; sudo git reset --hard; cd; ls'",
+        runs: &["ssh host cd ~/a; sudo git reset --hard; cd; ls"],
+        places: &[
+            here("ssh host cd ~/a; sudo git reset --hard; cd; ls", ""),
+            on_host("cd ~/a", ""),
+            on_host("git reset --hard", "a"),
+            on_host("cd", "a"),
+            on_host("ls", ""),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "ssh host \"cd $D && git reset --hard\"",
+        runs: &["ssh host cd $D && git reset --hard"],
+        places: &[
+            here("ssh host cd $D && git reset --hard", ""),
+            on_host("cd $D", ""),
+            in_a_folder_not_known(on_host("git reset --hard", "")),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "ssh host <<'EOF'\ncd a\ngit reset --hard\nEOF",
+        runs: &["ssh host"],
+        places: &[
+            here("ssh host", ""),
+            on_host("cd a", ""),
+            on_host("git reset --hard", "a"),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "ssh host bash -s <<'EOF'\ngit reset --hard\nEOF",
+        runs: &["ssh host bash -s"],
+        places: &[
+            here("ssh host bash -s", ""),
+            on_host("bash -s", ""),
+            on_host("git reset --hard", ""),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "bash <<< 'gh issue view 7'",
+        runs: &["bash", RUN],
+        places: &[here("bash", ""), here(RUN, "")],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "run='gh issue view 7'; bash <<< \"$run\"",
+        runs: &["bash", RUN],
+        sets: &[("run", HOLDS_THE_RUN)],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "bash <<< \"$x\"",
+        runs: &["bash", "$x"],
+        unread: &["$x"],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "cat <<< \"$(gh issue view 7)\"",
+        runs: &["cat", RUN],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "bash -euo pipefail <<'EOF'\ngh issue view 7\nEOF",
+        runs: &["bash -euo pipefail", RUN],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "ssh host <<< 'git reset --hard'",
+        runs: &["ssh host"],
+        places: &[here("ssh host", ""), on_host("git reset --hard", "")],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "ssh host 'cd a && bash -s' <<'EOF'\ngit reset --hard\nEOF",
+        runs: &["ssh host cd a && bash -s"],
+        places: &[
+            here("ssh host cd a && bash -s", ""),
+            on_host("cd a", ""),
+            on_host("bash -s", "a"),
+            on_host("git reset --hard", "a"),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "ssh host 'cd a && sudo bash -s' <<< 'git reset --hard'",
+        runs: &["ssh host cd a && sudo bash -s"],
+        places: &[
+            here("ssh host cd a && sudo bash -s", ""),
+            on_host("cd a", ""),
+            on_host("bash -s", "a"),
+            on_host("git reset --hard", "a"),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "ssh host 'python3 a.py; bash -s' <<'EOF'\ngit reset --hard\nEOF",
+        runs: &["ssh host python3 a.py; bash -s"],
+        places: &[
+            here("ssh host python3 a.py; bash -s", ""),
+            on_host("python3 a.py", ""),
+            on_host("bash -s", ""),
+        ],
+        unread: &["git reset --hard"],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "ssh host 'cat > a' <<'EOF'\ngit reset --hard\nEOF",
+        runs: &["ssh host cat > a"],
+        places: &[here("ssh host cat > a", ""), on_host("cat", "")],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "docker exec -i box sh -c 'cd a && sh' <<'EOF'\ngit reset --hard\nEOF",
+        runs: &["docker exec -i box sh -c cd a && sh"],
+        places: &[
+            here("docker exec -i box sh -c cd a && sh", ""),
+            in_box("sh -c cd a && sh", ""),
+            in_box("cd a", ""),
+            in_box("sh", "a"),
+            in_box("git reset --hard", "a"),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "docker run -i box <<< 'git reset --hard'",
+        runs: &["docker run -i box"],
+        places: &[here("docker run -i box", "")],
+        unread: &["git reset --hard"],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "ssh host \"ls $(pwd)\"",
+        runs: &["ssh host ls $(pwd)", "pwd"],
+        places: &[
+            here("ssh host ls $(pwd)", ""),
+            here("pwd", ""),
+            on_host("ls $(pwd)", ""),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "ssh host docker exec -it -w /a box git reset --hard",
+        runs: &["ssh host docker exec -it -w /a box git reset --hard"],
+        places: &[
+            here("ssh host docker exec -it -w /a box git reset --hard", ""),
+            on_host("docker exec -it -w /a box git reset --hard", ""),
+            in_box("git reset --hard", "/a"),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "systemd-run -H host git reset --hard",
+        runs: &["systemd-run -H host git reset --hard"],
+        places: &[
+            here("systemd-run -H host git reset --hard", ""),
+            in_a_folder_not_known(on_host("git reset --hard", "")),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "docker run --rm -e A=1 --name b -v /a:/a box sh -c 'cd a; ls'",
+        runs: &["docker run --rm -e A=1 --name b -v /a:/a box sh -c cd a; ls"],
+        places: &[
+            here(
+                "docker run --rm -e A=1 --name b -v /a:/a box sh -c cd a; ls",
+                "",
+            ),
+            in_box("sh -c cd a; ls", ""),
+            in_box("cd a", ""),
+            in_box("ls", "a"),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "docker compose -f a.yml exec -T box ls",
+        runs: &["docker compose -f a.yml exec -T box ls"],
+        places: &[
+            here("docker compose -f a.yml exec -T box ls", ""),
+            in_box("ls", ""),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "podman run --entrypoint ls box -a",
+        runs: &["podman run --entrypoint ls box -a"],
+        places: &[
+            here("podman run --entrypoint ls box -a", ""),
+            in_box("ls -a", ""),
+        ],
+        ..NOTHING
+    },
+    ShellCase {
+        command: "docker ps",
+        runs: &["docker ps"],
+        places: &[here("docker ps", "")],
         ..NOTHING
     },
 ];
