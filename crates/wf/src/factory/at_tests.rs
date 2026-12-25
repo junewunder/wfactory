@@ -1036,6 +1036,36 @@ fn keep_settings_asks_for_the_github_sign_in_with_the_variables_of_the_run() {
 }
 
 #[test]
+fn keep_settings_leaves_the_program_of_the_worker_this_shell_chooses_to_the_up_at_its_time() {
+    fn nothing(_: &mut lane::Cx<'_>, _: &tracker::Unit) -> Result<lane::Outcome, lane::Stop> {
+        Ok(lane::Outcome::Finished {
+            note: String::new(),
+        })
+    }
+    let night = Night::new();
+    let plain = ["1h", "--", "up", "--lanes", "1"];
+    night.plan_as(&passing(&[]), &plain).unwrap();
+    night.step(AN_HOUR);
+    night.fire();
+    let works = || {
+        passing(&[])
+            .program("unit", nothing)
+            .worker(lane::Codex::new("example"))
+    };
+    let kept = ["2h", "--", "up", "--keep-settings"];
+    night.plan_as(&works(), &kept).unwrap();
+    let declares = works().requires("fake-worker");
+    for (factory, words, missing) in [
+        (works(), &plain[..], "the factory requires codex"),
+        (declares, &kept, "the factory requires fake-worker"),
+    ] {
+        let refused = night.plan_as(&factory, words).unwrap_err();
+        let refused = format!("{refused:#}");
+        assert!(refused.contains(missing), "{words:?}: {refused}");
+    }
+}
+
+#[test]
 fn a_goal_lane_that_does_not_stand_in_the_open_run_or_already_does_is_assumed() {
     let night = Night::new();
     night.opens_a_run(&two_lanes());

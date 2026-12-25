@@ -76,7 +76,7 @@ impl Factory {
         {
             anyhow::bail!(refused);
         }
-        if let Some(refused) = self.unrunnable_requirements() {
+        if let Some(refused) = self.unrunnable_requirements(crate::up::Starting::Run) {
             anyhow::bail!(refused);
         }
         self.refuse_another_factory_in_the_lanes(&os, &root, &exe)?;

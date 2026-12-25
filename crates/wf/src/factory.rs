@@ -910,6 +910,9 @@ mod move_back_tests;
 mod way_back_tests;
 
 #[cfg(test)]
+mod new_unit_kind_tests;
+
+#[cfg(test)]
 mod tests {
     use jiff::SignedDuration;
 

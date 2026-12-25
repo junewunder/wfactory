@@ -315,7 +315,13 @@ impl Factory {
             look.needs_an_open_run();
             return Ok(());
         }
-        if let Some(refused) = self.unrunnable_requirements() {
+        let starting = crate::up::Starting::Run;
+        let unrunnable = if args.keep_settings {
+            self.unrunnable_whatever_the_worker(starting)
+        } else {
+            self.unrunnable_requirements(starting)
+        };
+        if let Some(refused) = unrunnable {
             anyhow::bail!(refused);
         }
         if !args.keep_settings {

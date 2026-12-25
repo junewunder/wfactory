@@ -758,7 +758,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Park or drop the units that stay stale.
    Done when a take claims the item the owner expects.
 6. **Start lanes.**
-   Name each executable the lanes cannot run without, such as the worker's `claude`, with `Factory::requires`: `up` and `up --dry-run` then refuse, before they open or move a run, while it is not executable on the PATH the keeper gets.
+   Name each executable the lanes cannot run without, such as a check's `python3`, with `Factory::requires`: `up` and `up --dry-run` then refuse, before they open or move a run, while it is not executable on the PATH the keeper gets.
+   `lane` started by hand refuses the same way before it claims a unit; a lane the keeper starts does not.
+   Once a kind of unit has a program, the program the factory's default worker starts, as `Worker::program` names it, is required without being declared.
+   A worker given to `Factory::named_worker` is not, since some attempts never use it: declare its program if every run needs it.
    With `Factory::refuses_up_when` they also refuse, in the factory's own words, a shell the factory cannot start from, such as one that sets a variable it stopped reading; no other command does, so lanes an older build started with that variable go on, and neither does `up --back`, which starts the lanes with what the run's keeper already has.
    They refuse too when the lanes would run a different factory than the shell does, and name what differs: a worker or its model, a kind of unit or lane, the remote and branch, or a scheduled function.
    Lanes get none of the shell's variables but `PATH`, `HOME` and what the factory passes, so pass each variable the factory's `main` reads with `Factory::env`.

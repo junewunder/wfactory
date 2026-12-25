@@ -1,4 +1,6 @@
 xtask check: tests
+     Built from first/tests/first.rs: tests/first.rs (/w/first-0123456789abcdef)
+     Built from killed/tests/killed.rs: tests/killed.rs (/w/killed-0123456789abcdef)
      Failed doc tests, shown at the end
      Crashed tests/killed.rs (/w/killed-0123456789abcdef), shown at the end
      Failed tests/first.rs (/w/first-0123456789abcdef): 1 test(s), shown at the end

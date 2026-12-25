@@ -50,7 +50,7 @@ impl World {
             .status()
             .unwrap();
         assert!(made.success());
-        self.said(&repository, &["tracker", "add", "first", "--kind", "task"]);
+        self.said(&repository, &["tracker", "add", "first", "--kind", "unit"]);
         Factory { repository }
     }
 
@@ -110,7 +110,7 @@ fn each_factory_has_a_line_and_the_one_that_needs_its_operator_comes_first() {
     };
     Runs::new(&mut open).up(&up, now()).unwrap();
     let mut tracker = Tracker::new(&mut open);
-    tracker.add("second", "", "task", now()).unwrap();
+    tracker.add("second", "", "unit", now()).unwrap();
     tracker
         .claim("lane-1", SignedDuration::from_hours(100_000), now())
         .unwrap()

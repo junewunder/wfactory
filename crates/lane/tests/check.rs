@@ -386,6 +386,21 @@ fn a_pass_the_session_saw_on_the_files_it_submits_is_taken_by_the_gate_without_r
         Some(&session_run.to_string())
     );
     assert_eq!(reused_session_runs(&harness), [Some(session_run)]);
+    let conn = harness.sql();
+    let gated: String = conn
+        .query_row("SELECT commit_id FROM check_run", [], |row| row.get(0))
+        .unwrap();
+    let ran = lane::checks_ran(&conn, tracker::UnitId(1), 1, &gated).unwrap();
+    let [check] = &ran[..] else {
+        panic!("the gate judged that commit with one check: {ran:?}");
+    };
+    let run = check.run.as_ref().unwrap();
+    assert!(check.passed && run.earlier && run.ended_at.is_some());
+    assert_eq!(
+        (run.job, run.output.file_name().unwrap().to_str()),
+        (session_run, Some(&*format!("{session_run}.out"))),
+        "the run named is the session's, since the gate started none"
+    );
 }
 
 fn session_checks_with_submodules_then_gate(

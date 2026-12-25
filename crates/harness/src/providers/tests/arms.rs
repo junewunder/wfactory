@@ -225,9 +225,10 @@ impl Landed {
             .harness
             .sql()
             .query_row(
-                "SELECT count(*) FROM effect WHERE kind = 'observe' AND json_extract(input, '$.name') NOT IN (?1, ?2, ?3, ?4, ?5)",
+                "SELECT count(*) FROM effect WHERE kind = 'observe' AND json_extract(input, '$.name') NOT IN (?1, ?2, ?3, ?4, ?5, ?6)",
                 [
                     goals::TOLD_OWNER,
+                    crate::gate_shown::OBSERVED,
                     crate::judge_changes::OBSERVED,
                     crate::no_change::OBSERVED,
                     crate::splitting::OBSERVED,

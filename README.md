@@ -172,7 +172,8 @@ can see no change since. `cargo xtask check --every-test` skips none.
 
 `examples/toy` is a small factory that writes five functions to pass their
 tests. Try it first with no model and no sign-in: `toy-worker`, a small
-program, stands in for the model. The checks need `python3`.
+program, stands in for the model. The checks need `python3`. A lane refuses to
+start while `python3` or its worker's program is not on the PATH.
 
 ```bash
 cargo install --path examples/toy         # puts toy, toy-seed and toy-worker on the PATH
@@ -195,7 +196,8 @@ Then watch a model do it. Sign in to Claude Code, seed a second directory with
 `toy-seed /tmp/toy-live`, and in `/tmp/toy-live/repo` start `toy lane --name a`,
 without `TOY_WORKER`, and `toy lander` in another terminal. The lander from
 the first half lands only what is in `/tmp/toy/repo`. The sessions use Claude
-Code with Haiku and take a few minutes, and a model may be right the first time.
+Code with Haiku, so this lane refuses to start while `claude` is not on the PATH.
+They take a few minutes, and a model may be right the first time.
 
 The [reviewed toy program](examples/toy/src/main.rs) can use both CLIs.
 Set `TOY_CODEX_MODEL` to a model on your plan for a `reviewed` unit. Codex

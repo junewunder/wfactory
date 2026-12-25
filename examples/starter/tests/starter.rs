@@ -64,8 +64,13 @@ impl World {
     }
 
     fn owners_session(&self) -> OwnersSession {
+        self.owners_session_on(None)
+    }
+
+    fn owners_session_on(&self, path: Option<&Path>) -> OwnersSession {
         let mut child = self
             .command(&["mcp"])
+            .envs(path.map(|path| ("PATH", path)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -211,6 +216,30 @@ fn an_owners_session_is_told_the_rule_and_offered_one_tool_and_one_job_but_no_ta
         start_job["inputSchema"]["properties"]["name"]["enum"],
         json!(["verify_objects"])
     );
+}
+
+#[test]
+fn a_factory_that_works_no_unit_serves_its_tools_and_starts_without_claude() {
+    let world = World::new();
+    let bin = world.dir.path().join("no-claude");
+    std::fs::create_dir(&bin).unwrap();
+    let inherited = std::env::var_os("PATH").unwrap();
+    for program in ["env", "git", "sh", "systemctl", "systemd-run"] {
+        let found = std::env::split_paths(&inherited)
+            .map(|dir| dir.join(program))
+            .find(|path| path.exists())
+            .unwrap();
+        std::os::unix::fs::symlink(found, bin.join(program)).unwrap();
+    }
+    let mut session = world.owners_session_on(Some(&bin));
+    let stands = session.call("where_work_stands", json!({}));
+    assert!(stands.contains("trunk"), "{stands}");
+    let lane = world
+        .command(&["lane", "--name", "a", "--until-empty"])
+        .env("PATH", &bin)
+        .output()
+        .unwrap();
+    assert!(lane.status.success(), "{}", said(&lane));
 }
 
 #[test]
