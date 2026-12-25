@@ -674,12 +674,12 @@ fn cursor_opencode_and_gemini_cli_each_start_the_server_from_the_entry_in_their_
     );
     mcp_from(command, elsewhere.path(), None).end_session();
 
-    let opencode = &settings("opencode.json")["mcp"]["servers"]["wf"];
+    let opencode = &settings("opencode.json")["mcp"]["wf"];
     let start = words(&opencode["command"]);
     let mut command = command_in_world(start[0], &checkout.root);
     command.args(&start[1..]);
     mcp_from(command, &below, None).end_session();
-    let limit = opencode["timeout"]["execution"].as_u64().unwrap() / 1000;
+    let limit = opencode["timeout"].as_u64().unwrap() / 1000;
     assert_longer_than_every_wait(&checkout, "OpenCode", limit);
 
     let gemini = &settings(".gemini/settings.json")["mcpServers"]["wf"];

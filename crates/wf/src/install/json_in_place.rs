@@ -21,6 +21,10 @@ pub(super) enum Form {
 }
 
 impl Form {
+    pub(super) fn value(self, text: &str) -> Result<Value, Unfit> {
+        parsed(&self.seen(&filled(text)))
+    }
+
     pub(super) fn value_at(self, text: &str, path: &[&str]) -> Result<Option<Value>, Unfit> {
         let seen = self.seen(&filled(text));
         let spot = Spot::of(&seen, path)?;

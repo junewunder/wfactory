@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::super::codex_entry::{longer_than_any_wait, passed_on};
-use super::{AgentApp, App, Install, Variable};
+use super::{AgentApp, App, Install, Shape, Variable};
 
 const LEFT_OUT_UNLESS_NAMED: [&str; 10] = [
     "TOKEN",
@@ -45,22 +45,21 @@ impl AgentApp for GeminiCli {
             .collect()
     }
 
-    fn servers(&self) -> &'static [&'static str] {
-        &["mcpServers"]
-    }
-
-    fn entry(&self, install: &Install) -> Value {
+    fn shapes(&self, install: &Install, _file: &Value) -> Vec<Shape> {
         let named: Value = passed_on()
             .into_iter()
             .filter(|name| LEFT_OUT_UNLESS_NAMED.iter().any(|part| name.contains(part)))
             .map(|name| (name.to_owned(), json!(format!("${name}"))))
             .collect();
-        json!({
-            "command": "sh",
-            "args": [install.launcher_path()],
-            "env": named,
-            "timeout": longer_than_any_wait().as_secs() * 1000,
-        })
+        vec![Shape {
+            servers: &["mcpServers"],
+            entry: json!({
+                "command": "sh",
+                "args": [install.launcher_path()],
+                "env": named,
+                "timeout": longer_than_any_wait().as_secs() * 1000,
+            }),
+        }]
     }
 
     fn as_in_mcp_json(&self, entry: &Value) -> Value {

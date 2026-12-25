@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::super::codex_entry::longer_than_any_wait;
-use super::{AgentApp, App, Install, Variable};
+use super::{AgentApp, App, Install, MCP_SERVER, Shape, Variable};
 
 const WITH_COMMENTS: &str = "opencode.jsonc";
 
@@ -44,21 +44,19 @@ impl AgentApp for OpenCode {
         .collect()
     }
 
-    fn servers(&self) -> &'static [&'static str] {
-        &["mcp", "servers"]
-    }
-
-    fn entry(&self, install: &Install) -> Value {
-        let start = install.mcp_entry();
-        let command: Vec<&Value> = std::iter::once(&start["command"])
-            .chain(start["args"].as_array().into_iter().flatten())
-            .collect();
-        json!({
-            "type": "local",
-            "command": command,
-            "protocol": "legacy",
-            "timeout": { "execution": longer_than_any_wait().as_secs() * 1000 },
-        })
+    fn shapes(&self, install: &Install, file: &Value) -> Vec<Shape> {
+        let mcp = &file["mcp"];
+        let servers = mcp.get("servers").filter(|held| !is_a_server(held));
+        let holds_wf = |held: &Value| held.get(MCP_SERVER).is_some();
+        let (first, second) = (holds_wf(mcp), servers.is_some_and(holds_wf));
+        let neither = !first && !second;
+        [
+            (first || neither && servers.is_none()).then(|| in_either_version(install)),
+            (second || neither && servers.is_some()).then(|| in_version_2(install)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     fn as_in_mcp_json(&self, entry: &Value) -> Value {
@@ -70,10 +68,51 @@ impl AgentApp for OpenCode {
     }
 
     fn to_know(&self) -> &'static str {
-        "OpenCode 2 reads this form, with the server under mcp.servers; OpenCode 1 does not. The entry lets a call run longer than any of wf's tools waits"
+        "By its published source, every OpenCode 1 and OpenCode 2 read a server directly under mcp, where this one goes. Only in a file that already has mcp.servers does it go there, which OpenCode 1 reads from 1.19 on. The entry lets a call run longer than any of wf's tools waits"
     }
 
     fn tried_in_a_real_session(&self) -> bool {
         false
     }
+}
+
+fn is_a_server(held: &Value) -> bool {
+    ["type", "enabled"]
+        .iter()
+        .any(|key| held.get(key).is_some_and(|value| !value.is_object()))
+}
+
+fn in_either_version(install: &Install) -> Shape {
+    Shape {
+        servers: &["mcp"],
+        entry: json!({
+            "type": "local",
+            "command": start(install),
+            "timeout": longest_call_in_ms(),
+        }),
+    }
+}
+
+fn in_version_2(install: &Install) -> Shape {
+    Shape {
+        servers: &["mcp", "servers"],
+        entry: json!({
+            "type": "local",
+            "command": start(install),
+            "protocol": "legacy",
+            "timeout": { "execution": longest_call_in_ms() },
+        }),
+    }
+}
+
+fn start(install: &Install) -> Vec<Value> {
+    let start = install.mcp_entry();
+    std::iter::once(&start["command"])
+        .chain(start["args"].as_array().into_iter().flatten())
+        .cloned()
+        .collect()
+}
+
+fn longest_call_in_ms() -> i64 {
+    longer_than_any_wait().as_secs() * 1000
 }

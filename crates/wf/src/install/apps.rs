@@ -26,11 +26,15 @@ pub(super) trait AgentApp {
     fn settings(&self, top: &Path) -> &'static str;
     fn signs_of_use(&self) -> &'static [&'static str];
     fn a_persons_own_folders(&self, variable: Variable) -> Vec<PathBuf>;
-    fn servers(&self) -> &'static [&'static str];
-    fn entry(&self, install: &Install) -> Value;
+    fn shapes(&self, install: &Install, file: &Value) -> Vec<Shape>;
     fn as_in_mcp_json(&self, entry: &Value) -> Value;
     fn to_know(&self) -> &'static str;
     fn tried_in_a_real_session(&self) -> bool;
+}
+
+pub(super) struct Shape {
+    servers: &'static [&'static str],
+    entry: Value,
 }
 
 pub(crate) fn a_persons_own_folders(variable: Variable) -> Vec<PathBuf> {
@@ -85,7 +89,7 @@ impl Install {
     }
 
     fn plan_app(&self, app: &dyn AgentApp, top: &Path, path: PathBuf) -> anyhow::Result<Planned> {
-        let text = match std::fs::read_to_string(&path) {
+        let mut text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(error) => {
@@ -93,34 +97,29 @@ impl Install {
             }
         };
         let form = Form::JsonWithComments;
-        let at = [app.servers(), &[MCP_SERVER]].concat();
-        let refused = |unfit: Unfit| refused(&path, app.servers()[0], unfit);
-        let ours = app.entry(self);
-        let (done, text) = match form.value_at(&text, &at).map_err(refused)? {
-            None => (
-                Written::Added,
-                form.with(&text, &at, &ours).map_err(refused)?,
-            ),
-            Some(held) => {
-                let as_in_mcp_json = app.as_in_mcp_json(&held);
-                if !self.wrote(top, &as_in_mcp_json) {
-                    return Err(self.not_ours(&path, as_in_mcp_json["command"].as_str()));
-                }
-                let differing = differing(&ours, &held);
-                let done = if differing.is_empty() {
-                    Written::Unchanged
-                } else {
-                    Written::Updated
-                };
-                let text = differing
-                    .iter()
-                    .try_fold(text, |text, (keys, value)| {
-                        form.with(&text, &[at.as_slice(), keys].concat(), value)
-                    })
-                    .map_err(refused)?;
-                (done, text)
+        let file = form
+            .value(&text)
+            .map_err(|unfit| refused(&path, MCP_SERVER, unfit))?;
+        let mut done = Written::Unchanged;
+        for Shape { servers, entry } in app.shapes(self, &file) {
+            let at = [servers, &[MCP_SERVER]].concat();
+            let refused = |unfit: Unfit| refused(&path, servers[0], unfit);
+            let Some(held) = form.value_at(&text, &at).map_err(refused)? else {
+                text = form.with(&text, &at, &entry).map_err(refused)?;
+                done = Written::Added;
+                continue;
+            };
+            let as_in_mcp_json = app.as_in_mcp_json(&held);
+            if !self.wrote(top, &as_in_mcp_json) {
+                return Err(self.not_ours(&path, as_in_mcp_json["command"].as_str()));
             }
-        };
+            for (keys, value) in differing(&entry, &held) {
+                text = form
+                    .with(&text, &[at.as_slice(), &keys].concat(), value)
+                    .map_err(refused)?;
+                done = Written::Updated;
+            }
+        }
         Ok(Planned {
             path,
             done,

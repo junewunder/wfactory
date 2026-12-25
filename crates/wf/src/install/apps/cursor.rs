@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{AgentApp, App, Install, Variable};
+use super::{AgentApp, App, Install, Shape, Variable};
 
 const TOP: &str = "${workspaceFolder}/";
 
@@ -32,17 +32,16 @@ impl AgentApp for Cursor {
             .collect()
     }
 
-    fn servers(&self) -> &'static [&'static str] {
-        &["mcpServers"]
-    }
-
-    fn entry(&self, install: &Install) -> Value {
+    fn shapes(&self, install: &Install, _file: &Value) -> Vec<Shape> {
         let launcher = install.launcher_path();
-        json!({
-            "type": "stdio",
-            "command": "sh",
-            "args": [format!("{TOP}{}", launcher.display())],
-        })
+        vec![Shape {
+            servers: &["mcpServers"],
+            entry: json!({
+                "type": "stdio",
+                "command": "sh",
+                "args": [format!("{TOP}{}", launcher.display())],
+            }),
+        }]
     }
 
     fn as_in_mcp_json(&self, entry: &Value) -> Value {

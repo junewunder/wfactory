@@ -50,12 +50,11 @@ fn each_app_named_gets_an_entry_in_the_form_its_documentation_shows() {
     let start = gbaa().mcp_entry()["args"][1].clone();
     assert_eq!(
         opencode,
-        json!({"mcp": {"servers": {"wf": {
+        json!({"mcp": {"wf": {
             "type": "local",
             "command": ["sh", "-c", start],
-            "protocol": "legacy",
-            "timeout": {"execution": 1_260_000},
-        }}}})
+            "timeout": 1_260_000,
+        }}})
     );
     assert_eq!(
         gemini,
@@ -113,6 +112,10 @@ fn everything_else_in_each_file_stays_and_a_second_install_changes_nothing() {
             "{\"mcp\":{\"servers\":{\"zed\":{\"type\":\"local\",\"command\":[\"z\"]}}}}",
         ),
         (
+            "opencode.json",
+            "{\n  \"mcp\": {\n    \"zed\": { \"type\": \"local\", \"command\": [\"z\"] }\n  }\n}\n",
+        ),
+        (
             ".gemini/settings.json",
             "{\r\n    // ours\r\n    \"mcpServers\": {\r\n        // none yet\r\n    }\r\n}\r\n",
         ),
@@ -134,6 +137,67 @@ fn everything_else_in_each_file_stays_and_a_second_install_changes_nothing() {
 }
 
 #[test]
+fn an_opencode_file_gets_the_entry_where_the_versions_that_read_the_file_look_for_it() {
+    let direct = json!({"type": "local", "command": ["z"]});
+    for (mcp, at, limit_at) in [
+        (json!({"zed": direct}), "/mcp/wf", "/timeout"),
+        (json!({"zed": {"enabled": false}}), "/mcp/wf", "/timeout"),
+        (json!({"servers": direct}), "/mcp/wf", "/timeout"),
+        (json!({"timeout": {"startup": 9}}), "/mcp/wf", "/timeout"),
+        (json!({}), "/mcp/wf", "/timeout"),
+        (
+            json!({"servers": {"zed": direct}}),
+            "/mcp/servers/wf",
+            "/timeout/execution",
+        ),
+        (
+            json!({"servers": {"type": direct}}),
+            "/mcp/servers/wf",
+            "/timeout/execution",
+        ),
+    ] {
+        let repo = repo();
+        let before = json!({ "mcp": mcp });
+        put(repo.path(), "opencode.json", &before.to_string());
+        assert_eq!(done(repo.path()), [Written::Added], "{before}");
+        let mut after: Value = serde_json::from_str(&text(repo.path(), "opencode.json")).unwrap();
+        let entry = after.pointer(at).unwrap();
+        assert_eq!(entry.pointer(limit_at), Some(&json!(1_260_000)), "{after}");
+        let (parent, _) = at.rsplit_once('/').unwrap();
+        let siblings = after.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+        siblings.remove("wf");
+        assert_eq!(after, before);
+    }
+}
+
+#[test]
+fn an_opencode_entry_is_updated_wherever_it_stands_and_not_added_a_second_time() {
+    let start = gbaa().mcp_entry()["args"][1].clone();
+    let old = json!({"type": "local", "command": ["sh", "-c", start], "timeout": 5});
+    for mcp in [
+        json!({"wf": old, "servers": {"zed": {"type": "local", "command": ["z"]}}}),
+        json!({"servers": {"wf": old}}),
+        json!({"wf": old, "servers": {"wf": old}}),
+    ] {
+        let repo = repo();
+        put(
+            repo.path(),
+            "opencode.json",
+            &json!({ "mcp": mcp }).to_string(),
+        );
+        assert_eq!(done(repo.path()), [Written::Updated], "{mcp}");
+        let after = text(repo.path(), "opencode.json");
+        assert!(!after.contains("\"timeout\":5"), "{after}");
+        assert_eq!(
+            after.matches("\"wf\"").count(),
+            mcp.to_string().matches("\"wf\"").count(),
+            "{after}"
+        );
+        assert_eq!(done(repo.path()), [Written::Unchanged]);
+    }
+}
+
+#[test]
 fn an_old_entry_is_brought_up_to_date_and_keeps_what_a_person_added() {
     let repo = repo();
     installed(repo.path(), &EVERY_APP);
@@ -146,8 +210,8 @@ fn an_old_entry_is_brought_up_to_date_and_keeps_what_a_person_added() {
         ),
         (
             EVERY_FILE[1],
-            "\"execution\": 1260000",
-            "\"startup\": 9, \"execution\": 5",
+            "\"timeout\": 1260000",
+            "\"enabled\": false, \"timeout\": 5",
         ),
         (
             EVERY_FILE[2],
@@ -169,7 +233,7 @@ fn an_old_entry_is_brought_up_to_date_and_keeps_what_a_person_added() {
     assert!(cursor.contains("// mine\n \"envFile\""), "{cursor}");
     assert_eq!(
         opencode,
-        ours[1].replace("\"execution\"", "\"startup\": 9, \"execution\"")
+        ours[1].replace("\"timeout\"", "\"enabled\": false, \"timeout\"")
     );
     assert_eq!(
         gemini,
@@ -186,6 +250,16 @@ fn a_file_that_cannot_be_added_to_or_holds_another_wf_is_left_and_nothing_else_i
             EVERY_FILE[1],
             r#"{"mcp": {"servers": {"wf": {"type": "local", "command": ["npx", "wf"]}}}}"#,
             "runs \"npx\" and that mcp --install did not write",
+        ),
+        (
+            EVERY_FILE[1],
+            r#"{"mcp": {"wf": {"type": "local", "command": ["npx", "wf"]}}}"#,
+            "runs \"npx\" and that mcp --install did not write",
+        ),
+        (
+            EVERY_FILE[1],
+            r#"{"mcp": {"wf": {"enabled": false}, "servers": {}}}"#,
+            "starts no command and that mcp --install did not write",
         ),
         (
             EVERY_FILE[2],
