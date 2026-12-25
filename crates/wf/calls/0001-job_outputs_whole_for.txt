@@ -1,0 +1,3 @@
+What it gives: Job outputs stay whole for the time you name after the job ends, not wf's 14 days. Later they are cut.
+Worth it for: factories whose failures are looked into weeks later, or whose disk is small.
+Shortest call: .job_outputs_whole_for(SignedDuration::from_hours(24 * 30))

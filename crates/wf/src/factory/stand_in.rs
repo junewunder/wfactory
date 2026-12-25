@@ -107,6 +107,7 @@ mod tests {
             &["remote-branches"],
             &["remote-branches", "--yes"],
             &["changes", "--after", "3"],
+            &["unused"],
             &["landings"],
             &["no-such-command"],
             &["status", "--no-such-option"],

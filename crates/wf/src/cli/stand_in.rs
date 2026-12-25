@@ -35,6 +35,7 @@ impl FactoryCommand {
             | FactoryCommand::Install
             | FactoryCommand::Describe { .. }
             | FactoryCommand::DescribeForUp
+            | FactoryCommand::Unused { .. }
             | FactoryCommand::Up(_)
             | FactoryCommand::Resize { .. }
             | FactoryCommand::GoalLane(_)

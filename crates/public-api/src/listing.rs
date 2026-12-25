@@ -185,6 +185,22 @@ impl Listing {
         Ok(listing)
     }
 
+    pub fn calls_that_hand_back(&self, owner: &str) -> BTreeSet<&str> {
+        self.items
+            .iter()
+            .filter(|(name, _)| name.kind == "fn")
+            .filter_map(|(name, shape)| {
+                let (of, method) = name.path.rsplit_once("::")?;
+                let (takes, returns) = shape.text.rsplit_once(") -> ")?;
+                let returns = returns.split(", in impl").next()?;
+                let hands_back = returns
+                    .split(|c: char| !is_in_a_name(c))
+                    .any(|word| word == owner || word == "Self");
+                (of == owner && takes.contains("(self") && hands_back).then_some(method)
+            })
+            .collect()
+    }
+
     pub fn breaks_since(&self, before: &Listing) -> Vec<Break> {
         let before = &before.with_moves_to(self);
         let mut breaks = Vec::new();

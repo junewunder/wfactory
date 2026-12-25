@@ -701,8 +701,8 @@ fn cargo(
 }
 
 impl History {
-    fn commit(&self, revision: &str) -> anyhow::Result<Option<String>> {
-        let repository = self.dir.path().join("wf.git");
+    pub(super) fn commit(&self, revision: &str) -> anyhow::Result<Option<String>> {
+        let repository = self.repository();
         let found = resolve(&repository, revision)?;
         let is_a_whole_id = WHOLE_ID.contains(&revision.len())
             && revision.bytes().all(|byte| byte.is_ascii_hexdigit());
@@ -743,7 +743,7 @@ impl History {
 
     fn note_files(&self, revision: &str) -> anyhow::Result<Vec<(String, String)>> {
         let folder = format!("{revision}:{}", change_notes::DIRECTORY);
-        let repository = self.dir.path().join("wf.git");
+        let repository = self.repository();
         let has_notes = self.git.ran(&repository, &["cat-file", "-e", &folder])?;
         if has_notes.code != Some(0) {
             return Ok(Vec::new());
@@ -764,7 +764,7 @@ impl History {
             self.note_files(revision)?.into_iter().unzip();
         let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
         let mut files = Vec::new();
-        let repository = self.dir.path().join("wf.git");
+        let repository = self.repository();
         self.git
             .each_blob::<anyhow::Error>(&repository, &[], &objects, |at, blob| {
                 let mut text = String::new();

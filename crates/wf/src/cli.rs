@@ -410,6 +410,18 @@ pub enum FactoryCommand {
     )]
     Update(UpdateArgs),
     #[command(
+        about = "List the calls on Factory that this wf has a note on and this factory does not make, newest first, with what each would give it",
+        after_help = "Run it once a factory has moved to a newer wf. Each note says what the call gives, for which factories it is worth it, and the shortest way to write it. A call has a note if it was added after notes began or was one of the ten added last before that. The factory answers from the program that runs, so a call a crate you register makes for it counts as made.\n\nWith --since it reads the pin on wf from the manifest the factory names with built_from, in the checkout you stand in, and asks that repository which calls it had at REV. A factory that builds wf from a folder is read from the history of the checkout itself.\n\nIt needs no state directory and changes nothing. With --json it prints one object: since, the commit counted from (null without --since), and notes, each with number, method, gives, worth_it_for and shortest_call."
+    )]
+    Unused {
+        #[arg(
+            long,
+            value_name = "REV",
+            help = "List only the calls added after this commit, tag or branch of wf's repository, such as the one the factory was pinned to before"
+        )]
+        since: Option<String>,
+    },
+    #[command(
         subcommand,
         about = "Your other machines that run this factory, so that --machine NAME sends any command to one",
         after_help = "They are kept in hosts.toml, beside machine.toml in wf's config folder, for every factory of yours. --machine NAME goes anywhere before a --, and every other argument reaches the program there as you gave it. That program reads them, so a file named in one is a file there, and an option it is too old for gets its own message. Only its own wf opens its state. The ssh sign-in must need no password, since none is asked for. If ssh itself fails, the command says that the machine did not answer and ends with 255. With this machine's own name the command runs here, without ssh."

@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use anyhow::{Context, bail};
+use change_notes::calls::{self, CallNote, GIVES, MOST_WORDS, SHORTEST_CALL, WORTH_IT_FOR};
 use change_notes::{CHANGED, DIRECTORY, File, Note, TO_DO};
 use public_api::{Api, Break, Listing, UNSEEN};
 
@@ -8,6 +9,8 @@ use crate::machine_first::{asked, default_branch_refs};
 
 const LISTING: &str = "crates/wf/api.txt";
 const EXPORTER: &str = "wf";
+const FACTORY: &str = "Factory";
+const TELLS_WHO_MAKES_A_CALL: &str = "crates/wf/src/factory/unused.rs";
 
 struct Before {
     commit: String,
@@ -31,12 +34,16 @@ pub fn write_listing(root: &Path) -> anyhow::Result<()> {
 pub fn check(root: &Path) -> anyhow::Result<()> {
     let files = change_notes::files_in(&root.join(DIRECTORY))?;
     let notes = change_notes::read(&files)?;
+    let call_files = call_files(root)?;
+    let call_notes = calls::read(&call_files)?;
     let listing = read_source(root)?;
     let mut problems = Vec::new();
+    problems.extend(on_no_call(&listing, &call_notes));
     match before(root)? {
         Some(before) => {
             println!("wf API notes: compared with {}", before.commit);
             problems.extend(without_a_note(&listing, &before, &files, &notes));
+            problems.extend(calls_without_a_note(&listing, &before, &call_notes));
         }
         None => println!(
             "wf API notes: compared nothing, since {LISTING} is not in the commit this work started from"
@@ -87,6 +94,57 @@ fn before(root: &Path) -> anyhow::Result<Option<Before>> {
         }));
     }
     Ok(None)
+}
+
+fn call_files(root: &Path) -> anyhow::Result<Vec<File>> {
+    let directory = root.join(calls::DIRECTORY);
+    if !directory.exists() {
+        return Ok(Vec::new());
+    }
+    change_notes::files_in(&directory)
+}
+
+fn on_no_call(listing: &Listing, notes: &[CallNote<'_>]) -> Option<String> {
+    let there = listing.calls_that_hand_back(FACTORY);
+    let gone: Vec<String> = notes
+        .iter()
+        .filter(|note| !there.contains(note.method))
+        .map(|note| {
+            let name = change_notes::file_name(note.number, note.method);
+            format!("  {}/{name}", calls::DIRECTORY)
+        })
+        .collect();
+    (!gone.is_empty()).then(|| {
+        format!(
+            "{FACTORY} has no public method that takes self and hands the factory back by the name these notes are on:\n{}\nRemove each, or rename it to the method's new name",
+            gone.join("\n")
+        )
+    })
+}
+
+fn calls_without_a_note(
+    listing: &Listing,
+    before: &Before,
+    notes: &[CallNote<'_>],
+) -> Option<String> {
+    let had = before.listing.calls_that_hand_back(FACTORY);
+    let latest = notes.last().map_or(0, |note| note.number);
+    let to_write: Vec<String> = listing
+        .calls_that_hand_back(FACTORY)
+        .into_iter()
+        .filter(|method| !had.contains(method) && !notes.iter().any(|note| note.method == *method))
+        .zip(latest + 1..)
+        .map(|(method, number)| {
+            let name = change_notes::file_name(number, method);
+            format!("  {FACTORY}::{method}: write {}/{name}", calls::DIRECTORY)
+        })
+        .collect();
+    (!to_write.is_empty()).then(|| {
+        format!(
+            "no note tells a factory what it could gain from a new call:\n{}\nGive each note three parts, each on a line of its own: \"{GIVES}\" with one or two sentences, \"{WORTH_IT_FOR}\" with which factories, and \"{SHORTEST_CALL}\" with the code, in at most {MOST_WORDS} words. Then say in {TELLS_WHO_MAKES_A_CALL} how to tell that a factory makes the call",
+            to_write.join("\n")
+        )
+    })
 }
 
 fn without_a_note(
@@ -150,7 +208,7 @@ fn in_a_file_name(path: &str) -> String {
 mod tests {
     use std::path::Path;
 
-    use super::{DIRECTORY, LISTING, check, in_a_file_name, write, write_listing};
+    use super::{DIRECTORY, LISTING, calls, check, in_a_file_name, write, write_listing};
     use crate::files::tests::git;
 
     const SOURCE: &str = "crates/wf/src/lib.rs";
@@ -272,7 +330,52 @@ mod tests {
     }
 
     #[test]
-    fn a_new_method_needs_its_line_in_the_listing_and_no_note() {
+    fn a_new_call_on_the_factory_is_refused_until_a_note_is_on_it() {
+        let note = |method: &str| {
+            format!(
+                "What it gives: a lamp.\nWorth it for: dark rooms.\nShortest call: .{method}()\n"
+            )
+        };
+        for returns in ["Factory", "Self", "Result<Factory, String>"] {
+            let checkout = Checkout::on_a_branch();
+            let lamp = format!("pub fn lamp(self) -> {returns} {{ todo!() }} pub fn new()");
+            checkout.change("pub fn new()", &lamp);
+            let said = write(checkout.root()).unwrap_err().to_string();
+            assert!(
+                said.contains("Factory::lamp: write crates/wf/calls/0001-lamp.txt"),
+                "{said}"
+            );
+            checkout.commit();
+            assert!(checkout.refusal().contains("0001-lamp.txt"));
+            checkout.put(
+                &format!("{}/0001-lamp.txt", calls::DIRECTORY),
+                &note("lamp"),
+            );
+            check(checkout.root()).unwrap();
+        }
+
+        let checkout = Checkout::on_a_branch();
+        let desk = format!("{}/0004-desk.txt", calls::DIRECTORY);
+        checkout.put(&desk, &note("desk"));
+        let said = checkout.refusal();
+        assert!(
+            said.contains("crates/wf/calls/0004-desk.txt\nRemove each"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_method_that_only_reads_the_factory_or_uses_it_up_needs_no_note_on_the_call() {
+        let checkout = Checkout::on_a_branch();
+        checkout.change(
+            "pub fn new()",
+            "pub fn name(&self) -> &Factory { todo!() } pub fn ends(self) -> u8 { 0 } pub fn new()",
+        );
+        write(checkout.root()).unwrap();
+    }
+
+    #[test]
+    fn a_new_method_needs_its_line_in_the_listing_and_no_note_of_a_change() {
         let checkout = Checkout::on_a_branch();
         checkout.change("pub fn new()", "pub fn lane(self) {} pub fn new()");
         let said = checkout.refusal();

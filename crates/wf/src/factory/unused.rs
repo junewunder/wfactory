@@ -1,0 +1,216 @@
+use anyhow::Context;
+use change_notes::calls::{CallNote, GIVES, SHORTEST_CALL, WORTH_IT_FOR, is_listed};
+use serde::Serialize;
+
+use super::remote_branches::REMOTE_BRANCHES_FUNCTION;
+use super::{Chosen, ChosenBy, Factory};
+use crate::checks::short;
+use crate::output::Render;
+use crate::update::Earlier;
+
+const NOTES: &[CallNote<'static>] = include!(concat!(env!("OUT_DIR"), "/call_notes.rs"));
+
+#[derive(Debug, Serialize)]
+pub(super) struct Unused {
+    since: Option<String>,
+    notes: Vec<Shown>,
+}
+
+#[derive(Debug, Serialize)]
+struct Shown {
+    number: u32,
+    method: String,
+    gives: String,
+    worth_it_for: String,
+    shortest_call: String,
+}
+
+impl Render for Unused {
+    fn human(&self) -> String {
+        if self.notes.is_empty() {
+            let added = self
+                .since
+                .as_deref()
+                .map(|since| format!(" and was added after wf {}", short(since)))
+                .unwrap_or_default();
+            return format!("This factory makes every call on Factory that has a note{added}.");
+        }
+        self.notes
+            .iter()
+            .map(|note| {
+                format!(
+                    "Factory::{}\n{GIVES} {}\n{WORTH_IT_FOR} {}\n{SHORTEST_CALL} {}\n",
+                    note.method, note.gives, note.worth_it_for, note.shortest_call
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+fn by_factory<T>(setting: &Chosen<T>) -> bool {
+    setting.by() == ChosenBy::Factory
+}
+
+impl Factory {
+    pub(super) fn unused(&self, since: Option<&str>) -> anyhow::Result<Unused> {
+        let earlier = since
+            .map(|revision| {
+                let manifest = self.install()?.manifest;
+                let top = crate::logging::git_toplevel().context(
+                    "unused --since reads where wf comes from in the manifest of the checkout it runs in, and this directory is not in one",
+                )?;
+                Earlier::wf(&top, &manifest, revision)
+            })
+            .transpose()?;
+        Ok(self.unused_of(NOTES, earlier.as_ref()))
+    }
+
+    fn unused_of(&self, notes: &[CallNote<'_>], earlier: Option<&Earlier>) -> Unused {
+        let had = |method: &str| {
+            earlier
+                .and_then(|earlier| earlier.api_listing.as_deref())
+                .is_some_and(|listing| is_listed(method, listing))
+        };
+        Unused {
+            since: earlier.map(|earlier| earlier.commit.clone()),
+            notes: notes
+                .iter()
+                .rev()
+                .filter(|note| self.makes_the_call(note.method) != Some(true) && !had(note.method))
+                .map(|note| Shown {
+                    number: note.number,
+                    method: note.method.to_owned(),
+                    gives: note.gives.to_owned(),
+                    worth_it_for: note.worth_it_for.to_owned(),
+                    shortest_call: note.shortest_call.to_owned(),
+                })
+                .collect(),
+        }
+    }
+
+    fn makes_the_call(&self, method: &str) -> Option<bool> {
+        Some(match method {
+            "deletes_landed_remote_branches_every" => self
+                .scheduled
+                .iter()
+                .any(|function| function.name == REMOTE_BRANCHES_FUNCTION),
+            "holds_messages_in" => self.quiet_hours.is_some(),
+            "job_outputs_at_most" => by_factory(&self.job_outputs_at_most),
+            "job_outputs_whole_for" => by_factory(&self.job_outputs_whole_for),
+            "keeps_the_choice_of_worker" => by_factory(&self.keeps_the_choice_of_worker),
+            "max_session_time" => by_factory(&self.max_session_time),
+            "max_sessions" => by_factory(&self.max_sessions),
+            "max_tokens" => by_factory(&self.max_tokens),
+            "on_hook_where" => self.hooks.iter().any(|hooked| hooked.concerns.is_some()),
+            "questions_take_defaults_after" => by_factory(&self.questions_take_defaults_after),
+            "refuses_up_when" => !self.refuses_up_when.is_empty(),
+            _ => return None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::SignedDuration;
+
+    use super::*;
+    use crate::hook::{Answer, Handler};
+
+    const TWO: [CallNote<'static>; 2] = [
+        CallNote {
+            number: 1,
+            method: "max_sessions",
+            gives: "A bound.",
+            worth_it_for: "long nights.",
+            shortest_call: ".max_sessions(3)",
+        },
+        CallNote {
+            number: 2,
+            method: "max_tokens",
+            gives: "Another bound.",
+            worth_it_for: "small budgets.",
+            shortest_call: ".max_tokens(9, CachedInput::Counts)",
+        },
+    ];
+
+    fn methods(unused: &Unused) -> Vec<&str> {
+        let notes = unused.notes.iter();
+        notes.map(|note| note.method.as_str()).collect()
+    }
+
+    #[test]
+    fn a_factory_sees_the_notes_of_the_calls_it_does_not_make_newest_first() {
+        let unused = Factory::new("f").unused_of(&TWO, None);
+        assert_eq!(
+            unused.human(),
+            "Factory::max_tokens\nWhat it gives: Another bound.\nWorth it for: small budgets.\nShortest call: .max_tokens(9, CachedInput::Counts)\n\nFactory::max_sessions\nWhat it gives: A bound.\nWorth it for: long nights.\nShortest call: .max_sessions(3)\n"
+        );
+        let sets_it = Factory::new("f").max_sessions(3);
+        assert_eq!(methods(&sets_it.unused_of(&TWO, None)), ["max_tokens"]);
+        let sets_both = sets_it.max_tokens(9, lane::CachedInput::Counts);
+        let unused = sets_both.unused_of(&TWO, None);
+        assert!(unused.human().contains("makes every call"), "{unused:?}");
+    }
+
+    #[test]
+    fn a_call_the_earlier_wf_had_is_left_out_and_one_from_before_any_listing_had_none() {
+        let earlier = |listing: Option<&str>| Earlier {
+            commit: String::from("aaaa"),
+            api_listing: listing.map(str::to_owned),
+        };
+        let f = Factory::new("f");
+        let had_one = earlier(Some("fn Factory::max_sessions(self, u32) -> Factory\n"));
+        assert_eq!(methods(&f.unused_of(&TWO, Some(&had_one))), ["max_tokens"]);
+        let had_none = f.unused_of(&TWO, Some(&earlier(None)));
+        assert_eq!(methods(&had_none), ["max_tokens", "max_sessions"]);
+    }
+
+    type Makes = fn(Factory) -> Factory;
+
+    const CALLS: &[(&str, Makes)] = &[
+        ("deletes_landed_remote_branches_every", |f| {
+            f.deletes_landed_remote_branches_every(SignedDuration::from_hours(1))
+        }),
+        ("holds_messages_in", |f| f.holds_messages_in(|| None)),
+        ("job_outputs_at_most", |f| f.job_outputs_at_most(1)),
+        ("job_outputs_whole_for", |f| {
+            f.job_outputs_whole_for(SignedDuration::from_hours(1))
+        }),
+        ("keeps_the_choice_of_worker", |f| {
+            f.keeps_the_choice_of_worker("ask")
+        }),
+        ("max_session_time", |f| {
+            f.max_session_time(SignedDuration::from_hours(1))
+        }),
+        ("max_tokens", |f| f.max_tokens(1, lane::CachedInput::Counts)),
+        ("on_hook_where", |f| {
+            let handler = Handler::WithoutStore(|_, _| Ok(Answer::Nothing));
+            f.on_hook_where("lamp", |_, _| false, handler)
+        }),
+        ("questions_take_defaults_after", |f| {
+            f.questions_take_defaults_after(SignedDuration::from_hours(1))
+        }),
+        ("refuses_up_when", |f| f.refuses_up_when(|| None)),
+    ];
+
+    #[test]
+    fn making_a_call_hides_its_note_and_no_other() {
+        for note in NOTES {
+            let method = note.method;
+            let (_, make) = CALLS.iter().find(|(name, _)| *name == method).unwrap_or_else(|| {
+                panic!(
+                    "the note on {method} is shown to factories that make the call: give {method} an arm in Factory::makes_the_call and a line in CALLS, both in crates/wf/src/factory/unused.rs"
+                )
+            });
+            let all_but_it: Vec<&str> = NOTES
+                .iter()
+                .rev()
+                .map(|note| note.method)
+                .filter(|other| *other != method)
+                .collect();
+            let unused = make(Factory::new("f")).unused_of(NOTES, None);
+            assert_eq!(methods(&unused), all_but_it, "{method}");
+        }
+    }
+}
