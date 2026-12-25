@@ -38,10 +38,19 @@ pub const WRITES: [&str; 32] = [
 ];
 
 fn first_write(command: &str, folder: &Path) -> Option<Write> {
-    read_command(command, folder)
-        .ran
-        .iter()
-        .find_map(|found| write_of(found, command))
+    let writes = ShellCall::of(command, folder).writes();
+    writes.first().map(|(_, write)| *write)
+}
+
+pub fn is_let_through(command: &str) -> bool {
+    write(command).is_none()
+}
+
+pub fn advised_push_to_a_fixture() -> String {
+    let advice = Write::Push.advice().instead;
+    let advised = advice.split('`').nth(1).unwrap();
+    assert_eq!(advised, RUNS_A_SCRIPT, "{advice}");
+    advised.to_owned()
 }
 
 fn write(command: &str) -> Option<Write> {
@@ -155,6 +164,42 @@ fn a_graphql_query_passes_and_a_mutation_does_not_wherever_it_is_written() {
             "gh api graphql -F query=@- <<'EOF'\nmutation { a }\nEOF",
             true,
         ),
+        ("gh api graphql -f query=\"$(cat read.graphql)\"", false),
+        ("gh api graphql -f query=\"$(cat write.graphql)\"", true),
+        ("gh api graphql -f query=\"$(< read.graphql)\"", false),
+        ("gh api graphql -f query=\"$(<write.graphql)\"", true),
+        ("gh api graphql -f query=\"`cat write.graphql`\"", true),
+        (
+            "Q=$(cat read.graphql); gh api graphql -f query=\"$Q\"",
+            false,
+        ),
+        (
+            "Q=$(cat write.graphql); gh api graphql -f query=\"$Q\"",
+            true,
+        ),
+        (
+            "Q=\"$(< write.graphql)\" && gh api graphql -f query=\"$Q\"",
+            true,
+        ),
+        (
+            "F=write.graphql; gh api graphql -f query=\"$(cat $F)\"",
+            true,
+        ),
+        (
+            "F=write.graphql; gh api graphql -f query=\"$(<\"$F\")\"",
+            true,
+        ),
+        (
+            "gh api graphql -f query=\"$(jq -r .query write.json)\"",
+            true,
+        ),
+        (
+            "cat write.graphql; gh api graphql -f query=\"$(cat read.graphql)\"",
+            false,
+        ),
+        ("cat write.json | gh api graphql --input -", true),
+        ("gh api graphql --input - < write.json", true),
+        ("gh api graphql --input - < read.json", false),
         (
             "gh api graphql -f query=\"$(cat <<'EOF'\nquery { a }\nEOF\n)\"",
             false,
@@ -236,12 +281,16 @@ impl Fixtures {
     }
 
     fn lets_through(&self, command: &str) -> bool {
-        let ran = read_command(command, &self.0.path().join("clone")).ran;
-        let at = ran
-            .iter()
-            .position(|found| write_of(found, command) == Some(Write::Push))
-            .unwrap_or_else(|| panic!("no push in {command}"));
-        fixture::is_pushed_to(&ran[at], &ran[..at]).unwrap()
+        let call = ShellCall::of(command, &self.0.path().join("clone"));
+        let pushes: Vec<usize> = call
+            .writes()
+            .into_iter()
+            .filter_map(|(at, write)| (write == Write::Push).then_some(at))
+            .collect();
+        assert!(!pushes.is_empty(), "no push in {command}");
+        pushes
+            .into_iter()
+            .all(|at| fixture::is_pushed_to(&call, at).unwrap())
     }
 }
 
@@ -264,6 +313,41 @@ fn a_push_passes_only_when_all_it_goes_to_is_in_a_temporary_folder() {
             "git -c remote.origin.url=https://example.invalid/o/r push origin main",
             false,
         ),
+        (
+            "git remote set-url origin https://example.invalid/o/r && git push origin main",
+            false,
+        ),
+        (
+            "git config remote.origin.url https://example.invalid/o/r; git push origin main",
+            false,
+        ),
+        (
+            "git remote set-url origin \"$HUB\" && git push origin main",
+            false,
+        ),
+        (
+            "git remote set-url origin \"$(git remote get-url hub)\" && git push origin main",
+            false,
+        ),
+        (
+            "git remote rename hub origin && git push origin main",
+            false,
+        ),
+        ("git config branch.main.remote hub && git push", false),
+        ("git push \"$(git remote get-url hub)\" main", false),
+        ("GIT_DIR=/srv/elsewhere/.git git push origin main", false),
+        (
+            "git remote set-url origin ../remote && git push origin main",
+            true,
+        ),
+        (
+            "git config --get remote.origin.url && git push origin main",
+            true,
+        ),
+        (
+            "git commit -m 'See https://example.invalid/o/r' && git push origin main",
+            true,
+        ),
     ] {
         assert_eq!(fixtures.lets_through(command), passes, "{command}");
     }
@@ -284,6 +368,64 @@ fn a_push_from_a_repository_the_same_call_makes_passes_unless_the_call_names_ano
             false,
         ),
         (String::from("cd \"$ELSEWHERE\" && git push"), false),
+        (
+            String::from(
+                "git clone -q . /tmp/c && cd /tmp/c && git log -1; cd \"$OLDPWD\" && git push origin HEAD",
+            ),
+            false,
+        ),
+        (
+            String::from("git init -q --bare /tmp/r; cd \"$SOMEWHERE\" && git push origin HEAD"),
+            false,
+        ),
+        (format!("{makes}; cd - && git push origin HEAD"), false),
+        (
+            format!("{makes}; cd ../../.. && git push origin HEAD"),
+            false,
+        ),
+        (
+            format!("({makes}); cd \"$ELSEWHERE\"; git push origin HEAD"),
+            false,
+        ),
+        (
+            format!("{makes} && git -C \"$ELSEWHERE\" push origin HEAD"),
+            false,
+        ),
+        (
+            format!("{makes} && git --git-dir=/srv/r/.git push origin HEAD"),
+            false,
+        ),
+        (format!("{makes} && git push \"$HUB\" HEAD"), false),
+        (
+            String::from(
+                "cd \"$(mktemp -d)\" && git clone -q \"$(git -C /srv/r remote get-url origin)\" c && cd c && git push origin HEAD",
+            ),
+            false,
+        ),
+        (
+            String::from(
+                "D=$(mktemp -d -p .) && git init -q $D/r && cd $D/r && git push ../s HEAD",
+            ),
+            false,
+        ),
+        (
+            String::from(
+                "T=$(mktemp -d /tmp/try.XXXX); git init -q --bare $T/r; git clone -q $T/r $T/c; git -C $T/c push origin HEAD:main",
+            ),
+            true,
+        ),
+        (
+            String::from(
+                "D=$(mktemp -d); git init -q --bare \"$D/r\"; git init -q -b main \"$D/c\"; cd \"$D/c\"; git remote add origin ../r; git commit -q --allow-empty -m a; git push -u origin main",
+            ),
+            true,
+        ),
+        (
+            String::from(
+                "git init -q --bare /tmp/no-such-r; git clone -q /tmp/no-such-r /tmp/no-such-c; cd /tmp/no-such-c && git push origin HEAD:main",
+            ),
+            true,
+        ),
     ] {
         assert_eq!(fixtures.lets_through(&command), passes, "{command}");
     }

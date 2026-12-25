@@ -160,7 +160,7 @@ mod tests {
     use wf::{SessionStart, WorkerChoice};
 
     use super::*;
-    use crate::left_to_wf::tests::WRITES;
+    use crate::left_to_wf::tests::{WRITES, advised_push_to_a_fixture, is_let_through};
 
     fn command_line(choice: WorkerChoice) -> Vec<String> {
         command_line_of(&claude(), choice)
@@ -418,6 +418,30 @@ mod tests {
             }
             assert_eq!(matched, is_denied, "{command}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn the_push_to_a_fixture_the_guard_advises_passes_the_guard_and_the_settings()
+    -> wf::anyhow::Result<()> {
+        let denied = rules("deny")?;
+        let is_denied = |call: &str| -> wf::anyhow::Result<bool> {
+            for command in call.split(" && ") {
+                for rule in &denied {
+                    if matches(rule, command)? {
+                        return Ok(true);
+                    }
+                }
+            }
+            Ok(false)
+        };
+        let advised = advised_push_to_a_fixture();
+        assert!(is_let_through(&advised), "{advised}");
+        assert!(!is_denied(&advised)?, "{advised}");
+        assert!(
+            is_denied("cd /tmp/x/clone && git push origin HEAD:main")?,
+            "The settings let a push typed in the shell through: say so in the advice of Write::Push"
+        );
         Ok(())
     }
 }

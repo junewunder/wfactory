@@ -2,16 +2,22 @@ mod fixture;
 mod gh;
 mod graphql;
 
+use std::path::Path;
+
 use wf::Hand;
 use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
 use wf::report::shell::git::GitWords;
-use wf::report::shell::{Ran, RanIn, Reading, read_command};
+use wf::report::shell::{
+    Ran, RanIn, everything_ran_from, everything_ran_in_the_past_with_folders_as_named,
+};
 
 use self::gh::GhCall;
 use crate::{defect_reports, splitting};
 
 const GIT: &str = "git";
 const PUSH: &str = "push";
+const RUNS_A_SCRIPT: &str = "bash push-to-the-fixture.sh";
+const BEGIN_A_SUBSTITUTION: [&str; 2] = ["$(", "`"];
 const ASKS_FOR_HELP: [&str; 2] = ["--help", "-h"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +80,7 @@ pub fn guard() -> Guard {
 }
 
 fn writes_to_github(asked: &Asked<'_>) -> bool {
-    !writes(asked).is_empty()
+    ShellCall::asked(asked).is_some_and(|call| !call.writes().is_empty())
 }
 
 fn what_a_lanes_session_would_write(
@@ -84,9 +90,11 @@ fn what_a_lanes_session_would_write(
     if asked.event().step.is_none() {
         return Ok(None);
     }
-    let every = reading(asked).ran;
-    for (at, write) in writes(asked) {
-        if write == Write::Push && fixture::is_pushed_to(&every[at], &every[..at])? {
+    let Some(call) = ShellCall::asked(asked) else {
+        return Ok(None);
+    };
+    for (at, write) in call.writes() {
+        if write == Write::Push && fixture::is_pushed_to(&call, at)? {
             continue;
         }
         return Ok(Some(Found {
@@ -97,37 +105,68 @@ fn what_a_lanes_session_would_write(
     Ok(None)
 }
 
-fn reading(asked: &Asked<'_>) -> Reading {
-    asked.command().map_or_else(Reading::default, |command| {
-        let mut reading = read_command(command, &asked.event().folder);
-        reading
-            .ran
-            .retain(|found| found.place == wf::report::shell::Place::ThisMachine);
-        reading
-    })
+struct ShellCall {
+    text: String,
+    ran: Vec<RanIn>,
+    ran_in_folders_as_named: Vec<RanIn>,
 }
 
-fn writes(asked: &Asked<'_>) -> Vec<(usize, Write)> {
-    let whole_call = asked.command().unwrap_or_default();
-    reading(asked)
-        .ran
-        .iter()
-        .enumerate()
-        .filter_map(|(at, found)| Some((at, write_of(found, whole_call)?)))
-        .collect()
-}
-
-fn write_of(found: &RanIn, whole_call: &str) -> Option<Write> {
-    readings(&found.ran).find_map(|args| match found.ran.program.as_str() {
-        GIT => pushes(args).then_some(Write::Push),
-        gh::GH => GhCall {
-            args,
-            folder: found.folder.as_deref(),
-            whole_call,
+impl ShellCall {
+    fn of(command: &str, folder: &Path) -> ShellCall {
+        let text = with_files_shown_by_cat(command);
+        ShellCall {
+            ran: everything_ran_from(&text, folder),
+            ran_in_folders_as_named: everything_ran_in_the_past_with_folders_as_named(
+                &text, folder,
+            ),
+            text,
         }
-        .writes(),
-        _ => None,
-    })
+    }
+
+    fn asked(asked: &Asked<'_>) -> Option<ShellCall> {
+        let folder = &asked.event().folder;
+        asked
+            .command()
+            .map(|command| ShellCall::of(command, folder))
+    }
+
+    fn writes(&self) -> Vec<(usize, Write)> {
+        self.ran
+            .iter()
+            .enumerate()
+            .filter_map(|(at, found)| Some((at, self.write_of(found)?)))
+            .collect()
+    }
+
+    fn write_of(&self, found: &RanIn) -> Option<Write> {
+        readings(&found.ran).find_map(|args| match found.ran.program.as_str() {
+            GIT => pushes(args).then_some(Write::Push),
+            gh::GH => GhCall {
+                args,
+                folder: found.folder.as_deref(),
+                within: self,
+            }
+            .writes(),
+            _ => None,
+        })
+    }
+}
+
+fn with_files_shown_by_cat(command: &str) -> String {
+    BEGIN_A_SUBSTITUTION
+        .into_iter()
+        .fold(command.to_owned(), |command, begins| {
+            let mut parts = command.split(begins);
+            let first = parts.next().unwrap_or_default().to_owned();
+            parts.fold(first, |before, inside| {
+                let only_names_a_file = inside
+                    .trim_start()
+                    .strip_prefix('<')
+                    .is_some_and(|rest| !rest.starts_with(['<', '(']));
+                let shown_by = if only_names_a_file { "cat " } else { "" };
+                format!("{before}{begins}{shown_by}{inside}")
+            })
+        })
 }
 
 fn readings(ran: &Ran) -> impl Iterator<Item = &[String]> {
@@ -159,7 +198,7 @@ impl Write {
             Write::Push => (
                 "wf pushes a lane's work itself: once the session has submitted done, wf commits what is in the work tree and pushes the unit's branch.",
                 format!(
-                    "Leave the change in the work tree and call {submit}. A push to a fixture passes if the repository it goes to is in a temporary folder."
+                    "Leave the change in the work tree and call {submit}. To push to a fixture in a temporary folder, run the push from a test, or write it to a script file and run that, as in `{RUNS_A_SCRIPT}`: typed in the shell, the session's settings deny it."
                 ),
             ),
             Write::PullRequest => (

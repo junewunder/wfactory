@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use super::{Write, asks_for_help, graphql};
+use wf::report::shell::{Ran, RanIn, everything_ran_from};
+
+use super::{ShellCall, Write, asks_for_help, graphql};
 
 pub const GH: &str = "gh";
 const API: &str = "api";
@@ -49,7 +51,7 @@ const NO_LETTER: char = '\0';
 pub struct GhCall<'a> {
     pub args: &'a [String],
     pub folder: Option<&'a Path>,
-    pub whole_call: &'a str,
+    pub within: &'a ShellCall,
 }
 
 impl GhCall<'_> {
@@ -112,26 +114,85 @@ impl GhCall<'_> {
         queries
             .chain(call.input.map(Query::In))
             .any(|query| match query {
-                Query::Written(query) if is_filled_in_as_it_runs(query) => {
-                    graphql::names_a_mutation(self.whole_call)
+                Query::Written(query) => {
+                    let is_known = !is_filled_in_as_it_runs(query);
+                    let is_written_here = if is_known {
+                        graphql::is_a_mutation(query)
+                    } else {
+                        graphql::names_a_mutation(&self.within.text)
+                    };
+                    is_written_here || self.is_filled_in_from_a_mutation(query, is_known)
                 }
-                Query::Written(query) => graphql::is_a_mutation(query),
                 Query::In(file) => {
-                    graphql::names_a_mutation(self.whole_call)
-                        || self
-                            .text_in(file)
-                            .is_some_and(|text| graphql::is_a_mutation(&query_in(text)))
+                    graphql::names_a_mutation(&self.within.text)
+                        || if file == STDIN {
+                            self.within.ran.iter().any(shows_a_mutation)
+                        } else {
+                            holds_a_mutation(self.folder, file)
+                        }
                 }
             })
     }
 
-    fn text_in(&self, file: &str) -> Option<String> {
-        let path = self.folder?.join(file);
-        if file == STDIN || !path.is_file() {
-            return None;
-        }
-        std::fs::read_to_string(path).ok()
+    fn is_filled_in_from_a_mutation(&self, query: &str, is_known: bool) -> bool {
+        let filled_in_by = ran_by_the_substitutions_in(query);
+        let may_come_from_any = filled_in_by.is_empty() && !is_known;
+        self.within
+            .ran
+            .iter()
+            .filter(|found| {
+                may_come_from_any || filled_in_by.iter().any(|ran| may_be_the_same(ran, found))
+            })
+            .any(shows_a_mutation)
     }
+}
+
+fn may_be_the_same(as_written: &Ran, found: &RanIn) -> bool {
+    let names_a_variable = as_written
+        .args
+        .iter()
+        .chain(&as_written.read_from)
+        .any(|word| word.contains(['$', '`']));
+    as_written.program == found.ran.program
+        && (names_a_variable
+            || (as_written.args == found.ran.args && as_written.read_from == found.ran.read_from))
+}
+
+fn shows_a_mutation(found: &RanIn) -> bool {
+    let shown = found.ran.reads();
+    shown
+        .iter()
+        .chain(&found.ran.paths_named)
+        .chain(&found.ran.read_from)
+        .any(|file| holds_a_mutation(found.folder.as_deref(), file))
+}
+
+fn holds_a_mutation(folder: Option<&Path>, file: &str) -> bool {
+    let path = folder.map_or_else(|| Path::new(file).to_owned(), |folder| folder.join(file));
+    (folder.is_some() || path.is_absolute())
+        && path.is_file()
+        && std::fs::read_to_string(path).is_ok_and(|text| graphql::is_a_mutation(&query_in(text)))
+}
+
+fn ran_by_the_substitutions_in(query: &str) -> Vec<Ran> {
+    let in_parens = query.match_indices("$(").filter_map(|(at, begins)| {
+        let inside = &query[at + begins.len()..];
+        let mut open = 1_usize;
+        let end = inside.find(|c| {
+            match c {
+                '(' => open += 1,
+                ')' => open -= 1,
+                _ => {}
+            }
+            open == 0
+        })?;
+        Some(&inside[..end])
+    });
+    in_parens
+        .chain(query.split('`').skip(1).step_by(2))
+        .flat_map(|inside| everything_ran_from(inside, Path::new("/")))
+        .map(|found| found.ran)
+        .collect()
 }
 
 enum Query<'a> {

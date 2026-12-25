@@ -1,25 +1,118 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use wf::anyhow::{self, Context};
 use wf::guard::where_it_is_or_would_be;
-use wf::report::shell::RanIn;
 use wf::report::shell::git::{Act, Checkout, Does, GitCall, GitWords, what_git_would_do};
+use wf::report::shell::{Ran, RanIn, everything_ran_from};
 
-use super::GIT;
+use super::{GIT, ShellCall, readings};
 
 const TEMPORARY: [&str; 2] = ["/tmp", "/var/tmp"];
 const FILE_URL: &str = "file://";
-const MAKES_A_REPOSITORY: [&str; 2] = ["init", "clone"];
+const ENDS_THE_FLAGS: &str = "--";
 const SETS_FOR_ONE_CALL: &str = "-c";
 const SETS_FROM_THE_ENVIRONMENT: &str = "--config-env";
+const STARTS_IN: &str = "-C";
+const NAMES_A_REPOSITORY: [&str; 2] = ["--git-dir", "--work-tree"];
 const MOVES_A_PUSH: [&str; 4] = ["remote.", "url.", "branch.", "include"];
+const TAKES_SETTINGS_AWAY: [&str; 3] = ["unset", "section", "edit"];
+const FILLED_IN_AS_IT_RUNS: [char; 2] = ['$', '`'];
 
-pub fn is_pushed_to(push: &RanIn, before: &[RanIn]) -> anyhow::Result<bool> {
-    if moves_the_push(GitWords::of(&push.ran.args).before) {
+const MKTEMP: &str = "mktemp";
+const MADE_BY_MKTEMP: &str = "made-by-mktemp";
+const MAKES_A_FOLDER: [&str; 6] = ["-d", "--directory", "-dt", "-td", "-dq", "-qd"];
+const IS_A_NAME_IN_THE_TEMPORARY_FOLDER: [&str; 5] = ["-t", "-dt", "-td", "--tmpdir", "-p"];
+const CHANGES_NO_PLACE: [&str; 2] = ["-q", "--quiet"];
+const MKTEMP_FILLS_IN: &str = "XXX";
+
+struct TakesAValue {
+    letters: &'static [char],
+    long: &'static [&'static str],
+}
+
+const OF_INIT: TakesAValue = TakesAValue {
+    letters: &['b'],
+    long: &[
+        "--initial-branch",
+        "--object-format",
+        "--ref-format",
+        "--separate-git-dir",
+        "--template",
+    ],
+};
+const OF_CLONE: TakesAValue = TakesAValue {
+    letters: &['b', 'c', 'j', 'o', 'u'],
+    long: &[
+        "--branch",
+        "--bundle-uri",
+        "--config",
+        "--depth",
+        "--filter",
+        "--jobs",
+        "--origin",
+        "--reference",
+        "--reference-if-able",
+        "--ref-format",
+        "--revision",
+        "--separate-git-dir",
+        "--server-option",
+        "--shallow-exclude",
+        "--shallow-since",
+        "--template",
+        "--upload-pack",
+    ],
+};
+const OF_REMOTE: TakesAValue = TakesAValue {
+    letters: &['m', 't'],
+    long: &["--master", "--track"],
+};
+const REPO: &str = "--repo";
+const OF_PUSH: TakesAValue = TakesAValue {
+    letters: &['o'],
+    long: &[
+        "--exec",
+        "--push-option",
+        "--receive-pack",
+        "--recurse-submodules",
+        REPO,
+    ],
+};
+
+pub fn is_pushed_to(call: &ShellCall, at: usize) -> anyhow::Result<bool> {
+    let push = &call.ran[at];
+    let named = &call.ran_in_folders_as_named;
+    let (Some(from), Some(before)) = (named.get(at), named.get(..at)) else {
+        return Ok(false);
+    };
+    let before: Vec<&RanIn> = before
+        .iter()
+        .filter(|found| found.ran.program == GIT)
+        .collect();
+    if moves_the_push(GitWords::of(&push.ran.args).before)
+        || is_pointed_elsewhere(&call.text)
+        || before.iter().any(|found| may_move_a_later_push(found))
+    {
         return Ok(false);
     }
-    let call = match &push.folder {
+    let folder = folder_git_starts_in(from);
+    let made_by: Vec<&RanIn> = before
+        .into_iter()
+        .filter(|found| {
+            let made = repository_made_by(found);
+            made.is_some_and(|made| folder.as_ref().is_some_and(|from| from.starts_with(made)))
+        })
+        .collect();
+    let address = destination(&push.ran).filter(|named| is_an_address(named));
+    let is_cloned_from_elsewhere = || {
+        made_by
+            .iter()
+            .any(|found| !is_made_from_a_temporary_folder(found))
+    };
+    if address.is_none() && is_cloned_from_elsewhere() {
+        return Ok(false);
+    }
+    let on_disk = match &push.folder {
         Some(folder) => what_git_would_do(&push.ran, folder)?,
         None => None,
     };
@@ -27,9 +120,11 @@ pub fn is_pushed_to(push: &RanIn, before: &[RanIn]) -> anyhow::Result<bool> {
         checkout: Some(checkout),
         does,
         ..
-    }) = call
+    }) = on_disk
     else {
-        return Ok(goes_nowhere_but_where_this_call_says(push, before));
+        let is_temporary =
+            address.is_none_or(|address| is_in_a_temporary_folder(&address, folder.as_deref()));
+        return Ok(!made_by.is_empty() && is_temporary && !names_another_machine(&push.ran));
     };
     let Does::Acts(acts) = does else {
         return Ok(false);
@@ -55,15 +150,28 @@ fn moves_the_push(before: &[String]) -> bool {
     })
 }
 
-fn goes_nowhere_but_where_this_call_says(push: &RanIn, before: &[RanIn]) -> bool {
-    let by_git = || before.iter().filter(|found| found.ran.program == GIT);
-    let makes_its_repository =
-        by_git().any(|found| MAKES_A_REPOSITORY.contains(&GitWords::of(&found.ran.args).name));
-    makes_its_repository
-        && !by_git()
-            .chain([push])
-            .flat_map(|found| &found.ran.args)
+fn is_pointed_elsewhere(call: &str) -> bool {
+    proof::POINTS_GIT_ELSEWHERE
+        .iter()
+        .any(|variable| call.contains(&format!("{variable}=")))
+}
+
+fn args_of(ran: &Ran) -> &[String] {
+    let is_one_word_for_several = GitWords::of(&ran.args).name.contains(char::is_whitespace);
+    if is_one_word_for_several {
+        &ran.args_as_sh_splits_them
+    } else {
+        &ran.args
+    }
+}
+
+fn names_another_machine(ran: &Ran) -> bool {
+    readings(ran).any(|args| {
+        GitWords::of(args)
+            .without_text_it_only_handles()
+            .iter()
             .any(|word| may_be_on_another_machine(word))
+    })
 }
 
 fn may_be_on_another_machine(word: &str) -> bool {
@@ -72,6 +180,158 @@ fn may_be_on_another_machine(word: &str) -> bool {
         host.contains(['@', '.']) && !host.contains('/') && !host.contains(char::is_whitespace)
     });
     is_a_url || is_as_scp_writes_it
+}
+
+fn may_move_a_later_push(found: &RanIn) -> bool {
+    let words = GitWords::of(args_of(&found.ran));
+    let folder = folder_git_starts_in(found);
+    let is_temporary = |address: &str| is_in_a_temporary_folder(address, folder.as_deref());
+    names_another_machine(&found.ran)
+        || match words.name {
+            "remote" => {
+                let operands = OF_REMOTE.operands(words.args);
+                let address = match operands.first() {
+                    Some(&"add") => operands.get(2),
+                    Some(&"set-url") if !words.args.iter().any(|word| word == "--delete") => {
+                        operands.get(2)
+                    }
+                    Some(&("set-url" | "rename")) => None,
+                    _ => return false,
+                };
+                !address.is_some_and(|address| is_temporary(address))
+            }
+            "config" => {
+                let takes_away = words.args.iter().any(|word| {
+                    word == "-e" || TAKES_SETTINGS_AWAY.iter().any(|what| word.contains(what))
+                });
+                let moving = words.args.iter().enumerate().find_map(|(at, word)| {
+                    let key = word.to_ascii_lowercase();
+                    let moves = key.starts_with(FILLED_IN_AS_IT_RUNS)
+                        || MOVES_A_PUSH.iter().any(|begins| key.starts_with(begins));
+                    moves.then_some((at, key))
+                });
+                moving.is_some_and(|(at, key)| {
+                    let is_an_address = key.starts_with("remote.") && key.ends_with("url");
+                    takes_away
+                        || words
+                            .args
+                            .get(at + 1)
+                            .is_some_and(|value| !is_an_address || !is_temporary(value))
+                })
+            }
+            _ => false,
+        }
+}
+
+fn folder_git_starts_in(found: &RanIn) -> Option<PathBuf> {
+    let shell_is_in = found.folder.as_ref()?.to_str()?;
+    let mut folder = settled(shell_is_in, None)?;
+    let mut before = GitWords::of(args_of(&found.ran)).before.iter();
+    while let Some(word) = before.next() {
+        if NAMES_A_REPOSITORY
+            .iter()
+            .any(|names| word.starts_with(names))
+        {
+            return None;
+        }
+        if word == SETS_FOR_ONE_CALL {
+            before.next();
+        } else if word == STARTS_IN {
+            folder = settled(before.next()?, Some(&folder))?;
+        }
+    }
+    Some(folder)
+}
+
+fn repository_made_by(found: &RanIn) -> Option<PathBuf> {
+    let words = GitWords::of(args_of(&found.ran));
+    let folder = folder_git_starts_in(found)?;
+    match words.name {
+        "init" => match OF_INIT.operands(words.args).first() {
+            Some(there) => settled(there, Some(&folder)),
+            None => Some(folder),
+        },
+        "clone" => {
+            let operands = OF_CLONE.operands(words.args);
+            let there = match operands.get(1) {
+                Some(there) => (*there).to_owned(),
+                None => folder_named_after(operands.first()?, words.args)?,
+            };
+            settled(&there, Some(&folder))
+        }
+        _ => None,
+    }
+}
+
+fn folder_named_after(source: &str, args: &[String]) -> Option<String> {
+    let source = source.trim_end_matches('/');
+    let source = source.strip_suffix("/.git").unwrap_or(source);
+    let name = source.rsplit('/').next()?;
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    let is_bare = args
+        .iter()
+        .any(|arg| ["--bare", "--mirror"].contains(&arg.as_str()));
+    Some(format!("{name}{}", if is_bare { ".git" } else { "" }))
+}
+
+fn is_made_from_a_temporary_folder(found: &RanIn) -> bool {
+    let words = GitWords::of(args_of(&found.ran));
+    let folder = folder_git_starts_in(found);
+    words.name != "clone"
+        || OF_CLONE
+            .operands(words.args)
+            .first()
+            .is_some_and(|source| is_in_a_temporary_folder(source, folder.as_deref()))
+}
+
+fn destination(push: &Ran) -> Option<String> {
+    let args = GitWords::of(args_of(push)).args;
+    let by_flag = || {
+        args.iter().enumerate().find_map(|(at, word)| {
+            let after = word.strip_prefix(REPO)?;
+            match after.strip_prefix('=') {
+                Some(named) => Some(named),
+                None => args.get(at + 1).map(String::as_str),
+            }
+        })
+    };
+    OF_PUSH
+        .operands(args)
+        .first()
+        .copied()
+        .or_else(by_flag)
+        .map(str::to_owned)
+}
+
+fn is_an_address(named: &str) -> bool {
+    named.starts_with('.') || named.contains(['/', ':']) || named.contains(FILLED_IN_AS_IT_RUNS)
+}
+
+impl TakesAValue {
+    fn operands<'a>(&self, args: &'a [String]) -> Vec<&'a str> {
+        let mut operands = Vec::new();
+        let mut words = args.iter().map(String::as_str);
+        while let Some(word) = words.next() {
+            if word == ENDS_THE_FLAGS {
+                operands.extend(words);
+                break;
+            }
+            if !word.starts_with('-') {
+                operands.push(word);
+            } else if self.is_followed_by_its_value(word) {
+                words.next();
+            }
+        }
+        operands
+    }
+
+    fn is_followed_by_its_value(&self, flag: &str) -> bool {
+        self.long.contains(&flag)
+            || (!flag.starts_with("--")
+                && flag
+                    .find(self.letters)
+                    .is_some_and(|at| at + 1 == flag.len()))
+    }
 }
 
 fn all_are_temporary(checkout: &Checkout, remote: &str) -> anyhow::Result<bool> {
@@ -83,20 +343,92 @@ fn all_are_temporary(checkout: &Checkout, remote: &str) -> anyhow::Result<bool> 
     Ok(!addresses.is_empty()
         && addresses
             .lines()
-            .all(|address| is_in_a_temporary_folder(address, from)))
+            .all(|address| address.contains('/') && is_in_a_temporary_folder(address, Some(from))))
 }
 
-fn is_in_a_temporary_folder(address: &str, from: &Path) -> bool {
+fn is_in_a_temporary_folder(address: &str, from: Option<&Path>) -> bool {
     let path = address.strip_prefix(FILE_URL).unwrap_or(address);
-    if !path.contains('/') || path.contains(':') {
-        return false;
-    }
-    let there = where_it_is_or_would_be(&from.join(path));
+    !path.contains(':') && settled(path, from).is_some_and(|there| is_temporary(&there))
+}
+
+fn is_temporary(there: &Path) -> bool {
     TEMPORARY
         .iter()
         .map(PathBuf::from)
         .chain([std::env::temp_dir()])
         .any(|folder| there.starts_with(where_it_is_or_would_be(&folder)))
+}
+
+fn settled(named: &str, from: Option<&Path>) -> Option<PathBuf> {
+    let named = with_what_mktemp_makes(named);
+    if named.contains(FILLED_IN_AS_IT_RUNS) || named.starts_with('~') {
+        return None;
+    }
+    let path = Path::new(&named);
+    let path = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        from?.join(path)
+    };
+    let goes_back = path.components().any(|part| {
+        let name = part.as_os_str().to_string_lossy();
+        name == "-" || name.starts_with('+')
+    });
+    (!goes_back).then(|| {
+        path.canonicalize()
+            .unwrap_or_else(|_| where_it_is_or_would_be(&without_steps_up(&path)))
+    })
+}
+
+fn without_steps_up(path: &Path) -> PathBuf {
+    path.components().fold(PathBuf::new(), |mut path, part| {
+        match part {
+            Component::ParentDir => {
+                path.pop();
+            }
+            part => path.push(part),
+        }
+        path
+    })
+}
+
+fn with_what_mktemp_makes(named: &str) -> String {
+    [("$(", ')'), ("`", '`')]
+        .into_iter()
+        .find_map(|(begins, ends)| {
+            let (command, below) = named.strip_prefix(begins)?.split_once(ends)?;
+            makes_a_temporary_folder(command).then(|| {
+                let made = std::env::temp_dir().join(MADE_BY_MKTEMP);
+                format!("{}{below}", made.display())
+            })
+        })
+        .unwrap_or_else(|| named.to_owned())
+}
+
+fn makes_a_temporary_folder(command: &str) -> bool {
+    let ran = everything_ran_from(command, Path::new("/"));
+    let [only] = ran.as_slice() else {
+        return false;
+    };
+    let args = &only.ran.args;
+    let has_one_of = |flags: &[&str]| args.iter().any(|arg| flags.contains(&arg.as_str()));
+    let is_named_there = has_one_of(&IS_A_NAME_IN_THE_TEMPORARY_FOLDER);
+    command.trim_start().starts_with(MKTEMP)
+        && only.ran.program == MKTEMP
+        && has_one_of(&MAKES_A_FOLDER)
+        && args.iter().all(|arg| {
+            let is_a_known_flag = MAKES_A_FOLDER
+                .iter()
+                .chain(&IS_A_NAME_IN_THE_TEMPORARY_FOLDER)
+                .chain(&CHANGES_NO_PLACE)
+                .any(|flag| flag == arg);
+            let is_a_name = !arg.contains('/') && !arg.contains(FILLED_IN_AS_IT_RUNS);
+            is_a_known_flag
+                || (is_named_there && is_a_name && arg.contains(MKTEMP_FILLS_IN))
+                || (!arg.contains(FILLED_IN_AS_IT_RUNS)
+                    && Path::new(arg).is_absolute()
+                    && is_temporary(&where_it_is_or_would_be(&without_steps_up(Path::new(arg)))))
+        })
 }
 
 fn git(checkout: &Checkout, args: &[&str]) -> anyhow::Result<Option<String>> {
