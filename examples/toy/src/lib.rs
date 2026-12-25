@@ -790,6 +790,18 @@ pub fn seed(dir: &Path, names: &[&str]) -> Result<Seeded, Error> {
         let known: Vec<&str> = every_function().map(|function| function.name).collect();
         return Err(format!("{names:?} are not all among {known:?}").into());
     }
+    let held: Vec<&str> = ["origin.git", "repo"]
+        .into_iter()
+        .filter(|name| dir.join(name).exists())
+        .collect();
+    if !held.is_empty() {
+        let dir = dir.display();
+        return Err(format!(
+            "{dir} already holds {}, which seeding a toy makes: name another directory, or, if this is an earlier toy, remove {dir} first",
+            held.join(" and ")
+        )
+        .into());
+    }
     std::fs::create_dir_all(dir)?;
     let origin = dir.join("origin.git");
     let repo = dir.join("repo");

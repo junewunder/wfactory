@@ -14,6 +14,17 @@ const COUNTS: [&str; 11] = [
 ];
 const KEPT_VARIABLES: [&str; 4] = ["PATH", "XDG_RUNTIME_DIR", "TMPDIR", "LANG"];
 
+const RUN_ONLY_BY_WF: [(&str, &str); 2] = [
+    (
+        "toy-worker",
+        "a lane starts it in place of a model, with the prompt and the submit command in its variables",
+    ),
+    (
+        "toy-landing-tests",
+        "wf starts it in a work tree, as the check of the functions written there",
+    ),
+];
+
 type Offline = fn(&mut Stranger, &[&str]) -> Result<(), String>;
 
 struct Entry {
@@ -390,9 +401,7 @@ fn xtask_has_the_verb(_: &mut Stranger, words: &[&str]) -> Result<(), String> {
     })
 }
 
-fn the_built_toy_goes_on_the_path(stranger: &mut Stranger, words: &[&str]) -> Result<(), String> {
-    cargo_takes(stranger, words)?;
-    let path = value_of("--path", words)?;
+fn binaries_of(path: &str) -> Result<Vec<String>, String> {
     let manifest = workspace().join(path).join("Cargo.toml");
     let metadata: Value = serde_json::from_str(&cargo(&[
         "metadata",
@@ -407,13 +416,23 @@ fn the_built_toy_goes_on_the_path(stranger: &mut Stranger, words: &[&str]) -> Re
         .iter()
         .find(|package| package["manifest_path"].as_str().map(Path::new) == Some(&manifest))
         .ok_or_else(|| format!("the workspace has no package at {path}"))?;
+    Ok(package["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|target| target["kind"][0] == "bin")
+        .map(|target| target["name"].as_str().unwrap().to_owned())
+        .collect())
+}
+
+fn the_built_toy_goes_on_the_path(stranger: &mut Stranger, words: &[&str]) -> Result<(), String> {
+    cargo_takes(stranger, words)?;
+    let path = value_of("--path", words)?;
+    let binaries = binaries_of(path)?;
     let built = Path::new(env!("CARGO_BIN_EXE_toy")).parent().unwrap();
     std::fs::create_dir_all(stranger.bin()).unwrap();
-    for target in package["targets"].as_array().unwrap() {
-        if target["kind"][0] == "bin" {
-            let name = target["name"].as_str().unwrap();
-            symlink(built.join(name), stranger.bin().join(name)).unwrap();
-        }
+    for name in binaries {
+        symlink(built.join(&name), stranger.bin().join(&name)).unwrap();
     }
     for name in ["toy", "toy-seed", "toy-worker"] {
         ensure(stranger.bin().join(name).is_file(), || {
@@ -556,6 +575,71 @@ fn every_command_in_the_readme_does_what_it_says_for_a_stranger_offline() {
         if let Err(why) = (entry.offline)(&mut stranger, &split(&line.command)) {
             panic!("README.md:{}: `{}`: {why}", line.number, line.command);
         }
+    }
+}
+
+fn everything_under(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut unread = vec![dir.to_path_buf()];
+    while let Some(dir) = unread.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                unread.push(entry.path());
+            }
+            found.push(entry.path());
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn every_installed_command_a_person_runs_answers_help_and_creates_nothing() {
+    assert!(
+        split(README)
+            .join(" ")
+            .contains("Every command has `--help`"),
+        "README.md no longer says that every command has `--help`: remove this test, or put the sentence back"
+    );
+    let installs: Vec<Line> = command_lines(README)
+        .into_iter()
+        .filter(|line| line.command.starts_with("cargo install "))
+        .collect();
+    assert!(!installs.is_empty(), "README.md installs no crate");
+    let mut installed = Vec::new();
+    for install in installs {
+        let words = split(&install.command);
+        let mut stranger = Stranger::new();
+        the_built_toy_goes_on_the_path(&mut stranger, &words).unwrap();
+        let binaries = binaries_of(value_of("--path", &words).unwrap()).unwrap();
+        let before = everything_under(&stranger.root);
+        for name in &binaries {
+            if RUN_ONLY_BY_WF.iter().any(|(left_out, _)| left_out == name) {
+                continue;
+            }
+            let said = stranger
+                .run_installed(&[name, "--help"], &[])
+                .unwrap_or_else(|why| {
+                    panic!("README.md says every command has `--help`: parse the arguments of {name} with wf::clap, or, if only wf runs it, add it to RUN_ONLY_BY_WF with the reason: {why}")
+                });
+            assert!(
+                said.contains(&format!("Usage: {name}")),
+                "`{name} --help` prints no usage:\n{said}"
+            );
+            assert_eq!(
+                everything_under(&stranger.root),
+                before,
+                "`{name} --help` is to create nothing"
+            );
+        }
+        installed.extend(binaries);
+    }
+    for (name, why) in RUN_ONLY_BY_WF {
+        assert!(
+            installed.iter().any(|installed| installed == name),
+            "no install in README.md puts {name} on the PATH: take it out of RUN_ONLY_BY_WF, where it stands because {why}"
+        );
     }
 }
 
