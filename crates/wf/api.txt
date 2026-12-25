@@ -1839,11 +1839,13 @@ field tracker::runs::Run::lanes: u32
 field tracker::runs::Run::left_down: std::collections::BTreeMap<u32, tracker::runs::LeftDown>
 field tracker::runs::Run::moving: Option<tracker::run_move::RunMove>
 field tracker::runs::Run::only: Vec<String>
+field tracker::runs::Run::out_of_work_at: Option<jiff::Timestamp>
 field tracker::runs::Run::queue_cap: Option<std::num::NonZeroU32>
 field tracker::runs::Run::retrying: std::collections::BTreeMap<u32, tracker::seats::Retrying>
 field tracker::runs::Run::stack_lander: bool
 field tracker::runs::Run::started_at: jiff::Timestamp
 field tracker::runs::Run::until: Option<jiff::Timestamp>
+field tracker::runs::Run::until_empty: bool
 field tracker::runs::Run::upped_at: jiff::Timestamp
 field tracker::runs::RunBuild::build: os::build::Build
 field tracker::runs::RunBuild::schema: Option<i64>
@@ -2407,6 +2409,7 @@ fn Tracker::all_needs(&self, jiff::Timestamp) -> Result<Vec<tracker::types::Need
 fn Tracker::answer(&mut self, &QuestionRef, Option<&str>, &str, jiff::Timestamp) -> Result<tracker::types::Settled, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::answers(&self, UnitId) -> Result<Vec<Answer>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::any_waiting(&self) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::any_waiting_to_finish(&self, &tracker::runs::Run, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::broken_bases_waiting(&self, &tracker::lander_takes::LanderTakes) -> Result<Vec<String>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::candidates(&self, UnitId) -> Result<Vec<tracker::types::Candidate>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::check_exempt(&self, &str, &tracker::acting::Acting) -> Result<(), tracker::error::Error>, in impl Tracker<'_>

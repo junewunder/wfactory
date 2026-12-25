@@ -386,6 +386,11 @@ Everything it promises nothing about is the factory's own Rust.
   Outside them it acts like `hold`: the run stays open, sessions running at the end go on, and everything started finishes and lands, but a unit that was never started stays queued also when one in flight waits for it.
   A time the clocks skip counts as reached when they jump over it, and of one that comes twice the first counts.
   `--until` and `down` end the run inside the hours and outside them.
+- `up --until-empty` has the run end as after `down` once it is out of work, and `news` then says so and names each unit left to the owner.
+  That is when nothing moves without the owner and every kind of lane has looked for work 5 minutes or more after the last change of any unit and found none.
+  A look that failed, or that did not read every issue, does not count, so the run stays up while GitHub does not answer.
+  Lanes that may not claim do not look either: the run stays up during a hold, outside `--hours`, in a pause for the usage limit and while the landing queue is full.
+  `up --until-empty=false` has it stay up again.
 - `tracker tell UNIT TEXT` reaches the session or review running on a unit, once and only there.
   The text comes in front of the next answer any wf tool gives it, marked as from the person who runs the factory.
   It counts as given before that answer is sent, so calls answered at once give it once, and a tool server that dies right then takes it along.

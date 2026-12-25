@@ -1586,6 +1586,20 @@ END;
 ",
         then: Some(let_a_question_take_its_default),
     },
+    Migration {
+        name: "run_until_empty",
+        sql: "
+ALTER TABLE run ADD COLUMN until_empty INTEGER NOT NULL DEFAULT 0 CHECK (until_empty IN (0, 1));
+ALTER TABLE run ADD COLUMN out_of_work_at INTEGER CHECK (out_of_work_at IS NULL OR out_of_work_at IS until);
+CREATE TABLE empty_look (
+  run INTEGER NOT NULL REFERENCES run(id),
+  seat INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (run, seat)
+) STRICT;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {

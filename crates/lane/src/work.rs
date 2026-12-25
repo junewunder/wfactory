@@ -550,7 +550,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 name: "lane.stops_claiming",
                 holder = setup.settings.holder,
                 run = run.id.0,
-                why = %why,
+                why = tracker::why_it_stops(run, why),
                 "lane.stops_claiming"
             );
             return Ok(settled);
@@ -669,8 +669,15 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             _ => {
                 let queue_cap = QueueCap::of(run.as_ref(), setup.settings.queue_cap);
                 let among = held.as_ref().map(|held| held.claimable.as_slice());
-                let (claimed, held_elsewhere_until) =
-                    take_next(setup, &kind, (too_long, among, queue_cap), now)?;
+                let looks_for_the_run = run
+                    .as_ref()
+                    .filter(|run| run.until_empty && held.is_none())
+                    .map(|run| run.id);
+                let Looked {
+                    claimed,
+                    held_elsewhere_until,
+                    found_nothing,
+                } = take_next(setup, &kind, (too_long, among, queue_cap), now)?;
                 if let Some(until) = held_elsewhere_until {
                     tracing::info!(
                         name: "lane.every_listed_issue_held_elsewhere",
@@ -678,6 +685,12 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                         until = %until,
                         "lane.every_listed_issue_held_elsewhere"
                     );
+                }
+                if found_nothing
+                    && let Some(run) = looks_for_the_run
+                    && let Some(seat) = tracker::lane_of_holder(&setup.settings.holder)
+                {
+                    tracker::Runs::new(setup.store).found_nothing_to_do(run, seat, now)?;
                 }
                 setup.watched.quiet = held_elsewhere_until.map(|until| Quiet {
                     until,
@@ -902,12 +915,42 @@ fn waits_to_be_replaced(setup: &mut Setup<'_>, moves: &Wait, mode: Mode) -> bool
     true
 }
 
+struct Looked {
+    claimed: Result<Claim, Wait>,
+    held_elsewhere_until: Option<Timestamp>,
+    found_nothing: bool,
+}
+
+impl Looked {
+    fn failed() -> Looked {
+        Looked {
+            claimed: Err(Wait::Empty),
+            held_elsewhere_until: None,
+            found_nothing: false,
+        }
+    }
+}
+
+fn leaves_nothing_to_take(wait: &Wait) -> bool {
+    match wait {
+        Wait::Empty
+        | Wait::OnlyOtherLabels { .. }
+        | Wait::Blocked { .. }
+        | Wait::Waiting { .. } => true,
+        Wait::QueueFull { .. }
+        | Wait::QueueFullOnTheOwner { .. }
+        | Wait::NothingFits { .. }
+        | Wait::RunMoves { .. }
+        | Wait::LeftRunning { .. } => false,
+    }
+}
+
 fn take_next(
     setup: &mut Setup<'_>,
     kind: &LaneKind,
     (too_long, among, queue_cap): (Vec<String>, Option<&[UnitId]>, QueueCap),
     now: Timestamp,
-) -> Result<(Result<Claim, Wait>, Option<Timestamp>), Error> {
+) -> Result<Looked, Error> {
     setup.watched.passed_over.retain(|_, until| *until > now);
     let gh = setup.settings.gh.impatient();
     let works_on = build_of_a_kept_lane(setup)?;
@@ -937,15 +980,19 @@ fn take_next(
     } else {
         take.landing_queue_full()?
     };
-    let took = match full_before_looking_outside {
-        Some(full) => Ok(Took::Nothing(full)),
-        None => kind.take(&mut take),
-    };
+    let (took, read_everything) =
+        crate::unread::reads_everything(|| match full_before_looking_outside {
+            Some(full) => Ok(Took::Nothing(full)),
+            None => kind.take(&mut take),
+        });
     let held_elsewhere_until = match &took {
         Ok(Took::Nothing(Wait::Empty)) => take.listed().every_one_held_elsewhere_until(),
         _ => None,
     };
     let passed_on_github = std::mem::take(&mut take.passed_on_github);
+    let found_nothing = read_everything
+        && passed_on_github == PassedOnGithub::Nothing
+        && matches!(&took, Ok(Took::Nothing(wait)) if leaves_nothing_to_take(wait));
     match (&took, passed_on_github) {
         (Ok(Took::Nothing(_)), PassedOnGithub::Failed { why }) => {
             crate::looks::failed(setup, kind.name(), &why);
@@ -968,7 +1015,7 @@ fn take_next(
                 why,
                 "lane.take_waits_out_github"
             );
-            return Ok((Err(Wait::Empty), None));
+            return Ok(Looked::failed());
         }
         Err(TakeFailed::Unanswered { said, why }) => {
             tracing::warn!(
@@ -981,7 +1028,7 @@ fn take_next(
             crate::looks::failed(setup, kind.name(), &why);
             let now = setup.clock.now();
             crate::outage::began(setup, &said, now);
-            return Ok((Err(Wait::Empty), None));
+            return Ok(Looked::failed());
         }
         Err(TakeFailed::Tracker(error) | TakeFailed::GithubCall(error)) => {
             tracing::warn!(
@@ -992,10 +1039,14 @@ fn take_next(
                 "lane.take_failed"
             );
             crate::looks::failed(setup, kind.name(), &error);
-            return Ok((Err(Wait::Empty), None));
+            return Ok(Looked::failed());
         }
     };
-    Ok((claimed, held_elsewhere_until))
+    Ok(Looked {
+        claimed,
+        held_elsewhere_until,
+        found_nothing,
+    })
 }
 
 pub(crate) fn record_pause(setup: &mut Setup<'_>, pause: Option<&Pause>) {
@@ -1074,12 +1125,13 @@ pub fn stops_claiming(
 }
 
 pub fn finishes_waits(setup: &mut Setup<'_>, run: &tracker::Run) -> Result<bool, Error> {
-    let why = stops_claiming(&setup.settings.holder, run, setup.clock.now());
+    let now = setup.clock.now();
+    let why = stops_claiming(&setup.settings.holder, run, now);
     Ok(why == Some(tracker::StopsClaiming::StopTime)
         && !setup.watched.grace.past(run, setup.clock)
         && Tracker::new(setup.store)
             .with_labels(setup.settings.labels.clone())
-            .any_waiting()?)
+            .any_waiting_to_finish(run, now)?)
 }
 
 pub fn expected_length(setup: &Setup<'_>, kind: &str) -> Result<SignedDuration, Error> {

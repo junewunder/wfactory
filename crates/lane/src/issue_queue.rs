@@ -533,6 +533,7 @@ impl IssueQueue {
                     let state = match prerequisite(issues, p) {
                         Ok(state) => state,
                         Err(TakeFailed::Tracker(why) | TakeFailed::GithubCall(why)) => {
+                            crate::unread::some_left_unread();
                             tracing::warn!(name:"issue.unverified",issue=n,prerequisite=p,why,"issue.unverified");
                             listing
                                 .holds

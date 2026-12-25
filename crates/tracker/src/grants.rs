@@ -36,7 +36,9 @@ impl Grantable {
     pub fn allows(self) -> &'static str {
         match self {
             Grantable::Drop => "drop a unit",
-            Grantable::LaterStop => "move the stop time later or clear it",
+            Grantable::LaterStop => {
+                "move the stop time later or clear it, or keep the run up once it is out of work"
+            }
             Grantable::WiderRun => {
                 "change the run's --only or --kind, change or drop its --hours, or add lanes past the ones its --kind named"
             }
@@ -135,14 +137,15 @@ pub(crate) fn drop_grants_used(
 
 pub(crate) fn needed_to_change(
     run: &Run,
-    (until, hours): (Option<Timestamp>, Option<Hours>),
+    (until, until_empty, hours): (Option<Timestamp>, bool, Option<Hours>),
     only: &[String],
     kinds: &[String],
     lanes: u32,
 ) -> Vec<Grantable> {
     let stops_later = run
         .until
-        .is_some_and(|now| until.is_none_or(|new| new.as_millisecond() > now.as_millisecond()));
+        .is_some_and(|now| until.is_none_or(|new| new.as_millisecond() > now.as_millisecond()))
+        || (run.until_empty && !until_empty);
     let labels = |only: &[String]| only.iter().cloned().collect::<BTreeSet<_>>();
     let adds_a_lane_of_no_named_kind =
         !run.kinds.is_empty() && lanes > run.lanes && run.kind_of(lanes).is_none();

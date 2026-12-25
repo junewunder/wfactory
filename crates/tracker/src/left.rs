@@ -2,10 +2,12 @@ use std::fmt::Display;
 
 use jiff::Timestamp;
 use machines::unit::State;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, RunId, UnitId};
+use crate::needs::{CLAIMABLE, needs_of};
+use crate::waits::last_note;
+use crate::{Error, Run, RunId, UnitId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct LeftWaiting {
@@ -15,7 +17,16 @@ struct LeftWaiting {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct LeftForTheOwner {
+    unit: UnitId,
+    title: String,
+    stands: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Left {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    for_the_owner: Vec<LeftForTheOwner>,
     waiting: Vec<LeftWaiting>,
     ready_to_land: u32,
     stuck: u32,
@@ -45,6 +56,18 @@ impl Display for Left {
         )?;
         for (n, waiting) in self.waiting.iter().enumerate() {
             write!(f, "{} {waiting}", if n == 0 { ":" } else { ";" })?;
+        }
+        for (n, left) in self.for_the_owner.iter().enumerate() {
+            let before = if n == 0 {
+                ". Not waiting, but left for you:"
+            } else {
+                ";"
+            };
+            write!(
+                f,
+                "{before} {:?} (unit {}) {}",
+                left.title, left.unit, left.stands
+            )?;
         }
         Ok(())
     }
@@ -80,7 +103,48 @@ fn waits_on(conn: &Connection, unit: UnitId, now: Timestamp) -> Vec<String> {
     }
 }
 
-fn left_at(conn: &Connection, now: Timestamp) -> Result<Left, Error> {
+fn first_line(note: &str) -> &str {
+    note.lines().next().unwrap_or_default().trim()
+}
+
+fn for_the_owner(conn: &Connection, now: Timestamp) -> Result<Vec<LeftForTheOwner>, Error> {
+    let left: Vec<(i64, String, String, bool)> = conn
+        .prepare(&format!(
+            "SELECT id, title, state, ({CLAIMABLE}) FROM unit
+             WHERE state IN ('stuck', 'parked', 'queued') ORDER BY id"
+        ))?
+        .query_map(named_params! {":now": now.as_millisecond()}, |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    left.into_iter()
+        .map(|(unit, title, state, claimable)| {
+            let unit = UnitId(unit);
+            let stands = if claimable {
+                String::from("is queued, and no lane of the run takes it")
+            } else if state == State::Queued.to_string() {
+                let needs: Vec<String> = needs_of(conn, unit, now)?
+                    .iter()
+                    .filter(|need| !need.met)
+                    .map(|need| need.on.to_string())
+                    .collect();
+                format!("is queued and needs {}", needs.join(" and "))
+            } else {
+                match first_line(&last_note(conn, unit)?) {
+                    "" => format!("is {state}"),
+                    why => format!("is {state}: {why}"),
+                }
+            };
+            Ok(LeftForTheOwner {
+                unit,
+                title,
+                stands,
+            })
+        })
+        .collect()
+}
+
+fn left_at(conn: &Connection, run: &Run, now: Timestamp) -> Result<Left, Error> {
     let waiting: Vec<(i64, String)> = conn
         .prepare("SELECT id, title FROM unit WHERE state = ?1 ORDER BY id")?
         .query_map(params![State::Waiting.to_string()], |row| {
@@ -88,6 +152,10 @@ fn left_at(conn: &Connection, now: Timestamp) -> Result<Left, Error> {
         })?
         .collect::<Result<_, _>>()?;
     Ok(Left {
+        for_the_owner: match run.out_of_work_at {
+            Some(_) => for_the_owner(conn, now)?,
+            None => Vec::new(),
+        },
         waiting: waiting
             .into_iter()
             .map(|(unit, title)| LeftWaiting {
@@ -102,11 +170,11 @@ fn left_at(conn: &Connection, now: Timestamp) -> Result<Left, Error> {
     })
 }
 
-pub(crate) fn record(conn: &Connection, run: RunId, now: Timestamp) -> Result<(), Error> {
-    let left = left_at(conn, now)?;
+pub(crate) fn record(conn: &Connection, run: &Run, now: Timestamp) -> Result<(), Error> {
+    let left = left_at(conn, run, now)?;
     conn.execute(
         "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-        params![key(run), serde_json::to_string(&left)?],
+        params![key(run.id), serde_json::to_string(&left)?],
     )?;
     Ok(())
 }

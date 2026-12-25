@@ -89,6 +89,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "`up --hours 22:00-08:00` has the run's lanes start new units only between those",
     },
     Promise {
+        name: "a-run-ends-once-out-of-work-when-told-to",
+        opening: "`up --until-empty` has the run end as after `down` once it is out of work",
+    },
+    Promise {
         name: "a-message-to-a-session-is-given-once",
         opening: "`tracker tell UNIT TEXT` reaches the session or review running on a unit",
     },

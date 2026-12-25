@@ -378,13 +378,18 @@ impl<'a> Keeper<'a> {
                 LaneWaits::new(self.store).end_all(&member.to_string(), || clock.now())?;
             }
         }
+        let run = match Runs::new(self.store).end_once_out_of_work(&run, || self.clock.now())? {
+            Some(ended) => ended,
+            None => run,
+        };
+        let now = now.max(run.out_of_work_at.unwrap_or(now));
         let held = self.held_by_lanes()?;
         let past_grace = self.grace.past(&run, self.clock);
         if past_grace {
             self.stop_overrunning(&held, now)?;
         }
         let finishers = if run.past_until(now) && !past_grace {
-            self.lanes_to_finish_waits(&run, &held, &seen)?
+            self.lanes_to_finish_waits(&run, &held, &seen, now)?
         } else {
             Vec::new()
         };
@@ -556,6 +561,7 @@ impl<'a> Keeper<'a> {
         run: &Run,
         held: &BTreeMap<u32, Vec<(tracker::UnitId, u32)>>,
         seen: &BTreeMap<Member, Seen>,
+        now: Timestamp,
     ) -> Result<Vec<u32>, Error> {
         let (for_a_goal, by_number): (Vec<u32>, Vec<u32>) = run
             .wanted_lanes()
@@ -568,7 +574,7 @@ impl<'a> Keeper<'a> {
         );
         let mut finishers = Vec::new();
         for (labels, lanes) in alike {
-            finishers.extend(self.lane_to_finish_waits(run, (labels, lanes), held, seen)?);
+            finishers.extend(self.lane_to_finish_waits(run, (labels, lanes), held, seen, now)?);
         }
         Ok(finishers)
     }
@@ -579,9 +585,10 @@ impl<'a> Keeper<'a> {
         (labels, lanes): (tracker::LabelFilter, Vec<u32>),
         held: &BTreeMap<u32, Vec<(tracker::UnitId, u32)>>,
         seen: &BTreeMap<Member, Seen>,
+        now: Timestamp,
     ) -> Result<Option<u32>, Error> {
         let tracker = Tracker::new(self.store).with_labels(labels);
-        if !tracker.any_waiting()? {
+        if !tracker.any_waiting_to_finish(run, now)? {
             return Ok(None);
         }
         let free: Vec<u32> = lanes

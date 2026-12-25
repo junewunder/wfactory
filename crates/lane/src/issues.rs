@@ -395,7 +395,11 @@ pub(crate) struct Pages<'a> {
 
 impl Pages<'_> {
     pub(crate) fn next(&mut self) -> Result<Option<Page>, Error> {
-        if self.complete() || self.read == ISSUE_PAGES_LIMIT {
+        if self.complete() {
+            return Ok(None);
+        }
+        if self.read == ISSUE_PAGES_LIMIT {
+            crate::unread::some_left_unread();
             return Ok(None);
         }
         let page = self
@@ -450,7 +454,11 @@ impl Issues {
     }
 
     pub fn list(&self, search: &str) -> Result<Vec<Issue>, Error> {
-        Ok(self.page(search, 0, None, KEEP_LISTING)?.issues)
+        let page = self.page(search, 0, None, KEEP_LISTING)?;
+        if page.next_after.is_some() {
+            crate::unread::some_left_unread();
+        }
+        Ok(page.issues)
     }
 
     pub(crate) fn oldest_first(&self, search: &str, kept: SignedDuration) -> Pages<'_> {
@@ -687,6 +695,7 @@ impl Issues {
             match verified {
                 Ok(_) => {}
                 Err(TakeFailed::Tracker(why) | TakeFailed::GithubCall(why)) => {
+                    crate::unread::some_left_unread();
                     tracing::info!(name:"issue.deferred",key,why,"issue.deferred");
                     return Ok(None);
                 }

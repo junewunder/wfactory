@@ -1101,19 +1101,24 @@ fn read(
     items.extend(flaky_tests(conn, after, cursor)?);
     items.extend(folder_waits(conn, after, cursor)?);
     items.extend(conflicts_again(conn, after, cursor)?);
-    let ended: Vec<(i64, i64)> = conn
-        .prepare("SELECT id, ended_at FROM run WHERE ended_at > ?1 AND ended_at <= ?2")?
+    let ended: Vec<(i64, i64, bool)> = conn
+        .prepare("SELECT id, ended_at, out_of_work_at IS NOT NULL FROM run WHERE ended_at > ?1 AND ended_at <= ?2")?
         .query_map(params![after.at, cursor.at], |row| {
-            Ok((row.get(0)?, row.get(1)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?
         .collect::<Result<_, _>>()?;
-    for (run, at) in ended {
+    for (run, at, out_of_work) in ended {
+        let ended = if out_of_work {
+            "ran out of work and ended"
+        } else {
+            "ended"
+        };
         let mut item = NewsItem::new(
             NewsKind::RunEnded,
             time("run", "ended_at", at)?,
             match crate::left::read(conn, RunId(run))? {
-                Some(left) => format!("run {run} ended. {left}"),
-                None => format!("run {run} ended"),
+                Some(left) => format!("run {run} {ended}. {left}"),
+                None => format!("run {run} {ended}"),
             },
         );
         item.run = Some(RunId(run));

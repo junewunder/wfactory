@@ -40,6 +40,7 @@ mod messages;
 mod needs;
 mod news;
 mod opened_sessions;
+mod out_of_work;
 mod outside;
 mod overload_watch;
 mod plan;
@@ -156,6 +157,7 @@ pub use crate::opened_sessions::{
     OpenedSession, OpenedSessionId, OpenedSessions, Reached, ReachedBy, SEEN_WRITTEN_EVERY,
     SILENT_AFTER, ServerWas, opened_session, opened_sessions,
 };
+pub use crate::out_of_work::{OUT_OF_WORK_AFTER, why_it_stops};
 pub use crate::outside::{Outside, UnderKey, last_unit_under, under_key};
 pub use crate::overload_watch::{
     LOAD_READ_EVERY, LOAD_READINGS_KEPT, LOAD_SHOWN_OVER, Load, LoadOver, LoadReading, Overload,
