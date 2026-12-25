@@ -4,6 +4,7 @@ pub mod earlier_edits;
 mod git;
 mod git_words;
 pub mod kept;
+pub mod killing;
 pub mod no_verify;
 pub mod tried;
 pub mod uncommitted;
@@ -16,6 +17,7 @@ pub fn all() -> Vec<Guard> {
         uncommitted::guard(),
         earlier_edits::untouched(),
         earlier_edits::mixed(),
+        killing::guard(),
     ]
 }
 

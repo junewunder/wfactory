@@ -725,6 +725,11 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      When only the shell knows which revision a command writes, or a `git fetch`, `git pull` or `git remote update` in the same call may move it first, every untracked file is copied in case that revision overwrites it; over 200 MB, the command runs and the session is told that they are not in the copy.
      When it cannot copy them in time, the command runs and the session is told that there is no copy.
      It reads the command's text, so what a script or an alias discards goes uncopied.
+     Its `killing` refuses a kill by a pattern, a name or an id that would hit the session's agent app or what that runs under, the shell of the call itself, another agent session, a job of wf's or a process whose folder lies in another checkout.
+     It names each process the call would hit and gives the `kill` with the ids that are the session's own.
+     The shell of a call does not run yet when the guard is asked, so the guard compares the pattern with the call's text: an app that keeps the text off its shell's command line gets the same refusal.
+     It selects processes with `pgrep`, and says nothing where only the shell can fill in the pattern or the id, or where another program filters what `pgrep` lists.
+     Over `ssh` it judges only whether the pattern matches the shell that `ssh` starts there.
      What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.
      In a function, read a command through `wf::guard::Asked::ran`, or `ran_in_folders` when the folder a `cd` left it in matters, never by searching its text: a commit message or a heredoc can hold the same words.
      Both leave out what `ssh` runs on another machine and what runs in a container.
