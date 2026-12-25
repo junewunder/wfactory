@@ -1098,6 +1098,7 @@ fn review_with(
                         check: String::from("review"),
                         exit: None,
                         why: findings,
+                        what_failed: None,
                         output_tail: String::new(),
                     }))),
                     lane::Reviewed::AnotherApproach { why } | lane::Reviewed::NoVerdict { why } => {

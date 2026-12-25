@@ -261,6 +261,7 @@ field FailedAt::unit: UnitId
 field Findings::check: String
 field Findings::exit: Option<i32>
 field Findings::output_tail: String
+field Findings::what_failed: Option<Box<str>>
 field Findings::why: String
 field FixGate::checks: Vec<Check>
 field FixGate::told_to_the_reviewer: Option<String>
@@ -2009,6 +2010,7 @@ fn Factory::worker(self, impl Worker + Send + Sync + 'static) -> Factory, in imp
 fn FailureNames::named_in(&self, impl std::io::BufRead) -> std::io::Result<Vec<String>>, in impl FailureNames
 fn FailureNames::new(&str) -> Result<FailureNames, lane::error::Error>, in impl FailureNames
 fn FailureNames::pattern(&self) -> &str, in impl FailureNames
+fn Findings::output(&self) -> String, in impl Findings
 fn Gathered::bytes(&self) -> usize, in impl Gathered
 fn Gathered::is_picture(&self) -> bool, in impl Gathered
 fn Gathered::name(&self) -> &str, in impl Gathered

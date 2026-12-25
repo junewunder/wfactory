@@ -1138,6 +1138,40 @@ pub fn effects(harness: &Harness) -> Vec<(i64, i64, String, bool)> {
         .unwrap()
 }
 
+pub fn journaled_without(harness: &Harness, kind: &str, field: &str) -> usize {
+    let sql = harness.sql();
+    let ends_once: String = sql
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE name = 'effect_ends_once'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    sql.execute_batch("DROP TRIGGER effect_ends_once").unwrap();
+    let changed = sql
+        .execute(
+            "UPDATE effect SET result = json_remove(result, ?2)
+             WHERE kind = ?1 AND json_type(result, ?2) IS NOT NULL",
+            [kind, field],
+        )
+        .unwrap();
+    sql.execute_batch(&ends_once).unwrap();
+    changed
+}
+
+pub const FAILED_THEN_TALKED: [&str; 2] =
+    ["tests::greets", "expected a comma between hello and world"];
+
+pub fn fails_then_talks_for_50_kb(spec: &JobSpec) -> Vec<Observed> {
+    let [test, message] = FAILED_THEN_TALKED;
+    let output = format!(
+        "running 1 test\ntest {test} ... FAILED\n\nfailures:\n\n---- {test} stdout ----\n\nthread '{test}' (7) panicked at src/lib.rs:7:9:\n{message}\n\n\nfailures:\n    {test}\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n{}",
+        "and more\n".repeat(6_000)
+    );
+    std::fs::write(&spec.output, output).unwrap();
+    vec![exited(1)]
+}
+
 pub fn starts_of(harness: &Harness, program: &str) -> Vec<JobSpec> {
     harness
         .os

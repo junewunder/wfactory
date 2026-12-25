@@ -273,6 +273,7 @@ mod tests {
             check: String::from("suite"),
             exit: Some(exit),
             why: format!("exit {exit}"),
+            what_failed: None,
             output_tail: String::new(),
         }
     }

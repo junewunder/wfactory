@@ -147,7 +147,7 @@ impl Observed {
             ),
             Verdict::Fail(findings) => (
                 Judgement::Fail,
-                format!("{}\n{}", findings.why, findings.output_tail),
+                format!("{}\n{}", findings.why, findings.output()),
             ),
             Verdict::NoVerdict { why, .. } => (Judgement::NoVerdict, why.clone()),
         };
@@ -308,6 +308,7 @@ mod tests {
                 check: String::from("xtask_check"),
                 exit: Some(1),
                 why: String::from("exit 1"),
+                what_failed: None,
                 output_tail: String::from(
                     "at /made/up/tree/src/lib.rs\nin /made/up/.cargo\nError: no\n",
                 ),
