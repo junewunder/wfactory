@@ -5722,7 +5722,9 @@ variant wf::install::Found::Differs
 variant wf::install::Found::NoEntry
 variant wf::install::Found::NoFile
 variant wf::install::Found::NotJson
+variant wf::install::Found::NotOurs
 variant wf::install::Found::OtherLauncher
+variant wf::install::Found::Twice
 variant wf::install::Found::Unreadable
 variant wf::install::Written::Added
 variant wf::install::Written::Unchanged

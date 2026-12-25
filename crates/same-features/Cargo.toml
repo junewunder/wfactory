@@ -29,5 +29,7 @@ serde_core = { version = "1", features = ["alloc", "result"] }
 strum.workspace = true
 syn = { workspace = true, features = ["clone-impls", "printing", "visit", "visit-mut"] }
 thiserror.workspace = true
+toml.workspace = true
+toml_edit.workspace = true
 tracing.workspace = true
 tracing-core = "0.1"

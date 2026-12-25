@@ -1062,6 +1062,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "repo-checks"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "globset",
+ "proof",
+ "same-features",
+ "serde",
+ "serde_json",
+ "strum",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "rsqlite-vfs"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1126,6 +1141,8 @@ dependencies = [
  "strum",
  "syn 3.0.10",
  "thiserror",
+ "toml",
+ "toml_edit",
  "tracing",
  "tracing-core",
 ]
@@ -1891,6 +1908,7 @@ dependencies = [
  "os",
  "proof",
  "public-api",
+ "repo-checks",
  "rusqlite",
  "same-features",
  "secrets",

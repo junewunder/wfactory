@@ -1,3 +1,4 @@
+mod mcp_json;
 mod strangers;
 
 use std::path::Path;
@@ -374,7 +375,7 @@ fn mcp_install_writes_a_relative_entry_and_keeps_other_servers() {
     repo_with_manifest(dir.path());
     std::fs::write(
         dir.path().join(MCP_JSON),
-        r#"{"other": 1, "mcpServers": {"zed": {"command": "z"}, "wf": {"command": "just", "args": ["wf2", "mcp"]}}}"#,
+        r#"{"other": 1, "mcpServers": {"zed": {"command": "z"}, "wf": {"command": "sh", "args": ["harness/mcp.sh"]}}}"#,
     )
     .unwrap();
     assert_eq!(
