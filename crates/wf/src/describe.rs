@@ -180,6 +180,10 @@ pub enum Amount {
     Percent(u32),
     Bytes(u64),
     Time(Time),
+    Tokens {
+        tokens: u64,
+        cached_input_counts: bool,
+    },
     Whether(bool),
     NoLimit,
 }
@@ -561,6 +565,14 @@ impl Amount {
             Amount::Percent(percent) => format!("{percent}%"),
             Amount::Bytes(bytes) => jobs::bytes_in_words(*bytes),
             Amount::Time(time) => time.to_string(),
+            Amount::Tokens {
+                tokens,
+                cached_input_counts: true,
+            } => format!("{tokens}, cached input counted"),
+            Amount::Tokens {
+                tokens,
+                cached_input_counts: false,
+            } => format!("{tokens}, cached input left out"),
             Amount::Whether(true) => String::from("yes"),
             Amount::Whether(false) => String::from("no"),
             Amount::NoLimit => String::from("no limit"),

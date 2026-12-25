@@ -1,0 +1,2 @@
+What changed: A factory can bound the tokens and the session time one unit may use: Factory::max_tokens and Factory::max_session_time. Without them nothing changes. Stop::AllowanceUsedUp is a new variant, for a session or review that does not start because the unit has used up either.
+What to do: Handle Stop::AllowanceUsedUp where you match every Stop, as you handle SessionsUsedUp: pass it on, and the unit is stuck.

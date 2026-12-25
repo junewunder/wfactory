@@ -719,6 +719,7 @@ dependencies = [
  "globset",
  "jiff",
  "jobs",
+ "logdb",
  "machines",
  "os",
  "pulldown-cmark",

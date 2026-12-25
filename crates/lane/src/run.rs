@@ -71,6 +71,7 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
             | Stop::WaitRefused { .. }
             | Stop::ChildRefused { .. }
             | Stop::SessionsUsedUp(_)
+            | Stop::AllowanceUsedUp(_)
             | Stop::PayloadMisfit(_)
             | Stop::Previewed { .. }),
         ) => Settle::Escalate {
@@ -157,6 +158,7 @@ impl Settled {
             Err(Stop::Broken(_)) => "broken",
             Err(Stop::CalledOff { .. }) => "called_off",
             Err(Stop::SessionsUsedUp(_)) => "sessions_used_up",
+            Err(Stop::AllowanceUsedUp(used_up)) => used_up.outcome_name(),
             Err(Stop::Suspended { .. }) => "suspended",
             Err(Stop::WaitRefused { .. }) => "wait_refused",
             Err(Stop::ChildRefused { .. }) => "child_refused",
@@ -188,8 +190,8 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
                 .and_then(|()| program(&mut cx, unit));
             gave_up = cx.gave_up.take();
             named_cause = cx.named_cause.take();
-            let ended = match cx.sessions_used_up {
-                Some(used_up) => Err(Stop::SessionsUsedUp(used_up)),
+            let ended = match cx.used_up {
+                Some(used_up) => Err(used_up.stop()),
                 None => ended,
             };
             match (cx.handed_back.take(), cx.suspended.take(), ended) {

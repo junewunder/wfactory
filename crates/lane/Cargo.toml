@@ -31,6 +31,7 @@ uuid.workspace = true
 wait-timeout.workspace = true
 
 [dev-dependencies]
+logdb.workspace = true
 same-features.workspace = true
 store = { workspace = true, features = ["older-stores"] }
 synthetic.workspace = true

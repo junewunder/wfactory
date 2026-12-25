@@ -1536,6 +1536,24 @@ END;
         sql: "ALTER TABLE run ADD COLUMN queue_cap INTEGER CHECK (queue_cap IS NULL OR queue_cap BETWEEN 1 AND 4294967295);",
         then: None,
     },
+    Migration {
+        name: "session_used",
+        sql: "
+CREATE TABLE session_used (
+  effect INTEGER PRIMARY KEY REFERENCES effect(id),
+  input_tokens INTEGER CHECK (input_tokens IS NULL OR input_tokens >= 0),
+  cached_input_tokens INTEGER CHECK (cached_input_tokens IS NULL OR cached_input_tokens >= 0),
+  output_tokens INTEGER CHECK (output_tokens IS NULL OR output_tokens >= 0),
+  tokens_are_partial INTEGER NOT NULL CHECK (tokens_are_partial IN (0, 1)),
+  ran_ms INTEGER NOT NULL CHECK (ran_ms >= 0)
+) STRICT;
+CREATE TRIGGER session_used_is_kept BEFORE UPDATE ON session_used
+BEGIN
+  SELECT RAISE(ABORT, 'what a session used is written once, in the transaction that ends its step');
+END;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {

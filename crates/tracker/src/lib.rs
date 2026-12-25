@@ -56,6 +56,7 @@ mod schedule;
 mod scope_seats;
 mod seats;
 mod session_settings;
+mod session_used;
 mod settled;
 mod take_unit;
 mod told_messages;
@@ -193,6 +194,7 @@ pub use crate::session_settings::{
     SettingValue, SettingsChanged, keep_started_with, pause_setting, refuse_bad_settings,
     session_settings, settings_in_force, started_with, worker_setting,
 };
+pub use crate::session_used::{SessionUsed, UnitUsed, keep_session_used, used_since_requeue};
 pub use crate::settled::{ItsLanding, last_tries_to_land};
 pub use crate::take_unit::NotTaken;
 pub use crate::told_messages::{
