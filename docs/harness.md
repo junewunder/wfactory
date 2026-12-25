@@ -461,6 +461,10 @@ Everything it promises nothing about is the factory's own Rust.
   It reads this machine's list, one file for each factory in `~/.local/state/wf/factories`, which a command writes when it opens a factory's state.
   A state in a temporary folder or inside another factory's state directory is not entered, and neither is that of a trial.
   A test that sets `WF_ADMISSION_DIR` has a list of its own in that folder, and none when the folder is inside a git checkout, where the list would count as a change of the work.
+- Git ignores the state directory, wherever in the repository it is.
+  A command that opens one without a `.gitignore` writes one inside it that ignores everything there, and leaves one it finds as it is.
+  Where it cannot write the file, it warns and goes on.
+  Not covered: a state directory that is itself the top of a checkout, and `git clean -x`, which removes ignored files.
 - A backup has its name only once it is whole.
   `backup DIR` copies the state, the log and the commits of unfinished units into a new folder in DIR while lanes work, and `Factory::backs_up_every` has lanes do it and keep the newest few.
   Uncommitted work is in no backup.
@@ -468,7 +472,7 @@ Everything it promises nothing about is the factory's own Rust.
   `restore DIR` puts one back in the same checkout or in another, on this machine or another, for a wf at the backup's schema or a newer one.
   Units that were claimed or waited are queued again with the attempt not counted, and go on from their branches.
   The run is closed, planned commands are cancelled and the build cache starts empty; the log keeps the paths it was written with.
-  A state that is there already stays unless `--replace` is given, and is then set aside whole under `set-aside` in the state directory.
+  A state that is there already stays unless `--replace` is given, and is then set aside whole, but for its `.gitignore`, under `set-aside` in the state directory.
   `--replace` is refused while a run is open there, a unit is held or a job runs.
   With `--moved` the copy has an id of its own, so its services and jobs are not those of the original on one account.
   Not covered: the original itself.

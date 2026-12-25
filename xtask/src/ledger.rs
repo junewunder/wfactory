@@ -133,6 +133,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "`status --machine`, with no name after it, changes no file of any factory it shows",
     },
     Promise {
+        name: "git-ignores-the-state-directory",
+        opening: "Git ignores the state directory",
+    },
+    Promise {
         name: "a-named-backup-is-whole",
         opening: "A backup has its name only once it is whole",
     },
