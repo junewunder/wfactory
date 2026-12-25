@@ -2,7 +2,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
-use os::{JobName, Os, ServiceSeen, ServiceState, Unreachable};
+use os::{JobName, Os, SERVICE_MANAGER, ServiceSeen, ServiceState, Unreachable};
 use store::Store;
 use tracker::{KEEPER_PREFIX, KeeperTold, KeeperWatch};
 
@@ -146,7 +146,7 @@ fn last_line(output: &Path) -> Option<String> {
 }
 
 pub fn failing_keepers(os: &dyn Os, now: Timestamp) -> Result<Vec<FailingKeeper>, Unreachable> {
-    if !os.names_other_factories() {
+    if os.runner_name() != SERVICE_MANAGER || !os.names_other_factories() {
         return Ok(Vec::new());
     }
     Ok(os

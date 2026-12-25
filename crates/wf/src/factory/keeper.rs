@@ -78,9 +78,11 @@ impl Factory {
             &file_build,
         )
         .with_scopes(self.scoped.as_ref())
-        .watching_keepers_of(&reads_briefly)
         .questions_take_defaults_after(*self.questions_take_defaults_after)
         .passing_on(environment);
+        if os::job_runner().runner_name() == os::SERVICE_MANAGER {
+            keeper = keeper.watching_keepers_of(&reads_briefly);
+        }
         let service = crate::up::keeper_name(&down_store)?;
         let mut courier = match &self.sends_messages_with {
             Some(sender) => Some(

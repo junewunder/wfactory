@@ -139,6 +139,23 @@ fn restarts_minutes_apart_are_shown_and_two_in_a_day_or_a_closed_runs_keeper_are
 }
 
 #[test]
+fn a_factory_with_a_job_runner_of_its_own_asks_the_service_manager_for_no_keepers() {
+    let mut store = Db::new().store();
+    let dir = tempfile::tempdir().unwrap();
+    for (runner, shows) in [
+        (Scripted::new(), true),
+        (Scripted::called("the supervisor"), false),
+    ] {
+        let manager = Scripted::new();
+        manager.set_services(vec![another(dir.path(), ServiceState::GivenUp, 0, 0)]);
+        let service = KeepersService::run_by(manager);
+        let os = AsksBriefly::of(&runner, &service);
+        let shown = status(&mut store, &os, at(1), None, &NO_SCOPES, None).unwrap();
+        assert_eq!(fault(&shown).is_some(), shows);
+    }
+}
+
+#[test]
 fn a_service_manager_that_gives_no_answer_is_asked_once_and_clears_no_keepers_fault() {
     let db = Db::new();
     let mut store = db.store();
