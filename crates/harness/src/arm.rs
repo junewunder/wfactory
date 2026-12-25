@@ -3,10 +3,12 @@ mod differences;
 mod parts;
 pub mod show;
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wf::{
-    Ask, ClaudeCode, Gathered, PayloadMisfit, Run, RunCheck, SignedDuration, Unit, UnitId,
+    Ask, ClaudeCode, Effort, Gathered, PayloadMisfit, Run, RunCheck, SignedDuration, Unit, UnitId,
     WorkerChoice, json,
 };
 
@@ -316,9 +318,36 @@ impl Arm {
         worker::hideable_tools().find(|tool| worker::name_without(tool) == worker)
     }
 
+    fn worker_or(&self, picked: Option<WorkerChoice>) -> Option<WorkerChoice> {
+        self.worker.clone().or(picked)
+    }
+
+    fn runs_the_default(&self) -> bool {
+        self.hidden_tool().is_some() || self.worker.as_ref().is_none_or(|it| it.name.is_none())
+    }
+
     pub fn fingerprint(&self, default_worker: &ClaudeCode) -> String {
-        let runs_the_default =
-            self.hidden_tool().is_some() || self.worker.as_ref().is_none_or(|it| it.name.is_none());
+        self.fingerprint_with(default_worker, None)
+    }
+
+    fn fingerprint_of_a_session(
+        &self,
+        picked: Option<&WorkerChoice>,
+        effort_set: Option<Effort>,
+    ) -> String {
+        let is_on_the_default = self.runs_the_default()
+            && (self.worker.is_some() || picked.is_none_or(|it| it.name.is_none()));
+        match effort_set {
+            Some(effort) if is_on_the_default => self.fingerprint(&worker::claude().effort(effort)),
+            other_workers => self.fingerprint_with(&worker::claude(), other_workers),
+        }
+    }
+
+    fn fingerprint_with(
+        &self,
+        default_worker: &ClaudeCode,
+        other_workers_effort: Option<Effort>,
+    ) -> String {
         let ClaudeCode {
             model,
             effort,
@@ -329,8 +358,9 @@ impl Arm {
             pins_model: _,
         } = default_worker;
         let permission_mode = permission_mode.unwrap_or_default();
-        let default_worker =
-            runs_the_default.then(|| json!([model, effort, permission_mode, settings, extra_args]));
+        let default_worker = self
+            .runs_the_default()
+            .then(|| json!([model, effort, permission_mode, settings, extra_args]));
         let mut given = self.clone();
         for check in &mut given.checks {
             check.slots.clear();
@@ -338,7 +368,11 @@ impl Arm {
         for job in given.jobs.iter_mut().chain(&mut given.proves) {
             job.slots.clear();
         }
-        sha256(&json!({ "arm": given, "default_worker": default_worker }).to_string())
+        let mut hashed = json!({ "arm": given, "default_worker": default_worker });
+        if let Some(effort) = other_workers_effort {
+            hashed["other_workers_effort"] = json!(effort);
+        }
+        sha256(&hashed.to_string())
     }
 
     fn build(&self, session: Session<'_>) -> Built {
@@ -385,7 +419,7 @@ impl Arm {
             .collect::<Vec<_>>()
             .join("\n\n");
         let prompt = fill(self.wording.prompt, &[("rules", &rules), ("task", &words)]);
-        let worker = self.worker.clone().or(picked_worker);
+        let worker = self.worker_or(picked_worker);
         let (time_limit, may_run, may_start, may_prove, worker) = match task {
             Task::Plan { three_plans, .. } => (
                 three_plans.time_limit,
@@ -452,6 +486,9 @@ impl Arm {
 
     pub fn ask(&self, session: Session<'_>) -> Ask {
         let (unit, attempt, task) = (session.unit, session.attempt, session.task);
+        let picked = session.picked_worker.clone();
+        let fingerprint_at = |set| self.fingerprint_of_a_session(picked.as_ref(), set);
+        let by_effort = Effort::ALL.map(|set| (set.name(), fingerprint_at(Some(set))));
         let Built { ask, rules, guides } = self.build(session);
         tracing::info!(
             name: "arm.given",
@@ -459,7 +496,8 @@ impl Arm {
             attempt,
             task = task.name(),
             arm = self.name,
-            fingerprint = self.fingerprint(&worker::claude()),
+            fingerprint = fingerprint_at(None),
+            fingerprints_by_effort = %json!(BTreeMap::from(by_effort)),
             checked_by = self.checked_by.name(),
             worker = ask
                 .worker

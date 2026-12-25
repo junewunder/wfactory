@@ -63,7 +63,10 @@ fn efforts_logged(capture: &Capture) -> Vec<String> {
     capture
         .named("worker.selected")
         .iter()
-        .map(|event| event["effort"].clone())
+        .map(|event| {
+            assert_eq!(event["effort"], event["effort_set"], "each was set");
+            event["effort"].clone()
+        })
         .collect()
 }
 

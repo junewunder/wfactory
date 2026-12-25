@@ -233,6 +233,35 @@ fn a_merged_adoption_is_not_active_until_a_session_starts_under_its_later_finger
 }
 
 #[test]
+fn a_session_counts_under_the_effort_it_started_at_and_under_none_while_it_waits_to_start() {
+    let mut fixture = Fixture::with_an_adoption_after_an_experiment_on(&friction_name());
+    fixture.ran(OLD, 1, FRICTION);
+    let mut started = |effort_set: Option<&str>| {
+        let unit = fixture.starts(OLD);
+        fixture
+            .log
+            .execute(
+                "UPDATE event SET fields = json_set(fields, '$.fingerprints_by_effort', ?1) WHERE name = 'arm.given' AND at = ?2",
+                params![json!({ "low": NEW }).to_string(), unit * MINUTE * 1000],
+            )
+            .unwrap();
+        if let Some(effort_set) = effort_set {
+            let selected = json!({ "effect": unit, "effort_set": effort_set });
+            fixture.event("worker.selected", unit * MINUTE, &selected);
+        }
+        unit
+    };
+    let at_low = started(Some("low"));
+    started(None);
+    fixture.ends(at_low, &[FRICTION]);
+    fixture.looks_back();
+    let answer = fixture.answer();
+    assert_eq!(answer["before"]["started"], 1, "{answer}");
+    assert_eq!(answer["after"]["started"], 1, "{answer}");
+    assert_eq!(answer["after"]["matching"], 1, "{answer}");
+}
+
+#[test]
 fn a_session_that_cannot_show_the_friction_is_started_and_not_judged() {
     let mut fixture = Fixture::with_an_adoption_after_an_experiment_on(&friction_name());
     fixture.ran(OLD, 20, FRICTION);

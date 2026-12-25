@@ -1277,20 +1277,21 @@ impl<'a> Cx<'a> {
             }
         };
         let (ask, worker) = (&ask, ask.worker);
-        let choice = as_set(
-            &ask.choice,
-            &tracker::started_with(self.store.sql()?, in_flight.effect).map_err(Error::from)?,
-        );
+        let started_with =
+            tracker::started_with(self.store.sql()?, in_flight.effect).map_err(Error::from)?;
+        let choice = as_set(&ask.choice, &started_with);
         tracing::info!(
             name: "worker.selected",
             unit = self.unit.id.0,
             attempt = self.attempt,
+            effect = in_flight.effect,
             job = job.id.0,
             session = pinned.as_ref().map(SessionStart::id),
             worker = ask.choice.name.as_deref().unwrap_or("default"),
             provider = worker.provider(),
             model = worker.asked_model(&choice),
             effort = worker.asked_effort(&choice).map(Effort::name),
+            effort_set = started_with.effort().map(Effort::name),
             permission_mode = worker
                 .asked_permission_mode(&choice)
                 .map(PermissionMode::name),

@@ -2100,6 +2100,7 @@ fn Factory::proves_new_tests(self) -> Factory, in impl Factory
 fn Factory::pull_requests(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::queue_cap(self, u32) -> Factory, in impl Factory
 fn Factory::queued_lane(self, &str, &[&str]) -> Factory, in impl Factory
+fn Factory::refuses_up_when(self, fn() -> Option<String>) -> Factory, in impl Factory
 fn Factory::rehearsed(self) -> Result<Rehearsed, String>, in impl Factory
 fn Factory::remote(self, &str, &str) -> Factory, in impl Factory
 fn Factory::requires(self, &str) -> Factory, in impl Factory

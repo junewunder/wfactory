@@ -6,7 +6,6 @@ use wf::{Ask, ClaudeCode, Effort, Factory, Gathered, Hand, Run, SignedDuration, 
 use crate::arm::change::{all_but_models, listed};
 use crate::arm::differences::Differences;
 use crate::arm::{Arm, Built, CURRENT, Catalog, Session, THEN, Task, bases, how_to_name, named};
-use crate::effort;
 use crate::guide::Moment;
 use crate::issue_work::ASSIGNMENT;
 use crate::second_arm::compare::{self, Compare};
@@ -20,7 +19,7 @@ const PLACEHOLDER_NUMBER: u64 = 1;
 enum ArmCommand {
     #[command(
         about = "List the standing arms with their fingerprints",
-        after_help = "Use it to see which arms a trial or a unit can start from, or to compare a logged fingerprint with this build's. arm show says what one gives."
+        after_help = "Use it to see which arms a trial or a unit can start from, or to compare a logged fingerprint with this build's. They are for the effort named in code: a session at another effort, set with settings set or up, has another fingerprint, and arm show --fingerprint finds it. arm show says what one gives."
     )]
     List,
     Show(Show),
@@ -42,7 +41,7 @@ struct Show {
         long,
         value_name = "HEX",
         conflicts_with = "name",
-        help = "Show the arm with this fingerprint, looked for among the standing arms and each of them with one change. A change of model is not tried"
+        help = "Show the arm with this fingerprint, looked for among the standing arms and each of them with one change, at each effort settings set can give. A change of model is not tried"
     )]
     fingerprint: Option<String>,
 }
@@ -65,7 +64,8 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
             hand.show(&lines(&standing), &json!(standing))
         }
         ArmCommand::Show(show) => {
-            let shown = Shown::of(&show.arm()?)?;
+            let (arm, default_worker) = show.arm()?;
+            let shown = Shown::of(&arm, default_worker)?;
             hand.show(&shown.human(), &json!(shown))
         }
         ArmCommand::Compare(asked) => compare::run(asked, hand),
@@ -73,10 +73,12 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
 }
 
 impl Show {
-    fn arm(self) -> Result<Arm> {
+    fn arm(self) -> Result<(Arm, ClaudeCode)> {
         match self.fingerprint {
             Some(fingerprint) => with_fingerprint(&fingerprint, &worker::claude()),
-            None => named(self.name).map_err(|unknown| anyhow::anyhow!("{unknown}")),
+            None => named(self.name)
+                .map(|arm| (arm, worker::claude()))
+                .map_err(|unknown| anyhow::anyhow!("{unknown}")),
         }
     }
 }
@@ -111,23 +113,33 @@ fn with_one_change(base: &Arm) -> impl Iterator<Item = Arm> {
         .filter_map(|change| named(Some(format!("{}{THEN}{change}", base.name))).ok())
 }
 
-fn with_fingerprint(fingerprint: &str, default_worker: &ClaudeCode) -> Result<Arm> {
-    bases()
+fn at_each_effort(default_worker: &ClaudeCode) -> impl Iterator<Item = ClaudeCode> {
+    let as_set = Effort::ALL
+        .into_iter()
+        .filter(|effort| default_worker.effort != Some(*effort))
+        .map(|effort| default_worker.clone().effort(effort));
+    std::iter::once(default_worker.clone()).chain(as_set)
+}
+
+fn with_fingerprint(fingerprint: &str, default_worker: &ClaudeCode) -> Result<(Arm, ClaudeCode)> {
+    let arms: Vec<Arm> = bases()
         .into_iter()
         .flat_map(|base| {
             let changed: Vec<Arm> = with_one_change(&base).collect();
             std::iter::once(base).chain(changed)
         })
-        .find(|arm| {
-            arm.fingerprint(default_worker)
-                .eq_ignore_ascii_case(fingerprint)
+        .collect();
+    at_each_effort(default_worker)
+        .find_map(|worker| {
+            let arm = arms
+                .iter()
+                .find(|arm| arm.fingerprint(&worker).eq_ignore_ascii_case(fingerprint))?;
+            Some((arm.clone(), worker))
         })
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "no standing arm of this build has the fingerprint {fingerprint:?}, and none has it with one change. The standing arms:\n{}\nAn arm of another build has another fingerprint once anything it gives has changed. So has one whose sessions ran at another effort than {} (set {} to theirs and ask again), and one with another model, which arm show finds only by its name, such as {CURRENT}{THEN}model-MODEL",
+                "no standing arm of this build has the fingerprint {fingerprint:?}, and none has it with one change, at any effort. The standing arms:\n{}\nAn arm of another build has another fingerprint once anything it gives has changed. So has one whose sessions ran on another worker than Claude at an effort set for it, and one with another model, which arm show finds only by its name, such as {CURRENT}{THEN}model-MODEL",
                 lines(&standing(default_worker)),
-                default_worker.effort.map_or("the default", Effort::name),
-                effort::CLAUDE,
             )
         })
 }
@@ -222,8 +234,7 @@ fn build_for_a_placeholder(arm: &Arm, task: Task<'_>, plans: Option<&Plans>) -> 
 }
 
 impl Shown {
-    fn of(arm: &Arm) -> Result<Shown> {
-        let default_worker = worker::claude();
+    fn of(arm: &Arm, default_worker: ClaudeCode) -> Result<Shown> {
         let issue = wf::issue_key(PLACEHOLDER_REPO, PLACEHOLDER_NUMBER);
         let plans = arm
             .three_plans

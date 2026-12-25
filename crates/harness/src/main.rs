@@ -64,7 +64,6 @@ use wf::{
 };
 
 use crate::chosen_tests::ChosenTests;
-use crate::effort::Efforts;
 #[cfg(test)]
 use crate::intake::RAW_FIELDS;
 use crate::intake::readiness;
@@ -121,7 +120,6 @@ fn main() -> ExitCode {
 fn factory_asked_for() -> Result<Factory, String> {
     let share = CodexShare::from_env()?;
     let red_base = red_base::Mode::from_env()?;
-    let efforts = Efforts::from_env()?;
     let chosen_tests = ChosenTests::from_env()?;
     let second_arm = SecondArm::from_env()?;
     let mut factory = match Trial::from_env()? {
@@ -132,12 +130,12 @@ fn factory_asked_for() -> Result<Factory, String> {
         .command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove)
         .keeps_the_choice_of_worker(&providers::how_to_choose_one());
     if let Some(share) = share {
-        factory = share.register(factory, efforts.codex);
+        factory = share.register(factory);
     }
     if let Some(second_arm) = second_arm {
         factory = second_arm.register(factory);
     }
-    factory = efforts.register(factory);
+    factory = effort::register(factory);
     factory = red_base.register(factory);
     factory = chosen_tests.register(factory);
     factory = guides::register_for::<guide::ByArm>(factory);

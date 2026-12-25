@@ -98,6 +98,7 @@ pub struct Factory {
     scoped: Option<lane::Scopes>,
     built_from: Option<(String, String)>,
     requires: Vec<String>,
+    refuses_up_when: Vec<fn() -> Option<String>>,
     needs_github_sign_in: bool,
     stack_lander: Option<(lane::RunCheck, String)>,
     stack_lander_quick_check: Option<lane::RunCheck>,
@@ -169,6 +170,7 @@ impl Factory {
             scoped: None,
             built_from: None,
             requires: Vec::new(),
+            refuses_up_when: Vec::new(),
             needs_github_sign_in: false,
             stack_lander: None,
             stack_lander_quick_check: None,
@@ -197,6 +199,11 @@ impl Factory {
             "name the command the factory requires, such as .requires(\"claude\")"
         );
         self.requires.push(command.to_owned());
+        self
+    }
+
+    pub fn refuses_up_when(mut self, why: fn() -> Option<String>) -> Factory {
+        self.refuses_up_when.push(why);
         self
     }
 

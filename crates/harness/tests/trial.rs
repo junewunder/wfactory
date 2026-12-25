@@ -396,6 +396,45 @@ fn work_with_no_plan_reaches_the_gate_only_where_the_arm_asks_for_none() {
 }
 
 #[test]
+fn trials_whose_sessions_differ_only_by_an_effort_set_for_the_unit_have_other_fingerprints() {
+    let fingerprint_at = |effort: Option<&str>| {
+        let world = World::new();
+        let payload = json!({"assignment": world.freezes_an_issue()}).to_string();
+        succeeds(world.trial(&[
+            "tracker",
+            "add",
+            "Say hello",
+            "--kind",
+            "trial",
+            "--payload",
+            &payload,
+        ]));
+        if let Some(effort) = effort {
+            succeeds(world.trial(&[
+                "settings", "set", "--unit", "1", "--effort", effort, "--note", "try it",
+            ]));
+        }
+        succeeds(world.trial(&["lane", "--name", "t", "--until-empty"]));
+        let state = world.at("state");
+        let given = &logged(&state, "arm.given")[0];
+        let started = &logged(&state, "worker.selected")[0];
+        mining::Fingerprints::logged(&given["fingerprint"], &given["fingerprints_by_effort"])
+            .of_a_session_at(started["effort_set"].as_str())
+            .unwrap()
+            .to_owned()
+    };
+    let [unset, named_in_code, low, max] = std::thread::scope(|scope| {
+        [None, Some("high"), Some("low"), Some("max")]
+            .map(|effort| scope.spawn(move || fingerprint_at(effort)))
+            .map(|trial| trial.join().unwrap())
+    });
+    assert_eq!(unset, named_in_code, "both ran at the same effort");
+    assert_ne!(unset, low);
+    assert_ne!(unset, max);
+    assert_ne!(low, max);
+}
+
+#[test]
 fn work_that_follows_an_accepted_plan_reaches_the_gate() {
     let planned = Worked::under(PLANNED, "Greet the reader.", PLANS);
     assert_eq!(handed_in(&planned.world, &planned.unit), "hello");

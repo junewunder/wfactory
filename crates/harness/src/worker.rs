@@ -3,7 +3,7 @@ use std::path::Path;
 use wf::{ClaudeCode, Factory, Script, SessionEnv, Transcript, Worker, json};
 
 use crate::CLAUDE_MODEL;
-use crate::effort::Efforts;
+use crate::effort;
 
 const ALLOWED_AS_A_WHOLE: [&str; 4] = ["Bash", "WebFetch", "WebSearch", "Workflow"];
 
@@ -119,10 +119,6 @@ fn register_each<W: Worker + Clone + Send + Sync + 'static>(
     })
 }
 
-pub fn claude() -> ClaudeCode {
-    claude_with(Efforts::from_env().unwrap_or_default())
-}
-
 fn writes_to_github() -> impl Iterator<Item = String> {
     let pull_requests = PULL_REQUEST_WRITES.map(|write| format!("Bash(gh pr {write}:*)"));
     let issues = ISSUE_WRITES.map(|write| format!("Bash(gh issue {write}:*)"));
@@ -140,7 +136,7 @@ pub fn settings_without_cargo() -> serde_json::Value {
     json!({ "permissions": { "allow": ["Bash"], "deny": denied } })
 }
 
-pub fn claude_with(efforts: Efforts) -> ClaudeCode {
+pub fn claude() -> ClaudeCode {
     let denied: Vec<String> = writes_to_github()
         .chain(WHOLE_SUITE_IN_THE_SHELL.map(String::from))
         .collect();
@@ -151,7 +147,7 @@ pub fn claude_with(efforts: Efforts) -> ClaudeCode {
     });
     ClaudeCode::new(CLAUDE_MODEL)
         .pin_model()
-        .effort(efforts.claude)
+        .effort(effort::OF_CLAUDE)
         .settings(&settings.to_string())
 }
 
@@ -160,10 +156,9 @@ mod tests {
     use wf::{SessionStart, WorkerChoice};
 
     use super::*;
-    use crate::effort::PINNED_FOR_CLAUDE;
 
     fn command_line(choice: WorkerChoice) -> Vec<String> {
-        command_line_of(&claude_with(Efforts::default()), choice)
+        command_line_of(&claude(), choice)
     }
 
     fn command_line_of(worker: &ClaudeCode, choice: WorkerChoice) -> Vec<String> {
@@ -283,12 +278,12 @@ mod tests {
     }
 
     #[test]
-    fn work_and_review_sessions_run_at_the_pinned_effort() {
+    fn work_and_review_sessions_run_at_the_effort_named_in_code() {
         for choice in [WorkerChoice::default(), WorkerChoice::default().read_only()] {
             let argv = command_line(choice);
             assert!(
                 argv.windows(2)
-                    .any(|pair| pair == ["--effort", PINNED_FOR_CLAUDE.name()]),
+                    .any(|pair| pair == ["--effort", effort::OF_CLAUDE.name()]),
                 "Name the effort: left out, Claude Code picks one and nothing here says which: {argv:?}"
             );
         }
@@ -298,7 +293,7 @@ mod tests {
     fn hiding_a_tool_adds_only_its_served_name_to_the_default_command_line() {
         let default = command_line(WorkerChoice::default());
         for tool in hideable_tools() {
-            let hiding = without(tool, claude_with(Efforts::default()));
+            let hiding = without(tool, claude());
             let mut argv = command_line_of(&hiding, WorkerChoice::named(&name_without(tool)));
             let at = argv
                 .iter()
@@ -357,7 +352,7 @@ mod tests {
                 "--permission-mode",
                 "dontAsk",
                 "--effort",
-                PINNED_FOR_CLAUDE.name(),
+                effort::OF_CLAUDE.name(),
                 "--session-id",
                 "s1",
                 "--tools",

@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use wf::{Codex, Cx, Effort, Factory, Gathered, Pause, Stop, WorkerChoice, Workspace};
+use wf::{Codex, Cx, Factory, Gathered, Pause, Stop, WorkerChoice, Workspace};
 
+use crate::effort;
 use crate::intake::Assignment;
 
 pub const MODEL: &str = "WFACTORY_CODEX_MODEL";
@@ -122,9 +123,9 @@ impl CodexShare {
         }))
     }
 
-    pub fn register(&self, factory: Factory, effort: Option<Effort>) -> Factory {
+    pub fn register(&self, factory: Factory) -> Factory {
         let codex = Codex {
-            effort,
+            effort: effort::OF_CODEX,
             ..Codex::new(&self.model)
         };
         factory

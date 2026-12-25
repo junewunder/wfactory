@@ -84,8 +84,6 @@ impl Factory {
             .env_remove("WFACTORY_CODEX_MODEL")
             .env_remove("WFACTORY_CODEX_SHARE")
             .env_remove("WFACTORY_CODEX_REVIEWS")
-            .env_remove("WFACTORY_CLAUDE_EFFORT")
-            .env_remove("WFACTORY_CODEX_EFFORT")
             .env_remove("WFACTORY_RED_BASE")
             .env(lane::CONFIG_DIR_VAR, self.checkout.path().join("claude"))
             .env_remove("WFACTORY_CHOSEN_TESTS")
