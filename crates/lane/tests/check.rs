@@ -482,13 +482,16 @@ fn the_gate_does_not_take_a_sessions_pass_that_ran_on_an_edited_submodule_even_o
 }
 
 #[test]
-fn the_gate_runs_nothing_beside_an_edit_in_a_submodule_that_git_is_told_to_ignore() {
+fn the_gate_runs_nothing_beside_an_edit_in_a_submodule_and_names_it_whether_or_not_git_ignores_it()
+{
     for (at, ignore) in [
-        (support::SUBMODULE, "dirty"),
-        (support::SUBMODULE, "all"),
-        (support::SUBMODULE_IN_IT, "dirty"),
+        (support::SUBMODULE, None),
+        (support::SUBMODULE_IN_IT, None),
+        (support::SUBMODULE, Some("dirty")),
+        (support::SUBMODULE, Some("all")),
+        (support::SUBMODULE_IN_IT, Some("dirty")),
     ] {
-        let harness = with_submodules(Some(ignore));
+        let harness = with_submodules(ignore);
         let mut plan = session_that_checks(Vec::new());
         plan.writes.push((
             format!("{at}/{}", support::IN_EACH_SUBMODULE),
@@ -500,7 +503,7 @@ fn the_gate_runs_nothing_beside_an_edit_in_a_submodule_that_git_is_told_to_ignor
         assert!(
             matches!(&settled.ended, Ok(Outcome::Cant { why })
                 if why.contains(lane::NOT_AT_CANDIDATE) && why.contains(at)),
-            "{at} {ignore}: {settled:?}"
+            "{at} {ignore:?}: {settled:?}"
         );
         assert_eq!(starts_of(&harness, BUILT_GREETING).len(), 1);
         let passes: i64 = harness
@@ -511,7 +514,7 @@ fn the_gate_runs_nothing_beside_an_edit_in_a_submodule_that_git_is_told_to_ignor
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(passes, 0, "{at} {ignore}");
+        assert_eq!(passes, 0, "{at} {ignore:?}");
     }
 }
 

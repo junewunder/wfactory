@@ -823,11 +823,16 @@ impl Cx<'_> {
         ];
         let answer = git.run(path, &to_ask)?;
         let (head, index) = answer.split_once('\n').unwrap_or((&answer, ""));
-        if head != candidate.commit() || !git.is_clean(path)? {
+        if head != candidate.commit() {
             return Ok(Err(String::from(NOT_AT_CANDIDATE)));
         }
+        let clean = git.is_clean(path)?;
         if !may_list_a_submodule(Path::new(index), tree.len() / 2)? {
-            return Ok(Ok(tree.to_owned()));
+            return Ok(if clean {
+                Ok(tree.to_owned())
+            } else {
+                Err(String::from(NOT_AT_CANDIDATE))
+            });
         }
         let files = match files_as_they_stand(path, &format!("gate-{}", self.unit.id)) {
             Ok(files) => files,
@@ -844,7 +849,7 @@ impl Cx<'_> {
                 edited.join(", ")
             )));
         }
-        if git_tree_of(&files) != tree {
+        if !clean || git_tree_of(&files) != tree {
             return Ok(Err(String::from(NOT_AT_CANDIDATE)));
         }
         Ok(Ok(files))

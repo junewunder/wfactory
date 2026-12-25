@@ -246,13 +246,16 @@ fn commit_left_work(
     let title =
         left_work_title(store, git, &left.path, unit, left.attempt).map_err(Because::Failed)?;
     let message = left_work_message(&title, left.attempt, "whose claim ended");
-    git.commit_all(&left.path, &message).map_err(|error| {
+    let committed = git.commit_all(&left.path, &message).map_err(|error| {
         if error.is_a_lock_another_git_holds() {
             Because::ForNow(error.into())
         } else {
             failed(error)
         }
     })?;
+    if !committed {
+        return Ok(());
+    }
     tracing::info!(
         name: "tidy.kept_left_work",
         unit = left.unit.0,

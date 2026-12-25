@@ -13,6 +13,7 @@ use crate::stale_lock::TreesOf;
 const GIT_PROGRAM: &str = "git";
 const TAKEN_AS_IT_IS: &[u8] = b"./";
 const NONE_IGNORED: i32 = 1;
+const SOMETHING_STAGED: i32 = 1;
 const NO_SUCH_ISSUE: &str = "could not resolve to an issue";
 
 #[derive(Clone, Copy)]
@@ -391,12 +392,35 @@ impl Git<'_> {
         read
     }
 
+    fn nothing_is_staged(&self, dir: &Path) -> Result<bool, ToolError> {
+        let args = [
+            "diff",
+            "--cached",
+            "--quiet",
+            "--no-ext-diff",
+            "--ignore-submodules=dirty",
+        ];
+        let ran = self.ran(dir, &args)?;
+        match ran.code {
+            Some(0) => Ok(true),
+            Some(SOMETHING_STAGED) => Ok(false),
+            _ => Err(failed(dir, &args, &ran)),
+        }
+    }
+
     pub fn commit_all(&self, dir: &Path, message: &str) -> Result<bool, ToolError> {
         if self.is_clean(dir)? {
             return Ok(false);
         }
         self.run(dir, &["add", "-A"])?;
-        if self.is_clean(dir)? && !crate::pull_request::merging(self, dir)? {
+        if self.nothing_is_staged(dir)? && !crate::pull_request::merging(self, dir)? {
+            if !self.is_clean(dir)? {
+                tracing::warn!(
+                    name: "git.submodule_edits_not_committed",
+                    dir = %dir.display(),
+                    "git.submodule_edits_not_committed"
+                );
+            }
             return Ok(false);
         }
         let mut args: Vec<&str> = AUTHOR.to_vec();
