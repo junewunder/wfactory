@@ -57,6 +57,13 @@ pub fn in_checkout(root: &Path) -> anyhow::Result<InCheckout> {
     Ok(found)
 }
 
+pub fn has_one_for_the_finish() -> bool {
+    std::env::current_dir()
+        .map_err(anyhow::Error::from)
+        .and_then(|here| in_checkout(&here))
+        .is_ok_and(|found| found.guides.iter().any(|guide| guide.finished.is_some()))
+}
+
 fn names_given_twice(guides: &[Guide]) -> Vec<String> {
     let mut first: BTreeMap<&str, &Path> = BTreeMap::new();
     let mut faults = Vec::new();

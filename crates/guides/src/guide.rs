@@ -3,11 +3,12 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::cues::finished::{self, Finished};
 use crate::cues::{KINDS, words};
 
 pub const BODY_MAX_WORDS: usize = 200;
 const FENCE: &str = "+++";
-const FORM: &str = "begin it with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"] or both, then another line +++ and the body";
+const FORM: &str = "begin it with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"] or finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] }, one or more of them, then another line +++ and the body";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Guide {
@@ -15,6 +16,8 @@ pub struct Guide {
     pub cue: String,
     #[serde(flatten)]
     called_for_by: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished: Option<Finished>,
     pub body: String,
     #[serde(skip)]
     file: PathBuf,
@@ -23,6 +26,7 @@ pub struct Guide {
 #[derive(Deserialize)]
 struct Front {
     cue: String,
+    finished: Option<toml::Value>,
     #[serde(flatten)]
     called_for_by: BTreeMap<String, toml::Value>,
 }
@@ -59,12 +63,22 @@ impl Guide {
                 "its body has {count} words: write 1 to {BODY_MAX_WORDS}"
             ));
         }
+        if front.called_for_by.is_empty() && front.finished.is_none() {
+            faults.push(format!(
+                "nothing calls for it, so no session would get it: add one of {}",
+                every_key()
+            ));
+        }
         let called_for_by = called_for_by(front.called_for_by, &mut faults);
+        let finished = front
+            .finished
+            .and_then(|written| finished::read(written, &mut faults));
         if faults.is_empty() {
             Ok(Guide {
                 name,
                 cue,
                 called_for_by,
+                finished,
                 body,
                 file: file.to_path_buf(),
             })
@@ -112,22 +126,21 @@ fn is_name(name: &str) -> bool {
             .all(|it| it.is_ascii_lowercase() || it.is_ascii_digit() || it == '-')
 }
 
+fn every_key() -> String {
+    let keys = KINDS.iter().map(|kind| kind.key).chain([finished::KEY]);
+    keys.collect::<Vec<_>>().join(", ")
+}
+
 fn called_for_by(
     written: BTreeMap<String, toml::Value>,
     faults: &mut Vec<String>,
 ) -> BTreeMap<String, Vec<String>> {
-    let keys = KINDS.iter().map(|kind| kind.key);
-    let keys = keys.collect::<Vec<_>>().join(", ");
     let mut read = BTreeMap::new();
-    if written.is_empty() {
-        faults.push(format!(
-            "nothing calls for it, so no session would get it: add one of {keys}"
-        ));
-    }
     for (key, value) in written {
         let Some(kind) = KINDS.iter().find(|kind| kind.key == key) else {
             faults.push(format!(
-                "its front matter has {key:?}, which means nothing: it takes cue, {keys}"
+                "its front matter has {key:?}, which means nothing: it takes cue, {}",
+                every_key()
             ));
             continue;
         };
@@ -180,6 +193,8 @@ mod tests {
         assert!(read(FILE, FRONT, &longest).is_ok());
         assert!(read(FILE, "cue = \"a\"\npaths = [\"b\"]", "c").is_ok());
         assert!(read(FILE, "cue = \"a\"\nwords = [\"b\"]", "c").is_ok());
+        let finished = "cue = \"a\"\nfinished = { changed = [\"b\"], untouched = [\"c\"] }";
+        assert!(read(FILE, finished, "c").is_ok());
         let too_long = format!("{longest} word");
         for (file, front, body, says) in [
             ("guides/README.md", FRONT, "a", "\"README\" is no name"),
@@ -207,6 +222,24 @@ mod tests {
                 "cue = \"a\"\npath = [\"b\"]",
                 "a",
                 "\"path\", which means",
+            ),
+            (
+                FILE,
+                "cue = \"a\"\nfinished = { changed = [\"b\"] }",
+                "a",
+                "its finished is not two lists",
+            ),
+            (
+                FILE,
+                "cue = \"a\"\nfinished = { changed = [], untouched = [\"b\"] }",
+                "a",
+                "its finished is not two lists",
+            ),
+            (
+                FILE,
+                "cue = \"a\"\nfinished = { changed = [\"b\"], untouched = [\"../c\"] }",
+                "a",
+                "in untouched of finished, ",
             ),
             (FILE, FRONT, " ", "has 0 words"),
             (FILE, FRONT, &too_long, "has 201 words"),

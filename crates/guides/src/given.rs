@@ -8,11 +8,13 @@ use logdb::EventRow;
 use wf::Hand;
 use wf::hook::{Answer, Event, Moment, StartedBy, StateDir, Step};
 
-use crate::cues::{self, Called};
+use crate::checkout;
+use crate::cues::{self, Called, finished};
 
 pub const DELIVERED: &str = "guide.delivered";
 const COMPACTED: &str = "guide.context_compacted";
 const LOCK: &str = "guides.lock";
+const NOT_HANDED_IN: &str = "Your work is not handed in yet: this is said once, before it is. Do what applies, or nothing if nothing does, then submit again.";
 
 static HELD_UNTIL_THE_HOOK_ENDS: Mutex<Option<File>> = Mutex::new(None);
 
@@ -43,9 +45,23 @@ impl Given {
     }
 }
 
-pub fn is_called_for(event: &Event, _: &StateDir) -> bool {
+pub fn is_called_for(event: &Event, state_dir: &StateDir) -> bool {
     !event.session.is_empty()
-        && (is_after_a_compaction(event) || cues::called_for(event).next().is_some())
+        && (is_after_a_compaction(event)
+            || cues::called_for(event).next().is_some()
+            || is_called_for_at_the_finish(event, state_dir))
+}
+
+fn is_called_for_at_the_finish(event: &Event, state_dir: &StateDir) -> bool {
+    finished::is_the_moment(event)
+        && state_dir
+            .find()
+            .and_then(|state_dir| finished::called_for(event, &state_dir))
+            .map_or(true, |called| !called.is_empty())
+}
+
+pub fn needs_notes_in_a_lane(event: &Event, state_dir: &StateDir) -> bool {
+    together::concerned_in_a_lane(event, state_dir) && checkout::has_one_for_the_finish()
 }
 
 fn is_after_a_compaction(event: &Event) -> bool {
@@ -73,10 +89,16 @@ pub fn give<U: ForUnits>(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<A
         None => Given::Every,
     };
     let mut called: Vec<Called> = cues::called_for(event).collect();
+    called.extend(finished::called_for(event, hand.state_dir())?);
     for Called { guides, .. } in &mut called {
         guides.retain(|guide| given.has(&guide.name));
     }
-    deliver(event, hand, called)
+    Ok(match (deliver(event, hand, called)?, &event.moment) {
+        (Answer::ForAgent(bodies), Moment::BeforeTool(_)) => {
+            Answer::Refusal(format!("{bodies}\n\n{NOT_HANDED_IN}"))
+        }
+        (other, _) => other,
+    })
 }
 
 fn deliver(event: &Event, hand: &Hand<'_, ()>, called: Vec<Called>) -> anyhow::Result<Answer> {

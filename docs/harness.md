@@ -658,6 +658,11 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      An edit made with an edit tool is seen in every session.
      What a shell command changed, also through a script that names no path, is seen only in a session someone opened: it comes from the notes of `together`, which `guides::register` switches on too, so add `together::CHANGED_FILES` to `facts::Keeping`.
      It counts every file the notes give the session for that call, also one that another session's call could have changed, and the guide comes when the call ends.
+     With `finished = { changed = [...], untouched = [...] }` a guide comes when a session is about to finish and changed a file under the first globs and none under the second, for a part that has a counterpart.
+     A session someone opened gets it at its stop, which holds it once, together with what other handlers say there; a file that another session's call could have changed never calls for it.
+     In a lane the first `submit` with `done` is refused once with the guide, the next goes through, and the stop holds nothing.
+     Which files a session changed comes from the notes of `together`; a lane's session has such notes, at the price of a `git status` after each call that may change files, only in a checkout with such a guide.
+     A session that submits through the shell instead of the tool is not reminded, and neither is a lane's Codex session, which runs no hooks.
      A subagent has a context of its own, so its first such change brings the guide whether or not its parent has it, and once a context was compacted its next such change brings the guide again.
    - which uncommitted changes were there before a session someone opened did anything → give `wf::first_look::HANDLER` to `Factory::on_hook`, and ask `wf::first_look::changed_before` with the session and a file's absolute path, or `changed_before_each` for many files at the price of a few git runs.
      It looks once in each work tree of the repository: at a new session's start, and before the first tool call that reaches another tree by its folder, the file it edits or a path in its command.

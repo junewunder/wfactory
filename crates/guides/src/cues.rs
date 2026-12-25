@@ -1,3 +1,4 @@
+pub mod finished;
 mod paths;
 pub mod words;
 

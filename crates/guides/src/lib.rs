@@ -31,5 +31,10 @@ pub fn register_for<U: ForUnits>(factory: Factory) -> Factory {
         given::may_be_called_for_by_a_shell_call,
         Handler::WithoutStore(given::give_after_a_shell_call),
     );
+    let factory = factory.on_hook_where(
+        facts::GUIDES_NOTES_IN_A_LANE,
+        given::needs_notes_in_a_lane,
+        together::HANDLER_IN_A_LANE,
+    );
     command::register(factory)
 }

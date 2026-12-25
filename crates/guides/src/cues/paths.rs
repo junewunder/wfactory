@@ -20,7 +20,7 @@ fn matcher(glob: &str) -> Result<GlobMatcher, globset::Error> {
     Ok(glob.compile_matcher())
 }
 
-fn fault(glob: &str) -> Option<String> {
+pub fn fault(glob: &str) -> Option<String> {
     let stays_below = !glob.trim().is_empty()
         && Path::new(glob)
             .components()
@@ -60,7 +60,7 @@ fn called_for(event: &Event) -> Vec<Called> {
         .collect()
 }
 
-fn own_tree() -> Option<WorkTree> {
+pub fn own_tree() -> Option<WorkTree> {
     WorkTree::around(&std::env::current_dir().ok()?)
 }
 
@@ -102,12 +102,12 @@ fn called_for_by_an_edit_of(named: PathBuf, own: &WorkTree) -> Option<Called> {
 }
 
 fn what_it_is_about(guide: &Guide) -> impl Fn(&Path) -> bool + use<> {
-    let folder = guide.folder().to_path_buf();
-    let matchers: Vec<GlobMatcher> = guide
-        .called_for_by(KIND.key)
-        .iter()
-        .filter_map(|glob| matcher(glob).ok())
-        .collect();
+    matching(guide.folder(), guide.called_for_by(KIND.key))
+}
+
+pub fn matching(folder: &Path, globs: &[String]) -> impl Fn(&Path) -> bool + use<> {
+    let folder = folder.to_path_buf();
+    let matchers: Vec<GlobMatcher> = globs.iter().filter_map(|glob| matcher(glob).ok()).collect();
     move |path| {
         path.strip_prefix(&folder)
             .is_ok_and(|below| matchers.iter().any(|matcher| matcher.is_match(below)))
