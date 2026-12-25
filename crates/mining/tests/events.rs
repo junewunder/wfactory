@@ -224,6 +224,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "mcp.lander_unread",
     "mcp.left_jobs_not_stopped",
     "mcp.outputs_not_cut",
+    "mcp.own_build_unread",
     "mcp.owner_take_held",
     "mcp.program_not_started",
     "mcp.running_jobs_not_listed",

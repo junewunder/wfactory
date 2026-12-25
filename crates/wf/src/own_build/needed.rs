@@ -83,15 +83,22 @@ impl Held {
     }
 
     pub(super) fn needs(&mut self, install: &Install, main: &Path) -> anyhow::Result<Needed> {
-        if self.record.state == State::Building {
-            return Ok(Needed::Nothing);
-        }
         let head = git(main, &["rev-parse", "HEAD"])?;
-        let is_current = self.holds_the_code_at(main, &release_in(install, main), &head);
-        let tried_already =
-            self.record.attempt.as_ref().is_some_and(|attempt| {
-                crate::install::is_the_same_code(main, &attempt.commit, &head)
+        let attempt = self.record.attempt.as_ref();
+        let tried_already = attempt
+            .is_some_and(|attempt| crate::install::is_the_same_code(main, &attempt.commit, &head));
+        if self.record.state == State::Building {
+            return Ok(match attempt {
+                Some(attempt) if !tried_already => Needed::PutOff {
+                    why: format!(
+                        "the build of other code, at {}, is under way: once it ends, the code committed since is built",
+                        crate::checks::short(&attempt.commit)
+                    ),
+                },
+                _ => Needed::Nothing,
             });
+        }
+        let is_current = self.holds_the_code_at(main, &release_in(install, main), &head);
         match (self.record.state, is_current) {
             (State::Failed, true) => {
                 self.moves(
@@ -183,6 +190,12 @@ mod tests {
 
         starts(&mut held, &first);
         assert_eq!(needs(&mut held), Needed::Nothing, "one runs already");
+        commits(main, "code.rs", "other code");
+        let Needed::PutOff { why } = needs(&mut held) else {
+            panic!("other code waits for the build under way to end");
+        };
+        assert!(why.contains(&first[..12]), "{why}");
+        git(main, &["reset", "-q", "--hard", &first]).unwrap();
         held.fails("it does not compile", jiff::Timestamp::UNIX_EPOCH)
             .unwrap();
         assert_eq!(needs(&mut held), Needed::Nothing);

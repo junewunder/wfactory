@@ -18,6 +18,7 @@ use serde_json::{Map, Value};
 use crate::mcp::{METHOD_NOT_FOUND, PROTOCOL_VERSIONS};
 use crate::no_state::NO_STATE_EXIT;
 use crate::output::Render;
+use crate::own_build::FailedBuild;
 pub use codex_entry::{CODEX_FOLDER, CodexDrift, CodexInstalled};
 pub(crate) use whose::{withheld_from_a_session, without_a_sign_in};
 
@@ -459,10 +460,23 @@ pub(crate) fn other_code_that_wf_builds(
     checkout: &Path,
     revision: &str,
     exe: &Path,
+    failed: Option<&FailedBuild>,
 ) -> Option<String> {
     let what = what_differs(checkout, revision, exe)?;
+    let its_build = match failed {
+        None => String::from(
+            "and this server moves to that build between two calls once it is there and this session holds no unit, so build nothing for it.",
+        ),
+        Some(failed) => format!(
+            "but its build at {} failed: {}. This server stays on the build it has, and no other build is started until the code changes. The whole output is in {} (job {}).",
+            crate::checks::short(&failed.commit),
+            failed.why,
+            failed.output.display(),
+            failed.job
+        ),
+    };
     Some(format!(
-        "{what}, so its tools and commands may lack what changed. This factory builds the code committed here by itself, and this server moves to that build between two calls once it is there, so build nothing for it."
+        "{what}, so its tools and commands may lack what changed. This factory builds the code committed here by itself, {its_build}"
     ))
 }
 

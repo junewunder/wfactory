@@ -173,6 +173,9 @@ impl Factory {
             self.wf_behind(look.checkout(), state_dir, now)
         });
         shown.own_build_failed = part("own_build", || {
+            if self.keeps_its_build_current.is_none() {
+                return Ok(None);
+            }
             crate::own_build::FailedBuild::standing(&mut store, &os, state_dir, now)
         })
         .unwrap_or_else(|error| {

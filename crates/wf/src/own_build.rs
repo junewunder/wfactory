@@ -276,6 +276,20 @@ impl FailedBuild {
             }))
     }
 
+    pub fn of_the_code_in(
+        main: &Path,
+        store: &mut Store,
+        os: &dyn Os,
+        state_dir: &Path,
+        now: Timestamp,
+    ) -> anyhow::Result<Option<FailedBuild>> {
+        let standing = FailedBuild::standing(store, os, state_dir, now)?;
+        Ok(
+            standing
+                .filter(|failed| crate::install::is_the_same_code(main, &failed.commit, "HEAD")),
+        )
+    }
+
     pub fn line(&self) -> String {
         format!(
             "the factory's build of its own code at {} failed at {}, and is not tried again until the code changes: {}. Tool servers stay on the build before it. The whole output is in {} (job {})\n",

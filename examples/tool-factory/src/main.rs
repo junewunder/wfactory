@@ -195,6 +195,13 @@ fn shell_check(name: &str, script: &str) -> RunCheck {
     }
 }
 
+fn names_its_build() -> String {
+    std::env::var_os(BUILDS_ITSELF_ENV)
+        .and_then(|_| std::fs::metadata("/proc/self/exe").ok())
+        .map(|build| format!("\n\nAsked by a build of {} bytes.", build.len()))
+        .unwrap_or_default()
+}
+
 fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let gate = [Check::Run(says_done())];
     let workspace = cx.workspace()?;
@@ -202,8 +209,9 @@ fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     for _ in 0..NOTES_ROUNDS {
         let ask = Ask {
             prompt: format!(
-                "Write the word done into notes.txt.\n\n{}{feedback}",
-                unit.body
+                "Write the word done into notes.txt.\n\n{}{}{feedback}",
+                unit.body,
+                names_its_build()
             ),
             may_run: vec![says_done()],
             time_limit: SignedDuration::from_mins(15),

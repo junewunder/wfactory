@@ -117,7 +117,7 @@ impl Handover {
     pub fn can_change_servers(&self) -> bool {
         matches!(
             self.now(),
-            Handing::Nothing | Handing::Prompt(_) | Handing::Ended { heard: true, .. }
+            Handing::Nothing | Handing::Ended { heard: true, .. }
         )
     }
 

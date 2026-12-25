@@ -14,7 +14,7 @@ use crate::mcp::{Ended, OwnerSession, Served, Server, check_tools, send, unanswe
 use crate::new_tests::Proving;
 use crate::opened::Opened;
 use crate::output::Render;
-use crate::own_build::{Keeps, Moves};
+use crate::own_build::{FailedBuild, Keeps, Moves};
 use crate::session_input::{Incoming, Lines, SessionInput};
 use crate::session_server;
 use crate::takeover::{HandedOver, NextServer, StartedBefore};
@@ -91,6 +91,7 @@ impl Factory {
         check_tools(&self.tools).map_err(anyhow::Error::msg)?;
         let clock = SystemClock;
         let mut store = open_store(state_dir, clock.now())?.reporting_moves();
+        let os = os::job_runner();
         let session = match (args.unit, args.attempt, args.effect) {
             (Some(unit), Some(attempt), Some(effect)) => Served::Lane(Box::new(
                 lane::session_scope(&store, state_dir, tracker::UnitId(unit), attempt, effect)?,
@@ -98,6 +99,7 @@ impl Factory {
             (None, None, None) => Served::Owner(Box::new(
                 self.owner_session(
                     state_dir,
+                    (&mut store, &*os),
                     handed
                         .as_ref()
                         .map(|handed| handed.servers.clone())
@@ -113,7 +115,6 @@ impl Factory {
         let serves_from = handed
             .as_ref()
             .map_or_else(|| clock.now(), |handed| handed.served_until);
-        let os = os::job_runner();
         let holder = match &session {
             Served::Lane(scope) => format!("mcp of unit {}", scope.unit.id),
             Served::Owner(owner) => format!("mcp of the owner's session {}", owner.scope.server),
@@ -638,6 +639,7 @@ impl Factory {
     fn owner_session(
         &self,
         state_dir: &Path,
+        (store, os): (&mut store::Store, &dyn os::Os),
         took_over_from: Vec<String>,
     ) -> anyhow::Result<OwnerSession> {
         let top = crate::logging::git_toplevel();
@@ -669,7 +671,13 @@ impl Factory {
                     let wf_builds_it = self.keeps_its_build_current.is_some()
                         && crate::logging::main_checkout().is_ok_and(|main| main == checkout);
                     if wf_builds_it {
-                        crate::install::other_code_that_wf_builds(&checkout, revision, &exe)
+                        let failed = own_build_that_failed(&checkout, store, os, state_dir);
+                        crate::install::other_code_that_wf_builds(
+                            &checkout,
+                            revision,
+                            &exe,
+                            failed.as_ref(),
+                        )
                     } else {
                         install.other_code_than(&checkout, revision, &exe)
                     }
@@ -753,6 +761,20 @@ impl Factory {
             settings: self.settings(holder?, Vec::new()),
         })
     }
+}
+
+fn own_build_that_failed(
+    main: &Path,
+    store: &mut store::Store,
+    os: &dyn os::Os,
+    state_dir: &Path,
+) -> Option<FailedBuild> {
+    FailedBuild::of_the_code_in(main, store, os, state_dir, SystemClock.now()).unwrap_or_else(
+        |error| {
+            tracing::warn!(name: "mcp.own_build_unread", why = format!("{error:#}"), "mcp.own_build_unread");
+            None
+        },
+    )
 }
 
 fn read_before(held: Option<&str>, handed: &Option<HandedOver>) -> Vec<u8> {

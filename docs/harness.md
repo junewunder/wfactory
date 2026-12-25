@@ -372,16 +372,6 @@ Everything it promises nothing about is the factory's own Rust.
   When it cannot tell it says why, and that is never a no.
   This repo's `goals list` tells landed and active issues apart with it.
   Give any separate helper program its own path, since it stays behind when wf copies the factory.
-- A factory can keep the main checkout's build current by itself → `Factory::keeps_its_build_current`, with the memory the build needs and its time limit.
-  It needs `built_from`.
-  When an owner's tool server starts and the main checkout's code is newer than its build, wf builds the commit checked out there as one job, however many servers start, and gives it little of the processor.
-  A change made while servers run is built when the next one starts.
-  An uncommitted edit to a tracked file there puts the build off until it is committed or undone: `log --name own_build.put_off` says why.
-  It builds in `own-build` in the state directory, in a work tree and a cargo target folder of its own that stay for the next build, so allow for the disk space of a second release build.
-  The new build must open the state and answer before it takes the old one's place.
-  A build that fails is not tried again until the code changes, and `status` shows it with its output.
-  An open owner's session moves to the new build at its next tool call, on the same connection, and only once it has heard the verdict of every check it started.
-  A worktree with a build of its own keeps to that one, and lanes and `up` are not moved by this.
   While a run is open on another wf build, a wf build with a newer store schema refuses to open the store and changes nothing, since migrating it would leave the run's copy unable to open it.
   Run `up` from the newer build, which migrates the store and moves the run, or set `WF_STATE_DIR` to another directory to try that build.
   With no run open, any command migrates the store.
@@ -410,6 +400,16 @@ Everything it promises nothing about is the factory's own Rust.
   Cut off partway, the run is still on the wf build it was on, or no command opens the store until `up --back` runs again and finishes.
   If a migration lay between, the newer wf build no longer opens the store: use the binary the command names.
   Going back uses the kept pair up, and with none kept the command changes nothing and says so.
+- A factory can keep the main checkout's build current by itself → `Factory::keeps_its_build_current`, with the memory the build needs and its time limit.
+  It needs `built_from`.
+  When an owner's tool server starts and the main checkout's code is newer than its build, wf builds the commit checked out there as one job, however many servers start, and gives it little of the processor.
+  A change made while servers run is built when the next one starts, after the build under way if there is one.
+  An uncommitted edit to a tracked file there puts the build off until it is committed or undone: `log --name own_build.put_off` says why.
+  It builds in `own-build` in the state directory, in a work tree and a cargo target folder of its own that stay for the next build, so allow for the disk space of a second release build.
+  The new build must open the state and answer before it takes the old one's place.
+  A build that fails is not tried again until the code changes, and `status` and the first words to a new session in the main checkout name its output.
+  An open owner's session moves to the new build at its next tool call, on the same connection, and only once it has heard the verdict of every check it started and how the unit it took ended, since a newer build may not be able to go on with a unit.
+  A worktree with a build of its own keeps to that one, and lanes and `up` are not moved by this.
 - A crash loses nothing: programs replay from the journal, and a work tree is committed to its unit's branch before it is removed.
   A lock file a killed git left is removed when it blocks a git command wf retries: at once in the work tree of an attempt that only lanes held and that has no running job, and once older than the git time limit in the shared repository.
   In the work tree of an attempt an owner's session held, wf leaves the lock, since the session's own git may hold it, and keeps the tree until the lock is gone: if that git was killed, delete the lock by hand.
