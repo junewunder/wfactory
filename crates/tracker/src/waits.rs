@@ -8,6 +8,7 @@ use machines::unit::{Event, State};
 use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde::{Deserialize, Serialize};
 
+use crate::end_value::{HandedValue, handed_value};
 use crate::landings::LANDED;
 use crate::needs::{IN_FLIGHT, NEEDS_MET, TAKES_ITS_DEFAULT, WAITING_ON_BROKEN_BASE};
 use crate::probes::{ONLY_THE_OWNER_MEETS, goes_on_without_the_owner};
@@ -53,6 +54,8 @@ pub enum Stands {
     Done {
         note: String,
         landed: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<HandedValue>,
     },
     Dropped {
         note: String,
@@ -124,8 +127,11 @@ impl Display for Stands {
             Stands::Done {
                 note,
                 landed: Some(commit),
+                ..
             } => write!(f, "done, landed {commit}{}", said(note)),
-            Stands::Done { note, landed: None } => write!(f, "done{}", said(note)),
+            Stands::Done {
+                note, landed: None, ..
+            } => write!(f, "done{}", said(note)),
             Stands::Dropped { note } => write!(f, "dropped{}", said(note)),
             Stands::Answered {
                 option: Some(option),
@@ -422,6 +428,7 @@ pub(crate) fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Sta
                 State::Done => Stands::Done {
                     note: last_note(conn, *id)?,
                     landed: landed_commit(conn, *id)?,
+                    value: handed_value(conn, *id, &unit.title)?,
                 },
                 State::Dropped => Stands::Dropped {
                     note: last_note(conn, *id)?,
@@ -913,7 +920,7 @@ impl Tracker<'_> {
 mod tests {
     use jiff::Timestamp;
 
-    use super::WaitInput;
+    use super::{Stands, WaitInput};
     use jobs::JobId;
 
     use crate::{On, QuestionId, QuestionRef, UnitId};
@@ -947,5 +954,17 @@ mod tests {
             input,
             "{WAIT_INPUT_PINNED}"
         );
+    }
+
+    #[test]
+    fn a_done_unit_with_no_value_is_journaled_as_before_values() {
+        let before = r#"{"stands":"done","note":"looked","landed":null}"#;
+        let stands = Stands::Done {
+            note: String::from("looked"),
+            landed: None,
+            value: None,
+        };
+        assert_eq!(serde_json::to_string(&stands).unwrap(), before);
+        assert_eq!(serde_json::from_str::<Stands>(before).unwrap(), stands);
     }
 }

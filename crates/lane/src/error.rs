@@ -19,6 +19,8 @@ impl crate::Stop {
             Self::PrepareFailed { .. } => EndedBy::PrepareFailed.into(),
             Self::NoProgram { .. } => EndedBy::NoProgram.into(),
             Self::PayloadMisfit(_) => EndedBy::PayloadMisfit.into(),
+            Self::ValueRefused(_) => EndedBy::ValueRefused.into(),
+            Self::ValueMisfit(_) => EndedBy::ValueMisfit.into(),
             Self::SessionsUsedUp(_) => EndedBy::SessionsUsedUp.into(),
             Self::AllowanceUsedUp(_) => EndedBy::AllowanceUsedUp.into(),
             Self::Suspended { .. } => EndedBy::Suspended.into(),

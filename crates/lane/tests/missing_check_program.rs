@@ -55,9 +55,7 @@ fn session_then_gate(cx: &mut Cx<'_>, check: RunCheck) -> Result<Outcome, Stop> 
     cx.name_cause("gate failed");
     Ok(
         match cx.check(&workspace, &candidate, &[Check::Run(check)])? {
-            Verdict::Pass(_) => Outcome::Finished {
-                note: String::from("the gate passed"),
-            },
+            Verdict::Pass(_) => Outcome::finished("the gate passed"),
             Verdict::Fail(findings) => Outcome::Cant { why: findings.why },
             Verdict::NoVerdict { why, .. } => Outcome::Cant { why },
         },

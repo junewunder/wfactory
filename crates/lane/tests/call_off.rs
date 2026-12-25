@@ -58,9 +58,7 @@ fn gives_up_on_a_lost_session(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, S
     let workspace = cx.workspace()?;
     let said = cx.session(&workspace, &ask(&unit.body))?;
     Ok(match said {
-        lane::Said::Done { .. } => Outcome::Finished {
-            note: String::from("written"),
-        },
+        lane::Said::Done { .. } => Outcome::finished("written"),
         other => Outcome::Cant {
             why: format!("the session ended {}", other.name()),
         },
@@ -276,9 +274,7 @@ fn a_unit_whose_program_finishes_as_it_is_called_off_is_done() {
         Tracker::new(&mut store)
             .park(unit.id, WRONG_TRACK, support::start())
             .unwrap();
-        Ok(Outcome::Finished {
-            note: String::from("there was nothing left to do"),
-        })
+        Ok(Outcome::finished("there was nothing left to do"))
     }
     let harness = Harness::new();
     let id = add(&harness, "nearly done");
@@ -360,9 +356,7 @@ fn is_told_what_the_owner_said(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, 
         .collect();
     let prompt = format!("{}\n{}", unit.title, said.join("\n"));
     Ok(match cx.session(&workspace, &ask(&prompt))? {
-        lane::Said::Done { .. } => Outcome::Finished {
-            note: String::from("written"),
-        },
+        lane::Said::Done { .. } => Outcome::finished("written"),
         other => Outcome::Cant {
             why: format!("the session ended {}", other.name()),
         },

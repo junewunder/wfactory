@@ -84,9 +84,7 @@ fn find(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     }
     let first = named(cx, &workspace, &since.oldest_first[search.oldest])?;
     let last = named(cx, &workspace, &since.oldest_first[search.newest])?;
-    Ok(Outcome::Finished {
-        note: search.note(&gate.name, &first, &last),
-    })
+    Ok(Outcome::finished(search.note(&gate.name, &first, &last)))
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -268,7 +268,7 @@ pub fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                 {
                     return Ok(untold);
                 }
-                return Ok(Outcome::Finished { note });
+                return Ok(Outcome::finished(note));
             }
             Then::Run(next) => next,
         };

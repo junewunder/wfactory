@@ -37,7 +37,7 @@ fn asks_once(cx: &mut Cx<'_>, workspace: &Workspace, prompt: &str) -> Result<Out
         asks_once_for: Vec::new(),
     };
     Ok(match cx.session(workspace, &ask)? {
-        Said::Done { report, .. } => Outcome::Finished { note: report },
+        Said::Done { report, .. } => Outcome::finished(report),
         other => Outcome::Cant {
             why: other.name().to_owned(),
         },
@@ -55,9 +55,7 @@ fn runs_until_it_passes(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
     while !cx.run(&workspace, run("count", COMMAND))?.succeeded() {
         runs += 1;
     }
-    Ok(Outcome::Finished {
-        note: format!("passed at run {runs}"),
-    })
+    Ok(Outcome::finished(format!("passed at run {runs}")))
 }
 
 fn stays_in_a_step(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
@@ -66,17 +64,13 @@ fn stays_in_a_step(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
         std::thread::sleep(Duration::from_secs(20));
         Ok::<_, Stop>(())
     })?;
-    Ok(Outcome::Finished {
-        note: String::new(),
-    })
+    Ok(Outcome::finished(String::new()))
 }
 
 fn calls_the_service_manager(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
     cx.workspace()?;
     Ok(match Command::new("systemctl").arg("--version").output() {
-        Ok(_) => Outcome::Finished {
-            note: String::from("reached it"),
-        },
+        Ok(_) => Outcome::finished("reached it"),
         Err(error) => Outcome::Cant {
             why: format!("systemctl: {:?}", error.kind()),
         },

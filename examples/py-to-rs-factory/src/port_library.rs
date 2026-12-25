@@ -89,7 +89,7 @@ fn port_library(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     .concat()
     .join("\n");
     Ok(match ran.how {
-        HowItRan::Exited { code: 0 } => Outcome::Finished { note },
+        HowItRan::Exited { code: 0 } => Outcome::finished(note),
         HowItRan::Exited { code } if code == i32::from(LINES_OPEN) => {
             cx.name_cause("open in the ledger");
             Outcome::Cant { why: note }

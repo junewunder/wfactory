@@ -18,9 +18,7 @@ const QUEUE: IssueQueue = IssueQueue {
 };
 
 fn finishes(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
-    Ok(Outcome::Finished {
-        note: String::from("nothing to change"),
-    })
+    Ok(Outcome::finished("nothing to change"))
 }
 
 struct World {

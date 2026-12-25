@@ -42,9 +42,7 @@ fn builds_then_waits(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
     cx.wait_on(Wait::on([On::Question(QuestionRef::Name(String::from(
         QUESTION,
     )))]))?;
-    Ok(Outcome::Finished {
-        note: String::from("answered"),
-    })
+    Ok(Outcome::finished("answered"))
 }
 
 fn in_git_dir(tree: &Path, name: &str) -> PathBuf {
@@ -264,9 +262,7 @@ fn runs_a_check(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
             slots: Vec::new(),
         },
     )?;
-    Ok(Outcome::Finished {
-        note: String::from("built"),
-    })
+    Ok(Outcome::finished("built"))
 }
 
 #[test]

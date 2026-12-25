@@ -20,9 +20,7 @@ fn fix_with_another_prompt(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop
     let workspace = cx.workspace()?;
     let asked = ask(&format!("{}\n\nSay it warmly.", unit.body));
     cx.session(&workspace, &asked)?;
-    Ok(Outcome::Finished {
-        note: String::from("said"),
-    })
+    Ok(Outcome::finished("said"))
 }
 
 fn fix_with_another_first_step(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
@@ -31,9 +29,7 @@ fn fix_with_another_first_step(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, 
         Ok::<_, String>(String::from("Say it warmly."))
     })?;
     cx.session(&workspace, &ask(&unit.body))?;
-    Ok(Outcome::Finished {
-        note: String::from("said"),
-    })
+    Ok(Outcome::finished("said"))
 }
 
 fn opens_the_cache_then_asks_a_longer_session(
@@ -49,18 +45,14 @@ fn opens_the_cache_then_asks_a_longer_session(
             ..ask(&unit.body)
         },
     )?;
-    Ok(Outcome::Finished {
-        note: String::from("said"),
-    })
+    Ok(Outcome::finished("said"))
 }
 
 fn swallows_the_preview(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let _swallowed = cx.session(&workspace, &ask(&unit.body));
     cx.gather(&workspace, NOTES, |_| Ok::<_, String>(String::from("more")))?;
-    Ok(Outcome::Finished {
-        note: String::from("went on"),
-    })
+    Ok(Outcome::finished("went on"))
 }
 
 fn crash_while_the_session_runs(harness: &Harness, claim: &Claim) {

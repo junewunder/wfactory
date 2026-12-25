@@ -83,9 +83,9 @@ fn chosen(answer: &Answer) -> Option<(QuestionId, &QuestionOption)> {
 fn reads_its_answers(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
     let answers = cx.answers()?;
     let picked = answers.iter().filter_map(chosen).count();
-    Ok(Outcome::Finished {
-        note: format!("{picked} answers picked an option"),
-    })
+    Ok(Outcome::finished(format!(
+        "{picked} answers picked an option"
+    )))
 }
 
 fn names_its_ids(candidate: CandidateId, job: JobId) -> (String, On) {

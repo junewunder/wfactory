@@ -226,15 +226,13 @@ fn read(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         cx.observe(&workspace, KEPT, |_| readings.keep(&kept))?;
         understood += u32::from(kept.result.why_invalid().is_none());
     }
-    Ok(Outcome::Finished {
-        note: format!(
-            "{understood} of {} left a reading of {} (#{}), kept with the reference in {}",
-            fresh(readers),
-            given.title,
-            given.number,
-            readings.folder().display()
-        ),
-    })
+    Ok(Outcome::finished(format!(
+        "{understood} of {} left a reading of {} (#{}), kept with the reference in {}",
+        fresh(readers),
+        given.title,
+        given.number,
+        readings.folder().display()
+    )))
 }
 
 fn one_reading(

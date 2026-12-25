@@ -241,7 +241,7 @@ fn fix_and_review(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
         another_approach: None,
     };
     Ok(match cx.review(&workspace, &candidate, &review)? {
-        Reviewed::Pass { report } => Outcome::Finished { note: report },
+        Reviewed::Pass { report } => Outcome::finished(report),
         other => Outcome::HandedBack {
             why: format!("{other:?}"),
         },
@@ -262,7 +262,7 @@ fn a_reviewer_whose_tool_server_died_is_resumed_and_gives_its_verdict() {
         &claim,
     );
     assert!(
-        matches!(&settled.ended, Ok(Outcome::Finished { note }) if note == "read it all"),
+        matches!(&settled.ended, Ok(Outcome::Finished { note, .. }) if note == "read it all"),
         "{settled:?}"
     );
     let starts = starts_of(&harness, "claude");

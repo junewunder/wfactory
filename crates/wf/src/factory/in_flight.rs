@@ -130,9 +130,7 @@ pub(super) mod tests {
         _: &tracker::Unit,
     ) -> Result<lane::Outcome, lane::Stop> {
         cx.workspace()?;
-        Ok(lane::Outcome::Finished {
-            note: String::new(),
-        })
+        Ok(lane::Outcome::finished(String::new()))
     }
 
     pub(in crate::factory) fn holds_up_a_move(dir: &Path) -> tracker::Claim {

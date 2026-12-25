@@ -1,5 +1,5 @@
 use machines::unit::State;
-use tracker::{Claim, Tracker, Unit, UnitId};
+use tracker::{Claim, EndValue, Tracker, Unit, UnitId};
 
 use crate::commit_title::left_work_title;
 use crate::ending::{EndedBy, Endings};
@@ -12,13 +12,28 @@ use crate::{Cx, Error, Outcome, Program, Setup, Stop, unit_branch, work_tree};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Settle {
-    Finish { note: String },
-    HandedOff { note: String },
-    Release { reason: String },
-    Escalate { reason: String },
-    SetAside { note: String },
-    Drop { note: String },
-    Suspended { on: String },
+    Finish {
+        note: String,
+        value: Option<EndValue>,
+    },
+    HandedOff {
+        note: String,
+    },
+    Release {
+        reason: String,
+    },
+    Escalate {
+        reason: String,
+    },
+    SetAside {
+        note: String,
+    },
+    Drop {
+        note: String,
+    },
+    Suspended {
+        on: String,
+    },
     Nothing,
 }
 
@@ -29,6 +44,7 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
     match ended {
         Ok(Outcome::Landed(landed)) => Settle::Finish {
             note: format!("landed {}", landed.commit()),
+            value: None,
         },
         Ok(Outcome::HandedOff(handed)) => Settle::HandedOff {
             note: format!(
@@ -46,8 +62,9 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
         Ok(Outcome::Needs { question }) => Settle::Escalate {
             reason: format!("needs: {question}"),
         },
-        Ok(Outcome::Finished { note }) => Settle::Finish {
+        Ok(Outcome::Finished { note, value }) => Settle::Finish {
             note: format!("finished: {note}"),
+            value: value.clone(),
         },
         Ok(Outcome::SetAside { note }) => Settle::SetAside {
             note: format!("set aside: {note}"),
@@ -74,6 +91,8 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
             | Stop::MissingCheckProgram(_)
             | Stop::AllowanceUsedUp(_)
             | Stop::PayloadMisfit(_)
+            | Stop::ValueRefused(_)
+            | Stop::ValueMisfit(_)
             | Stop::Previewed { .. }),
         ) => Settle::Escalate {
             reason: stop.to_string(),
@@ -137,6 +156,8 @@ impl Settled {
             Err(Stop::ObserveFailed { .. }) => "observe_failed",
             Err(Stop::PrepareFailed { .. }) => "prepare_failed",
             Err(Stop::PayloadMisfit(_)) => "payload_misfit",
+            Err(Stop::ValueRefused(_)) => "value_refused",
+            Err(Stop::ValueMisfit(_)) => "value_misfit",
             Err(Stop::Broken(_)) => "broken",
             Err(Stop::CalledOff { .. }) => "called_off",
             Err(Stop::SessionsUsedUp(_)) => "sessions_used_up",
@@ -291,7 +312,9 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
     let now = setup.clock.now();
     let mut tracker = Tracker::new(setup.store).with_max_attempts(setup.settings.max_attempts);
     let wrote = match &settle {
-        Settle::Finish { note } => tracker.finish(unit.id, claim.attempt, note, now).map(Some),
+        Settle::Finish { note, value } => tracker
+            .finish_with(unit.id, claim.attempt, note, value.clone(), now)
+            .map(Some),
         Settle::Release { reason } => tracker
             .release_with_cause(unit.id, claim.attempt, reason, cause, now)
             .map(Some),
@@ -352,7 +375,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
                 "run.work_tree_kept"
             );
         }
-        if let Settle::Finish { note } = &settled.settle
+        if let Settle::Finish { note, .. } = &settled.settle
             && settled.wrote.is_ok()
         {
             close_fence_pull_request(setup, unit.id, claim.attempt, note);
@@ -542,7 +565,7 @@ fn keep_left_work(
     ended: &Result<Outcome, Stop>,
 ) -> Result<(), Error> {
     let how = match settle_of(ended) {
-        Settle::Finish { note } | Settle::HandedOff { note } => note,
+        Settle::Finish { note, .. } | Settle::HandedOff { note } => note,
         Settle::Release { reason } | Settle::Escalate { reason } => reason,
         Settle::SetAside { note } | Settle::Drop { note } => note,
         Settle::Suspended { .. } | Settle::Nothing => return Ok(()),
@@ -589,6 +612,7 @@ mod tests {
                 })),
                 Settle::Finish {
                     note: text("landed abc"),
+                    value: None,
                 },
             ),
             (

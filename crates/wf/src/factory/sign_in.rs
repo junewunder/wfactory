@@ -246,9 +246,7 @@ mod tests {
     #[test]
     fn the_default_worker_is_required_once_a_kind_has_a_program_and_a_named_worker_never_is() {
         fn nothing(_: &mut lane::Cx<'_>, _: &tracker::Unit) -> Result<lane::Outcome, lane::Stop> {
-            Ok(lane::Outcome::Finished {
-                note: String::new(),
-            })
+            Ok(lane::Outcome::finished(String::new()))
         }
         let factory = || Factory::new("f").named_worker("writer", lane::Codex::new("example"));
         let works = || factory().program("unit", nothing);

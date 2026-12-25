@@ -27,9 +27,7 @@ fn writes_and_lands(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     };
     match outcome_of(cx.session(&workspace, &long)?) {
         Ok(outcome) => Ok(outcome),
-        Err(said) => Ok(Outcome::Finished {
-            note: format!("{said:?}"),
-        }),
+        Err(said) => Ok(Outcome::finished(format!("{said:?}"))),
     }
 }
 
@@ -355,7 +353,7 @@ fn stopped_at_grace_end(program: lane::Program) {
 
 fn finishes_once_its_session_ends(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     match gives_up_once_its_session_ends(cx, unit)? {
-        Outcome::Cant { why } => Ok(Outcome::Finished { note: why }),
+        Outcome::Cant { why } => Ok(Outcome::finished(why)),
         other => Ok(other),
     }
 }
@@ -579,9 +577,7 @@ fn down_does_what_it_says(grace: Option<SignedDuration>) {
 fn waits_for_the_time_in_its_body(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let ends_at: jiff::Timestamp = unit.body.parse().unwrap();
     cx.wait_on(lane::Wait::on([tracker::On::Time(ends_at)]))?;
-    Ok(Outcome::Finished {
-        note: String::from("merged"),
-    })
+    Ok(Outcome::finished("merged"))
 }
 
 struct WaitedAtTheStopTime {

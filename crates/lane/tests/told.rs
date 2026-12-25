@@ -25,7 +25,7 @@ fn until_done(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     for _ in 0..4 {
         match cx.session(&workspace, &ask(&unit.title))? {
             Said::Done { report, .. } if report.contains("last") => {
-                return Ok(Outcome::Finished { note: report });
+                return Ok(Outcome::finished(report));
             }
             _ => {}
         }

@@ -8,9 +8,7 @@ use support::Harness;
 use tracker::{Outside, Runs, StopTime, Tracker, Unit, Up};
 
 fn finishes(_: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
-    Ok(Outcome::Finished {
-        note: format!("finished {}", unit.title),
-    })
+    Ok(Outcome::finished(format!("finished {}", unit.title)))
 }
 
 fn one_item() -> LaneKind {

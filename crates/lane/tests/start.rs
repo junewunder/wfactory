@@ -39,21 +39,17 @@ fn starter(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
         started.push(cx.start(&workspace, run_of(name, plan.limit_mins))?);
     }
     if !plan.wait {
-        return Ok(Outcome::Finished {
-            note: String::from("left its jobs running"),
-        });
+        return Ok(Outcome::finished("left its jobs running"));
     }
     let woke = cx.wait_on(Wait::on(started.iter().map(lane::Started::on)))?;
     let ran: Vec<Option<Ran>> = started.iter().map(|job| job.ran(&woke)).collect();
-    Ok(Outcome::Finished {
-        note: json!({ "ran": ran, "woke": woke }).to_string(),
-    })
+    Ok(Outcome::finished(
+        json!({ "ran": ran, "woke": woke }).to_string(),
+    ))
 }
 
 fn finisher(_: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
-    Ok(Outcome::Finished {
-        note: String::from("nothing to do"),
-    })
+    Ok(Outcome::finished("nothing to do"))
 }
 
 fn programs() -> Programs {

@@ -16,9 +16,7 @@ const WAITED_FOR: JobId = JobId(1);
 
 fn waits_for_the_first_job(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
     cx.wait_on(Wait::on([On::Job(WAITED_FOR)]))?;
-    Ok(Outcome::Finished {
-        note: String::from("it ended"),
-    })
+    Ok(Outcome::finished("it ended"))
 }
 
 fn output(harness: &Harness, id: JobId) -> PathBuf {

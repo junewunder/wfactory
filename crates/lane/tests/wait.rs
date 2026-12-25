@@ -69,15 +69,13 @@ fn waiter(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
     } else {
         None
     };
-    Ok(Outcome::Finished {
-        note: json!({ "woke": woke, "all": all }).to_string(),
-    })
+    Ok(Outcome::finished(
+        json!({ "woke": woke, "all": all }).to_string(),
+    ))
 }
 
 fn finisher(_: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
-    Ok(Outcome::Finished {
-        note: String::from("nothing to do"),
-    })
+    Ok(Outcome::finished("nothing to do"))
 }
 
 fn sticker(_: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
@@ -98,9 +96,7 @@ fn swallows_and_lets_another_lane_in(
     let workspace = cx.workspace()?;
     std::fs::write(workspace.path.join(LEFT), "left before the wait\n").unwrap();
     match cx.wait_on(Wait::on(plan.on)) {
-        Ok(_) => Ok(Outcome::Finished {
-            note: String::from("heard"),
-        }),
+        Ok(_) => Ok(Outcome::finished("heard")),
         Err(stop) => {
             if let Some(db) = RACER.with(|racer| racer.borrow_mut().take()) {
                 let mut store = Store::open(&db, Uuid::from_u128(STORE_ID)).unwrap();

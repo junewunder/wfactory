@@ -73,9 +73,7 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 fn finishes(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
-    Ok(Outcome::Finished {
-        note: String::from("nothing to land"),
-    })
+    Ok(Outcome::finished("nothing to land"))
 }
 
 impl Factory {

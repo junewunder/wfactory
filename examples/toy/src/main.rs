@@ -219,14 +219,13 @@ fn wait_for_the_owner(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let toy::Waits { question } = unit.payload()?;
     cx.workspace()?;
     let woke = cx.wait_on(Wait::on([On::Question(QuestionRef::Name(question))]))?;
-    Ok(Outcome::Finished {
-        note: woke
-            .things
+    Ok(Outcome::finished(
+        woke.things
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("; "),
-    })
+    ))
 }
 
 fn checks_of(names: &[String]) -> Vec<RunCheck> {
@@ -330,7 +329,7 @@ fn start_a_job_and_wait(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         Some(ran) => format!("the job ran: {} after {} ms", ran.how, ran.ms),
         None => String::from("the wait woke with the job still going"),
     };
-    Ok(Outcome::Finished { note })
+    Ok(Outcome::finished(note))
 }
 
 fn a_session_starts_a_job(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
@@ -361,9 +360,7 @@ fn a_session_starts_a_job(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop>
         asks_once_for: Vec::new(),
     };
     Ok(match cx.session_until_settled(&workspace, &ask, 1)? {
-        Said::Done { report, .. } => Outcome::Finished {
-            note: format!("the session said: {report}"),
-        },
+        Said::Done { report, .. } => Outcome::finished(format!("the session said: {report}")),
         Said::Cant { why, .. } => Outcome::Cant { why },
         Said::Needs { question, .. } => Outcome::Needs { question },
         Said::HandsBack { why, .. } | Said::Waits { report: why, .. } => {
@@ -683,9 +680,7 @@ fn check_with_a_build(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     };
     Ok(
         match cx.check(&workspace, &candidate, &[Check::Run(listing_check()?)])? {
-            Verdict::Pass(_) => Outcome::Finished {
-                note: String::from("the check that uses the listing passed"),
-            },
+            Verdict::Pass(_) => Outcome::finished("the check that uses the listing passed"),
             Verdict::Fail(findings) => Outcome::HandedBack {
                 why: failed(&findings),
             },
@@ -887,17 +882,16 @@ fn run_the_suite(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
             slots: Vec::new(),
         },
     )?;
-    Ok(Outcome::Finished {
-        note: format!("the whole suite ran: {}", ran.how),
-    })
+    Ok(Outcome::finished(format!(
+        "the whole suite ran: {}",
+        ran.how
+    )))
 }
 
 fn measure_the_tip(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
     let tip = cx.workspace_at_tip()?;
     let measured = suite_measured_in(cx, &tip)?;
-    Ok(Outcome::Finished {
-        note: verdicts_of(&measured),
-    })
+    Ok(Outcome::finished(verdicts_of(&measured)))
 }
 
 fn suite_measured_in(cx: &mut Cx<'_>, workspace: &Workspace) -> Result<Vec<Measured>, Stop> {
@@ -1003,13 +997,11 @@ fn write_every_function(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                 .collect::<Vec<_>>()
                 .join("; "),
         };
-        return Ok(Outcome::Finished {
-            note: format!(
-                "ended: {}; stalled: {}; {verdicts}",
-                said(&ended),
-                said(&stalled)
-            ),
-        });
+        return Ok(Outcome::finished(format!(
+            "ended: {}; stalled: {}; {verdicts}",
+            said(&ended),
+            said(&stalled)
+        )));
     }
     let became_of = |name: &str| {
         children

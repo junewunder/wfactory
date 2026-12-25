@@ -47,7 +47,7 @@ fn one_session(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     match outcome_of(cx.session(&workspace, &ask(&unit.body))?) {
         Ok(outcome) => Ok(outcome),
-        Err(Said::Done { report, .. }) => Ok(Outcome::Finished { note: report }),
+        Err(Said::Done { report, .. }) => Ok(Outcome::finished(report)),
         Err(other) => unreachable!("{other:?}"),
     }
 }

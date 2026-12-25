@@ -88,9 +88,7 @@ fn grind(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let worked = cx.run(&workspace, the_work())?;
     Ok(if worked.succeeded() {
-        Outcome::Finished {
-            note: format!("ground {}", unit.title),
-        }
+        Outcome::finished(format!("ground {}", unit.title))
     } else {
         Outcome::HandedBack {
             why: format!("the work ran {}", worked.how),
@@ -119,9 +117,7 @@ fn work_the_issue(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     if !closed.succeeded() {
         return Ok(told_nothing(&at, &closed));
     }
-    Ok(Outcome::Finished {
-        note: format!("closed {}", at.key()),
-    })
+    Ok(Outcome::finished(format!("closed {}", at.key())))
 }
 
 fn unless_still_open(

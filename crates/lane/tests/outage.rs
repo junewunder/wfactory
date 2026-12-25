@@ -53,7 +53,7 @@ fn add(harness: &Harness, title: &str) -> UnitId {
 fn one_session(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     Ok(match cx.session(&workspace, &ask(&unit.body))? {
-        Said::Done { report, .. } => Outcome::Finished { note: report },
+        Said::Done { report, .. } => Outcome::finished(report),
         Said::Lost { how } => Outcome::HandedBack { why: how },
         other => unreachable!("{other:?}"),
     })
@@ -409,7 +409,7 @@ fn session_then_review(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         another_approach: None,
     };
     Ok(match cx.review(&workspace, &candidate, &review)? {
-        Reviewed::Pass { report } => Outcome::Finished { note: report },
+        Reviewed::Pass { report } => Outcome::finished(report),
         Reviewed::Fix { findings } => Outcome::Cant { why: findings },
         Reviewed::AnotherApproach { why } | Reviewed::NoVerdict { why } => Outcome::Cant { why },
     })

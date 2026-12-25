@@ -162,9 +162,11 @@ fn issue_kind(gh: &Gh, numbers: &[u64]) -> LaneKind {
 
 fn works(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
-    Ok(Outcome::Finished {
-        note: format!("worked {} in {}", unit.title, workspace.path.display()),
-    })
+    Ok(Outcome::finished(format!(
+        "worked {} in {}",
+        unit.title,
+        workspace.path.display()
+    )))
 }
 
 fn released_for(machine: &Machine, number: u64) -> tracker::Cause {
@@ -1091,9 +1093,7 @@ fn looks_then_hands_back(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop>
 
 fn names_its_branch(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
-    Ok(Outcome::Finished {
-        note: format!("worked on {}", workspace.branch),
-    })
+    Ok(Outcome::finished(format!("worked on {}", workspace.branch)))
 }
 
 #[test]
@@ -1132,7 +1132,7 @@ fn an_owners_session_hands_back_and_a_lane_works_the_unit_on_the_same_branch() {
         .collect();
     assert_eq!(worked.len(), 1, "{settled:?}");
     assert!(
-        matches!(&worked[0].ended, Ok(Outcome::Finished { note }) if *note == format!("worked on {branch}")),
+        matches!(&worked[0].ended, Ok(Outcome::Finished { note, .. }) if *note == format!("worked on {branch}")),
         "{settled:?}"
     );
     before.unchanged();

@@ -473,6 +473,7 @@ pub use crate::work::{
 pub use crate::workspace::{PreviousRefusal, Rebase, TreesHeld, Workspace, hold_trees};
 pub use cache::{entry_of, state_of};
 pub use tracker::{Effort, UnknownEffort};
+pub use tracker::{EndValue, HandedValue, LARGEST_END_VALUE_BYTES, ValueMisfit, ValueRefused};
 pub use tracker::{Standing, Stands, Woke};
 
 pub const LANE_ACTOR: &str = "lane";
@@ -652,11 +653,41 @@ pub type Program = fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>;
 pub enum Outcome {
     Landed(Landed),
     HandedOff(HandedOff),
-    HandedBack { why: String },
-    Cant { why: String },
-    Needs { question: String },
-    Finished { note: String },
-    SetAside { note: String },
+    HandedBack {
+        why: String,
+    },
+    Cant {
+        why: String,
+    },
+    Needs {
+        question: String,
+    },
+    Finished {
+        note: String,
+        value: Option<EndValue>,
+    },
+    SetAside {
+        note: String,
+    },
+}
+
+impl Outcome {
+    pub fn finished(note: impl Into<String>) -> Outcome {
+        Outcome::Finished {
+            note: note.into(),
+            value: None,
+        }
+    }
+
+    pub fn finished_with<T: serde::Serialize + ?Sized>(
+        note: impl Into<String>,
+        value: &T,
+    ) -> Result<Outcome, ValueRefused> {
+        Ok(Outcome::Finished {
+            note: note.into(),
+            value: Some(EndValue::of(value)?),
+        })
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -701,6 +732,10 @@ pub enum Stop {
     NoProgram { kind: String },
     #[error(transparent)]
     PayloadMisfit(#[from] tracker::PayloadMisfit),
+    #[error(transparent)]
+    ValueRefused(#[from] ValueRefused),
+    #[error(transparent)]
+    ValueMisfit(#[from] ValueMisfit),
     #[error("this attempt was called off and does not count: {why}")]
     CalledOff { why: String },
     #[error(transparent)]

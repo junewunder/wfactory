@@ -168,9 +168,10 @@ pub fn finish_as_split(
         name: FILED.into(),
         why: format!("cannot read {}: {error}", path.display()),
     })?;
-    Ok(Some(Outcome::Finished {
-        note: format!("split into {}", pieces.replace('\n', ", ")),
-    }))
+    Ok(Some(Outcome::finished(format!(
+        "split into {}",
+        pieces.replace('\n', ", ")
+    ))))
 }
 
 #[cfg(test)]

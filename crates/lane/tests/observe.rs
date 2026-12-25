@@ -55,13 +55,11 @@ fn observed_checks(cx: &mut Cx<'_>, unit: &Unit, listings: &Cell<u32>) -> Result
         .map(Check::Run)
         .collect();
     match cx.check(&workspace, &candidate, &gate)? {
-        Verdict::Pass(checked) => Ok(Outcome::Finished {
-            note: format!(
-                "the session might run [{}], the gate ran [{}]",
-                listed.join(", "),
-                checked.checks().join(", ")
-            ),
-        }),
+        Verdict::Pass(checked) => Ok(Outcome::finished(format!(
+            "the session might run [{}], the gate ran [{}]",
+            listed.join(", "),
+            checked.checks().join(", ")
+        ))),
         other => Ok(Outcome::HandedBack {
             why: format!("{other:?}"),
         }),
@@ -77,9 +75,7 @@ fn live_checks(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let mut asked = ask(&unit.body);
     asked.may_run = checks_named(&listed);
     cx.session(&workspace, &asked)?;
-    Ok(Outcome::Finished {
-        note: String::from("the session ran"),
-    })
+    Ok(Outcome::finished("the session ran"))
 }
 
 const BOTH_RUNS: &str = "the session might run [], the gate ran [new.sh]";
@@ -98,12 +94,7 @@ fn a_replay_after_the_session_added_a_check_runs_the_session_once_and_the_gate_r
         let mut cx = Cx::new(&mut setup, &claim);
         observed_checks(&mut cx, &claim.unit, &listings)
     };
-    assert_eq!(
-        first.unwrap(),
-        Outcome::Finished {
-            note: String::from(BOTH_RUNS)
-        }
-    );
+    assert_eq!(first.unwrap(), Outcome::finished(String::from(BOTH_RUNS)));
     let tree = lane::work_tree(&harness.state_dir, claim.unit.id, claim.attempt);
     assert!(
         tree.join(NEW_CHECK).exists(),
@@ -116,9 +107,7 @@ fn a_replay_after_the_session_added_a_check_runs_the_session_once_and_the_gate_r
     });
     assert_eq!(
         replayed.unwrap(),
-        Outcome::Finished {
-            note: String::from(BOTH_RUNS)
-        },
+        Outcome::finished(String::from(BOTH_RUNS)),
         "the replay reads the listing the journal holds, not the tree the session wrote"
     );
     assert_eq!(listings.get(), 1, "the replay lists nothing again");
@@ -170,9 +159,7 @@ fn long_prompt_with(
     let mut asked = ask(&long_shared_prompt());
     asked.may_run = may_run;
     cx.session(workspace, &asked)?;
-    Ok(Outcome::Finished {
-        note: String::from("the session ran"),
-    })
+    Ok(Outcome::finished("the session ran"))
 }
 
 fn long_prompt_live_checks(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
@@ -267,9 +254,7 @@ fn observes_nothing(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
     let listed: Vec<String> = cx.observe(&workspace, "checks", |_| {
         Err::<Vec<String>, _>("no listing here")
     })?;
-    Ok(Outcome::Finished {
-        note: listed.join(","),
-    })
+    Ok(Outcome::finished(listed.join(",")))
 }
 
 #[test]
@@ -334,9 +319,7 @@ fn session_offered(
     let mut asked = ask(&unit.body);
     asked.may_run = checks_named(offered);
     cx.session(workspace, &asked)?;
-    Ok(Outcome::Finished {
-        note: offered.join(","),
-    })
+    Ok(Outcome::finished(offered.join(",")))
 }
 
 fn before_the_reading_was_added(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
@@ -370,12 +353,7 @@ fn an_attempt_begun_without_an_added_reading_goes_on_without_it_and_a_later_one_
         begun_by(&mut Cx::new(&mut setup, &claim), &claim.unit).unwrap();
         for _ in 0..2 {
             let ended = with_an_added_reading(&mut Cx::new(&mut setup, &claim), &claim.unit);
-            assert_eq!(
-                ended.unwrap(),
-                Outcome::Finished {
-                    note: offered.into()
-                }
-            );
+            assert_eq!(ended.unwrap(), Outcome::finished(offered));
         }
         let journaled: i64 = harness
             .sql()

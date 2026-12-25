@@ -174,7 +174,8 @@ fn a_session_then_a_passing_check_lands_the_sessions_edit_as_wf() {
     assert_eq!(
         settled.settle,
         Settle::Finish {
-            note: format!("landed {commit}")
+            note: format!("landed {commit}"),
+            value: None,
         }
     );
     assert_eq!(harness.unit(&claim).state, State::Done);

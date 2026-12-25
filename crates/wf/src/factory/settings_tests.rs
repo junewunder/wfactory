@@ -23,9 +23,7 @@ fn now() -> Timestamp {
 
 fn makes_a_tree(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
     cx.workspace()?;
-    Ok(Outcome::Finished {
-        note: String::from("made"),
-    })
+    Ok(Outcome::finished("made"))
 }
 
 fn plain() -> Factory {

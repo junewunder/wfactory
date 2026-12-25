@@ -1052,9 +1052,7 @@ mod tests {
     #[test]
     fn a_kind_that_undoes_or_updates_needs_a_program_that_works_from_the_units_body() {
         fn nothing(_: &mut lane::Cx<'_>, _: &tracker::Unit) -> Result<lane::Outcome, lane::Stop> {
-            Ok(lane::Outcome::Finished {
-                note: String::new(),
-            })
+            Ok(lane::Outcome::finished(String::new()))
         }
         const ISSUES: lane::IssueQueue = lane::IssueQueue {
             repository: |_| Ok(String::from("o/r")),

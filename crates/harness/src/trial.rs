@@ -274,9 +274,9 @@ fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             share.as_ref(),
             move |_| Assignment::read(&assignment),
         )? {
-            Rounds::Passed(passed) => Outcome::Finished {
-                note: format!("handed in {}", passed.candidate().commit()),
-            },
+            Rounds::Passed(passed) => {
+                Outcome::finished(format!("handed in {}", passed.candidate().commit()))
+            }
             Rounds::Ended(outcome) => outcome,
         },
     )

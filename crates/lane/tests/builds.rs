@@ -1464,9 +1464,7 @@ fn swallows_the_hand_back(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop
         matches!(again, Err(Stop::FromAnotherBuild { seq: 1, .. })),
         "{again:?}"
     );
-    Ok(Outcome::Finished {
-        note: String::from("as if nothing happened"),
-    })
+    Ok(Outcome::finished("as if nothing happened"))
 }
 
 #[test]
@@ -1756,9 +1754,7 @@ fn waits_on_the_next_unit(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop>
     cx.wait_on(lane::Wait::on([tracker::On::Unit(tracker::UnitId(
         unit.id.0 + 1,
     ))]))?;
-    Ok(Outcome::Finished {
-        note: String::from("waited"),
-    })
+    Ok(Outcome::finished("waited"))
 }
 
 #[test]

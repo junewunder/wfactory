@@ -204,7 +204,9 @@ impl From<&Settled> for SettledLine {
     fn from(settled: &Settled) -> SettledLine {
         let note = match (&settled.settle, &settled.wrote) {
             (_, Err(error)) => format!("not recorded: {error}"),
-            (lane::Settle::Finish { note } | lane::Settle::HandedOff { note }, _) => note.clone(),
+            (lane::Settle::Finish { note, .. } | lane::Settle::HandedOff { note }, _) => {
+                note.clone()
+            }
             (lane::Settle::Release { reason } | lane::Settle::Escalate { reason }, _) => {
                 reason.clone()
             }
