@@ -24,6 +24,7 @@ mod rehearsed;
 mod remote_branches;
 mod restart;
 mod restore;
+mod run_answers;
 mod run_changes;
 mod run_check;
 mod schedule;
@@ -58,6 +59,7 @@ use crate::start::{DEFAULT_START_TEXT_BYTES, StartLine};
 pub use chosen::{Chosen, ChosenBy};
 pub use clock::SystemClock;
 pub use rehearsed::{Rehearsed, Stage};
+pub(crate) use run_answers::ANSWERS_ITSELF_ENV;
 pub(crate) use run_check::NO_VERDICT_EXIT;
 
 pub const DEFAULT_MODEL: &str = "opus";

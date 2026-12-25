@@ -122,7 +122,11 @@ myfactory mcp --install   # writes .mcp.json, .claude/settings.json, .codex/hook
 the factory from whichever checkout you stand in, main or a worktree, so
 it is never stale. While that checkout does not compile, `down` and the
 commands that only read, such as `status`, run from the newest older
-build and say so on stderr. On a stranger's branch, such as `gh pr checkout`
+build and say so on stderr. While a run is open whose state the
+checkout's build could not open, as after you pull a change with another
+store version, the commands that read the state or act on the run, such as
+`status`, `hold` and `down`, run from the run's own build in the same way,
+with no build first. On a stranger's branch, such as `gh pr checkout`
 leaves, it runs the main checkout's build and nothing of the branch, or
 stops and says how to run the branch on purpose. A branch that follows
 any remote but the factory's own, `origin` unless `Factory::remote` names

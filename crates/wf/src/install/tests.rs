@@ -13,6 +13,7 @@ use test_services::MadeOnce;
 
 use super::hooks::{CLAUDE_SETTINGS, CODEX_HOOKS};
 use super::{Found, Install, MCP_JSON, Written, a_worktrees_build};
+use crate::cli::FOR_ITS_RUN;
 use crate::output::Render;
 
 fn gbaa() -> Install {
@@ -786,7 +787,7 @@ impl Launched {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         os::write_program(
             &path,
-            format!("#!/bin/sh\n{probed}\nread -r line\ncase $0 in */.git/*) exit 1;; esac\necho \"{at} $* heard $line\"\n"),
+            format!("#!/bin/sh\n{probed}\n[ \"$1\" = {FOR_ITS_RUN} ] && exit 1\nread -r line\ncase $0 in */.git/*) exit 1;; esac\necho \"{at} $* heard $line\"\n"),
         )
         .unwrap();
         let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000_000)

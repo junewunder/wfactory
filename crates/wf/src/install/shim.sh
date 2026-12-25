@@ -24,6 +24,12 @@ if [ "$1" = --running ]; then
   exit 1
 fi
 
+copies_of_runs() {
+  copies=$(ls -t "${WF_STATE_DIR:-$main/.wf}"/run/*/@BIN@) && [ -n "$copies" ] || return
+  [ -n "$WF_STATE_DIR" ] || [ "$main" = "$top" ] || [ "$(whose "$main")" = own ] || brings_no_copies "$main" || return
+  printf '%s\n' "$copies"
+} 2>/dev/null
+
 holds=$(whose "$top")
 if [ "$holds" != own ]; then
   main=$(main_checkout)
@@ -31,7 +37,7 @@ if [ "$holds" != own ]; then
   IFS='
 '
   for built in $(builds_to_start); do
-    "$built" job list </dev/null >/dev/null 2>&1 || [ $? -eq @NO_STATE_EXIT@ ] || continue
+    @ANSWERS_ITSELF@=1 "$built" job list </dev/null >/dev/null 2>&1 || [ $? -eq @NO_STATE_EXIT@ ] || continue
     exec "$built" "$@"
   done
   echo "@NAME@: $top holds $holds. That is not the project's own code, so its harness was neither built nor started, and there is no build of the project's own to run in its place. Keep the main checkout on a branch of the project, run @NAME@ there once, and check pull requests out in worktrees: then @NAME@ runs the main checkout's build in them. $(how_to_run_it "$@")" >&2
@@ -42,6 +48,21 @@ command -v cargo >/dev/null 2>&1 || {
   echo "@NAME@: the factory is a Rust program built where it runs, and there is no cargo on the PATH: install a Rust toolchain with rustup (https://rustup.rs), or put ~/.cargo/bin on the PATH if it is installed" >&2
   exit 127
 }
+
+# While a run is open, its own build answers what the checkout's could not, with no build first.
+# Each run's copy says for itself whether it is that build.
+main=$(main_checkout)
+IFS='
+'
+copies=$(copies_of_runs)
+set -f
+for built in $copies; do
+  says=$("$built" @FOR_ITS_RUN@ "$top" -- "$@" </dev/null 2>/dev/null) && [ -n "$says" ] || continue
+  printf '%s\n' "$says" >&2
+  exec "$built" "$@"
+done
+set +f
+unset IFS
 
 # The build is a process of its own, which is gone once it ends, so the watch goes by that and by
 # no name: a factory may be named as this script is. It ends with the build, since whoever reads
@@ -71,7 +92,6 @@ ended=$?
 # Each build decides for itself whether it may run these words. One from before it could be
 # asked knows no such command and fails, so it runs nothing.
 if [ "$ended" -ne 0 ]; then
-  main=$(main_checkout)
   IFS='
 '
   builds=$(builds_to_start)

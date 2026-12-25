@@ -49,6 +49,7 @@ impl Factory {
                 Ok(crate::on_machine::Runs::There(code)) => return code,
                 Err(refused) => return crate::exit_code(Err(refused)),
             };
+        let typed = words.clone();
         let matches = match self.asked(command, named, words) {
             Ok(matches) => matches,
             Err(error) => error.exit(),
@@ -84,6 +85,9 @@ impl Factory {
             Ok(acting) => acting,
             Err(refused) => return crate::exit_code(Err(refused)),
         };
+        if let Err(refused) = self.hands_over_to_the_open_runs_build(&cli, &typed) {
+            return crate::exit_code(Err(refused));
+        }
         let no_state = cli.command.where_no_state_is();
         let ran = match &cli.command {
             FactoryCommand::Wf(command) => {
@@ -351,9 +355,13 @@ impl Factory {
                     Ok(ExitCode::SUCCESS)
                 },
             ),
-            FactoryCommand::StandIn { checkout, words } => self
-                .stands_in(checkout, words)
+            FactoryCommand::StandIn(args) => self
+                .stands_in(&args.checkout, &args.words)
                 .and_then(|stands_in| Output::of(false).show(&stands_in))
+                .map(|()| ExitCode::SUCCESS),
+            FactoryCommand::AnswersForItsRun(args) => self
+                .answers_for_its_run(&args.checkout, &args.words)
+                .and_then(|answers| Output::of(false).show(&answers))
                 .map(|()| ExitCode::SUCCESS),
             FactoryCommand::Hosts(command) => crate::run(&cli.global, "hosts", |_, _, out| {
                 crate::hosts::answer(command, &self.name, out)

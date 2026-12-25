@@ -4,10 +4,48 @@ use super::{
 };
 
 pub const STAND_IN: &str = "stand-in-for-a-failed-build";
+pub const FOR_ITS_RUN: &str = "answer-for-its-open-run";
+
+#[derive(Debug, clap::Args)]
+pub struct StandInArgs {
+    #[arg(help = "The top of the checkout whose build would run the command")]
+    pub checkout: std::path::PathBuf,
+    #[arg(
+        last = true,
+        value_name = "COMMAND",
+        help = "The command as it was typed after the factory's name"
+    )]
+    pub words: Vec<String>,
+}
 
 impl FactoryCommand {
     pub fn may_run_from_an_older_build(&self) -> bool {
         matches!(self, FactoryCommand::Down(_)) || self.only_reads_what_is_recorded()
+    }
+
+    pub fn may_run_from_the_open_runs_build(&self) -> bool {
+        match self {
+            FactoryCommand::Down(_)
+            | FactoryCommand::Resize { .. }
+            | FactoryCommand::GoalLane(_)
+            | FactoryCommand::Settings(_)
+            | FactoryCommand::Schedule(_)
+            | FactoryCommand::Grant(_)
+            | FactoryCommand::Guards(_)
+            | FactoryCommand::Restart(_)
+            | FactoryCommand::Hold(_)
+            | FactoryCommand::GoOn { .. }
+            | FactoryCommand::MergeHere(_)
+            | FactoryCommand::StopMerging(_)
+            | FactoryCommand::Attend { .. }
+            | FactoryCommand::Clean(_)
+            | FactoryCommand::RemoteBranches { .. }
+            | FactoryCommand::Backup { .. }
+            | FactoryCommand::Wf(
+                Command::Tracker(_) | Command::Job(_) | Command::Cache(_) | Command::Submit { .. },
+            ) => true,
+            _ => self.only_reads_what_is_recorded(),
+        }
     }
 
     pub(super) fn only_reads_what_is_recorded(&self) -> bool {
@@ -59,7 +97,8 @@ impl FactoryCommand {
             | FactoryCommand::RunCheck(_)
             | FactoryCommand::NewTestsInACopy { .. }
             | FactoryCommand::BuildItself
-            | FactoryCommand::StandIn { .. } => false,
+            | FactoryCommand::StandIn(_)
+            | FactoryCommand::AnswersForItsRun(_) => false,
         }
     }
 }

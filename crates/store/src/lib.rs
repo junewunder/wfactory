@@ -6,6 +6,7 @@ mod restored;
 mod revision;
 mod schema;
 mod untouched;
+mod version_in_source;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,7 @@ pub use crate::schema::{
 #[cfg(feature = "older-stores")]
 pub use crate::schema::{copy_a_new_store_to, create_as_of, rewrite_as_of};
 pub use crate::untouched::Untouched;
+pub use crate::version_in_source::schema_version_in;
 
 pub const OPEN_RETRIED_FOR: Duration = Duration::from_secs(5);
 
@@ -188,7 +190,14 @@ pub struct Standing<'a> {
 pub struct OpenRunsBuild {
     pub run: i64,
     pub build: os::Build,
+    pub store_schema: i64,
     pub opens_the_store: bool,
+}
+
+pub fn open_runs_build(live: &Path) -> Result<Option<OpenRunsBuild>, Error> {
+    let conn = open_read_only(live)?;
+    let schema = version_of(&conn)?;
+    runs_build_in(&conn, schema)
 }
 
 impl Standing<'_> {
@@ -205,28 +214,33 @@ impl Standing<'_> {
     }
 
     pub fn open_runs_build(&self) -> Result<Option<OpenRunsBuild>, Error> {
-        let Some(run) = schema::standing_run(self.tx)? else {
-            return Ok(None);
-        };
-        let Some(hex) = run.build else {
-            return Ok(None);
-        };
-        let build = os::Build::parse(&hex).ok_or(Error::Corrupt {
-            table: "run",
-            id: run.id,
-            column: "build",
-            value: hex,
-        })?;
-        Ok(Some(OpenRunsBuild {
-            run: run.id,
-            build,
-            opens_the_store: match run.understands {
-                Understands::AtLeastTheStores => true,
-                Understands::Schema(understood) => understood >= self.schema,
-                Understands::OnlyAnOlderSchema => false,
-            },
-        }))
+        runs_build_in(self.tx, self.schema)
     }
+}
+
+fn runs_build_in(conn: &Connection, store_schema: i64) -> Result<Option<OpenRunsBuild>, Error> {
+    let Some(run) = schema::standing_run(conn)? else {
+        return Ok(None);
+    };
+    let Some(hex) = run.build else {
+        return Ok(None);
+    };
+    let build = os::Build::parse(&hex).ok_or(Error::Corrupt {
+        table: "run",
+        id: run.id,
+        column: "build",
+        value: hex,
+    })?;
+    Ok(Some(OpenRunsBuild {
+        run: run.id,
+        build,
+        store_schema,
+        opens_the_store: match run.understands {
+            Understands::AtLeastTheStores => true,
+            Understands::Schema(understood) => understood >= store_schema,
+            Understands::OnlyAnOlderSchema => false,
+        },
+    }))
 }
 
 fn state_dir_of(path: &Path) -> PathBuf {

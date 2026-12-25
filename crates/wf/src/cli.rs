@@ -53,7 +53,7 @@ pub use self::run_args::*;
 pub use self::run_check_args::*;
 pub use self::schedule_command::*;
 pub use self::settings_command::*;
-pub use self::stand_in::STAND_IN;
+pub use self::stand_in::{FOR_ITS_RUN, STAND_IN, StandInArgs};
 pub use self::submit_outcome::*;
 pub use self::tracker_command::*;
 pub use self::view_args::*;
@@ -223,7 +223,7 @@ pub enum FactoryCommand {
     Mcp(McpArgs),
     #[command(
         about = "Put the factory's command on the PATH: a shim at ~/.local/bin/<factory> that builds and runs the factory from the checkout you run it in",
-        after_help = "The shim runs cargo run --release on the factory's manifest at the top of the git checkout you stand in, main or any worktree, so it runs that checkout's factory and is never stale; the first run in a checkout builds it. While a build takes longer than two seconds, the shim says so in one line on stderr. When the checkout does not compile, down and the commands that only read what is recorded, such as status, news, job list and log, run from the newest build that can open the state, of this checkout, the main checkout or a run's copy, after one line on stderr that names the build and its commit; every other command, the factory's own among them, fails with the compiler's errors. On a branch that git remembers as a stranger's, as gh pr checkout leaves one, on a detached commit no branch of the project holds, and where git cannot tell, it neither builds nor starts what lies there: it runs the main checkout's build if that checkout is on the project's own code, else a run's copy, else it stops, says whose code it is and names the one command that runs it on purpose. With --running as its first word it builds nothing and starts the newest copy that a run of the main checkout keeps, for whoever looks after a run. Outside a checkout of the factory's repo it fails and says so. install refuses to replace a file at that path that is not this factory's shim, and says when ~/.local/bin is not on the PATH. The factory says how it is built with .built_from(manifest, binary); its name is the command's. Run up from the main checkout: the lanes work the main checkout and keep the wf build up ran from. The shim tells the factory which checkout it built from in WF_BUILT_FROM, so up refuses a worktree's build wherever cargo puts it. Run install again to give an older shim all this."
+        after_help = "The shim runs cargo run --release on the factory's manifest at the top of the git checkout you stand in, main or any worktree, so it runs that checkout's factory and is never stale; the first run in a checkout builds it. While a run is open whose state the checkout's build could not open, as after a change with another store version is pulled, the commands that read the state or act on the run, such as status, news, down, hold and tracker, run from the run's own build at once, with no build first and one line on stderr that says so; up still runs from the checkout. While a build takes longer than two seconds, the shim says so in one line on stderr. When the checkout does not compile, down and the commands that only read what is recorded, such as status, news, job list and log, run from the newest build that can open the state, of this checkout, the main checkout or a run's copy, after one line on stderr that names the build and its commit; every other command, the factory's own among them, fails with the compiler's errors. On a branch that git remembers as a stranger's, as gh pr checkout leaves one, on a detached commit no branch of the project holds, and where git cannot tell, it neither builds nor starts what lies there: it runs the main checkout's build if that checkout is on the project's own code, else a run's copy, else it stops, says whose code it is and names the one command that runs it on purpose. With --running as its first word it builds nothing and starts the newest copy that a run of the main checkout keeps, for whoever looks after a run. Outside a checkout of the factory's repo it fails and says so. install refuses to replace a file at that path that is not this factory's shim, and says when ~/.local/bin is not on the PATH. The factory says how it is built with .built_from(manifest, binary); its name is the command's. Run up from the main checkout: the lanes work the main checkout and keep the wf build up ran from. The shim tells the factory which checkout it built from in WF_BUILT_FROM, so up refuses a worktree's build wherever cargo puts it. Run install again to give an older shim all this."
     )]
     Install,
     #[command(
@@ -488,16 +488,14 @@ pub enum FactoryCommand {
         about = "Say on one line that this build runs a command in place of a checkout that does not compile, or fail when the command needs the checkout's own code or this build cannot open the state",
         after_help = "Asked by the shim install writes, not by hand. It changes nothing."
     )]
-    StandIn {
-        #[arg(help = "The top of the checkout that does not compile")]
-        checkout: std::path::PathBuf,
-        #[arg(
-            last = true,
-            value_name = "COMMAND",
-            help = "The command as it was typed after the factory's name"
-        )]
-        words: Vec<String>,
-    },
+    StandIn(StandInArgs),
+    #[command(
+        hide = true,
+        name = FOR_ITS_RUN,
+        about = "Say on one line that this build, which the open run is on, runs a command in place of a checkout whose build could not open the state, or fail when it does not",
+        after_help = "Asked by the shim install writes before it builds the checkout, not by hand. It changes nothing."
+    )]
+    AnswersForItsRun(StandInArgs),
     #[command(flatten)]
     Wf(Command),
 }

@@ -183,7 +183,7 @@ no_state_is_there_yet() {
 }
 
 opens_the_state() {
-  "$1" job list </dev/null >/dev/null 2>&1 || no_state_is_there_yet
+  WF_ANSWERS_ITSELF=1 "$1" job list </dev/null >/dev/null 2>&1 || no_state_is_there_yet
 }
 
 build() {
@@ -193,7 +193,7 @@ build() {
   if {
     export CARGO_TERM_COLOR=never
     cargo build --release --manifest-path crates/harness/Cargo.toml --bin wfactory -q &&
-      { cargo run -q --release --manifest-path crates/harness/Cargo.toml --bin wfactory -- job list >/dev/null || no_state_is_there_yet; }
+      { WF_ANSWERS_ITSELF=1 cargo run -q --release --manifest-path crates/harness/Cargo.toml --bin wfactory -- job list >/dev/null || no_state_is_there_yet; }
   } </dev/null >"$kept/log" 2>&1 9>&-; then
     echo built >"$kept/outcome"
   else

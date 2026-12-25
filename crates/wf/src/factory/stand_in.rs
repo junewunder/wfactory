@@ -11,7 +11,7 @@ use crate::output::Render;
 
 #[derive(Debug, Serialize)]
 pub(super) struct StandsIn {
-    says: String,
+    pub(super) says: String,
 }
 
 impl Render for StandsIn {
@@ -21,15 +21,20 @@ impl Render for StandsIn {
 }
 
 impl Factory {
-    pub(super) fn stands_in(&self, checkout: &Path, words: &[String]) -> anyhow::Result<StandsIn> {
-        let said = lane::shell_join(words);
+    pub(super) fn wfs_own_command_in(&self, words: &[String]) -> anyhow::Result<FactoryCli> {
         let matches = self.read_words(words)?;
         if self.is_its_own_command(&matches) {
             anyhow::bail!(
-                "{said} is the factory's own command, and wf cannot tell whether it only reads"
+                "{} is the factory's own command, and wf cannot tell whether it only reads",
+                lane::shell_join(words)
             );
         }
-        let cli = FactoryCli::from_arg_matches(&matches)?;
+        Ok(FactoryCli::from_arg_matches(&matches)?)
+    }
+
+    pub(super) fn stands_in(&self, checkout: &Path, words: &[String]) -> anyhow::Result<StandsIn> {
+        let said = lane::shell_join(words);
+        let cli = self.wfs_own_command_in(words)?;
         if !cli.command.may_run_from_an_older_build() {
             anyhow::bail!("{said} runs only from a build of the checkout as it is");
         }
