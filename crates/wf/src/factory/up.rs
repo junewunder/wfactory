@@ -158,6 +158,7 @@ impl Factory {
             },
             kinds: by_kind.then_some(kinds),
             until,
+            hours: args.hours.unwrap_or_default(),
             only,
             grace: args.grace,
             stack_lander: args.stack_lander,

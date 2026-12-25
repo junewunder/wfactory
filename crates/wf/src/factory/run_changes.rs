@@ -49,10 +49,10 @@ pub(super) fn grant(
     Ok(ExitCode::SUCCESS)
 }
 
-fn open_run(state_dir: &Path, now: Timestamp) -> anyhow::Result<tracker::RunId> {
+fn open_run(state_dir: &Path, now: Timestamp) -> anyhow::Result<tracker::Run> {
     let mut store = open_store(state_dir, now)?;
     let run = tracker::Runs::new(&mut store).open_run()?;
-    Ok(run.ok_or(tracker::Error::NoOpenRun)?.id)
+    Ok(run.ok_or(tracker::Error::NoOpenRun)?)
 }
 
 pub(super) fn hold(
@@ -68,7 +68,7 @@ pub(super) fn hold(
         .length
         .map(|length| now.checked_add(length))
         .transpose()?;
-    let held = lane::hold_by_hand(state_dir, run, acting, until, now)?;
+    let held = lane::hold_by_hand(state_dir, run.id, acting, until, now)?;
     out.show(&crate::up::Held(held))?;
     Ok(ExitCode::SUCCESS)
 }
@@ -81,11 +81,12 @@ pub(super) fn go_on(
 ) -> anyhow::Result<ExitCode> {
     let now = clock();
     let run = open_run(state_dir, now)?;
-    let ended = lane::go_on(state_dir, run, acting, now)?;
-    let holds = lane::claim_holds(state_dir, Some(run), now);
+    let ended = lane::go_on(state_dir, run.id, acting, now)?;
+    let holds = lane::claim_holds(state_dir, Some(&run), now, &jiff::tz::TimeZone::system());
     out.show(&crate::up::GoneOn {
         ended,
         still_held: holds.by_up,
+        outside_hours: holds.by_hours,
     })?;
     Ok(ExitCode::SUCCESS)
 }

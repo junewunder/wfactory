@@ -355,7 +355,12 @@ fn logged(dir: &Path, words: &[&str]) -> (anyhow::Result<()>, Vec<Value>) {
 fn everything(dir: &Path) -> String {
     let mut store = open_store(&dir.join("state"), now()).unwrap();
     let run = Runs::new(&mut store).open_run().unwrap();
-    let holds = lane::claim_holds(&dir.join("state"), run.as_ref().map(|run| run.id), now());
+    let holds = lane::claim_holds(
+        &dir.join("state"),
+        run.as_ref(),
+        now(),
+        &jiff::tz::TimeZone::UTC,
+    );
     let settings = Runs::new(&mut store).settings().unwrap();
     let tracker = Tracker::new(&mut store);
     format!(

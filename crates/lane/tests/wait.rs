@@ -1042,3 +1042,124 @@ fn while_two_holds_stand_a_lane_claims_nothing_new_and_again_once_neither_does()
         "claims go on {waited:#} after the hold's length"
     );
 }
+
+fn claims_by_the_wall_clock(zone: &str, hours: &str, midnight: jiff::civil::Date) -> Vec<String> {
+    let zone = jiff::tz::TimeZone::get(zone).unwrap();
+    let start = midnight
+        .to_zoned_datetime(zone.clone())
+        .unwrap()
+        .timestamp();
+    let clock = lane::VirtualClock::new(start).in_zone(zone.clone());
+    let harness = Harness::at(start);
+    let up = tracker::Up {
+        lanes: Some(1),
+        hours: tracker::ClaimHours::Within(hours.parse().unwrap()),
+        ..tracker::Up::default()
+    };
+    let run = tracker::Runs::new(&mut harness.store())
+        .up(&up, start)
+        .unwrap()
+        .run;
+    let mut claims = Vec::new();
+    add(&harness, "always one more", "finisher", None);
+    while clock.now() < start + SignedDuration::from_hours(48) {
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.clock = &clock;
+        setup.settings.holder = String::from("lane-1");
+        setup.settings.run = Some(run.id);
+        if !lane::work(&mut setup, &programs(), Mode::Once)
+            .unwrap()
+            .is_empty()
+        {
+            let at = clock.now().to_zoned_datetime(zone.clone());
+            claims.push(at.strftime("%d %H:%M").to_string());
+            add(&harness, "always one more", "finisher", None);
+        }
+        clock.advance(SignedDuration::from_mins(30));
+    }
+    let open = tracker::Runs::new(&mut harness.store()).open_run().unwrap();
+    assert_eq!(open, Some(run), "one run covers both nights");
+    claims
+}
+
+fn every_half_hour(day: i8, from: i8, until: i8) -> impl Iterator<Item = String> {
+    (from..until)
+        .flat_map(move |hour| ["00", "30"].map(|minute| format!("{day:02} {hour:02}:{minute}")))
+}
+
+#[test]
+fn over_two_days_a_lane_claims_only_within_the_hours_of_its_run_on_both_sides_of_midnight() {
+    let first = jiff::civil::date(2026, 12, 1);
+    let expected: Vec<String> = every_half_hour(1, 0, 8)
+        .chain(every_half_hour(1, 22, 24))
+        .chain(every_half_hour(2, 0, 8))
+        .chain(every_half_hour(2, 22, 24))
+        .collect();
+    assert_eq!(
+        claims_by_the_wall_clock("UTC", "22:00-08:00", first),
+        expected
+    );
+}
+
+#[test]
+fn on_the_days_the_clocks_change_a_lane_claims_and_stops_at_the_wall_clock_times() {
+    for (first, night_hours) in [
+        (jiff::civil::date(2026, 3, 28), 7),
+        (jiff::civil::date(2026, 10, 24), 9),
+    ] {
+        let claims = claims_by_the_wall_clock("Europe/Berlin", "22:00-08:00", first);
+        let (day, next) = (first.day(), first.day() + 1);
+        let evening = format!("{day:02} 22:00");
+        let night = claims.iter().position(|at| *at == evening).unwrap();
+        assert_eq!(night, 16, "nothing between 08:00 and 22:00: {claims:?}");
+        let morning = claims
+            .iter()
+            .position(|at| *at == format!("{next:02} 07:30"))
+            .unwrap();
+        assert_eq!(morning + 1 - night, 2 * (2 + night_hours));
+        assert_eq!(claims[morning + 1], format!("{next:02} 22:00"));
+    }
+}
+
+#[test]
+fn a_stop_time_within_the_hours_still_ends_the_claims_of_the_run() {
+    let start = jiff::civil::date(2026, 12, 1)
+        .at(22, 0, 0, 0)
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .unwrap()
+        .timestamp();
+    let harness = Harness::at(start);
+    let up = tracker::Up {
+        lanes: Some(1),
+        hours: tracker::ClaimHours::Within("22:00-08:00".parse().unwrap()),
+        until: tracker::StopTime::At(start + SignedDuration::from_hours(3)),
+        ..tracker::Up::default()
+    };
+    let run = tracker::Runs::new(&mut harness.store())
+        .up(&up, start)
+        .unwrap()
+        .run;
+    let works = || {
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.settings.holder = String::from("lane-1");
+        setup.settings.run = Some(run.id);
+        lane::work(&mut setup, &programs(), Mode::UntilEmpty).unwrap()
+    };
+    add(&harness, "before the stop time", "finisher", None);
+    assert_eq!(works().len(), 1);
+    harness.clock.advance(SignedDuration::from_hours(3));
+    let late = add(&harness, "after the stop time", "finisher", None);
+    assert!(works().is_empty());
+    assert_eq!(state(&harness, late), (State::Queued, 0));
+    assert_eq!(
+        harness.clock.now(),
+        start + SignedDuration::from_hours(3),
+        "the lane leaves at once and waits for no later hours"
+    );
+    assert_eq!(
+        run.stops_claiming(1, harness.clock.now()),
+        Some(tracker::StopsClaiming::StopTime)
+    );
+}

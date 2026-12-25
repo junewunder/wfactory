@@ -10,7 +10,7 @@ use rusqlite::{OptionalExtension, params};
 use store::Store;
 use tracker::{Claim, LaneWaits, Resume, Tracker, Unit, UnitId, Wait, WaitsOn};
 
-use crate::claim_hold::{ClaimHolds, HELD_RELOOK, claim_holds};
+use crate::claim_hold::{ClaimHolds, claim_holds};
 use crate::git::Git;
 use crate::issues::{Listed, PassedOver};
 use crate::left_behind::{
@@ -807,7 +807,12 @@ fn claimable_under_a_hold(
     now: Timestamp,
 ) -> Result<Option<UnderAHold>, Error> {
     let open_run = tracker::Runs::new(setup.store).open_run()?;
-    let holds = claim_holds(&setup.state_dir, open_run.map(|run| run.id), now);
+    let holds = claim_holds(
+        &setup.state_dir,
+        open_run.as_ref(),
+        now,
+        &setup.clock.zone(),
+    );
     if !holds.any() {
         return Ok(None);
     }
@@ -817,7 +822,7 @@ fn claimable_under_a_hold(
         let awaited = tracker.queued_for_work_in_flight(now)?;
         claimable.retain(|unit| awaited.contains(unit));
     }
-    if holds.by_hand.is_some() {
+    if holds.by_hand.is_some() || holds.by_hours.is_some() {
         let started = tracker.queued_and_started_before(now)?;
         claimable.retain(|unit| started.contains(unit));
     }
@@ -838,7 +843,7 @@ fn waits_out_the_hold(setup: &mut Setup<'_>, holds: &ClaimHolds, mode: Mode) -> 
     let wait = match mode {
         Mode::Once => return false,
         Mode::UntilEmpty => setup.settings.poll,
-        Mode::Forever { idle } => idle.min(HELD_RELOOK),
+        Mode::Forever { idle } => holds.look_again_after(idle, setup.clock.now()),
     };
     poll_after(setup, wait);
     true

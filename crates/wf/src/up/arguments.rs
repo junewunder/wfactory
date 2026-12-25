@@ -14,6 +14,7 @@ pub enum Until {
 }
 
 pub const NO_STOP_TIME: &str = "none";
+pub const NO_HOURS: &str = "none";
 
 pub fn parse_until(text: &str) -> Result<Until, String> {
     if text == NO_STOP_TIME {
@@ -24,6 +25,15 @@ pub fn parse_until(text: &str) -> Result<Until, String> {
             "{text:?} is not a stop time: give a time of day such as 07:30, a date and time such as 2026-12-10T07:30, a length such as 8h, or none"
         )
     })
+}
+
+pub fn parse_hours(text: &str) -> Result<tracker::ClaimHours, String> {
+    if text == NO_HOURS {
+        return Ok(tracker::ClaimHours::AllDay);
+    }
+    text.parse()
+        .map(tracker::ClaimHours::Within)
+        .map_err(|why| format!("{why}, or none to claim all day"))
 }
 
 pub fn parse_planned_time(text: &str) -> Result<Until, String> {

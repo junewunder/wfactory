@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use strum::{Display, EnumIter, EnumString};
 
 use crate::runs::load;
-use crate::{Acting, Error, Run, RunId, Runs};
+use crate::{Acting, Error, Hours, Run, RunId, Runs};
 
 const GRANT_KEY_PREFIX: &str = "grant/";
 
@@ -38,7 +38,7 @@ impl Grantable {
             Grantable::Drop => "drop a unit",
             Grantable::LaterStop => "move the stop time later or clear it",
             Grantable::WiderRun => {
-                "change the run's --only or --kind, or add lanes past the ones its --kind named"
+                "change the run's --only or --kind, change or drop its --hours, or add lanes past the ones its --kind named"
             }
         }
     }
@@ -135,7 +135,7 @@ pub(crate) fn drop_grants_used(
 
 pub(crate) fn needed_to_change(
     run: &Run,
-    until: Option<Timestamp>,
+    (until, hours): (Option<Timestamp>, Option<Hours>),
     only: &[String],
     kinds: &[String],
     lanes: u32,
@@ -146,8 +146,11 @@ pub(crate) fn needed_to_change(
     let labels = |only: &[String]| only.iter().cloned().collect::<BTreeSet<_>>();
     let adds_a_lane_of_no_named_kind =
         !run.kinds.is_empty() && lanes > run.lanes && run.kind_of(lanes).is_none();
-    let takes_other_work =
-        labels(&run.only) != labels(only) || run.kinds != kinds || adds_a_lane_of_no_named_kind;
+    let claims_at_other_hours = run.hours.is_some() && run.hours != hours;
+    let takes_other_work = labels(&run.only) != labels(only)
+        || run.kinds != kinds
+        || adds_a_lane_of_no_named_kind
+        || claims_at_other_hours;
     [
         stops_later.then_some(Grantable::LaterStop),
         takes_other_work.then_some(Grantable::WiderRun),
