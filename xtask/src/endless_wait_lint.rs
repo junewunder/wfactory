@@ -122,7 +122,7 @@ pub fn endless_waits(source: &str, whole_file_is_tests: bool) -> Vec<usize> {
         .collect()
 }
 
-fn is_only_for_tests(relative: &Path) -> bool {
+pub fn is_only_for_tests(relative: &Path) -> bool {
     let of_a_crate = relative.components().nth(1);
     is_test_file(relative)
         || of_a_crate

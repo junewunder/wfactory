@@ -3,7 +3,6 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use lane::{Clock, LanderSettled, Mode, Settings, Setup};
-use os::Systemd;
 use serde::Serialize;
 
 use super::{Factory, SystemClock};
@@ -27,12 +26,12 @@ impl Factory {
         let root = crate::logging::main_checkout().context(
             "a lander works the main git checkout of the directory it runs in, even from one of its worktrees",
         )?;
-        let os = Systemd::new();
+        let os = os::job_runner();
         let clock = SystemClock;
         let mut store = open_store(state_dir, clock.now())?;
         let mut setup = Setup {
             store: &mut store,
-            os: &os,
+            os: &*os,
             clock: &clock,
             worker: &**self.worker,
             named_workers: self.named_workers.clone(),

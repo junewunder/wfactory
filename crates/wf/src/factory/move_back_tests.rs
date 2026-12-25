@@ -677,6 +677,7 @@ fn a_keeper_that_cannot_be_installed_leaves_the_move_to_be_finished_by_the_same_
     let world = World::moved_with_work_done_since();
     world.os.refuse_service_once_installed(|call| {
         matches!(call, Call::InstallService(_)).then(|| Unreachable {
+            runner: os::SERVICE_MANAGER,
             why: String::from("systemctl timed out"),
         })
     });

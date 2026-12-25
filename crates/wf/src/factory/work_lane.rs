@@ -3,7 +3,6 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use lane::{Clock, Mode, Outcome, Settings, Settled, Setup, Stop};
-use os::Systemd;
 use serde::Serialize;
 use tracker::Tracker;
 
@@ -32,7 +31,7 @@ impl Factory {
         }
         let exe = Factory::exe()?;
         let submit = vec![exe.clone(), String::from("submit")];
-        let os = Systemd::new();
+        let os = os::job_runner();
         let clock = SystemClock;
         let mut store = open_store(state_dir, clock.now())?;
         let repo = self.repo(root);
@@ -64,7 +63,7 @@ impl Factory {
         };
         let mut setup = Setup {
             store: &mut store,
-            os: &os,
+            os: &*os,
             clock: &clock,
             worker: &**self.worker,
             named_workers: self.named_workers.clone(),

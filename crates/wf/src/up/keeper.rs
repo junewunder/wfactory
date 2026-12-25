@@ -374,6 +374,7 @@ mod tests {
         let (_, asked) = forgets_failed_starts_at(&os::Build::of(b"first"), |ran_for| {
             if ran_for < SignedDuration::from_mins(20) {
                 return Err(os::Unreachable {
+                    runner: os::SERVICE_MANAGER,
                     why: String::from("no answer"),
                 });
             }

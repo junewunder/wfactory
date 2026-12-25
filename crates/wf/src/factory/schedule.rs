@@ -21,7 +21,7 @@ fn back_up_on_schedule(
         let root = crate::logging::main_checkout()?;
         Backup {
             factory,
-            os: &os::Systemd::new(),
+            os: &*os::job_runner(),
             state_dir,
             root: &root,
             into: &root.join(into),

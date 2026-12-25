@@ -170,7 +170,8 @@ impl<'a> AsksBriefly<'a> {
     ) -> T {
         if !self.has_time_left() {
             let why = format!(
-                "the service manager took over {:?} to answer, so it was asked no more",
+                "{} took over {:?} to answer, so it was asked no more",
+                self.os.runner_name(),
                 self.limit
             );
             self.unread.borrow_mut().get_or_insert_with(|| why.clone());
@@ -190,12 +191,33 @@ impl<'a> AsksBriefly<'a> {
         self.asked(
             ask,
             |answer| answer.as_ref().err().map(|error| error.why.clone()),
-            |why| Err(Unreachable { why }),
+            |why| {
+                Err(Unreachable {
+                    runner: self.os.runner_name(),
+                    why,
+                })
+            },
         )
     }
 }
 
 impl Os for AsksBriefly<'_> {
+    fn runner_name(&self) -> &'static str {
+        self.os.runner_name()
+    }
+
+    fn job_of_process(&self, pid: u32) -> Option<JobName> {
+        self.os.job_of_process(pid)
+    }
+
+    fn admits(&self) -> &os::Admits {
+        self.os.admits()
+    }
+
+    fn memory_total(&self) -> Memory {
+        self.os.memory_total()
+    }
+
     fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
         self.os.start(spec)
     }

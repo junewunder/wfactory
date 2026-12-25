@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use jobs::{Jobs, LastChange, Limit, MachineLimits, Policy, Room, bytes_in_words};
-use os::{JobName, Memory, Systemd};
+use os::{JobName, Memory};
 use serde::Serialize;
 use tracker::{Acting, LimitChanged, OwnerAction, log_limit_changed};
 
@@ -139,14 +139,14 @@ fn shown(
             .filter_map(|limit| limit.parse().ok())
             .filter(|limit: &Limit| limit.value_in(&limits).is_none()),
     );
-    let os = Systemd::new();
+    let os = os::job_runner();
     let mut store = open_store(state_dir, now)?;
     let policy = Policy {
         memory_reserve,
         machine_file: Some(file.to_path_buf()),
         ..Policy::default()
     };
-    let room = Jobs::new(&mut store, &os).with_policy(policy).room(now)?;
+    let room = Jobs::new(&mut store, &*os).with_policy(policy).room(now)?;
     let limits = named
         .into_iter()
         .map(|limit| {

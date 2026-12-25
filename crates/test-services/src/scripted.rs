@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use os::{
-    ADMISSION_WAIT, Admission, Cores, Disk, ForgetError, Gate, HeldFolder, HeldPeak, InLine,
-    InstallError, Installed, JobName, JobSpec, Lingering, Memory, NotAdmitted, Observed, Os,
-    Promised, Reserved, Service, StartError, TimedCommand, Unreachable, WithFiles, fence_refusal,
-    systemd_unit_env, systemd_unit_text,
+    ADMISSION_WAIT, Admission, Admits, Cores, Disk, ForgetError, Gate, HeldFolder, HeldPeak,
+    InLine, InstallError, Installed, JobName, JobSpec, Lingering, Memory, NotAdmitted, Observed,
+    Os, Promised, Reserved, SERVICE_MANAGER, Service, StartError, TimedCommand, Unreachable,
+    WithFiles, fence_refusal, systemd_unit_env, systemd_unit_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +91,9 @@ struct Script {
     timers: BTreeMap<JobName, TimedCommand>,
     lingering: Option<Lingering>,
     other_factories_unnamed: bool,
+    jobs_of_processes: BTreeMap<u32, JobName>,
+    environment: Option<BTreeMap<String, String>>,
+    memory_total: Option<Memory>,
 }
 
 impl Default for Script {
@@ -117,6 +120,9 @@ impl Default for Script {
             timers: BTreeMap::new(),
             lingering: None,
             other_factories_unnamed: false,
+            jobs_of_processes: BTreeMap::new(),
+            environment: None,
+            memory_total: None,
             started: BTreeMap::new(),
             hooks: Hooks {
                 before_start: None,
@@ -133,13 +139,42 @@ impl Default for Script {
 #[derive(Clone)]
 pub struct SavedScript(Script);
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Scripted {
+    runner_name: &'static str,
+    admits: Admits,
     script: Mutex<Script>,
     gate: Arc<Gate>,
 }
 
+impl Default for Scripted {
+    fn default() -> Scripted {
+        Scripted::called(SERVICE_MANAGER)
+    }
+}
+
 impl Scripted {
+    pub fn called(runner_name: &'static str) -> Scripted {
+        Scripted {
+            runner_name,
+            admits: Admits::WithTheMachine,
+            script: Mutex::default(),
+            gate: Arc::default(),
+        }
+    }
+
+    pub fn set_job_of_process(&self, pid: u32, name: &JobName) {
+        self.script().jobs_of_processes.insert(pid, name.clone());
+    }
+
+    pub fn set_environment(&self, environment: BTreeMap<String, String>) {
+        self.script().environment = Some(environment);
+    }
+
+    pub fn set_memory_total(&self, memory: Memory) {
+        self.script().memory_total = Some(memory);
+    }
+
     pub fn unname_other_factories(&self) {
         self.script().other_factories_unnamed = true;
     }
@@ -324,13 +359,47 @@ impl Scripted {
         let mut script = self.script();
         script.calls.push(call);
         match &script.unreachable {
-            Some(why) => Err(Unreachable { why: why.clone() }),
+            Some(why) => Err(Unreachable {
+                runner: self.runner_name,
+                why: why.clone(),
+            }),
             None => Ok(script),
         }
     }
 }
 
 impl Os for Scripted {
+    fn runner_name(&self) -> &'static str {
+        self.runner_name
+    }
+
+    fn job_of_process(&self, pid: u32) -> Option<JobName> {
+        self.script().jobs_of_processes.get(&pid).cloned()
+    }
+
+    fn environment(&self) -> Result<BTreeMap<String, String>, Unreachable> {
+        self.script()
+            .environment
+            .clone()
+            .ok_or_else(|| Unreachable {
+                runner: self.runner_name,
+                why: format!("{NOT_SCRIPTED} which environment a job starts into"),
+            })
+    }
+
+    fn admits(&self) -> &Admits {
+        &self.admits
+    }
+
+    fn memory_total(&self) -> Memory {
+        self.script()
+            .memory_total
+            .clone()
+            .unwrap_or_else(|| Memory::Unknown {
+                why: format!("{NOT_SCRIPTED} how much memory the machine has"),
+            })
+    }
+
     fn names_other_factories(&self) -> bool {
         !self.script().other_factories_unnamed
     }
@@ -362,6 +431,7 @@ impl Os for Scripted {
                 .or_else(|| fence_refusal(spec))
         {
             return Err(StartError::SandboxRefused {
+                runner: os::SERVICE_MANAGER,
                 name: spec.name.clone(),
                 message: why,
             });
@@ -384,7 +454,7 @@ impl Os for Scripted {
 
     fn observe(&self, name: &JobName) -> Observed {
         match self.record(Call::Observe(name.clone())) {
-            Err(Unreachable { why }) => Observed::Unknown { why },
+            Err(Unreachable { why, .. }) => Observed::Unknown { why },
             Ok(mut script) => {
                 if let Some(next) = script.planned.get_mut(name).and_then(VecDeque::pop_front) {
                     script.seen.insert(name.clone(), next);
@@ -405,7 +475,7 @@ impl Os for Scripted {
     fn forget(&self, name: &JobName, stop_timeout: Option<Duration>) -> Result<(), ForgetError> {
         let mut script = self
             .record(Call::Forget(name.clone(), stop_timeout))
-            .map_err(|Unreachable { why }| ForgetError::NoAnswer { why })?;
+            .map_err(|Unreachable { runner, why }| ForgetError::NoAnswer { runner, why })?;
         script.seen.remove(name);
         script.planned.remove(name);
         script.peaks.remove(name);
@@ -426,7 +496,7 @@ impl Os for Scripted {
 
     fn memory_available(&self) -> Memory {
         match self.record(Call::MemoryAvailable) {
-            Err(Unreachable { why }) => Memory::Unknown { why },
+            Err(Unreachable { why, .. }) => Memory::Unknown { why },
             Ok(script) => script.available.clone().unwrap_or_else(|| Memory::Unknown {
                 why: format!("{NOT_SCRIPTED} how much memory is available"),
             }),
@@ -448,7 +518,7 @@ impl Os for Scripted {
 
     fn cores(&self) -> Cores {
         match self.record(Call::Cores) {
-            Err(Unreachable { why }) => Cores::Unknown { why },
+            Err(Unreachable { why, .. }) => Cores::Unknown { why },
             Ok(script) => script.cores.clone().unwrap_or_else(|| Cores::Unknown {
                 why: format!("{NOT_SCRIPTED} how many cores there are or how busy they are"),
             }),
@@ -522,7 +592,7 @@ impl Os for Scripted {
 
     fn lingering(&self) -> Lingering {
         match self.record(Call::Lingering) {
-            Err(Unreachable { why }) => Lingering::Unknown { why },
+            Err(Unreachable { why, .. }) => Lingering::Unknown { why },
             Ok(script) => script
                 .lingering
                 .clone()
@@ -534,7 +604,7 @@ impl Os for Scripted {
 
     fn memory_held(&self, name: &JobName) -> Memory {
         match self.record(Call::MemoryHeld(name.clone())) {
-            Err(Unreachable { why }) => Memory::Unknown { why },
+            Err(Unreachable { why, .. }) => Memory::Unknown { why },
             Ok(script) => script
                 .held
                 .get(name)
@@ -663,6 +733,30 @@ mod tests {
             time_limit: None,
             sandbox: None,
         }
+    }
+
+    #[test]
+    fn each_error_of_a_runner_names_it_as_it_calls_itself() {
+        let os = Scripted::called("the supervisor");
+        os.unreachable("jammed");
+        let name = JobName::new("wf-1-1").unwrap();
+        assert_eq!(
+            os.stop(&name).unwrap_err().to_string(),
+            "the supervisor could not be asked: jammed"
+        );
+        assert_eq!(
+            os.forget(&name, None).unwrap_err().to_string(),
+            "the supervisor gave no answer: jammed"
+        );
+        let refused = StartError::Refused {
+            runner: os.runner_name(),
+            name,
+            message: String::from("full"),
+        };
+        assert_eq!(
+            refused.to_string(),
+            "the supervisor refused to start wf-1-1: full"
+        );
     }
 
     #[test]
@@ -796,6 +890,7 @@ mod tests {
         let os = Scripted::new();
         let job = spec("wf-a-1");
         let refused = StartError::Refused {
+            runner: os::SERVICE_MANAGER,
             name: job.name.clone(),
             message: String::from("no"),
         };
@@ -804,12 +899,14 @@ mod tests {
         os.unreachable("jammed");
         assert!(matches!(os.observe(&job.name), Observed::Unknown { why } if why == "jammed"));
         let jammed = Unreachable {
+            runner: os::SERVICE_MANAGER,
             why: String::from("jammed"),
         };
         assert_eq!(os.stop(&job.name), Err(jammed.clone()));
         assert_eq!(
             os.forget(&job.name, None),
             Err(ForgetError::NoAnswer {
+                runner: os::SERVICE_MANAGER,
                 why: String::from("jammed")
             })
         );
@@ -834,6 +931,7 @@ mod tests {
         assert_eq!(
             os.start(&fenced),
             Err(StartError::SandboxRefused {
+                runner: os::SERVICE_MANAGER,
                 name: fenced.name.clone(),
                 message: String::from("no user namespaces"),
             })

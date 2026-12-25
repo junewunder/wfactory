@@ -132,10 +132,12 @@ fn a_session_its_provider_never_served_leaves_the_message_in_the_prompt_after_it
 #[test]
 fn a_session_whose_start_is_refused_or_never_asked_for_leaves_the_message_in_the_prompt_after_it() {
     let refused = |spec: &JobSpec| StartError::Refused {
+        runner: os::SERVICE_MANAGER,
         name: spec.name.clone(),
         message: String::from("no such slice"),
     };
     let not_asked = |spec: &JobSpec| StartError::NotAsked {
+        runner: os::SERVICE_MANAGER,
         name: spec.name.clone(),
         message: String::from("cannot run systemd-run"),
     };

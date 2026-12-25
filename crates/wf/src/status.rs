@@ -1695,7 +1695,7 @@ fn flock_holders(lock: &std::path::Path, key: &str) -> os::FlockHolders {
 }
 
 fn job_of_process(store: &mut Store, os: &dyn Os, pid: u32) -> anyhow::Result<Option<i64>> {
-    let Some(name) = os::read_job_of_process(pid) else {
+    let Some(name) = os.job_of_process(pid) else {
         return Ok(None);
     };
     Ok(jobs::Jobs::new(store, os)
