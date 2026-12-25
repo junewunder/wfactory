@@ -35,7 +35,7 @@ pub enum Error {
     #[error("{0}")]
     Moved(crate::Moved),
     #[error(
-        "the state database is at schema version {found}, and run {run} is open on {}. This wf build understands schema {supported}: opening the database would migrate it, and the run's wf build could not open it again. Nothing was changed. Either run up from this wf build, which migrates the database and moves the run onto this build, or set WF_STATE_DIR to another directory to use this wf build on a state of its own",
+        "the state database is at schema version {found}, and run {run} is open on {}. This wf build understands schema {supported}: opening the database would migrate it, and the run's wf build could not open it again. Nothing was changed. Either run up from this wf build, which migrates the database and moves the run onto this build, or set WF_STATE_DIR to another directory to use this wf build on a state of its own. A build from a branch that has not landed belongs on a state of its own in any case: its migration can take the number another gets when it lands",
         .build.as_deref().map_or_else(|| String::from("a wf build it does not name"), |build| format!("wf build {build}"))
     )]
     RunOnAnotherBuild {

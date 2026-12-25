@@ -95,7 +95,7 @@ pub struct UpArgs {
         num_args = 0..=1,
         require_equals = true,
         default_missing_value = "true",
-        help = "Keep the factory's stack lander with this run, which lands the finished pull requests of every machine: give it to one machine's run only, as a second would gate the same work again and land nothing ungated. A new run keeps none unless told; an open run keeps its answer, and =false gives the job up once the gate running now is through. merge-here moves it from one machine to another"
+        help = "Keep the factory's stack lander with this run, which lands the finished pull requests of every machine: give it to one machine's run only, as a second would gate the same work again and land nothing ungated, and nothing refuses it. A new run keeps none unless told; an open run keeps its answer, and =false gives the job up once the gate running now is through. merge-here moves it from one machine to another"
     )]
     pub stack_lander: Option<bool>,
     #[arg(

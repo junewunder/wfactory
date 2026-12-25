@@ -1,0 +1,3 @@
+What it gives: More time for handlers and guards. What runs over is dropped, and a guard then lets the call through.
+Worth it for: guards that run git (before_tool, 0.5 s), together or guides where git status is slow (after_tool), and tells_the_person_what_was_checked in a large checkout (prompt_sent).
+Shortest call: .hook_limits(Limits { before_tool: SignedDuration::from_secs(3), ..Limits::default() })

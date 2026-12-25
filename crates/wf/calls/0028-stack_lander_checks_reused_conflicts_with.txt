@@ -1,0 +1,3 @@
+What it gives: A conflict solved before is solved the same way again and only checked.
+Worth it for: factories with stack_lander_settles_conflicts_with. It needs git 2.43; an older git solves nothing this way and says nothing, so the command settles each conflict anew.
+Shortest call: .stack_lander_checks_reused_conflicts_with(compiles())

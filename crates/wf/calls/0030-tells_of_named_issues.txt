@@ -1,0 +1,3 @@
+What it gives: Where an issue stands, told to a session when a person's prompt names it.
+Worth it for: factories with an issue lane whose people ask about issues a lane already has.
+Shortest call: .tells_of_named_issues()

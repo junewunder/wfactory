@@ -186,7 +186,7 @@ fn run_ask(arguments: Value, names: &[&str]) -> Result<RunAsk, String> {
 
 fn unit_checks_words(checks: &str) -> String {
     format!(
-        "Run a named check for the unit. {checks} If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, for any unit or in a session with none: then nothing starts and the answer names that run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. Never poll with sleep in Bash."
+        "Run a named check for the unit. {checks} If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, for any unit or in a session with none: then nothing starts and the answer names that run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. wf reads the files as the run starts and as you see it pass, so change none meanwhile. Never poll with sleep in Bash."
     )
 }
 

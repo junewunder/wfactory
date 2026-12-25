@@ -1,0 +1,3 @@
+What it gives: What needs the operator, sent by a function of yours until it answers Ok.
+Worth it for: runs nobody watches; crates/ntfy has a sender. Give yours a time limit under 30 seconds: one that answers later has its message sent again.
+Shortest call: .sends_messages_with(|message| send(&message.line))

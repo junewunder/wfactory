@@ -17,7 +17,7 @@ pub struct StatusArgs {
     #[arg(
         long,
         value_name = "FILE",
-        help = "Write the status to FILE as one HTML page in place of printing it, for a browser on a computer or a phone: what waits on the owner with each question's options, then lanes, what landed in the last day (or since --since), what is stuck and why, and the queue. The page loads nothing and changes nothing, and FILE is replaced whole"
+        help = "Write the status to FILE as one HTML page in place of printing it, for a browser on a computer or a phone: what waits on the owner with each question's options, then lanes, what landed in the last day (or since --since), what is stuck and why, and the queue. The page loads nothing and changes nothing, and FILE is replaced whole. To keep it fresh, have a function given to Factory::every run this command"
     )]
     pub page: Option<std::path::PathBuf>,
     #[arg(

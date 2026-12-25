@@ -676,7 +676,7 @@ pub enum Stop {
         hint: String,
     },
     #[error(
-        "step {seq} was begun by {began_by} and does not replay on wf build {build}, so it is handed back without counting: the journal has {journal}, this wf build asks for {program}"
+        "step {seq} was begun by {began_by} and does not replay on wf build {build}, so it is handed back without counting: the journal has {journal}, this wf build asks for {program}. A program that adds a reading takes it with cx.observe_unless_begun_without, and attempts begun without it go on"
     )]
     FromAnotherBuild {
         seq: u32,

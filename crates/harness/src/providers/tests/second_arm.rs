@@ -239,4 +239,8 @@ fn a_fix_under_the_second_arm_is_told_the_issue_it_must_read() {
         ),
         "{fix}"
     );
+    assert!(
+        fix.contains(crate::settle_conflict::GUIDE_CONFLICT),
+        "A session that settles a conflict in docs/harness.md must hear when to drop a paragraph: {fix}"
+    );
 }

@@ -628,7 +628,7 @@ fn a_conflict_waits_while_a_stack_lander_settles_conflicts_and_goes_to_the_lane_
 fn a_conflict_goes_to_the_lane_once_what_a_dead_settler_said_has_run_out() {
     assert!(
         BEING_CHECKED_FOR <= jiff::SignedDuration::from_mins(15),
-        "docs/harness.md says a conflict goes to its lane at most 15 minutes after the stack lander died"
+        "A conflict must reach its lane at most 15 minutes after the stack lander that said it settles them died"
     );
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);

@@ -89,7 +89,7 @@ const STEPS: &[Step] = &[
     Step::reads("dependency features lint", feature_lint::check),
     Step::reads_commits_too("store migration lint", migration_lint::check),
     Step::reads_commits_too("counted list lint", counted_lists::check),
-    Step::reads("docs lint", docs_lint::check),
+    Step::reads_commits_too("docs lint", docs_lint::check),
     Step::reads("experiment records", experiment_records::check),
     Step::reads("guidance citations", citation_lint::check),
     Step::reads_commits_too("pinned texts", pinned_texts::check),

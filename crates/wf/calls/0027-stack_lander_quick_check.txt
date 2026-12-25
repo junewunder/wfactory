@@ -1,0 +1,3 @@
+What it gives: A quicker check a stack passes before the full one.
+Worth it for: long gates. The full check finds the git tree the quick one passed on in WF_QUICK_CHECK_PASSED_ON and may leave that work out. wf does not see that the check itself changed: a check that skips has to.
+Shortest call: .stack_lander_quick_check(lints())

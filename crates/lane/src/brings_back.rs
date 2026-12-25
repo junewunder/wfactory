@@ -308,7 +308,7 @@ impl Cx<'_> {
         let picks = kept.picks;
         Err(Error::BringsBack {
             why: format!(
-                "{onto} was moved back, and this unit's work at {} still holds commits it dropped, so landing it would bring them back. Nothing landed. The commits:\n{}\n\nTo keep only the unit's own work, run these and requeue the unit.{fix_kept}{left_out}{overwritten}Merge commits are left out{carried}, so look over the result:\ngit -C {root} fetch {remote} &&\ngit -C {root} worktree add --detach {tree} {remote}/{onto} &&\n{picks}{push}{finish}\n\nTo land the dropped commits with this unit after all, run this and requeue it. It covers these commits for this unit and nothing dropped later:\ngit -C {root} push {remote} {}{clear_the_status}",
+                "{onto} was moved back, and this unit's work at {} still holds commits it dropped, so landing it would bring them back. Nothing landed. The commits:\n{}\n\nA copy of one that a session rebased has another id and is not listed.\n\nTo keep only the unit's own work, run these and requeue the unit.{fix_kept}{left_out}{overwritten}Merge commits are left out{carried}, so look over the result:\ngit -C {root} fetch {remote} &&\ngit -C {root} worktree add --detach {tree} {remote}/{onto} &&\n{picks}{push}{finish}\n\nTo land the dropped commits with this unit after all, run this and requeue it. It covers these commits for this unit and nothing dropped later:\ngit -C {root} push {remote} {}{clear_the_status}",
                 heads[0], lost.named, lost.let_through
             ),
         })

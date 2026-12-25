@@ -29,7 +29,7 @@ pub enum SettingsCommand {
             long,
             value_name = "MODEL",
             required_unless_present_any = ["effort", "pause_below", "use_worker"],
-            help = "The model, as the worker's program takes it; in a factory with more than one worker it needs --worker"
+            help = "The model, as the worker's program takes it: a full id, since a provider can change what an alias such as opus means between two sessions; in a factory with more than one worker it needs --worker"
         )]
         model: Option<String>,
         #[arg(

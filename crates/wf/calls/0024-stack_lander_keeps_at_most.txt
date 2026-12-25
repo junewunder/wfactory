@@ -1,0 +1,3 @@
+What it gives: The size in bytes at which the stack lander removes its build folder between gates, in place of 40 GiB.
+Worth it for: machines with a small disk. A gate that leaves more than the size builds from nothing each time, so raise it if yours leaves more than 40 GiB.
+Shortest call: .stack_lander_keeps_at_most(20 << 30)

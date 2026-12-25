@@ -1,0 +1,3 @@
+What it gives: One kind of command or edit stopped before it runs. Read commands with Asked::ran, never by searching text, and test that wf::guard::faults is empty.
+Worth it for: rules sessions break by habit. crates/guards has ready ones: uncommitted needs guards::kept::register, earlier_edits first_look::HANDLER on on_hook. Lanes run these hooks too.
+Shortest call: .guard(guard)

@@ -73,7 +73,7 @@ impl RefusedIn {
     }
 }
 
-fn is_a_units_check() -> bool {
+pub fn is_a_units_check() -> bool {
     std::env::var_os(SET_IN_A_UNITS_CHECK).is_some()
 }
 

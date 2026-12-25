@@ -555,7 +555,7 @@ impl Guard {
             (
                 &self.advice.instead,
                 "instead",
-                "what works in place of the call",
+                "what works in place of the call, for a session that cannot allow it",
             ),
         ];
         let blanks = blanks

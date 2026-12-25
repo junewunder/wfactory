@@ -312,7 +312,7 @@ impl Factory {
         };
         if self.issue_kinds().iter().any(|issues| issues == kind) {
             return Err(format!(
-                "the factory sets {setting}({kind:?}), whose units come from GitHub issues, so its program would {would}: name a kind whose program works from the unit's body"
+                "the factory sets {setting}({kind:?}), whose units come from GitHub issues, so its program would {would}: name a kind whose program works from the unit's body and accepts a session that changes nothing"
             ));
         }
         let kinds = self.program_kinds();

@@ -261,7 +261,7 @@ pub fn some_variables_missing(unit: bool, attempt: bool, effect: bool) -> String
             .join(" and ")
     };
     format!(
-        "mcp has {} set but not {}: a lane's session sets all three and an owner's session none, so this one lost some",
+        "mcp has {} set but not {}: a lane's session sets all three and an owner's session none, so this one lost some. A test that starts a factory of its own clears all three and sets WF_STATE_DIR",
         list(true),
         list(false)
     )
@@ -435,7 +435,7 @@ mod tests {
     fn a_start_with_some_variables_names_the_ones_missing() {
         assert_eq!(
             some_variables_missing(true, true, false),
-            "mcp has WF_UNIT and WF_ATTEMPT set but not WF_EFFECT: a lane's session sets all three and an owner's session none, so this one lost some"
+            "mcp has WF_UNIT and WF_ATTEMPT set but not WF_EFFECT: a lane's session sets all three and an owner's session none, so this one lost some. A test that starts a factory of its own clears all three and sets WF_STATE_DIR"
         );
         assert!(
             some_variables_missing(false, false, true)

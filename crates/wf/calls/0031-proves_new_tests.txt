@@ -1,0 +1,3 @@
+What it gives: The tool new_tests for sessions with no unit: it shows which new tests fail without the change.
+Worth it for: tests written after their fix. It needs an owner_check whose command goes on after a failure.
+Shortest call: .proves_new_tests()
