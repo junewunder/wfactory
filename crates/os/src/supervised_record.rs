@@ -1,5 +1,6 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Error, ErrorKind, Result, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::machine_folder::create_for_owner_alone;
 use crate::run::call_ended;
-use crate::{End, JobName, ListedProcess, Process, Processes, ProcessesUnread};
+use crate::{End, JobName, ListedProcess, Process, Processes, ProcessesUnread, Ps, StartedProcess};
 
 const FOLDER: &str = "supervised-jobs";
 const LOCK: &str = "lock";
@@ -24,18 +25,36 @@ const GIVEN_TO_THE_JOB: &str = "given-to-the-job";
 const KEPT_AFTER_THE_END: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Started {
+    AtTick(i64),
+    AsListed(Timestamp),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SeenRunning {
     pub(crate) pid: u32,
     pub(crate) at: Timestamp,
-    pub(crate) started: Option<i64>,
+    pub(crate) started: Option<Started>,
 }
 
 impl SeenRunning {
     pub(crate) fn now(pid: u32) -> SeenRunning {
+        SeenRunning::told_by(pid, Process::running(pid), &Ps::default())
+    }
+
+    fn told_by(pid: u32, process: Option<Process>, processes: &dyn Processes) -> SeenRunning {
+        let at = call_ended();
+        let as_listed = || {
+            let listed = processes.process(pid).ok()??;
+            Some(Started::AsListed(listed.process.started_at))
+        };
         SeenRunning {
             pid,
-            at: call_ended(),
-            started: Process::running(pid).map(|process| process.started),
+            at,
+            started: process
+                .map(|process| Started::AtTick(process.started))
+                .or_else(as_listed),
         }
     }
 
@@ -52,14 +71,39 @@ impl SeenRunning {
     }
 
     pub(crate) fn is(&self, listed: &ListedProcess) -> bool {
-        let is_the_one_that_started_then = |started| {
-            let pid = self.pid;
-            Process { pid, started }.still_runs()
-        };
-        listed.process.pid == self.pid
+        let pid = self.pid;
+        listed.process.pid == pid
             && !listed.ended
-            && (listed.has_run_since(self.at)
-                || self.started.is_some_and(is_the_one_that_started_then))
+            && match self.started {
+                Some(Started::AtTick(started)) => Process { pid, started }.still_runs(),
+                Some(Started::AsListed(started_at)) => listed
+                    .process
+                    .is_the_one(StartedProcess { pid, started_at }),
+                None => listed.has_run_since(self.at),
+            }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FileOfAJobAround {
+    path: PathBuf,
+    inode: u64,
+}
+
+impl FileOfAJobAround {
+    pub(crate) fn at(path: PathBuf) -> Result<Option<FileOfAJobAround>> {
+        match path.metadata() {
+            Ok(file) => Ok(Some(FileOfAJobAround {
+                inode: file.ino(),
+                path,
+            })),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn is(&self, file: &Path) -> bool {
+        self.path == file && file.metadata().is_ok_and(|now| now.ino() == self.inode)
     }
 }
 
@@ -70,6 +114,7 @@ pub(crate) struct Record {
     pub(crate) boot: String,
     pub(crate) kept_by: SeenRunning,
     pub(crate) command: Option<SeenRunning>,
+    pub(crate) around: Vec<FileOfAJobAround>,
     pub(crate) stop_timeout: Duration,
     pub(crate) end: Option<End>,
     pub(crate) lost_at: Option<Timestamp>,
@@ -82,6 +127,7 @@ impl Record {
             boot,
             kept_by: SeenRunning::this_process(),
             command: None,
+            around: Vec::new(),
             stop_timeout,
             end: None,
             lost_at: None,
@@ -350,14 +396,39 @@ mod tests {
     use machines::supervised_job::{Event, State};
 
     use super::{
-        JobFolder, KEPT_AFTER_THE_END, Record, alone_with_the_records, clear_what_is_over, names_in,
+        JobFolder, KEPT_AFTER_THE_END, Record, SeenRunning, alone_with_the_records,
+        clear_what_is_over, names_in,
     };
-    use crate::{End, How, JobName};
+    use crate::{End, How, JobName, Ps};
 
     const BOOT: &str = "made-up-boot";
 
     fn starting() -> Record {
         Record::of_a_starting_job(Duration::from_secs(1), String::from(BOOT))
+    }
+
+    #[test]
+    fn a_process_no_tick_is_read_of_is_known_by_the_start_ps_told_whatever_the_clock_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let ps = dir.path().join("ps");
+        let told = |start: &str| {
+            let script = format!("#!/bin/sh\necho '7 1 7 10 S {start} made-up'\n");
+            crate::write_program(&ps, script).unwrap();
+            Ps::at(&ps)
+        };
+        let hour = SignedDuration::from_hours(1);
+        let seen = SeenRunning::told_by(7, None, &told("Fri Dec 25 10:00:00 2026"));
+        for at in [seen.at - hour * 100_000, seen.at, seen.at + hour * 100_000] {
+            let seen = SeenRunning { at, ..seen };
+            for (start, is_it) in [
+                ("Fri Dec 25 10:00:00 2026", true),
+                ("Fri Dec 25 09:10:00 2026", false),
+                ("Fri Dec 25 11:10:00 2026", false),
+            ] {
+                let runs = seen.still_runs(&told(start)).unwrap();
+                assert_eq!(runs, is_it, "{start}, seen at {at}");
+            }
+        }
     }
 
     #[test]

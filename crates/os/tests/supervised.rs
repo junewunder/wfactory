@@ -293,30 +293,38 @@ fn a_start_clears_the_records_of_an_earlier_boot_and_may_take_the_name_of_one() 
 }
 
 #[test]
-fn a_process_that_got_the_pid_of_a_command_seen_long_before_it_started_is_of_no_job() {
+fn a_process_that_got_the_pid_of_a_command_is_of_no_job_wherever_the_clock_was_set() {
     let unit = Unit::new("reused");
     unit.start(&["sleep", "60"]);
     let leader = killed_supervisor_of(&unit);
     let pid = raw(leader);
     assert_eq!(unit.os.job_of_process(pid), Some(unit.name.clone()));
 
-    change_record(unit.dir.path(), &unit, |record| {
-        assert_eq!(record["command"]["pid"], pid);
-        let seen_at: jiff::Timestamp = record["command"]["at"].as_str().unwrap().parse().unwrap();
-        let long_before = seen_at - jiff::SignedDuration::from_hours(1);
-        record["command"]["at"] = long_before.to_string().into();
-    });
-    let after_the_clock_was_set = unit.os.job_of_process(pid);
-    change_record(unit.dir.path(), &unit, |record| {
-        let started = record["command"]["started"].as_i64().unwrap();
-        record["command"]["started"] = (started - 1).into();
-    });
-    let owner = unit.os.job_of_process(pid);
-    let seen = unit.observe();
+    let mut read = Vec::new();
+    for hours in [-1, 2] {
+        change_record(unit.dir.path(), &unit, |record| {
+            assert_eq!(record["command"]["pid"], pid);
+            let at: jiff::Timestamp = record["command"]["at"].as_str().unwrap().parse().unwrap();
+            let after_the_clock_was_set = at + jiff::SignedDuration::from_hours(hours);
+            record["command"]["at"] = after_the_clock_was_set.to_string().into();
+        });
+        let changes_start = |by: i64| {
+            change_record(unit.dir.path(), &unit, |record| {
+                let started = &mut record["command"]["started"]["at_tick"];
+                *started = (started.as_i64().unwrap() + by).into();
+            });
+        };
+        let own = unit.os.job_of_process(pid);
+        changes_start(-1);
+        read.push((own, unit.os.job_of_process(pid), unit.observe()));
+        changes_start(1);
+    }
     kill_process(leader, Signal::KILL).unwrap();
-    assert_eq!(after_the_clock_was_set, Some(unit.name.clone()));
-    assert_eq!(owner, None);
-    assert!(is_lost(&seen), "{seen:?}");
+    for (own, of_another_program, seen) in read {
+        assert_eq!(own, Some(unit.name.clone()));
+        assert_eq!(of_another_program, None);
+        assert!(is_lost(&seen), "{seen:?}");
+    }
 }
 
 #[test]
@@ -440,7 +448,7 @@ fn a_child_that_ignores_its_stop_is_killed_at_the_timeout_and_the_job_reads_as_s
     assert!(!log.contains("outlived"), "{log}");
 }
 
-fn a_job_started_inside_goes_on_after(end: impl Fn(&Unit), then: &str) {
+fn started_one_inside_another(then: &str) -> (Unit, Unit, Vec<u32>) {
     let outer = Unit::new("outer");
     let inner = outer.beside(format!("{}-inner", outer.name));
     let script = format!(
@@ -459,8 +467,12 @@ fn a_job_started_inside_goes_on_after(end: impl Fn(&Unit), then: &str) {
     }
     outer.os.start(&spec).unwrap();
     let of_the_inner = pids_said(&outer, 2);
+    (outer, inner, of_the_inner)
+}
+
+fn a_job_started_inside_goes_on_after(end: impl Fn(&Unit), then: &str) {
+    let (outer, inner, of_the_inner) = started_one_inside_another(then);
     end(&outer);
-    outer.ended();
     assert!(
         matches!(inner.observe(), Observed::Running { .. }),
         "{:?}",
@@ -477,12 +489,56 @@ fn a_job_started_inside_goes_on_after(end: impl Fn(&Unit), then: &str) {
 
 #[test]
 fn a_job_started_from_inside_a_job_goes_on_after_that_job_is_stopped() {
-    a_job_started_inside_goes_on_after(|outer| outer.os.stop(&outer.name).unwrap(), "sleep 300");
+    a_job_started_inside_goes_on_after(
+        |outer| {
+            outer.os.stop(&outer.name).unwrap();
+            outer.ended();
+        },
+        "sleep 300",
+    );
+}
+
+#[test]
+fn a_job_started_from_inside_a_job_goes_on_after_that_job_was_stopped_without_its_supervisor() {
+    a_job_started_inside_goes_on_after(
+        |outer| {
+            killed_supervisor_of(outer);
+            outer.os.stop(&outer.name).unwrap();
+            let seen = outer.until(|seen| !matches!(seen, Observed::Running { .. }));
+            assert!(is_lost(&seen), "{seen:?}");
+        },
+        "sleep 300",
+    );
+}
+
+#[test]
+fn what_an_orphan_inside_a_job_left_ends_with_it_though_the_clock_was_set_back_between_them() {
+    let (outer, inner, of_the_inner) = started_one_inside_another("sleep 300");
+    let job = killed_supervisor_of(&inner);
+    kill_process(job, Signal::KILL).unwrap();
+    let seen = inner.until(|seen| !matches!(seen, Observed::Running { .. }));
+    assert!(is_lost(&seen), "{seen:?}");
+    let given = folder_in(outer.dir.path(), &inner).join("given-to-the-job");
+    let dated_earlier = command_in_world("touch", outer.dir.path())
+        .args(["-d", "2026-12-01T00:00:00Z"])
+        .arg(given)
+        .status()
+        .unwrap();
+    assert!(dated_earlier.success());
+    assert!(of_the_inner.iter().any(|pid| runs(*pid)));
+    inner.os.forget(&inner.name, None).unwrap();
+    assert!(!of_the_inner.iter().any(|pid| runs(*pid)));
+    pid_of(&outer.observe());
 }
 
 #[test]
 fn a_job_started_from_inside_a_job_goes_on_after_that_job_ended_by_itself() {
-    a_job_started_inside_goes_on_after(|_| {}, "exit 0");
+    a_job_started_inside_goes_on_after(
+        |outer| {
+            outer.ended();
+        },
+        "exit 0",
+    );
 }
 
 #[test]

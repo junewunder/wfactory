@@ -553,8 +553,8 @@ mod tests {
     use machines::supervised_job::State;
 
     use super::Supervised;
-    use crate::supervised_record::{JobFolder, Record, SeenRunning, folder_beside};
-    use crate::{JobName, Observed, Os, Ps};
+    use crate::supervised_record::{JobFolder, Record, SeenRunning, Started, folder_beside};
+    use crate::{JobName, Observed, Os, Process, Ps};
 
     const THIS_BOOT: &str = "made-up-boot-2";
     const EARLIER_BOOT: &str = "made-up-boot-1";
@@ -621,6 +621,7 @@ mod tests {
             boot: boot.to_owned(),
             kept_by: seen(SUPERVISOR),
             command: Some(seen(COMMAND)),
+            around: Vec::new(),
             stop_timeout: Duration::from_secs(1),
             end: None,
             lost_at: None,
@@ -657,6 +658,38 @@ mod tests {
             assert!(world.is_named());
             assert_eq!(world.os.job_of_process(COMMAND), None);
         }
+    }
+
+    #[test]
+    fn a_pid_taken_by_another_program_after_the_clock_was_set_back_is_neither_job_nor_supervisor() {
+        let now = Process::running(std::process::id()).unwrap();
+        let taken = SeenRunning {
+            started: Some(Started::AtTick(now.started - 1)),
+            ..seen(now.pid)
+        };
+        let still_there = SeenRunning {
+            started: Some(Started::AtTick(now.started)),
+            ..taken
+        };
+        let listed = [(now.pid, BEFORE_IT_WAS_SEEN, "made-up program")];
+        let of_command = |command| Record {
+            command: Some(command),
+            ..running_in(THIS_BOOT)
+        };
+        let world = World::with(&of_command(taken), &listed);
+        assert!(nobody_saw_it_end(&world.observe()));
+        assert_eq!(world.os.job_of_process(now.pid), None);
+
+        let world = World::with(&of_command(still_there), &listed);
+        assert!(matches!(world.observe(), Observed::Running { pid, .. } if pid == now.pid));
+        assert_eq!(world.os.job_of_process(now.pid), Some(world.name.clone()));
+
+        let kept_by_a_stranger = Record {
+            kept_by: taken,
+            ..running_in(THIS_BOOT)
+        };
+        let world = World::with(&kept_by_a_stranger, &listed);
+        assert!(nobody_saw_it_end(&world.observe()));
     }
 
     #[test]

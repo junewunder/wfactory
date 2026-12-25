@@ -8,16 +8,17 @@ use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 
 use crate::machine_folder::System;
 use crate::run::run;
-use crate::supervised_record::{SeenRunning, files_given_to_jobs, is_given_to_a_job};
-use crate::supervisor::supervises_a_job;
-use crate::{
-    ListedProcess, Processes, ProcessesUnread, Ps, START_READ_LATE_BY_AT_MOST, StartedProcess,
+use crate::supervised_record::{
+    FileOfAJobAround, SeenRunning, files_given_to_jobs, is_given_to_a_job,
 };
+use crate::supervisor::supervises_a_job;
+use crate::{ListedProcess, Processes, ProcessesUnread, Ps, StartedProcess};
 
 const PROC: &str = "/proc";
 const PASSES_OVER_PROC_AT_MOST: usize = 100;
 const LSOF: &str = "/usr/sbin/lsof";
-const LSOF_TELLS_PIDS_AND_NAMES: [&str; 6] = ["-n", "-P", "-w", "-F", "pn", "--"];
+const LSOF_TELLS_PIDS_AND_NAMES: &[&str] = &["-n", "-P", "-w", "-F", "pn"];
+const ONLY_OF_PROCESS: [&str; 2] = ["-a", "-p"];
 const LSOF_ANSWERS_WITHIN: Duration = Duration::from_secs(5);
 const READS_IN_A_LOOK_AT_MOST: usize = 4;
 
@@ -41,11 +42,26 @@ pub(crate) struct ThisMachine {
 }
 
 impl ThisMachine {
-    pub(crate) fn with_jobs_in(all_jobs: &Path) -> ThisMachine {
+    pub(crate) fn with_the_job_of(file: &Path) -> ThisMachine {
         ThisMachine {
             processes: Ps::default(),
-            all_jobs: all_jobs.to_owned(),
+            all_jobs: file.ancestors().nth(2).unwrap_or(file).to_owned(),
         }
+    }
+
+    pub(crate) fn jobs_around_this_process(&self) -> std::io::Result<Vec<FileOfAJobAround>> {
+        let pid = std::process::id();
+        let files: BTreeSet<PathBuf> = match System::HERE {
+            System::Linux => held_in_proc_by(pid)?.into_iter().collect(),
+            System::MacOs => holdings_told_by_lsof(Path::new(LSOF), &self.all_jobs, Some(pid))?
+                .into_iter()
+                .map(|held| held.file)
+                .collect(),
+        };
+        files
+            .into_iter()
+            .filter_map(|file| FileOfAJobAround::at(file).transpose())
+            .collect()
     }
 }
 
@@ -57,7 +73,7 @@ impl Table for ThisMachine {
     fn holdings(&self) -> Result<Vec<Holding>, String> {
         match System::HERE {
             System::Linux => holdings_in_proc(),
-            System::MacOs => holdings_told_by_lsof(Path::new(LSOF), &self.all_jobs),
+            System::MacOs => holdings_told_by_lsof(Path::new(LSOF), &self.all_jobs, None),
         }
         .map_err(|error| format!("cannot read which processes hold a job's file: {error}"))
     }
@@ -78,15 +94,16 @@ fn holdings_in_proc() -> std::io::Result<Vec<Holding>> {
             .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
             .collect())
     };
-    held_by_each(every_pid, |pid| {
-        std::fs::read_dir(format!("{PROC}/{pid}/fd"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|fd| std::fs::read_link(fd.path()).ok())
-            .filter(|file| is_given_to_a_job(file))
-            .collect()
-    })
+    held_by_each(every_pid, |pid| held_in_proc_by(pid).unwrap_or_default())
+}
+
+fn held_in_proc_by(pid: u32) -> std::io::Result<Vec<PathBuf>> {
+    let fds = std::fs::read_dir(format!("{PROC}/{pid}/fd"))?;
+    Ok(fds
+        .flatten()
+        .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+        .filter(|file| is_given_to_a_job(file))
+        .collect())
 }
 
 fn held_by_each(
@@ -110,15 +127,25 @@ fn held_by_each(
     ))
 }
 
-fn holdings_told_by_lsof(lsof: &Path, all_jobs: &Path) -> std::io::Result<Vec<Holding>> {
+fn holdings_told_by_lsof(
+    lsof: &Path,
+    all_jobs: &Path,
+    only_of: Option<u32>,
+) -> std::io::Result<Vec<Holding>> {
+    let files = files_given_to_jobs(all_jobs)?;
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let only = only_of.map(|pid| {
+        let [and, of_process] = ONLY_OF_PROCESS.map(OsString::from);
+        [and, of_process, pid.to_string().into()]
+    });
     let args: Vec<OsString> = LSOF_TELLS_PIDS_AND_NAMES
         .iter()
         .map(OsString::from)
-        .chain(
-            files_given_to_jobs(all_jobs)?
-                .into_iter()
-                .map(PathBuf::into_os_string),
-        )
+        .chain(only.into_iter().flatten())
+        .chain([OsString::from("--")])
+        .chain(files.into_iter().map(PathBuf::into_os_string))
         .collect();
     let ran = run(lsof, &args, LSOF_ANSWERS_WITHIN).map_err(|error| Error::other(error.why()))?;
     if ran.stdout.is_empty() && !ran.stderr.trim().is_empty() {
@@ -177,11 +204,17 @@ enum Ending {
 }
 
 #[derive(Debug)]
+pub(crate) struct Orphan {
+    pub(crate) command: SeenRunning,
+    pub(crate) around: Vec<FileOfAJobAround>,
+}
+
+#[derive(Debug)]
 pub(crate) struct JobProcesses<T> {
     table: T,
     supervisor: u32,
     group: Option<Pid>,
-    orphan: Option<SeenRunning>,
+    orphan: Option<Orphan>,
     file: PathBuf,
     remembered: Vec<StartedProcess>,
     ending: Ending,
@@ -211,12 +244,12 @@ impl<T: Table> JobProcesses<T> {
     pub(crate) fn of_an_orphan(
         table: T,
         supervisor: u32,
-        command: SeenRunning,
+        orphan: Orphan,
         file: PathBuf,
     ) -> JobProcesses<T> {
         JobProcesses {
             group: None,
-            orphan: Some(command),
+            orphan: Some(orphan),
             ..JobProcesses::of(table, supervisor, Pid::INIT, file)
         }
     }
@@ -335,7 +368,7 @@ impl<T: Table> JobProcesses<T> {
             .into_iter()
             .map(|listed| (listed.process.pid, listed))
             .collect();
-        if let Some(command) = self.orphan
+        if let Some(Orphan { command, .. }) = &self.orphan
             && listed.get(&command.pid).is_some_and(|now| command.is(now))
         {
             self.group = Pid::from_raw(command.pid.cast_signed());
@@ -372,9 +405,12 @@ impl<T: Table> JobProcesses<T> {
                 .iter()
                 .any(|held| held.pid == pid && held.file == file)
         };
-        let is_of_a_job_started_inside = |file: &Path| {
-            file != self.file && !holds(self.supervisor, file) && !was_made_before(file, &self.file)
+        let is_of_a_job_around = |file: &Path| match &self.orphan {
+            None => holds(self.supervisor, file),
+            Some(orphan) => orphan.around.iter().any(|around| around.is(file)),
         };
+        let is_of_a_job_started_inside =
+            |file: &Path| file != self.file && !is_of_a_job_around(file);
         holdings
             .iter()
             .filter(|held| held.file == self.file)
@@ -416,16 +452,8 @@ impl<T: Table> JobProcesses<T> {
     }
 }
 
-fn was_made_before(file: &Path, other: &Path) -> bool {
-    let made = |file: &Path| file.metadata().and_then(|file| file.modified());
-    matches!((made(file), made(other)), (Ok(file), Ok(other)) if file < other)
-}
-
 fn is_among(seen: &[StartedProcess], process: StartedProcess) -> bool {
-    seen.iter().any(|seen| {
-        let apart = process.started_at.duration_since(seen.started_at).abs();
-        seen.pid == process.pid && apart <= START_READ_LATE_BY_AT_MOST
-    })
+    seen.iter().any(|seen| process.is_the_one(*seen))
 }
 
 #[cfg(test)]
@@ -441,11 +469,11 @@ mod tests {
     use rustix::process::{Pid, Signal};
 
     use super::{
-        Holding, JobProcesses, Left, READS_IN_A_LOOK_AT_MOST, Table, held_by_each,
+        Holding, JobProcesses, Left, Orphan, READS_IN_A_LOOK_AT_MOST, Table, held_by_each,
         holdings_told_by_lsof, parse_lsof,
     };
     use crate::run::call_began;
-    use crate::supervised_record::SeenRunning;
+    use crate::supervised_record::{FileOfAJobAround, SeenRunning};
     use crate::{ListedProcess, ProcessesUnread, StartedProcess};
 
     const SUPERVISOR: u32 = 50;
@@ -544,12 +572,21 @@ mod tests {
     }
 
     fn orphan(fake: &Fake, file: &Path) -> JobProcesses<Fake> {
+        orphan_inside(fake, file, Vec::new())
+    }
+
+    fn orphan_inside(
+        fake: &Fake,
+        file: &Path,
+        around: Vec<FileOfAJobAround>,
+    ) -> JobProcesses<Fake> {
         let command = SeenRunning {
             pid: COMMAND,
             at: command().process.started_at,
             started: None,
         };
-        JobProcesses::of_an_orphan(fake.clone(), SUPERVISOR, command, file.to_owned())
+        let orphan = Orphan { command, around };
+        JobProcesses::of_an_orphan(fake.clone(), SUPERVISOR, orphan, file.to_owned())
     }
 
     fn holding(pid: u32, file: &str) -> Holding {
@@ -853,12 +890,25 @@ mod tests {
     #[test]
     fn an_lsof_that_finds_no_holder_is_told_from_one_that_fails() {
         let dir = tempfile::tempdir().unwrap();
-        let answered = |script: &str| {
+        let all_jobs = dir.path().join("supervised-jobs");
+        let file = all_jobs.join("wf-1/given-to-the-job");
+        let of_process = |script: &str, only_of| {
             let lsof = dir.path().join("lsof");
             crate::write_program(&lsof, format!("#!/bin/sh\n{script}\n")).unwrap();
-            holdings_told_by_lsof(&lsof, Path::new("/nonexistent"))
+            holdings_told_by_lsof(&lsof, &all_jobs, only_of)
         };
+        let answered = |script: &str| of_process(script, None);
+        let not_asked = answered("echo 'every open file'; echo 'made up' >&2; exit 1");
+        assert_eq!(not_asked.unwrap(), [], "no job has a file yet");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::File::create(&file).unwrap();
         assert_eq!(answered("exit 1").unwrap(), []);
+        let file = file.to_str().unwrap();
+        let of_one = format!(
+            "[ \"$*\" = '-n -P -w -F pn -a -p 70 -- {file}' ] && printf 'p70\\nf90\\nn{file}\\n'"
+        );
+        assert_eq!(of_process(&of_one, Some(70)).unwrap(), [holding(70, file)]);
+        assert_eq!(answered(&of_one).unwrap(), []);
         let error = answered("echo 'made up' >&2; exit 1").unwrap_err();
         assert_eq!(error.to_string(), "made up");
     }
@@ -892,25 +942,66 @@ mod tests {
         assert_eq!(fake.signals(), []);
     }
 
-    #[test]
-    fn what_an_orphan_inside_a_job_left_is_its_own_though_it_holds_the_file_of_the_job_around() {
-        let dir = tempfile::tempdir().unwrap();
-        let [around, own, inside] = ["around", "own", "inside"].map(|name| dir.path().join(name));
-        let hour = Duration::from_hours(1);
-        for (file, age) in [(&around, hour * 2), (&own, hour), (&inside, Duration::ZERO)] {
-            let file = std::fs::File::create(file).unwrap();
+    fn made_an_hour_apart_newest_first<const N: usize>(
+        dir: &Path,
+        names: [&str; N],
+    ) -> [PathBuf; N] {
+        let mut age = Duration::ZERO;
+        names.map(|name| {
+            let path = dir.join(name);
+            let file = std::fs::File::create(&path).unwrap();
             let made = file.metadata().unwrap().modified().unwrap();
             file.set_modified(made - age).unwrap();
-        }
-        let fake = Fake::default();
+            age += Duration::from_hours(1);
+            path
+        })
+    }
+
+    #[test]
+    fn a_job_started_inside_is_spared_by_a_supervisor_though_its_file_is_dated_earlier() {
+        let dir = tempfile::tempdir().unwrap();
+        let [around, own, inside] =
+            made_an_hour_apart_newest_first(dir.path(), ["around", "own", "inside"]);
         let [around, own_file, inside] =
             [&around, &own, &inside].map(|file| file.to_str().unwrap());
-        fake.lists([process(70, INIT, 70), process(71, INIT, 71)]);
+        let fake = Fake::default();
+        fake.lists([command(), process(70, INIT, 70), process(82, INIT, 82)]);
+        fake.holds(SUPERVISOR, &[around]);
         fake.holds(70, &[around, own_file]);
-        fake.holds(71, &[around, own_file, inside]);
-        let mut job = orphan(&fake, &own);
+        fake.holds(82, &[around, own_file, inside]);
+        let group = Pid::from_raw(COMMAND.cast_signed()).unwrap();
+        let mut job = JobProcesses::of(fake.clone(), SUPERVISOR, group, own.clone());
         let (now, kill_at) = times();
         job.end_and_kill_at(Some(kill_at));
-        assert_eq!(job.look(now), Left::Processes(vec![70]));
+        assert_eq!(job.look(now), Left::Processes(vec![COMMAND, 70]));
+    }
+
+    #[test]
+    fn what_an_orphan_left_is_told_by_the_jobs_recorded_around_it_and_never_by_dates() {
+        for names in [["around", "own", "inside"], ["inside", "own", "around"]] {
+            let dir = tempfile::tempdir().unwrap();
+            made_an_hour_apart_newest_first(dir.path(), names);
+            let [around, own, inside] =
+                ["around", "own", "inside"].map(|name| dir.path().join(name));
+            let [around_file, own_file, inside] =
+                [&around, &own, &inside].map(|file| file.to_str().unwrap());
+            let fake = Fake::default();
+            fake.lists([process(70, INIT, 70), process(71, INIT, 71)]);
+            fake.holds(SUPERVISOR, &[inside]);
+            fake.holds(70, &[around_file, own_file]);
+            fake.holds(71, &[around_file, own_file, inside]);
+            let recorded = FileOfAJobAround::at(around.clone()).unwrap().unwrap();
+            let mut job = orphan_inside(&fake, &own, vec![recorded.clone()]);
+            let (now, kill_at) = times();
+            job.end_and_kill_at(Some(kill_at));
+            assert_eq!(job.look(now), Left::Processes(vec![70]), "{names:?}");
+
+            let made_anew = dir.path().join("made-anew");
+            std::fs::File::create(&made_anew).unwrap();
+            std::fs::rename(&made_anew, &around).unwrap();
+            let mut job = orphan_inside(&fake, &own, vec![recorded]);
+            job.end_and_kill_at(Some(kill_at));
+            assert_eq!(job.look(now), Left::Nothing, "a later job took the name");
+        }
     }
 }

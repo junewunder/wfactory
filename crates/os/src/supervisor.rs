@@ -12,11 +12,11 @@ use rustix::io::{Errno, FdFlags, fcntl_dupfd_cloexec, fcntl_setfd};
 use rustix::process::{Pid, WaitId, WaitIdOptions, setsid, waitid};
 use serde::{Deserialize, Serialize};
 
-use crate::job_processes::{JobProcesses, Left, ThisMachine};
+use crate::job_processes::{JobProcesses, Left, Orphan, ThisMachine};
 use crate::machine_folder::System;
 use crate::run::{call_began, call_ended};
 use crate::supervised_record::{
-    JobFolder, Record, SeenRunning, alone_with_the_records, is_folder_of_a_job,
+    FileOfAJobAround, JobFolder, Record, SeenRunning, alone_with_the_records, is_folder_of_a_job,
 };
 use crate::{End, How, Ps, RUNNING_IMAGE, program_in_dir};
 
@@ -98,13 +98,17 @@ fn supervise(folder: &JobFolder) -> Result<()> {
     }
     let running = Order::given().and_then(|order| {
         let began = call_began();
+        let around = folder
+            .path_for_the_job()
+            .and_then(|file| ThisMachine::with_the_job_of(&file).jobs_around_this_process())
+            .map_err(|error| format!("cannot read which jobs it is started inside of: {error}"))?;
         let (file, held) = folder
             .file_for_the_job()
             .map_err(|error| format!("cannot make the file its processes hold: {error}"))?;
         let command = order.runs(held)?;
         let limit = order.time_limit.and_then(|limit| began.checked_add(limit));
         Ok((
-            Running::recorded(command, file, folder, &mut record)?,
+            Running::recorded(command, file, around, folder, &mut record)?,
             limit,
         ))
     });
@@ -147,8 +151,10 @@ fn end_what_its_supervisor_left(folder: &JobFolder) -> Result<()> {
         .command
         .ok_or_else(|| Error::other("its record names no process of the job"))?;
     let file = folder.path_for_the_job()?;
-    let table = ThisMachine::with_jobs_in(file.ancestors().nth(2).unwrap_or(&file));
-    let mut processes = JobProcesses::of_an_orphan(table, std::process::id(), command, file);
+    let table = ThisMachine::with_the_job_of(&file);
+    let around = record.around.clone();
+    let orphan = Orphan { command, around };
+    let mut processes = JobProcesses::of_an_orphan(table, std::process::id(), orphan, file);
     end_all(&mut processes, folder, record.stop_timeout);
     if command.still_runs(&Ps::default()).map_err(Error::other)? {
         return Err(Error::other(format!(
@@ -218,16 +224,17 @@ impl Running {
     fn recorded(
         mut command: Child,
         file: PathBuf,
+        around: Vec<FileOfAJobAround>,
         folder: &JobFolder,
         record: &mut Record,
     ) -> std::result::Result<Running, String> {
         let leader = Pid::from_child(&command);
-        let all_jobs = file.ancestors().nth(2).unwrap_or(&file);
-        let table = ThisMachine::with_jobs_in(all_jobs);
+        let table = ThisMachine::with_the_job_of(&file);
         let processes = JobProcesses::of(table, std::process::id(), leader, file);
         let kept = folder.step(record, Event::Run, |record| {
             record.kept_by = SeenRunning::this_process();
             record.command = Some(SeenRunning::now(command.id()));
+            record.around = around;
         });
         if let Err(error) = kept {
             processes.kill_group();
