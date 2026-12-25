@@ -380,10 +380,13 @@ impl<'a> ShellText<'a> {
         };
         paths_named.extend(read_from);
         let program = program.as_str();
-        for word in words_before_the_program(program, as_written, rest) {
-            self.names(word);
-            self.names_landed(word);
-            self.names_an_address(word);
+        for word in self
+            .scope
+            .words_from_the_first_wrapper_to_the_program(simple)
+        {
+            self.names(&word);
+            self.names_landed(&word);
+            self.names_an_address(&word);
         }
         let script = args
             .iter()
@@ -708,18 +711,6 @@ fn program_of(simple: &Simple) -> Option<String> {
         .program_and_arguments_after_keywords_and_assignments()
         .first()
         .map(|program| program_named(program))
-}
-
-fn words_before_the_program<'a>(
-    program: &str,
-    as_written: &str,
-    rest: &'a [&'a str],
-) -> &'a [&'a str] {
-    if program_named(as_written) == program {
-        return &[];
-    }
-    let at = rest.iter().rposition(|word| program_named(word) == program);
-    &rest[..at.unwrap_or(rest.len())]
 }
 
 fn is_shell(program: &str) -> bool {

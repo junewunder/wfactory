@@ -2972,6 +2972,7 @@ fn report::shell::Scope::ran(&self, &report::shell::Simple) -> Option<report::sh
 fn report::shell::Scope::script_of(&self, &report::shell::Simple) -> Option<String>, in impl report::shell::Scope
 fn report::shell::Scope::sets(&self, &report::shell::Simple) -> Vec<report::shell::Set>, in impl report::shell::Scope
 fn report::shell::Scope::value(&self, &str) -> Option<&str>, in impl report::shell::Scope
+fn report::shell::Scope::words_from_the_first_wrapper_to_the_program(&self, &report::shell::Simple) -> Vec<String>, in impl report::shell::Scope
 fn report::shell::Simple::changes_directory_to(&self) -> Option<String>, in impl report::shell::Simple
 fn report::shell::Simple::inline_script(&self) -> Option<report::shell::InlineScript>, in impl report::shell::Simple
 fn report::shell::Simple::is_only_data(&self) -> bool, in impl report::shell::Simple

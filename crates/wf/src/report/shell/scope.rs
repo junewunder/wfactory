@@ -141,6 +141,7 @@ pub(super) struct SimpleRead {
     pub(super) runs_in_another_folder: bool,
     pub(super) exit: ExitOfTheWrapper,
     pub(super) input: Input,
+    before_the_program: Vec<String>,
     sets: Vec<Setting>,
     held: Held,
 }
@@ -167,6 +168,16 @@ impl Scope {
 
     pub fn ran(&self, simple: &Simple) -> Option<Ran> {
         self.read(simple).ran
+    }
+
+    pub fn words_from_the_first_wrapper_to_the_program(&self, simple: &Simple) -> Vec<String> {
+        let read = self.read(simple);
+        if read.ran.is_none() || read.before_the_program.is_empty() {
+            return Vec::new();
+        }
+        let mut words = read.before_the_program;
+        words.push(read.typed);
+        words
     }
 
     pub fn sets(&self, simple: &Simple) -> Vec<Set> {
@@ -274,6 +285,7 @@ impl Scope {
             runs_in_another_folder: false,
             exit: ExitOfTheWrapper::IsItsOwn,
             input: self.input_of(simple),
+            before_the_program: Vec::new(),
             sets: Vec::new(),
             held: self.held.clone(),
         };
@@ -312,6 +324,13 @@ impl Scope {
                     if through.takes_the_input {
                         reading.input = reading.input.taken_by_a_wrapper();
                     }
+                    reading.before_the_program.push(typed);
+                    let taken = through.taken_by_the_wrapper.iter();
+                    reading.before_the_program.extend(
+                        taken
+                            .flat_map(|word| word.given(&self.held, Unquoted::Whole))
+                            .map(|word| word.text),
+                    );
                     words = through.command;
                     at = 0;
                     continue;
@@ -799,6 +818,35 @@ mod tests {
                     Held::Unknown => assert_eq!(found, None, "{name}: {}", case.command),
                 }
             }
+        }
+    }
+
+    #[test]
+    fn only_words_the_wrappers_took_stand_between_the_first_wrapper_and_the_program() {
+        for (command, words) in [
+            ("git log --grep x", ""),
+            ("g=git; $g log --grep x", ""),
+            ("g='git -C a'; $g log --grep x", ""),
+            ("A=b git log", ""),
+            ("command git log --grep x -- a/git", "command git"),
+            (
+                "w='flock -w 5'; l=k; $w $l bin/git log",
+                "flock -w 5 k bin/git",
+            ),
+            (
+                "flock k nice -n 5 env -u A B=c git log",
+                "flock k nice -n 5 env -u A git",
+            ),
+            ("sudo -l", ""),
+            ("env A=b", ""),
+        ] {
+            let mut scope = Scope::default();
+            let mut found = Vec::new();
+            for simple in pipelines(command).iter().flat_map(|all| &all.commands) {
+                found = scope.words_from_the_first_wrapper_to_the_program(simple);
+                scope.follow(simple);
+            }
+            assert_eq!(found.join(" "), words, "{command}");
         }
     }
 

@@ -323,6 +323,7 @@ pub(super) enum ExitOfTheWrapper {
 }
 
 pub(super) struct Through {
+    pub(super) taken_by_the_wrapper: Vec<Word>,
     pub(super) command: Vec<Word>,
     pub(super) runs_in_another_folder: bool,
     pub(super) takes_the_input: bool,
@@ -345,9 +346,8 @@ pub(super) fn wrapped_by(program: &str, words: &[Word]) -> Wrapped {
     };
     let given_words = texts(words);
     let given = wrapper.flags.read(&given_words);
-    let command = words
-        .get(given.taken + wrapper.operands..)
-        .unwrap_or_default();
+    let its_own = words.len().min(given.taken + wrapper.operands);
+    let (taken_by_the_wrapper, command) = words.split_at(its_own);
     if command.is_empty() || runs_no_argument(program, &given, command) {
         return if wrapper.is_told_when_it_runs_nothing {
             Wrapped::NoWrapper
@@ -361,6 +361,7 @@ pub(super) fn wrapped_by(program: &str, words: &[Word]) -> Wrapped {
         command.to_vec()
     };
     Wrapped::Through(Through {
+        taken_by_the_wrapper: taken_by_the_wrapper.to_vec(),
         command,
         runs_in_another_folder: runs_in_another_folder(program, &given),
         takes_the_input: program == XARGS,
