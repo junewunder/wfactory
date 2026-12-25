@@ -147,6 +147,10 @@ fn unwrapped(output: Value) -> Value {
     }
 }
 
+pub fn says_what_it_does_in(tool: &str) -> Option<&'static str> {
+    (tool == DELETE).then_some("file_path")
+}
+
 pub fn deleted_file(call: &Call) -> Option<&Path> {
     if call.tool != DELETE {
         return None;

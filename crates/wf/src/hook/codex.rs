@@ -42,6 +42,10 @@ pub fn shell_command(call: &Call) -> Option<&str> {
     }
 }
 
+pub fn says_what_it_does_in(tool: &str) -> Option<&'static str> {
+    matches!(tool, SHELL | PATCH).then_some("command")
+}
+
 pub fn what_makes_it_the_same_call(call: &Call) -> Value {
     claude_code::what_makes_it_the_same_call(call)
 }

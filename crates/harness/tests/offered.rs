@@ -182,7 +182,7 @@ fn a_cargo_that_is_slow_to_list_the_test_targets_still_leaves_the_command_refuse
     let mut shell = in_the_shell_of(state.path(), Some(STEP), hook);
     shell.env("PATH", format!("{}:{path}", bin.display()));
     let output = told(shell, &typed(TYPED));
-    let failed = || logged(state.path(), "guard.failed");
+    let failed = || logged(state.path(), "guard.broke");
     assert!(!output.stdout.is_empty(), "{:?}", failed());
     let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
@@ -222,7 +222,7 @@ fn a_call_no_guard_matches_leaves_no_state_directory_in_a_lanes_session_and_no_l
         assert_eq!(state.exists(), step.is_none());
     }
     assert_eq!(fired(&state), [Value::Null; 0]);
-    assert_eq!(logged(&state, "guard.failed"), [Value::Null; 0]);
+    assert_eq!(logged(&state, "guard.broke"), [Value::Null; 0]);
 }
 
 #[test]
@@ -354,7 +354,7 @@ fn each_shape_a_command_is_refused_in_is_counted_by_friction_too() {
             wanted != Shape::RunsUncounted,
             "{command}"
         );
-        assert_eq!(logged(state.path(), "guard.failed"), [Value::Null; 0]);
+        assert_eq!(logged(state.path(), "guard.broke"), [Value::Null; 0]);
     }
 }
 

@@ -116,7 +116,7 @@ impl World {
             .lines()
             .filter(|line| {
                 [
-                    "guard.failed",
+                    "guard.broke",
                     "hook.failed",
                     "hook.panicked",
                     "hook.over_time",

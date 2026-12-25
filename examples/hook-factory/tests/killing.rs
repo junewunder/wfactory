@@ -90,7 +90,7 @@ impl World {
         assert!(output.status.success(), "{output:?}");
         let log = self.command(&["log", "--json"]).output().unwrap();
         let log = String::from_utf8(log.stdout).unwrap();
-        assert!(!log.contains("guard.failed"), "{log}");
+        assert!(!log.contains("guard.broke"), "{log}");
         if output.stdout.is_empty() {
             return None;
         }

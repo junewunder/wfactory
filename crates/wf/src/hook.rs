@@ -15,6 +15,7 @@ pub(crate) mod reply;
 pub(crate) mod standing;
 pub(crate) mod still_held;
 pub(crate) mod told;
+pub(crate) mod unread;
 pub(crate) mod untold;
 
 use std::path::{Path, PathBuf};
@@ -156,7 +157,7 @@ impl Handler {
 }
 
 impl App {
-    fn that_sent(self, input: &[u8]) -> App {
+    pub(crate) fn that_sent(self, input: &[u8]) -> App {
         match self {
             App::ClaudeCode if cursor::sent(input) => App::Cursor,
             App::ClaudeCode if copilot::sent(input) => App::Copilot,
