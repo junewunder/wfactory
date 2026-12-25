@@ -2,6 +2,7 @@
 
 mod support;
 
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use support::chooses_tests::{Factory, LEFT_OUT};
 use support::{EDITED, answers, succeeds};
@@ -367,4 +368,118 @@ fi"#
         [&together(), QUICK],
         "the repair is offered the five together, and the gate takes that pass"
     );
+}
+
+const STEPS: &str = "tests/support/issue_steps.txt";
+const STEPS_CHANGED: &str = "The steps of the issue program are no longer those in crates/harness/tests/support/issue_steps.txt. Units in flight have the earlier steps in their journals, so the new build hands them back and they start over, also those that only wait to land. To let them carry on, take a new reading with cx.observe_unless_begun_without, which leaves it out where the journal has another step in its place, and take any other new step only where cx.went_on_without_observing says the reading before it was taken. To accept that they start over, change nothing in the program. Then, in either case, run this test once with WF_UPDATE_SNAPSHOTS=1, which writes the file again.";
+
+impl Factory {
+    fn whose_session_says_hello() -> Factory {
+        let factory = Factory::whose_sessions(&format!(
+            r#"echo HELLO > {EDITED}
+chooses '{{"targets":["-p greets --test quiet"],"why":"the greeting is quiet"}}'"#
+        ));
+        factory.xtask_takes_several_targets();
+        factory
+    }
+
+    fn lands(&self) {
+        self.merge_check();
+        succeeds(self.runs(&["lane", "--name", "t", "--until-empty"]));
+        assert_eq!(
+            self.github.greeting_on_main().as_deref(),
+            Some("HELLO\n"),
+            "{:#}",
+            self.github.unit()
+        );
+    }
+
+    fn database(&self) -> std::path::PathBuf {
+        self.github.world.at("state").join(wf::DATABASE_FILE)
+    }
+
+    fn journal(&self) -> Vec<String> {
+        let sql = Connection::open(self.database()).unwrap();
+        let mut steps = sql
+            .prepare(
+                "SELECT trim(kind || ' ' || coalesce(json_extract(input, '$.name'), ''))
+                 FROM effect WHERE unit = 1 ORDER BY attempt, seq",
+            )
+            .unwrap();
+        let steps = steps.query_map([], |row| row.get(0)).unwrap();
+        steps.collect::<Result<_, _>>().unwrap()
+    }
+
+    fn was_worked_by_a_build_without(&self, observed: &str) {
+        let at = jiff::Timestamp::UNIX_EPOCH;
+        let earlier = os::Build::of(b"earlier");
+        let mut store = store::Store::open(&self.database(), uuid::Uuid::from_u128(1)).unwrap();
+        let mut runs = tracker::Runs::new(&mut store);
+        let up = tracker::Up {
+            lanes: Some(1),
+            ..tracker::Up::default()
+        };
+        let run = runs.up(&up, at).unwrap().run;
+        runs.move_to_build(&run, &earlier, || at).unwrap();
+        drop(store);
+        let sql = Connection::open(self.database()).unwrap();
+        let left_out: i64 = sql
+            .query_row(
+                "DELETE FROM effect WHERE kind = 'observe' AND json_extract(input, '$.name') = ?1
+                 RETURNING seq",
+                [observed],
+                |row| row.get(0),
+            )
+            .unwrap();
+        sql.execute("UPDATE effect SET seq = -seq WHERE seq > ?1", [left_out])
+            .unwrap();
+        sql.execute("UPDATE effect SET seq = -seq - 1 WHERE seq < 0", [])
+            .unwrap();
+        let (keeps_the_build, made_by): (String, String) = sql
+            .query_row(
+                "SELECT name, sql FROM sqlite_master
+                 WHERE type = 'trigger' AND sql LIKE '%a step keeps the build that began it%'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        sql.execute_batch(&format!("DROP TRIGGER {keeps_the_build}"))
+            .unwrap();
+        sql.execute("UPDATE effect SET build = ?1", [earlier.hex()])
+            .unwrap();
+        sql.execute_batch(&made_by).unwrap();
+    }
+}
+
+#[test]
+fn the_steps_of_an_issue_from_claim_to_landing_are_the_ones_units_in_flight_have_journaled() {
+    let factory = Factory::whose_session_says_hello();
+    factory.works();
+    factory.lands();
+    let steps = factory.journal().join("\n") + "\n";
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(STEPS);
+    if std::env::var_os("WF_UPDATE_SNAPSHOTS").is_some() {
+        std::fs::write(&file, &steps).unwrap();
+    }
+    let kept = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(
+        steps == kept,
+        "{STEPS_CHANGED}\n\nThe file has:\n{kept}\nThe program now takes:\n{steps}"
+    );
+}
+
+#[test]
+fn a_finished_unit_whose_journal_lacks_a_step_added_since_carries_on_and_lands() {
+    let factory = Factory::whose_session_says_hello();
+    factory.works();
+    factory.was_worked_by_a_build_without(RUNS_THEM_TOGETHER);
+    let said = answers(factory.runs(&["--json", "up", "--dry-run"]));
+    let in_flight = said["in_flight"].as_array().unwrap();
+    assert_eq!(in_flight.len(), 1, "{said:#}");
+    assert_eq!(in_flight[0]["fate"], "carries_on", "{said:#}");
+    factory.lands();
+    assert_eq!(factory.github.unit()["unit"]["attempt"], 1);
+    assert_eq!(factory.prompts_of("work").len(), 1);
+    let left_out = format!("observe {RUNS_THEM_TOGETHER}");
+    assert!(!factory.journal().contains(&left_out));
 }

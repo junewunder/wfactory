@@ -1,0 +1,3 @@
+What changed: `Cx::observe_unless_begun_without` takes a reading as `Cx::observe` does, but answers with the value it is given where the attempt's journal has another step in its place, so an attempt that an earlier build began goes on without it.
+
+What to do: use it for a reading you add to a program that has units in flight. With `Cx::observe` they are handed back and start over.

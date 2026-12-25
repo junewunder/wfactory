@@ -287,7 +287,7 @@ impl Given {
         if by.is_whole() || self.case_gate.is_some() {
             return Ok(false);
         }
-        cx.observe(workspace, BESIDE, |tree| {
+        cx.observe_unless_begun_without(workspace, BESIDE, false, |tree| {
             Ok::<_, String>(chosen_tests::runs_beside_together(
                 &tree.path,
                 &self.chosen_run_as,
