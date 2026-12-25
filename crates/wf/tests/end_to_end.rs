@@ -1207,3 +1207,53 @@ fn a_stuck_unit_is_done_on_a_persons_word_only_when_it_is_given_and_show_tells_w
         "{shown}"
     );
 }
+
+#[test]
+fn steps_lists_what_an_attempt_did_with_its_waits_and_refuses_an_attempt_that_never_was() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path();
+    let text = |output: Output| String::from_utf8(output.stdout).unwrap();
+    wf(state, &["tracker", "add", "Paint the shed"]);
+    assert_eq!(
+        text(wf(state, &["tracker", "steps", "1"])),
+        "Paint the shed (unit 1) took no step\n"
+    );
+    wf(state, &["tracker", "claim", "--holder", "lane"]);
+    rusqlite::Connection::open(state.join("state.db"))
+        .unwrap()
+        .execute_batch(
+            r#"UPDATE transition SET at = 1800000000000 WHERE event = 'claim';
+               INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+               VALUES (1, 1, 0, 'check', '{"name":"full","commit":"c"}', 1800000000000);
+               UPDATE effect SET result = '{"check":"full","verdict":"fail","exit":1,"why":"exit 1"}',
+                 ended_at = 1800000900000;
+               INSERT INTO lane_wait (holder, waits_on, unit, attempt, why, started_at, ended_at)
+               VALUES ('lane', 'room', 1, 1, 'no room', 1800000000000, 1800000600000);
+               INSERT INTO transition (machine, subject, at, from_state, event, to_state, actor, detail)
+               VALUES ('unit', 1, 1800001000000, 'claimed', 'finish', 'done', 'lane', '{"attempt":1}');"#,
+        )
+        .unwrap();
+    assert_eq!(
+        text(wf(state, &["tracker", "steps", "1"])),
+        "Paint the shed (unit 1), attempt 1\n\n\
+         STEP  NAME        START                 TOOK  WAITED        ENDED\n\
+         0     check full  2027-01-15T08:00:00Z  15m   10m for room  failed: exit 1\n"
+    );
+    let all = wf_json(state, &["tracker", "steps", "1", "--all"]);
+    let step = &all["steps"][0];
+    assert_eq!(
+        (&step["ms"], &step["ended"]),
+        (&900_000.into(), &"fail".into())
+    );
+    assert_eq!(
+        step["waited"],
+        serde_json::json!([{ "for": "room", "ms": 600_000 }])
+    );
+    assert_eq!(step["given"]["name"], "full");
+    let refused = failing(state, &["tracker", "steps", "1", "--attempt", "2"]);
+    let refused = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        refused.contains("has no attempt 2: its last is attempt 1"),
+        "{refused}"
+    );
+}

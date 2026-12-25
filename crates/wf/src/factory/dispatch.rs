@@ -108,6 +108,7 @@ impl Factory {
                             names_within: self.names_within,
                             machine_file: Some(&jobs::machine_file()),
                             undoes_with: self.undoes_with.as_deref(),
+                            scopes: self.scoped.as_ref(),
                         },
                         &acting,
                         out,

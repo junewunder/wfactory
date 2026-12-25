@@ -11,6 +11,8 @@ use crate::wait::{Launch, Waited, run_ms};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 
+pub(crate) const RUN_STEP: &str = "run";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {
     pub name: String,
@@ -123,7 +125,7 @@ impl Cx<'_> {
         run: Run,
         no_working_time: &dyn Fn(Timestamp, Timestamp) -> SignedDuration,
     ) -> Result<Ran, Stop> {
-        self.step("run", &run, |cx, in_flight| {
+        self.step(RUN_STEP, &run, |cx, in_flight| {
             let github = cx.settings.gh.for_job(&run);
             let job = cx.run_job(in_flight.seq, workspace, &run, None, github.as_ref())?;
             let waited = cx.wait_leaving_out(job.id, run.time_limit, None, no_working_time)?;

@@ -720,6 +720,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    `friction sent-back` ranks the lints, tests and gate messages that failed unit after unit: make the session meet the top ones before the gate does.
    It then ranks what reviewers asked unit after unit to fix: each of those is a check to add.
    `spent unit` says where one unit's wall time went: look there before making a step faster, since the time may be in a queue.
+   `tracker steps UNIT` lists the same time step by step, with what each step waited for and how it ended: read it, not the table of steps, to see which checks ran and how often a review sent the work back.
    `spent lanes` says the same of each lane over a period, and lists where one sat idle beside a queued unit: look there before adding a lane.
    `spent jobs --since 7d` ranks the checks, jobs and sessions of a period by machine time, or by memory with `--by memory`: start with the top one when lanes wait for room.
    `spent machine` says how much memory a run's jobs really held together, beside what the machine has for them, and how long lanes waited for memory and each slot: read it before you change the number of lanes.
