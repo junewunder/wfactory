@@ -1130,7 +1130,21 @@ fn a_session_that_changes_a_file_outside_its_function_hears_which_and_lands_with
         second.contains("This unit may change only:\n  src/toy/slugify.py\n"),
         "{second}"
     );
+    let whole = |name: &str, shown: &Value| PathBuf::from(shown[name].as_str().unwrap());
+    let ready = toy.json(&["tracker", "show", "1"]);
+    let output = whole("last_session_output", &ready);
+    assert!(output.is_file(), "{ready}");
+    let branch = ready["branch"]["name"].as_str().unwrap();
+    assert_eq!(
+        ready["branch"]["commit"],
+        git(&toy.repo, &["rev-parse", branch]).trim()
+    );
     toy.lander();
+    let landed = toy.json(&["tracker", "show", "1"]);
+    assert_eq!(whole("last_session_output", &landed), output);
+    for gone in ["branch", "work_tree"] {
+        assert!(landed.get(gone).is_none(), "{gone}: {landed}");
+    }
     let unit = &toy.units()[0];
     assert_eq!(
         (&unit["state"], &unit["attempt"]),

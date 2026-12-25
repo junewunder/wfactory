@@ -10,6 +10,7 @@ fn run(state_dir: &Path, args: &[&str]) -> Output {
     command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
         .args(args)
         .env("WF_STATE_DIR", state_dir)
+        .env("TZ", "UTC0")
         .output()
         .unwrap()
 }
@@ -58,10 +59,9 @@ fn show_says_how_many_attempts_a_requeue_left_and_since_when() {
 
     wf(state, &claim);
     let human = wf(state, &["tracker", "show", "1"]);
-    let line = format!(
-        "attempts left: 4 after the one under way; 1 of 5 counted since it was requeued with a number of attempts at {}",
-        requeued["at"].as_str().unwrap()
-    );
-    assert!(human.contains(&line), "{human}");
+    let line = "attempts left: 4 after the one under way; 1 of 5 counted since it was requeued with a number of attempts at ";
+    let since = human.lines().find_map(|said| said.strip_prefix(line));
+    let clock = &requeued["at"].as_str().unwrap()["2026-12-25T".len()..][.."08:00:00".len()];
+    assert!(since.is_some_and(|since| since.contains(clock)), "{human}");
     assert!(human.contains("attempts given: 5. disk cleaned"), "{human}");
 }

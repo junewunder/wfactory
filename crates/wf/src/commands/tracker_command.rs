@@ -9,6 +9,7 @@ mod history;
 mod kinds;
 mod label;
 mod list;
+mod local_times;
 mod needs;
 mod note;
 mod park;
@@ -24,6 +25,7 @@ mod tell;
 mod undo;
 mod units;
 mod when;
+mod whereabouts;
 
 use super::Call;
 use crate::cli::TrackerCommand;

@@ -50,9 +50,13 @@ impl Render for NeedsOf {
 }
 
 pub(super) fn need_line(need: &Need) -> String {
+    need_line_on(need, &need.on.to_string())
+}
+
+pub(super) fn need_line_on(need: &Need, on: &str) -> String {
     if need.met {
-        format!("needed {}, met", need.on)
+        format!("needed {on}, met")
     } else {
-        format!("waits on {}", need.on)
+        format!("waits on {on}")
     }
 }
