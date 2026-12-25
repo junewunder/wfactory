@@ -299,6 +299,23 @@ fn an_unlanded_pull_request_keeps_its_first_pass_through_a_fix_and_ends_at_the_a
 }
 
 fn keeper_looks(harness: &Harness, run: tracker::RunId) -> Option<tracker::StalledLanding> {
+    keeper_looks_through(harness, run, |keeper| keeper)
+}
+
+fn keeper_that_reads_the_base_looks(
+    harness: &Harness,
+    run: tracker::RunId,
+) -> Option<tracker::StalledLanding> {
+    keeper_looks_through(harness, run, |keeper| {
+        keeper.landings_move(Repo::new(&harness.root))
+    })
+}
+
+fn keeper_looks_through(
+    harness: &Harness,
+    run: tracker::RunId,
+    given: impl for<'k> FnOnce(lane::Keeper<'k>) -> lane::Keeper<'k>,
+) -> Option<tracker::StalledLanding> {
     let mut store = harness.store();
     let launch = |member: lane::Member, _: &tracker::Run| jobs::Request {
         merge_check: false,
@@ -314,14 +331,14 @@ fn keeper_looks(harness: &Harness, run: tracker::RunId) -> Option<tracker::Stall
         time_limit: None,
         tag: None,
     };
-    lane::Keeper::new(
+    given(lane::Keeper::new(
         &mut store,
         &*harness.os,
         &*harness.clock,
         &launch,
         support::first_build(),
         &support::installed_first_build,
-    )
+    ))
     .keep(&mut || Ok(()))
     .unwrap();
     tracker::stalled_landing(store.sql().unwrap(), run).unwrap()
@@ -416,6 +433,77 @@ fn finished_work_whose_stack_lander_went_silent_stalls_landing_until_its_merge_i
     lane.ask_github();
     assert_eq!(keeper_looks(&harness, run), None);
     lands_where_the_stack_did(&harness, &gh, &lane, id);
+}
+
+fn another_factory_lands(harness: &Harness, file: &str) {
+    support::push_elsewhere(&harness.origin, file, "from another factory");
+    let fetched = std::process::Command::new("git")
+        .args(["fetch", "-q", "origin"])
+        .env(
+            "GIT_COMMITTER_DATE",
+            format!("@{} +0000", harness.clock.now().as_second()),
+        )
+        .current_dir(&harness.root)
+        .status()
+        .unwrap();
+    assert!(fetched.success());
+}
+
+#[test]
+fn another_factorys_landing_puts_off_and_ends_a_stall_and_a_base_that_stands_still_does_not() {
+    let harness = Harness::new();
+    let run = run_without_a_stack_lander(&harness);
+    let gh = FakeGh::new(&harness);
+    stacks(&harness, &gh);
+    let lane = Lane {
+        owner_program: stacked,
+        ..Lane::new(&harness, &gh)
+    };
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    waits_for_the_stack_lander(&harness, &gh, id);
+    let looks_after = |time: jiff::SignedDuration| {
+        harness.clock.advance(time);
+        lane.ask_github();
+        keeper_that_reads_the_base_looks(&harness, run)
+    };
+
+    let before_the_alarm = jiff::SignedDuration::from_mins(16);
+    let until_it_lands = lane::LANDING_LIMIT - before_the_alarm;
+    assert_eq!(looks_after(until_it_lands), None);
+    another_factory_lands(&harness, "first.txt");
+    let landed = harness.clock.now();
+    assert_eq!(looks_after(before_the_alarm), None, "one landed since");
+    assert_eq!(looks_after(until_it_lands - EVERY), None);
+    let stalled = looks_after(EVERY).expect("nothing landed for the whole limit");
+    assert_eq!(stalled.since, landed);
+    assert_eq!(looks_after(EVERY), Some(stalled));
+
+    another_factory_lands(&harness, "second.txt");
+    assert_eq!(looks_after(EVERY), None, "landing goes on");
+    let stalled = looks_after(lane::LANDING_LIMIT).expect("it stalls anew");
+    assert!(stalled.since > landed);
+}
+
+#[test]
+fn landing_that_never_moved_the_base_stalls_once_a_pull_request_waited_for_the_whole_limit() {
+    let harness = Harness::new();
+    let run = run_without_a_stack_lander(&harness);
+    let gh = FakeGh::new(&harness);
+    stacks(&harness, &gh);
+    let lane = Lane {
+        owner_program: stacked,
+        ..Lane::new(&harness, &gh)
+    };
+    add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let handed_over = harness.clock.now();
+    harness.clock.advance(lane::LANDING_LIMIT);
+    lane.ask_github();
+    let stalled = keeper_that_reads_the_base_looks(&harness, run).unwrap();
+    assert_eq!(stalled.since, handed_over);
 }
 
 #[test]

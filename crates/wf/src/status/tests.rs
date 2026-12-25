@@ -4482,6 +4482,52 @@ fn a_stall_wakes_once_however_often_its_pull_request_goes_round_until_one_lands(
 }
 
 #[test]
+fn a_repaired_pull_request_waits_for_the_stack_lander_from_when_it_was_handed_over_again() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = members_that_keep_running();
+    up(&mut store, 0);
+    let probe = lane::STACK_LANDER_PR_PROBE;
+    let repaired = passes_and_waits(&mut store, "Repair parser", probe, 10);
+    let late = 10 + LATE;
+    asked_github(&store, repaired.0, probe, Some(CONFLICTS), late - 100);
+    repaired_after_a_conflict(&mut store, repaired, late - 90);
+    let again = late - 60;
+    waits_again(&mut store, repaired, "def", again);
+    let stalled_at = |second: i64| {
+        asked_github_of("def", &store, repaired.0, probe, None, second);
+        keeper_looks(&db, &os, second).landing_stalled
+    };
+    assert_eq!(stalled_at(late), None, "it has waited for one minute");
+    assert_eq!(stalled_at(again + LATE - 1), None);
+    assert_eq!(stalled_at(again + LATE).unwrap().since, at(again));
+}
+
+#[test]
+fn a_pull_request_that_waited_all_along_stalls_landing_though_an_older_one_was_just_repaired() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = members_that_keep_running();
+    up(&mut store, 0);
+    let probe = lane::STACK_LANDER_PR_PROBE;
+    let repaired = passes_and_waits(&mut store, "Repair parser", probe, 10);
+    let late = 20 + LATE;
+    asked_github(&store, repaired.0, probe, Some(CONFLICTS), 15);
+    repaired_after_a_conflict(&mut store, repaired, 16);
+    let (waited, _) = passes_and_waits(&mut store, "Update guide", probe, 20);
+    waits_again(&mut store, repaired, "def", late - 60);
+    asked_github_of("def", &store, repaired.0, probe, None, late);
+    asked_github(&store, waited, probe, None, late);
+    let stalled = keeper_looks(&db, &os, late).landing_stalled.unwrap();
+    assert_eq!(stalled.since, at(20));
+    assert!(
+        stalled.says.contains("the oldest #7 \"Update guide\""),
+        "{}",
+        stalled.says
+    );
+}
+
+#[test]
 fn a_stall_is_over_once_the_late_pull_request_it_told_of_is_over() {
     let db = Db::new();
     let mut store = db.store();

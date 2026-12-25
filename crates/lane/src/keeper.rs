@@ -16,7 +16,7 @@ use crate::scope::{SHARED_SCOPE, Scopes};
 use crate::slow_manager::WatchesManager;
 use crate::wanted_members::{HeldByLanes, WantedMembers, held_by_lanes};
 use crate::work::{CheckRunTag, SessionCopyTag, SessionJobTag, StepTag};
-use crate::{Clock, Error, Stopwatch};
+use crate::{Clock, Error, Repo, Stopwatch};
 
 pub const DIES_FAST_WITHIN: SignedDuration = SignedDuration::from_mins(10);
 pub const FAST_DEATHS_TO_LEAVE_DOWN: usize = 2;
@@ -239,6 +239,7 @@ pub struct Keeper<'a> {
     manager: WatchesManager,
     merge_looks: Option<MergeLooks>,
     landing_limit: SignedDuration,
+    lands_on: Option<Repo>,
 }
 
 #[derive(Debug, Default)]
@@ -357,11 +358,17 @@ impl<'a> Keeper<'a> {
             manager: WatchesManager::default(),
             merge_looks: None,
             landing_limit: crate::LANDING_LIMIT,
+            lands_on: None,
         }
     }
 
     pub fn landings_stall_after(mut self, limit: SignedDuration) -> Keeper<'a> {
         self.landing_limit = limit;
+        self
+    }
+
+    pub fn landings_move(mut self, base: Repo) -> Keeper<'a> {
+        self.lands_on = Some(base);
         self
     }
 
@@ -487,9 +494,13 @@ impl<'a> Keeper<'a> {
             ControlFlow::Continue(wanted) => wanted,
             ControlFlow::Break(ended) => return Ok(ended),
         };
-        if let Err(why) =
-            crate::landing_watch::watch_landings(self.store, &run, self.landing_limit, now)
-        {
+        if let Err(why) = crate::landing_watch::watch_landings(
+            self.store,
+            &run,
+            self.landing_limit,
+            self.lands_on.as_ref(),
+            now,
+        ) {
             tracing::warn!(name: "keeper.landings_unread", run = run.id.0, why = %why, "keeper.landings_unread");
         }
         if let Err(why) = crate::overload_watch::watch_load(self.store, self.os, &run, now) {
