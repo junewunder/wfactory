@@ -64,6 +64,7 @@ impl Checkout {
             checkout.copy_calls(session);
         }
         checkout.makes_a_call_a_guard_answers(OWNERS, MARK);
+        checkout.makes_a_call_a_guard_refuses(OWNERS, MARK);
         checkout.run_the_lanes_session();
         checkout.collect();
         for session in [OWNERS, OTHER] {
@@ -135,6 +136,20 @@ impl Checkout {
     }
 
     fn makes_a_call_a_guard_answers(&self, session: &str, mark: &str) {
+        let said = self.is_told_of(session, &format!("git commit --no-verify -m {mark}"));
+        assert!(
+            said["additionalContext"].is_string(),
+            "no guard fired: {said}"
+        );
+    }
+
+    fn makes_a_call_a_guard_refuses(&self, session: &str, mark: &str) {
+        let said = self.is_told_of(session, &format!("cargo xtask check; echo {mark}"));
+        let why = said["permissionDecisionReason"].as_str().unwrap();
+        assert!(why.contains("guards allow"), "no code in: {why}");
+    }
+
+    fn is_told_of(&self, session: &str, command: &str) -> Value {
         let mut hook = wfactory(self.dir.path());
         hook.args(["hook", "claude-code"])
             .current_dir(self.root())
@@ -144,13 +159,10 @@ impl Checkout {
             "session_id": session,
             "cwd": self.root(),
             "tool_name": "Bash",
-            "tool_input": {"command": format!("git commit --no-verify -m {mark}")},
+            "tool_input": {"command": command},
         });
         let answer: Value = serde_json::from_slice(&support::told(hook, &asked).stdout).unwrap();
-        assert!(
-            answer["hookSpecificOutput"]["additionalContext"].is_string(),
-            "no guard fired: {answer}"
-        );
+        answer["hookSpecificOutput"].clone()
     }
 
     fn run_the_lanes_session(&self) {
@@ -374,6 +386,7 @@ fn a_forgotten_sessions_words_are_in_no_file_and_nothing_brings_them_back_from_i
 
     checkout.copy_calls(OWNERS);
     checkout.makes_a_call_a_guard_answers(OWNERS, MARK);
+    checkout.makes_a_call_a_guard_refuses(OWNERS, MARK);
     let collected = checkout.collect();
 
     assert_eq!(
@@ -543,9 +556,10 @@ fn what_is_kept_is_listed_by_place_goes_by_itself_nowhere_and_an_unknown_session
     assert_eq!(
         places,
         [
-            ("copied-calls", 3, false),
+            ("copied-calls", 3, true),
             ("logged-words", 0, true),
             ("refused-messages", 0, false),
+            ("refused-calls", 1, false),
             ("session-output", 1, false),
             ("job-output", 0, false),
             ("lane-output", 0, true),

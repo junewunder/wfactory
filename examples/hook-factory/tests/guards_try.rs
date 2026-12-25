@@ -78,7 +78,7 @@ impl World {
 
     fn tries(&self, args: &[&str]) -> Output {
         command_in_world(env!("CARGO_BIN_EXE_hook-factory"), self.dir.path())
-            .args(["guards", "try"])
+            .args(["guard", "try"])
             .args(args)
             .current_dir(self.root())
             .env("WF_STATE_DIR", self.dir.path().join("state"))

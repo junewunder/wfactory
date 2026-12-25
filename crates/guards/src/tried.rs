@@ -14,7 +14,7 @@ use wf::{Factory, Hand};
 use self::past_calls::{Logged, checkouts_then, each_session};
 use self::report::{Around, Tried};
 
-const COMMAND: &str = "guards";
+const COMMAND: &str = "guard";
 const TRY: &str = "try";
 const NAME: &str = "name";
 const CASE: &str = "case";

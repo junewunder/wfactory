@@ -172,7 +172,7 @@ impl Past {
 
     fn tried(&self, args: &[&str]) -> Value {
         let output = wfactory(self.dir.path())
-            .args(["guards", "try", "--json"])
+            .args(["guard", "try", "--json"])
             .args(args)
             .current_dir(self.repo())
             .env("WF_STATE_DIR", self.state())

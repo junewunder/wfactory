@@ -11,8 +11,8 @@ use crate::logged::from_micros;
 pub const COPIED_CALLS: Place = Place {
     name: "copied-calls",
     path: "log.db",
-    holds: "tool calls of sessions with their commands, copied into the log, with the calls a guard answered and the files a guide was given for",
-    typed_by_a_person: false,
+    holds: "tool calls of sessions with their commands, copied into the log, with the calls a guard answered, those a person let through and why, and the files a guide was given for",
+    typed_by_a_person: true,
     count,
     remove,
 };
@@ -21,6 +21,7 @@ pub const COPIED_EVENTS: &[&str] = &[
     "session.tool",
     "review.tool",
     "owner_session.tool",
+    "guard.allowed",
     "guard.fired",
     "guide.delivered",
     "shell.refused",
