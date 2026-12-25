@@ -1666,6 +1666,7 @@ field tracker::error::Error::KeyWithoutOptions::title: String
 field tracker::error::Error::LandingWithoutCandidate::event: UnitEvent
 field tracker::error::Error::LandingWithoutCandidate::id: UnitId
 field tracker::error::Error::LandingWithoutCandidate::state: UnitState
+field tracker::error::Error::LikeLastBesideAnOpenRun::0: tracker::runs::RunId
 field tracker::error::Error::MessageTooLong::bytes: usize
 field tracker::error::Error::NeedCycle::id: UnitId
 field tracker::error::Error::NeedCycle::on: UnitId
@@ -1679,6 +1680,7 @@ field tracker::error::Error::NeedsItself::title: String
 field tracker::error::Error::NewsNotSettled::at: jiff::Timestamp
 field tracker::error::Error::NewsNotSettled::now: jiff::Timestamp
 field tracker::error::Error::NoFence::id: UnitId
+field tracker::error::Error::NoLongerTheLastRun::0: tracker::runs::RunId
 field tracker::error::Error::NoSessionToTell::id: UnitId
 field tracker::error::Error::NoSessionToTell::state: UnitState
 field tracker::error::Error::NoSuchCandidate::0: CandidateId
@@ -6085,6 +6087,7 @@ variant tracker::error::Error::Jobs()
 variant tracker::error::Error::KeyNotOffered {}
 variant tracker::error::Error::KeyWithoutOptions {}
 variant tracker::error::Error::LandingWithoutCandidate {}
+variant tracker::error::Error::LikeLastBesideAnOpenRun()
 variant tracker::error::Error::MessageTooLong {}
 variant tracker::error::Error::NeedCycle {}
 variant tracker::error::Error::NeedOnJob {}
@@ -6092,8 +6095,10 @@ variant tracker::error::Error::NeedsItself {}
 variant tracker::error::Error::NewsNotSettled {}
 variant tracker::error::Error::NoBranchTag
 variant tracker::error::Error::NoFence {}
+variant tracker::error::Error::NoLongerTheLastRun()
 variant tracker::error::Error::NoOpenRun
 variant tracker::error::Error::NoPriorityIsHigher
+variant tracker::error::Error::NoRunToStartLike
 variant tracker::error::Error::NoSessionToTell {}
 variant tracker::error::Error::NoSuchCandidate()
 variant tracker::error::Error::NoSuchGoalLane {}

@@ -33,6 +33,7 @@ mod lander_takes;
 mod landing_watch;
 mod landings;
 mod lane_waits;
+mod last_run;
 mod latest_moves;
 mod left;
 mod left_running;
@@ -147,6 +148,7 @@ pub use crate::lane_waits::{
     STILL_REFUSED, USAGE_LIMIT_ENDED, WaitsOn, lane_waits_during, open_lane_waits, pauses_started,
     waits_of_every_lane_during,
 };
+pub use crate::last_run::{LastRun, PassedVariables};
 pub use crate::left_running::LeftRunning;
 pub use crate::lengths::{LAST_FINISHED, LEAST_FINISHED};
 pub use crate::messages::{

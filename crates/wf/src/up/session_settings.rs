@@ -47,7 +47,7 @@ impl SessionSettingChange {
     }
 }
 
-fn for_worker(worker: Option<&str>) -> String {
+pub(super) fn for_worker(worker: Option<&str>) -> String {
     worker.map_or_else(
         || String::from("every worker"),
         |worker| format!("worker {worker}"),

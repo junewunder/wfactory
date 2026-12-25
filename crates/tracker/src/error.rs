@@ -262,6 +262,18 @@ pub enum Error {
         "something that waits has the highest priority there is, so nothing can go above it: lower that one first with `tracker prioritize UNIT PRIORITY`"
     )]
     NoPriorityIsHigher,
+    #[error(
+        "up started nothing: run {0} is open, and --like-last starts a run like the last one only when none is. To change run {0}, leave --like-last out. To start again, end it with down and wait until status says it has ended"
+    )]
+    LikeLastBesideAnOpenRun(crate::RunId),
+    #[error(
+        "up started nothing: no run has ended here yet, so there is no last run for --like-last to start from. Start one with up --lanes N"
+    )]
+    NoRunToStartLike,
+    #[error(
+        "up started nothing: another run started and ended since up read run {0}, so run {0} is no longer the last one. Run up again"
+    )]
+    NoLongerTheLastRun(crate::RunId),
     #[error("no run is open, so up needs --lanes N to start one")]
     FirstUpNeedsLanes,
     #[error(

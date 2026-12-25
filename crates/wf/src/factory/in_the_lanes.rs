@@ -74,7 +74,7 @@ impl Factory {
         command: &FactoryCommand,
     ) -> anyhow::Result<()> {
         match command {
-            FactoryCommand::Up(up) if !up.back && !up.keep_settings => {
+            FactoryCommand::Up(up) if !up.back && !up.keep_settings && !up.like_last => {
                 let exe = os::executable()?;
                 let exe = exe.canonicalize().unwrap_or(exe);
                 self.refuse_another_factory_in_the_lanes(os, root, &exe)

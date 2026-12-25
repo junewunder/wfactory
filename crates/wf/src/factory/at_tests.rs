@@ -1036,6 +1036,24 @@ fn keep_settings_asks_for_the_github_sign_in_with_the_variables_of_the_run() {
 }
 
 #[test]
+fn an_up_like_the_last_run_is_planned_from_a_shell_without_its_variables_and_assumes_none_is_open()
+{
+    let night = Night::new();
+    let like_last = ["2h", "--", "up", "--like-last"];
+    let shell = passing(&[]);
+    let before_any = night.plan_as(&shell, &like_last).unwrap();
+    assumed_in(&before_any, &["a run has started and ended here by then"]);
+    night.opens_a_run(&two_lanes());
+    let beside_one = night.plan_as(&shell, &like_last).unwrap();
+    assumed_in(&beside_one, &["no run is open then", "Run 1 is open now"]);
+    let night = Night::new();
+    night.opens_a_run(&two_lanes());
+    night.plan_as(&shell, &["1h", "--", "down"]).unwrap();
+    let after_down = night.plan_as(&shell, &like_last).unwrap();
+    assert_eq!(after_down.assumed, Vec::<String>::new());
+}
+
+#[test]
 fn keep_settings_leaves_the_program_of_the_worker_this_shell_chooses_to_the_up_at_its_time() {
     fn nothing(_: &mut lane::Cx<'_>, _: &tracker::Unit) -> Result<lane::Outcome, lane::Stop> {
         Ok(lane::Outcome::Finished {

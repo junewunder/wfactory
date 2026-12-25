@@ -94,6 +94,9 @@ impl RunThen {
     }
 
     fn up(&mut self, command: &PlannedCommand, up: &Up, args: UpArgs) {
+        if args.like_last && !matches!(self.then, Then::NoneOpen) {
+            return;
+        }
         match &mut self.then {
             Then::TheOpenOne(run) => {
                 if let Ok(changed) = up.changes(run, command.at) {
@@ -112,7 +115,7 @@ impl RunThen {
                     StopTime::Keep => self.until,
                 };
             }
-            Then::NoneOpen if up.lanes.is_some() && !args.keep_settings => {
+            Then::NoneOpen if (up.lanes.is_some() || args.like_last) && !args.keep_settings => {
                 self.then = Then::AnotherOne;
                 self.until = match up.until {
                     StopTime::At(until) => Some(until),
@@ -167,6 +170,27 @@ impl Look<'_> {
             (_, None) => format!("None is open now, and {}", self.run.story()),
         };
         self.assume(format!("a run is open then. {story}"));
+    }
+
+    fn needs_an_ended_run_and_none_open(&mut self) -> anyhow::Result<()> {
+        let open = match (&self.run.then, &self.run.now) {
+            (Then::TheOpenOne(run), _) => format!("Run {} is open now", run.id),
+            (Then::AnotherOne, _) => self.run.story(),
+            (Then::NoneOpen, Some(_)) => return Ok(()),
+            (Then::NoneOpen, None) => {
+                let none_ended = tracker::last_ended_run(self.store.sql()?)?.is_none();
+                if none_ended && self.run.story.is_empty() {
+                    self.assume(String::from(
+                        "a run has started and ended here by then. None has yet",
+                    ));
+                }
+                return Ok(());
+            }
+        };
+        self.assume(format!(
+            "no run is open then, as --like-last starts one only when none is. {open}"
+        ));
+        Ok(())
     }
 
     fn refused_by_the_open_run(
@@ -316,7 +340,8 @@ impl Factory {
             return Ok(());
         }
         let starting = crate::up::Starting::Run;
-        let unrunnable = if args.keep_settings {
+        let takes_a_runs_variables = args.keep_settings || args.like_last;
+        let unrunnable = if takes_a_runs_variables {
             self.unrunnable_whatever_the_worker(starting)
         } else {
             self.unrunnable_requirements(starting)
@@ -324,7 +349,7 @@ impl Factory {
         if let Some(refused) = unrunnable {
             anyhow::bail!(refused);
         }
-        if !args.keep_settings {
+        if !takes_a_runs_variables {
             self.sign_in_then(plan, || self.passed_env())?;
         }
         self.refuse_a_stack_lander_not_set_up(args)?;
@@ -334,6 +359,9 @@ impl Factory {
             && let Some(until) = up.until.passed(plan.at)
         {
             return Err(tracker::Error::StopTimePassedInTheWait(until).into());
+        }
+        if args.like_last {
+            return look.needs_an_ended_run_and_none_open();
         }
         if up.lanes.is_none() || args.keep_settings {
             look.needs_an_open_run();

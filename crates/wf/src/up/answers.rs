@@ -5,6 +5,7 @@ use serde::Serialize;
 use tracker::Run;
 
 use super::fates::in_flight_lines;
+use super::last_run::TakenOver;
 use super::preview::InFlightLine;
 use super::session_settings::{SettingShown, session_settings_line};
 use super::settings::{SettingChange, beside_settings_line, ignored_settings_lines, setting_lines};
@@ -15,6 +16,8 @@ use crate::output::Render;
 pub struct UpLine {
     pub run: Run,
     pub new: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taken_over: Option<TakenOver>,
     pub keeper: String,
     pub installed: &'static str,
     pub lingering: Lingering,
