@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 
+use super::at_base::AtBase;
 use super::build::Executable;
 use super::in_the_workspace;
 use super::pool::{Ended, Ran};
@@ -222,9 +223,10 @@ impl Budgets {
         ran: &[Ran<'a>],
         ran_whole: impl Fn(&Executable) -> bool,
         run_alone: impl Fn(&'a Executable) -> Ran<'a>,
+        at_base: impl Fn(&'a Executable) -> anyhow::Result<Option<AtBase>>,
         say: &mut dyn FnMut(&str),
     ) -> Vec<String> {
-        let mut refused = Vec::new();
+        let mut over_twice = Vec::new();
         for ran in ran.iter().filter(|ran| ran.ended == Ended::Passed) {
             let test = in_the_workspace(root, ran.executable);
             match self.breach(&test, ran.used) {
@@ -256,7 +258,8 @@ impl Budgets {
                         ran.used
                     };
                     if matches!(self.breach(&test, used), Some(Breach::Over(_))) {
-                        refused.push(self.told_of_a_cost(&test, budget, ran.used, used));
+                        let why = self.told_of_a_cost(&test, budget, ran.used, used);
+                        over_twice.push((ran.executable, test, used, why));
                     } else {
                         say(&format!(
                             "alone, {test} took {}, within its budget\n",
@@ -266,13 +269,23 @@ impl Budgets {
                 }
             }
         }
-        refused
+        over_twice
+            .into_iter()
+            .filter_map(|(executable, test, used, why)| {
+                refused_beside_its_base(&test, used, why, at_base(executable), say)
+            })
+            .collect()
+    }
+
+    pub fn most_for(&self, test: &str) -> Duration {
+        let number = self.listed.get(test).copied();
+        number.map_or(self.with_no_line, seconds_of) * self.times_its_number(test)
     }
 
     fn breach(&self, test: &str, used: Duration) -> Option<Breach> {
         let number = self.listed.get(test).copied();
         let budget = number.map_or(self.with_no_line, seconds_of);
-        if used > budget * self.times_its_number(test) {
+        if used > self.most_for(test) {
             return Some(Breach::Over(budget));
         }
         number
@@ -331,6 +344,36 @@ impl Budgets {
     }
 }
 
+fn refused_beside_its_base(
+    test: &str,
+    used: Duration,
+    why: String,
+    at_base: anyhow::Result<Option<AtBase>>,
+    say: &mut dyn FnMut(&str),
+) -> Option<String> {
+    let at_base = match at_base {
+        Ok(Some(at_base)) => at_base,
+        Ok(None) => return Some(why),
+        Err(error) => {
+            say(&format!(
+                "{test} could not be measured at the commit this change starts from, so it is refused: {error:#}\n"
+            ));
+            return Some(why);
+        }
+    };
+    if let Some(told) = at_base.told_if_over(test) {
+        say(&told);
+    }
+    let beside = at_base.why_it_excuses_nothing(used);
+    if beside.is_none() {
+        say(&format!(
+            "{test} is not refused: it took {} with this change, which is not clearly more than at the base\n",
+            in_seconds(used)
+        ));
+    }
+    beside.map(|beside| format!("{why}. {beside}"))
+}
+
 fn seconds_of(number: u32) -> Duration {
     Duration::from_secs(number.into())
 }
@@ -340,7 +383,7 @@ fn number_for(used: Duration) -> u32 {
     u32::try_from(whole).unwrap_or(u32::MAX)
 }
 
-fn in_seconds(time: Duration) -> String {
+pub fn in_seconds(time: Duration) -> String {
     format!("{:.1}s", time.as_secs_f64())
 }
 
@@ -365,6 +408,15 @@ mod tests {
     }
 
     fn refused(test: &str, first: u64, alone: (Ended, u64)) -> (Vec<String>, String) {
+        refused_beside(test, first, alone, || Ok(None))
+    }
+
+    fn refused_beside(
+        test: &str,
+        first: u64,
+        alone: (Ended, u64),
+        at_base: impl Fn() -> anyhow::Result<Option<AtBase>>,
+    ) -> (Vec<String>, String) {
         let executable = Executable {
             path: test.into(),
             source: test.into(),
@@ -390,6 +442,7 @@ mod tests {
             &[ran(Ended::Passed, first)],
             |_| true,
             |_| ran(alone_ended.take().unwrap(), alone_used),
+            |_| at_base(),
             &mut |text| said.push_str(text),
         );
         (refused, said)
@@ -439,6 +492,52 @@ mod tests {
         let (once, said) = refused(UNLISTED, 100, (Ended::Passed, 14));
         assert!(once.is_empty(), "{once:?}");
         assert!(said.contains("took 14.0s, within its budget"), "{said}");
+    }
+
+    #[test]
+    fn a_unit_is_refused_only_for_what_it_adds_to_a_base_that_is_over_by_itself() {
+        let beside = |used, base: u64| {
+            refused_beside(LISTED, 100, (Ended::Passed, used), || {
+                Ok(Some(AtBase {
+                    commit: String::from("c0"),
+                    used: Duration::from_secs(base),
+                    allowed: Duration::from_secs(80),
+                }))
+            })
+        };
+        let told_of_the_base = "over its budget at the base: a/tests/listed.rs: took 90.0s of processor time at c0, 10.0s more than the 80.0s";
+        let (excused, said) = beside(91, 90);
+        assert!(excused.is_empty(), "{excused:?}");
+        assert!(said.contains(told_of_the_base), "{said}");
+
+        let (dearer, said) = beside(120, 90);
+        assert_eq!(dearer.len(), 1);
+        assert!(dearer[0].contains("clearly dearer"), "{dearer:?}");
+        assert!(said.contains(told_of_the_base), "{said}");
+
+        let (taken_over, said) = beside(91, 70);
+        assert_eq!(taken_over.len(), 1);
+        assert!(
+            taken_over[0].contains("it took 70.0s, within its budget"),
+            "{taken_over:?}"
+        );
+        assert!(!said.contains("at the base"), "{said}");
+
+        let (unknown, said) = refused_beside(LISTED, 100, (Ended::Passed, 90), || {
+            bail!("the tests do not build")
+        });
+        assert_eq!(unknown.len(), 1);
+        assert!(said.contains("the tests do not build"), "{said}");
+    }
+
+    #[test]
+    fn the_base_is_measured_only_for_a_file_that_is_over_again_alone() {
+        for (first, alone) in [(80, 80), (100, 80)] {
+            let (refused, _) = refused_beside(LISTED, first, (Ended::Passed, alone), || {
+                panic!("nothing is refused, so the base must not be measured")
+            });
+            assert!(refused.is_empty(), "{refused:?}");
+        }
     }
 
     #[test]

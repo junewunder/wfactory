@@ -49,6 +49,7 @@ mod news;
 mod opened_sessions;
 mod out_of_work;
 mod outside;
+mod over_budget;
 mod overload_watch;
 mod parked_issues;
 mod plan;
@@ -180,6 +181,7 @@ pub use crate::opened_sessions::{
 };
 pub use crate::out_of_work::{Look, OUT_OF_WORK_AFTER, why_it_stops};
 pub use crate::outside::{Outside, UnderKey, last_unit_under, under_key};
+pub use crate::over_budget::{BudgetOutput, OVER_AS_LONG_AS_SEEN_WITHIN};
 pub use crate::overload_watch::{
     LOAD_READ_EVERY, LOAD_READINGS_KEPT, LOAD_SHOWN_OVER, Load, LoadOver, LoadReading, Overload,
     OverloadWatch, load_over, load_readings, overload,

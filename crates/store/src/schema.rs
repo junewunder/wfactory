@@ -1650,6 +1650,22 @@ ALTER TABLE run ADD COLUMN finished_at INTEGER CHECK (finished_at IS NULL OR (fi
         sql: "",
         then: Some(let_a_unit_requeued_at_work_keep_its_holder),
     },
+    Migration {
+        name: "branch_over_budget",
+        sql: "
+CREATE TABLE budget_output_read (
+  job INTEGER PRIMARY KEY REFERENCES job(id),
+  at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE branch_over_budget (
+  job INTEGER NOT NULL REFERENCES budget_output_read(job),
+  file TEXT NOT NULL CHECK (length(file) > 0),
+  says TEXT NOT NULL,
+  PRIMARY KEY (job, file)
+) STRICT;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {

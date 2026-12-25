@@ -1,0 +1,3 @@
+What changed: NewsKind::BranchOverBudget is a new kind of news, in the wake tier: a test file costs more on the branch itself than its budget lets it. A factory tells it by handing Tracker::keep_files_over_budget the files its checks name, and each file is told once until no check has seen it for a day.
+
+What to do: add an arm for NewsKind::BranchOverBudget where you match every kind without a wildcard.

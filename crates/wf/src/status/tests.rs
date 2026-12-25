@@ -1299,6 +1299,22 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
                 .see(Some(&slow), at(20))
                 .unwrap();
         }),
+        (NewsKind::BranchOverBudget, |store| {
+            store
+                .sql()
+                .unwrap()
+                .execute(
+                    "INSERT INTO job (id, name, state, spec, launched_at) VALUES (90, 'check', 'running', '{}', 0)",
+                    [],
+                )
+                .unwrap();
+            let over = BTreeMap::from([(String::from("a/tests/a.rs"), String::from("took 90.0s"))]);
+            assert!(
+                Tracker::new(store)
+                    .keep_files_over_budget(jobs::JobId(90), &over, at(20))
+                    .unwrap()
+            );
+        }),
         (NewsKind::AllWaitOnTheOwner, |store| {
             let key = ask(store, "which", "Which way?", 20);
             add(store, "deploy staging", &[key], 20);

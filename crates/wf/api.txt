@@ -1847,6 +1847,8 @@ field tracker::left_running::LeftRunning::attempt: u32
 field tracker::left_running::LeftRunning::job: JobId
 field tracker::left_running::LeftRunning::title: String
 field tracker::left_running::LeftRunning::unit: UnitId
+field tracker::over_budget::BudgetOutput::job: JobId
+field tracker::over_budget::BudgetOutput::path: std::path::PathBuf
 field tracker::parked_issues::ParkedIssue::at: jiff::Timestamp
 field tracker::parked_issues::ParkedIssue::by: String
 field tracker::parked_issues::ParkedIssue::key: String
@@ -2576,6 +2578,7 @@ fn Tracker::has_a_unit_its_level_lets_start(&self, jiff::Timestamp) -> Result<bo
 fn Tracker::held(&self) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::held_by(&self, &str) -> Result<Vec<tracker::types::Claim>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::hold_defaults_to(&mut self, Option<jiff::SignedDuration>) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::keep_files_over_budget(&mut self, JobId, &std::collections::BTreeMap<String, String>, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::keep_flaky_tests(&mut self, JobId, Option<UnitId>, &std::collections::BTreeSet<String>, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::kept_priorities(&self) -> Result<Vec<tracker::priorities::KeptPriority>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::label(&mut self, UnitId, &[tracker::types::LabelChange]) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
@@ -2601,6 +2604,7 @@ fn Tracker::needs(&self, UnitId, jiff::Timestamp) -> Result<Vec<tracker::types::
 fn Tracker::new(&'store mut store::Store) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::note(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::on_its_way(&self, jiff::Timestamp) -> Result<u32, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::outputs_not_read_for_budgets(&self, &[Vec<String>], jiff::Timestamp) -> Result<Vec<tracker::over_budget::BudgetOutput>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::parent_of(&self, UnitId) -> Result<Option<Parent>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::park(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::park_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -3366,6 +3370,7 @@ impl Clone for tracker::held_by_level::PassedOverForLevel
 impl Clone for tracker::hours::Closed
 impl Clone for tracker::lander_takes::LanderTakes
 impl Clone for tracker::left_running::LeftRunning
+impl Clone for tracker::over_budget::BudgetOutput
 impl Clone for tracker::parked_issues::ParkedIssue
 impl Clone for tracker::parked_issues::UnitOrParkedIssue
 impl Clone for tracker::plan::PlanEntry
@@ -3865,6 +3870,7 @@ impl Eq for tracker::held_by_level::PassedOverForLevel
 impl Eq for tracker::hours::Closed
 impl Eq for tracker::lander_takes::LanderTakes
 impl Eq for tracker::left_running::LeftRunning
+impl Eq for tracker::over_budget::BudgetOutput
 impl Eq for tracker::parked_issues::ParkedIssue
 impl Eq for tracker::plan::PlanNeed
 impl Eq for tracker::plan::PlannedNeed
@@ -4315,6 +4321,7 @@ impl PartialEq for tracker::held_by_level::PassedOverForLevel
 impl PartialEq for tracker::hours::Closed
 impl PartialEq for tracker::lander_takes::LanderTakes
 impl PartialEq for tracker::left_running::LeftRunning
+impl PartialEq for tracker::over_budget::BudgetOutput
 impl PartialEq for tracker::parked_issues::ParkedIssue
 impl PartialEq for tracker::parked_issues::UnitOrParkedIssue
 impl PartialEq for tracker::plan::PlanEntry
@@ -5065,6 +5072,7 @@ impl std::fmt::Debug for tracker::held_by_level::PassedOverForLevel
 impl std::fmt::Debug for tracker::hours::Closed
 impl std::fmt::Debug for tracker::lander_takes::LanderTakes
 impl std::fmt::Debug for tracker::left_running::LeftRunning
+impl std::fmt::Debug for tracker::over_budget::BudgetOutput
 impl std::fmt::Debug for tracker::parked_issues::ParkedIssue
 impl std::fmt::Debug for tracker::parked_issues::UnitOrParkedIssue
 impl std::fmt::Debug for tracker::plan::PlanEntry
@@ -5561,6 +5569,7 @@ struct tracker::held_by_level::HeldByLevel, unnamed
 struct tracker::held_by_level::PassedOverForLevel, unnamed
 struct tracker::hours::Closed, unnamed
 struct tracker::left_running::LeftRunning, unnamed
+struct tracker::over_budget::BudgetOutput, unnamed
 struct tracker::parked_issues::ParkedIssue, unnamed
 struct tracker::plan::PlanEntry, unnamed
 struct tracker::plan::PlannedNeed, unnamed
@@ -5740,6 +5749,7 @@ variant MessageKind::News(), open
 variant NewsKind::AllWaitOnTheOwner, open
 variant NewsKind::BranchBroken, open
 variant NewsKind::BranchMended, open
+variant NewsKind::BranchOverBudget, open
 variant NewsKind::ConflictsAgain, open
 variant NewsKind::Finished, open
 variant NewsKind::FlakyTest, open

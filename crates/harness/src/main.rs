@@ -32,6 +32,7 @@ mod model_changes;
 mod no_change;
 mod observed;
 mod offered;
+mod over_budget;
 mod overlap;
 mod passing_faults;
 mod plan_first;
@@ -225,6 +226,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = cost::register(factory);
     factory = carried::register(factory);
     factory = flaky_tests::register(factory);
+    factory = over_budget::register(factory);
     factory = overlap::register(factory);
     factory = propose::register(factory);
     factory = readiness_command::register(factory);
