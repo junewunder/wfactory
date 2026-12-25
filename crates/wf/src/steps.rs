@@ -18,6 +18,8 @@ pub const LANDER_IDLES_EVENT: &str = "lander.idles";
 const RUN_SPAN: &str = "run";
 const LANDING_SPAN: &str = "landing";
 const TITLE_SHOWN: usize = 60;
+const START_OF_AN_ERROR_SHOWN: usize = 30;
+const END_OF_AN_ERROR_SHOWN: usize = 60;
 
 pub struct Steps<W> {
     state_dir: PathBuf,
@@ -197,8 +199,10 @@ fn why_it_idles(event: &str, fields: &Fields) -> Option<String> {
         "lane.blocked" => "every queued unit waits for something",
         "lane.blocked_on_owner" => "what is left waits for the owner: see status",
         "lane.left_running" => "a queued unit waits for a job its last attempt left running",
-        "lane.only_other_labels" | "lane.ready_under_other_labels" => {
-            "no unit has labels this lane takes"
+        "lane.only_other_labels" => "no unit has labels this lane takes",
+        "lane.take_failed" => {
+            let error = error_in_short(fields.get("error").unwrap_or_default());
+            return Some(format!("looking for work failed: {error}"));
         }
         "lane.waiting" => "nothing is queued, and other units wait",
         "lane.nothing_fits" => "no queued unit is expected to end before the stop time",
@@ -219,6 +223,23 @@ fn shortened(title: &str) -> String {
     }
     let kept: String = title.chars().take(TITLE_SHOWN - 1).collect();
     format!("{}…", kept.trim_end())
+}
+
+fn error_in_short(error: &str) -> String {
+    let line = error
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("no reason given");
+    let chars: Vec<char> = line.chars().collect();
+    if chars.len() <= START_OF_AN_ERROR_SHOWN + END_OF_AN_ERROR_SHOWN + 1 {
+        return line.to_owned();
+    }
+    let start: String = chars[..START_OF_AN_ERROR_SHOWN].iter().collect();
+    let end: String = chars[chars.len() - END_OF_AN_ERROR_SHOWN..]
+        .iter()
+        .collect();
+    format!("{}…{}", start.trim_end(), end.trim_start())
 }
 
 fn lasted(ms: i64) -> String {
@@ -321,6 +342,31 @@ mod tests {
         assert_eq!(
             said,
             [&reasons[..], &["unit 7: started"], &reasons].concat()
+        );
+    }
+
+    #[test]
+    fn a_waiting_unit_under_other_labels_is_no_reason_to_idle() {
+        let said = shown(true, || {
+            tracing::info!(name: "lane.ready_under_other_labels", ready = 1, "look");
+        });
+        assert_eq!(said, [""; 0]);
+    }
+
+    #[test]
+    fn a_failed_look_for_work_is_said_once_for_each_error_with_how_it_begins_and_ends() {
+        let signed_out = "gh api graphql -f query=IssueRecords -f owner=o -f name=r in /home/u/r failed with exit code 4: To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable";
+        let said = shown(true, || {
+            for error in [signed_out, signed_out, "expected owner/repo", signed_out] {
+                tracing::warn!(name: "lane.take_failed", kind = "issues", error, "look");
+            }
+        });
+        assert_eq!(
+            said,
+            [
+                "idle: looking for work failed: gh api graphql -f query=IssueR…: To get started with GitHub CLI, please run:  gh auth login",
+                "idle: looking for work failed: expected owner/repo",
+            ]
         );
     }
 

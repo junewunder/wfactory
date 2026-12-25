@@ -2465,6 +2465,7 @@ fn Tracker::show(&self, UnitId) -> Result<(Unit, Vec<Transition>), tracker::erro
 fn Tracker::stop(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::suspend(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::take(&mut self, jiff::Timestamp, Option<&str>, &tracker::lander_takes::LanderTakes) -> Result<Option<tracker::types::Taken>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::take_or_wait(&mut self, jiff::Timestamp, Option<&str>, &tracker::lander_takes::LanderTakes) -> Result<Result<tracker::types::Taken, TakeWait>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::take_unit(&mut self, UnitId, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<Result<tracker::types::Claim, tracker::take_unit::NotTaken>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::told(&self, UnitId) -> Result<Vec<tracker::told_messages::ToldMessage>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::undoes(&self, UnitId) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>

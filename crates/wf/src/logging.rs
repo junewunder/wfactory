@@ -33,6 +33,8 @@ const EVENTS_THAT_SAY_WHY_A_COMMAND_WAITS: [&str; 3] = [
     "gh.waits_out_rate_limit",
 ];
 
+const WARNINGS_ONLY_THE_STEPS_SHOW: [&str; 1] = ["lane.take_failed"];
+
 impl Verbosity {
     pub fn stderr_level(self, command: &str) -> LevelFilter {
         match (self.quiet, self.verbose) {
@@ -60,6 +62,22 @@ impl Verbosity {
                 && *event.level() <= Level::INFO
                 && EVENTS_THAT_SAY_WHY_A_COMMAND_WAITS.contains(&event.name())
         }))
+    }
+
+    fn filter_beside_the_steps<S>(
+        self,
+        command: &str,
+        shows_steps: bool,
+    ) -> impl Filter<S> + use<S> {
+        let beside_the_steps = Verbosity {
+            quiet: self.quiet || shows_steps,
+            ..self
+        };
+        beside_the_steps
+            .stderr_filter(command)
+            .and(filter_fn(move |event| {
+                !shows_steps || !WARNINGS_ONLY_THE_STEPS_SHOW.contains(&event.name())
+            }))
     }
 }
 
@@ -397,15 +415,11 @@ pub fn init(
             crate::output::step,
         )
     });
-    let beside_the_steps = Verbosity {
-        quiet: verbosity.quiet || shows_steps,
-        ..verbosity
-    };
     let stderr_layer = fmt::layer()
         .compact()
         .with_ansi(stderr_is_a_terminal)
         .with_writer(std::io::stderr)
-        .with_filter(beside_the_steps.stderr_filter(command));
+        .with_filter(verbosity.filter_beside_the_steps(command, shows_steps));
 
     tracing_subscriber::registry()
         .with(database_layer)
@@ -423,12 +437,14 @@ pub fn init(
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
     use std::sync::Mutex;
 
     use tracing_subscriber::filter::LevelFilter;
     use tracing_subscriber::{Layer, fmt};
 
     use super::Verbosity;
+    use crate::steps::Steps;
 
     fn shown_on_stderr(verbose: u8, quiet: bool, log: impl FnOnce()) -> String {
         let dir = tempfile::tempdir().unwrap();
@@ -459,6 +475,74 @@ mod tests {
         assert_eq!(count(1, false), [1, 1, 1, 0, 1]);
         assert_eq!(count(2, false), [1, 1, 1, 1, 1]);
         assert_eq!(count(0, true), [0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_failed_look_for_work_is_a_step_beside_the_steps_and_a_warning_without_them() {
+        let shown = |verbosity: Verbosity, terminal: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            let shown = dir.path().join("stderr");
+            let shows_steps = verbosity.shows_steps("lane", terminal);
+            let stderr = std::fs::File::create(&shown).unwrap();
+            let beside = stderr.try_clone().unwrap();
+            let steps = shows_steps.then(|| {
+                let write = move |line: &str| writeln!(&stderr, "{line}").unwrap();
+                Steps::new(dir.path(), true, write)
+            });
+            let layer = fmt::layer()
+                .with_ansi(false)
+                .without_time()
+                .with_target(false)
+                .with_writer(Mutex::new(beside))
+                .with_filter(verbosity.filter_beside_the_steps("lane", shows_steps));
+            test_log::captured_by(Layer::and_then(steps, layer), || {
+                for _ in 0..2 {
+                    tracing::warn!(name: "lane.take_failed", error = "signed out", "failed");
+                    tracing::warn!(name: "lane.probe_failed", "probe");
+                }
+            });
+            let shown = std::fs::read_to_string(shown).unwrap();
+            shown
+                .lines()
+                .map(|line| line.trim().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let plain = Verbosity {
+            verbose: 0,
+            quiet: false,
+        };
+        let warned = r#"WARN failed error="signed out""#;
+        assert_eq!(
+            shown(plain, true),
+            [
+                "idle: looking for work failed: signed out",
+                "WARN probe",
+                "WARN probe"
+            ]
+        );
+        for (verbosity, terminal) in [
+            (plain, false),
+            (
+                Verbosity {
+                    verbose: 1,
+                    ..plain
+                },
+                true,
+            ),
+            (
+                Verbosity {
+                    quiet: true,
+                    ..plain
+                },
+                true,
+            ),
+        ] {
+            assert_eq!(
+                shown(verbosity, terminal),
+                [warned, "WARN probe", warned, "WARN probe"],
+                "{verbosity:?}"
+            );
+        }
     }
 
     #[test]
