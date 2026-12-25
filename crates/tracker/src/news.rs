@@ -24,6 +24,7 @@ use crate::landing_watch::stalls_not_over;
 use crate::lane_waits::{
     LaneWait, PROGRAM_MISSING_ENDED, paused_for_the_missing_program, pauses_started,
 };
+use crate::manager_watch::manager_still_slow;
 use crate::planned_commands::went_wrong;
 use crate::questions::load_question;
 use crate::requeues::{RequeueEnds, Requeued, StuckAgain, requeue_ends};
@@ -53,6 +54,7 @@ pub enum NewsKind {
     PlannedCommandFailed,
     PlannedCommandMissed,
     KeeperFailing,
+    ServiceManagerSlow,
     ConflictsAgain,
     Landed,
     Finished,
@@ -90,6 +92,7 @@ impl NewsKind {
         NewsKind::PlannedCommandFailed,
         NewsKind::PlannedCommandMissed,
         NewsKind::KeeperFailing,
+        NewsKind::ServiceManagerSlow,
         NewsKind::ConflictsAgain,
         NewsKind::Landed,
         NewsKind::Finished,
@@ -119,7 +122,8 @@ impl NewsKind {
             | NewsKind::HeldLong
             | NewsKind::PlannedCommandFailed
             | NewsKind::PlannedCommandMissed
-            | NewsKind::KeeperFailing => Tier::Wake,
+            | NewsKind::KeeperFailing
+            | NewsKind::ServiceManagerSlow => Tier::Wake,
             NewsKind::ConflictsAgain
             | NewsKind::Landed
             | NewsKind::Finished
@@ -155,6 +159,7 @@ impl NewsKind {
             NewsKind::PlannedCommandFailed => "planned_command_failed",
             NewsKind::PlannedCommandMissed => "planned_command_missed",
             NewsKind::KeeperFailing => "keeper_failing",
+            NewsKind::ServiceManagerSlow => "service_manager_slow",
             NewsKind::ConflictsAgain => "conflicts_again",
             NewsKind::Landed => "landed",
             NewsKind::Finished => "finished",
@@ -205,6 +210,9 @@ impl NewsKind {
             }
             NewsKind::KeeperFailing => {
                 "a keeper of any factory on this machine keeps failing: told by an open run, whose keeper looks every minute, once until the failing one recovers or is removed"
+            }
+            NewsKind::ServiceManagerSlow => {
+                "the user's service manager left several calls of wf unanswered within ten minutes: told by an open run, whose keeper looks every minute, once until it answers in time again, with how many units it held and the command that clears the failed ones"
             }
             NewsKind::ConflictsAgain => {
                 "a finished pull request conflicts with its base branch for the second time, which a lane is then already repairing: told once per pull request, with the files in conflict both times, or those of either time if none were in both"
@@ -1177,6 +1185,13 @@ fn read(
         );
         item.keeper = Some(told.keeper);
         items.push(item);
+    }
+    for told in manager_still_slow(conn, after.transition, cursor.transition)? {
+        items.push(NewsItem::new(
+            NewsKind::ServiceManagerSlow,
+            time("transition", "at", told.at)?,
+            told.says,
+        ));
     }
     items.extend(usage_pauses(conn, &unserved, after, cursor)?);
     items.extend(flaky_tests(conn, after, cursor)?);

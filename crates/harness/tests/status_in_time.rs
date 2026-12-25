@@ -277,3 +277,33 @@ fn a_lane_whose_gh_is_signed_out_is_explained_by_status_until_one_look_succeeds(
         "{shown:#}"
     );
 }
+
+#[test]
+fn with_a_service_manager_that_never_answers_status_names_it_from_the_calls_counted_before() {
+    let (github, first) = with_an_answer_from_before();
+    has_a_running_lane(&github.world.at("state"), now());
+    is_slow(&github, "systemctl");
+    let no_answer_within = Duration::from_millis(100);
+    let lane = os::Systemd::new()
+        .with_systemctl(github.world.at("bin/systemctl"))
+        .with_limit(no_answer_within)
+        .counting_calls_unanswered_within(no_answer_within)
+        .admitting_apart_in(github.world.at(""));
+    for _ in 0..os::UNANSWERED_CALLS_THAT_SHOW_A_SLOW_MANAGER {
+        assert!(os::Os::names(&lane, "wf-").is_err());
+    }
+    let shown = answers_in_time(status(&github));
+    let faults = shown["faults"].as_array().unwrap();
+    let slow = faults
+        .iter()
+        .find(|fault| fault["key"] == "service_manager_slow")
+        .unwrap_or_else(|| panic!("{shown:#}"));
+    let reason = slow["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("systemctl --user reset-failed 'wf-*'"),
+        "{reason}"
+    );
+    assert_eq!(parts_not_read(&shown), ["service_manager"], "{shown:#}");
+    assert_eq!(shown["lanes"][0]["running"], true, "{shown:#}");
+    assert_eq!(shown["queue"]["new"], first["queue"]["new"]);
+}

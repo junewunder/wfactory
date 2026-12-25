@@ -38,6 +38,7 @@ mod left;
 mod left_running;
 mod lengths;
 mod made_like;
+mod manager_watch;
 mod message_about;
 mod messages;
 mod needs;
@@ -149,6 +150,7 @@ pub use crate::lane_waits::{
 };
 pub use crate::left_running::LeftRunning;
 pub use crate::lengths::{LAST_FINISHED, LEAST_FINISHED};
+pub use crate::manager_watch::{ManagerWatch, SlowManagerTold};
 pub use crate::messages::{
     Due, FIRST_MESSAGE_PAUSE, HandedOver, LONGEST_MESSAGE_PAUSE, Message, MessageId, MessageKind,
     MessageOption, Messages, MessagesNotTaken, REFUSAL_FORGOTTEN, messages_not_taken,

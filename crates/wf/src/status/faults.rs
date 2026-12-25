@@ -24,6 +24,7 @@ const LANDING_STOPPED: &str = "landing_stopped";
 const MACHINE_OVERLOADED: &str = "machine_overloaded";
 const STRANDED: &str = "stranded:";
 const SIGN_IN_REFUSED: &str = "sign_in:";
+const SERVICE_MANAGER_SLOW: &str = "service_manager_slow";
 const KEEPER_FAILING: &str = "keeper_failing:";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -36,6 +37,7 @@ pub struct Fault {
 impl Fault {
     pub(super) fn waits_on_the_owner(&self) -> bool {
         self.key == LOW_DISK
+            || self.key == SERVICE_MANAGER_SLOW
             || self.key.starts_with(STRANDED)
             || self.key.starts_with(SIGN_IN_REFUSED)
             || self.key.starts_with(KEEPER_FAILING)
@@ -64,6 +66,7 @@ pub(super) struct Evidence {
     pub(super) lane_claims: Option<LaneClaims>,
     failing_keepers: Vec<Fault>,
     keepers_not_judged: Vec<String>,
+    slow_manager: Option<os::SlowManager>,
 }
 
 impl Evidence {
@@ -189,8 +192,17 @@ impl Evidence {
             lane_claims,
             failing_keepers,
             keepers_not_judged,
+            slow_manager: slow_manager_with_what_it_holds(os),
         })
     }
+}
+
+fn slow_manager_with_what_it_holds(os: &dyn Os) -> Option<os::SlowManager> {
+    let mut slow = lane::slow_manager(os)?;
+    if let Ok(units) = os.units_held() {
+        slow.units = Some(units);
+    }
+    Some(slow)
 }
 
 fn outlasting(store: &mut Store, os: &dyn Os, now: Timestamp) -> anyhow::Result<Vec<Fault>> {
@@ -357,6 +369,7 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
     faults.extend(evidence.messages_not_taken.as_ref().map(messages_not_taken));
     faults.extend(evidence.outlasting.iter().cloned());
     faults.extend(evidence.failing_keepers.iter().cloned());
+    faults.extend(evidence.slow_manager.as_ref().map(service_manager_slow));
     faults
 }
 
@@ -787,6 +800,14 @@ fn keeper_failing(keeper: &lane::FailingKeeper) -> Fault {
         key: format!("{KEEPER_FAILING}{}", keeper.name),
         since: keeper.since,
         reason: keeper.says_with_its_last_output(),
+    }
+}
+
+fn service_manager_slow(slow: &os::SlowManager) -> Fault {
+    Fault {
+        key: SERVICE_MANAGER_SLOW.into(),
+        since: slow.since,
+        reason: lane::says_slow_manager(slow),
     }
 }
 

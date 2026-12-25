@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::time::Duration;
 
-use crate::run::{Ran, RunError, call_began, run};
+use crate::run::{Ran, RunError, call_began};
 use crate::{JobName, Observed, SERVICE_MANAGER, Systemd, Unreachable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,7 +100,7 @@ impl Systemd {
     ) -> (u32, Result<Launch, Unreachable>) {
         let in_slice = args(Placed::InJobsSlice);
         let limits = self.launch_limits;
-        let unanswered = match run(&self.systemd_run, &in_slice, limits.first_try) {
+        let unanswered = match self.asked(&self.systemd_run, &in_slice, limits.first_try) {
             Ok(ran) if !ran.succeeded() && self.refuses_jobs_slice(limits.look) => {
                 return (2, self.launch_again(name, &args(Placed::WhereSystemdPuts)));
             }
@@ -116,7 +116,7 @@ impl Systemd {
     }
 
     fn launch_again(&self, name: &JobName, args: &[OsString]) -> Result<Launch, Unreachable> {
-        let again = run(&self.systemd_run, args, self.launch_limits.second_try);
+        let again = self.asked(&self.systemd_run, args, self.launch_limits.second_try);
         if again.as_ref().is_ok_and(Ran::succeeded) {
             return Ok(Launch::Answered);
         }

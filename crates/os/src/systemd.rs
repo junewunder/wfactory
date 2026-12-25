@@ -14,6 +14,7 @@ use crate::jobs_slice::{JOBS_SLICE, JobsSlice};
 use crate::launch::{LAUNCH_LIMITS, Launch, LaunchLimits, Placed};
 use crate::line::{line_beside, read_line};
 use crate::locks::read_job_of_process;
+use crate::manager_calls::ManagerCalls;
 use crate::memory::{read_meminfo, read_total, read_within};
 use crate::program::{FoundProgram, find_program};
 use crate::promised::{
@@ -21,7 +22,7 @@ use crate::promised::{
 };
 use crate::read::{READ_LIMITS, ReadLimits, read};
 use crate::reservation::{read_reservations, reservations_beside};
-use crate::run::{BEFORE_THE_JOBS_COMMAND, Ran, RunError, run};
+use crate::run::{BEFORE_THE_JOBS_COMMAND, Ran, RunError, call_began, call_ended, run};
 use crate::services::{SERVICE_PROPERTIES, parse_services};
 use crate::show::{
     CPU_PROPERTY, IN_USE_PROPERTIES, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_cpu_used,
@@ -30,8 +31,9 @@ use crate::show::{
 use crate::{
     ADMISSION_DIR_ENV, Admission, Admits, ForgetError, HeldFolder, InLine, InstallError, Installed,
     JobName, JobSpec, Lingering, Memory, NotAdmitted, OTHER_FACTORIES_ENV, Observed, Os, Promised,
-    Reserved, SERVICE_MANAGER, Service, ServiceSeen, StartError, TimedCommand, Unreachable,
-    systemd_unit_env, systemd_unit_text, timed_service_text, timer_unit, timer_unit_text,
+    Reserved, SERVICE_MANAGER, Service, ServiceSeen, SlowManager, StartError, TimedCommand,
+    UnitsHeld, Unreachable, systemd_unit_env, systemd_unit_text, timed_service_text, timer_unit,
+    timer_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
@@ -70,6 +72,7 @@ pub struct Systemd {
     admits: Admits,
     names_other_factories: bool,
     limit: Duration,
+    in_time: Duration,
     read_limits: ReadLimits,
     pub(crate) launch_limits: LaunchLimits,
     unit_dir: Option<PathBuf>,
@@ -84,6 +87,9 @@ pub const LINGER_DIR: &str = "/var/lib/systemd/linger";
 
 const MANAGER_VERSION: &str = "Version";
 
+const UNITS_HELD: &str = "NNames";
+const UNITS_FAILED: &str = "NFailedUnits";
+
 impl Default for Systemd {
     fn default() -> Systemd {
         Systemd {
@@ -96,6 +102,7 @@ impl Default for Systemd {
             admits: Admits::asked(std::env::var_os(ADMISSION_DIR_ENV)),
             names_other_factories: std::env::var_os(OTHER_FACTORIES_ENV).is_none(),
             limit: DEFAULT_LIMIT,
+            in_time: DEFAULT_LIMIT,
             read_limits: READ_LIMITS,
             launch_limits: LAUNCH_LIMITS,
             unit_dir: None,
@@ -197,6 +204,11 @@ impl Systemd {
             .with_launch_limits(LaunchLimits::each(limit))
     }
 
+    pub fn counting_calls_unanswered_within(mut self, in_time: Duration) -> Systemd {
+        self.in_time = in_time;
+        self
+    }
+
     pub fn with_read_limits(mut self, limits: ReadLimits) -> Systemd {
         self.read_limits = limits;
         self
@@ -232,7 +244,7 @@ impl Systemd {
     }
 
     fn systemctl(&self, args: &[&str], unit: &str) -> Result<Ran, Unreachable> {
-        self.systemctl_within(args, unit, self.limit)
+        self.asked(&self.systemctl, &user_args(args, unit), self.limit)
             .map_err(unanswered)
     }
 
@@ -246,7 +258,30 @@ impl Systemd {
     }
 
     fn systemctl_reads(&self, args: &[&str], unit: &str) -> Result<Ran, RunError> {
-        read(&self.systemctl, &user_args(args, unit), self.read_limits)
+        let args = user_args(args, unit);
+        read(
+            |limit| self.asked(&self.systemctl, &args, limit),
+            self.read_limits,
+        )
+    }
+
+    pub(crate) fn asked(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        limit: Duration,
+    ) -> Result<Ran, RunError> {
+        let began = call_began();
+        let ran = run(program, args, limit);
+        let took = began.elapsed();
+        if let Ok(calls) = self.manager_calls() {
+            calls.heard(&ran, (took, limit), self.in_time, call_ended());
+        }
+        ran
+    }
+
+    fn manager_calls(&self) -> Result<ManagerCalls, Unreachable> {
+        Ok(ManagerCalls::beside(&self.admits.lock()?))
     }
 
     fn forget_call(
@@ -888,6 +923,40 @@ impl Os for Systemd {
                 why: format!("systemctl --user show gave no {MANAGER_VERSION}"),
             }),
         }
+    }
+
+    fn slow_manager(&self) -> Option<SlowManager> {
+        self.manager_calls().ok()?.slow()
+    }
+
+    fn units_held(&self) -> Result<UnitsHeld, Unreachable> {
+        let asked = format!("{UNITS_HELD},{UNITS_FAILED}");
+        let ran = self
+            .systemctl_reads(&["show", "--property"], &asked)
+            .map_err(unanswered)?;
+        if !ran.succeeded() {
+            return Err(Unreachable {
+                runner: SERVICE_MANAGER,
+                why: refusal("systemctl --user show", &ran),
+            });
+        }
+        let count = |property: &str| {
+            ran.stdout
+                .lines()
+                .find_map(|line| line.strip_prefix(property)?.strip_prefix('='))
+                .and_then(|count| count.trim().parse().ok())
+                .ok_or_else(|| Unreachable {
+                    runner: SERVICE_MANAGER,
+                    why: format!("systemctl --user show gave no number of {property}"),
+                })
+        };
+        let units = UnitsHeld {
+            units: count(UNITS_HELD)?,
+            failed: count(UNITS_FAILED)?,
+            counted_at: call_ended(),
+        };
+        self.manager_calls()?.counted(units);
+        Ok(units)
     }
 
     fn environment(&self) -> Result<BTreeMap<String, String>, Unreachable> {

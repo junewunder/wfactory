@@ -62,6 +62,15 @@ fn show(properties: &[&str], words: &[&str]) -> Answer {
     if properties == ["Version"] && words.is_empty() {
         return says("Version=stand-in");
     }
+    if properties == ["NNames", "NFailedUnits"] && words.is_empty() {
+        let units = loaded()?;
+        let failed = units.iter().filter(|(_, unit)| unit.active == "failed");
+        return says(&format!(
+            "NNames={}\nNFailedUnits={}",
+            units.len(),
+            failed.count()
+        ));
+    }
     let not_loaded = Unit::not_loaded();
     let mut unknown = Vec::new();
     for key in properties {

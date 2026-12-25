@@ -1344,6 +1344,13 @@ field os::line::Ticket::resting: bool
 field os::line::Ticket::said: Option<os::line::SaidInLine>
 field os::line::Ticket::slots: Vec<String>
 field os::line::Ticket::wait: os::name::JobName
+field os::manager_calls::SlowManager::last_unanswered: jiff::Timestamp
+field os::manager_calls::SlowManager::since: jiff::Timestamp
+field os::manager_calls::SlowManager::unanswered: usize
+field os::manager_calls::SlowManager::units: Option<os::manager_calls::UnitsHeld>
+field os::manager_calls::UnitsHeld::counted_at: jiff::Timestamp
+field os::manager_calls::UnitsHeld::failed: u64
+field os::manager_calls::UnitsHeld::units: u64
 field os::memory::Memory::Known::bytes: u64
 field os::memory::Memory::Unknown::why: String
 field os::name::BadName::0: String
@@ -2776,9 +2783,11 @@ fn os::Os::runner_name(&self) -> &'static str
 fn os::Os::service_env(&self, &os::name::JobName) -> Result<Option<std::collections::BTreeMap<String, String>>, os::service::InstallError>
 fn os::Os::services(&self, &str) -> Result<Vec<os::services::ServiceSeen>, os::Unreachable>
 fn os::Os::set_timer(&self, &os::timer::TimedCommand) -> Result<(), os::service::InstallError>
+fn os::Os::slow_manager(&self) -> Option<os::manager_calls::SlowManager>
 fn os::Os::start(&self, &os::JobSpec) -> Result<(), os::StartError>
 fn os::Os::start_service(&self, &os::name::JobName, bool) -> Result<(), os::Unreachable>
 fn os::Os::stop(&self, &os::name::JobName) -> Result<(), os::Unreachable>
+fn os::Os::units_held(&self) -> Result<os::manager_calls::UnitsHeld, os::Unreachable>
 fn os::Os::waits_for_folder(&self, &os::name::JobName) -> Result<Option<os::folder_lock::HeldFolder>, String>
 fn os::admits::Admits::apart_in(&self) -> Option<&str>, in impl os::admits::Admits
 fn os::build::Build::hex(&self) -> &str, in impl os::build::Build
@@ -3195,6 +3204,8 @@ impl Clone for os::line::InLine
 impl Clone for os::line::MemoryHeld
 impl Clone for os::line::SaidInLine
 impl Clone for os::line::Ticket
+impl Clone for os::manager_calls::SlowManager
+impl Clone for os::manager_calls::UnitsHeld
 impl Clone for os::memory::Memory
 impl Clone for os::name::BadName
 impl Clone for os::name::JobName
@@ -3394,6 +3405,7 @@ impl Copy for os::disk::Disk
 impl Copy for os::held::EarlierPeak
 impl Copy for os::held::HeldPeak
 impl Copy for os::held::InUse
+impl Copy for os::manager_calls::UnitsHeld
 impl Copy for os::service::Installed
 impl Copy for os::services::ServiceState
 impl Copy for report::LoggedEnd
@@ -3695,6 +3707,8 @@ impl Eq for os::line::InLine
 impl Eq for os::line::MemoryHeld
 impl Eq for os::line::SaidInLine
 impl Eq for os::line::Ticket
+impl Eq for os::manager_calls::SlowManager
+impl Eq for os::manager_calls::UnitsHeld
 impl Eq for os::memory::Memory
 impl Eq for os::name::BadName
 impl Eq for os::name::JobName
@@ -4125,6 +4139,8 @@ impl PartialEq for os::line::InLine
 impl PartialEq for os::line::MemoryHeld
 impl PartialEq for os::line::SaidInLine
 impl PartialEq for os::line::Ticket
+impl PartialEq for os::manager_calls::SlowManager
+impl PartialEq for os::manager_calls::UnitsHeld
 impl PartialEq for os::memory::Memory
 impl PartialEq for os::name::BadName
 impl PartialEq for os::name::JobName
@@ -4361,6 +4377,8 @@ impl serde::Deserialize for os::held::EarlierPeak
 impl serde::Deserialize for os::line::MemoryHeld
 impl serde::Deserialize for os::line::SaidInLine
 impl serde::Deserialize for os::line::Ticket
+impl serde::Deserialize for os::manager_calls::SlowManager
+impl serde::Deserialize for os::manager_calls::UnitsHeld
 impl serde::Deserialize for os::name::JobName
 impl serde::Deserialize for tracker::grants::Grantable
 impl serde::Deserialize for tracker::plan::PlanEntry
@@ -4483,6 +4501,8 @@ impl serde::Serialize for os::held::WithFiles
 impl serde::Serialize for os::line::MemoryHeld
 impl serde::Serialize for os::line::SaidInLine
 impl serde::Serialize for os::line::Ticket
+impl serde::Serialize for os::manager_calls::SlowManager
+impl serde::Serialize for os::manager_calls::UnitsHeld
 impl serde::Serialize for os::memory::Memory
 impl serde::Serialize for os::name::JobName
 impl serde::Serialize for os::promised::Curve
@@ -4845,6 +4865,8 @@ impl std::fmt::Debug for os::line::MemoryHeld
 impl std::fmt::Debug for os::line::Place
 impl std::fmt::Debug for os::line::SaidInLine
 impl std::fmt::Debug for os::line::Ticket
+impl std::fmt::Debug for os::manager_calls::SlowManager
+impl std::fmt::Debug for os::manager_calls::UnitsHeld
 impl std::fmt::Debug for os::memory::Memory
 impl std::fmt::Debug for os::name::BadName
 impl std::fmt::Debug for os::name::JobName
@@ -5351,6 +5373,8 @@ struct os::line::MemoryHeld, unnamed
 struct os::line::Place, unnamed
 struct os::line::SaidInLine, unnamed
 struct os::line::Ticket, unnamed
+struct os::manager_calls::SlowManager, unnamed
+struct os::manager_calls::UnitsHeld, unnamed
 struct os::name::BadName, unnamed
 struct os::name::JobName, unnamed
 struct os::promised::Admission, unnamed
@@ -5610,6 +5634,7 @@ variant NewsKind::QuestionAsked, open
 variant NewsKind::Refused, open
 variant NewsKind::RequeueWorked, open
 variant NewsKind::RunEnded, open
+variant NewsKind::ServiceManagerSlow, open
 variant NewsKind::SignInRefused, open
 variant NewsKind::StackCheckFailed, open
 variant NewsKind::StuckAgain, open

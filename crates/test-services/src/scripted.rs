@@ -7,8 +7,9 @@ use std::time::Duration;
 use os::{
     ADMISSION_WAIT, Admission, Admits, Cores, Disk, ForgetError, FoundProgram, Gate, HeldFolder,
     HeldPeak, InLine, InstallError, Installed, JobName, JobSpec, Lingering, Memory, NotAdmitted,
-    Observed, Os, Promised, Reserved, SERVICE_MANAGER, Service, ServiceSeen, StartError,
-    TimedCommand, Unreachable, WithFiles, fence_refusal, systemd_unit_env, systemd_unit_text,
+    Observed, Os, Promised, Reserved, SERVICE_MANAGER, Service, ServiceSeen, SlowManager,
+    StartError, TimedCommand, UnitsHeld, Unreachable, WithFiles, fence_refusal, systemd_unit_env,
+    systemd_unit_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +32,7 @@ pub enum Call {
     SetTimer(TimedCommand),
     RemoveTimer(JobName),
     ManagerAnswers,
+    UnitsHeld,
     Lingering,
     Promised,
     Admission,
@@ -101,6 +103,8 @@ struct Script {
     jobs_of_processes: BTreeMap<u32, JobName>,
     environment: Option<BTreeMap<String, String>>,
     memory_total: Option<Memory>,
+    slow_manager: Option<SlowManager>,
+    units_held: Option<UnitsHeld>,
 }
 
 impl Default for Script {
@@ -132,6 +136,8 @@ impl Default for Script {
             jobs_of_processes: BTreeMap::new(),
             environment: None,
             memory_total: None,
+            slow_manager: None,
+            units_held: None,
             started: BTreeMap::new(),
             hooks: Hooks {
                 before_start: None,
@@ -183,6 +189,14 @@ impl Scripted {
 
     pub fn set_memory_total(&self, memory: Memory) {
         self.script().memory_total = Some(memory);
+    }
+
+    pub fn set_slow_manager(&self, slow: Option<SlowManager>) {
+        self.script().slow_manager = slow;
+    }
+
+    pub fn set_units_held(&self, units: Option<UnitsHeld>) {
+        self.script().units_held = units;
     }
 
     pub fn unname_other_factories(&self) {
@@ -638,6 +652,19 @@ impl Os for Scripted {
 
     fn manager_answers(&self) -> Result<(), Unreachable> {
         self.record(Call::ManagerAnswers).map(drop)
+    }
+
+    fn slow_manager(&self) -> Option<SlowManager> {
+        self.script().slow_manager.clone()
+    }
+
+    fn units_held(&self) -> Result<UnitsHeld, Unreachable> {
+        self.record(Call::UnitsHeld)?
+            .units_held
+            .ok_or_else(|| Unreachable {
+                runner: self.runner_name,
+                why: format!("{NOT_SCRIPTED} how many units it holds"),
+            })
     }
 
     fn lingering(&self) -> Lingering {

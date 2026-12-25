@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 jiff.workspace = true
+machines.workspace = true
 rustix = { workspace = true, features = ["process", "system"] }
 serde.workspace = true
 serde_json.workspace = true

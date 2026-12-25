@@ -3,11 +3,11 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 use machines::Machine;
 use machines::keeper_watch::{Event, State};
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 use serde_json::json;
 use store::Store;
 
-use crate::latest_moves::latest_moves;
+use crate::latest_moves::{latest_moves, told_and_not_over};
 use crate::{Error, KEEPER_ACTOR};
 
 pub const KEEPER_PREFIX: &str = "wf-keeper-";
@@ -87,30 +87,18 @@ pub(crate) fn keepers_still_failing(
     after: i64,
     upto: i64,
 ) -> Result<Vec<FailureTold>, Error> {
-    Ok(conn
-        .prepare(
-            "SELECT failed.subject, failed.at, failed.note FROM transition AS failed
-             WHERE failed.machine = ?1 AND failed.event = ?2 AND failed.id > ?3 AND failed.id <= ?4
-               AND NOT EXISTS (SELECT 1 FROM transition AS recovered
-                 WHERE recovered.machine = ?1 AND recovered.subject = failed.subject
-                   AND recovered.event = ?5 AND recovered.id > failed.id)
-             ORDER BY failed.id",
-        )?
-        .query_map(
-            params![
-                State::NAME,
-                Event::Fail.to_string(),
-                after,
-                upto,
-                Event::Recover.to_string()
-            ],
-            |row| {
-                Ok(FailureTold {
-                    keeper: format!("{KEEPER_PREFIX}{:08x}", row.get::<_, u32>(0)?),
-                    at: row.get(1)?,
-                    says: row.get(2)?,
-                })
-            },
-        )?
-        .collect::<Result<_, _>>()?)
+    let told = told_and_not_over(
+        conn,
+        State::NAME,
+        (Event::Fail.into(), Event::Recover.into()),
+        (after, upto),
+    )?;
+    Ok(told
+        .into_iter()
+        .map(|told| FailureTold {
+            keeper: format!("{KEEPER_PREFIX}{:08x}", told.subject),
+            at: told.at,
+            says: told.says,
+        })
+        .collect())
 }

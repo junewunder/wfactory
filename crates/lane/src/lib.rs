@@ -129,6 +129,7 @@ mod settle;
 mod settle_command;
 mod sign_in;
 mod since_pass;
+mod slow_manager;
 mod stack_check;
 mod stack_lander;
 mod stack_toolchain;
@@ -384,6 +385,7 @@ pub use crate::settle_command::{
 };
 pub use crate::sign_in::{GITHUB_HOST, HeldSignIn, SIGN_IN_ENV, WorkerSignIn};
 pub use crate::since_pass::{SincePass, StackGateRun, judged_stack_gates};
+pub use crate::slow_manager::{CLEARS_FAILED_UNITS, says_slow_manager, slow_manager};
 pub use crate::stack_check::{
     CannotRun, FIRST_STACK_CHECK_WAIT, LONGEST_STACK_CHECK_WAIT, STACK_CHECK_FILE, StackCheck,
     stack_check,

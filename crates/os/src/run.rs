@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
 use wait_timeout::ChildExt;
 
 use crate::logged::logged_call;
@@ -17,6 +18,14 @@ use crate::{ForgetError, Unreachable};
 )]
 pub fn call_began() -> Instant {
     Instant::now()
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "every process of the machine adds its calls to one record, so each is dated by the clock they share"
+)]
+pub(crate) fn call_ended() -> Timestamp {
+    Timestamp::now()
 }
 
 pub const SLOW_READ: Duration = Duration::from_secs(1);

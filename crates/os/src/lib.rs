@@ -23,6 +23,7 @@ mod locks;
 mod logged;
 mod machine_folder;
 mod machine_name;
+mod manager_calls;
 mod memory;
 mod name;
 mod process;
@@ -80,6 +81,9 @@ pub use crate::locks::{FlockHolders, PROC_LOCKS, parse_flock_holders, read_flock
 pub use crate::logged::{LOGGED_START_BYTES, LOGGED_WHOLE_BYTES, logged_argv};
 pub use crate::machine_folder::{System, machine_folder, runtime_dir};
 pub use crate::machine_name::machine_name;
+pub use crate::manager_calls::{
+    MANAGER_JUDGED_OVER, SlowManager, UNANSWERED_CALLS_THAT_SHOW_A_SLOW_MANAGER, UnitsHeld,
+};
 pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
 pub use crate::name::{BadName, JobName};
 pub use crate::process::Process;
@@ -275,6 +279,15 @@ pub trait Os {
         true
     }
     fn manager_answers(&self) -> Result<(), Unreachable> {
+        Err(Unreachable {
+            runner: self.runner_name(),
+            why: String::from(SERVICES_UNSUPPORTED),
+        })
+    }
+    fn slow_manager(&self) -> Option<SlowManager> {
+        None
+    }
+    fn units_held(&self) -> Result<UnitsHeld, Unreachable> {
         Err(Unreachable {
             runner: self.runner_name(),
             why: String::from(SERVICES_UNSUPPORTED),
