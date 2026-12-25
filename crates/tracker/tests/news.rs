@@ -2099,6 +2099,18 @@ fn a_lane_the_keeper_tried_again_is_not_as_of_then_only_while_it_was_down() {
     assert_eq!(left_down(40), []);
     assert_eq!(left_down(60), [at(50)]);
     assert_eq!(left_down(80), []);
+    let mut store = db.store();
+    let mut runs = Runs::new(&mut store);
+    runs.leave_down(run, 1, "it died twice", || at(90)).unwrap();
+    let lane = std::collections::BTreeMap::from([(1, String::from("lane-1"))]);
+    runs.restart(run, &lane, at(110)).unwrap();
+    let left_down = |second: i64| {
+        let news = up_to(&store, Cursor::START, second);
+        let is_down = |not: &tracker::NotAsOf| matches!(not, tracker::NotAsOf::LaneLeftDown { at: down, .. } if *down == at(90));
+        news.not_as_of.iter().any(is_down)
+    };
+    assert!(left_down(100));
+    assert!(!left_down(120), "a restart brings it back");
 }
 
 #[test]

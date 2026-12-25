@@ -279,6 +279,10 @@ impl Factory {
             | FactoryCommand::StopMerging(_) => {
                 look.needs_an_open_run();
             }
+            FactoryCommand::Restart(args) => {
+                look.needs_an_open_run();
+                look.assume(format!("that run has {} then", args.names.join(", ")));
+            }
             FactoryCommand::Resize { run, from, to, .. } => {
                 resize_then(tracker::RunId(*run), (*from, *to), &mut look)?;
             }

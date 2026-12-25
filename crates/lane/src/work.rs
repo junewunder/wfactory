@@ -25,6 +25,7 @@ use crate::left_behind::{
 };
 use crate::missing_program::{NamedWorker, pause_of_worker};
 use crate::plan_try::{give_back, longest, pause_unless_it_tries, tries_as};
+use crate::restart::says_it_looked;
 use crate::review::REVIEW_STEP;
 use crate::run::{Settled, run};
 use crate::session::SESSION_STEP;
@@ -489,6 +490,7 @@ fn ask_every_due(setup: &mut Setup<'_>) {
 
 pub fn work_one(setup: &mut Setup<'_>, programs: &Programs, claim: &Claim) -> Settled {
     took(setup, claim);
+    says_it_looked(setup);
     let program = programs.get(&claim.unit.kind).unwrap_or(no_program);
     let settled = run(setup, program, claim);
     setup.watched.refs = None;
@@ -524,6 +526,12 @@ struct Quiet {
 }
 
 pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Vec<Settled>, Error> {
+    let settled = work_in(setup, programs, mode)?;
+    says_it_looked(setup);
+    Ok(settled)
+}
+
+fn work_in(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Vec<Settled>, Error> {
     let span = tracing::info_span!("lane", holder = setup.settings.holder);
     let _entered = span.enter();
     crate::old_spelling::refuse_work_under_the_old_spelling(setup)?;

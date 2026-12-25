@@ -21,6 +21,7 @@ mod news;
 mod planned_checks;
 mod rehearsed;
 mod remote_branches;
+mod restart;
 mod restore;
 mod run_changes;
 mod run_check;
@@ -896,6 +897,8 @@ mod down_tests;
 mod dry_run_tests;
 #[cfg(test)]
 mod merging_tests;
+#[cfg(test)]
+mod restart_tests;
 
 #[cfg(test)]
 mod spelling_tests;

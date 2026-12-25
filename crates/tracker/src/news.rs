@@ -889,7 +889,7 @@ fn lanes_brought_back(
                AND NOT EXISTS (SELECT 1 FROM transition AS back
                  WHERE back.machine = ?1 AND back.subject = downed.subject AND back.id > downed.id
                    AND json_extract(back.detail, '$.run') = json_extract(downed.detail, '$.run')
-                   AND back.event IN (?6, ?7))
+                   AND back.event IN (?6, ?7, ?8))
              ORDER BY downed.at, downed.id",
         )?
         .query_map(
@@ -900,7 +900,8 @@ fn lanes_brought_back(
                 after.at,
                 cursor.at,
                 Event::Up.to_string(),
-                Event::Retry.to_string()
+                Event::Retry.to_string(),
+                Event::Restart.to_string()
             ],
             |row| {
                 Ok((

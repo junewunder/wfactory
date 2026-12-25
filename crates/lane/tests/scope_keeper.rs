@@ -357,3 +357,60 @@ fn past_the_grace_a_scope_lander_is_stopped_and_none_is_started() {
     assert_eq!(member_jobs(&harness, "lander.zelda").len(), 1);
     assert_eq!(kept, Kept::Closed(run.id));
 }
+
+#[test]
+fn a_scope_lander_left_down_in_the_grace_period_is_restarted_while_its_scope_has_work() {
+    let harness = Harness::new();
+    members_run(&harness);
+    let run = one_lane(&harness).id;
+    let zelda = ready_to_land(&harness, "zelda");
+    keep_once(&harness);
+    let grace = SignedDuration::from_mins(30);
+    Runs::new(&mut harness.store())
+        .down(Some(grace), harness.clock.now())
+        .unwrap();
+    for _ in 0..2 {
+        let job = member_jobs(&harness, "lander.zelda").pop().unwrap();
+        harness
+            .os
+            .set(&job.name, ended(How::Signaled { signal: 9 }));
+        keep_once(&harness);
+    }
+    let there = || -> Vec<Member> {
+        let mut store = harness.store();
+        let run = Runs::new(&mut store).get(run).unwrap();
+        let scopes = factory_scopes();
+        lane::members_to_restart(
+            &mut store,
+            &*harness.os,
+            Some(&scopes),
+            &run,
+            &*harness.clock,
+        )
+        .unwrap()
+    };
+    let lander = Member::of_scope(&mut harness.store(), "zelda").unwrap();
+    let mut store = harness.store();
+    let found = Runs::new(&mut store).get(run).unwrap();
+    assert!(found.left_down.contains_key(&lander.seat()));
+    assert!(there().contains(&lander));
+    let acting = tracker::Acting::new("overseer-2", "fixed").unwrap();
+    let now = harness.clock.now();
+    lane::Restarts::ask(
+        &mut store,
+        &*harness.os,
+        &found,
+        vec![lander.clone()],
+        &acting,
+        now,
+    )
+    .unwrap();
+    keep_once(&harness);
+    assert_eq!(member_jobs(&harness, "lander.zelda").len(), 3);
+    land(&harness, "zelda", zelda);
+    assert!(!there().contains(&lander), "its scope has nothing to land");
+    ready_to_land(&harness, "zelda");
+    assert!(there().contains(&lander));
+    harness.clock.advance(grace);
+    assert!(!there().contains(&lander), "the grace period is over");
+}

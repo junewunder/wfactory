@@ -40,6 +40,7 @@ impl FactoryCommand {
             | FactoryCommand::GoalLane(_)
             | FactoryCommand::Grant(_)
             | FactoryCommand::Down(_)
+            | FactoryCommand::Restart(_)
             | FactoryCommand::Hold(_)
             | FactoryCommand::GoOn { .. }
             | FactoryCommand::MergeHere(_)

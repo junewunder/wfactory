@@ -19,7 +19,7 @@ use machines::job::State;
 use os::{End, How, Memory, Observed};
 use store::Store;
 use test_services::{AnotherLooksFirst, Scripted};
-use tracker::{RunId, Runs, Up};
+use tracker::{RunId, Runs, STACK_LANDER_ACTOR, STACK_LANDER_SEAT, Up};
 use uuid::Uuid;
 
 use super::{
@@ -943,6 +943,38 @@ fn a_run_told_during_a_gate_to_stop_merging_lets_it_finish_and_no_other_start() 
     );
 }
 
+fn restart(store: &mut Store) {
+    let mut runs = Runs::new(store);
+    let run = runs.open_run().unwrap().unwrap().id;
+    let stack_lander = BTreeMap::from([(STACK_LANDER_SEAT, String::from(STACK_LANDER_ACTOR))]);
+    runs.restart(run, &stack_lander, now()).unwrap();
+}
+
+#[test]
+fn a_stack_lander_asked_during_a_gate_to_restart_lets_it_finish_and_no_other_start() {
+    finishes_its_gate_and_starts_no_other(restart, "it was asked to restart");
+}
+
+#[test]
+fn a_restarted_stack_lander_says_so_once_its_first_round_is_over() {
+    let mut fixture = Fixture::new();
+    let kept_by = kept_on(&mut fixture.store(), &build('a'));
+    let run = kept_by.run;
+    fixture.kept_by = Some(kept_by);
+    let mut store = fixture.store();
+    let mut runs = Runs::new(&mut store);
+    let names = BTreeMap::from([(STACK_LANDER_SEAT, String::from(STACK_LANDER_ACTOR))]);
+    let asked = runs.restart(run, &names, now()).unwrap();
+    assert!(
+        runs.starts_after_a_restart(run, STACK_LANDER_SEAT, now())
+            .unwrap()
+    );
+    assert!(!runs.looked_since(&asked, STACK_LANDER_SEAT).unwrap());
+    assert_eq!(fixture.lands("[]", true).unwrap(), ExitCode::SUCCESS);
+    let runs = Runs::new(&mut store);
+    assert!(runs.looked_since(&asked, STACK_LANDER_SEAT).unwrap());
+}
+
 fn finishes_its_gate_and_starts_no_other(change: fn(&mut Store), says: &str) {
     let fixture = Fixture::new();
     let kept_by = kept_on(&mut fixture.store(), &build('a'));
@@ -980,9 +1012,11 @@ fn finishes_its_gate_and_starts_no_other(change: fn(&mut Store), says: &str) {
 }
 
 #[test]
-fn a_kept_stack_lander_ends_to_be_looked_at_again_once_its_run_moves_gives_it_up_or_closes() {
+fn a_kept_stack_lander_ends_to_be_looked_at_again_once_its_run_moves_restarts_it_gives_it_up_or_closes()
+ {
     let look_again = ExitCode::from(os::LOOK_AGAIN_EXIT);
-    let changes: [fn(&mut Store); 5] = [
+    let changes: [fn(&mut Store); 6] = [
+        restart,
         |store| move_to(store, &build('b')),
         |store| {
             let onto = tracker::Onto {

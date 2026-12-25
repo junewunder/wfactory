@@ -221,7 +221,7 @@ pub use crate::schedule::{
 pub use crate::scope_seats::{
     SCOPE_SEATS_FROM, SHARED_SCOPE, STACK_LANDER_SEAT, ScopeSeats, lander_holder,
 };
-pub use crate::seats::{FIRST_PAUSE, LONGEST_PAUSE, Retrying};
+pub use crate::seats::{FIRST_PAUSE, LONGEST_PAUSE, Restart, RestartsAsked, Retrying};
 pub use crate::session_settings::{
     ClearedSettings, DEFAULT_WORKER, NewSetting, SessionSettings, SetFor, Setting, SettingPlace,
     SettingValue, SettingsChanged, keep_started_with, pause_setting, pause_settings,

@@ -1,0 +1,3 @@
+What changed: `restart NAME...` has the run's keeper start lanes or landers again, by the names status shows, and says whether each came back. A factory command of your own named restart is refused now.
+
+What to do: Rename a command of your own named restart. Otherwise nothing.
