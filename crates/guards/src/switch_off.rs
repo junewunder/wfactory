@@ -11,8 +11,10 @@ use wf::guard::{
 };
 
 use self::hooks_path::sets_the_hooks_path;
-use self::places::{PersonsFolders, Repository, checkout_around, has_a_name_that_may_hold};
+pub use self::places::checkout_around;
+use self::places::{PersonsFolders, Repository, has_a_name_that_may_hold};
 use self::written::files_written;
+pub use self::written::searched_by_find;
 
 const THE_PERSONS_TO_CHANGE: &str = "That is the person's to change. Mend what the hook or guard names and leave it on, or tell the person what stands in the way and what you would change.";
 const SETS_THE_HOOKS_PATH: &str =
