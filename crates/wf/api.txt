@@ -706,6 +706,7 @@ field ToolError::TimedOut::dir: std::path::PathBuf
 field ToolError::TimedOut::limit: std::time::Duration
 field ToolError::TimedOut::program: String
 field ToolFn::Anywhere::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<String, String>
+field ToolFn::InOpenedSessions::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::OnUnit::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::OnWork::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
 field ToolScope::answers: &'a [Answer]
@@ -2597,6 +2598,7 @@ fn ToolCall::input_shown(&self) -> String, in impl ToolCall
 fn ToolCall::made(String, &serde_json::Value) -> ToolCall, in impl ToolCall
 fn ToolError::says_nothing_about_the_work(&self) -> bool, in impl ToolError
 fn ToolError::unanswered(&self) -> Option<String>, in impl ToolError
+fn ToolFn::is_for_lanes(self) -> bool, in impl ToolFn
 fn ToolFn::needs_a_unit(self) -> bool, in impl ToolFn
 fn Tracker::acting(self, &tracker::acting::Acting) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::add(&mut self, &str, &str, &str, jiff::Timestamp) -> Result<UnitId, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -6096,6 +6098,7 @@ variant ToolError::RateLimited {}, open
 variant ToolError::Spawn {}, open
 variant ToolError::TimedOut {}, open
 variant ToolFn::Anywhere(), open
+variant ToolFn::InOpenedSessions(), open
 variant ToolFn::OnUnit(), open
 variant ToolFn::OnWork(), open
 variant Trust::Fenced, open

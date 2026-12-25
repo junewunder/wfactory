@@ -455,6 +455,10 @@ const WRITERS: &[(&str, Words)] = &[
         Words::NotKept("the public words of one call, in a file someone asks for"),
     ),
     (
+        "crates/guides/src/correction.rs",
+        Words::NotKept("a guide for the repository, in the checkout, for a person to accept"),
+    ),
+    (
         "crates/harness/src/chosen_tests.rs",
         Words::NotKept("the git directory of the work tree, which goes with the tree"),
     ),

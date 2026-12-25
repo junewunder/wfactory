@@ -6,13 +6,15 @@ use serde::{Deserialize, Serialize};
 use crate::cues::{KINDS, words};
 
 pub const BODY_MAX_WORDS: usize = 200;
-const FENCE: &str = "+++";
+pub const FENCE: &str = "+++";
 const FORM: &str = "begin it with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"] or both, then another line +++ and the body";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Guide {
     pub name: String,
     pub cue: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     #[serde(flatten)]
     called_for_by: BTreeMap<String, Vec<String>>,
     pub body: String,
@@ -23,6 +25,7 @@ pub struct Guide {
 #[derive(Deserialize)]
 struct Front {
     cue: String,
+    reason: Option<String>,
     #[serde(flatten)]
     called_for_by: BTreeMap<String, toml::Value>,
 }
@@ -52,6 +55,12 @@ impl Guide {
         if cue.is_empty() || cue.lines().count() != 1 {
             faults.push("its cue is not one line: say in one line when it applies".to_owned());
         }
+        let reason = front.reason.map(|reason| reason.trim().to_owned());
+        if reason.as_deref() == Some("") {
+            faults.push(
+                "its reason is empty: say why no check can hold it, or leave it out".to_owned(),
+            );
+        }
         let body = body.trim().to_owned();
         let count = body.split_whitespace().count();
         if !(1..=BODY_MAX_WORDS).contains(&count) {
@@ -64,6 +73,7 @@ impl Guide {
             Ok(Guide {
                 name,
                 cue,
+                reason,
                 called_for_by,
                 body,
                 file: file.to_path_buf(),
@@ -105,7 +115,7 @@ fn split(text: &str) -> Option<(&str, &str)> {
     (body.is_empty() || body.starts_with('\n')).then_some((front, body))
 }
 
-fn is_name(name: &str) -> bool {
+pub fn is_name(name: &str) -> bool {
     name.starts_with(|first: char| first.is_ascii_lowercase())
         && name
             .chars()
@@ -127,7 +137,7 @@ fn called_for_by(
     for (key, value) in written {
         let Some(kind) = KINDS.iter().find(|kind| kind.key == key) else {
             faults.push(format!(
-                "its front matter has {key:?}, which means nothing: it takes cue, {keys}"
+                "its front matter has {key:?}, which means nothing: it takes cue, reason, {keys}"
             ));
             continue;
         };
@@ -193,6 +203,12 @@ mod tests {
                 "not one line",
             ),
             (FILE, "cue = \"a\"", "a", "nothing calls for it"),
+            (
+                FILE,
+                "cue = \"a\"\nreason = \" \"\npaths = [\"b\"]",
+                "a",
+                "its reason is empty",
+            ),
             (FILE, "cue = \"a\"\npaths = []", "a", "its paths is no list"),
             (
                 FILE,

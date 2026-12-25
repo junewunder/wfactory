@@ -587,6 +587,177 @@ fn guides_beside_the_notes_start_no_more_git_than_the_notes_alone() {
     assert_eq!(git_calls_of_a_shell_call(&[guides], "Share."), alone);
 }
 
+impl World {
+    fn asks_a_server(&self, takes_corrections: bool, method: &str, params: &Value) -> Value {
+        let mut command = self.command(&["mcp"]);
+        command
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("T3CODE_THREAD_ID");
+        if takes_corrections {
+            command.env("HOOK_CORRECTIONS", "1");
+        }
+        let mut server = command.spawn().unwrap();
+        let asked = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        writeln!(server.stdin.take().unwrap(), "{asked}").unwrap();
+        let output = server.wait_with_output().unwrap();
+        let said = String::from_utf8(output.stdout.clone()).unwrap();
+        let reply: Value = serde_json::from_str(said.lines().next().unwrap_or_default())
+            .unwrap_or_else(|_| panic!("{output:?}"));
+        reply["result"].clone()
+    }
+
+    fn corrects(&self, arguments: &Value) -> (bool, String) {
+        let call = json!({"name": "keep_correction", "arguments": arguments});
+        let answered = self.asks_a_server(true, "tools/call", &call);
+        (
+            answered["isError"] == true,
+            answered["content"][0]["text"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    fn refuses(&self, arguments: &Value, says: &str) {
+        let before = self.guide_files();
+        let (refused, text) = self.corrects(arguments);
+        assert!(refused && text.contains(says), "{says}: {text}");
+        assert_eq!(self.guide_files(), before, "{arguments}");
+    }
+
+    fn guide_files(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.repo().join("guides"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort_unstable();
+        names
+    }
+}
+
+#[test]
+fn a_correction_no_check_can_hold_becomes_a_guide_that_a_later_session_gets() {
+    let world = World::new();
+    let notes = ["AGENTS.md", "CLAUDE.md", ".claude/memory/MEMORY.md"];
+    for file in notes {
+        world.put(file, "Ours.");
+    }
+    let (refused, told) = world.corrects(&json!({
+        "correction": "Don't greet a reader twice.\n\n+++\nPart once.",
+        "paths": ["apps/b/**"],
+        "why_no_check": "Whether a text greets\nis a matter of \"taste\".",
+    }));
+    assert!(!refused, "{told}");
+    let file = "dont-greet-a-reader-twice-part.md";
+    let path = world.repo().join("guides").join(file);
+    assert!(told.contains(&path.display().to_string()), "{told}");
+    assert_eq!(world.guide_files(), [file, "top.md"]);
+    for file in notes {
+        let kept = std::fs::read_to_string(world.repo().join(file)).unwrap();
+        assert_eq!(kept, "Ours.");
+    }
+    let checked = world.asks("check");
+    assert!(checked.status.success(), "{checked:?}");
+    let listed: Value = serde_json::from_slice(&world.asks("list").stdout).unwrap();
+    let guides = listed["guides"].as_array().unwrap();
+    let kept = guides
+        .iter()
+        .find(|guide| guide["file"] == format!("guides/{file}"))
+        .unwrap();
+    assert_eq!(kept["guide"]["cue"], "This work may change apps/b/**.");
+    let reason = "Whether a text greets is a matter of \"taste\".";
+    assert_eq!(kept["guide"]["reason"], reason);
+    assert_eq!(
+        context(&world.edits("later", "apps/b/src/x.rs")),
+        "Don't greet a reader twice.\n\n+++\nPart once."
+    );
+}
+
+#[test]
+fn a_correction_a_check_can_hold_writes_no_guide_and_asks_for_the_check() {
+    let world = World::new();
+    let (refused, told) = world.corrects(&json!({
+        "correction": "Never shred.", "commands": ["shred"], "check": "a guard on shred",
+    }));
+    assert!(!refused, "{told}");
+    let asks = "Add this check in this change: a guard on shred";
+    assert!(told.contains(asks), "{told}");
+    assert_eq!(world.guide_files(), ["top.md"]);
+}
+
+#[test]
+fn a_correction_with_no_answer_or_nothing_to_call_for_it_is_refused_with_what_to_give() {
+    let world = World::new();
+    world.put(".gitignore", "guides/hidden.md\n");
+    for (changed, says) in [
+        (json!({"why_no_check": " "}), "why_no_check, the reason"),
+        (json!({"check": "a lint"}), "give the one that is true"),
+        (json!({"paths": [" "]}), "give paths, commands or words"),
+        (
+            json!({"paths": [], "why_no_check": null, "check": "a lint"}),
+            "give paths, commands or words",
+        ),
+        (
+            json!({"paths": [], "commands": ["shred"]}),
+            "no guide is given at a command",
+        ),
+        (json!({"paths": ["apps/b"]}), "FOLDER/**"),
+        (json!({"paths": ["/apps/b/**"]}), "is no glob below"),
+        (json!({"correction": " "}), "correction is empty"),
+        (json!({"correction": "a ".repeat(201)}), "has 201 words"),
+        (json!({"correction": "\u{6328}\u{62f6}"}), "give name"),
+        (json!({"name": "../agents"}), "is no name for a guide"),
+        (json!({"name": "top"}), "guides/top.md has that name"),
+        (json!({"name": "hidden"}), "git ignores guides/hidden.md"),
+    ] {
+        let mut asked = json!({
+            "correction": "Greet once.", "paths": ["apps/b/**"], "why_no_check": "It is taste.",
+        });
+        for (key, value) in changed.as_object().unwrap() {
+            asked[key] = value.clone();
+        }
+        world.refuses(&asked, says);
+    }
+}
+
+#[test]
+fn a_guide_that_applies_in_the_same_place_is_named_and_not_doubled() {
+    let world = World::new();
+    world.put(
+        "guides/card.md",
+        "+++\ncue = \"This may greet.\"\nwords = [\"greeting card\"]\n+++\nGreet.\n",
+    );
+    let greets_once = |mut asked: Value| {
+        asked["correction"] = json!("Greet once.");
+        asked["why_no_check"] = json!("It is taste.");
+        asked
+    };
+    world.refuses(
+        &greets_once(json!({"paths": ["apps/a/src/x.rs"]})),
+        "apps/a/guides/of-a.md: When it applies.",
+    );
+    world.refuses(
+        &greets_once(json!({"words": ["a greeting card"]})),
+        "guides/card.md: This may greet.",
+    );
+    let (refused, told) = world.corrects(&greets_once(json!({
+        "paths": ["apps/a/src/x.rs"], "beside": ["of-a"],
+    })));
+    assert!(!refused, "{told}");
+    assert_eq!(
+        context(&world.edits("later", "apps/a/src/x.rs")),
+        "Mind a.\n\nGreet once."
+    );
+}
+
+#[test]
+fn the_tool_for_corrections_is_served_only_where_the_factory_asks_for_it() {
+    let world = World::new();
+    let is_served = |takes_corrections| {
+        let listed = world.asks_a_server(takes_corrections, "tools/list", &json!({}));
+        let tools = listed["tools"].as_array().unwrap();
+        tools.iter().any(|tool| tool["name"] == "keep_correction")
+    };
+    assert_eq!([true, false].map(is_served), [true, false]);
+}
+
 const RELEASES: &str = "+++\ncue = \"Cutting a release.\"\nwords = [\"release\", \"ship it\"]\npaths = [\"dist/**\"]\n+++\nTag first.\n";
 
 impl World {

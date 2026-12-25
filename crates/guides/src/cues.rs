@@ -1,4 +1,4 @@
-mod paths;
+pub mod paths;
 pub mod words;
 
 use std::path::PathBuf;
