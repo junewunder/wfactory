@@ -8,6 +8,7 @@ use crate::session_shown::kind_name;
 enum NotKnown {
     OwnersSession,
     NotStarted,
+    EndedUnstarted,
     NotRecorded,
 }
 
@@ -18,6 +19,7 @@ impl NotKnown {
                 "a session the owner opened, so wf set no model or effort for it"
             }
             NotKnown::NotStarted => "wf has not started it",
+            NotKnown::EndedUnstarted => "it ended before wf started a session for it",
             NotKnown::NotRecorded => {
                 "its model and effort were not recorded, as an earlier wf started it"
             }
@@ -39,8 +41,11 @@ impl From<PastSession> for SessionRan {
     fn from(ran: PastSession) -> SessionRan {
         let not_known = if ran.by_the_owners_session {
             Some(NotKnown::OwnersSession)
-        } else if ran.output.is_none() && ran.recorded.is_none() {
-            Some(NotKnown::NotStarted)
+        } else if ran.output.is_none() {
+            Some(match ran.recorded {
+                Some(_) => NotKnown::EndedUnstarted,
+                None => NotKnown::NotStarted,
+            })
         } else {
             ran.runs_at.is_none().then_some(NotKnown::NotRecorded)
         };
@@ -204,6 +209,15 @@ mod tests {
             output: None,
             ..started()
         };
+        let skipped = PastSession {
+            output: None,
+            recorded: Some(lane::Ending {
+                outcome: String::from("fix"),
+                text: String::from("wrong: the greeting"),
+            }),
+            runs_at: None,
+            ..started()
+        };
         let earlier = PastSession {
             runs_at: None,
             ..started()
@@ -215,6 +229,7 @@ mod tests {
         };
         for (ran, why) in [
             (waiting, NotKnown::NotStarted),
+            (skipped, NotKnown::EndedUnstarted),
             (earlier, NotKnown::NotRecorded),
             (owners, NotKnown::OwnersSession),
         ] {

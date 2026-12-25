@@ -424,6 +424,7 @@ fn follows_a_set_effort(worker: &dyn Worker) -> bool {
 #[derive(Clone)]
 pub(crate) enum PickedBy {
     Program,
+    ConversationHeld,
     Settings(Option<Box<Setting>>),
 }
 
@@ -435,9 +436,16 @@ impl PickedBy {
         }
     }
 
+    pub(crate) fn who_held(session: &SessionRef, choice: &WorkerChoice) -> PickedBy {
+        match (&choice.name, session.worker_a_setting_gave_it_to()) {
+            (Some(_), None) => PickedBy::Program,
+            _ => PickedBy::ConversationHeld,
+        }
+    }
+
     fn setting(&self) -> Option<&Setting> {
         match self {
-            PickedBy::Program => None,
+            PickedBy::Program | PickedBy::ConversationHeld => None,
             PickedBy::Settings(setting) => setting.as_deref(),
         }
     }
@@ -473,6 +481,13 @@ impl<'a> Workers<'a> {
 
     fn has(self, name: &str) -> bool {
         name == DEFAULT_WORKER || self.named.contains_key(name)
+    }
+
+    fn names(self) -> Vec<String> {
+        std::iter::once(DEFAULT_WORKER)
+            .chain(self.named.keys().map(String::as_str))
+            .map(str::to_owned)
+            .collect()
     }
 }
 
@@ -1071,8 +1086,16 @@ impl<'a> Cx<'a> {
 
     fn worker_set_for(&self, picked_by: &PickedBy) -> Result<Option<Setting>, Error> {
         match picked_by {
-            PickedBy::Program => Ok(None),
+            PickedBy::Program | PickedBy::ConversationHeld => Ok(None),
             PickedBy::Settings(_) => self.worker_set(),
+        }
+    }
+
+    fn workers_a_setting_may_send_the_next_to(&self, picked_by: &PickedBy) -> Vec<String> {
+        match picked_by {
+            PickedBy::Program => Vec::new(),
+            _ if self.settings.keeps_worker_choice => Vec::new(),
+            PickedBy::Settings(_) | PickedBy::ConversationHeld => self.workers().names(),
         }
     }
 
@@ -1186,9 +1209,9 @@ impl<'a> Cx<'a> {
         let submit_command = self.settings.submit_command.clone();
         let worker_ask = WorkerAsk {
             worker,
-            picked_by: match never_resumed {
-                Some(_) => PickedBy::Program,
-                None => PickedBy::of(&choice),
+            picked_by: match (never_resumed, &ask.continues) {
+                (Some(_), Some(session)) => PickedBy::who_held(session, &choice),
+                _ => PickedBy::of(&choice),
             },
             prompt: &|tools| match tools {
                 true => ask.prompt_as_sent(),
@@ -1558,8 +1581,7 @@ impl<'a> Cx<'a> {
             at: stated(worker, choice, &settings),
             without_settings: stated(worker, choice, &SessionSettings::default()),
             follows_settings: FollowsSettings {
-                worker: matches!(ask.picked_by, PickedBy::Settings(_))
-                    && !self.settings.keeps_worker_choice,
+                to_workers: self.workers_a_setting_may_send_the_next_to(&ask.picked_by),
                 model: follows_a_set_model(worker),
                 effort: follows_a_set_effort(worker),
             },

@@ -51,7 +51,8 @@ fn say_what_differs_next(
     sessions: &mut [PastSession],
     effects: &[i64],
 ) -> Result<(), Error> {
-    let Some(last) = sessions.last().map(|ran| (ran.attempt, ran.step)) else {
+    let started = sessions.iter().rfind(|ran| ran.output.is_some());
+    let Some(last) = started.map(|ran| (ran.attempt, ran.step)) else {
         return Ok(());
     };
     for (ran, effect) in sessions.iter_mut().zip(effects) {

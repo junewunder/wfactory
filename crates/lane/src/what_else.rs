@@ -109,7 +109,7 @@ impl Cx<'_> {
             let time_limit = cx.time_left(first, reviewed.ask.time_limit)?;
             let ask = WorkerAsk {
                 worker,
-                picked_by: PickedBy::Program,
+                picked_by: PickedBy::who_held(&session, &reviewed.choice()),
                 prompt: &|tools| what_else_prompt(tools, &submit_command),
                 time_limit,
                 memory_max: None,

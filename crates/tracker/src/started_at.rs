@@ -93,9 +93,9 @@ pub struct ModelAndEffort {
     pub effort: Stated,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FollowsSettings {
-    pub worker: bool,
+    pub to_workers: Vec<String>,
     pub model: bool,
     pub effort: bool,
 }
@@ -142,8 +142,11 @@ impl StartedAt {
         if unit.state.is_final() {
             return Ok(None);
         }
-        if self.follows_settings.worker {
-            let next = worker_setting(conn, unit)?.as_ref().map_or_else(
+        let to_workers = &self.follows_settings.to_workers;
+        if !to_workers.is_empty() {
+            let set = worker_setting(conn, unit)?
+                .filter(|setting| to_workers.contains(&setting.value.shown()));
+            let next = set.as_ref().map_or_else(
                 || Stated {
                     value: Some(String::from(DEFAULT_WORKER)),
                     by: StatedBy::Program,
