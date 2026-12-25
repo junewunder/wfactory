@@ -2,9 +2,9 @@ use std::process::ExitCode;
 
 use wf::{
     Ask, Build, Candidate, Check, ClaudeCode, Codex, Cx, Factory, Findings, Judged, Keeps, Keyed,
-    MayChange, NewUnit, On, Outcome, PreviousRefusal, QuestionRef, Rebase, Refusal, ReviewAsk,
-    Reviewed, Run, RunCheck, Said, Scope, Script, SignedDuration, Standing, Stands, Stop, Unit,
-    Verdict, Wait, WorkerChoice, Workspace,
+    MayChange, Measured, NewUnit, On, Outcome, PreviousRefusal, QuestionRef, Rebase, Refusal,
+    ReviewAsk, Reviewed, Run, RunCheck, Said, Scope, Script, SignedDuration, Standing, Stands,
+    Stop, Unit, Verdict, Wait, WorkerChoice, Workspace,
 };
 
 const LANDING_TESTS_ENV: &str = "TOY_LANDING_TESTS";
@@ -858,18 +858,22 @@ fn run_the_suite(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
 }
 
 fn measure_the_tip(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    let tip = cx.workspace_at_tip()?;
+    let measured = suite_measured_in(cx, &tip)?;
     Ok(Outcome::Finished {
-        note: measured_at_the_tip(cx)?,
+        note: verdicts_of(&measured),
     })
 }
 
-fn measured_at_the_tip(cx: &mut Cx<'_>) -> Result<String, Stop> {
-    let workspace = cx.workspace_at_tip()?;
+fn suite_measured_in(cx: &mut Cx<'_>, workspace: &Workspace) -> Result<Vec<Measured>, Stop> {
     let suite = RunCheck {
         command: toy::suite_command(),
         ..check(toy::SUITE_CHECK, "")
     };
-    let measured = cx.measure(&workspace, &[suite])?;
+    cx.measure(workspace, &[suite])
+}
+
+fn verdicts_of(measured: &[Measured]) -> String {
     let verdicts: Vec<String> = measured
         .iter()
         .map(|one| {
@@ -881,7 +885,18 @@ fn measured_at_the_tip(cx: &mut Cx<'_>) -> Result<String, Stop> {
             format!("{} {verdict} at {}", one.check, one.commit)
         })
         .collect();
-    Ok(format!("measured {}", verdicts.join(", ")))
+    format!("measured {}", verdicts.join(", "))
+}
+
+fn ends_of_failed_output(measured: &[Measured]) -> String {
+    measured
+        .iter()
+        .filter(|one| matches!(one.judged, Judged::Fail { .. }))
+        .filter_map(|one| {
+            let tail = one.output_tail.as_deref()?.trim_end();
+            (!tail.is_empty()).then(|| format!("\nThe end of {}'s output:\n{tail}", one.check))
+        })
+        .collect()
 }
 
 fn write_every_function(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
@@ -896,7 +911,7 @@ fn write_every_function(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         name: unwritten.name().to_owned(),
         why: format!("{}: {error}", listed.display()),
     })?;
-    let mut children = Vec::new();
+    let mut children: Vec<(&str, On)> = Vec::new();
     for name in listed.lines() {
         let description = toy::function_named(name)
             .map_or("Implement it so that its tests pass.", |function| {
@@ -915,10 +930,10 @@ fn write_every_function(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                 ..NewUnit::default()
             },
         )?;
-        children.push(On::Unit(id));
+        children.push((name, On::Unit(id)));
     }
-    let mut left = children;
-    let mut landed: Vec<Standing> = Vec::new();
+    let mut left: Vec<On> = children.iter().map(|(_, child)| child.clone()).collect();
+    let mut ended: Vec<Standing> = Vec::new();
     let mut stalled: Vec<Standing> = Vec::new();
     while !left.is_empty() {
         let woke = cx.wait_on(Wait {
@@ -929,7 +944,7 @@ fn write_every_function(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         left = Vec::new();
         for thing in woke.things {
             if thing.stands.ended() {
-                landed.push(thing);
+                ended.push(thing);
             } else if thing.stands.stalled() {
                 stalled.push(thing);
             } else {
@@ -937,20 +952,58 @@ fn write_every_function(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             }
         }
     }
-    let said = |things: &[Standing]| match things {
-        [] => String::from("none"),
-        things => things
+    let tip = cx.workspace_at_tip()?;
+    let missing = cx.observe(&tip, "unwritten at the tip", |workspace| {
+        toy::unwritten_among(&workspace.path, &functions)
+    })?;
+    let measured = suite_measured_in(cx, &tip)?;
+    let verdicts = verdicts_of(&measured);
+    let passed = measured.iter().all(|one| one.judged == Judged::Pass);
+    if missing.is_empty() && passed {
+        let said = |things: &[Standing]| match things {
+            [] => String::from("none"),
+            things => things
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; "),
+        };
+        return Ok(Outcome::Finished {
+            note: format!(
+                "ended: {}; stalled: {}; {verdicts}",
+                said(&ended),
+                said(&stalled)
+            ),
+        });
+    }
+    let became_of = |name: &str| {
+        children
             .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("; "),
+            .find(|(function, _)| *function == name)
+            .and_then(|(_, child)| {
+                ended
+                    .iter()
+                    .chain(&stalled)
+                    .find(|thing| &thing.on == child)
+            })
+            .map_or_else(
+                || String::from("this attempt filed no child for it, since it was written when the attempt began"),
+                ToString::to_string,
+            )
     };
-    Ok(Outcome::Finished {
-        note: format!(
-            "ended: {}; stalled: {}; {}",
-            said(&landed),
-            said(&stalled),
-            measured_at_the_tip(cx)?
+    let unwritten = if missing.is_empty() {
+        String::from("every function is written")
+    } else {
+        missing
+            .lines()
+            .map(|name| format!("{name} is not written ({})", became_of(name)))
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    Ok(Outcome::Cant {
+        why: format!(
+            "{unwritten}; {verdicts}{}",
+            ends_of_failed_output(&measured)
         ),
     })
 }
