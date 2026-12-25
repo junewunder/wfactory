@@ -117,6 +117,7 @@ enum jobs::types::Ended, unnamed
 enum lane::Between, unnamed
 enum lane::allowance::AllowanceUsedUp, unnamed
 enum lane::clean::InTheWay, unnamed
+enum lane::closed_issues::ClosedBy, unnamed
 enum lane::error::Error, unnamed
 enum lane::session::ProviderLink, unnamed
 enum lane::sign_in::HeldSignIn, unnamed
@@ -162,6 +163,7 @@ enum tracker::plan::PlanFault, unnamed
 enum tracker::plan::PlanNeed, unnamed
 enum tracker::priorities::NewPriority, unnamed
 enum tracker::priorities::Prioritized, unnamed
+enum tracker::queued_drops::QueuedDrop, unnamed
 enum tracker::runs::StopsClaiming, unnamed
 enum tracker::session_settings::SettingPlace, unnamed
 enum tracker::take_unit::NotTaken, unnamed
@@ -959,6 +961,10 @@ field lane::clean::InTheWay::Unit::holder: String
 field lane::clean::InTheWay::Unit::title: String
 field lane::clean::InTheWay::Unit::unit: UnitId
 field lane::clean::InTheWay::Unit::until: Option<jiff::Timestamp>
+field lane::closed_issues::ClosedBy::PullRequest::0: u64
+field lane::closed_issues::FoundClosed::by: Option<lane::closed_issues::ClosedBy>
+field lane::closed_issues::FoundClosed::number: u64
+field lane::closed_issues::FoundClosed::reason: Option<String>
 field lane::error::Error::BadCoveredPattern::check: String
 field lane::error::Error::BadCoveredPattern::pattern: String
 field lane::error::Error::BadCoveredPattern::why: String
@@ -1807,6 +1813,9 @@ field tracker::probes::NextLook::name: String
 field tracker::probes::ProbeRan::arg: String
 field tracker::probes::ProbeRan::name: String
 field tracker::probes::ProbeRan::probed: tracker::types::Probed
+field tracker::queued_drops::QueuedDrop::Dropped::0: Box<Unit>
+field tracker::queued_drops::QueuedDrop::NeededBy::0: std::collections::BTreeSet<UnitId>
+field tracker::queued_drops::QueuedDrop::NotQueued::0: UnitState
 field tracker::run_move::RunMove::since: jiff::Timestamp
 field tracker::run_move::RunMove::to: os::build::Build
 field tracker::runs::LeftDown::at: jiff::Timestamp
@@ -2224,6 +2233,7 @@ fn IssueQueue::verify(&self, &Issues, u64) -> Result<Issue, TakeFailed>, in impl
 fn IssueRef::key(&self) -> String, in impl IssueRef
 fn Issues::close(&self, u64, &str) -> Result<(), lane::error::Error>, in impl Issues
 fn Issues::close_step(&self, u64, &str) -> Run, in impl Issues
+fn Issues::closed_among(&self, &[u64]) -> Result<Vec<lane::closed_issues::FoundClosed>, TakeFailed>, in impl Issues
 fn Issues::comment(&self, u64, &str) -> Result<(), lane::error::Error>, in impl Issues
 fn Issues::comment_step(&self, u64, &str) -> Run, in impl Issues
 fn Issues::list(&self, &str) -> Result<Vec<Issue>, lane::error::Error>, in impl Issues
@@ -2391,6 +2401,7 @@ fn Tracker::claim(&mut self, &str, jiff::SignedDuration, jiff::Timestamp) -> Res
 fn Tracker::claim_outside(&mut self, &str, jiff::SignedDuration, jiff::Timestamp, &[Outside]) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::claim_outside_fenced(&mut self, &str, jiff::SignedDuration, jiff::Timestamp, &Outside, &tracker::fences::NewFence) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::claimable(&self, jiff::Timestamp) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::drop_queued_by_factory(&mut self, UnitId, &std::collections::BTreeSet<UnitId>, &str, jiff::Timestamp) -> Result<tracker::queued_drops::QueuedDrop, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::drop_unit(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::end_kept_priorities(&mut self, &[tracker::priorities::ClosedIssue], jiff::Timestamp) -> Result<Vec<String>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::ensure(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
@@ -2428,6 +2439,7 @@ fn Tracker::max_attempts(&self) -> u32, in impl<'store> Tracker<'store>
 fn Tracker::moving(&self, jiff::Timestamp) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::name_by_key(&mut self, UnitId) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::need(&mut self, UnitId, &On, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::needed_by(&self, UnitId) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::needs(&self, UnitId, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::new(&'store mut store::Store) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::note(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -2990,6 +3002,8 @@ impl Clone for lane::allowance::MaxTokens
 impl Clone for lane::allowance::SessionsUsedUp
 impl Clone for lane::clean::InTheWay
 impl Clone for lane::clock::SharedClock
+impl Clone for lane::closed_issues::ClosedBy
+impl Clone for lane::closed_issues::FoundClosed
 impl Clone for lane::github::Backoff
 impl Clone for lane::issues::Assignee
 impl Clone for lane::issues::IssueLabel
@@ -3141,6 +3155,7 @@ impl Clone for tracker::priorities::NewPriority
 impl Clone for tracker::priorities::Prioritized
 impl Clone for tracker::probes::NextLook
 impl Clone for tracker::probes::ProbeRan
+impl Clone for tracker::queued_drops::QueuedDrop
 impl Clone for tracker::run_move::RunMove
 impl Clone for tracker::runs::LeftDown
 impl Clone for tracker::runs::Run
@@ -3472,6 +3487,8 @@ impl Eq for lane::allowance::MaxTokens
 impl Eq for lane::allowance::SessionsUsedUp
 impl Eq for lane::clean::InTheWay
 impl Eq for lane::clock::SharedClock
+impl Eq for lane::closed_issues::ClosedBy
+impl Eq for lane::closed_issues::FoundClosed
 impl Eq for lane::github::Backoff
 impl Eq for lane::issues::Assignee
 impl Eq for lane::issues::IssueLabel
@@ -3886,6 +3903,8 @@ impl PartialEq for lane::allowance::MaxTokens
 impl PartialEq for lane::allowance::SessionsUsedUp
 impl PartialEq for lane::clean::InTheWay
 impl PartialEq for lane::clock::SharedClock
+impl PartialEq for lane::closed_issues::ClosedBy
+impl PartialEq for lane::closed_issues::FoundClosed
 impl PartialEq for lane::github::Backoff
 impl PartialEq for lane::issues::Assignee
 impl PartialEq for lane::issues::IssueLabel
@@ -4031,6 +4050,7 @@ impl PartialEq for tracker::priorities::NewPriority
 impl PartialEq for tracker::priorities::Prioritized
 impl PartialEq for tracker::probes::NextLook
 impl PartialEq for tracker::probes::ProbeRan
+impl PartialEq for tracker::queued_drops::QueuedDrop
 impl PartialEq for tracker::run_move::RunMove
 impl PartialEq for tracker::runs::LeftDown
 impl PartialEq for tracker::runs::Run
@@ -4579,6 +4599,8 @@ impl std::fmt::Debug for lane::allowance::MaxTokens
 impl std::fmt::Debug for lane::allowance::SessionsUsedUp
 impl std::fmt::Debug for lane::clean::InTheWay
 impl std::fmt::Debug for lane::clock::SharedClock
+impl std::fmt::Debug for lane::closed_issues::ClosedBy
+impl std::fmt::Debug for lane::closed_issues::FoundClosed
 impl std::fmt::Debug for lane::error::Error
 impl std::fmt::Debug for lane::github::Backoff
 impl std::fmt::Debug for lane::issues::Assignee
@@ -4742,6 +4764,7 @@ impl std::fmt::Debug for tracker::priorities::NewPriority
 impl std::fmt::Debug for tracker::priorities::Prioritized
 impl std::fmt::Debug for tracker::probes::NextLook
 impl std::fmt::Debug for tracker::probes::ProbeRan
+impl std::fmt::Debug for tracker::queued_drops::QueuedDrop
 impl std::fmt::Debug for tracker::run_move::RunMove
 impl std::fmt::Debug for tracker::runs::LeftDown
 impl std::fmt::Debug for tracker::runs::Run
@@ -4830,6 +4853,7 @@ impl std::fmt::Display for jobs::wait::Lacks
 impl std::fmt::Display for lane::allowance::AllowanceUsedUp
 impl std::fmt::Display for lane::allowance::SessionsUsedUp
 impl std::fmt::Display for lane::clean::InTheWay
+impl std::fmt::Display for lane::closed_issues::FoundClosed
 impl std::fmt::Display for lane::error::Error
 impl std::fmt::Display for lane::missing_check_program::MissingCheckProgram
 impl std::fmt::Display for lane::usage::PauseLevel
@@ -5085,6 +5109,7 @@ struct lane::Setup<'a>, unnamed
 struct lane::allowance::MaxTokens, unnamed
 struct lane::allowance::SessionsUsedUp, unnamed
 struct lane::clock::SharedClock, unnamed
+struct lane::closed_issues::FoundClosed, unnamed
 struct lane::git::Ran, unnamed
 struct lane::github::Backoff, unnamed
 struct lane::issue_queue::IssueListing, unnamed
@@ -5622,6 +5647,8 @@ variant lane::allowance::AllowanceUsedUp::Tokens {}
 variant lane::clean::InTheWay::Job {}
 variant lane::clean::InTheWay::Run {}
 variant lane::clean::InTheWay::Unit {}
+variant lane::closed_issues::ClosedBy::AnotherRepository
+variant lane::closed_issues::ClosedBy::PullRequest()
 variant lane::error::Error::BadCoveredPattern {}
 variant lane::error::Error::BadFailuresPattern {}
 variant lane::error::Error::BadKeepsPattern {}
@@ -5985,6 +6012,9 @@ variant tracker::priorities::NewPriority::Exactly()
 variant tracker::priorities::NewPriority::First
 variant tracker::priorities::Prioritized::Issue()
 variant tracker::priorities::Prioritized::Unit()
+variant tracker::queued_drops::QueuedDrop::Dropped()
+variant tracker::queued_drops::QueuedDrop::NeededBy()
+variant tracker::queued_drops::QueuedDrop::NotQueued()
 variant tracker::runs::StopsClaiming::GoalLaneEnded
 variant tracker::runs::StopsClaiming::LaneRemoved
 variant tracker::runs::StopsClaiming::RunClosed

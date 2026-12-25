@@ -67,6 +67,10 @@ impl Tracker<'_> {
         )
     }
 
+    pub fn needed_by(&self, id: UnitId) -> Result<BTreeSet<UnitId>, Error> {
+        needed_by(self.store.sql()?, id)
+    }
+
     pub fn on_its_way(&self, now: Timestamp) -> Result<u32, Error> {
         Ok(u32::try_from(self.moving(now)?.len()).unwrap_or(u32::MAX))
     }
@@ -185,6 +189,16 @@ pub(crate) fn needs_of(conn: &Connection, id: UnitId, now: Timestamp) -> Result<
         params![id.0],
         now,
     )
+}
+
+pub(crate) fn needed_by(conn: &Connection, id: UnitId) -> Result<BTreeSet<UnitId>, Error> {
+    Ok(conn
+        .prepare(
+            "SELECT need.unit FROM need JOIN unit ON unit.id = need.unit
+             WHERE need.on_unit = ?1 AND unit.state NOT IN ('done', 'dropped')",
+        )?
+        .query_map(params![id.0], |row| row.get(0).map(UnitId))?
+        .collect::<Result<_, _>>()?)
 }
 
 fn read_needs(
