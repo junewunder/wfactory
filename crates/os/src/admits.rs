@@ -2,8 +2,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use crate::Unreachable;
+use crate::machine_folder::{System, machine_folder};
 use crate::memory::MEMINFO;
-use crate::promised::{ADMISSION_LOCK, runtime_dir};
 
 pub const ADMISSION_DIR_ENV: &str = "WF_ADMISSION_DIR";
 pub const OTHER_FACTORIES_ENV: &str = "WF_OTHER_FACTORIES";
@@ -43,7 +43,8 @@ impl Admits {
 
     pub(crate) fn lock(&self) -> Result<PathBuf, Unreachable> {
         match self {
-            Admits::WithTheMachine => Ok(runtime_dir().join(ADMISSION_LOCK)),
+            Admits::WithTheMachine => machine_folder(System::HERE, |name| std::env::var_os(name))
+                .map(|dir| dir.join(LOCK_IN_ITS_FOLDER)),
             Admits::ApartIn(dir) => Ok(PathBuf::from(dir).join(LOCK_IN_ITS_FOLDER)),
             Admits::Nothing { why } => Err(Unreachable {
                 runner: crate::A_JOB_RUNNER,
