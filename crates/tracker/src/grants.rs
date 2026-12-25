@@ -166,7 +166,7 @@ pub(crate) fn needed_to_change(
 
 pub(crate) fn grants(conn: &Connection) -> Result<Vec<Grant>, Error> {
     let rows: Vec<(String, String)> = conn
-        .prepare("SELECT key, value FROM meta WHERE substr(key, 1, length(?1)) = ?1")?
+        .prepare_cached("SELECT key, value FROM meta WHERE substr(key, 1, length(?1)) = ?1")?
         .query_map([GRANT_KEY_PREFIX], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
     let mut grants = rows

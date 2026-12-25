@@ -93,7 +93,7 @@ pub struct SetAsideOpened {
 
 pub fn set_aside_opened(conn: &Connection) -> Result<Vec<SetAsideOpened>, Error> {
     let units: Vec<UnitId> = conn
-        .prepare("SELECT id FROM unit WHERE state IN (?1, ?2) ORDER BY id")?
+        .prepare_cached("SELECT id FROM unit WHERE state IN (?1, ?2) ORDER BY id")?
         .query_map(
             params![State::Stuck.to_string(), State::Parked.to_string()],
             |row| row.get(0).map(UnitId),

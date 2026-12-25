@@ -90,7 +90,7 @@ fn turns_where(
     filter: &str,
     values: impl rusqlite::Params,
 ) -> Result<Vec<Turn>, Error> {
-    conn.prepare(&format!(
+    conn.prepare_cached(&format!(
         "SELECT {} FROM branch_turn WHERE {filter} ORDER BY id",
         columns()
     ))?

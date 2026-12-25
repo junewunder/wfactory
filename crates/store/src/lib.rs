@@ -121,9 +121,16 @@ fn end_the_process(moved: Moved) -> ! {
     std::process::exit(i32::from(MOVED_EXIT))
 }
 
+const STATEMENTS_KEPT_PREPARED: usize = 256;
+
+fn keep_statements_prepared(conn: &Connection) {
+    conn.set_prepared_statement_cache_capacity(STATEMENTS_KEPT_PREPARED);
+}
+
 fn open_read_only(path: &Path) -> Result<Connection, Error> {
     let mut conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     conn.busy_handler(Some(os::retry_while_busy))?;
+    keep_statements_prepared(&conn);
     Ok(conn)
 }
 
@@ -230,7 +237,9 @@ fn state_dir_of(path: &Path) -> PathBuf {
 }
 
 fn version_of(conn: &Connection) -> Result<i64, Error> {
-    Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
+    Ok(conn
+        .prepare_cached("PRAGMA user_version")?
+        .query_row([], |row| row.get(0))?)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -346,6 +355,7 @@ impl Store {
         let mut conn =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         conn.busy_handler(Some(os::retry_while_busy))?;
+        keep_statements_prepared(&conn);
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.execute_batch(schema::RUNNING_BUILD)?;
         let found = version_of(&conn)?;

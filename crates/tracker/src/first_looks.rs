@@ -69,7 +69,7 @@ pub fn first_look(
 }
 
 pub fn found_changed(conn: &Connection, look: FirstLookId) -> Result<Vec<FoundChanged>, Error> {
-    let mut found = conn.prepare(
+    let mut found = conn.prepare_cached(
         "SELECT path, staged, untracked, deleted, blob FROM found_changed WHERE first_look = ?1",
     )?;
     let found = found.query_map([look.0], |row| {
@@ -136,7 +136,7 @@ impl<'store> FirstLooks<'store> {
             return Ok(false);
         };
         {
-            let mut insert = change.sql().prepare(
+            let mut insert = change.sql().prepare_cached(
                 "INSERT INTO found_changed (first_look, path, staged, untracked, deleted, blob)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;

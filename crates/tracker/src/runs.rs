@@ -952,11 +952,8 @@ pub(crate) fn take_cause(
     attempt: u32,
 ) -> Result<Option<crate::Cause>, Error> {
     let saved: Option<String> = conn
-        .query_row(
-            "DELETE FROM meta WHERE key = ?1 RETURNING value",
-            [cause_key(unit, attempt)],
-            |row| row.get(0),
-        )
+        .prepare_cached("DELETE FROM meta WHERE key = ?1 RETURNING value")?
+        .query_row([cause_key(unit, attempt)], |row| row.get(0))
         .optional()?;
     Ok(saved.as_deref().map(serde_json::from_str).transpose()?)
 }
@@ -967,11 +964,8 @@ pub fn handed_back_by(
     attempt: u32,
 ) -> Result<Option<String>, Error> {
     Ok(conn
-        .query_row(
-            "SELECT build FROM attempt_not_counted WHERE unit = ?1 AND attempt = ?2",
-            params![unit.0, attempt],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT build FROM attempt_not_counted WHERE unit = ?1 AND attempt = ?2")?
+        .query_row(params![unit.0, attempt], |row| row.get(0))
         .optional()?
         .flatten())
 }
@@ -1023,40 +1017,36 @@ pub(crate) fn grace_millis(grace: SignedDuration) -> i64 {
 
 pub fn not_counted(conn: &Connection, unit: UnitId, attempt: u32) -> Result<Option<String>, Error> {
     Ok(conn
-        .query_row(
-            "SELECT why FROM attempt_not_counted WHERE unit = ?1 AND attempt = ?2",
-            params![unit.0, attempt],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT why FROM attempt_not_counted WHERE unit = ?1 AND attempt = ?2")?
+        .query_row(params![unit.0, attempt], |row| row.get(0))
         .optional()?)
 }
 
 pub fn counted_attempts(conn: &Connection, unit: UnitId, attempt: u32) -> Result<u32, Error> {
-    let not: i64 = conn.query_row(
-        "SELECT count(*) FROM attempt_not_counted WHERE unit = ?1 AND attempt <= ?2",
-        params![unit.0, attempt],
-        |row| row.get(0),
-    )?;
+    let not: i64 = conn
+        .prepare_cached(
+            "SELECT count(*) FROM attempt_not_counted WHERE unit = ?1 AND attempt <= ?2",
+        )?
+        .query_row(params![unit.0, attempt], |row| row.get(0))?;
     Ok(attempt.saturating_sub(u32::try_from(not).unwrap_or(u32::MAX)))
 }
 
 pub(crate) fn last_requeued_attempt(conn: &Connection, unit: UnitId) -> Result<u32, Error> {
-    Ok(conn.query_row(
-        "SELECT coalesce(max(json_extract(detail, '$.attempt')), 0) FROM transition
+    Ok(conn
+        .prepare_cached(
+            "SELECT coalesce(max(json_extract(detail, '$.attempt')), 0) FROM transition
          WHERE machine = 'unit' AND subject = ?1 AND event = 'requeue'",
-        params![unit.0],
-        |row| row.get(0),
-    )?)
+        )?
+        .query_row(params![unit.0], |row| row.get(0))?)
 }
 
 pub fn sessions_since_requeue(conn: &Connection, unit: UnitId) -> Result<u32, Error> {
-    let started: i64 = conn.query_row(
-        "SELECT count(*) FROM effect WHERE unit = ?1 AND kind IN ('session', 'review')
+    let started: i64 = conn.prepare_cached("SELECT count(*) FROM effect WHERE unit = ?1 AND kind IN ('session', 'review')
          AND NOT (kind = 'review' AND json_extract(input, '$.continues') IS NOT NULL) AND attempt > ?4
          AND NOT (kind = 'session' AND coalesce(json_extract(result, '$.lost_tools'), 0)) AND NOT EXISTS (
            SELECT 1 FROM (SELECT ?2 AS ended UNION ALL SELECT ?3)
            WHERE substr(coalesce(json_extract(result, '$.how'), json_extract(result, '$.why'), ''), 1, length(ended)) = ended
-         )",
+         )")?.query_row(
         params![
             unit.0,
             crate::PROGRAM_MISSING_ENDED,
@@ -1073,7 +1063,7 @@ pub fn median_finished_attempt(
     kind: &str,
 ) -> Result<Option<SignedDuration>, Error> {
     let mut lengths: Vec<i64> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT ended.at - claimed.at - (
                SELECT coalesce(sum(resumed.at - suspended.at), 0) FROM transition AS suspended
                JOIN transition AS resumed ON resumed.id = (
@@ -1108,7 +1098,7 @@ pub fn median_finished_attempt(
 
 pub fn lane_claims_since(conn: &Connection, since: Timestamp) -> Result<u32, Error> {
     let claims: Vec<(String, u32)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT actor, count(*) FROM transition
              WHERE machine = 'unit' AND event = 'claim' AND at >= ?1 GROUP BY actor",
         )?
@@ -1125,7 +1115,7 @@ pub fn lane_claims_since(conn: &Connection, since: Timestamp) -> Result<u32, Err
 
 pub fn queued_kinds(conn: &Connection) -> Result<Vec<String>, Error> {
     Ok(conn
-        .prepare("SELECT DISTINCT kind FROM unit WHERE state = 'queued' ORDER BY kind")?
+        .prepare_cached("SELECT DISTINCT kind FROM unit WHERE state = 'queued' ORDER BY kind")?
         .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()?)
 }
@@ -1134,9 +1124,8 @@ const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, 
 
 pub fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
     let id: Option<i64> = conn
-        .query_row("SELECT id FROM run WHERE ended_at IS NULL", [], |row| {
-            row.get(0)
-        })
+        .prepare_cached("SELECT id FROM run WHERE ended_at IS NULL")?
+        .query_row([], |row| row.get(0))
         .optional()?;
     match id {
         None => Ok(None),
@@ -1146,21 +1135,15 @@ pub fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
 
 pub fn last_ended_run(conn: &Connection) -> Result<Option<RunId>, Error> {
     Ok(conn
-        .query_row(
-            "SELECT id FROM run WHERE ended_at IS NOT NULL ORDER BY id DESC LIMIT 1",
-            [],
-            |row| row.get(0).map(RunId),
-        )
+        .prepare_cached("SELECT id FROM run WHERE ended_at IS NOT NULL ORDER BY id DESC LIMIT 1")?
+        .query_row([], |row| row.get(0).map(RunId))
         .optional()?)
 }
 
 pub(crate) fn load(conn: &Connection, id: RunId) -> Result<Option<Run>, Error> {
     let Some(found) = conn
-        .query_row(
-            &format!("SELECT {RUN_COLUMNS} FROM run WHERE id = ?1"),
-            params![id.0],
-            read,
-        )
+        .prepare_cached(&format!("SELECT {RUN_COLUMNS} FROM run WHERE id = ?1"))?
+        .query_row(params![id.0], read)
         .optional()?
     else {
         return Ok(None);

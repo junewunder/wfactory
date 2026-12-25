@@ -83,7 +83,7 @@ impl Tracker<'_> {
         Ok(self
             .store
             .sql()?
-            .prepare(&format!("SELECT id FROM unit WHERE {CLAIMABLE}"))?
+            .prepare_cached(&format!("SELECT id FROM unit WHERE {CLAIMABLE}"))?
             .query_map(named_params! {":now": now.as_millisecond()}, |row| {
                 row.get(0).map(UnitId)
             })?
@@ -98,7 +98,7 @@ impl Tracker<'_> {
         Ok(self
             .store
             .sql()?
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT id FROM unit WHERE attempt > 0 AND {CLAIMABLE}"
             ))?
             .query_map(named_params! {":now": now.as_millisecond()}, |row| {
@@ -110,11 +110,8 @@ impl Tracker<'_> {
 
 pub(crate) fn draft_being_closed(conn: &Connection, id: UnitId) -> Result<Option<String>, Error> {
     Ok(conn
-        .query_row(
-            "SELECT url FROM draft_close WHERE unit = ?1",
-            params![id.0],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT url FROM draft_close WHERE unit = ?1")?
+        .query_row(params![id.0], |row| row.get(0))
         .optional()?)
 }
 
@@ -179,11 +176,10 @@ pub(crate) fn insert_need(conn: &Connection, id: UnitId, on: &On) -> Result<(), 
         On::Time(at) => ("after", at.as_millisecond()),
     };
     let already = conn
-        .query_row(
-            &format!("SELECT 1 FROM need WHERE unit = ?1 AND {column} = ?2"),
-            params![id.0, target],
-            |_| Ok(()),
-        )
+        .prepare_cached(&format!(
+            "SELECT 1 FROM need WHERE unit = ?1 AND {column} = ?2"
+        ))?
+        .query_row(params![id.0, target], |_| Ok(()))
         .optional()?
         .is_some();
     if already {
@@ -208,7 +204,7 @@ pub(crate) fn needs_of(conn: &Connection, id: UnitId, now: Timestamp) -> Result<
 
 pub(crate) fn needed_by(conn: &Connection, id: UnitId) -> Result<BTreeSet<UnitId>, Error> {
     Ok(conn
-        .prepare(
+        .prepare_cached(
             "SELECT need.unit FROM need JOIN unit ON unit.id = need.unit
              WHERE need.on_unit = ?1 AND unit.state NOT IN ('done', 'dropped')",
         )?
@@ -223,7 +219,7 @@ fn read_needs(
     now: Timestamp,
 ) -> Result<Vec<Need>, Error> {
     let rows: Vec<NeedRow> = conn
-        .prepare(sql)?
+        .prepare_cached(sql)?
         .query_map(args, NeedRow::read)?
         .collect::<Result<_, _>>()?;
     rows.into_iter().map(|row| row.into_need(now)).collect()

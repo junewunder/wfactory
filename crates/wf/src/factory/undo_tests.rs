@@ -4,6 +4,7 @@ use std::process::Command;
 use clap::Parser;
 use jiff::{SignedDuration, Timestamp};
 use lane::{Drafts, Repo};
+use test_services::MadeOnce;
 use tracker::{Acting, NewUnit, Tracker, Unit, UnitId};
 
 use crate::cli::Cli;
@@ -44,14 +45,19 @@ struct World {
 
 impl World {
     fn new() -> World {
+        static SEEDED: MadeOnce = MadeOnce::new();
         let world = World {
             dir: tempfile::tempdir().unwrap(),
         };
         let at = world.dir.path();
         std::fs::create_dir(at.join("state")).unwrap();
-        git(at, &["init", "-q", "--bare", "-b", "main", "origin"]);
-        git(at, &["clone", "-q", "origin", "repo"]);
-        world.commit("seed.txt", "seed");
+        SEEDED
+            .put_in(at, |at| {
+                git(at, &["init", "-q", "--bare", "-b", "main", "origin"]);
+                git(at, &["clone", "-q", "origin", "repo"]);
+                World::commit_in(&at.join("repo"), "seed.txt", "seed");
+            })
+            .unwrap();
         world
     }
 
@@ -60,12 +66,15 @@ impl World {
     }
 
     fn commit(&self, file: &str, content: &str) -> String {
-        let repo = self.repo();
+        World::commit_in(&self.repo(), file, content)
+    }
+
+    fn commit_in(repo: &Path, file: &str, content: &str) -> String {
         std::fs::write(repo.join(file), content).unwrap();
-        git(&repo, &["add", "-A"]);
-        git(&repo, &["commit", "-q", "-m", &format!("write {content}")]);
-        git(&repo, &["push", "-q", "origin", "HEAD:main"]);
-        git(&repo, &["rev-parse", "HEAD"])
+        git(repo, &["add", "-A"]);
+        git(repo, &["commit", "-q", "-m", &format!("write {content}")]);
+        git(repo, &["push", "-q", "origin", "HEAD:main"]);
+        git(repo, &["rev-parse", "HEAD"])
     }
 
     fn landed(&self, title: &str, file: &str, content: &str) -> UnitId {

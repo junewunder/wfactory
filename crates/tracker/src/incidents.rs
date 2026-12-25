@@ -47,7 +47,7 @@ impl Incident {
 
 pub(crate) fn incidents(conn: &Connection) -> Result<Vec<Incident>, Error> {
     let rows: Vec<(i64, i64, String, i64, String, String)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT transition.id, transition.subject, unit.title, transition.at, transition.note,
                transition.detail -> '$.cause'
              FROM transition JOIN unit ON unit.id = transition.subject

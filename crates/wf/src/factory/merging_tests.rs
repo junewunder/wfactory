@@ -6,7 +6,7 @@ use jiff::{SignedDuration, Timestamp};
 use lane::{Keeper, Member, MemberTag};
 use machines::Machine as _;
 use os::{End, FoundProgram, How, Observed};
-use test_services::Scripted;
+use test_services::{MadeOnce, Scripted};
 use tracker::{Acting, Run, Runs, STACK_LANDER_SEAT};
 
 use super::Factory;
@@ -50,9 +50,14 @@ struct Merger {
 impl Merger {
     fn without_a_run() -> Merger {
         let dir = tempfile::tempdir().unwrap();
-        git(dir.path(), &["init", "-q", "-b", "main"]);
-        git(dir.path(), &["init", "-q", "--bare", "remote"]);
-        git(dir.path(), &["remote", "add", "origin", "./remote"]);
+        static WITH_A_REMOTE: MadeOnce = MadeOnce::new();
+        WITH_A_REMOTE
+            .put_in(dir.path(), |dir| {
+                git(dir, &["init", "-q", "-b", "main"]);
+                git(dir, &["init", "-q", "--bare", "remote"]);
+                git(dir, &["remote", "add", "origin", "./remote"]);
+            })
+            .unwrap();
         let program = dir.path().join("gh");
         os::write_program(&program, SIGNED_IN).unwrap();
         let gate = lane::RunCheck {

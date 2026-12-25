@@ -469,7 +469,7 @@ fn a_store_from_before_runs_were_kept_has_no_open_run_and_an_older_open_run_is_f
         "runs",
         "INSERT INTO run (started_at, upped_at, lanes, grace_ms) VALUES (1, 1, 1, 0)",
     );
-    let current = store::Store::open(&dir.path().join("current.db"), id).unwrap();
+    let current = crate::commands::open_a_store_of_a_test(&dir.path().join("current.db"), id);
     assert_eq!(found, Some(crate::up::keeper_name(&current).unwrap()));
 }
 

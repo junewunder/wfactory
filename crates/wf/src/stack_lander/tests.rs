@@ -18,7 +18,7 @@ use lane::{
 use machines::job::State;
 use os::{End, How, Memory, Observed};
 use store::Store;
-use test_services::{AnotherLooksFirst, Scripted};
+use test_services::{AnotherLooksFirst, MadeOnce, Scripted};
 use tracker::{RunId, Runs, STACK_LANDER_ACTOR, STACK_LANDER_SEAT, Up};
 use uuid::Uuid;
 
@@ -66,8 +66,7 @@ fn running() -> Observed {
 
 fn store_in(state_dir: &Path) -> Store {
     let path = state_dir.join("state.db");
-    store::copy_a_new_store_to(&path, Uuid::from_u128(1)).unwrap();
-    Store::open(&path, Uuid::from_u128(1)).unwrap()
+    crate::commands::open_a_store_of_a_test(&path, Uuid::from_u128(1))
 }
 
 fn now() -> Timestamp {
@@ -476,9 +475,10 @@ fn a_gate_that_waits_for_memory_gets_it_before_a_smaller_job_of_another_factory(
     });
     let elsewhere = fixture.path("other-factory");
     std::fs::create_dir_all(&elsewhere).unwrap();
-    let other_store = RefCell::new(
-        Store::open(&elsewhere.join("state.db"), Uuid::from_u128(0x0bad_0002)).unwrap(),
-    );
+    let other_store = RefCell::new(crate::commands::open_a_store_of_a_test(
+        &elsewhere.join("state.db"),
+        Uuid::from_u128(0x0bad_0002),
+    ));
     let lane_job = |gib: u64| {
         let request = Request {
             merge_check: false,
@@ -1186,14 +1186,12 @@ fn a_factory_without_a_stack_lander_hands_nothing_over() {
 const HOUR: i64 = 3600;
 const STEP: i64 = 10;
 
-fn lander_of_finished(fixture: &Fixture, count: u64) -> StackLander {
-    let (repo, origin) = (fixture.path("repo"), fixture.path("origin"));
+fn finished_in(dir: &Path, count: u64) {
+    let (repo, origin) = (dir.join("repo"), dir.join("origin"));
     std::fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "seed"]);
     let origin = origin.to_str().unwrap();
-    git(&repo, &["clone", "-q", "--bare", ".", origin]);
-    git(&repo, &["remote", "add", "origin", origin]);
     let open: Vec<serde_json::Value> = (1..=count)
         .map(|number| {
             let branch = format!("wf/part-{number}");
@@ -1201,7 +1199,6 @@ fn lander_of_finished(fixture: &Fixture, count: u64) -> StackLander {
             std::fs::write(repo.join(format!("part-{number}.txt")), "text").unwrap();
             git(&repo, &["add", "-A"]);
             git(&repo, &["commit", "-q", "-m", &branch]);
-            git(&repo, &["push", "-q", "origin", &branch]);
             serde_json::json!({
                 "number": number,
                 "title": branch,
@@ -1214,8 +1211,21 @@ fn lander_of_finished(fixture: &Fixture, count: u64) -> StackLander {
             })
         })
         .collect();
-    let listed = fixture.path("listed.json");
-    std::fs::write(&listed, serde_json::Value::from(open).to_string()).unwrap();
+    git(&repo, &["clone", "-q", "--bare", ".", origin]);
+    git(&repo, &["remote", "add", "origin", origin]);
+    git(&repo, &["fetch", "-q", "origin"]);
+    let listed = serde_json::Value::from(open).to_string();
+    std::fs::write(dir.join("listed.json"), listed).unwrap();
+}
+
+const MOST_FINISHED: usize = 8;
+
+fn lander_of_finished(fixture: &Fixture, count: u64) -> StackLander {
+    static MADE: [MadeOnce; MOST_FINISHED] = [const { MadeOnce::new() }; MOST_FINISHED];
+    MADE[usize::try_from(count).unwrap()]
+        .put_in(fixture.dir.path(), |dir| finished_in(dir, count))
+        .unwrap();
+    let (repo, listed) = (fixture.path("repo"), fixture.path("listed.json"));
     let gh = fixture.path("gh");
     let says = format!(
         "#!/bin/sh\nif [ \"$1\" = pr ]; then cat '{}'; fi\ncase \"$2\" in */comments) echo 'https://github.com/o/r/pull/1#issuecomment-1';; esac\n",

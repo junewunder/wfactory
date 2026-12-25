@@ -6,7 +6,7 @@ use jiff::{SignedDuration, Timestamp};
 use os::Disk;
 use rusqlite::Connection;
 use store::Store;
-use test_services::Scripted;
+use test_services::{MadeOnce, Scripted};
 use tracker::{Tracker, UnitId};
 
 use super::{ABOUT_FILE, About, BUNDLE_FILE, Backup, Made, MadeBy, about, partial_name};
@@ -80,11 +80,13 @@ impl World {
         for made in [world.root(), world.state(), world.backups()] {
             std::fs::create_dir(made).unwrap();
         }
-        git(&world.root(), &["init", "-q", "-b", "main"]);
-        git(
-            &world.root(),
-            &["commit", "-q", "--allow-empty", "-m", "Begin"],
-        );
+        static BEGUN: MadeOnce = MadeOnce::new();
+        BEGUN
+            .put_in(&world.root(), |root| {
+                git(root, &["init", "-q", "-b", "main"]);
+                git(root, &["commit", "-q", "--allow-empty", "-m", "Begin"]);
+            })
+            .unwrap();
         drop(world.store());
         let log = Connection::open(world.state().join(LOG_FILE)).unwrap();
         log.execute_batch("CREATE TABLE event (id INTEGER); INSERT INTO event VALUES (7);")

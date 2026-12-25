@@ -36,7 +36,7 @@ impl Tracker<'_> {
         Ok(self
             .store
             .sql()?
-            .prepare(
+            .prepare_cached(
                 "SELECT id, tag, json_extract(spec, '$.output') FROM job
                  WHERE json_extract(ending, '$.how') = 'exited' AND json_extract(ending, '$.code') = 0
                    AND ended_at IS NOT NULL
@@ -93,7 +93,7 @@ impl Tracker<'_> {
         let rows: Vec<(String, i64, Option<i64>, i64)> = self
             .store
             .sql()?
-            .prepare(
+            .prepare_cached(
                 "SELECT flaky_test.test, job.id, flaky_output_read.unit, job.ended_at
                  FROM flaky_test
                  JOIN flaky_output_read ON flaky_output_read.job = flaky_test.job
@@ -134,7 +134,7 @@ type ReadRow = (String, i64, Option<i64>, Option<String>, i64);
 
 pub(crate) fn told_flaky(conn: &Connection) -> Result<Vec<ToldFlaky>, Error> {
     let rows: Vec<ReadRow> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT flaky_test.test, flaky_test.job, unit.id, unit.title, flaky_output_read.at
              FROM flaky_test
              JOIN flaky_output_read ON flaky_output_read.job = flaky_test.job

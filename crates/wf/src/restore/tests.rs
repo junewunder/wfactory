@@ -10,7 +10,7 @@ use os::{Disk, Observed, Os, TimedCommand};
 use rusqlite::Connection;
 use serde_json::json;
 use store::Store;
-use test_services::Scripted;
+use test_services::{MadeOnce, Scripted};
 use tracker::{Acting, HandOff, LanderTakes, OWNER_ACTOR, PlannedCommands, Runs, Tracker, UnitId};
 
 use super::{Restore, Restored};
@@ -80,8 +80,13 @@ struct Place {
 impl Place {
     fn new(root: PathBuf) -> Place {
         std::fs::create_dir_all(&root).unwrap();
-        git(&root, &["init", "-q", "-b", "main"]);
-        git(&root, &["commit", "-q", "--allow-empty", "-m", "Begin"]);
+        static BEGUN: MadeOnce = MadeOnce::new();
+        BEGUN
+            .put_in(&root, |root| {
+                git(root, &["init", "-q", "-b", "main"]);
+                git(root, &["commit", "-q", "--allow-empty", "-m", "Begin"]);
+            })
+            .unwrap();
         Place { root }
     }
 
@@ -367,7 +372,8 @@ fn a_state_here_stays_unless_it_is_replaced_and_is_then_set_aside_whole() {
         std::fs::read_to_string(aside.join("jobs/1.out")).unwrap(),
         "said"
     );
-    let mut before = Store::open(&aside.join(DATABASE_FILE), uuid::Uuid::nil()).unwrap();
+    let mut before =
+        crate::commands::open_a_store_of_a_test(&aside.join(DATABASE_FILE), uuid::Uuid::nil());
     assert!(Tracker::new(&mut before).show(since).is_ok());
     let mut now = world.old.store();
     assert!(Tracker::new(&mut now).list(None).unwrap().is_empty());

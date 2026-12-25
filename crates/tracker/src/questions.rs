@@ -79,7 +79,7 @@ impl Tracker<'_> {
         let rows: Vec<QuestionRow> = self
             .store
             .sql()?
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT {QUESTION_COLUMNS} FROM question ORDER BY resolved_at IS NOT NULL, id"
             ))?
             .query_map([], QuestionRow::read)?
@@ -91,7 +91,7 @@ impl Tracker<'_> {
         let conn = self.store.sql()?;
         let question = load_question(conn, reference)?;
         let needing: Vec<i64> = conn
-            .prepare("SELECT unit FROM need WHERE on_question = ?1 ORDER BY unit")?
+            .prepare_cached("SELECT unit FROM need WHERE on_question = ?1 ORDER BY unit")?
             .query_map(params![question.id.0], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         let units = needing
@@ -209,7 +209,7 @@ pub fn log_question_added(question: &Question, blocks: &[UnitId]) {
 
 pub fn answers(conn: &Connection, unit: UnitId) -> Result<Vec<Answer>, Error> {
     let rows: Vec<QuestionRow> = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT {QUESTION_COLUMNS} FROM question
              LEFT JOIN need ON need.on_question = question.id AND need.unit = ?1
              WHERE question.resolved_at IS NOT NULL AND (
@@ -352,7 +352,7 @@ fn check_key(question: &Question, key: Option<&str>) -> Result<(), Error> {
 
 fn stuck_askers(conn: &Connection, question: QuestionId) -> Result<Vec<Unit>, Error> {
     let ids: Vec<i64> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT id FROM unit WHERE state = 'stuck' AND id IN (
                SELECT effect.unit FROM asked JOIN effect ON effect.id = asked.effect WHERE asked.question = ?1
                UNION SELECT asked_by_unit FROM question WHERE id = ?1
@@ -400,7 +400,7 @@ pub fn ask_in_session(
     now: Timestamp,
 ) -> Result<Asked, Error> {
     let open: Vec<QuestionRow> = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT {QUESTION_COLUMNS} FROM question WHERE resolved_at IS NULL ORDER BY id"
         ))?
         .query_map([], QuestionRow::read)?
@@ -429,7 +429,7 @@ pub fn ask_in_session(
 
 pub fn asked_in(conn: &Connection, effect: i64) -> Result<Vec<QuestionId>, Error> {
     let ids: Vec<i64> = conn
-        .prepare("SELECT question FROM asked WHERE effect = ?1 ORDER BY rowid")?
+        .prepare_cached("SELECT question FROM asked WHERE effect = ?1 ORDER BY rowid")?
         .query_map(params![effect], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     Ok(ids.into_iter().map(QuestionId).collect())
@@ -442,7 +442,7 @@ pub fn past_answers(conn: &Connection, words: &str) -> Result<Vec<Question>, Err
         .map(str::to_lowercase)
         .collect();
     let rows: Vec<QuestionRow> = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT {QUESTION_COLUMNS} FROM question WHERE resolved_at IS NOT NULL ORDER BY resolved_at DESC, id DESC"
         ))?
         .query_map([], QuestionRow::read)?
@@ -481,7 +481,7 @@ fn released_by(
     now: Timestamp,
 ) -> Result<Vec<Unit>, Error> {
     let ids: Vec<i64> = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT id FROM unit WHERE {CLAIMABLE}
              AND id IN (SELECT unit FROM need WHERE on_question = :question) ORDER BY id"
         ))?
@@ -499,7 +499,7 @@ pub(crate) fn open_questions_waited_on(
     not: &str,
 ) -> Result<Vec<Asking>, Error> {
     let rows: Vec<(i64, Option<String>, String)> = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT DISTINCT question.id, question.name, question.title
              FROM need JOIN question ON question.id = need.on_question
              JOIN unit ON unit.id = need.unit
@@ -526,18 +526,12 @@ pub(crate) fn question_id(
 ) -> Result<Option<QuestionId>, Error> {
     let found = match reference {
         QuestionRef::Id(id) => conn
-            .query_row(
-                "SELECT id FROM question WHERE id = ?1",
-                params![id.0],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT id FROM question WHERE id = ?1")?
+            .query_row(params![id.0], |row| row.get(0))
             .optional()?,
         QuestionRef::Name(name) => conn
-            .query_row(
-                "SELECT id FROM question WHERE name = ?1",
-                params![name],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT id FROM question WHERE name = ?1")?
+            .query_row(params![name], |row| row.get(0))
             .optional()?,
     };
     Ok(found.map(QuestionId))
@@ -546,11 +540,10 @@ pub(crate) fn question_id(
 pub fn load_question(conn: &Connection, reference: &QuestionRef) -> Result<Question, Error> {
     let id =
         question_id(conn, reference)?.ok_or_else(|| Error::NoSuchQuestion(reference.clone()))?;
-    conn.query_row(
-        &format!("SELECT {QUESTION_COLUMNS} FROM question WHERE id = ?1"),
-        params![id.0],
-        QuestionRow::read,
-    )?
+    conn.prepare_cached(&format!(
+        "SELECT {QUESTION_COLUMNS} FROM question WHERE id = ?1"
+    ))?
+    .query_row(params![id.0], QuestionRow::read)?
     .into_question()
 }
 

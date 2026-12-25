@@ -83,6 +83,13 @@ fn open_store_with(
 }
 
 #[cfg(test)]
+pub fn open_a_store_of_a_test(path: &Path, id_if_new: uuid::Uuid) -> Store {
+    #![allow(clippy::unwrap_used)]
+    store::copy_a_new_store_to(path, id_if_new).unwrap();
+    Store::open(path, id_if_new).unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn every_store_wf_opens_is_told_the_running_build_so_rows_of_another_build_are_skipped() {

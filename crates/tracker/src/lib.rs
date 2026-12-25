@@ -372,7 +372,7 @@ impl<'store> Tracker<'store> {
         let rows: Vec<UnitRow> = self
             .store
             .sql()?
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT {UNIT_COLUMNS} FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS} AND {FITS} AND {NOT_HELD_BY_LEVEL} AND {UNFENCED_UNDER} ORDER BY {QUEUE_ORDER}"
             ))?
             .query_map(
@@ -448,7 +448,7 @@ impl<'store> Tracker<'store> {
         let mut change = self.begin()?;
         let lapsed: Vec<(i64, i64, Option<String>)> = change
             .sql()
-            .prepare(
+            .prepare_cached(
                 &format!("SELECT id, attempt, holder FROM unit WHERE {HELD} AND lease_until <= ?1 ORDER BY id"),
             )?
             .query_map(params![now.as_millisecond()], |row| {
@@ -924,7 +924,7 @@ impl<'store> Tracker<'store> {
         let conn = self.store.sql()?;
         let takes = takes.params();
         let rows: Vec<UnitRow> = conn
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT {UNIT_COLUMNS} FROM unit WHERE state IN ('landing', 'recalling')
                    AND candidate IN (SELECT candidate.id FROM candidate WHERE {TAKES})
                  ORDER BY candidate"
@@ -1182,7 +1182,7 @@ impl<'store> Tracker<'store> {
         let bases = self
             .store
             .sql()?
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT DISTINCT candidate.broken_base FROM unit JOIN candidate ON candidate.id = unit.candidate
                  WHERE unit.state = 'ready_to_land' AND candidate.broken_base IS NOT NULL AND {TAKES}
                  ORDER BY candidate.broken_base"
@@ -1223,7 +1223,7 @@ impl<'store> Tracker<'store> {
         let rows: Vec<CandidateRow> = self
             .store
             .sql()?
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT {CANDIDATE_COLUMNS} FROM candidate WHERE unit = ?1 ORDER BY id"
             ))?
             .query_map(params![id.0], CandidateRow::read)?
@@ -1371,7 +1371,7 @@ impl<'store> Tracker<'store> {
         let rows: Vec<UnitRow> = self
             .store
             .sql()?
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT {UNIT_COLUMNS} FROM unit WHERE (:state IS NULL OR state = :state) AND {TAKEN} ORDER BY {QUEUE_ORDER}"
             ))?
             .query_map(
@@ -1397,7 +1397,7 @@ impl<'store> Tracker<'store> {
         let rows: Vec<UnitRow> = self
             .store
             .sql()?
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT {UNIT_COLUMNS} FROM unit WHERE {HELD} ORDER BY {QUEUE_ORDER}"
             ))?
             .query_map([], UnitRow::read)?
@@ -1410,7 +1410,7 @@ impl<'store> Tracker<'store> {
         let rows: Vec<UnitRow> = self
             .store
             .sql()?
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT {UNIT_COLUMNS} FROM unit WHERE {HELD} AND holder = :holder AND {TAKEN} ORDER BY id"
             ))?
             .query_map(
@@ -1477,7 +1477,7 @@ struct WaitingToLand {
 
 fn waiting_to_land(conn: &Connection) -> Result<WaitingToLand, Error> {
     let rows: Vec<(UnitId, bool)> = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT id, ({HELD} OR state = 'waiting') FROM unit WHERE (state IN ('ready_to_land', 'landing', 'recalling') AND NOT {WAITING_ON_BROKEN_BASE})
                OR (({HELD} OR state = 'waiting') AND EXISTS (SELECT 1 FROM effect WHERE effect.unit = unit.id
                    AND effect.attempt = unit.attempt AND effect.kind = ?1 AND effect.result IS NOT NULL))
@@ -1752,7 +1752,7 @@ pub fn holders_of_attempt(
     id: UnitId,
     attempt: u32,
 ) -> Result<Vec<String>, Error> {
-    let mut query = conn.prepare(
+    let mut query = conn.prepare_cached(
         "SELECT DISTINCT actor FROM transition WHERE machine = 'unit' AND subject = ?1
          AND event IN ('claim', 'resume') AND json_extract(detail, '$.attempt') = ?2",
     )?;

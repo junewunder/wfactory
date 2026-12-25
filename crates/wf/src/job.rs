@@ -684,8 +684,10 @@ mod tests {
     fn job_show_names_the_weight_only_of_a_job_that_has_one() {
         let dir = tempfile::tempdir().unwrap();
         let os = test_services::Scripted::new();
-        let mut store =
-            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &dir.path().join("state.db"),
+            uuid::Uuid::from_u128(1),
+        );
         let mut jobs = jobs::Jobs::new(&mut store, &os);
         let mut shown = |merge_check: bool| {
             let request = jobs::Request {

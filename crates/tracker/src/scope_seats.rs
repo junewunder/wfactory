@@ -18,11 +18,8 @@ pub fn lander_holder(scope: Option<&str>) -> String {
 
 fn seat_in(conn: &Connection, scope: &str) -> Result<Option<u32>, Error> {
     Ok(conn
-        .query_row(
-            "SELECT seat FROM scope_seat WHERE scope = ?1",
-            params![scope],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT seat FROM scope_seat WHERE scope = ?1")?
+        .query_row(params![scope], |row| row.get(0))
         .optional()?)
 }
 
@@ -91,7 +88,7 @@ impl<'s> ScopeSeats<'s> {
         Ok(self
             .store
             .sql()?
-            .prepare("SELECT scope, seat FROM scope_seat ORDER BY seat")?
+            .prepare_cached("SELECT scope, seat FROM scope_seat ORDER BY seat")?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?)
     }

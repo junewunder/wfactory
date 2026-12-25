@@ -166,7 +166,7 @@ impl<'store> Schedule<'store> {
     pub fn list(&self) -> Result<Vec<ScheduleRow>, Error> {
         self.store
             .sql()?
-            .prepare(&format!("{SELECT_ROW} ORDER BY name"))?
+            .prepare_cached(&format!("{SELECT_ROW} ORDER BY name"))?
             .query_map([], read_row)?
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()

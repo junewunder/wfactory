@@ -267,7 +267,7 @@ fn is_in_force(conn: &Connection, place: &SettingPlace) -> Result<bool, Error> {
 
 fn every_setting_kept(conn: &Connection) -> Result<Vec<Setting>, Error> {
     let rows: Vec<(String, String)> = conn
-        .prepare("SELECT key, value FROM meta WHERE key GLOB ?1 OR key GLOB ?2 OR key GLOB ?3 ORDER BY key")?
+        .prepare_cached("SELECT key, value FROM meta WHERE key GLOB ?1 OR key GLOB ?2 OR key GLOB ?3 ORDER BY key")?
         .query_map(
             [SETTING, PAUSE_SETTING, WORKER_SETTING].map(|kept_under| format!("{kept_under}/*")),
             |row| Ok((row.get(0)?, row.get(1)?)),

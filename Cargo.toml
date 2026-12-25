@@ -108,3 +108,15 @@ opt-level = 3
 
 [profile.dev.package.libsqlite3-sys]
 opt-level = 3
+
+[profile.dev.package.clap_builder]
+opt-level = 3
+
+[profile.dev.package.rusqlite]
+opt-level = 3
+
+[profile.dev.package.jiff]
+opt-level = 3
+
+[profile.dev.package.serde_json]
+opt-level = 3

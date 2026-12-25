@@ -213,7 +213,7 @@ fn unread(run: RunId, value: String) -> Error {
 fn moves(conn: &Connection, run: RunId) -> Result<Vec<Moved>, Error> {
     type Row = (u32, i64, String, String, String, String, String);
     let rows: Vec<Row> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT subject + ?3, at, event, to_state, actor, note, detail FROM transition
              WHERE machine = ?1 AND json_extract(detail, '$.run') = ?2 ORDER BY id",
         )?
@@ -273,9 +273,11 @@ pub(crate) fn name_of_goal_seat(conn: &Connection, seat: u32) -> Result<Option<S
         return Ok(None);
     }
     Ok(conn
-        .query_row(
+        .prepare_cached(
             "SELECT json_extract(detail, '$.name') FROM transition
              WHERE machine = ?1 AND subject = ?2 AND event = ?3",
+        )?
+        .query_row(
             params![State::NAME, id_of(seat), Event::Start.to_string()],
             |row| row.get(0),
         )

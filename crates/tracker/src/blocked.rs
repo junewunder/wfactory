@@ -70,7 +70,7 @@ impl WaitGraph {
     pub fn read(conn: &Connection) -> Result<WaitGraph, Error> {
         let mut graph = WaitGraph::default();
         let needs: Vec<(i64, Option<i64>, Option<i64>)> = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT need.unit, need.on_unit, need.on_question FROM need
                  JOIN unit AS waiter ON waiter.id = need.unit
                  LEFT JOIN unit AS needed ON needed.id = need.on_unit
@@ -108,11 +108,9 @@ impl WaitGraph {
             .map(|(unit, _)| *unit)
             .collect();
         for unit in waiters {
-            let title: String = conn.query_row(
-                "SELECT title FROM unit WHERE id = ?1",
-                params![unit.0],
-                |row| row.get(0),
-            )?;
+            let title: String = conn
+                .prepare_cached("SELECT title FROM unit WHERE id = ?1")?
+                .query_row(params![unit.0], |row| row.get(0))?;
             graph.titles.insert(unit, title);
         }
         Ok(graph)
@@ -190,7 +188,7 @@ impl From<Transition> for Tried {
 
 pub fn stuck_units(conn: &Connection) -> Result<Vec<StuckUnit>, Error> {
     let ids: Vec<(i64, String)> = conn
-        .prepare("SELECT id, title FROM unit WHERE state = 'stuck' ORDER BY id")?
+        .prepare_cached("SELECT id, title FROM unit WHERE state = 'stuck' ORDER BY id")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
     let incidents = incidents(conn)?;

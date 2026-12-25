@@ -66,7 +66,7 @@ impl HeldByLevel {
         let mut values = takes.named().to_vec();
         values.push((":tip", &tip));
         let ready: Vec<(UnitId, String)> = conn
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT unit.id, unit.kind FROM unit JOIN candidate ON candidate.id = unit.candidate
                  WHERE unit.state = 'ready_to_land' AND {TAKES} AND {NOT_ON_A_BROKEN_BASE} ORDER BY candidate.id"
             ))?
@@ -92,7 +92,7 @@ impl HeldByLevel {
             return Ok(String::from("[]"));
         }
         let rows: Vec<(UnitId, String)> = conn
-            .prepare("SELECT id, kind FROM unit WHERE state IN ('queued', 'ready_to_land')")?
+            .prepare_cached("SELECT id, kind FROM unit WHERE state IN ('queued', 'ready_to_land')")?
             .query_map([], |row| Ok((UnitId(row.get(0)?), row.get(1)?)))?
             .collect::<Result<_, _>>()?;
         let held: Vec<UnitId> = self
@@ -144,7 +144,7 @@ impl<'store> Tracker<'store> {
         let claimable = self
             .store
             .sql()?
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT id, kind FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS} AND {FITS} ORDER BY {QUEUE_ORDER}"
             ))?
             .query_map(

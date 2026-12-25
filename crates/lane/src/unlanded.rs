@@ -126,7 +126,7 @@ const PASSED_AND_NOT_SENT_BACK: &str = "
 pub fn unlanded(store: &Store, now: Timestamp) -> Result<Vec<Unlanded>, Error> {
     let conn = store.sql()?;
     let passed: Vec<(i64, String, i64, u32, i64, i64)> = conn
-        .prepare(PASSED_AND_NOT_SENT_BACK)?
+        .prepare_cached(PASSED_AND_NOT_SENT_BACK)?
         .query_map(
             named_params! {
                 ":opened": PULL_REQUEST_STEP,
@@ -178,7 +178,7 @@ const PASSED: &str = "
 pub fn not_over(store: &Store) -> Result<Vec<NotOver>, Error> {
     let conn = store.sql()?;
     let passes: Vec<(i64, String, i64, u32, i64)> = conn
-        .prepare(PASSED)?
+        .prepare_cached(PASSED)?
         .query_map(params![PULL_REQUEST_STEP], |row| {
             Ok((
                 row.get(0)?,

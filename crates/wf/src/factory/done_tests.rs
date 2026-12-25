@@ -8,6 +8,7 @@ use machines::unit::{Event, State};
 use serde_json::json;
 use store::Store;
 use test_github::{FakeGh, Place};
+use test_services::MadeOnce;
 use tracker::{Acting, HandOff, NewsKind, On, Tracker, UnitId};
 
 use crate::cli::Cli;
@@ -44,11 +45,16 @@ impl World {
         let dir = tempfile::tempdir().unwrap();
         let at = dir.path();
         std::fs::create_dir(at.join("state")).unwrap();
-        git(at, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
-        git(at, &["clone", "-q", "origin.git", "repo"]);
-        let repo = at.join("repo");
-        git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
-        git(&repo, &["push", "-q", "origin", "HEAD:main"]);
+        static CLONED: MadeOnce = MadeOnce::new();
+        CLONED
+            .put_in(at, |at| {
+                git(at, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+                git(at, &["clone", "-q", "origin.git", "repo"]);
+                let repo = at.join("repo");
+                git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+                git(&repo, &["push", "-q", "origin", "HEAD:main"]);
+            })
+            .unwrap();
         let gh = FakeGh::new(Place {
             dir: at.to_owned(),
             origin: at.join("origin.git"),

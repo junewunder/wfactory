@@ -347,7 +347,8 @@ impl SearchedUnit {
 }
 
 fn read_units(conn: &Connection) -> Result<BTreeMap<i64, SearchedUnit>, Error> {
-    let mut query = conn.prepare("SELECT id, title, body, key, state, created_at FROM unit")?;
+    let mut query =
+        conn.prepare_cached("SELECT id, title, body, key, state, created_at FROM unit")?;
     let mut rows = query.query([])?;
     let mut units = BTreeMap::new();
     while let Some(row) = rows.next()? {
@@ -372,7 +373,7 @@ fn look_in_notes(
     words: &Words,
     units: &mut BTreeMap<i64, SearchedUnit>,
 ) -> Result<(), Error> {
-    let mut query = conn.prepare(
+    let mut query = conn.prepare_cached(
         "SELECT subject, event, note, json_extract(detail, '$.attempt') FROM transition
          WHERE machine = ?1 AND note != '' ORDER BY id",
     )?;
@@ -400,7 +401,7 @@ fn look_in_steps(
     looks_in: impl Fn(Place) -> bool,
     units: &mut BTreeMap<i64, SearchedUnit>,
 ) -> Result<(), Error> {
-    let mut query = conn.prepare(
+    let mut query = conn.prepare_cached(
         "SELECT unit, kind, attempt, result FROM effect
          WHERE kind IN ('session', 'review') AND result IS NOT NULL ORDER BY id",
     )?;

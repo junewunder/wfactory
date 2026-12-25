@@ -35,8 +35,10 @@ impl World {
             ),
         )
         .unwrap();
-        let store =
-            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let store = crate::commands::open_a_store_of_a_test(
+            &dir.path().join("state.db"),
+            uuid::Uuid::from_u128(1),
+        );
         let mut world = World {
             dir,
             store,

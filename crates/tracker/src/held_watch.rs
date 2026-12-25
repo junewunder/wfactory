@@ -88,7 +88,7 @@ pub(crate) struct HoldTold {
 
 pub(crate) fn holds_told(conn: &Connection, after: i64, upto: i64) -> Result<Vec<HoldTold>, Error> {
     Ok(conn
-        .prepare(
+        .prepare_cached(
             "SELECT told.subject, unit.title, told.at, told.note FROM transition AS told
              JOIN unit ON unit.id = told.subject
              WHERE told.machine = ?1 AND told.event = ?2 AND told.id > ?3 AND told.id <= ?4

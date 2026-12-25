@@ -275,7 +275,8 @@ impl Cursor {
         let at = at.as_millisecond();
         let max = |sql: &str| -> Result<i64, Error> {
             Ok(conn
-                .query_row(sql, params![at], |row| row.get::<_, Option<i64>>(0))?
+                .prepare_cached(sql)?
+                .query_row(params![at], |row| row.get::<_, Option<i64>>(0))?
                 .unwrap_or(0))
         };
         Ok(Cursor {
@@ -288,7 +289,8 @@ impl Cursor {
     pub fn now(conn: &Connection, after: Cursor, now: Timestamp) -> Result<Cursor, Error> {
         let max = |sql: &str| -> Result<i64, Error> {
             Ok(conn
-                .query_row(sql, [], |row| row.get::<_, Option<i64>>(0))?
+                .prepare_cached(sql)?
+                .query_row([], |row| row.get::<_, Option<i64>>(0))?
                 .unwrap_or(0))
         };
         let settled = now
@@ -574,7 +576,7 @@ fn put_backs_onto() -> String {
 
 pub(crate) fn bases_that_put_back(conn: &Connection) -> Result<BTreeMap<i64, String>, Error> {
     Ok(conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT candidate, onto FROM ({}) AS put
              WHERE candidate IS NOT NULL AND onto IS NOT NULL
                AND coalesce(cause, ?4) IN (?4, ?5) AND EXISTS (
@@ -599,7 +601,7 @@ pub(crate) fn bases_that_put_back(conn: &Connection) -> Result<BTreeMap<i64, Str
 
 fn broken_put_backs(conn: &Connection) -> Result<Vec<PutBack>, Error> {
     let rows: Vec<(i64, i64, i64, String, String)> = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT id, at, unit, title, onto FROM ({}) AS put
              WHERE onto IS NOT NULL AND EXISTS (
                SELECT 1 FROM ({}) AS failing WHERE failing.ended_at <= put.at)
@@ -647,7 +649,7 @@ fn landings(conn: &Connection) -> Result<Vec<Landing>, Error> {
          ORDER BY effect.id DESC LIMIT 1"
     );
     let rows: Vec<(i64, i64, String, i64, Option<String>)> = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT transition.id, transition.subject, unit.title, transition.at,
                CASE WHEN transition.event = ?2 THEN candidate.landed ELSE ({landed_by_pull_request}) END
              FROM transition JOIN unit ON unit.id = transition.subject
@@ -691,7 +693,7 @@ fn landings(conn: &Connection) -> Result<Vec<Landing>, Error> {
 
 fn usage_limited(conn: &Connection, usage_limit_ended: &str) -> Result<Vec<i64>, Error> {
     Ok(conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT id FROM transition
              WHERE machine = ?1 AND event IN ('release', 'put_back', 'expire', 'escalate')
                AND (json_extract(detail,'$.cause') = 'provider_limit'
@@ -719,7 +721,7 @@ struct HandedBackUnserved {
 
 fn handed_back_for_a_missing_program(conn: &Connection) -> Result<Vec<HandedBackUnserved>, Error> {
     Ok(conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT transition.id, attempt_not_counted.why
              FROM transition JOIN attempt_not_counted
                ON attempt_not_counted.unit = transition.subject
@@ -739,7 +741,7 @@ fn handed_back_for_a_missing_program(conn: &Connection) -> Result<Vec<HandedBack
 
 fn refused_for_the_sign_in(conn: &Connection) -> Result<Vec<i64>, Error> {
     Ok(conn
-        .prepare(
+        .prepare_cached(
             "SELECT id FROM transition WHERE machine = ?1 AND event = ?2
                AND json_extract(detail, '$.cause') = 'provider_sign_in'",
         )?
@@ -774,7 +776,7 @@ struct RedBase {
 
 fn red_bases(conn: &Connection) -> Result<Vec<RedBase>, Error> {
     let rows: Vec<(i64, i64, String, String, String)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT at, unit, title, base, check_name FROM (
                SELECT effect.id, effect.ended_at AS at, effect.unit, unit.title,
                  json_extract(effect.result, '$.base') AS base,
@@ -868,7 +870,7 @@ pub fn news_up_to(
 
 fn queued_after_a_fence(conn: &Connection, upto: Timestamp) -> Result<Vec<UnitId>, Error> {
     Ok(conn
-        .prepare(
+        .prepare_cached(
             "SELECT unit.id FROM unit JOIN fence ON fence.unit = unit.id
              WHERE unit.state = ?1 AND fence.at < ?2 ORDER BY unit.id",
         )?
@@ -886,7 +888,7 @@ fn lanes_brought_back(
 ) -> Result<Vec<NotAsOf>, Error> {
     use machines::seat::{Event, State};
     let rows: Vec<(i64, u32, i64, String, Option<String>)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT json_extract(downed.detail, '$.run') AS run, downed.subject, downed.at, downed.note,
                (SELECT scope FROM scope_seat WHERE seat = downed.subject)
              FROM main.transition AS downed
@@ -946,7 +948,7 @@ fn read(
     let mut not_as_of = Vec::new();
     let graph = WaitGraph::read(conn)?;
     let questions: Vec<i64> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT id FROM question WHERE id > ?1 AND id <= ?2 AND resolved_at IS NULL ORDER BY id",
         )?
         .query_map(params![after.question, cursor.question], |row| row.get(0))?
@@ -1041,7 +1043,7 @@ fn read(
     let unserved = handed_back_for_a_missing_program(conn)?;
     let not_signed_in = refused_for_the_sign_in(conn)?;
     let moved: Vec<Moved> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT transition.id, transition.subject, unit.title, transition.at, transition.event, transition.note
              FROM transition JOIN unit ON unit.id = transition.subject
              WHERE transition.machine = ?1 AND transition.id > ?2 AND transition.id <= ?3
@@ -1120,7 +1122,7 @@ fn read(
     );
     items.extend(long_waits(conn, after, cursor, &mut not_as_of)?);
     let left_down: Vec<(i64, u32, String, i64, Option<String>)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT run, lane, why, at, (SELECT scope FROM scope_seat WHERE seat = lane_left_down.lane)
              FROM lane_left_down WHERE at > ?1 AND at <= ?2",
         )?
@@ -1208,7 +1210,7 @@ fn read(
     items.extend(folder_waits(conn, after, cursor)?);
     items.extend(conflicts_again(conn, after, cursor)?);
     let ended: Vec<(i64, i64, bool, bool)> = conn
-        .prepare("SELECT id, ended_at, out_of_work_at IS NOT NULL, finished_at IS NOT NULL FROM run WHERE ended_at > ?1 AND ended_at <= ?2")?
+        .prepare_cached("SELECT id, ended_at, out_of_work_at IS NOT NULL, finished_at IS NOT NULL FROM run WHERE ended_at > ?1 AND ended_at <= ?2")?
         .query_map(params![after.at, cursor.at], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?
@@ -1419,18 +1421,16 @@ fn paused_the_same_before(
     until: Timestamp,
     upto: i64,
 ) -> Result<bool, Error> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM lane_wait
-         WHERE waits_on = 'usage' AND holder = ?1 AND until = ?2 AND why = ?3 AND started_at <= ?4)",
+    Ok(conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM lane_wait
+         WHERE waits_on = 'usage' AND holder = ?1 AND until = ?2 AND why = ?3 AND started_at <= ?4)")?.query_row(
         params![pause.holder, until.as_millisecond(), pause.why, upto],
         |row| row.get(0),
     )?)
 }
 
 fn paused_before(conn: &Connection, pause: &LaneWait, refusal: &str) -> Result<bool, Error> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM lane_wait
-         WHERE waits_on = 'usage' AND (started_at, id) < (?1, ?2) AND substr(why, 1, length(?3)) = ?3)",
+    Ok(conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM lane_wait
+         WHERE waits_on = 'usage' AND (started_at, id) < (?1, ?2) AND substr(why, 1, length(?3)) = ?3)")?.query_row(
         params![pause.started_at.as_millisecond(), pause.id.0, refusal],
         |row| row.get(0),
     )?)
@@ -1482,7 +1482,7 @@ fn over_budget(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<N
 fn folder_waits(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<NewsItem>, Error> {
     let long = i64::try_from(LONG_FOLDER_WAIT.as_millis()).unwrap_or(i64::MAX);
     let rows: Vec<(i64, String, i64, String)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT job, folder, started_at,
                coalesce((SELECT note FROM transition
                  WHERE machine = ?1 AND subject = waited.job AND event IN (?2, ?3)
@@ -1556,10 +1556,9 @@ fn checked_only_later(
     name: &str,
     arg: &str,
 ) -> Result<Option<Timestamp>, Error> {
-    conn.query_row(
-        "SELECT latest.checked_at FROM main.probe AS latest JOIN probe AS stood ON stood.id = latest.id
+    conn.prepare_cached("SELECT latest.checked_at FROM main.probe AS latest JOIN probe AS stood ON stood.id = latest.id
          WHERE latest.name = ?1 AND latest.arg = ?2
-           AND latest.checked_at IS NOT NULL AND stood.checked_at IS NULL",
+           AND latest.checked_at IS NOT NULL AND stood.checked_at IS NULL")?.query_row(
         params![name, arg],
         |row| row.get::<_, i64>(0),
     )
@@ -1576,7 +1575,7 @@ fn long_waits(
 ) -> Result<Vec<NewsItem>, Error> {
     let long = i64::try_from(LONG_WAIT.as_millis()).unwrap_or(i64::MAX);
     let rows: Vec<(i64, String, i64)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT suspended.subject, unit.title, suspended.at FROM transition AS suspended
              JOIN unit ON unit.id = suspended.subject
              WHERE suspended.machine = ?1 AND suspended.event = ?2
@@ -1642,9 +1641,11 @@ fn long_waits(
 
 fn last_unit_move(conn: &Connection, cursor: Cursor) -> Result<i64, Error> {
     Ok(conn
-        .query_row(
+        .prepare_cached(
             "SELECT id FROM transition WHERE id <= ?1 AND machine = ?2 AND event NOT IN (?3, ?4)
              ORDER BY id DESC LIMIT 1",
+        )?
+        .query_row(
             params![
                 cursor.transition,
                 State::NAME,
@@ -1662,17 +1663,14 @@ pub(crate) fn all_wait_on_the_owner(
     cursor: Cursor,
     now: Timestamp,
 ) -> Result<Option<NewsItem>, Error> {
-    let open: u32 = conn.query_row(
-        "SELECT count(*) FROM unit WHERE state NOT IN ('done', 'dropped')",
-        [],
-        |row| row.get(0),
-    )?;
+    let open: u32 = conn
+        .prepare_cached("SELECT count(*) FROM unit WHERE state NOT IN ('done', 'dropped')")?
+        .query_row([], |row| row.get(0))?;
     if open == 0 || !moving_without_the_owner(conn, now)?.is_empty() {
         return Ok(None);
     }
     let at: Option<i64> = conn
-        .query_row(
-            "SELECT max(at) FROM (SELECT at FROM transition WHERE id = ?1 UNION ALL SELECT created_at FROM question WHERE id = ?2)",
+        .prepare_cached("SELECT max(at) FROM (SELECT at FROM transition WHERE id = ?1 UNION ALL SELECT created_at FROM question WHERE id = ?2)")?.query_row(
             params![cursor.transition, cursor.question],
             |row| row.get(0),
         )
@@ -1690,7 +1688,7 @@ pub(crate) fn all_wait_on_the_owner(
 
 pub fn failing_checks(conn: &Connection, commit: &str) -> Result<Vec<String>, Error> {
     Ok(conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT DISTINCT check_name FROM ({}) ORDER BY check_name",
             failing_at("?1")
         ))?
@@ -1763,23 +1761,19 @@ pub fn broken_branch(conn: &Connection) -> Result<Vec<BrokenAt>, Error> {
 }
 
 pub fn last_run_start(conn: &Connection) -> Result<Option<Timestamp>, Error> {
-    conn.query_row(
-        "SELECT started_at FROM run ORDER BY id DESC LIMIT 1",
-        [],
-        |row| row.get::<_, i64>(0),
-    )
-    .optional()?
-    .map(|at| time("run", "started_at", at))
-    .transpose()
+    conn.prepare_cached("SELECT started_at FROM run ORDER BY id DESC LIMIT 1")?
+        .query_row([], |row| row.get::<_, i64>(0))
+        .optional()?
+        .map(|at| time("run", "started_at", at))
+        .transpose()
 }
 
 pub fn run_start_as_of(conn: &Connection, at: Timestamp) -> Result<Option<Timestamp>, Error> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT started_at FROM run WHERE started_at < ?1 AND (ended_at IS NULL OR ended_at >= ?1)
          ORDER BY id DESC LIMIT 1",
-        params![at.as_millisecond()],
-        |row| row.get::<_, i64>(0),
-    )
+    )?
+    .query_row(params![at.as_millisecond()], |row| row.get::<_, i64>(0))
     .optional()?
     .map(|at| time("run", "started_at", at))
     .transpose()

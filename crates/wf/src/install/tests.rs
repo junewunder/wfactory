@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Value, json};
+use test_services::MadeOnce;
 
 use super::hooks::CLAUDE_SETTINGS;
 use super::{Found, Install, MCP_JSON, Written, a_worktrees_build};
@@ -15,14 +16,18 @@ fn gbaa() -> Install {
 }
 
 fn repo_with_manifest(dir: &Path) {
-    let status = Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(dir)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    std::fs::create_dir_all(dir.join("harness")).unwrap();
-    std::fs::write(dir.join("harness/Cargo.toml"), "").unwrap();
+    static MADE: MadeOnce = MadeOnce::new();
+    MADE.put_in(dir, |dir| {
+        let status = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::create_dir_all(dir.join("harness")).unwrap();
+        std::fs::write(dir.join("harness/Cargo.toml"), "").unwrap();
+    })
+    .unwrap();
 }
 
 #[test]
@@ -668,6 +673,19 @@ fn mcp_install_writes_through_a_linked_mcp_json() {
     );
 }
 
+const MAIN: &str = "a main";
+
+fn git_in(checkout: &Path, args: &[&str]) {
+    let ran = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(checkout)
+        .status()
+        .unwrap();
+    assert!(ran.success(), "git {args:?}");
+}
+
 struct Launched {
     dir: tempfile::TempDir,
 }
@@ -678,15 +696,25 @@ const FINDS_NO_STATE: &str = "[ \"$1\" = job ] && exit 4";
 
 impl Launched {
     fn new() -> Launched {
+        static SEEDED: MadeOnce = MadeOnce::new();
+        Launched::made_once(&SEEDED, |main| {
+            repo_with_manifest(main);
+            gbaa().write_mcp_json(main).unwrap();
+            git_in(main, &["add", "."]);
+            git_in(main, &["commit", "-q", "-m", "seed"]);
+        })
+    }
+
+    fn made_once(once: &MadeOnce, make: impl FnOnce(&Path)) -> Launched {
         let launched = Launched {
             dir: tempfile::tempdir().unwrap(),
         };
-        let main = launched.main();
-        std::fs::create_dir_all(&main).unwrap();
-        repo_with_manifest(&main);
-        gbaa().write_mcp_json(&main).unwrap();
-        launched.git(&["add", "."]);
-        launched.git(&["commit", "-q", "-m", "seed"]);
+        once.put_in(launched.dir.path(), |dir| {
+            let main = dir.join(MAIN);
+            std::fs::create_dir_all(&main).unwrap();
+            make(&main);
+        })
+        .unwrap();
         std::fs::create_dir_all(launched.dir.path().join("bin")).unwrap();
         os::write_program(
             launched.dir.path().join("bin/cargo"),
@@ -723,18 +751,11 @@ impl Launched {
     }
 
     fn main(&self) -> std::path::PathBuf {
-        self.dir.path().join("a main")
+        self.dir.path().join(MAIN)
     }
 
     fn git(&self, args: &[&str]) {
-        let ran = Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
-            .args(["-c", "commit.gpgsign=false"])
-            .args(args)
-            .current_dir(self.main())
-            .status()
-            .unwrap();
-        assert!(ran.success(), "git {args:?}");
+        git_in(&self.main(), args);
     }
 
     fn built(&self, at: &str, probed: &str, minutes_ago: u64) {
@@ -1428,17 +1449,18 @@ fn a_hook_finds_its_checkouts_build_from_any_folder_and_builds_none() {
         assert!(said.iter().all(|one| *one == said[0]), "{said:?}");
         said[0].clone()
     };
-    assert_eq!(from_everywhere(&main), "");
+    let from_outside = |checkout: &Path| launched.hooked(checkout, &outside, None);
+    assert_eq!(from_outside(&main), "");
     launched.built(RELEASE, FROM_BEFORE_HOOKS, 0);
-    assert_eq!(from_everywhere(&main), "");
+    assert_eq!(from_outside(&main), "");
     launched.built(RUNS_COPY, HAS_HOOKS, 5);
     assert_eq!(from_everywhere(&main), heard(RUNS_COPY));
     launched.built(RELEASE, HAS_HOOKS, 0);
-    assert_eq!(from_everywhere(&tree), heard(RELEASE));
+    assert_eq!(from_outside(&tree), heard(RELEASE));
     let own = "../tree/target/release/gbaa-factory";
     launched.built(own, HAS_HOOKS, 9);
     assert_eq!(from_everywhere(&tree), heard(own));
-    assert_eq!(from_everywhere(&main), heard(RELEASE));
+    assert_eq!(from_outside(&main), heard(RELEASE));
 }
 
 #[test]

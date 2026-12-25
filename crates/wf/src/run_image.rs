@@ -14,8 +14,17 @@ pub struct RunImage {
     _lock: File,
 }
 
+#[cfg(not(test))]
 pub fn copy(state_dir: &Path, build: &Build, exe: &Path) -> anyhow::Result<RunImage> {
     copy_of(state_dir, build, exe, Path::new(os::RUNNING_IMAGE))
+}
+
+#[cfg(test)]
+pub fn copy(state_dir: &Path, build: &Build, exe: &Path) -> anyhow::Result<RunImage> {
+    let image = os::executable()?;
+    placed(state_dir, build, exe, |partial| {
+        std::os::unix::fs::symlink(image, partial)
+    })
 }
 
 pub fn copy_of(
@@ -23,6 +32,18 @@ pub fn copy_of(
     build: &Build,
     exe: &Path,
     image: &Path,
+) -> anyhow::Result<RunImage> {
+    placed(state_dir, build, exe, |partial| {
+        fs::copy(image, partial)?;
+        fs::set_permissions(partial, fs::Permissions::from_mode(0o700))
+    })
+}
+
+fn placed(
+    state_dir: &Path,
+    build: &Build,
+    exe: &Path,
+    place: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> anyhow::Result<RunImage> {
     let dir = state_dir.join("run");
     fs::create_dir_all(&dir)?;
@@ -46,9 +67,8 @@ pub fn copy_of(
         None
     } else {
         let partial = tempfile::TempPath::try_from_path(partial)?;
-        fs::copy(image, &partial)
+        place(&partial)
             .with_context(|| format!("cannot copy wf build {build} to {}", path.display()))?;
-        fs::set_permissions(&partial, fs::Permissions::from_mode(0o700))?;
         Some(partial)
     };
     Ok(RunImage {
@@ -186,12 +206,12 @@ fn remove_unused(path: &Path, build: &Build) -> anyhow::Result<bool> {
 mod tests {
     use std::fs;
     use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
     use std::process::Command;
 
     use os::Build;
-    use store::Store;
 
-    use super::{copy, tidy};
+    use super::{copy_of, tidy};
 
     #[test]
     fn up_copies_the_running_image_even_if_the_checkout_changed_and_reuses_it() {
@@ -199,26 +219,33 @@ mod tests {
         let exe = dir.path().join("factory");
         fs::write(&exe, b"another build").unwrap();
         let build = Build::running().unwrap();
-        let path = copy(dir.path(), &build, &exe)
-            .unwrap()
-            .publish()
-            .unwrap()
-            .to_owned();
+        let mut copied = copy_of(dir.path(), &build, &exe, Path::new(os::RUNNING_IMAGE)).unwrap();
+        assert_eq!(Build::of_file(copied.publish().unwrap()).unwrap(), build);
+        drop(copied);
+
+        let image = dir.path().join("image");
+        fs::write(&image, b"a small build").unwrap();
+        let build = Build::of(b"a small build");
+        let copy = || copy_of(dir.path(), &build, &exe, &image).unwrap();
+        let path = copy().publish().unwrap().to_owned();
         assert_eq!(Build::of_file(&path).unwrap(), build);
         let inode = fs::metadata(&path).unwrap().ino();
-        let mut again = copy(dir.path(), &build, &exe).unwrap();
-        assert_eq!(fs::metadata(again.publish().unwrap()).unwrap().ino(), inode);
-        drop(again);
+        assert_eq!(
+            fs::metadata(copy().publish().unwrap()).unwrap().ino(),
+            inode
+        );
         fs::write(&path, b"damaged").unwrap();
-        let mut restored = copy(dir.path(), &build, &exe).unwrap();
-        assert_eq!(Build::of_file(restored.publish().unwrap()).unwrap(), build);
+        assert_eq!(Build::of_file(copy().publish().unwrap()).unwrap(), build);
     }
 
     #[test]
     fn tidy_leaves_a_new_keepers_copy_and_an_executable_still_running_alone() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path();
-        let store = Store::open(&state.join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let store = crate::commands::open_a_store_of_a_test(
+            &state.join("state.db"),
+            uuid::Uuid::from_u128(1),
+        );
         let os = os::Systemd::new().with_runtime_systemd_unit_dir(state);
         let service = state.join(crate::up::keeper_name(&store).unwrap().systemd_unit());
         let build = Build::of_file(std::path::Path::new("/bin/sleep")).unwrap();

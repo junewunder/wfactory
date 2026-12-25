@@ -85,12 +85,12 @@ pub(crate) fn paused_for_the_missing_program(
     missing: &str,
     upto: i64,
 ) -> Result<bool, Error> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM lane_wait
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM lane_wait
          WHERE waits_on = 'usage' AND instr(why, ?1) > 0 AND started_at <= ?2)",
-        params![missing, upto],
-        |row| row.get(0),
-    )?)
+        )?
+        .query_row(params![missing, upto], |row| row.get(0))?)
 }
 
 const COLUMNS: &str =
@@ -157,7 +157,7 @@ fn cooked(raw: RawWait) -> Result<LaneWait, Error> {
 }
 
 pub fn open_lane_waits(conn: &Connection) -> Result<Vec<LaneWait>, Error> {
-    conn.prepare(&format!(
+    conn.prepare_cached(&format!(
         "SELECT {COLUMNS} FROM lane_wait WHERE ended_at IS NULL ORDER BY started_at, id"
     ))?
     .query_map([], raw)?
@@ -173,7 +173,7 @@ pub fn lane_waits_during(
     from: Timestamp,
     until: Timestamp,
 ) -> Result<Vec<LaneWait>, Error> {
-    conn.prepare(&format!(
+    conn.prepare_cached(&format!(
         "SELECT {COLUMNS} FROM lane_wait
          WHERE (unit = ?1 OR unit IS NULL) AND started_at < ?3 AND (ended_at IS NULL OR ended_at > ?2)
          ORDER BY started_at, id"
@@ -193,7 +193,7 @@ pub fn waits_of_every_lane_during(
     from: Timestamp,
     until: Timestamp,
 ) -> Result<Vec<LaneWait>, Error> {
-    conn.prepare(&format!(
+    conn.prepare_cached(&format!(
         "SELECT {COLUMNS} FROM lane_wait
          WHERE started_at < ?2 AND (ended_at IS NULL OR ended_at > ?1)
          ORDER BY started_at, id"
@@ -206,7 +206,7 @@ pub fn waits_of_every_lane_during(
 }
 
 pub fn pauses_started(conn: &Connection, after: i64, upto: i64) -> Result<Vec<LaneWait>, Error> {
-    conn.prepare(&format!(
+    conn.prepare_cached(&format!(
         "SELECT {COLUMNS} FROM lane_wait WHERE waits_on = 'usage' AND started_at > ?1 AND started_at <= ?2
          ORDER BY started_at, id"
     ))?
@@ -222,13 +222,10 @@ pub struct LaneWaits<'s> {
 }
 
 fn open_of(conn: &Connection, holder: &str, on: WaitsOn) -> Result<Option<LaneWait>, Error> {
-    conn.query_row(
-        &format!(
-            "SELECT {COLUMNS} FROM lane_wait WHERE holder = ?1 AND waits_on = ?2 AND ended_at IS NULL"
-        ),
-        params![holder, on.name()],
-        raw,
-    )
+    conn.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM lane_wait WHERE holder = ?1 AND waits_on = ?2 AND ended_at IS NULL"
+    ))?
+    .query_row(params![holder, on.name()], raw)
     .optional()?
     .map(cooked)
     .transpose()

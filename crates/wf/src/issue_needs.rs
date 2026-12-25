@@ -438,7 +438,10 @@ mod tests {
     fn only_approved_prerequisites_become_units_and_only_managed_waits_are_removed()
     -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let mut store = store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1))?;
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &dir.path().join("state.db"),
+            uuid::Uuid::from_u128(1),
+        );
         let now = crate::Timestamp::from_second(1_800_000_000)?;
         let mut hand = Hand {
             store: &mut store,
@@ -526,7 +529,10 @@ mod tests {
     fn a_parked_issue_that_blocks_another_gets_no_unit_until_it_is_unparked() -> anyhow::Result<()>
     {
         let dir = tempfile::tempdir()?;
-        let mut store = store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1))?;
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &dir.path().join("state.db"),
+            uuid::Uuid::from_u128(1),
+        );
         let now = crate::Timestamp::from_second(1_800_000_000)?;
         let mut hand = Hand {
             store: &mut store,
@@ -579,7 +585,10 @@ mod tests {
     fn status_shows_the_factorys_hold_until_the_hook_lets_go_or_the_issue_is_in_hand()
     -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let mut store = store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1))?;
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &dir.path().join("state.db"),
+            uuid::Uuid::from_u128(1),
+        );
         let now = crate::Timestamp::from_second(1_800_000_000)?;
         let record = |n: u64, blockers: serde_json::Value| {
             serde_json::json!({
@@ -783,7 +792,10 @@ mod tests {
     fn an_issue_unit_imported_under_a_store_name_is_named_by_its_key_unless_it_was_claimed()
     -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let mut store = store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1))?;
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &dir.path().join("state.db"),
+            uuid::Uuid::from_u128(1),
+        );
         let now = crate::Timestamp::from_second(1_800_000_000)?;
         let mut hand = Hand {
             store: &mut store,

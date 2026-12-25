@@ -21,7 +21,7 @@ struct Factory {
 }
 
 fn open(path: &Path) -> Store {
-    Store::open(path, uuid::Uuid::from_u128(1)).unwrap()
+    crate::commands::open_a_store_of_a_test(path, uuid::Uuid::from_u128(1))
 }
 
 fn open_a_run(path: &Path, until: StopTime, now: Timestamp) -> Run {

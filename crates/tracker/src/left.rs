@@ -86,11 +86,9 @@ fn key(run: RunId) -> String {
 fn count(conn: &Connection, states: &[State]) -> Result<u32, Error> {
     let mut total = 0;
     for state in states {
-        total += conn.query_row(
-            "SELECT count(*) FROM unit WHERE state = ?1",
-            params![state.to_string()],
-            |row| row.get::<_, u32>(0),
-        )?;
+        total += conn
+            .prepare_cached("SELECT count(*) FROM unit WHERE state = ?1")?
+            .query_row(params![state.to_string()], |row| row.get::<_, u32>(0))?;
     }
     Ok(total)
 }
@@ -127,11 +125,9 @@ fn why_queued(conn: &Connection, run: &Run, unit: UnitId, now: Timestamp) -> Res
             "is queued, and wf still closes the draft pull request of its earlier attempt, {url}"
         ));
     }
-    let left_running: bool = conn.query_row(
-        &format!("SELECT {LEFT_RUNNING} FROM unit WHERE id = ?1"),
-        params![unit.0],
-        |row| row.get(0),
-    )?;
+    let left_running: bool = conn
+        .prepare_cached(&format!("SELECT {LEFT_RUNNING} FROM unit WHERE id = ?1"))?
+        .query_row(params![unit.0], |row| row.get(0))?;
     Ok(String::from(if left_running {
         "is queued, and a job of its earlier attempt still runs"
     } else if run.takes(&load(conn, unit)?.labels) {
@@ -147,7 +143,7 @@ fn for_the_owner(
     now: Timestamp,
 ) -> Result<Vec<LeftForTheOwner>, Error> {
     let left: Vec<(i64, String, String)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT id, title, state FROM unit
              WHERE state IN ('stuck', 'parked', 'queued') ORDER BY id",
         )?
@@ -175,7 +171,7 @@ fn for_the_owner(
 
 fn left_at(conn: &Connection, run: &Run, now: Timestamp) -> Result<Left, Error> {
     let waiting: Vec<(i64, String)> = conn
-        .prepare("SELECT id, title FROM unit WHERE state = ?1 ORDER BY id")?
+        .prepare_cached("SELECT id, title FROM unit WHERE state = ?1 ORDER BY id")?
         .query_map(params![State::Waiting.to_string()], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?
@@ -210,11 +206,8 @@ pub(crate) fn record(conn: &Connection, run: &Run, now: Timestamp) -> Result<(),
 
 pub(crate) fn read(conn: &Connection, run: RunId) -> Result<Option<Left>, Error> {
     let saved: Option<String> = conn
-        .query_row(
-            "SELECT value FROM meta WHERE key = ?1",
-            params![key(run)],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+        .query_row(params![key(run)], |row| row.get(0))
         .optional()?;
     Ok(saved.as_deref().map(serde_json::from_str).transpose()?)
 }

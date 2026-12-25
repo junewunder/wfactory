@@ -77,7 +77,7 @@ struct Latest {
 
 pub(crate) fn requeue_ends(conn: &Connection, after: i64, to: i64) -> Result<RequeueEnds, Error> {
     let units: Vec<i64> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT DISTINCT moved.subject FROM transition AS moved
              WHERE moved.machine = ?1 AND moved.id > ?2 AND moved.id <= ?3
                AND moved.event IN ('hand_off', 'finish', 'land', 'escalate')

@@ -186,8 +186,10 @@ mod tests {
     fn the_keeper_starts_the_one_lander_bare_the_shared_one_with_its_scope_and_a_unit_scopes_until_its_scope_is_empty()
      {
         let dir = tempfile::tempdir().unwrap();
-        let mut store =
-            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &dir.path().join("state.db"),
+            uuid::Uuid::from_u128(1),
+        );
         let run = tracker::Runs::new(&mut store)
             .up(
                 &tracker::Up {

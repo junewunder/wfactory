@@ -158,7 +158,7 @@ pub fn opened_sessions(conn: &Connection) -> Result<Vec<OpenedSession>, Error> {
 }
 
 fn select(conn: &Connection, which: &str) -> Result<Vec<OpenedSession>, Error> {
-    conn.prepare(&format!("SELECT {COLUMNS} FROM opened_session {which}"))?
+    conn.prepare_cached(&format!("SELECT {COLUMNS} FROM opened_session {which}"))?
         .query_map([], OpenedRow::read)?
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()

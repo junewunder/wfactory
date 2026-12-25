@@ -41,7 +41,7 @@ pub(crate) fn landed_something(unit: &str) -> String {
 
 fn steps_that(conn: &Connection, are: &str) -> Result<Vec<LandingStep>, Error> {
     Ok(conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT id, unit, attempt, json_extract(input, '$.commit') AS landed,
                     json_extract(input, '$.onto'), json_extract(input, '$.number')
              FROM effect WHERE {are} AND landed IS NOT NULL ORDER BY id"

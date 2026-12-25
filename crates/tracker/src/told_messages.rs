@@ -162,12 +162,12 @@ fn not_given_yet(conn: &Connection, unit: UnitId) -> Result<Vec<ToldMessage>, Er
 }
 
 fn has_a_session(conn: &Connection, unit: UnitId, attempt: u32) -> Result<bool, Error> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM effect WHERE unit = ?1 AND attempt = ?2
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM effect WHERE unit = ?1 AND attempt = ?2
            AND kind IN ('session', 'review') AND result IS NULL)",
-        params![unit.0, attempt],
-        |row| row.get(0),
-    )?)
+        )?
+        .query_row(params![unit.0, attempt], |row| row.get(0))?)
 }
 
 fn still_reads_answers(conn: &Connection, to: ToSession) -> Result<bool, Error> {
@@ -179,12 +179,11 @@ fn still_reads_answers(conn: &Connection, to: ToSession) -> Result<bool, Error> 
         Err(error) => return Err(error),
     }
     Ok(conn
-        .query_row(
+        .prepare_cached(
             "SELECT NOT EXISTS(SELECT 1 FROM submission WHERE submission.effect = effect.id)
              FROM effect WHERE id = ?1 AND unit = ?2 AND attempt = ?3 AND result IS NULL",
-            params![to.effect, to.unit.0, to.attempt],
-            |row| row.get(0),
-        )
+        )?
+        .query_row(params![to.effect, to.unit.0, to.attempt], |row| row.get(0))
         .optional()?
         .unwrap_or(false))
 }

@@ -45,7 +45,7 @@ impl Display for ConflictsAgain {
 
 pub(crate) fn met_conflicts_again(conn: &Connection) -> Result<Vec<ConflictsAgain>, Error> {
     let rows: Vec<(i64, String, u32, String, String, i64)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT effect.unit, unit.title, json_extract(effect.input, '$.number'),
                json_extract(effect.input, '$.head'), json_extract(effect.result, '$.conflicted'),
                effect.ended_at
