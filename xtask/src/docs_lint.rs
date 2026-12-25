@@ -144,8 +144,8 @@ mod tests {
 
     use super::{
         AGENTS_MAX_WORDS, DELETED_DECISIONS, HARNESS_LIMIT_IS, HARNESS_MAX_WORDS, HARNESS_PAGE,
-        HOLDS_THE_HARNESS_LIMIT, OVERSEER_MAX_WORDS, agents_over_limit, check, disallowed,
-        harness_limit_in, harness_limit_raised, message, overseer_over_limit,
+        HOLDS_THE_HARNESS_LIMIT, OVERSEER_MAX_WORDS, agents_over_limit, check, check_of,
+        disallowed, harness_limit_in, harness_limit_raised, message, overseer_over_limit,
     };
     use crate::files::tests::Checkout;
 
@@ -275,6 +275,30 @@ mod tests {
         }
         let refused = harness_limit_raised(checkout.root(), 51).unwrap().unwrap();
         assert!(refused.contains("write 50 there again"), "{refused}");
+    }
+
+    #[test]
+    fn the_docs_step_refuses_a_raised_harness_limit_in_a_units_check_and_no_other() {
+        let on_main = |limit: usize| {
+            let source = format!("{HARNESS_LIMIT_IS}{limit};\n");
+            let checkout = Checkout::on_main(&[
+                (HOLDS_THE_HARNESS_LIMIT, source.as_str()),
+                ("AGENTS.md", "One stands.\n"),
+                (HARNESS_PAGE, "One stands.\n"),
+                ("docs/overseer.md", "One stands.\n"),
+            ]);
+            checkout.git(&["switch", "-qc", "unit"]);
+            checkout
+        };
+        let lower = HARNESS_MAX_WORDS - 1;
+        let raised = on_main(lower);
+        let refused = check_of(true, raised.root()).unwrap_err().to_string();
+        assert!(
+            refused.contains(&format!("write {lower} there again")),
+            "{refused}"
+        );
+        check_of(false, raised.root()).unwrap();
+        check_of(true, on_main(HARNESS_MAX_WORDS).root()).unwrap();
     }
 
     #[test]
