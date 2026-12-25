@@ -107,6 +107,7 @@ machines! {
     pub mod stack_check;
     pub mod failed_stack;
     pub mod conflict;
+    pub mod kept_still;
     pub mod settle_command;
     pub mod claim_hold;
     pub mod hand_hold;
