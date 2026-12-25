@@ -26,6 +26,7 @@ mod query_lint;
 mod quick_pass;
 mod revision_lint;
 mod sentence_lines;
+mod shared_switch_lint;
 mod state_lint;
 mod test_items;
 mod test_run;
@@ -76,6 +77,7 @@ const STEPS: &[Step] = &[
     Step::reads("fake program lint", program_lint::check),
     Step::reads("test world lint", world_lint::check),
     Step::reads("endless wait lint", endless_wait_lint::check),
+    Step::reads("shared switch lint", shared_switch_lint::check),
     Step::reads("ending cause lint", ending_lint::check),
     Step::reads("job runner lint", job_runner_lint::check),
     Step::reads("query name lint", query_lint::check),
