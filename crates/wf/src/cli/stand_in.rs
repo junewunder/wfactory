@@ -97,7 +97,7 @@ impl JobCommand {
 impl TrackerCommand {
     fn only_reads(&self) -> bool {
         match self {
-            TrackerCommand::List { .. }
+            TrackerCommand::List(_)
             | TrackerCommand::Show { .. }
             | TrackerCommand::Steps { .. }
             | TrackerCommand::When { .. } => true,

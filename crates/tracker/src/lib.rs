@@ -83,6 +83,7 @@ mod wait_input;
 mod waits;
 mod when;
 
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::str::FromStr;
 
@@ -1378,6 +1379,17 @@ impl<'store> Tracker<'store> {
             )?
             .collect::<Result<_, _>>()?;
         rows.into_iter().map(UnitRow::into_unit).collect()
+    }
+
+    pub fn ended_since(&self, since: Timestamp) -> Result<BTreeSet<UnitId>, Error> {
+        Ok(self
+            .store
+            .sql()?
+            .prepare(
+                "SELECT subject FROM transition WHERE machine = 'unit' AND to_state IN ('done', 'dropped') AND at >= ?1",
+            )?
+            .query_map(params![since.as_millisecond()], |row| row.get(0).map(UnitId))?
+            .collect::<Result<_, _>>()?)
     }
 
     pub fn held(&self) -> Result<Vec<Unit>, Error> {

@@ -100,7 +100,7 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
         }
         TrackerCommand::Exempt { which, .. } => exempt(which, call),
         TrackerCommand::Unexempt { which, .. } => unexempt(which, call),
-        TrackerCommand::List { state, labels, .. } => list(*state, labels, call),
+        TrackerCommand::List(args) => list(args, call),
         TrackerCommand::Show { id } => show(call.unit(id)?, call),
         TrackerCommand::Steps { id, attempt, all } => {
             let which = match (attempt, all) {

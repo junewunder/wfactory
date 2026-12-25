@@ -805,7 +805,7 @@ impl Factory {
             | TrackerCommand::Need { .. }
             | TrackerCommand::Unneed { .. }
             | TrackerCommand::Question(_)
-            | TrackerCommand::List { .. }
+            | TrackerCommand::List(_)
             | TrackerCommand::Show { .. }
             | TrackerCommand::Steps { .. }
             | TrackerCommand::When { .. }
