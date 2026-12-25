@@ -27,7 +27,7 @@ enum At {
     PostToolUse {
         #[serde(flatten)]
         ran: ToolUse,
-        #[serde(default)]
+        #[serde(default, alias = "tool_result")]
         tool_response: Value,
     },
     PostToolUseFailure {
@@ -390,7 +390,7 @@ mod tests {
             fields["hook_event_name"] = json!(event);
             fields["prompt"] = json!("p");
             fields["source"] = json!("startup");
-            read(fields).unwrap().reply(&answers()).unwrap()
+            read(fields).unwrap().tell(&answers()).reply.unwrap()
         };
         assert_eq!(
             at("PreToolUse"),
@@ -429,13 +429,13 @@ mod tests {
     fn a_session_that_ends_hears_nothing_whatever_the_handlers_say() {
         let ends = read(json!({"hook_event_name": "SessionEnd", "reason": "clear"})).unwrap();
         assert_eq!(ends.moment, Moment::SessionEnds);
-        assert_eq!(ends.reply(&answers()), None);
+        assert_eq!(ends.tell(&answers()).reply, None);
     }
 
     #[test]
     fn at_a_stop_every_text_makes_one_message_and_a_session_held_before_hears_none() {
         assert_eq!(
-            stop(false).reply(&answers()),
+            stop(false).tell(&answers()).reply,
             Some(json!({
                 "systemMessage": "seen",
                 "decision": "block",
@@ -443,16 +443,19 @@ mod tests {
             }))
         );
         assert_eq!(
-            stop(true).reply(&answers()),
+            stop(true).tell(&answers()).reply,
             Some(json!({"systemMessage": "seen"}))
         );
-        assert_eq!(stop(true).reply(&[Answer::ForAgent("one".into())]), None);
+        assert_eq!(
+            stop(true).tell(&[Answer::ForAgent("one".into())]).reply,
+            None
+        );
         for blank in [
             Answer::Nothing,
             Answer::ForAgent(String::from(" \n")),
             Answer::ForPerson(String::new()),
         ] {
-            assert_eq!(stop(false).reply(&[blank]), None);
+            assert_eq!(stop(false).tell(&[blank]).reply, None);
         }
     }
 }

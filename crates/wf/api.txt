@@ -2205,8 +2205,10 @@ field wf::install::ShimInstalled::on_path: bool
 field wf::install::ShimInstalled::path: std::path::PathBuf
 field wf::install::apps::AppInstalled::app: &'static str
 field wf::install::apps::AppInstalled::done: wf::install::Written
+field wf::install::apps::AppInstalled::hooks: Option<wf::install::HooksInstalled>
 field wf::install::apps::AppInstalled::path: std::path::PathBuf
 field wf::install::apps::AppInstalled::to_know: &'static str
+field wf::install::apps::AppInstalled::to_know_of_its_hooks: &'static str
 field wf::install::apps::AppInstalled::tried_in_a_real_session: bool
 field wf::install::codex_entry::CodexDrift::found: wf::install::Found
 field wf::install::codex_entry::CodexDrift::run: String
@@ -6227,6 +6229,9 @@ variant hook::Answer::Nothing, open
 variant hook::Answer::Refusal(), open
 variant hook::App::ClaudeCode, open
 variant hook::App::Codex, open
+variant hook::App::Copilot, open
+variant hook::App::Cursor, open
+variant hook::App::Gemini, open
 variant hook::Ended::Answered(), open
 variant hook::Ended::Failed(), open
 variant hook::Handler::WithStore(), open

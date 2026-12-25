@@ -1,0 +1,281 @@
+{
+  "from": "https://docs.github.com/en/copilot/reference/hooks-reference, read on 2026-12-25: the inputs it calls VS Code compatible, which an event named as in Claude Code's settings gets; written after its type listings, recorded in no session. The names of a tool's arguments are not in that page. The name of an MCP server's tool is after https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference, read the same day, which joins the server's name and the tool's with a hyphen",
+  "moments": {
+    "session_starts": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "hook_event_name": "SessionStart",
+        "session_id": "s1",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "cwd": "/repo/sub",
+        "source": "new",
+        "initial_prompt": "hello"
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "SessionStart",
+        "source": "startup"
+      }
+    },
+    "session_resumes": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "hook_event_name": "SessionStart",
+        "session_id": "s1",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "cwd": "/repo/sub",
+        "source": "resume"
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "SessionStart",
+        "source": "resume"
+      }
+    },
+    "prompt_sent": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "cwd": "/repo/sub",
+        "prompt": "hello"
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "hello"
+      }
+    },
+    "before_a_command": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "s1",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "cwd": "/repo/sub",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "false"
+        }
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "false"
+        }
+      }
+    },
+    "before_a_command_of_a_subagent": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "s1",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "cwd": "/repo/sub",
+        "agent_id": "a1",
+        "agent_type": "explore",
+        "parent_agent_id": "a0",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "false"
+        }
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PreToolUse",
+        "agent_id": "a1",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "false"
+        }
+      }
+    },
+    "before_an_edit": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "s1",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "cwd": "/repo/sub",
+        "tool_name": "Edit",
+        "tool_input": {
+          "path": "/repo/sub/src/a.rs"
+        }
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Edit",
+        "tool_input": {
+          "file_path": "/repo/sub/src/a.rs"
+        }
+      }
+    },
+    "before_one_of_wfs_tools": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "s1",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "cwd": "/repo/sub",
+        "tool_name": "wf-run_check",
+        "tool_input": {
+          "check": "c"
+        }
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "mcp__wf__run_check",
+        "tool_input": {
+          "check": "c"
+        }
+      }
+    },
+    "after_a_command": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "hook_event_name": "PostToolUse",
+        "session_id": "s1",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "cwd": "/repo/sub",
+        "tool_name": "bash",
+        "tool_input": {
+          "command": "false"
+        },
+        "tool_result": {
+          "result_type": "success",
+          "text_result_for_llm": "done"
+        }
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PostToolUse",
+        "tool_response": {
+          "result_type": "success",
+          "text_result_for_llm": "done"
+        },
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "false"
+        }
+      }
+    },
+    "after_an_edit": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "hook_event_name": "PostToolUse",
+        "session_id": "s1",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "cwd": "/repo/sub",
+        "tool_name": "edit",
+        "tool_input": {
+          "path": "/repo/sub/src/a.rs"
+        },
+        "tool_result": {
+          "result_type": "success",
+          "text_result_for_llm": "done"
+        }
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PostToolUse",
+        "tool_response": {
+          "result_type": "success",
+          "text_result_for_llm": "done"
+        },
+        "tool_name": "Edit",
+        "tool_input": {
+          "file_path": "/repo/sub/src/a.rs"
+        }
+      }
+    },
+    "after_a_failure": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "hook_event_name": "PostToolUseFailure",
+        "session_id": "s1",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "cwd": "/repo/sub",
+        "tool_name": "bash",
+        "tool_input": {
+          "command": "false"
+        },
+        "error": "Exit code 1"
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PostToolUseFailure",
+        "error": "Exit code 1",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "false"
+        }
+      }
+    },
+    "stops": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "hook_event_name": "Stop",
+        "session_id": "s1",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "cwd": "/repo/sub",
+        "transcript_path": "/t",
+        "stop_reason": "end_turn",
+        "stop_hook_active": false
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "Stop",
+        "stop_hook_active": false
+      }
+    },
+    "stops_again": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "hook_event_name": "Stop",
+        "session_id": "s1",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "cwd": "/repo/sub",
+        "transcript_path": "/t",
+        "stop_reason": "end_turn",
+        "stop_hook_active": true
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "Stop",
+        "stop_hook_active": true
+      }
+    },
+    "session_ends": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "hook_event_name": "SessionEnd",
+        "session_id": "s1",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "cwd": "/repo/sub",
+        "reason": "complete"
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "SessionEnd"
+      }
+    }
+  }
+}

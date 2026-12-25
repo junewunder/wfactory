@@ -653,3 +653,102 @@ fn a_log_that_stays_locked_holds_a_session_for_seconds_and_not_until_it_is_free(
     log.execute_batch("ROLLBACK").unwrap();
     assert!(took < Duration::from_secs(15), "{took:?}");
 }
+
+fn copilots(event: &str, fields: Value) -> Value {
+    let mut input = at(event, fields);
+    input["timestamp"] = json!("2026-12-25T10:00:00.000Z");
+    input
+}
+
+fn cursors(event: &str, fields: Value) -> Value {
+    let mut input = json!({
+        "conversation_id": "s1", "cursor_version": "1.7.2",
+        "workspace_roots": ["/repo"], "hook_event_name": event,
+    });
+    input
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    input
+}
+
+#[test]
+fn one_handlers_refusal_reaches_copilot_cursor_and_gemini_in_the_form_of_each() {
+    let call = |tool: &str| json!({"tool_name": tool, "tool_input": {"command": "forbidden"}});
+    for (asked_as, input, refused) in [
+        (
+            "claude-code",
+            copilots("PreToolUse", call("Bash")),
+            json!({"permissionDecision": "deny", "permissionDecisionReason": "Bash may not run that"}),
+        ),
+        (
+            "claude-code",
+            cursors("preToolUse", call("Shell")),
+            json!({"permission": "deny", "agent_message": "Bash may not run that"}),
+        ),
+        (
+            "cursor",
+            cursors("preToolUse", call("Shell")),
+            json!({"permission": "deny", "agent_message": "Bash may not run that"}),
+        ),
+        (
+            "gemini",
+            at("BeforeTool", call("run_shell_command")),
+            json!({"decision": "deny", "reason": "Bash may not run that"}),
+        ),
+    ] {
+        let world = World::new();
+        let mut hook = world.command(&world.state_dir(), &["hook", asked_as]);
+        hook.env("HOOK_HANDLERS", "guards");
+        assert_eq!(told(hook, &input), refused, "{asked_as}: {input}");
+    }
+}
+
+#[test]
+fn what_an_app_cannot_show_is_left_out_and_logged_once_a_session() {
+    let world = World::new();
+    let stops = |session: &str| {
+        let mut input = cursors("stop", json!({"status": "completed", "loop_count": 1}));
+        input["conversation_id"] = json!(session);
+        let mut hook = world.command(&world.state_dir(), &["hook", "cursor"]);
+        hook.env("HOOK_HANDLERS", "tells");
+        let output = answer(hook, &input.to_string());
+        assert!(output.stdout.is_empty(), "{output:?}");
+    };
+    stops("s1");
+    stops("s1");
+    let untold = world.logged("hook.untold");
+    assert_eq!(untold.len(), 1, "{untold:?}");
+    assert_eq!(untold[0]["fields"]["answered"], "for_person");
+    stops("s2");
+    assert_eq!(world.logged("hook.untold").len(), 2);
+}
+
+#[test]
+fn an_event_cursor_sends_through_both_its_files_is_answered_through_its_own_alone() {
+    let world = World::new();
+    let input = cursors(
+        "preToolUse",
+        json!({"tool_name": "Shell", "tool_input": {"command": "forbidden"}}),
+    );
+    let asked_as = |app: &str| {
+        let mut hook = world.command(&world.state_dir(), &["hook", app]);
+        hook.env("HOOK_HANDLERS", "guards");
+        answer(hook, &input.to_string()).stdout
+    };
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(world.dir.path())
+        .status();
+    assert!(git.unwrap().success());
+    assert!(!asked_as("claude-code").is_empty());
+    let own = world.dir.path().join(".cursor");
+    std::fs::create_dir(&own).unwrap();
+    std::fs::write(
+        own.join("hooks.json"),
+        r#"{"version": 1, "hooks": {"preToolUse": [{"command": "sh examples/hook-factory/hook.sh cursor || :"}]}}"#,
+    )
+    .unwrap();
+    assert!(asked_as("claude-code").is_empty());
+    assert!(!asked_as("cursor").is_empty());
+}

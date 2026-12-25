@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+use super::json_in_place::{Form, Unfit};
 use super::{HOOK_LAUNCHER, HOOK_LAUNCHER_MARK, Install, Planned, Written, read_json_object};
 
 pub const CLAUDE_SETTINGS: &str = ".claude/settings.json";
@@ -16,10 +17,38 @@ const CLAUDE_EVENTS: [&str; 7] = [
     "SessionEnd",
 ];
 
+pub(super) const CURSOR_HOOKS: &str = ".cursor/hooks.json";
+const CURSOR_EVENTS: [&str; 7] = [
+    "sessionStart",
+    "beforeSubmitPrompt",
+    "preToolUse",
+    "postToolUse",
+    "postToolUseFailure",
+    "stop",
+    "sessionEnd",
+];
+const CURSOR_FORMAT_VERSION: u32 = 1;
+pub(super) const GEMINI_SETTINGS: &str = ".gemini/settings.json";
+const GEMINI_EVENTS: [&str; 6] = [
+    "SessionStart",
+    "BeforeAgent",
+    "BeforeTool",
+    "AfterTool",
+    "AfterAgent",
+    "SessionEnd",
+];
+
 pub(super) struct HookFile {
-    path: &'static str,
-    launcher: String,
+    pub(super) path: &'static str,
+    launchers: Vec<String>,
+    listed: Listed,
     hooks: Vec<(&'static str, Value)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listed {
+    InGroups,
+    Directly { version: u32 },
 }
 
 impl Install {
@@ -34,6 +63,13 @@ impl Install {
     }
 
     fn claude_launcher(&self) -> String {
+        format!(
+            "\"${{CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}}\"/{}",
+            self.hook_launcher_path().display()
+        )
+    }
+
+    fn claude_launcher_that_needs_the_variable(&self) -> String {
         format!(
             "\"$CLAUDE_PROJECT_DIR\"/{}",
             self.hook_launcher_path().display()
@@ -50,14 +86,18 @@ impl Install {
     pub(super) fn claude_hooks(&self) -> HookFile {
         HookFile {
             path: CLAUDE_SETTINGS,
-            launcher: self.claude_launcher(),
+            launchers: vec![
+                self.claude_launcher(),
+                self.claude_launcher_that_needs_the_variable(),
+            ],
+            listed: Listed::InGroups,
             hooks: CLAUDE_EVENTS
                 .map(|event| (event, self.claude_hook()))
                 .to_vec(),
         }
     }
 
-    fn codex_launcher(&self) -> String {
+    fn launcher_found_by_git(&self) -> String {
         format!(
             "\"$(git rev-parse --show-toplevel)/{}\"",
             self.hook_launcher_path().display()
@@ -67,7 +107,7 @@ impl Install {
     pub(super) fn codex_hook(&self) -> Value {
         json!({
             "type": "command",
-            "command": format!("sh {} codex || echo '{{}}'", self.codex_launcher()),
+            "command": format!("sh {} codex || echo '{{}}'", self.launcher_found_by_git()),
         })
     }
 
@@ -81,9 +121,54 @@ impl Install {
         };
         HookFile {
             path: CODEX_HOOKS,
-            launcher: self.codex_launcher(),
+            launchers: vec![self.launcher_found_by_git()],
+            listed: Listed::InGroups,
             hooks: lane::CODEX_HOOK_EVENTS.map(hook_at).to_vec(),
         }
+    }
+
+    pub(super) fn gemini_hook(&self) -> Value {
+        json!({
+            "type": "command",
+            "command": format!("sh {} gemini || echo '{{}}'", self.launcher_found_by_git()),
+        })
+    }
+
+    pub(super) fn gemini_hooks(&self) -> HookFile {
+        HookFile {
+            path: GEMINI_SETTINGS,
+            launchers: vec![self.launcher_found_by_git()],
+            listed: Listed::InGroups,
+            hooks: GEMINI_EVENTS
+                .map(|event| (event, self.gemini_hook()))
+                .to_vec(),
+        }
+    }
+
+    fn launcher_from_the_top(&self) -> String {
+        format!("sh {} ", self.hook_launcher_path().display())
+    }
+
+    pub(super) fn cursor_hook(&self) -> Value {
+        json!({ "command": format!("{}cursor || :", self.launcher_from_the_top()) })
+    }
+
+    pub(super) fn cursor_hooks(&self) -> HookFile {
+        HookFile {
+            path: CURSOR_HOOKS,
+            launchers: vec![self.launcher_from_the_top()],
+            listed: Listed::Directly {
+                version: CURSOR_FORMAT_VERSION,
+            },
+            hooks: CURSOR_EVENTS
+                .map(|event| (event, self.cursor_hook()))
+                .to_vec(),
+        }
+    }
+
+    pub(crate) fn has_cursors_own_hooks(&self, top: &Path) -> bool {
+        std::fs::read_to_string(top.join(CURSOR_HOOKS))
+            .is_ok_and(|text| text.contains(&self.launcher_from_the_top()))
     }
 }
 
@@ -113,14 +198,33 @@ impl HookFile {
             };
             done.push(self.put_in(groups, hook));
         }
-        let done = if done.iter().all(|one| *one == Written::Unchanged) {
-            Written::Unchanged
-        } else if done.iter().all(|one| *one == Written::Added) {
-            Written::Added
-        } else {
-            Written::Updated
-        };
-        Planned::json(path, done, file)
+        Planned::json(path, all_told(&done), file)
+    }
+
+    pub(super) fn with_these(&self, text: &str) -> Result<(String, Written), Unfit> {
+        let form = Form::JsonWithComments;
+        let mut text = text.to_owned();
+        let mut done = Vec::new();
+        if let Listed::Directly { version } = self.listed
+            && form.value_at(&text, &["version"])?.is_none()
+        {
+            text = form.with(&text, &["version"], &json!(version))?;
+            done.push(Written::Added);
+        }
+        for (event, hook) in &self.hooks {
+            let at = ["hooks", *event];
+            let mut listed = match form.value_at(&text, &at)? {
+                None => Vec::new(),
+                Some(Value::Array(listed)) => listed,
+                Some(_) => return Err(Unfit::NotAList { at: at.join(".") }),
+            };
+            let one = self.put_in(&mut listed, hook);
+            if one != Written::Unchanged {
+                text = form.with(&text, &at, &Value::Array(listed))?;
+            }
+            done.push(one);
+        }
+        Ok((text, all_told(&done)))
     }
 
     pub(super) fn are_all_there_are_in(&self, top: &Path) -> bool {
@@ -139,12 +243,35 @@ impl HookFile {
     }
 
     fn is_own(&self, hook: &Value) -> bool {
-        hook["command"]
-            .as_str()
-            .is_some_and(|command| command.contains(&self.launcher))
+        hook["command"].as_str().is_some_and(|command| {
+            self.launchers
+                .iter()
+                .any(|launcher| command.contains(launcher))
+        })
     }
 
-    fn put_in(&self, groups: &mut Vec<Value>, hook: &Value) -> Written {
+    fn put_in(&self, listed: &mut Vec<Value>, hook: &Value) -> Written {
+        match self.listed {
+            Listed::InGroups => self.put_in_groups(listed, hook),
+            Listed::Directly { .. } => self.put_directly(listed, hook),
+        }
+    }
+
+    fn put_directly(&self, listed: &mut Vec<Value>, hook: &Value) -> Written {
+        let own = listed.iter().filter(|held| self.is_own(held)).count();
+        if own == 1 && listed.contains(hook) {
+            return Written::Unchanged;
+        }
+        listed.retain(|held| !self.is_own(held));
+        listed.push(hook.clone());
+        if own == 0 {
+            Written::Added
+        } else {
+            Written::Updated
+        }
+    }
+
+    fn put_in_groups(&self, groups: &mut Vec<Value>, hook: &Value) -> Written {
         let group = json!({ "hooks": [hook] });
         let own = groups
             .iter()
@@ -169,5 +296,15 @@ impl HookFile {
         } else {
             Written::Updated
         }
+    }
+}
+
+fn all_told(done: &[Written]) -> Written {
+    if done.iter().all(|one| *one == Written::Unchanged) {
+        Written::Unchanged
+    } else if done.iter().all(|one| *one == Written::Added) {
+        Written::Added
+    } else {
+        Written::Updated
     }
 }

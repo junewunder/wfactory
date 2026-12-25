@@ -399,7 +399,7 @@ impl Install {
             .chain(&hooks)
             .chain(&codex)
             .chain(&codex_hooks)
-            .chain(apps.iter().map(|app| &app.file))
+            .chain(apps.iter().flat_map(|app| &app.files))
         {
             planned.write()?;
         }
@@ -777,6 +777,8 @@ pub struct CodexHooksInstalled {
 
 const CLAUDE_CODE_HAS_RUN_IT: &str = "This entry has run in real Claude Code sessions; nobody has tried it in Copilot CLI, which by its documentation reads the same file\n";
 
+const COPILOT_READS_THEM_TOO: &str = "Copilot CLI, by its documentation, runs the hooks of that same file, so it gets none of its own: wf knows its events and answers in its form, which nobody has seen in a real session yet\n";
+
 const CODEX_ASKS_FIRST: &str = "Codex runs these hooks only after you trust the project and the hooks: start codex in the checkout, trust the folder when it asks, then type /hooks there and trust each of wf's; until then it passes over them, and it asks again only when that file changes";
 
 impl CodexHooksInstalled {
@@ -835,6 +837,7 @@ impl Render for McpInstalled {
         server
             + CLAUDE_CODE_HAS_RUN_IT
             + &self.hooks.line()
+            + COPILOT_READS_THEM_TOO
             + &codex.unwrap_or_default()
             + &codex_hooks.unwrap_or_default()
             + &self.apps.iter().map(AppInstalled::line).collect::<String>()

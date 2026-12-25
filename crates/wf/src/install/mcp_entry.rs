@@ -128,7 +128,9 @@ impl Install {
             Ok(text) => match Form::Json.value_at(&text, &ENTRY) {
                 Err(Unfit::NotJson(_)) => Found::NotJson,
                 Err(Unfit::Twice { .. }) => Found::Twice,
-                Err(Unfit::NotAnObject { .. }) | Ok(None) => Found::NoEntry,
+                Err(Unfit::NotAnObject { .. } | Unfit::NotAList { .. }) | Ok(None) => {
+                    Found::NoEntry
+                }
                 Ok(Some(entry)) if entry == self.mcp_entry() => {
                     if std::fs::read(top.join(self.launcher_path()))
                         .is_ok_and(|held| held == self.launcher().as_bytes())
@@ -159,6 +161,9 @@ pub(super) fn refused(path: &Path, servers: &str, unfit: Unfit) -> anyhow::Error
         ),
         Unfit::NotAnObject { at: key } => {
             format!("{at}'s {key} is not an object, so mcp --install leaves it: make it one")
+        }
+        Unfit::NotAList { at: key } => {
+            format!("{at}'s {key} is not a list, so mcp --install leaves it: make it one")
         }
         Unfit::Twice { key } => format!(
             "{at} holds the key {key:?} twice in one object, so mcp --install leaves it: keep one of them, then run it again"

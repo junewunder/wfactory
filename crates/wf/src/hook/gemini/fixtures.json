@@ -1,0 +1,277 @@
+{
+  "from": "https://geminicli.com/docs/hooks/reference and https://geminicli.com/docs/reference/tools, read on 2026-12-25: written after their field tables, recorded in no session",
+  "moments": {
+    "session_starts": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "hook_event_name": "SessionStart",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "source": "startup"
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "SessionStart",
+        "source": "startup"
+      }
+    },
+    "session_resumes": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "hook_event_name": "SessionStart",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "source": "resume"
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "SessionStart",
+        "source": "resume"
+      }
+    },
+    "prompt_sent": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "hook_event_name": "BeforeAgent",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "prompt": "hello"
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "hello"
+      }
+    },
+    "before_a_command": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "hook_event_name": "BeforeTool",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "tool_name": "run_shell_command",
+        "tool_input": {
+          "command": "false",
+          "is_background": true
+        }
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "false",
+          "run_in_background": true
+        }
+      }
+    },
+    "before_an_edit": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "hook_event_name": "BeforeTool",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "tool_name": "replace",
+        "tool_input": {
+          "file_path": "/repo/sub/src/a.rs"
+        }
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Edit",
+        "tool_input": {
+          "file_path": "/repo/sub/src/a.rs"
+        }
+      }
+    },
+    "before_one_of_wfs_tools": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "hook_event_name": "BeforeTool",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "tool_name": "mcp_wf_run_check",
+        "tool_input": {
+          "check": "c"
+        },
+        "mcp_context": {}
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "mcp__wf__run_check",
+        "tool_input": {
+          "check": "c"
+        }
+      }
+    },
+    "after_a_command": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "hook_event_name": "AfterTool",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "tool_response": {
+          "llmContent": "done",
+          "returnDisplay": "done"
+        },
+        "tool_name": "run_shell_command",
+        "tool_input": {
+          "command": "false",
+          "is_background": true
+        }
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PostToolUse",
+        "tool_response": {
+          "llmContent": "done",
+          "returnDisplay": "done"
+        },
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "false",
+          "run_in_background": true
+        }
+      }
+    },
+    "after_an_edit": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "hook_event_name": "AfterTool",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "tool_response": {
+          "llmContent": "done",
+          "returnDisplay": "done"
+        },
+        "tool_name": "replace",
+        "tool_input": {
+          "file_path": "/repo/sub/src/a.rs"
+        }
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PostToolUse",
+        "tool_response": {
+          "llmContent": "done",
+          "returnDisplay": "done"
+        },
+        "tool_name": "Edit",
+        "tool_input": {
+          "file_path": "/repo/sub/src/a.rs"
+        }
+      }
+    },
+    "after_a_failure": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "hook_event_name": "AfterTool",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "tool_response": {
+          "llmContent": "done",
+          "returnDisplay": "done",
+          "error": {
+            "message": "no such file"
+          }
+        },
+        "tool_name": "replace",
+        "tool_input": {
+          "file_path": "/repo/sub/src/a.rs"
+        }
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PostToolUseFailure",
+        "error": "no such file",
+        "tool_name": "Edit",
+        "tool_input": {
+          "file_path": "/repo/sub/src/a.rs"
+        }
+      }
+    },
+    "stops": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "hook_event_name": "AfterAgent",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "prompt": "hello",
+        "prompt_response": "done",
+        "stop_hook_active": false
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "Stop",
+        "stop_hook_active": false
+      }
+    },
+    "stops_again": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "hook_event_name": "AfterAgent",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "prompt": "hello",
+        "prompt_response": "done",
+        "stop_hook_active": true
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "Stop",
+        "stop_hook_active": true
+      }
+    },
+    "session_ends": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "session_id": "s1",
+        "transcript_path": "/t",
+        "cwd": "/repo/sub",
+        "hook_event_name": "SessionEnd",
+        "timestamp": "2026-12-25T10:00:00.000Z",
+        "reason": "exit"
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "SessionEnd"
+      }
+    }
+  }
+}

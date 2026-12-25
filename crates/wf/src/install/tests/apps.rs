@@ -2,6 +2,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use super::super::hooks::CURSOR_HOOKS;
 use super::super::{App, AppInstalled, MCP_JSON, Written};
 use super::{gbaa, repo_with_manifest};
 use crate::output::Render;
@@ -69,8 +70,110 @@ fn each_app_named_gets_an_entry_in_the_form_its_documentation_shows() {
                 "SSH_AUTH_SOCK": "$SSH_AUTH_SOCK",
             },
             "timeout": 1_260_000,
-        }}})
+        }}, "hooks": gemini_hooks()})
     );
+    let cursors = serde_json::from_str::<Value>(&text(repo.path(), CURSOR_HOOKS)).unwrap();
+    let hook = json!([{"command": "sh harness/hook.sh cursor || :"}]);
+    assert_eq!(
+        cursors,
+        json!({"version": 1, "hooks": {
+            "sessionStart": hook,
+            "beforeSubmitPrompt": hook,
+            "preToolUse": hook,
+            "postToolUse": hook,
+            "postToolUseFailure": hook,
+            "stop": hook,
+            "sessionEnd": hook,
+        }})
+    );
+}
+
+fn gemini_hooks() -> Value {
+    let hook = r#"sh "$(git rev-parse --show-toplevel)/harness/hook.sh" gemini || echo '{}'"#;
+    let group = json!([{"hooks": [{"type": "command", "command": hook}]}]);
+    json!({
+        "SessionStart": group,
+        "BeforeAgent": group,
+        "BeforeTool": group,
+        "AfterTool": group,
+        "AfterAgent": group,
+        "SessionEnd": group,
+    })
+}
+
+#[test]
+fn hooks_go_only_to_the_apps_a_repo_uses_and_copilot_gets_no_file_that_would_ask_twice() {
+    let plain = repo();
+    installed(plain.path(), &[]);
+    for unused in [".cursor", ".gemini", ".github", ".copilot"] {
+        assert!(!plain.path().join(unused).exists(), "{unused}");
+    }
+    let repo = repo();
+    put(repo.path(), ".cursorrules", "");
+    installed(repo.path(), &[]);
+    assert!(gbaa().has_cursors_own_hooks(repo.path()));
+    assert!(!repo.path().join(".gemini").exists());
+}
+
+#[test]
+fn everyone_elses_hooks_in_cursor_and_gemini_stay_and_a_second_install_changes_nothing() {
+    let repo = repo();
+    let theirs = json!({"command": "mine", "matcher": "Shell"});
+    let older = json!({"command": "sh harness/hook.sh cursor"});
+    let cursor = json!({"version": 1, "hooks": {"stop": [older, theirs], "preCompact": [theirs]}});
+    put(repo.path(), CURSOR_HOOKS, &cursor.to_string());
+    let theirs_in_gemini =
+        json!({"matcher": "write_file", "hooks": [{"type": "command", "command": "mine"}]});
+    let gemini =
+        format!("{{\n  // ours\n  \"hooks\": {{ \"BeforeTool\": [{theirs_in_gemini}] }}\n}}\n");
+    put(repo.path(), EVERY_FILE[2], &gemini);
+    let hooks_done = || -> Vec<Written> {
+        installed(repo.path(), &[])
+            .iter()
+            .map(|app| app.hooks.as_ref().unwrap().done)
+            .collect()
+    };
+    assert_eq!(hooks_done(), [Written::Updated, Written::Added]);
+    let after = serde_json::from_str::<Value>(&text(repo.path(), CURSOR_HOOKS)).unwrap();
+    let ours = json!({"command": "sh harness/hook.sh cursor || :"});
+    assert_eq!(after["hooks"]["stop"], json!([theirs, ours]));
+    assert_eq!(after["hooks"]["preCompact"], json!([theirs]));
+    let after = text(repo.path(), EVERY_FILE[2]);
+    assert!(after.contains("  // ours\n"), "{after}");
+    let after: Value = serde_json::from_str(&after.replace("  // ours\n", "")).unwrap();
+    let ours = gemini_hooks()["BeforeTool"][0].clone();
+    assert_eq!(
+        after["hooks"]["BeforeTool"],
+        json!([theirs_in_gemini, ours])
+    );
+    let files = [CURSOR_HOOKS, EVERY_FILE[2]].map(|file| text(repo.path(), file));
+    assert_eq!(hooks_done(), [Written::Unchanged, Written::Unchanged]);
+    assert_eq!(
+        [CURSOR_HOOKS, EVERY_FILE[2]].map(|file| text(repo.path(), file)),
+        files
+    );
+    let unversioned = files[0].replace("\"version\":1,", "");
+    assert_ne!(unversioned, files[0]);
+    put(repo.path(), CURSOR_HOOKS, &unversioned);
+    assert_eq!(hooks_done(), [Written::Updated, Written::Unchanged]);
+    let after = serde_json::from_str::<Value>(&text(repo.path(), CURSOR_HOOKS)).unwrap();
+    assert_eq!(after["version"], 1);
+}
+
+#[test]
+fn hooks_that_are_no_list_leave_every_file_as_it_was() {
+    for (file, event) in [(CURSOR_HOOKS, "stop"), (EVERY_FILE[2], "AfterAgent")] {
+        let repo = repo();
+        let held = json!({"hooks": {event: {}}}).to_string();
+        put(repo.path(), file, &held);
+        let why = gbaa().write_mcp_json(repo.path()).unwrap_err().to_string();
+        assert!(
+            why.contains(&format!("hooks.{event} is not a list")),
+            "{why}"
+        );
+        assert_eq!(text(repo.path(), file), held);
+        assert!(!repo.path().join(MCP_JSON).exists());
+    }
 }
 
 #[test]

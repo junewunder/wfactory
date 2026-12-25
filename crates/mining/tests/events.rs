@@ -153,6 +153,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "hook.failed",
     "hook.orphans_not_adopted",
     "hook.standing_not_kept",
+    "hook.untold_not_kept",
     "hook.standing_unread",
     "hook.start_line_left_out",
     "issue.branch_held_elsewhere",

@@ -1,0 +1,434 @@
+{
+  "from": "https://cursor.com/docs/hooks, which leads to https://docs.grok.com/build/agents-window/hooks, read on 2026-12-25: written after its examples and field tables, recorded in no session. That page shows the input of the Shell tool only. It names an MCP server's tool MCP:<tool_name>, without the server, and shows no such call's input",
+  "moments": {
+    "session_starts": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "conversation_id": "s1",
+        "generation_id": "g1",
+        "model": "m",
+        "model_id": "m",
+        "model_params": [
+          {
+            "id": "effort",
+            "value": "max"
+          }
+        ],
+        "hook_event_name": "sessionStart",
+        "cursor_version": "1.7.2",
+        "workspace_roots": [
+          "/repo/sub"
+        ],
+        "user_email": null,
+        "transcript_path": null,
+        "session_id": "s1",
+        "is_background_agent": false,
+        "composer_mode": "agent"
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "SessionStart",
+        "source": "startup"
+      }
+    },
+    "prompt_sent": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "conversation_id": "s1",
+        "generation_id": "g1",
+        "model": "m",
+        "model_id": "m",
+        "model_params": [
+          {
+            "id": "effort",
+            "value": "max"
+          }
+        ],
+        "hook_event_name": "beforeSubmitPrompt",
+        "cursor_version": "1.7.2",
+        "workspace_roots": [
+          "/repo/sub"
+        ],
+        "user_email": null,
+        "transcript_path": null,
+        "prompt": "hello",
+        "attachments": []
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "hello"
+      }
+    },
+    "before_a_command": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "conversation_id": "s1",
+        "generation_id": "g1",
+        "model": "m",
+        "model_id": "m",
+        "model_params": [
+          {
+            "id": "effort",
+            "value": "max"
+          }
+        ],
+        "hook_event_name": "preToolUse",
+        "cursor_version": "1.7.2",
+        "workspace_roots": [
+          "/repo/sub"
+        ],
+        "user_email": null,
+        "transcript_path": null,
+        "agent_message": "Running it...",
+        "tool_name": "Shell",
+        "tool_input": {
+          "command": "false",
+          "working_directory": "/repo/sub"
+        },
+        "tool_use_id": "c1",
+        "cwd": "/repo"
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_use_id": "c1",
+        "tool_input": {
+          "command": "false",
+          "working_directory": "/repo/sub"
+        }
+      }
+    },
+    "before_an_edit": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "conversation_id": "s1",
+        "generation_id": "g1",
+        "model": "m",
+        "model_id": "m",
+        "model_params": [
+          {
+            "id": "effort",
+            "value": "max"
+          }
+        ],
+        "hook_event_name": "preToolUse",
+        "cursor_version": "1.7.2",
+        "workspace_roots": [
+          "/repo/sub"
+        ],
+        "user_email": null,
+        "transcript_path": null,
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "/repo/sub/src/a.rs"
+        },
+        "tool_use_id": "c2",
+        "cwd": "/repo/sub"
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "/repo/sub/src/a.rs"
+        },
+        "tool_use_id": "c2"
+      }
+    },
+    "before_one_of_wfs_tools": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "conversation_id": "s1",
+        "generation_id": "g1",
+        "model": "m",
+        "model_id": "m",
+        "model_params": [
+          {
+            "id": "effort",
+            "value": "max"
+          }
+        ],
+        "hook_event_name": "preToolUse",
+        "cursor_version": "1.7.2",
+        "workspace_roots": [
+          "/repo/sub"
+        ],
+        "user_email": null,
+        "transcript_path": null,
+        "agent_message": "Running it...",
+        "tool_name": "MCP:run_check",
+        "tool_input": {
+          "check": "c"
+        },
+        "tool_use_id": "c1",
+        "cwd": "/repo/sub"
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "MCP:run_check",
+        "tool_use_id": "c1",
+        "tool_input": {
+          "check": "c"
+        }
+      }
+    },
+    "after_a_command": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "conversation_id": "s1",
+        "generation_id": "g1",
+        "model": "m",
+        "model_id": "m",
+        "model_params": [
+          {
+            "id": "effort",
+            "value": "max"
+          }
+        ],
+        "hook_event_name": "postToolUse",
+        "cursor_version": "1.7.2",
+        "workspace_roots": [
+          "/repo/sub"
+        ],
+        "user_email": null,
+        "transcript_path": null,
+        "tool_output": "{\"exitCode\":0,\"stdout\":\"All tests passed\"}",
+        "duration": 5432,
+        "tool_name": "Shell",
+        "tool_input": {
+          "command": "false"
+        },
+        "tool_use_id": "c1",
+        "cwd": "/repo/sub"
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PostToolUse",
+        "tool_response": {
+          "exitCode": 0,
+          "stdout": "All tests passed"
+        },
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "false"
+        },
+        "tool_use_id": "c1"
+      }
+    },
+    "after_an_edit": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "conversation_id": "s1",
+        "generation_id": "g1",
+        "model": "m",
+        "model_id": "m",
+        "model_params": [
+          {
+            "id": "effort",
+            "value": "max"
+          }
+        ],
+        "hook_event_name": "postToolUse",
+        "cursor_version": "1.7.2",
+        "workspace_roots": [
+          "/repo/sub"
+        ],
+        "user_email": null,
+        "transcript_path": null,
+        "tool_output": "written",
+        "duration": 1,
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "/repo/sub/src/a.rs"
+        },
+        "tool_use_id": "c2",
+        "cwd": "/repo/sub"
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PostToolUse",
+        "tool_response": "written",
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "/repo/sub/src/a.rs"
+        },
+        "tool_use_id": "c2"
+      }
+    },
+    "after_a_failure": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "conversation_id": "s1",
+        "generation_id": "g1",
+        "model": "m",
+        "model_id": "m",
+        "model_params": [
+          {
+            "id": "effort",
+            "value": "max"
+          }
+        ],
+        "hook_event_name": "postToolUseFailure",
+        "cursor_version": "1.7.2",
+        "workspace_roots": [
+          "/repo/sub"
+        ],
+        "user_email": null,
+        "transcript_path": null,
+        "error_message": "Command timed out after 30s",
+        "failure_type": "timeout",
+        "duration": 5000,
+        "is_interrupt": false,
+        "tool_name": "Shell",
+        "tool_input": {
+          "command": "false"
+        },
+        "tool_use_id": "c1",
+        "cwd": "/repo/sub"
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "PostToolUseFailure",
+        "error": "Command timed out after 30s",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "false"
+        },
+        "tool_use_id": "c1"
+      }
+    },
+    "stops": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "conversation_id": "s1",
+        "generation_id": "g1",
+        "model": "m",
+        "model_id": "m",
+        "model_params": [
+          {
+            "id": "effort",
+            "value": "max"
+          }
+        ],
+        "hook_event_name": "stop",
+        "cursor_version": "1.7.2",
+        "workspace_roots": [
+          "/repo/sub"
+        ],
+        "user_email": null,
+        "transcript_path": null,
+        "status": "completed",
+        "loop_count": 0
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "Stop",
+        "stop_hook_active": false
+      }
+    },
+    "stops_again": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "conversation_id": "s1",
+        "generation_id": "g1",
+        "model": "m",
+        "model_id": "m",
+        "model_params": [
+          {
+            "id": "effort",
+            "value": "max"
+          }
+        ],
+        "hook_event_name": "stop",
+        "cursor_version": "1.7.2",
+        "workspace_roots": [
+          "/repo/sub"
+        ],
+        "user_email": null,
+        "transcript_path": null,
+        "status": "completed",
+        "loop_count": 1
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "Stop",
+        "stop_hook_active": true
+      }
+    },
+    "stopped_by_the_person": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "conversation_id": "s1",
+        "generation_id": "g1",
+        "model": "m",
+        "model_id": "m",
+        "model_params": [
+          {
+            "id": "effort",
+            "value": "max"
+          }
+        ],
+        "hook_event_name": "stop",
+        "cursor_version": "1.7.2",
+        "workspace_roots": [
+          "/repo/sub"
+        ],
+        "user_email": null,
+        "transcript_path": null,
+        "status": "aborted",
+        "loop_count": 0
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "Stop",
+        "stop_hook_active": true
+      }
+    },
+    "session_ends": {
+      "confirmed_by_a_real_session": false,
+      "input": {
+        "conversation_id": "s1",
+        "generation_id": "g1",
+        "model": "m",
+        "model_id": "m",
+        "model_params": [
+          {
+            "id": "effort",
+            "value": "max"
+          }
+        ],
+        "hook_event_name": "sessionEnd",
+        "cursor_version": "1.7.2",
+        "workspace_roots": [
+          "/repo/sub"
+        ],
+        "user_email": null,
+        "transcript_path": null,
+        "session_id": "s1",
+        "reason": "completed",
+        "duration_ms": 45000,
+        "is_background_agent": false,
+        "final_status": "completed"
+      },
+      "as_claude_code": {
+        "session_id": "s1",
+        "cwd": "/repo/sub",
+        "hook_event_name": "SessionEnd"
+      }
+    }
+  }
+}
