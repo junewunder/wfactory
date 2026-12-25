@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use anyhow::Context;
 use wf::Hand;
-use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
+use wf::guard::{
+    Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, WhatRan,
+};
 
 use self::places::{
     MOST_ENTRIES_READ, Protected, Search, place_removed, what_is_in, work_found_nowhere_else,
@@ -103,6 +105,17 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(names_what_it_would_remove),
         follows_commands: None,
+        after_the_call: Some(AfterTheCall::Tells(WhatRan {
+            happened: String::from(
+                "This may have removed the home folder, a checkout or work that is found nowhere else.",
+            ),
+            undo: String::from(
+                "git restore brings back files that were committed, and git worktree add a work tree that was removed. Tell the person at once what else was in there, since git has no copy of it.",
+            ),
+            next_time: String::from(
+                "Commit and push what a checkout holds before you remove it, and name the files or folders you mean, each by its own path.",
+            ),
+        })),
     }
 }
 

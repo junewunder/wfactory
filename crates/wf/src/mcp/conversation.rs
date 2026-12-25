@@ -13,7 +13,7 @@ pub struct CallNamingTheSession {
     pub line: String,
 }
 
-fn codex_thread_of(params: &Value) -> Option<&str> {
+pub(super) fn codex_thread_of(params: &Value) -> Option<&str> {
     params
         .pointer(CODEX_THREAD)
         .and_then(Value::as_str)

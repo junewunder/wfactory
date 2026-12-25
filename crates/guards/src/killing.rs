@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use os::System;
 use wf::Hand;
-use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
+use wf::guard::{
+    Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, WhatRan,
+};
 use wf::hook::App;
 
 use self::here::ThisMachine;
@@ -72,6 +74,17 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(names_what_it_would_hit),
         follows_commands: None,
+        after_the_call: Some(AfterTheCall::Tells(WhatRan {
+            happened: String::from(
+                "This may have ended the session itself, a job of wf's or a process of someone else's.",
+            ),
+            undo: String::from(
+                "A killed process does not come back. Find out what ended, start again what was the session's own, and tell the person of anything else.",
+            ),
+            next_time: String::from(
+                "See whose a process is with ps -o pid,ppid,lstart,args -p ID, and kill only the session's own, each by its id.",
+            ),
+        })),
     }
 }
 

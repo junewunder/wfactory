@@ -150,6 +150,7 @@ pub(crate) fn serving<'a>(
             ..Proving::default()
         },
         panics: super::ToolPanics::default(),
+        guards: super::GuardsHere::default(),
     }
 }
 

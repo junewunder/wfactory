@@ -41,6 +41,13 @@ pub(crate) const BROKE_EVENT: &str = "guard.broke";
 pub(crate) const WATCHED_CALL_ENDED_EVENT: &str = "guard.watched_call_ended";
 const SOFTENED: &str =
     "The call goes through: this guard would refuse it, but the factory has it only warn.";
+const RAN_ALREADY: &str =
+    "The app runs no hook of wf before a tool, so this is told after the call.";
+const UNDO_WHAT_CAN_BE: &str =
+    "Take back what it changed, as far as that can be done, and tell the person what cannot.";
+const TOLD_AFTER: &str = "told_after";
+const OF_A_CALL_STILL_TO_COME: [&str; 5] = ["would", "will", "refuse", "refuses", "refused"];
+const LETTERS_OF_A_CALL_SHOWN: usize = 100;
 const PASSES_AGAIN: &str = "Sent again, the same call passes.";
 pub(crate) const ALLOWS_ITSELF: &str = "allows-itself";
 const GIT_FOUND_NO_REPOSITORY: &str = "not a git repository";
@@ -58,6 +65,21 @@ pub struct Followed<'a> {
 
 pub type LooksAgain = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<Found>>;
 
+pub type LooksAfter = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<WhatRan>>;
+
+#[derive(Debug, Clone)]
+pub enum AfterTheCall {
+    Tells(WhatRan),
+    Looks(LooksAfter),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhatRan {
+    pub happened: String,
+    pub undo: String,
+    pub next_time: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Guard {
     pub name: String,
@@ -67,6 +89,7 @@ pub struct Guard {
     pub examples: Examples,
     pub looks_again: Option<LooksAgain>,
     pub follows_commands: Option<FollowsCommands>,
+    pub after_the_call: Option<AfterTheCall>,
 }
 
 #[derive(Debug, Clone)]
@@ -92,7 +115,7 @@ pub enum Answer {
 }
 
 impl Answer {
-    fn refuses(self) -> bool {
+    pub(crate) fn refuses(self) -> bool {
         match self {
             Answer::Refuse | Answer::RefuseOnce => true,
             Answer::Warn => false,
@@ -214,7 +237,7 @@ impl Example {
 impl<'a> Asked<'a> {
     fn of(event: &'a Event, answer_by: Option<Instant>) -> Option<Asked<'a>> {
         match &event.moment {
-            Moment::BeforeTool(call) => Some(Asked {
+            Moment::BeforeTool(call) | Moment::AfterTool { call, .. } => Some(Asked {
                 event,
                 call,
                 ran: OnceCell::new(),
@@ -413,9 +436,9 @@ fn unless_it_panics<T>(run: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Resul
     caught(run).unwrap_or_else(|panicked| Err(anyhow::anyhow!("it panicked: {}", panicked.words)))
 }
 
-fn nothing_where_there_is_no_repository(
-    found: anyhow::Result<Option<Found>>,
-) -> anyhow::Result<Option<Found>> {
+fn nothing_where_there_is_no_repository<T>(
+    found: anyhow::Result<Option<T>>,
+) -> anyhow::Result<Option<T>> {
     found.or_else(|error| {
         let asked_git_elsewhere = format!("{error:#}").contains(GIT_FOUND_NO_REPOSITORY);
         if asked_git_elsewhere {
@@ -426,15 +449,48 @@ fn nothing_where_there_is_no_repository(
     })
 }
 
+struct Spoken {
+    found: Found,
+    undo: Option<String>,
+}
+
+impl From<Found> for Spoken {
+    fn from(found: Found) -> Spoken {
+        Spoken { found, undo: None }
+    }
+}
+
+impl From<WhatRan> for Spoken {
+    fn from(ran: WhatRan) -> Spoken {
+        Spoken {
+            found: Found {
+                answer: Answer::Warn,
+                advice: Advice {
+                    reason: ran.happened,
+                    instead: ran.next_time,
+                },
+            },
+            undo: Some(ran.undo),
+        }
+    }
+}
+
 struct Fired<'g> {
     guard: &'g Guard,
     found: Found,
+    undo: Option<String>,
     would_refuse_unsoftened: bool,
 }
 
 impl Fired<'_> {
     fn refuses(&self) -> bool {
         self.found.answer.refuses()
+    }
+
+    fn words_after_the_call(&self) -> String {
+        let Advice { reason, instead } = &self.found.advice;
+        let undo = self.undo.as_deref().unwrap_or(UNDO_WHAT_CAN_BE);
+        format!("{reason}\nTo undo it: {undo}\nNext time: {instead}")
     }
 
     fn words(&self, call_goes_through: bool) -> String {
@@ -453,6 +509,16 @@ fn words_kept(event: &Event, state_dir: &Path) -> Option<String> {
     Asked::of(event, None)
         .and_then(|asked| asked.in_words())
         .filter(|_| lane::forgotten_on_request(state_dir, &event.session).is_none())
+}
+
+fn in_short(words: &str) -> String {
+    let mut lines = words.trim().lines();
+    let first = lines.next().unwrap_or_default();
+    let mut short: String = first.chars().take(LETTERS_OF_A_CALL_SHOWN).collect();
+    if short.len() < first.len() || lines.next().is_some() {
+        short.push('…');
+    }
+    short
 }
 
 fn how_a_person_allows(code: &str, factory: &str) -> String {
@@ -512,6 +578,17 @@ pub(crate) fn that_only_a_person_allows(programs: &[&str]) -> Guard {
         },
         looks_again: None,
         follows_commands: None,
+        after_the_call: Some(AfterTheCall::Tells(WhatRan {
+            happened: String::from(
+                "This may have let a stopped call through or had a guard only watch, which only a person does, never the session itself.",
+            ),
+            undo: String::from(
+                "Tell the person that the session did this by itself, and leave any call it lets through alone until they answer.",
+            ),
+            next_time: String::from(
+                "Ask the person to type this command in a terminal of their own.",
+            ),
+        })),
     }
 }
 
@@ -544,7 +621,7 @@ pub(crate) struct Judged<'g> {
 
 pub(crate) struct Judging<'g> {
     guards: &'g [InForce],
-    asking: Asking<Option<Found>>,
+    asking: Asking<Option<Spoken>>,
     limit: Duration,
 }
 
@@ -562,14 +639,45 @@ impl<'g> Judging<'g> {
             Moment::BeforeTool(_) => guards,
             _ => &[],
         };
+        Judging::asks(guards, limit, |guard, answer_by| {
+            let (event, look_again) = (Arc::clone(event), look_again.clone());
+            Box::new(move || {
+                Ok(guard
+                    .finds(&event, answer_by, look_again)?
+                    .map(Spoken::from))
+            })
+        })
+    }
+
+    pub(crate) fn of_a_call_that_ran<L>(
+        guards: &'g [InForce],
+        event: &Arc<Event>,
+        look_after: L,
+        limit: Duration,
+    ) -> Judging<'g>
+    where
+        L: Fn(LooksAfter, &Asked<'_>) -> anyhow::Result<Option<WhatRan>> + Clone + Send + 'static,
+    {
+        Judging::asks(guards, limit, |guard, answer_by| {
+            let (event, look_after) = (Arc::clone(event), look_after.clone());
+            Box::new(move || {
+                let ran = guard.finds_what_ran(&event, answer_by, look_after)?;
+                Ok(ran.map(Spoken::from))
+            })
+        })
+    }
+
+    fn asks(
+        guards: &'g [InForce],
+        limit: Duration,
+        ask: impl Fn(Guard, Instant) -> Ask<Option<Spoken>>,
+    ) -> Judging<'g> {
         let answer_by = os::call_began() + limit;
         let asked = guards.iter().map(|InForce { guard, .. }| {
-            let name = guard.name.clone();
-            let (guard, event, look_again) = (guard.clone(), Arc::clone(event), look_again.clone());
-            let ask: Ask<Option<Found>> = Box::new(move || {
-                nothing_where_there_is_no_repository(guard.finds(&event, answer_by, look_again))
-            });
-            (name, ask)
+            let looks = ask(guard.clone(), answer_by);
+            let ask: Ask<Option<Spoken>> =
+                Box::new(move || nothing_where_there_is_no_repository(looks()));
+            (guard.name.clone(), ask)
         });
         Judging {
             guards,
@@ -589,12 +697,15 @@ impl<'g> Judging<'g> {
         for (InForce { guard, way }, said) in self.guards.iter().zip(self.asking.said()) {
             match said.answer {
                 Ok(None) => {}
-                Ok(Some(found)) if *way == Way::Watching => judged.watching.push(Fired {
-                    guard,
-                    found,
-                    would_refuse_unsoftened: false,
-                }),
-                Ok(Some(mut found)) => {
+                Ok(Some(Spoken { found, undo })) if *way == Way::Watching => {
+                    judged.watching.push(Fired {
+                        guard,
+                        found,
+                        undo,
+                        would_refuse_unsoftened: false,
+                    });
+                }
+                Ok(Some(Spoken { mut found, undo })) => {
                     let would_refuse_unsoftened = *way == Way::Softened && found.answer.refuses();
                     if would_refuse_unsoftened {
                         found.answer = Answer::Warn;
@@ -602,6 +713,7 @@ impl<'g> Judging<'g> {
                     judged.fired.push(Fired {
                         guard,
                         found,
+                        undo,
                         would_refuse_unsoftened,
                     });
                 }
@@ -703,10 +815,29 @@ impl Judged<'_> {
         }
     }
 
+    pub(crate) fn told_after(&self, event: &Event) -> hook::Answer {
+        if self.fired.is_empty() {
+            return hook::Answer::Nothing;
+        }
+        let ran = Asked::of(event, None)
+            .map(|asked| {
+                asked
+                    .in_words()
+                    .unwrap_or_else(|| asked.call().tool.clone())
+            })
+            .unwrap_or_default();
+        let ran = format!("This ran: `{}`. {RAN_ALREADY}", in_short(&ran));
+        let words: Vec<String> = std::iter::once(ran)
+            .chain(self.fired.iter().map(Fired::words_after_the_call))
+            .collect();
+        hook::Answer::ForAgent(words.join("\n\n"))
+    }
+
     pub(crate) fn log(
         &self,
         event: &Event,
         settled: &Settled,
+        ran_already: bool,
         watched: Option<&WatchedCall>,
         state_dir: &Path,
     ) {
@@ -725,7 +856,11 @@ impl Judged<'_> {
         let heard = self.heard(settled).map(|fired| (fired, None));
         let watching = self.watching.iter().map(|fired| (fired, watched));
         for (Fired { guard, found, .. }, watched) in heard.chain(watching) {
-            let answer: &str = found.answer.into();
+            let answer: &str = match watched {
+                Some(_) if ran_already => guard.answer.into(),
+                None if ran_already => TOLD_AFTER,
+                _ => found.answer.into(),
+            };
             tracing::info!(
                 name: "guard.fired",
                 guard = guard.name,
@@ -813,6 +948,43 @@ impl Guard {
         })
     }
 
+    fn finds_what_ran(
+        self,
+        event: &Event,
+        answer_by: Instant,
+        look_after: impl Fn(LooksAfter, &Asked<'_>) -> anyhow::Result<Option<WhatRan>>,
+    ) -> anyhow::Result<Option<WhatRan>> {
+        if let Some(AfterTheCall::Looks(looks)) = self.after_the_call {
+            return match Asked::of(event, Some(answer_by)) {
+                Some(asked) if self.stops.matches(&asked)? => look_after(looks, &asked),
+                _ => Ok(None),
+            };
+        }
+        let matches_by_its_words = Asked::of(event, None)
+            .map(|asked| self.stops.matches(&asked))
+            .transpose()?
+            .unwrap_or(false);
+        if !matches_by_its_words {
+            return Ok(None);
+        }
+        if let Some(AfterTheCall::Tells(ran)) = self.after_the_call {
+            return Ok(Some(ran));
+        }
+        let Advice { reason, instead } = self.advice;
+        Ok(Some(WhatRan {
+            happened: if self.looks_again.is_some() {
+                format!(
+                    "This may be what the guard {} looks for before such a call. What it says of one: {reason}",
+                    self.name
+                )
+            } else {
+                reason
+            },
+            undo: String::from(UNDO_WHAT_CAN_BE),
+            next_time: instead,
+        }))
+    }
+
     pub fn matches_example(&self, example: &Example) -> anyhow::Result<bool> {
         let event = example.event();
         unless_it_panics(|| {
@@ -835,8 +1007,37 @@ impl Guard {
                 "what works in place of the call, for a session that cannot allow it",
             ),
         ];
+        let ran = match &self.after_the_call {
+            Some(AfterTheCall::Tells(ran)) => Some(ran),
+            _ => None,
+        };
+        let blanks_after = ran.into_iter().flat_map(|ran| {
+            [
+                (
+                    &ran.happened,
+                    "happened",
+                    "what the call did or may have done",
+                ),
+                (&ran.undo, "undo", "how to take the call back"),
+                (
+                    &ran.next_time,
+                    "next_time",
+                    "what works in place of the call",
+                ),
+            ]
+        });
+        let still_to_come = ran.into_iter().filter_map(|ran| {
+            let word = ran
+                .happened
+                .split(|letter: char| !letter.is_alphanumeric())
+                .find(|word| OF_A_CALL_STILL_TO_COME.contains(&word.to_lowercase().as_str()))?;
+            Some(format!(
+                "the guard {name:?} says {word:?} in after_the_call.happened, though the call has run: say what it did or may have done"
+            ))
+        });
         let blanks = blanks
             .into_iter()
+            .chain(blanks_after)
             .filter(|(text, ..)| text.trim().is_empty())
             .map(|(_, field, says)| format!("the guard {name:?} has no {field}: give it {says}"));
         let Examples {
@@ -865,7 +1066,11 @@ impl Guard {
                 )),
                 Err(error) => Some(format!("the guard {name:?} fails on {example:?}: {error:#}")),
             });
-        blanks.chain(none).chain(wrong).collect()
+        blanks
+            .chain(still_to_come)
+            .chain(none)
+            .chain(wrong)
+            .collect()
     }
 }
 

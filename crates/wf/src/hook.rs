@@ -16,6 +16,7 @@ pub(crate) mod standing;
 pub(crate) mod state_not_opened;
 pub(crate) mod still_held;
 pub(crate) mod told;
+pub(crate) mod tools_heard;
 pub(crate) mod unread;
 pub(crate) mod untold;
 pub(crate) mod which_build;

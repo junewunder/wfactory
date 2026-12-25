@@ -19,7 +19,7 @@ use crate::guard::refusals::Settled;
 use crate::guard::standing::{self, Standings as GuardStandings, Tried};
 use crate::guard::ways::{self, MainsCode, Ways};
 use crate::guard::{
-    self, Asked as AskedOf, Guard, Judging, LooksAgain, Pack, ToLog, watched_calls,
+    self, Asked as AskedOf, Guard, Judging, LooksAfter, LooksAgain, Pack, ToLog, watched_calls,
 };
 use crate::hook::branch_news::{self, BRANCH_NEWS, Work};
 use crate::hook::checked_line;
@@ -30,6 +30,7 @@ use crate::hook::reply::Reply;
 use crate::hook::standing::Standings;
 use crate::hook::state_not_opened;
 use crate::hook::still_held;
+use crate::hook::tools_heard;
 use crate::hook::unread::why_unread;
 use crate::hook::untold;
 use crate::hook::which_build::{self, Hands};
@@ -257,7 +258,9 @@ impl Factory {
         let event = Arc::new(event);
         let named = self.issues_to_tell_of(&event);
         let to_look_in = StateDir::given_as(global.state_dir.as_deref());
-        let input_of = event.input_before_a_tool();
+        let ran_already = !self.guards().is_empty()
+            && tools_heard::hears_of_a_call_only_after_it(&event, &to_look_in);
+        let input_of = event.input_judged(ran_already);
         let starts = matches!(event.moment, Moment::SessionStarts(_));
         let (guard_standings, ways, ends_a_way) = (input_of.is_some() || starts)
             .then(|| to_look_in.find().ok())
@@ -270,8 +273,13 @@ impl Factory {
             })
             .unwrap_or_default();
         let mut guards = self.guards_and_the_one_on_allowing(&ways);
+        let not_noted = if guards.is_empty() {
+            None
+        } else {
+            tools_heard::note(&event, &to_look_in, crate::now()).err()
+        };
         guards.retain(|held| !guard_standings.leaves_out(&held.guard.name, crate::now()));
-        let judging = self.judge(&guards, &event, global, limit);
+        let judging = self.judge(&guards, (&event, ran_already), global, limit);
         let judged = LazyCell::new(move || judging.judged());
         let tried = LazyCell::new(|| judged.tried(input_of));
         let standings_stay = || guard_standings.has_nothing_to_learn_from(&tried, crate::now());
@@ -331,6 +339,9 @@ impl Factory {
             if let Err(error) = adopted {
                 tracing::warn!(name: "hook.orphans_not_adopted", %error, "hook.orphans_not_adopted");
             }
+            if let Some(error) = not_noted {
+                tracing::warn!(name: "hook.tool_heard_not_kept", error = format!("{error:#}"), "hook.tool_heard_not_kept");
+            }
             let standings = Standings::of(state_dir, &event);
             let left_out = standings.left_out();
             let asked: Vec<&Hooked> = concerned
@@ -360,10 +371,15 @@ impl Factory {
             let told_at_the_start = start_text
                 .iter()
                 .map(|told| Answer::ForAgent(told.text.clone()));
-            let settled = if somebody_may_be_there {
+            let settled = if somebody_may_be_there && !ran_already {
                 judged.settled(&event, state_dir, clock())
             } else {
                 Settled::default()
+            };
+            let of_the_guards = if ran_already {
+                judged.told_after(&event)
+            } else {
+                judged.answer(&settled, &self.name)
             };
             let build = self.install().ok().map(|install| install.build_words());
             let warned = warning.as_ref().and_then(|warning| {
@@ -371,7 +387,7 @@ impl Factory {
                     state_not_opened::text(not_opened, &self.name, build.as_deref())
                 })
             });
-            let answers: Vec<Answer> = std::iter::once(judged.answer(&settled, &self.name))
+            let answers: Vec<Answer> = std::iter::once(of_the_guards)
                 .chain(warned.clone())
                 .chain(told_at_the_start)
                 .chain(hearing.answers())
@@ -380,9 +396,13 @@ impl Factory {
             let is_refused = answers
                 .iter()
                 .any(|answer| matches!(answer, Answer::Refusal(_)));
-            let watched = judged.watched_call(is_refused, clock());
+            let watched = judged.watched_call(is_refused && !ran_already, clock());
             if let Some(watched) = watched.as_ref().filter(|watched| watched.may_run()) {
-                watched_calls::begins(&watched.id, &event, state_dir, clock());
+                if ran_already {
+                    watched_calls::ended_already(&watched.id, &event);
+                } else {
+                    watched_calls::begins(&watched.id, &event, state_dir, clock());
+                }
             }
             reply.give_once(&told.lines());
             if let Some((warning, said)) = warning.as_ref().zip(warned.as_ref()) {
@@ -402,7 +422,7 @@ impl Factory {
             if let Some(start_text) = &start_text {
                 log_start_text(start_text);
             }
-            judged.log(&event, &settled, watched.as_ref(), state_dir);
+            judged.log(&event, &settled, ran_already, watched.as_ref(), state_dir);
             if let Some((app, Err(why))) = &tried.input_of {
                 log_unread(*app, why);
             }
@@ -491,16 +511,23 @@ impl Factory {
     fn judge<'g>(
         &self,
         guards: &'g [InForce],
-        event: &Arc<Event>,
+        (event, ran_already): (&Arc<Event>, bool),
         global: &Global,
         limit: Duration,
     ) -> Judging<'g> {
         let given = global.state_dir.clone();
         let surroundings = self.surroundings();
-        let look_again = move |looks: LooksAgain, asked: &AskedOf<'_>| {
+        let surroundings = move || {
             let state_dir = crate::logging::state_dir(given.as_deref())?;
-            looks(asked, &surroundings(state_dir).hand())
+            anyhow::Ok(surroundings(state_dir))
         };
+        if ran_already {
+            let look_after =
+                move |looks: LooksAfter, asked: &AskedOf<'_>| looks(asked, &surroundings()?.hand());
+            return Judging::of_a_call_that_ran(guards, event, look_after, limit);
+        }
+        let look_again =
+            move |looks: LooksAgain, asked: &AskedOf<'_>| looks(asked, &surroundings()?.hand());
         Judging::all_at_once(guards, event, look_again, limit)
     }
 

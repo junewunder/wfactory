@@ -406,7 +406,7 @@ fn a_session_someone_opened_is_told_the_tool_and_target_and_its_refusal_logs_no_
         format!("cd {tree} && cargo test -p lane --test pull_request_lands 2>&1 | tail -20");
     let said = refused_in(&state, None, &command);
     assert!(
-        said.starts_with("Nothing of this call has run")
+        said.contains("Nothing of this call has run")
             && said.contains("start_job (mcp__wf__start_job) with name test and target -p lane --test pull_request_lands,"),
         "{said}"
     );

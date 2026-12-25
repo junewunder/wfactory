@@ -19,6 +19,7 @@ fn guard(name: &str, answer: Answer, stops: Pattern) -> Guard {
         },
         looks_again: None,
         follows_commands: None,
+        after_the_call: None,
     }
 }
 
@@ -539,4 +540,60 @@ fn the_guard_on_allowing_is_right_about_its_own_examples_under_every_name_of_the
     let guard = that_only_a_person_allows(&["papers", "harness"]);
     let by_its_binary = Example::runs("target/debug/harness guards allow k7qmx");
     assert!(guard.matches_example(&by_its_binary).unwrap());
+}
+
+fn told_after(guard: Guard, command: &str) -> Option<WhatRan> {
+    let event = Example::runs(command).event();
+    let Moment::BeforeTool(call) = event.moment else {
+        panic!("an example is a call to come");
+    };
+    let event = Event {
+        moment: Moment::AfterTool {
+            call,
+            ended: hook::Ended::Answered(serde_json::Value::Null),
+        },
+        ..event
+    };
+    guard
+        .finds_what_ran(&event, os::call_began() + LONG_ENOUGH, |_, _| Ok(None))
+        .unwrap()
+}
+
+#[test]
+fn a_call_that_ran_is_judged_without_the_look_at_the_state_before_it() {
+    let looks = Guard {
+        looks_again: Some(|_, _| panic!("it looked for the state before the call")),
+        ..guard("looks", Answer::Refuse, runs("fold", &[]))
+    };
+    let told = told_after(looks.clone(), "fold").unwrap();
+    assert!(
+        told.happened
+            .starts_with("This may be what the guard looks"),
+        "{told:?}"
+    );
+    assert_eq!(told.undo, UNDO_WHAT_CAN_BE);
+    assert_eq!(told_after(looks, "echo fold"), None);
+}
+
+#[test]
+fn a_guard_that_speaks_of_a_call_to_come_after_it_ran_is_at_fault() {
+    let after = |happened: &str| {
+        let mut one = guard("folds", Answer::Refuse, runs("fold", &[]));
+        one.examples = Examples {
+            stopped: vec![Example::runs("fold")],
+            let_through: vec![Example::runs("ls")],
+        };
+        one.after_the_call = Some(AfterTheCall::Tells(WhatRan {
+            happened: happened.to_owned(),
+            undo: String::from("Unfold it."),
+            next_time: String::from("Roll it."),
+        }));
+        faults(&[one])
+    };
+    assert_eq!(after("This may have torn the paper."), [""; 0]);
+    let wrong = after("This would tear the paper.");
+    assert!(
+        wrong.len() == 1 && wrong[0].contains("say what it did or may have done"),
+        "{wrong:?}"
+    );
 }

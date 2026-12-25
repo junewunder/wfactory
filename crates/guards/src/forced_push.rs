@@ -4,7 +4,10 @@ mod judged;
 mod words;
 
 use wf::Hand;
-use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, LooksAgain, Pattern};
+use wf::guard::{
+    Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, LooksAgain, Pattern,
+    WhatRan,
+};
 
 use self::judged::{Refuses, is_set_to_force, judged, readings};
 use self::words::PushWords;
@@ -12,6 +15,7 @@ use self::words::PushWords;
 pub fn guard() -> Guard {
     guard_that(
         "This forced push could drop commits that someone else pushed.",
+        "This push may have overwritten or deleted a branch, and with it commits that someone else pushed.",
         refuses_what_could_drop_commits,
     )
 }
@@ -19,11 +23,12 @@ pub fn guard() -> Guard {
 pub fn every_forced_push() -> Guard {
     guard_that(
         "This repository allows no forced push.",
+        "This push may have overwritten or deleted a branch, and this repository allows no forced push.",
         refuses_every_forced_push,
     )
 }
 
-fn guard_that(reason: &str, looks_again: LooksAgain) -> Guard {
+fn guard_that(reason: &str, happened: &str, looks_again: LooksAgain) -> Guard {
     Guard {
         name: String::from("forced-push"),
         stops: Pattern::Where(may_overwrite_or_delete),
@@ -65,6 +70,15 @@ fn guard_that(reason: &str, looks_again: LooksAgain) -> Guard {
         },
         looks_again: Some(looks_again),
         follows_commands: None,
+        after_the_call: Some(AfterTheCall::Tells(WhatRan {
+            happened: happened.to_owned(),
+            undo: String::from(
+                "git reflog show origin/BRANCH may still list the commit the branch was at. Tell the person what was overwritten or deleted, and push that commit back only if they agree.",
+            ),
+            next_time: String::from(
+                "Fetch the branch, merge what it brings and push without force.",
+            ),
+        })),
     }
 }
 

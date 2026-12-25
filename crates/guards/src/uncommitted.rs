@@ -7,9 +7,11 @@ use std::time::Duration;
 use anyhow::Context;
 use jiff::Timestamp;
 use wf::Hand;
-use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
+use wf::guard::{
+    Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, WhatRan,
+};
 use wf::report::shell::git::{Act, Does, what_git_would_do};
-use wf::report::shell::{Ran, WHERE_THE_CHECKOUT_BEGINS, in_the_checkout_around};
+use wf::report::shell::{Ran, RanIn, WHERE_THE_CHECKOUT_BEGINS, in_the_checkout_around};
 
 use crate::git::{Git, fields, path_of};
 use crate::git_words::subcommand;
@@ -87,6 +89,7 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(copies_what_is_lost),
         follows_commands: None,
+        after_the_call: Some(AfterTheCall::Looks(says_what_it_may_have_discarded)),
     }
 }
 
@@ -260,6 +263,52 @@ fn may_discard(asked: &Asked<'_>) -> bool {
         .ran()
         .iter()
         .any(|ran| ran.program == "git" && discards(ran) != Discards::Never)
+}
+
+fn says_what_it_may_have_discarded(
+    asked: &Asked<'_>,
+    _: &Hand<'_, ()>,
+) -> anyhow::Result<Option<WhatRan>> {
+    let mut may_have_discarded = false;
+    for found in asked.ran_in_folders() {
+        may_have_discarded |= found.ran.program == "git"
+            && match discards(&found.ran) {
+                Discards::Never => false,
+                Discards::Always => true,
+                Discards::Perhaps => was_about_files(&found)?,
+            };
+    }
+    Ok(may_have_discarded.then(|| WhatRan {
+        happened: String::from(
+            "This git command may have discarded uncommitted work, and wf made no copy of it.",
+        ),
+        undo: String::from(
+            "What was once staged can still be found with git fsck --lost-found. Tell the person which other changes are gone.",
+        ),
+        next_time: String::from(
+            "Look with git status first, and commit what is to be kept or copy it elsewhere.",
+        ),
+    }))
+}
+
+fn was_about_files(found: &RanIn) -> anyhow::Result<bool> {
+    let Some(folder) = &found.folder else {
+        return Ok(true);
+    };
+    let only_the_shell_knows = found
+        .ran
+        .args
+        .iter()
+        .any(|arg| arg.contains(FILLED_IN_BY_THE_SHELL));
+    if only_the_shell_knows || may_have(&found.ran, |flags| flags.long("--pathspec-from")) {
+        return Ok(true);
+    }
+    let does = what_git_would_do(&found.ran, folder)?.map(|call| call.does);
+    Ok(match does {
+        Some(Does::Acts(acts)) => acts.iter().any(|act| matches!(act, Act::Discards { .. })),
+        Some(Does::Unknown) => found.ran.args != found.ran.args_as_sh_splits_them,
+        _ => false,
+    })
 }
 
 fn copies_what_is_lost(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<Option<Found>> {

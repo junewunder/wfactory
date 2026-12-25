@@ -5,15 +5,16 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Deserialize;
 use wf::anyhow::{self, Context};
-use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
+use wf::guard::{
+    Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, WhatRan,
+};
 use wf::report::shell::{Placed, Variables, is_complete, pipelines, placed, words_that_run};
 use wf::{Hand, JobTarget, SignedDuration};
 
 use self::opened::Opened;
 use crate::{cargo_jobs, check, chosen_tests, test_target};
 
-const CANNOT_WAIT: &str =
-    "Nothing of this call has run: a heavy command in it cannot wait for memory in the shell.";
+const CANNOT_WAIT: &str = "A heavy command in this call cannot wait for memory in the shell.";
 pub const LONGEST_LOOK: SignedDuration = SignedDuration::from_secs(50);
 const ROOM_WAIT: &str = "8h";
 const FOR_GIT_AND_CARGO: u64 = 20;
@@ -68,6 +69,7 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(what_the_session_was_offered),
         follows_commands: None,
+        after_the_call: Some(AfterTheCall::Looks(says_what_was_offered)),
     }
 }
 
@@ -111,6 +113,39 @@ fn what_the_session_was_offered(
     asked: &Asked<'_>,
     hand: &Hand<'_, ()>,
 ) -> anyhow::Result<Option<Found>> {
+    Ok(
+        offered_in_its_place(asked, hand)?.map(|(instead, call)| Found {
+            answer: Answer::Refuse,
+            advice: Advice {
+                reason: String::from(instead.covers.why_not_in_the_shell()),
+                instead: format!(
+                    "Nothing of this call has run. {}",
+                    instead.in_its_place(&call)
+                ),
+            },
+        }),
+    )
+}
+
+fn says_what_was_offered(
+    asked: &Asked<'_>,
+    hand: &Hand<'_, ()>,
+) -> anyhow::Result<Option<WhatRan>> {
+    Ok(
+        offered_in_its_place(asked, hand)?.map(|(instead, call)| WhatRan {
+            happened: String::from(instead.covers.why_not_in_the_shell()),
+            undo: String::from(
+                "If it still runs, stop it and start it again as next time. If it has ended, there is nothing to undo.",
+            ),
+            next_time: instead.in_its_place(&call),
+        }),
+    )
+}
+
+fn offered_in_its_place(
+    asked: &Asked<'_>,
+    hand: &Hand<'_, ()>,
+) -> anyhow::Result<Option<(Instead, String)>> {
     let Ok(root) = hand.root() else {
         return Ok(None);
     };
@@ -135,10 +170,8 @@ fn what_the_session_was_offered(
     };
     found
         .map(|(instead, call)| {
-            Ok(Found {
-                answer: Answer::Refuse,
-                advice: instead.advice(&call.in_words(&instead, hand.state_dir())?),
-            })
+            let call = call.in_words(&instead, hand.state_dir())?;
+            Ok((instead, call))
         })
         .transpose()
 }
@@ -296,21 +329,24 @@ impl Instead {
         ))
     }
 
-    fn advice(&self, call: &str) -> Advice {
+    fn in_its_place(&self, call: &str) -> String {
         match self.covers {
-            Covers::TheSame => Advice {
-                reason: String::from(CANNOT_WAIT),
-                instead: format!("Instead, {call}, which runs this same command."),
-            },
-            Covers::AllButTheTests => Advice {
-                reason: String::from(
-                    "Nothing of this call has run: this unit is handed over after the tests you choose, and the whole check runs only at the merge.",
-                ),
-                instead: format!(
-                    "For the lints and Clippy, {call}. Run the tests your change can break with start_job, and name them with {}.",
-                    chosen_tests::TOOL
-                ),
-            },
+            Covers::TheSame => format!("Instead, {call}, which runs this same command."),
+            Covers::AllButTheTests => format!(
+                "For the lints and Clippy, {call}. Run the tests your change can break with start_job, and name them with {}.",
+                chosen_tests::TOOL
+            ),
+        }
+    }
+}
+
+impl Covers {
+    fn why_not_in_the_shell(&self) -> &'static str {
+        match self {
+            Covers::TheSame => CANNOT_WAIT,
+            Covers::AllButTheTests => {
+                "This unit is handed over after the tests you choose, and the whole check runs only at the merge."
+            }
         }
     }
 }
@@ -398,7 +434,7 @@ mod tests {
             .find_map(|command| instead(&offered, &command.words, &test_target::job_target(), here))
             .map(|instead| {
                 let call = Call::Tool.in_words(&instead, Path::new("/state")).unwrap();
-                instead.advice(&call).instead
+                instead.in_its_place(&call)
             })
     }
 

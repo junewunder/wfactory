@@ -10,6 +10,7 @@ const CLEARS_THE_TREE_AFTER_A_STASH: &str = "reset: moving to HEAD";
 const LEAVES_A_BRANCH: &str = "checkout: moving from ";
 const LONGEST_CLEARING_SECONDS: i64 = 10;
 const FILE_CLOCK_MAY_LAG_SECONDS: i64 = 1;
+const HOLDS_THE_UNTRACKED: &str = "^3";
 const BETWEEN_PARTS: char = '\u{1f}';
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,8 +22,16 @@ pub enum On {
 
 #[derive(Debug, Clone)]
 pub struct Entry {
+    pub id: String,
+    pub says: String,
     pub at: i64,
     pub on: On,
+    pub made_in: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Taken {
+    pub says: String,
     pub made_in: Option<PathBuf>,
 }
 
@@ -60,9 +69,33 @@ pub fn entries(here: &Path) -> anyhow::Result<Vec<Entry>> {
                 made_in: maker(here, &entry, &on, &trees)?.map(|tree| tree.path.clone()),
                 at: entry.at,
                 on,
+                id: entry.to,
+                says: entry.says,
             })
         })
         .collect()
+}
+
+pub fn taken(here: &Path, id: &str) -> anyhow::Result<Option<Taken>> {
+    let asked = [
+        "show",
+        "--no-show-signature",
+        "--no-patch",
+        "--date=raw",
+        "--format=%H%x1f%P%x1fcommitted@{%cd}%x1f%s",
+        id,
+        "--",
+    ];
+    let answer = Git::new(here, &asked).text()?;
+    let Some(entry) = read_move(answer.as_bytes()) else {
+        return Ok(None);
+    };
+    let trees = trees(here)?;
+    let made_in = maker(here, &entry, &said_in(&entry.says), &trees)?.map(|tree| tree.path.clone());
+    Ok(Some(Taken {
+        says: entry.says,
+        made_in,
+    }))
 }
 
 fn moves_of(tree: &Path, of: &str) -> anyhow::Result<Vec<Move>> {
@@ -137,15 +170,33 @@ fn said_in(message: &str) -> On {
     }
 }
 
-fn files_put_away(here: &Path, entry: &Move) -> anyhow::Result<Vec<PathBuf>> {
+pub fn every_file_in(here: &Path, entry: &Entry) -> anyhow::Result<Vec<PathBuf>> {
+    let mut files = files_put_away(here, &format!("{}^1", entry.id), &entry.id)?;
+    let untracked = format!("{}{HOLDS_THE_UNTRACKED}", entry.id);
+    let any = Git::new(here, &["rev-parse", "--verify", "--quiet", &untracked]);
+    if any.bytes_or_none_at_exit_1()?.is_some() {
+        let asked = [
+            "ls-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            "--full-tree",
+            &untracked,
+        ];
+        files.extend(fields(&Git::new(here, &asked).bytes()?).map(path_of));
+    }
+    Ok(files)
+}
+
+fn files_put_away(here: &Path, base: &str, entry: &str) -> anyhow::Result<Vec<PathBuf>> {
     let asked = [
         "diff-tree",
         "-r",
         "-z",
         "--name-only",
         "--no-renames",
-        &entry.parent,
-        &entry.to,
+        base,
+        entry,
     ];
     let answer = Git::new(here, &asked).bytes()?;
     Ok(fields(&answer).map(path_of).collect())
@@ -179,7 +230,7 @@ fn maker<'t>(
     if possible.is_empty() {
         return Ok(None);
     }
-    let files = files_put_away(here, entry)?;
+    let files = files_put_away(here, &entry.parent, &entry.to)?;
     let cleared: Vec<(i64, &Tree)> = possible
         .into_iter()
         .filter_map(|tree| Some((tree.cleared_after(entry, &files)?, tree)))

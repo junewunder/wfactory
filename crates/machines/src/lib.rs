@@ -124,6 +124,7 @@ machines! {
     pub mod guard_refusal;
     pub mod guard_standing;
     pub mod guard_way;
+    pub mod guards_watch;
     pub mod opened_session;
     pub mod tools_watch;
     pub mod tool_panics;
