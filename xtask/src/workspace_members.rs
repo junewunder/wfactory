@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use super::feature_lint::HOLDS_THE_FEATURES;
 use super::test_run::build::Workspace;
 
 const MEMBER_PARENTS: [&str; 2] = ["crates", "examples"];
@@ -95,6 +96,22 @@ fn this_workspace_members() -> String {
 fn every_directory_under_crates_and_examples_is_a_member() {
     let found = violations(&super::workspace_root().unwrap());
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn the_reader_of_wf_toml_needs_no_other_crate_of_the_workspace() {
+    let workspace = Workspace::of(&super::workspace_root().unwrap()).unwrap();
+    let crates = workspace.root.join("crates");
+    let holds_the_features = crates.join(HOLDS_THE_FEATURES).join("Cargo.toml");
+    let refused: Vec<&PathBuf> = workspace.needs[&crates.join("harness-file/Cargo.toml")]
+        .iter()
+        .map(|needed| &needed.manifest)
+        .filter(|manifest| **manifest != holds_the_features)
+        .collect();
+    assert!(
+        refused.is_empty(),
+        "crates/harness-file only turns text into values: move what needs another crate into the caller, and take the dependency out of its Cargo.toml: {refused:?}"
+    );
 }
 
 #[test]
