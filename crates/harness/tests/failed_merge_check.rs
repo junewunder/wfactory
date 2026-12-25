@@ -2,7 +2,7 @@
 
 mod support;
 
-use support::chooses_tests::{Factory, LEFT_OUT};
+use support::chooses_tests::{CLASHES_WITH_HELLO, DOES_NOT_COMPILE, Factory, LEFT_OUT};
 use support::{EDITED, succeeds};
 
 const QUICK: &str = "xtask quick";
@@ -59,6 +59,45 @@ fn what_failed_the_merge_check_runs_again_once_main_is_merged_in_and_needs_no_se
         factory.github.steps().contains(&"status"),
         "it is handed over again"
     );
+    assert_eq!(runs_again(&factory), ["failed_tests"]);
+}
+
+fn runs_again(factory: &Factory) -> Vec<String> {
+    factory
+        .logged("handover.runs_again")
+        .iter()
+        .map(|event| event["runs"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_change_that_does_not_compile_with_main_is_handed_over_again_with_no_full_check() {
+    let factory = always_chooses_quiet(&format!(
+        r#"if grep -q 'What the pull request needs' "$WF_PROMPT_FILE"; then
+  echo HELLO > {EDITED}
+else
+  echo hello > {EDITED}
+fi"#
+    ));
+    factory.github.lands_on_main(&[(CLASHES_WITH_HELLO, "")]);
+    factory.merge_check();
+    std::fs::remove_file(factory.github.world.at("calls")).unwrap();
+    factory.works();
+    assert_eq!(
+        factory.checks(),
+        [QUICK, QUICK, QUIET],
+        "once with main alone, and once with the fix"
+    );
+    let prompts = factory.prompts_of("work");
+    assert!(
+        prompts.len() == 2 && prompts[1].contains(DOES_NOT_COMPILE),
+        "{prompts:?}"
+    );
+    assert!(
+        factory.github.steps().contains(&"status"),
+        "it is handed over again"
+    );
+    assert_eq!(runs_again(&factory), ["quick_check", "quick_check"]);
 }
 
 #[test]

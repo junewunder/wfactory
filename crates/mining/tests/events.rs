@@ -52,6 +52,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "check.tried_by_owner_session",
     "conflict.session_ended",
     "copy.made",
+    "handover.runs_again",
     "job.looked_in_on",
     "job.stopped_left_by_owner_session",
     "job.taken_over_by_owner_session",

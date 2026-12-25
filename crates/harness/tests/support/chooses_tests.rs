@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 use super::github::GitHub;
 use super::{EDITED, logged, succeeds};
 
+pub const CLASHES_WITH_HELLO: &str = "clashes.txt";
+pub const DOES_NOT_COMPILE: &str = "error[E0063]: missing field in initializer";
 pub const LEFT_OUT: &str = "failed test: tests/loud.rs: shouts";
 
 pub struct Factory {
@@ -37,7 +39,12 @@ impl Factory {
             r#"if [ "$1" = metadata ]; then exec cat '{metadata}'; fi
 echo "cargo $*" >> '{calls}'
 case "$*" in
-  *quick) exit 0 ;;
+  *quick)
+    if [ -f {CLASHES_WITH_HELLO} ] && grep -qs hello {EDITED}; then
+      echo '{DOES_NOT_COMPILE}'
+      exit 1
+    fi
+    exit 0 ;;
   {tests}
 esac
 if [ -f {EDITED} ] && ! grep -q HELLO {EDITED}; then
