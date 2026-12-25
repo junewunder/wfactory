@@ -22,12 +22,13 @@ use crate::hook::{self, App, Call, Event, Moment};
 use crate::panics::caught;
 use crate::report::shell::{
     Ran, RanIn, Variables, everything_ran, everything_ran_from, everything_ran_in_the_past,
-    everything_ran_in_the_past_from, pipelines,
+    everything_ran_in_the_past_from, files_written, pipelines,
 };
 
 pub use self::packs::Pack;
 pub use self::past::{CheckoutsThen, InThePast};
 pub use self::refusals::{DIR as REFUSALS_DIR, KeptRefusals, forget_refusals, kept_refusals};
+pub use crate::install::{HOOK_LAUNCHER, HOOK_LAUNCHER_MARK, where_it_is_or_would_be};
 
 pub(crate) const FIRED_EVENT: &str = "guard.fired";
 const SOFTENED: &str =
@@ -51,6 +52,7 @@ pub struct Guard {
 pub enum Pattern {
     Runs(Vec<CommandLine>),
     Edits(Vec<String>),
+    Writes(Vec<String>),
     Where(fn(&Asked<'_>) -> bool),
 }
 
@@ -96,26 +98,30 @@ pub struct Asked<'a> {
     call: &'a Call,
     ran: OnceCell<Vec<Ran>>,
     edits: OnceCell<Vec<Edited>>,
+    written: OnceCell<Vec<Edited>>,
     answer_by: Option<Instant>,
     checkouts_then: Option<&'a CheckoutsThen>,
 }
 
+#[derive(Clone)]
 struct Edited {
+    named: PathBuf,
     file: PathBuf,
     in_checkout: Option<PathBuf>,
 }
 
 impl Edited {
     fn of(named: PathBuf, folder: &Path) -> Edited {
-        let file = resolved(named);
+        let file = where_it_is_or_would_be(&named);
         let top = file
             .ancestors()
             .skip(1)
             .find(|above| above.join(".git").exists())
-            .map_or_else(|| resolved(folder.to_path_buf()), Path::to_path_buf);
+            .map_or_else(|| where_it_is_or_would_be(folder), Path::to_path_buf);
         Edited {
             in_checkout: file.strip_prefix(top).ok().map(Path::to_path_buf),
             file,
+            named,
         }
     }
 }
@@ -166,10 +172,6 @@ impl Example {
     }
 }
 
-fn resolved(path: PathBuf) -> PathBuf {
-    path.canonicalize().unwrap_or(path)
-}
-
 impl<'a> Asked<'a> {
     fn of(event: &'a Event, answer_by: Option<Instant>) -> Option<Asked<'a>> {
         match &event.moment {
@@ -178,6 +180,7 @@ impl<'a> Asked<'a> {
                 call,
                 ran: OnceCell::new(),
                 edits: OnceCell::new(),
+                written: OnceCell::new(),
                 answer_by,
                 checkouts_then: None,
             }),
@@ -236,16 +239,45 @@ impl<'a> Asked<'a> {
             .collect()
     }
 
+    pub fn written_files(&self) -> Vec<&Path> {
+        self.written()
+            .iter()
+            .map(|written| written.file.as_path())
+            .collect()
+    }
+
+    pub fn written_files_as_named(&self) -> Vec<&Path> {
+        self.written()
+            .iter()
+            .map(|written| written.named.as_path())
+            .collect()
+    }
+
+    fn edited(&self, file: &Path) -> Edited {
+        let folder = &self.event.folder;
+        match self.checkouts_then {
+            Some(checkouts) => Edited::in_the_past(file, folder, checkouts),
+            None => Edited::of(folder.join(file), folder),
+        }
+    }
+
     fn edits(&self) -> &[Edited] {
         self.edits.get_or_init(|| {
-            let folder = &self.event.folder;
             let named = self.event.app.edited_files(self.call);
-            named
+            named.into_iter().map(|file| self.edited(file)).collect()
+        })
+    }
+
+    fn written(&self) -> &[Edited] {
+        self.written.get_or_init(|| {
+            let by_the_shell = self.command().map_or_else(Vec::new, |command| {
+                files_written(command, &self.event.folder).named
+            });
+            let edited = self.event.app.edited_files(self.call);
+            edited
                 .into_iter()
-                .map(|file| match self.checkouts_then {
-                    Some(checkouts) => Edited::in_the_past(file, folder, checkouts),
-                    None => Edited::of(folder.join(file), folder),
-                })
+                .chain(by_the_shell.iter().map(PathBuf::as_path))
+                .map(|file| self.edited(file))
                 .collect()
         })
     }
@@ -269,30 +301,38 @@ impl Pattern {
                 .ran()
                 .iter()
                 .any(|ran| commands.iter().any(|command| command.is_run_by(ran))),
-            Pattern::Edits(globs) => {
-                if asked.edits().is_empty() {
-                    return Ok(false);
-                }
-                for glob in globs {
-                    let matcher = GlobBuilder::new(glob)
-                        .literal_separator(true)
-                        .build()
-                        .with_context(|| format!("cannot read the glob {glob:?}"))?
-                        .compile_matcher();
-                    let paths = if Path::new(glob).is_absolute() {
-                        asked.edited_files()
-                    } else {
-                        asked.edited_paths_in_checkout()
-                    };
-                    if paths.iter().any(|path| matcher.is_match(path)) {
-                        return Ok(true);
-                    }
-                }
-                false
-            }
+            Pattern::Edits(globs) => any_is_in(asked.edits(), globs)?,
+            Pattern::Writes(globs) => any_is_in(asked.written(), globs)?,
             Pattern::Where(matches) => matches(asked),
         })
     }
+}
+
+fn any_is_in(files: &[Edited], globs: &[String]) -> anyhow::Result<bool> {
+    if files.is_empty() {
+        return Ok(false);
+    }
+    for glob in globs {
+        let matcher = GlobBuilder::new(glob)
+            .literal_separator(true)
+            .build()
+            .with_context(|| format!("cannot read the glob {glob:?}"))?
+            .compile_matcher();
+        let from_the_root = Path::new(glob).is_absolute();
+        let is_in = |file: &Edited| {
+            if from_the_root {
+                matcher.is_match(&file.file)
+            } else {
+                file.in_checkout
+                    .as_deref()
+                    .is_some_and(|path| matcher.is_match(path))
+            }
+        };
+        if files.iter().any(is_in) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn unless_it_panics<T>(run: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {

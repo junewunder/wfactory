@@ -140,6 +140,10 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = match std::env::var("HOOK_HARNESS_SOURCE") {
+        Ok(path) => factory.guard(::guards::switch_off::harness_source(&[&path])),
+        Err(_) => factory,
+    };
     let factory = match std::env::var("HOOK_PACKS") {
         Ok(packs) => with_packs(factory, &packs),
         Err(_) => factory,

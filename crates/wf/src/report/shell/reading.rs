@@ -18,6 +18,7 @@ pub struct RanIn {
     pub folder: Option<PathBuf>,
     pub place: Place,
     pub redirected_into: Vec<String>,
+    pub filled_in_later: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,7 +76,6 @@ pub(super) struct Found {
     pub(super) itself_in_step: Option<usize>,
     pub(super) exit: ExitOfTheWrapper,
     pub(super) input: Input,
-    pub(super) filled_in_later: Vec<String>,
     pub(super) folder_is_in_doubt: bool,
     pub(super) is_sure: bool,
 }
@@ -402,16 +402,16 @@ impl Walk {
                     folder: its_folder.clone(),
                     place: self.place.clone(),
                     redirected_into: scope.redirected_into(simple),
+                    filled_in_later: scope
+                        .filled_in_later
+                        .iter()
+                        .cloned()
+                        .chain(read.filled_in_later)
+                        .collect(),
                 },
                 itself_in_step: Some(nth),
                 exit: read.exit,
                 input: read.input.clone(),
-                filled_in_later: scope
-                    .filled_in_later
-                    .iter()
-                    .cloned()
-                    .chain(read.filled_in_later)
-                    .collect(),
                 folder_is_in_doubt: scope.folder_is_in_doubt,
                 is_sure: true,
             });

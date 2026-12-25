@@ -25,6 +25,7 @@ use crate::own_build::FailedBuild;
 pub use apps::AppInstalled;
 pub(crate) use apps::a_persons_own_folders;
 pub use asks::Asks;
+pub use codex_entry::where_it_is_or_would_be;
 pub use codex_entry::{CODEX_FOLDER, CodexDrift, CodexInstalled};
 pub(crate) use pinned::write_pinned_launcher;
 pub(crate) use whose::{withheld_from_a_session, without_a_sign_in};
