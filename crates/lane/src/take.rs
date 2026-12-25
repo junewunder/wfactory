@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
-use tracker::{Claim, KeptPriority, LabelFilter, Outside, Tracker, Wait};
+use tracker::{Claim, KeptPriority, LabelFilter, Outside, QueueCap, Tracker, Wait};
 
 use crate::fence::Site;
 use crate::git::Git;
@@ -224,7 +224,7 @@ pub struct Take<'a> {
     pub(crate) now: Timestamp,
     pub(crate) labels: &'a LabelFilter,
     pub(crate) max_attempts: u32,
-    pub(crate) queue_cap: u32,
+    pub(crate) queue_cap: QueueCap,
     pub(crate) too_long: Vec<String>,
     pub(crate) among: Option<&'a [tracker::UnitId]>,
     pub(crate) repo: &'a Repo,
@@ -448,7 +448,7 @@ pub fn take_by_key(
             now: by_key.now,
             labels: &labels,
             max_attempts: by_key.max_attempts,
-            queue_cap: u32::MAX,
+            queue_cap: QueueCap::Factorys(u32::MAX),
             too_long: Vec::new(),
             among: None,
             repo: by_key.repo,

@@ -143,6 +143,10 @@ pub(crate) fn describe(run: &Run, unit_scopes: &[String]) -> String {
         .hours
         .map(|hours| format!(", claiming only in the hours {hours}"))
         .unwrap_or_default();
+    let queue_cap = run
+        .queue_cap
+        .map(|cap| format!(", claiming nothing new while {cap} wait to land"))
+        .unwrap_or_default();
     let only = if run.only.is_empty() {
         String::new()
     } else {
@@ -162,7 +166,7 @@ pub(crate) fn describe(run: &Run, unit_scopes: &[String]) -> String {
         ""
     };
     format!(
-        "{lanes}{landers} {until} (grace {:#}){hours}{only}{stack_lander}",
+        "{lanes}{landers} {until} (grace {:#}){hours}{queue_cap}{only}{stack_lander}",
         run.grace
     )
 }

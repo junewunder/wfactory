@@ -8,7 +8,7 @@ use machines::Machine;
 use machines::unit::{State, holds_a_candidate, is_held};
 use rusqlite::{OptionalExtension, params};
 use store::Store;
-use tracker::{Claim, LaneWaits, Resume, Tracker, Unit, UnitId, Wait, WaitsOn};
+use tracker::{Claim, LaneWaits, QueueCap, Resume, Tracker, Unit, UnitId, Wait, WaitsOn};
 
 use crate::claim_hold::{ClaimHolds, claim_holds};
 use crate::git::Git;
@@ -659,9 +659,10 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 Err(Wait::Empty)
             }
             _ => {
+                let queue_cap = QueueCap::of(run.as_ref(), setup.settings.queue_cap);
                 let among = held.as_ref().map(|held| held.claimable.as_slice());
                 let (claimed, held_elsewhere_until) =
-                    take_next(setup, &kind, (too_long, among), now)?;
+                    take_next(setup, &kind, (too_long, among, queue_cap), now)?;
                 if let Some(until) = held_elsewhere_until {
                     tracing::info!(
                         name: "lane.every_listed_issue_held_elsewhere",
@@ -863,7 +864,7 @@ fn waits_out_the_hold(setup: &mut Setup<'_>, holds: &ClaimHolds, mode: Mode) -> 
 fn take_next(
     setup: &mut Setup<'_>,
     kind: &LaneKind,
-    (too_long, among): (Vec<String>, Option<&[UnitId]>),
+    (too_long, among, queue_cap): (Vec<String>, Option<&[UnitId]>, QueueCap),
     now: Timestamp,
 ) -> Result<(Result<Claim, Wait>, Option<Timestamp>), Error> {
     setup.watched.passed_over.retain(|_, until| *until > now);
@@ -875,7 +876,7 @@ fn take_next(
         now,
         labels: &setup.settings.labels,
         max_attempts: setup.settings.max_attempts,
-        queue_cap: setup.settings.queue_cap,
+        queue_cap,
         too_long,
         among,
         repo: &setup.repo,

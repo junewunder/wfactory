@@ -1531,6 +1531,11 @@ END;
         sql: "ALTER TABLE run ADD COLUMN hours TEXT CHECK (hours IS NULL OR hours GLOB '[0-2][0-9]:[0-5][0-9]-[0-2][0-9]:[0-5][0-9]');",
         then: None,
     },
+    Migration {
+        name: "run_queue_cap",
+        sql: "ALTER TABLE run ADD COLUMN queue_cap INTEGER CHECK (queue_cap IS NULL OR queue_cap BETWEEN 1 AND 4294967295);",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
