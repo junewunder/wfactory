@@ -18,6 +18,9 @@ impl Factory {
         args: &StatusArgs,
         global: &Global,
     ) -> anyhow::Result<ExitCode> {
+        if args.all_machines {
+            return self.shows_every_machine(args, global);
+        }
         let began = os::call_began();
         let found = crate::logging::find_state_dir_in_time(global.state_dir.as_deref())?;
         let found_in = began.elapsed();
@@ -35,6 +38,20 @@ impl Factory {
                 self.status(args, began, state_dir, clock, out)
             },
         )
+    }
+
+    fn shows_every_machine(&self, args: &StatusArgs, global: &Global) -> anyhow::Result<ExitCode> {
+        crate::run(global, "status", |state_dir, clock, out| {
+            let asks = crate::every_machine::Asks {
+                factory: &self.name,
+                names_a_stack_lander: self.stack_lander.is_some(),
+                state_dir,
+                limit: args
+                    .answer_within
+                    .unwrap_or(crate::every_machine::ANSWERS_WITHIN),
+            };
+            crate::every_machine::show(&asks, clock, out)
+        })
     }
 
     fn status(
@@ -225,8 +242,8 @@ impl Factory {
 
 pub(super) fn shows_every_factory(args: &StatusArgs, global: &Global) -> anyhow::Result<ExitCode> {
     anyhow::ensure!(
-        args.since.is_none() && !args.disk && args.page.is_none(),
-        "status --machine without a name shows one line for every factory on this machine and takes no --since, --disk or --page: leave them out, or run status in one factory"
+        args.since.is_none() && !args.disk && args.page.is_none() && !args.all_machines,
+        "status --machine without a name shows one line for every factory on this machine and takes no --since, --disk, --page or --all-machines: leave them out, or run status in one factory"
     );
     crate::factories_here::show(crate::now(), Output::of(global.json))?;
     Ok(ExitCode::SUCCESS)

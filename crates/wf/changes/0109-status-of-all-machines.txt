@@ -1,0 +1,2 @@
+What changed: status --all-machines asks this machine and every one named with hosts add, all at once. It shows one line for each, a machine that does not answer included, then what needs the operator on any of them with the command that answers it, and says when none or more than one has the stack lander. It exits 5 when a machine did not answer. In status --json each entry of needs_the_owner.questions has options, the keys it can be answered with.
+What to do: Nothing.

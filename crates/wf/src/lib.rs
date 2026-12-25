@@ -11,6 +11,7 @@ mod cli;
 mod commands;
 mod describe;
 mod disk_usage;
+mod every_machine;
 mod factories_here;
 mod factory;
 pub mod first_look;

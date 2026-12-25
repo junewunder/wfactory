@@ -27,7 +27,8 @@
             "title": "deploy production",
             "by": "session"
           }
-        ]
+        ],
+        "options": []
       }
     ],
     "stuck": [
