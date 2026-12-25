@@ -255,10 +255,10 @@ fn top_above(file: &Path, in_checkout: &Path) -> PathBuf {
 }
 
 fn is_edited_beside(command: &str, file: &Path, asked: &Asked<'_>) -> anyhow::Result<bool> {
-    let Some(call) = asked.command() else {
+    let Some(call) = asked.command_and_scripts() else {
         return Ok(true);
     };
-    let Some(rest) = without_the_command(call, command)? else {
+    let Some(rest) = without_the_command(&call, command)? else {
         return Ok(true);
     };
     let written = files_written(&rest, &asked.event().folder);

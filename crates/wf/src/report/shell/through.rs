@@ -508,6 +508,17 @@ pub(super) fn is_a_shell_that_runs_its_input(ran: &Ran) -> bool {
     given.has(&["s"]) || !names_a_file
 }
 
+pub(super) fn file_given_to_a_shell(ran: &Ran) -> Option<&str> {
+    if !is_a_shell(ran) || given_as_an_argument(ran).is_some() {
+        return None;
+    }
+    let words = split_words(ran);
+    let given = SHELL_FLAGS.read(&words);
+    let file = words.get(given.taken).copied()?;
+    let only_checks_or_reads_its_input = given.has(&["n", "s"]) || file == ITS_INPUT;
+    (!only_checks_or_reads_its_input).then_some(file)
+}
+
 pub(super) fn only_passes_its_input_on(ran: &Ran) -> bool {
     ran.program == "cat" && ran.args.iter().all(|arg| arg == "-")
 }
@@ -538,12 +549,12 @@ fn run_by_find(words: &[&str]) -> HeldScript {
     }
 }
 
-fn typed(words: &[&str]) -> String {
+pub(super) fn typed(words: &[&str]) -> String {
     let typed: Vec<String> = words.iter().map(|word| as_one_word(word)).collect();
     typed.join(" ")
 }
 
-fn as_one_word(word: &str) -> String {
+pub(super) fn as_one_word(word: &str) -> String {
     let needs_no_quotes = !word.is_empty()
         && word
             .chars()

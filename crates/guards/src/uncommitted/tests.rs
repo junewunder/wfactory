@@ -125,6 +125,8 @@ impl Fixture {
             folder: self.top("a"),
             session: String::from("s1"),
             command: command.to_owned(),
+            with_scripts: command.to_owned(),
+            goes_into_a_script: false,
             now: now(),
         }
         .answer()

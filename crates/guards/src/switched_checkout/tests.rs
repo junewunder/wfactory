@@ -3,6 +3,8 @@ use std::process::Command;
 
 use jiff::{SignedDuration, Timestamp};
 
+use wf::report::shell::everything_ran_from;
+
 use super::known::SwitchedByAnother;
 use super::*;
 

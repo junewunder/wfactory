@@ -86,11 +86,11 @@ fn configures_it(words: &GitWords<'_>) -> bool {
 }
 
 fn sets_it_by_variables(asked: &Asked<'_>) -> bool {
-    let Some(command) = asked.command().filter(|command| mentions_it(command)) else {
+    let Some(text) = asked.command_and_scripts().filter(|text| mentions_it(text)) else {
         return false;
     };
     let scope = Scope::default();
-    pipelines(command)
+    pipelines(&text)
         .iter()
         .flat_map(|pipeline| &pipeline.commands)
         .flat_map(|simple| scope.sets(simple))
@@ -103,8 +103,8 @@ fn sets_it_by_variables(asked: &Asked<'_>) -> bool {
 }
 
 fn writes_it_into_a_config_file(asked: &Asked<'_>) -> bool {
-    let says_it = match asked.command() {
-        Some(command) => mentions_it(command),
+    let says_it = match asked.command_and_scripts() {
+        Some(text) => mentions_it(&text),
         None => mentions_it(&asked.call().input.to_string()),
     };
     says_it

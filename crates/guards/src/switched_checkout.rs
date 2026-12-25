@@ -8,7 +8,7 @@ use std::path::Path;
 use wf::first_look::WorkTree;
 use wf::guard::{Advice, Answer, Asked, Example, Examples, Followed, Found, Guard, Pattern, ToLog};
 use wf::hook::{Event, KeptForSession, Moment};
-use wf::report::shell::{RanIn, everything_ran_from};
+use wf::report::shell::RanIn;
 use wf::{Hand, shell_join};
 
 use self::calls::{Acting, acting, acts_on_the_branch, may_switch, touches_git, tree_of};
@@ -161,10 +161,10 @@ fn notes_the_branch(followed: &Followed<'_>, hand: &Hand<'_, ()>) -> anyhow::Res
     let (Moment::BeforeTool(call) | Moment::AfterTool { call, .. }) = &event.moment else {
         return Ok(Vec::new());
     };
-    let Some(command) = event.app.shell_command(call) else {
+    if event.app.shell_command(call).is_none() {
         return Ok(Vec::new());
-    };
-    let ran = everything_ran_from(command, &event.folder);
+    }
+    let ran = followed.ran_in_folders();
     let kept = kept(event, hand.state_dir());
     let _locked = kept.lock()?;
     let mut known: Known = kept.read().unwrap_or_default();

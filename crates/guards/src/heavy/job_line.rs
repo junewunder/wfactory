@@ -123,6 +123,10 @@ fn ends_soon(ran: &Ran) -> bool {
         || (only_reads(program, &args) && !reads_for_ever)
 }
 
+pub fn sends_to_the_background(text: &str) -> bool {
+    !sent_to_the_background(text).0.is_empty()
+}
+
 fn sent_to_the_background(command: &str) -> (Vec<Sent<'_>>, &str) {
     let mut sent = Vec::new();
     let mut from = 0;
