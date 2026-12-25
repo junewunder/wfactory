@@ -134,7 +134,7 @@ fn a_refusal_and_a_text_reach_codex_in_the_documented_form() {
         Answer::Refusal(String::from("no")),
         Answer::ForPerson(String::from("seen")),
     ];
-    let reply = |moment: &str| read(moment).reply(&answers).unwrap();
+    let reply = |moment: &str| read(moment).tell(&answers).reply.unwrap();
     assert_eq!(
         reply("before_a_patch"),
         json!({

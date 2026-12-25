@@ -2,7 +2,11 @@ pub(crate) mod branch_news;
 pub(crate) mod checked_line;
 mod claude_code;
 mod codex;
+mod copilot;
+mod cursor;
+mod gemini;
 pub(crate) mod hearing;
+mod in_claude_codes_words;
 pub(crate) mod issue_news;
 pub(crate) mod kept;
 mod limits;
@@ -10,6 +14,8 @@ pub(crate) mod missing_tools;
 pub(crate) mod reply;
 pub(crate) mod standing;
 pub(crate) mod still_held;
+pub(crate) mod told;
+pub(crate) mod untold;
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +26,7 @@ use tracker::UnitId;
 use crate::hand::Hand;
 
 pub use self::limits::Limits;
+use self::told::{Heard, Told};
 
 const CLAUDE_PROCESS_VAR: &str = "CLAUDE_PID";
 const CODEX_PROGRAM: &str = "codex";
@@ -44,6 +51,9 @@ pub fn sent_by_a_program(prompt: &str) -> bool {
 pub enum App {
     ClaudeCode,
     Codex,
+    Copilot,
+    Cursor,
+    Gemini,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -146,44 +156,64 @@ impl Handler {
 }
 
 impl App {
+    fn that_sent(self, input: &[u8]) -> App {
+        match self {
+            App::ClaudeCode if cursor::sent(input) => App::Cursor,
+            App::ClaudeCode if copilot::sent(input) => App::Copilot,
+            asked => asked,
+        }
+    }
+
     pub(crate) fn call_that_runs(self, command: &str) -> Call {
         match self {
-            App::ClaudeCode => claude_code::call_that_runs(command),
+            App::ClaudeCode | App::Copilot | App::Cursor | App::Gemini => {
+                claude_code::call_that_runs(command)
+            }
             App::Codex => codex::call_that_runs(command),
         }
     }
 
     pub(crate) fn call_that_edits(self, file: &Path) -> Call {
         match self {
-            App::ClaudeCode => claude_code::call_that_edits(file),
+            App::ClaudeCode | App::Copilot | App::Cursor | App::Gemini => {
+                claude_code::call_that_edits(file)
+            }
             App::Codex => codex::call_that_edits(file),
         }
     }
 
     pub fn shell_command(self, call: &Call) -> Option<&str> {
         match self {
-            App::ClaudeCode => claude_code::shell_command(call),
+            App::ClaudeCode | App::Copilot | App::Cursor | App::Gemini => {
+                claude_code::shell_command(call)
+            }
             App::Codex => codex::shell_command(call),
         }
     }
 
     pub(crate) fn what_makes_it_the_same_call(self, call: &Call) -> Value {
         match self {
-            App::ClaudeCode => claude_code::what_makes_it_the_same_call(call),
+            App::ClaudeCode | App::Copilot | App::Cursor | App::Gemini => {
+                claude_code::what_makes_it_the_same_call(call)
+            }
             App::Codex => codex::what_makes_it_the_same_call(call),
         }
     }
 
     pub fn leaves_its_command_running(self, call: &Call, ended: &Ended) -> bool {
         match self {
-            App::ClaudeCode => claude_code::leaves_its_command_running(call, ended),
+            App::ClaudeCode | App::Copilot | App::Cursor | App::Gemini => {
+                claude_code::leaves_its_command_running(call, ended)
+            }
             App::Codex => false,
         }
     }
 
     pub(crate) fn only_reads(self, call: &Call) -> bool {
         match self {
-            App::ClaudeCode => claude_code::only_reads(call),
+            App::ClaudeCode | App::Copilot | App::Cursor | App::Gemini => {
+                claude_code::only_reads(call)
+            }
             App::Codex => codex::only_reads(call),
         }
     }
@@ -191,27 +221,37 @@ impl App {
     pub(crate) fn way_back_to_its_tools(self) -> Option<WayBackToTools> {
         match self {
             App::ClaudeCode => Some(claude_code::WAY_BACK_TO_ITS_TOOLS),
-            App::Codex => None,
+            App::Codex | App::Copilot | App::Cursor | App::Gemini => None,
         }
     }
 
     pub(crate) fn shows_the_person_a_line_at_a_stop(self) -> bool {
         match self {
-            App::ClaudeCode | App::Codex => true,
+            App::ClaudeCode | App::Codex | App::Copilot | App::Gemini => true,
+            App::Cursor => false,
         }
     }
 
     pub fn edited_files(self, call: &Call) -> Vec<&Path> {
         match self {
-            App::ClaudeCode => claude_code::edited_file(call).into_iter().collect(),
+            App::ClaudeCode | App::Gemini => claude_code::edited_file(call).into_iter().collect(),
             App::Codex => codex::edited_files(call),
+            App::Copilot => claude_code::edited_file(call)
+                .into_iter()
+                .chain(codex::edited_files(call))
+                .collect(),
+            App::Cursor => claude_code::edited_file(call)
+                .into_iter()
+                .chain(cursor::deleted_file(call))
+                .collect(),
         }
     }
 
     pub fn removed_files(self, call: &Call) -> Vec<&Path> {
         match self {
-            App::ClaudeCode => Vec::new(),
-            App::Codex => codex::removed_files(call),
+            App::ClaudeCode | App::Gemini => Vec::new(),
+            App::Codex | App::Copilot => codex::removed_files(call),
+            App::Cursor => cursor::deleted_file(call).into_iter().collect(),
         }
     }
 
@@ -222,6 +262,7 @@ impl App {
                 .and_then(|pid| pid.parse().ok())
                 .and_then(Process::running),
             App::Codex => Process::nearest_ancestor_named(CODEX_PROGRAM),
+            App::Copilot | App::Cursor | App::Gemini => None,
         }
     }
 
@@ -235,21 +276,25 @@ impl App {
 
     pub(crate) fn reply_that_says_nothing(self) -> Option<Value> {
         match self {
-            App::ClaudeCode => None,
+            App::ClaudeCode | App::Copilot | App::Cursor | App::Gemini => None,
             App::Codex => Some(Value::Object(Map::new())),
         }
     }
 
     pub fn read_file(self, call: &Call) -> Option<&Path> {
         match self {
-            App::ClaudeCode => claude_code::read_file(call),
+            App::ClaudeCode | App::Copilot | App::Cursor | App::Gemini => {
+                claude_code::read_file(call)
+            }
             App::Codex => None,
         }
     }
 
     pub fn has_a_tool_that_changes_no_file(self, call: &Call) -> bool {
         match self {
-            App::ClaudeCode => claude_code::changes_no_file(call),
+            App::ClaudeCode | App::Copilot | App::Cursor | App::Gemini => {
+                claude_code::changes_no_file(call)
+            }
             App::Codex => codex::changes_no_file(call),
         }
     }
@@ -268,28 +313,47 @@ impl Step {
     }
 }
 
-impl Event {
-    pub(crate) fn read(app: App, input: &[u8], step: Option<Step>) -> Option<Event> {
-        match app {
-            App::ClaudeCode => claude_code::event(input, step),
-            App::Codex => codex::event(input, step),
+impl Moment {
+    fn call(&self) -> Option<&Call> {
+        match self {
+            Moment::BeforeTool(call) | Moment::AfterTool { call, .. } => Some(call),
+            _ => None,
         }
     }
 
-    pub(crate) fn reply(&self, answers: &[Answer]) -> Option<Value> {
-        let heard = Heard::of(answers, &self.moment);
-        match self.app {
-            App::ClaudeCode => claude_code::reply(&self.moment, &heard),
-            App::Codex => codex::reply(&self.moment, &heard),
+    fn with_its_call(self, put: impl FnOnce(Call) -> Call) -> Moment {
+        match self {
+            Moment::BeforeTool(call) => Moment::BeforeTool(put(call)),
+            Moment::AfterTool { call, ended } => Moment::AfterTool {
+                call: put(call),
+                ended,
+            },
+            other => other,
         }
     }
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Heard {
-    for_agent: Vec<String>,
-    for_person: Vec<String>,
-    refusals: Vec<String>,
+impl Event {
+    pub(crate) fn read(asked_as: App, input: &[u8], step: Option<Step>) -> Option<Event> {
+        match asked_as.that_sent(input) {
+            App::ClaudeCode => claude_code::event(input, step),
+            App::Codex => codex::event(input, step),
+            App::Copilot => copilot::event(input, step),
+            App::Cursor => cursor::event(input, step),
+            App::Gemini => gemini::event(input, step),
+        }
+    }
+
+    pub(crate) fn tell(&self, answers: &[Answer]) -> Told {
+        let heard = Heard::of(answers, &self.moment);
+        match self.app {
+            App::ClaudeCode => Told::all_in(claude_code::reply(&self.moment, &heard)),
+            App::Codex => Told::all_in(codex::reply(&self.moment, &heard)),
+            App::Copilot => copilot::tell(&self.moment, &heard),
+            App::Cursor => cursor::tell(&self.moment, &heard),
+            App::Gemini => gemini::tell(&self.moment, &heard),
+        }
+    }
 }
 
 impl Heard {
@@ -320,3 +384,6 @@ impl Heard {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

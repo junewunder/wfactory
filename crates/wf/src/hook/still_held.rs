@@ -77,7 +77,7 @@ fn served_as(event: &Event, hand: &Hand<'_>) -> anyhow::Result<ServedAs> {
     let ids = SessionIds::on_record(hand.store.sql()?, &event.app.to_string(), &event.session)?;
     let session = match event.app {
         App::ClaudeCode => Some(event.session.clone()),
-        App::Codex => None,
+        App::Codex | App::Copilot | App::Cursor | App::Gemini => None,
     };
     Ok(ServedAs {
         servers: Vec::new(),

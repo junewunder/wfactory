@@ -9,9 +9,10 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::codex_entry::is_in_or_linked_from;
+use super::hooks::HookFile;
 use super::json_in_place::{Form, Unfit};
 use super::mcp_entry::refused;
-use super::{App, Install, MCP_SERVER, Planned, Written};
+use super::{App, HooksInstalled, Install, MCP_SERVER, Planned, Written};
 use cursor::Cursor;
 use gemini::GeminiCli;
 use opencode::OpenCode;
@@ -29,6 +30,8 @@ pub(super) trait AgentApp {
     fn shapes(&self, install: &Install, file: &Value) -> Vec<Shape>;
     fn as_in_mcp_json(&self, entry: &Value) -> Value;
     fn to_know(&self) -> &'static str;
+    fn hooks(&self, install: &Install) -> Option<HookFile>;
+    fn to_know_of_its_hooks(&self) -> &'static str;
     fn tried_in_a_real_session(&self) -> bool;
 }
 
@@ -46,15 +49,20 @@ pub(crate) fn a_persons_own_folders(variable: Variable) -> Vec<PathBuf> {
 
 pub(super) struct PlannedFor {
     app: &'static dyn AgentApp,
-    pub(super) file: Planned,
+    pub(super) files: Vec<Planned>,
+    settings: PathBuf,
+    done: Written,
+    hooks: Option<HooksInstalled>,
 }
 
 impl PlannedFor {
     pub(super) fn installed(self) -> AppInstalled {
         AppInstalled {
             app: self.app.name(),
-            path: self.file.path,
-            done: self.file.done,
+            path: self.settings,
+            done: self.done,
+            hooks: self.hooks,
+            to_know_of_its_hooks: self.app.to_know_of_its_hooks(),
             to_know: self.app.to_know(),
             tried_in_a_real_session: self.app.tried_in_a_real_session(),
         }
@@ -75,8 +83,7 @@ impl Install {
             }
             let path = top.join(app.settings(top));
             if !is_in_or_linked_from(&path, &self.own_app_folders) {
-                let file = self.plan_app(app, top, path)?;
-                planned.push(PlannedFor { app, file });
+                planned.push(self.plan_app_and_its_hooks(app, top, path)?);
             } else if named {
                 anyhow::bail!(
                     "{} is your own {} settings and not a project's, so mcp --install leaves it: run it in a checkout that has a file of its own there",
@@ -88,14 +95,66 @@ impl Install {
         Ok(planned)
     }
 
-    fn plan_app(&self, app: &dyn AgentApp, top: &Path, path: PathBuf) -> anyhow::Result<Planned> {
-        let mut text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot read {}", path.display()));
-            }
+    fn plan_app_and_its_hooks(
+        &self,
+        app: &'static dyn AgentApp,
+        top: &Path,
+        settings: PathBuf,
+    ) -> anyhow::Result<PlannedFor> {
+        let mut file = self.plan_app(app, top, settings.clone())?;
+        let done = file.done;
+        let hook_file = app
+            .hooks(self)
+            .map(|hooks| (top.join(hooks.path), hooks))
+            .filter(|(path, _)| !is_in_or_linked_from(path, &self.own_app_folders));
+        let Some((path, hooks)) = hook_file else {
+            return Ok(PlannedFor {
+                app,
+                files: vec![file],
+                settings,
+                done,
+                hooks: None,
+            });
         };
+        let is_the_settings_file = path == settings;
+        let before = if is_the_settings_file {
+            std::mem::take(&mut file.text)
+        } else {
+            text_of(&path)?
+        };
+        let (text, hooks_done) = hooks
+            .with_these(&before)
+            .map_err(|unfit| refused(&path, "hooks", unfit))?;
+        let files = if is_the_settings_file {
+            file.text = text;
+            if file.done == Written::Unchanged {
+                file.done = hooks_done;
+            }
+            vec![file]
+        } else {
+            let hook_file = Planned {
+                path: path.clone(),
+                done: hooks_done,
+                text,
+                executable: false,
+            };
+            vec![file, hook_file]
+        };
+        Ok(PlannedFor {
+            app,
+            files,
+            settings,
+            done,
+            hooks: Some(HooksInstalled {
+                path,
+                done: hooks_done,
+                launcher: self.hook_launcher_path(),
+            }),
+        })
+    }
+
+    fn plan_app(&self, app: &dyn AgentApp, top: &Path, path: PathBuf) -> anyhow::Result<Planned> {
+        let mut text = text_of(&path)?;
         let form = Form::JsonWithComments;
         let file = form
             .value(&text)
@@ -129,6 +188,13 @@ impl Install {
     }
 }
 
+fn text_of(path: &Path) -> anyhow::Result<String> {
+    match std::fs::read_to_string(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        read => read.with_context(|| format!("cannot read {}", path.display())),
+    }
+}
+
 fn differing<'a>(ours: &'a Value, held: &Value) -> Vec<(Vec<&'a str>, &'a Value)> {
     match (ours, held) {
         (Value::Object(members), Value::Object(_)) => members
@@ -150,6 +216,10 @@ pub struct AppInstalled {
     pub path: PathBuf,
     pub done: Written,
     pub to_know: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<HooksInstalled>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub to_know_of_its_hooks: &'static str,
     pub tried_in_a_real_session: bool,
 }
 
@@ -175,6 +245,27 @@ impl AppInstalled {
                 "Nobody has run this entry in a real {app} session yet: it is written from the documentation"
             )
         };
-        format!("{did}\n{to_know}\n{tried}\n")
+        let hooks = self.hooks.as_ref().map(|hooks| self.hooks_line(hooks));
+        format!("{did}\n{to_know}\n{tried}\n{}", hooks.unwrap_or_default())
+    }
+
+    fn hooks_line(&self, hooks: &HooksInstalled) -> String {
+        let AppInstalled {
+            app,
+            to_know_of_its_hooks,
+            ..
+        } = self;
+        let path = hooks.path.display();
+        let launcher = hooks.launcher.display();
+        let did = match hooks.done {
+            Written::Added => "added",
+            Written::Updated => "updated",
+            Written::Unchanged => {
+                return format!("{path} already has wf's hooks for {app}: nothing changed\n");
+            }
+        };
+        format!(
+            "{did} wf's hooks for {app} in {path}, answered by {launcher}: commit the file\n{to_know_of_its_hooks}\nNobody has seen these hooks run in a real {app} session yet: they are written from the documentation\n"
+        )
     }
 }

@@ -18,16 +18,20 @@ impl Reply {
         }
     }
 
-    pub fn give_once(&self, reply: Option<Value>) {
+    pub fn give_once(&self, lines: &[Value]) {
         let Ok(mut is_given) = self.is_given.try_lock() else {
             return;
         };
         if *is_given {
             return;
         }
-        if let Some(reply) = reply.or_else(|| self.app.reply_that_says_nothing()) {
-            output::hook_reply(&reply);
+        if lines.is_empty() {
+            self.app
+                .reply_that_says_nothing()
+                .iter()
+                .for_each(output::hook_reply);
         }
+        lines.iter().for_each(output::hook_reply);
         *is_given = true;
     }
 }

@@ -1537,6 +1537,49 @@ fn a_codex_hook_finds_the_build_from_the_folder_codex_is_in_and_says_nothing_as_
     assert_eq!(launched.hooked_by_codex(&main, None), nothing);
 }
 
+#[test]
+fn copilot_which_sets_no_project_folder_finds_the_build_through_claude_codes_hook() {
+    let launched = Launched::new();
+    let main = launched.main();
+    launched.built(RELEASE, HAS_HOOKS, 0);
+    let hook = gbaa().claude_hook();
+    for from in [&main, &main.join("harness")] {
+        assert_eq!(
+            launched.hooked_as(&hook, Path::new(""), from, None),
+            format!("{RELEASE} hook claude-code heard hello\n")
+        );
+    }
+    let outside = launched.dir.path().join("bin");
+    assert_eq!(launched.hooked_as(&hook, Path::new(""), &outside, None), "");
+}
+
+#[test]
+fn with_no_build_an_old_one_a_crash_or_no_launcher_every_apps_call_goes_through() {
+    const CRASHES: [&str; 3] = ["echo half; exit 101", "echo half; kill -SEGV $$", "exit 2"];
+    let install = gbaa();
+    for (hook, from_nothing, from_no_launcher) in [
+        (install.claude_hook(), "", ""),
+        (install.codex_hook(), "{}\n", "{}\n"),
+        (install.cursor_hook(), "", ""),
+        (install.gemini_hook(), "", "{}\n"),
+    ] {
+        let launched = Launched::new();
+        let main = launched.main();
+        let said = || launched.hooked_as(&hook, Path::new(""), &main, None);
+        assert_eq!(said(), from_nothing, "{hook} with no build");
+        for unfit in [FROM_BEFORE_HOOKS].into_iter().chain(CRASHES) {
+            launched.built(RELEASE, unfit, 0);
+            assert_eq!(
+                said(),
+                from_nothing,
+                "{hook} with a build that runs {unfit}"
+            );
+        }
+        std::fs::remove_file(main.join("harness/hook.sh")).unwrap();
+        assert_eq!(said(), from_no_launcher, "{hook} with no launcher");
+    }
+}
+
 fn codex_hooks_done(installed: &super::McpInstalled) -> Option<Written> {
     installed.codex_hooks.as_ref().map(|hooks| hooks.done)
 }

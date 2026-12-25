@@ -23,7 +23,8 @@ use crate::hook::missing_tools;
 use crate::hook::reply::Reply;
 use crate::hook::standing::Standings;
 use crate::hook::still_held;
-use crate::hook::{Answer, Concerns, Event, Handler, Limits, Moment, StateDir, Step};
+use crate::hook::untold;
+use crate::hook::{Answer, App, Concerns, Event, Handler, Limits, Moment, StateDir, Step};
 use crate::last_look::AskedBy;
 use crate::mcp::ToolsOffered;
 use crate::opened::{Mark, Opened};
@@ -186,7 +187,7 @@ impl Factory {
             self.hooks.is_empty() && self.guards.is_empty() && self.start_lines.is_empty();
         let reply = Arc::new(Reply::to(args.app));
         if in_a_lane && answers_nothing {
-            reply.give_once(None);
+            reply.give_once(&[]);
             return ExitCode::SUCCESS;
         }
         if let Err(error) = self.hear(args, global, &reply) {
@@ -202,6 +203,9 @@ impl Factory {
         let event = Event::read(args.app, &input, Step::of_this_process()).with_context(|| {
             format!("the hook's input is not JSON of a moment {} has", args.app)
         })?;
+        if self.is_heard_through_a_file_of_its_own(args.app, event.app) {
+            return Ok(());
+        }
         let limit = self.hook_limits.at(&event.moment).unsigned_abs();
         end_after(limit.saturating_add(AROUND_THE_HANDLERS), Arc::clone(reply))?;
         let adopted = os::adopt_orphans();
@@ -286,7 +290,9 @@ impl Factory {
                 .chain(told_at_the_start)
                 .chain(hearing.answers())
                 .collect();
-            reply.give_once(event.reply(&answers));
+            let told = event.tell(&answers);
+            reply.give_once(&told.lines());
+            untold::log_once(&told.untold, &event, state_dir, clock());
             if let Some(id) = recording.and_then(|recording| recording.within(limit)) {
                 span.record(OPENED_SESSION, id.0);
             }
@@ -299,6 +305,16 @@ impl Factory {
             Ok(ExitCode::SUCCESS)
         })
         .map(|_: ExitCode| ())
+    }
+
+    fn is_heard_through_a_file_of_its_own(&self, asked_as: App, sent_by: App) -> bool {
+        asked_as == App::ClaudeCode
+            && sent_by == App::Cursor
+            && self
+                .install()
+                .ok()
+                .zip(crate::logging::toplevel_by_files_or_git())
+                .is_some_and(|(install, top)| install.has_cursors_own_hooks(&top))
     }
 
     fn guards_and_the_one_on_allowing(&self) -> Vec<Guard> {
@@ -442,7 +458,7 @@ fn end_after(limit: Duration, reply: Arc<Reply>) -> anyhow::Result<()> {
 }
 
 fn end_with_all_it_started(reply: &Reply) -> ! {
-    reply.give_once(None);
+    reply.give_once(&[]);
     os::start_nothing_more_and_end_descendants(ENDING_DESCENDANTS);
     std::process::exit(0)
 }
