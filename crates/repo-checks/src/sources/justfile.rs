@@ -145,6 +145,13 @@ fn recipe(line: &str) -> Option<Declared> {
     })
 }
 
+fn says_default(attribute: &str) -> bool {
+    attribute
+        .trim_matches(['[', ']'])
+        .split(',')
+        .any(|name| name.trim() == "default")
+}
+
 fn body(lines: &[String], variables: &BTreeMap<String, String>) -> Vec<String> {
     let lines = lines.iter().map(|line| {
         let value_of = |name: &str| variables.get(name).map(String::as_str);
@@ -179,6 +186,7 @@ pub fn read(place: &Place<'_>, text: &str) -> Result<Contents, String> {
     let mut aliases: Vec<(String, String)> = Vec::new();
     let mut bodies: Vec<(Declared, Vec<String>)> = Vec::new();
     let mut in_a_recipe = false;
+    let mut next_is_the_default = false;
     let mut lines = text.lines().enumerate();
     while let Some((at, line)) = lines.next() {
         let number = at + 1;
@@ -216,7 +224,9 @@ pub fn read(place: &Place<'_>, text: &str) -> Result<Contents, String> {
         in_a_recipe = false;
         let words = pieces(&whole);
         match words.as_slice() {
-            [attribute] if attribute.starts_with('[') => {}
+            [attribute] if attribute.starts_with('[') => {
+                next_is_the_default |= says_default(attribute);
+            }
             ["set", ..] if !whole.starts_with("set:") => {}
             ["unexport", _] => {}
             ["alias", alias, ":=", recipe] => {
@@ -249,7 +259,8 @@ pub fn read(place: &Place<'_>, text: &str) -> Result<Contents, String> {
                     if let Some(value) = plain_string(value) {
                         variables.insert(name.to_owned(), value.to_owned());
                     }
-                } else if let Some(recipe) = recipe(&whole) {
+                } else if let Some(mut recipe) = recipe(&whole) {
+                    recipe.is_the_default = std::mem::take(&mut next_is_the_default);
                     bodies.push((recipe, Vec::new()));
                     in_a_recipe = true;
                 } else {
@@ -259,6 +270,11 @@ pub fn read(place: &Place<'_>, text: &str) -> Result<Contents, String> {
                 }
             }
         }
+    }
+    if !bodies.iter().any(|(recipe, _)| recipe.is_the_default)
+        && let Some((first, _)) = bodies.first_mut()
+    {
+        first.is_the_default = true;
     }
     for (mut recipe, lines) in bodies {
         recipe.runs = body(&lines, &variables);

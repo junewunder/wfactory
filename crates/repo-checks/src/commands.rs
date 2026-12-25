@@ -1,82 +1,74 @@
+use crate::arguments::{self, Arguments, Positional};
 use crate::names;
 use crate::paths;
 use crate::shell::{self, Ran};
 use crate::sources::Runner;
 use crate::tools::{self, Meaning};
+use crate::wrappers::{self, Wrapped, is_assignment};
 use crate::{Does, Kind};
 
-const GO_BEFORE_A_COMMAND: &[&[&str]] = &[
-    &["sudo"],
-    &["env"],
-    &["time"],
-    &["exec"],
-    &["command"],
-    &["nohup"],
-    &["xargs"],
-    &["then"],
-    &["do"],
-    &["else"],
-    &["elif"],
-    &["if"],
-    &["while"],
-    &["until"],
-    &["!"],
-    &["{"],
-    &["npx"],
-    &["bunx"],
-    &["cross-env"],
-    &["cross-env-shell"],
-    &["dotenv"],
-    &["uvx"],
-    &["pipx", "run"],
-    &["uv", "run"],
-    &["uv", "tool", "run"],
-    &["poetry", "run"],
-    &["pdm", "run"],
-    &["pipenv", "run"],
-    &["rye", "run"],
-    &["coverage", "run"],
-    &["bundle", "exec"],
-    &["go", "tool"],
-];
 const PYTHONS: &[&str] = &["python", "python3", "python2"];
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash"];
 const RUN_A_FILE: &[&str] = &[
     "node", "bun", "deno", "tsx", "ts-node", "ruby", "perl", "php", "source", ".",
 ];
 const PACKAGE_MANAGERS: &[&str] = &["npm", "pnpm", "yarn", "bun"];
-const TAKE_A_VALUE: &[&str] = &[
-    "-C",
-    "--cwd",
-    "--dir",
-    "--prefix",
-    "--directory",
-    "--manifest-path",
-    "-n",
-    "--namespace",
-    "-f",
-    "--file",
-    "--project",
-    "--profile",
-    "--region",
-    "--context",
-    "--filter",
-    "-F",
-    "-c",
-    "--git-dir",
-    "--work-tree",
-    "-r",
-    "--require",
-    "--import",
-    "--loader",
-    "-p",
-    "--package",
-    "--with",
-    "--extra",
-    "--group",
-    "--python",
-    "--names",
-    "--prefix-colors",
+const RUN_SCRIPTS_BY_NAME: &[&str] = &["npm-run-all", "npm-run-all2", "run-s", "run-p"];
+const NPM_RUNS_A_SCRIPT: &[&str] = &["run", "run-script", "test", "t", "tst", "start"];
+const TURBO_COMMANDS: &[&str] = &[
+    "bin",
+    "boundaries",
+    "completion",
+    "config",
+    "daemon",
+    "gen",
+    "generate",
+    "info",
+    "link",
+    "login",
+    "logout",
+    "ls",
+    "prune",
+    "query",
+    "scan",
+    "telemetry",
+    "unlink",
+];
+const ONLY_PARSE_A_FILE: &[(&[&str], &[&str])] = &[
+    (SHELLS, &["-n"]),
+    (&["node"], &["-c", "--check"]),
+    (&["ruby", "perl"], &["-c"]),
+    (&["php"], &["-l"]),
+];
+const DRY_RUNS: &[(&[&str], &[&str])] = &[
+    (
+        &["make", "gmake"],
+        &["-n", "--just-print", "--recon", "-q", "--question"],
+    ),
+    (&["git", "rsync"], &["-n"]),
+    (&["turbo"], &["--dry"]),
+];
+const DRY_RUN: &str = "--dry-run";
+const REALLY_RUNS: &[&str] = &["none", "false"];
+const MAKE_ONLY_TELLS: &[&str] = &["-h", "--help", "-v", "--version"];
+const JUST_ONLY_TELLS: &[&str] = &[
+    "-h",
+    "--help",
+    "-V",
+    "--version",
+    "-l",
+    "--list",
+    "-s",
+    "--show",
+    "--summary",
+    "--dump",
+    "--evaluate",
+    "--groups",
+    "--variables",
+    "--usage",
+    "--man",
+    "--changelog",
+    "--completions",
 ];
 const CARGO_RUN_NAMES: &[&str] = &["--bin", "--example", "-p", "--package"];
 const DEEPEST: usize = 6;
@@ -84,6 +76,7 @@ const DEEPEST: usize = 6;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Where {
     Upward(String),
+    File(String),
     Here(String),
     Everywhere,
     Package(String),
@@ -92,8 +85,9 @@ pub enum Where {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
     pub runner: Runner,
-    pub name: String,
+    pub name: Option<String>,
     pub at: Where,
+    pub is_a_dry_run: bool,
 }
 
 pub trait Known {
@@ -114,6 +108,7 @@ pub fn read(texts: &[String], directory: &str, known: &dyn Known) -> Reading {
     let mut reader = Reader {
         known,
         reading: Reading::default(),
+        is_a_dry_run: false,
     };
     for text in texts {
         reader.text(text, Some(directory), 0);
@@ -124,74 +119,51 @@ pub fn read(texts: &[String], directory: &str, known: &dyn Known) -> Reading {
 struct Reader<'a> {
     known: &'a dyn Known,
     reading: Reading,
+    is_a_dry_run: bool,
 }
 
-fn is_assignment(word: &str) -> bool {
-    word.split_once('=').is_some_and(|(name, _)| {
-        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    })
+fn flags_of<'a>(table: &[(&[&str], &'a [&'a str])], program: &str) -> &'a [&'a str] {
+    table
+        .iter()
+        .find(|(programs, _)| programs.contains(&program))
+        .map_or(&[], |(_, flags)| flags)
 }
 
-fn positionals(words: &[String]) -> Vec<&str> {
-    let mut found = Vec::new();
-    let mut words = words.iter().map(String::as_str);
-    while let Some(word) = words.next() {
-        if word == "--" {
-            break;
+fn says_dry_run(words: &[String]) -> bool {
+    let said = words.iter().enumerate().rev().find_map(|(at, word)| {
+        let after = word.strip_prefix(DRY_RUN)?;
+        if after.is_empty() {
+            return Some(words.get(at + 1).map_or("", String::as_str));
         }
-        if TAKE_A_VALUE.contains(&word) {
-            words.next();
-        } else if !word.starts_with(['-', '+', '>', '<']) && !word.contains(">&") {
-            found.push(word);
-        }
+        after.strip_prefix('=')
+    });
+    said.is_some_and(|value| !REALLY_RUNS.contains(&value))
+}
+
+fn is_a_dry_run(program: &str, rest: &[String]) -> bool {
+    if program == "concurrently" || RUN_SCRIPTS_BY_NAME.contains(&program) {
+        return false;
     }
-    found
-}
-
-fn after_flags(words: &[String]) -> &[String] {
-    let mut rest = words;
-    while let [first, after @ ..] = rest {
-        if first == "--" {
-            return after;
-        }
-        if TAKE_A_VALUE.contains(&first.as_str()) && first != "-r" {
-            rest = after.get(1..).unwrap_or(&[]);
-        } else if first.starts_with('-') || is_assignment(first) {
-            rest = after;
-        } else {
-            break;
-        }
+    if SHELLS.contains(&program) {
+        let (options, _) = arguments::leading(rest, arguments::that_take_a_value(program));
+        return !options.has(&["-c"]) && says_dry_run(rest);
     }
-    rest
-}
-
-fn without_what_goes_before(mut words: &[String]) -> &[String] {
-    loop {
-        let Some(first) = words.first() else {
-            return words;
-        };
-        let program = paths::file_name(first);
-        if is_assignment(first) {
-            words = &words[1..];
-        } else if let Some(before) = GO_BEFORE_A_COMMAND.iter().find(|before| {
-            before.first() == Some(&program)
-                && words.len() >= before.len()
-                && words[1..].iter().zip(&before[1..]).all(|(a, b)| a == b)
-        }) {
-            let given = &words[before.len()..];
-            words = match given.iter().position(|word| word == "--") {
-                Some(ends) if program == "dotenv" => &given[ends + 1..],
-                _ => after_flags(given),
-            };
-        } else if program == "timeout" {
-            words = after_flags(&words[1..]).get(1..).unwrap_or(&[]);
-        } else if PYTHONS.contains(&program) && words.get(1).is_some_and(|flag| flag == "-m") {
-            words = &words[2..];
-        } else {
-            return words;
-        }
+    if program == "just" {
+        let (options, _) = arguments::leading(rest, arguments::that_take_a_value(program));
+        return options.has(&["-n"]) || says_dry_run(rest);
     }
+    let given = Arguments::of(program, rest);
+    let runs_a_script = given
+        .words()
+        .first()
+        .is_some_and(|word| NPM_RUNS_A_SCRIPT.contains(word));
+    if program == "npm" && runs_a_script {
+        return rest
+            .iter()
+            .position(|word| word == "--")
+            .is_some_and(|ends| says_dry_run(&rest[ends..]));
+    }
+    says_dry_run(rest) || given.options.has(flags_of(DRY_RUNS, program))
 }
 
 fn value_of<'a>(words: &'a [String], flags: &[&str]) -> Option<&'a str> {
@@ -202,6 +174,36 @@ fn value_of<'a>(words: &'a [String], flags: &[&str]) -> Option<&'a str> {
         let (flag, value) = word.split_once('=')?;
         flags.contains(&flag).then_some(value)
     })
+}
+
+fn unversioned(program: &str) -> &str {
+    match program.split_once('@') {
+        Some((name, _)) if !name.is_empty() => name,
+        _ => program,
+    }
+}
+
+fn act_in(program: &str, rest: &[String]) -> Option<(Does, String)> {
+    let given = Arguments::of(program, rest);
+    let mut still_to_see = 1;
+    for (
+        at,
+        Positional {
+            word,
+            may_be_a_value,
+        },
+    ) in given.positionals.into_iter().enumerate()
+    {
+        if let Some((does, _)) = names::act(paths::stem(word)) {
+            return Some((does, word.to_owned()));
+        }
+        let goes_on = may_be_a_value || (at == 0 && word == "run");
+        still_to_see -= usize::from(!goes_on);
+        if still_to_see == 0 {
+            break;
+        }
+    }
+    None
 }
 
 impl Reader<'_> {
@@ -215,83 +217,119 @@ impl Reader<'_> {
         }
     }
 
+    fn wrapped(&mut self, wrapped: Wrapped<'_>, directory: Option<&str>, depth: usize) {
+        match wrapped {
+            Wrapped::Text(text) => self.text(&text, directory, depth + 1),
+            Wrapped::Command(words) => self.command(words, directory, depth),
+        }
+    }
+
     fn command(&mut self, words: &[String], directory: Option<&str>, depth: usize) {
-        let words = without_what_goes_before(words);
+        let words = match wrappers::unwrapped(words) {
+            Wrapped::Text(text) => return self.text(&text, directory, depth + 1),
+            Wrapped::Command(words) => words,
+        };
         let Some((first, rest)) = words.split_first() else {
             return;
         };
-        let program = paths::file_name(first);
-        if words
-            .iter()
-            .any(|word| word == "--dry-run" || word.starts_with("--dry-run="))
-        {
+        let is_a_dry_run = is_a_dry_run(unversioned(paths::file_name(first)), rest);
+        let around = std::mem::replace(&mut self.is_a_dry_run, is_a_dry_run);
+        let ran_unknown = self.reading.ran_unknown;
+        self.program(first, rest, directory, depth);
+        if is_a_dry_run {
             self.reading.ran_known = true;
-            return;
+            self.reading.ran_unknown = ran_unknown;
         }
-        if SHELLS.contains(&program)
-            && let Some(at) = rest
-                .iter()
-                .position(|flag| flag.starts_with('-') && flag.ends_with('c'))
-        {
-            if let Some(text) = rest.get(at + 1) {
-                self.text(text, directory, depth + 1);
-            }
-            return;
-        }
+        self.is_a_dry_run = around;
+    }
+
+    fn program(&mut self, first: &str, rest: &[String], directory: Option<&str>, depth: usize) {
+        let program = unversioned(paths::file_name(first));
         if PACKAGE_MANAGERS.contains(&program) {
             return self.package_manager(program, rest, directory, depth);
         }
+        let given = Arguments::of(program, rest);
+        let named = given.words();
         match program {
+            _ if SHELLS.contains(&program) => self.shell(program, rest, directory, depth),
             "concurrently" => {
-                for text in positionals(rest) {
-                    match text.strip_prefix("npm:") {
-                        Some(name) => self.script(name, directory),
-                        None => self.text(text, directory, depth + 1),
+                for text in named {
+                    match text.split_once(':') {
+                        Some((manager, script)) if PACKAGE_MANAGERS.contains(&manager) => {
+                            self.text(&format!("{manager} run {script}"), directory, depth + 1);
+                        }
+                        _ => self.text(text, directory, depth + 1),
                     }
                 }
             }
-            "npm-run-all" | "npm-run-all2" | "run-s" | "run-p" => {
-                for name in positionals(rest) {
-                    let name = name.split_whitespace().next().unwrap_or(name);
-                    self.script(name, directory);
+            _ if RUN_SCRIPTS_BY_NAME.contains(&program) => {
+                for name in named {
+                    self.text(&format!("npm run {name}"), directory, depth + 1);
                 }
             }
-            "turbo" | "lerna" if positionals(rest).first() == Some(&"run") => {
-                for name in &positionals(rest)[1..] {
-                    self.call(Runner::Package, name, Some(Where::Everywhere));
-                }
+            "turbo" | "lerna" if named.first() == Some(&"run") => self.everywhere(&named[1..]),
+            "turbo" if named.first() == Some(&"watch") => self.everywhere(&named[1..]),
+            "turbo" if self.are_turbo_tasks(&named) => self.everywhere(&named),
+            "nx" if matches!(named.first(), Some(&("run-many" | "affected"))) => {
+                let targets = given.options.value(&["-t", "--target", "--targets"]);
+                let targets: Vec<&str> = targets
+                    .into_iter()
+                    .flat_map(|names| names.split(','))
+                    .chain(named[1..].iter().copied())
+                    .collect();
+                self.everywhere(&targets);
             }
-            "nx" if positionals(rest).first() == Some(&"run-many") => {
-                let targets = value_of(rest, &["-t", "--target", "--targets"]);
-                for name in targets.into_iter().flat_map(|names| names.split(',')) {
-                    self.call(Runner::Package, name, Some(Where::Everywhere));
-                }
-            }
-            "make" | "gmake" => self.make(rest, directory),
+            "make" | "gmake" => self.make(&given, directory),
             "just" if !rest.iter().any(|flag| flag == "--fmt") => self.just(rest, directory),
             "cargo" => self.cargo(rest, directory),
             _ => self.tool(first, rest),
         }
     }
 
-    fn call(&mut self, runner: Runner, name: &str, at: Option<Where>) {
-        let call = at.map(|at| Call {
-            runner,
-            name: name.to_owned(),
-            at,
-        });
-        match call {
-            Some(call) if self.known.has(&call) => self.reading.calls.push(call),
-            _ => match names::act(name) {
-                Some((does, _)) => self.reading.acts.push((does, name.to_owned())),
-                None => self.reading.ran_unknown = true,
-            },
+    fn shell(&mut self, shell: &str, rest: &[String], directory: Option<&str>, depth: usize) {
+        let (options, after) = arguments::leading(rest, arguments::that_take_a_value(shell));
+        match after.split_first() {
+            Some((text, _)) if options.has(&["-c"]) => self.text(text, directory, depth + 1),
+            _ if options.has(flags_of(ONLY_PARSE_A_FILE, shell)) => self.reading.ran_known = true,
+            Some((file, given)) => self.file(file, given),
+            None => self.reading.ran_unknown = true,
         }
     }
 
-    fn script(&mut self, name: &str, directory: Option<&str>) {
-        let at = directory.map(|directory| Where::Upward(directory.to_owned()));
-        self.call(Runner::Package, name, at);
+    fn are_turbo_tasks(&self, names: &[&str]) -> bool {
+        let is_a_command = names
+            .first()
+            .is_some_and(|first| TURBO_COMMANDS.contains(first));
+        !is_a_command
+            && names.iter().any(|name| {
+                self.known
+                    .has(&self.call_to(Runner::Package, Some(name), Where::Everywhere))
+            })
+    }
+
+    fn everywhere(&mut self, names: &[&str]) {
+        for name in names {
+            self.call(Runner::Package, Some(name), Some(Where::Everywhere));
+        }
+    }
+
+    fn call_to(&self, runner: Runner, name: Option<&str>, at: Where) -> Call {
+        Call {
+            runner,
+            name: name.map(str::to_owned),
+            at,
+            is_a_dry_run: self.is_a_dry_run,
+        }
+    }
+
+    fn call(&mut self, runner: Runner, name: Option<&str>, at: Option<Where>) {
+        match at.map(|at| self.call_to(runner, name, at)) {
+            Some(call) if self.known.has(&call) => self.reading.calls.push(call),
+            _ => match name.and_then(|name| Some((names::act(name)?.0, name))) {
+                Some((does, name)) => self.act(does, name),
+                None => self.reading.ran_unknown = true,
+            },
+        }
     }
 
     fn package_manager(
@@ -354,6 +392,9 @@ impl Reader<'_> {
                     runs = true;
                     rest = after;
                 }
+                flag if arguments::that_take_a_value(manager).contains(&flag) => {
+                    rest = past_the_value;
+                }
                 flag if flag.starts_with('-') => rest = after,
                 _ => break,
             }
@@ -383,22 +424,19 @@ impl Reader<'_> {
         match first.as_str() {
             name if runs => {
                 let is_a_script = at.clone().is_some_and(|at| {
-                    self.known.has(&Call {
-                        runner: Runner::Package,
-                        name: name.to_owned(),
-                        at,
-                    })
+                    self.known
+                        .has(&self.call_to(Runner::Package, Some(name), at))
                 });
                 if manager != "npm" && !is_a_script && names::act(name).is_none() {
                     self.command(rest, directory, depth);
                 } else {
-                    self.call(Runner::Package, name, at);
+                    self.call(Runner::Package, Some(name), at);
                 }
             }
             "exec" | "x" | "dlx" => {
-                let command = after_flags(after);
                 if depth <= DEEPEST {
-                    self.command(command, directory, depth + 1);
+                    let within = wrappers::run_by_a_package_manager(after);
+                    self.wrapped(within, directory, depth + 1);
                 }
             }
             "install" | "i" | "ci" | "add" | "clean-install" | "install-test" | "it" => {
@@ -409,16 +447,12 @@ impl Reader<'_> {
                 self.act(Does::Publishes, &format!("{said} publish"));
             }
             "test" | "build" if manager == "bun" => self.tool(manager, rest),
-            "test" | "t" | "tst" => self.call(Runner::Package, "test", at),
-            "start" => self.call(Runner::Package, "start", at),
+            "test" | "t" | "tst" => self.call(Runner::Package, Some("test"), at),
+            "start" => self.call(Runner::Package, Some("start"), at),
             "audit" => self.is(Kind::Lint, &said),
             _ if manager == "npm" => self.reading.ran_unknown = true,
             name => {
-                let call = at.map(|at| Call {
-                    runner: Runner::Package,
-                    name: name.to_owned(),
-                    at,
-                });
+                let call = at.map(|at| self.call_to(Runner::Package, Some(name), at));
                 match call {
                     Some(call) if self.known.has(&call) => self.reading.calls.push(call),
                     _ if name == "deploy" => self.act(Does::Deploys, &said),
@@ -430,55 +464,86 @@ impl Reader<'_> {
         }
     }
 
-    fn make(&mut self, words: &[String], directory: Option<&str>) {
-        let to = value_of(words, &["-C", "--directory"]);
-        let at = match to {
+    fn make(&mut self, given: &Arguments<'_>, directory: Option<&str>) {
+        if given.options.has(MAKE_ONLY_TELLS) {
+            self.reading.ran_known = true;
+            return;
+        }
+        let directory = match given.options.value(&["-C", "--directory"]) {
             Some(to) => directory.and_then(|from| paths::joined(from, to)),
-            None if value_of(words, &["-f", "--file", "--makefile"]).is_some() => None,
             None => directory.map(str::to_owned),
         };
-        let targets = positionals(words);
-        for target in targets.into_iter().filter(|word| !is_assignment(word)) {
-            self.call(Runner::Make, target, at.clone().map(Where::Here));
+        let at = match given.options.value(&["-f", "--file", "--makefile"]) {
+            Some(file) => directory
+                .and_then(|from| paths::joined(&from, file))
+                .map(Where::File),
+            None => directory.map(Where::Here),
+        };
+        let is_a_number_of_jobs = |given: &Positional<'_>| {
+            given.may_be_a_value && given.word.chars().all(|c| c.is_ascii_digit())
+        };
+        let targets: Vec<&str> = given
+            .positionals
+            .iter()
+            .filter(|given| !is_a_number_of_jobs(given) && !is_assignment(given.word))
+            .map(|given| given.word)
+            .collect();
+        if targets.is_empty() {
+            self.call(Runner::Make, None, at.clone());
         }
-        self.reading.ran_unknown |= self.reading.calls.is_empty();
+        for target in targets {
+            self.call(Runner::Make, Some(target), at.clone());
+        }
     }
 
     fn just(&mut self, words: &[String], directory: Option<&str>) {
-        let to = value_of(words, &["-d", "--working-directory"]);
-        let at = match to {
-            Some(to) => directory.and_then(|from| paths::joined(from, to)),
-            None if value_of(words, &["-f", "--justfile"]).is_some() => None,
-            None => directory.map(str::to_owned),
+        let (options, mut rest) = arguments::leading(words, arguments::that_take_a_value("just"));
+        if options.has(JUST_ONLY_TELLS) {
+            self.reading.ran_known = true;
+            return;
         }
-        .map(Where::Upward);
-        let mut named = positionals(words).into_iter();
-        while let Some(name) = named.find(|word| !is_assignment(word)) {
-            self.call(Runner::Just, name, at.clone());
+        if options.has(&["--set"]) {
+            rest = rest.get(1..).unwrap_or(&[]);
+        }
+        let to = options.value(&["-d", "--working-directory"]);
+        let at = match options.value(&["-f", "--justfile"]) {
+            Some(file) => directory
+                .and_then(|from| paths::joined(from, file))
+                .map(Where::File),
+            None => directory
+                .and_then(|from| paths::joined(from, to.unwrap_or(".")))
+                .map(Where::Upward),
+        };
+        let mut named = Arguments::of("just", rest).words();
+        named.retain(|word| !is_assignment(word));
+        if named.is_empty() {
+            if options.has(&["--choose"]) {
+                self.reading.ran_unknown = true;
+            } else {
+                self.call(Runner::Just, None, at.clone());
+            }
+        }
+        for name in named {
+            self.call(Runner::Just, Some(name), at.clone());
             let takes_the_rest = at.clone().is_none_or(|at| {
-                let call = Call {
-                    runner: Runner::Just,
-                    name: name.to_owned(),
-                    at,
-                };
+                let call = self.call_to(Runner::Just, Some(name), at);
                 !self.known.has(&call) || self.known.takes_arguments(&call)
             });
             if takes_the_rest {
                 break;
             }
         }
-        self.reading.ran_unknown |= self.reading.calls.is_empty();
     }
 
     fn cargo(&mut self, words: &[String], directory: Option<&str>) {
-        let named = positionals(words);
+        let given = Arguments::of("cargo", words);
+        let named = given.words();
         let Some(first) = named.first() else {
             return;
         };
-        let alias = directory.map(|directory| Call {
-            runner: Runner::Cargo,
-            name: (*first).to_owned(),
-            at: Where::Upward(directory.to_owned()),
+        let alias = directory.map(|directory| {
+            let at = Where::Upward(directory.to_owned());
+            self.call_to(Runner::Cargo, Some(first), at)
         });
         if let Some(alias) = alias.filter(|alias| self.known.has(alias)) {
             self.reading.calls.push(alias);
@@ -488,13 +553,13 @@ impl Reader<'_> {
         } else if matches!(*first, "run" | "r") {
             let program = CARGO_RUN_NAMES
                 .iter()
-                .filter_map(|flag| value_of(words, &[flag]));
-            let given = words
+                .filter_map(|flag| given.options.value(&[flag]));
+            let passed_on = words
                 .iter()
                 .position(|word| word == "--")
                 .and_then(|at| words.get(at + 1));
             match program
-                .chain(given.map(String::as_str))
+                .chain(passed_on.map(String::as_str))
                 .find_map(|word| Some((names::act(word)?.0, word)))
             {
                 Some((does, word)) => self.act(does, &format!("cargo run {word}")),
@@ -506,6 +571,10 @@ impl Reader<'_> {
     }
 
     fn act(&mut self, does: Does, said: &str) {
+        if self.is_a_dry_run {
+            self.reading.ran_known = true;
+            return;
+        }
         self.reading.acts.push((does, said.to_owned()));
     }
 
@@ -521,11 +590,9 @@ impl Reader<'_> {
             .filter(|word| word.starts_with('-'))
             .map(|flag| flag.split('=').next().unwrap_or(flag))
             .collect();
-        let program = match program.split_once('@') {
-            Some((name, _)) if !name.is_empty() => name,
-            _ => program,
-        };
-        match tools::meaning(program, &positionals(rest), &flags) {
+        let program = unversioned(program);
+        let given = Arguments::of(program, rest);
+        match tools::meaning(program, &given.positionals, &flags) {
             Some((Meaning::Is(kind), said)) => self.is(kind, &said),
             Some((Meaning::Acts(does), said)) => self.act(does, &said),
             _ => return false,
@@ -545,10 +612,13 @@ impl Reader<'_> {
                 return;
             }
         }
-        let runs_a_file =
-            SHELLS.contains(&name) || PYTHONS.contains(&name) || RUN_A_FILE.contains(&name);
-        if runs_a_file {
-            let named = positionals(rest);
+        if PYTHONS.contains(&name) || RUN_A_FILE.contains(&name) {
+            let given = Arguments::of(name, rest);
+            if given.options.has(flags_of(ONLY_PARSE_A_FILE, name)) {
+                self.reading.ran_known = true;
+                return;
+            }
+            let named = given.words();
             let Some(file) = named.iter().find(|word| **word != "run") else {
                 self.reading.ran_unknown = true;
                 return;
@@ -559,15 +629,12 @@ impl Reader<'_> {
         if is_a_path {
             return self.file(program, rest);
         }
-        let named = positionals(rest);
-        let looked_at = if named.first() == Some(&"run") { 2 } else { 1 };
-        let said = std::iter::once(name)
-            .chain(named.into_iter().take(looked_at))
-            .find_map(|word| Some((names::act(paths::stem(word))?.0, word)));
-        match said {
-            Some((does, word)) if word == name => self.act(does, name),
-            Some((does, word)) => self.act(does, &format!("{name} {word}")),
-            None => self.reading.ran_unknown = true,
+        if let Some((does, _)) = names::act(paths::stem(name)) {
+            self.act(does, name);
+        } else if let Some((does, word)) = act_in(name, rest) {
+            self.act(does, &format!("{name} {word}"));
+        } else {
+            self.reading.ran_unknown = true;
         }
     }
 
@@ -578,10 +645,7 @@ impl Reader<'_> {
         }
         if let Some((does, _)) = names::act(stem) {
             self.act(does, file);
-        } else if let Some((does, word)) = positionals(rest)
-            .first()
-            .and_then(|word| Some((names::act(word)?.0, *word)))
-        {
+        } else if let Some((does, word)) = act_in(file, rest) {
             self.act(does, &format!("{file} {word}"));
         } else {
             self.reading.ran_unknown = true;

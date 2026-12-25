@@ -1,3 +1,4 @@
+mod arguments;
 mod commands;
 mod files;
 mod judge;
@@ -6,6 +7,7 @@ mod paths;
 mod shell;
 mod sources;
 mod tools;
+mod wrappers;
 
 use std::path::Path;
 

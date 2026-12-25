@@ -8,6 +8,7 @@ const OPENS_A_CONDITION: &[&str] = &["ifeq", "ifneq", "ifdef", "ifndef"];
 const BEFORE_AN_ASSIGNMENT: &[&str] = &["export", "unexport", "override", "private"];
 const INCLUDES: &str = "include";
 const INCLUDES_IF_THERE: &[&str] = &["-include", "sinclude"];
+const DEFAULT_GOAL: &str = ".DEFAULT_GOAL";
 const TAKES_NO_SEPARATOR: &[&str] = &["vpath", "undefine", "load", "-load"];
 
 struct Line {
@@ -157,6 +158,24 @@ impl Makefile {
 
     fn expand(&self, text: &str) -> String {
         expanded(text, |name| self.value_of(name), next_reference)
+    }
+
+    fn default_goal(&self) -> Option<String> {
+        let named = self.expand(self.value_of(DEFAULT_GOAL).unwrap_or_default());
+        if !named.trim().is_empty() {
+            return Some(named.trim().to_owned());
+        }
+        self.rules
+            .iter()
+            .flat_map(|rule| {
+                self.expand(&rule.targets)
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .find(|target| {
+                !target.contains('%') && (!target.starts_with('.') || target.contains('/'))
+            })
     }
 
     fn parse(text: &str) -> Result<Makefile, String> {
@@ -345,7 +364,9 @@ pub fn read(place: &Place<'_>, text: &str) -> Result<Contents, String> {
                 }));
         }
     }
+    let default_goal = file.default_goal();
     for target in &mut declared {
+        target.is_the_default = default_goal.as_ref() == Some(&target.name);
         target.only_called = target.name.contains(['/', '.']) && !phony.contains(&target.name);
     }
     let left_out = file

@@ -32,6 +32,15 @@ impl<'a> Index<'a> {
         index
     }
 
+    fn defaults(&self, runner: Runner) -> Vec<usize> {
+        (0..self.entries.len())
+            .filter(|at| {
+                let entry = &self.entries[*at];
+                entry.runner == runner && entry.declared.is_the_default
+            })
+            .collect()
+    }
+
     fn all_named(&self, runner: Runner, name: &str) -> Vec<usize> {
         if !name.contains('*') {
             return self.named.get(&(runner, name)).cloned().unwrap_or_default();
@@ -57,9 +66,16 @@ impl<'a> Index<'a> {
     }
 
     fn called(&self, call: &Call) -> Vec<usize> {
-        let named = self.all_named(call.runner, &call.name);
+        let named = match &call.name {
+            Some(name) => self.all_named(call.runner, name),
+            None => self.defaults(call.runner),
+        };
         match &call.at {
             Where::Here(directory) => self.in_directory(named, directory),
+            Where::File(file) => named
+                .into_iter()
+                .filter(|at| self.entries[*at].file == *file)
+                .collect(),
             Where::Upward(from) => {
                 let stops_at_the_nearest = call.runner != Runner::Cargo;
                 for directory in paths::upward(from) {
@@ -103,6 +119,7 @@ struct Judged<'a> {
     entry: &'a Entry,
     reading: Reading,
     calls: Vec<usize>,
+    really_run: Vec<usize>,
     called_before_or_after: usize,
 }
 
@@ -119,8 +136,9 @@ pub fn sorted(entries: &[Entry]) -> (Vec<Check>, Vec<NotACheck>) {
             let reading = commands::read(&entry.declared.runs, &entry.directory, &index);
             let beside = entry.declared.calls.iter().map(|name| Call {
                 runner: entry.runner,
-                name: name.clone(),
+                name: Some(name.clone()),
                 at: Where::Here(entry.directory.clone()),
+                is_a_dry_run: false,
             });
             let mut seen = BTreeSet::from([own]);
             let mut calls: Vec<usize> = beside
@@ -135,10 +153,19 @@ pub fn sorted(entries: &[Entry]) -> (Vec<Check>, Vec<NotACheck>) {
                     .flat_map(|call| index.called(call))
                     .filter(|at| seen.insert(*at)),
             );
+            let mut really_run = calls[..called_before_or_after].to_vec();
+            really_run.extend(
+                reading
+                    .calls
+                    .iter()
+                    .filter(|call| !call.is_a_dry_run)
+                    .flat_map(|call| index.called(call)),
+            );
             Judged {
                 entry,
                 reading,
                 calls,
+                really_run,
                 called_before_or_after,
             }
         })
@@ -217,7 +244,7 @@ impl Judge<'_> {
             return Some(own);
         }
         let mut seen = BTreeSet::from([at]);
-        let mut to_look_at: Vec<usize> = self.judged[at].calls.iter().rev().copied().collect();
+        let mut to_look_at: Vec<usize> = self.judged[at].really_run.iter().rev().copied().collect();
         while let Some(called) = to_look_at.pop() {
             if !seen.insert(called) {
                 continue;
@@ -235,7 +262,7 @@ impl Judge<'_> {
                     },
                 ));
             }
-            to_look_at.extend(self.judged[called].calls.iter().rev());
+            to_look_at.extend(self.judged[called].really_run.iter().rev());
         }
         None
     }
@@ -254,6 +281,7 @@ impl Judge<'_> {
             reading,
             calls,
             called_before_or_after,
+            ..
         } = &self.judged[at];
         if let Some((kind, words)) = names::kind(&entry.declared.name) {
             return (

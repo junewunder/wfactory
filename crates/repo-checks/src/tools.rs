@@ -1,3 +1,6 @@
+use std::cmp::Reverse;
+
+use crate::arguments::Positional;
 use crate::{Does, Kind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +85,7 @@ const TOOLS: &[(Meaning, &[&str])] = &[
             "typos",
             "pre-commit run",
             "rubocop",
+            "goreleaser check",
         ],
     ),
     (
@@ -91,6 +95,7 @@ const TOOLS: &[(Meaning, &[&str])] = &[
             "vue-tsc",
             "svelte-check",
             "astro check",
+            "nuxt typecheck",
             "deno check",
             "cargo check",
             "mypy",
@@ -170,6 +175,10 @@ const TOOLS: &[(Meaning, &[&str])] = &[
             "gradle build",
             "gradlew build",
             "dotnet build",
+            "vercel build",
+            "netlify build",
+            "goreleaser build",
+            "nuxt generate",
         ],
     ),
     (
@@ -179,7 +188,8 @@ const TOOLS: &[(Meaning, &[&str])] = &[
             "netlify deploy",
             "wrangler deploy",
             "wrangler publish",
-            "wrangler pages",
+            "wrangler pages deploy",
+            "wrangler pages publish",
             "firebase deploy",
             "flyctl deploy",
             "fly deploy",
@@ -316,6 +326,9 @@ const TOOLS: &[(Meaning, &[&str])] = &[
             "storybook dev",
             "start-storybook",
             "wrangler dev",
+            "wrangler pages dev",
+            "vercel dev",
+            "netlify dev",
             "firebase serve",
             "firebase emulators:start",
             "react-scripts start",
@@ -361,27 +374,42 @@ pub fn takes_file_names(program: &str) -> bool {
     TAKE_FILE_NAMES.contains(&program)
 }
 
-pub fn meaning(program: &str, arguments: &[&str], flags: &[&str]) -> Option<(Meaning, String)> {
-    let fits = |tool: &str| {
-        let Some(words) = tool.strip_prefix(program) else {
-            return false;
-        };
+pub fn meaning(
+    program: &str,
+    arguments: &[Positional<'_>],
+    flags: &[&str],
+) -> Option<(Meaning, String)> {
+    let words_passed_over = |tool: &str| {
+        let words = tool.strip_prefix(program)?;
         if !words.is_empty() && !words.starts_with(' ') {
-            return false;
+            return None;
         }
         let mut arguments = arguments.iter();
-        words.split_whitespace().all(|word| {
+        let mut passed_over = 0usize;
+        for word in words.split_whitespace() {
             if word.starts_with('-') {
-                flags.contains(&word)
-            } else {
-                arguments.next() == Some(&word)
+                if !flags.contains(&word) {
+                    return None;
+                }
+                continue;
             }
-        })
+            loop {
+                let given = arguments.next()?;
+                if given.word == word {
+                    break;
+                }
+                if !given.may_be_a_value {
+                    return None;
+                }
+                passed_over += 1;
+            }
+        }
+        Some(passed_over)
     };
     TOOLS
         .iter()
         .flat_map(|(meaning, tools)| tools.iter().map(|tool| (*meaning, *tool)))
-        .filter(|(_, tool)| fits(tool))
-        .max_by_key(|(_, tool)| tool.split(' ').count())
-        .map(|(meaning, tool)| (meaning, tool.to_owned()))
+        .filter_map(|(meaning, tool)| Some((meaning, tool, words_passed_over(tool)?)))
+        .max_by_key(|(_, tool, passed_over)| (tool.split(' ').count(), Reverse(*passed_over)))
+        .map(|(meaning, tool, _)| (meaning, tool.to_owned()))
 }

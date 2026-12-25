@@ -28,6 +28,7 @@ pub struct Declared {
     pub takes_arguments: bool,
     pub calls: Vec<String>,
     pub only_called: bool,
+    pub is_the_default: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]

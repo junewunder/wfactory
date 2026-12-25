@@ -172,6 +172,91 @@ fn a_script_that_acts_on_the_world_is_not_a_check_whatever_its_name() {
         ("check:deeper", "pnpm publish", Does::Publishes),
         ("check:api", "node server.js", Does::StartsAServer),
         ("check:deploy2", "cargo xtask deploy", Does::Deploys),
+        ("check:a1", "npm-run-all -p ship tsc", Does::Deploys),
+        ("check:a2", "run-p -c ship lint", Does::Deploys),
+        ("check:a3", "run-p -r ship lint", Does::Deploys),
+        ("check:a4", "run-s -n ship lint", Does::Deploys),
+        (
+            "check:a5",
+            "concurrently -r \"git push\" tsc",
+            Does::Publishes,
+        ),
+        ("check:a6", "make -r ship", Does::Deploys),
+        ("ship", "aws s3 sync a b", Does::Deploys),
+        (
+            "check:b1",
+            "bash scripts/deploy.sh -c staging",
+            Does::Deploys,
+        ),
+        ("check:b2", "sh deploy.sh --sync", Does::Deploys),
+        (
+            "check:b3",
+            "bash -euo pipefail -c 'npm publish'",
+            Does::Publishes,
+        ),
+        ("check:c1", "flask --app app run", Does::StartsAServer),
+        (
+            "check:c2",
+            "docker compose --env-file .env up",
+            Does::StartsAServer,
+        ),
+        (
+            "check:c3",
+            "kubectl --kubeconfig k apply -f x",
+            Does::Deploys,
+        ),
+        (
+            "check:c4",
+            "wrangler --env production deploy",
+            Does::Deploys,
+        ),
+        ("check:c5", "firebase -P prod deploy", Does::Deploys),
+        (
+            "check:c6",
+            "python -u -m flask --app app run",
+            Does::StartsAServer,
+        ),
+        ("check:d1", "make -C infra", Does::Deploys),
+        ("check:d2", "cd infra && make -j 4 > log", Does::Deploys),
+        ("check:d3", "make -f infra/Makefile", Does::Deploys),
+        ("check:d4", "cd infra && just", Does::Deploys),
+        ("check:d5", "make -C goal", Does::Publishes),
+        ("check:d6", "cd goal && just", Does::Publishes),
+        (
+            "check:e1",
+            "sudo -u www rsync -a dist host:/srv",
+            Does::Deploys,
+        ),
+        ("check:e2", "env -u CI npm publish", Does::Publishes),
+        ("check:e3", "timeout -k 5 60 npm publish", Does::Publishes),
+        ("check:e4", "cross-env-shell \"git push\"", Does::Publishes),
+        (
+            "check:e5",
+            "cross-env-shell A=b \"tsc && rsync a b\"",
+            Does::Deploys,
+        ),
+        ("check:e6", "npx -c 'tsc && rsync a b'", Does::Deploys),
+        (
+            "check:e7",
+            "uv --directory api run --with x flask run",
+            Does::StartsAServer,
+        ),
+        (
+            "check:f1",
+            "kubectl apply --dry-run=none -f x",
+            Does::Deploys,
+        ),
+        ("check:f2", "npm publish --dry-run=false", Does::Publishes),
+        (
+            "check:f3",
+            "npm run ship -- --dry-run && npm run ship",
+            Does::Deploys,
+        ),
+        ("check:f4", "npm run ship --dry-run", Does::Deploys),
+        ("check:f5", "npm -w x run ship --dry-run", Does::Deploys),
+        ("check:g1", "vercel dev", Does::StartsAServer),
+        ("check:g2", "vercel --prod", Does::Deploys),
+        ("check:g3", "turbo site", Does::Publishes),
         ("release", "node x.js", Does::Publishes),
         ("start", "node index.js", Does::StartsAServer),
     ];
@@ -183,6 +268,23 @@ fn a_script_that_acts_on_the_world_is_not_a_check_whatever_its_name() {
         (
             ".cargo/config.toml",
             "[alias]\nxtask = \"run -p xtask --\"\n",
+        ),
+        ("infra/Makefile", "up:\n\tterraform apply\ntest:\n\tctest\n"),
+        (
+            "infra/justfile",
+            "up:\n    terraform apply\ntest:\n    ctest\n",
+        ),
+        (
+            "goal/Makefile",
+            ".DEFAULT_GOAL := up\ntest:\n\tctest\nup:\n\tgit push\n",
+        ),
+        (
+            "goal/justfile",
+            "test:\n    ctest\n[default]\nup:\n    git push\n",
+        ),
+        (
+            "packages/a/package.json",
+            &scripts(&[("site", "npm publish")]),
         ),
     ]);
     for (name, _, does) in table {
@@ -208,7 +310,22 @@ fn a_script_that_acts_on_the_world_is_not_a_check_whatever_its_name() {
         said("npm run release"),
         (SaidBy::Name, String::from("release"))
     );
-    assert_eq!(listing.checks.len(), 2, "{:?}", listing.checks);
+    let checks: Vec<&str> = listing
+        .checks
+        .iter()
+        .map(|check| check.script.command.as_str())
+        .collect();
+    assert_eq!(
+        checks,
+        [
+            "npm run lint",
+            "make test",
+            "make test",
+            "just test",
+            "just test",
+            "cargo xtask"
+        ]
+    );
 }
 
 #[test]
@@ -219,6 +336,16 @@ fn a_check_that_only_names_an_act_stays_a_check() {
         ("check:publish", "npm publish --dry-run"),
         ("lint:push", "echo 'git push' && eslint publish"),
         ("build:server", "node build.js"),
+        ("check:release", "npm run build:release -- --dry-run"),
+        ("check:make", "make -n deploy"),
+        ("check:sync", "rsync -avn a b"),
+        (
+            "check:syntax",
+            "bash -n deploy.sh && node --check deploy.js",
+        ),
+        ("build", "vercel build"),
+        ("build:token", "vercel --token x build"),
+        ("check:docker", "docker --debug build push"),
         ("both", "concurrently --names lint,deploy tsc 'eslint .'"),
     ];
     let listing = listed(&[("package.json", &scripts(&names))]);
@@ -246,6 +373,14 @@ fn a_script_that_calls_others_is_listed_once_with_what_it_calls() {
         ("bench", "node bench.js"),
         ("prebench", "tsup"),
         ("mixed", "eslint . && npm run types"),
+        ("flags", "npm-run-all -p lint types"),
+        ("short", "turbo lint unit --filter x"),
+        ("native", "make -C native"),
+        ("bare", "just"),
+        ("told", "just --list"),
+        ("silent", "npm --loglevel silent run lint"),
+        ("publish", "npm publish"),
+        ("rehearse", "npm run publish -- --dry-run"),
     ]);
     let listing = listed(&[
         ("package.json", &root),
@@ -288,6 +423,23 @@ fn a_script_that_calls_others_is_listed_once_with_what_it_calls() {
             ("npm run unit", "packages/b")
         ]
     );
+    assert_eq!(
+        of("npm run flags"),
+        [("npm run lint", "."), ("npm run types", ".")]
+    );
+    assert_eq!(
+        of("npm run short"),
+        [
+            ("npm run lint", "."),
+            ("npm run unit", "packages/a"),
+            ("npm run unit", "packages/b")
+        ]
+    );
+    assert_eq!(of("npm run native"), [("make test", "native")]);
+    assert_eq!(of("npm run bare"), [("just ci", ".")]);
+    assert_eq!(of("npm run told"), []);
+    assert_eq!(of("npm run silent"), [("npm run lint", ".")]);
+    assert_eq!(of("npm run rehearse"), [("npm run publish", ".")]);
     assert_eq!(of("npm run one"), [("npm run unit", "packages/a")]);
     assert_eq!(of("npm run ring"), [("npm run round", ".")]);
     assert_eq!(
