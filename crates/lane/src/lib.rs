@@ -472,8 +472,11 @@ pub use crate::work::{
 };
 pub use crate::workspace::{PreviousRefusal, Rebase, TreesHeld, Workspace, hold_trees};
 pub use cache::{entry_of, state_of};
+pub use tracker::{
+    DEEPEST_END_VALUE_LEVELS, EndValue, HandedValue, LARGEST_END_VALUE_BYTES, ValueMisfit,
+    ValueRefused,
+};
 pub use tracker::{Effort, UnknownEffort};
-pub use tracker::{EndValue, HandedValue, LARGEST_END_VALUE_BYTES, ValueMisfit, ValueRefused};
 pub use tracker::{Standing, Stands, Woke};
 
 pub const LANE_ACTOR: &str = "lane";

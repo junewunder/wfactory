@@ -9,6 +9,8 @@ use crate::{Error, UnitId, json_of};
 
 pub const LARGEST_END_VALUE_BYTES: usize = 64 * 1024;
 
+pub const DEEPEST_END_VALUE_LEVELS: usize = 100;
+
 pub(crate) const VALUE: &str = "value";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +24,10 @@ pub enum ValueRefused {
         "the value this unit finishes with takes {bytes} bytes as JSON, more than the {LARGEST_END_VALUE_BYTES} a value may have: land a file that holds it instead, which the parent reads at the commit the unit landed"
     )]
     TooLarge { bytes: usize },
+    #[error(
+        "the value this unit finishes with nests {levels} levels of lists and objects as JSON, more than the {DEEPEST_END_VALUE_LEVELS} a value may have: land a file that holds it instead, which the parent reads at the commit the unit landed"
+    )]
+    TooDeep { levels: usize },
 }
 
 impl EndValue {
@@ -29,6 +35,10 @@ impl EndValue {
         let value = serde_json::to_value(value).map_err(|error| ValueRefused::NotJson {
             why: error.to_string(),
         })?;
+        let levels = levels_of(&value);
+        if levels > DEEPEST_END_VALUE_LEVELS {
+            return Err(ValueRefused::TooDeep { levels });
+        }
         let bytes = value.to_string().len();
         if bytes > LARGEST_END_VALUE_BYTES {
             return Err(ValueRefused::TooLarge { bytes });
@@ -39,6 +49,15 @@ impl EndValue {
     pub(crate) fn into_json(self) -> Value {
         self.0
     }
+}
+
+fn levels_of(value: &Value) -> usize {
+    let deepest_inside = match value {
+        Value::Array(items) => items.iter().map(levels_of).max(),
+        Value::Object(fields) => fields.values().map(levels_of).max(),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => return 0,
+    };
+    1 + deepest_inside.unwrap_or(0)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -6,7 +6,8 @@ use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 
 use lane::{
-    Clock, Cx, EndValue, LARGEST_END_VALUE_BYTES, Mode, Outcome, Programs, Stop, ValueMisfit,
+    Clock, Cx, DEEPEST_END_VALUE_LEVELS, EndValue, LARGEST_END_VALUE_BYTES, Mode, Outcome,
+    Programs, Stop, ValueMisfit,
 };
 use machines::unit::State;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,9 @@ enum Grade {
     Broken { lines: Vec<u32> },
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Nested(Vec<Nested>);
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 enum Ends {
     Findings,
@@ -33,12 +37,14 @@ enum Ends {
     NoValue,
     GradesOfAnotherShape,
     TextOf { bytes: usize },
+    NestedLists { levels: usize },
     FindingsOnlyOnTheFirstAttempt,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 enum Read {
     Findings(Vec<Finding>),
+    Nested(Nested),
     Null,
     NoValue,
 }
@@ -63,6 +69,10 @@ fn findings() -> Vec<Finding> {
     ]
 }
 
+fn nested(levels: usize) -> Nested {
+    (1..levels).fold(Nested(Vec::new()), |inside, _| Nested(vec![inside]))
+}
+
 fn child(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
     Ok(match unit.payload()? {
         Ends::Findings => Outcome::finished_with("looked", &findings())?,
@@ -75,6 +85,7 @@ fn child(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
         Ends::TextOf { bytes } => {
             Outcome::finished_with("looked", &"x".repeat(bytes - "\"\"".len()))?
         }
+        Ends::NestedLists { levels } => Outcome::finished_with("looked", &nested(levels))?,
         Ends::FindingsOnlyOnTheFirstAttempt if cx.attempt() == 1 => {
             Outcome::finished_with("looked", &findings())?
         }
@@ -95,7 +106,29 @@ fn read(stands: &Stands) -> Result<Read, ValueMisfit> {
     })
 }
 
+fn read_nested(stands: &Stands) -> Result<Read, ValueMisfit> {
+    let Stands::Done {
+        value: Some(value), ..
+    } = stands
+    else {
+        panic!("the child is done with a value: {stands:?}");
+    };
+    value.read().map(Read::Nested)
+}
+
 fn parent(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
+    read_children(cx, unit, read)
+}
+
+fn parent_of_nested(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
+    read_children(cx, unit, read_nested)
+}
+
+fn read_children(
+    cx: &mut Cx<'_>,
+    unit: &tracker::Unit,
+    read: fn(&Stands) -> Result<Read, ValueMisfit>,
+) -> Result<Outcome, Stop> {
     let children: Vec<Ends> = unit.payload()?;
     let mut filed = Vec::new();
     for (place, ends) in children.iter().enumerate() {
@@ -123,12 +156,16 @@ fn parent(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
 }
 
 fn add_parent(harness: &Harness, children: &[Ends]) -> UnitId {
-    let payload = serde_json::to_value(children).unwrap();
+    add(harness, "parent", &children)
+}
+
+fn add(harness: &Harness, kind: &str, payload: &impl Serialize) -> UnitId {
+    let payload = serde_json::to_value(payload).unwrap();
     Tracker::new(&mut harness.store())
         .add_unit(
             &NewUnit {
                 title: "the whole",
-                kind: "parent",
+                kind,
                 payload: Some(&payload),
                 ..NewUnit::default()
             },
@@ -140,7 +177,10 @@ fn add_parent(harness: &Harness, children: &[Ends]) -> UnitId {
 fn work(harness: &Harness) {
     lane::work(
         &mut harness.setup(&mut harness.store(), &harness.worker),
-        &Programs::new().with("parent", parent).with("child", child),
+        &Programs::new()
+            .with("parent", parent)
+            .with("parent of nested", parent_of_nested)
+            .with("child", child),
         Mode::UntilEmpty,
     )
     .unwrap();
@@ -157,6 +197,11 @@ fn stands(harness: &Harness, id: UnitId) -> (State, String) {
     (unit.state, moves.last().unwrap().note.clone())
 }
 
+fn attempt_that_ended(harness: &Harness, id: UnitId) -> u32 {
+    let (_, moves) = Tracker::new(&mut harness.store()).show(id).unwrap();
+    moves.last().unwrap().attempt
+}
+
 #[test]
 fn a_parent_reads_each_childs_value_and_the_same_after_a_kill_and_replay() {
     let harness = Harness::new();
@@ -165,6 +210,7 @@ fn a_parent_reads_each_childs_value_and_the_same_after_a_kill_and_replay() {
     assert_eq!(stands(&harness, whole).0, State::Claimed);
     work(&harness);
     assert_eq!(stands(&harness, whole).0, State::Done);
+    assert_eq!(attempt_that_ended(&harness, whole), 1);
     let each = vec![Read::Findings(findings()), Read::Null, Read::NoValue];
     assert_eq!(READ.take(), [each.clone(), each]);
 }
@@ -279,6 +325,37 @@ fn a_value_over_the_limit_is_refused_and_told_to_land_a_file_and_one_at_it_is_ke
             "{note}"
         );
     }
+}
+
+#[test]
+fn a_value_at_the_deepest_nesting_reads_the_same_after_a_kill_and_replay() {
+    let harness = Harness::new();
+    let levels = DEEPEST_END_VALUE_LEVELS;
+    let whole = add(
+        &harness,
+        "parent of nested",
+        &[Ends::NestedLists { levels }],
+    );
+    killed_once_it_read(&harness);
+    assert_eq!(stands(&harness, whole).0, State::Claimed);
+    work(&harness);
+    let (state, note) = stands(&harness, whole);
+    assert_eq!(state, State::Done, "{note}");
+    assert_eq!(attempt_that_ended(&harness, whole), 1);
+    let each = vec![Read::Nested(nested(levels))];
+    assert_eq!(READ.take(), [each.clone(), each]);
+}
+
+#[test]
+fn a_value_nested_one_level_too_deep_is_refused_and_told_to_land_a_file() {
+    let harness = Harness::new();
+    let levels = DEEPEST_END_VALUE_LEVELS + 1;
+    let part = add(&harness, "child", &Ends::NestedLists { levels });
+    work(&harness);
+    let (state, note) = stands(&harness, part);
+    assert_eq!(state, State::Stuck, "{note}");
+    assert!(note.contains(&format!("nests {levels} levels")), "{note}");
+    assert!(note.contains("land a file"), "{note}");
 }
 
 #[test]

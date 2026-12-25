@@ -12,6 +12,7 @@ const CONFLICT_ROUNDS: u32
 const COPIED_KEY_FILE: &str
 const COULD_NOT_RUN: [i32; _]
 const DATABASE_FILE: &str
+const DEEPEST_END_VALUE_LEVELS: usize
 const DEFAULT_MODEL: &str
 const Effort::ALL: [Effort; _], in impl Effort
 const FACTORY_ACTOR: &str
@@ -793,6 +794,7 @@ field ValueMisfit::title: String
 field ValueMisfit::unit: UnitId
 field ValueMisfit::why: String
 field ValueRefused::NotJson::why: String
+field ValueRefused::TooDeep::levels: usize
 field ValueRefused::TooLarge::bytes: usize
 field Verdict::Fail::0: Findings
 field Verdict::NoVerdict::check: String
@@ -6337,6 +6339,7 @@ variant UnitState::Requeueing, open
 variant UnitState::Stuck, open
 variant UnitState::Waiting, open
 variant ValueRefused::NotJson {}, open
+variant ValueRefused::TooDeep {}, open
 variant ValueRefused::TooLarge {}, open
 variant Verdict::Fail(), open
 variant Verdict::NoVerdict {}, open

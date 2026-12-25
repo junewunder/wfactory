@@ -127,11 +127,11 @@ pub use serde_json::{Value, json};
 pub use store::Revision;
 pub use tracker::Wait as TakeWait;
 pub use tracker::{
-    Answer, CandidateId, Cause, CheckVerdict, Child, CommitTree, EarlierText, EndValue, Ensured,
-    FACTORY_ACTOR, FlakyTest, HandedValue, LARGEST_END_VALUE_BYTES, LabelFilter, LatestCheck,
-    NewUnit, NoVerdictRun, On, Outside, Parent, PayloadMisfit, QuestionId, QuestionOption,
-    QuestionRef, QueueCap, QueueHeld, Reply, Tracker, Transition, Unit, UnitId, ValueMisfit,
-    ValueRefused,
+    Answer, CandidateId, Cause, CheckVerdict, Child, CommitTree, DEEPEST_END_VALUE_LEVELS,
+    EarlierText, EndValue, Ensured, FACTORY_ACTOR, FlakyTest, HandedValue, LARGEST_END_VALUE_BYTES,
+    LabelFilter, LatestCheck, NewUnit, NoVerdictRun, On, Outside, Parent, PayloadMisfit,
+    QuestionId, QuestionOption, QuestionRef, QueueCap, QueueHeld, Reply, Tracker, Transition, Unit,
+    UnitId, ValueMisfit, ValueRefused,
 };
 pub use tracker::{EndedAttempt, Tried};
 pub use tracker::{

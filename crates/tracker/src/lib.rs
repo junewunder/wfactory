@@ -141,7 +141,8 @@ pub use crate::come_to::{ComeTo, come_to};
 pub use crate::edits::{EarlierText, Edited, NewText};
 pub use crate::effort::{Effort, UnknownEffort};
 pub use crate::end_value::{
-    EndValue, HandedValue, LARGEST_END_VALUE_BYTES, ValueMisfit, ValueRefused,
+    DEEPEST_END_VALUE_LEVELS, EndValue, HandedValue, LARGEST_END_VALUE_BYTES, ValueMisfit,
+    ValueRefused,
 };
 pub use crate::error::Error;
 pub use crate::exemptions::{Exemption, exemptions};
