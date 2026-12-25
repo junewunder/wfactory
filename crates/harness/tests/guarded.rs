@@ -2,7 +2,7 @@
 
 mod support;
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -42,6 +42,7 @@ use Wanted::{HasNothingToSay, OnlyWatches, Refuses, Warns};
 
 struct Recorded {
     guard: &'static str,
+    is_watching: bool,
     before: fn(&World),
     call: fn(&World) -> Value,
     in_a_lane: Wanted,
@@ -223,12 +224,14 @@ fn one_file_changed_before_the_session(world: &World) {
 fn recorded() -> Vec<Recorded> {
     let same = |guard, call, wanted| Recorded {
         guard,
+        is_watching: false,
         before: nothing,
         call,
         in_a_lane: wanted,
         in_one_someone_opened: wanted,
     };
     let watched = |guard, before, call| Recorded {
+        is_watching: true,
         before,
         ..same(guard, call, OnlyWatches)
     };
@@ -330,6 +333,7 @@ fn recorded() -> Vec<Recorded> {
             runs("git config core.hooksPath /dev/null")
         }),
         Recorded {
+            is_watching: true,
             before: World::ran_heavily_as_a_job,
             ..same(
                 "heavy",
@@ -408,15 +412,18 @@ fn a_fresh_clone_with_no_state_lists_the_guards_and_each_has_a_recorded_call_her
     let world = World::new(Who::SomeoneOpened);
     git(&world.at(""), &["clone", "-q", "origin", "fresh"]);
     let listed = guards_listed(&world.at("fresh"), &world.at(""));
-    let in_force: BTreeSet<&str> = listed
+    let in_force: BTreeMap<&str, bool> = listed
         .iter()
         .filter(|guard| guard["dropped"] == false)
-        .map(|guard| guard["guard"].as_str().unwrap())
+        .map(|guard| (guard["guard"].as_str().unwrap(), guard["watching"] == true))
         .collect();
-    let has_a_call: BTreeSet<&str> = recorded().iter().map(|recorded| recorded.guard).collect();
+    let has_a_call: BTreeMap<&str, bool> = recorded()
+        .iter()
+        .map(|recorded| (recorded.guard, recorded.is_watching))
+        .collect();
     assert_eq!(
         in_force, has_a_call,
-        "give each guard in force a recorded call in this file, and take out those of guards that are gone"
+        "give each guard in force a recorded call in this file, take out those of guards that are gone, and say with is_watching which guards only watch"
     );
     let of_both_packs = listed
         .iter()
@@ -426,7 +433,6 @@ fn a_fresh_clone_with_no_state_lists_the_guards_and_each_has_a_recorded_call_her
         of_both_packs["packs"],
         json!(["everyday", "shared-checkout"])
     );
-    assert_eq!(of_both_packs["watching"], true);
 }
 
 #[test]
