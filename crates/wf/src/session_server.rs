@@ -35,6 +35,12 @@ impl ServedAs {
             holder: scope.holder.clone(),
         }
     }
+
+    pub fn to_the_app(app: Process, state_dir: &Path) -> anyhow::Result<Option<ServedAs>> {
+        Ok(SessionServer::started_by(app, state_dir)?
+            .filter(|server| server.stands() == Stands::Serves)
+            .and_then(|server| server.served_as))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

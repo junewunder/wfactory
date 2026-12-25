@@ -408,7 +408,7 @@ pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
 };
 pub use crate::steps_taken::{StepTaken, Waited, WhichAttempt, steps_taken};
-pub use crate::still_held::{FollowedWith, HasEnded, JobsOfSession, StillRuns};
+pub use crate::still_held::{FollowedWith, HasEnded, JobsOfSession, LeftWaiting, StillRuns};
 pub use crate::submit::{Submitted, Submitter, submit, submit_fix, submit_waits};
 pub use crate::t3::{
     NotCopied, T3_CLAUDE_DRIVER, T3_HOME_VAR, T3_SESSIONS_TABLE, T3_STORE, ThreadSession,

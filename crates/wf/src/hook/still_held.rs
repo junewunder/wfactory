@@ -1,4 +1,7 @@
-use lane::{FollowedWith, HasEnded, JobsOfSession, OwnerScope, SessionIds, StillRuns};
+use std::collections::BTreeSet;
+
+use jobs::JobId;
+use lane::{FollowedWith, HasEnded, JobsOfSession, LeftWaiting, OwnerScope, SessionIds, StillRuns};
 use machines::unit::State;
 use tracker::Claim;
 
@@ -6,7 +9,7 @@ use super::{Answer, App, Event, Handler, Moment, StartedBy, StateDir};
 use crate::commands::DATABASE_FILE;
 use crate::hand::Hand;
 use crate::jobs_heard::{JobsHeard, is_told_no_more};
-use crate::session_server::{ServedAs, SessionServer, Stands};
+use crate::session_server::ServedAs;
 
 pub const NAME: &str = "what the session still holds";
 pub const HANDLER: Handler = Handler::WithStore(tell_the_agent);
@@ -50,19 +53,24 @@ fn tell_the_agent(event: &Event, hand: &mut Hand<'_>) -> anyhow::Result<Answer> 
         |job| heard.contains(&job.id.0) || is_told_no_more(job, now),
         now,
     )?;
-    let told = in_words(held.as_ref().map(|held| held_line(held, hand)), &jobs);
+    let waits = Waits {
+        with_the_job_tool: hand.offers.follows_jobs_with_a_tool(),
+        command: &|job| command_that_waits(hand, job),
+    };
+    let told = in_words(
+        held.as_ref().map(|held| held_line(held, hand)),
+        &jobs,
+        &waits,
+    );
     jobs_heard.add(jobs.ended.iter().map(|ended| ended.job), now)?;
     Ok(told.map_or(Answer::Nothing, Answer::ForAgent))
 }
 
 fn served_as(event: &Event, hand: &Hand<'_>) -> anyhow::Result<ServedAs> {
-    let noted = match event.app.session_process() {
-        Some(app) => SessionServer::started_by(app, hand.state_dir)?,
+    let by_its_server = match event.app.session_process() {
+        Some(app) => ServedAs::to_the_app(app, hand.state_dir)?,
         None => None,
     };
-    let by_its_server = noted
-        .filter(|server| server.stands() == Stands::Serves)
-        .and_then(|server| server.served_as);
     Ok(by_its_server.unwrap_or_else(|| {
         let ids = SessionIds::of(|name| std::env::var(name).ok());
         let session = match event.app {
@@ -85,9 +93,24 @@ fn held_line(held: &Claim, hand: &Hand<'_>) -> String {
     }
 }
 
-fn in_words(held: Option<String>, jobs: &JobsOfSession) -> Option<String> {
+struct Waits<'a> {
+    with_the_job_tool: bool,
+    command: &'a dyn Fn(JobId) -> String,
+}
+
+fn command_that_waits(hand: &Hand<'_>, job: JobId) -> String {
+    let wf = crate::job::quiet_command(&hand.offers.factory, hand.state_dir);
+    lane::background_wait(&wf, &BTreeSet::from([job]))
+}
+
+fn in_words(held: Option<String>, jobs: &JobsOfSession, waits: &Waits<'_>) -> Option<String> {
     let mut lines: Vec<String> = held.into_iter().collect();
-    lines.extend(jobs.running.iter().map(running_line));
+    lines.extend(
+        jobs.left_waiting
+            .iter()
+            .map(|left| left_waiting_line(left, waits)),
+    );
+    lines.extend(jobs.running.iter().map(|runs| running_line(runs, waits)));
     let earlier = jobs.ended.len().saturating_sub(MOST_ENDED_TOLD);
     lines.extend(
         jobs.ended
@@ -103,6 +126,28 @@ fn in_words(held: Option<String>, jobs: &JobsOfSession) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+fn left_waiting_line(
+    LeftWaiting {
+        unit,
+        title,
+        name,
+        job,
+        still_runs_since,
+    }: &LeftWaiting,
+    waits: &Waits<'_>,
+) -> String {
+    let take = format!("call take with unit {unit} to go on with it, unless a lane took it first");
+    match still_runs_since {
+        Some(since) => format!(
+            "Unit {unit} ({title}), which this session no longer holds, waits on the job {name} (job {job}) that this session started, running since {since}. Once that job has ended, {take}. To be woken when it ends, run this command in the background: `{}`.",
+            (waits.command)(*job)
+        ),
+        None => format!(
+            "Unit {unit} ({title}), which this session no longer holds, waited on the job {name} (job {job}) that this session started, and that job has ended: {take}."
+        ),
+    }
+}
+
 fn running_line(
     StillRuns {
         name,
@@ -110,12 +155,20 @@ fn running_line(
         since,
         followed_with,
     }: &StillRuns,
+    waits: &Waits<'_>,
 ) -> String {
     match followed_with {
-        FollowedWith::Job => format!(
+        FollowedWith::Job | FollowedWith::RunOwnersCheck if waits.with_the_job_tool => format!(
             "This session's job {name} (job {job}) has been running since {since}: call job with id {job} to see how it is going."
         ),
-        FollowedWith::RunCheck => format!(
+        FollowedWith::Job => format!(
+            "This session's job {name} (job {job}) has been running since {since}. To be woken when it ends, run this command in the background: `{}`.",
+            (waits.command)(*job)
+        ),
+        FollowedWith::RunOwnersCheck => format!(
+            "This session's check {name} (job {job}) has been running since {since}: call run_check with check {name} to hear how it ends."
+        ),
+        FollowedWith::RunUnitsCheck => format!(
             "The check {name} of this session's unit (job {job}) has been running since {since}: call run_check with check {name} to hear how it ends."
         ),
     }
@@ -126,7 +179,12 @@ mod tests {
     use jobs::JobId;
     use lane::{HasEnded, JobsOfSession};
 
-    use super::{MOST_ENDED_TOLD, in_words};
+    use super::{MOST_ENDED_TOLD, Waits, in_words};
+
+    const WAITS: Waits<'_> = Waits {
+        with_the_job_tool: true,
+        command: &|job| format!("wait {job}"),
+    };
 
     #[test]
     fn of_many_ended_jobs_the_latest_are_told_and_the_rest_counted() {
@@ -137,14 +195,14 @@ mod tests {
             })
             .collect();
         let jobs = JobsOfSession {
-            running: Vec::new(),
             ended,
+            ..JobsOfSession::default()
         };
-        let told = in_words(None, &jobs).unwrap();
+        let told = in_words(None, &jobs, &WAITS).unwrap();
         let lines: Vec<&str> = told.lines().collect();
         assert_eq!(lines.len(), MOST_ENDED_TOLD + 1, "{told}");
         assert!(lines[0].ends_with("job 3 ended."), "{told}");
         assert!(lines[MOST_ENDED_TOLD].starts_with("2 more jobs"), "{told}");
-        assert_eq!(in_words(None, &JobsOfSession::default()), None);
+        assert_eq!(in_words(None, &JobsOfSession::default(), &WAITS), None);
     }
 }

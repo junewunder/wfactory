@@ -15,7 +15,7 @@ use store::Transition;
 use crate::cli::JobCommand;
 use crate::commands::{open_store, table};
 use crate::job_run::{self, Asked, NotRun, first_run_need};
-use crate::jobs_heard::JobsHeard;
+use crate::jobs_heard::heard_by_this_command;
 use crate::output::{Output, Render};
 use crate::room::{NamesFactoriesWithin, RoomShown, named_elsewhere, queue_in_log};
 
@@ -61,6 +61,19 @@ pub fn execute(
         JobCommand::Run { .. } => ended.context(NotRun),
         _ => ended,
     }
+}
+
+pub fn quiet_command(factory: &str, state_dir: &Path) -> [String; 4] {
+    let state_dir = std::path::absolute(state_dir).unwrap_or_else(|_| state_dir.to_path_buf());
+    [
+        os::executable().map_or_else(
+            |_| factory.to_owned(),
+            |exe| exe.to_string_lossy().into_owned(),
+        ),
+        String::from("--quiet"),
+        String::from("--state-dir"),
+        state_dir.to_string_lossy().into_owned(),
+    ]
 }
 
 fn jobs_dir_in(state_dir: &Path) -> anyhow::Result<PathBuf> {
@@ -213,12 +226,8 @@ fn executed(
             let ids: BTreeSet<JobId> = ids.iter().copied().map(JobId).collect();
             let waited = wait_for_the_first(&mut jobs, &ids, *timeout, *poll, clock)?;
             let code = waited.exit_code();
-            if std::env::var_os(lane::WF_UNIT).is_none()
-                && let Some(session) =
-                    lane::SessionIds::of(|name| std::env::var(name).ok()).holder()
-            {
-                JobsHeard::by(state_dir, &session)
-                    .add_or_log(waited.ended.iter().map(|job| job.id), clock());
+            if std::env::var_os(lane::WF_UNIT).is_none() {
+                heard_by_this_command(state_dir, waited.ended.iter().map(|job| job.id), clock());
             }
             match ids.len() {
                 1 => {

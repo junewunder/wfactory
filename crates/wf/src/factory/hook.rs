@@ -10,6 +10,7 @@ use jiff::{SignedDuration, Timestamp};
 use super::{Chosen, Factory};
 use crate::cli::{Global, HookArgs};
 use crate::commands::DATABASE_FILE;
+use crate::describe::wf_tools;
 use crate::guard::{Asked as AskedOf, Guard, Judging, LooksAgain};
 use crate::hook::checked_line;
 use crate::hook::hearing::{self, Ask, Failure, Hearing, Hooked, Said, Surroundings};
@@ -74,6 +75,11 @@ impl Factory {
             install: self.install().ok(),
             ground_rules: self.ground_rules.clone(),
             tools: self.tools.iter().map(|tool| tool.name.clone()).collect(),
+            to_owners_sessions: wf_tools(&self.of_an_owners_session())
+                .into_iter()
+                .filter(|tool| tool.owners_sessions)
+                .map(|tool| tool.name)
+                .collect(),
         }
     }
 

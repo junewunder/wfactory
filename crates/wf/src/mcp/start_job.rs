@@ -139,17 +139,7 @@ impl Server<'_> {
             Served::Owner(owner) => Some(owner.scope.clone()),
             Served::Lane(_) => None,
         };
-        let state_dir =
-            std::path::absolute(&self.state_dir).unwrap_or_else(|_| self.state_dir.clone());
-        let wf = [
-            os::executable().map_or_else(
-                |_| self.factory.to_owned(),
-                |exe| exe.to_string_lossy().into_owned(),
-            ),
-            String::from("--quiet"),
-            String::from("--state-dir"),
-            state_dir.to_string_lossy().into_owned(),
-        ];
+        let wf = crate::job::quiet_command(self.factory, &self.state_dir);
         let runner = &mut self.runner();
         let mut running: BTreeSet<jobs::JobId> = started.job().into_iter().collect();
         for found in [

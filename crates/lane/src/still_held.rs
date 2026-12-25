@@ -2,9 +2,10 @@ use jiff::Timestamp;
 use jobs::{Job, JobId, Jobs};
 use machines::Machine;
 use machines::job::State;
+use machines::unit;
 use rusqlite::{Connection, OptionalExtension, params};
 use store::Store;
-use tracker::Claim;
+use tracker::{Claim, On, Tracker, UnitId};
 
 use crate::Error;
 use crate::command::{HowItRan, Ran, Run};
@@ -18,7 +19,8 @@ use crate::work::{CheckRunTag, SessionJobTag};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FollowedWith {
     Job,
-    RunCheck,
+    RunOwnersCheck,
+    RunUnitsCheck,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,8 +37,18 @@ pub struct HasEnded {
     pub how: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftWaiting {
+    pub unit: UnitId,
+    pub title: String,
+    pub name: String,
+    pub job: JobId,
+    pub still_runs_since: Option<Timestamp>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JobsOfSession {
+    pub left_waiting: Vec<LeftWaiting>,
     pub running: Vec<StillRuns>,
     pub ended: Vec<HasEnded>,
 }
@@ -78,11 +90,24 @@ impl OwnerScope {
                     since: job.launched_at,
                     followed_with,
                 });
-            } else if job.state.is_final()
-                && !was_told(&job)
-                && let Some(how) = how_it_ended(store, &run, &job)?
-            {
-                found.ended.push(HasEnded { job: job.id, how });
+            } else if !was_told(&job) {
+                found.ended.extend(has_ended(store, &run, &job)?);
+            }
+        }
+        if let Some(holder) = &self.holder {
+            for (unit, job) in left_waiting_by(store, holder, now)? {
+                let job = Jobs::new(store, os).observe(job, now)?;
+                let run = run_as_recorded(store.sql()?, &job)?;
+                if !was_told(&job) {
+                    found.ended.extend(has_ended(store, &run, &job)?);
+                }
+                found.left_waiting.push(LeftWaiting {
+                    unit: unit.id,
+                    title: unit.title,
+                    name: run.name,
+                    job: job.id,
+                    still_runs_since: (!job.state.is_final()).then_some(job.launched_at),
+                });
             }
         }
         found.ended.sort_by_key(|ended| ended.job);
@@ -101,10 +126,13 @@ impl OwnerScope {
             if !(by_its_server || by_its_holder) {
                 continue;
             }
-            let run = match self.offer_of(&tag, &job) {
-                Some((_, run)) => run,
+            let (run, followed_with) = match self.offer_of(&tag, &job) {
+                Some((offered, run)) if offered >= self.offer_of_check(0) => {
+                    (run, FollowedWith::RunOwnersCheck)
+                }
+                Some((_, run)) => (run, FollowedWith::Job),
                 None if tag.offered >= self.offer_of_copies() => continue,
-                None => run_as_recorded(store.sql()?, &job)?,
+                None => (run_as_recorded(store.sql()?, &job)?, FollowedWith::Job),
             };
             started.push(Started {
                 run: Run {
@@ -112,11 +140,59 @@ impl OwnerScope {
                     ..run
                 },
                 job,
-                followed_with: FollowedWith::Job,
+                followed_with,
             });
         }
         Ok(started)
     }
+}
+
+fn left_waiting_by(
+    store: &mut Store,
+    holder: &str,
+    now: Timestamp,
+) -> Result<Vec<(tracker::Unit, JobId)>, Error> {
+    let tracker = Tracker::new(store);
+    let mut left = Vec::new();
+    for waiting in tracker.waits(now)? {
+        let (unit, transitions) = tracker.show(waiting.unit)?;
+        let left_by = transitions
+            .into_iter()
+            .rfind(|transition| transition.event == unit::Event::Suspend)
+            .map(|transition| transition.actor);
+        if left_by.as_deref() != Some(holder) {
+            continue;
+        }
+        left.extend(waiting.things.iter().filter_map(|thing| match thing.on {
+            On::Job(job) => Some((unit.clone(), job)),
+            _ => None,
+        }));
+    }
+    let mut started = Vec::new();
+    for (unit, job) in left {
+        let prefix = SessionJobTag::of_attempt(unit.id, unit.attempt);
+        let by_its_session = jobs::jobs_tagged_from(store.sql()?, &prefix)?
+            .iter()
+            .any(|tagged| {
+                tagged.id == job
+                    && tagged
+                        .tag
+                        .as_deref()
+                        .and_then(SessionJobTag::parse)
+                        .is_some()
+            });
+        if by_its_session {
+            started.push((unit, job));
+        }
+    }
+    Ok(started)
+}
+
+fn has_ended(store: &Store, run: &Run, job: &Job) -> Result<Option<HasEnded>, Error> {
+    if !job.state.is_final() {
+        return Ok(None);
+    }
+    Ok(how_it_ended(store, run, job)?.map(|how| HasEnded { job: job.id, how }))
 }
 
 fn started_for_the_prompt_of(store: &Store, held: &Claim) -> Result<Vec<Started>, Error> {
@@ -144,7 +220,7 @@ fn started_for_the_prompt_of(store: &Store, held: &Claim) -> Result<Vec<Started>
         started.push(Started {
             run: check_as_recorded(sql, &input, &job)?,
             job,
-            followed_with: FollowedWith::RunCheck,
+            followed_with: FollowedWith::RunUnitsCheck,
         });
     }
     Ok(started)

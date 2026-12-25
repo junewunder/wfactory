@@ -762,7 +762,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    - a session that forgot what it holds, since its conversation was compacted → `Factory::tells_a_session_what_it_still_holds`.
      After a compaction, and when a session is resumed, it hears the unit it holds with the attempt and work tree, each job it started that still runs, and each job that ended without an answer telling it so.
      An answer of `job` or `run_check` counts, a `job wait` the session ran does, and so does this text: how a job ended is told once.
-     Only jobs the session's own tools accept are told as running, never those of another session in the same checkout.
+     A job is told with the tool of this session that follows it, and never one of another session in the same checkout.
+     A unit the session left with `submit` `waits` is told as no longer held, with the job it waits on and the `take` that goes on with it, until some session or lane takes it.
      A session that holds nothing, one that starts fresh and a lane's session hear nothing.
    - facts about the checkout that sessions spend their first calls on → `Factory::start_line`, once for each line: `wf::start` has `BRANCH`, `WORK`, `UNCOMMITTED` and `DISTANCE`, and a factory can add a function of its own with a name and a rank.
      `WORK` names the unit the branch belongs to, its title and its state, and once that landed, the branch to start from.
