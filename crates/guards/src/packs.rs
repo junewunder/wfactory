@@ -1,11 +1,16 @@
 use wf::guard::{Guard, Pack};
 
-use crate::{earlier_edits, killing, no_verify, uncommitted};
+use crate::{earlier_edits, forced_push, killing, no_verify, uncommitted};
 
 pub fn everyday() -> Pack {
     pack(
         "everyday",
-        [no_verify::guard(), uncommitted::guard(), killing::guard()],
+        [
+            no_verify::guard(),
+            uncommitted::guard(),
+            killing::guard(),
+            forced_push::guard(),
+        ],
     )
 }
 
@@ -26,6 +31,7 @@ pub fn pull_requests() -> Pack {
         "pull-requests",
         [
             no_verify::guard(),
+            forced_push::guard(),
             earlier_edits::untouched(),
             earlier_edits::mixed(),
         ],
