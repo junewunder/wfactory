@@ -822,6 +822,7 @@ fn a_unit_filed_and_a_question_asked_since_the_move_are_still_there_after_it() {
         default: None,
         asked_by: None,
         blocks: &[],
+        default_after: None,
     };
     tracker.add_question(&question, now()).unwrap();
     drop(store);

@@ -30,6 +30,11 @@ pub fn ruling_of(answer: &Answer, original: &str, arguments: usize) -> Result<Ru
             return Err(String::from("its question offered no options"));
         }
         Reply::Withdrawn { .. } => return Err(String::from("the owner withdrew the question")),
+        Reply::Defaulted { .. } => {
+            return Err(String::from(
+                "nobody answered the question and its default was taken, which is no ruling",
+            ));
+        }
     };
     let wants = match option.key == WAIVE {
         true => Wants::Waived,
@@ -107,6 +112,10 @@ mod tests {
         ));
         rules(chosen(WAIVE, "nothing calls it"));
 
+        let Reply::Answered { option, note } = chosen("none", RULED) else {
+            unreachable!("chosen answers");
+        };
+        let by_silence = Reply::Defaulted { option, note };
         let another = title.replace("sheets", "area");
         for (title, reply, why) in [
             (another.as_str(), chosen("none", RULED), "does not begin"),
@@ -138,6 +147,7 @@ mod tests {
                 },
                 "withdrew",
             ),
+            (&title, by_silence, "no ruling"),
         ] {
             let said = why_not(title, reply).unwrap_or_default();
             assert!(said.contains(why), "{said}");

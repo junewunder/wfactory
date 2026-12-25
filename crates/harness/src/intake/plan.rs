@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use wf::{Answer, QuestionId};
+use wf::{Answer, QuestionId, Reply};
 
 use super::Assignment;
 use super::readiness::reserved::{ReservedDecision, SinceThen, reserved_decisions};
@@ -83,9 +83,9 @@ impl Citation {
             (Some(Source::OwnerComment(url)), SinceThen::OwnerSpokeAfter(comments)) => {
                 comments.iter().any(|comment| comment.url == *url)
             }
-            (Some(Source::Question(id)), _) => {
-                unit_answers.iter().any(|answer| answer.question == *id)
-            }
+            (Some(Source::Question(id)), _) => unit_answers.iter().any(|answer| {
+                answer.question == *id && !matches!(answer.reply, Reply::Defaulted { .. })
+            }),
             (Some(Source::OwnerComment(_)), SinceThen::Unanswered) | (None, _) => false,
         }
     }

@@ -9,7 +9,7 @@ use crate::tool_answer::Answer;
 
 pub(super) const TOOL: HarnessTool = HarnessTool {
     name: PAST_ANSWERS_TOOL,
-    says: "Search the questions the owner has already answered or withdrawn, by words in their title, detail and the owner's note.",
+    says: "Search the questions the owner has already answered or withdrawn, and those that took their default because nobody answered, by words in their title, detail and note.",
     lanes_sessions: true,
     owners_sessions: |_| true,
     place: |session| match session {
@@ -51,10 +51,7 @@ impl Server<'_> {
             Err(error) => return Answer::refused(error.to_string()),
         };
         if found.is_empty() {
-            return Answer::ok(format!(
-                "no answered or withdrawn question matches {:?}",
-                args.words
-            ));
+            return Answer::ok(format!("no settled question matches {:?}", args.words));
         }
         let shown: Result<Vec<String>, String> = found
             .iter()
@@ -120,6 +117,9 @@ impl Server<'_> {
             .map_err(|error| error.to_string())?;
         let resolved = match &question.resolution {
             Some(Resolution::Withdrawn { .. }) => "question withdrawn for",
+            Some(Resolution::Defaulted { .. }) => {
+                "no answer of the owner's, default taken by the factory for"
+            }
             Some(Resolution::Answered { .. }) | None => "answer given to",
         };
         let named = format!("{} (unit {})", unit.title, unit.id);
@@ -134,7 +134,7 @@ impl Server<'_> {
 fn past_answers_tool() -> Value {
     json!({
         "name": PAST_ANSWERS_TOOL,
-        "description": "Search the questions the owner has already answered or withdrawn, by words in their title, detail and the owner's note. Give the search terms as either words or query. Look here before asking the owner. The answer may already be given. Each hit names the unit that asked and says whether it is this session's: an answer given to another unit was about that unit's work.",
+        "description": "Search the questions the owner has already answered or withdrawn, and those that took their default because nobody answered, by words in their title, detail and note. A default taken is not a decision of the owner's, and its hit says so. Give the search terms as either words or query. Look here before asking the owner. The answer may already be given. Each hit names the unit that asked and says whether it is this session's: an answer given to another unit was about that unit's work.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -156,7 +156,8 @@ fn chosen_option(question: &tracker::Question) -> Option<&QuestionOption> {
     match question.resolution.as_ref()? {
         tracker::Resolution::Answered {
             chosen: Some(key), ..
-        } => question.option(key),
+        }
+        | tracker::Resolution::Defaulted { chosen: key, .. } => question.option(key),
         _ => None,
     }
 }

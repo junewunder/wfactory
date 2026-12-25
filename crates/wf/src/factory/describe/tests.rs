@@ -29,6 +29,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("max_refusals", |f| f.max_refusals(73)),
     ("checks_run_again", |f| f.checks_run_again(74)),
     ("queue_cap", |f| f.queue_cap(75)),
+    ("questions_take_defaults_after", |f| {
+        f.questions_take_defaults_after(SignedDuration::from_secs(90))
+    }),
     ("lease", |f| f.lease(SignedDuration::from_secs(76))),
     ("owner_lease", |f| {
         f.owner_lease(SignedDuration::from_secs(77))

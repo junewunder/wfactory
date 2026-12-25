@@ -100,6 +100,7 @@ impl Factory {
                 default: None,
                 asked_by: Some(AskedBy { unit, attempt }),
                 blocks: &[],
+                default_after: None,
             };
             Tracker::new(&mut store)
                 .add_question(&question, at(second))

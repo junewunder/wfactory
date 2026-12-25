@@ -482,6 +482,8 @@ field RefusedTry::put_back: bool
 field RefusedTry::why: String
 field Reply::Answered::note: String
 field Reply::Answered::option: Option<QuestionOption>
+field Reply::Defaulted::note: String
+field Reply::Defaulted::option: Option<QuestionOption>
 field Reply::Withdrawn::note: String
 field ReviewAsk::another_approach: Option<AnotherApproach>
 field ReviewAsk::asks_what_else: bool
@@ -555,6 +557,8 @@ field Standing::stands: Stands
 field Standing::title: String
 field Stands::Answered::note: String
 field Stands::Answered::option: Option<QuestionOption>
+field Stands::Defaulted::note: String
+field Stands::Defaulted::option: Option<QuestionOption>
 field Stands::Done::landed: Option<String>
 field Stands::Done::note: String
 field Stands::Dropped::note: String
@@ -566,6 +570,7 @@ field Stands::JobEnded::past_its_limit: Option<jiff::SignedDuration>
 field Stands::ProbeMet::detail: String
 field Stands::Stalled::note: String
 field Stands::Stalled::state: tracker::waits::StalledIn
+field Stands::TakesDefaultLater::when: String
 field Stands::Withdrawn::note: String
 field Started::job: JobId
 field Started::name: String
@@ -1577,6 +1582,7 @@ field tracker::error::Error::CorruptTime::table: &'static str
 field tracker::error::Error::CorruptTime::value: i64
 field tracker::error::Error::CorruptToldMessage::id: i64
 field tracker::error::Error::CorruptToldMessage::value: String
+field tracker::error::Error::DefaultAfterNoTime::0: jiff::SignedDuration
 field tracker::error::Error::DefaultNotOffered::default: String
 field tracker::error::Error::DefaultNotOffered::offered: String
 field tracker::error::Error::DefaultWithoutOptions::0: String
@@ -1884,6 +1890,7 @@ field tracker::types::Needed::Unit::title: String
 field tracker::types::NewQuestion::asked_by: Option<tracker::types::AskedBy>
 field tracker::types::NewQuestion::blocks: &'a [UnitId]
 field tracker::types::NewQuestion::default: Option<&'a str>
+field tracker::types::NewQuestion::default_after: Option<jiff::SignedDuration>
 field tracker::types::NewQuestion::detail: &'a str
 field tracker::types::NewQuestion::name: Option<&'a str>
 field tracker::types::NewQuestion::options: &'a [QuestionOption]
@@ -1902,11 +1909,15 @@ field tracker::types::Question::id: QuestionId
 field tracker::types::Question::name: Option<String>
 field tracker::types::Question::options: Vec<QuestionOption>
 field tracker::types::Question::resolution: Option<tracker::types::Resolution>
+field tracker::types::Question::takes_default: Option<tracker::types::TakesDefault>
 field tracker::types::Question::title: String
 field tracker::types::Question::waiting: u32
 field tracker::types::Resolution::Answered::at: jiff::Timestamp
 field tracker::types::Resolution::Answered::chosen: Option<String>
 field tracker::types::Resolution::Answered::note: String
+field tracker::types::Resolution::Defaulted::at: jiff::Timestamp
+field tracker::types::Resolution::Defaulted::chosen: String
+field tracker::types::Resolution::Defaulted::note: String
 field tracker::types::Resolution::Withdrawn::at: jiff::Timestamp
 field tracker::types::Resolution::Withdrawn::note: String
 field tracker::types::Settled::question: tracker::types::Question
@@ -1914,6 +1925,9 @@ field tracker::types::Settled::released: Vec<Unit>
 field tracker::types::Settled::stuck_askers: Vec<Unit>
 field tracker::types::Taken::candidate: tracker::types::Candidate
 field tracker::types::Taken::unit: Unit
+field tracker::types::TakesDefault::after: jiff::SignedDuration
+field tracker::types::TakesDefault::key: String
+field tracker::types::TakesDefault::waited: jiff::SignedDuration
 field tracker::waits::Resume::ReadyUnderOtherLabels::ready: u32
 field tracker::waits::Resume::Resumed::0: Box<tracker::types::Claim>
 field tracker::waits::Waiting::attempt: u32
@@ -2098,6 +2112,7 @@ fn Factory::probe<Said: Into<Probing> + 'static>(self, &str, jiff::SignedDuratio
 fn Factory::program(self, &str, Program) -> Factory, in impl Factory
 fn Factory::proves_new_tests(self) -> Factory, in impl Factory
 fn Factory::pull_requests(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::questions_take_defaults_after(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::queue_cap(self, u32) -> Factory, in impl Factory
 fn Factory::queued_lane(self, &str, &[&str]) -> Factory, in impl Factory
 fn Factory::rehearsed(self) -> Result<Rehearsed, String>, in impl Factory
@@ -2358,6 +2373,7 @@ fn Tracker::claim(&mut self, &str, jiff::SignedDuration, jiff::Timestamp) -> Res
 fn Tracker::claim_outside(&mut self, &str, jiff::SignedDuration, jiff::Timestamp, &[Outside]) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::claim_outside_fenced(&mut self, &str, jiff::SignedDuration, jiff::Timestamp, &Outside, &tracker::fences::NewFence) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::claimable(&self, jiff::Timestamp) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::count_towards_defaults(&mut self, jiff::SignedDuration, jiff::Timestamp) -> Result<Vec<tracker::types::Settled>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::drop_unit(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::end_kept_priorities(&mut self, &[tracker::priorities::ClosedIssue], jiff::Timestamp) -> Result<Vec<String>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::ensure(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
@@ -2377,6 +2393,7 @@ fn Tracker::flaky_tests(&self) -> Result<Vec<FlakyTest>, tracker::error::Error>,
 fn Tracker::hand_off(&mut self, UnitId, u32, &tracker::types::HandOff, jiff::Timestamp) -> Result<(Unit, CandidateId), tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::held(&self) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::held_by(&self, &str) -> Result<Vec<tracker::types::Claim>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::hold_defaults_to(&mut self, Option<jiff::SignedDuration>) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::keep_flaky_tests(&mut self, JobId, Option<UnitId>, &std::collections::BTreeSet<String>, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::kept_priorities(&self) -> Result<Vec<tracker::priorities::KeptPriority>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::label(&mut self, UnitId, &[tracker::types::LabelChange]) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
@@ -2433,6 +2450,7 @@ fn Tracker::stop(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Resul
 fn Tracker::suspend(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::take(&mut self, jiff::Timestamp, Option<&str>, &tracker::lander_takes::LanderTakes) -> Result<Option<tracker::types::Taken>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::take_unit(&mut self, UnitId, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<Result<tracker::types::Claim, tracker::take_unit::NotTaken>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::time_left_before_a_default(&self) -> Result<Option<jiff::SignedDuration>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::told(&self, UnitId) -> Result<Vec<tracker::told_messages::ToldMessage>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::undoes(&self, UnitId) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::undone_by(&self, UnitId) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
@@ -2764,6 +2782,7 @@ fn tracker::types::Question::option(&self, &str) -> Option<&QuestionOption>, in 
 fn tracker::types::Question::reference(&self) -> QuestionRef, in impl tracker::types::Question
 fn tracker::types::Question::resolution_text(&self) -> Option<String>, in impl tracker::types::Question
 fn tracker::types::Resolution::resolved(&self) -> tracker::types::Resolved, in impl tracker::types::Resolution
+fn tracker::types::TakesDefault::left(&self) -> jiff::SignedDuration, in impl tracker::types::TakesDefault
 fn tracker::waits::Waiting::only_the_owner_moves(&self) -> Option<Vec<&Standing>>, in impl tracker::waits::Waiting
 fn tracker::waits::Waiting::woke(&self) -> Woke, in impl tracker::waits::Waiting
 fn uuid_v7(jiff::Timestamp) -> uuid::Uuid
@@ -3125,6 +3144,7 @@ impl Clone for tracker::types::Resolution
 impl Clone for tracker::types::Resolved
 impl Clone for tracker::types::Settled
 impl Clone for tracker::types::Taken
+impl Clone for tracker::types::TakesDefault
 impl Clone for tracker::waits::Resume
 impl Clone for tracker::waits::StalledIn
 impl Clone for tracker::waits::Waiting
@@ -3576,6 +3596,7 @@ impl Eq for tracker::types::Question
 impl Eq for tracker::types::Resolution
 impl Eq for tracker::types::Resolved
 impl Eq for tracker::types::Settled
+impl Eq for tracker::types::TakesDefault
 impl Eq for tracker::waits::Resume
 impl Eq for tracker::waits::StalledIn
 impl Eq for tracker::waits::Waiting
@@ -4000,6 +4021,7 @@ impl PartialEq for tracker::types::Resolution
 impl PartialEq for tracker::types::Resolved
 impl PartialEq for tracker::types::Settled
 impl PartialEq for tracker::types::Taken
+impl PartialEq for tracker::types::TakesDefault
 impl PartialEq for tracker::waits::Resume
 impl PartialEq for tracker::waits::StalledIn
 impl PartialEq for tracker::waits::Waiting
@@ -4288,6 +4310,7 @@ impl serde::Serialize for tracker::types::Resolution
 impl serde::Serialize for tracker::types::Resolved
 impl serde::Serialize for tracker::types::Settled
 impl serde::Serialize for tracker::types::Taken
+impl serde::Serialize for tracker::types::TakesDefault
 impl serde::Serialize for tracker::waits::Resume
 impl serde::Serialize for tracker::waits::StalledIn
 impl serde::Serialize for tracker::waits::Waiting
@@ -4700,6 +4723,7 @@ impl std::fmt::Debug for tracker::types::Resolution
 impl std::fmt::Debug for tracker::types::Resolved
 impl std::fmt::Debug for tracker::types::Settled
 impl std::fmt::Debug for tracker::types::Taken
+impl std::fmt::Debug for tracker::types::TakesDefault
 impl std::fmt::Debug for tracker::waits::Resume
 impl std::fmt::Debug for tracker::waits::StalledIn
 impl std::fmt::Debug for tracker::waits::Waiting
@@ -4803,6 +4827,7 @@ impl std::fmt::Display for tracker::types::Asking
 impl std::fmt::Display for tracker::types::Needed
 impl std::fmt::Display for tracker::types::Probed
 impl std::fmt::Display for tracker::types::Resolved
+impl std::fmt::Display for tracker::types::TakesDefault
 impl std::fmt::Display for tracker::waits::StalledIn
 impl std::hash::Hash for CallRefused
 impl std::hash::Hash for CandidateId
@@ -5152,6 +5177,7 @@ struct tracker::types::NewQuestion<'a>, unnamed
 struct tracker::types::Question, unnamed
 struct tracker::types::Settled, unnamed
 struct tracker::types::Taken, unnamed
+struct tracker::types::TakesDefault, unnamed
 struct tracker::waits::Waiting, unnamed
 struct tracker::when::ClaimRules, unnamed
 struct tracker::when::Together, unnamed
@@ -5348,6 +5374,7 @@ variant Refusal::Failed(), open
 variant Refusal::KeptMoving {}, open
 variant Refusal::NoVerdict {}, open
 variant Reply::Answered {}, open
+variant Reply::Defaulted {}, open
 variant Reply::Withdrawn {}, open
 variant Reviewed::AnotherApproach {}, open
 variant Reviewed::Fix {}, open
@@ -5367,12 +5394,14 @@ variant SaidOrDid::Thought(), open
 variant SessionStart::Continues {}, open
 variant SessionStart::Fresh {}, open
 variant Stands::Answered {}, open
+variant Stands::Defaulted {}, open
 variant Stands::Done {}, open
 variant Stands::Dropped {}, open
 variant Stands::Going {}, open
 variant Stands::JobEnded {}, open
 variant Stands::ProbeMet {}, open
 variant Stands::Stalled {}, open
+variant Stands::TakesDefaultLater {}, open
 variant Stands::TimeCame, open
 variant Stands::Withdrawn {}, open
 variant Stop::Broken(), open
@@ -5791,6 +5820,8 @@ variant tracker::error::Error::CorruptSchedule {}
 variant tracker::error::Error::CorruptSetting {}
 variant tracker::error::Error::CorruptTime {}
 variant tracker::error::Error::CorruptToldMessage {}
+variant tracker::error::Error::DefaultAfterNoTime()
+variant tracker::error::Error::DefaultAfterWithoutDefault
 variant tracker::error::Error::DefaultNotOffered {}
 variant tracker::error::Error::DefaultWithoutOptions()
 variant tracker::error::Error::DropWithNoRunOpen()
@@ -5915,8 +5946,10 @@ variant tracker::types::Probed::Met {}
 variant tracker::types::Probed::NotYet {}
 variant tracker::types::Probed::NotYetChecked
 variant tracker::types::Resolution::Answered {}
+variant tracker::types::Resolution::Defaulted {}
 variant tracker::types::Resolution::Withdrawn {}
 variant tracker::types::Resolved::Answered
+variant tracker::types::Resolved::Defaulted
 variant tracker::types::Resolved::Withdrawn
 variant tracker::waits::Resume::NoneReady
 variant tracker::waits::Resume::ReadyUnderOtherLabels {}

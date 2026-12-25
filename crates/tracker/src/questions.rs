@@ -1,19 +1,22 @@
 use std::collections::BTreeSet;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
+use machines::Machine;
+use machines::question::{Event, State};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use serde::Serialize;
+use store::Change;
 
 use crate::acting::{Stood, log_owner_action};
 use crate::needs::{CLAIMABLE, insert_need, resolved};
 use crate::types::question_ref;
 use crate::{
     Answer, AskedBy, Asking, Error, NewQuestion, On, OwnerAction, Question, QuestionId,
-    QuestionOption, QuestionRef, Reply, Resolution, Resolved, Settled, TAKEN, Tracker, Unit,
-    UnitId, is_option_key, is_question_name, load,
+    QuestionOption, QuestionRef, Reply, Resolution, Resolved, Settled, TAKEN, TakesDefault,
+    Tracker, Unit, UnitId, is_option_key, is_question_name, load,
 };
 
-const QUESTION_COLUMNS: &str = "question.id, question.name, question.title, question.detail, question.options, question.default_option, question.asked_by_unit, question.asked_by_attempt, question.created_at, question.resolved_at, question.resolution, question.chosen, question.note,
+const QUESTION_COLUMNS: &str = "question.id, question.name, question.title, question.detail, question.options, question.default_option, question.asked_by_unit, question.asked_by_attempt, question.created_at, question.resolved_at, question.resolution, question.chosen, question.note, question.default_after_ms, question.waited_ms,
   CASE WHEN question.resolved_at IS NULL THEN (
     SELECT count(*) FROM need JOIN unit ON unit.id = need.unit
     WHERE need.on_question = question.id AND unit.state NOT IN ('done', 'dropped')
@@ -39,7 +42,8 @@ impl Tracker<'_> {
         note: &str,
         now: Timestamp,
     ) -> Result<Settled, Error> {
-        self.resolve(question, Resolved::Answered, key, note, now)
+        let by_hand = (Event::Answer, OwnerAction::Answer, "answering");
+        self.resolve(question, by_hand, key, note, now)
     }
 
     pub fn withdraw(
@@ -48,29 +52,23 @@ impl Tracker<'_> {
         note: &str,
         now: Timestamp,
     ) -> Result<Settled, Error> {
-        self.resolve(question, Resolved::Withdrawn, None, note, now)
+        let by_hand = (Event::Withdraw, OwnerAction::Withdraw, "withdrawing");
+        self.resolve(question, by_hand, None, note, now)
     }
 
     fn resolve(
         &mut self,
         reference: &QuestionRef,
-        how: Resolved,
+        (event, action, doing): (Event, OwnerAction, &'static str),
         key: Option<&str>,
         note: &str,
         now: Timestamp,
     ) -> Result<Settled, Error> {
         if note.is_empty() {
-            return Err(Error::EmptyResolutionNote(match how {
-                Resolved::Answered => "answering",
-                Resolved::Withdrawn => "withdrawing",
-            }));
+            return Err(Error::EmptyResolutionNote(doing));
         }
-        let action = match how {
-            Resolved::Answered => OwnerAction::Answer,
-            Resolved::Withdrawn => OwnerAction::Withdraw,
-        };
         let actor = self.acting.name().to_owned();
-        let change = self.begin()?;
+        let mut change = self.begin()?;
         let before = load_question(change.sql(), reference)?;
         if let Some(first) = before.resolution_text() {
             return Err(Error::AlreadyResolved {
@@ -79,31 +77,14 @@ impl Tracker<'_> {
                 first,
             });
         }
-        check_key(&before, key)?;
-        change.sql().execute(
-            "UPDATE question SET resolved_at = ?1, resolution = ?2, chosen = ?3, note = ?4 WHERE id = ?5",
-            params![now.as_millisecond(), how.to_string(), key, note, before.id.0],
-        )?;
-        let question = load_question(change.sql(), &QuestionRef::Id(before.id))?;
-        let released = released_by(change.sql(), before.id, now)?;
-        let stuck_askers = stuck_askers(change.sql(), before.id)?;
+        if event == Event::Answer {
+            check_key(&before, key)?;
+        }
+        let settled = settle(&mut change, &before, (event, &actor), (key, note), now)?;
         change.commit()?;
-        tracing::info!(
-            name: "question.resolved",
-            question = question.id.0,
-            reference = %question.reference(),
-            resolution = %how,
-            chosen = key,
-            note,
-            released = released.iter().map(|unit| unit.id.to_string()).collect::<Vec<_>>().join(" "),
-            "question.resolved"
-        );
+        log_resolved(&settled, &actor);
         log_owner_action(&actor, action, note, &[], &Stood::Question(&before));
-        Ok(Settled {
-            question,
-            released,
-            stuck_askers,
-        })
+        Ok(settled)
     }
 
     pub fn questions(&self) -> Result<Vec<Question>, Error> {
@@ -137,6 +118,54 @@ impl Tracker<'_> {
     }
 }
 
+pub(crate) fn settle(
+    change: &mut Change<'_>,
+    open: &Question,
+    (event, actor): (Event, &str),
+    (key, note): (Option<&str>, &str),
+    now: Timestamp,
+) -> Result<Settled, Error> {
+    let settled = change.transition(
+        open.id.0,
+        State::INITIAL,
+        event,
+        actor,
+        "",
+        serde_json::json!({}),
+        now,
+    )?;
+    change.sql().execute(
+        "UPDATE question SET resolved_at = ?1, resolution = ?2, chosen = ?3, note = ?4 WHERE id = ?5",
+        params![now.as_millisecond(), settled.to_string(), key, note, open.id.0],
+    )?;
+    Ok(Settled {
+        question: load_question(change.sql(), &QuestionRef::Id(open.id))?,
+        released: released_by(change.sql(), open.id, now)?,
+        stuck_askers: stuck_askers(change.sql(), open.id)?,
+    })
+}
+
+pub(crate) fn log_resolved(settled: &Settled, actor: &str) {
+    let question = &settled.question;
+    let (chosen, note) = match &question.resolution {
+        None => return,
+        Some(Resolution::Answered { chosen, note, .. }) => (chosen.as_deref(), note),
+        Some(Resolution::Withdrawn { note, .. }) => (None, note),
+        Some(Resolution::Defaulted { chosen, note, .. }) => (Some(chosen.as_str()), note),
+    };
+    tracing::info!(
+        name: "question.resolved",
+        question = question.id.0,
+        reference = %question.reference(),
+        resolution = question.resolution.as_ref().map(|how| how.resolved().to_string()),
+        actor,
+        chosen,
+        note = note.as_str(),
+        released = settled.released.iter().map(|unit| unit.id.to_string()).collect::<Vec<_>>().join(" "),
+        "question.resolved"
+    );
+}
+
 pub fn insert_question(
     conn: &Connection,
     new: &NewQuestion<'_>,
@@ -150,8 +179,8 @@ pub fn insert_question(
     }
     let options = serde_json::json!(new.options).to_string();
     conn.execute(
-        "INSERT INTO question (name, title, detail, options, default_option, asked_by_unit, asked_by_attempt, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO question (name, title, detail, options, default_option, asked_by_unit, asked_by_attempt, created_at, default_after_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             new.name,
             new.title,
@@ -160,7 +189,8 @@ pub fn insert_question(
             new.default,
             new.asked_by.map(|asked| asked.unit.0),
             new.asked_by.map(|asked| asked.attempt),
-            now.as_millisecond()
+            now.as_millisecond(),
+            new.default_after.map(millis)
         ],
     )?;
     let id = QuestionId(conn.last_insert_rowid());
@@ -179,6 +209,7 @@ pub fn log_question_added(question: &Question, blocks: &[UnitId]) {
         reference = %reference,
         title = question.title,
         options = question.keys(),
+        default_after_ms = question.takes_default.as_ref().map(|takes| millis(takes.after)),
         asked_by_unit = question.asked_by.map(|asked| asked.unit.0),
         asked_by_attempt = question.asked_by.map(|asked| asked.attempt),
         "question.added"
@@ -219,12 +250,20 @@ fn answer_of(question: Question) -> Option<Answer> {
             note: note.clone(),
         },
         Resolution::Withdrawn { note, .. } => Reply::Withdrawn { note: note.clone() },
+        Resolution::Defaulted { chosen, note, .. } => Reply::Defaulted {
+            option: question.option(chosen).cloned(),
+            note: note.clone(),
+        },
     };
     Some(Answer {
         question: question.id,
         title: question.title,
         reply,
     })
+}
+
+pub(crate) fn millis(time: SignedDuration) -> i64 {
+    i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
 }
 
 fn check_new(new: &NewQuestion<'_>) -> Result<(), Error> {
@@ -260,6 +299,14 @@ fn check_new(new: &NewQuestion<'_>) -> Result<(), Error> {
                 default: default.to_owned(),
                 offered: seen.into_iter().collect::<Vec<_>>().join(", "),
             });
+        }
+    }
+    if let Some(after) = new.default_after {
+        if new.default.is_none() {
+            return Err(Error::DefaultAfterWithoutDefault);
+        }
+        if millis(after) <= 0 {
+            return Err(Error::DefaultAfterNoTime(after));
         }
     }
     Ok(())
@@ -383,9 +430,11 @@ pub fn past_answers(conn: &Connection, words: &str) -> Result<Vec<Question>, Err
     for row in rows {
         let question = row.into_question()?;
         let note = match &question.resolution {
-            Some(Resolution::Answered { note, .. } | Resolution::Withdrawn { note, .. }) => {
-                note.as_str()
-            }
+            Some(
+                Resolution::Answered { note, .. }
+                | Resolution::Withdrawn { note, .. }
+                | Resolution::Defaulted { note, .. },
+            ) => note.as_str(),
             None => "",
         };
         let text = format!("{} {} {note}", question.title, question.detail).to_lowercase();
@@ -498,6 +547,8 @@ struct QuestionRow {
     resolution: Option<String>,
     chosen: Option<String>,
     note: Option<String>,
+    default_after_ms: Option<i64>,
+    waited_ms: i64,
     waiting: i64,
 }
 
@@ -517,7 +568,9 @@ impl QuestionRow {
             resolution: row.get(10)?,
             chosen: row.get(11)?,
             note: row.get(12)?,
-            waiting: row.get(13)?,
+            default_after_ms: row.get(13)?,
+            waited_ms: row.get(14)?,
+            waiting: row.get(15)?,
         })
     }
 
@@ -542,6 +595,14 @@ impl QuestionRow {
                     at: at("resolved_at", ms)?,
                     note: note.clone(),
                 },
+                Resolved::Defaulted => Resolution::Defaulted {
+                    at: at("resolved_at", ms)?,
+                    chosen: self
+                        .chosen
+                        .clone()
+                        .ok_or_else(|| corrupt("chosen", String::from("NULL")))?,
+                    note: note.clone(),
+                },
             }),
             (resolved_at, _, _) => {
                 return Err(corrupt(
@@ -557,8 +618,17 @@ impl QuestionRow {
             }),
             _ => None,
         };
+        let takes_default = match (&resolution, &self.default, self.default_after_ms) {
+            (None, Some(key), Some(after)) => Some(TakesDefault {
+                key: key.clone(),
+                after: SignedDuration::from_millis(after),
+                waited: SignedDuration::from_millis(self.waited_ms),
+            }),
+            _ => None,
+        };
         Ok(Question {
             id,
+            takes_default,
             created_at: at("created_at", self.created_at)?,
             waiting: u32::try_from(self.waiting)
                 .map_err(|_| corrupt("waiting", self.waiting.to_string()))?,

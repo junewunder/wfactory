@@ -266,9 +266,10 @@ impl<'a> Page<'a> {
             .text(&asked.title)
             .markup("</h3>")
             .quiet(&format!(
-                "{}{by}, open {}",
+                "{}{by}, open {}{}",
                 asked.question,
-                self.since(asked.asked_at)
+                self.since(asked.asked_at),
+                asked.takes_default_in_words()
             ));
         self.said(html, &question.detail);
         match self.shows {

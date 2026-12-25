@@ -51,6 +51,7 @@ fn asks_at(state_dir: &Path, seconds: &[i64]) {
             default: None,
             asked_by: None,
             blocks: &[],
+            default_after: None,
         };
         Tracker::new(&mut store)
             .add_question(&question, at(*second))

@@ -22,6 +22,7 @@ pub(super) fn question(command: &QuestionCommand, call: Call<'_>) -> anyhow::Res
                 name: name.as_deref(),
                 options,
                 default: default.as_deref(),
+                default_after: None,
                 asked_by: None,
                 blocks: &blocks,
             };
@@ -100,6 +101,7 @@ fn resolution_cell(question: &Question) -> String {
             tracker::Resolution::Answered {
                 chosen: Some(key), ..
             } => format!("answered {key}"),
+            tracker::Resolution::Defaulted { chosen, .. } => format!("defaulted to {chosen}"),
             other => other.resolved().to_string(),
         },
     )
@@ -156,7 +158,10 @@ impl Render for QuestionShown {
         lines.push(
             question
                 .resolution_text()
-                .unwrap_or_else(|| String::from("open")),
+                .unwrap_or_else(|| match &question.takes_default {
+                    Some(later) => format!("open, {later}"),
+                    None => String::from("open"),
+                }),
         );
         lines.extend(self.units.iter().map(|unit| {
             format!(

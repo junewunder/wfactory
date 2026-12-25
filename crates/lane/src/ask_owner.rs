@@ -1,4 +1,4 @@
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::{OptionalExtension, params};
 use store::{Change, Store};
 use tracker::{AskedBy, NewQuestion, Question, QuestionOption, Standing, Stands, UnitId};
@@ -13,6 +13,7 @@ pub struct OwnerQuestion {
     pub detail: String,
     pub options: Vec<QuestionOption>,
     pub default: Option<String>,
+    pub default_after: Option<SignedDuration>,
 }
 
 pub const NEEDS_WITHOUT_WORDS: &str = "What should this unit do next?";
@@ -30,6 +31,7 @@ impl OwnerQuestion {
             detail: rest.trim().to_owned(),
             options: Vec::new(),
             default: None,
+            default_after: None,
         }
     }
 }
@@ -67,6 +69,7 @@ pub(crate) fn ask_in(
         detail: &asked.detail,
         options: &asked.options,
         default: asked.default.as_deref(),
+        default_after: asked.default_after,
         asked_by: Some(AskedBy { unit, attempt }),
         ..NewQuestion::default()
     };
@@ -112,6 +115,8 @@ pub fn past_answers(store: &Store, words: &str) -> Result<Vec<Question>, Error> 
 
 pub const ANSWERS_HEARD: &str = "You asked the owner, and the owner has answered. The work tree is as the last session left it: carry on from there with these answers.";
 
+pub const SETTLED_WITHOUT_THE_OWNER: &str = "You asked the owner, and nobody answered all of it in the time set, so the factory took the default where it says so. That is no decision of the owner's. The work tree is as the last session left it: carry on from there.";
+
 pub fn answer_in_words(heard: &Standing) -> String {
     let what = match &heard.stands {
         Stands::Answered {
@@ -127,6 +132,15 @@ pub fn answer_in_words(heard: &Standing) -> String {
         Stands::Withdrawn { note } => {
             format!("the owner withdrew it, so decide for yourself: {note}")
         }
+        Stands::Defaulted {
+            option: Some(option),
+            note,
+        } => format!(
+            "not answered by the owner, default {} ({}) taken, which changes this: {}. {note}",
+            option.key,
+            option.label,
+            option.changes.trim_end_matches('.')
+        ),
         other => other.to_string(),
     };
     format!("- {} {:?}: {what}", heard.on, heard.title)
@@ -137,12 +151,14 @@ pub fn with_answers(ask: &Ask, heard: &[Standing]) -> Ask {
         return ask.clone();
     }
     let lines: Vec<String> = heard.iter().map(answer_in_words).collect();
+    let by_default = |heard: &Standing| matches!(heard.stands, Stands::Defaulted { .. });
+    let opens = if heard.iter().any(by_default) {
+        SETTLED_WITHOUT_THE_OWNER
+    } else {
+        ANSWERS_HEARD
+    };
     Ask {
-        prompt: format!(
-            "{}\n\n---\n{ANSWERS_HEARD}\n{}",
-            ask.prompt,
-            lines.join("\n")
-        ),
+        prompt: format!("{}\n\n---\n{opens}\n{}", ask.prompt, lines.join("\n")),
         continues: None,
         ..ask.clone()
     }

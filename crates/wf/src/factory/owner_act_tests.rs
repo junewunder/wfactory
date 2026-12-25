@@ -232,6 +232,7 @@ fn prepare(state_dir: &Path, action: OwnerAction) {
         default: None,
         asked_by: None,
         blocks: &[],
+        default_after: None,
     };
     tracker.add_question(&question, now()).unwrap();
     let mut claim = || {
