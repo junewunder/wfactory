@@ -779,3 +779,33 @@ fn only_scopes_with_candidates_ready_or_landing_have_something_to_land() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_held_candidate_tried_on_a_broken_base_counts_as_passed_over_once_the_tip_moves() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let (id, _) = handed(&mut tracker, "Sweep the attic", 0);
+    let taken = tracker
+        .take(at(1), None, &LanderTakes::Every)
+        .unwrap()
+        .unwrap();
+    tracker
+        .put_back_on_broken_base(id, taken.candidate.id, "t1", "broken", at(1))
+        .unwrap();
+    let why = String::from("20% is left, under the 50%");
+    let mut levels = tracker::HeldByLevel::default();
+    levels.units.insert(id, Some(why.clone()));
+    let mut tracker = tracker.with_held_by_level(&levels);
+    let mut wait = |tip| {
+        tracker
+            .take_or_wait(at(2), Some(tip), &LanderTakes::Every)
+            .unwrap()
+            .unwrap_err()
+    };
+    assert_eq!(wait("t1"), tracker::Wait::Empty);
+    assert_eq!(
+        wait("t2"),
+        tracker::Wait::UnderTheirLevel { queued: 1, why }
+    );
+}

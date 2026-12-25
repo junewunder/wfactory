@@ -272,7 +272,7 @@ fn log_ended(wait: &LaneWait, at: Timestamp) {
     }
 }
 
-fn level_named_in(why: &str) -> Option<&str> {
+pub(crate) fn level_named_in(why: &str) -> Option<&str> {
     why.split_once(LEFT_UNDER_LEVEL).map(|(_, level)| level)
 }
 

@@ -205,6 +205,9 @@ fn why_it_idles(event: &str, fields: &Fields) -> Option<String> {
             return Some(format!("looking for work failed: {error}"));
         }
         "lane.waiting" => "nothing is queued, and other units wait",
+        "lane.under_their_level" => {
+            "every queued unit is passed over for its pause level: see status"
+        }
         "lane.nothing_fits" => "no queued unit is expected to end before the stop time",
         "lane.every_listed_issue_held_elsewhere" => "every listed issue is held elsewhere",
         "lane.run_moves" | "lander.run_moves" => "the run moves to another build",

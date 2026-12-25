@@ -690,7 +690,9 @@ impl Issues {
             }
             None => None,
         };
-        if !take.may_claim(existing.as_ref().map(|unit| unit.id)) {
+        if !take.may_claim(existing.as_ref().map(|unit| unit.id))
+            || take.is_under_its_level(key, existing.as_ref(), &candidate.kind)
+        {
             return Ok(None);
         }
         if let Some(queue) = queue

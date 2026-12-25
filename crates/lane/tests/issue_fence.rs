@@ -88,8 +88,10 @@ impl Machine {
                 repo: &repo,
                 git_limit: DEFAULT_GIT_LIMIT,
                 gh,
+                held_by_level: &tracker::HeldByLevel::default(),
             },
         )
+        .map(claimed)
     }
 
     fn work(
@@ -107,6 +109,13 @@ impl Machine {
         setup.settings.gh = gh.clone();
         setup.kind = Some(issue_kind(gh, listed));
         lane::work(&mut setup, programs, mode).unwrap()
+    }
+}
+
+fn claimed(took: Took) -> Option<Claim> {
+    match took {
+        Took::Claimed(claim) => Some(*claim),
+        Took::Nothing(_) => None,
     }
 }
 
@@ -2821,8 +2830,10 @@ fn a_take_by_key_lists_afresh_even_when_lanes_share_an_empty_answer() {
             repo: &Repo::new(&harness.root),
             git_limit: DEFAULT_GIT_LIMIT,
             gh: &gh,
+            held_by_level: &tracker::HeldByLevel::default(),
         },
     )
+    .map(claimed)
     .unwrap()
     .expect("list afresh when taking by key");
     assert_eq!(claim.unit.key, Some(key(1)));
@@ -3817,6 +3828,7 @@ fn retry_and_owner_take_require_fresh_approval_and_completed_blockers() {
                 repo: &Repo::new(&harness.root),
                 git_limit: DEFAULT_GIT_LIMIT,
                 gh: &fake.gh(),
+                held_by_level: &tracker::HeldByLevel::default(),
             },
         )
         .unwrap_err()
@@ -4132,6 +4144,7 @@ fn an_owners_take_by_key_and_a_unit_queued_here_do_not_pass_the_hold_on_another_
                 repo: &Repo::new(&held.harness.root),
                 git_limit: DEFAULT_GIT_LIMIT,
                 gh: &gh,
+                held_by_level: &tracker::HeldByLevel::default(),
             },
         )
         .unwrap_err()
@@ -4195,8 +4208,10 @@ fn an_owner_takes_a_held_issue_by_key() {
             repo: &Repo::new(&held.harness.root),
             git_limit: DEFAULT_GIT_LIMIT,
             gh: &held.fake.gh(),
+            held_by_level: &tracker::HeldByLevel::default(),
         },
     )
+    .map(claimed)
     .unwrap();
     assert!(claim.is_some());
     assert_eq!(held.state_of(62), Some(State::Claimed));
@@ -4470,6 +4485,93 @@ fn work_ready_issues(
     setup.between_polls = Some(&run_probes);
     setup.kind = Some(LaneKind::issues("issues", READY_QUEUE));
     lane::work(&mut setup, programs, mode).unwrap()
+}
+
+#[test]
+fn a_listed_issue_gets_a_unit_only_when_the_level_of_its_kind_lets_one_start() {
+    for (left, percent, takes) in [(20, 50, false), (5, 0, true)] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        ready_on_github(&fake, &[12], &[], &[]);
+        let usage = harness.dir.path().join("usage.json");
+        let now = harness.clock.now();
+        let window = lane::Window {
+            used_percent: 100 - left,
+            resets_at: now + SignedDuration::from_hours(3),
+            refused: false,
+        };
+        let limits = lane::RateLimits {
+            five_hour: Some(window),
+            seven_day: None,
+        };
+        lane::take_reading(lane::Plan::Claude, &usage, &limits, now, now).unwrap();
+        let level = tracker::NewSetting {
+            worker: None,
+            value: tracker::SettingValue::PauseBelow {
+                percent,
+                provider: None,
+            },
+        };
+        let mut store = harness.store();
+        tracker::Runs::new(&mut store)
+            .acting(&tracker::Acting::new("overseer-1", "a made-up reason").unwrap())
+            .set(tracker::SetFor::Kind(ISSUE_KIND), &[level], now)
+            .unwrap();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.settings.gh = fake.gh();
+        setup.settings.usage_file = Some(usage);
+        setup.kind = Some(LaneKind::issues("issues", READY_QUEUE));
+        let settled = lane::work(&mut setup, &just_works(), Mode::Once).unwrap();
+        assert_eq!(settled.len(), usize::from(takes), "{settled:?}");
+        let unit = Machine::first(&harness).unit_under(12);
+        assert_eq!(unit.is_some(), takes, "{unit:?}");
+    }
+}
+
+#[test]
+fn a_take_by_key_judges_an_issue_with_no_unit_by_the_level_of_the_kind_it_would_get() {
+    let why = String::from("20% is left, under the 50%");
+    let over = |every_other: Option<&String>, kind: Option<&String>| tracker::HeldByLevel {
+        every_other: every_other.cloned(),
+        kinds: BTreeMap::from([(ISSUE_KIND.to_owned(), kind.cloned())]),
+        ..tracker::HeldByLevel::default()
+    };
+    for (levels, takes) in [
+        (over(None, Some(&why)), false),
+        (over(Some(&why), None), true),
+    ] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        ready_on_github(&fake, &[12], &[], &[]);
+        let took = lane::take_by_key(
+            &mut harness.store(),
+            &[LaneKind::issues("issues", READY_QUEUE), LaneKind::queue()],
+            &ByKey {
+                key: &key(12),
+                holder: "owner-session",
+                ttl: TTL,
+                now: harness.clock.now(),
+                max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+                repo: &Repo::new(&harness.root),
+                git_limit: DEFAULT_GIT_LIMIT,
+                gh: &fake.gh(),
+                held_by_level: &levels,
+            },
+        )
+        .unwrap();
+        match took {
+            Took::Claimed(claim) => assert!(takes, "{claim:?}"),
+            Took::Nothing(wait) => {
+                let queued = 1;
+                let why = why.clone();
+                assert_eq!(wait, tracker::Wait::UnderTheirLevel { queued, why });
+                assert!(!takes);
+                assert!(fake.pull_requests().is_empty());
+            }
+        }
+        let unit = Machine::first(&harness).unit_under(12);
+        assert_eq!(unit.is_some(), takes, "{unit:?}");
+    }
 }
 
 fn add_label(harness: &Harness, id: UnitId, label: &str) {

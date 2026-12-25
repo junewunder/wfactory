@@ -54,7 +54,9 @@ A session reaches the harness in one of two ways, through the same server, `<fac
   `settings set` changes the model or effort for the open run, a kind of unit or one unit, over what the program and the worker name; each session reads it as it starts, and one that runs or has ended keeps its own.
   `status` and `tracker show` name what a session was started with, never the setting as it stands now, and say when the next one will differ; `tracker show` adds where each value came from.
   `up --model` and `up --effort` set the same for the run they open or change, before its first lane claims.
-  `settings set --pause-below` changes the share of a plan's usage at which lanes pause, for the open run and if you like for one provider; lanes read it at each look, so it also ends a pause.
+  `settings set --pause-below` changes the share of a plan's usage at which lanes pause, for the open run, a kind of unit or one unit, and if you like for one provider; lanes read it at each look, so it also ends a pause.
+  A lane paused under the run's level still takes a unit whose own level lets it start, and passes over one whose own level is higher than what is left.
+  A provider's own refusal stops every unit.
   `settings set --use-worker` sends sessions for which the program names no worker to another registered one, reviews too; the unit keeps its branch and work tree, and its next session starts a fresh conversation.
   A program's `WorkerChoice` that gives a model and no worker's name means the default worker's model, so it is dropped when a setting gives the session to another.
   A factory whose program must pick workers itself calls `Factory::keeps_the_choice_of_worker` with how to choose one, and the command answers with those words.

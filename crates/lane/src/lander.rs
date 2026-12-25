@@ -3,6 +3,7 @@ use tracker::{CandidateId, LanderTakes, Taken, Tracker, Unit, UnitId};
 
 use crate::check::{Check, Checked};
 use crate::git::Git;
+use crate::idle_log::{by_name, passed_over_for_level};
 use crate::land::{Landed, Refusal};
 use crate::lander_of::LanderOf;
 use crate::plan_try::give_back;
@@ -11,7 +12,10 @@ use crate::review::Reviewed;
 use crate::scope::Scopes;
 use crate::session::{Candidate, SaidRecord};
 use crate::usage::{USAGE_RECHECK, Unserved};
-use crate::work::{Mode, expire_lapsed, record_pause, tidy, tries_the_plan, usage_pause};
+use crate::work::{
+    Mode, expire_lapsed, own_levels, paused_at_any_level, record_pause, tidy, tries_the_plan,
+    usage_pause,
+};
 use crate::workspace::{Workspace, hold_trees, remove_work_tree};
 use crate::{Cx, Error, Setup, Stop, base_tree, candidate_ref, landing_tree, unit_branch};
 
@@ -247,7 +251,11 @@ pub fn land_queue(
             let pause = usage_pause(setup, now)?;
             record_pause(setup, pause.as_ref());
             let tries = pause.is_some() && tries_the_plan(setup, now)?;
-            if let Some(pause) = pause.filter(|_| !tries) {
+            let pause = pause.filter(|_| !tries);
+            let levels = own_levels(setup, now)?;
+            let past_the_pause =
+                levels.lets_one_start_that_has_its_own() && !paused_at_any_level(setup, now);
+            if let Some(pause) = pause.as_ref().filter(|_| !past_the_pause) {
                 let wake = pause
                     .until
                     .duration_since(now)
@@ -274,9 +282,12 @@ pub fn land_queue(
             };
             let now = setup.clock.now();
             let works_on = setup.settings.build.build()?;
-            let taken = Tracker::new(setup.store)
+            let mut tracker = Tracker::new(setup.store)
                 .working_on(Some(works_on))
-                .take_or_wait(now, tip.as_deref(), &takes)?;
+                .with_held_by_level(&levels);
+            let taken = tracker.take_or_wait(now, tip.as_deref(), &takes)?;
+            let passed_over = tracker.candidates_passed_over_for_level(&takes, tip.as_deref())?;
+            passed_over_for_level(setup, &by_name(passed_over));
             match taken {
                 Ok(taken) => {
                     record_pause(setup, None);

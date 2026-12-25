@@ -154,7 +154,8 @@ impl Factory {
         shown.wf_behind = part("wf_behind", || {
             self.wf_behind(look.checkout(), state_dir, now)
         });
-        let (seen, not_read) = self.queue_seen(look, state_dir, now);
+        let (mut seen, not_read) = self.queue_seen(look, state_dir, now);
+        seen.held_by_level = self.held_by_level(&store, now)?;
         shown.not_read = not_read;
         shown.not_read.extend(os.not_read());
         for not_read in &shown.not_read {

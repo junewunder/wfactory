@@ -845,10 +845,12 @@ impl Status {
         let run = self.run.as_ref()?;
         let lanes = self.lanes_that_claim(run);
         let dry = self.queue.runs_dry.filter(|_| lanes > 0)?;
+        let labels = run.labels();
         Some(WorkForLanes {
             dry,
             lanes,
-            labels: run.labels(),
+            passed_over: self.queue.passed_over_under(&labels),
+            labels,
         })
     }
 
@@ -957,6 +959,7 @@ impl Status {
 struct WorkForLanes {
     dry: RunsDry,
     lanes: usize,
+    passed_over: usize,
     labels: tracker::LabelFilter,
 }
 
@@ -971,6 +974,13 @@ impl WorkForLanes {
             work
         } else {
             format!("{work} under the labels this run takes ({})", self.labels)
+        }
+    }
+
+    fn and_passed_over(&self) -> String {
+        match self.passed_over {
+            0 => String::new(),
+            n => format!(" and {n} passed over for their pause level"),
         }
     }
 

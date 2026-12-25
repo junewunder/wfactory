@@ -24,6 +24,7 @@ mod first_looks;
 mod flaky_tests;
 mod goal_lanes;
 mod grants;
+mod held_by_level;
 mod held_watch;
 mod hours;
 mod incidents;
@@ -91,8 +92,9 @@ use store::{Change, Store};
 
 use crate::acting::{Stood, UnitStood, log_owner_action};
 use crate::grants::drop_grants_used;
+use crate::held_by_level::NOT_HELD_BY_LEVEL;
 use crate::labels::set_labels;
-use crate::lander_takes::TAKES;
+use crate::lander_takes::{NOT_ON_A_BROKEN_BASE, TAKES};
 use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::run_move::held_for_a_move;
 use crate::waits::{moving_without_the_owner, waiting_taken};
@@ -139,6 +141,7 @@ pub use crate::goal_lanes::{
     goal_lanes_of, is_goal_seat,
 };
 pub use crate::grants::{Grant, Grantable, NotGranted, grants_used};
+pub use crate::held_by_level::{HeldByLevel, PassedOverForLevel};
 pub use crate::held_watch::HELD_LONG;
 pub use crate::hours::{ClaimHours, Closed, Hours};
 pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
@@ -214,8 +217,8 @@ pub use crate::scope_seats::{
 pub use crate::seats::{FIRST_PAUSE, LONGEST_PAUSE, Retrying};
 pub use crate::session_settings::{
     ClearedSettings, DEFAULT_WORKER, NewSetting, SessionSettings, SetFor, Setting, SettingPlace,
-    SettingValue, SettingsChanged, keep_started_with, pause_setting, refuse_bad_settings,
-    session_settings, settings_in_force, started_with, worker_setting,
+    SettingValue, SettingsChanged, keep_started_with, pause_setting, pause_settings,
+    refuse_bad_settings, session_settings, settings_in_force, started_with, worker_setting,
 };
 pub use crate::session_used::{SessionUsed, UnitUsed, keep_session_used, used_since_requeue};
 pub use crate::settled::{ItsLanding, SetAsideOpened, last_tries_to_land, set_aside_opened};
@@ -275,6 +278,7 @@ pub struct Tracker<'store> {
     only_kinds: Option<String>,
     only_units: Option<Vec<UnitId>>,
     works_on: Option<os::Build>,
+    held_by_level: HeldByLevel,
     acting: Acting,
 }
 
@@ -304,6 +308,7 @@ impl<'store> Tracker<'store> {
             only_kinds: None,
             only_units: None,
             works_on: None,
+            held_by_level: HeldByLevel::default(),
             acting: Acting::default(),
         }
     }
@@ -340,16 +345,17 @@ impl<'store> Tracker<'store> {
     }
 
     pub fn queued_unfenced(&self, prefix: &str, now: Timestamp) -> Result<Vec<Unit>, Error> {
+        let held = self.held_by_level.units_held(self.store.sql()?)?;
         let (only, not) = label_params(&self.labels);
         let too_long = json!(self.too_long).to_string();
         let rows: Vec<UnitRow> = self
             .store
             .sql()?
             .prepare(&format!(
-                "SELECT {UNIT_COLUMNS} FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS} AND {FITS} AND {UNFENCED_UNDER} ORDER BY {QUEUE_ORDER}"
+                "SELECT {UNIT_COLUMNS} FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS} AND {FITS} AND {NOT_HELD_BY_LEVEL} AND {UNFENCED_UNDER} ORDER BY {QUEUE_ORDER}"
             ))?
             .query_map(
-                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": prefix, ":kinds": self.only_kinds, ":units": self.only_units()},
+                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": prefix, ":kinds": self.only_kinds, ":units": self.only_units(), ":held_by_level": held},
                 UnitRow::read,
             )?
             .collect::<Result<_, _>>()?;
@@ -517,24 +523,26 @@ impl<'store> Tracker<'store> {
         let kinds = self.only_kinds.clone();
         let units = self.only_units();
         let works_on = self.works_on.clone();
+        let held_by_level = self.held_by_level.clone();
         let mut change = self.begin()?;
         if let Some(moves) = held_for_a_move(change.sql(), works_on.as_ref())? {
             return Ok(Err(moves));
         }
+        let held = held_by_level.units_held(change.sql())?;
         let next: Option<i64> = change
             .sql()
             .query_row(
                 &format!(
-                    "SELECT id FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS} AND {FITS} AND (:fenced IS NULL OR NOT {UNFENCED_UNDER}) ORDER BY {QUEUE_ORDER} LIMIT 1"
+                    "SELECT id FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS} AND {FITS} AND {NOT_HELD_BY_LEVEL} AND (:fenced IS NULL OR NOT {UNFENCED_UNDER}) ORDER BY {QUEUE_ORDER} LIMIT 1"
                 ),
-                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": fenced, ":kinds": kinds, ":units": units},
+                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": fenced, ":kinds": kinds, ":units": units, ":held_by_level": held},
                 |row| row.get(0),
             )
             .optional()?;
         let wont_fit: i64 = if next.is_none() && fit_rule_applies {
             change.sql().query_row(
-                &format!("SELECT count(*) FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS}"),
-                named_params! {":only": only, ":not": not, ":now": now.as_millisecond(), ":kinds": kinds, ":units": units},
+                &format!("SELECT count(*) FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS} AND {NOT_HELD_BY_LEVEL}"),
+                named_params! {":only": only, ":not": not, ":now": now.as_millisecond(), ":kinds": kinds, ":units": units, ":held_by_level": held},
                 |row| row.get(0),
             )?
         } else {
@@ -836,21 +844,24 @@ impl<'store> Tracker<'store> {
         takes: &LanderTakes,
     ) -> Result<Result<Taken, Wait>, Error> {
         let works_on = self.works_on.clone();
+        let held_by_level = self.held_by_level.clone();
         let mut change = self.begin()?;
         if let Some(moves) = held_for_a_move(change.sql(), works_on.as_ref())? {
             tracing::info!(name: "lander.run_moves", waits = %moves, "lander.run_moves");
             return Ok(Err(moves));
         }
         let takes = takes.params();
+        let held = held_by_level.units_held(change.sql())?;
         let mut values = takes.named().to_vec();
         values.push((":tip", &tip));
+        values.push((":held_by_level", &held));
         let next: Option<(i64, i64, i64)> = change
             .sql()
             .query_row(
                 &format!(
                     "SELECT unit.id, unit.attempt, candidate.id FROM unit JOIN candidate ON candidate.id = unit.candidate
-                     WHERE unit.state = 'ready_to_land' AND {TAKES}
-                       AND (candidate.broken_base IS NULL OR (:tip IS NOT NULL AND candidate.broken_base != :tip))
+                     WHERE unit.state = 'ready_to_land' AND {TAKES} AND {NOT_HELD_BY_LEVEL}
+                       AND {NOT_ON_A_BROKEN_BASE}
                      ORDER BY candidate.id LIMIT 1"
                 ),
                 values.as_slice(),
@@ -858,8 +869,15 @@ impl<'store> Tracker<'store> {
             )
             .optional()?;
         let Some((id, attempt, candidate)) = next else {
+            let passed_over = held_by_level.candidates_held(change.sql(), &takes, tip)?;
             change.commit()?;
-            return Ok(Err(Wait::Empty));
+            return Ok(Err(match passed_over.first() {
+                Some(first) => Wait::UnderTheirLevel {
+                    queued: u32::try_from(passed_over.len()).unwrap_or(u32::MAX),
+                    why: first.why.clone(),
+                },
+                None => Wait::Empty,
+            }));
         };
         change.sql().execute(
             "UPDATE candidate SET steps_from = (

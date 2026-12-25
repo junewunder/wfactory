@@ -7,12 +7,12 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::JobId;
 use lane::{
     ByKey, DEFAULT_CHECK_WAIT, Gh, Handing, Handover, LaneKind, MAX_CHECK_WAIT, Pause, Plan,
-    Prompted, Repo, SessionScope, Settings, Submitted, Submitter, TAKE_TOOL,
+    PlanWithLevel, Prompted, Repo, SessionScope, Settings, Submitted, Submitter, TAKE_TOOL, Took,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use store::Store;
-use tracker::{Claim, Tracker, UnitId};
+use tracker::{Claim, HeldByLevel, Tracker, Unit, UnitId, Wait};
 
 use crate::mcp::{HarnessTool, Place, Served, Server};
 use crate::tool_answer::Answer;
@@ -57,9 +57,35 @@ pub struct LanesPlan {
 }
 
 impl LanesPlan {
-    fn pause(&self, store: &Store, now: Timestamp) -> Result<Option<Pause>, tracker::Error> {
-        let plan = self.plan.with_level(store, self.settings.pause_below)?;
+    fn pause(
+        &self,
+        store: &Store,
+        unit: Option<&Unit>,
+        now: Timestamp,
+    ) -> Result<Option<Pause>, tracker::Error> {
+        let plan = match unit {
+            Some(unit) => self
+                .plan
+                .with_level_for(store, unit, self.settings.pause_below)?,
+            None => PlanWithLevel {
+                plan: self.plan,
+                level: 0.into(),
+            },
+        };
         Ok(plan.pause(&self.settings, now))
+    }
+
+    fn levels_of_new_units(
+        &self,
+        store: &Store,
+        now: Timestamp,
+    ) -> Result<HeldByLevel, tracker::Error> {
+        match &self.settings.usage_file {
+            Some(base) => self
+                .plan
+                .held_by_level(store, base, self.settings.pause_below, now),
+            None => Ok(HeldByLevel::default()),
+        }
     }
 }
 
@@ -142,6 +168,12 @@ pub fn waited(seconds: Option<u64>, shape: &str) -> Result<SignedDuration, Strin
             )),
         },
     }
+}
+
+fn held_for_usage(named: &str, why: &str) -> String {
+    format!(
+        "unit {named} is not taken: this factory holds an owner's take while its lanes are paused for the plan's usage. {why}. Call take again then, or sooner if a new reading leaves room"
+    )
 }
 
 fn std_duration(wait: SignedDuration) -> std::time::Duration {
@@ -421,6 +453,18 @@ impl Server<'_> {
     }
 
     fn take_named(&mut self, named: &Named) -> Result<Claim, String> {
+        let id = match named {
+            Named::Id(id) => Some(*id),
+            Named::Key(key) => {
+                lane::unit_with_key(&self.store, key).map_err(|error| error.to_string())?
+            }
+        };
+        let unit = match id {
+            Some(id) => Tracker::new(&mut self.store)
+                .unit_named(&id.to_string())
+                .map_err(|error| error.to_string())?,
+            None => None,
+        };
         let Some(taking) = self.taking() else {
             return Err(String::from(TAKE_A_UNIT_FIRST));
         };
@@ -430,7 +474,7 @@ impl Server<'_> {
         let pause = taking
             .held_while_paused
             .as_ref()
-            .map(|lanes| lanes.pause(&self.store, now))
+            .map(|lanes| lanes.pause(&self.store, unit.as_ref(), now))
             .transpose()
             .map_err(|error| error.to_string())?
             .flatten();
@@ -442,9 +486,7 @@ impl Server<'_> {
                 why = pause.why,
                 "mcp.owner_take_held"
             );
-            return Err(format!(
-                "unit {named} is not taken: this factory holds an owner's take while its lanes are paused for the plan's usage. {pause}. Call take again then, or sooner if a new reading leaves room"
-            ));
+            return Err(held_for_usage(&named.to_string(), &pause.to_string()));
         }
         jobs::Jobs::new(&mut self.store, self.os)
             .observe_all(now)
@@ -454,7 +496,10 @@ impl Server<'_> {
             Named::Key(key) => {
                 match lane::unit_with_key(&self.store, key).map_err(|error| error.to_string())? {
                     Some(id) => id,
-                    None => return self.take_outside(key, &holder, now),
+                    None => {
+                        let levels = self.levels_of_new_units(now)?;
+                        return self.take_outside(key, &holder, &levels, now);
+                    }
                 }
             }
         };
@@ -469,7 +514,7 @@ impl Server<'_> {
                     {
                         return Err(format!("unit {id} is no longer the current unit for {key}"));
                     }
-                    return self.take_outside(&key, &holder, now);
+                    return self.take_outside(&key, &holder, &HeldByLevel::default(), now);
                 }
             }
         }
@@ -486,7 +531,22 @@ impl Server<'_> {
         }
     }
 
-    fn take_outside(&mut self, key: &str, holder: &str, now: Timestamp) -> Result<Claim, String> {
+    fn levels_of_new_units(&self, now: Timestamp) -> Result<HeldByLevel, String> {
+        self.taking()
+            .and_then(|taking| taking.held_while_paused.as_ref())
+            .map(|lanes| lanes.levels_of_new_units(&self.store, now))
+            .transpose()
+            .map(Option::unwrap_or_default)
+            .map_err(|error| error.to_string())
+    }
+
+    fn take_outside(
+        &mut self,
+        key: &str,
+        holder: &str,
+        held_by_level: &HeldByLevel,
+        now: Timestamp,
+    ) -> Result<Claim, String> {
         let Some(taking) = self.taking() else {
             return Err(String::from(TAKE_A_UNIT_FIRST));
         };
@@ -502,10 +562,21 @@ impl Server<'_> {
             repo: &repo,
             git_limit: taking.git_limit,
             gh: &gh,
+            held_by_level,
         };
         match lane::take_by_key(&mut self.store, &kinds, &by_key) {
-            Ok(Some(claim)) => Ok(claim),
-            Ok(None) => Err(format!(
+            Ok(Took::Claimed(claim)) => Ok(*claim),
+            Ok(Took::Nothing(Wait::UnderTheirLevel { why, .. })) => {
+                tracing::info!(
+                    name: "mcp.owner_take_held",
+                    asked = key,
+                    until = held_by_level.until.map(|until| until.to_string()),
+                    why,
+                    "mcp.owner_take_held"
+                );
+                Err(held_for_usage(key, &why))
+            }
+            Ok(Took::Nothing(_)) => Err(format!(
                 "no unit has the key {key:?}, and none of the factory's kinds of lane ({}) offers an item with that key",
                 kinds
                     .iter()
@@ -741,5 +812,112 @@ fn scope_of(prompted: Prompted) -> SessionScope {
         session: prompted.session,
         ask: prompted.ask,
         workspace: prompted.workspace,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::{SignedDuration, Timestamp};
+    use store::Store;
+    use tracker::{Acting, NewSetting, Outside, Runs, SetFor, SettingValue, Tracker};
+
+    use super::{LanesPlan, Named};
+    use crate::mcp::Served;
+    use crate::mcp::for_tests::{every_job_runs, owner_session, serving};
+
+    fn lanes_plan(dir: &std::path::Path, left: u32, now: Timestamp) -> LanesPlan {
+        let mut settings = lane::Settings::new(
+            "owner",
+            Vec::new(),
+            os::Build::of(b"build"),
+            lane::Gh::on(lane::VirtualClock::new(now)),
+        );
+        let usage = dir.join("usage.json");
+        settings.usage_file = Some(usage.clone());
+        let limits = lane::RateLimits {
+            five_hour: Some(lane::Window {
+                used_percent: 100 - left,
+                resets_at: now + SignedDuration::from_hours(1),
+                refused: false,
+            }),
+            seven_day: None,
+        };
+        lane::take_reading(lane::Plan::Claude, &usage, &limits, now, now).unwrap();
+        LanesPlan {
+            plan: lane::Plan::Claude,
+            settings,
+        }
+    }
+
+    fn set_level(store: &mut Store, set_for: SetFor<'_>, percent: u32, now: Timestamp) {
+        let level = NewSetting {
+            worker: None,
+            value: SettingValue::PauseBelow {
+                percent,
+                provider: None,
+            },
+        };
+        Runs::new(store)
+            .acting(&Acting::new("overseer-1", "a made-up reason").unwrap())
+            .set(set_for, &[level], now)
+            .unwrap();
+    }
+
+    #[test]
+    fn an_owners_take_is_held_by_the_level_of_the_unit_it_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Timestamp::UNIX_EPOCH;
+        let mut store = crate::commands::open_store(dir.path(), now).unwrap();
+        let lanes = lanes_plan(dir.path(), 5, now);
+        let mut tracker = Tracker::new(&mut store);
+        let [urgent, other] = ["urgent", "other"].map(|title| {
+            let id = tracker.add(title, "", "unit", now).unwrap();
+            tracker.show(id).unwrap().0
+        });
+        set_level(&mut store, SetFor::Unit(urgent.id), 0, now);
+        let held = |unit| lanes.pause(&store, Some(unit), now).unwrap().is_some();
+        assert_eq!([&urgent, &other].map(held), [false, true]);
+    }
+
+    #[test]
+    fn an_owners_take_of_a_key_with_no_unit_is_held_by_the_level_of_the_kind_it_would_get() {
+        for (left, kinds_level, takes) in [
+            (5, Some(0), true),
+            (5, None, false),
+            (20, Some(50), false),
+            (20, None, true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let os = every_job_runs();
+            let mut server = serving(owner_session(true), dir.path(), &os);
+            let now = server.clock.now();
+            if let Served::Owner(owner) = &mut server.session
+                && let Some(taking) = &mut owner.taking
+            {
+                taking.holder = Some(String::from("owner-session"));
+                taking.held_while_paused = Some(lanes_plan(dir.path(), left, now));
+                taking.kinds = vec![lane::LaneKind::new("listed", |take| {
+                    take.claim_first([Outside::new("task-7", "a task", "issue")])
+                })];
+            }
+            if let Some(percent) = kinds_level {
+                set_level(&mut server.store, SetFor::Kind("issue"), percent, now);
+            }
+            let took = server.take_named(&Named::Key(String::from("task-7")));
+            assert_eq!(
+                took.is_ok(),
+                takes,
+                "{left}% left, {kinds_level:?}: {took:?}"
+            );
+            if let Err(why) = took {
+                assert!(why.contains("holds an owner's take while"), "{why}");
+                assert!(why.contains("of the 5-hour window is left"), "{why}");
+                assert!(
+                    lane::unit_with_key(&server.store, "task-7")
+                        .unwrap()
+                        .is_none()
+                );
+            }
+        }
     }
 }

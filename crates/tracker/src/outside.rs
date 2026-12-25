@@ -99,12 +99,14 @@ impl Tracker<'_> {
         let queue_cap = self.queue_cap;
         let too_long = self.too_long.clone();
         let only_units = self.only_units.clone();
+        let held_by_level = self.held_by_level.clone();
         let works_on = self.works_on.clone();
         let mut change = self.begin()?;
         if let Some(moves) = held_for_a_move(change.sql(), works_on.as_ref())? {
             return Ok(Err(moves));
         }
         let mut wont_fit = 0u32;
+        let mut under_their_level: Option<(u32, String)> = None;
         let mut chosen = None;
         for candidate in candidates {
             let found = found_under(change.sql(), &candidate.key, now)?;
@@ -136,21 +138,24 @@ impl Tracker<'_> {
                 wont_fit = wont_fit.saturating_add(1);
                 continue;
             }
-            chosen = Some((
-                candidate,
-                match found {
-                    Found::Again { id, .. } => Some(id),
-                    Found::New | Found::Taken | Found::LeftRunning(_) => None,
-                },
-            ));
+            let unit = match &found {
+                Found::Again { id, .. } => Some(*id),
+                Found::New | Found::Taken | Found::LeftRunning(_) => None,
+            };
+            if let Some(why) = held_by_level.why(unit, kind) {
+                let (passed_over, _) = under_their_level.get_or_insert((0, why.to_owned()));
+                *passed_over = passed_over.saturating_add(1);
+                continue;
+            }
+            chosen = Some((candidate, unit));
             break;
         }
         let Some((candidate, found)) = chosen else {
             change.commit()?;
-            return Ok(Err(if wont_fit > 0 {
-                Wait::NothingFits { queued: wont_fit }
-            } else {
-                Wait::Empty
+            return Ok(Err(match under_their_level {
+                Some((queued, why)) => Wait::UnderTheirLevel { queued, why },
+                None if wont_fit > 0 => Wait::NothingFits { queued: wont_fit },
+                None => Wait::Empty,
             }));
         };
         let waiting = waiting_to_land(change.sql())?;

@@ -115,7 +115,7 @@ fn pause_below(percent: u32, provider: Option<&str>) -> NewSetting {
 }
 
 fn pause_shown(store: &Store, provider: &str) -> Option<String> {
-    pause_setting(store.sql().unwrap(), provider)
+    pause_setting(store.sql().unwrap(), provider, None)
         .unwrap()
         .map(|setting| setting.value.shown())
 }
@@ -218,4 +218,35 @@ fn up_sets_what_it_names_for_its_own_run_and_a_refused_value_opens_none() {
     assert!(runs(&mut store).close(&changed.run, now).unwrap());
     let next = Runs::new(&mut store).up(&one_lane(), now()).unwrap();
     assert_eq!(next.session_settings, []);
+}
+
+#[test]
+fn a_units_own_pause_level_counts_before_its_kinds_and_that_before_the_runs() {
+    let (_dir, mut store, _) = store();
+    Runs::new(&mut store).up(&one_lane(), now()).unwrap();
+    let id = Tracker::new(&mut store)
+        .add("greet", "", "slow", now())
+        .unwrap();
+    let unit = Tracker::new(&mut store).show(id).unwrap().0;
+    let counts = |store: &Store, unit: Option<&tracker::Unit>| {
+        pause_setting(store.sql().unwrap(), "claude", unit)
+            .unwrap()
+            .map(|setting| setting.value.shown())
+    };
+    for (place, percent) in [
+        (SetFor::OpenRun, 8),
+        (SetFor::Kind("slow"), 50),
+        (SetFor::Unit(id), 0),
+    ] {
+        let level = [pause_below(percent, None)];
+        runs(&mut store).set(place, &level, now()).unwrap();
+        let shown = counts(&store, Some(&unit));
+        assert_eq!(shown, Some(format!("{percent}%")), "{place:?}");
+    }
+    assert_eq!(counts(&store, None).as_deref(), Some("8%"));
+    let claude = [pause_below(30, Some("claude"))];
+    runs(&mut store)
+        .set(SetFor::OpenRun, &claude, now())
+        .unwrap();
+    assert_eq!(counts(&store, Some(&unit)).as_deref(), Some("0%"));
 }

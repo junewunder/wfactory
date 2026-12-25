@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use store::Store;
 use strum::{EnumIter, IntoEnumIterator};
 use tracker::{
-    Cause, LEFT_UNDER_LEVEL, PROGRAM_MISSING_ENDED, SIGN_IN_REFUSED, STILL_REFUSED, Setting,
-    SettingValue,
+    Cause, HeldByLevel, LEFT_UNDER_LEVEL, PROGRAM_MISSING_ENDED, SIGN_IN_REFUSED, STILL_REFUSED,
+    Setting, SettingPlace, SettingValue, Unit,
 };
 
 use crate::Error;
@@ -576,6 +576,15 @@ impl Usage {
         !refused.is_empty() && others.is_empty()
     }
 
+    fn under_level(&self, now: Timestamp, level: &PauseLevel) -> Option<(Window, Pause)> {
+        let window = self.five_hour?.window;
+        let left = 100u32.saturating_sub(window.used_percent);
+        (window.resets_at > now && left < level.percent).then(|| {
+            let why = format!("{left}{LEFT_UNDER_LEVEL}{level}");
+            (window, Pause::new(window.resets_at, why))
+        })
+    }
+
     fn pauses(&self, now: Timestamp, level: &PauseLevel) -> Pauses {
         let mut pauses = Pauses::default();
         for (name, reading) in self.readings() {
@@ -589,20 +598,10 @@ impl Usage {
                 ));
             }
         }
-        if let Some(reading) = self
-            .five_hour
-            .filter(|reading| reading.window.resets_at > now)
-        {
-            let left = 100u32.saturating_sub(reading.window.used_percent);
-            if left < level.percent {
-                let of_the_same_reading = match reading.window.refused {
-                    true => &mut pauses.refused,
-                    false => &mut pauses.others,
-                };
-                of_the_same_reading.push(Pause::new(
-                    reading.window.resets_at,
-                    format!("{left}{LEFT_UNDER_LEVEL}{level}"),
-                ));
+        if let Some((window, pause)) = self.under_level(now, level) {
+            match window.refused {
+                true => pauses.refused.push(pause),
+                false => pauses.others.push(pause),
             }
         }
         if let Some(hit) = &self.limit_hit {
@@ -677,16 +676,78 @@ impl Plan {
         }
     }
 
+    pub fn of_every_worker(plans: impl IntoIterator<Item = Option<Plan>>) -> Option<Plan> {
+        let mut plans = plans.into_iter();
+        let first = plans.next().flatten()?;
+        plans.all(|plan| plan == Some(first)).then_some(first)
+    }
+
     pub fn with_level(
         self,
         store: &Store,
         factorys_percent: u32,
     ) -> Result<PlanWithLevel, tracker::Error> {
-        let set = tracker::pause_setting(store.sql()?, self.name())?;
+        self.with_level_of(store, None, factorys_percent)
+    }
+
+    pub fn with_level_for(
+        self,
+        store: &Store,
+        unit: &Unit,
+        factorys_percent: u32,
+    ) -> Result<PlanWithLevel, tracker::Error> {
+        self.with_level_of(store, Some(unit), factorys_percent)
+    }
+
+    fn with_level_of(
+        self,
+        store: &Store,
+        unit: Option<&Unit>,
+        factorys_percent: u32,
+    ) -> Result<PlanWithLevel, tracker::Error> {
+        let set = tracker::pause_setting(store.sql()?, self.name(), unit)?;
         let level = set
             .and_then(|setting| PauseLevel::set_by(&setting))
             .unwrap_or_else(|| PauseLevel::from(factorys_percent));
         Ok(PlanWithLevel { plan: self, level })
+    }
+
+    pub fn held_by_level(
+        self,
+        store: &Store,
+        base: &Path,
+        factorys_percent: u32,
+        now: Timestamp,
+    ) -> Result<HeldByLevel, tracker::Error> {
+        let usage = read_usage(&self.file(base)).trusted(now);
+        let why = |level: &PauseLevel| {
+            let (window, pause) = usage.under_level(now, level)?;
+            (!window.refused).then(|| self.names_itself_in(&pause.to_string()))
+        };
+        let window = usage.five_hour.map(|reading| reading.window);
+        let mut held = HeldByLevel {
+            every_other: why(&self.with_level(store, factorys_percent)?.level),
+            until: window
+                .map(|window| window.resets_at)
+                .filter(|resets_at| *resets_at > now),
+            paused_at_any_level: usage.pause(now, 0).is_some(),
+            ..HeldByLevel::default()
+        };
+        for setting in tracker::pause_settings(store.sql()?, self.name())? {
+            let Some(level) = PauseLevel::set_by(&setting) else {
+                continue;
+            };
+            match setting.place {
+                SettingPlace::Run(_) => {}
+                SettingPlace::Kind(kind) => {
+                    held.kinds.insert(kind, why(&level));
+                }
+                SettingPlace::Unit(unit) => {
+                    held.units.insert(unit, why(&level));
+                }
+            }
+        }
+        Ok(held)
     }
 
     pub(crate) fn names_itself_in(self, why: &str) -> String {
