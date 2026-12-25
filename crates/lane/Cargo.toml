@@ -39,4 +39,5 @@ synthetic.workspace = true
 test-github.workspace = true
 test-log.workspace = true
 test-services.workspace = true
+toml.workspace = true
 tracing-subscriber.workspace = true

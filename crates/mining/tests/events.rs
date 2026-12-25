@@ -127,6 +127,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "claude.sign_in_unread",
     "clean.kept",
     "cmd.end",
+    "codex.hooks_left_off",
     "conflict.goes_to_its_lane",
     "conflict.illegal",
     "conflict.solution_not_forgotten",

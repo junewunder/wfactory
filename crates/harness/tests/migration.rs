@@ -75,6 +75,7 @@ impl Checkout {
             "WFACTORY_CODEX_MODEL",
             "WFACTORY_CODEX_SHARE",
             "WFACTORY_CODEX_REVIEWS",
+            "WFACTORY_CODEX_HOOKS",
             "WFACTORY_RED_BASE",
             "WFACTORY_CHOSEN_TESTS",
             "WFACTORY_SECOND_ARM",

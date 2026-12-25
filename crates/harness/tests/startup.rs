@@ -345,6 +345,27 @@ fn reviews_are_on_or_off_and_need_a_model() {
 }
 
 #[test]
+fn hooks_in_codex_sessions_are_off_until_set_and_then_need_a_codex_that_can_run_them() {
+    let checkout = Checkout::new();
+    checkout.installs("codex");
+    let hooks = |value| ("WFACTORY_CODEX_HOOKS", value);
+    let without = refusal(&checkout.previews_up(&[hooks("on")]));
+    assert!(without.contains("set WFACTORY_CODEX_MODEL"), "{without}");
+    let model = ("WFACTORY_CODEX_MODEL", "test-model");
+    let other = refusal(&checkout.previews_up(&[model, hooks("yes")]));
+    assert!(other.contains("set it to on"), "{other}");
+    for env in [&[model][..], &[model, hooks("off")]] {
+        let off = checkout.previews_up(env);
+        assert!(off.status.success(), "{off:?}");
+    }
+    let old = refusal(&checkout.previews_up(&[model, hooks("on")]));
+    assert!(
+        old.contains("up started nothing") && old.contains("--dangerously-bypass-hook-trust"),
+        "{old}"
+    );
+}
+
+#[test]
 fn the_model_of_every_claude_worker_is_pinned_and_codexs_is_the_operators() {
     let checkout = Checkout::new();
     for worker in ["default", "claude-without-ask_owner"] {

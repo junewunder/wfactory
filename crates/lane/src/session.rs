@@ -854,6 +854,13 @@ pub trait Worker {
     ) -> Option<crate::WorkerSignIn> {
         None
     }
+    fn why_its_program_is_unfit(
+        &self,
+        _dir: &Path,
+        _lanes_env: &BTreeMap<String, String>,
+    ) -> Option<String> {
+        None
+    }
     fn provider(&self) -> &str {
         std::any::type_name::<Self>()
     }

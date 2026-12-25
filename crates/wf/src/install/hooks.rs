@@ -15,16 +15,6 @@ const CLAUDE_EVENTS: [&str; 7] = [
     "Stop",
     "SessionEnd",
 ];
-const CODEX_EVENTS: [&str; 6] = [
-    "SessionStart",
-    "UserPromptSubmit",
-    "PreToolUse",
-    "PostToolUse",
-    "Stop",
-    CODEX_SESSION_ENDS,
-];
-const CODEX_SESSION_ENDS: &str = "SessionEnd";
-const LONGEST_CODEX_GIVES_THE_END: u64 = 3;
 
 pub(super) struct HookFile {
     path: &'static str,
@@ -82,17 +72,17 @@ impl Install {
     }
 
     pub(super) fn codex_hooks(&self) -> HookFile {
-        let hook_at = |event| {
+        let hook_at = |(event, timeout): (_, Option<u64>)| {
             let mut hook = self.codex_hook();
-            if event == CODEX_SESSION_ENDS {
-                hook["timeout"] = json!(LONGEST_CODEX_GIVES_THE_END);
+            if let Some(timeout) = timeout {
+                hook["timeout"] = json!(timeout);
             }
             (event, hook)
         };
         HookFile {
             path: CODEX_HOOKS,
             launcher: self.codex_launcher(),
-            hooks: CODEX_EVENTS.map(hook_at).to_vec(),
+            hooks: lane::CODEX_HOOK_EVENTS.map(hook_at).to_vec(),
         }
     }
 }

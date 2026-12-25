@@ -683,7 +683,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A session someone opened gets it at its stop, which holds it once, together with what other handlers say there; a file that another session's call could have changed never calls for it.
      In a lane the first `submit` with `done` is refused once with the guide, the next goes through, and the stop holds nothing.
      Which files a session changed comes from the notes of `together`; a lane's session has such notes, at the price of a `git status` after each call that may change files, only in a checkout with such a guide.
-     A session that submits through the shell instead of the tool is not reminded, and neither is a lane's Codex session, which runs no hooks.
+     A session that submits through the shell instead of the tool is not reminded, and neither is a lane's Codex session that runs no hooks.
      A subagent has a context of its own, so its first such change brings the guide whether or not its parent has it, and once a context was compacted its next such change brings the guide again.
    - what a session needs to know for a certain kind of request → the same guide with `words`: `guides::register` gives its body beside the first message in each context that says them, in a session someone opened, unless that context already had it.
      Only what the person typed counts: not a message another program sent, nor a code block, a quote or a pasted log.
@@ -856,7 +856,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Codex runs them only after a person trusted the project, which it asks about when it starts there, and then each hook, with `/hooks` in that session.
    It keeps that trust by the text of `.codex/hooks.json` and asks everybody again when it changes, so do not edit wf's entries there.
    An edit in Codex is a patch that may touch many files: `wf::hook::App::edited_files` names them all for either app, and `wf::hook::App::removed_files` those a patch moves away or deletes.
-   A lane's Codex session starts with hooks off, and `recaps::register_hook` writes recaps of Claude Code sessions only, since it reads their transcript.
+   A lane's Codex session starts with hooks off, unless its worker is built with `Codex::runs_the_factorys_hooks`.
+   Then a work session runs wf's own hook and a reviewer none, and wf switches off each other hook Codex lists: the person's own, and those of the checkout, which the session could edit.
+   It needs a Codex with `--dangerously-bypass-hook-trust`; `up` and `lane` start nothing with an older one, or where an administrator's managed hooks cannot be switched off.
+   `recaps::register_hook` writes recaps of Claude Code sessions only, since it reads their transcript.
    A session opened in Codex gets the tools from the `.codex/config.toml` that `mcp --install` writes where the repo's `.codex` folder holds more than wf's hooks or `--app codex` asks for it.
    A check or tool of the factory's own that reads a variable needs its name added to `env_vars` there, since Codex starts a server without the variables that list leaves out; a later install keeps it.
 
