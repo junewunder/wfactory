@@ -11,7 +11,7 @@ use wf::guard::{
 };
 use wf::report::shell::Ran;
 
-use self::job_line::{behind_the_job_line, is_a_job_line};
+use self::job_line::{behind_the_job_line, is_a_job_line, sends_to_the_background};
 use self::known::{Known, Weighed, may_weigh_something, weighed};
 use crate::killing::shell_of_the_session;
 
@@ -248,7 +248,13 @@ fn instead(
     }
     let command = asked.command().unwrap_or_default();
     let heavy: Vec<&Ran> = heavy.iter().map(|heavy| heavy.ran).collect();
-    let how = match behind_the_job_line(&line, command, &heavy, &shell_of_the_session()) {
+    let may_outlive_its_script = asked.goes_into_a_script()
+        && asked
+            .command_and_scripts()
+            .is_some_and(|text| sends_to_the_background(&text));
+    let offered = behind_the_job_line(&line, command, &heavy, &shell_of_the_session())
+        .filter(|_| !may_outlive_its_script);
+    let how = match offered {
         Some(offered) => format!(
             "Run this, which waits for room and then runs the same command in the same folder:\n{offered}"
         ),

@@ -124,8 +124,8 @@ fn removed(asked: &Asked<'_>) -> Vec<Target> {
         "HOME" => std::env::home_dir().map(|home| home.to_string_lossy().into_owned()),
         name => std::env::var(name).ok(),
     };
-    asked.command().map_or_else(Vec::new, |command| {
-        targets(command, &asked.ran_with_folders_as_named(), &environment)
+    asked.command_and_scripts().map_or_else(Vec::new, |text| {
+        targets(&text, &asked.ran_with_folders_as_named(), &environment)
     })
 }
 

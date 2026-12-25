@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use support::{git, logged, told, wfactory};
 use wf::{Value, json};
 
-fn hook_says(state: &Path, repo: &Path, command: &str) -> Option<String> {
+fn hook_answers(state: &Path, repo: &Path, command: &str) -> Option<Value> {
     let mut hook = wfactory(state);
     hook.args(["hook", "claude-code"])
         .current_dir(repo)
@@ -25,7 +25,11 @@ fn hook_says(state: &Path, repo: &Path, command: &str) -> Option<String> {
         return None;
     }
     let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let answer = &answer["hookSpecificOutput"];
+    Some(answer["hookSpecificOutput"].clone())
+}
+
+fn hook_says(state: &Path, repo: &Path, command: &str) -> Option<String> {
+    let answer = hook_answers(state, repo, command)?;
     assert!(answer["permissionDecision"].is_null(), "{answer}");
     Some(answer["additionalContext"].as_str().unwrap().to_owned())
 }
@@ -87,6 +91,38 @@ fn the_command_a_session_is_told_brings_back_what_its_reset_and_clean_threw_away
     let fired = logged(&state, "guard.fired");
     assert_eq!(fired.len(), 1, "{fired:?}");
     assert_eq!(fired[0]["guard"], "uncommitted");
+}
+
+#[test]
+fn a_script_refused_for_too_large_files_leaves_no_copy_of_what_its_earlier_lines_discard() {
+    let world = tempfile::tempdir().unwrap();
+    let state = world.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let repo = world.path().canonicalize().unwrap().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("small.txt"), "committed").unwrap();
+    git(&repo, &["add", "small.txt"]);
+    git(&repo, &["commit", "-q", "-m", "first"]);
+    std::fs::write(repo.join("small.txt"), "changed").unwrap();
+    let script = "git checkout -- small.txt\ngit clean -fd\n";
+    std::fs::write(repo.join("a.sh"), script).unwrap();
+    let large = std::fs::File::create(repo.join("large.bin")).unwrap();
+    large
+        .set_len(guards::uncommitted::MOST_UNTRACKED_BYTES + 1)
+        .unwrap();
+
+    let answer = hook_answers(&state, &repo, "bash a.sh").unwrap();
+    assert_eq!(answer["permissionDecision"], "deny", "{answer}");
+    let reason = answer["permissionDecisionReason"].as_str().unwrap();
+    assert!(reason.starts_with("Found in a.sh:2, a script"), "{reason}");
+    assert!(reason.contains("large.bin"), "{reason}");
+    assert_eq!(kept(&state, &repo, &["list"]), json!([]));
+
+    std::fs::remove_file(repo.join("large.bin")).unwrap();
+    assert!(hook_says(&state, &repo, "bash a.sh").is_some());
+    let listed = kept(&state, &repo, &["list"]);
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
 }
 
 struct Past {

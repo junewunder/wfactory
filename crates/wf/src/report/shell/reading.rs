@@ -1,15 +1,22 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use super::files_run::{
+    DEEPEST_FILE_READ, FileNamed, FileRun, FilesRun, MOST_FILES_IN_A_CALL, NotRead, ScriptRun,
+    TextWritten, UpTo, as_a_script, first_lines, with_commands_whole,
+};
 use super::loops::{Around, FoundLoop, Loop, OpenLoops};
 use super::scope::{Input, Target};
 use super::sure::{Spot, Stand, Sure};
 use super::through::{self, EVAL, Elsewhere, ExitOfTheWrapper, TIMEOUT};
+use super::written::WHERE_THE_CALL_STARTS;
 use super::{Joint, Part, Pipeline, Ran, Scope, Simple, Variables, parts, program_named};
 use crate::first_look::WorkTree;
 
 pub const WHERE_THE_CHECKOUT_BEGINS: &str = "$(git rev-parse --show-toplevel)";
 
+const WRITES_ITS_INPUT: &str = "tee";
+const APPENDS: [&str; 2] = ["-a", "--append"];
 pub(super) const MOVES_THE_SHELL: [&str; 3] = ["cd", "pushd", "popd"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,7 +61,7 @@ pub enum WhyUnread {
     AnotherCommandMayReadItFirst,
 }
 
-pub(super) type IsThere = fn(&Path) -> bool;
+pub(crate) type IsThere = fn(&Path) -> bool;
 
 pub fn in_the_checkout_around(folder: &Path, word: &str) -> Option<PathBuf> {
     let below = word.strip_prefix(WHERE_THE_CHECKOUT_BEGINS)?;
@@ -125,11 +132,56 @@ pub fn everything_ran(pipelines: &[Pipeline], variables: Variables) -> Vec<Ran> 
     ran_in_pipelines(pipelines, variables, Path::is_dir)
 }
 
-pub(crate) fn everything_ran_in_the_past(pipelines: &[Pipeline], variables: Variables) -> Vec<Ran> {
-    ran_in_pipelines(pipelines, variables, was_there)
+#[derive(Clone, Copy)]
+pub(crate) struct Sight<'s> {
+    pub(crate) is_there: IsThere,
+    pub(crate) keeps_variables_in_folders: bool,
+    pub(crate) files_run: FilesRun<'s>,
+    pub(crate) up_to: Option<UpTo>,
+    pub(crate) call_starts_in: Option<&'s Path>,
 }
 
-fn was_there(_: &Path) -> bool {
+impl Sight<'_> {
+    pub(crate) fn of_the_call_alone() -> Self {
+        Sight::with(Path::is_dir)
+    }
+
+    fn with(is_there: IsThere) -> Self {
+        Sight {
+            is_there,
+            keeps_variables_in_folders: false,
+            files_run: FilesRun::NotOpened,
+            up_to: None,
+            call_starts_in: None,
+        }
+    }
+
+    fn on_disk(&self, file: &Path) -> PathBuf {
+        match (
+            self.call_starts_in,
+            file.strip_prefix(WHERE_THE_CALL_STARTS),
+        ) {
+            (Some(folder), Ok(below)) => super::normal(&folder.join(below)),
+            _ => super::normal(file),
+        }
+    }
+}
+
+pub(crate) struct ReadThrough {
+    pub(crate) reading: Reading,
+    pub(crate) scripts: Vec<ScriptRun>,
+}
+
+pub(crate) fn read_through(command: &str, folder: &Path, sight: Sight<'_>) -> ReadThrough {
+    let mut walked = walk_with(command, Scope::default(), folder, sight);
+    let scripts = std::mem::take(&mut walked.scripts);
+    ReadThrough {
+        reading: walked.reading(),
+        scripts,
+    }
+}
+
+pub(crate) fn was_there(_: &Path) -> bool {
     true
 }
 
@@ -151,10 +203,6 @@ pub fn everything_ran_from(command: &str, folder: &Path) -> Vec<RanIn> {
     ran_here(read_command(command, folder))
 }
 
-pub(crate) fn everything_ran_in_the_past_from(command: &str, folder: &Path) -> Vec<RanIn> {
-    ran_here(read_command_in_the_past(command, folder))
-}
-
 pub fn everything_ran_with_folders_as_named(command: &str, folder: &Path) -> Vec<RanIn> {
     with_folders_as_named(command, folder, Path::is_dir)
 }
@@ -167,47 +215,37 @@ pub fn everything_ran_in_the_past_with_folders_as_named(
 }
 
 fn with_folders_as_named(command: &str, folder: &Path, is_there: IsThere) -> Vec<RanIn> {
-    let walk = Walk {
+    let sight = Sight {
         keeps_variables_in_folders: true,
-        ..Walk::of_a_shell_given(command, is_there)
+        ..Sight::with(is_there)
     };
-    let mut walked = Walked::default();
-    let folder = Some(folder.to_path_buf());
-    walk.text(command, Scope::default(), folder, &mut walked);
-    ran_here(walked.reading())
+    ran_here(read_through(command, folder, sight).reading)
 }
 
-fn ran_here(reading: Reading) -> Vec<RanIn> {
+pub(crate) fn ran_here(reading: Reading) -> Vec<RanIn> {
     let mut ran = reading.ran;
     ran.retain(|found| found.place == Place::ThisMachine);
     ran
 }
 
 pub fn read_command(command: &str, folder: &Path) -> Reading {
-    read_where(command, folder, Path::is_dir)
+    read_through(command, folder, Sight::of_the_call_alone()).reading
 }
 
-pub(crate) fn read_command_in_the_past(command: &str, folder: &Path) -> Reading {
-    read_where(command, folder, was_there)
-}
-
-fn read_where(command: &str, folder: &Path, is_there: IsThere) -> Reading {
-    walk(command, folder, is_there).reading()
-}
-
-fn walk(command: &str, folder: &Path, is_there: IsThere) -> Walked {
-    walk_with(command, Scope::default(), folder, is_there)
-}
-
-pub(super) fn walk_telling_its_folder(command: &str, folder: &Path) -> Walked {
+pub(super) fn walk_telling_its_folder(command: &str, folder: &Path, sight: Sight<'_>) -> Walked {
+    let sight = Sight {
+        is_there: is_named_plainly,
+        call_starts_in: Some(folder),
+        ..sight
+    };
     let scope = Scope::that_tells_its_folder();
-    walk_with(command, scope, folder, is_named_plainly)
+    walk_with(command, scope, Path::new(WHERE_THE_CALL_STARTS), sight)
 }
 
-fn walk_with(command: &str, scope: Scope, folder: &Path, is_there: IsThere) -> Walked {
+fn walk_with(command: &str, scope: Scope, folder: &Path, sight: Sight<'_>) -> Walked {
     let mut walked = Walked::default();
     let folder = Some(folder.to_path_buf());
-    Walk::of_a_shell_given(command, is_there).text(command, scope, folder, &mut walked);
+    Walk::of_a_shell_given(command, sight).text(command, scope, folder, &mut walked);
     walked
 }
 
@@ -218,7 +256,7 @@ pub(super) fn ran_in_steps<'a>(
     is_there: IsThere,
 ) -> Vec<Found> {
     let mut walked = Walked::default();
-    Walk::here(is_there).steps(steps, scope, folder, &mut walked);
+    Walk::here(Sight::with(is_there)).steps(steps, scope, folder, &mut walked);
     walked
         .found
         .retain(|found| found.ran_in.place == Place::ThisMachine);
@@ -232,6 +270,17 @@ pub(super) struct Walked {
     loops: Vec<FoundLoop>,
     unread: Vec<Unread>,
     input: InputLeft,
+    scripts: Vec<ScriptRun>,
+    texts_written: BTreeMap<FileNamed, TextWritten>,
+}
+
+struct LeftIn(Option<PathBuf>);
+
+#[derive(Clone, Copy)]
+struct Runs<'a> {
+    simple: &'a Simple,
+    ran: &'a Ran,
+    typed: &'a str,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -278,52 +327,59 @@ impl Walked {
     }
 }
 
-struct Walk {
+struct Walk<'s> {
     around: Around,
-    is_there: IsThere,
-    keeps_variables_in_folders: bool,
+    sight: Sight<'s>,
     substituted_before: Vec<String>,
+    files_around: Vec<FileNamed>,
 }
 
-impl Walk {
-    fn here(is_there: IsThere) -> Walk {
+impl<'s> Walk<'s> {
+    fn here(sight: Sight<'s>) -> Walk<'s> {
         Walk {
             around: Around {
                 place: Place::ThisMachine,
                 shells_hold: Vec::new(),
                 is_ended_by_timeout: false,
             },
-            is_there,
-            keeps_variables_in_folders: false,
+            sight,
             substituted_before: Vec::new(),
+            files_around: Vec::new(),
         }
     }
 
-    fn of_a_shell_given(command: &str, is_there: IsThere) -> Walk {
-        let mut walk = Walk::here(is_there);
+    fn of_a_shell_given(command: &str, sight: Sight<'s>) -> Walk<'s> {
+        let mut walk = Walk::here(sight);
         walk.around.shells_hold.push(command.to_owned());
         walk
     }
 
-    fn of_what_is_given_to(&self, simple: &Simple) -> Walk {
+    fn of_what_is_given_to(&self, simple: &Simple) -> Walk<'s> {
         Walk {
             around: self.around.clone(),
-            is_there: self.is_there,
-            keeps_variables_in_folders: self.keeps_variables_in_folders,
+            sight: self.sight,
             substituted_before: simple.substitutions_it_runs().cloned().collect(),
+            files_around: self.files_around.clone(),
         }
     }
 
-    fn text(&self, text: &str, scope: Scope, folder: Option<PathBuf>, walked: &mut Walked) {
+    fn text(
+        &self,
+        text: &str,
+        scope: Scope,
+        folder: Option<PathBuf>,
+        walked: &mut Walked,
+    ) -> Option<PathBuf> {
         let read = parts(text);
         if read.is_cut_off {
             walked.cannot_read(text, WhyUnread::SomethingIsLeftOpen);
         }
         let before = walked.found.len();
-        self.steps(read.parts.iter().map(Step::of), scope, folder, walked);
+        let left_in = self.steps(read.parts.iter().map(Step::of), scope, folder, walked);
         for deeper in &mut walked.found[before..] {
             deeper.itself_in_step = None;
         }
+        left_in
     }
 
     fn steps<'a>(
@@ -332,7 +388,7 @@ impl Walk {
         mut scope: Scope,
         mut folder: Option<PathBuf>,
         walked: &mut Walked,
-    ) {
+    ) -> Option<PathBuf> {
         let steps: Vec<Step<'a>> = steps.collect();
         let sure = Sure::of(&steps, &scope);
         scope.doubtful.clone_from(sure.not_of());
@@ -404,6 +460,7 @@ impl Walk {
                 scope.follow(simple);
             }
         }
+        folders_outside.into_iter().next().unwrap_or(folder)
     }
 
     fn opens(
@@ -424,6 +481,11 @@ impl Walk {
             (Some(ran), Input::Text(text)) if through::only_passes_its_input_on(&ran) => Some(text),
             _ => None,
         };
+        for target in &targets {
+            let keeps = target.keeps_what_was_there;
+            let folder = opening.folder.as_deref();
+            self.keeps_a_text_written(&target.word, folder, text.as_deref(), keeps, walked);
+        }
         walked.opened.push(Opened {
             before_the_command: opening.before_the_command,
             targets,
@@ -485,7 +547,30 @@ impl Walk {
             return folder_before();
         };
         let (found_before, unread_before) = (walked.found.len(), walked.unread.len());
-        self.held_with_its_input(simple, &ran, scope, its_folder, read.input, walked);
+        if ran.program == WRITES_ITS_INPUT {
+            let text = match &read.input {
+                Input::Text(text) => Some(text.as_str()),
+                _ => None,
+            };
+            let keeps = ran.args.iter().any(|arg| APPENDS.contains(&arg.as_str()));
+            let split = ran.args_as_sh_splits_them.iter().map(String::as_str);
+            for file in with_commands_whole(split)
+                .iter()
+                .filter(|arg| !arg.starts_with('-'))
+            {
+                self.keeps_a_text_written(file, its_folder.as_deref(), text, keeps, walked);
+            }
+        }
+        let runs = Runs {
+            simple,
+            ran: &ran,
+            typed: &read.typed,
+        };
+        if let Some(LeftIn(there)) =
+            self.held_with_its_input(runs, scope, its_folder, read.input, walked)
+        {
+            return there;
+        }
         if ran.program == EVAL {
             let may_have_moved = walked.unread.len() > unread_before
                 || walked.found[found_before..]
@@ -498,17 +583,15 @@ impl Walk {
 
     fn held_with_its_input(
         &self,
-        simple: &Simple,
-        ran: &Ran,
+        runs: Runs<'_>,
         scope: &Scope,
         folder: Option<PathBuf>,
         input: Input,
         walked: &mut Walked,
-    ) {
+    ) -> Option<LeftIn> {
         let its_own = match input {
             Input::OfTheShell => {
-                self.held_by(simple, ran, scope, folder, walked);
-                return;
+                return self.held_by(runs, scope, folder, walked);
             }
             Input::OfTheShellTakenByAWrapper => {
                 walked.input.may_be_read_already = true;
@@ -522,25 +605,27 @@ impl Walk {
             Input::FromAPipe | Input::FromElsewhere => InputLeft::default(),
         };
         let of_the_shell = std::mem::replace(&mut walked.input, its_own);
-        self.held_by(simple, ran, scope, folder, walked);
+        let left_in = self.held_by(runs, scope, folder, walked);
         walked.input = of_the_shell;
+        left_in
     }
 
     fn held_by(
         &self,
-        simple: &Simple,
-        ran: &Ran,
+        runs: Runs<'_>,
         scope: &Scope,
         folder: Option<PathBuf>,
         walked: &mut Walked,
-    ) {
+    ) -> Option<LeftIn> {
+        let Runs { simple, ran, .. } = runs;
         let runs_its_input = through::is_a_shell_that_runs_its_input(ran);
         let input = runs_its_input.then(|| walked.take_a_script()).flatten();
         let script = through::script_held_by(ran, input.as_deref());
         let elsewhere = through::run_elsewhere_by(ran);
         if script.is_none() && elsewhere.is_none() {
+            let left_in = self.file_run_by(runs, scope, folder, walked);
             walked.input.may_be_read_already |= !through::never_reads_its_input(&ran.program);
-            return;
+            return left_in;
         }
         if scope.is_too_deep() {
             let words: Vec<&str> = std::iter::once(&ran.program)
@@ -548,7 +633,7 @@ impl Walk {
                 .map(String::as_str)
                 .collect();
             walked.cannot_read(&words.join(" "), WhyUnread::ScriptsAreNestedTooDeep);
-            return;
+            return None;
         }
         let mut inside = self.of_what_is_given_to(simple);
         inside.around.is_ended_by_timeout |= scope
@@ -565,6 +650,128 @@ impl Walk {
         if let Some(elsewhere) = elsewhere {
             inside.elsewhere(elsewhere, scope, walked);
         }
+        None
+    }
+
+    fn file_run_by(
+        &self,
+        Runs { simple, ran, typed }: Runs<'_>,
+        scope: &Scope,
+        folder: Option<PathBuf>,
+        walked: &mut Walked,
+    ) -> Option<LeftIn> {
+        let is_opened = !matches!(self.sight.files_run, FilesRun::NotOpened)
+            && self.around.place == Place::ThisMachine
+            && !scope.is_too_deep();
+        if !is_opened {
+            return None;
+        }
+        let run = FileRun::by(ran, typed)?;
+        let file = self.file_named(&run.word, folder.as_deref())?;
+        if self.files_around.contains(&file) {
+            return None;
+        }
+        let nth = walked.scripts.len();
+        if let Some(up_to) = self.sight.up_to
+            && nth > up_to.script
+        {
+            return None;
+        }
+        let text = match self.text_to_follow(&file, walked) {
+            Ok(text) => text?,
+            Err(why) => {
+                self.could_not_read(&file, why);
+                return None;
+            }
+        };
+        let lines = text.lines().count();
+        let in_sight = match self.sight.up_to {
+            Some(up_to) if up_to.script == nth => first_lines(&text, up_to.lines),
+            _ => text,
+        };
+        let in_shell = run.shell_text(&in_sight)?;
+        walked.scripts.push(ScriptRun {
+            file: file.path().to_path_buf(),
+            lines,
+            in_shell: in_shell.clone(),
+        });
+        let mut inside = self.of_what_is_given_to(simple);
+        inside.files_around.push(file);
+        let left_in = inside.text(&in_shell, scope.given_to(simple), folder, walked);
+        run.in_this_shell.then_some(LeftIn(left_in))
+    }
+
+    fn could_not_read(&self, file: &FileNamed, why: NotRead) {
+        if let FilesRun::OnDisk(scripts) = self.sight.files_run {
+            scripts.not_read(file.path(), why);
+        }
+    }
+
+    fn file_named(&self, word: &str, folder: Option<&Path>) -> Option<FileNamed> {
+        FileNamed::by(word, folder, |file| self.sight.on_disk(file))
+    }
+
+    fn text_to_follow(&self, file: &FileNamed, walked: &Walked) -> Result<Option<String>, NotRead> {
+        if walked.scripts.len() >= MOST_FILES_IN_A_CALL {
+            return Err(NotRead::TooMany);
+        }
+        let on_disk = match self.sight.files_run {
+            FilesRun::OnDisk(scripts) => file.on_disk().map(|path| (scripts, path)),
+            FilesRun::NotOpened | FilesRun::WrittenByTheCall => None,
+        };
+        let TextWritten { text, is_whole } = match (walked.texts_written.get(file), on_disk) {
+            (Some(written), _) => written.clone(),
+            (None, Some((scripts, path))) => TextWritten::whole(&scripts.on_disk(path)?),
+            (None, None) => return Ok(None),
+        };
+        if !is_whole {
+            if text.trim().is_empty() {
+                return Err(NotRead::WrittenInAWayNotFollowed);
+            }
+            self.could_not_read(file, NotRead::WrittenInAWayNotFollowed);
+        }
+        as_a_script(&text)?;
+        let was_reviewed =
+            is_whole && on_disk.is_some_and(|(scripts, path)| scripts.is_as_committed(path, &text));
+        if was_reviewed {
+            return Ok(None);
+        }
+        if self.files_around.len() >= DEEPEST_FILE_READ {
+            return Err(NotRead::TooDeep);
+        }
+        Ok(Some(text))
+    }
+
+    fn keeps_a_text_written(
+        &self,
+        word: &str,
+        folder: Option<&Path>,
+        text: Option<&str>,
+        keeps_what_was_there: bool,
+        walked: &mut Walked,
+    ) {
+        if matches!(self.sight.files_run, FilesRun::NotOpened)
+            || self.around.place != Place::ThisMachine
+        {
+            return;
+        }
+        let Some(file) = self.file_named(word, folder) else {
+            return;
+        };
+        let written = walked.texts_written.get(&file);
+        let before = match (written, self.sight.files_run, file.on_disk()) {
+            (Some(written), ..) if keeps_what_was_there || file.may_be_another_file_each_time() => {
+                written.clone()
+            }
+            _ if !keeps_what_was_there => TextWritten::whole(""),
+            (_, FilesRun::OnDisk(scripts), Some(path)) => match scripts.on_disk(path) {
+                Ok(text) => TextWritten::whole(&text),
+                Err(NotRead::Missing) => TextWritten::whole(""),
+                Err(_) => TextWritten::default(),
+            },
+            _ => TextWritten::default(),
+        };
+        walked.texts_written.insert(file, before.then(text));
     }
 
     fn elsewhere(self, elsewhere: Elsewhere, scope: &Scope, walked: &mut Walked) {
@@ -593,7 +800,10 @@ impl Walk {
                 shells_hold,
                 is_ended_by_timeout: false,
             },
-            is_there: is_named_plainly,
+            sight: Sight {
+                is_there: is_named_plainly,
+                ..self.sight
+            },
             ..self
         };
         there.text(&script, scope.elsewhere(), elsewhere.folder, walked);
@@ -628,7 +838,7 @@ impl Walk {
                 (None, target) => match target.strip_prefix('~') {
                     Some(rest) => self.home()?.join(rest.strip_prefix('/')?),
                     None if Path::new(target).is_absolute()
-                        || (self.keeps_variables_in_folders && target.starts_with('$')) =>
+                        || (self.sight.keeps_variables_in_folders && target.starts_with('$')) =>
                     {
                         PathBuf::from(target)
                     }
@@ -636,8 +846,9 @@ impl Walk {
                 },
             },
         };
-        let is_named_by_a_variable = self.keeps_variables_in_folders && names_a_variable(&there);
-        (is_named_by_a_variable || (self.is_there)(&there)).then_some(there)
+        let is_named_by_a_variable =
+            self.sight.keeps_variables_in_folders && names_a_variable(&there);
+        (is_named_by_a_variable || (self.sight.is_there)(&there)).then_some(there)
     }
 }
 

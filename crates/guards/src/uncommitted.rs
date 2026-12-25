@@ -318,6 +318,9 @@ fn copies_what_is_lost(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result
         folder: event.folder.clone(),
         session: event.session.clone(),
         command: asked.command().unwrap_or_default().to_owned(),
+        with_scripts: asked.command_and_scripts().unwrap_or_default(),
+        goes_into_a_script: asked.goes_into_a_script(),
+        only_judges: asked.is_only_to_find_the_line(),
         now: hand.now(),
     };
     Ok(match asked.time_left() {
@@ -365,6 +368,9 @@ struct Call {
     folder: PathBuf,
     session: String,
     command: String,
+    with_scripts: String,
+    goes_into_a_script: bool,
+    only_judges: bool,
     now: Timestamp,
 }
 
@@ -401,6 +407,9 @@ impl Call {
             if let Some(refused) = here.too_large(top)? {
                 return Ok(Some(refused));
             }
+        }
+        if self.only_judges {
+            return Ok(None);
         }
         let mut told = Vec::new();
         for (top, here) in lost.in_checkouts {
@@ -513,15 +522,15 @@ impl Call {
     }
 
     fn may_run_out_of_order(&self) -> bool {
-        self.command.contains(DEFINES_A_FUNCTION)
+        self.with_scripts.contains(DEFINES_A_FUNCTION)
             || self
-                .command
+                .with_scripts
                 .split(|c: char| !c.is_alphanumeric())
                 .any(|word| RUNS_AGAIN_OR_LATER.contains(&word))
     }
 
     fn leaves_a_folder_again(&self) -> bool {
-        let text = self.command.replace(WHERE_THE_CHECKOUT_BEGINS, "");
+        let text = self.with_scripts.replace(WHERE_THE_CHECKOUT_BEGINS, "");
         let mut before = None;
         let opens_a_subshell = text.chars().any(|c| {
             let opens =
@@ -534,6 +543,7 @@ impl Call {
             opens
         });
         opens_a_subshell
+            || self.goes_into_a_script
             || text.contains('`')
             || self
                 .ran

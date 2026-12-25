@@ -2939,9 +2939,12 @@ fn github_repository::github_repository(&std::path::Path) -> Result<String, Stri
 fn guard::Asked::call(&self) -> &hook::Call, in impl<'a> guard::Asked<'a>
 fn guard::Asked::changed_files(&self) -> Vec<guard::ChangedFile<'_>>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::command(&self) -> Option<&str>, in impl<'a> guard::Asked<'a>
+fn guard::Asked::command_and_scripts(&self) -> Option<String>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_files(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_paths_in_checkout(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::event(&self) -> &hook::Event, in impl<'a> guard::Asked<'a>
+fn guard::Asked::goes_into_a_script(&self) -> bool, in impl<'a> guard::Asked<'a>
+fn guard::Asked::is_only_to_find_the_line(&self) -> bool, in impl<'a> guard::Asked<'a>
 fn guard::Asked::loops(&self) -> Vec<report::shell::Loop>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran(&self) -> &[report::shell::Ran], in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl<'a> guard::Asked<'a>
@@ -2954,6 +2957,7 @@ fn guard::CheckoutsThen::new(impl IntoIterator<Item = std::path::PathBuf>, impl 
 fn guard::CommandLine::new(&str, &[&str]) -> guard::CommandLine, in impl guard::CommandLine
 fn guard::Example::edits(&str) -> guard::Example, in impl guard::Example
 fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
+fn guard::Followed::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl guard::Followed<'_>
 fn guard::Guard::matches_example(&self, &guard::Example) -> anyhow::Result<bool>, in impl guard::Guard
 fn guard::Guard::on_a_past_call(&self, &hook::Event, &guard::CheckoutsThen) -> anyhow::Result<guard::InThePast>, in impl guard::Guard
 fn guard::faults(&[guard::Guard]) -> Vec<String>

@@ -554,9 +554,15 @@ fn told_after(guard: Guard, command: &str) -> Option<WhatRan> {
         },
         ..event
     };
-    guard
-        .finds_what_ran(&event, os::call_began() + LONG_ENOUGH, |_, _| Ok(None))
-        .unwrap()
+    let answer_by = os::call_began() + LONG_ENOUGH;
+    let spoken = guard
+        .finds_what_ran(&event, &Scripts::default(), answer_by, |_, _| Ok(None))
+        .unwrap()?;
+    Some(WhatRan {
+        happened: spoken.found.advice.reason,
+        undo: spoken.undo.unwrap(),
+        next_time: spoken.found.advice.instead,
+    })
 }
 
 #[test]

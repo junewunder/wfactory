@@ -2,6 +2,7 @@ mod by_name;
 pub(crate) mod packs;
 mod past;
 pub(crate) mod refusals;
+mod script_line;
 pub(crate) mod standing;
 pub(crate) mod watched_calls;
 pub(crate) mod ways;
@@ -18,16 +19,15 @@ use jiff::Timestamp;
 
 use self::packs::{InForce, Way};
 use self::refusals::{RefusedCall, Settled};
+use self::script_line::ScriptLine;
 use self::standing::Tried;
 use crate::hand::Hand;
 use crate::hook::hearing::{Ask, Asking, Failure};
 use crate::hook::{self, App, Call, Event, Moment};
 use crate::panics::caught;
 use crate::report::shell::{
-    Loop, Ran, RanIn, Variables, everything_ran, everything_ran_from, everything_ran_in_the_past,
-    everything_ran_in_the_past_from, everything_ran_in_the_past_with_folders_as_named,
-    everything_ran_with_folders_as_named, files_written, pipelines, read_command,
-    read_command_in_the_past,
+    FilesRun, Loop, Ran, RanIn, ScriptRun, Scripts, Sight, UpTo, files_written_seen, ran_here,
+    read_through, was_there,
 };
 
 pub use self::packs::Pack;
@@ -61,6 +61,23 @@ pub struct Followed<'a> {
     pub event: &'a Event,
     pub has_spoken: bool,
     pub is_refused: bool,
+}
+
+impl Followed<'_> {
+    pub fn ran_in_folders(&self) -> Vec<RanIn> {
+        let (Moment::BeforeTool(call) | Moment::AfterTool { call, .. }) = &self.event.moment else {
+            return Vec::new();
+        };
+        let Some(command) = self.event.app.shell_command(call) else {
+            return Vec::new();
+        };
+        let scripts = Scripts::default();
+        let sight = Sight {
+            files_run: FilesRun::OnDisk(&scripts),
+            ..Sight::of_the_call_alone()
+        };
+        ran_here(read_through(command, &self.event.folder, sight).reading)
+    }
 }
 
 pub type LooksAgain = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<Found>>;
@@ -150,11 +167,20 @@ pub enum Example {
 pub struct Asked<'a> {
     event: &'a Event,
     call: &'a Call,
-    ran: OnceCell<Vec<Ran>>,
+    files_run: FilesRun<'a>,
+    up_to: Option<UpTo>,
+    read: OnceCell<ReadCall>,
     edits: OnceCell<Vec<Edited>>,
     written: OnceCell<Vec<Edited>>,
     answer_by: Option<Instant>,
     checkouts_then: Option<&'a CheckoutsThen>,
+}
+
+struct ReadCall {
+    ran: Vec<Ran>,
+    ran_in_folders: Vec<RanIn>,
+    loops: Vec<Loop>,
+    scripts: Vec<ScriptRun>,
 }
 
 #[derive(Clone)]
@@ -240,7 +266,9 @@ impl<'a> Asked<'a> {
             Moment::BeforeTool(call) | Moment::AfterTool { call, .. } => Some(Asked {
                 event,
                 call,
-                ran: OnceCell::new(),
+                files_run: FilesRun::WrittenByTheCall,
+                up_to: None,
+                read: OnceCell::new(),
                 edits: OnceCell::new(),
                 written: OnceCell::new(),
                 answer_by,
@@ -248,6 +276,55 @@ impl<'a> Asked<'a> {
             }),
             _ => None,
         }
+    }
+
+    fn opening(self, scripts: &'a Scripts) -> Asked<'a> {
+        Asked {
+            files_run: FilesRun::OnDisk(scripts),
+            ..self
+        }
+    }
+
+    fn reading_scripts_up_to(&self, up_to: UpTo, answer_by: Option<Instant>) -> Asked<'a> {
+        Asked {
+            event: self.event,
+            call: self.call,
+            files_run: self.files_run,
+            up_to: Some(up_to),
+            read: OnceCell::new(),
+            edits: OnceCell::new(),
+            written: OnceCell::new(),
+            answer_by,
+            checkouts_then: self.checkouts_then,
+        }
+    }
+
+    fn sight(&self) -> Sight<'a> {
+        let mut sight = Sight::of_the_call_alone();
+        sight.files_run = self.files_run;
+        sight.up_to = self.up_to;
+        if self.checkouts_then.is_some() {
+            sight.is_there = was_there;
+        }
+        sight
+    }
+
+    fn read(&self) -> &ReadCall {
+        self.read.get_or_init(|| {
+            let command = self.command().unwrap_or_default();
+            let through = read_through(command, &self.event.folder, self.sight());
+            let loops = through.reading.loops.clone();
+            let ran_in_folders = ran_here(through.reading);
+            ReadCall {
+                ran: ran_in_folders
+                    .iter()
+                    .map(|found| found.ran.clone())
+                    .collect(),
+                ran_in_folders,
+                loops,
+                scripts: through.scripts,
+            }
+        })
     }
 
     pub fn event(&self) -> &Event {
@@ -267,42 +344,40 @@ impl<'a> Asked<'a> {
         self.event.app.shell_command(self.call)
     }
 
+    pub fn is_only_to_find_the_line(&self) -> bool {
+        self.up_to.is_some()
+    }
+
+    pub fn goes_into_a_script(&self) -> bool {
+        !self.read().scripts.is_empty()
+    }
+
+    pub fn command_and_scripts(&self) -> Option<String> {
+        let command = self.command()?.to_owned();
+        let scripts = self.read().scripts.iter();
+        Some(scripts.fold(command, |text, script| text + "\n" + &script.in_shell))
+    }
+
     pub fn ran(&self) -> &[Ran] {
-        self.ran.get_or_init(|| {
-            self.command().map_or_else(Vec::new, |command| {
-                let pipelines = pipelines(command);
-                match self.checkouts_then {
-                    Some(_) => everything_ran_in_the_past(&pipelines, Variables::new()),
-                    None => everything_ran(&pipelines, Variables::new()),
-                }
-            })
-        })
+        &self.read().ran
     }
 
     pub fn ran_in_folders(&self) -> Vec<RanIn> {
-        self.command()
-            .map_or_else(Vec::new, |command| match self.checkouts_then {
-                Some(_) => everything_ran_in_the_past_from(command, &self.event.folder),
-                None => everything_ran_from(command, &self.event.folder),
-            })
+        self.read().ran_in_folders.clone()
     }
 
     pub fn loops(&self) -> Vec<Loop> {
-        let folder = &self.event.folder;
-        self.command()
-            .map_or_else(Vec::new, |command| match self.checkouts_then {
-                Some(_) => read_command_in_the_past(command, folder).loops,
-                None => read_command(command, folder).loops,
-            })
+        self.read().loops.clone()
     }
 
     pub fn ran_with_folders_as_named(&self) -> Vec<RanIn> {
-        let folder = &self.event.folder;
-        self.command()
-            .map_or_else(Vec::new, |command| match self.checkouts_then {
-                Some(_) => everything_ran_in_the_past_with_folders_as_named(command, folder),
-                None => everything_ran_with_folders_as_named(command, folder),
-            })
+        let sight = Sight {
+            keeps_variables_in_folders: true,
+            ..self.sight()
+        };
+        self.command().map_or_else(Vec::new, |command| {
+            ran_here(read_through(command, &self.event.folder, sight).reading)
+        })
     }
 
     pub fn edited_files(&self) -> Vec<&Path> {
@@ -363,7 +438,7 @@ impl<'a> Asked<'a> {
         self.written.get_or_init(|| {
             let by_the_shell = self
                 .command()
-                .map(|command| files_written(command, &self.event.folder))
+                .map(|command| files_written_seen(command, &self.event.folder, self.sight()))
                 .unwrap_or_default();
             let edited = self.event.app.edited_files(self.call);
             let mut removed = self.event.app.removed_files(self.call);
@@ -451,13 +526,8 @@ fn nothing_where_there_is_no_repository<T>(
 
 struct Spoken {
     found: Found,
+    script_line: Option<ScriptLine>,
     undo: Option<String>,
-}
-
-impl From<Found> for Spoken {
-    fn from(found: Found) -> Spoken {
-        Spoken { found, undo: None }
-    }
 }
 
 impl From<WhatRan> for Spoken {
@@ -470,6 +540,7 @@ impl From<WhatRan> for Spoken {
                     instead: ran.next_time,
                 },
             },
+            script_line: None,
             undo: Some(ran.undo),
         }
     }
@@ -478,6 +549,7 @@ impl From<WhatRan> for Spoken {
 struct Fired<'g> {
     guard: &'g Guard,
     found: Found,
+    script_line: Option<ScriptLine>,
     undo: Option<String>,
     would_refuse_unsoftened: bool,
 }
@@ -489,12 +561,20 @@ impl Fired<'_> {
 
     fn words_after_the_call(&self) -> String {
         let Advice { reason, instead } = &self.found.advice;
+        let reason = match &self.script_line {
+            Some(line) => format!("Found in {line}, a script this call ran. {reason}"),
+            None => reason.clone(),
+        };
         let undo = self.undo.as_deref().unwrap_or(UNDO_WHAT_CAN_BE);
         format!("{reason}\nTo undo it: {undo}\nNext time: {instead}")
     }
 
     fn words(&self, call_goes_through: bool) -> String {
         let Advice { reason, instead } = &self.found.advice;
+        let reason = match &self.script_line {
+            Some(line) => format!("Found in {line}, a script this call runs. {reason}"),
+            None => reason.clone(),
+        };
         if self.would_refuse_unsoftened && call_goes_through {
             format!("{SOFTENED} {reason} {instead}")
         } else if self.found.answer == Answer::RefuseOnce {
@@ -616,12 +696,14 @@ pub(crate) struct Judged<'g> {
     fired: Vec<Fired<'g>>,
     watching: Vec<Fired<'g>>,
     broken: Vec<Broken<'g>>,
+    scripts: Arc<Scripts>,
     limit: Duration,
 }
 
 pub(crate) struct Judging<'g> {
     guards: &'g [InForce],
     asking: Asking<Option<Spoken>>,
+    scripts: Arc<Scripts>,
     limit: Duration,
 }
 
@@ -639,12 +721,11 @@ impl<'g> Judging<'g> {
             Moment::BeforeTool(_) => guards,
             _ => &[],
         };
-        Judging::asks(guards, limit, |guard, answer_by| {
+        Judging::asks(guards, limit, |guard, answer_by, scripts| {
             let (event, look_again) = (Arc::clone(event), look_again.clone());
             Box::new(move || {
-                Ok(guard
-                    .finds(&event, answer_by, look_again)?
-                    .map(Spoken::from))
+                let asked = Asked::of(&event, Some(answer_by)).map(|asked| asked.opening(&scripts));
+                asked.map_or(Ok(None), |asked| guard.finds(&asked, look_again))
             })
         })
     }
@@ -658,23 +739,21 @@ impl<'g> Judging<'g> {
     where
         L: Fn(LooksAfter, &Asked<'_>) -> anyhow::Result<Option<WhatRan>> + Clone + Send + 'static,
     {
-        Judging::asks(guards, limit, |guard, answer_by| {
+        Judging::asks(guards, limit, |guard, answer_by, scripts| {
             let (event, look_after) = (Arc::clone(event), look_after.clone());
-            Box::new(move || {
-                let ran = guard.finds_what_ran(&event, answer_by, look_after)?;
-                Ok(ran.map(Spoken::from))
-            })
+            Box::new(move || guard.finds_what_ran(&event, &scripts, answer_by, look_after))
         })
     }
 
     fn asks(
         guards: &'g [InForce],
         limit: Duration,
-        ask: impl Fn(Guard, Instant) -> Ask<Option<Spoken>>,
+        ask: impl Fn(Guard, Instant, Arc<Scripts>) -> Ask<Option<Spoken>>,
     ) -> Judging<'g> {
         let answer_by = os::call_began() + limit;
+        let scripts = Arc::new(Scripts::default());
         let asked = guards.iter().map(|InForce { guard, .. }| {
-            let looks = ask(guard.clone(), answer_by);
+            let looks = ask(guard.clone(), answer_by, Arc::clone(&scripts));
             let ask: Ask<Option<Spoken>> =
                 Box::new(move || nothing_where_there_is_no_repository(looks()));
             (guard.name.clone(), ask)
@@ -682,6 +761,7 @@ impl<'g> Judging<'g> {
         Judging {
             guards,
             asking: Asking::all_at_once(asked, limit),
+            scripts,
             limit,
         }
     }
@@ -692,20 +772,30 @@ impl<'g> Judging<'g> {
             fired: Vec::new(),
             watching: Vec::new(),
             broken: Vec::new(),
+            scripts: self.scripts,
             limit: self.limit,
         };
         for (InForce { guard, way }, said) in self.guards.iter().zip(self.asking.said()) {
             match said.answer {
                 Ok(None) => {}
-                Ok(Some(Spoken { found, undo })) if *way == Way::Watching => {
+                Ok(Some(Spoken {
+                    found,
+                    script_line,
+                    undo,
+                })) if *way == Way::Watching => {
                     judged.watching.push(Fired {
                         guard,
                         found,
+                        script_line,
                         undo,
                         would_refuse_unsoftened: false,
                     });
                 }
-                Ok(Some(Spoken { mut found, undo })) => {
+                Ok(Some(Spoken {
+                    mut found,
+                    script_line,
+                    undo,
+                })) => {
                     let would_refuse_unsoftened = *way == Way::Softened && found.answer.refuses();
                     if would_refuse_unsoftened {
                         found.answer = Answer::Warn;
@@ -713,6 +803,7 @@ impl<'g> Judging<'g> {
                     judged.fired.push(Fired {
                         guard,
                         found,
+                        script_line,
                         undo,
                         would_refuse_unsoftened,
                     });
@@ -761,7 +852,10 @@ impl Judged<'_> {
     }
 
     pub(crate) fn has_nothing_to_log(&self) -> bool {
-        self.fired.is_empty() && self.watching.is_empty() && self.broken.is_empty()
+        self.fired.is_empty()
+            && self.watching.is_empty()
+            && self.broken.is_empty()
+            && self.scripts.left_unread().is_empty()
     }
 
     pub(crate) fn watched_call(&self, is_refused: bool, now: Timestamp) -> Option<WatchedCall> {
@@ -855,7 +949,13 @@ impl Judged<'_> {
         }
         let heard = self.heard(settled).map(|fired| (fired, None));
         let watching = self.watching.iter().map(|fired| (fired, watched));
-        for (Fired { guard, found, .. }, watched) in heard.chain(watching) {
+        for (fired, watched) in heard.chain(watching) {
+            let Fired {
+                guard,
+                found,
+                script_line,
+                ..
+            } = fired;
             let answer: &str = match watched {
                 Some(_) if ran_already => guard.answer.into(),
                 None if ran_already => TOLD_AFTER,
@@ -871,11 +971,22 @@ impl Judged<'_> {
                 attempt = event.step.map(|step| step.attempt),
                 effect = event.step.map(|step| step.effect),
                 call,
+                script = script_line.as_ref().filter(|_| keeps_words).map(ToString::to_string),
                 instead = keeps_words.then_some(found.advice.instead.as_str()),
                 watching = watched.map(|_| true),
                 watched = watched.map(|call| call.id.as_str()),
                 refused_by_another = watched.map(|call| call.is_refused),
                 "guard.fired"
+            );
+        }
+        for (script, why) in self.scripts.left_unread() {
+            let why: &str = why.into();
+            tracing::info!(
+                name: "guard.script_not_read",
+                session = event.session,
+                script = keeps_words.then(|| script.display().to_string()),
+                why,
+                "guard.script_not_read"
             );
         }
         for broken in &self.broken {
@@ -930,48 +1041,75 @@ pub(crate) fn follow_commands(
 
 impl Guard {
     fn finds(
-        self,
-        event: &Event,
-        answer_by: Instant,
+        &self,
+        asked: &Asked<'_>,
         look_again: impl Fn(LooksAgain, &Asked<'_>) -> anyhow::Result<Option<Found>>,
-    ) -> anyhow::Result<Option<Found>> {
-        let Some(asked) = Asked::of(event, Some(answer_by)) else {
+    ) -> anyhow::Result<Option<Spoken>> {
+        if !self.stops.matches(asked)? {
             return Ok(None);
-        };
-        Ok(match (self.stops.matches(&asked)?, self.looks_again) {
-            (false, _) => None,
-            (true, None) => Some(Found {
+        }
+        let began = os::call_began();
+        let found = match self.looks_again {
+            None => Some(Found {
                 answer: self.answer,
-                advice: self.advice,
+                advice: self.advice.clone(),
             }),
-            (true, Some(looks)) => look_again(looks, &asked)?,
-        })
+            Some(looks) => look_again(looks, asked)?,
+        };
+        Ok(found.map(|found| Spoken {
+            script_line: self.script_line(
+                (asked, asked.answer_by),
+                &found,
+                began.elapsed(),
+                look_again,
+            ),
+            found,
+            undo: None,
+        }))
     }
 
     fn finds_what_ran(
-        self,
+        &self,
         event: &Event,
+        scripts: &Scripts,
         answer_by: Instant,
         look_after: impl Fn(LooksAfter, &Asked<'_>) -> anyhow::Result<Option<WhatRan>>,
-    ) -> anyhow::Result<Option<WhatRan>> {
-        if let Some(AfterTheCall::Looks(looks)) = self.after_the_call {
-            return match Asked::of(event, Some(answer_by)) {
-                Some(asked) if self.stops.matches(&asked)? => look_after(looks, &asked),
-                _ => Ok(None),
-            };
-        }
-        let matches_by_its_words = Asked::of(event, None)
-            .map(|asked| self.stops.matches(&asked))
-            .transpose()?
-            .unwrap_or(false);
-        if !matches_by_its_words {
+    ) -> anyhow::Result<Option<Spoken>> {
+        let looks = match self.after_the_call {
+            Some(AfterTheCall::Looks(looks)) => Some(looks),
+            _ => None,
+        };
+        let Some(asked) = Asked::of(event, looks.map(|_| answer_by)) else {
+            return Ok(None);
+        };
+        let asked = asked.opening(scripts);
+        if !self.stops.matches(&asked)? {
             return Ok(None);
         }
-        if let Some(AfterTheCall::Tells(ran)) = self.after_the_call {
-            return Ok(Some(ran));
+        let ran = match looks {
+            Some(looks) => look_after(looks, &asked)?,
+            None => Some(self.what_ran_by_its_words()),
+        };
+        Ok(ran.map(|ran| {
+            let spoken = Spoken::from(ran);
+            Spoken {
+                script_line: self.script_line(
+                    (&asked, Some(answer_by)),
+                    &spoken.found,
+                    Duration::ZERO,
+                    |_, _| Ok(None),
+                ),
+                ..spoken
+            }
+        }))
+    }
+
+    fn what_ran_by_its_words(&self) -> WhatRan {
+        if let Some(AfterTheCall::Tells(ran)) = &self.after_the_call {
+            return ran.clone();
         }
-        let Advice { reason, instead } = self.advice;
-        Ok(Some(WhatRan {
+        let Advice { reason, instead } = self.advice.clone();
+        WhatRan {
             happened: if self.looks_again.is_some() {
                 format!(
                     "This may be what the guard {} looks for before such a call. What it says of one: {reason}",
@@ -982,7 +1120,7 @@ impl Guard {
             },
             undo: String::from(UNDO_WHAT_CAN_BE),
             next_time: instead,
-        }))
+        }
     }
 
     pub fn matches_example(&self, example: &Example) -> anyhow::Result<bool> {
@@ -1091,3 +1229,6 @@ pub fn faults(guards: &[Guard]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod script_tests;

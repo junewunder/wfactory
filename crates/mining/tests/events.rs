@@ -588,6 +588,10 @@ const WRITERS: &[(&str, Words)] = &[
         "crates/wf/src/guard/packs.rs",
         Words::NotKept("the names of the guards in each pack and when each was first there"),
     ),
+    (
+        "crates/wf/src/guard/script_tests.rs",
+        Words::NotKept("a test's own files"),
+    ),
 ];
 
 const READS_TRANSCRIPTS: &[&str] = &[
