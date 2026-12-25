@@ -39,6 +39,7 @@ jiff = { version = "1.1.0", features = ["serde"] }
 logdb = { path = "crates/logdb" }
 machines = { path = "crates/machines" }
 mining = { path = "crates/mining" }
+ntfy = { path = "crates/ntfy" }
 os = { path = "crates/os" }
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 proof = { path = "crates/proof" }

@@ -845,6 +845,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "ntfy"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "jobs",
+ "logdb",
+ "os",
+ "same-features",
+ "serde",
+ "serde_json",
+ "store",
+ "tempfile",
+ "test-log",
+ "test-services",
+ "toml",
+ "tracing",
+ "wf",
+]
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -997,6 +1018,7 @@ dependencies = [
 name = "question-factory"
 version = "0.1.0"
 dependencies = [
+ "ntfy",
  "os",
  "same-features",
  "serde",
