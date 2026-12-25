@@ -146,6 +146,8 @@ enum report::shell::git::Stash
 enum start::Says, open
 enum store::error::Error, unnamed
 enum tracker::error::Error, unnamed
+enum tracker::find::Place, unnamed
+enum tracker::find::Subject, unnamed
 enum tracker::grants::Grantable, unnamed
 enum tracker::lander_takes::LanderTakes, unnamed
 enum tracker::plan::PlanFault, unnamed
@@ -1586,6 +1588,7 @@ field tracker::error::Error::NoSuchProbe::registered: String
 field tracker::error::Error::NoSuchQuestion::0: QuestionRef
 field tracker::error::Error::NoSuchRun::0: tracker::runs::RunId
 field tracker::error::Error::NoSuchUnit::0: UnitId
+field tracker::error::Error::NoWordToFind::0: String
 field tracker::error::Error::NobodyAttends::name: String
 field tracker::error::Error::NobodyAttends::run: tracker::runs::RunId
 field tracker::error::Error::NotACommitId::0: String
@@ -1647,6 +1650,24 @@ field tracker::fences::FencePullRequest::url: String
 field tracker::fences::NewFence::claim: String
 field tracker::fences::NewFence::issue: u64
 field tracker::fences::NewFence::repo: String
+field tracker::find::Found::created_at: jiff::Timestamp
+field tracker::find::Found::shown: tracker::find::Where
+field tracker::find::Found::state: String
+field tracker::find::Found::subject: tracker::find::Subject
+field tracker::find::Found::text: String
+field tracker::find::Found::texts: usize
+field tracker::find::Found::title: String
+field tracker::find::Found::words: Vec<String>
+field tracker::find::Search::found: Vec<tracker::find::Found>
+field tracker::find::Search::places: Vec<tracker::find::Place>
+field tracker::find::Search::questions: usize
+field tracker::find::Search::units: usize
+field tracker::find::Search::words: Vec<String>
+field tracker::find::Subject::Question::0: QuestionRef
+field tracker::find::Subject::Unit::0: UnitId
+field tracker::find::Where::attempt: Option<u32>
+field tracker::find::Where::of: Option<String>
+field tracker::find::Where::place: tracker::find::Place
 field tracker::flaky_tests::PassingOutput::job: JobId
 field tracker::flaky_tests::PassingOutput::path: std::path::PathBuf
 field tracker::flaky_tests::PassingOutput::tag: Option<String>
@@ -2240,6 +2261,7 @@ fn Tracker::expire(&mut self, jiff::Timestamp, &dyn Fn(&str) -> bool) -> Result<
 fn Tracker::failure_on_tree(&self, &str, &[String], tracker::checks::OnTree<'_>) -> Result<Option<tracker::checks::VerdictRun>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::fence_opened(&mut self, UnitId, u32, &tracker::fences::FencePullRequest) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::fence_reclaimed(&mut self, UnitId, u32, &str) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::find(&self, &str, Option<tracker::find::Place>) -> Result<tracker::find::Search, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::finish(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::flaky_tests(&self) -> Result<Vec<FlakyTest>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::hand_off(&mut self, UnitId, u32, &tracker::types::HandOff, jiff::Timestamp) -> Result<(Unit, CandidateId), tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -2577,6 +2599,7 @@ fn table::table<R: AsRef<[String]>>(&[R]) -> String
 fn tracker::acting::Acting::is_owner(&self) -> bool, in impl tracker::acting::Acting
 fn tracker::acting::Acting::name(&self) -> &str, in impl tracker::acting::Acting
 fn tracker::acting::Acting::reason(&self) -> &str, in impl tracker::acting::Acting
+fn tracker::find::Place::plural(self) -> &'static str, in impl tracker::find::Place
 fn tracker::grants::Grantable::allows(self) -> &'static str, in impl tracker::grants::Grantable
 fn tracker::left_running::LeftRunning::line(&self) -> String, in impl tracker::left_running::LeftRunning
 fn tracker::told_messages::ToldMessage::for_the_session(&self) -> String, in impl tracker::told_messages::ToldMessage
@@ -2892,6 +2915,11 @@ impl Clone for tracker::effort::UnknownEffort
 impl Clone for tracker::exemptions::Exemption
 impl Clone for tracker::fences::FencePullRequest
 impl Clone for tracker::fences::NewFence
+impl Clone for tracker::find::Found
+impl Clone for tracker::find::Place
+impl Clone for tracker::find::Search
+impl Clone for tracker::find::Subject
+impl Clone for tracker::find::Where
 impl Clone for tracker::flaky_tests::PassingOutput
 impl Clone for tracker::grants::Grantable
 impl Clone for tracker::grants::NotGranted
@@ -2999,6 +3027,7 @@ impl Copy for start::StartLine
 impl Copy for store::Moved
 impl Copy for tracker::branch_turns::TurnId
 impl Copy for tracker::checks::OnTree
+impl Copy for tracker::find::Place
 impl Copy for tracker::grants::Grantable
 impl Copy for tracker::runs::RunId
 impl Copy for tracker::types::AskedBy
@@ -3308,6 +3337,11 @@ impl Eq for tracker::effort::UnknownEffort
 impl Eq for tracker::exemptions::Exemption
 impl Eq for tracker::fences::FencePullRequest
 impl Eq for tracker::fences::NewFence
+impl Eq for tracker::find::Found
+impl Eq for tracker::find::Place
+impl Eq for tracker::find::Search
+impl Eq for tracker::find::Subject
+impl Eq for tracker::find::Where
 impl Eq for tracker::flaky_tests::PassingOutput
 impl Eq for tracker::grants::Grantable
 impl Eq for tracker::grants::NotGranted
@@ -3414,6 +3448,7 @@ impl Ord for os::name::JobName
 impl Ord for report::SessionKey
 impl Ord for report::Step
 impl Ord for tracker::branch_turns::TurnId
+impl Ord for tracker::find::Place
 impl Ord for tracker::grants::Grantable
 impl Ord for tracker::runs::RunId
 impl Ord for tracker::session_settings::SettingPlace
@@ -3695,6 +3730,11 @@ impl PartialEq for tracker::effort::UnknownEffort
 impl PartialEq for tracker::exemptions::Exemption
 impl PartialEq for tracker::fences::FencePullRequest
 impl PartialEq for tracker::fences::NewFence
+impl PartialEq for tracker::find::Found
+impl PartialEq for tracker::find::Place
+impl PartialEq for tracker::find::Search
+impl PartialEq for tracker::find::Subject
+impl PartialEq for tracker::find::Where
 impl PartialEq for tracker::flaky_tests::PassingOutput
 impl PartialEq for tracker::grants::Grantable
 impl PartialEq for tracker::grants::NotGranted
@@ -3752,6 +3792,7 @@ impl PartialOrd for os::name::JobName
 impl PartialOrd for report::SessionKey
 impl PartialOrd for report::Step
 impl PartialOrd for tracker::branch_turns::TurnId
+impl PartialOrd for tracker::find::Place
 impl PartialOrd for tracker::grants::Grantable
 impl PartialOrd for tracker::runs::RunId
 impl PartialOrd for tracker::session_settings::SettingPlace
@@ -3975,6 +4016,11 @@ impl serde::Serialize for report::decisions::Decisions
 impl serde::Serialize for store::Transition
 impl serde::Serialize for tracker::branch_turns::TurnId
 impl serde::Serialize for tracker::exemptions::Exemption
+impl serde::Serialize for tracker::find::Found
+impl serde::Serialize for tracker::find::Place
+impl serde::Serialize for tracker::find::Search
+impl serde::Serialize for tracker::find::Subject
+impl serde::Serialize for tracker::find::Where
 impl serde::Serialize for tracker::grants::Grantable
 impl serde::Serialize for tracker::left_running::LeftRunning
 impl serde::Serialize for tracker::plan::PlannedNeed
@@ -4347,6 +4393,11 @@ impl std::fmt::Debug for tracker::error::KeyMisfit
 impl std::fmt::Debug for tracker::exemptions::Exemption
 impl std::fmt::Debug for tracker::fences::FencePullRequest
 impl std::fmt::Debug for tracker::fences::NewFence
+impl std::fmt::Debug for tracker::find::Found
+impl std::fmt::Debug for tracker::find::Place
+impl std::fmt::Debug for tracker::find::Search
+impl std::fmt::Debug for tracker::find::Subject
+impl std::fmt::Debug for tracker::find::Where
 impl std::fmt::Debug for tracker::flaky_tests::PassingOutput
 impl std::fmt::Debug for tracker::grants::Grantable
 impl std::fmt::Debug for tracker::grants::NotGranted
@@ -4458,6 +4509,9 @@ impl std::fmt::Display for tracker::branch_turns::TurnId
 impl std::fmt::Display for tracker::effort::UnknownEffort
 impl std::fmt::Display for tracker::error::Error
 impl std::fmt::Display for tracker::error::KeyMisfit
+impl std::fmt::Display for tracker::find::Place
+impl std::fmt::Display for tracker::find::Subject
+impl std::fmt::Display for tracker::find::Where
 impl std::fmt::Display for tracker::grants::Grantable
 impl std::fmt::Display for tracker::grants::NotGranted
 impl std::fmt::Display for tracker::left_running::LeftRunning
@@ -4508,6 +4562,7 @@ impl std::str::FromStr for machines::planned_command::Event
 impl std::str::FromStr for machines::planned_command::State
 impl std::str::FromStr for machines::told_message::Event
 impl std::str::FromStr for machines::told_message::State
+impl std::str::FromStr for tracker::find::Place
 impl std::str::FromStr for tracker::grants::Grantable
 impl std::str::FromStr for tracker::types::LabelChange
 impl strum::EnumCount for NewsKind
@@ -4518,6 +4573,7 @@ impl strum::EnumIter for machines::planned_command::Event
 impl strum::EnumIter for machines::planned_command::State
 impl strum::EnumIter for machines::told_message::Event
 impl strum::EnumIter for machines::told_message::State
+impl strum::EnumIter for tracker::find::Place
 impl strum::EnumIter for tracker::grants::Grantable
 impl strum::IntoStaticStr for UnitEvent
 impl strum::IntoStaticStr for UnitState
@@ -4767,6 +4823,9 @@ struct tracker::error::KeyMisfit, unnamed
 struct tracker::exemptions::Exemption, unnamed
 struct tracker::fences::FencePullRequest, unnamed
 struct tracker::fences::NewFence, unnamed
+struct tracker::find::Found, unnamed
+struct tracker::find::Search, unnamed
+struct tracker::find::Where, unnamed
 struct tracker::flaky_tests::PassingOutput, unnamed
 struct tracker::grants::NotGranted, unnamed
 struct tracker::left_running::LeftRunning, unnamed
@@ -5441,6 +5500,7 @@ variant tracker::error::Error::NoSuchProbe {}
 variant tracker::error::Error::NoSuchQuestion()
 variant tracker::error::Error::NoSuchRun()
 variant tracker::error::Error::NoSuchUnit()
+variant tracker::error::Error::NoWordToFind()
 variant tracker::error::Error::NobodyAttends {}
 variant tracker::error::Error::NotACommitId()
 variant tracker::error::Error::NotACursor()
@@ -5467,6 +5527,15 @@ variant tracker::error::Error::Store()
 variant tracker::error::Error::TurnGone {}
 variant tracker::error::Error::WaitCycle {}
 variant tracker::error::Error::WaitsOnItself {}
+variant tracker::find::Place::Body
+variant tracker::find::Place::Finding
+variant tracker::find::Place::Key
+variant tracker::find::Place::Note
+variant tracker::find::Place::Question
+variant tracker::find::Place::Report
+variant tracker::find::Place::Title
+variant tracker::find::Subject::Question()
+variant tracker::find::Subject::Unit()
 variant tracker::grants::Grantable::Drop
 variant tracker::grants::Grantable::LaterStop
 variant tracker::grants::Grantable::WiderRun
