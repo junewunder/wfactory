@@ -49,6 +49,7 @@ mod priorities;
 mod probes;
 mod questions;
 mod queue_cap;
+mod queued_drops;
 mod requeues;
 mod restored;
 mod runs;
@@ -173,6 +174,7 @@ pub use crate::questions::{
     past_answers, same_question,
 };
 pub use crate::queue_cap::{NewQueueCap, QueueCap};
+pub use crate::queued_drops::QueuedDrop;
 pub use crate::requeues::Requeued;
 pub use crate::restored::{HandedBack, settle_restored};
 pub use crate::runs::open_run as open_run_in;

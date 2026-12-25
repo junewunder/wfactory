@@ -640,7 +640,10 @@ impl<'a> Page<'a> {
             html,
             "Closed or no longer labelled on GitHub, so no lane takes it",
             &queue.stale,
-            |html, line| self.issue(html, &line.key, &line.title, ""),
+            |html, line| {
+                let kept = line.why_kept().unwrap_or_default();
+                self.issue(html, &line.key, &line.title, &kept);
+            },
         );
         group(
             html,

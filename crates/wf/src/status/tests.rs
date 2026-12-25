@@ -1871,7 +1871,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
         "{text}"
     );
     assert!(
-        text.contains(&format!("    unit {stale} \"#2 task\" (github:o/r#2)\n")),
+        text.contains(&format!("    unit {stale} \"#2 task\" (github:o/r#2), kept even if its issue is closed, because unit {stale_waiting} needs it\n    unit {stale_waiting} \"#8 task\" (github:o/r#8)\n")),
         "{text}"
     );
     let json = serde_json::to_value(&shown).unwrap();

@@ -4,6 +4,8 @@ use std::path::Path;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+mod closed;
+
 use crate::{Hand, IssueQueue, Issues, NOT_THE_FACTORYS_WORDS, NewUnit, On, Timestamp, UnitId};
 
 pub(crate) const ISSUE_WAITS: &str = "issue-waits.json";
@@ -137,6 +139,27 @@ fn keep_factory_holds(
     keep(state_dir, FACTORY_HOLDS, &holds)
 }
 
+fn imported_waits(unit: &crate::Unit) -> BTreeMap<u64, UnitId> {
+    let kept = unit.payload["issue_waits"].as_object();
+    let kept = kept
+        .into_iter()
+        .flatten()
+        .filter_map(|(number, id)| Some((number.parse().ok()?, UnitId(id.as_i64()?))));
+    let labelled = unit.labels.iter().filter_map(|label| {
+        let (number, id) = label.strip_prefix("issue-wait-")?.split_once('-')?;
+        Some((number.parse().ok()?, UnitId(id.parse().ok()?)))
+    });
+    kept.chain(labelled).collect()
+}
+
+pub(crate) fn imported_waits_on(units: &[crate::Unit], id: UnitId) -> BTreeSet<UnitId> {
+    units
+        .iter()
+        .filter(|unit| imported_waits(unit).values().any(|on| *on == id))
+        .map(|unit| unit.id)
+        .collect()
+}
+
 fn wait_label(number: u64, id: UnitId) -> String {
     format!("issue-wait-{number}-{}", id.0)
 }
@@ -151,7 +174,14 @@ impl Hand<'_> {
         let repo = (queue.repository)(root).map_err(anyhow::Error::msg)?;
         let issues = Issues::new(&self.gh, root, &repo);
         let listing = queue.listing(&issues, self.store, self.now())?;
-        self.reconcile(queue, &issues, listing)
+        let listed: Option<BTreeSet<u64>> = listing
+            .complete
+            .then(|| listing.open.iter().map(|issue| issue.number).collect());
+        self.reconcile(queue, &issues, listing)?;
+        match listed {
+            Some(listed) => self.drop_closed(queue, &issues, &listed),
+            None => Ok(()),
+        }
     }
 
     fn reconcile(
@@ -187,7 +217,12 @@ impl Hand<'_> {
         );
 
         let mut known = BTreeMap::<String, crate::Unit>::new();
+        let mut dropped = BTreeSet::new();
         for unit in tracker.list_labelled(None, &[queue.label.into()])? {
+            if unit.state == crate::UnitState::Dropped {
+                dropped.insert(unit.id);
+                continue;
+            }
             if let Some(key) = unit.key.clone()
                 && known.get(&key).is_none_or(|old| old.id.0 < unit.id.0)
             {
@@ -198,12 +233,7 @@ impl Hand<'_> {
         for (number, hold) in factory_holds {
             let in_hand = known
                 .get(&crate::issue_key(issues.repo(), number))
-                .is_some_and(|unit| {
-                    !matches!(
-                        unit.state,
-                        crate::UnitState::Queued | crate::UnitState::Dropped
-                    )
-                });
+                .is_some_and(|unit| unit.state != crate::UnitState::Queued);
             if !in_hand {
                 holds.entry(number).or_default().push(hold.why.clone());
                 if hold.why != NOT_THE_FACTORYS_WORDS {
@@ -218,25 +248,8 @@ impl Hand<'_> {
             if child.state != crate::UnitState::Queued {
                 continue;
             }
-            let mut managed = BTreeMap::new();
-            if let Some(waits) = child.payload["issue_waits"].as_object() {
-                for (number, id) in waits {
-                    if let Some(id) = id.as_i64() {
-                        managed.insert(number.parse::<u64>()?, UnitId(id));
-                    }
-                }
-            }
-            for label in &child.labels {
-                if let Some((number, id)) = label
-                    .strip_prefix("issue-wait-")
-                    .and_then(|s| s.split_once('-'))
-                    && let (Ok(n), Ok(id)) = (number.parse::<u64>(), id.parse::<i64>())
-                {
-                    managed.insert(n, UnitId(id));
-                }
-            }
-            for (n, id) in managed {
-                if graph[&issue.number].contains(&n) {
+            for (n, id) in imported_waits(child) {
+                if graph[&issue.number].contains(&n) && !dropped.contains(&id) {
                     continue;
                 }
                 let on = On::Unit(id);

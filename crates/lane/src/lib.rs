@@ -22,6 +22,7 @@ mod claude;
 mod claude_calls;
 mod clean;
 mod clock;
+mod closed_issues;
 mod codex;
 mod command;
 mod commit_title;
@@ -202,6 +203,7 @@ pub use crate::claude::{
 };
 pub use crate::clean::{Clean, Cleared, InTheWay, Left, Stays, WouldGo};
 pub use crate::clock::{Clock, OnSleep, SavedClock, SharedClock, Stopwatch, VirtualClock};
+pub use crate::closed_issues::{ClosedBy, FoundClosed};
 pub use crate::codex::Codex;
 pub use crate::command::{HowItRan, Ran, Run};
 pub use crate::entries::{
