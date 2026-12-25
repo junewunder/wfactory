@@ -18,7 +18,7 @@ const OTHERS: [&str; 18] = [
     "porcelain",
     "force-if-includes",
     "thin",
-    "set-upstream",
+    SET_UPSTREAM,
     "progress",
     "prune",
     "no-verify",
@@ -34,6 +34,7 @@ const LEASE: &str = "force-with-lease";
 const MIRROR: &str = "mirror";
 const DELETE: &str = "delete";
 const DRY_RUN: &str = "dry-run";
+const SET_UPSTREAM: &str = "set-upstream";
 const TURNS_OFF: &str = "no-";
 const JUDGED_BY: [&str; 5] = [FORCE, LEASE, MIRROR, DELETE, DRY_RUN];
 
@@ -43,6 +44,7 @@ pub struct PushWords {
     pub leases: Vec<Option<String>>,
     pub mirrors: bool,
     pub is_a_dry_run: bool,
+    pub sets_the_upstream: bool,
     deletes: bool,
     is_set_to_force: bool,
     refspecs: Vec<String>,
@@ -104,6 +106,7 @@ impl PushWords {
             MIRROR => self.mirrors = on,
             DELETE => self.deletes = on,
             DRY_RUN => self.is_a_dry_run = on,
+            SET_UPSTREAM => self.sets_the_upstream = on,
             name => return on && value.is_none() && TAKES_THE_NEXT.contains(&name),
         }
         false
@@ -115,11 +118,16 @@ impl PushWords {
                 'f' => self.forces = true,
                 'd' => self.deletes = true,
                 'n' => self.is_a_dry_run = true,
+                'u' => self.sets_the_upstream = true,
                 TAKES_THE_NEXT_LETTER => return at + letter.len_utf8() == letters.len(),
                 _ => {}
             }
         }
         false
+    }
+
+    pub fn refspecs(&self) -> &[String] {
+        &self.refspecs
     }
 
     pub fn may_overwrite_or_delete(&self) -> bool {

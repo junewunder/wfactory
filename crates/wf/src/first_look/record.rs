@@ -73,6 +73,13 @@ impl Record<'_> {
             .collect()
     }
 
+    pub fn found_changed(&self, place: &Path) -> bool {
+        matches!(
+            self.holds(place),
+            Holds::Itself(_) | Holds::AFolderAround { .. }
+        )
+    }
+
     fn holds(&self, place: &Path) -> Holds<'_> {
         if let Some(content) = self.found.get(place.as_os_str().as_bytes()) {
             return Holds::Itself(content);

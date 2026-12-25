@@ -12,6 +12,7 @@ pub mod killing;
 pub mod no_verify;
 pub mod packs;
 mod patterns;
+pub mod pushed_commits;
 pub mod removal;
 pub mod shared_stash;
 pub mod switch_off;
@@ -32,6 +33,7 @@ pub fn all() -> Vec<Guard> {
         heavy::guard::<heavy::NoneListed>(),
         shared_stash::guard(),
         forced_push::guard(),
+        pushed_commits::guard(),
         waiting::guard(),
         switch_off::guard(),
         removal::guard(),
@@ -42,11 +44,32 @@ pub fn all() -> Vec<Guard> {
 
 #[cfg(test)]
 mod tests {
+    use wf::guard::Example;
+
     #[test]
     fn every_guard_here_is_whole_and_right_about_its_own_examples() {
         let mut guards = super::all();
         guards.push(super::switch_off::harness_source(&["harness/src/", "a.rs"]));
         guards.push(super::default_branch::guard());
         assert_eq!(wf::guard::faults(&guards), [""; 0]);
+    }
+
+    #[test]
+    fn every_guard_here_says_the_same_of_a_command_and_of_a_script_that_holds_it() {
+        let mut differs = Vec::new();
+        for guard in super::all() {
+            let says = |command: &str| guard.matches_example(&Example::runs(command)).ok();
+            let (stopped, let_through) = (&guard.examples.stopped, &guard.examples.let_through);
+            for example in stopped.iter().chain(let_through) {
+                let Example::Runs(command) = example else {
+                    continue;
+                };
+                let in_a_script = format!("cat > a.sh <<'END'\n{command}\nEND\nbash a.sh");
+                if says(&in_a_script) != says(command) {
+                    differs.push(format!("{}: {command}", guard.name));
+                }
+            }
+        }
+        assert_eq!(differs, [""; 0]);
     }
 }

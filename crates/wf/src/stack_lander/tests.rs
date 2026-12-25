@@ -1283,6 +1283,7 @@ fn faults(fixture: &Fixture, now: Timestamp, key: &str) -> Vec<crate::status::Fa
         branch: "main",
         scopes: None,
         landing_limit: lane::LANDING_LIMIT,
+        fetched_base: None,
     };
     let mut store = fixture.store();
     let shown = crate::status::status(&mut store, &fixture.os, now, None, &landers, None);
@@ -1435,6 +1436,7 @@ fn a_failed_group_wakes_a_wait_with_its_changes_and_test_and_its_parts_only_for_
             branch: "main",
             scopes: None,
             landing_limit: lane::LANDING_LIMIT,
+            fetched_base: None,
         };
         crate::status::status(store, &fixture.os, now(), None, &landers, None)
             .unwrap()
@@ -1808,6 +1810,7 @@ fn a_lander_looks_again_the_moment_a_lone_change_waited_long_enough_and_status_s
                 branch: "main",
                 scopes: None,
                 landing_limit: lane::LANDING_LIMIT,
+                fetched_base: None,
             };
             let mut store = fixture.store();
             let status =

@@ -5,7 +5,9 @@ mod graphql;
 use std::path::Path;
 
 use wf::Hand;
-use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
+use wf::guard::{
+    Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, WhatRan,
+};
 use wf::report::shell::git::GitWords;
 use wf::report::shell::{
     Ran, RanIn, everything_ran_from, everything_ran_in_the_past_with_folders_as_named,
@@ -76,6 +78,7 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(what_a_lanes_session_would_write),
         follows_commands: None,
+        after_the_call: Some(AfterTheCall::Looks(leaves_a_session_someone_opened_alone)),
     }
 }
 
@@ -102,6 +105,13 @@ fn what_a_lanes_session_would_write(
             advice: write.advice(),
         }));
     }
+    Ok(None)
+}
+
+fn leaves_a_session_someone_opened_alone(
+    _: &Asked<'_>,
+    _: &Hand<'_, ()>,
+) -> wf::anyhow::Result<Option<WhatRan>> {
     Ok(None)
 }
 

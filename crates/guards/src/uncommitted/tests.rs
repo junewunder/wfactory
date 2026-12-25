@@ -122,15 +122,20 @@ impl Fixture {
     }
 
     fn asks(&self, command: &str) -> Option<Found> {
+        self.call(command).answer().unwrap()
+    }
+
+    fn call(&self, command: &str) -> Call {
         Call {
             ran: everything_ran(&pipelines(command), Variables::new()),
             folder: self.top("a"),
             session: String::from("s1"),
             command: command.to_owned(),
+            with_scripts: command.to_owned(),
+            goes_into_a_script: false,
+            only_judges: false,
             now: now(),
         }
-        .answer()
-        .unwrap()
     }
 
     fn told(&self, command: &str) -> String {

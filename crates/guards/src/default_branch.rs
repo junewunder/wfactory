@@ -2,7 +2,9 @@ mod judged;
 mod moves;
 
 use wf::Hand;
-use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
+use wf::guard::{
+    Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, WhatRan,
+};
 use wf::report::shell::Ran;
 
 use self::judged::{Rules, judged, makes_a_commit};
@@ -11,6 +13,7 @@ use crate::git_words::subcommand;
 
 pub const NAME: &str = "default-branch";
 const PUSH: &str = "push";
+const COMMIT_ON_A_BRANCH: &str = "Make a branch with git switch -c, which takes the uncommitted changes along, and commit there.";
 const NO_PUSH: [&str; 4] = ["--dry-run", "-n", "--help", "-h"];
 
 pub trait HeldBranches {
@@ -43,9 +46,7 @@ pub fn guard_for<H: HeldBranches>() -> Guard {
             reason: String::from(
                 "This project takes changes to its default branch only by pull request.",
             ),
-            instead: String::from(
-                "Make a branch with git switch -c, which takes the uncommitted changes along, and commit there.",
-            ),
+            instead: String::from(COMMIT_ON_A_BRANCH),
         },
         examples: Examples {
             stopped: [
@@ -81,6 +82,7 @@ pub fn guard_for<H: HeldBranches>() -> Guard {
         },
         looks_again: Some(refuses_on_a_held_branch::<H>),
         follows_commands: None,
+        after_the_call: Some(AfterTheCall::Looks(says_what_it_may_have_changed::<H>)),
     }
 }
 
@@ -100,17 +102,39 @@ fn refuses_on_a_held_branch<H: HeldBranches>(
     asked: &Asked<'_>,
     _: &Hand<'_, ()>,
 ) -> anyhow::Result<Option<Found>> {
-    let rules = Rules::of::<H>()?;
-    let advice = judged(
-        &asked.ran_in_folders(),
-        &asked.event().folder,
-        &asked.written_files(),
-        &rules,
-    )?;
-    Ok(advice.map(|advice| Found {
+    Ok(goes_to_a_held_branch::<H>(asked)?.map(|advice| Found {
         answer: Answer::Refuse,
         advice,
     }))
+}
+
+fn says_what_it_may_have_changed<H: HeldBranches>(
+    asked: &Asked<'_>,
+    _: &Hand<'_, ()>,
+) -> anyhow::Result<Option<WhatRan>> {
+    let but_for = if H::COMMITTED_DIRECTLY.is_empty() {
+        String::new()
+    } else {
+        format!(", except to {}", H::COMMITTED_DIRECTLY.join(", "))
+    };
+    Ok(goes_to_a_held_branch::<H>(asked)?.map(|_| WhatRan {
+        happened: format!(
+            "This may have committed or pushed to the default branch or one held like it, which this project changes only by pull request{but_for}."
+        ),
+        undo: String::from(
+            "Keep a commit that is not pushed with `git branch NAME`, and then take it off this branch with `git reset --keep '@{upstream}'`. If it was pushed, leave it there and tell the person.",
+        ),
+        next_time: String::from(COMMIT_ON_A_BRANCH),
+    }))
+}
+
+fn goes_to_a_held_branch<H: HeldBranches>(asked: &Asked<'_>) -> anyhow::Result<Option<Advice>> {
+    judged(
+        &asked.ran_in_folders(),
+        &asked.event().folder,
+        &asked.written_files(),
+        &Rules::of::<H>()?,
+    )
 }
 
 #[cfg(test)]

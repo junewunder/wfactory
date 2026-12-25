@@ -1,10 +1,12 @@
 mod block;
+mod shell_calls;
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::super::{OPEN_WRITE_MODES, SCRIPT_WRITES, script_writes};
 use block::Block;
+pub(in crate::report::shell) use shell_calls::shell_calls_of_python;
 
 const PYTHON: &str = "python";
 const NODE: &str = "node";

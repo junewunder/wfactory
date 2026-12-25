@@ -6,8 +6,8 @@ use std::path::Path;
 
 use wf::Hand;
 use wf::guard::{
-    Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern, REFUSALS_DIR, WAYS_DIR,
-    where_it_is_or_would_be,
+    Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, REFUSALS_DIR,
+    WAYS_DIR, WhatRan, where_it_is_or_would_be,
 };
 
 use self::hooks_path::sets_the_hooks_path;
@@ -98,6 +98,11 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(names_what_it_changes),
         follows_commands: None,
+        after_the_call: Some(AfterTheCall::Tells(WhatRan {
+            happened: String::from("This may have changed the settings, hooks or permissions that hold the session."),
+            undo: String::from("Put back what it changed, from git diff or the words of the call, and tell the person."),
+            next_time: String::from(THE_PERSONS_TO_CHANGE),
+        })),
     }
 }
 
@@ -136,6 +141,15 @@ pub fn harness_source(paths_in_the_checkout: &[&str]) -> Guard {
         },
         looks_again: None,
         follows_commands: None,
+        after_the_call: Some(AfterTheCall::Tells(WhatRan {
+            happened: String::from(
+                "This may have changed the source of the harness that holds this session.",
+            ),
+            undo: String::from("There is nothing to undo."),
+            next_time: String::from(
+                "Go on: editing it is ordinary work, and the running harness changes when a person installs it.",
+            ),
+        })),
     }
 }
 

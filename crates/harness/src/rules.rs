@@ -3,6 +3,7 @@ use std::sync::LazyLock;
 use serde::{Serialize, Serializer};
 
 const SHELL_HOOK: &str = "crates/harness/src/offered.rs";
+const MERGE_GUARD: &str = "crates/harness/src/guarded/merging.rs";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Rule {
@@ -20,6 +21,11 @@ pub enum HeldBy {
     WfWords {
         file: &'static str,
         phrase: &'static str,
+    },
+    PartlyByCheck {
+        file: &'static str,
+        message: &'static str,
+        not_the_rest: &'static str,
     },
     Nothing {
         why: &'static str,
@@ -47,7 +53,7 @@ pub const LIST: &[Rule] = &[
         sentence: "To run one test file, call start_job with test and a target such as -p lane --test check_runs.",
         held_by: HeldBy::Check {
             file: SHELL_HOOK,
-            message: "Nothing of this call has run: a heavy command in it cannot wait for memory in the shell.",
+            message: "A heavy command in this call cannot wait for memory in the shell.",
         },
     },
     Rule {
@@ -55,7 +61,7 @@ pub const LIST: &[Rule] = &[
         sentence: "For a build or Clippy of the workspace, call it with build or clippy.",
         held_by: HeldBy::Check {
             file: SHELL_HOOK,
-            message: "Nothing of this call has run: a heavy command in it cannot wait for memory in the shell.",
+            message: "A heavy command in this call cannot wait for memory in the shell.",
         },
     },
     Rule {
@@ -102,7 +108,7 @@ pub const LIST: &[Rule] = &[
         sentence: "Never run it or the whole test suite in the shell, where wf cannot make it wait for room.",
         held_by: HeldBy::Check {
             file: SHELL_HOOK,
-            message: "Nothing of this call has run: a heavy command in it cannot wait for memory in the shell.",
+            message: "A heavy command in this call cannot wait for memory in the shell.",
         },
     },
     Rule {
@@ -115,8 +121,10 @@ pub const LIST: &[Rule] = &[
     Rule {
         id: "wf-pushes-and-merges",
         sentence: "Leave pushes, issue and PR updates and merging to wf.",
-        held_by: HeldBy::Nothing {
-            why: "No check of ours can. The guard left-to-wf refuses the spellings it can read in a call and names wf's part, and the worker's settings deny the usual ones behind it, but a script gets around both with the owner's sign-in. Only a branch rule on the host refuses every push.",
+        held_by: HeldBy::PartlyByCheck {
+            file: MERGE_GUARD,
+            message: "wf merges this repository's pull requests once their checks pass, and a merge by hand goes past them.",
+            not_the_rest: "That guard holds only a merge typed as gh. No check of ours can hold the rest. The guard left-to-wf refuses the spellings it can read in a call and names wf's part, and the worker's settings deny the usual ones behind it, but a script gets around them all with the owner's sign-in. Only a branch rule on the host refuses every push.",
         },
     },
 ];
@@ -145,9 +153,23 @@ impl Rule {
         let held = match self.held_by {
             HeldBy::Check { file, message } => !is_blank(file) && !is_blank(message),
             HeldBy::WfWords { file, phrase } => !is_blank(file) && !is_blank(phrase),
+            HeldBy::PartlyByCheck {
+                file,
+                message,
+                not_the_rest,
+            } => !is_blank(file) && !is_blank(message) && !is_blank(not_the_rest),
             HeldBy::Nothing { why } => !is_blank(why),
         };
         held && !is_blank(self.id) && !is_blank(self.sentence)
+    }
+}
+
+impl HeldBy {
+    pub fn holds_it_whole(&self) -> bool {
+        match self {
+            HeldBy::Check { .. } | HeldBy::WfWords { .. } => true,
+            HeldBy::PartlyByCheck { .. } | HeldBy::Nothing { .. } => false,
+        }
     }
 }
 
@@ -175,7 +197,7 @@ impl Rules {
     pub fn no_check_can_hold(&self) -> Rules {
         Rules(
             self.iter()
-                .filter(|rule| matches!(rule.held_by, HeldBy::Nothing { .. }))
+                .filter(|rule| !rule.held_by.holds_it_whole())
                 .collect(),
         )
     }

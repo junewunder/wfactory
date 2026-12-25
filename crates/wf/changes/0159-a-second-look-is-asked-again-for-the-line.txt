@@ -1,0 +1,2 @@
+What changed: Guards also judge the commands of a script that a shell call runs, unless the script is committed and unchanged. To name the line of the script it refuses, wf asks a refusing guard::Guard::looks_again again on the first lines of the script alone. guard::Asked::is_only_to_find_the_line is new and says when a look is asked for that only.
+What to do: Nothing, if your looks_again only reads. One that writes or starts something must leave that out where is_only_to_find_the_line is true, and still return what it would refuse.

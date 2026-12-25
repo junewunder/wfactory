@@ -22,6 +22,7 @@ fn declares(change: impl FnOnce(&mut Declared)) -> Declared {
             examples: Examples::default(),
             looks_again: None,
             follows_commands: None,
+            after_the_call: None,
         }],
     });
     change(&mut declared);

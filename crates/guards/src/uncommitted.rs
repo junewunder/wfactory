@@ -1,3 +1,4 @@
+mod after;
 mod committed;
 mod counted;
 mod deleted;
@@ -12,10 +13,13 @@ use std::time::Duration;
 use anyhow::Context;
 use jiff::Timestamp;
 use wf::Hand;
-use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
+use wf::guard::{
+    Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, WhatRan,
+};
 use wf::report::shell::git::{Act, Does, what_git_would_do};
-use wf::report::shell::{Ran, WHERE_THE_CHECKOUT_BEGINS, in_the_checkout_around, pipelines};
+use wf::report::shell::{Ran, RanIn, WHERE_THE_CHECKOUT_BEGINS, in_the_checkout_around, pipelines};
 
+use self::after::says_what_it_may_have_deleted;
 use self::committed::{Commit, CommittedFirst};
 use self::counted::Counted;
 use self::deleted::{Deleted, LostCommits, LostTree, deletes, deletes_a_tag};
@@ -114,6 +118,7 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(copies_what_is_lost),
         follows_commands: None,
+        after_the_call: Some(AfterTheCall::Looks(says_what_it_may_have_discarded)),
     }
 }
 
@@ -290,6 +295,62 @@ fn may_discard(asked: &Asked<'_>) -> bool {
         .any(|ran| discards(ran) != Discards::Never || deletes(ran))
 }
 
+fn says_what_it_may_have_discarded(
+    asked: &Asked<'_>,
+    _: &Hand<'_, ()>,
+) -> anyhow::Result<Option<WhatRan>> {
+    let mut may_have_discarded = false;
+    for found in asked.ran_in_folders() {
+        may_have_discarded |= found.ran.program == "git"
+            && match discards(&found.ran) {
+                Discards::Never => false,
+                Discards::Always => true,
+                Discards::Perhaps => was_about_files(&found)?,
+            };
+    }
+    let discarded = may_have_discarded.then(|| WhatRan {
+        happened: String::from(
+            "This git command may have discarded uncommitted work, and wf made no copy of it.",
+        ),
+        undo: String::from(
+            "What was once staged can still be found with git fsck --lost-found. Tell the person which other changes are gone.",
+        ),
+        next_time: String::from(
+            "Look with git status first, and commit what is to be kept or copy it elsewhere.",
+        ),
+    });
+    let deleted = says_what_it_may_have_deleted(asked);
+    Ok(discarded.into_iter().chain(deleted).reduce(both))
+}
+
+fn both(one: WhatRan, other: WhatRan) -> WhatRan {
+    WhatRan {
+        happened: format!("{} {}", one.happened, other.happened),
+        undo: format!("{} {}", one.undo, other.undo),
+        next_time: format!("{} {}", one.next_time, other.next_time),
+    }
+}
+
+fn was_about_files(found: &RanIn) -> anyhow::Result<bool> {
+    let Some(folder) = &found.folder else {
+        return Ok(true);
+    };
+    let only_the_shell_knows = found
+        .ran
+        .args
+        .iter()
+        .any(|arg| arg.contains(FILLED_IN_BY_THE_SHELL));
+    if only_the_shell_knows || may_have(&found.ran, |flags| flags.long("--pathspec-from")) {
+        return Ok(true);
+    }
+    let does = what_git_would_do(&found.ran, folder)?.map(|call| call.does);
+    Ok(match does {
+        Some(Does::Acts(acts)) => acts.iter().any(|act| matches!(act, Act::Discards { .. })),
+        Some(Does::Unknown) => found.ran.args != found.ran.args_as_sh_splits_them,
+        _ => false,
+    })
+}
+
 fn copies_what_is_lost(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<Option<Found>> {
     let event = asked.event();
     let call = Call {
@@ -297,6 +358,9 @@ fn copies_what_is_lost(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result
         folder: event.folder.clone(),
         session: event.session.clone(),
         command: asked.command().unwrap_or_default().to_owned(),
+        with_scripts: asked.command_and_scripts().unwrap_or_default(),
+        goes_into_a_script: asked.goes_into_a_script(),
+        only_judges: asked.is_only_to_find_the_line(),
         now: hand.now(),
     };
     Ok(match asked.time_left() {
@@ -342,6 +406,9 @@ struct Call {
     folder: PathBuf,
     session: String,
     command: String,
+    with_scripts: String,
+    goes_into_a_script: bool,
+    only_judges: bool,
     now: Timestamp,
 }
 
@@ -406,6 +473,9 @@ impl Call {
             if let Some(refused) = here.too_large(top)? {
                 return Ok(Some(refused));
             }
+        }
+        if self.only_judges {
+            return Ok(None);
         }
         for found in deleted {
             if let Some(commits) = &found.commits {
@@ -576,7 +646,7 @@ impl Call {
 
     fn lost(&self) -> anyhow::Result<Lost> {
         let mut lost = Lost::default();
-        let counted = Counted::in_loops_of(&pipelines(&self.command));
+        let counted = Counted::in_loops_of(&pipelines(&self.with_scripts));
         let mut folders = Folders::from(&self.folder, self.leaves_a_folder_again());
         let mut refs_may_have_moved =
             self.may_run_out_of_order() && self.ran.iter().any(may_move_refs);
@@ -644,15 +714,15 @@ impl Call {
     }
 
     fn may_run_out_of_order(&self) -> bool {
-        self.command.contains(DEFINES_A_FUNCTION)
+        self.with_scripts.contains(DEFINES_A_FUNCTION)
             || self
-                .command
+                .with_scripts
                 .split(|c: char| !c.is_alphanumeric())
                 .any(|word| RUNS_AGAIN_OR_LATER.contains(&word))
     }
 
     fn leaves_a_folder_again(&self) -> bool {
-        let text = self.command.replace(WHERE_THE_CHECKOUT_BEGINS, "");
+        let text = self.with_scripts.replace(WHERE_THE_CHECKOUT_BEGINS, "");
         let mut before = None;
         let opens_a_subshell = text.chars().any(|c| {
             let opens =
@@ -665,6 +735,7 @@ impl Call {
             opens
         });
         opens_a_subshell
+            || self.goes_into_a_script
             || text.contains('`')
             || self
                 .ran

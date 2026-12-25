@@ -63,7 +63,7 @@ fn is_put_in_later(name: &str) -> bool {
     name.contains(PUT_IN_BY_XARGS_OR_FIND)
 }
 
-fn checks_that_it_is_merged(ran: &Ran) -> bool {
+pub fn checks_that_it_is_merged(ran: &Ran) -> bool {
     is_one_of(ran, &["branch"])
         && !may_have(ran, |flags| {
             flags.short('D')

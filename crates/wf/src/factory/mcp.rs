@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::Context;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use lane::{Clock, Settings, Setup};
 use tracker::ServerWas;
 
@@ -10,7 +10,10 @@ use super::work_lane::SettledLine;
 use super::{Factory, SystemClock};
 use crate::cli::McpArgs;
 use crate::commands::open_store;
-use crate::mcp::{Ended, OwnerSession, OwnerText, Served, Server, check_tools, send, unanswered};
+use crate::guard::ways::Ways;
+use crate::mcp::{
+    Ended, GuardsHere, OwnerSession, OwnerText, Served, Server, check_tools, send, unanswered,
+};
 use crate::new_tests::Proving;
 use crate::opened::Opened;
 use crate::output::Render;
@@ -23,6 +26,7 @@ use crate::takeover::{HandedOver, NextServer, StartedBefore};
 pub const SESSION_LOCK_TRIES: u32 = 15;
 pub const SESSION_LOCK_RETRY_AFTER: std::time::Duration = std::time::Duration::from_millis(200);
 const AN_ENDING_SESSION_HAS: std::time::Duration = std::time::Duration::from_secs(3);
+const A_CALL_HANDED_OVER_WAS_HEARD_WITHIN: SignedDuration = SignedDuration::from_mins(1);
 const NO_SESSION_TO_HOLD: &str = "it knows no session to hold";
 const PICKED_UP_PROGRAM_SPEAKS_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
 
@@ -138,6 +142,10 @@ impl Factory {
         let serves_from = handed
             .as_ref()
             .map_or_else(|| clock.now(), |handed| handed.served_until);
+        let hooks_count_from = match &handed {
+            Some(handed) => handed.served_until - A_CALL_HANDED_OVER_WAS_HEARD_WITHIN,
+            None => clock.now(),
+        };
         let holder = match &session {
             Served::Lane(scope) => format!("mcp of unit {}", scope.unit.id),
             Served::Owner(owner) => format!("mcp of the owner's session {}", owner.scope.server),
@@ -187,6 +195,15 @@ impl Factory {
             moves: self.moves_to_its_own_build(),
             proving: self.proving()?,
             panics: crate::mcp::ToolPanics::default(),
+            guards: GuardsHere::of(
+                &self.name,
+                self.install().ok(),
+                &self
+                    .guards
+                    .to_judge(&Ways::read(state_dir).unwrap_or_default())
+                    .collect::<Vec<_>>(),
+                hooks_count_from,
+            ),
         };
         let Served::Owner(owner) = &server.session else {
             return self.serve_lane(&mut server, read_before(held.as_deref(), handed), handed);
@@ -767,6 +784,7 @@ impl Factory {
                         branch: &branch,
                         scopes: scopes.as_ref(),
                         landing_limit,
+                        fetched_base: None,
                     };
                     let no_lander = no_lander_for_its_work(&mut store, &landers, &settled)
                         .map(|says| format!("{says} "))

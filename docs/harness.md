@@ -176,7 +176,7 @@ Ask when the mistake can be seen, and what it costs by then.
   The call, or a quick look at the state, must tell wrong from right, and the refusal must name a way that works.
   Let it warn where the call is sometimes right, and refuse where it hardly ever is.
 - **A check** is for a mistake that shows in the files and can still be mended there.
-  It judges the result whoever made it, where a guard sees only calls of sessions with hooks and misses what a script does.
+  It judges the result whoever made it, where a guard sees only calls of sessions with hooks, and of scripts only uncommitted shell and Python.
   When both could hold a rule, take the check; one that is also costly at once can have both.
 - **A guide** is for what no command can judge: why a part is built as it is, or what to weigh.
   It stops nothing, so never leave a rule that must hold to a guide alone.

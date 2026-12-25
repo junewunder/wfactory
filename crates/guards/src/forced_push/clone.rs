@@ -44,7 +44,7 @@ impl CloneHere<'_> {
             .env(NO_LAZY_FETCH_ENV, "1")
     }
 
-    fn lines(&self, args: &[&str]) -> anyhow::Result<Vec<String>> {
+    pub fn lines(&self, args: &[&str]) -> anyhow::Result<Vec<String>> {
         Ok(lines_of(&self.git(args).bytes()?))
     }
 
@@ -266,6 +266,17 @@ impl CloneHere<'_> {
         for id in without {
             revisions.push_str(&format!("^{id}\n"));
         }
+        self.logged(&revisions, &[])
+    }
+
+    pub fn described(&self, ids: &[String]) -> anyhow::Result<Vec<Commit>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.logged(&(ids.join("\n") + "\n"), &["--no-walk=unsorted"])
+    }
+
+    fn logged(&self, revisions: &str, how: &[&str]) -> anyhow::Result<Vec<Commit>> {
         let args = [
             "log",
             "--no-show-signature",
@@ -273,6 +284,7 @@ impl CloneHere<'_> {
             IN_FIELDS,
             "--stdin",
         ];
+        let args = [&args, how].concat();
         let answer = self.git(&args).told(revisions.as_bytes())?.bytes()?;
         Ok(lines_of(&answer)
             .iter()

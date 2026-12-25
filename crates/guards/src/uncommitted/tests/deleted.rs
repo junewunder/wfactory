@@ -165,6 +165,29 @@ fn branches_deleted_by_calls_in_one_line_or_a_loop_hold_no_commit_for_each_other
 }
 
 #[test]
+fn a_loop_of_a_script_the_call_runs_names_the_branches_it_deletes() {
+    let fixture = Fixture::new();
+    let tips = ["x", "y"].map(|name| fixture.commits_on(name, "main", &[name]));
+    let script = "for b in x y; do git branch -D $b; done";
+    let call = Call {
+        command: String::from("bash clean.sh"),
+        goes_into_a_script: true,
+        ..fixture.call(script)
+    };
+    let judged = Call {
+        only_judges: true,
+        ..fixture.call(script)
+    };
+    assert_eq!(judged.answer().unwrap(), None);
+    assert_eq!(fixture.copies("a"), []);
+    call.answer().unwrap().unwrap();
+    let kept = fixture.only_copy();
+    assert_eq!(kept.before.command, "bash clean.sh");
+    let [x, y] = tips;
+    assert_eq!(kept.before.branches, [branch("x", &x), branch("y", &y)]);
+}
+
+#[test]
 fn a_branch_whose_commits_another_ref_holds_is_deleted_with_nothing_said() {
     let fixture = Fixture::with_a_remote("pushed");
     fixture.commits_on("tagged", "main", &["two"]);

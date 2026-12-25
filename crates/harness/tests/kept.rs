@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use support::{git, logged, told, wfactory};
 use wf::{Value, json};
 
-fn hook_says(state: &Path, repo: &Path, command: &str) -> Option<String> {
+fn hook_says_nothing(state: &Path, repo: &Path, command: &str) {
     let mut hook = wfactory(state);
     hook.args(["hook", "claude-code"])
         .current_dir(repo)
@@ -21,13 +21,14 @@ fn hook_says(state: &Path, repo: &Path, command: &str) -> Option<String> {
     });
     let output = told(hook, &input);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    if output.stdout.is_empty() {
-        return None;
-    }
-    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let answer = &answer["hookSpecificOutput"];
-    assert!(answer["permissionDecision"].is_null(), "{answer}");
-    Some(answer["additionalContext"].as_str().unwrap().to_owned())
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+fn way_back(state: &Path) -> String {
+    let fired = logged(state, "guard.fired");
+    let last = fired.last().unwrap();
+    assert_eq!(last["guard"], "uncommitted", "{last}");
+    last["instead"].as_str().unwrap().to_owned()
 }
 
 fn kept(state: &Path, repo: &Path, args: &[&str]) -> Value {
@@ -43,7 +44,7 @@ fn kept(state: &Path, repo: &Path, args: &[&str]) -> Value {
 }
 
 #[test]
-fn the_command_a_session_is_told_brings_back_what_its_reset_and_clean_threw_away() {
+fn what_a_reset_and_clean_threw_away_is_kept_and_comes_back_though_the_guard_only_watches() {
     let world = tempfile::tempdir().unwrap();
     let state = world.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -54,13 +55,12 @@ fn the_command_a_session_is_told_brings_back_what_its_reset_and_clean_threw_away
     git(&repo, &["add", "tracked"]);
     git(&repo, &["commit", "-q", "-m", "first"]);
     let throws_away = "git reset --hard && git clean -fd";
-    assert_eq!(hook_says(&state, &repo, throws_away), None);
+    hook_says_nothing(&state, &repo, throws_away);
 
     std::fs::write(repo.join("tracked"), "changed").unwrap();
     std::fs::write(repo.join("loose"), "untracked").unwrap();
     let before = git(&repo, &["status", "--porcelain"]);
-    let said = hook_says(&state, &repo, throws_away).unwrap();
-    assert_eq!(said.lines().count(), 1, "{said}");
+    hook_says_nothing(&state, &repo, throws_away);
     git(&repo, &["reset", "-q", "--hard"]);
     git(&repo, &["clean", "-q", "-fd"]);
 
@@ -72,25 +72,62 @@ fn the_command_a_session_is_told_brings_back_what_its_reset_and_clean_threw_away
     assert_eq!(copy["session"], "s1");
     assert_eq!(copy["command"], throws_away);
 
-    let (_, command) = said.split_once("run: ").unwrap();
-    let ran = support::in_the_shell_of(world.path(), &state, None, command)
-        .output()
-        .unwrap();
-    assert!(ran.status.success(), "{command}: {ran:?}");
+    let id = copy["id"].as_str().unwrap();
+    kept(&state, &repo, &["restore", id]);
     assert_eq!(git(&repo, &["status", "--porcelain"]), before);
     assert_eq!(std::fs::read(repo.join("tracked")).unwrap(), b"changed");
     assert_eq!(std::fs::read(repo.join("loose")).unwrap(), b"untracked");
 
-    let id = copy["id"].as_str().unwrap();
     kept(&state, &repo, &["drop", id]);
     assert_eq!(kept(&state, &repo, &["list"]), json!([]));
     let fired = logged(&state, "guard.fired");
     assert_eq!(fired.len(), 1, "{fired:?}");
-    assert_eq!(fired[0]["guard"], "uncommitted");
+    assert_eq!(
+        (&fired[0]["guard"], &fired[0]["watching"]),
+        (&json!("uncommitted"), &json!(true))
+    );
 }
 
 #[test]
-fn the_command_a_session_is_told_brings_back_a_deleted_branch_and_a_removed_work_tree() {
+fn a_script_refused_for_too_large_files_leaves_no_copy_of_what_its_earlier_lines_discard() {
+    let world = tempfile::tempdir().unwrap();
+    let state = world.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let repo = world.path().canonicalize().unwrap().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("small.txt"), "committed").unwrap();
+    git(&repo, &["add", "small.txt"]);
+    git(&repo, &["commit", "-q", "-m", "first"]);
+    std::fs::write(repo.join("small.txt"), "changed").unwrap();
+    let script = "git checkout -- small.txt\ngit clean -fd\n";
+    std::fs::write(repo.join("a.sh"), script).unwrap();
+    let large = std::fs::File::create(repo.join("large.bin")).unwrap();
+    large
+        .set_len(guards::uncommitted::MOST_UNTRACKED_BYTES + 1)
+        .unwrap();
+
+    hook_says_nothing(&state, &repo, "bash a.sh");
+    let fired = logged(&state, "guard.fired");
+    let [refused] = fired.as_slice() else {
+        panic!("not one guard fired: {fired:?}");
+    };
+    assert_eq!(refused["guard"], "uncommitted", "{refused}");
+    assert_eq!(refused["watching"], true, "{refused}");
+    assert_eq!(refused["answer"], "refuse", "{refused}");
+    assert_eq!(refused["script"], "a.sh:2", "{refused}");
+    let instead = refused["instead"].as_str().unwrap();
+    assert!(instead.contains("delete the large ones"), "{instead}");
+    assert_eq!(kept(&state, &repo, &["list"]), json!([]));
+
+    std::fs::remove_file(repo.join("large.bin")).unwrap();
+    hook_says_nothing(&state, &repo, "bash a.sh");
+    let listed = kept(&state, &repo, &["list"]);
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+}
+
+#[test]
+fn the_command_the_guard_names_brings_back_a_deleted_branch_and_a_removed_work_tree() {
     let world = tempfile::tempdir().unwrap();
     let state = world.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -121,14 +158,16 @@ fn the_command_a_session_is_told_brings_back_a_deleted_branch_and_a_removed_work
         assert!(ran.status.success(), "{command}: {ran:?}");
     };
 
-    let said = hook_says(&state, &repo, "git branch -D x").unwrap();
+    hook_says_nothing(&state, &repo, "git branch -D x");
+    assert_eq!(kept(&state, &repo, &["list"])[0]["commits"], 2);
+    let said = way_back(&state);
     assert_eq!(said.lines().count(), 1, "{said}");
-    assert!(said.contains("kept 2 commits"), "{said}");
     git(&repo, &["branch", "-q", "-D", "x"]);
     runs(&said);
     assert_eq!(git(&repo, &["rev-parse", "x"]), on_the_branch);
 
-    let said = hook_says(&state, &repo, "git worktree remove --force '../a tree'").unwrap();
+    hook_says_nothing(&state, &repo, "git worktree remove --force '../a tree'");
+    let said = way_back(&state);
     git(&repo, &["worktree", "remove", "--force", shown]);
     let listed = kept(&state, &repo, &["list"]);
     let is_of_the_tree = |copy: &&Value| copy["made_again_with"].is_string();
