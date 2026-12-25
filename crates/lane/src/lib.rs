@@ -274,7 +274,7 @@ pub use crate::lost_tools::{REVIEW_STANDS, SESSION_STANDS, TOOL_SERVER_ENDS};
 pub use crate::measure::Measured;
 pub use crate::missing_program::MISSING_PROGRAMS_FILE;
 pub use crate::name_pattern::{BadNamePattern, NamePattern};
-pub use crate::named_issues::{NamedIssue, issues_named_in};
+pub use crate::named_issues::{NamedIssue, issues_named_in, typed_by_hand};
 pub use crate::needed_checks::{
     FilesOfRun, NeededCheck, NeededChecks, OnTheseFiles, OwnerCheck, PATHS_NAMED_PER_CHECK,
 };
@@ -366,7 +366,10 @@ pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
 };
 pub use crate::submit::{Submitted, Submitter, submit, submit_fix, submit_waits};
-pub use crate::t3::{NotCopied, T3_HOME_VAR, T3_STORE, thread_calls};
+pub use crate::t3::{
+    NotCopied, T3_CLAUDE_DRIVER, T3_HOME_VAR, T3_SESSIONS_TABLE, T3_STORE, ThreadSession,
+    sessions_of_threads, thread_calls, threads_attached_to,
+};
 pub use crate::take::{ByKey, LaneKind, QUEUE_KIND, Take, TakeFailed, TakeFn, Took, take_by_key};
 pub use crate::taken_by::{
     CLAUDE_HOLDER_PREFIX, CLAUDE_SESSION_VAR, DEFAULT_OWNER_LEASE, Handing, Handover,

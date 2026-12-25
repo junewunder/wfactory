@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::DirBuilderExt;
@@ -5,28 +6,77 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use facts::{Goes, Held, Place};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use together::Session;
 
 use crate::recap::Recap;
 
 const FOLDER: &str = "recaps";
 const KEPT: &str = "json";
+const TOLD: &str = "told";
 const OWNER_ONLY_FOLDER: u32 = 0o700;
 
 pub const RECAPS: Place = Place {
     name: "recaps",
     path: FOLDER,
-    holds: "a short recap of each session: what a person typed, shortened, the files and commits it made, its checks and what it left open",
+    holds: "a short recap of each session: what a person typed, shortened, the files and commits it made, its checks and what it left open; and of which sessions each session was already told, with a SHA-256 of what it was told",
     typed_by_a_person: true,
     count,
     remove,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Told {
+    session: Session,
+    digests: BTreeMap<String, String>,
+}
+
+impl Told {
+    pub fn to(state_dir: &Path, session: Session) -> anyhow::Result<Told> {
+        let path = told_path(&state_dir.join(FOLDER), &session);
+        Ok(read(&path)?.unwrap_or_else(|| Told::nothing_to(session)))
+    }
+
+    pub fn nothing_to(session: Session) -> Told {
+        Told {
+            session,
+            digests: BTreeMap::new(),
+        }
+    }
+
+    pub fn is_new(&self, about: &str, digest: &str) -> bool {
+        self.digests.get(about).is_none_or(|told| told != digest)
+    }
+
+    pub fn knows_of(&self, about: &str) -> bool {
+        self.digests.contains_key(about)
+    }
+
+    pub fn note(&mut self, about: String, digest: String) {
+        self.digests.insert(about, digest);
+    }
+
+    pub fn keep(&self, state_dir: &Path) -> anyhow::Result<()> {
+        let folder = folder_in(state_dir)?;
+        let _locked_folder = lock(&folder)?;
+        if lane::forgotten_on_request(state_dir, &self.session.id).is_some() {
+            return Ok(());
+        }
+        write(&folder, &told_path(&folder, &self.session), self)
+    }
+}
+
+fn told_path(folder: &Path, session: &Session) -> PathBuf {
+    path_of(folder, &session.app, &session.id).with_extension(TOLD)
+}
 
 fn path_of(folder: &Path, app: &str, session: &str) -> PathBuf {
     let [app, session] = [app, session].map(together::as_file_name);
     folder.join(format!("{app}.{session}.{KEPT}"))
 }
 
-fn read(path: &Path) -> anyhow::Result<Option<Recap>> {
+fn read<T: DeserializeOwned>(path: &Path) -> anyhow::Result<Option<T>> {
     let unread = || format!("cannot read the recap {}", path.display());
     match std::fs::read(path) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -46,29 +96,39 @@ fn lock(folder: &Path) -> anyhow::Result<File> {
         .with_context(|| format!("cannot lock {}", folder.display()))
 }
 
-pub fn keep(state_dir: &Path, recap: &Recap) -> anyhow::Result<()> {
+fn folder_in(state_dir: &Path) -> anyhow::Result<PathBuf> {
     let folder = state_dir.join(FOLDER);
     DirBuilder::new()
         .recursive(true)
         .mode(OWNER_ONLY_FOLDER)
         .create(&folder)
         .with_context(|| format!("cannot create {}", folder.display()))?;
+    Ok(folder)
+}
+
+fn write(folder: &Path, path: &Path, kept: &impl Serialize) -> anyhow::Result<()> {
+    let unwritten = || format!("cannot write {}", path.display());
+    let mut partial = tempfile::NamedTempFile::new_in(folder).with_context(unwritten)?;
+    partial
+        .write_all(&serde_json::to_vec(kept)?)
+        .with_context(unwritten)?;
+    partial.persist(path).with_context(unwritten)?;
+    Ok(())
+}
+
+pub fn keep(state_dir: &Path, recap: &Recap) -> anyhow::Result<()> {
+    let folder = folder_in(state_dir)?;
     let _locked_folder = lock(&folder)?;
     if lane::forgotten_on_request(state_dir, &recap.session).is_some() {
         return Ok(());
     }
     let path = path_of(&folder, &recap.app, &recap.session);
-    if let Ok(Some(known)) = read(&path)
+    if let Ok(Some(known)) = read::<Recap>(&path)
         && known.written_at > recap.written_at
     {
         return Ok(());
     }
-    let unwritten = || format!("cannot write the recap {}", path.display());
-    let mut partial = tempfile::NamedTempFile::new_in(&folder).with_context(unwritten)?;
-    partial
-        .write_all(&serde_json::to_vec(recap)?)
-        .with_context(unwritten)?;
-    partial.persist(&path).with_context(unwritten)?;
+    write(&folder, &path, recap)?;
     tracing::info!(
         app = recap.app.as_str(),
         session = recap.session.as_str(),
@@ -89,15 +149,19 @@ fn files_in(folder: &Path) -> anyhow::Result<Vec<PathBuf>> {
         .collect()
 }
 
-fn is_whole(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension == KEPT)
+fn is_a(kind: &str, path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == kind)
 }
 
 fn count(state_dir: &Path) -> anyhow::Result<Vec<Held>> {
     let mut held = Vec::new();
     for path in files_in(&state_dir.join(FOLDER))? {
-        if is_whole(&path)
-            && let Some(recap) = read(&path)?
+        if is_a(TOLD, &path) {
+            if let Some(told) = read::<Told>(&path)? {
+                held.extend(Held::of_file(&path, vec![told.session.id], None)?);
+            }
+        } else if is_a(KEPT, &path)
+            && let Some(recap) = read::<Recap>(&path)?
         {
             let of_file = Held::of_file(&path, vec![recap.session], None)?;
             held.extend(of_file.map(|held| Held {
@@ -118,7 +182,7 @@ fn remove(state_dir: &Path, goes: &Goes<'_>) -> anyhow::Result<()> {
     let _locked_folder = lock(&folder)?;
     let left_by_a_killed_writer = files_in(&folder)?
         .into_iter()
-        .filter(|path| !is_whole(path));
+        .filter(|path| !is_a(KEPT, path) && !is_a(TOLD, path));
     let going = count(state_dir)?.into_iter().filter(goes);
     for path in left_by_a_killed_writer.chain(going.filter_map(|held| held.whole_file)) {
         std::fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))?;

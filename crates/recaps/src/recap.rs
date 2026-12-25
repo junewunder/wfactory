@@ -20,6 +20,8 @@ const OTHERS_LINE: usize = 1;
 const OPEN_HEADING: usize = 1;
 const FAILED_LINE: usize = 1;
 const QUESTION_LINE: usize = 1;
+const SHORTER_AND_SHORTER: [(usize, usize); 5] = [(6, 200), (4, 160), (3, 120), (2, 100), (1, 70)];
+const CUT_SHORT: &str = "(cut short)";
 const LONGEST_RECAP: usize = HEADER_LINES
     + MOST_TYPED
     + HEADING_AND_CUT
@@ -152,6 +154,15 @@ impl<T> Cut<T> {
         }
     }
 
+    fn fewer(&self, at_most: usize, cut: fn(Vec<T>, usize) -> Cut<T>) -> Cut<T>
+    where
+        T: Clone,
+    {
+        let mut fewer = cut(self.shown.clone(), at_most);
+        fewer.left_out += self.left_out;
+        fewer
+    }
+
     fn count(&self) -> u64 {
         self.shown.len() as u64 + self.left_out
     }
@@ -268,7 +279,59 @@ fn listed<T: fmt::Display>(lines: &mut Vec<String>, heading: &str, cut: &Cut<T>)
     }
 }
 
+fn letters_in(lines: &[String]) -> usize {
+    lines.iter().map(|line| line.chars().count() + 1).sum()
+}
+
+pub(crate) fn cut_to(line: &str, longest: usize) -> String {
+    if line.chars().count() <= longest {
+        return line.to_owned();
+    }
+    let start: String = line.chars().take(longest.saturating_sub(1)).collect();
+    format!("{start}…")
+}
+
 impl Recap {
+    pub fn within(&self, letters: usize) -> Vec<String> {
+        let mut lines = self.lines();
+        for (most_items, longest_line) in SHORTER_AND_SHORTER {
+            if letters_in(&lines) <= letters {
+                return lines;
+            }
+            lines = self.with_at_most(most_items).lines();
+            for line in &mut lines {
+                *line = cut_to(line, longest_line);
+            }
+        }
+        if letters_in(&lines) <= letters {
+            return lines;
+        }
+        lines.push(CUT_SHORT.to_owned());
+        while lines.len() > 1 && letters_in(&lines) > letters {
+            lines.remove(lines.len() - 2);
+        }
+        lines
+    }
+
+    fn with_at_most(&self, items: usize) -> Recap {
+        let open = &self.open;
+        Recap {
+            typed: self.typed.fewer(items, Cut::to_the_first_and_the_last),
+            files: self.files.fewer(items, Cut::to),
+            commits: self.commits.fewer(items, Cut::to),
+            checks: self.checks.fewer(items, Cut::to),
+            open: Open {
+                uncommitted: open.uncommitted.as_ref().map(|uncommitted| Uncommitted {
+                    its: uncommitted.its.fewer(items, Cut::to),
+                    others: uncommitted.others,
+                }),
+                end_not_seen: open.end_not_seen.fewer(items, Cut::to),
+                ..open.clone()
+            },
+            ..self.clone()
+        }
+    }
+
     pub fn lines(&self) -> Vec<String> {
         let mut lines = self.header();
         self.say_what_was_typed(&mut lines);

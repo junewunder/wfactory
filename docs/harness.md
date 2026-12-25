@@ -502,7 +502,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    - something to tell or refuse at a set moment in every session, a lane's or one someone opened → a handler given to `Factory::on_hook`, at a session's start, a prompt, a tool call before and after it, a stop, or its end, where nothing can be told any more.
      `examples/hook-factory` shows each answer.
      All handlers run at once, and their answers are joined in the order registered.
-     Together they get a time limit at each moment, which `describe` shows and `Factory::hook_limits` changes.
+     Together they get a time limit at each moment, which `describe` shows and `Factory::hook_limits` changes; `Hand::time_left_to_answer` says how much of it a handler still has.
      At the limit the session gets the answers given so far, and the handlers still running end there.
      Whenever the hook ends, at the limit or sooner, wf kills every process a handler started and left running, so work meant to go on needs another way to run.
      If wf's own part, such as opening the log, is stuck for 2 seconds more, the hook ends with whatever it has said, so a refusal can be missed then.
@@ -565,6 +565,14 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Its writer runs as a unit of the service manager, since a hook stops every process its handlers started, so a stop does not wait for it.
      Checks are known by the commands of `Factory::owner_check` and `Factory::owner_job`, and by a short list of common test commands.
      Register the hook only where `lane::WF_UNIT` is not set, and add `recaps::RECAPS` and `together::CHANGED_FILES` to `facts::Keeping`.
+   - people who point a session at an earlier one, by its id or by a link to its chat → `recaps::register_pointed_at`, which adds that session's recap to the message for the agent, and the command that prints all of it.
+     A chat's id leads through T3 Code's store to the last session in it, and the text says how many came before.
+     All recaps of one message share `recaps::LONGEST_TOLD` letters, each shortened to fit; of more than ten sessions with something new to tell, those the person typed come first and the rest are counted.
+     A session of this repository is told of wherever its id stands, also in a pasted log.
+     A session of another repository is only named, and only where the person typed its id or attached its chat.
+     Words such as "yesterday's session" bring nothing, and neither does a message a program wrote.
+     A session told of once is told of again in the same conversation only when its recap changed; what is kept for that is its id and a SHA-256, never the message.
+     A session with no recap yet gets one made from its transcript, and where that takes more than three fifths of the time `hook_limits.prompt_sent` leaves, or fails, the text says so once and gives only the command.
    - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
      `crates/guards` holds ready-made ones.
      Its two in `earlier_edits` stop a `git add` or `git commit` that takes in changes older than the session, and warn when a file holds both older changes and the session's.

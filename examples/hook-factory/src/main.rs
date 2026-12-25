@@ -71,7 +71,7 @@ fn main() -> ExitCode {
     };
     let factory = recaps::register(factory);
     let factory = if std::env::var_os("HOOK_RECAPS").is_some() {
-        recaps::register_hook(factory)
+        recaps::register_pointed_at(recaps::register_hook(factory))
     } else {
         factory
     };
