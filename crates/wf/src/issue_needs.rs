@@ -456,6 +456,7 @@ mod tests {
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             offers: crate::mcp::ToolsOffered::default(),
             answer_by: None,
+            guards: Vec::new(),
             owner_jobs: Vec::new(),
             out: crate::output::Output::of(false),
         };
@@ -548,6 +549,7 @@ mod tests {
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             offers: crate::mcp::ToolsOffered::default(),
             answer_by: None,
+            guards: Vec::new(),
             owner_jobs: Vec::new(),
             out: crate::output::Output::of(false),
         };
@@ -661,6 +663,7 @@ mod tests {
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             offers: crate::mcp::ToolsOffered::default(),
             answer_by: None,
+            guards: Vec::new(),
             owner_jobs: Vec::new(),
             out: crate::output::Output::of(false),
         };
@@ -813,6 +816,7 @@ mod tests {
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             offers: crate::mcp::ToolsOffered::default(),
             answer_by: None,
+            guards: Vec::new(),
             owner_jobs: Vec::new(),
             out: crate::output::Output::of(false),
         };

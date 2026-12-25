@@ -2,7 +2,7 @@
 
 mod support;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use support::{git, logged, told, wfactory};
 use wf::{Value, json};
@@ -87,4 +87,153 @@ fn the_command_a_session_is_told_brings_back_what_its_reset_and_clean_threw_away
     let fired = logged(&state, "guard.fired");
     assert_eq!(fired.len(), 1, "{fired:?}");
     assert_eq!(fired[0]["guard"], "uncommitted");
+}
+
+struct Past {
+    dir: tempfile::TempDir,
+}
+
+impl Past {
+    fn new() -> Past {
+        let past = Past {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        std::fs::create_dir_all(past.repo()).unwrap();
+        std::fs::create_dir_all(past.state()).unwrap();
+        git(&past.repo(), &["init", "-q", "-b", "main"]);
+        past
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.dir.path().canonicalize().unwrap().join("repo")
+    }
+
+    fn state(&self) -> PathBuf {
+        self.dir.path().canonicalize().unwrap().join("state")
+    }
+
+    fn opened(&self, session: &str, command: &str) {
+        let folder = self
+            .dir
+            .path()
+            .join(lane::PROJECTS_DIR)
+            .join(lane::project_dir_name(&self.repo()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let line = json!({
+            "type": "assistant", "uuid": "u", "sessionId": session, "cwd": self.repo(),
+            "timestamp": "2026-01-01T00:00:00Z",
+            "message": {"content": [
+                {"type": "tool_use", "id": session, "name": "Bash", "input": {"command": command}}
+            ]},
+        });
+        std::fs::write(folder.join(format!("{session}.jsonl")), format!("{line}\n")).unwrap();
+    }
+
+    fn log(&self, write: impl FnOnce()) {
+        let (layer, guard) = logdb::open(
+            &wf::log_path(&self.state()),
+            String::from("fixture"),
+            |error| panic!("{error}"),
+        )
+        .unwrap();
+        test_log::captured_by(layer, write);
+        drop(guard);
+    }
+
+    fn a_lane_ran(&self, job: i64, calls: &[(&str, &str)]) {
+        let tools = calls
+            .iter()
+            .map(|(name, input)| lane::ToolCall {
+                name: (*name).to_owned(),
+                input: (*input).to_owned(),
+                ..lane::ToolCall::default()
+            })
+            .collect();
+        self.log(|| {
+            lane::log_session_ended(&lane::SessionEnded {
+                unit: wf::UnitId(3),
+                attempt: 1,
+                effect: 5,
+                job: jobs::JobId(job),
+                workspace: &self.state().join("work/unit-3-a1"),
+                submit_command: &[],
+                said: &lane::Said::Cant {
+                    why: String::from("no"),
+                    session: serde_json::from_value(json!({"id": "of-a-lane"})).unwrap(),
+                },
+                transcript: &lane::Transcript {
+                    provider: String::from("claude"),
+                    tools,
+                    ..lane::Transcript::default()
+                },
+            });
+        });
+    }
+
+    fn tried(&self, args: &[&str]) -> Value {
+        let output = wfactory(self.dir.path())
+            .args(["guards", "try", "--json"])
+            .args(args)
+            .current_dir(self.repo())
+            .env("WF_STATE_DIR", self.state())
+            .env(lane::CONFIG_DIR_VAR, self.dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+}
+
+#[test]
+fn a_guard_on_uncommitted_files_says_of_a_past_call_that_it_depends_on_the_state_then() {
+    let past = Past::new();
+    std::fs::write(past.repo().join("loose"), "uncommitted today").unwrap();
+    past.opened("cleans", "git clean -fd");
+    past.opened("quotes", "echo 'git clean -fd'");
+    let tried = past.tried(&["uncommitted"]);
+    assert_eq!(tried["would_have_stopped"]["calls"], 0);
+    let depends = &tried["depends_on_the_state_then"];
+    assert_eq!(
+        (&depends["calls"], &depends["sessions"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(kept(&past.state(), &past.repo(), &["list"]), json!([]));
+    assert_eq!(logged(&past.state(), "guard.fired"), [] as [Value; 0]);
+}
+
+#[test]
+fn the_calls_of_lanes_are_read_from_the_log_and_those_of_an_opened_session_once() {
+    let past = Past::new();
+    let skips = "git commit --no-verify -m 'for acme'";
+    let too_long = format!(
+        "git push --no-verify {}",
+        "x".repeat(lane::BASH_COMMAND_CHARS)
+    );
+    past.a_lane_ran(70, &[("Bash", skips), ("Bash", &too_long)]);
+    past.a_lane_ran(71, &[("Bash", skips), ("Read", "{\"file_path\": \"/a")]);
+    past.opened("took-a-unit", skips);
+    past.log(|| {
+        tracing::debug!(
+            name: "session.tool",
+            unit = 4, attempt = 1, session = "took-a-unit", n = 0, tool = "Bash", input = skips,
+            "session.tool"
+        );
+    });
+    let case = past.dir.path().join("case");
+    let tried = past.tried(&["no-verify", "--case", case.to_str().unwrap()]);
+    assert_eq!(
+        (&tried["sessions_opened"], &tried["sessions_of_lanes"]),
+        (&json!(1), &json!(1)),
+        "{tried}"
+    );
+    let stopped = &tried["would_have_stopped"];
+    assert_eq!(
+        (&stopped["calls"], &stopped["sessions"]),
+        (&json!(3), &json!(2))
+    );
+    assert_eq!(tried["calls_cut_short"], 1);
+    assert_eq!(
+        std::fs::read_to_string(case).unwrap(),
+        "Example::runs(\"git commit --no-verify -m 'some text'\")\n"
+    );
 }

@@ -103,7 +103,8 @@ fn main() -> ExitCode {
         factory
     };
     let factory = if std::env::var_os("HOOK_GUARDS").is_some() {
-        declared_guards().into_iter().fold(factory, Factory::guard)
+        let factory = declared_guards().into_iter().fold(factory, Factory::guard);
+        ::guards::tried::register(factory)
     } else {
         factory
     };

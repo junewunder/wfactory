@@ -235,6 +235,7 @@ impl Factory {
         let issue_queues = self.issue_queues();
         let memory_reserve = *self.memory_reserve;
         let offers = self.tools_offered();
+        let guards = self.guards.clone();
         move |state_dir| Surroundings {
             state_dir,
             root: crate::logging::toplevel_by_files_or_git(),
@@ -244,6 +245,7 @@ impl Factory {
             default_branch: default_branch.clone(),
             memory_reserve,
             offers: offers.clone(),
+            guards: guards.clone(),
             answer_by: None,
             owner_jobs: owner_jobs.clone(),
             issue_queues: issue_queues.clone(),

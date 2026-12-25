@@ -38,6 +38,7 @@ pub struct Surroundings {
     pub default_branch: DefaultBranch,
     pub memory_reserve: u64,
     pub offers: ToolsOffered,
+    pub guards: Vec<crate::guard::Guard>,
     pub answer_by: Option<Instant>,
 }
 
@@ -56,6 +57,7 @@ impl Surroundings {
             default_branch: self.default_branch.clone(),
             memory_reserve: self.memory_reserve,
             offers: self.offers.clone(),
+            guards: self.guards.clone(),
             answer_by: self.answer_by,
             out: Output::ASIDE,
         }

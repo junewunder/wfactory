@@ -195,6 +195,7 @@ fn the_tool_the_import_and_status_all_follow_the_factorys_one_setting() {
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             offers: crate::mcp::ToolsOffered::default(),
             answer_by: None,
+            guards: Vec::new(),
             out: crate::output::Output::of(false),
         }
         .issue_needs(QUEUE)

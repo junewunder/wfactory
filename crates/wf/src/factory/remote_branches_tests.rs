@@ -166,6 +166,7 @@ fn lanes_delete_landed_branches_only_in_a_factory_that_asks_for_it() {
         memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
         offers: crate::mcp::ToolsOffered::default(),
         answer_by: None,
+        guards: Vec::new(),
         owner_jobs: Vec::new(),
         out: Output::of(false),
     };

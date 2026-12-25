@@ -23,6 +23,7 @@ pub struct Hand<'a, S = &'a mut Store> {
     pub(crate) default_branch: DefaultBranch,
     pub(crate) memory_reserve: u64,
     pub(crate) offers: ToolsOffered,
+    pub(crate) guards: Vec<crate::guard::Guard>,
     pub(crate) answer_by: Option<Instant>,
     pub(crate) out: Output,
 }
@@ -93,6 +94,10 @@ impl<S> Hand<'_, S> {
 
     pub fn memory_reserve(&self) -> u64 {
         self.memory_reserve
+    }
+
+    pub fn guards(&self) -> &[crate::guard::Guard] {
+        &self.guards
     }
 
     pub fn owner_jobs(&self) -> &[lane::Run] {
@@ -198,6 +203,7 @@ impl Hand<'_, ()> {
             default_branch: self.default_branch,
             memory_reserve: self.memory_reserve,
             offers: self.offers,
+            guards: self.guards,
             answer_by: self.answer_by,
             out: self.out,
         })

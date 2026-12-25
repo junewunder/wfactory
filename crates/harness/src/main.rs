@@ -156,7 +156,7 @@ fn guarded(factory: Factory) -> Factory {
     let factory = std::iter::once(offered::guard())
         .chain(guards::all())
         .fold(factory, Factory::guard);
-    guards::kept::register(factory)
+    guards::tried::register(guards::kept::register(factory))
 }
 
 fn usual_factory() -> Result<Factory, String> {

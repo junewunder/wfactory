@@ -105,6 +105,7 @@ enum WordsFrom, open
 enum first_look::ChangedBefore, open
 enum guard::Answer, open
 enum guard::Example, open
+enum guard::InThePast, open
 enum guard::Pattern, open
 enum hook::Answer, open
 enum hook::App
@@ -2367,6 +2368,7 @@ fn Gh::view(&self, &std::path::Path, u64) -> Result<lane::pull_request::Viewed, 
 fn Hand::checks_at(&mut self, &str) -> anyhow::Result<ChecksAt>, in impl Hand<'_>
 fn Hand::failed_at(&mut self, &str, &RunCheck) -> anyhow::Result<Option<FailedAt>>, in impl Hand<'_>
 fn Hand::gh(&self) -> &Gh, in impl<S> Hand<'_, S>
+fn Hand::guards(&self) -> &[guard::Guard], in impl<S> Hand<'_, S>
 fn Hand::issue_needs(&mut self, IssueQueue) -> Result<(), String>, in impl Hand<'_>
 fn Hand::memory_reserve(&self) -> u64, in impl<S> Hand<'_, S>
 fn Hand::now(&self) -> jiff::Timestamp, in impl<S> Hand<'_, S>
@@ -2795,9 +2797,13 @@ fn guard::Asked::event(&self) -> &hook::Event, in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran(&self) -> &[report::shell::Ran], in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::time_left(&self) -> Option<std::time::Duration>, in impl<'a> guard::Asked<'a>
+fn guard::CheckoutsThen::around<'p>(&self, &'p std::path::Path) -> Option<&'p std::path::Path>, in impl guard::CheckoutsThen
+fn guard::CheckoutsThen::new(impl IntoIterator<Item = std::path::PathBuf>, impl IntoIterator<Item = std::path::PathBuf>) -> guard::CheckoutsThen, in impl guard::CheckoutsThen
 fn guard::CommandLine::new(&str, &[&str]) -> guard::CommandLine, in impl guard::CommandLine
 fn guard::Example::edits(&str) -> guard::Example, in impl guard::Example
 fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
+fn guard::Guard::matches_example(&self, &guard::Example) -> anyhow::Result<bool>, in impl guard::Guard
+fn guard::Guard::on_a_past_call(&self, &hook::Event, &guard::CheckoutsThen) -> anyhow::Result<guard::InThePast>, in impl guard::Guard
 fn guard::faults(&[guard::Guard]) -> Vec<String>
 fn harness_tools() -> impl Iterator<Item = &'static str>
 fn hook::App::edited_files(self, &hook::Call) -> Vec<&std::path::Path>, in impl hook::App
@@ -2967,6 +2973,7 @@ fn report::read_path(&str) -> Option<String>
 fn report::relative(&str, Option<&std::path::Path>) -> String
 fn report::session_of(&serde_json::Value) -> Option<report::SessionKey>
 fn report::shell::Placed::runs_within(&self, &std::path::Path) -> bool, in impl report::shell::Placed
+fn report::shell::PublicCommand::as_a_command(&self) -> String, in impl report::shell::PublicCommand
 fn report::shell::PublicShell::command(&mut self, &str) -> String, in impl report::shell::PublicShell
 fn report::shell::PublicShell::command_with_its_paths(&mut self, &str) -> report::shell::PublicCommand, in impl report::shell::PublicShell
 fn report::shell::PublicShell::path(&self, &str) -> String, in impl report::shell::PublicShell
@@ -3246,11 +3253,13 @@ impl Clone for first_look::ChangedBefore
 impl Clone for first_look::WorkTree
 impl Clone for guard::Advice
 impl Clone for guard::Answer
+impl Clone for guard::CheckoutsThen
 impl Clone for guard::CommandLine
 impl Clone for guard::Example
 impl Clone for guard::Examples
 impl Clone for guard::Found
 impl Clone for guard::Guard
+impl Clone for guard::InThePast
 impl Clone for guard::Pattern
 impl Clone for hook::Answer
 impl Clone for hook::App
@@ -3545,6 +3554,7 @@ impl Copy for UnitState
 impl Copy for WordsFrom
 impl Copy for first_look::ChangedBefore
 impl Copy for guard::Answer
+impl Copy for guard::InThePast
 impl Copy for hook::App
 impl Copy for hook::Handler
 impl Copy for hook::Limits
@@ -3617,6 +3627,7 @@ impl Default for Try
 impl Default for Wait
 impl Default for WordsFrom
 impl Default for WorkerChoice
+impl Default for guard::CheckoutsThen
 impl Default for guard::Examples
 impl Default for hook::Limits
 impl Default for jobs::line::Standing
@@ -3793,6 +3804,7 @@ impl Eq for guard::CommandLine
 impl Eq for guard::Example
 impl Eq for guard::Examples
 impl Eq for guard::Found
+impl Eq for guard::InThePast
 impl Eq for hook::Answer
 impl Eq for hook::App
 impl Eq for hook::Limits
@@ -4240,6 +4252,7 @@ impl PartialEq for guard::CommandLine
 impl PartialEq for guard::Example
 impl PartialEq for guard::Examples
 impl PartialEq for guard::Found
+impl PartialEq for guard::InThePast
 impl PartialEq for hook::Answer
 impl PartialEq for hook::App
 impl PartialEq for hook::Call
@@ -4984,11 +4997,13 @@ impl std::fmt::Debug for first_look::ChangedBefore
 impl std::fmt::Debug for first_look::WorkTree
 impl std::fmt::Debug for guard::Advice
 impl std::fmt::Debug for guard::Answer
+impl std::fmt::Debug for guard::CheckoutsThen
 impl std::fmt::Debug for guard::CommandLine
 impl std::fmt::Debug for guard::Example
 impl std::fmt::Debug for guard::Examples
 impl std::fmt::Debug for guard::Found
 impl std::fmt::Debug for guard::Guard
+impl std::fmt::Debug for guard::InThePast
 impl std::fmt::Debug for guard::Pattern
 impl std::fmt::Debug for hook::Answer
 impl std::fmt::Debug for hook::App
@@ -5549,6 +5564,7 @@ struct executable::ExecutableUnknown, open
 struct first_look::WorkTree, open
 struct guard::Advice, open
 struct guard::Asked<'a>
+struct guard::CheckoutsThen
 struct guard::CommandLine, open
 struct guard::Examples, open
 struct guard::Found, open
@@ -6090,6 +6106,10 @@ variant guard::Answer::Refuse, open
 variant guard::Answer::Warn, open
 variant guard::Example::Edits(), open
 variant guard::Example::Runs(), open
+variant guard::InThePast::DependsOnTheStateThen, open
+variant guard::InThePast::DependsOnWhichFoldersWereCheckouts, open
+variant guard::InThePast::LetsItThrough, open
+variant guard::InThePast::Stops, open
 variant guard::Pattern::Edits(), open
 variant guard::Pattern::Runs(), open
 variant guard::Pattern::Where(), open
