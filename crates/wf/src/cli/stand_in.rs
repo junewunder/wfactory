@@ -41,6 +41,7 @@ impl FactoryCommand {
             | FactoryCommand::Hold(_)
             | FactoryCommand::GoOn { .. }
             | FactoryCommand::Clean(_)
+            | FactoryCommand::RemoteBranches { .. }
             | FactoryCommand::Backup { .. }
             | FactoryCommand::Restore(_)
             | FactoryCommand::Attend { .. }
@@ -120,7 +121,8 @@ impl TrackerCommand {
             | TrackerCommand::Unpark { .. }
             | TrackerCommand::Undo { .. }
             | TrackerCommand::Done { .. }
-            | TrackerCommand::Drop { .. } => false,
+            | TrackerCommand::Drop { .. }
+            | TrackerCommand::Edit { .. } => false,
         }
     }
 }
