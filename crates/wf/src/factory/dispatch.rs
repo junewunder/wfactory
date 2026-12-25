@@ -212,6 +212,11 @@ impl Factory {
                     Ok(ExitCode::SUCCESS)
                 })
             }
+            FactoryCommand::RemoteBranches { yes } => {
+                crate::run(&cli.global, "remote-branches", |state_dir, _, out| {
+                    self.remote_branches(*yes, state_dir, out)
+                })
+            }
             FactoryCommand::Backup { dir } => {
                 crate::run(&cli.global, "backup", |state_dir, clock, out| {
                     self.back_up(&*os::job_runner(), dir, state_dir, clock(), out)

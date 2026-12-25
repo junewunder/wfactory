@@ -43,20 +43,24 @@ pub struct Unreadable {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FactoriesHere {
     dir: PathBuf,
+    of_a_test: bool,
 }
 
 impl FactoriesHere {
     pub fn of_this_process() -> Option<FactoriesHere> {
-        let dir = match os::Admits::asked(std::env::var_os(os::ADMISSION_DIR_ENV)) {
-            os::Admits::ApartIn(world) => PathBuf::from(world),
+        let (above, of_a_test) = match os::Admits::asked(std::env::var_os(os::ADMISSION_DIR_ENV)) {
+            os::Admits::ApartIn(world) => (PathBuf::from(world), true),
             os::Admits::Nothing { .. } => return None,
-            os::Admits::WithTheMachine => std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|home| home.is_absolute())?
-                .join(IN_THE_HOME),
+            os::Admits::WithTheMachine => {
+                let home = std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .filter(|home| home.is_absolute())?;
+                (home.join(IN_THE_HOME), false)
+            }
         };
         Some(FactoriesHere {
-            dir: dir.join(LIST),
+            dir: above.join(LIST),
+            of_a_test,
         })
     }
 
@@ -141,7 +145,11 @@ impl FactoriesHere {
             .ancestors()
             .skip(1)
             .any(|above| above.join(DATABASE_FILE).exists());
-        !is_in_another_factory && (!is_temporary(state_dir) || is_temporary(&list))
+        let would_be_a_change_in_a_checkout =
+            self.of_a_test && list.ancestors().any(|above| above.join(".git").exists());
+        !is_in_another_factory
+            && !would_be_a_change_in_a_checkout
+            && (!is_temporary(state_dir) || is_temporary(&list))
     }
 }
 
@@ -222,9 +230,11 @@ mod tests {
         let temporary = [root.join("tmp")];
         let of_the_person = FactoriesHere {
             dir: root.join("home/factories"),
+            of_a_test: false,
         };
         let of_a_test = FactoriesHere {
             dir: root.join("tmp/world/factories"),
+            of_a_test: true,
         };
         std::fs::create_dir_all(root.join("home")).unwrap();
         let of_a_tests_factory = state_in(&root.join("tmp/world/.wf"));
@@ -237,10 +247,31 @@ mod tests {
     }
 
     #[test]
+    fn a_test_whose_folder_is_in_a_git_checkout_has_no_list_and_a_home_that_is_one_keeps_its_list()
+    {
+        let world = tempfile::tempdir().unwrap();
+        let root = world.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        let state = state_in(&root.join(".wf"));
+        for (dir, of_a_test, taken) in [
+            ("factories", true, false),
+            ("below/factories", true, false),
+            (".local/state/wf/factories", false, true),
+        ] {
+            let here = FactoriesHere {
+                dir: root.join(dir),
+                of_a_test,
+            };
+            assert_eq!(here.takes(&state, &[]), taken, "{dir}");
+        }
+    }
+
+    #[test]
     fn a_factory_keeps_its_name_and_repository_when_plain_wf_opens_it_from_elsewhere() {
         let world = tempfile::tempdir().unwrap();
         let here = FactoriesHere {
             dir: world.path().join("factories"),
+            of_a_test: true,
         };
         let state = state_in(&world.path().join("state"));
         let repository = || Some(world.path().to_path_buf());
@@ -258,6 +289,7 @@ mod tests {
         let world = tempfile::tempdir().unwrap();
         let here = FactoriesHere {
             dir: world.path().join("factories"),
+            of_a_test: true,
         };
         let first = state_in(&world.path().join("first"));
         let copy = state_in(&world.path().join("copy"));
