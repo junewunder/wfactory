@@ -50,6 +50,7 @@ const start::UNCOMMITTED: start::StartLine
 enum BaseMoved, open
 enum Built, open
 enum CacheError, open
+enum CachedInput, open
 enum CallRefused, open
 enum Cause, open
 enum Check, open
@@ -113,6 +114,7 @@ enum jobs::types::Basis, unnamed
 enum jobs::types::CountsFiles, unnamed
 enum jobs::types::Ended, unnamed
 enum lane::Between, unnamed
+enum lane::allowance::AllowanceUsedUp, unnamed
 enum lane::clean::InTheWay, unnamed
 enum lane::error::Error, unnamed
 enum lane::session::ProviderLink, unnamed
@@ -565,6 +567,7 @@ field Started::job: JobId
 field Started::name: String
 field Started::output: std::path::PathBuf
 field Started::time_limit: jiff::SignedDuration
+field Stop::AllowanceUsedUp::0: lane::allowance::AllowanceUsedUp
 field Stop::Broken::0: lane::error::Error
 field Stop::CalledOff::why: String
 field Stop::ChildRefused::key: String
@@ -597,7 +600,7 @@ field Stop::PrepareFailed::why: String
 field Stop::Previewed::journaled: bool
 field Stop::Previewed::kind: String
 field Stop::Previewed::seq: u32
-field Stop::SessionsUsedUp::0: lane::journal::SessionsUsedUp
+field Stop::SessionsUsedUp::0: lane::allowance::SessionsUsedUp
 field Stop::Suspended::on: String
 field Stop::WaitRefused::why: String
 field TakeFailed::GithubCall::0: String
@@ -895,7 +898,9 @@ field lane::Settings::machine_file: Option<std::path::PathBuf>
 field lane::Settings::max_attempts: u32
 field lane::Settings::max_put_backs: u32
 field lane::Settings::max_refusals: u32
+field lane::Settings::max_session_time: Option<jiff::SignedDuration>
 field lane::Settings::max_sessions: Option<u32>
+field lane::Settings::max_tokens: Option<lane::allowance::MaxTokens>
 field lane::Settings::memory_reserve: u64
 field lane::Settings::pause_below: u32
 field lane::Settings::poll: jiff::SignedDuration
@@ -924,6 +929,16 @@ field lane::Setup::store: &'a mut store::Store
 field lane::Setup::taken_by: Option<lane::taken_by::TakenBy>
 field lane::Setup::watched: lane::work::Watched
 field lane::Setup::worker: &'a dyn Worker
+field lane::allowance::AllowanceUsedUp::SessionTime::ceiling: jiff::SignedDuration
+field lane::allowance::AllowanceUsedUp::SessionTime::unknown: u32
+field lane::allowance::AllowanceUsedUp::SessionTime::used: jiff::SignedDuration
+field lane::allowance::AllowanceUsedUp::Tokens::ceiling: lane::allowance::MaxTokens
+field lane::allowance::AllowanceUsedUp::Tokens::unknown: u32
+field lane::allowance::AllowanceUsedUp::Tokens::used: u64
+field lane::allowance::MaxTokens::cached_input: CachedInput
+field lane::allowance::MaxTokens::tokens: u64
+field lane::allowance::SessionsUsedUp::ceiling: u32
+field lane::allowance::SessionsUsedUp::started: u32
 field lane::clean::InTheWay::Job::command: String
 field lane::clean::InTheWay::Job::job: JobId
 field lane::clean::InTheWay::Run::run: tracker::runs::RunId
@@ -1071,8 +1086,6 @@ field lane::issues::IssueLabel::name: String
 field lane::issues::Listing::at: jiff::Timestamp
 field lane::issues::Listing::complete: bool
 field lane::issues::Listing::issues: Vec<Issue>
-field lane::journal::SessionsUsedUp::ceiling: u32
-field lane::journal::SessionsUsedUp::started: u32
 field lane::lander::Entry::attempt: u32
 field lane::lander::Entry::candidate: CandidateId
 field lane::lander::Entry::checked: Checked
@@ -2037,7 +2050,9 @@ fn Factory::looks_for_work_every(self, jiff::SignedDuration) -> Factory, in impl
 fn Factory::main(self, Revision) -> std::process::ExitCode, in impl Factory
 fn Factory::max_attempts(self, u32) -> Factory, in impl Factory
 fn Factory::max_refusals(self, u32) -> Factory, in impl Factory
+fn Factory::max_session_time(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::max_sessions(self, u32) -> Factory, in impl Factory
+fn Factory::max_tokens(self, u64, CachedInput) -> Factory, in impl Factory
 fn Factory::memory_reserve(self, u64) -> Factory, in impl Factory
 fn Factory::named_worker(self, &str, impl Worker + Send + Sync + 'static) -> Factory, in impl Factory
 fn Factory::names_factories_within(self, fn(&std::path::Path) -> std::collections::BTreeMap<String, String>) -> Factory, in impl Factory
@@ -2514,6 +2529,7 @@ fn jobs::types::Room::slot(&self, &str) -> jobs::types::Slot, in impl jobs::type
 fn jobs::types::Room::waiting_for(&self, &str) -> Vec<&os::line::Ticket>, in impl jobs::types::Room
 fn jobs::types::Slot::has_room(&self) -> bool, in impl jobs::types::Slot
 fn lane::Repo::own_changes_start(&self, &str, &str) -> Result<String, ToolError>, in impl lane::Repo
+fn lane::allowance::AllowanceUsedUp::outcome_name(&self) -> &'static str, in impl lane::allowance::AllowanceUsedUp
 fn lane::clock::Clock::awake(&self) -> jiff::SignedDuration
 fn lane::clock::Clock::now(&self) -> jiff::Timestamp
 fn lane::clock::Clock::sleep(&self, jiff::SignedDuration)
@@ -2712,6 +2728,7 @@ impl Clone for BaseMoved
 impl Clone for Build
 impl Clone for Built
 impl Clone for BuiltEntry
+impl Clone for CachedInput
 impl Clone for CallRefused
 impl Clone for Candidate
 impl Clone for CandidateId
@@ -2881,13 +2898,15 @@ impl Clone for jobs::wait::Lacks
 impl Clone for lane::Between
 impl Clone for lane::Repo
 impl Clone for lane::Settings
+impl Clone for lane::allowance::AllowanceUsedUp
+impl Clone for lane::allowance::MaxTokens
+impl Clone for lane::allowance::SessionsUsedUp
 impl Clone for lane::clean::InTheWay
 impl Clone for lane::clock::SharedClock
 impl Clone for lane::github::Backoff
 impl Clone for lane::issues::Assignee
 impl Clone for lane::issues::IssueLabel
 impl Clone for lane::issues::Listing
-impl Clone for lane::journal::SessionsUsedUp
 impl Clone for lane::lander::Entry
 impl Clone for lane::owner_calls::UnitsSpan
 impl Clone for lane::pictures::Download
@@ -3063,6 +3082,7 @@ impl Clone for wf::install::McpJsonDrift
 impl Clone for wf::install::Written
 impl Copy for AnotherApproach
 impl Copy for BaseMoved
+impl Copy for CachedInput
 impl Copy for CallRefused
 impl Copy for CandidateId
 impl Copy for CheckVerdict
@@ -3100,7 +3120,9 @@ impl Copy for hook::Limits
 impl Copy for hook::StartedBy
 impl Copy for hook::Step
 impl Copy for jobs::old_outputs::OutputsKept
-impl Copy for lane::journal::SessionsUsedUp
+impl Copy for lane::allowance::AllowanceUsedUp
+impl Copy for lane::allowance::MaxTokens
+impl Copy for lane::allowance::SessionsUsedUp
 impl Copy for lane::owner_calls::UnitsSpan
 impl Copy for lane::sign_in::HeldSignIn
 impl Copy for lane::sign_in::WorkerSignIn
@@ -3184,6 +3206,7 @@ impl Eq for BaseMoved
 impl Eq for Build
 impl Eq for Built
 impl Eq for BuiltEntry
+impl Eq for CachedInput
 impl Eq for CallRefused
 impl Eq for Candidate
 impl Eq for CandidateId
@@ -3335,13 +3358,15 @@ impl Eq for jobs::wait::Lacks
 impl Eq for lane::Between
 impl Eq for lane::Repo
 impl Eq for lane::Settings
+impl Eq for lane::allowance::AllowanceUsedUp
+impl Eq for lane::allowance::MaxTokens
+impl Eq for lane::allowance::SessionsUsedUp
 impl Eq for lane::clean::InTheWay
 impl Eq for lane::clock::SharedClock
 impl Eq for lane::github::Backoff
 impl Eq for lane::issues::Assignee
 impl Eq for lane::issues::IssueLabel
 impl Eq for lane::issues::Listing
-impl Eq for lane::journal::SessionsUsedUp
 impl Eq for lane::lander::Entry
 impl Eq for lane::owner_calls::UnitsSpan
 impl Eq for lane::pictures::Download
@@ -3574,6 +3599,7 @@ impl PartialEq for BaseMoved
 impl PartialEq for Build
 impl PartialEq for Built
 impl PartialEq for BuiltEntry
+impl PartialEq for CachedInput
 impl PartialEq for CallRefused
 impl PartialEq for Candidate
 impl PartialEq for CandidateId
@@ -3730,13 +3756,15 @@ impl PartialEq for jobs::wait::Lacks
 impl PartialEq for lane::Between
 impl PartialEq for lane::Repo
 impl PartialEq for lane::Settings
+impl PartialEq for lane::allowance::AllowanceUsedUp
+impl PartialEq for lane::allowance::MaxTokens
+impl PartialEq for lane::allowance::SessionsUsedUp
 impl PartialEq for lane::clean::InTheWay
 impl PartialEq for lane::clock::SharedClock
 impl PartialEq for lane::github::Backoff
 impl PartialEq for lane::issues::Assignee
 impl PartialEq for lane::issues::IssueLabel
 impl PartialEq for lane::issues::Listing
-impl PartialEq for lane::journal::SessionsUsedUp
 impl PartialEq for lane::lander::Entry
 impl PartialEq for lane::owner_calls::UnitsSpan
 impl PartialEq for lane::pictures::Download
@@ -4194,8 +4222,9 @@ impl std::error::Error for ToolError
 impl std::error::Error for executable::ExecutableUnknown
 impl std::error::Error for jobs::error::Error
 impl std::error::Error for jobs::machine::BadMachineFile
+impl std::error::Error for lane::allowance::AllowanceUsedUp
+impl std::error::Error for lane::allowance::SessionsUsedUp
 impl std::error::Error for lane::error::Error
-impl std::error::Error for lane::journal::SessionsUsedUp
 impl std::error::Error for logdb::error::Error
 impl std::error::Error for machines::Illegal
 impl std::error::Error for os::ForgetError
@@ -4219,6 +4248,7 @@ impl std::fmt::Debug for Build
 impl std::fmt::Debug for Built
 impl std::fmt::Debug for BuiltEntry
 impl std::fmt::Debug for CacheError
+impl std::fmt::Debug for CachedInput
 impl std::fmt::Debug for CallRefused
 impl std::fmt::Debug for Candidate
 impl std::fmt::Debug for CandidateId
@@ -4392,6 +4422,9 @@ impl std::fmt::Debug for jobs::wait::Lacks
 impl std::fmt::Debug for lane::Between
 impl std::fmt::Debug for lane::Repo
 impl std::fmt::Debug for lane::Settings
+impl std::fmt::Debug for lane::allowance::AllowanceUsedUp
+impl std::fmt::Debug for lane::allowance::MaxTokens
+impl std::fmt::Debug for lane::allowance::SessionsUsedUp
 impl std::fmt::Debug for lane::clean::InTheWay
 impl std::fmt::Debug for lane::clock::SharedClock
 impl std::fmt::Debug for lane::error::Error
@@ -4399,7 +4432,6 @@ impl std::fmt::Debug for lane::github::Backoff
 impl std::fmt::Debug for lane::issues::Assignee
 impl std::fmt::Debug for lane::issues::IssueLabel
 impl std::fmt::Debug for lane::issues::Listing
-impl std::fmt::Debug for lane::journal::SessionsUsedUp
 impl std::fmt::Debug for lane::lander::Entry
 impl std::fmt::Debug for lane::owner_calls::UnitsSpan
 impl std::fmt::Debug for lane::owner_calls::UnitsSpans
@@ -4589,6 +4621,7 @@ impl std::fmt::Debug for wf::install::McpJsonDrift
 impl std::fmt::Debug for wf::install::ShimInstalled
 impl std::fmt::Debug for wf::install::Written
 impl std::fmt::Display for CacheError
+impl std::fmt::Display for CachedInput
 impl std::fmt::Display for CandidateId
 impl std::fmt::Display for Cause
 impl std::fmt::Display for Findings
@@ -4627,9 +4660,10 @@ impl std::fmt::Display for jobs::types::CountsFiles
 impl std::fmt::Display for jobs::types::Ended
 impl std::fmt::Display for jobs::types::NoRoom
 impl std::fmt::Display for jobs::wait::Lacks
+impl std::fmt::Display for lane::allowance::AllowanceUsedUp
+impl std::fmt::Display for lane::allowance::SessionsUsedUp
 impl std::fmt::Display for lane::clean::InTheWay
 impl std::fmt::Display for lane::error::Error
-impl std::fmt::Display for lane::journal::SessionsUsedUp
 impl std::fmt::Display for lane::usage::PauseLevel
 impl std::fmt::Display for lane::usage::WindowName
 impl std::fmt::Display for logdb::error::Error
@@ -4867,6 +4901,8 @@ struct jobs::wait::Lacks, unnamed
 struct lane::Repo, unnamed
 struct lane::Settings, unnamed
 struct lane::Setup<'a>, unnamed
+struct lane::allowance::MaxTokens, unnamed
+struct lane::allowance::SessionsUsedUp, unnamed
 struct lane::clock::SharedClock, unnamed
 struct lane::git::Ran, unnamed
 struct lane::github::Backoff, unnamed
@@ -4874,7 +4910,6 @@ struct lane::issue_queue::IssueListing, unnamed
 struct lane::issues::Assignee, unnamed
 struct lane::issues::IssueLabel, unnamed
 struct lane::issues::Listing, unnamed
-struct lane::journal::SessionsUsedUp, unnamed
 struct lane::lander::Desk<'s, 'a>, unnamed
 struct lane::lander::Entry, unnamed
 struct lane::owner_calls::UnitsSpan, unnamed
@@ -5077,6 +5112,8 @@ variant CacheError::Sqlite(), open
 variant CacheError::Store(), open
 variant CacheError::UnnamedKey, open
 variant CacheError::WritesOutsideTree {}, open
+variant CachedInput::Counts, open
+variant CachedInput::LeftOut, open
 variant CallRefused::GhInATrial, open
 variant CallRefused::GitInATrial, open
 variant CallRefused::NotPermitted, open
@@ -5222,6 +5259,7 @@ variant Stands::ProbeMet {}, open
 variant Stands::Stalled {}, open
 variant Stands::TimeCame, open
 variant Stands::Withdrawn {}, open
+variant Stop::AllowanceUsedUp(), open
 variant Stop::Broken(), open
 variant Stop::CalledOff {}, open
 variant Stop::ChildRefused {}, open
@@ -5379,6 +5417,8 @@ variant jobs::types::Ended::Signaled {}
 variant jobs::types::Ended::Stopped
 variant lane::Between::NothingDue
 variant lane::Between::Ran()
+variant lane::allowance::AllowanceUsedUp::SessionTime {}
+variant lane::allowance::AllowanceUsedUp::Tokens {}
 variant lane::clean::InTheWay::Job {}
 variant lane::clean::InTheWay::Run {}
 variant lane::clean::InTheWay::Unit {}

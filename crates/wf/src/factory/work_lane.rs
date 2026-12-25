@@ -158,7 +158,8 @@ impl SettledLine {
                 | Err(Stop::ClaimLost
                     | Stop::Recalled
                     | Stop::NoProgram { .. }
-                    | Stop::SessionsUsedUp(_))
+                    | Stop::SessionsUsedUp(_)
+                    | Stop::AllowanceUsedUp(_))
         );
         let says_only_how_it_ended = settled.settle == lane::settle_of(&settled.ended);
         if settled.wrote.is_err() || (quotes_no_session && says_only_how_it_ended) {

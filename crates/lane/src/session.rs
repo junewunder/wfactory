@@ -1330,6 +1330,15 @@ impl<'a> Cx<'a> {
         let now = self.clock.now();
         let ended_at = waited.job.ended_at.unwrap_or(now).min(now);
         let missing = jobs::program_missing(self.store.sql()?, &waited.job).map_err(Error::from)?;
+        let nothing_ran = missing.is_some().then_some(0);
+        let used = tracker::SessionUsed {
+            input_tokens: nothing_ran.or(transcript.input_tokens),
+            cached_input_tokens: nothing_ran.or(transcript.cached_input_tokens),
+            output_tokens: nothing_ran.or(transcript.output_tokens),
+            tokens_are_partial: transcript.tokens_are_partial,
+            ran: ended_at.duration_since(waited.job.launched_at),
+        };
+        self.session_used = Some((in_flight.effect, used));
         if missing.is_none() {
             self.program_started(&waited.job, now);
         }

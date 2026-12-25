@@ -672,13 +672,39 @@ fn a_program_that_ignores_the_ceiling_still_leaves_its_unit_stuck() {
 
 #[test]
 fn a_landing_at_the_ceiling_makes_its_unit_stuck_rather_than_put_back_again() {
+    type Bounds = fn(&mut lane::Settings);
+    let bounds: [(Bounds, &str, &str); 2] = [
+        (|to| to.max_sessions = Some(2), "sessions_used_up", "2"),
+        (
+            |to| {
+                to.max_tokens = Some(lane::MaxTokens {
+                    tokens: 100,
+                    cached_input: lane::CachedInput::LeftOut,
+                });
+            },
+            "tokens_used_up",
+            "100",
+        ),
+    ];
+    for (bound, outcome, more) in bounds {
+        a_landing_ends_with_its_unit_stuck(bound, outcome, more);
+    }
+}
+
+fn a_landing_ends_with_its_unit_stuck(bound: fn(&mut lane::Settings), outcome: &str, more: &str) {
     let harness = Harness::new();
-    let unit = handed_off(&harness);
+    harness.check_ends("suite", vec![exited(0)]);
+    let used = r#"{"type":"result","subtype":"success","usage":{"input_tokens":60,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":40}}"#;
+    let done = SessionPlan {
+        output: Some(String::from(used)),
+        ..SessionPlan::done("hello, world")
+    };
+    let unit = handed_off_after(&harness, done);
     plan_limit_endings(&harness, 1);
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.holder = String::from(lane::LANDER_HOLDER);
-    setup.settings.max_sessions = Some(2);
+    bound(&mut setup.settings);
     let mut land_once = || {
         lane::land_queue(
             &mut setup,
@@ -699,12 +725,15 @@ fn a_landing_at_the_ceiling_makes_its_unit_stuck_rather_than_put_back_again() {
         .unwrap()
     };
     let settled = land_once();
-    assert_eq!(settled[0].outcome_name(), "sessions_used_up", "{settled:?}");
+    assert_eq!(settled[0].outcome_name(), outcome, "{settled:?}");
     drop(store);
     let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
     assert_eq!(found.state, State::Stuck);
     let why = why_stuck(&harness, unit);
-    assert!(why.contains("requeue the unit to allow 2 more"), "{why}");
+    assert!(
+        why.contains(&format!("requeue the unit to allow {more} more")),
+        "{why}"
+    );
 }
 
 #[test]

@@ -60,6 +60,8 @@ pub struct Factory {
     branch: Chosen<String>,
     max_attempts: Chosen<u32>,
     max_sessions: Chosen<Option<u32>>,
+    max_tokens: Chosen<Option<lane::MaxTokens>>,
+    max_session_time: Chosen<Option<SignedDuration>>,
     max_refusals: Chosen<u32>,
     checks_run_again: Chosen<u32>,
     queue_cap: Chosen<u32>,
@@ -131,6 +133,8 @@ impl Factory {
             branch: Chosen::by_wf(String::from("main")),
             max_attempts: Chosen::by_wf(tracker::DEFAULT_MAX_ATTEMPTS),
             max_sessions: Chosen::by_wf(None),
+            max_tokens: Chosen::by_wf(None),
+            max_session_time: Chosen::by_wf(None),
             max_refusals: Chosen::by_wf(tracker::DEFAULT_MAX_REFUSALS),
             checks_run_again: Chosen::by_wf(lane::DEFAULT_CHECKS_RUN_AGAIN),
             queue_cap: Chosen::by_wf(tracker::DEFAULT_QUEUE_CAP),
@@ -698,6 +702,19 @@ impl Factory {
         self
     }
 
+    pub fn max_tokens(mut self, tokens: u64, cached_input: lane::CachedInput) -> Factory {
+        self.max_tokens = Chosen::by_factory(Some(lane::MaxTokens {
+            tokens,
+            cached_input,
+        }));
+        self
+    }
+
+    pub fn max_session_time(mut self, most: SignedDuration) -> Factory {
+        self.max_session_time = Chosen::by_factory(Some(most));
+        self
+    }
+
     pub fn max_refusals(mut self, n: u32) -> Factory {
         self.max_refusals = Chosen::by_factory(n);
         self
@@ -783,6 +800,8 @@ impl Factory {
             lease_ttl: *self.lease,
             max_attempts: *self.max_attempts,
             max_sessions: *self.max_sessions,
+            max_tokens: *self.max_tokens,
+            max_session_time: *self.max_session_time,
             max_refusals: *self.max_refusals,
             checks_run_again: *self.checks_run_again,
             queue_cap: *self.queue_cap,

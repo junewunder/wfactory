@@ -359,6 +359,12 @@ Everything it promises nothing about is the factory's own Rust.
   An attempt that ended on the store's lock, on GitHub's rate limit, on a server error, a failed connection or no answer in time from `gh`, a push or a fetch, on another wf build's journal, or on a session that submitted nothing and whose job the service manager did not start in time or gave no answer about, does not count toward the unit's attempts.
   `Factory::max_sessions` bounds those too: once a unit has started that many sessions and reviews over all its attempts since it was added or last requeued, wf refuses the next one and the unit goes stuck.
   Asking a reviewer what else it would refuse belongs to its review and does not count.
+  `Factory::max_tokens` and `Factory::max_session_time` bound what those sessions and reviews used, over the same attempts: once the unit has used that many tokens, or its sessions and reviews have run that long added up, wf refuses the next one and the unit goes stuck, with what it used and what a requeue allows as its reason.
+  `max_tokens` is told whether input read from the provider's cache counts.
+  A session or review that has started is never stopped for either, also when it goes past the bound alone, and one whose tools are given back or a reviewer asked what else it would refuse still goes on.
+  One that reported no tokens, or only a part of them, counts with what it reported, and the reason says how many there were.
+  The time is the whole time each one ran, its checks included.
+  An owner's session that took the unit adds nothing to either, since wf does not see what it used.
   Steps already in the journal still replay.
   GitHub can refuse calls with most of the hourly budget left, so after a refusal no factory on the machine calls it for a minute, doubling to 8, or until a spent budget resets.
 - `hold` keeps lanes from claiming a unit none has started, until `go-on` or for the length given with `--for`, and everything started goes on and lands.

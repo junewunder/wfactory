@@ -135,9 +135,9 @@ impl Desk<'_, '_> {
             let stopped = ended.as_ref().err();
             preview.saw(fate_reached(&cx, stopped).unwrap_or_else(|| fate_of_end(stopped)));
         }
-        match (cx.handed_back.take(), cx.sessions_used_up) {
+        match (cx.handed_back.take(), cx.used_up) {
             (Some(back), _) => Err(back.stop()),
-            (None, Some(used_up)) => Err(Stop::SessionsUsedUp(used_up)),
+            (None, Some(used_up)) => Err(used_up.stop()),
             (None, None) => ended,
         }
     }
@@ -199,6 +199,7 @@ impl LanderSettled {
             Err(Stop::ClaimLost) => "lost",
             Err(Stop::Recalled) => "stopped",
             Err(Stop::SessionsUsedUp(_)) => "sessions_used_up",
+            Err(Stop::AllowanceUsedUp(used_up)) => used_up.outcome_name(),
             Err(_) => "put_back",
         }
     }
@@ -486,6 +487,7 @@ fn settle_after_stopping(
             Stop::ClaimLost
             | Stop::Recalled
             | Stop::SessionsUsedUp(_)
+            | Stop::AllowanceUsedUp(_)
             | Stop::Broken(Error::BringsBack { .. }),
         ) => None,
         _ => setup
@@ -556,7 +558,9 @@ fn settle_after_stopping(
                     .map_err(Error::from)
                     .and_then(|recorded| {
                         let (note, cause) = (refusal.describe(), stop.cause());
-                        if brings_back || matches!(stop, Stop::SessionsUsedUp(_)) {
+                        let used_up =
+                            matches!(stop, Stop::SessionsUsedUp(_) | Stop::AllowanceUsedUp(_));
+                        if brings_back || used_up {
                             tracker.escalate_landing(unit, candidate, &recorded, &note, cause, now)
                         } else {
                             tracker

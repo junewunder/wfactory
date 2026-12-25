@@ -287,6 +287,23 @@ impl Factory {
                 |most| most.map_or(Amount::NoLimit, Amount::Count),
             ),
             limit(
+                "max_tokens",
+                "tokens a unit's sessions and reviews may use before it is stuck",
+                &self.max_tokens,
+                |most| {
+                    most.map_or(Amount::NoLimit, |most| Amount::Tokens {
+                        tokens: most.tokens,
+                        cached_input_counts: most.cached_input == lane::CachedInput::Counts,
+                    })
+                },
+            ),
+            limit(
+                "max_session_time",
+                "time a unit's sessions and reviews may run, added up, before it is stuck",
+                &self.max_session_time,
+                |most| most.map_or(Amount::NoLimit, |most| Amount::Time(Time::from(most))),
+            ),
+            limit(
                 "max_refusals",
                 "refused landings of a unit before it is stuck",
                 &self.max_refusals,

@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod add_unit;
+mod allowance;
 mod already_passed;
 mod ask_owner;
 mod at_down;
@@ -152,6 +153,7 @@ use store::Store;
 use tracker::{CandidateId, Claim, Unit, UnitId};
 
 pub use crate::add_unit::LANDING_FILES_NO_UNITS;
+pub use crate::allowance::{AllowanceUsedUp, CachedInput, MaxTokens, SessionsUsedUp};
 pub use crate::already_passed::{EarlierPass, StackChecks, passed_before};
 pub use crate::ask_owner::{
     ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, answer_in_words, ask_owner, past_answers,
@@ -247,7 +249,7 @@ pub use crate::issues::{
     Listing, issue_in_output, issue_key, issue_of_key, parse_issue,
 };
 pub use crate::its_pull_request::{ItsPullRequest, PullRequestStands, its_pull_request};
-pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS, SessionsUsedUp};
+pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS};
 pub use crate::keeper::{
     CONFLICT_TAG, DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper,
     Kept, LANDER_SEAT, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, Launch, Member,
@@ -479,6 +481,8 @@ pub struct Settings {
     pub git_limit: Duration,
     pub max_attempts: u32,
     pub max_sessions: Option<u32>,
+    pub max_tokens: Option<MaxTokens>,
+    pub max_session_time: Option<SignedDuration>,
     pub max_refusals: u32,
     pub max_put_backs: u32,
     pub checks_run_again: u32,
@@ -520,6 +524,8 @@ impl Settings {
             git_limit: DEFAULT_GIT_LIMIT,
             max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
             max_sessions: None,
+            max_tokens: None,
+            max_session_time: None,
             max_refusals: tracker::DEFAULT_MAX_REFUSALS,
             max_put_backs: tracker::DEFAULT_MAX_PUT_BACKS,
             checks_run_again: DEFAULT_CHECKS_RUN_AGAIN,
@@ -645,6 +651,8 @@ pub enum Stop {
     CalledOff { why: String },
     #[error(transparent)]
     SessionsUsedUp(SessionsUsedUp),
+    #[error(transparent)]
+    AllowanceUsedUp(AllowanceUsedUp),
     #[error("the unit {on}: its lane let it go, and a lane resumes it when the wait is over")]
     Suspended { on: String },
     #[error("the wait was refused: {why}")]
@@ -742,7 +750,8 @@ pub struct Cx<'a> {
     handed_back: Option<crate::journal::HandedBack>,
     gave_up: Option<GaveUp>,
     named_cause: Option<String>,
-    sessions_used_up: Option<SessionsUsedUp>,
+    used_up: Option<allowance::UsedUp>,
+    session_used: Option<(i64, tracker::SessionUsed)>,
     started_gh: BTreeMap<jobs::JobId, Gh>,
     previewing: bool,
     previewed: Option<crate::preview::Reached>,
@@ -780,7 +789,8 @@ impl<'a> Cx<'a> {
             handed_back: None,
             gave_up: None,
             named_cause: None,
-            sessions_used_up: None,
+            used_up: None,
+            session_used: None,
             started_gh: BTreeMap::new(),
             previewing: false,
             previewed: None,
@@ -826,7 +836,8 @@ impl<'a> Cx<'a> {
             handed_back: None,
             gave_up: None,
             named_cause: None,
-            sessions_used_up: None,
+            used_up: None,
+            session_used: None,
             started_gh: BTreeMap::new(),
             previewing: false,
             previewed: None,

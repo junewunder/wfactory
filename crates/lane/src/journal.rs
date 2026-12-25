@@ -6,9 +6,9 @@ use serde_json::Value;
 
 use machines::unit::State;
 
+use crate::allowance::NextStep;
 use crate::divergence::{Divergence, bounded, divergence};
 use crate::kept_input::{Difference, Kept, listed};
-use crate::review::REVIEW_STEP;
 use crate::session::SESSION_STEP;
 use crate::{Cx, Error, Stop};
 
@@ -69,36 +69,6 @@ fn diverged_hint(journaled: &str, asked: &str, recorded: &Value, input: &Value) 
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "the unit has used {started} sessions and reviews since it was added or last requeued, and its factory allows {ceiling}: split the issue into smaller ones, or requeue the unit to allow {ceiling} more"
-)]
-pub struct SessionsUsedUp {
-    pub started: u32,
-    pub ceiling: u32,
-}
-
-const CONTINUES: &str = "continues";
-
-fn sessions_used_up(
-    conn: &rusqlite::Connection,
-    unit: tracker::UnitId,
-    kind: &str,
-    input: &Value,
-    ceiling: Option<u32>,
-) -> Result<Option<SessionsUsedUp>, Error> {
-    let counts = match kind {
-        SESSION_STEP => true,
-        REVIEW_STEP => input.get(CONTINUES).is_none(),
-        _ => false,
-    };
-    let Some(ceiling) = ceiling.filter(|_| counts) else {
-        return Ok(None);
-    };
-    let started = tracker::sessions_since_requeue(conn, unit)?;
-    Ok((started >= ceiling).then_some(SessionsUsedUp { started, ceiling }))
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct HandedBack {
     seq: u32,
@@ -132,8 +102,8 @@ impl Cx<'_> {
         if let Some(back) = &self.handed_back {
             return Err(back.stop());
         }
-        if let Some(used_up) = self.sessions_used_up {
-            return Err(Stop::SessionsUsedUp(used_up));
+        if let Some(used_up) = self.used_up {
+            return Err(used_up.stop());
         }
         if let Some(reached) = &self.previewed {
             return Err(reached.stop());
@@ -531,11 +501,16 @@ impl Cx<'_> {
         } else {
             refuse_unless_live(fence, change.sql(), unit, attempt)?;
         }
-        if let Some(used_up) =
-            sessions_used_up(change.sql(), unit, kind, input, self.settings.max_sessions)?
-        {
-            self.sessions_used_up = Some(used_up);
-            return Err(Stop::SessionsUsedUp(used_up));
+        let next = NextStep {
+            unit,
+            attempt,
+            seq,
+            kind,
+            input,
+        };
+        if let Some(used_up) = next.used_up(change.sql(), self.settings)? {
+            self.used_up = Some(used_up);
+            return Err(used_up.stop());
         }
         let id = insert_effect(
             change.sql(),
@@ -570,6 +545,9 @@ impl Cx<'_> {
                 params![result, now.as_millisecond(), effect],
             )
             .map_err(Error::from)?;
+        if let Some((_, used)) = self.session_used.filter(|(of, _)| *of == effect) {
+            tracker::keep_session_used(change.sql(), effect, &used).map_err(Error::from)?;
+        }
         change.commit().map_err(Error::from)?;
         Ok(())
     }

@@ -26,6 +26,12 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("branch", |f| f.remote("origin", "trunk")),
     ("max_attempts", |f| f.max_attempts(71)),
     ("max_sessions", |f| f.max_sessions(72)),
+    ("max_tokens", |f| {
+        f.max_tokens(90, lane::CachedInput::LeftOut)
+    }),
+    ("max_session_time", |f| {
+        f.max_session_time(SignedDuration::from_secs(91))
+    }),
     ("max_refusals", |f| f.max_refusals(73)),
     ("checks_run_again", |f| f.checks_run_again(74)),
     ("queue_cap", |f| f.queue_cap(75)),

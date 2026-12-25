@@ -18,6 +18,7 @@ impl crate::Stop {
             | Self::PayloadMisfit(_)
             | Self::CalledOff { .. }
             | Self::SessionsUsedUp(_)
+            | Self::AllowanceUsedUp(_)
             | Self::Suspended { .. }
             | Self::WaitRefused { .. }
             | Self::ChildRefused { .. }

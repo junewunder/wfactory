@@ -875,20 +875,28 @@ pub fn counted_attempts(conn: &Connection, unit: UnitId, attempt: u32) -> Result
     Ok(attempt.saturating_sub(u32::try_from(not).unwrap_or(u32::MAX)))
 }
 
+pub(crate) fn last_requeued_attempt(conn: &Connection, unit: UnitId) -> Result<u32, Error> {
+    Ok(conn.query_row(
+        "SELECT coalesce(max(json_extract(detail, '$.attempt')), 0) FROM transition
+         WHERE machine = 'unit' AND subject = ?1 AND event = 'requeue'",
+        params![unit.0],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn sessions_since_requeue(conn: &Connection, unit: UnitId) -> Result<u32, Error> {
     let started: i64 = conn.query_row(
         "SELECT count(*) FROM effect WHERE unit = ?1 AND kind IN ('session', 'review')
-         AND NOT (kind = 'review' AND json_extract(input, '$.continues') IS NOT NULL) AND attempt > (
-           SELECT coalesce(max(json_extract(detail, '$.attempt')), 0) FROM transition
-           WHERE machine = 'unit' AND subject = ?1 AND event = 'requeue'
-         ) AND NOT (kind = 'session' AND coalesce(json_extract(result, '$.lost_tools'), 0)) AND NOT EXISTS (
+         AND NOT (kind = 'review' AND json_extract(input, '$.continues') IS NOT NULL) AND attempt > ?4
+         AND NOT (kind = 'session' AND coalesce(json_extract(result, '$.lost_tools'), 0)) AND NOT EXISTS (
            SELECT 1 FROM (SELECT ?2 AS ended UNION ALL SELECT ?3)
            WHERE substr(coalesce(json_extract(result, '$.how'), json_extract(result, '$.why'), ''), 1, length(ended)) = ended
          )",
         params![
             unit.0,
             crate::PROGRAM_MISSING_ENDED,
-            format!("{}: {}", crate::USAGE_LIMIT_ENDED, crate::STILL_REFUSED)
+            format!("{}: {}", crate::USAGE_LIMIT_ENDED, crate::STILL_REFUSED),
+            last_requeued_attempt(conn, unit)?
         ],
         |row| row.get(0),
     )?;
