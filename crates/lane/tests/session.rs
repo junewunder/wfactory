@@ -396,6 +396,139 @@ fn the_candidate_commit_is_titled_by_the_unit_and_carries_the_report_as_its_body
     assert_eq!(message, format!("unit 1: fix the greeting\n\n{report}"));
 }
 
+fn title_of(harness: &Harness, commit: &str) -> String {
+    support::git(&harness.root, &["log", "-1", "--format=%s", commit])
+}
+
+fn wrote(file: &str, outcome: Submitted, report: &str) -> SessionPlan {
+    SessionPlan {
+        writes: vec![(String::from(file), String::from(file))],
+        ..SessionPlan::says(outcome, report)
+    }
+}
+
+#[test]
+fn each_later_commit_of_a_unit_is_titled_by_its_session_and_the_start_of_its_report() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    for (plan, title) in [
+        (
+            SessionPlan::says(Submitted::HandsBack, "Nothing written."),
+            "seed",
+        ),
+        (
+            wrote("a", Submitted::Done, "Wrote a."),
+            "unit 1: fix the greeting",
+        ),
+        (
+            wrote("b", Submitted::Done, "# Summary\n\nWrote b. Then more."),
+            "unit 1, attempt 1, session 3: Wrote b",
+        ),
+        (
+            wrote("c", Submitted::Done, "```\ncode\n```"),
+            "unit 1, attempt 1, session 4: fix the greeting",
+        ),
+        (
+            wrote("d", Submitted::HandsBack, "The network is down."),
+            "unit 1, attempt 1, session 5: The network is down",
+        ),
+    ] {
+        harness.plan(plan);
+        cx.session(&workspace, &ask("fix it")).unwrap();
+        assert_eq!(title_of(&harness, &harness.branch(1)), title);
+    }
+}
+
+const DIES_BEFORE_THE_RESULT: &str =
+    "CREATE TRIGGER dies_before_the_result BEFORE UPDATE OF result ON effect
+     BEGIN SELECT RAISE(ABORT, 'died before the result'); END";
+
+#[test]
+fn a_commit_step_that_runs_again_gives_the_same_title_and_no_second_commit() {
+    for (sessions, title) in [
+        (1, "unit 1: fix the greeting"),
+        (2, "unit 1, attempt 1, session 2: Wrote it"),
+    ] {
+        for commit_was_lost in [false, true] {
+            let harness = Harness::new();
+            let claim = harness.claim("fix the greeting");
+            let mut store = harness.store();
+            let mut setup = harness.setup(&mut store, &harness.worker);
+            let branch = harness.branch(1);
+            let on_the_branch = |args: &[&str]| support::git(&harness.root, args);
+            let mut cx = Cx::new(&mut setup, &claim);
+            let workspace = cx.workspace().unwrap();
+            for nth in 1..sessions {
+                harness.plan(wrote(&format!("{nth}"), Submitted::Done, "Wrote it."));
+                cx.session(&workspace, &ask("fix it")).unwrap();
+            }
+            harness.plan(wrote("last", Submitted::Done, "Wrote it."));
+            harness.sql().execute_batch(DIES_BEFORE_THE_RESULT).unwrap();
+            let died = cx.session(&workspace, &ask("fix it"));
+            assert!(died.is_err(), "{died:?}");
+            harness
+                .sql()
+                .execute_batch("DROP TRIGGER dies_before_the_result")
+                .unwrap();
+            let head = on_the_branch(&["rev-parse", &branch]);
+            assert_eq!(title_of(&harness, &branch), title);
+            if commit_was_lost {
+                support::git(&workspace.path, &["reset", "-q", "--soft", "HEAD~1"]);
+            }
+
+            let mut cx = Cx::new(&mut setup, &claim);
+            let workspace = cx.workspace().unwrap();
+            for _ in 0..sessions {
+                cx.session(&workspace, &ask("fix it")).unwrap();
+            }
+            assert_eq!(title_of(&harness, &branch), title);
+            let made = format!("{}..{branch}", workspace.base);
+            let count = on_the_branch(&["rev-list", "--count", &made]);
+            assert_eq!(count, sessions.to_string());
+            if !commit_was_lost {
+                assert_eq!(on_the_branch(&["rev-parse", &branch]), head);
+            }
+            assert_eq!(starts_of(&harness, "claude").len(), sessions);
+        }
+    }
+}
+
+#[test]
+fn a_later_attempt_names_itself_in_the_title_even_after_work_no_session_recorded() {
+    let harness = Harness::new();
+    let first = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        let workspace = Cx::new(&mut setup, &first).workspace().unwrap();
+        std::fs::write(workspace.path.join("half.txt"), "half").unwrap();
+    }
+    harness.clock.advance(SignedDuration::from_mins(31));
+    harness.expire();
+    let second = harness.claim_next("lane");
+    assert_eq!(second.attempt, 2);
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &second);
+    let workspace = cx.workspace().unwrap();
+    assert_eq!(
+        title_of(&harness, &workspace.head),
+        "unit 1: fix the greeting"
+    );
+    harness.plan(wrote("a", Submitted::Done, "Wrote a."));
+    let said = cx.session(&workspace, &ask("fix it")).unwrap();
+    let Said::Done { candidate, .. } = said else {
+        panic!("not done: {said:?}");
+    };
+    assert_eq!(
+        title_of(&harness, candidate.commit()),
+        "unit 1, attempt 2, session 1: Wrote a"
+    );
+}
+
 #[test]
 fn work_a_session_leaves_without_saying_done_is_committed_to_the_unit_branch_with_how_it_ended() {
     let cases = [

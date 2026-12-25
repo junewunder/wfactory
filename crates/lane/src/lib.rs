@@ -23,6 +23,7 @@ mod clean;
 mod clock;
 mod codex;
 mod command;
+mod commit_title;
 mod divergence;
 mod draft_close;
 mod entries;

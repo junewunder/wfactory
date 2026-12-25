@@ -12,6 +12,7 @@ use crate::call_refused::CallRefused;
 use crate::check::RunCheck;
 use crate::claude::{BASH_COMMAND_CHARS, PermissionMode, SHELL_TOOL, TOOL_INPUT_CHARS};
 use crate::command::Run;
+use crate::commit_title::first_title;
 use crate::env_files::secrets_near;
 use crate::findings::Finding;
 use crate::gather::{Gathered, read_first_section};
@@ -349,6 +350,13 @@ impl SaidRecord {
         }
     }
 
+    fn reported(&self) -> &str {
+        match self {
+            SaidRecord::Lost { .. } => "",
+            submitted => submitted.text(),
+        }
+    }
+
     fn ended_in_words(&self) -> String {
         match self.text() {
             "" => String::from(self.name()),
@@ -551,13 +559,8 @@ pub fn fresh_session_id(sessions_from: uuid::Uuid, effect: i64) -> String {
         .to_string()
 }
 
-pub fn left_work_message(
-    unit: tracker::UnitId,
-    title: &str,
-    attempt: u32,
-    how_it_ended: &str,
-) -> String {
-    format!("unit {unit}: {title}\n\nWork left by attempt {attempt}, {how_it_ended}.")
+pub fn left_work_message(commit_title: &str, attempt: u32, how_it_ended: &str) -> String {
+    format!("{commit_title}\n\nWork left by attempt {attempt}, {how_it_ended}.")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1188,11 +1191,12 @@ impl<'a> Cx<'a> {
             },
             Some((Submitted::Done, report, _)) => {
                 let git = self.git();
-                let message = format!("{}\n\n{report}", self.commit_subject());
+                let title = self.commit_title(workspace, in_flight.seq, &report)?;
+                let message = format!("{title}\n\n{report}");
                 let trees = self.hold_tree_while_claimed()?;
                 git.commit_all(&workspace.path, &message)
                     .map_err(Error::from)?;
-                self.number_what_a_session_left(&trees, &workspace.path)?;
+                self.number_what_a_session_left(&trees, &workspace.path, in_flight.seq)?;
                 let commit = git.head(&workspace.path).map_err(Error::from)?;
                 drop(trees);
                 SaidRecord::Done { commit, report }
@@ -1231,7 +1235,7 @@ impl<'a> Cx<'a> {
         let kept = match &said {
             SaidRecord::Done { .. } => None,
             _ if lost_tools => None,
-            left => self.keep_left_work(workspace, &left.ended_in_words())?,
+            left => self.keep_left_work(workspace, in_flight.seq, left)?,
         };
         let record = SessionRecord {
             said,
@@ -1705,16 +1709,21 @@ impl<'a> Cx<'a> {
     }
 
     pub(crate) fn commit_subject(&self) -> String {
-        format!("unit {}: {}", self.unit.id, self.unit.title)
+        first_title(self.unit.id, &self.unit.title)
     }
 
-    fn keep_left_work(&self, workspace: &Workspace, ended: &str) -> Result<Option<String>, Stop> {
+    fn keep_left_work(
+        &self,
+        workspace: &Workspace,
+        seq: u32,
+        left: &SaidRecord,
+    ) -> Result<Option<String>, Stop> {
         let git = self.git();
+        let title = self.commit_title(workspace, seq, left.reported())?;
         let message = left_work_message(
-            self.unit.id,
-            &self.unit.title,
+            &title,
             self.attempt,
-            &format!("whose session ended {ended}"),
+            &format!("whose session ended {}", left.ended_in_words()),
         );
         let trees = self.hold_tree_while_claimed()?;
         git.commit_all(&workspace.path, &message)

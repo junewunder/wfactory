@@ -8,6 +8,7 @@ use os::Os;
 use store::Store;
 use tracker::{Tracker, Unit, UnitId};
 
+use crate::commit_title::first_title;
 use crate::files_copy::FilesCopy;
 use crate::git::Git;
 use crate::keyed::{KEYED_DIR, KEYED_TREE, TreeLock, hold_tree};
@@ -234,7 +235,11 @@ fn commit_left_work(look: &Look, git: &Git<'_>, left: &LeftTree) -> Result<(), B
         return Ok(());
     }
     let title = look.unit(left.unit).map_or("", |unit| unit.title.as_str());
-    let message = left_work_message(left.unit, title, left.attempt, "whose claim ended");
+    let message = left_work_message(
+        &first_title(left.unit, title),
+        left.attempt,
+        "whose claim ended",
+    );
     git.commit_all(&left.path, &message).map_err(|error| {
         if error.is_a_lock_another_git_holds() {
             Because::ForNow(error.into())

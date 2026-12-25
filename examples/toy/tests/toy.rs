@@ -748,6 +748,22 @@ fn a_wrong_first_try_gets_the_findings_and_lands_on_the_second_session() {
         prompt.contains("The last try did not pass: the check tests failed"),
         "{prompt}"
     );
+    let titles = git(&toy.repo, &["log", "--format=%s", "origin/main"]);
+    let titles: Vec<&str> = titles
+        .lines()
+        .filter(|title| title.starts_with("unit 1"))
+        .collect();
+    let [later, first] = titles[..] else {
+        panic!("not two commits: {titles:?}");
+    };
+    assert_eq!(
+        first,
+        format!("unit 1: {}", unit["title"].as_str().unwrap())
+    );
+    assert!(
+        later.starts_with("unit 1, attempt 1, session 2: "),
+        "{later}"
+    );
     assert!(services_left(&toy).is_empty());
 }
 
