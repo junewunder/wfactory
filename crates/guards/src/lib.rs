@@ -10,6 +10,7 @@ pub mod heavy;
 mod in_time;
 pub mod kept;
 pub mod killing;
+pub mod lost_tests;
 pub mod no_verify;
 pub mod no_way_back;
 pub mod packs;
@@ -45,6 +46,7 @@ pub fn all() -> Vec<Guard> {
         switched_checkout::guard(),
         sent_secret::guard(),
         generated::guard(),
+        lost_tests::guard(),
         no_way_back::guard(),
         persons_settings::guard(),
     ]

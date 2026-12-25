@@ -210,12 +210,19 @@ impl FileRun {
         is_named_by_its_path.then(|| of(typed, Language::AsItsFirstLineSays))
     }
 
+    fn language_in(&self, text: &str) -> Option<Language> {
+        match self.language {
+            Language::AsItsFirstLineSays => language_of(text),
+            told => Some(told),
+        }
+    }
+
+    pub(super) fn is_in_shell(&self, text: &str) -> bool {
+        self.language_in(text) == Some(Language::Shell)
+    }
+
     pub(super) fn shell_text(&self, text: &str) -> Option<String> {
-        let language = match self.language {
-            Language::AsItsFirstLineSays => language_of(text)?,
-            told => told,
-        };
-        Some(match language {
+        Some(match self.language_in(text)? {
             Language::Python => shell_calls_of_python(text),
             Language::Shell | Language::AsItsFirstLineSays => text.to_owned(),
         })

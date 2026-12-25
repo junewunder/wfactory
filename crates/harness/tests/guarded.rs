@@ -275,6 +275,11 @@ fn recorded() -> Vec<Recorded> {
             Warns("--no-verify skips"),
         ),
         same(
+            "lost-tests",
+            |_| runs("cargo insta accept"),
+            Warns("accepts every changed snapshot at once"),
+        ),
+        same(
             "killing",
             |_| runs("pkill -f a-made-up-server-of-this-test"),
             Refuses("the shell that will run this call"),

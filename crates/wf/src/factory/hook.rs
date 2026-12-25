@@ -19,7 +19,7 @@ use crate::guard::refusals::Settled;
 use crate::guard::standing::{self, Standings as GuardStandings, Tried};
 use crate::guard::ways::{self, MainsCode, Ways};
 use crate::guard::{
-    self, Asked as AskedOf, Guard, Judging, LooksAfter, LooksAgain, Pack, ToLog, asked_calls,
+    self, Asked as AskedOf, Guard, Judging, LooksAgain, LooksBack, Pack, ToLog, asked_calls,
     watched_calls,
 };
 use crate::hook::branch_news::{self, BRANCH_NEWS, Work};
@@ -263,9 +263,15 @@ impl Factory {
         let to_look_in = StateDir::given_as(global.state_dir.as_deref());
         let ran_already = !self.guards().is_empty()
             && tools_heard::hears_of_a_call_only_after_it(&event, &to_look_in);
+        let is_over = matches!(event.moment, Moment::AfterTool { .. });
+        let is_compared = is_over
+            && self
+                .guards()
+                .iter()
+                .any(guard::Guard::compares_after_the_call);
         let input_of = event.input_judged(ran_already);
         let starts = matches!(event.moment, Moment::SessionStarts(_));
-        let (guard_standings, ways, ends_a_way) = (input_of.is_some() || starts)
+        let (guard_standings, ways, ends_a_way) = (input_of.is_some() || is_compared || starts)
             .then(|| to_look_in.find().ok())
             .flatten()
             .map(|state_dir| {
@@ -301,7 +307,7 @@ impl Factory {
             && guards
                 .iter()
                 .any(|held| held.guard.follows_commands.is_some());
-        let may_end_a_watched_call = matches!(event.moment, Moment::AfterTool { .. })
+        let may_end_a_watched_call = is_over
             && to_look_in
                 .find()
                 .is_ok_and(|state_dir| watched_calls::has_any(&state_dir, &event.session));
@@ -381,7 +387,7 @@ impl Factory {
             let told_at_the_start = start_text
                 .iter()
                 .map(|told| Answer::ForAgent(told.text.clone()));
-            let settled = if somebody_may_be_there && !ran_already {
+            let settled = if somebody_may_be_there && !is_over {
                 judged.settled(&event, state_dir, clock())
             } else {
                 Settled::default()
@@ -406,9 +412,9 @@ impl Factory {
                 .collect();
             let told = event.tell(&answers);
             let is_refused = event.is_refused_by(&answers);
-            let watched = judged.watched_call(is_refused && !ran_already, clock());
+            let watched = judged.watched_call(is_refused && !is_over, clock());
             if let Some(watched) = watched.as_ref().filter(|watched| watched.may_run()) {
-                if ran_already {
+                if is_over {
                     watched_calls::ended_already(&watched.id, &event);
                 } else {
                     watched_calls::begins(&watched.id, &event, state_dir, clock());
@@ -545,10 +551,9 @@ impl Factory {
             let state_dir = crate::logging::state_dir(given.as_deref())?;
             anyhow::Ok(surroundings(state_dir))
         };
-        if ran_already {
-            let look_after =
-                move |looks: LooksAfter, asked: &AskedOf<'_>| looks(asked, &surroundings()?.hand());
-            return Judging::of_a_call_that_ran(guards, event, look_after, limit);
+        if matches!(event.moment, Moment::AfterTool { .. }) {
+            let look_back = LooksBack::with_what_is_around(surroundings);
+            return Judging::of_a_call_that_ran(guards, (event, ran_already), look_back, limit);
         }
         let look_again =
             move |looks: LooksAgain, asked: &AskedOf<'_>| looks(asked, &surroundings()?.hand());

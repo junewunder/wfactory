@@ -30,6 +30,7 @@ pub struct RanIn {
     pub(crate) fed_by: Vec<RanIn>,
     pub given_on_its_input: Option<String>,
     pub variables: Variables,
+    pub shell_script_is_read_whole: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -284,6 +285,7 @@ struct Runs<'a> {
     simple: &'a Simple,
     ran: &'a Ran,
     typed: &'a str,
+    nth_found: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -521,6 +523,7 @@ impl<'s> Walk<'s> {
     ) -> Option<PathBuf> {
         let folder_before = || folder.map(Path::to_path_buf);
         let read = scope.read(simple);
+        let nth_found = walked.found.len();
         let its_folder = folder_before().filter(|_| !read.runs_in_another_folder);
         let home = read.home_the_call_sets().map(str::to_owned);
         if let Some(ran) = &read.ran {
@@ -547,6 +550,7 @@ impl<'s> Walk<'s> {
                     fed_by: Vec::new(),
                     given_on_its_input: read.input.text().map(str::to_owned),
                     variables,
+                    shell_script_is_read_whole: false,
                 },
                 itself_in_step: Some(nth),
                 exit: read.exit,
@@ -582,6 +586,7 @@ impl<'s> Walk<'s> {
             simple,
             ran: &ran,
             typed: &read.typed,
+            nth_found,
         };
         if let Some(LeftIn(there)) =
             self.held_with_its_input(runs, scope, its_folder, read.input, walked)
@@ -672,7 +677,7 @@ impl<'s> Walk<'s> {
 
     fn file_run_by(
         &self,
-        Runs { simple, ran, typed }: Runs<'_>,
+        runs: Runs<'_>,
         scope: &Scope,
         folder: Option<PathBuf>,
         walked: &mut Walked,
@@ -683,7 +688,7 @@ impl<'s> Walk<'s> {
         if !is_opened {
             return None;
         }
-        let run = FileRun::by(ran, typed)?;
+        let run = FileRun::by(runs.ran, runs.typed)?;
         let file = self.file_named(&run.word, folder.as_deref())?;
         if self.files_around.contains(&file) {
             return None;
@@ -694,8 +699,8 @@ impl<'s> Walk<'s> {
         {
             return None;
         }
-        let text = match self.text_to_follow(&file, walked) {
-            Ok(text) => text?,
+        let TextWritten { text, is_whole } = match self.text_to_follow(&file, walked) {
+            Ok(written) => written?,
             Err(why) => {
                 self.could_not_read(&file, why);
                 return None;
@@ -707,14 +712,17 @@ impl<'s> Walk<'s> {
             _ => text,
         };
         let in_shell = run.shell_text(&in_sight)?;
+        walked.found[runs.nth_found]
+            .ran_in
+            .shell_script_is_read_whole = is_whole && run.is_in_shell(&in_sight);
         walked.scripts.push(ScriptRun {
             file: file.path().to_path_buf(),
             lines,
             in_shell: in_shell.clone(),
         });
-        let mut inside = self.of_what_is_given_to(simple);
+        let mut inside = self.of_what_is_given_to(runs.simple);
         inside.files_around.push(file);
-        let left_in = inside.text(&in_shell, scope.given_to(simple), folder, walked);
+        let left_in = inside.text(&in_shell, scope.given_to(runs.simple), folder, walked);
         run.in_this_shell.then_some(LeftIn(left_in))
     }
 
@@ -728,7 +736,11 @@ impl<'s> Walk<'s> {
         FileNamed::by(word, folder, |file| self.sight.on_disk(file))
     }
 
-    fn text_to_follow(&self, file: &FileNamed, walked: &Walked) -> Result<Option<String>, NotRead> {
+    fn text_to_follow(
+        &self,
+        file: &FileNamed,
+        walked: &Walked,
+    ) -> Result<Option<TextWritten>, NotRead> {
         if walked.scripts.len() >= MOST_FILES_IN_A_CALL {
             return Err(NotRead::TooMany);
         }
@@ -756,7 +768,7 @@ impl<'s> Walk<'s> {
         if self.files_around.len() >= DEEPEST_FILE_READ {
             return Err(NotRead::TooDeep);
         }
-        Ok(Some(text))
+        Ok(Some(TextWritten { text, is_whole }))
     }
 
     fn keeps_a_text_written(
