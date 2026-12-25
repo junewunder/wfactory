@@ -11,9 +11,10 @@ use globset::{GlobBuilder, GlobMatcher};
 use regex::Regex;
 use wf::Hand;
 use wf::guard::{
-    Advice, Answer, Asked, ChangedFile, Example, Examples, Found, Guard, Pattern,
-    where_it_is_or_would_be,
+    Advice, AfterTheCall, Answer, Asked, ChangedFile, Example, Examples, Found, Guard, Pattern,
+    WhatRan, where_it_is_or_would_be,
 };
+use wf::hook::Moment;
 use wf::report::shell::files_written;
 
 use self::attributes::{Attribute, Marked};
@@ -106,6 +107,7 @@ pub fn guard_for<G: Generated>() -> Guard {
         },
         looks_again: Some(names_what_writes_it::<G>),
         follows_commands: None,
+        after_the_call: Some(AfterTheCall::Looks(says_what_writes_it::<G>)),
     }
 }
 
@@ -129,6 +131,29 @@ fn names_what_writes_it<G: Generated>(
     asked: &Asked<'_>,
     _: &Hand<'_, ()>,
 ) -> anyhow::Result<Option<Found>> {
+    Ok(what_writes_it::<G>(asked)?.map(|advice| Found {
+        answer: Answer::Refuse,
+        advice,
+    }))
+}
+
+fn says_what_writes_it<G: Generated>(
+    asked: &Asked<'_>,
+    _: &Hand<'_, ()>,
+) -> anyhow::Result<Option<WhatRan>> {
+    Ok(what_writes_it::<G>(asked)?.map(|advice| WhatRan {
+        happened: format!(
+            "This may have edited by hand what a program writes. {}",
+            advice.reason
+        ),
+        undo: String::from(
+            "If the file held no other changes, git restore -- FILE takes the edit back. Then write the file with its command.",
+        ),
+        next_time: advice.instead,
+    }))
+}
+
+fn what_writes_it<G: Generated>(asked: &Asked<'_>) -> anyhow::Result<Option<Advice>> {
     let rules = G::FILES
         .iter()
         .map(|files| Ok((matcher(files.glob)?, files.made)))
@@ -154,12 +179,9 @@ fn names_what_writes_it<G: Generated>(
         .map(|advice| advice.instead)
         .filter(|instead| said.insert(instead.clone()))
         .collect();
-    Ok(Some(Found {
-        answer: Answer::Refuse,
-        advice: Advice {
-            reason: reasons.join(" "),
-            instead: instead.join(" "),
-        },
+    Ok(Some(Advice {
+        reason: reasons.join(" "),
+        instead: instead.join(" "),
     }))
 }
 
@@ -192,8 +214,8 @@ fn advice_on(
                     "{name} is made from {source}, so an edit by hand is gone the next time it is made."
                 ),
                 instead: format!(
-                    "Edit {source}, and make {name} from it again. {}",
-                    what_passes(&name.to_string())
+                    "Edit {source}, and make {name} from it again.{}",
+                    what_passes(&name.to_string(), asked)
                 ),
             }),
         });
@@ -213,15 +235,15 @@ fn advice_on(
                 reason: format!(
                     "{name} is marked as generated, so an edit by hand is gone at the next generation. The mark is {line}."
                 ),
-                instead: how_to_find_what_writes(&name.to_string()),
+                instead: how_to_find_what_writes(&name.to_string(), asked),
             },
             Attribute::Vendored => Advice {
                 reason: format!(
                     "{name} is marked as a copy of another project's file, so an edit by hand is gone at the next copy. The mark is {line}."
                 ),
                 instead: format!(
-                    "Change it in the project it comes from, or change the code here that uses it. {} If {name} has to differ from its original, ask the person.",
-                    what_passes(&name.to_string())
+                    "Change it in the project it comes from, or change the code here that uses it.{} If {name} has to differ from its original, ask the person.",
+                    what_passes(&name.to_string(), asked)
                 ),
             },
         }));
@@ -230,20 +252,23 @@ fn advice_on(
         reason: format!(
             "{name} is generated, so an edit by hand is gone at the next generation. Its top says: `{said}`."
         ),
-        instead: how_to_find_what_writes(&name.to_string()),
+        instead: how_to_find_what_writes(&name.to_string(), asked),
     }))
 }
 
-fn how_to_find_what_writes(name: &str) -> String {
+fn how_to_find_what_writes(name: &str, asked: &Asked<'_>) -> String {
     format!(
-        "Find what writes {name}, change what it is made from, and run that. {} If nothing here writes it, ask the person.",
-        what_passes(name)
+        "Find what writes {name}, change what it is made from, and run that.{} If nothing here writes it, ask the person.",
+        what_passes(name, asked)
     )
 }
 
-fn what_passes(name: &str) -> String {
+fn what_passes(name: &str, asked: &Asked<'_>) -> String {
+    if matches!(asked.event().moment, Moment::AfterTool { .. }) {
+        return String::new();
+    }
     format!(
-        "A command that writes {name} itself passes. One that copies, patches or redirects into {name} is refused like this one until the factory names that whole command for it with `Made::By` (guards::generated), so do not try that again: ask for it to be named, or for this one call to be let through."
+        " A command that writes {name} itself passes. One that copies, patches or redirects into {name} is refused like this one until the factory names that whole command for it with `Made::By` (guards::generated), so do not try that again: ask for it to be named, or for this one call to be let through."
     )
 }
 
@@ -255,10 +280,10 @@ fn top_above(file: &Path, in_checkout: &Path) -> PathBuf {
 }
 
 fn is_edited_beside(command: &str, file: &Path, asked: &Asked<'_>) -> anyhow::Result<bool> {
-    let Some(call) = asked.command() else {
+    let Some(call) = asked.command_and_scripts() else {
         return Ok(true);
     };
-    let Some(rest) = without_the_command(call, command)? else {
+    let Some(rest) = without_the_command(&call, command)? else {
         return Ok(true);
     };
     let written = files_written(&rest, &asked.event().folder);
@@ -289,7 +314,7 @@ fn without_the_command(call: &str, command: &str) -> anyhow::Result<Option<Strin
     Ok((kept_to > 0).then(|| rest + &call[kept_to..]))
 }
 
-fn matcher(glob: &str) -> anyhow::Result<GlobMatcher> {
+pub(crate) fn matcher(glob: &str) -> anyhow::Result<GlobMatcher> {
     Ok(GlobBuilder::new(glob)
         .literal_separator(true)
         .build()

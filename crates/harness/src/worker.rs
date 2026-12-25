@@ -160,6 +160,7 @@ mod tests {
     use wf::{SessionStart, WorkerChoice};
 
     use super::*;
+    use crate::left_to_wf::tests::{WRITES, advised_push_to_a_fixture, is_let_through};
 
     fn command_line(choice: WorkerChoice) -> Vec<String> {
         command_line_of(&claude(), choice)
@@ -382,39 +383,8 @@ mod tests {
     fn writes_left_to_wf_and_whole_suite_runs_are_denied_and_nothing_near_them_is()
     -> wf::anyhow::Result<()> {
         let denied = rules("deny")?;
-        for (command, is_denied) in [
-            ("git push", true),
-            ("git push origin HEAD", true),
-            ("git -C . push", true),
-            ("git -C /work push origin HEAD", true),
-            ("git -c a.b=c push", true),
-            ("git --no-pager push --force", true),
-            ("gh pr create", true),
-            ("gh pr new", true),
-            ("gh pr edit 12 --title new", true),
-            ("gh pr merge 12", true),
-            ("gh pr close 12", true),
-            ("gh pr reopen 12", true),
-            ("gh pr comment 12 --body done", true),
-            ("gh pr review 12 --approve", true),
-            ("gh pr ready 12", true),
-            ("gh pr revert 12", true),
-            ("gh pr update-branch 12", true),
-            ("gh pr lock 12", true),
-            ("gh pr unlock 12", true),
-            ("gh issue create", true),
-            ("gh issue new", true),
-            ("gh issue edit 3 --add-label bug", true),
-            ("gh issue close 3", true),
-            ("gh issue reopen 3", true),
-            ("gh issue comment 3 --body done", true),
-            ("gh issue delete 3", true),
-            ("gh issue develop 3", true),
-            ("gh issue transfer 3 owner/other", true),
-            ("gh issue pin 3", true),
-            ("gh issue unpin 3", true),
-            ("gh issue lock 3", true),
-            ("gh issue unlock 3", true),
+        let left_to_wf = WRITES.map(|command| (command, true));
+        for (command, is_denied) in left_to_wf.into_iter().chain([
             ("cargo xtask check", true),
             ("cargo --locked xtask check", true),
             ("cargo test", true),
@@ -441,13 +411,37 @@ mod tests {
             ("cargo test --locked -p lane one_test", false),
             ("cargo test -p lane --all-targets", false),
             ("cargo test --all-features -p lane one_test", false),
-        ] {
+        ]) {
             let mut matched = false;
             for rule in &denied {
                 matched |= matches(rule, command)?;
             }
             assert_eq!(matched, is_denied, "{command}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn the_push_to_a_fixture_the_guard_advises_passes_the_guard_and_the_settings()
+    -> wf::anyhow::Result<()> {
+        let denied = rules("deny")?;
+        let is_denied = |call: &str| -> wf::anyhow::Result<bool> {
+            for command in call.split(" && ") {
+                for rule in &denied {
+                    if matches(rule, command)? {
+                        return Ok(true);
+                    }
+                }
+            }
+            Ok(false)
+        };
+        let advised = advised_push_to_a_fixture();
+        assert!(is_let_through(&advised), "{advised}");
+        assert!(!is_denied(&advised)?, "{advised}");
+        assert!(
+            is_denied("cd /tmp/x/clone && git push origin HEAD:main")?,
+            "The settings let a push typed in the shell through: say so in the advice of Write::Push"
+        );
         Ok(())
     }
 }

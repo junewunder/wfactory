@@ -69,14 +69,24 @@ fn begins_under_the_lock(
 pub fn ends(event: &Event, state_dir: &Path, now: Timestamp) {
     match ended_under_the_lock(event, state_dir, now) {
         Ok(Some((watched, end))) => {
-            let ended: &str = end.into();
-            tracing::info!(name: "guard.watched_call_ended", watched, session = event.session, ended, "guard.watched_call_ended");
+            log_end(&watched, event, end);
         }
         Ok(None) => {}
         Err(error) => {
             tracing::warn!(name: "guard.watched_call_not_kept", error = format!("{error:#}"), "guard.watched_call_not_kept");
         }
     }
+}
+
+pub fn ended_already(watched: &str, event: &Event) {
+    if let Moment::AfterTool { call, ended } = &event.moment {
+        log_end(watched, event, event.app.how_it_ended(call, ended));
+    }
+}
+
+fn log_end(watched: &str, event: &Event, end: CallEnd) {
+    let ended: &str = end.into();
+    tracing::info!(name: "guard.watched_call_ended", watched, session = event.session, ended, "guard.watched_call_ended");
 }
 
 fn ended_under_the_lock(

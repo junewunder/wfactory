@@ -47,7 +47,7 @@ pub const LIST: &[Rule] = &[
         sentence: "To run one test file, call start_job with test and a target such as -p lane --test check_runs.",
         held_by: HeldBy::Check {
             file: SHELL_HOOK,
-            message: "Nothing of this call has run: a heavy command in it cannot wait for memory in the shell.",
+            message: "A heavy command in this call cannot wait for memory in the shell.",
         },
     },
     Rule {
@@ -55,7 +55,7 @@ pub const LIST: &[Rule] = &[
         sentence: "For a build or Clippy of the workspace, call it with build or clippy.",
         held_by: HeldBy::Check {
             file: SHELL_HOOK,
-            message: "Nothing of this call has run: a heavy command in it cannot wait for memory in the shell.",
+            message: "A heavy command in this call cannot wait for memory in the shell.",
         },
     },
     Rule {
@@ -102,7 +102,7 @@ pub const LIST: &[Rule] = &[
         sentence: "Never run it or the whole test suite in the shell, where wf cannot make it wait for room.",
         held_by: HeldBy::Check {
             file: SHELL_HOOK,
-            message: "Nothing of this call has run: a heavy command in it cannot wait for memory in the shell.",
+            message: "A heavy command in this call cannot wait for memory in the shell.",
         },
     },
     Rule {
@@ -116,7 +116,7 @@ pub const LIST: &[Rule] = &[
         id: "wf-pushes-and-merges",
         sentence: "Leave pushes, issue and PR updates and merging to wf.",
         held_by: HeldBy::Nothing {
-            why: "No check of ours can. The worker's settings deny the usual spellings with no message that names the fix, and gh api or a script gets around them with the owner's sign-in. Only a branch rule on the host refuses every push.",
+            why: "No check of ours can. The guard left-to-wf refuses the spellings it can read in a call and names wf's part, and the worker's settings deny the usual ones behind it, but a script gets around both with the owner's sign-in. Only a branch rule on the host refuses every push.",
         },
     },
 ];

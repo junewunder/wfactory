@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::git::{GIT, GitWords};
 use super::options::{Options, Words, the_shell_changes};
+use super::reading::Sight;
 use super::reading::{Found, Opened, Place, Walked, walk_telling_its_folder};
 use super::scope::Input;
 use super::through::{FILLED_IN_LATER, only_passes_its_input_on};
@@ -13,6 +14,7 @@ use super::{Ran, interpreter_of_its_input, normal};
 use crate::hook::codex;
 use diff::{Applied, Strip};
 use script::Target;
+pub(super) use script::shell_calls_of_python;
 
 const DEVICES: &str = "/dev/";
 const MEMORY_THAT_HOLDS_FILES: &str = "/dev/shm/";
@@ -20,7 +22,7 @@ const NO_FILE: &str = "/dev/null";
 const STANDARD_INPUT: [&str; 2] = ["-", "/dev/stdin"];
 const ONLY_TELLS: [&str; 2] = ["--help", "--version"];
 const APPLIES_AN_ENVELOPE: [&str; 2] = [codex::PATCH, "applypatch"];
-const WHERE_THE_CALL_STARTS: &str = "/\u{1}";
+pub(super) const WHERE_THE_CALL_STARTS: &str = "/\u{1}";
 const IN_PLACE: &str = "in-place";
 const HOME: [&str; 3] = ["~", "$HOME", "${HOME}"];
 
@@ -237,9 +239,13 @@ pub struct FilesWritten {
 }
 
 pub fn files_written(command: &str, folder: &Path) -> FilesWritten {
+    files_written_seen(command, folder, Sight::of_the_call_alone())
+}
+
+pub(crate) fn files_written_seen(command: &str, folder: &Path, sight: Sight<'_>) -> FilesWritten {
     let Walked {
         found, mut opened, ..
-    } = walk_telling_its_folder(command, Path::new(WHERE_THE_CALL_STARTS));
+    } = walk_telling_its_folder(command, folder, sight);
     opened.sort_by_key(|opened| opened.before_the_command);
     let mut opened = opened.iter().peekable();
     let mut here = Writes::from(folder);

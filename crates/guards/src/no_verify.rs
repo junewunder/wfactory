@@ -1,4 +1,4 @@
-use wf::guard::{Advice, Answer, Asked, Example, Examples, Guard, Pattern};
+use wf::guard::{Advice, AfterTheCall, Answer, Asked, Example, Examples, Guard, Pattern, WhatRan};
 
 use crate::git_words::subcommand;
 
@@ -88,6 +88,15 @@ pub fn guard() -> Guard {
         },
         looks_again: None,
         follows_commands: None,
+        after_the_call: Some(AfterTheCall::Tells(WhatRan {
+            happened: String::from(
+                "--no-verify skipped the repository's git hooks, and with them the checks that find a mistake before others get it.",
+            ),
+            undo: String::from("Run the hooks now, and mend what they name in a new commit."),
+            next_time: String::from(
+                "Run git without it, and fix what a failing hook names. If a hook is itself broken, tell the person you work for before you skip it.",
+            ),
+        })),
     }
 }
 

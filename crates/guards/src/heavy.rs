@@ -6,10 +6,12 @@ use std::path::Path;
 use jobs::bytes_in_words;
 use os::{EarlierPeak, NoManager};
 use wf::Hand;
-use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
+use wf::guard::{
+    Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, WhatRan,
+};
 use wf::report::shell::Ran;
 
-use self::job_line::{behind_the_job_line, is_a_job_line};
+use self::job_line::{behind_the_job_line, is_a_job_line, sends_to_the_background};
 use self::known::{Known, Weighed, may_weigh_something, weighed};
 use crate::killing::shell_of_the_session;
 
@@ -76,6 +78,7 @@ pub fn guard<H: Heavy>() -> Guard {
         },
         looks_again: Some(weighs_it_by_earlier_runs::<H>),
         follows_commands: None,
+        after_the_call: Some(AfterTheCall::Looks(says_that_it_did_not_wait::<H>)),
     }
 }
 
@@ -162,6 +165,20 @@ fn weighs_it_by_earlier_runs<H: Heavy>(
     }))
 }
 
+fn says_that_it_did_not_wait<H: Heavy>(
+    asked: &Asked<'_>,
+    hand: &Hand<'_, ()>,
+) -> anyhow::Result<Option<WhatRan>> {
+    let found = weighs_it_by_earlier_runs::<H>(asked, hand)?;
+    Ok(found.map(|Found { advice, .. }| WhatRan {
+        happened: advice.reason,
+        undo: String::from(
+            "If it still runs, stop it and start it again as next time. If it has ended, there is nothing to undo.",
+        ),
+        next_time: advice.instead,
+    }))
+}
+
 fn runs_in_a_job(asked: &Asked<'_>) -> bool {
     let app = asked.event().app.session_process();
     [Some(std::process::id()), app.map(|process| process.pid)]
@@ -231,7 +248,13 @@ fn instead(
     }
     let command = asked.command().unwrap_or_default();
     let heavy: Vec<&Ran> = heavy.iter().map(|heavy| heavy.ran).collect();
-    let how = match behind_the_job_line(&line, command, &heavy, &shell_of_the_session()) {
+    let may_outlive_its_script = asked.goes_into_a_script()
+        && asked
+            .command_and_scripts()
+            .is_some_and(|text| sends_to_the_background(&text));
+    let offered = behind_the_job_line(&line, command, &heavy, &shell_of_the_session())
+        .filter(|_| !may_outlive_its_script);
+    let how = match offered {
         Some(offered) => format!(
             "Run this, which waits for room and then runs the same command in the same folder:\n{offered}"
         ),

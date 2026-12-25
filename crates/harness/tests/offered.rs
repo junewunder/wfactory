@@ -15,7 +15,7 @@ const NAMES_THE_SESSION_AROUND: [&str; 3] =
     ["T3CODE_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID"];
 const BUILD: &str = "cargo build --workspace --all-targets";
 const CLIPPY: &str = "cargo clippy --workspace --all-targets -- -D warnings";
-const SKIPS_THE_HOOKS: &str = "cd a && git push --no-verify";
+const SKIPS_THE_HOOKS: &str = "cd a && git commit --no-verify -m a";
 
 fn job(name: &str, command: &str) -> Value {
     let command: Vec<&str> = command.split(' ').collect();
@@ -407,7 +407,7 @@ fn a_session_someone_opened_is_told_the_tool_and_target_and_its_refusal_logs_no_
         format!("cd {tree} && cargo test -p lane --test pull_request_lands 2>&1 | tail -20");
     let said = refused_in(&state, None, &command);
     assert!(
-        said.starts_with("Nothing of this call has run")
+        said.contains("Nothing of this call has run")
             && said.contains("start_job (mcp__wf__start_job) with name test and target -p lane --test pull_request_lands,"),
         "{said}"
     );

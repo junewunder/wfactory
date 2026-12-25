@@ -33,14 +33,14 @@ impl App {
 }
 
 impl Event {
-    pub(crate) fn input_before_a_tool(&self) -> Option<(App, Result<(), String>)> {
-        match &self.moment {
-            Moment::BeforeTool(call) => {
-                let read = self.app.unread_in(call).map_or(Ok(()), Err);
-                Some((self.app, read))
-            }
-            _ => None,
-        }
+    pub(crate) fn input_judged(&self, ran_already: bool) -> Option<(App, Result<(), String>)> {
+        let call = match &self.moment {
+            Moment::BeforeTool(call) => call,
+            Moment::AfterTool { call, .. } if ran_already => call,
+            _ => return None,
+        };
+        let read = self.app.unread_in(call).map_or(Ok(()), Err);
+        Some((self.app, read))
     }
 }
 

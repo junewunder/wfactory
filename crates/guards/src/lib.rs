@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+pub mod default_branch;
 pub mod earlier_edits;
 pub mod forced_push;
 pub mod generated;
@@ -45,10 +46,32 @@ pub fn all() -> Vec<Guard> {
 
 #[cfg(test)]
 mod tests {
+    use wf::guard::Example;
+
     #[test]
     fn every_guard_here_is_whole_and_right_about_its_own_examples() {
         let mut guards = super::all();
         guards.push(super::switch_off::harness_source(&["harness/src/", "a.rs"]));
+        guards.push(super::default_branch::guard());
         assert_eq!(wf::guard::faults(&guards), [""; 0]);
+    }
+
+    #[test]
+    fn every_guard_here_says_the_same_of_a_command_and_of_a_script_that_holds_it() {
+        let mut differs = Vec::new();
+        for guard in super::all() {
+            let says = |command: &str| guard.matches_example(&Example::runs(command)).ok();
+            let (stopped, let_through) = (&guard.examples.stopped, &guard.examples.let_through);
+            for example in stopped.iter().chain(let_through) {
+                let Example::Runs(command) = example else {
+                    continue;
+                };
+                let in_a_script = format!("cat > a.sh <<'END'\n{command}\nEND\nbash a.sh");
+                if says(&in_a_script) != says(command) {
+                    differs.push(format!("{}: {command}", guard.name));
+                }
+            }
+        }
+        assert_eq!(differs, [""; 0]);
     }
 }

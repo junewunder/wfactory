@@ -114,6 +114,7 @@ enum Verdict, open
 enum WhenRedAtBase, open
 enum WordsFrom, open
 enum first_look::ChangedBefore, open
+enum guard::AfterTheCall, open
 enum guard::Answer, open
 enum guard::Example, open
 enum guard::InThePast, open
@@ -827,6 +828,8 @@ field first_look::WorkTree::repository: String
 field first_look::WorkTree::top: String
 field guard::Advice::instead: String
 field guard::Advice::reason: String
+field guard::AfterTheCall::Looks::0: guard::LooksAfter
+field guard::AfterTheCall::Tells::0: guard::WhatRan
 field guard::ChangedFile::file: &'a std::path::Path
 field guard::ChangedFile::in_checkout: Option<&'a std::path::Path>
 field guard::CommandLine::arguments_in_order: Vec<String>
@@ -841,6 +844,7 @@ field guard::Followed::is_refused: bool
 field guard::Found::advice: guard::Advice
 field guard::Found::answer: guard::Answer
 field guard::Guard::advice: guard::Advice
+field guard::Guard::after_the_call: Option<guard::AfterTheCall>
 field guard::Guard::answer: guard::Answer
 field guard::Guard::examples: guard::Examples
 field guard::Guard::follows_commands: Option<guard::FollowsCommands>
@@ -855,6 +859,9 @@ field guard::Pattern::Edits::0: Vec<String>
 field guard::Pattern::Runs::0: Vec<guard::CommandLine>
 field guard::Pattern::Where::0: fn(&guard::Asked<'_>) -> bool
 field guard::Pattern::Writes::0: Vec<String>
+field guard::WhatRan::happened: String
+field guard::WhatRan::next_time: String
+field guard::WhatRan::undo: String
 field hook::Answer::ForAgent::0: String
 field hook::Answer::ForBoth::agent: String
 field hook::Answer::ForBoth::person: String
@@ -2927,14 +2934,18 @@ fn first_look::WorkTree::git_folder(&self) -> anyhow::Result<std::path::PathBuf>
 fn first_look::anything_was_changed_before<S>(&Hand<'_, S>, hook::App, &str) -> anyhow::Result<bool>
 fn first_look::changed_before<S>(&Hand<'_, S>, hook::App, &str, &std::path::Path) -> anyhow::Result<first_look::ChangedBefore>
 fn first_look::changed_before_each<S, P: AsRef<std::path::Path>>(&Hand<'_, S>, hook::App, &str, &[P]) -> anyhow::Result<Vec<first_look::ChangedBefore>>
+fn first_look::was_changed_when_the_session_began<S, P: AsRef<std::path::Path>>(&Hand<'_, S>, hook::App, &str, &[P]) -> anyhow::Result<Vec<bool>>
 fn first_look::work_tree_holding(&std::path::Path) -> Option<(first_look::WorkTree, std::path::PathBuf)>
 fn github_repository::github_repository(&std::path::Path) -> Result<String, String>
 fn guard::Asked::call(&self) -> &hook::Call, in impl<'a> guard::Asked<'a>
 fn guard::Asked::changed_files(&self) -> Vec<guard::ChangedFile<'_>>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::command(&self) -> Option<&str>, in impl<'a> guard::Asked<'a>
+fn guard::Asked::command_and_scripts(&self) -> Option<String>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_files(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_paths_in_checkout(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::event(&self) -> &hook::Event, in impl<'a> guard::Asked<'a>
+fn guard::Asked::goes_into_a_script(&self) -> bool, in impl<'a> guard::Asked<'a>
+fn guard::Asked::is_only_to_find_the_line(&self) -> bool, in impl<'a> guard::Asked<'a>
 fn guard::Asked::loops(&self) -> Vec<report::shell::Loop>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran(&self) -> &[report::shell::Ran], in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl<'a> guard::Asked<'a>
@@ -2947,6 +2958,7 @@ fn guard::CheckoutsThen::new(impl IntoIterator<Item = std::path::PathBuf>, impl 
 fn guard::CommandLine::new(&str, &[&str]) -> guard::CommandLine, in impl guard::CommandLine
 fn guard::Example::edits(&str) -> guard::Example, in impl guard::Example
 fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
+fn guard::Followed::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl guard::Followed<'_>
 fn guard::Guard::matches_example(&self, &guard::Example) -> anyhow::Result<bool>, in impl guard::Guard
 fn guard::Guard::on_a_past_call(&self, &hook::Event, &guard::CheckoutsThen) -> anyhow::Result<guard::InThePast>, in impl guard::Guard
 fn guard::faults(&[guard::Guard]) -> Vec<String>
@@ -3173,6 +3185,7 @@ fn report::shell::SubmitCommand::runs(&self, &report::shell::Pipeline) -> bool, 
 fn report::shell::assigned_by(&str) -> Option<(&str, &str)>
 fn report::shell::everything_ran(&[report::shell::Pipeline], report::shell::Variables) -> Vec<report::shell::Ran>
 fn report::shell::everything_ran_from(&str, &std::path::Path) -> Vec<report::shell::RanIn>
+fn report::shell::everything_ran_in_the_past_with_folders_as_named(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::everything_ran_with_folders_as_named(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::files_written(&str, &std::path::Path) -> report::shell::FilesWritten
 fn report::shell::git::GitWords::of(&[String]) -> report::shell::git::GitWords<'_>, in impl report::shell::git::GitWords<'_>
@@ -3431,6 +3444,7 @@ impl Clone for executable::ExecutableUnknown
 impl Clone for first_look::ChangedBefore
 impl Clone for first_look::WorkTree
 impl Clone for guard::Advice
+impl Clone for guard::AfterTheCall
 impl Clone for guard::Answer
 impl Clone for guard::ChangedFile
 impl Clone for guard::CheckoutsThen
@@ -3444,6 +3458,7 @@ impl Clone for guard::InThePast
 impl Clone for guard::KeptRefusals
 impl Clone for guard::Pack
 impl Clone for guard::Pattern
+impl Clone for guard::WhatRan
 impl Clone for hook::Answer
 impl Clone for hook::App
 impl Clone for hook::Call
@@ -4025,6 +4040,7 @@ impl Eq for guard::Examples
 impl Eq for guard::Found
 impl Eq for guard::InThePast
 impl Eq for guard::KeptRefusals
+impl Eq for guard::WhatRan
 impl Eq for hook::Answer
 impl Eq for hook::App
 impl Eq for hook::Limits
@@ -4500,6 +4516,7 @@ impl PartialEq for guard::Examples
 impl PartialEq for guard::Found
 impl PartialEq for guard::InThePast
 impl PartialEq for guard::KeptRefusals
+impl PartialEq for guard::WhatRan
 impl PartialEq for hook::Answer
 impl PartialEq for hook::App
 impl PartialEq for hook::Call
@@ -5280,6 +5297,7 @@ impl std::fmt::Debug for executable::ExecutableUnknown
 impl std::fmt::Debug for first_look::ChangedBefore
 impl std::fmt::Debug for first_look::WorkTree
 impl std::fmt::Debug for guard::Advice
+impl std::fmt::Debug for guard::AfterTheCall
 impl std::fmt::Debug for guard::Answer
 impl std::fmt::Debug for guard::ChangedFile
 impl std::fmt::Debug for guard::CheckoutsThen
@@ -5293,6 +5311,7 @@ impl std::fmt::Debug for guard::InThePast
 impl std::fmt::Debug for guard::KeptRefusals
 impl std::fmt::Debug for guard::Pack
 impl std::fmt::Debug for guard::Pattern
+impl std::fmt::Debug for guard::WhatRan
 impl std::fmt::Debug for hook::Answer
 impl std::fmt::Debug for hook::App
 impl std::fmt::Debug for hook::Call
@@ -5888,6 +5907,7 @@ struct guard::Found, open
 struct guard::Guard, open
 struct guard::KeptRefusals, open
 struct guard::Pack, open
+struct guard::WhatRan, open
 struct hook::Call, open
 struct hook::Event, open
 struct hook::KeptForSession, open
@@ -6137,6 +6157,7 @@ type Program = fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>
 type ResolveFn = fn(&std::path::Path, &[String]) -> Result<(), String>
 type ScopeOf = fn(&Unit) -> String
 type guard::FollowsCommands = fn(&guard::Followed<'_>, &Hand<'_, ()>) -> anyhow::Result<Vec<guard::ToLog>>
+type guard::LooksAfter = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::WhatRan>>
 type guard::LooksAgain = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Found>>
 type guard::ToLog = Box<dyn FnOnce()>
 type hook::Concerns = fn(&hook::Event, &hook::StateDir) -> bool
@@ -6446,6 +6467,8 @@ variant first_look::ChangedBefore::AndSince, open
 variant first_look::ChangedBefore::AndUntouchedSince, open
 variant first_look::ChangedBefore::No, open
 variant first_look::ChangedBefore::NotKnown, open
+variant guard::AfterTheCall::Looks(), open
+variant guard::AfterTheCall::Tells(), open
 variant guard::Answer::Refuse, open
 variant guard::Answer::RefuseOnce, open
 variant guard::Answer::Warn, open

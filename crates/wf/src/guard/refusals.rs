@@ -19,7 +19,6 @@ pub const HOLDS_FOR: SignedDuration = SignedDuration::from_mins(30);
 const NAMED_AFTER_ITS_END_FOR: SignedDuration = SignedDuration::from_hours(24);
 const LETTERS: &[u8; 31] = b"abcdefghjkmnpqrstuvwxyz23456789";
 const LETTERS_IN_A_CODE: usize = 5;
-const LETTERS_OF_A_CALL_SHOWN: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refusal {
@@ -83,13 +82,7 @@ impl Refusal {
         let Some(words) = &self.words else {
             return String::from("a call of a session forgotten on request");
         };
-        let mut lines = words.trim().lines();
-        let first = lines.next().unwrap_or_default();
-        let mut short: String = first.chars().take(LETTERS_OF_A_CALL_SHOWN).collect();
-        if short.len() < first.len() || lines.next().is_some() {
-            short.push('…');
-        }
-        short
+        super::in_short(words)
     }
 
     pub fn guards_in_words(&self) -> String {

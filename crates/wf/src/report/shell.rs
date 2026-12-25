@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
 
+mod escapes;
 mod exit;
+mod files_run;
 pub mod git;
 mod loops;
 mod options;
@@ -16,23 +18,21 @@ mod through;
 mod written;
 
 pub use exit::{ToldByExit, told_by_exit};
+pub(crate) use files_run::{FilesRun, ScriptRun, Scripts, UpTo};
 pub use loops::{Asks, Called, GoesOn, Loop};
 pub use places::{Placed, is_complete, placed, words_that_run};
 pub(crate) use public::normal;
 pub use public::{PublicCommand, PublicShell};
 pub use readers::only_reads;
-pub(crate) use reading::read_command_in_the_past;
 pub use reading::{
     Place, RanIn, Reading, Unread, WHERE_THE_CHECKOUT_BEGINS, WhyUnread, everything_ran,
-    everything_ran_from, everything_ran_with_folders_as_named, in_the_checkout_around,
-    read_command,
+    everything_ran_from, everything_ran_in_the_past_with_folders_as_named,
+    everything_ran_with_folders_as_named, in_the_checkout_around, read_command,
 };
-pub(crate) use reading::{
-    everything_ran_in_the_past, everything_ran_in_the_past_from,
-    everything_ran_in_the_past_with_folders_as_named,
-};
+pub(crate) use reading::{Sight, ran_here, read_through, was_there};
 use scope::Item;
 pub use scope::{Ran, Scope, Set, Variables, assigned_by, program_named};
+pub(crate) use written::files_written_seen;
 pub use written::{FilesWritten, files_written};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -370,23 +370,18 @@ impl Lexer {
     }
 
     fn take_dollar_quoted(&mut self) {
-        self.at += 2;
-        self.word().quoted = true;
-        while let Some(c) = self.peek(0) {
-            self.at += 1;
-            match c {
-                '\'' => return,
-                '\\' => {
-                    self.word().text.push('\\');
-                    if let Some(escaped) = self.peek(0) {
-                        self.at += 1;
-                        self.word().text.push(escaped);
-                    }
-                }
-                c => self.word().text.push(c),
-            }
+        let start = self.at + 2;
+        let mut end = start;
+        while let Some(c) = self.chars.get(end).filter(|c| **c != '\'') {
+            end += if *c == '\\' { 2 } else { 1 };
         }
-        self.is_cut_off = true;
+        self.is_cut_off |= end >= self.chars.len();
+        end = end.min(self.chars.len());
+        let text = escapes::decoded(&self.chars[start..end]);
+        self.at = (end + 1).min(self.chars.len());
+        let word = self.word();
+        word.text.push_str(&text);
+        word.quoted = true;
     }
 
     fn take_backticks(&mut self) {
