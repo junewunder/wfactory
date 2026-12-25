@@ -93,6 +93,7 @@ pub fn guard() -> Guard {
             .collect(),
         },
         looks_again: Some(names_what_it_changes),
+        follows_commands: None,
     }
 }
 
@@ -130,6 +131,7 @@ pub fn harness_source(paths_in_the_checkout: &[&str]) -> Guard {
                 .collect(),
         },
         looks_again: None,
+        follows_commands: None,
     }
 }
 

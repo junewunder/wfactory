@@ -173,7 +173,7 @@ impl<'g> Tried<'g> {
 
     pub fn human(&self, around: &Around<'_>) -> String {
         let answers = match self.guard.answer {
-            Answer::Refuse => "would have stopped",
+            Answer::Refuse | Answer::RefuseOnce => "would have stopped",
             Answer::Warn => "would have warned about",
         };
         let mut lines = vec![

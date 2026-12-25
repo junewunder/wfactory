@@ -15,6 +15,7 @@ jiff.workspace = true
 jobs.workspace = true
 lane.workspace = true
 logdb.workspace = true
+machines.workspace = true
 os.workspace = true
 proof.workspace = true
 regex.workspace = true

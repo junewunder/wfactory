@@ -87,6 +87,7 @@ pub fn guard() -> Guard {
             .into(),
         },
         looks_again: None,
+        follows_commands: None,
     }
 }
 

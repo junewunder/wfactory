@@ -811,11 +811,15 @@ field guard::Example::Edits::0: std::path::PathBuf
 field guard::Example::Runs::0: String
 field guard::Examples::let_through: Vec<guard::Example>
 field guard::Examples::stopped: Vec<guard::Example>
+field guard::Followed::event: &'a hook::Event
+field guard::Followed::has_spoken: bool
+field guard::Followed::is_refused: bool
 field guard::Found::advice: guard::Advice
 field guard::Found::answer: guard::Answer
 field guard::Guard::advice: guard::Advice
 field guard::Guard::answer: guard::Answer
 field guard::Guard::examples: guard::Examples
+field guard::Guard::follows_commands: Option<guard::FollowsCommands>
 field guard::Guard::looks_again: Option<guard::LooksAgain>
 field guard::Guard::name: String
 field guard::Guard::stops: guard::Pattern
@@ -845,6 +849,8 @@ field hook::Event::step: Option<hook::Step>
 field hook::Event::subagent: Option<String>
 field hook::Handler::WithStore::0: fn(&hook::Event, &mut Hand<'_>) -> anyhow::Result<hook::Answer>
 field hook::Handler::WithoutStore::0: fn(&hook::Event, &Hand<'_, ()>) -> anyhow::Result<hook::Answer>
+field hook::KeptForSession::dir: std::path::PathBuf
+field hook::KeptForSession::file: std::path::PathBuf
 field hook::Limits::after_tool: jiff::SignedDuration
 field hook::Limits::before_tool: jiff::SignedDuration
 field hook::Limits::prompt_sent: jiff::SignedDuration
@@ -2919,6 +2925,11 @@ fn hook::App::read_file(self, &hook::Call) -> Option<&std::path::Path>, in impl 
 fn hook::App::removed_files(self, &hook::Call) -> Vec<&std::path::Path>, in impl hook::App
 fn hook::App::session_process(self) -> Option<os::process::Process>, in impl hook::App
 fn hook::App::shell_command(self, &hook::Call) -> Option<&str>, in impl hook::App
+fn hook::KeptForSession::in_folder(&std::path::Path, &str, &str) -> hook::KeptForSession, in impl hook::KeptForSession
+fn hook::KeptForSession::lock(&self) -> anyhow::Result<std::fs::File>, in impl hook::KeptForSession
+fn hook::KeptForSession::read<T: Default + serde::de::DeserializeOwned>(&self) -> anyhow::Result<T>, in impl hook::KeptForSession
+fn hook::KeptForSession::remove(&self, jiff::Timestamp) -> anyhow::Result<()>, in impl hook::KeptForSession
+fn hook::KeptForSession::write(&self, &impl serde::Serialize, jiff::Timestamp) -> anyhow::Result<()>, in impl hook::KeptForSession
 fn hook::StateDir::find(&self) -> anyhow::Result<std::path::PathBuf>, in impl hook::StateDir
 fn hook::sent_by_a_program(&str) -> bool
 fn issue_in_output(&str, &str) -> Result<Issue, lane::error::Error>
@@ -3133,6 +3144,7 @@ fn report::shell::git::GitWords::searches_files(&self) -> bool, in impl report::
 fn report::shell::git::GitWords::without_text_it_only_handles(&self) -> Vec<String>, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::is_read_only(&[String]) -> bool
 fn report::shell::git::what_git_would_do(&report::shell::Ran, &std::path::Path) -> anyhow::Result<Option<report::shell::git::GitCall>>
+fn report::shell::git::with_home(&[String], Option<&std::path::Path>) -> Vec<String>
 fn report::shell::in_the_checkout_around(&std::path::Path, &str) -> Option<std::path::PathBuf>
 fn report::shell::is_complete(&str) -> bool
 fn report::shell::normalize_code(&str, &str) -> String
@@ -3382,6 +3394,7 @@ impl Clone for guard::CheckoutsThen
 impl Clone for guard::CommandLine
 impl Clone for guard::Example
 impl Clone for guard::Examples
+impl Clone for guard::Followed
 impl Clone for guard::Found
 impl Clone for guard::Guard
 impl Clone for guard::InThePast
@@ -3699,6 +3712,7 @@ impl Copy for UnitState
 impl Copy for WordsFrom
 impl Copy for first_look::ChangedBefore
 impl Copy for guard::Answer
+impl Copy for guard::Followed
 impl Copy for guard::InThePast
 impl Copy for hook::App
 impl Copy for hook::Handler
@@ -5203,6 +5217,7 @@ impl std::fmt::Debug for guard::CheckoutsThen
 impl std::fmt::Debug for guard::CommandLine
 impl std::fmt::Debug for guard::Example
 impl std::fmt::Debug for guard::Examples
+impl std::fmt::Debug for guard::Followed
 impl std::fmt::Debug for guard::Found
 impl std::fmt::Debug for guard::Guard
 impl std::fmt::Debug for guard::InThePast
@@ -5791,12 +5806,14 @@ struct guard::Asked<'a>
 struct guard::CheckoutsThen
 struct guard::CommandLine, open
 struct guard::Examples, open
+struct guard::Followed<'a>, open
 struct guard::Found, open
 struct guard::Guard, open
 struct guard::KeptRefusals, open
 struct guard::Pack, open
 struct hook::Call, open
 struct hook::Event, open
+struct hook::KeptForSession, open
 struct hook::Limits, open
 struct hook::StateDir
 struct hook::Step, open
@@ -6042,7 +6059,9 @@ type ProbeFn = fn(&str) -> Result<Option<String>, String>
 type Program = fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>
 type ResolveFn = fn(&std::path::Path, &[String]) -> Result<(), String>
 type ScopeOf = fn(&Unit) -> String
+type guard::FollowsCommands = fn(&guard::Followed<'_>, &Hand<'_, ()>) -> anyhow::Result<Vec<guard::ToLog>>
 type guard::LooksAgain = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Found>>
+type guard::ToLog = Box<dyn FnOnce()>
 type hook::Concerns = fn(&hook::Event, &hook::StateDir) -> bool
 type lane::NamedWorkers = std::collections::BTreeMap<String, std::sync::Arc<dyn Worker + Send + Sync>>, unnamed
 type lane::lander::Landing = Result<Result<Landed, Refusal>, Stop>, unnamed
@@ -6344,6 +6363,7 @@ variant first_look::ChangedBefore::AndUntouchedSince, open
 variant first_look::ChangedBefore::No, open
 variant first_look::ChangedBefore::NotKnown, open
 variant guard::Answer::Refuse, open
+variant guard::Answer::RefuseOnce, open
 variant guard::Answer::Warn, open
 variant guard::Example::Edits(), open
 variant guard::Example::Runs(), open

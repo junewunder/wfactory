@@ -135,6 +135,7 @@ pub fn guard() -> Guard {
             .into(),
         },
         looks_again: Some(looks_at_the_entries),
+        follows_commands: None,
     }
 }
 

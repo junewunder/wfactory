@@ -18,6 +18,7 @@ fn guard(name: &str, answer: Answer, stops: Pattern) -> Guard {
             let_through: vec![Example::runs("fold --dry")],
         },
         looks_again: None,
+        follows_commands: None,
     }
 }
 
@@ -308,6 +309,7 @@ fn a_softened_guard_says_that_the_call_goes_through_only_where_it_would_refuse()
     let call = || Example::runs("fold --wet").event();
     for (answer, before) in [
         (Answer::Refuse, format!("{SOFTENED} ")),
+        (Answer::RefuseOnce, format!("{SOFTENED} ")),
         (Answer::Warn, String::new()),
     ] {
         let softened = held(&[guard("g", answer, runs("fold", &[]))], true);
@@ -316,6 +318,21 @@ fn a_softened_guard_says_that_the_call_goes_through_only_where_it_would_refuse()
             hook::Answer::ForAgent(format!("{before}g forbids it. Do as g says."))
         );
     }
+}
+
+#[test]
+fn a_refusal_that_holds_once_says_so_and_needs_no_person_to_allow_it() {
+    let state_dir = tempfile::tempdir().unwrap();
+    let event = Example::runs("fold --wet").event();
+    let once = guard("once", Answer::RefuseOnce, runs("fold", &[]));
+    let guards = held(&[once], false);
+    let judged = judged(&guards, event.clone());
+    let settled = judged.settled(&event, state_dir.path(), crate::now());
+    assert_eq!(settled, Settled::default());
+    assert_eq!(
+        judged.answer(&settled, "f"),
+        hook::Answer::Refusal(format!("once forbids it. Do as once says. {PASSES_AGAIN}"))
+    );
 }
 
 #[test]

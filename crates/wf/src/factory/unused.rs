@@ -291,6 +291,7 @@ mod tests {
                 },
                 examples: crate::guard::Examples::default(),
                 looks_again: None,
+                follows_commands: None,
             })
         }),
         ("hook_limits", |f| {

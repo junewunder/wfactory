@@ -34,8 +34,20 @@ pub use crate::install::{HOOK_LAUNCHER, HOOK_LAUNCHER_MARK, where_it_is_or_would
 pub(crate) const FIRED_EVENT: &str = "guard.fired";
 const SOFTENED: &str =
     "The call goes through: this guard would refuse it, but the factory has it only warn.";
+const PASSES_AGAIN: &str = "Sent again, the same call passes.";
 pub(crate) const ALLOWS_ITSELF: &str = "allows-itself";
 const GIT_FOUND_NO_REPOSITORY: &str = "not a git repository";
+
+pub type FollowsCommands = fn(&Followed<'_>, &Hand<'_, ()>) -> anyhow::Result<Vec<ToLog>>;
+
+pub type ToLog = Box<dyn FnOnce()>;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Followed<'a> {
+    pub event: &'a Event,
+    pub has_spoken: bool,
+    pub is_refused: bool,
+}
 
 pub type LooksAgain = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<Found>>;
 
@@ -47,6 +59,7 @@ pub struct Guard {
     pub advice: Advice,
     pub examples: Examples,
     pub looks_again: Option<LooksAgain>,
+    pub follows_commands: Option<FollowsCommands>,
 }
 
 #[derive(Debug, Clone)]
@@ -67,7 +80,17 @@ pub struct CommandLine {
 #[strum(serialize_all = "snake_case")]
 pub enum Answer {
     Refuse,
+    RefuseOnce,
     Warn,
+}
+
+impl Answer {
+    fn refuses(self) -> bool {
+        match self {
+            Answer::Refuse | Answer::RefuseOnce => true,
+            Answer::Warn => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -370,13 +393,15 @@ struct Fired<'g> {
 
 impl Fired<'_> {
     fn refuses(&self) -> bool {
-        self.found.answer == Answer::Refuse
+        self.found.answer.refuses()
     }
 
     fn words(&self, call_goes_through: bool) -> String {
         let Advice { reason, instead } = &self.found.advice;
         if self.would_refuse_unsoftened && call_goes_through {
             format!("{SOFTENED} {reason} {instead}")
+        } else if self.found.answer == Answer::RefuseOnce {
+            format!("{reason} {instead} {PASSES_AGAIN}")
         } else {
             format!("{reason} {instead}")
         }
@@ -439,6 +464,7 @@ pub(crate) fn that_only_a_person_allows(programs: &[&str]) -> Guard {
             ]),
         },
         looks_again: None,
+        follows_commands: None,
     }
 }
 
@@ -502,7 +528,7 @@ impl<'g> Judging<'g> {
             match said.answer {
                 Ok(None) => {}
                 Ok(Some(mut found)) => {
-                    let would_refuse_unsoftened = *softened && found.answer == Answer::Refuse;
+                    let would_refuse_unsoftened = *softened && found.answer.refuses();
                     if would_refuse_unsoftened {
                         found.answer = Answer::Warn;
                     }
@@ -558,7 +584,7 @@ impl Judged<'_> {
         let refused_by = self
             .fired
             .iter()
-            .filter(|fired| fired.refuses())
+            .filter(|fired| fired.found.answer == Answer::Refuse)
             .map(|fired| fired.guard.name.clone())
             .collect();
         let call = RefusedCall {
@@ -637,6 +663,42 @@ impl Judged<'_> {
             );
         }
     }
+}
+
+pub(crate) fn follow_commands(
+    guards: &[InForce],
+    judged: &Judged<'_>,
+    (event, is_refused): (&Event, bool),
+    hand: &Hand<'_, ()>,
+) -> Vec<ToLog> {
+    let mut to_log = Vec::new();
+    if !event.is_about_a_command() || !hand.state_dir().exists() {
+        return to_log;
+    }
+    for InForce { guard, .. } in guards {
+        let Some(follows) = guard.follows_commands else {
+            continue;
+        };
+        let has_spoken = judged
+            .fired
+            .iter()
+            .any(|fired| fired.guard.name == guard.name);
+        let followed = Followed {
+            event,
+            has_spoken,
+            is_refused,
+        };
+        match unless_it_panics(|| follows(&followed, hand)) {
+            Ok(more) => to_log.extend(more),
+            Err(error) => {
+                let guard = guard.name.clone();
+                to_log.push(Box::new(move || {
+                    tracing::warn!(name: "guard.not_followed", guard, error = format!("{error:#}"), "guard.not_followed");
+                }));
+            }
+        }
+    }
+    to_log
 }
 
 impl Guard {

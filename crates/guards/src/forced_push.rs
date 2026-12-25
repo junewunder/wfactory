@@ -64,6 +64,7 @@ fn guard_that(reason: &str, looks_again: LooksAgain) -> Guard {
             .into(),
         },
         looks_again: Some(looks_again),
+        follows_commands: None,
     }
 }
 

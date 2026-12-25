@@ -10,6 +10,7 @@ pub mod no_verify;
 pub mod packs;
 pub mod shared_stash;
 pub mod switch_off;
+pub mod switched_checkout;
 pub mod tried;
 pub mod uncommitted;
 pub mod waiting;
@@ -27,6 +28,7 @@ pub fn all() -> Vec<Guard> {
         forced_push::guard(),
         waiting::guard(),
         switch_off::guard(),
+        switched_checkout::guard(),
     ]
 }
 

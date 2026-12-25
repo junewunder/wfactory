@@ -63,6 +63,7 @@ pub fn guard() -> Guard {
             .into(),
         },
         looks_again: Some(names_the_wait_that_works),
+        follows_commands: None,
     }
 }
 
