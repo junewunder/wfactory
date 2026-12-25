@@ -44,6 +44,8 @@ const WHOLE_SUITE_IN_THE_SHELL: [&str; 7] = [
     "Bash(cargo test *--all *)",
 ];
 
+const SHELL_OUTPUT_SHOWN_WHOLE_UP_TO_CHARS: u32 = 64_000;
+
 const NEVER_HIDDEN: &[&str] = &[
     lane::SUBMIT_TOOL,
     lane::TAKE_TOOL,
@@ -150,6 +152,8 @@ pub fn claude_with(efforts: Efforts) -> ClaudeCode {
                 "hooks": [{ "type": "command", "command": on_edit::hook() }],
             }],
         },
+        "bashOutputMaxChars": SHELL_OUTPUT_SHOWN_WHOLE_UP_TO_CHARS,
+        "env": { "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1" },
     });
     ClaudeCode::new(CLAUDE_MODEL)
         .pin_model()
@@ -263,6 +267,31 @@ mod tests {
         assert_eq!(
             String::from_utf8(ran.stdout)?.trim(),
             format!("{} --quiet", on_edit::COMMAND)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_work_session_sees_a_read_of_several_files_whole() -> wf::anyhow::Result<()> {
+        let settings = settings()?;
+        assert_eq!(
+            settings["bashOutputMaxChars"], 64_000,
+            "Leave bashOutputMaxChars in the settings: at Claude Code's default of 30,000 a read of several files is shown as a short preview, and the session reads them again in pieces"
+        );
+        assert!(
+            settings["env"]["BASH_MAX_OUTPUT_LENGTH"].is_null(),
+            "Size the output with bashOutputMaxChars: BASH_MAX_OUTPUT_LENGTH alone sizes only what is read back"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn each_command_of_a_work_session_starts_at_the_top_of_its_work_tree() -> wf::anyhow::Result<()>
+    {
+        assert_eq!(
+            settings()?["env"]["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"],
+            "1",
+            "Set it as text under env: without it a cd lasts into the next command, whose paths from the top are then not found"
         );
         Ok(())
     }
